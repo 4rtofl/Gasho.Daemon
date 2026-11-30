@@ -1,5 +1,6 @@
-// The program in a pseudo-terminal, started as node-pty starts it (the Node.js host, ../../src/terminal-host.ts): the
-// same terminal settings, TERM and PWD added to its environment, and a program that cannot be run ends with code 1.
+// The program in a pseudo-terminal, started as node-pty starts it (the Node.js host, terminal-host.ts in 4rtofl/Gasho's
+// apps/daemon/src): the same terminal settings, TERM and PWD added to its environment, and a program that cannot be run
+// ends with code 1.
 use std::ffi::CString;
 use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
@@ -122,8 +123,9 @@ pub fn spawn(p: &Program) -> io::Result<Spawned> {
     let (mut master, mut slave) = (-1, -1);
     let mut t = settings();
     let mut ws = winsize(p.cols, p.rows);
-    // SAFETY: the pointers are to live locals.
-    if unsafe { libc::openpty(&mut master, &mut slave, ptr::null_mut(), &mut t, &mut ws) } != 0 {
+    // SAFETY: the pointers are to live locals. The settings and the size go as raw pointers because openpty takes them
+    // as *mut on macOS and as *const on Linux.
+    if unsafe { libc::openpty(&mut master, &mut slave, ptr::null_mut(), &raw mut t, &raw mut ws) } != 0 {
         return Err(io::Error::last_os_error());
     }
     // SAFETY: openpty gave both, and nothing else owns them.

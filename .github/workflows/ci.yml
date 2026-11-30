@@ -1,0 +1,53 @@
+# Checks every pull request and every push to main: the format, the lints and the tests, each as a check of its own, so
+# that a pull request shows which of them failed. The lints and the tests run on both platforms the npm package carries
+# binaries for (native/darwin-arm64 and native/linux-x64), since the terminal code differs between them.
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+# A newer push to a pull request makes its older run useless; on main, every commit keeps its own result.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  fmt:
+    name: fmt
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo fmt --all --check
+
+  check:
+    name: ${{ matrix.command }} (${{ matrix.platform }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        command: [clippy, test]
+        platform: [linux-x64, darwin-arm64]
+        include:
+          - platform: linux-x64
+            os: ubuntu-latest
+          - platform: darwin-arm64
+            os: macos-15
+          - command: clippy
+            run: cargo clippy --workspace --all-targets --locked -- -D warnings
+          - command: test
+            run: cargo test --workspace --locked
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ matrix.command }}-${{ matrix.platform }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
+      - run: ${{ matrix.run }}

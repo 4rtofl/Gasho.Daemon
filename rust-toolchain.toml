@@ -1,0 +1,4 @@
+# The same Rust on every machine and in CI, so that a new release's lints do not fail CI on their own.
+[toolchain]
+channel = "1.91.0"
+components = ["rustfmt", "clippy"]
