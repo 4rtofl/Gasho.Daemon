@@ -1,7 +1,8 @@
-// The PreToolUse hook of the sessions gasho-daemon starts, in Rust: what ../../src/worktree-guard-hook.ts does, without
-// starting Node.js at every call of the Agent tool (`gasho-terminal-host worktree-guard-hook`, with the call as JSON on
-// stdin). It prints a denial for a subagent in a worktree and for EnterWorktree, and nothing for the rest; a payload it
-// cannot read is let through. The words are those of guardReply in agent-worktrees.ts: the tests compare the two.
+// The PreToolUse hook of the sessions gasho-daemon starts, in Rust: what worktree-guard-hook.ts in 4rtofl/Gasho's
+// apps/daemon/src does, without starting Node.js at every call of the Agent tool (`gasho-terminal-host
+// worktree-guard-hook`, with the call as JSON on stdin). It prints a denial for a subagent in a worktree and for
+// EnterWorktree, and nothing for the rest; a payload it cannot read is let through. The words are those of guardReply
+// in agent-worktrees.ts: the tests compare the two.
 use std::io::{self, Read, Write};
 
 use serde_json::{Value, json};

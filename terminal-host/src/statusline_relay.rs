@@ -1,8 +1,9 @@
-// The status line command of the sessions gasho-daemon starts, in Rust: what ../../src/statusline-relay.ts does, without
-// starting Node.js at every update of the status line (`gasho-terminal-host statusline-relay`, with what Claude Code
-// reports as JSON on stdin). It sends the session's id, its context window and the plan's usage limits to gasho-daemon,
-// and runs the status line command the user set up (if any) with the same JSON, passing on what that prints and its
-// exit code. It never fails the status line: gasho-daemon being away only means that nothing is sent.
+// The status line command of the sessions gasho-daemon starts, in Rust: what statusline-relay.ts in 4rtofl/Gasho's
+// apps/daemon/src does, without starting Node.js at every update of the status line (`gasho-terminal-host
+// statusline-relay`, with what Claude Code reports as JSON on stdin). It sends the session's id, its context window and
+// the plan's usage limits to gasho-daemon, and runs the status line command the user set up (if any) with the same
+// JSON, passing on what that prints and its exit code. It never fails the status line: gasho-daemon being away only
+// means that nothing is sent.
 use std::env;
 use std::ffi::OsStr;
 use std::io::{self, Read, Write};

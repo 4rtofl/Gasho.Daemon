@@ -1,8 +1,9 @@
-// The terminal of one session that gasho-daemon started, in Rust: what ../../src/terminal-host.ts does, with the same
-// socket protocol (HOST_PROTOCOL in terminal.ts) and the same settings file, so that gasho-daemon tells the two apart by
-// nothing but their memory. The screen is kept by alacritty_terminal instead of xterm.js. Run by gasho-daemon only:
-// `gasho-terminal-host <config.json>`. The same binary is the status line command and the PreToolUse hook of the
-// sessions gasho-daemon starts (`gasho-terminal-host statusline-relay` and `… worktree-guard-hook`; see statusline.ts).
+// The terminal of one session that gasho-daemon started, in Rust: what terminal-host.ts in 4rtofl/Gasho's
+// apps/daemon/src does, with the same socket protocol (HOST_PROTOCOL in terminal.ts) and the same settings file, so
+// that gasho-daemon tells the two apart by nothing but their memory. The screen is kept by alacritty_terminal instead
+// of xterm.js. Run by gasho-daemon only: `gasho-terminal-host <config.json>`. The same binary is the status line
+// command and the PreToolUse hook of the sessions gasho-daemon starts (`gasho-terminal-host statusline-relay` and `…
+// worktree-guard-hook`; see statusline.ts).
 mod pty;
 mod screen;
 mod statusline_relay;
