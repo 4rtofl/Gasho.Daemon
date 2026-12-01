@@ -1,6 +1,6 @@
-# protocol の整数の印（`Int`）を付けた 83 か所の確かめ
+# protocol の整数の印（`Int`）を付けた 84 か所の確かめ
 
-Gasho の main（91a86d8、2026-11-30）の `packages/protocol/src/index.ts` で、`number` のフィールドのうち、小数になりうるもの（`percent`・`costUSD`・設定の `min`/`max`/`step`/`default`）を除いた 83 か所。それぞれ、値を作っている TS のコードを追って確かめた。行番号は protocol のもの。パスは `apps/` か `packages/` から。
+Gasho の main（91a86d8、2026-11-30）の `packages/protocol/src/index.ts` で、`number` のフィールドのうち、小数になりうるもの（`percent`・`costUSD`・設定の `min`/`max`/`step`/`default`）を除いた 84 か所（#2 で 83 か所、#3 で `SessionInfo.tokenHours` の時刻を足した）。それぞれ、値を作っている TS のコードを追って確かめた。行番号は protocol のもの。パスは `apps/` か `packages/` から。
 
 判定:
 - **整数**: Gasho のコードが整数を作る（`Date.now()`、`Math.round`、`length`、`fs.Stats.size`、数え上げ、`Number.isInteger` で確かめた値など）
@@ -43,12 +43,13 @@ Gasho の main（91a86d8、2026-11-30）の `packages/protocol/src/index.ts` で
 | 335 | TokenUsage.cacheWrite | `usage.cache_creation_input_tokens` | daemon/src/tokens.ts:52 |
 | 337 | TokenUsage.cacheRead | `usage.cache_read_input_tokens` | daemon/src/tokens.ts:53 |
 
-## 整数（64 か所）
+## 整数（65 か所）
 
 | 行 | 型.フィールド | 根拠 | 箇所 |
 |---|---|---|---|
 | 27 | BackgroundTask.startedAt | transcript の timestamp を `Date.parse` | daemon/src/transcript.ts:312 |
 | 94 | FolderRepo.worktreeCount | `length` | daemon/src/repos.ts:32 |
+| 140 | SessionInfo.tokenHours の時刻（`[number, TokenUsage]` の 1 つ目） | `Math.floor(at / HOUR) * HOUR`（`at` は `Date.parse` か 0） | daemon/src/tokens.ts:148,190 |
 | 122 | SessionInfo.pendingInputs | `length`・件数 | daemon/src/daemon.ts:1150 ほか |
 | 198 | PermissionRequestInfo.at | `Date.now()`・`Date.parse`・0 | daemon/src/permissions.ts:398 ほか |
 | 245 | QuestionAnswer.picked | 配列の添字。hub と daemon で `Number.isInteger` を確かめる | hub/src/hub.ts:328, daemon/src/permissions.ts:137 |

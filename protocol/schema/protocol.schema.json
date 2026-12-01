@@ -2854,7 +2854,7 @@
           "items": {
             "items": [
               {
-                "type": "number"
+                "$ref": "#/definitions/Int"
               },
               {
                 "$ref": "#/definitions/TokenUsage"

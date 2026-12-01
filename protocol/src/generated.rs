@@ -5703,7 +5703,7 @@ impl ::std::convert::From<&SentFiles> for SentFiles {
 ///        "type": "array",
 ///        "items": [
 ///          {
-///            "type": "number"
+///            "$ref": "#/definitions/Int"
 ///          },
 ///          {
 ///            "$ref": "#/definitions/TokenUsage"
@@ -5850,7 +5850,7 @@ pub struct SessionInfo {
         default,
         skip_serializing_if = "::std::option::Option::is_none"
     )]
-    pub token_hours: ::std::option::Option<::std::vec::Vec<(f64, TokenUsage)>>,
+    pub token_hours: ::std::option::Option<::std::vec::Vec<(crate::int::Int, TokenUsage)>>,
     ///Sessions started from Gasho: the tokens used so far, by the session's replies and its subagents'.
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub tokens: ::std::option::Option<TokenUsage>,
