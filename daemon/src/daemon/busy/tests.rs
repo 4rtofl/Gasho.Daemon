@@ -1,0 +1,2186 @@
+// typing.test.ts, question.test.ts, permission-dialog.test.ts and background.test.ts (4rtofl/Gasho 91a86d8), for what
+// #15 moves: the daemon against fake Claude Code terminals (no claude), whose session is this process (its state is
+// what the test writes in Claude Code's file of it).
+use std::collections::{HashSet, VecDeque};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use gasho_protocol::{
+    BackgroundTask, BackgroundTaskKind, EffortLevel, Int, PermissionDecision, QuestionAnswer, SessionModel,
+    SessionStatus, SwitchField,
+};
+use serde_json::{Value, json};
+use tokio::sync::oneshot;
+use tokio::time::Instant;
+
+use super::super::Daemon;
+use crate::config::DaemonConfig;
+use crate::dialogs::permission_dialog_text;
+use crate::dialogs::tests::{FIRST, SECOND, dialog};
+use crate::launch::{InputOutcome, Launched, Switches};
+use crate::managed::{ManagedSession, QueuedInput};
+use crate::screen::{Screen, read_screen};
+use crate::terminal::{BoxFuture, HostHello, SessionTerminal, TerminalStart};
+use crate::tool_hold::{DIALOG_DRAWN, DIALOG_MAY_OPEN};
+use crate::transcript::{ClaudeState, OpenCall, Question};
+
+const SID: &str = "11111111-2222-3333-4444-555555555555";
+
+fn rule() -> String {
+    "─".repeat(50)
+}
+
+fn rt() -> tokio::runtime::Runtime {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+}
+
+async fn sleep(ms: u64) {
+    tokio::time::sleep(Duration::from_millis(ms)).await;
+}
+
+/// A fake Claude Code, as far as the daemon sees and drives it.
+trait Fake: Send + 'static {
+    fn ansi(&mut self) -> String;
+    fn key(&mut self, key: &str);
+    fn paste(&mut self, _text: &str) {}
+}
+
+struct Term<F>(Mutex<F>);
+
+impl<F: Fake> SessionTerminal for Term<F> {
+    fn start(&self, _: TerminalStart) -> BoxFuture<'_, Result<i64, String>> {
+        Box::pin(async { Err("no".to_string()) })
+    }
+
+    fn screen<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Result<Screen, String>> {
+        let s = read_screen(&self.0.lock().unwrap().ansi());
+        Box::pin(async move { Ok(s) })
+    }
+
+    fn keys<'a>(&'a self, _: &'a str, keys: &'a [&'a str]) -> BoxFuture<'a, Result<(), String>> {
+        let mut f = self.0.lock().unwrap();
+        for k in keys {
+            f.key(k);
+        }
+        Box::pin(async { Ok(()) })
+    }
+
+    fn paste<'a>(&'a self, _: &'a str, text: &'a str) -> BoxFuture<'a, Result<(), String>> {
+        self.0.lock().unwrap().paste(text);
+        Box::pin(async { Ok(()) })
+    }
+
+    fn kill<'a>(&'a self, _: &'a str) -> BoxFuture<'a, ()> {
+        Box::pin(async {})
+    }
+
+    fn live(&self) -> BoxFuture<'_, indexmap::IndexMap<String, HostHello>> {
+        Box::pin(async { indexmap::IndexMap::new() })
+    }
+
+    fn zellij_sessions(&self) -> BoxFuture<'_, HashSet<String>> {
+        Box::pin(async { HashSet::new() })
+    }
+
+    fn use_zellij(&self, _: &str) {}
+}
+
+/// The test's folder, and Claude Code's folder in it.
+struct Fixture {
+    _tmp: tempfile::TempDir,
+    dir: PathBuf,
+    claude_dir: PathBuf,
+}
+
+fn own_pid() -> i64 {
+    i64::from(std::process::id())
+}
+
+impl Fixture {
+    fn new() -> Fixture {
+        let tmp = tempfile::Builder::new().prefix("gasho-busy-").tempdir().unwrap();
+        let dir = std::fs::canonicalize(tmp.path()).unwrap();
+        let claude_dir = dir.join("claude");
+        std::fs::create_dir_all(claude_dir.join("sessions")).unwrap();
+        Fixture {
+            _tmp: tmp,
+            dir,
+            claude_dir,
+        }
+    }
+
+    /// Claude Code's state of the session, as its file has it.
+    fn status(&self, s: &str) {
+        std::fs::write(
+            self.claude_dir.join("sessions").join(format!("{}.json", own_pid())),
+            json!({ "pid": own_pid(), "sessionId": SID, "status": s }).to_string(),
+        )
+        .unwrap();
+    }
+
+    /// A daemon whose session (started from Gasho, tracked as `status`) runs in the fake terminal.
+    fn daemon<F: Fake>(&self, fake: Arc<Term<F>>, status: &str) -> Arc<Daemon> {
+        let cfg = DaemonConfig {
+            hub_url: "ws://127.0.0.1:1".into(),
+            machine_id: "m".into(),
+            token: "t".into(),
+            hook_port: 0,
+            hook_secret: None,
+            claude_dir: self.claude_dir.clone(),
+            claude_bin: "/bin/false".into(),
+            codex_bin: "codex".into(),
+            poll_interval_ms: 60_000,
+            state_dir: self.dir.clone(),
+            plugin_data_dir: self.dir.join("plugin-data"),
+            plugin_cache_dir: self.dir.join("plugin-cache"),
+            run_plugins: false,
+            gh_bin: "gh".into(),
+            attachments_dir: self.dir.join("attachments"),
+            claude_tmp_dir: self.dir.join("claude-tmp"),
+            hibernate_after_ms: None,
+        };
+        let mut launched = Launched::new(
+            fake,
+            self.dir.join("managed.json"),
+            "/x/gasho-terminal-host".into(),
+            None,
+        );
+        launched.enter_wait = Duration::from_millis(400);
+        let (hub, _sent) = crate::hub_client::connected();
+        std::mem::forget(_sent);
+        let d = Daemon::new(cfg, launched, hub);
+        self.status(status);
+        d.managed().add(ManagedSession::new(
+            SID,
+            "z",
+            own_pid(),
+            &self.dir.to_string_lossy(),
+            "fake",
+        ));
+        let mut info = super::super::new_session_for_tests(SID, &self.dir.to_string_lossy());
+        info.status = serde_json::from_value(json!(status)).unwrap();
+        d.state.lock().unwrap().tracked.insert(SID.into(), info);
+        d.state.lock().unwrap().refreshed = true;
+        d
+    }
+}
+
+fn hook(name: &str, more: Value) -> Value {
+    let mut v = json!({ "hook_event_name": name, "session_id": SID });
+    for (k, x) in more.as_object().unwrap() {
+        v[k] = x.clone();
+    }
+    v
+}
+
+// ---- typing (typing.test.ts) ----
+
+const MODELS: [&str; 5] = [
+    "Default (recommended)  Sonnet 5.5 · Efficient",
+    "Opus 5.5",
+    "Fable 5.2",
+    "Sonnet 5.5",
+    "Haiku 5.5",
+];
+const EFFORTS: [&str; 5] = ["Low", "Medium", "High", "xHigh", "Max"];
+
+fn model_label(i: usize) -> &'static str {
+    MODELS[i].split("  ").next().unwrap()
+}
+
+enum Key {
+    Key(String),
+    Paste(String),
+}
+
+/// Claude Code 2.1.322's prompt box and /model picker, as far as the daemon sees and drives them.
+struct Typing {
+    picker: bool,
+    box_text: String,
+    conversation: Vec<String>,
+    /// Lines drawn right above the prompt box, such as a notice.
+    above: Vec<String>,
+    cursor: usize,
+    model: usize,
+    effort: usize,
+    picker_effort: usize,
+    /// How long Claude Code takes to act on an Enter in the prompt box.
+    enter_delay: Duration,
+    /// The next Enter in the prompt box is lost.
+    lose_enter: bool,
+    /// A model (picker row) that has no xHigh: ←/→ skip it.
+    no_xhigh: Option<usize>,
+    submitted: Vec<String>,
+    events: Vec<String>,
+    /// A tool call that starts as a text is pasted (its PreToolUse waits on the hold), and whether it was still
+    /// waiting when Enter was pressed.
+    on_paste: Option<Box<dyn FnMut() -> oneshot::Receiver<Option<Value>> + Send>>,
+    started: Option<oneshot::Receiver<Option<Value>>>,
+    waited_at_enter: Option<bool>,
+    queue: VecDeque<Key>,
+    busy_until: Option<Instant>,
+    pending: Option<String>,
+}
+
+impl Typing {
+    fn new() -> Typing {
+        Typing {
+            picker: false,
+            box_text: String::new(),
+            conversation: vec!["❯ 前の指示".into(), "● はい".into()],
+            above: Vec::new(),
+            cursor: 0,
+            model: 3,
+            effort: 1,
+            picker_effort: 1,
+            enter_delay: Duration::ZERO,
+            lose_enter: false,
+            no_xhigh: None,
+            submitted: Vec::new(),
+            events: Vec::new(),
+            on_paste: None,
+            started: None,
+            waited_at_enter: None,
+            queue: VecDeque::new(),
+            busy_until: None,
+            pending: None,
+        }
+    }
+
+    fn pump(&mut self) {
+        loop {
+            if self.busy_until.is_some_and(|t| Instant::now() < t) {
+                return;
+            }
+            if let Some(text) = self.pending.take() {
+                self.box_text.clear();
+                if text == "/model" {
+                    self.picker = true;
+                    self.cursor = self.model;
+                    self.picker_effort = self.effort;
+                    continue;
+                }
+                self.conversation.push(format!("❯ {text}"));
+                if let Some(on) = text.strip_prefix("/effort ultracode ") {
+                    self.conversation
+                        .push(format!("  ⎿  Ultracode {on} (this session only)"));
+                } else {
+                    self.submitted.push(text);
+                }
+                continue;
+            }
+            let Some(k) = self.queue.pop_front() else { return };
+            match k {
+                Key::Paste(t) => {
+                    if self.picker {
+                        self.events.push("paste in the picker".into());
+                    } else {
+                        self.box_text.push_str(&t);
+                    }
+                    if let Some(f) = self.on_paste.as_mut() {
+                        self.started = Some(f());
+                    }
+                }
+                Key::Key(k) if self.picker => self.picker_key(&k),
+                Key::Key(k) => self.prompt_key(&k),
+            }
+        }
+    }
+
+    fn prompt_key(&mut self, key: &str) {
+        match key {
+            "Ctrl u" => {
+                let keep = self.box_text.rfind('\n').map_or(0, |i| i + 1);
+                self.box_text.truncate(keep);
+            }
+            "Backspace" => {
+                self.box_text.pop();
+            }
+            "Enter" => {
+                if self.box_text.is_empty() {
+                    return;
+                }
+                if let Some(rx) = self.started.as_mut() {
+                    self.waited_at_enter = Some(rx.try_recv().is_err());
+                }
+                if std::mem::take(&mut self.lose_enter) {
+                    return;
+                }
+                self.busy_until = Some(Instant::now() + self.enter_delay);
+                self.pending = Some(self.box_text.clone());
+            }
+            "Esc" => {
+                if self.above.iter().any(|l| l.contains("Esc to cancel")) {
+                    self.above.clear();
+                } else {
+                    self.events.push("Esc at the prompt".into());
+                }
+            }
+            "0" if self.above.iter().any(|l| l.contains("Dismiss")) => self.above.clear(),
+            k if k.chars().count() == 1 => self.box_text.push_str(k),
+            _ => {}
+        }
+    }
+
+    fn picker_key(&mut self, key: &str) {
+        match key {
+            "Enter" => {
+                self.events
+                    .push("ENTER IN THE PICKER (saves the default for every session)".into());
+                self.picker = false;
+            }
+            "s" => {
+                self.model = self.cursor;
+                self.effort = self.picker_effort;
+                self.picker = false;
+                self.conversation.push("❯ /model".into());
+                self.conversation.push(format!(
+                    "  ⎿  Set model to {} for this session only with {} effort",
+                    model_label(self.model),
+                    EFFORTS[self.effort].to_lowercase()
+                ));
+            }
+            "Esc" => {
+                self.picker = false;
+                self.conversation.push("❯ /model".into());
+                self.conversation.push("  ⎿  Kept model as X".into());
+            }
+            "Up" => self.cursor = self.cursor.saturating_sub(1),
+            "Down" => self.cursor = (self.cursor + 1).min(MODELS.len() - 1),
+            "Right" | "Left" => {
+                let step: i64 = if key == "Right" { 1 } else { -1 };
+                let mut e = self.picker_effort as i64 + step;
+                if Some(self.cursor) == self.no_xhigh && e == 3 {
+                    e += step;
+                }
+                self.picker_effort = e.clamp(0, 4) as usize;
+            }
+            k => self.events.push(format!("key {k} in the picker")),
+        }
+    }
+}
+
+impl Fake for Typing {
+    fn key(&mut self, key: &str) {
+        self.queue.push_back(Key::Key(key.into()));
+        self.pump();
+    }
+
+    fn paste(&mut self, text: &str) {
+        self.queue.push_back(Key::Paste(text.into()));
+        self.pump();
+    }
+
+    /// The screen, as a dump of the terminal gives it. An empty box shows a suggestion, drawn dim.
+    fn ansi(&mut self) -> String {
+        self.pump();
+        let mut lines = vec![" ▐▛███▛█   Claude Code v2.1.322".to_string()];
+        lines.extend(self.conversation.iter().cloned());
+        lines.extend(self.above.iter().cloned());
+        if !self.picker {
+            lines.push(rule());
+            if self.box_text.is_empty() {
+                lines.push("❯ \x1b[2m前の指示をもう一度\x1b[22m".into());
+            } else {
+                for (i, l) in self.box_text.split('\n').enumerate() {
+                    lines.push(if i == 0 { format!("❯ {l}") } else { format!("  {l}") });
+                }
+            }
+            lines.push(rule());
+            lines.push("  ⏵⏵ auto mode on (shift+tab to cycle)".into());
+            lines.push(String::new());
+            return lines.join("\n");
+        }
+        lines.push("▔".repeat(50));
+        lines.push("   Select model".into());
+        for (i, m) in MODELS.iter().enumerate() {
+            let mut parts = m.split("  ");
+            let label = parts.next().unwrap();
+            let detail = parts.next().map(|d| format!("  {d}")).unwrap_or_default();
+            lines.push(format!(
+                "   {} {}.  {label}{}{detail}",
+                if i == self.cursor { "❯" } else { " " },
+                i + 1,
+                if i == self.model { " ✔" } else { "" }
+            ));
+        }
+        lines.push("     ▸   More models".into());
+        lines.push(format!("   ◐ {} effort ←/→ to adjust", EFFORTS[self.picker_effort]));
+        lines.push("   Enter to set as default · s to use this".into());
+        lines.push("   session only · Esc to cancel".into());
+        lines.join("\n")
+    }
+}
+
+/// A daemon typing into the fake, whose session uses the fake's model, Medium effort and no ultracode.
+fn typing(f: &Fixture, c: Arc<Term<Typing>>, status: &str) -> Arc<Daemon> {
+    let model = model_label(c.0.lock().unwrap().model).to_string();
+    let d = f.daemon(c, status);
+    let mut s = d.state.lock().unwrap();
+    let info = s.tracked.get_mut(SID).unwrap();
+    info.model = Some(model);
+    info.effort = Some(EffortLevel::Medium);
+    info.ultracode = Some(false);
+    drop(s);
+    d
+}
+
+fn fake(t: Typing) -> Arc<Term<Typing>> {
+    Arc::new(Term(Mutex::new(t)))
+}
+
+fn submitted(c: &Term<Typing>) -> Vec<String> {
+    let mut s = c.0.lock().unwrap();
+    s.pump();
+    s.submitted.clone()
+}
+
+async fn send(d: &Arc<Daemon>, text: &str, switches: Switches) -> gasho_protocol::CommandResult {
+    d.input(text, SID, text, switches, Vec::new()).await
+}
+
+#[test]
+fn when_model_is_taken_late_nothing_is_typed_behind_it_the_next_try_closes_the_late_picker_and_switches() {
+    rt().block_on(async {
+        let f = Fixture::new();
+        let mut t = Typing::new();
+        t.enter_delay = Duration::from_millis(900);
+        let c = fake(t);
+        let d = typing(&f, c.clone(), "idle");
+        let r = d
+            .input(
+                "r",
+                SID,
+                "はいと言って",
+                Switches {
+                    model: Some(SessionModel::Haiku),
+                    ..Switches::default()
+                },
+                Vec::new(),
+            )
+            .await;
+        assert!(r.ok);
+        assert_eq!(r.queued, Some(true));
+        assert!(r.warning.unwrap().contains("やり直します"));
+        sleep(700).await;
+        // The late Enter opened it; nothing was typed into it.
+        c.0.lock().unwrap().ansi();
+        assert!(c.0.lock().unwrap().picker);
+        c.0.lock().unwrap().enter_delay = Duration::ZERO;
+        d.l().settle_until.lock().unwrap().clear();
+        let out = d.flush_input(SID).await.unwrap().unwrap();
+        assert_eq!(out.id.as_deref(), Some("r"));
+        assert!(out.warnings.is_empty(), "{:?}", out.warnings);
+        assert!(out.unapplied.is_empty());
+        assert_eq!(model_label(c.0.lock().unwrap().model), "Haiku 5.5");
+        assert_eq!(submitted(&c), ["はいと言って"]);
+        assert!(c.0.lock().unwrap().events.is_empty());
+        assert_eq!(d.managed().pending(SID), 0);
+    });
+}
+
+#[test]
+fn an_effort_level_the_model_lacks_is_put_back_and_only_the_model_is_switched() {
+    rt().block_on(async {
+        let f = Fixture::new();
+        let mut t = Typing::new();
+        t.no_xhigh = Some(4);
+        let c = fake(t);
+        let d = typing(&f, c.clone(), "idle");
+        let mut out = InputOutcome::default();
+        assert!(
+            d.switch_model("z", SID, Some(SessionModel::Haiku), Some(EffortLevel::Xhigh), &mut out)
+                .await
+                .is_ok()
+        );
+        let s = c.0.lock().unwrap();
+        assert_eq!(model_label(s.model), "Haiku 5.5");
+        assert_eq!(EFFORTS[s.effort], "Medium");
+        assert_eq!(out.unapplied, [SwitchField::Effort]);
+        assert!(
+            out.warnings[0].contains("xHigh にできませんでした（このモデルでは選べません）。モデルだけ切り替えます。")
+        );
+        assert!(s.events.is_empty());
+    });
+}
+
+#[test]
+fn effort_alone_is_switched_on_the_model_in_use_and_a_question_quoted_in_the_conversation_changes_nothing() {
+    rt().block_on(async {
+        let f = Fixture::new();
+        let mut t = Typing::new();
+        t.conversation.extend([
+            "● 確認はこう出ます:".to_string(),
+            "   ❯ 1. Yes, switch to Haiku 5.5".into(),
+            "     2. No, go back".into(),
+        ]);
+        let c = fake(t);
+        let d = typing(&f, c.clone(), "idle");
+        let mut out = InputOutcome::default();
+        assert!(
+            d.switch_model("z", SID, None, Some(EffortLevel::High), &mut out)
+                .await
+                .is_ok()
+        );
+        let s = c.0.lock().unwrap();
+        assert_eq!(model_label(s.model), "Sonnet 5.5");
+        assert_eq!(EFFORTS[s.effort], "High");
+        assert!(out.warnings.is_empty() && out.unapplied.is_empty());
+        assert!(s.events.is_empty());
+    });
+}
+
+#[test]
+fn ultracode_is_turned_on_with_the_input_for_this_session_only() {
+    rt().block_on(async {
+        let f = Fixture::new();
+        let c = fake(Typing::new());
+        let d = typing(&f, c.clone(), "idle");
+        let mut out = InputOutcome::default();
+        // The fake draws no "ultracode" in the rule: the switch cannot be seen, and it is said so.
+        assert!(d.set_ultracode("z", true, &mut out).await.is_ok());
+        assert_eq!(out.unapplied, [SwitchField::Ultracode]);
+        assert!(out.warnings[0].contains("Ultracode をオンにできませんでした"));
+        let s = c.0.lock().unwrap();
+        assert!(s.conversation.iter().any(|l| l == "❯ /effort ultracode on"));
+        assert!(s.submitted.is_empty());
+    });
+}
+
+#[test]
+fn while_claude_works_a_plain_text_is_typed_at_once_a_switch_a_file_or_a_command_and_the_texts_behind_it_wait() {
+    rt().block_on(async {
+        let f = Fixture::new();
+        let c = fake(Typing::new());
+        let d = typing(&f, c.clone(), "busy");
+        d.busy
+            .tool_hold
+            .lock()
+            .unwrap()
+            .observe(&hook("UserPromptSubmit", json!({})), d.busy_now());
+        // The name from the first message waits for the session to be idle; the text goes before it.
+        d.managed().enqueue(
+            SID,
+            QueuedInput {
+                text: "/rename 名前".into(),
+                auto: true,
+                ..QueuedInput::default()
+            },
+        );
+        assert_eq!(
+            send(&d, "ついでに README も直して", Switches::default()).await.queued,
+            Some(false)
+        );
+        assert_eq!(d.managed().waiting(SID).len(), 1);
+        assert!(d.managed().waiting(SID)[0].auto);
+        d.managed().next(SID, false);
+        let file = gasho_protocol::InputFile {
+            name: "a.txt".into(),
+            data: "eA==".into(),
+        };
+        for (text, files, model) in [
+            ("/compact", false, false),
+            ("!git status", false, false),
+            ("この画像を見て", true, false),
+            ("Opus で続けて", false, true),
+        ] {
+            let switches = Switches {
+                model: model.then_some(SessionModel::Opus),
+                ..Switches::default()
+            };
+            let files = if files { vec![file.clone()] } else { Vec::new() };
+            assert_eq!(
+                d.input(text, SID, text, switches, files).await.queued,
+                Some(true),
+                "{text}"
+            );
+            assert_eq!(
+                send(&d, "後ろの指示", Switches::default()).await.queued,
+                Some(true),
+                "behind {text}"
+            );
+            assert_eq!(submitted(&c), ["ついでに README も直して"], "{text}");
+            d.managed().next(SID, false);
+            d.managed().next(SID, false);
+        }
+        // Esc, which would close the offer to set up auto mode, would stop Claude: the text waits.
+        c.0.lock().unwrap().above = vec![
+            rule(),
+            " Teach auto mode about your environment?".into(),
+            " 1. Yes".into(),
+            " 2. Not now".into(),
+            " Enter to confirm · Esc to cancel".into(),
+        ];
+        assert_eq!(send(&d, "もう一つ", Switches::default()).await.queued, Some(true));
+        assert!(c.0.lock().unwrap().events.is_empty());
+        f.status("idle");
+        c.0.lock().unwrap().above.clear();
+        d.flush_input(SID).await.unwrap();
+        assert_eq!(submitted(&c), ["ついでに README も直して", "もう一つ"]);
+    });
+}
+
+#[test]
+fn a_text_whose_enter_pressed_while_claude_works_came_back_unsure_is_not_taken_as_sent_by_the_session_being_busy() {
+    rt().block_on(async {
+        let f = Fixture::new();
+        let mut t = Typing::new();
+        t.lose_enter = true;
+        let c = fake(t);
+        let d = typing(&f, c.clone(), "busy");
+        d.busy
+            .tool_hold
+            .lock()
+            .unwrap()
+            .observe(&hook("UserPromptSubmit", json!({})), d.busy_now());
+        let r = send(&d, "途中で伝えたいこと", Switches::default()).await;
+        assert!(r.warning.unwrap().contains("まだ残っていれば送ります"));
+        d.l().settle_until.lock().unwrap().clear();
+        d.flush_input(SID).await.unwrap();
+        sleep(100).await;
+        assert_eq!(submitted(&c), ["途中で伝えたいこと"]);
+        assert_eq!(d.managed().pending(SID), 0);
+    });
+}
+
+#[test]
+fn while_claude_works_a_text_waits_while_a_permission_dialog_may_open_and_claudes_next_tool_call_waits_until_it_is_in()
+{
+    rt().block_on(async {
+        let f = Fixture::new();
+        let c = fake(Typing::new());
+        let d = typing(&f, c.clone(), "busy");
+        let observe = |d: &Arc<Daemon>, v: Value| d.busy.tool_hold.lock().unwrap().observe(&v, d.busy_now());
+        // Its clock moves only when told to.
+        *d.busy.clock.lock().unwrap() = Some(Instant::now());
+        let forward = |d: &Arc<Daemon>, by: Duration| {
+            let mut c = d.busy.clock.lock().unwrap();
+            *c = c.map(|t| t + by);
+        };
+        // Its hooks have not been seen to reach gasho-daemon (none came since it started): it waits until the work has
+        // ended.
+        assert_eq!(send(&d, "一つ目", Switches::default()).await.queued, Some(true));
+        observe(&d, hook("UserPromptSubmit", json!({})));
+        // A tool call has gone on to its permission check: it may open a dialog.
+        let mut t1 = d
+            .busy
+            .tool_hold
+            .lock()
+            .unwrap()
+            .pre_tool_use(&hook("PreToolUse", json!({ "tool_use_id": "t1" })), d.busy_now());
+        assert!(t1.try_recv().is_ok());
+        d.flush_input(SID).await.unwrap();
+        assert!(submitted(&c).is_empty());
+        observe(&d, hook("PostToolUse", json!({ "tool_use_id": "t1" })));
+        // A tool call that starts while the text is typed goes on once Claude Code has taken the Enter.
+        let dd = d.clone();
+        c.0.lock().unwrap().on_paste = Some(Box::new(move || {
+            let now = dd.busy_now();
+            dd.busy
+                .tool_hold
+                .lock()
+                .unwrap()
+                .pre_tool_use(&hook("PreToolUse", json!({ "tool_use_id": "t2" })), now)
+        }));
+        d.flush_input(SID).await.unwrap();
+        assert_eq!(submitted(&c), ["一つ目"]);
+        {
+            let mut s = c.0.lock().unwrap();
+            assert_eq!(s.waited_at_enter, Some(true));
+            assert!(s.started.as_mut().unwrap().try_recv().is_ok());
+            s.on_paste = None;
+            s.started = None;
+        }
+        // That one has not ended, but can no longer open a dialog after a while.
+        assert_eq!(send(&d, "二つ目", Switches::default()).await.queued, Some(true));
+        forward(&d, DIALOG_MAY_OPEN - Duration::from_millis(1));
+        d.flush_input(SID).await.unwrap();
+        assert_eq!(submitted(&c), ["一つ目"]);
+        forward(&d, Duration::from_millis(1));
+        d.flush_input(SID).await.unwrap();
+        assert_eq!(submitted(&c), ["一つ目", "二つ目"]);
+        // A dialog that has just opened may not be drawn yet; once it is, it is on the screen, and nothing is typed.
+        observe(&d, hook("PermissionRequest", json!({})));
+        assert_eq!(send(&d, "三つ目", Switches::default()).await.queued, Some(true));
+        forward(&d, DIALOG_DRAWN);
+        d.flush_input(SID).await.unwrap();
+        assert_eq!(submitted(&c), ["一つ目", "二つ目", "三つ目"]);
+    });
+}
+
+#[test]
+fn an_input_reports_only_its_own_outcome_not_that_of_an_earlier_queued_input() {
+    rt().block_on(async {
+        let f = Fixture::new();
+        let c = fake(Typing::new());
+        let d = typing(&f, c.clone(), "idle");
+        d.managed().enqueue(
+            SID,
+            QueuedInput {
+                id: Some("earlier".into()),
+                text: "先の指示".into(),
+                model: Some("fable".into()),
+                ..QueuedInput::default()
+            },
+        );
+        let r = send(&d, "後の指示", Switches::default()).await;
+        assert_eq!(r.warning, None);
+        assert_eq!(r.unapplied, None);
+        assert_eq!(r.queued, Some(true));
+        // The earlier one was switched to Fable first.
+        assert_eq!(model_label(c.0.lock().unwrap().model), "Fable 5.2");
+        assert_eq!(submitted(&c), ["先の指示"]);
+    });
+}
+
+// ---- the name from the first message ----
+
+fn first_message() -> Value {
+    json!({
+        "type": "user",
+        "uuid": "u1",
+        "timestamp": "2026-11-13T00:00:00.000Z",
+        "message": { "role": "user", "content": "セッションの最初のメッセージから、セッション名を自動で変更されるようにしたい。" },
+    })
+}
+
+fn title() -> Value {
+    json!({ "type": "ai-title", "aiTitle": "セッション名の自動設定" })
+}
+
+/// Makes the fake session one started without a name, whose transcript the daemon follows; returns its file.
+async fn started_without_name(f: &Fixture, d: &Arc<Daemon>) -> PathBuf {
+    {
+        let mut mg = d.managed();
+        let m = mg.get_mut(SID).unwrap();
+        m.name = "repo-gasho".into();
+        m.auto_name = true;
+    }
+    let dir = f.claude_dir.join("projects").join("p");
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join(format!("{SID}.jsonl"));
+    std::fs::write(&file, "").unwrap();
+    d.follow(SID, ClaudeState::default()).await;
+    file
+}
+
+fn write(file: &PathBuf, records: &[Value]) {
+    use std::io::Write;
+    let mut out = std::fs::OpenOptions::new().append(true).open(file).unwrap();
+    for r in records {
+        let mut r = r.clone();
+        r["sessionId"] = json!(SID);
+        writeln!(out, "{r}").unwrap();
+    }
+}
+
+/// Waits for a flush the daemon started on its own.
+async fn settled(d: &Arc<Daemon>) {
+    sleep(30).await;
+    while d.l().flushing.lock().unwrap().contains("z") {
+        sleep(20).await;
+    }
+}
+
+fn name_of(d: &Arc<Daemon>) -> String {
+    d.managed().get(SID).unwrap().name.clone()
+}
+
+#[test]
+fn a_session_started_without_a_name_is_named_after_its_first_message_in_gasho_at_once_in_claude_code_once_idle() {
+    rt().block_on(async {
+        let f = Fixture::new();
+        let c = fake(Typing::new());
+        let d = typing(&f, c.clone(), "busy");
+        let file = started_without_name(&f, &d).await;
+        write(&file, &[first_message()]);
+        d.poll_tails().await;
+        assert_eq!(name_of(&d), "repo-gasho");
+        write(&file, &[title()]);
+        d.poll_tails().await;
+        settled(&d).await;
+        assert_eq!(name_of(&d), "セッション名の自動設定");
+        // Busy with the first message: the /rename waits, and is no input of anyone's waiting.
+        assert!(submitted(&c).is_empty());
+        let sessions = d.launched_view(d.state.lock().unwrap().tracked.values().cloned().collect());
+        assert_eq!(sessions[0].name.as_deref(), Some("セッション名の自動設定"));
+        assert_eq!(sessions[0].pending_inputs, None);
+        f.status("idle");
+        d.flush_input(SID).await.unwrap();
+        assert_eq!(submitted(&c), ["/rename セッション名の自動設定"]);
+        // Not sent again before Claude Code records the name, nor after.
+        d.poll_tails().await;
+        settled(&d).await;
+        assert_eq!(d.managed().pending(SID), 0);
+        write(
+            &file,
+            &[json!({ "type": "custom-title", "customTitle": "セッション名の自動設定" })],
+        );
+        d.poll_tails().await;
+        assert!(!d.managed().get(SID).unwrap().auto_name);
+        write(&file, &[json!({ "type": "ai-title", "aiTitle": "別のタイトル" })]);
+        d.poll_tails().await;
+        settled(&d).await;
+        assert_eq!(name_of(&d), "セッション名の自動設定");
+        assert_eq!(submitted(&c), ["/rename セッション名の自動設定"]);
+    });
+}
+
+#[test]
+fn the_name_from_the_first_message_never_empties_a_box_someone_is_typing_in_and_gives_way_to_a_name_given_in_the_terminal()
+ {
+    rt().block_on(async {
+        let f = Fixture::new();
+        let mut t = Typing::new();
+        t.box_text = "端末で打っている途中".into();
+        let c = fake(t);
+        let d = typing(&f, c.clone(), "idle");
+        let file = started_without_name(&f, &d).await;
+        write(&file, &[first_message(), title()]);
+        d.poll_tails().await;
+        settled(&d).await;
+        d.l().settle_until.lock().unwrap().clear();
+        d.flush_input(SID).await.unwrap();
+        assert_eq!(c.0.lock().unwrap().box_text, "端末で打っている途中");
+        assert!(submitted(&c).is_empty());
+        assert!(d.managed().waiting(SID)[0].auto);
+        write(
+            &file,
+            &[json!({ "type": "custom-title", "customTitle": "端末で付けた名前" })],
+        );
+        d.poll_tails().await;
+        assert_eq!(name_of(&d), "端末で付けた名前");
+        assert_eq!(d.managed().pending(SID), 0);
+        assert!(!d.managed().get(SID).unwrap().auto_name);
+    });
+}
+
+#[test]
+fn a_session_renamed_from_gasho_before_its_first_message_keeps_that_name() {
+    rt().block_on(async {
+        let f = Fixture::new();
+        let c = fake(Typing::new());
+        let d = typing(&f, c.clone(), "idle");
+        let file = started_without_name(&f, &d).await;
+        assert!(d.rename(SID, "自分で付けた名前", "r1").await.ok);
+        write(&file, &[first_message(), title()]);
+        d.poll_tails().await;
+        settled(&d).await;
+        assert_eq!(name_of(&d), "自分で付けた名前");
+        assert_eq!(submitted(&c), ["/rename 自分で付けた名前"]);
+        assert_eq!(d.managed().pending(SID), 0);
+    });
+}
+
+#[test]
+fn after_a_restart_of_gasho_daemon_a_rename_lost_with_the_queue_is_sent_again_a_name_claude_code_recorded_ends_it() {
+    rt().block_on(async {
+        let f = Fixture::new();
+        let c = fake(Typing::new());
+        let d = typing(&f, c.clone(), "idle");
+        let file = started_without_name(&f, &d).await;
+        // Named in Gasho before the restart, but the /rename waiting was lost with it.
+        d.managed().get_mut(SID).unwrap().name = "セッション名の自動設定".into();
+        write(&file, &[first_message(), title()]);
+        d.poll_tails().await;
+        settled(&d).await;
+        assert_eq!(submitted(&c), ["/rename セッション名の自動設定"]);
+        // Restarted again once Claude Code had recorded it: the transcript is read anew, and nothing is sent.
+        write(
+            &file,
+            &[json!({ "type": "custom-title", "customTitle": "セッション名の自動設定" })],
+        );
+        let info = d.state.lock().unwrap().tracked.shift_remove(SID).unwrap();
+        d.forget_conversations().await;
+        d.state.lock().unwrap().tracked.insert(SID.into(), info);
+        d.follow(SID, ClaudeState::default()).await;
+        d.busy.title_sent.lock().unwrap().clear();
+        d.managed().get_mut(SID).unwrap().auto_name = true;
+        d.poll_tails().await;
+        settled(&d).await;
+        assert!(!d.managed().get(SID).unwrap().auto_name);
+        assert_eq!(d.managed().pending(SID), 0);
+        assert_eq!(submitted(&c), ["/rename セッション名の自動設定"]);
+    });
+}
+
+#[test]
+fn an_enter_taken_late_is_found_in_the_transcript_and_an_input_kept_over_a_restart_is_not_typed_twice() {
+    rt().block_on(async {
+        let f = Fixture::new();
+        let c = fake(Typing::new());
+        let d = typing(&f, c.clone(), "idle");
+        let file = started_without_name(&f, &d).await;
+        // An Enter came back unsure; Claude Code recorded the message since.
+        let since = crate::util::now_ms();
+        d.managed().enqueue(
+            SID,
+            QueuedInput {
+                id: Some("late".into()),
+                text: "遅れて届いた指示".into(),
+                entered: true,
+                entered_at: Some(Int(since)),
+                ..QueuedInput::default()
+            },
+        );
+        write(
+            &file,
+            &[json!({ "type": "user", "uuid": "u2", "timestamp": "2026-12-01T00:00:00.000Z", "message": { "role": "user", "content": "遅れて届いた指示" } })],
+        );
+        d.flush_input(SID).await.unwrap();
+        assert_eq!(d.managed().pending(SID), 0);
+        assert!(submitted(&c).is_empty());
+        // Kept over a restart with typing begun: the transcript has it as a whole message since then.
+        d.managed().enqueue(
+            SID,
+            QueuedInput {
+                text: "!git status".into(),
+                kept_at: Some(Int(1)),
+                typing_at: Some(Int(since - 1000)),
+                recheck: true,
+                ..QueuedInput::default()
+            },
+        );
+        write(
+            &file,
+            &[json!({ "type": "user", "uuid": "u3", "timestamp": "2099-01-01T00:00:01.000Z", "message": { "role": "user", "content": "<bash-input>git status</bash-input>" } })],
+        );
+        d.flush_input(SID).await.unwrap();
+        assert_eq!(d.managed().pending(SID), 0);
+        assert!(submitted(&c).is_empty());
+        // One that is not in the transcript is typed from the start.
+        d.managed().enqueue(
+            SID,
+            QueuedInput {
+                text: "まだ届いていない指示".into(),
+                kept_at: Some(Int(1)),
+                typing_at: Some(Int(since)),
+                recheck: true,
+                ..QueuedInput::default()
+            },
+        );
+        d.flush_input(SID).await.unwrap();
+        assert_eq!(submitted(&c), ["まだ届いていない指示"]);
+    });
+}
+
+// ---- Claude's question without a hook (question.test.ts) ----
+
+const QUESTION: &str = "daemon の版をどちらに使いますか？";
+
+fn question_input() -> serde_json::Map<String, Value> {
+    json!({
+        "questions": [{ "question": QUESTION, "header": "版の番号", "options": [{ "label": "PR #9 を 0.11.0 で出す (Recommended)" }, { "label": "PR #8 を先に待つ" }], "multiSelect": false }],
+    })
+    .as_object()
+    .unwrap()
+    .clone()
+}
+
+/// Claude Code 2.1.325 with Claude's question open (its dialog has the keys).
+struct Asking {
+    question: bool,
+    box_text: String,
+    keys: Vec<String>,
+    submitted: Vec<String>,
+    no_question_on_screen: bool,
+}
+
+impl Fake for Asking {
+    fn key(&mut self, key: &str) {
+        self.keys.push(key.into());
+        if self.question {
+            if key == "Esc" {
+                self.question = false;
+            }
+            return;
+        }
+        if key == "Enter" && !self.box_text.is_empty() {
+            self.submitted.push(std::mem::take(&mut self.box_text));
+        } else if key == "Ctrl u" {
+            let keep = self.box_text.rfind('\n').map_or(0, |i| i + 1);
+            self.box_text.truncate(keep);
+        }
+    }
+
+    fn paste(&mut self, text: &str) {
+        if !self.question {
+            self.box_text.push_str(text);
+        }
+    }
+
+    fn ansi(&mut self) -> String {
+        let mut lines = vec![
+            " ▐▛███▛█   Claude Code v2.1.325".to_string(),
+            "❯ 版の番号を決めて".into(),
+            "● どちらの版にしますか？".into(),
+        ];
+        if self.question {
+            lines.extend([
+                rule(),
+                " ☐ 版の番号".into(),
+                String::new(),
+                format!("│ {QUESTION}"),
+                String::new(),
+                "❯ 1. PR #9 を 0.11.0 で出す (Recommended)".into(),
+                "  2. PR #8 を先に待つ".into(),
+                "  3. Type something.".into(),
+                rule(),
+                if self.no_question_on_screen {
+                    "  4. No, and tell Claude what to do differently".into()
+                } else {
+                    "  4. Chat about this".into()
+                },
+                String::new(),
+                "Enter to select · ↑/↓ to navigate · Esc to cancel".into(),
+                String::new(),
+            ]);
+            return lines.join("\n");
+        }
+        lines.push("● User declined to answer questions".into());
+        lines.push(rule());
+        if self.box_text.is_empty() {
+            lines.push("❯ \x1b[2m前の指示をもう一度\x1b[22m".into());
+        } else {
+            for (i, l) in self.box_text.split('\n').enumerate() {
+                lines.push(if i == 0 { format!("❯ {l}") } else { format!("  {l}") });
+            }
+        }
+        lines.push(rule());
+        lines.push("  ⏵⏵ auto mode on (shift+tab to cycle)".into());
+        lines.push(String::new());
+        lines.join("\n")
+    }
+}
+
+fn asking(f: &Fixture) -> (Arc<Daemon>, Arc<Term<Asking>>) {
+    let c = Arc::new(Term(Mutex::new(Asking {
+        question: true,
+        box_text: String::new(),
+        keys: Vec::new(),
+        submitted: Vec::new(),
+        no_question_on_screen: false,
+    })));
+    let d = f.daemon(c.clone(), "waiting");
+    d.busy.asked.lock().unwrap().entry(SID.into()).or_default().question = Some(Question {
+        tool_use_id: "toolu_1".into(),
+        input: question_input(),
+        at: Some(5),
+    });
+    (d, c)
+}
+
+fn picked(p: &[i64]) -> Option<Vec<QuestionAnswer>> {
+    Some(vec![QuestionAnswer {
+        picked: p.iter().map(|k| Int(*k)).collect(),
+        text: None,
+    }])
+}
+
+async fn answer(
+    d: &Arc<Daemon>,
+    permission_id: &str,
+    decision: PermissionDecision,
+    answers: Option<Vec<QuestionAnswer>>,
+    message: Option<&str>,
+) -> gasho_protocol::CommandResult {
+    d.answer_permission(
+        "r1",
+        SID,
+        permission_id,
+        decision,
+        answers,
+        None,
+        message.map(String::from),
+    )
+    .await
+}
+
+fn info(d: &Arc<Daemon>) -> gasho_protocol::SessionInfo {
+    d.state.lock().unwrap().tracked.get(SID).unwrap().clone()
+}
+
+fn requests(d: &Arc<Daemon>) -> Option<Vec<gasho_protocol::PermissionRequestInfo>> {
+    let mut list = vec![info(d)];
+    d.with_permission_requests(&mut list);
+    list.remove(0).permission_requests
+}
+
+#[test]
+fn a_question_without_a_hook_is_shown_while_the_session_waits_only_for_a_session_started_from_gasho() {
+    rt().block_on(async {
+        let f = Fixture::new();
+        let (d, _c) = asking(&f);
+        let r = requests(&d).unwrap().remove(0);
+        assert_eq!(r.id, "question:toolu_1");
+        assert_eq!(r.answer_as_message, Some(true));
+        assert_eq!(r.questions.unwrap()[0].header.as_deref(), Some("版の番号"));
+        d.state.lock().unwrap().tracked.get_mut(SID).unwrap().status = SessionStatus::Idle;
+        assert_eq!(requests(&d), None);
+        d.state.lock().unwrap().tracked.get_mut(SID).unwrap().status = SessionStatus::Waiting;
+        d.managed().remove(SID);
+        assert_eq!(requests(&d), None);
+    });
+}
+
+#[test]
+fn answering_closes_the_dialog_with_esc_then_sends_the_answers_as_one_message_once_the_session_is_idle() {
+    rt().block_on(async {
+        let f = Fixture::new();
+        let (d, c) = asking(&f);
+        let r = answer(&d, "question:toolu_1", PermissionDecision::Allow, picked(&[0]), None).await;
+        assert!(r.ok);
+        assert_eq!(r.queued, Some(true));
+        assert_eq!(c.0.lock().unwrap().keys, ["Esc"]);
+        assert!(!c.0.lock().unwrap().question);
+        f.status("idle");
+        // It waits for Claude Code to settle after the Esc, as after a stop.
+        assert!(d.flush_input(SID).await.unwrap().is_none());
+        assert!(c.0.lock().unwrap().submitted.is_empty());
+        d.l().settle_until.lock().unwrap().remove(SID);
+        d.flush_input(SID).await.unwrap();
+        assert_eq!(
+            c.0.lock().unwrap().submitted,
+            [format!(
+                "さきほどの質問への答えです（Gasho から答えたため、質問の画面は閉じました）。\n- 「{QUESTION}」→ PR #9 を 0.11.0 で出す (Recommended)"
+            )]
+        );
+    });
+}
+
+#[test]
+fn declining_only_closes_the_dialog_a_wrong_answer_another_question_or_a_screen_without_it_presses_nothing() {
+    rt().block_on(async {
+        let f = Fixture::new();
+        let (d, c) = asking(&f);
+        let err = |r: gasho_protocol::CommandResult| r.error.unwrap_or_default();
+        assert!(
+            err(answer(
+                &d,
+                "question:toolu_1",
+                PermissionDecision::Allow,
+                Some(Vec::new()),
+                None
+            )
+            .await)
+            .contains("すべての質問に答えて")
+        );
+        assert!(
+            err(answer(&d, "question:toolu_0", PermissionDecision::Allow, picked(&[0]), None).await)
+                .contains("すでに答えられて")
+        );
+        // The status says waiting, but the dialog on the screen is not the question.
+        c.0.lock().unwrap().no_question_on_screen = true;
+        assert!(
+            err(answer(&d, "question:toolu_1", PermissionDecision::Allow, picked(&[1]), None).await)
+                .contains("質問の画面が見当たらない")
+        );
+        assert!(c.0.lock().unwrap().keys.is_empty());
+        c.0.lock().unwrap().no_question_on_screen = false;
+        let r = answer(&d, "question:toolu_1", PermissionDecision::Deny, None, None).await;
+        assert!(r.ok);
+        assert_eq!(r.queued, None);
+        assert_eq!(c.0.lock().unwrap().keys, ["Esc"]);
+        assert_eq!(d.managed().pending(SID), 0);
+    });
+}
+
+#[test]
+fn a_question_a_session_was_hibernated_with_is_answered_as_a_message_kept_for_when_it_is_back() {
+    rt().block_on(async {
+        let f = Fixture::new();
+        let (d, c) = asking(&f);
+        d.managed().get_mut(SID).unwrap().hibernated = Some(crate::managed::Hibernated::default());
+        assert!(requests(&d).is_some());
+        let r = answer(&d, "question:toolu_1", PermissionDecision::Allow, picked(&[1]), None).await;
+        assert_eq!(r.queued, Some(true));
+        assert!(c.0.lock().unwrap().keys.is_empty());
+        assert_eq!(
+            d.managed()
+                .get(SID)
+                .unwrap()
+                .hibernated
+                .as_ref()
+                .unwrap()
+                .answered_question
+                .as_deref(),
+            Some("toolu_1")
+        );
+        assert!(d.managed().waiting(SID)[0].text.contains("再開してから送っています"));
+        assert_eq!(requests(&d), None);
+        // Saved with the session, as TS writes it.
+        let saved: Value = serde_json::from_str(&std::fs::read_to_string(f.dir.join("managed.json")).unwrap()).unwrap();
+        assert_eq!(saved[0]["hibernated"]["answeredQuestion"], "toolu_1");
+        assert_eq!(saved[0]["hibernated"]["inputs"][0]["id"], "r1");
+    });
+}
+
+#[test]
+fn a_question_held_through_the_hook_is_shown_from_it_and_answered_with_the_answers_in_the_tools_input() {
+    rt().block_on(async {
+        let f = Fixture::new();
+        let (d, c) = asking(&f);
+        d.busy.asked.lock().unwrap().clear();
+        assert_eq!(requests(&d), None);
+        let payload = hook(
+            "PermissionRequest",
+            json!({ "tool_name": "AskUserQuestion", "tool_input": question_input() }),
+        );
+        // Twice: the person's own HTTP hook brings the same question as the session's.
+        let a = d.hold_hook(&payload).unwrap();
+        let b = d.hold_hook(&payload).unwrap();
+        let cards = requests(&d).unwrap();
+        assert_eq!(cards.len(), 1);
+        assert_eq!(
+            cards[0].questions.as_ref().unwrap()[0].header.as_deref(),
+            Some("版の番号")
+        );
+        let r = answer(&d, &cards[0].id, PermissionDecision::Allow, picked(&[1]), None).await;
+        assert!(r.ok, "{:?}", r.error);
+        for hold in [a, b] {
+            let body = hold.reply.await.unwrap().unwrap();
+            assert_eq!(
+                body["hookSpecificOutput"]["decision"]["updatedInput"]["answers"],
+                json!({ QUESTION: "PR #8 を先に待つ" })
+            );
+        }
+        assert_eq!(requests(&d), None);
+        assert!(c.0.lock().unwrap().keys.is_empty());
+        // A plugin's own Claude Code is no session of Gasho's: nothing is held for it.
+        let mut from_plugin = payload.clone();
+        from_plugin["cwd"] = json!(f.dir.join("plugin-data").join("x").to_string_lossy());
+        assert!(d.hold_hook(&from_plugin).is_none());
+    });
+}
+
+// ---- a permission dialog without a hook (permission-dialog.test.ts) ----
+
+/// Claude Code 2.1.326's permission dialog for a command, while Claude has made two at once.
+struct Dialog {
+    cursor: usize,
+    command: &'static str,
+    open: bool,
+    keys: Vec<String>,
+    answered: Option<&'static str>,
+    /// The command its dialog asks about once a key is pressed.
+    after_key: Option<&'static str>,
+    not_a_dialog: bool,
+}
+
+impl Fake for Dialog {
+    fn key(&mut self, key: &str) {
+        self.keys.push(key.into());
+        if !self.open {
+            return;
+        }
+        match key {
+            "Up" => self.cursor = self.cursor.saturating_sub(1),
+            "Down" => self.cursor = (self.cursor + 1).min(3),
+            "Enter" | "Esc" => {
+                self.answered = Some(if key == "Esc" {
+                    "no"
+                } else {
+                    ["yes", "always", "auto", "no"][self.cursor]
+                });
+                self.open = false;
+            }
+            _ => {}
+        }
+        if let Some(c) = self.after_key {
+            self.command = c;
+        }
+    }
+
+    fn ansi(&mut self) -> String {
+        if self.open {
+            let d = dialog(self.cursor, self.command);
+            return if self.not_a_dialog {
+                d.replace("1. Yes", "1. Opus")
+            } else {
+                d
+            };
+        }
+        [
+            " ▐▛███▛█   Claude Code v2.1.326".to_string(),
+            rule(),
+            "❯ ".into(),
+            rule(),
+            "  ⏵⏵ auto mode on".into(),
+            String::new(),
+        ]
+        .join("\n")
+    }
+}
+
+fn open_call(id: &str, command: &str) -> OpenCall {
+    OpenCall {
+        tool_use_id: id.into(),
+        name: "Bash".into(),
+        input: json!({ "command": command }).as_object().unwrap().clone(),
+        at: Some(5),
+        cwd: Some("/w".into()),
+    }
+}
+
+fn dialog_setup(f: &Fixture, cursor: usize) -> (Arc<Daemon>, Arc<Term<Dialog>>) {
+    let c = Arc::new(Term(Mutex::new(Dialog {
+        cursor,
+        command: FIRST,
+        open: true,
+        keys: Vec::new(),
+        answered: None,
+        after_key: None,
+        not_a_dialog: false,
+    })));
+    let d = f.daemon(c.clone(), "waiting");
+    d.state.lock().unwrap().tracked.get_mut(SID).unwrap().waiting_for = Some("permission prompt".into());
+    d.busy.asked.lock().unwrap().entry(SID.into()).or_default().open_calls =
+        Some(vec![open_call("toolu_3", FIRST), open_call("toolu_4", SECOND)]);
+    (d, c)
+}
+
+#[test]
+fn the_open_call_is_shown_while_the_session_waits_on_a_permission_prompt_only_for_a_session_started_from_gasho() {
+    rt().block_on(async {
+        let f = Fixture::new();
+        let (d, _c) = dialog_setup(&f, 0);
+        let r = requests(&d).unwrap().remove(0);
+        assert_eq!(r.id, "dialog:toolu_3");
+        assert_eq!(r.tool_name, "Bash");
+        assert_eq!(r.always, None);
+        // Once the screen has been read, the call its dialog is about.
+        d.note_dialog(SID, permission_dialog_text(&dialog(0, SECOND)));
+        assert_eq!(requests(&d).unwrap()[0].id, "dialog:toolu_4");
+        d.state.lock().unwrap().tracked.get_mut(SID).unwrap().waiting_for = Some("input needed".into());
+        assert_eq!(requests(&d), None);
+        d.state.lock().unwrap().tracked.get_mut(SID).unwrap().waiting_for = Some("permission prompt".into());
+        d.managed().remove(SID);
+        assert_eq!(requests(&d), None);
+    });
+}
+
+#[test]
+fn a_decision_this_version_does_not_know_allows_as_typescript_does() {
+    rt().block_on(async {
+        let f = Fixture::new();
+        let (d, c) = dialog_setup(&f, 1);
+        let r = answer(&d, "dialog:toolu_3", PermissionDecision::Unrecognized, None, None).await;
+        assert!(r.ok, "{:?}", r.error);
+        assert_eq!(c.0.lock().unwrap().keys, ["Up", "Enter"]);
+        assert_eq!(c.0.lock().unwrap().answered, Some("yes"));
+    });
+}
+
+#[test]
+fn allowing_puts_the_cursor_on_yes_and_presses_enter() {
+    rt().block_on(async {
+        let f = Fixture::new();
+        let (d, c) = dialog_setup(&f, 2);
+        let r = answer(&d, "dialog:toolu_3", PermissionDecision::Allow, None, None).await;
+        assert!(r.ok, "{:?}", r.error);
+        assert_eq!(r.queued, None);
+        assert_eq!(c.0.lock().unwrap().keys, ["Up", "Up", "Enter"]);
+        assert_eq!(c.0.lock().unwrap().answered, Some("yes"));
+    });
+}
+
+#[test]
+fn denying_presses_esc_and_sends_a_message_given_as_the_next_message_other_answers_press_nothing() {
+    rt().block_on(async {
+        let f = Fixture::new();
+        let (d, c) = dialog_setup(&f, 0);
+        let err = |r: gasho_protocol::CommandResult| r.error.unwrap_or_default();
+        assert!(
+            err(answer(&d, "dialog:toolu_3", PermissionDecision::Always, None, None).await)
+                .contains("今後も許可することはできません")
+        );
+        assert!(
+            err(answer(&d, "dialog:toolu_0", PermissionDecision::Allow, None, None).await).contains("すでに答えられて")
+        );
+        c.0.lock().unwrap().not_a_dialog = true;
+        assert!(
+            err(answer(&d, "dialog:toolu_3", PermissionDecision::Allow, None, None).await)
+                .contains("確認の画面が見当たらない")
+        );
+        c.0.lock().unwrap().not_a_dialog = false;
+        assert!(c.0.lock().unwrap().keys.is_empty());
+        let r = answer(
+            &d,
+            "dialog:toolu_3",
+            PermissionDecision::Deny,
+            None,
+            Some("先にテストを書いて"),
+        )
+        .await;
+        assert!(r.ok);
+        assert_eq!(r.queued, Some(true));
+        assert_eq!(c.0.lock().unwrap().keys, ["Esc"]);
+        assert_eq!(c.0.lock().unwrap().answered, Some("no"));
+        assert_eq!(d.managed().pending(SID), 1);
+    });
+}
+
+#[test]
+fn nothing_is_pressed_while_the_dialog_is_about_another_call_than_the_cards() {
+    rt().block_on(async {
+        let f = Fixture::new();
+        let (d, c) = dialog_setup(&f, 2);
+        // The card shows the second call (the screen was read while its dialog was open); the terminal asks about the
+        // first.
+        d.note_dialog(SID, permission_dialog_text(&dialog(0, SECOND)));
+        for decision in [PermissionDecision::Allow, PermissionDecision::Deny] {
+            let r = answer(&d, "dialog:toolu_4", decision, None, None).await;
+            assert!(r.error.unwrap().contains("確かめられない"));
+        }
+        assert!(c.0.lock().unwrap().keys.is_empty());
+        // While the cursor moves, the first is answered in the terminal and the second's dialog opens: Enter is not
+        // pressed.
+        d.note_dialog(SID, None);
+        c.0.lock().unwrap().after_key = Some(SECOND);
+        let r = answer(&d, "dialog:toolu_3", PermissionDecision::Allow, None, None).await;
+        assert!(r.error.unwrap().contains("確かめられない"));
+        assert_eq!(c.0.lock().unwrap().keys, ["Up", "Up"]);
+        assert_eq!(c.0.lock().unwrap().answered, None);
+    });
+}
+
+#[test]
+fn a_permission_request_held_through_the_hook_is_answered_with_claude_codes_decision_and_let_go_when_answered_elsewhere()
+ {
+    rt().block_on(async {
+        let f = Fixture::new();
+        let (d, _c) = dialog_setup(&f, 0);
+        let payload = hook(
+            "PermissionRequest",
+            json!({ "tool_name": "Bash", "tool_input": { "command": FIRST } }),
+        );
+        let hold = d.hold_hook(&payload).unwrap();
+        // The request held is shown instead of the one from the transcript.
+        let cards = requests(&d).unwrap();
+        assert_eq!(cards.len(), 1);
+        assert!(!cards[0].id.starts_with("dialog:"));
+        let r = answer(&d, &cards[0].id, PermissionDecision::Allow, None, None).await;
+        assert!(r.ok);
+        assert_eq!(
+            hold.reply.await.unwrap(),
+            Some(json!({ "hookSpecificOutput": { "hookEventName": "PermissionRequest", "decision": { "behavior": "allow" } } }))
+        );
+        // Answered in the terminal: the call's PostToolUse lets go of it with no decision.
+        let hold = d.hold_hook(&payload).unwrap();
+        d.hook_seen(&hook(
+            "PostToolUse",
+            json!({ "tool_name": "Bash", "tool_input": { "command": FIRST } }),
+        ));
+        assert_eq!(hold.reply.await.unwrap(), None);
+        // Claude Code gave up on it (the connection closed): it is dropped.
+        let hold = d.hold_hook(&payload).unwrap();
+        assert!(d.busy.permissions.lock().unwrap().of(SID).is_some());
+        (hold.dropped.unwrap())();
+        assert!(d.busy.permissions.lock().unwrap().of(SID).is_none());
+        // The session's state: a request seen waiting and then not is let go of.
+        let hold = d.hold_hook(&payload).unwrap();
+        d.saw_status(SID, SessionStatus::Waiting);
+        assert!(d.saw_status(SID, SessionStatus::Busy));
+        assert_eq!(hold.reply.await.unwrap(), None);
+    });
+}
+
+// ---- stopping work in the background (background.test.ts) ----
+
+#[derive(Clone)]
+struct FakeTask {
+    id: &'static str,
+    kind: BackgroundTaskKind,
+    label: &'static str,
+    running: bool,
+}
+
+fn shell(id: &'static str, label: &'static str) -> FakeTask {
+    FakeTask {
+        id,
+        kind: BackgroundTaskKind::Shell,
+        label,
+        running: true,
+    }
+}
+
+fn agent(id: &'static str, label: &'static str) -> FakeTask {
+    FakeTask {
+        id,
+        kind: BackgroundTaskKind::Agent,
+        label,
+        running: true,
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Mode {
+    Prompt,
+    List,
+    Details,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Focus {
+    Box,
+    Item,
+    Agents,
+}
+
+/// Claude Code's prompt box, its footer and its list of background tasks, as far as the daemon drives them: as
+/// 2.1.325 draws the list, or as 2.1.331 does.
+struct Background {
+    v331: bool,
+    tasks: Vec<FakeTask>,
+    /// Claude's turn runs (the footer then says "esc to interrupt").
+    turn: bool,
+    box_text: String,
+    mode: Mode,
+    focus: Focus,
+    cursor: usize,
+    /// Once x has stopped a task in the list, the next x goes to that task (and does nothing) until the cursor moves.
+    stale: bool,
+    details_of: usize,
+    /// What would have done harm: keys that reached the prompt box when they were not meant for it.
+    harm: Vec<String>,
+    submitted: Vec<String>,
+    stopped: Vec<&'static str>,
+}
+
+impl Background {
+    fn new(tasks: Vec<FakeTask>) -> Background {
+        Background {
+            v331: false,
+            tasks,
+            turn: false,
+            box_text: String::new(),
+            mode: Mode::Prompt,
+            focus: Focus::Box,
+            cursor: 0,
+            stale: false,
+            details_of: 0,
+            harm: Vec::new(),
+            submitted: Vec::new(),
+            stopped: Vec::new(),
+        }
+    }
+
+    fn active(&self) -> Vec<FakeTask> {
+        self.tasks.iter().filter(|t| t.running).cloned().collect()
+    }
+
+    /// The tasks that run in the list's order: the shells, then the agents.
+    fn order(&self) -> Vec<FakeTask> {
+        let a = self.active();
+        let mut o: Vec<FakeTask> = a
+            .iter()
+            .filter(|t| t.kind == BackgroundTaskKind::Shell)
+            .cloned()
+            .collect();
+        o.extend(a.iter().filter(|t| t.kind == BackgroundTaskKind::Agent).cloned());
+        o
+    }
+
+    fn stop(&mut self, id: &'static str, close: bool) {
+        if let Some(t) = self.tasks.iter_mut().find(|t| t.id == id) {
+            t.running = false;
+        }
+        self.stopped.push(id);
+        if close {
+            self.mode = Mode::Prompt;
+        }
+        self.cursor = self.cursor.min(self.order().len());
+    }
+
+    fn open_tasks(&mut self) {
+        self.focus = Focus::Box;
+        self.stale = false;
+        self.mode = if self.active().len() == 1 {
+            Mode::Details
+        } else {
+            Mode::List
+        };
+        self.cursor = 0;
+        self.details_of = 0;
+    }
+
+    fn prompt_key(&mut self, k: &str) {
+        let shells = self
+            .active()
+            .iter()
+            .filter(|t| t.kind == BackgroundTaskKind::Shell)
+            .count();
+        let agents = self
+            .active()
+            .iter()
+            .filter(|t| t.kind == BackgroundTaskKind::Agent)
+            .count();
+        match k {
+            "Enter" => {
+                if self.focus == Focus::Item {
+                    return self.open_tasks();
+                }
+                if self.focus == Focus::Agents {
+                    return self.harm.push("Enter on the row of subagents".into());
+                }
+                if self.box_text == "/tasks" {
+                    self.box_text.clear();
+                    if self.turn {
+                        return self.harm.push("/tasks while the turn runs".into());
+                    }
+                    return self.open_tasks();
+                }
+                if self.box_text.is_empty() {
+                    self.harm.push("Enter on the prompt box".into());
+                } else {
+                    self.submitted.push(std::mem::take(&mut self.box_text));
+                }
+            }
+            "Down" => {
+                if !self.box_text.is_empty() {
+                    return;
+                }
+                if shells > 0 {
+                    self.focus = Focus::Item;
+                } else if agents > 0 {
+                    self.focus = Focus::Agents;
+                }
+            }
+            "Up" => {
+                if self.focus != Focus::Box {
+                    self.focus = Focus::Box;
+                } else {
+                    self.harm.push("↑ on the prompt box".into());
+                }
+            }
+            "Esc" => self.harm.push("Esc on the prompt box".into()),
+            "Ctrl u" | "Backspace" => self.box_text.clear(),
+            k => self.harm.push(format!("{k} typed into the prompt box")),
+        }
+    }
+
+    fn head(&self) -> Vec<String> {
+        vec![
+            "● launched".into(),
+            if self.turn {
+                "✻ Working… (5s · ↓ 1.2k tokens)".into()
+            } else if self.active().iter().any(|t| t.kind == BackgroundTaskKind::Agent) {
+                "✻ Waiting for 1 background agent to finish".into()
+            } else {
+                "✻ Baked for 2s · done 4:11 PM".into()
+            },
+        ]
+    }
+
+    fn list(&self) -> Vec<String> {
+        let order = self.order();
+        let shells: Vec<&FakeTask> = order.iter().filter(|t| t.kind == BackgroundTaskKind::Shell).collect();
+        let agents: Vec<&FakeTask> = order.iter().filter(|t| t.kind == BackgroundTaskKind::Agent).collect();
+        let plural = |n: usize| if n > 1 { "s" } else { "" };
+        let mut groups = Vec::new();
+        if !shells.is_empty() {
+            groups.push(("Shells", shells.clone()));
+        }
+        if !agents.is_empty() {
+            groups.push((
+                if self.v331 { "Background agents" } else { "Local agents" },
+                agents.clone(),
+            ));
+        }
+        let at = |t: &FakeTask| order.iter().position(|x| x.id == t.id).unwrap();
+        let mark = |t: &FakeTask| if at(t) == self.cursor { "❯" } else { " " };
+        if !self.v331 {
+            let mut summary = Vec::new();
+            if !shells.is_empty() {
+                summary.push(format!("{} active shell{}", shells.len(), plural(shells.len())));
+            }
+            if !agents.is_empty() {
+                summary.push(format!("{} active agent{}", agents.len(), plural(agents.len())));
+            }
+            let summary = if order.is_empty() {
+                "No tasks currently running".to_string()
+            } else {
+                summary.join(" · ")
+            };
+            let mut lines = vec!["  Background".to_string(), format!("  {summary}")];
+            for (name, list) in &groups {
+                if groups.len() > 1 {
+                    lines.push(format!("    {name} ({})", list.len()));
+                }
+                for t in list {
+                    lines.push(format!("  {} ● {:<16}   running", mark(t), t.label));
+                }
+            }
+            lines.push(format!(
+                "  {}   Earlier in this session (0)",
+                if self.cursor == order.len() { "❯" } else { " " }
+            ));
+            lines.push("  ↑/↓ to select · Enter to view · x to stop ·".into());
+            lines.push("  Esc to close".into());
+            let mut out = vec![rule()];
+            out.extend(lines);
+            return out;
+        }
+        let ended: Vec<&FakeTask> = self.tasks.iter().filter(|t| !t.running).collect();
+        let mut summary = Vec::new();
+        if !shells.is_empty() {
+            summary.push(format!("{} shell{}", shells.len(), plural(shells.len())));
+        }
+        if !agents.is_empty() {
+            summary.push(format!("{} background agent{}", agents.len(), plural(agents.len())));
+        }
+        let summary = summary.join(" · ");
+        let mut lines = vec![
+            "▔".repeat(50),
+            "  Background".to_string(),
+            if summary.is_empty() {
+                String::new()
+            } else {
+                format!("  {summary}")
+            },
+            String::new(),
+        ];
+        if summary.is_empty() && ended.is_empty() {
+            lines.extend(["  No tasks currently running".to_string(), String::new()]);
+        }
+        for (name, list) in &groups {
+            if groups.len() > 1 || !ended.is_empty() {
+                lines.push(format!("    {name}"));
+            }
+            for t in list {
+                lines.push(format!("  {} ● {}   running", mark(t), t.label));
+            }
+            lines.push(String::new());
+        }
+        if !ended.is_empty() {
+            lines.push("    Completed".into());
+            for t in &ended {
+                let state = if t.kind == BackgroundTaskKind::Agent {
+                    "done"
+                } else {
+                    "killed"
+                };
+                lines.push(format!("    ✔ {}   {state}", t.label));
+            }
+            lines.push(String::new());
+        }
+        let away = self.cursor == order.len();
+        lines.push(format!(
+            "  {}   Earlier in this session (0)",
+            if away { "❯" } else { " " }
+        ));
+        lines.push(String::new());
+        lines.push(if away {
+            if order.is_empty() {
+                "  Esc to close".into()
+            } else {
+                "  ↑/↓ to navigate · Esc to close".into()
+            }
+        } else {
+            "  x to stop · Enter to view · Esc to close".into()
+        });
+        lines
+    }
+
+    fn prompt(&self) -> Vec<String> {
+        let shells = self
+            .active()
+            .iter()
+            .filter(|t| t.kind == BackgroundTaskKind::Shell)
+            .count();
+        let agents: Vec<FakeTask> = self
+            .active()
+            .into_iter()
+            .filter(|t| t.kind == BackgroundTaskKind::Agent)
+            .collect();
+        let item = if shells > 0 {
+            format!("{shells} shell{}", if shells > 1 { "s" } else { "" })
+        } else {
+            String::new()
+        };
+        let mut footer = vec!["  ⏵⏵ auto mode on".to_string()];
+        if !item.is_empty() {
+            footer.push(if self.focus == Focus::Item {
+                format!("\x1b[7m{item}\x1b[27m")
+            } else {
+                item
+            });
+        }
+        footer.push(
+            if self.turn {
+                "esc to interrupt"
+            } else if self.focus == Focus::Item {
+                "Enter to view tasks"
+            } else {
+                "↓ to manage"
+            }
+            .into(),
+        );
+        let mut lines = vec![
+            rule(),
+            if self.box_text.is_empty() {
+                "❯ \x1b[2mstop the polling loop\x1b[22m".to_string()
+            } else {
+                format!("❯ {}", self.box_text)
+            },
+            rule(),
+            footer.join(" · "),
+        ];
+        if !agents.is_empty() {
+            lines.push(
+                if self.focus == Focus::Agents {
+                    "❯ ● main"
+                } else {
+                    "  ● main"
+                }
+                .into(),
+            );
+            for a in &agents {
+                lines.push(format!("  ◯ general-purpose  {}… 7s", &a.label[..6]));
+            }
+        }
+        lines
+    }
+}
+
+impl Fake for Background {
+    fn key(&mut self, k: &str) {
+        match self.mode {
+            Mode::Prompt => self.prompt_key(k),
+            Mode::Details => {
+                let t = self.active().get(self.details_of).cloned();
+                match k {
+                    "Left" => {
+                        self.mode = Mode::List;
+                        self.cursor = self.details_of;
+                    }
+                    "x" => {
+                        if let Some(t) = t {
+                            self.stop(t.id, true);
+                        }
+                    }
+                    "Esc" | "Enter" | " " => self.mode = Mode::Prompt,
+                    _ => {}
+                }
+            }
+            Mode::List => {
+                let order = self.order();
+                let rows = order.len() + 1;
+                if k == "Up" || k == "Down" {
+                    self.stale = false;
+                }
+                match k {
+                    "Up" => self.cursor = self.cursor.saturating_sub(1),
+                    "Down" => self.cursor = (self.cursor + 1).min(rows - 1),
+                    "Esc" => self.mode = Mode::Prompt,
+                    "x" => {
+                        if let Some(t) = order.get(self.cursor)
+                            && !self.stale
+                        {
+                            self.stop(t.id, false);
+                            self.stale = true;
+                        }
+                    }
+                    "Enter" if self.cursor < order.len() => {
+                        self.mode = Mode::Details;
+                        self.details_of = self.cursor;
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    fn paste(&mut self, text: &str) {
+        if self.mode != Mode::Prompt {
+            return self.harm.push(format!("paste into the list: {text}"));
+        }
+        self.box_text.push_str(text);
+    }
+
+    fn ansi(&mut self) -> String {
+        let mut lines = self.head();
+        match self.mode {
+            Mode::Details => {
+                let label = self.active().get(self.details_of).map_or("", |t| t.label);
+                lines.extend([
+                    rule(),
+                    "  Shell details".into(),
+                    "  Status:   running".into(),
+                    format!("  Command:  {label}"),
+                    "  ← to go back · Esc/Enter/Space to close · x to".into(),
+                    "  stop".into(),
+                ]);
+            }
+            Mode::List => lines.extend(self.list()),
+            Mode::Prompt => lines.extend(self.prompt()),
+        }
+        lines.join("\n")
+    }
+}
+
+fn background(f: &Fixture, b: Background, status: &str) -> (Arc<Daemon>, Arc<Term<Background>>) {
+    let tasks: Vec<BackgroundTask> = b
+        .tasks
+        .iter()
+        .map(|t| BackgroundTask {
+            id: t.id.into(),
+            kind: t.kind,
+            title: if t.kind == BackgroundTaskKind::Agent {
+                t.label.into()
+            } else {
+                format!("run {}", t.id)
+            },
+            command: (t.kind == BackgroundTaskKind::Shell).then(|| t.label.into()),
+            started_at: Some(Int(2)),
+        })
+        .collect();
+    let c = Arc::new(Term(Mutex::new(b)));
+    let d = f.daemon(c.clone(), status);
+    d.state.lock().unwrap().tracked.get_mut(SID).unwrap().background = Some(tasks);
+    (d, c)
+}
+
+fn ok(r: &gasho_protocol::CommandResult) -> bool {
+    r.ok && r.error.is_none() && r.warning.is_none()
+}
+
+#[test]
+fn stopping_one_shell_tasks_once_claudes_turn_has_ended_the_cursor_on_its_row_x_then_esc_closes_the_list() {
+    rt().block_on(async {
+        let f = Fixture::new();
+        let b = Background::new(vec![
+            shell("b1", "npm run dev"),
+            shell("b2", "until gh run list --workflow release.yml; do sleep 60; done"),
+        ]);
+        let (d, c) = background(&f, b, "idle");
+        let r = d.stop_tasks(SID, Some("b2"), None).await;
+        assert!(ok(&r), "{r:?}");
+        let s = c.0.lock().unwrap();
+        assert_eq!(s.stopped, ["b2"]);
+        assert!(s.mode == Mode::Prompt);
+        assert!(s.harm.is_empty(), "{:?}", s.harm);
+        assert!(s.submitted.is_empty());
+    });
+}
+
+#[test]
+fn stopping_all_of_it_a_shell_and_a_subagent() {
+    rt().block_on(async {
+        let f = Fixture::new();
+        let b = Background::new(vec![shell("b1", "sleep 900"), agent("a1", "copyright reader")]);
+        let (d, c) = background(&f, b, "busy");
+        let r = d.stop_tasks(SID, None, None).await;
+        assert!(ok(&r), "{r:?}");
+        let s = c.0.lock().unwrap();
+        let mut stopped = s.stopped.clone();
+        stopped.sort();
+        assert_eq!(stopped, ["a1", "b1"]);
+        assert!(s.mode == Mode::Prompt);
+        assert!(s.harm.is_empty(), "{:?}", s.harm);
+    });
+}
+
+#[test]
+fn one_task_alone_opens_in_its_own_view_x_there_stops_it_and_closes_it() {
+    rt().block_on(async {
+        let f = Fixture::new();
+        let (d, c) = background(&f, Background::new(vec![shell("b1", "sleep 900")]), "idle");
+        assert!(ok(&d.stop_tasks(SID, Some("b1"), None).await));
+        let s = c.0.lock().unwrap();
+        assert_eq!(s.stopped, ["b1"]);
+        assert!(s.mode == Mode::Prompt);
+        assert!(s.harm.is_empty(), "{:?}", s.harm);
+    });
+}
+
+#[test]
+fn while_claudes_turn_runs_down_and_enter_only_once_the_item_for_the_tasks_has_the_keys() {
+    rt().block_on(async {
+        let f = Fixture::new();
+        let mut b = Background::new(vec![shell("b1", "sleep 900"), shell("b2", "npm run dev")]);
+        b.turn = true;
+        let (d, c) = background(&f, b, "busy");
+        assert!(ok(&d.stop_tasks(SID, Some("b1"), None).await));
+        let s = c.0.lock().unwrap();
+        assert_eq!(s.stopped, ["b1"]);
+        assert!(s.harm.is_empty(), "{:?}", s.harm);
+    });
+}
+
+#[test]
+fn while_claudes_turn_runs_with_only_subagents_down_goes_to_their_row_up_gives_the_keys_back_and_nothing_is_pressed() {
+    rt().block_on(async {
+        let f = Fixture::new();
+        let mut b = Background::new(vec![agent("a1", "copyright reader")]);
+        b.turn = true;
+        let (d, c) = background(&f, b, "busy");
+        let r = d.stop_tasks(SID, Some("a1"), None).await;
+        assert!(!r.ok);
+        assert!(r.error.unwrap().contains("作業中"));
+        let s = c.0.lock().unwrap();
+        assert!(s.focus == Focus::Box);
+        assert!(s.stopped.is_empty());
+        assert!(s.harm.is_empty(), "{:?}", s.harm);
+    });
+}
+
+#[test]
+fn text_in_the_prompt_box_is_left_alone_nothing_is_stopped() {
+    rt().block_on(async {
+        let f = Fixture::new();
+        let mut b = Background::new(vec![shell("b1", "sleep 900")]);
+        b.box_text = "書きかけ".into();
+        let (d, c) = background(&f, b, "idle");
+        assert!(!d.stop_tasks(SID, Some("b1"), None).await.ok);
+        let s = c.0.lock().unwrap();
+        assert_eq!(s.box_text, "書きかけ");
+        assert!(s.stopped.is_empty());
+        assert!(s.harm.is_empty(), "{:?}", s.harm);
+    });
+}
+
+#[test]
+fn a_task_the_list_does_not_show_is_not_stopped_in_its_place() {
+    rt().block_on(async {
+        let f = Fixture::new();
+        let b = Background::new(vec![shell("b1", "npm run dev"), shell("b2", "sleep 900")]);
+        let (d, c) = background(&f, b, "idle");
+        d.state
+            .lock()
+            .unwrap()
+            .tracked
+            .get_mut(SID)
+            .unwrap()
+            .background
+            .as_mut()
+            .unwrap()
+            .push(BackgroundTask {
+                id: "b3".into(),
+                kind: BackgroundTaskKind::Shell,
+                title: "gone".into(),
+                command: Some("pnpm exec wrangler tail".into()),
+                started_at: Some(Int(2)),
+            });
+        assert!(!d.stop_tasks(SID, Some("b3"), None).await.ok);
+        let s = c.0.lock().unwrap();
+        assert!(s.stopped.is_empty());
+        assert!(s.mode == Mode::Prompt);
+        assert!(s.harm.is_empty(), "{:?}", s.harm);
+    });
+}
+
+#[test]
+fn stopping_claude_one_esc_and_a_second_stop_right_after_sends_none() {
+    rt().block_on(async {
+        let f = Fixture::new();
+        let mut b = Background::new(Vec::new());
+        b.turn = true;
+        let (d, c) = background(&f, b, "busy");
+        assert!(ok(&d.interrupt(SID).await));
+        assert!(ok(&d.interrupt(SID).await));
+        sleep(50).await;
+        assert!(ok(&d.interrupt(SID).await));
+        // The one Esc reached the prompt box, as it is meant to (the fake counts any Esc there).
+        assert_eq!(c.0.lock().unwrap().harm, ["Esc on the prompt box"]);
+    });
+}
+
+#[test]
+fn stopping_claude_while_it_only_waits_for_its_subagents_stops_them_not_the_shells_and_presses_no_esc_on_the_box() {
+    rt().block_on(async {
+        for v331 in [false, true] {
+            let f = Fixture::new();
+            let mut b = Background::new(vec![shell("b1", "npm run dev"), agent("a1", "copyright reader")]);
+            b.v331 = v331;
+            let (d, c) = background(&f, b, "busy");
+            assert!(ok(&d.interrupt(SID).await));
+            let s = c.0.lock().unwrap();
+            assert_eq!(s.stopped, ["a1"]);
+            assert!(s.tasks[0].running);
+            assert!(s.mode == Mode::Prompt);
+            assert!(s.harm.is_empty(), "{:?}", s.harm);
+        }
+    });
+}
+
+#[test]
+fn stopping_claude_when_its_turn_has_ended_and_only_shells_run_no_esc_and_the_shells_are_pointed_to() {
+    rt().block_on(async {
+        let f = Fixture::new();
+        let (d, c) = background(&f, Background::new(vec![shell("b1", "npm run dev")]), "idle");
+        let r = d.interrupt(SID).await;
+        assert!(!r.ok);
+        assert!(r.error.unwrap().contains("バックグラウンド"));
+        let s = c.0.lock().unwrap();
+        assert!(s.harm.is_empty());
+        assert!(s.stopped.is_empty());
+    });
+}
+
+#[test]
+fn claude_code_2_1_331_stopping_one_of_two_shells_and_one_alone_from_its_own_view() {
+    rt().block_on(async {
+        let f = Fixture::new();
+        let mut b = Background::new(vec![shell("b1", "npm run dev"), shell("b2", "sleep 900")]);
+        b.v331 = true;
+        let (d, c) = background(&f, b, "idle");
+        assert!(ok(&d.stop_tasks(SID, Some("b2"), None).await));
+        {
+            let s = c.0.lock().unwrap();
+            assert_eq!(s.stopped, ["b2"]);
+            assert!(s.mode == Mode::Prompt);
+            assert!(s.harm.is_empty(), "{:?}", s.harm);
+        }
+
+        let f = Fixture::new();
+        let mut b = Background::new(vec![shell("b1", "sleep 900")]);
+        b.v331 = true;
+        let (d, c) = background(&f, b, "idle");
+        {
+            // As by hand: the view of the only task, then ← back to the list.
+            let mut s = c.0.lock().unwrap();
+            s.mode = Mode::Details;
+            s.key("Left");
+            assert!(s.mode == Mode::List);
+        }
+        assert!(ok(&d.stop_tasks(SID, Some("b1"), None).await));
+        let s = c.0.lock().unwrap();
+        assert_eq!(s.stopped, ["b1"]);
+        assert!(s.mode == Mode::Prompt);
+        assert!(s.harm.is_empty(), "{:?}", s.harm);
+    });
+}
+
+#[test]
+fn a_message_waiting_while_the_list_of_background_tasks_is_left_open_closes_it_first_even_while_the_session_is_busy() {
+    rt().block_on(async {
+        for status in ["idle", "busy"] {
+            let f = Fixture::new();
+            let mut b = Background::new(vec![FakeTask {
+                running: false,
+                ..agent("a1", "slow helper")
+            }]);
+            b.v331 = true;
+            b.mode = Mode::List;
+            let (d, c) = background(&f, b, status);
+            let r = d.input("r", SID, "次へ進んで", Switches::default(), Vec::new()).await;
+            assert!(r.ok);
+            let _ = d.flush_input(SID).await;
+            {
+                let s = c.0.lock().unwrap();
+                assert!(s.mode == Mode::Prompt, "{status}");
+                assert!(s.harm.is_empty(), "{status} {:?}", s.harm);
+            }
+            // Claude Code goes on with the notice it held back, and the message is typed once the session is idle.
+            f.status("idle");
+            d.l().settle_until.lock().unwrap().remove(SID);
+            d.flush_input(SID).await.unwrap();
+            assert_eq!(c.0.lock().unwrap().submitted, ["次へ進んで"], "{status}");
+        }
+    });
+}

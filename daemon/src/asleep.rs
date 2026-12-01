@@ -18,16 +18,17 @@ use indexmap::IndexMap;
 use tokio::time::Instant;
 
 use crate::daemon::Daemon;
+use crate::daemon::busy::SwitchError;
+use crate::dialogs::title_name;
 use crate::folders::{CLONE_TIMEOUT, clone_repo, create_folder};
 use crate::hibernate::{HibernateFacts, ResumeState, may_hibernate, resume_args, resume_model};
 use crate::history::{HISTORY_LIMIT, conversation_facts, past_conversations};
-use crate::launch::{ClaudeStart, MCP_DECLINED, NO_TERMINAL, TypeResult, error, result};
+use crate::launch::{ClaudeStart, InputOutcome, MCP_DECLINED, NO_TERMINAL, TypeResult, error, result};
 use crate::log;
 use crate::managed::{
     Hibernated, ManagedSession, QueuedInput, fork_name, is_alive, rename_command, session_name, terminal_name,
-    title_name,
 };
-use crate::screen::{permission_mode_shown, prompt_rule_ultracode, resume_question_open, typed_in_box};
+use crate::screen::{permission_mode_shown, resume_question_open, typed_in_box};
 use crate::sessions::{AgentRow, list_agents};
 use crate::terminal::HostHello;
 use crate::transcript::{ClaudeState, find_transcript};
@@ -492,26 +493,32 @@ impl Daemon {
                 .and_then(|v| v.as_str().map(String::from))
                 .unwrap_or_default();
             let now = Instant::now();
+            let pending_inputs = self.managed().pending(id);
+            let permission_requests = {
+                let mut one = [info.clone()];
+                self.with_permission_requests(&mut one);
+                one[0].permission_requests.as_ref().map_or(0, Vec::len)
+            };
+            let operating = self.launched.flushing.lock().unwrap().contains(&terminal)
+                || self
+                    .launched
+                    .settle_until
+                    .lock()
+                    .unwrap()
+                    .get(id)
+                    .is_some_and(|u| *u > now)
+                || self.asleep().late_picker.lock().unwrap().contains_key(id);
             HibernateFacts {
                 zellij,
                 resumable: can_launch && c.has_transcript,
                 status,
                 claude_status: c.claude_status.clone(),
                 background: info.background.as_ref().map_or(0, Vec::len),
-                pending_inputs: self.managed().pending(id),
-                // Permission requests and questions waiting for an answer come with #15.
-                permission_requests: 0,
+                pending_inputs,
+                permission_requests,
                 question: c.question,
                 // settle_until keeps its time until the next input: only a time still to come means anything.
-                operating: self.launched.flushing.lock().unwrap().contains(&terminal)
-                    || self
-                        .launched
-                        .settle_until
-                        .lock()
-                        .unwrap()
-                        .get(id)
-                        .is_some_and(|u| *u > now)
-                    || self.asleep().late_picker.lock().unwrap().contains_key(id),
+                operating,
                 scheduled: scheduled_at > 0 && scheduled_at >= info.started_at.map_or(0, |s| s.0),
                 typed,
                 attached,
@@ -818,10 +825,16 @@ impl Daemon {
                 .await;
         }
         if h.ultracode == Some(true) {
-            match self.set_ultracode(&terminal, true).await {
-                Ok(None) => {}
-                Ok(Some(w)) => log!("{}: {w}", m.name),
-                Err(e) => log!("{}: could not turn ultracode on again {e}", m.name),
+            let mut out = InputOutcome::default();
+            if let Err(e) = self.set_ultracode(&terminal, true, &mut out).await {
+                let why = match e {
+                    SwitchError::EnterNotTaken(c) => format!("Claude Code did not take the Enter of {c} yet"),
+                    SwitchError::Failed(e) => e,
+                };
+                log!("{}: could not turn ultracode on again {why}", m.name);
+            }
+            for w in out.warnings {
+                log!("{}: {w}", m.name);
             }
         }
         {
@@ -907,38 +920,6 @@ impl Daemon {
         self.close_with(terminal, "Esc", |s| !resume_question_open(s)).await
     }
 
-    /// Turns ultracode on or off for this session only (`/effort ultracode on|off`; the effort level stays). Returns
-    /// the warning when it could not; fails when Claude Code did not take the command's Enter (it may still), or the
-    /// terminal could not be used.
-    pub(crate) async fn set_ultracode(&self, terminal: &str, on: bool) -> Result<Option<String>, String> {
-        let failed = format!("Ultracode を{}にできませんでした。", if on { "オン" } else { "オフ" });
-        let command = format!("/effort ultracode {}", if on { "on" } else { "off" });
-        match self.type_input(terminal, &command, false, false, None).await? {
-            TypeResult::Unsure => return Err("Claude Code did not take the Enter of /effort ultracode yet".into()),
-            TypeResult::NotTyped => return Ok(Some(failed)),
-            TypeResult::Sent => {}
-        }
-        // The mark in the rule above the prompt box must show the new state twice in a row: a frame being redrawn can
-        // lack the rule's label for a moment.
-        let seen = std::sync::atomic::AtomicUsize::new(0);
-        let done = self
-            .wait_screen(
-                terminal,
-                |s| {
-                    if prompt_rule_ultracode(&s.plain) == Some(on) {
-                        seen.fetch_add(1, Ordering::SeqCst);
-                    } else {
-                        seen.store(0, Ordering::SeqCst);
-                    }
-                    seen.load(Ordering::SeqCst) >= 2
-                },
-                Duration::from_secs(3),
-                Duration::from_millis(200),
-            )
-            .await;
-        Ok(done.is_none().then_some(failed))
-    }
-
     // ---- forks and conversations opened again ----
 
     /// Forks a session started from Gasho: `claude --remote-control=<name> --resume <id> --fork-session` in its
@@ -953,6 +934,9 @@ impl Daemon {
         name: Option<&str>,
         chrome: Option<bool>,
     ) -> CommandResult {
+        if self.codex.has(session_id) {
+            return error(crate::daemon::codex::CODEX_NO_FORK);
+        }
         let Some(source) = self.managed().get(session_id).cloned() else {
             return error(
                 "このセッションはフォークできません。フォークできるのは、Gasho が起動したセッションだけです。",

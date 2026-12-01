@@ -7,6 +7,7 @@ use std::time::Duration;
 use gasho_protocol::{Int, ModelOption, SessionModel, SessionStatus};
 
 use crate::daemon::Daemon;
+use crate::dialogs::picker_matches;
 use crate::launch::TypeResult;
 use crate::log;
 use crate::machine::Models;
@@ -23,21 +24,6 @@ const PROBE_MIN_AGE_MS: i64 = 30_000;
 const LATE_PICKER_WATCH_MS: i64 = 5 * 60_000;
 /// How long to watch for a /model picker that Claude Code may still open (see close_late_picker).
 const LATE_PICKER_WAIT: Duration = Duration::from_secs(10);
-
-/// Which picker line stands for a model ("Default (recommended)", "Opus 5.5", …).
-pub fn picker_matches(label: &str, model: SessionModel) -> bool {
-    let word = match model {
-        SessionModel::Default => "Default",
-        SessionModel::Opus => "opus",
-        SessionModel::Fable => "fable",
-        SessionModel::Sonnet => "sonnet",
-        SessionModel::Haiku => "haiku",
-        SessionModel::Unrecognized => return false,
-    };
-    regex::Regex::new(&format!(r"(?i)^{word}\b"))
-        .expect("a pattern")
-        .is_match(label)
-}
 
 /// The models of the /model picker by Claude Code's names: "Opus 5.5", and for "default" the model it stands for
 /// ("Sonnet 5.5"), read from the start of its description.
@@ -69,6 +55,43 @@ pub fn picker_catalog(options: &[PickerOption]) -> Vec<ModelOption> {
         });
     }
     out
+}
+
+/// The name of a model for messages: the picker's name with its version when known ("Opus 5.5"; modelName in
+/// daemon.ts).
+pub fn model_name(models: Option<&Models>, model: SessionModel) -> String {
+    let kind = match model {
+        SessionModel::Default | SessionModel::Unrecognized => return "既定のモデル".into(),
+        SessionModel::Opus => "Opus",
+        SessionModel::Fable => "Fable",
+        SessionModel::Sonnet => "Sonnet",
+        SessionModel::Haiku => "Haiku",
+    };
+    models
+        .and_then(|m| m.options.iter().find(|o| o.id == model))
+        .map_or_else(|| kind.to_string(), |o| o.name.clone())
+}
+
+/// Whether the session already uses the model asked for: its name ("Opus 5.5") is the one the picker gives for that
+/// model. A session on another version ("Opus 4.6") is switched. "default" always switches: the session's name does not
+/// say whether it follows the default (sameModel in daemon.ts).
+pub fn same_model(models: Option<&Models>, current: Option<&str>, model: SessionModel) -> bool {
+    let Some(current) = current.filter(|c| !c.is_empty()) else {
+        return false;
+    };
+    if model == SessionModel::Default {
+        return false;
+    }
+    let Some(name) = models
+        .and_then(|m| m.options.iter().find(|o| o.id == model))
+        .map(|o| &o.name)
+    else {
+        return false;
+    };
+    let current = regex::Regex::new(r"(?i)\s*\(default\)\s*$")
+        .expect("a pattern")
+        .replace(current, "");
+    name.to_lowercase() == current.to_lowercase()
 }
 
 /// What a look at the model names came to.
@@ -317,5 +340,36 @@ mod tests {
             }]
         );
         assert!(picker_catalog(&[]).is_empty());
+    }
+
+    #[test]
+    fn a_model_is_named_and_compared_by_the_pickers_names_once_they_are_known() {
+        let models = Models {
+            at: Int(1),
+            options: vec![
+                ModelOption {
+                    id: SessionModel::Default,
+                    name: "Sonnet 5.5".into(),
+                },
+                ModelOption {
+                    id: SessionModel::Opus,
+                    name: "Opus 5.5".into(),
+                },
+            ],
+        };
+        assert_eq!(model_name(Some(&models), SessionModel::Opus), "Opus 5.5");
+        assert_eq!(model_name(Some(&models), SessionModel::Haiku), "Haiku");
+        assert_eq!(model_name(None, SessionModel::Opus), "Opus");
+        assert_eq!(model_name(Some(&models), SessionModel::Default), "既定のモデル");
+        assert!(same_model(Some(&models), Some("Opus 5.5"), SessionModel::Opus));
+        assert!(same_model(
+            Some(&models),
+            Some("opus 5.5 (default)"),
+            SessionModel::Opus
+        ));
+        assert!(!same_model(Some(&models), Some("Opus 4.6"), SessionModel::Opus));
+        assert!(!same_model(Some(&models), Some("Sonnet 5.5"), SessionModel::Default));
+        assert!(!same_model(None, Some("Opus 5.5"), SessionModel::Opus));
+        assert!(!same_model(Some(&models), None, SessionModel::Opus));
     }
 }

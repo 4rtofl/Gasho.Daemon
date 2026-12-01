@@ -310,7 +310,6 @@ pub fn compact_summary_text(raw: &str) -> String {
 
 /// Claude's question while the transcript has no answer to it (see TranscriptMeta::question).
 #[derive(Clone, Debug, PartialEq)]
-#[allow(dead_code)] // Read by the parts that answer questions (#4).
 pub struct Question {
     pub tool_use_id: String,
     pub input: Map<String, Value>,
@@ -319,7 +318,6 @@ pub struct Question {
 
 /// A tool call without a result yet (see TranscriptMeta::open_calls).
 #[derive(Clone, Debug, PartialEq)]
-#[allow(dead_code)] // Read by the parts that answer permission dialogs (#4).
 pub struct OpenCall {
     pub tool_use_id: String,
     pub name: String,

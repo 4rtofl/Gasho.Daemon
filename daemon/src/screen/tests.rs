@@ -244,7 +244,7 @@ fn the_question_before_a_model_switch_is_recognised_at_the_bottom_only() {
 }
 
 /// The picker after ultracode was turned on and the default model moved to Sonnet 5.5 (its label gets cut short).
-const PICKER_DEFAULT_SONNET: &str = "▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔ ● high · ultracode · /effort ▔
+pub(crate) const PICKER_DEFAULT_SONNET: &str = "▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔ ● high · ultracode · /effort ▔
    Select model
    ❯ 1.  Default (recommend… ✔  Sonnet 5.5 ·
                                 Efficient for

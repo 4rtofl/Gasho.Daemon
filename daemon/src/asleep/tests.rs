@@ -805,3 +805,131 @@ fn when_the_model_names_are_unknown_an_idle_sessions_picker_is_opened_and_closed
         assert_eq!(s.term.entered(), ["/model"]);
     });
 }
+
+// ---- Claude's question and hibernation (hibernate.test.ts) ----
+
+/// Claude's question (AskUserQuestion), left unanswered hours ago, as Claude Code writes it in the transcript.
+fn ask_line(at: &str) -> String {
+    json!({
+        "type": "assistant", "uuid": "a2", "timestamp": at,
+        "message": { "role": "assistant", "model": "claude-haiku-5-5", "content": [{
+            "type": "tool_use", "id": "toolu_q", "name": "AskUserQuestion",
+            "input": { "questions": [{ "question": "どちらの案で進めますか？", "header": "案", "options": [{ "label": "A 案" }, { "label": "B 案" }], "multiSelect": false }] }
+        }] }
+    })
+    .to_string()
+}
+
+impl Setup {
+    fn ask(&self) {
+        use std::io::Write;
+        let file = self.claude_dir.join("projects").join("p").join(format!("{SID}.jsonl"));
+        let mut f = std::fs::OpenOptions::new().append(true).open(file).unwrap();
+        writeln!(f, "{}", ask_line(&crate::util::iso_time(now_ms() - 4 * HOUR))).unwrap();
+    }
+
+    /// Answers Claude's question through the Gasho server's permission.answer, and gives back the result.
+    async fn answer(&mut self, d: &Arc<Daemon>, decision: &str) -> Value {
+        let m: HubToDaemon = serde_json::from_value(json!({
+            "type": "permission.answer", "requestId": "r1", "sessionId": SID, "permissionId": "question:toolu_q",
+            "decision": decision, "answers": [{ "picked": [1] }]
+        }))
+        .unwrap();
+        d.on_hub_message(m);
+        let end = std::time::Instant::now() + Duration::from_secs(10);
+        while std::time::Instant::now() < end {
+            while let Ok(m) = self.sent.try_recv() {
+                let v: Value = serde_json::from_str(&m).unwrap();
+                if v["type"] == "sessions" {
+                    self.last = v["sessions"].as_array().unwrap().clone();
+                }
+                if v["type"] == "command.result" && v["requestId"] == "r1" {
+                    return v["result"].clone();
+                }
+            }
+            sleep(Duration::from_millis(20)).await;
+        }
+        panic!("no answer to permission.answer");
+    }
+}
+
+#[test]
+fn a_session_whose_question_has_no_answer_in_its_transcript_is_not_hibernated_even_when_its_state_and_screen_miss_it() {
+    rt().block_on(async {
+        let s = setup().await;
+        s.ask();
+        s.d.poll_tails().await;
+        assert!(s.d.conversation_state(SID).await.unwrap().question);
+        s.d.hibernate_idle().await;
+        assert!(!signalled(&s.first.1));
+        assert!(s.d.managed().get(SID).unwrap().hibernated.is_none());
+    });
+}
+
+#[test]
+fn the_question_a_session_was_hibernated_with_is_shown_and_its_answer_brings_the_session_back_and_is_typed() {
+    rt().block_on(async {
+        let mut s = setup().await;
+        s.d.hibernate_idle().await;
+        assert!(s.d.managed().get(SID).unwrap().hibernated.is_some());
+        s.term.agents(json!([]));
+        // Hibernated with the question open, and gasho-daemon restarted since.
+        s.ask();
+        let (again, sent) = s.make();
+        again.load_managed().await;
+        again.refresh_wait().await;
+        s.sent = sent;
+        let card = s.shown().unwrap()["permissionRequests"][0].clone();
+        assert_eq!(card["id"], "question:toolu_q");
+        assert_eq!(card["answerAsMessage"], true);
+
+        let r = s.answer(&again, "allow").await;
+        assert_eq!(r, json!({ "ok": true, "queued": true }));
+        // Not answerable twice, and not forgotten over a restart before it is back.
+        assert_eq!(s.shown().unwrap().get("permissionRequests"), None);
+        let saved: Value = serde_json::from_str(&std::fs::read_to_string(s.dir.join("managed.json")).unwrap()).unwrap();
+        assert_eq!(saved[0]["hibernated"]["answeredQuestion"], "toolu_q");
+        assert!(
+            saved[0]["hibernated"]["inputs"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("「どちらの案で進めますか？」→ B 案")
+        );
+
+        let w = again.asleep().waking.lock().unwrap().get(SID).cloned();
+        w.expect("the answer brings the session back").await;
+        let term = s.term.clone();
+        until("the answer was typed", || {
+            term.entered().iter().any(|e| e.contains("→ B 案"))
+        })
+        .await;
+        assert!(
+            s.term
+                .entered()
+                .last()
+                .unwrap()
+                .contains("休止したため、再開してから送っています")
+        );
+        assert!(again.managed().get(SID).unwrap().hibernated.is_none());
+    });
+}
+
+#[test]
+fn declining_the_question_a_session_was_hibernated_with_only_stops_showing_it_and_does_not_wake_the_session() {
+    rt().block_on(async {
+        let mut s = setup().await;
+        s.d.hibernate_idle().await;
+        s.term.agents(json!([]));
+        s.ask();
+        s.d.poll_tails().await;
+        s.d.emit_sessions();
+        assert_eq!(s.shown().unwrap()["permissionRequests"][0]["id"], "question:toolu_q");
+        let d = s.d.clone();
+        let r = s.answer(&d, "deny").await;
+        assert_eq!(r, json!({ "ok": true }));
+        assert_eq!(s.shown().unwrap().get("permissionRequests"), None);
+        assert!(!s.d.is_waking(SID));
+        assert!(s.term.t().started.is_empty());
+        assert_eq!(s.d.managed().pending(SID), 0);
+    });
+}

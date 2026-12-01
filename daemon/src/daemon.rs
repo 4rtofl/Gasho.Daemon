@@ -1,12 +1,17 @@
 // The daemon (daemon.ts, the parts of 4rtofl/Gasho.Daemon#2 and #3): registers with the Gasho server, sends the
 // sessions of this working server with what it has (capabilities, memory, registered repositories), and passes on
 // Claude Code's hooks and status line reports. The sessions' conversations, tokens, files and git (#3) are in
-// conversation.rs and reads.rs; the sessions Gasho starts are launch.rs's (#4), and asleep.rs hibernates them, brings
-// them back, forks them and opens past conversations again, with the folders and repositories made from Gasho (#5).
-// What the later parts do (permissions, Codex's sessions, updates) is answered as not done yet. The plugins' daemon parts
-// run in plugins.rs (#7).
+// conversation.rs and reads.rs; the sessions Gasho starts are launch.rs's (#4), and those of Codex codex.rs's (#6).
+// Typing while Claude works, permissions, questions and stopping (#15) are busy.rs's, answering.rs's and
+// stopping.rs's; asleep.rs hibernates the sessions Gasho starts, brings them back, forks them and opens past
+// conversations again, with the folders and repositories made from Gasho (#5). What the later parts do (updates) is
+// answered as not done yet. The plugins' daemon parts run in plugins.rs (#7).
+mod answering;
+pub(crate) mod busy;
+pub(crate) mod codex;
 mod conversation;
 mod reads;
+mod stopping;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -23,6 +28,7 @@ use indexmap::IndexMap;
 use serde_json::Value;
 use tokio::sync::{Notify, mpsc, oneshot};
 
+use crate::codex_sessions::CodexSessions;
 use crate::config::DaemonConfig;
 use crate::git::{github_repo_of, nested_repos, worktree_of};
 use crate::github::GitHubProxy;
@@ -123,6 +129,10 @@ pub struct Daemon {
     hook_relay: Arc<HookRelay>,
     /// The conversations, the tokens and the plan's usage (#3).
     reading: Reading,
+    /// The hooks held, and what typing while Claude works, switching and answering need (#15).
+    pub(crate) busy: busy::Busy,
+    /// The sessions of Codex that Gasho started (#6).
+    pub codex: Arc<CodexSessions>,
 }
 
 /// A value of a field that `tracked` keeps as found in the folder (see `Daemon::cached`).
@@ -219,7 +229,9 @@ impl Daemon {
         // The plugins reach the daemon (its sessions and folders) once it is made.
         let me = Arc::new(std::sync::OnceLock::new());
         let (plugins, hook_relay) = plugin_parts(&cfg, &hub, &me);
+        let codex = codex::codex_parts(&cfg, &hub, launched.terminals.clone(), &me);
         let d = Arc::new(Daemon {
+            codex,
             plugins,
             hook_relay,
             hub,
@@ -227,6 +239,7 @@ impl Daemon {
             state: Mutex::new(State::default()),
             launched,
             reading,
+            busy: busy::Busy::default(),
             registered: tokio::sync::Mutex::new(registered),
             refresh_now: Notify::new(),
             claude_read: AtomicU64::new(0),
@@ -284,6 +297,7 @@ impl Daemon {
         every(&d, AGENTS_REFRESH, |d| async move {
             tokio::join!(d.refresh_claude(), d.refresh_codex());
         });
+        d.start_codex().await;
 
         hub_client::connect(connector, url, hello, events_tx);
         every(&d, MEMORY_REFRESH, |d| async move { d.emit_memory().await });
@@ -291,8 +305,16 @@ impl Daemon {
         let on = {
             let d = d.clone();
             Arc::new(move |r: Received| match r {
-                Received::Hook(p) => d.on_hook(&p),
-                Received::StatusLine(p) => d.apply_status_line(&p),
+                Received::Hook(p) => {
+                    // Held first, then passed on, as hooks.ts does.
+                    let hold = d.hold_hook(&p);
+                    d.on_hook(&p);
+                    hold
+                }
+                Received::StatusLine(p) => {
+                    d.apply_status_line(&p);
+                    None
+                }
             })
         };
         if let Err(e) = start_hook_server(d.cfg.hook_port, d.cfg.hook_secret.clone(), on).await {
@@ -354,6 +376,9 @@ impl Daemon {
     /// A plugin never gets a folder the browser named, only these. `managed`: Gasho started it (managed.json), and
     /// keeps the name it was given.
     pub(crate) async fn plugin_session(&self, session_id: &str) -> Option<SessionWire> {
+        if self.codex.has(session_id) {
+            return self.codex_plugin_session(session_id).await;
+        }
         let info = self.state.lock().unwrap().tracked.get(session_id).cloned()?;
         let managed = self
             .launched
@@ -440,6 +465,7 @@ impl Daemon {
         if self.is_from_plugin(payload) {
             return;
         }
+        self.hook_seen(payload);
         let Some(ev) = summarize_hook(payload, now_ms()) else {
             return;
         };
@@ -565,12 +591,14 @@ impl Daemon {
                 };
                 if let Some(info) = s.tracked.get_mut(&id) {
                     changed |= apply_status(info, None, Some(&reg));
+                    changed |= self.saw_status(&id, info.status);
                 }
             }
         }
         if changed {
             self.count_due_tokens().await;
             self.emit_sessions();
+            self.flush_waiting_inputs();
         }
     }
 
@@ -602,11 +630,18 @@ impl Daemon {
                 }
                 // A hibernated session's conversation can still be read.
                 let asleep = self.hibernated_ids();
-                self.state
-                    .lock()
-                    .unwrap()
-                    .tracked
-                    .retain(|id, _| seen.contains(id) || asleep.contains(id));
+                let gone: Vec<String> = {
+                    let mut s = self.state.lock().unwrap();
+                    let gone = s
+                        .tracked
+                        .keys()
+                        .filter(|id| !seen.contains(id) && !asleep.contains(id))
+                        .cloned()
+                        .collect();
+                    s.tracked.retain(|id, _| seen.contains(id) || asleep.contains(id));
+                    gone
+                };
+                self.sessions_gone(&gone);
                 self.launched.following_new_ids.store(false, Ordering::SeqCst);
                 self.after_refresh(&rows, &seen.iter().cloned().collect()).await;
                 self.forget_conversations().await;
@@ -650,6 +685,7 @@ impl Daemon {
             info.name = row.name.clone();
             info.started_at = row.started_at;
             apply_status(info, Some(row), reg.as_ref());
+            self.saw_status(id, info.status);
             info.rc_mode = rc_mode_of(reg.as_ref());
             info.bridge_session_id = reg.and_then(|r| r.bridge_session_id);
             info.github = github;
@@ -724,6 +760,8 @@ impl Daemon {
             return;
         }
         let mut sessions = self.launched_view(tracked);
+        self.with_permission_requests(&mut sessions);
+        sessions.extend(self.codex.sessions());
         let mut s = self.state.lock().unwrap();
         sessions.sort_by_key(|i| std::cmp::Reverse(i.last_activity_at.map_or(0, |a| a.0)));
         let Ok(json) = serde_json::to_string(&sessions) else {
@@ -745,6 +783,7 @@ impl Daemon {
             .tracked
             .values()
             .map(|i| i.cwd.clone())
+            .chain(self.codex.sessions().into_iter().map(|s| s.cwd))
             .collect();
         let folders = launchable_folders(&home_dir(), &cwds).await;
         // Not waited for (git runs in every folder), and read again also when the folders are the same: their
@@ -909,11 +948,14 @@ impl Daemon {
 
     pub(crate) fn on_hub_message(self: &Arc<Self>, m: HubToDaemon) {
         use HubToDaemon as H;
-        // What the screen reads of a session (reads.rs), and the sessions Gasho starts (launch.rs).
+        // What is asked of Codex's sessions (codex.rs), what the screen reads of a session (reads.rs), and the
+        // sessions Gasho starts (launch.rs).
+        let Some(m) = self.on_codex_message(m) else { return };
         let Some(m) = self.on_read_message(m) else { return };
         let Some(m) = self.on_launch_message(m) else {
             return;
         };
+        let Some(m) = self.on_busy_message(m) else { return };
         // Hibernation, forks, past conversations, folders and repositories (asleep.rs).
         let Some(m) = self.on_asleep_message(m) else {
             return;
@@ -953,12 +995,9 @@ impl Daemon {
             }
             H::SessionLaunch { request_id, .. }
             | H::SessionInput { request_id, .. }
-            | H::SessionInterrupt { request_id, .. }
-            | H::SessionStopTask { request_id, .. }
             | H::SessionRename { request_id, .. }
             | H::SessionRemove { request_id, .. }
             | H::SessionEnd { request_id, .. }
-            | H::PermissionAnswer { request_id, .. }
             | H::DaemonUpdate { request_id, .. }
             | H::WorktreeRemove { request_id, .. } => DaemonToHub::CommandResult {
                 request_id,
@@ -982,6 +1021,8 @@ impl Daemon {
             | H::SessionHistory { .. }
             | H::SessionResume { .. }
             | H::SessionWake { .. } => return,
+            // Answered by on_busy_message.
+            H::SessionInterrupt { .. } | H::SessionStopTask { .. } | H::PermissionAnswer { .. } => return,
             // launch.defaults and worktree.name.result are launch.rs's.
             H::Welcome | H::LaunchDefaults { .. } | H::WorktreeNameResult { .. } | H::Unrecognized => return,
         };

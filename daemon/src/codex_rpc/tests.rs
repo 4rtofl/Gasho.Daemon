@@ -1,0 +1,310 @@
+// The connection to Codex's app-server, against a stand-in for it on a Unix socket (which the tests of
+// codex_sessions.rs use too).
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+
+use futures_util::{SinkExt, StreamExt};
+use serde_json::{Value, json};
+use tokio::net::UnixListener;
+use tokio::sync::mpsc;
+use tokio::task::AbortHandle;
+use tokio_tungstenite::tungstenite::Message;
+
+use super::*;
+
+pub const THREAD: &str = "thread-1";
+
+/// Answers a request the test chose to answer itself: a result, or an error's message.
+pub type Answer = Arc<dyn Fn(&Value, &Fake) -> Result<Value, String> + Send + Sync>;
+
+struct Client {
+    id: u64,
+    out: mpsc::UnboundedSender<Message>,
+    tasks: Vec<AbortHandle>,
+}
+
+#[derive(Default)]
+struct FakeState {
+    calls: Vec<(String, Value)>,
+    answers: Vec<Value>,
+    clients: Vec<Client>,
+    handlers: HashMap<String, Answer>,
+    status: Value,
+    next_client: u64,
+}
+
+/// Answers what gasho-daemon asks, and says what the test tells it to.
+#[derive(Clone)]
+pub struct Fake {
+    state: Arc<Mutex<FakeState>>,
+}
+
+pub struct FakeAppServer {
+    pub socket: PathBuf,
+    pub fake: Fake,
+    listener: AbortHandle,
+}
+
+impl Drop for FakeAppServer {
+    fn drop(&mut self) {
+        self.listener.abort();
+        self.fake.drop_clients();
+    }
+}
+
+impl FakeAppServer {
+    pub fn start(socket: PathBuf) -> FakeAppServer {
+        let fake = Fake {
+            state: Arc::new(Mutex::new(FakeState {
+                status: json!({ "type": "idle" }),
+                ..FakeState::default()
+            })),
+        };
+        let listener = UnixListener::bind(&socket).unwrap();
+        let f = fake.clone();
+        let task = tokio::spawn(async move {
+            while let Ok((stream, _)) = listener.accept().await {
+                let f = f.clone();
+                tokio::spawn(async move {
+                    let Ok(ws) = tokio_tungstenite::accept_async(stream).await else {
+                        return;
+                    };
+                    f.serve(ws);
+                });
+            }
+        });
+        FakeAppServer {
+            socket,
+            fake,
+            listener: task.abort_handle(),
+        }
+    }
+}
+
+impl std::ops::Deref for FakeAppServer {
+    type Target = Fake;
+    fn deref(&self) -> &Fake {
+        &self.fake
+    }
+}
+
+impl Fake {
+    fn serve(&self, ws: tokio_tungstenite::WebSocketStream<tokio::net::UnixStream>) {
+        let (mut write, mut read) = ws.split();
+        let (tx, mut rx) = mpsc::unbounded_channel::<Message>();
+        let writer = tokio::spawn(async move {
+            while let Some(m) = rx.recv().await {
+                if write.send(m).await.is_err() {
+                    break;
+                }
+            }
+        });
+        let id = {
+            let mut s = self.state.lock().unwrap();
+            s.next_client += 1;
+            s.next_client
+        };
+        let me = self.clone();
+        let out = tx.clone();
+        let reader = tokio::spawn(async move {
+            while let Some(Ok(frame)) = read.next().await {
+                if let Message::Text(text) = frame {
+                    let m: Value = serde_json::from_str(text.as_str()).unwrap();
+                    me.on_message(&out, m);
+                }
+            }
+            me.state.lock().unwrap().clients.retain(|c| c.id != id);
+        });
+        self.state.lock().unwrap().clients.push(Client {
+            id,
+            out: tx,
+            tasks: vec![writer.abort_handle(), reader.abort_handle()],
+        });
+    }
+
+    fn on_message(&self, out: &mpsc::UnboundedSender<Message>, m: Value) {
+        let Some(method) = m.get("method").and_then(Value::as_str) else {
+            self.state.lock().unwrap().answers.push(m);
+            return;
+        };
+        let params = m.get("params").cloned().unwrap_or(json!({}));
+        let Some(id) = m.get("id") else {
+            // A notification: kept with the calls, unanswered.
+            self.state.lock().unwrap().calls.push((method.into(), params));
+            return;
+        };
+        let handler = {
+            let mut s = self.state.lock().unwrap();
+            s.calls.push((method.into(), params.clone()));
+            s.handlers.get(method).cloned()
+        };
+        let answer = match handler {
+            Some(h) => h(&params, self),
+            None => Ok(self.answer(method, &params)),
+        };
+        let reply = match answer {
+            Ok(result) => json!({ "id": id, "result": result }),
+            Err(message) => json!({ "id": id, "error": { "code": -32600, "message": message } }),
+        };
+        let _ = out.send(Message::text(reply.to_string()));
+    }
+
+    fn answer(&self, method: &str, params: &Value) -> Value {
+        let status = self.state.lock().unwrap().status.clone();
+        let thread = json!({
+            "id": params.get("threadId").cloned().unwrap_or(json!(THREAD)),
+            "cwd": params.get("cwd").cloned().unwrap_or(json!("/work")),
+            "status": status, "name": null, "createdAt": 100, "updatedAt": 200,
+        });
+        match method {
+            "thread/start" | "thread/resume" => json!({ "thread": thread, "model": "gpt-test" }),
+            "turn/start" => {
+                json!({ "turn": { "id": format!("turn-{}", self.called("turn/start").len()), "status": "inProgress" } })
+            }
+            "thread/turns/list" | "thread/items/list" => json!({ "data": [], "nextCursor": null }),
+            _ => json!({}),
+        }
+    }
+
+    /// The params of each call of `method`, in order.
+    pub fn called(&self, method: &str) -> Vec<Value> {
+        let s = self.state.lock().unwrap();
+        s.calls
+            .iter()
+            .filter(|(m, _)| m == method)
+            .map(|(_, p)| p.clone())
+            .collect()
+    }
+
+    pub fn answers(&self) -> Vec<Value> {
+        self.state.lock().unwrap().answers.clone()
+    }
+
+    pub fn clients(&self) -> usize {
+        self.state.lock().unwrap().clients.len()
+    }
+
+    pub fn handle(
+        &self,
+        method: &str,
+        answer: impl Fn(&Value, &Fake) -> Result<Value, String> + Send + Sync + 'static,
+    ) {
+        self.state
+            .lock()
+            .unwrap()
+            .handlers
+            .insert(method.into(), Arc::new(answer));
+    }
+
+    pub fn set_status(&self, status: Value) {
+        self.state.lock().unwrap().status = status;
+    }
+
+    fn broadcast(&self, m: Value) {
+        for c in &self.state.lock().unwrap().clients {
+            let _ = c.out.send(Message::text(m.to_string()));
+        }
+    }
+
+    /// A notification about the thread (another thread's when `params` says so).
+    pub fn notify(&self, method: &str, params: Value) {
+        let mut p = json!({ "threadId": THREAD });
+        p.as_object_mut().unwrap().extend(params.as_object().unwrap().clone());
+        self.broadcast(json!({ "method": method, "params": p }));
+    }
+
+    pub fn ask(&self, id: Value, method: &str, params: Value) {
+        let mut p = json!({ "threadId": THREAD });
+        p.as_object_mut().unwrap().extend(params.as_object().unwrap().clone());
+        self.broadcast(json!({ "id": id, "method": method, "params": p }));
+    }
+
+    /// Ends every connection at once, without a closing handshake (`terminate` of ws).
+    pub fn drop_clients(&self) {
+        let clients = std::mem::take(&mut self.state.lock().unwrap().clients);
+        for c in clients {
+            for t in c.tasks {
+                t.abort();
+            }
+        }
+    }
+}
+
+/// Waits until `ok`, failing after `ms`.
+pub async fn until(what: &str, ms: u64, mut ok: impl FnMut() -> bool) {
+    let end = tokio::time::Instant::now() + std::time::Duration::from_millis(ms);
+    while !ok() {
+        assert!(tokio::time::Instant::now() < end, "timed out waiting: {what}");
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+}
+
+fn heard() -> (Handler, Arc<Mutex<Vec<Incoming>>>) {
+    let heard = Arc::new(Mutex::new(Vec::new()));
+    let h = heard.clone();
+    (Arc::new(move |_: &Arc<CodexRpc>, i| h.lock().unwrap().push(i)), heard)
+}
+
+#[tokio::test]
+async fn it_introduces_itself_then_asks_and_gets_the_answer_or_the_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = FakeAppServer::start(dir.path().join("s.sock"));
+    let (handler, _) = heard();
+    let rpc = CodexRpc::connect(server.socket.to_str().unwrap(), "0.0.0", handler)
+        .await
+        .unwrap();
+    assert_eq!(
+        server.called("initialize"),
+        [
+            json!({ "clientInfo": { "name": "gasho_daemon", "title": "Gasho", "version": "0.0.0" }, "capabilities": null })
+        ]
+    );
+    until("initialized", 2000, || server.called("initialized").len() == 1).await;
+    assert_eq!(
+        rpc.request("thread/start", json!({ "cwd": "/w" })).await.unwrap()["model"],
+        "gpt-test"
+    );
+    server.handle("thread/resume", |_, _| Err("no rollout found for thread id x".into()));
+    assert_eq!(
+        rpc.request("thread/resume", json!({})).await,
+        Err(RpcError::Failed {
+            message: "no rollout found for thread id x".into(),
+            code: Some(-32600)
+        })
+    );
+}
+
+#[tokio::test]
+async fn what_the_app_server_says_and_asks_is_heard_and_an_ended_connection_fails_what_waits() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = FakeAppServer::start(dir.path().join("s.sock"));
+    let (handler, heard) = heard();
+    let rpc = CodexRpc::connect(server.socket.to_str().unwrap(), "0.0.0", handler)
+        .await
+        .unwrap();
+    server.notify("thread/status/changed", json!({ "status": { "type": "idle" } }));
+    server.ask(json!("r1"), "item/tool/requestUserInput", json!({}));
+    until("both", 2000, || heard.lock().unwrap().len() == 2).await;
+    {
+        let h = heard.lock().unwrap();
+        assert!(matches!(&h[0], Incoming::Notification { method, .. } if method == "thread/status/changed"));
+        assert!(matches!(&h[1], Incoming::Request { id, .. } if *id == json!("r1")));
+    }
+    rpc.respond(&json!("r1"), json!({ "answers": {} }));
+    until("the answer", 2000, || server.answers().iter().any(|a| a["id"] == "r1")).await;
+
+    // An answer that never comes: the connection ends meanwhile.
+    server.handle("turn/start", |_, f| {
+        f.drop_clients();
+        Ok(json!({}))
+    });
+    let r = rpc.request("turn/start", json!({})).await;
+    assert!(matches!(r, Err(RpcError::Closed(_))), "{r:?}");
+    until("closed", 2000, || {
+        heard.lock().unwrap().last() == Some(&Incoming::Closed)
+    })
+    .await;
+    assert!(!rpc.open());
+    assert!(matches!(rpc.request("x", json!({})).await, Err(RpcError::Closed(_))));
+}

@@ -1,0 +1,232 @@
+// A connection to Codex's app-server (codex-rpc.ts): JSON-RPC over a WebSocket on its Unix socket.
+use std::collections::HashMap;
+use std::fmt;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use futures_util::{SinkExt, StreamExt};
+use serde_json::{Map, Value, json};
+use tokio::net::UnixStream;
+use tokio::sync::{mpsc, oneshot};
+use tokio_tungstenite::tungstenite::Message;
+
+/// How long a request may take; starting a thread loads its settings and plugins.
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// Why a request got no result.
+#[derive(Clone, Debug, PartialEq)]
+pub enum RpcError {
+    /// The connection ended before the answer came: nothing says whether the request was carried out.
+    Closed(String),
+    /// What the app-server answered the request with, as an error.
+    Failed { message: String, code: Option<i64> },
+    /// It could not be asked, or no answer came in time.
+    Other(String),
+}
+
+impl fmt::Display for RpcError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            RpcError::Closed(m) | RpcError::Other(m) | RpcError::Failed { message: m, .. } => f.write_str(m),
+        }
+    }
+}
+
+/// What the app-server says on its own.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Incoming {
+    Notification {
+        method: String,
+        params: Map<String, Value>,
+    },
+    /// A request, to answer with `respond` or `respond_error`.
+    Request {
+        id: Value,
+        method: String,
+        params: Map<String, Value>,
+    },
+    /// The connection ended.
+    Closed,
+}
+
+/// Hears what the app-server says, on the connection it says it on.
+pub type Handler = Arc<dyn Fn(&Arc<CodexRpc>, Incoming) + Send + Sync>;
+
+type Waiting = oneshot::Sender<Result<Value, RpcError>>;
+
+pub struct CodexRpc {
+    /// To the task that writes; taken away when the connection ends.
+    out: Mutex<Option<mpsc::UnboundedSender<Message>>>,
+    waiting: Mutex<HashMap<u64, Waiting>>,
+    next_id: AtomicU64,
+    ended: AtomicBool,
+    closing: AtomicBool,
+}
+
+impl CodexRpc {
+    /// Connects to the app-server on `socket` and introduces this client.
+    pub async fn connect(socket: &str, version: &str, handler: Handler) -> Result<Arc<CodexRpc>, RpcError> {
+        let stream = UnixStream::connect(socket)
+            .await
+            .map_err(|e| RpcError::Other(format!("connect {socket}: {e}")))?;
+        let (ws, _) = tokio_tungstenite::client_async("ws://localhost/", stream)
+            .await
+            .map_err(|e| RpcError::Other(e.to_string()))?;
+        let (mut write, mut read) = ws.split();
+        let (tx, mut rx) = mpsc::unbounded_channel::<Message>();
+        let rpc = Arc::new(CodexRpc {
+            out: Mutex::new(Some(tx)),
+            waiting: Mutex::new(HashMap::new()),
+            next_id: AtomicU64::new(1),
+            ended: AtomicBool::new(false),
+            closing: AtomicBool::new(false),
+        });
+        tokio::spawn(async move {
+            while let Some(m) = rx.recv().await {
+                if write.send(m).await.is_err() {
+                    break;
+                }
+            }
+        });
+        {
+            let rpc = rpc.clone();
+            tokio::spawn(async move {
+                while let Some(frame) = read.next().await {
+                    match frame {
+                        Ok(Message::Text(text)) => rpc.on_message(text.as_str(), &handler),
+                        Ok(_) => {}
+                        Err(_) => break,
+                    }
+                }
+                rpc.on_close(&handler);
+            });
+        }
+        let hello = json!({
+            "clientInfo": { "name": "gasho_daemon", "title": "Gasho", "version": version },
+            "capabilities": null,
+        });
+        if let Err(e) = rpc.request("initialize", hello).await {
+            rpc.close();
+            return Err(e);
+        }
+        rpc.send(&json!({ "method": "initialized" }));
+        Ok(rpc)
+    }
+
+    pub fn open(&self) -> bool {
+        !self.ended.load(Ordering::SeqCst) && !self.closing.load(Ordering::SeqCst)
+    }
+
+    pub async fn request(&self, method: &str, params: Value) -> Result<Value, RpcError> {
+        if !self.open() {
+            return Err(RpcError::Closed("Codex との接続が切れています。".into()));
+        }
+        let id = self.next_id.fetch_add(1, Ordering::SeqCst);
+        let (tx, rx) = oneshot::channel();
+        self.waiting.lock().unwrap().insert(id, tx);
+        self.send(&json!({ "id": id, "method": method, "params": params }));
+        match tokio::time::timeout(REQUEST_TIMEOUT, rx).await {
+            Ok(Ok(r)) => r,
+            Ok(Err(_)) => Err(RpcError::Closed("Codex との接続が切れました。".into())),
+            Err(_) => {
+                self.waiting.lock().unwrap().remove(&id);
+                Err(RpcError::Other(format!("Codex が {method} に答えませんでした。")))
+            }
+        }
+    }
+
+    pub fn respond(&self, id: &Value, result: Value) {
+        self.send(&json!({ "id": id, "result": result }));
+    }
+
+    pub fn respond_error(&self, id: &Value, code: i64, message: &str) {
+        self.send(&json!({ "id": id, "error": { "code": code, "message": message } }));
+    }
+
+    pub fn close(&self) {
+        if self.closing.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        if let Some(out) = self.out.lock().unwrap().as_ref() {
+            let _ = out.send(Message::Close(None));
+        }
+    }
+
+    fn send(&self, message: &Value) {
+        if !self.open() {
+            return;
+        }
+        if let Some(out) = self.out.lock().unwrap().as_ref() {
+            let _ = out.send(Message::text(message.to_string()));
+        }
+    }
+
+    fn on_message(self: &Arc<Self>, text: &str, handler: &Handler) {
+        let Ok(Value::Object(m)) = serde_json::from_str::<Value>(text) else {
+            return;
+        };
+        let params = match m.get("params") {
+            Some(Value::Object(p)) => p.clone(),
+            _ => Map::new(),
+        };
+        if let Some(method) = m.get("method").and_then(Value::as_str) {
+            let method = method.to_string();
+            let incoming = match m.get("id") {
+                Some(id) => Incoming::Request {
+                    id: id.clone(),
+                    method,
+                    params,
+                },
+                None => Incoming::Notification { method, params },
+            };
+            handler(self, incoming);
+            return;
+        }
+        let Some(id) = m.get("id").and_then(Value::as_u64) else {
+            return;
+        };
+        let Some(w) = self.waiting.lock().unwrap().remove(&id) else {
+            return;
+        };
+        let answer = match m.get("error").filter(|e| truthy(e)) {
+            Some(e) => Err(RpcError::Failed {
+                message: e
+                    .get("message")
+                    .and_then(Value::as_str)
+                    .unwrap_or("Codex がエラーを返しました。")
+                    .to_string(),
+                code: e.get("code").and_then(Value::as_i64),
+            }),
+            None => Ok(m.get("result").cloned().unwrap_or(Value::Null)),
+        };
+        let _ = w.send(answer);
+    }
+
+    fn on_close(self: &Arc<Self>, handler: &Handler) {
+        if self.ended.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let waiting = std::mem::take(&mut *self.waiting.lock().unwrap());
+        for (_, w) in waiting {
+            let _ = w.send(Err(RpcError::Closed("Codex との接続が切れました。".into())));
+        }
+        // The task that writes ends once it has written what is left.
+        self.out.lock().unwrap().take();
+        handler(self, Incoming::Closed);
+    }
+}
+
+/// Whether JavaScript takes a value as true.
+fn truthy(v: &Value) -> bool {
+    match v {
+        Value::Null => false,
+        Value::Bool(b) => *b,
+        Value::Number(n) => n.as_f64().is_some_and(|x| x != 0.0 && !x.is_nan()),
+        Value::String(s) => !s.is_empty(),
+        Value::Array(_) | Value::Object(_) => true,
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests;

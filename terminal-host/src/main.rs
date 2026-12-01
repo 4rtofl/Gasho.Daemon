@@ -3,8 +3,10 @@
 // that gasho-daemon tells the two apart by nothing but their memory. The screen is kept by alacritty_terminal instead
 // of xterm.js. Run by gasho-daemon only: `gasho-terminal-host <config.json>`. The same binary is the status line
 // command and the PreToolUse hook of the sessions gasho-daemon starts (`gasho-terminal-host statusline-relay` and `…
-// worktree-guard-hook`; see statusline.ts).
+// worktree-guard-hook`; see statusline.ts), and their PermissionRequest hook for Claude's questions (`… question-hook
+// <url>`; see question-hook.ts).
 mod pty;
+mod question_hook;
 mod screen;
 mod statusline_relay;
 mod worktree_guard;
@@ -623,8 +625,11 @@ fn main() {
         }
         "statusline-relay" => std::process::exit(statusline_relay::run()),
         "worktree-guard-hook" => return worktree_guard::run(),
+        "question-hook" => return question_hook::run(std::env::args().nth(2).unwrap_or_default()),
         "" => {
-            eprintln!("usage: gasho-terminal-host <config.json> | statusline-relay | worktree-guard-hook");
+            eprintln!(
+                "usage: gasho-terminal-host <config.json> | statusline-relay | worktree-guard-hook | question-hook <url>"
+            );
             std::process::exit(2);
         }
         _ => {}

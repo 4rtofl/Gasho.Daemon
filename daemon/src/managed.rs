@@ -664,25 +664,6 @@ pub fn session_name(name: &str) -> Result<String, String> {
     Ok(trimmed.to_string())
 }
 
-/// The name a session takes from Claude Code's title of its conversation: one line, clipped to the length a name may
-/// have (as JavaScript counts it, by whole characters). None when nothing is left (titleName in managed.ts).
-pub fn title_name(title: &str) -> Option<String> {
-    let line = regex::Regex::new(r"[\p{Cc}\s]+")
-        .expect("a pattern")
-        .replace_all(title, " ");
-    let mut name = String::new();
-    let mut units = 0;
-    for c in line.trim().chars() {
-        if units + c.len_utf16() > MAX_SESSION_NAME {
-            break;
-        }
-        units += c.len_utf16();
-        name.push(c);
-    }
-    let name = name.trim_end();
-    (!name.is_empty()).then(|| name.to_string())
-}
-
 /// The name of a fork, when none is given: the session's name and "のフォーク", within the length allowed.
 pub fn fork_name(of: &str) -> String {
     const SUFFIX: &str = " のフォーク";
