@@ -198,13 +198,17 @@ pub fn question_hooks(command: &[String], port: u16) -> Map<String, Value> {
     hooks
 }
 
-/// The plugin's folder (claude-plugin, with the skills): beside this program, or beside its folder, as the package
-/// puts it. None when it is not there.
+/// The plugin's folder (claude-plugin, with the skills): beside this program, or in a folder above it up to the
+/// package's own (the package has the program in native/<platform>-<arch>/ and the plugin at its top). From this
+/// program's real path, so that a session keeps the plugin of the version that started it, as the TypeScript one does
+/// (each version's folder stays while a process runs from it). None when it is not there.
 pub fn plugin_dir() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
-    let dir = exe.parent()?;
-    [dir.join("claude-plugin"), dir.parent()?.join("claude-plugin")]
-        .into_iter()
+    let exe = std::fs::canonicalize(&exe).unwrap_or(exe);
+    exe.ancestors()
+        .skip(1)
+        .take(3)
+        .map(|d| d.join("claude-plugin"))
         .find(|d| d.is_dir())
 }
 

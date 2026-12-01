@@ -241,6 +241,9 @@ fn days_in_month(y: i64, m: i64) -> i64 {
 }
 
 /// The offset of local time from UTC at the local time `utc_like` (ms, read as if it were UTC), as Date does.
+// libc's time_t is deprecated on musl (the static build of the package for Linux) only to say it will be 64-bit there,
+// as it is on the 64-bit machines the package is for.
+#[allow(deprecated)]
 fn local_offset_ms(utc_like: i64) -> i64 {
     let secs = utc_like.div_euclid(1000) as libc::time_t;
     // SAFETY: localtime_r writes into `tm`, which lives on this stack; both pointers are valid.

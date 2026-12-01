@@ -100,7 +100,7 @@ impl Daemon {
         &self.launched.asleep
     }
 
-    fn is_waking(&self, id: &str) -> bool {
+    pub(crate) fn is_waking(&self, id: &str) -> bool {
         self.asleep().waking.lock().unwrap().contains_key(id)
     }
 

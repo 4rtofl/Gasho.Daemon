@@ -99,10 +99,13 @@ pub fn terminals_dir(state_dir: &Path) -> PathBuf {
 }
 
 /// The terminal host beside this program (cargo builds them into the same folder, and the package puts them side by
-/// side). It is also the status line's and the hook's command of the sessions (see launch.rs).
+/// side). It is also the status line's and the hook's command of the sessions (see launch.rs). From this program's real
+/// path: through the service's `current`, a terminal would run from the version `current` links to later, and the
+/// version that started it could be removed while it runs (Updater::prune keeps the versions processes run from).
 pub fn native_host() -> PathBuf {
     std::env::current_exe()
         .ok()
+        .map(|e| std::fs::canonicalize(&e).unwrap_or(e))
         .and_then(|e| e.parent().map(|d| d.join("gasho-terminal-host")))
         .unwrap_or_else(|| PathBuf::from("gasho-terminal-host"))
 }

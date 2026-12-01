@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>local.gasho.daemon</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/sh</string>
+    <string>-c</string>
+    <string>n=$1 d=$2 b=$2/$3; shift 3; [ -x &quot;$b&quot; ] &amp;&amp; exec &quot;$b&quot; &quot;$@&quot;; exec &quot;$n&quot; &quot;$d/lib/cli.js&quot; &quot;$@&quot;</string>
+    <string>gasho-daemon</string>
+    <string>/opt/node 24/bin/node</string>
+    <string>/home/u/.local/share/gasho/daemon/current/node_modules/@4rtofl/gasho-daemon</string>
+    <string>native/linux-x64/gasho-daemon</string>
+    <string>run</string>
+  </array>
+  <key>WorkingDirectory</key>
+  <string>/home/u</string>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key>
+    <string>/opt/node 24/bin:/usr/bin:/home/u/100%/bin</string>
+  </dict>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <true/>
+  <key>ThrottleInterval</key>
+  <integer>5</integer>
+  <key>StandardOutPath</key>
+  <string>/home/u/Library/Logs/gasho-daemon.log</string>
+  <key>StandardErrorPath</key>
+  <string>/home/u/Library/Logs/gasho-daemon.log</string>
+</dict>
+</plist>

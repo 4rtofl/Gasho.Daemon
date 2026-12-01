@@ -208,6 +208,11 @@ fn signal(pid: Option<u32>, group: bool, sig: i32) {
 /// Runs `cmd args…` without a shell: its stdout when it ends with 0, else why not. Over `timeout` or `max_buffer` of
 /// output, it gets SIGTERM (its group, with `own_group`), and SIGKILL 5 s later.
 pub async fn run(cmd: &str, args: &[&str], o: &Run<'_>) -> Result<String, RunError> {
+    run_both(cmd, args, o).await.map(|(stdout, _)| stdout)
+}
+
+/// `run`, with what the command wrote to stderr too when it ends with 0.
+pub async fn run_both(cmd: &str, args: &[&str], o: &Run<'_>) -> Result<(String, String), RunError> {
     let mut c = Command::new(cmd);
     c.args(args)
         .stdin(Stdio::null())
@@ -277,7 +282,7 @@ pub async fn run(cmd: &str, args: &[&str], o: &Run<'_>) -> Result<String, RunErr
     let stdout = String::from_utf8_lossy(&stdout).into_owned();
     let stderr = String::from_utf8_lossy(&stderr).into_owned();
     match status {
-        Some(0) if !killed => Ok(stdout),
+        Some(0) if !killed => Ok((stdout, stderr)),
         code => Err(RunError {
             killed,
             code,
