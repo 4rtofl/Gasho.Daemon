@@ -635,7 +635,8 @@ async fn a_thread_codex_no_longer_has_is_taken_off_the_list() {
     let again = t.make();
     again.load().await;
     until("gone", 5000, || again.sessions().is_empty()).await;
-    assert!(!t.named("SessionEnd").is_empty());
+    // Told once the file is saved without it.
+    until("its end", 5000, || !t.named("SessionEnd").is_empty()).await;
 }
 
 #[tokio::test]
