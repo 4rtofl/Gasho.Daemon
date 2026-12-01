@@ -160,6 +160,7 @@ impl Daemon {
             info.bridge_session_id = c.meta.bridge_session_id.clone();
         }
         apply_meta(info, &c);
+        self.note_asked(id, &c.meta);
         // What Claude Code's state, as just read, says has ended is forgotten for good (only with the time it was
         // written: work recorded since is not for that state to judge).
         let started_at = info.started_at;
@@ -203,6 +204,8 @@ impl Daemon {
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect();
         let mut changed = false;
+        // What each transcript read says of the session's name (see after_tail).
+        let mut naming = Vec::new();
         for (id, shared) in all {
             // One being opened (or read for a page) is looked at the next time.
             let Ok(mut guard) = shared.try_lock() else { continue };
@@ -210,7 +213,9 @@ impl Daemon {
             let Some(tail) = c.tail.as_mut() else { continue };
             let mut appended = false;
             let hub = &self.hub;
+            let named = c.meta.custom_title.clone();
             tail.read(&mut c.meta, |entries| {
+                self.note_prompts(&id, &entries);
                 for batch in append_batches(entries, None) {
                     hub.send(DaemonToHub::TranscriptAppend {
                         session_id: id.clone(),
@@ -220,6 +225,15 @@ impl Daemon {
                 appended = true;
             })
             .await;
+            naming.push((
+                id.clone(),
+                c.meta.custom_title != named,
+                c.meta.custom_title.clone(),
+                c.meta.title.clone(),
+            ));
+            if appended {
+                self.note_asked(&id, &c.meta);
+            }
             let mut s = self.state.lock().unwrap();
             let Some(info) = s.tracked.get_mut(&id) else { continue };
             // Background work can start or end without an entry to show (Claude Code queues its notice first).
@@ -228,6 +242,11 @@ impl Daemon {
             }
             if appended {
                 apply_meta(info, c);
+                changed = true;
+            }
+        }
+        for (id, named, custom_title, title) in naming {
+            if self.after_tail(&id, named, custom_title, title).await {
                 changed = true;
             }
         }

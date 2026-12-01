@@ -362,10 +362,15 @@ fn with_trust_the_cursor_is_moved_to_yes_before_the_one_enter_and_the_session_st
         assert_eq!(started.len(), 1);
         let s = &started[0];
         assert_eq!(s.args[..2], ["--remote-control=clone-test", "--settings"]);
+        let mut hooks = guard_hooks(&[HOST.into(), "worktree-guard-hook".into()]);
+        hooks.extend(crate::session_args::question_hooks(
+            &[HOST.into(), "question-hook".into()],
+            0,
+        ));
         assert_eq!(
             settings_of(&s.args),
             json!({
-                "hooks": guard_hooks(&[HOST.into(), "worktree-guard-hook".into()]),
+                "hooks": hooks,
                 "statusLine": { "type": "command", "command": format!("'{HOST}' 'statusline-relay'") },
             })
         );
@@ -1369,9 +1374,8 @@ fn while_claude_works_nothing_is_typed_and_an_input_reports_only_its_own_outcome
             )
             .await;
         assert_eq!(r.queued, Some(true));
-        // What this version cannot switch yet is said so.
-        assert_eq!(r.unapplied, Some(vec![SwitchField::Model]));
-        assert_eq!(r.warning.as_deref(), Some(NO_SWITCH));
+        assert_eq!(r.unapplied, None);
+        assert_eq!(r.warning, None);
         assert_eq!(c.submitted(), ["あとで"]);
     });
 }

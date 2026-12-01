@@ -155,6 +155,52 @@ pub fn stringify(v: &Value) -> String {
     out
 }
 
+/// `JSON.stringify(v, null, 2)` of a value that `JSON.parse` gave.
+pub fn stringify_pretty(v: &Value) -> String {
+    fn pretty(v: &Value, depth: usize, out: &mut String) {
+        let pad = |out: &mut String, d: usize| {
+            out.push('\n');
+            out.push_str(&"  ".repeat(d));
+        };
+        match v {
+            Value::Array(a) if !a.is_empty() => {
+                out.push('[');
+                for (i, x) in a.iter().enumerate() {
+                    if i > 0 {
+                        out.push(',');
+                    }
+                    pad(out, depth + 1);
+                    pretty(x, depth + 1, out);
+                }
+                pad(out, depth);
+                out.push(']');
+            }
+            Value::Object(o) if !o.is_empty() => {
+                let mut indexes: Vec<(u32, &String, &Value)> =
+                    o.iter().filter_map(|(k, v)| index_key(k).map(|i| (i, k, v))).collect();
+                indexes.sort_by_key(|(i, _, _)| *i);
+                let others = o.iter().filter(|(k, _)| index_key(k).is_none());
+                out.push('{');
+                for (n, (k, v)) in indexes.into_iter().map(|(_, k, v)| (k, v)).chain(others).enumerate() {
+                    if n > 0 {
+                        out.push(',');
+                    }
+                    pad(out, depth + 1);
+                    quote(k, out);
+                    out.push_str(": ");
+                    pretty(v, depth + 1, out);
+                }
+                pad(out, depth);
+                out.push('}');
+            }
+            _ => write(v, out),
+        }
+    }
+    let mut out = String::new();
+    pretty(v, 0, &mut out);
+    out
+}
+
 /// `String(v)`.
 pub fn string_of(v: &Value) -> String {
     match v {

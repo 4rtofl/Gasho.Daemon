@@ -2,8 +2,8 @@
 // in a terminal of its own and answering what it asks while it starts, typing text into it (one input at a time,
 // only while it is idle and nothing else has the keys), renaming it with /rename, ending and removing sessions,
 // removing a worktree with the sessions in it, and the local control socket that `gasho-daemon session` and
-// `gasho-daemon worktree` use. Hibernation and forks (#5), Codex (#6), and switching models, typing while Claude
-// works, permissions and questions (#15) come later.
+// `gasho-daemon worktree` use. Typing while Claude works and the switches typed with an input (#15) go through
+// daemon/busy.rs. Hibernation and forks (#5) and Codex (#6) come later.
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -23,6 +23,7 @@ use crate::claude_tmp::{
     CLAUDE_TMP_MAX_AGE, is_session_id, prepare_claude_tmp, remove_session_tmp, sweep_claude_tmp, uid,
 };
 use crate::control::{Handler, control_socket_of, failure, start_control_server};
+use crate::daemon::busy::SwitchError;
 use crate::daemon::{Daemon, NOT_YET};
 use crate::git::worktree_of;
 use crate::log;
@@ -37,10 +38,12 @@ use crate::screen::{
     typed_in_box,
 };
 use crate::session_args::{
-    SessionCommands, agent_worktree_args, guard_hooks, session_commands, status_line_launch, user_status_line,
+    SessionCommands, agent_worktree_args, guard_hooks, question_hooks, session_commands, status_line_launch,
+    user_status_line,
 };
 use crate::sessions::{AgentRow, list_agents, read_registry, session_status};
 use crate::terminal::{BoxFuture, SessionTerminal, TerminalStart};
+use crate::tool_hold::HeldTools;
 use crate::util::{is_inside, js_len, now_ms};
 use crate::worktrees::{changes_problem, removable_worktree, remove_worktree, worktree_changes};
 
@@ -70,9 +73,6 @@ const NO_TERMINAL: &str = "この working server では、セッションの端�
 /// Said when Claude Code asked about a folder's new MCP servers while starting, and was answered "not now".
 const MCP_DECLINED: &str = "このフォルダーの .mcp.json にある MCP サーバーは、使わない設定にして起動しました（Claude Code の確認に「使わない」と答えました）。使うときは、端末で claude を起動して /mcp から有効にしてください。";
 const CODEX_NO_CHROME: &str = "Claude in Chrome（--chrome）は、Claude Code のセッションでだけ使えます。";
-/// Said of the switches asked for with an input, which this version does not make yet (#15).
-const NO_SWITCH: &str =
-    "Rust 版の gasho-daemon では、まだモデル・Effort・ultracode を切り替えられません。入力だけを送ります。";
 /// Said of an input to a hibernated session, which this version cannot bring back yet (#5).
 const NO_WAKE: &str = "休止中のセッションを再開することは、Rust 版の gasho-daemon では、まだできません。";
 
@@ -88,9 +88,9 @@ pub struct Launched {
     pub own_pids: Mutex<HashSet<i64>>,
     /// The terminals that something types into now: one at a time. By terminal, not by id: /clear gives the session a
     /// new id meanwhile.
-    flushing: Mutex<HashSet<String>>,
+    pub(crate) flushing: Mutex<HashSet<String>>,
     /// Until when input must wait (after a try that could not type, or was not sure).
-    settle_until: Mutex<HashMap<String, Instant>>,
+    pub(crate) settle_until: Mutex<HashMap<String, Instant>>,
     /// The answers to worktree.name that the Gasho server is to give, by request id.
     namings: Mutex<HashMap<String, oneshot::Sender<CommandResult>>>,
     /// The Gasho server's default effort level and model, for the launches that do not pass through it (the control
@@ -183,6 +183,7 @@ fn word<T: serde::Serialize>(v: &T) -> Option<String> {
 pub struct InputOutcome {
     pub id: Option<String>,
     pub warnings: Vec<String>,
+    pub unapplied: Vec<SwitchField>,
 }
 
 /// See type_input.
@@ -230,11 +231,11 @@ async fn sleep(d: Duration) {
 }
 
 impl Daemon {
-    fn l(&self) -> &Launched {
+    pub(crate) fn l(&self) -> &Launched {
         &self.launched
     }
 
-    fn managed(&self) -> std::sync::MutexGuard<'_, ManagedSessions> {
+    pub(crate) fn managed(&self) -> std::sync::MutexGuard<'_, ManagedSessions> {
         self.launched.managed.lock().unwrap()
     }
 
@@ -678,7 +679,10 @@ impl Daemon {
         // goes to a session of its own there, which Gasho shows.
         let user = user_status_line(Path::new(dir), &self.cfg.claude_dir);
         let mut more = Map::new();
-        more.insert("hooks".into(), Value::Object(guard_hooks(&commands.guard)));
+        // Work in a worktree goes to a session of its own there; Claude's questions are answered in Gasho.
+        let mut hooks = guard_hooks(&commands.guard);
+        hooks.extend(question_hooks(&commands.question, self.cfg.hook_port));
+        more.insert("hooks".into(), Value::Object(hooks));
         let (status_args, status_env) = status_line_launch(
             self.cfg.hook_port,
             self.cfg.hook_secret.as_deref(),
@@ -864,7 +868,7 @@ impl Daemon {
     }
 
     /// Waits until the screen satisfies `done` (polling every `step`, up to `ms`).
-    async fn wait_screen(
+    pub(crate) async fn wait_screen(
         &self,
         terminal: &str,
         done: impl Fn(&Screen) -> bool,
@@ -944,8 +948,8 @@ impl Daemon {
 
     // ---- typing into a session ----
 
-    /// Types an input into a session started from Gasho (session.input): only its text for now; switching the model,
-    /// the effort level and ultracode comes with #15.
+    /// Types an input into a session started from Gasho (session.input), with the model, the effort level and
+    /// ultracode to switch to first (for this session only). A plain text may be typed while Claude works.
     pub async fn input(
         self: &Arc<Self>,
         request_id: &str,
@@ -992,13 +996,15 @@ impl Daemon {
                 .collect::<Vec<_>>()
                 .join("\n\n");
         }
-        let unapplied = switches.fields();
-        let plain = unapplied.is_empty() && files.is_empty() && !body.starts_with(['/', '!']);
+        let plain = switches.fields().is_empty() && files.is_empty() && !body.starts_with(['/', '!']);
         self.managed().enqueue(
             &id,
             QueuedInput {
                 id: Some(request_id.into()),
                 text: message,
+                model: switches.model.as_ref().and_then(word),
+                effort: switches.effort.as_ref().and_then(word),
+                ultracode: switches.ultracode,
                 while_busy: plain,
                 ..QueuedInput::default()
             },
@@ -1028,10 +1034,14 @@ impl Daemon {
             .iter()
             .any(|i| i.id.as_deref() == Some(request_id));
         self.emit_sessions();
-        let mut warnings: Vec<String> = outcome.map(|o| o.warnings).unwrap_or_default();
+        let (mut warnings, switched) = outcome.map(|o| (o.warnings, o.unapplied)).unwrap_or_default();
         warnings.extend(failed);
-        if !unapplied.is_empty() {
-            warnings.push(NO_SWITCH.into());
+        // Each once, in the order first met.
+        let mut unapplied: Vec<SwitchField> = Vec::new();
+        for f in switched {
+            if !unapplied.contains(&f) {
+                unapplied.push(f);
+            }
         }
         CommandResult {
             queued: Some(queued),
@@ -1079,7 +1089,7 @@ impl Daemon {
 
     /// The session's status right now (not the last poll), so input is typed only while it is idle: from its file
     /// while its Claude Code runs, else from the list.
-    async fn current_status(&self, pid: i64) -> Option<SessionStatus> {
+    pub(crate) async fn current_status(&self, pid: i64) -> Option<SessionStatus> {
         let reg = if is_alive(pid) {
             read_registry(&self.cfg.claude_dir, Int(pid)).await
         } else {
@@ -1172,6 +1182,8 @@ impl Daemon {
         }
         let terminals = &self.l().terminals;
         let status = self.current_status(pid).await;
+        let busy = status == Some(SessionStatus::Busy);
+        let mut held = None;
         if status != Some(SessionStatus::Idle) {
             // Busy after an Enter that came back "unsure", pressed while the session was idle: Claude Code took it.
             if let Some(head) = self.managed().peek_mut(&id)
@@ -1180,77 +1192,159 @@ impl Daemon {
             {
                 head.seen_busy = true;
             }
-            // Claude Code's list of background tasks left open is closed first: nothing can be typed while it is open,
-            // and Claude Code holds back what it would tell Claude until it is closed.
+            // Claude Code's list of background tasks left open is closed first, busy or not: nothing can be typed while
+            // it is open, and Claude Code holds back what it would tell Claude until it is closed, so a session waiting
+            // for its subagents stays busy.
             if let Ok(s) = terminals.screen(terminal).await
                 && tasks_dialog_open(&s.plain)
             {
                 log!("{name}: closing Claude Code's list of background tasks, left open, before typing");
                 self.close_tasks(terminal).await;
                 self.schedule_refresh(Duration::from_millis(500));
+                return Ok(None);
             }
-            // While Claude works, only #15 types (with the tool calls held).
-            return Ok(None);
+            if !busy || self.managed().next_at(&id, true).is_none() {
+                return Ok(None);
+            }
+            // A permission dialog that opens as Enter is pressed takes it as a yes: nothing is typed while one may
+            // still open, and the next tool call waits until the text is in.
+            held = self.hold_tools(&id);
+            if held.is_none() {
+                return Ok(None);
+            }
         }
-        let screen = terminals.screen(terminal).await?.plain;
-        // A /model picker (or its question) still open: close it first (Esc changes nothing there). Any other dialog,
-        // such as a permission request, is the person's to answer.
+        let r = self.flush_item(terminal, &id, &name, busy, held).await;
+        if let Some(h) = held {
+            let waited = self.release_tools(&id, h);
+            if waited > 0 {
+                log!("{name}: {waited} tool call(s) waited while a message was typed");
+            }
+        }
+        r
+    }
+
+    /// The rest of flush_in, once the session can take an input: while Claude works (`busy`), with its tool calls
+    /// `held`.
+    async fn flush_item(
+        self: &Arc<Self>,
+        terminal: &str,
+        id: &str,
+        name: &str,
+        busy: bool,
+        held: Option<HeldTools>,
+    ) -> Result<Option<InputOutcome>, String> {
+        let screen = self.l().terminals.screen(terminal).await?.plain;
+        // A /model picker (or its question) still open, e.g. from an Enter that Claude Code took late: close it first
+        // (Esc changes nothing there). Any other dialog, such as a permission request, is the person's to answer. While
+        // Claude works, Esc would stop it.
         if !model_picker_options(&screen).is_empty() || switch_question(&screen).is_some() {
+            if busy {
+                return Ok(None);
+            }
             self.close_picker(terminal).await?;
         } else if tasks_dialog_open(&screen) {
             log!("{name}: closing Claude Code's list of background tasks, left open, before typing");
             self.close_tasks(terminal).await;
-        } else if dialog_open(&screen) {
+        } else if dialog_open(&screen) || (busy && notice_key(&screen) == Some("Esc")) {
             return Ok(None);
         }
-        let Some(mut item) = self.managed().next(&id, false) else {
+        let Some(mut item) = self.managed().next(id, busy) else {
             return Ok(None);
         };
         let mut out = InputOutcome {
             id: item.id.clone(),
-            warnings: Vec::new(),
+            ..InputOutcome::default()
         };
         let later = |ms: Duration, why: &str| {
             self.l()
                 .settle_until
                 .lock()
                 .unwrap()
-                .insert(id.clone(), Instant::now() + ms);
+                .insert(id.to_string(), Instant::now() + ms);
             self.schedule_refresh(ms + Duration::from_millis(100));
             log!("{name}: {why}");
         };
         if item.recheck {
-            // Begun before a restart, it may have been typed: only the transcript tells (#15). It waits.
-            self.managed().unshift(&id, item);
-            log!("{name}: an input kept over the restart may have been typed already; it waits");
-            return Ok(Some(out));
+            if self.typed_before_restart(id, &item).await {
+                log!("{name}: the input kept over the restart had been typed already");
+                self.emit_sessions();
+                return Ok(Some(out));
+            }
+            // Not in the transcript: whatever an earlier try did to the prompt box, it is typed from the start.
+            item.recheck = false;
+            item.typing_at = None;
+            item.entered = false;
+            item.entered_at = None;
+            item.seen_busy = false;
+            item.entered_while_busy = false;
         }
         if item.kept_at.is_some() && !item.entered {
             // Saved first: after a restart, only an input marked so can have been typed.
             item.typing_at = Some(Int(now_ms()));
             self.save_managed().await;
         }
-        if item.entered && item.seen_busy {
-            // Taken since the Enter: the session has been busy.
-            log!("{name}: the input whose Enter was late has been taken");
-            self.emit_sessions();
-            return Ok(Some(out));
+        if item.entered {
+            // Taken since the Enter: by its transcript when it is followed (the box can hold the text again after a
+            // stop), or else by the session having been busy.
+            let followed = self.follows_transcript(id).await;
+            if followed {
+                self.read_tails_now().await;
+            }
+            let taken = if followed {
+                self.prompt_taken(id, &item.text, item.entered_at.map_or(0, |a| a.0))
+            } else {
+                item.seen_busy
+            };
+            if taken {
+                log!("{name}: the input whose Enter was late has been taken");
+                if item.auto {
+                    self.busy.title_sent.lock().unwrap().insert(id.to_string());
+                }
+                self.emit_sessions();
+                return Ok(Some(out));
+            }
         }
         let entered_at = now_ms();
-        let typed = match self
-            .type_input(terminal, &item.text, item.entered, item.auto, None)
-            .await
-        {
+        let typed: Result<TypeResult, SwitchError> = async {
+            if !item.entered {
+                let (model, effort, ultracode) = self.switches_needed(id, &item);
+                if model.is_some() || effort.is_some() {
+                    self.switch_model(terminal, id, model, effort, &mut out).await?;
+                }
+                if let Some(on) = ultracode {
+                    self.set_ultracode(terminal, on, &mut out).await?;
+                }
+            }
+            Ok(self
+                .type_input(terminal, &item.text, item.entered, item.auto, held.map(|h| h.until))
+                .await?)
+        }
+        .await;
+        let typed = match typed {
             Ok(t) => t,
             Err(e) => {
                 if item.kept_at.is_some() {
                     item.recheck = true;
                 }
-                self.managed().unshift(&id, item);
-                return Err(e);
+                self.managed().unshift(id, item);
+                let command = match e {
+                    SwitchError::Failed(e) => return Err(e),
+                    SwitchError::EnterNotTaken(command) => command,
+                };
+                let secs = UNSURE_RETRY.as_secs();
+                later(
+                    UNSURE_RETRY,
+                    &format!("Claude Code did not take the Enter of {command} yet; trying the input again in {secs}s"),
+                );
+                out.warnings.push(format!(
+                    "Claude Code がすぐに反応しなかったので、{secs} 秒後にやり直します。"
+                ));
+                self.emit_sessions();
+                return Ok(Some(out));
             }
         };
-        // Kept on a retry: the item and its Enter stay as they were.
+        // Kept on a retry: the item and its Enter stay as they were. Model, effort and ultracode are switched already;
+        // only the text waits for the next try.
         let base = QueuedInput {
             id: item.id.clone(),
             text: item.text.clone(),
@@ -1274,7 +1368,7 @@ impl Daemon {
                 } else {
                     base
                 };
-                self.managed().unshift(&id, again);
+                self.managed().unshift(id, again);
                 later(
                     if item.auto { AUTO_RETRY } else { RETRY },
                     "could not type the input; trying again later",
@@ -1286,11 +1380,11 @@ impl Daemon {
                 // Enter was pressed, but the box still held the text: Claude Code may take it late. It is never typed
                 // again; a later look drops it if it was taken, and presses Enter only if the box still holds it.
                 self.managed().unshift(
-                    &id,
+                    id,
                     QueuedInput {
                         entered: true,
                         entered_at: Some(item.entered_at.unwrap_or(Int(entered_at))),
-                        entered_while_busy: item.entered_while_busy,
+                        entered_while_busy: busy || item.entered_while_busy,
                         ..base
                     },
                 );
@@ -1303,7 +1397,12 @@ impl Daemon {
                     "送ったことを画面で確かめられませんでした。{secs} 秒後に入力欄を見て、まだ残っていれば送ります。"
                 ));
             }
-            TypeResult::Sent => self.schedule_refresh(Duration::from_millis(500)),
+            TypeResult::Sent => {
+                if item.auto {
+                    self.busy.title_sent.lock().unwrap().insert(id.to_string());
+                }
+                self.schedule_refresh(Duration::from_millis(500));
+            }
         }
         self.emit_sessions();
         Ok(Some(out))
@@ -1442,7 +1541,7 @@ impl Daemon {
     /// Closes the /model picker, and the question it may have asked, with Esc (nothing is changed). Closed means that
     /// the prompt box is back and nothing else has the keys; fails when that does not happen, so nothing is typed into
     /// them.
-    async fn close_picker(&self, terminal: &str) -> Result<(), String> {
+    pub(crate) async fn close_picker(&self, terminal: &str) -> Result<(), String> {
         for _ in 0..3 {
             self.l().terminals.keys(terminal, &["Esc"]).await?;
             if self
@@ -1462,7 +1561,7 @@ impl Daemon {
     }
 
     /// Closes Claude Code's list of background tasks with Esc.
-    async fn close_tasks(&self, terminal: &str) {
+    pub(crate) async fn close_tasks(&self, terminal: &str) {
         let t = &self.l().terminals;
         for _ in 0..3 {
             if !t.screen(terminal).await.is_ok_and(|s| tasks_dialog_open(&s.plain)) {
@@ -1905,6 +2004,7 @@ impl Daemon {
                 .await
                 .map(|s| s.plain)
                 .unwrap_or_default();
+            self.note_dialog(&id, crate::dialogs::permission_dialog_text(&screen));
             self.screen_shows(
                 &id,
                 status_line(&screen),
@@ -2360,7 +2460,7 @@ pub struct Switches {
 }
 
 impl Switches {
-    /// The fields asked for: this version switches none of them yet (#15).
+    /// The fields asked for.
     fn fields(&self) -> Vec<SwitchField> {
         let mut f = Vec::new();
         if self.model.is_some() {
