@@ -1,0 +1,472 @@
+// The Claude.ai plan's usage limits (plan-usage.ts), read through Claude Code as its /usage reads them, for the footer
+// of Gasho's session screen (usage.get). A Claude Code started with -p and stream-json input answers the Agent SDK's
+// control request get_usage with them, without any message to the model (no tokens used). Unlike the status line's
+// rate_limits (SessionInfo.limits), they hold the weekly limits of single models (Fable, …).
+//
+// It runs in a folder of its own inside the plugins' data folder, where gasho-daemon does not take a Claude Code for a
+// session. get_usage is experimental: only the fields read here are relied on, and an answer without them is "could
+// not read", so that the screen falls back to what the status line reported.
+use std::path::PathBuf;
+use std::process::Stdio;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use futures_util::FutureExt;
+use futures_util::future::{BoxFuture, Shared};
+use gasho_protocol::{Int, PlanUsage, PlanUsageModelsItem, PlanUsageWindow};
+use serde_json::Value;
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::process::Command;
+
+use crate::js;
+use crate::util::now_ms;
+
+/// The two requests, a line each: the SDK's handshake, then get_usage without the scan of local transcripts.
+const INIT: &str = r#"{"type":"control_request","request_id":"init","request":{"subtype":"initialize"}}"#;
+const USAGE: &str =
+    r#"{"type":"control_request","request_id":"usage","request":{"subtype":"get_usage","skip_behaviors":true}}"#;
+
+/// Claude Code's arguments. Its hooks are off: else the SessionStart and SessionEnd hooks of the person's settings and
+/// plugins would run at every read. --bare would not read Claude Code's login (OAuth).
+const ARGS: [&str; 9] = [
+    "-p",
+    "--input-format",
+    "stream-json",
+    "--output-format",
+    "stream-json",
+    "--verbose",
+    "--no-session-persistence",
+    "--settings",
+    r#"{"disableAllHooks":true}"#,
+];
+
+/// A result is told again for this long: get_usage starts a Claude Code, and the limits change slowly.
+const KEEP_MS: i64 = 30_000;
+/// How long Claude Code may take to answer: a few seconds on a Mac at rest, up to a minute on one under heavy load.
+const RUN: Duration = Duration::from_secs(90);
+/// After SIGTERM, Claude Code gets this long before SIGKILL.
+const KILL: Duration = Duration::from_secs(5);
+
+fn window_of(v: Option<&Value>) -> Option<PlanUsageWindow> {
+    let w = v?.as_object()?;
+    let percent = w.get("utilization")?.as_f64().filter(|p| p.is_finite())?;
+    let resets_at = w.get("resets_at").and_then(Value::as_str).and_then(js::date_parse);
+    Some(PlanUsageWindow {
+        percent,
+        resets_at: resets_at.map(Int),
+    })
+}
+
+/// The answer to get_usage, if this line of what Claude Code printed (stream-json: a message per line) is it.
+fn answer_of(line: &str) -> Option<Value> {
+    if !line.contains("\"usage\"") {
+        return None;
+    }
+    let m: Value = serde_json::from_str(line).ok()?;
+    let res = m.get("response")?;
+    (m.get("type").and_then(Value::as_str) == Some("control_response")
+        && res.get("request_id").and_then(Value::as_str) == Some("usage"))
+    .then(|| res.clone())
+}
+
+/// The limits in what Claude Code printed, or why there are none (in words for the person).
+pub fn usage_of(stdout: &str, now: i64) -> Result<PlanUsage, String> {
+    for line in stdout.split('\n') {
+        let Some(res) = answer_of(line) else { continue };
+        if res.get("subtype").and_then(Value::as_str) != Some("success") {
+            let why = match res.get("error") {
+                Some(Value::String(e)) => {
+                    let units: Vec<u16> = e.encode_utf16().take(200).collect();
+                    String::from_utf16_lossy(&units)
+                }
+                _ => "Claude Code がエラーを返しました".into(),
+            };
+            return Err(format!("使用量の上限を読めませんでした（{why}）。"));
+        }
+        let r = res.get("response").filter(|r| !r.is_null());
+        let field = |k: &str| r.and_then(|r| r.get(k));
+        if field("rate_limits_available") == Some(&Value::Bool(false)) {
+            return Ok(PlanUsage {
+                at: Int(now),
+                available: false,
+                five_hour: None,
+                seven_day: None,
+                seven_day_sonnet: None,
+                models: Vec::new(),
+            });
+        }
+        let rl = match field("rate_limits") {
+            Some(rl @ (Value::Object(_) | Value::Array(_))) => rl,
+            _ => return Err("使用量の上限を読めませんでした（Claude.ai から使用量を読めませんでした）。".into()),
+        };
+        let five_hour = window_of(rl.get("five_hour"));
+        let seven_day = window_of(rl.get("seven_day"));
+        // /usage shows the Sonnet week on these plans only, and when the plan is not known.
+        let sonnet_plan = matches!(field("subscription_type"), None | Some(Value::Null))
+            || matches!(field("subscription_type").and_then(Value::as_str), Some("max" | "team"));
+        let seven_day_sonnet = if sonnet_plan {
+            window_of(rl.get("seven_day_sonnet"))
+        } else {
+            None
+        };
+        let mut models = Vec::new();
+        for s in rl.get("model_scoped").and_then(Value::as_array).into_iter().flatten() {
+            let Some(name) = s.get("display_name").and_then(Value::as_str) else {
+                continue;
+            };
+            let name = js::trim(name);
+            if let (false, Some(w)) = (name.is_empty(), window_of(Some(s))) {
+                let units: Vec<u16> = name.encode_utf16().take(40).collect();
+                models.push(PlanUsageModelsItem {
+                    name: String::from_utf16_lossy(&units),
+                    percent: w.percent,
+                    resets_at: w.resets_at,
+                });
+            }
+        }
+        if five_hour.is_none() && seven_day.is_none() && seven_day_sonnet.is_none() && models.is_empty() {
+            return Err("使用量の上限を読めませんでした（答えに上限がありませんでした）。".into());
+        }
+        return Ok(PlanUsage {
+            at: Int(now),
+            available: true,
+            five_hour,
+            seven_day,
+            seven_day_sonnet,
+            models,
+        });
+    }
+    Err("使用量の上限を読めませんでした（Claude Code が get_usage に答えませんでした）。".into())
+}
+
+/// What a run of Claude Code gave.
+#[derive(Debug, Default)]
+pub struct Asked {
+    /// Its answer to get_usage (a line of its output), once it printed one.
+    pub answer: Option<String>,
+    pub stderr: String,
+    /// It had not answered within the time.
+    pub killed: bool,
+    /// Its exit code once it ended without answering.
+    pub code: Option<i32>,
+    /// The code of the error that kept it from starting ("ENOENT").
+    pub spawn_error: Option<String>,
+}
+
+/// The name of an error that keeps a command from starting, as Node.js names it.
+fn errno_name(e: &std::io::Error) -> String {
+    match e.raw_os_error() {
+        Some(libc::ENOENT) => "ENOENT".into(),
+        Some(libc::EACCES) => "EACCES".into(),
+        Some(libc::ENOEXEC) => "ENOEXEC".into(),
+        Some(libc::ENOTDIR) => "ENOTDIR".into(),
+        Some(libc::EISDIR) => "EISDIR".into(),
+        Some(libc::EPERM) => "EPERM".into(),
+        Some(n) => format!("E{n}"),
+        None => "UNKNOWN".into(),
+    }
+}
+
+fn kill_group(pid: u32, sig: i32) {
+    // SAFETY: kill(2) of the process group of a child that this process started; it only sends a signal.
+    unsafe { libc::kill(-(pid as i32), sig) };
+}
+
+/// Runs Claude Code with the two requests on its stdin and gives its answer as soon as it prints it: it takes seconds
+/// more to end, which it does by itself once it has answered (its stdin is closed). Its process group gets SIGTERM,
+/// then SIGKILL, if it still runs `RUN` after its start, or when the reader is stopped.
+async fn ask_claude(claude: &str, cwd: &std::path::Path, running: Arc<Mutex<Option<u32>>>) -> Asked {
+    let mut c = Command::new(claude);
+    c.args(ARGS)
+        .current_dir(cwd)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        // A group of its own, so that what it starts is stopped with it.
+        .process_group(0);
+    let mut child = match c.spawn() {
+        Ok(child) => child,
+        Err(e) => {
+            return Asked {
+                spawn_error: Some(errno_name(&e)),
+                ..Asked::default()
+            };
+        }
+    };
+    let pid = child.id().unwrap_or(0);
+    *running.lock().unwrap() = Some(pid);
+    if let Some(mut stdin) = child.stdin.take() {
+        // It may end before it has read all of its stdin.
+        let _ = stdin.write_all(format!("{INIT}\n{USAGE}\n").as_bytes()).await;
+    }
+    let stderr = Arc::new(Mutex::new(String::new()));
+    if let Some(mut err) = child.stderr.take() {
+        let stderr = stderr.clone();
+        tokio::spawn(async move {
+            let mut buf = [0u8; 4096];
+            while let Ok(n) = err.read(&mut buf).await {
+                if n == 0 {
+                    break;
+                }
+                let mut s = stderr.lock().unwrap();
+                if s.len() < 64 * 1024 {
+                    s.push_str(&String::from_utf8_lossy(&buf[..n]));
+                }
+            }
+        });
+    }
+    let stdout = child.stdout.take();
+    let answer = async {
+        let mut lines = BufReader::new(stdout?).lines();
+        while let Ok(Some(line)) = lines.next_line().await {
+            if answer_of(&line).is_some() {
+                return Some(line);
+            }
+        }
+        None
+    };
+    let started = tokio::time::Instant::now();
+    let result = tokio::time::timeout(RUN, answer).await;
+    let mut asked = Asked::default();
+    match result {
+        Ok(Some(line)) => asked.answer = Some(line),
+        Ok(None) => {
+            // It ended (or closed its output) without answering.
+            let left = RUN.saturating_sub(started.elapsed());
+            match tokio::time::timeout(left, child.wait()).await {
+                Ok(Ok(status)) => asked.code = status.code(),
+                _ => asked.killed = true,
+            }
+        }
+        Err(_) => asked.killed = true,
+    }
+    asked.stderr = stderr.lock().unwrap().clone();
+    // It is stopped once the time is up, also after it has answered; and it is waited for, not to stay a zombie.
+    tokio::spawn(async move {
+        let left = RUN.saturating_sub(started.elapsed());
+        if tokio::time::timeout(left, child.wait()).await.is_err() {
+            kill_group(pid, libc::SIGTERM);
+            if tokio::time::timeout(KILL, child.wait()).await.is_err() {
+                kill_group(pid, libc::SIGKILL);
+                let _ = child.wait().await;
+            }
+        }
+        let mut r = running.lock().unwrap();
+        if *r == Some(pid) {
+            *r = None;
+        }
+    });
+    asked
+}
+
+/// Why Claude Code gave no answer, for the person.
+fn failure(a: &Asked) -> String {
+    if a.killed {
+        return "使用量の上限を、時間内に読めませんでした。".into();
+    }
+    if a.code == Some(127) || a.spawn_error.as_deref() == Some("ENOENT") {
+        return "Claude Code が見つかりません（gasho-daemon の GASHO_CLAUDE_BIN）。".into();
+    }
+    // The code of the error that kept it from starting, such as EACCES for a file that may not be run.
+    if let Some(code) = &a.spawn_error {
+        return format!("Claude Code を起動できませんでした（gasho-daemon の GASHO_CLAUDE_BIN、{code}）。");
+    }
+    let first = js::trim(&a.stderr).split('\n').next().unwrap_or("");
+    let units: Vec<u16> = first.encode_utf16().take(200).collect();
+    let why = String::from_utf16_lossy(&units);
+    if why.is_empty() {
+        "使用量の上限を読めませんでした（Claude Code が get_usage に答えませんでした）。".into()
+    } else {
+        format!("使用量の上限を読めませんでした（{why}）。")
+    }
+}
+
+type Running = Shared<BoxFuture<'static, Result<PlanUsage, String>>>;
+
+#[derive(Default)]
+struct ReaderState {
+    last: Option<PlanUsage>,
+    running: Option<(u64, Running)>,
+    runs: u64,
+}
+
+/// Reads the limits at most once every KEEP_MS: asks that come while Claude Code is being asked get the same answer,
+/// so that several browsers do not start several Claude Codes.
+pub struct PlanUsageReader {
+    claude: String,
+    /// Where Claude Code runs: a folder gasho-daemon does not list sessions of.
+    dir: PathBuf,
+    state: Mutex<ReaderState>,
+    /// The process group of the Claude Code being asked, to stop it with gasho-daemon.
+    child: Arc<Mutex<Option<u32>>>,
+}
+
+impl PlanUsageReader {
+    pub fn new(claude: String, dir: PathBuf) -> Self {
+        PlanUsageReader {
+            claude,
+            dir,
+            state: Mutex::new(ReaderState::default()),
+            child: Arc::new(Mutex::new(None)),
+        }
+    }
+
+    /// The limits, or why they could not be read (in words for the person).
+    pub async fn read(&self) -> Result<PlanUsage, String> {
+        let (run, fut) = {
+            let mut s = self.state.lock().unwrap();
+            if let Some(last) = &s.last
+                && now_ms() - last.at.0 < KEEP_MS
+            {
+                return Ok(last.clone());
+            }
+            match &s.running {
+                Some((run, fut)) => (*run, fut.clone()),
+                None => {
+                    s.runs += 1;
+                    let (claude, dir, child) = (self.claude.clone(), self.dir.clone(), self.child.clone());
+                    let fut = async move {
+                        tokio::fs::create_dir_all(&dir).await.map_err(|e| {
+                            crate::log!("could not read the plan's usage limits {e}");
+                            "使用量の上限を読めませんでした。".to_string()
+                        })?;
+                        let asked = ask_claude(&claude, &dir, child).await;
+                        match asked.answer {
+                            Some(answer) => usage_of(&answer, now_ms()),
+                            None => Err(failure(&asked)),
+                        }
+                    }
+                    .boxed()
+                    .shared();
+                    s.running = Some((s.runs, fut.clone()));
+                    (s.runs, fut)
+                }
+            }
+        };
+        let r = fut.await;
+        let mut s = self.state.lock().unwrap();
+        if s.running.as_ref().is_some_and(|(n, _)| *n == run) {
+            s.running = None;
+            if let Ok(u) = &r {
+                s.last = Some(u.clone());
+            }
+        }
+        r
+    }
+
+    /// Stops a read under way (gasho-daemon is stopping).
+    pub fn stop(&self) {
+        if let Some(pid) = *self.child.lock().unwrap() {
+            kill_group(pid, libc::SIGTERM);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn answer(response: Value) -> String {
+        json!({"type": "control_response", "response": {"subtype": "success", "request_id": "usage", "response": response}}).to_string()
+    }
+
+    #[test]
+    fn limits_of_the_answer() {
+        let line = answer(json!({
+            "subscription_type": "max",
+            "rate_limits": {
+                "five_hour": {"utilization": 12.5, "resets_at": "2026-12-01T10:00:00.123456+00:00"},
+                "seven_day": {"utilization": 40},
+                "seven_day_sonnet": {"utilization": 3, "resets_at": "nope"},
+                "model_scoped": [{"display_name": " Fable ", "utilization": 7}, {"display_name": "", "utilization": 1}, {"utilization": 2}]
+            }
+        }));
+        let u = usage_of(&format!("{{\"type\":\"system\"}}\n{line}\n"), 5).unwrap();
+        assert_eq!(u.at, Int(5));
+        assert!(u.available);
+        assert_eq!(
+            u.five_hour.as_ref().map(|w| (w.percent, w.resets_at)),
+            Some((12.5, Some(Int(1_796_119_200_123))))
+        );
+        assert_eq!(
+            u.seven_day.as_ref().map(|w| (w.percent, w.resets_at)),
+            Some((40.0, None))
+        );
+        assert_eq!(u.seven_day_sonnet.as_ref().map(|w| w.percent), Some(3.0));
+        assert_eq!(u.models.len(), 1);
+        assert_eq!(u.models[0].name, "Fable");
+        // The Sonnet week on the plans /usage shows it for.
+        let pro = answer(
+            json!({"subscription_type": "pro", "rate_limits": {"seven_day": {"utilization": 1}, "seven_day_sonnet": {"utilization": 2}}}),
+        );
+        assert!(usage_of(&pro, 0).unwrap().seven_day_sonnet.is_none());
+        let none = answer(json!({"rate_limits_available": false}));
+        assert!(!usage_of(&none, 0).unwrap().available);
+    }
+
+    #[test]
+    fn why_not() {
+        let err = json!({"type": "control_response", "response": {"subtype": "error", "request_id": "usage", "error": "boom"}}).to_string();
+        assert_eq!(
+            usage_of(&err, 0).unwrap_err(),
+            "使用量の上限を読めませんでした（boom）。"
+        );
+        assert_eq!(
+            usage_of(&answer(json!({"rate_limits": null})), 0).unwrap_err(),
+            "使用量の上限を読めませんでした（Claude.ai から使用量を読めませんでした）。"
+        );
+        assert_eq!(
+            usage_of(&answer(json!({"rate_limits": {}})), 0).unwrap_err(),
+            "使用量の上限を読めませんでした（答えに上限がありませんでした）。"
+        );
+        assert_eq!(
+            usage_of("", 0).unwrap_err(),
+            "使用量の上限を読めませんでした（Claude Code が get_usage に答えませんでした）。"
+        );
+        let a = Asked {
+            spawn_error: Some("ENOENT".into()),
+            ..Asked::default()
+        };
+        assert_eq!(
+            failure(&a),
+            "Claude Code が見つかりません（gasho-daemon の GASHO_CLAUDE_BIN）。"
+        );
+        let a = Asked {
+            code: Some(1),
+            stderr: "\n  bad login\nmore".into(),
+            ..Asked::default()
+        };
+        assert_eq!(failure(&a), "使用量の上限を読めませんでした（bad login）。");
+    }
+
+    #[tokio::test]
+    async fn asks_a_claude_code_once_for_those_that_come_together() {
+        let dir = tempfile::tempdir().unwrap();
+        let count = dir.path().join("count");
+        let script = dir.path().join("claude");
+        let line = answer(json!({"rate_limits": {"seven_day": {"utilization": 9}}}));
+        std::fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\necho x >> '{}'\nread a\nread b\nsleep 0.2\necho '{line}'\n",
+                count.display()
+            ),
+        )
+        .unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let r = PlanUsageReader::new(script.to_string_lossy().into(), dir.path().join("_usage"));
+        let (a, b) = tokio::join!(r.read(), r.read());
+        assert_eq!(a.unwrap().seven_day.map(|w| w.percent), Some(9.0));
+        assert!(b.is_ok());
+        // Kept for a while.
+        r.read().await.unwrap();
+        assert_eq!(std::fs::read_to_string(&count).unwrap(), "x\n");
+        let missing = PlanUsageReader::new("/nonexistent/claude".into(), dir.path().join("_usage"));
+        assert_eq!(
+            missing.read().await.unwrap_err(),
+            "Claude Code が見つかりません（gasho-daemon の GASHO_CLAUDE_BIN）。"
+        );
+    }
+}

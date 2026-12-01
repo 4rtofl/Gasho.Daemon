@@ -140,7 +140,7 @@ export interface SessionInfo {
   /** Sessions started from Gasho: the tokens used so far, by the session's replies and its subagents'. */
   tokens?: TokenUsage;
   /** …and per hour over the last 48 hours, oldest first: [start of the hour (ms), use]. Hours without use are left out. */
-  tokenHours?: [number, TokenUsage][];
+  tokenHours?: [Int, TokenUsage][];
   /**
    * Sessions started from Gasho by a gasho-daemon of plugin API 1.4 or later: the context window, as Claude Code's
    * status line last reported it. Absent until the session's first reply.
