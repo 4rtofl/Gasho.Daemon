@@ -1,0 +1,23 @@
+{
+  "id": "probe",
+  "name": "Probe",
+  "version": "1.0.0",
+  "description": "Tests of gasho-daemon (Rust): what a daemon part says over fd 3",
+  "genre": "other",
+  "api": "1.15",
+  "daemon": { "js": "daemon.js" },
+  "permissions": ["session.notification"],
+  "methods": {
+    "echo": { "kind": "read" },
+    "nothing": { "kind": "read" },
+    "nul": { "kind": "read" },
+    "fail": { "kind": "read" },
+    "crash": { "kind": "read" },
+    "wait": { "kind": "read" },
+    "gh": { "kind": "read" },
+    "ghWrite": { "kind": "write" },
+    "ghWriteInRead": { "kind": "read" },
+    "emit": { "kind": "read" },
+    "exit": { "kind": "read" }
+  }
+}

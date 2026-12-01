@@ -451,12 +451,6 @@ impl Daemon {
         self.hub.send(DaemonToHub::TokenDays { days });
     }
 
-    /// What is done as gasho-daemon ends: a read of the plan's usage under way is stopped, and the tokens per day saved.
-    pub(super) fn exit(&self) {
-        self.reading.plan_usage.stop();
-        self.reading.token_days.lock().unwrap().save_now();
-    }
-
     /// The files Claude sent in a session's conversation that the screen may read (media.get), or None for a session
     /// this daemon does not follow.
     pub(super) async fn sent_file(&self, session_id: &str, path: &str) -> Option<bool> {

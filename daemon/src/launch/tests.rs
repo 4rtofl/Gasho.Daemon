@@ -68,6 +68,9 @@ impl Fixture {
             poll_interval_ms: 60_000,
             state_dir: self.dir.clone(),
             plugin_data_dir: self.dir.join("plugin-data"),
+            plugin_cache_dir: self.dir.join("plugin-cache"),
+            run_plugins: false,
+            gh_bin: "gh".into(),
             attachments_dir: self.dir.join("attachments"),
             claude_tmp_dir: self.dir.join("claude-tmp"),
         }
@@ -1698,5 +1701,33 @@ fn the_forks_kept_in_managed_json_are_remembered_for_the_tokens_also_one_that_ha
         m.rest.insert("forkedAt".into(), json!(5));
         d.managed().add(m);
         assert_eq!(d.counted_sessions(), [("counted".to_string(), Some(5))]);
+    });
+}
+
+#[test]
+fn a_plugin_is_told_a_session_gasho_started_is_managed_with_the_name_it_was_given() {
+    rt().block_on(async {
+        let f = fixture();
+        let fake = Arc::new(FakeStart::new(&f));
+        let launched = Launched::new(fake, f.dir.join("managed.json"), HOST.into(), None);
+        let (hub, _sent) = crate::hub_client::connected();
+        let d = Daemon::new(f.config(), launched, hub);
+        let folder = folder_of(&f);
+        for (id, name) in [("mine", "claude-name"), ("outside", "outside-name")] {
+            let mut info = crate::daemon::new_session_for_tests(id, &folder);
+            info.name = Some(name.into());
+            info.git_branch = Some("main".into());
+            d.state.lock().unwrap().tracked.insert(id.into(), info);
+        }
+        d.managed()
+            .add(ManagedSession::new("mine", "t", own_pid(), &folder, "given"));
+        let mine = d.plugin_session("mine").await.unwrap();
+        assert!(mine.managed);
+        assert_eq!(mine.name.as_deref(), Some("given"));
+        assert_eq!(mine.git_branch.as_deref(), Some("main"));
+        let outside = d.plugin_session("outside").await.unwrap();
+        assert!(!outside.managed);
+        assert_eq!(outside.name.as_deref(), Some("outside-name"));
+        assert!(d.plugin_session("unknown").await.is_none());
     });
 }

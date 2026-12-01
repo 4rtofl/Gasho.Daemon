@@ -1656,12 +1656,20 @@ pub enum DaemonToHub {
         error: ::std::option::Option<::std::string::String>,
         #[serde(rename = "requestId")]
         request_id: ::std::string::String,
-        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        #[serde(
+            default,
+            deserialize_with = "crate::unknown::present",
+            skip_serializing_if = "::std::option::Option::is_none"
+        )]
         result: ::std::option::Option<::serde_json::Value>,
     },
     #[serde(rename = "plugin.event")]
     PluginEvent {
-        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        #[serde(
+            default,
+            deserialize_with = "crate::unknown::present",
+            skip_serializing_if = "::std::option::Option::is_none"
+        )]
         data: ::std::option::Option<::serde_json::Value>,
         plugin: ::std::string::String,
         #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
@@ -2588,6 +2596,209 @@ pub struct FolderRepo {
 }
 impl ::std::convert::From<&FolderRepo> for FolderRepo {
     fn from(value: &FolderRepo) -> Self {
+        value.clone()
+    }
+}
+///The plugin's process -> gasho-daemon. `user`: the message is for the person (a PluginError).
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "The plugin's process -> gasho-daemon. `user`: the message is for the person (a PluginError).",
+///  "anyOf": [
+///    {
+///      "type": "object",
+///      "required": [
+///        "t"
+///      ],
+///      "properties": {
+///        "t": {
+///          "type": "string",
+///          "const": "ready"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "error",
+///        "t"
+///      ],
+///      "properties": {
+///        "error": {
+///          "type": "string"
+///        },
+///        "t": {
+///          "type": "string",
+///          "const": "failed"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "id",
+///        "ok",
+///        "t"
+///      ],
+///      "properties": {
+///        "data": {},
+///        "error": {
+///          "type": "string"
+///        },
+///        "id": {
+///          "$ref": "#/definitions/Int"
+///        },
+///        "ok": {
+///          "type": "boolean"
+///        },
+///        "t": {
+///          "type": "string",
+///          "const": "result"
+///        },
+///        "user": {
+///          "type": "boolean"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "args",
+///        "id",
+///        "t",
+///        "write"
+///      ],
+///      "properties": {
+///        "args": {
+///          "type": "array",
+///          "items": {
+///            "type": "string"
+///          }
+///        },
+///        "call": {
+///          "$ref": "#/definitions/Int"
+///        },
+///        "id": {
+///          "$ref": "#/definitions/Int"
+///        },
+///        "maxAgeSeconds": {
+///          "$ref": "#/definitions/Int"
+///        },
+///        "maxBuffer": {
+///          "$ref": "#/definitions/Int"
+///        },
+///        "repo": {
+///          "description": "owner/name.",
+///          "type": "string"
+///        },
+///        "t": {
+///          "type": "string",
+///          "const": "github"
+///        },
+///        "timeoutMs": {
+///          "$ref": "#/definitions/Int"
+///        },
+///        "write": {
+///          "type": "boolean"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "data",
+///        "retain",
+///        "t",
+///        "topic"
+///      ],
+///      "properties": {
+///        "data": {},
+///        "retain": {
+///          "type": "boolean"
+///        },
+///        "t": {
+///          "type": "string",
+///          "const": "event"
+///        },
+///        "topic": {
+///          "type": "string"
+///        }
+///      },
+///      "additionalProperties": false
+///    }
+///  ]
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(tag = "t", deny_unknown_fields)]
+pub enum FromHost {
+    #[serde(rename = "ready")]
+    Ready,
+    #[serde(rename = "failed")]
+    Failed { error: ::std::string::String },
+    #[serde(rename = "result")]
+    Result {
+        #[serde(
+            default,
+            deserialize_with = "crate::unknown::present",
+            skip_serializing_if = "::std::option::Option::is_none"
+        )]
+        data: ::std::option::Option<::serde_json::Value>,
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        error: ::std::option::Option<::std::string::String>,
+        id: crate::int::Int,
+        ok: bool,
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        user: ::std::option::Option<bool>,
+    },
+    #[serde(rename = "github")]
+    Github {
+        args: ::std::vec::Vec<::std::string::String>,
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        call: ::std::option::Option<crate::int::Int>,
+        id: crate::int::Int,
+        #[serde(
+            rename = "maxAgeSeconds",
+            default,
+            skip_serializing_if = "::std::option::Option::is_none"
+        )]
+        max_age_seconds: ::std::option::Option<crate::int::Int>,
+        #[serde(
+            rename = "maxBuffer",
+            default,
+            skip_serializing_if = "::std::option::Option::is_none"
+        )]
+        max_buffer: ::std::option::Option<crate::int::Int>,
+        ///owner/name.
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        repo: ::std::option::Option<::std::string::String>,
+        #[serde(
+            rename = "timeoutMs",
+            default,
+            skip_serializing_if = "::std::option::Option::is_none"
+        )]
+        timeout_ms: ::std::option::Option<crate::int::Int>,
+        write: bool,
+    },
+    #[serde(rename = "event")]
+    Event {
+        data: ::serde_json::Value,
+        retain: bool,
+        topic: ::std::string::String,
+    },
+    /// A value this version does not know (sent by a newer peer): read, never written.
+    #[serde(other, skip_serializing)]
+    Unrecognized,
+}
+impl ::std::convert::From<&Self> for FromHost {
+    fn from(value: &FromHost) -> Self {
         value.clone()
     }
 }
@@ -4183,7 +4394,11 @@ pub enum HubToDaemon {
     #[serde(rename = "plugin.request")]
     PluginRequest {
         method: ::std::string::String,
-        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        #[serde(
+            default,
+            deserialize_with = "crate::unknown::present",
+            skip_serializing_if = "::std::option::Option::is_none"
+        )]
         params: ::std::option::Option<::serde_json::Value>,
         plugin: ::std::string::String,
         #[serde(rename = "requestId")]
@@ -4328,6 +4543,49 @@ impl ::std::convert::From<&InputFile> for InputFile {
         value.clone()
     }
 }
+///What a daemon part may read of its working server (plugin API 1.1).
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "What a daemon part may read of its working server (plugin API 1.1).",
+///  "type": "object",
+///  "required": [
+///    "dataDir",
+///    "folders"
+///  ],
+///  "properties": {
+///    "dataDir": {
+///      "description": "A folder of the plugin's own on this working server, kept across versions (made before the process starts).",
+///      "type": "string"
+///    },
+///    "folders": {
+///      "description": "The folders Gasho offers to start sessions in (MachineInfo.folders).",
+///      "type": "array",
+///      "items": {
+///        "type": "string"
+///      }
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct LocalWire {
+    ///A folder of the plugin's own on this working server, kept across versions (made before the process starts).
+    #[serde(rename = "dataDir")]
+    pub data_dir: ::std::string::String,
+    ///The folders Gasho offers to start sessions in (MachineInfo.folders).
+    pub folders: ::std::vec::Vec<::std::string::String>,
+}
+impl ::std::convert::From<&LocalWire> for LocalWire {
+    fn from(value: &LocalWire) -> Self {
+        value.clone()
+    }
+}
 ///The agents gasho-daemon looked for and found on its working server: one that is not installed is not listed.
 ///
 /// <details><summary>JSON schema</summary>
@@ -4401,6 +4659,40 @@ pub struct MachineMemory {
 }
 impl ::std::convert::From<&MachineMemory> for MachineMemory {
     fn from(value: &MachineMemory) -> Self {
+        value.clone()
+    }
+}
+///`MachineWire`
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "type": "object",
+///  "required": [
+///    "id",
+///    "name"
+///  ],
+///  "properties": {
+///    "id": {
+///      "type": "string"
+///    },
+///    "name": {
+///      "type": "string"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct MachineWire {
+    pub id: ::std::string::String,
+    pub name: ::std::string::String,
+}
+impl ::std::convert::From<&MachineWire> for MachineWire {
+    fn from(value: &MachineWire) -> Self {
         value.clone()
     }
 }
@@ -5365,13 +5657,18 @@ impl ::std::convert::From<&RepoWorktree> for RepoWorktree {
 ///  "type": "object",
 ///  "required": [
 ///    "daemonToHub",
+///    "fromHost",
 ///    "hubToDaemon",
 ///    "pairRequest",
-///    "pairResponse"
+///    "pairResponse",
+///    "toHost"
 ///  ],
 ///  "properties": {
 ///    "daemonToHub": {
 ///      "$ref": "#/definitions/DaemonToHub"
+///    },
+///    "fromHost": {
+///      "$ref": "#/definitions/FromHost"
 ///    },
 ///    "hubToDaemon": {
 ///      "$ref": "#/definitions/HubToDaemon"
@@ -5381,6 +5678,9 @@ impl ::std::convert::From<&RepoWorktree> for RepoWorktree {
 ///    },
 ///    "pairResponse": {
 ///      "$ref": "#/definitions/PairResponse"
+///    },
+///    "toHost": {
+///      "$ref": "#/definitions/ToHost"
 ///    }
 ///  },
 ///  "additionalProperties": false
@@ -5392,12 +5692,16 @@ impl ::std::convert::From<&RepoWorktree> for RepoWorktree {
 pub struct Root {
     #[serde(rename = "daemonToHub")]
     pub daemon_to_hub: DaemonToHub,
+    #[serde(rename = "fromHost")]
+    pub from_host: FromHost,
     #[serde(rename = "hubToDaemon")]
     pub hub_to_daemon: HubToDaemon,
     #[serde(rename = "pairRequest")]
     pub pair_request: PairRequest,
     #[serde(rename = "pairResponse")]
     pub pair_response: PairResponse,
+    #[serde(rename = "toHost")]
+    pub to_host: ToHost,
 }
 impl ::std::convert::From<&Root> for Root {
     fn from(value: &Root) -> Self {
@@ -6177,6 +6481,137 @@ impl ::std::convert::TryFrom<::std::string::String> for SessionStatus {
         value.parse()
     }
 }
+///The session a call is about, as gasho-daemon tracks it.
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "The session a call is about, as gasho-daemon tracks it.",
+///  "type": "object",
+///  "required": [
+///    "cwd",
+///    "managed",
+///    "repos",
+///    "sessionId"
+///  ],
+///  "properties": {
+///    "agent": {
+///      "description": "The agent that runs it (plugin API 1.16).",
+///      "$ref": "#/definitions/AgentKind"
+///    },
+///    "cwd": {
+///      "type": "string"
+///    },
+///    "gitBranch": {
+///      "type": "string"
+///    },
+///    "github": {
+///      "$ref": "#/definitions/GitHubRepo"
+///    },
+///    "managed": {
+///      "type": "boolean"
+///    },
+///    "name": {
+///      "type": "string"
+///    },
+///    "repos": {
+///      "description": "Repositories gasho-daemon found inside the folder (when it is not itself in one).",
+///      "type": "array",
+///      "items": {
+///        "type": "object",
+///        "required": [
+///          "path"
+///        ],
+///        "properties": {
+///          "branch": {
+///            "type": "string"
+///          },
+///          "github": {
+///            "$ref": "#/definitions/GitHubRepo"
+///          },
+///          "path": {
+///            "type": "string"
+///          }
+///        },
+///        "additionalProperties": false
+///      }
+///    },
+///    "sessionId": {
+///      "type": "string"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct SessionWire {
+    ///The agent that runs it (plugin API 1.16).
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub agent: ::std::option::Option<AgentKind>,
+    pub cwd: ::std::string::String,
+    #[serde(
+        rename = "gitBranch",
+        default,
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub git_branch: ::std::option::Option<::std::string::String>,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub github: ::std::option::Option<GitHubRepo>,
+    pub managed: bool,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub name: ::std::option::Option<::std::string::String>,
+    ///Repositories gasho-daemon found inside the folder (when it is not itself in one).
+    pub repos: ::std::vec::Vec<SessionWireReposItem>,
+    #[serde(rename = "sessionId")]
+    pub session_id: ::std::string::String,
+}
+impl ::std::convert::From<&SessionWire> for SessionWire {
+    fn from(value: &SessionWire) -> Self {
+        value.clone()
+    }
+}
+///`SessionWireReposItem`
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "type": "object",
+///  "required": [
+///    "path"
+///  ],
+///  "properties": {
+///    "branch": {
+///      "type": "string"
+///    },
+///    "github": {
+///      "$ref": "#/definitions/GitHubRepo"
+///    },
+///    "path": {
+///      "type": "string"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct SessionWireReposItem {
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub branch: ::std::option::Option<::std::string::String>,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub github: ::std::option::Option<GitHubRepo>,
+    pub path: ::std::string::String,
+}
+impl ::std::convert::From<&SessionWireReposItem> for SessionWireReposItem {
+    fn from(value: &SessionWireReposItem) -> Self {
+        value.clone()
+    }
+}
 ///The git worktree a session's folder is in. Older gasho-daemons do not tell it.
 ///
 /// <details><summary>JSON schema</summary>
@@ -6332,6 +6767,289 @@ impl ::std::convert::TryFrom<::std::string::String> for SwitchField {
     type Error = self::error::ConversionError;
     fn try_from(value: ::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
         value.parse()
+    }
+}
+///gasho-daemon -> the plugin's process.
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "gasho-daemon -> the plugin's process.",
+///  "anyOf": [
+///    {
+///      "type": "object",
+///      "required": [
+///        "local",
+///        "machine",
+///        "plugin",
+///        "settings",
+///        "t"
+///      ],
+///      "properties": {
+///        "local": {
+///          "$ref": "#/definitions/LocalWire"
+///        },
+///        "machine": {
+///          "$ref": "#/definitions/MachineWire"
+///        },
+///        "plugin": {
+///          "type": "string"
+///        },
+///        "settings": {
+///          "type": "object",
+///          "additionalProperties": {}
+///        },
+///        "t": {
+///          "type": "string",
+///          "const": "init"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "id",
+///        "method",
+///        "params",
+///        "settings",
+///        "t"
+///      ],
+///      "properties": {
+///        "hook": {
+///          "type": "string",
+///          "const": "sessionStop"
+///        },
+///        "id": {
+///          "$ref": "#/definitions/Int"
+///        },
+///        "method": {
+///          "type": "string"
+///        },
+///        "params": {},
+///        "session": {
+///          "$ref": "#/definitions/SessionWire"
+///        },
+///        "settings": {
+///          "type": "object",
+///          "additionalProperties": {}
+///        },
+///        "t": {
+///          "type": "string",
+///          "const": "call"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "id",
+///        "t"
+///      ],
+///      "properties": {
+///        "id": {
+///          "$ref": "#/definitions/Int"
+///        },
+///        "t": {
+///          "type": "string",
+///          "const": "abort"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "settings",
+///        "t"
+///      ],
+///      "properties": {
+///        "settings": {
+///          "type": "object",
+///          "additionalProperties": {}
+///        },
+///        "t": {
+///          "type": "string",
+///          "const": "settings"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "folders",
+///        "t"
+///      ],
+///      "properties": {
+///        "folders": {
+///          "type": "array",
+///          "items": {
+///            "type": "string"
+///          }
+///        },
+///        "t": {
+///          "type": "string",
+///          "const": "folders"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "id",
+///        "ok",
+///        "stderr",
+///        "stdout",
+///        "t"
+///      ],
+///      "properties": {
+///        "code": {
+///          "anyOf": [
+///            {
+///              "$ref": "#/definitions/Int"
+///            },
+///            {
+///              "type": "string"
+///            }
+///          ]
+///        },
+///        "error": {
+///          "type": "string"
+///        },
+///        "id": {
+///          "$ref": "#/definitions/Int"
+///        },
+///        "killed": {
+///          "type": "boolean"
+///        },
+///        "ok": {
+///          "type": "boolean"
+///        },
+///        "stderr": {
+///          "type": "string"
+///        },
+///        "stdout": {
+///          "type": "string"
+///        },
+///        "t": {
+///          "type": "string",
+///          "const": "github.result"
+///        },
+///        "user": {
+///          "type": "boolean"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "t"
+///      ],
+///      "properties": {
+///        "t": {
+///          "type": "string",
+///          "const": "stop"
+///        }
+///      },
+///      "additionalProperties": false
+///    }
+///  ]
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(tag = "t", deny_unknown_fields)]
+pub enum ToHost {
+    #[serde(rename = "init")]
+    Init {
+        local: LocalWire,
+        machine: MachineWire,
+        plugin: ::std::string::String,
+        settings: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
+    },
+    #[serde(rename = "call")]
+    Call {
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        hook: ::std::option::Option<::std::string::String>,
+        id: crate::int::Int,
+        method: ::std::string::String,
+        params: ::serde_json::Value,
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        session: ::std::option::Option<SessionWire>,
+        settings: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
+    },
+    #[serde(rename = "abort")]
+    Abort { id: crate::int::Int },
+    #[serde(rename = "settings")]
+    Settings {
+        settings: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
+    },
+    #[serde(rename = "folders")]
+    Folders {
+        folders: ::std::vec::Vec<::std::string::String>,
+    },
+    #[serde(rename = "github.result")]
+    GithubResult {
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        code: ::std::option::Option<ToHostCode>,
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        error: ::std::option::Option<::std::string::String>,
+        id: crate::int::Int,
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        killed: ::std::option::Option<bool>,
+        ok: bool,
+        stderr: ::std::string::String,
+        stdout: ::std::string::String,
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        user: ::std::option::Option<bool>,
+    },
+    #[serde(rename = "stop")]
+    Stop,
+    /// A value this version does not know (sent by a newer peer): read, never written.
+    #[serde(other, skip_serializing)]
+    Unrecognized,
+}
+impl ::std::convert::From<&Self> for ToHost {
+    fn from(value: &ToHost) -> Self {
+        value.clone()
+    }
+}
+///`ToHostCode`
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "anyOf": [
+///    {
+///      "$ref": "#/definitions/Int"
+///    },
+///    {
+///      "type": "string"
+///    }
+///  ]
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(untagged)]
+pub enum ToHostCode {
+    Variant0(crate::int::Int),
+    Variant1(::std::string::String),
+}
+impl ::std::convert::From<&Self> for ToHostCode {
+    fn from(value: &ToHostCode) -> Self {
+        value.clone()
+    }
+}
+impl ::std::convert::From<crate::int::Int> for ToHostCode {
+    fn from(value: crate::int::Int) -> Self {
+        Self::Variant0(value)
     }
 }
 ///The tokens a working server's sessions started from Gasho used on a day: [YYYY-MM-DD in Japan Standard Time, tokens].

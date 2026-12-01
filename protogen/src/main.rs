@@ -1,11 +1,14 @@
 // Makes the Rust types of Gasho's protocol from its JSON Schema: `protogen <protocol.schema.json> <generated.rs>`.
 // typify makes the types; two things are then changed with syn, for the rules of the side that reads (4rtofl/Gasho.Hub#1):
-// 1. Each enum tagged by `type`, and each enum of strings only, gets `Unrecognized`, which takes a `type` or a value it
-//    does not know (one a newer peer sent) instead of failing the whole message. It is read only, never written.
+// 1. Each enum tagged by `type` (or `t`, between gasho-daemon and a plugin's process), and each enum of strings only,
+//    gets `Unrecognized`, which takes a `type` or a value it does not know (one a newer peer sent) instead of failing
+//    the whole message. It is read only, never written.
 // 2. typify makes an optional array or map a `Vec` or a map that is not written when empty; that loses the difference
-//    between "absent" and "empty". It becomes an `Option<…>` that is not written when it is `None`.
+//    between "absent" and "empty". It becomes an `Option<…>` that is not written when it is `None`. Likewise an optional
+//    field of `unknown` reads `null` as `Some(Value::Null)`, not as absent (serde's way with any `Option`).
 // Before typify, a union of enums of strings (`SwitchField | "files"`) becomes one enum of strings, which then gets
-// `Unrecognized` too. The protocol's `Int` (`@asType integer`) becomes `crate::int::Int`, which reads a finite number
+// `Unrecognized` too, and the members of a tagged union that have the same tag (a result that is `ok` or not) become
+// one, so that typify makes it a tagged enum. The protocol's `Int` (`@asType integer`) becomes `crate::int::Int`, which reads a finite number
 // rounded. See ../../protocol/README.md for how it is run.
 use std::process::ExitCode;
 
@@ -30,11 +33,13 @@ struct Fix {
     open_enums: Vec<String>,
     /// How many optional arrays and maps became `Option<…>`.
     optional_fields: usize,
+    /// How many optional fields of `unknown` read `null` as a value.
+    unknown_fields: usize,
 }
 
 impl VisitMut for Fix {
     fn visit_item_enum_mut(&mut self, e: &mut ItemEnum) {
-        let tagged = serde_attr_has(&e.attrs, "tag=\"type\"");
+        let tagged = serde_attr_has(&e.attrs, "tag=\"type\"") || serde_attr_has(&e.attrs, "tag=\"t\"");
         let untagged = serde_attr_has(&e.attrs, "untagged");
         let unit_only = !untagged && e.variants.iter().all(|v| matches!(v.fields, Fields::Unit));
         if tagged || unit_only {
@@ -70,6 +75,22 @@ impl VisitMut for Fix {
                 let ty = &f.ty;
                 f.ty = parse_quote!(::std::option::Option<#ty>);
                 self.optional_fields += 1;
+            }
+        }
+        // An optional field of `unknown` (what a plugin's method was called with, or returned): `null` there is a value,
+        // which serde would read as absent.
+        let ty = &f.ty;
+        if quote!(#ty).to_string().replace(' ', "") == "::std::option::Option<::serde_json::Value>" {
+            for a in f.attrs.iter_mut() {
+                let flat = quote!(#a).to_string().replace(' ', "");
+                if !a.path().is_ident("serde") || !flat.contains("default") {
+                    continue;
+                }
+                let changed = flat.replacen("default", "default,deserialize_with=\"crate::unknown::present\"", 1);
+                let mut parsed: syn::DeriveInput =
+                    syn::parse_str(&format!("{changed} struct X;")).expect("a serde attribute parses again");
+                *a = parsed.attrs.remove(0);
+                self.unknown_fields += 1;
             }
         }
     }
@@ -135,10 +156,87 @@ fn merge_string_unions(schema: &mut Value) -> usize {
     merged
 }
 
+/// The name of the tag of a union of objects: a property every member requires as a constant string (`type`, or `t`
+/// between gasho-daemon and a plugin's process).
+fn tag_of(members: &[Value]) -> Option<String> {
+    let first = members.first()?.get("properties")?.as_object()?;
+    first
+        .keys()
+        .find(|key| {
+            members.iter().all(|m| {
+                let required = m
+                    .get("required")
+                    .and_then(Value::as_array)
+                    .is_some_and(|r| r.iter().any(|k| k == key.as_str()));
+                let constant = m
+                    .get("properties")
+                    .and_then(|p| p.get(key.as_str()))
+                    .and_then(|p| p.get("const"))
+                    .is_some_and(Value::is_string);
+                required && constant
+            })
+        })
+        .cloned()
+}
+
+/// One schema for a property that two members of a union give: the same one, a boolean for `true` and `false`, else
+/// either of them.
+fn either(a: &Value, b: &Value) -> Value {
+    if a == b {
+        return a.clone();
+    }
+    let boolean = |s: &Value| s.get("type").and_then(Value::as_str) == Some("boolean");
+    if boolean(a) && boolean(b) {
+        return serde_json::json!({ "type": "boolean" });
+    }
+    serde_json::json!({ "anyOf": [a, b] })
+}
+
+/// The members of a tagged union that have the same tag (`{ t: "result"; ok: true; … } | { t: "result"; ok: false; … }`)
+/// become one: its properties are those of either, and it requires what both require. typify makes a union with a tag
+/// that is not unique an untagged enum of `VariantN`s that read every tag.
+fn merge_shared_tags(schema: &mut Value) -> usize {
+    let Some(defs) = schema.get("definitions").and_then(Value::as_object).cloned() else {
+        return 0;
+    };
+    let mut merged = 0;
+    for (name, def) in &defs {
+        let Some(members) = def.get("anyOf").and_then(Value::as_array) else {
+            continue;
+        };
+        let Some(tag) = tag_of(members) else { continue };
+        let tag_value = |m: &Value| m["properties"][tag.as_str()]["const"].clone();
+        let mut out: Vec<Value> = Vec::new();
+        for m in members {
+            let Some(same) = out.iter_mut().find(|o| tag_value(o) == tag_value(m)) else {
+                out.push(m.clone());
+                continue;
+            };
+            let props = m["properties"].as_object().cloned().unwrap_or_default();
+            for (key, s) in props {
+                let both = match same["properties"].get(&key) {
+                    Some(had) => either(had, &s),
+                    None => s,
+                };
+                same["properties"][&key] = both;
+            }
+            let required = |v: &Value| -> Vec<Value> { v["required"].as_array().cloned().unwrap_or_default() };
+            let theirs = required(m);
+            let kept: Vec<Value> = required(same).into_iter().filter(|k| theirs.contains(k)).collect();
+            same["required"] = Value::Array(kept);
+            merged += 1;
+        }
+        schema["definitions"][name]["anyOf"] = Value::Array(out);
+    }
+    merged
+}
+
 fn generate(schema: &str) -> Result<(String, Fix), String> {
     let mut schema: Value = serde_json::from_str(schema).map_err(|e| format!("the schema is not JSON: {e}"))?;
     let merged = merge_string_unions(&mut schema);
     eprintln!("merged {merged} unions of strings into enums");
+    let merged = merge_shared_tags(&mut schema);
+    eprintln!("merged {merged} members of tagged unions into one with the same tag");
     let schema: schemars::schema::RootSchema =
         serde_json::from_value(schema).map_err(|e| format!("the schema is not JSON Schema: {e}"))?;
     let mut settings = typify::TypeSpaceSettings::default();
@@ -184,9 +282,10 @@ fn main() -> ExitCode {
     match result {
         Ok(fix) => {
             eprintln!(
-                "wrote {output}: Unrecognized in {} enums, {} optional arrays and maps made Option",
+                "wrote {output}: Unrecognized in {} enums, {} optional arrays and maps made Option, {} optional unknowns keep null",
                 fix.open_enums.len(),
-                fix.optional_fields
+                fix.optional_fields,
+                fix.unknown_fields
             );
             ExitCode::SUCCESS
         }

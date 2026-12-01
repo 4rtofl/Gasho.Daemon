@@ -1,8 +1,8 @@
 // gasho-daemon in Rust: what 4rtofl/Gasho's apps/daemon (TypeScript) does, moved part by part (4rtofl/Gasho.Daemon#11).
 // This version registers the working server, connects to the Gasho server, sends its sessions and passes on Claude
 // Code's hooks and status line reports (#2), reads the sessions' conversations, tokens, files and git (#3), and starts
-// sessions, types into them, renames, ends and removes them, with `gasho-daemon session`, `worktree` and `attach` (#4).
-// It reads and writes the same files as the TypeScript one.
+// sessions, types into them, renames, ends and removes them, with `gasho-daemon session`, `worktree` and `attach` (#4),
+// and runs the plugins' daemon parts (#7). It reads and writes the same files as the TypeScript one.
 mod attach;
 mod claude_tmp;
 mod config;
@@ -12,6 +12,8 @@ mod env_file;
 mod files;
 mod git;
 mod git_graph;
+mod github;
+mod hook_relay;
 mod hooks;
 mod hub_client;
 mod js;
@@ -20,6 +22,8 @@ mod machine;
 mod managed;
 mod media;
 mod plan_usage;
+mod plugin_host;
+mod plugins;
 mod repos;
 mod screen;
 mod session_args;
@@ -66,7 +70,7 @@ The hooks carry {SECRET_ENV} (if set) as a header; the daemon checks it.",
 }
 
 /// This machine's name (`os.hostname()`).
-fn hostname() -> String {
+pub(crate) fn hostname() -> String {
     let mut buf = [0u8; 256];
     // SAFETY: gethostname writes at most `buf.len()` bytes into `buf`.
     if unsafe { libc::gethostname(buf.as_mut_ptr().cast(), buf.len()) } != 0 {

@@ -9,7 +9,7 @@ Gasho の protocol（gasho-daemon・Gasho サーバー・画面のあいだの�
 | ファイル | 中身 |
 |---|---|
 | `schema/protocol.ts` | 4rtofl/Gasho の `packages/protocol/src/index.ts`（91a86d8）の写しに、整数のフィールドの印 `Int`（`@asType integer`）を付けたもの。Gasho の protocol にはまだ `Int` が無いので、ここで付けています。どこを `Int` にしたかと根拠は `schema/int-fields.md` |
-| `schema/roots.ts` | 型を作るもの（`DaemonToHub`・`HubToDaemon`・`PairRequest`・`PairResponse`） |
+| `schema/roots.ts` | 型を作るもの（`DaemonToHub`・`HubToDaemon`・`PairRequest`・`PairResponse`、プラグインの daemon の部分のプロセスとのあいだの `ToHost`・`FromHost`） |
 | `schema/protocol.schema.json` | `protocol.ts` から作った JSON Schema（ts-json-schema-generator 2.4.0） |
 | `src/generated.rs` | `protocol.schema.json` から `protogen` で作った Rust の型。手で直さない |
 | `src/int.rs` | 整数の型 `Int` |
@@ -18,8 +18,8 @@ Gasho の protocol（gasho-daemon・Gasho サーバー・画面のあいだの�
 
 Gasho.Hub#1 で決めた、受ける側の 3 つの決まりを守ります（`tests/rules.rs`）。
 
-1. 知らない `type` と、知らない文字列の値は `Unrecognized` として読み、メッセージごと落とさない。`Unrecognized` は書き出せない
-2. 省けるフィールドの「無い」（`None`）と「空」（`Some(vec![])`）を分けて読み書きする
+1. 知らない `type`（`ToHost`・`FromHost` では `t`）と、知らない文字列の値は `Unrecognized` として読み、メッセージごと落とさない。`Unrecognized` は書き出せない
+2. 省けるフィールドの「無い」（`None`）と「空」（`Some(vec![])`）を分けて読み書きする。`unknown` の省けるフィールド（プラグインの呼び出しの引数や答え）では、`null` を「無い」ではなく値（`Some(Value::Null)`）として読む
 3. 整数は、有限の小数なら四捨五入して読み（`2.5` は `3`）、整数で書き出す。外部の値（`claude agents --json` の pid など）は `Int::from_json` で読み、数でなければ捨てる
 
 ## 作り直し方
