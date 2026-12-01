@@ -962,8 +962,6 @@ impl Daemon {
             | H::RepoRegister { request_id, .. }
             | H::RepoUnregister { request_id, .. }
             | H::SessionInput { request_id, .. }
-            | H::SessionInterrupt { request_id, .. }
-            | H::SessionStopTask { request_id, .. }
             | H::SessionRename { request_id, .. }
             | H::SessionFork { request_id, .. }
             | H::SessionRemove { request_id, .. }
@@ -971,7 +969,6 @@ impl Daemon {
             | H::SessionResume { request_id, .. }
             | H::SessionWake { request_id, .. }
             | H::SessionEnd { request_id, .. }
-            | H::PermissionAnswer { request_id, .. }
             | H::DaemonUpdate { request_id, .. }
             | H::WorktreeRemove { request_id, .. } => DaemonToHub::CommandResult {
                 request_id,
@@ -986,6 +983,8 @@ impl Daemon {
             | H::UsageGet
             | H::SessionSkills { .. }
             | H::FileWrite { .. } => return,
+            // Answered by on_busy_message.
+            H::SessionInterrupt { .. } | H::SessionStopTask { .. } | H::PermissionAnswer { .. } => return,
             // launch.defaults and worktree.name.result are launch.rs's.
             H::Welcome | H::LaunchDefaults { .. } | H::WorktreeNameResult { .. } | H::Unrecognized => return,
         };
