@@ -5,8 +5,11 @@
 // them back, forks them and opens past conversations again, with the folders and repositories made from Gasho (#5).
 // What the later parts do (permissions, Codex's sessions, updates) is answered as not done yet. The plugins' daemon parts
 // run in plugins.rs (#7).
+mod answering;
+pub(crate) mod busy;
 mod conversation;
 mod reads;
+mod stopping;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -123,6 +126,8 @@ pub struct Daemon {
     hook_relay: Arc<HookRelay>,
     /// The conversations, the tokens and the plan's usage (#3).
     reading: Reading,
+    /// The hooks held, and what typing while Claude works, switching and answering need (#15).
+    pub(crate) busy: busy::Busy,
 }
 
 /// A value of a field that `tracked` keeps as found in the folder (see `Daemon::cached`).
@@ -227,6 +232,7 @@ impl Daemon {
             state: Mutex::new(State::default()),
             launched,
             reading,
+            busy: busy::Busy::default(),
             registered: tokio::sync::Mutex::new(registered),
             refresh_now: Notify::new(),
             claude_read: AtomicU64::new(0),
@@ -291,8 +297,16 @@ impl Daemon {
         let on = {
             let d = d.clone();
             Arc::new(move |r: Received| match r {
-                Received::Hook(p) => d.on_hook(&p),
-                Received::StatusLine(p) => d.apply_status_line(&p),
+                Received::Hook(p) => {
+                    // Held first, then passed on, as hooks.ts does.
+                    let hold = d.hold_hook(&p);
+                    d.on_hook(&p);
+                    hold
+                }
+                Received::StatusLine(p) => {
+                    d.apply_status_line(&p);
+                    None
+                }
             })
         };
         if let Err(e) = start_hook_server(d.cfg.hook_port, d.cfg.hook_secret.clone(), on).await {
@@ -440,6 +454,7 @@ impl Daemon {
         if self.is_from_plugin(payload) {
             return;
         }
+        self.hook_seen(payload);
         let Some(ev) = summarize_hook(payload, now_ms()) else {
             return;
         };
@@ -565,12 +580,14 @@ impl Daemon {
                 };
                 if let Some(info) = s.tracked.get_mut(&id) {
                     changed |= apply_status(info, None, Some(&reg));
+                    changed |= self.saw_status(&id, info.status);
                 }
             }
         }
         if changed {
             self.count_due_tokens().await;
             self.emit_sessions();
+            self.flush_waiting_inputs();
         }
     }
 
@@ -602,11 +619,14 @@ impl Daemon {
                 }
                 // A hibernated session's conversation can still be read.
                 let asleep = self.hibernated_ids();
-                self.state
-                    .lock()
-                    .unwrap()
-                    .tracked
-                    .retain(|id, _| seen.contains(id) || asleep.contains(id));
+                let kept = |id: &String| seen.contains(id) || asleep.contains(id);
+                let gone: Vec<String> = {
+                    let mut s = self.state.lock().unwrap();
+                    let gone = s.tracked.keys().filter(|id| !kept(id)).cloned().collect();
+                    s.tracked.retain(|id, _| kept(id));
+                    gone
+                };
+                self.sessions_gone(&gone);
                 self.launched.following_new_ids.store(false, Ordering::SeqCst);
                 self.after_refresh(&rows, &seen.iter().cloned().collect()).await;
                 self.forget_conversations().await;
@@ -650,6 +670,7 @@ impl Daemon {
             info.name = row.name.clone();
             info.started_at = row.started_at;
             apply_status(info, Some(row), reg.as_ref());
+            self.saw_status(id, info.status);
             info.rc_mode = rc_mode_of(reg.as_ref());
             info.bridge_session_id = reg.and_then(|r| r.bridge_session_id);
             info.github = github;
@@ -724,6 +745,7 @@ impl Daemon {
             return;
         }
         let mut sessions = self.launched_view(tracked);
+        self.with_permission_requests(&mut sessions);
         let mut s = self.state.lock().unwrap();
         sessions.sort_by_key(|i| std::cmp::Reverse(i.last_activity_at.map_or(0, |a| a.0)));
         let Ok(json) = serde_json::to_string(&sessions) else {
@@ -918,6 +940,7 @@ impl Daemon {
         let Some(m) = self.on_asleep_message(m) else {
             return;
         };
+        let Some(m) = self.on_busy_message(m) else { return };
         let reply = match m {
             H::Plugins { plugins } => return self.plugins.update(plugins),
             H::PluginCode {
@@ -953,12 +976,9 @@ impl Daemon {
             }
             H::SessionLaunch { request_id, .. }
             | H::SessionInput { request_id, .. }
-            | H::SessionInterrupt { request_id, .. }
-            | H::SessionStopTask { request_id, .. }
             | H::SessionRename { request_id, .. }
             | H::SessionRemove { request_id, .. }
             | H::SessionEnd { request_id, .. }
-            | H::PermissionAnswer { request_id, .. }
             | H::DaemonUpdate { request_id, .. }
             | H::WorktreeRemove { request_id, .. } => DaemonToHub::CommandResult {
                 request_id,
@@ -982,6 +1002,8 @@ impl Daemon {
             | H::SessionHistory { .. }
             | H::SessionResume { .. }
             | H::SessionWake { .. } => return,
+            // Answered by on_busy_message.
+            H::SessionInterrupt { .. } | H::SessionStopTask { .. } | H::PermissionAnswer { .. } => return,
             // launch.defaults and worktree.name.result are launch.rs's.
             H::Welcome | H::LaunchDefaults { .. } | H::WorktreeNameResult { .. } | H::Unrecognized => return,
         };

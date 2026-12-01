@@ -1,6 +1,6 @@
-// Receives Claude Code's hooks (type: "http") and the status line relay's reports on 127.0.0.1 (hooks.ts).
-// PermissionRequest and PreToolUse are answered at once like the other hooks: holding them for an answer from Gasho
-// comes with the sessions that Gasho types into.
+// Receives Claude Code's hooks (type: "http") and the status line relay's reports on 127.0.0.1 (hooks.ts). Every hook
+// is answered with an empty 200 at once, except the ones the daemon holds (a PermissionRequest until it is answered, a
+// PreToolUse while a message is typed; see permissions.rs and tool_hold.rs).
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -13,6 +13,7 @@ use hyper::{Method, Request, Response, StatusCode};
 use hyper_util::rt::TokioIo;
 use serde_json::Value;
 use tokio::net::TcpListener;
+use tokio::sync::oneshot;
 
 use crate::log;
 use crate::util::{clip, input_summary, non_empty, str_of};
@@ -87,6 +88,27 @@ pub enum Received {
     StatusLine(Value),
 }
 
+/// A hook whose response waits: for the body of the reply (None: an empty one). `dropped` is called when the connection
+/// closes before that (Claude Code gave up on it).
+pub struct Hold {
+    pub reply: oneshot::Receiver<Option<Value>>,
+    pub dropped: Option<Box<dyn FnOnce() + Send>>,
+}
+
+/// What the hook server calls with each request: a hook it holds returns how.
+pub type OnReceived = Arc<dyn Fn(Received) -> Option<Hold> + Send + Sync>;
+
+/// Calls `dropped` unless disarmed: the response was sent.
+struct DropGuard(Option<Box<dyn FnOnce() + Send>>);
+
+impl Drop for DropGuard {
+    fn drop(&mut self) {
+        if let Some(f) = self.0.take() {
+            f();
+        }
+    }
+}
+
 /// Logs a rejected request at most once a minute.
 struct Rejections {
     last: Mutex<Option<Instant>>,
@@ -103,6 +125,20 @@ impl Rejections {
     }
 }
 
+/// The answer to a hook: a JSON body, or an empty one.
+fn json_reply(body: Option<Value>) -> Response<Full<Bytes>> {
+    let Some(body) = body else {
+        return empty(StatusCode::OK, true);
+    };
+    let text = crate::js::stringify(&body);
+    Response::builder()
+        .status(StatusCode::OK)
+        .header("content-type", "application/json")
+        .header("content-length", text.len())
+        .body(Full::new(Bytes::from(text)))
+        .expect("a response with valid headers")
+}
+
 fn empty(status: StatusCode, json: bool) -> Response<Full<Bytes>> {
     let mut r = Response::builder().status(status);
     if json {
@@ -117,7 +153,7 @@ async fn handle(
     req: Request<Incoming>,
     secret: Option<Arc<str>>,
     rejections: Arc<Rejections>,
-    on: Arc<dyn Fn(Received) + Send + Sync>,
+    on: OnReceived,
 ) -> Result<Response<Full<Bytes>>, Box<dyn std::error::Error + Send + Sync>> {
     let target = req.uri().path_and_query().map(|p| p.as_str()).unwrap_or("");
     let status_line = target == "/statusline";
@@ -168,25 +204,38 @@ async fn handle(
             None
         }
     };
-    if let Some(p) = payload {
+    let hold = payload.and_then(|p| {
         on(if status_line {
             Received::StatusLine(p)
         } else {
             Received::Hook(p)
-        });
-    }
-    Ok(empty(StatusCode::OK, true))
+        })
+    });
+    let Some(hold) = hold else {
+        return Ok(empty(StatusCode::OK, true));
+    };
+    // Dropped with this future when the connection closes first (hyper drops it then).
+    let mut guard = DropGuard(hold.dropped);
+    let body = hold.reply.await.ok().flatten();
+    guard.0 = None;
+    Ok(json_reply(body))
 }
 
-/// Listens on 127.0.0.1:`port`: answers every hook with an empty 200 and passes it to `on`; the relay posts to
-/// /statusline with the same secret.
-pub async fn start_hook_server(
-    port: u16,
-    secret: Option<String>,
-    on: Arc<dyn Fn(Received) + Send + Sync>,
-) -> std::io::Result<()> {
-    let listener = TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], port))).await?;
-    log!("hooks: listening on {}", hook_url(port));
+/// Listens on 127.0.0.1:`port`: passes every hook to `on`, and answers it with an empty 200, or when `on` says for a
+/// hook it holds; the relay posts to /statusline with the same secret.
+pub async fn start_hook_server(port: u16, secret: Option<String>, on: OnReceived) -> std::io::Result<()> {
+    serve(
+        TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], port))).await?,
+        secret,
+        on,
+    );
+    Ok(())
+}
+
+fn serve(listener: TcpListener, secret: Option<String>, on: OnReceived) {
+    if let Ok(a) = listener.local_addr() {
+        log!("hooks: listening on {}", hook_url(a.port()));
+    }
     let secret: Option<Arc<str>> = secret.map(Arc::from);
     let rejections = Arc::new(Rejections { last: Mutex::new(None) });
     tokio::spawn(async move {
@@ -203,13 +252,92 @@ pub async fn start_hook_server(
             });
         }
     });
-    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    /// Posts a hook and returns the connection, to read the response from or to close.
+    async fn post(port: u16, body: &Value) -> tokio::net::TcpStream {
+        let text = body.to_string();
+        let mut c = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        let req = format!(
+            "POST /hooks HTTP/1.1\r\nhost: x\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{text}",
+            text.len()
+        );
+        c.write_all(req.as_bytes()).await.unwrap();
+        c
+    }
+
+    async fn body_of(mut c: tokio::net::TcpStream) -> String {
+        let mut out = String::new();
+        c.read_to_string(&mut out).await.unwrap();
+        out.split("\r\n\r\n").nth(1).unwrap_or("").to_string()
+    }
+
+    /// permissions.test.ts: the hook server holds a PermissionRequest until it is answered, answers other hooks at
+    /// once, and drops a request whose connection closed.
+    #[test]
+    fn the_hook_server_holds_a_hook_until_it_is_answered_and_answers_others_at_once() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            let events = Arc::new(Mutex::new(Vec::<String>::new()));
+            let replies = Arc::new(Mutex::new(Vec::<oneshot::Sender<Option<Value>>>::new()));
+            let dropped = Arc::new(Mutex::new(0));
+            let on: OnReceived = {
+                let (events, replies, dropped) = (events.clone(), replies.clone(), dropped.clone());
+                Arc::new(move |r| {
+                    let Received::Hook(p) = r else { return None };
+                    let name = p["hook_event_name"].as_str().unwrap_or("").to_string();
+                    events.lock().unwrap().push(name.clone());
+                    if name != "PermissionRequest" {
+                        return None;
+                    }
+                    let (tx, rx) = oneshot::channel();
+                    replies.lock().unwrap().push(tx);
+                    let dropped = dropped.clone();
+                    Some(Hold {
+                        reply: rx,
+                        dropped: Some(Box::new(move || *dropped.lock().unwrap() += 1)),
+                    })
+                })
+            };
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = listener.local_addr().unwrap().port();
+            serve(listener, None, on);
+            let stop = post(port, &json!({ "hook_event_name": "Stop", "session_id": "s1" })).await;
+            assert_eq!(body_of(stop).await, "");
+            let held = post(port, &json!({ "hook_event_name": "PermissionRequest", "session_id": "s1" })).await;
+            while replies.lock().unwrap().is_empty() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            let answer = json!({ "hookSpecificOutput": { "hookEventName": "PermissionRequest", "decision": { "behavior": "allow" } } });
+            replies.lock().unwrap().remove(0).send(Some(answer.clone())).unwrap();
+            assert_eq!(serde_json::from_str::<Value>(&body_of(held).await).unwrap(), answer);
+            assert_eq!(*events.lock().unwrap(), ["Stop", "PermissionRequest"]);
+            assert_eq!(*dropped.lock().unwrap(), 0);
+
+            // Claude Code gives up (closes the connection): the request is dropped.
+            let gone = post(port, &json!({ "hook_event_name": "PermissionRequest", "session_id": "s1" })).await;
+            while replies.lock().unwrap().is_empty() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            drop(gone);
+            for _ in 0..500 {
+                if *dropped.lock().unwrap() == 1 {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            assert_eq!(*dropped.lock().unwrap(), 1);
+        });
+    }
 
     fn ev(p: Value) -> Value {
         serde_json::to_value(summarize_hook(&p, 5).unwrap()).unwrap()

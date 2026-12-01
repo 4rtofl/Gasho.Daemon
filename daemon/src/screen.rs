@@ -1,7 +1,7 @@
 // Reading Claude Code's screen in a session's terminal (the screen readers of managed.ts): the prompt box, what is
 // typed in it, and the pickers, questions and dialogs that take the keys from it. Only what starting sessions and
 // typing into them needs (4rtofl/Gasho.Daemon#4); switching models, the permission dialogs' text and the list of
-// background tasks are read further in #15.
+// background tasks are read further in dialogs.rs (#15).
 use std::sync::LazyLock;
 
 use gasho_protocol::EffortLevel;
@@ -34,11 +34,13 @@ pub fn permission_prompt_re() -> &'static Regex {
 /// leaves out what is drawn dim (SGR 2): in the prompt box, that is Claude Code's suggestion for the next message and
 /// its placeholder, which nobody typed. Unless the terminal's own cursor is used, Claude Code draws its cursor on the
 /// first character of these in reverse video (SGR 7) instead of dim; a single reversed character followed by dim text
-/// is left out too. Both keep every line break, so their lines match.
+/// is left out too. Both keep every line break, so their lines match. `reversed` keeps only what is drawn in reverse
+/// video (the rest is spaces), with the same lines; empty for a screen read from plain text.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Screen {
     pub plain: String,
     pub typed: String,
+    pub reversed: String,
 }
 
 /// Reads the dump of a terminal's screen (the terminal host's `screen`, or zellij's `dump-screen --ansi`, which mark
@@ -48,6 +50,7 @@ pub fn read_screen(ansi: &str) -> Screen {
     let escape = regex!(r"\x1b(?:\[([0-?]*)[ -/]*([@-~])|\][^\x07\x1b]*(?:\x07|\x1b\\)|[()*+][ -~]|[ -~])");
     let mut plain = String::new();
     let mut typed = String::new();
+    let mut reversed = String::new();
     let mut dim = false;
     let mut inverse = false;
     // A reversed character held back until it is known whether dim text follows it (then it is Claude Code's cursor).
@@ -57,6 +60,11 @@ pub fn read_screen(ansi: &str) -> Screen {
             return;
         }
         plain.push_str(s);
+        if inverse {
+            reversed.push_str(s);
+        } else {
+            reversed.extend(s.chars().map(|c| if c == '\n' { c } else { ' ' }));
+        }
         if dim {
             typed.extend(s.chars().filter(|c| *c == '\n'));
             cursor.clear();
@@ -110,7 +118,7 @@ pub fn read_screen(ansi: &str) -> Screen {
     }
     text(&ansi[at..], dim, inverse, &mut plain, &mut typed);
     typed.push_str(&cursor);
-    Screen { plain, typed }
+    Screen { plain, typed, reversed }
 }
 
 /// A screen read from plain text, where nothing is dim (for screens that need no more).
@@ -119,15 +127,16 @@ pub fn plain_screen(plain: &str) -> Screen {
     Screen {
         plain: plain.to_string(),
         typed: plain.to_string(),
+        reversed: String::new(),
     }
 }
 
-fn screen_lines(screen: &str) -> Vec<&str> {
+pub(crate) fn screen_lines(screen: &str) -> Vec<&str> {
     screen.split('\n').map(str::trim_end).collect()
 }
 
 /// `s.replace(/\s+/g, " ")`.
-fn squeeze(s: &str) -> String {
+pub(crate) fn squeeze(s: &str) -> String {
     regex!(r"\s+").replace_all(s, " ").into_owned()
 }
 
@@ -295,7 +304,7 @@ pub fn chrome_onboarding_open(screen: &str) -> bool {
 /// which starts with "❯" (or "!" in shell mode), with only the indented lines a long text folds into in between; and
 /// the rule right above that line. Claude Code writes the session's name and "ultracode" into that rule, at its
 /// right: "──── name ─". In Gasho's 50-column terminals, a long name leaves only a few "─" before it, or none.
-fn prompt_box(lines: &[&str]) -> Option<(usize, usize)> {
+pub(crate) fn prompt_box(lines: &[&str]) -> Option<(usize, usize)> {
     let bottom = lines.iter().rposition(|l| regex!(r"^─{8,}").is_match(l))?;
     let mut first = bottom as isize - 1;
     while first > 0 && regex!(r"^(?:\s|$)").is_match(lines[first as usize]) {
@@ -317,7 +326,7 @@ const FOOTER_LINES: usize = 4;
 
 /// Whether the prompt box is at the bottom of the screen, with only Claude Code's footer below it. Claude Code hides
 /// the box while a picker, question or dialog has the keys, so then none of them is open.
-fn prompt_box_at_bottom(lines: &[&str]) -> bool {
+pub(crate) fn prompt_box_at_bottom(lines: &[&str]) -> bool {
     prompt_box(lines)
         .is_some_and(|(_, bottom)| lines[bottom + 1..].iter().filter(|l| !l.is_empty()).count() <= FOOTER_LINES)
 }
@@ -439,50 +448,10 @@ pub fn prompt_box_lines(screen: &str) -> Option<Vec<String>> {
     Some(lines[top + 1..bottom].iter().map(|l| l.to_string()).collect())
 }
 
-/// One choice of a dialog: "❯ 1. Yes" (the cursor is on it), "  2. No".
-struct DialogOption {
-    label: String,
-    selected: bool,
-}
-
-/// Claude Code's permission dialog for a tool, whatever it asks: its numbered choices at the bottom of the screen, the
-/// first "Yes" and another "No…", one of them under the cursor. None when the bottom of the screen shows no such
-/// choices, or the prompt box is there.
-fn permission_dialog_open(screen: &str) -> bool {
-    let lines = screen_lines(screen);
-    if prompt_box_at_bottom(&lines) {
-        return false;
-    }
-    let all: Vec<&str> = lines.into_iter().filter(|l| !l.is_empty()).collect();
-    let mut options: Vec<DialogOption> = Vec::new();
-    for line in &all[all.len().saturating_sub(15)..] {
-        let Some(m) = regex!(r"^\s*(❯)?\s*(\d+)\.\s+(\S.*)$").captures(line) else {
-            continue;
-        };
-        let Ok(n) = m[2].parse::<usize>() else { continue };
-        let option = DialogOption {
-            label: m[3].trim().to_string(),
-            selected: m.get(1).is_some(),
-        };
-        // A choice that wraps goes on without a number; numbers that start again from 1 are another list.
-        if n == 1 {
-            options = vec![option];
-        } else if n == options.len() + 1 {
-            options.push(option);
-        }
-    }
-    if options.first().map(|o| o.label.as_str()) != Some("Yes")
-        || !options[1..].iter().any(|o| regex!(r"^No\b").is_match(&o.label))
-    {
-        return false;
-    }
-    options.iter().filter(|o| o.selected).count() == 1
-}
-
 /// The lines of the /model picker between its title ("Select model") and its key help ("Enter to set as default · s
 /// to use this session only · Esc to cancel"). Only the last title counts, and nothing but the rest of the key help
 /// may follow it: the conversation above can quote a picker. None when the picker is not open.
-fn picker_lines(screen: &str) -> Option<Vec<&str>> {
+pub(crate) fn picker_lines(screen: &str) -> Option<Vec<&str>> {
     let lines = screen_lines(screen);
     let start = lines
         .iter()
@@ -538,7 +507,7 @@ pub fn dialog_open(screen: &str) -> bool {
     !model_picker_options(screen).is_empty()
         || switch_question(screen).is_some()
         || at_bottom(screen, permission_prompt_re(), 15)
-        || permission_dialog_open(screen)
+        || crate::dialogs::permission_dialog(screen).is_some()
         || at_bottom(screen, trust_prompt_re(), 15)
         || mcp_question_open(screen)
         || resume_question_open(screen)
@@ -590,26 +559,9 @@ pub fn clear_prompt_keys(lines: usize) -> Vec<&'static str> {
     (0..lines.max(1) + 1).flat_map(|_| ["Ctrl u", "Backspace"]).collect()
 }
 
-/// Whether Claude Code's list of background tasks (/tasks), or its view of one task, is at the bottom of the screen
-/// (tasksDialog in managed.ts, which #15 reads further). The list's hints end in "Esc to close", under its heading
-/// ("Background") right below the top edge of its panel; one task's view ends in "← to go back · … to close".
+/// Whether Claude Code's list of background tasks (/tasks), or its view of one task, is at the bottom of the screen.
 pub fn tasks_dialog_open(screen: &str) -> bool {
-    let lines = screen_lines(screen);
-    let mut end = lines.len();
-    while end > 0 && lines[end - 1].is_empty() {
-        end -= 1;
-    }
-    let tail = squeeze(&lines[end.saturating_sub(3)..end].join(" "));
-    if regex!(r"← to go back\b.*\bto close\b").is_match(&tail) {
-        return true;
-    }
-    if !regex!(r"\bEsc to close$").is_match(&tail) {
-        return false;
-    }
-    let Some(top) = lines[..end].iter().rposition(|l| l.trim() == "Background") else {
-        return false;
-    };
-    top >= 1 && regex!(r"^\s*(▔{10,}|─{10,})\s*$").is_match(lines[top - 1])
+    crate::dialogs::tasks_dialog(screen).is_some()
 }
 
 #[cfg(test)]

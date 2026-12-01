@@ -18,16 +18,17 @@ use indexmap::IndexMap;
 use tokio::time::Instant;
 
 use crate::daemon::Daemon;
+use crate::daemon::busy::SwitchError;
 use crate::folders::{CLONE_TIMEOUT, clone_repo, create_folder};
 use crate::hibernate::{HibernateFacts, ResumeState, may_hibernate, resume_args, resume_model};
 use crate::history::{HISTORY_LIMIT, conversation_facts, past_conversations};
-use crate::launch::{ClaudeStart, MCP_DECLINED, NO_TERMINAL, TypeResult, error, result};
+use crate::launch::{ClaudeStart, InputOutcome, MCP_DECLINED, NO_TERMINAL, TypeResult, error, result};
 use crate::log;
 use crate::managed::{
     Hibernated, ManagedSession, QueuedInput, fork_name, is_alive, rename_command, session_name, terminal_name,
     title_name,
 };
-use crate::screen::{permission_mode_shown, prompt_rule_ultracode, resume_question_open, typed_in_box};
+use crate::screen::{permission_mode_shown, resume_question_open, typed_in_box};
 use crate::sessions::{AgentRow, list_agents};
 use crate::terminal::HostHello;
 use crate::transcript::{ClaudeState, find_transcript};
@@ -818,10 +819,18 @@ impl Daemon {
                 .await;
         }
         if h.ultracode == Some(true) {
-            match self.set_ultracode(&terminal, true).await {
-                Ok(None) => {}
-                Ok(Some(w)) => log!("{}: {w}", m.name),
-                Err(e) => log!("{}: could not turn ultracode on again {e}", m.name),
+            let mut out = InputOutcome::default();
+            match self.set_ultracode(&terminal, true, &mut out).await {
+                Ok(()) => {
+                    for w in out.warnings {
+                        log!("{}: {w}", m.name);
+                    }
+                }
+                Err(SwitchError::EnterNotTaken(command)) => log!(
+                    "{}: could not turn ultracode on again Claude Code did not take the Enter of {command} yet",
+                    m.name
+                ),
+                Err(SwitchError::Failed(e)) => log!("{}: could not turn ultracode on again {e}", m.name),
             }
         }
         {
@@ -905,38 +914,6 @@ impl Daemon {
     /// Esc to the question about resuming an old, long session; fails if it stays open.
     async fn answer_resume_question(&self, terminal: &str) -> Result<(), String> {
         self.close_with(terminal, "Esc", |s| !resume_question_open(s)).await
-    }
-
-    /// Turns ultracode on or off for this session only (`/effort ultracode on|off`; the effort level stays). Returns
-    /// the warning when it could not; fails when Claude Code did not take the command's Enter (it may still), or the
-    /// terminal could not be used.
-    pub(crate) async fn set_ultracode(&self, terminal: &str, on: bool) -> Result<Option<String>, String> {
-        let failed = format!("Ultracode を{}にできませんでした。", if on { "オン" } else { "オフ" });
-        let command = format!("/effort ultracode {}", if on { "on" } else { "off" });
-        match self.type_input(terminal, &command, false, false, None).await? {
-            TypeResult::Unsure => return Err("Claude Code did not take the Enter of /effort ultracode yet".into()),
-            TypeResult::NotTyped => return Ok(Some(failed)),
-            TypeResult::Sent => {}
-        }
-        // The mark in the rule above the prompt box must show the new state twice in a row: a frame being redrawn can
-        // lack the rule's label for a moment.
-        let seen = std::sync::atomic::AtomicUsize::new(0);
-        let done = self
-            .wait_screen(
-                terminal,
-                |s| {
-                    if prompt_rule_ultracode(&s.plain) == Some(on) {
-                        seen.fetch_add(1, Ordering::SeqCst);
-                    } else {
-                        seen.store(0, Ordering::SeqCst);
-                    }
-                    seen.load(Ordering::SeqCst) >= 2
-                },
-                Duration::from_secs(3),
-                Duration::from_millis(200),
-            )
-            .await;
-        Ok(done.is_none().then_some(failed))
     }
 
     // ---- forks and conversations opened again ----
