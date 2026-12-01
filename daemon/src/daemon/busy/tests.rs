@@ -1356,6 +1356,18 @@ fn the_open_call_is_shown_while_the_session_waits_on_a_permission_prompt_only_fo
 }
 
 #[test]
+fn a_decision_this_version_does_not_know_allows_as_typescript_does() {
+    rt().block_on(async {
+        let f = Fixture::new();
+        let (d, c) = dialog_setup(&f, 1);
+        let r = answer(&d, "dialog:toolu_3", PermissionDecision::Unrecognized, None, None).await;
+        assert!(r.ok, "{:?}", r.error);
+        assert_eq!(c.0.lock().unwrap().keys, ["Up", "Enter"]);
+        assert_eq!(c.0.lock().unwrap().answered, Some("yes"));
+    });
+}
+
+#[test]
 fn allowing_puts_the_cursor_on_yes_and_presses_enter() {
     rt().block_on(async {
         let f = Fixture::new();

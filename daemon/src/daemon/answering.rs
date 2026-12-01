@@ -100,10 +100,7 @@ impl Daemon {
         mode: Option<PlanMode>,
         message: Option<String>,
     ) -> CommandResult {
-        // A decision this version does not know is no answer: Claude Code's dialog stays.
-        if decision == PermissionDecision::Unrecognized {
-            return failed("この答え方は、この gasho-daemon では使えません。端末か公式アプリで答えてください。");
-        }
+        // Any decision but "deny" (one this version does not know too) allows, as permissions.ts does.
         if permission_id.starts_with(OPEN_QUESTION) {
             return self
                 .answer_question(request_id, session_id, permission_id, decision, answers.as_deref())

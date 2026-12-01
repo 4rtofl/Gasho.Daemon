@@ -122,6 +122,17 @@ fn allow_and_deny() {
     let deny = &given[1].as_ref().unwrap()["hookSpecificOutput"]["decision"];
     assert_eq!(deny["behavior"], "deny");
     assert_eq!(deny["interrupt"], true);
+    // A decision this version does not know allows, as permissions.ts does (anything but "deny"; "always" alone
+    // applies the suggestions).
+    let u = s.add(request(json!({})));
+    s.p.answer("s1", &u, PermissionDecision::Unrecognized, AnswerDetails::default())
+        .unwrap();
+    assert_eq!(
+        s.given(),
+        [Some(
+            json!({ "hookSpecificOutput": { "hookEventName": "PermissionRequest", "decision": { "behavior": "allow" } } })
+        )]
+    );
 }
 
 #[test]
