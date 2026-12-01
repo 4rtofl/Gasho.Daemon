@@ -284,8 +284,12 @@ impl Daemon {
             claude_json: home_dir().join(".claude.json"),
             cwd,
             worktree,
-            // The sessions Gasho starts load its plugin (agent-worktrees.ts, #4).
-            plugin_dirs: Vec::new(),
+            // The sessions Gasho starts load its plugin (session_args.rs).
+            plugin_dirs: if self.launched.managed.lock().unwrap().has(session_id) {
+                self.launched.plugin_dir.iter().cloned().collect()
+            } else {
+                Vec::new()
+            },
         })
         .await;
         CommandResult {

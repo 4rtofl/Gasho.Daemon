@@ -1,0 +1,2380 @@
+// The sessions Gasho starts itself (the parts of daemon.ts that 4rtofl/Gasho.Daemon#4 moves): starting Claude Code
+// in a terminal of its own and answering what it asks while it starts, typing text into it (one input at a time,
+// only while it is idle and nothing else has the keys), renaming it with /rename, ending and removing sessions,
+// removing a worktree with the sessions in it, and the local control socket that `gasho-daemon session` and
+// `gasho-daemon worktree` use. Hibernation and forks (#5), Codex (#6), and switching models, typing while Claude
+// works, permissions and questions (#15) come later.
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use base64::Engine;
+use gasho_protocol::{
+    AgentKind, CommandResult, DaemonToHub, EffortLevel, HubToDaemon, InputFile, Int, SessionInfo, SessionModel,
+    SessionParent, SessionStatus, SwitchField,
+};
+use serde_json::{Map, Value, json};
+use tokio::sync::{OnceCell, oneshot};
+use tokio::time::Instant;
+
+use crate::claude_tmp::{
+    CLAUDE_TMP_MAX_AGE, is_session_id, prepare_claude_tmp, remove_session_tmp, sweep_claude_tmp, uid,
+};
+use crate::control::{Handler, control_socket_of, failure, start_control_server};
+use crate::daemon::{Daemon, NOT_YET};
+use crate::git::worktree_of;
+use crate::log;
+use crate::managed::{
+    ManagedSession, ManagedSessions, QueuedInput, is_alive, is_rename, random_uuid, read_saved, refused_command,
+    rename_command, safe_file_name, session_name, shell_input_problem, signal, terminal_name,
+};
+use crate::screen::{
+    Screen, at_bottom, banner_model, bottom_lines, chrome_onboarding_open, clear_prompt_keys, dialog_open,
+    mcp_question_open, model_picker_options, notice_key, prompt_box_lines, prompt_holds, prompt_rule_ultracode,
+    resume_question_open, status_line, switch_question, tasks_dialog_open, trust_prompt_re, trust_question,
+    typed_in_box,
+};
+use crate::session_args::{
+    SessionCommands, agent_worktree_args, guard_hooks, session_commands, status_line_launch, user_status_line,
+};
+use crate::sessions::{AgentRow, list_agents, read_registry, session_status};
+use crate::terminal::{BoxFuture, SessionTerminal, TerminalStart};
+use crate::util::{is_inside, js_len, now_ms};
+use crate::worktrees::{changes_problem, removable_worktree, remove_worktree, worktree_changes};
+
+const LAUNCH_TIMEOUT: Duration = Duration::from_secs(30);
+/// Removing a session: how long Claude Code may take to end after SIGTERM (Remote Control sessions take a moment).
+pub const REMOVE_WAIT: Duration = Duration::from_secs(8);
+/// Removing a session: how long a Claude Code that was stopped may take to be gone, before its temporary folder is
+/// removed.
+const CLAUDE_END_WAIT: Duration = Duration::from_secs(2);
+const MAX_INPUT: usize = 20_000;
+/// How long the prompt box may take to let go of a text after Enter (see type_input).
+pub const ENTER_WAIT: Duration = Duration::from_secs(8);
+/// When it did not, how long to wait before looking at the box again.
+const UNSURE_RETRY: Duration = Duration::from_secs(20);
+/// …and how much of a hold of the tool calls is left at least when a key is pressed (#15).
+const TOOL_HOLD_MARGIN: Duration = Duration::from_secs(1);
+/// When nothing could be typed, how long to wait before trying again.
+const RETRY: Duration = Duration::from_secs(5);
+/// …for what gasho-daemon sends on its own, which waits while the prompt box holds text (someone may be typing).
+const AUTO_RETRY: Duration = Duration::from_secs(30);
+/// How long the Gasho server may take to answer worktree.name.
+const NAMING_WAIT: Duration = Duration::from_secs(10);
+
+/// Why a session that had come back is hibernated again (see back_to_hibernation).
+const ENDED_WITH_INPUTS: &str = "再開したあと、発言を入力する前に Claude Code が終了しました。";
+const NO_TERMINAL: &str = "この working server では、セッションの端末を用意できないので、セッションを起動できません。gasho-daemon の doctor で確かめてください。";
+/// Said when Claude Code asked about a folder's new MCP servers while starting, and was answered "not now".
+const MCP_DECLINED: &str = "このフォルダーの .mcp.json にある MCP サーバーは、使わない設定にして起動しました（Claude Code の確認に「使わない」と答えました）。使うときは、端末で claude を起動して /mcp から有効にしてください。";
+const CODEX_NO_CHROME: &str = "Claude in Chrome（--chrome）は、Claude Code のセッションでだけ使えます。";
+/// Said of the switches asked for with an input, which this version does not make yet (#15).
+const NO_SWITCH: &str =
+    "Rust 版の gasho-daemon では、まだモデル・Effort・ultracode を切り替えられません。入力だけを送ります。";
+/// Said of an input to a hibernated session, which this version cannot bring back yet (#5).
+const NO_WAKE: &str = "休止中のセッションを再開することは、Rust 版の gasho-daemon では、まだできません。";
+
+/// What the daemon keeps of the sessions Gasho starts (the fields of daemon.ts's Daemon for them).
+pub struct Launched {
+    pub terminals: Arc<dyn SessionTerminal>,
+    pub managed: Mutex<ManagedSessions>,
+    /// One write of managed.json at a time (see save_managed).
+    save_lock: tokio::sync::Mutex<()>,
+    /// The PIDs of the Claude Codes Gasho is starting or has started in this run, and of one it is removing, until
+    /// they end and `claude agents` no longer lists them. While one starts or is being removed, it is not among
+    /// Gasho's sessions, and is still none started outside Gasho.
+    pub own_pids: Mutex<HashSet<i64>>,
+    /// The terminals that something types into now: one at a time. By terminal, not by id: /clear gives the session a
+    /// new id meanwhile.
+    flushing: Mutex<HashSet<String>>,
+    /// Until when input must wait (after a try that could not type, or was not sure).
+    settle_until: Mutex<HashMap<String, Instant>>,
+    /// The answers to worktree.name that the Gasho server is to give, by request id.
+    namings: Mutex<HashMap<String, oneshot::Sender<CommandResult>>>,
+    /// The Gasho server's default effort level and model, for the launches that do not pass through it (the control
+    /// socket). Empty from each connection on until it tells them.
+    launch_defaults: Mutex<(Option<EffortLevel>, Option<SessionModel>)>,
+    /// The conversations being opened again, and until when that may take (see opening_claude_tmp).
+    claude_tmp_opening: Mutex<HashMap<String, Instant>>,
+    sweeping_claude_tmp: AtomicBool,
+    /// The running sessions have been read: until then, the temporary folders are not cleaned up.
+    pub sessions_read: AtomicBool,
+    /// Set from when follow_new_ids gives a session its new id until the refresh has it: a list sent meanwhile would
+    /// have neither of its ids.
+    pub following_new_ids: AtomicBool,
+    /// The status line's and the hook's commands of the sessions Gasho starts, chosen at the first launch.
+    session_commands: OnceCell<SessionCommands>,
+    /// The terminal host, whose relay and hook the sessions run.
+    native_host: PathBuf,
+    /// The plugin the sessions are started with (its skills, which session.skills lists too).
+    pub plugin_dir: Option<PathBuf>,
+    /// How long the prompt box may take to let go of a text after Enter.
+    pub enter_wait: Duration,
+    /// How long a Claude Code started outside Gasho may take to end after SIGTERM (see end).
+    pub end_wait: Duration,
+}
+
+impl Launched {
+    pub fn new(
+        terminals: Arc<dyn SessionTerminal>,
+        file: PathBuf,
+        native_host: PathBuf,
+        plugin_dir: Option<PathBuf>,
+    ) -> Launched {
+        Launched {
+            terminals,
+            managed: Mutex::new(ManagedSessions::new(file)),
+            save_lock: tokio::sync::Mutex::new(()),
+            own_pids: Mutex::new(HashSet::new()),
+            flushing: Mutex::new(HashSet::new()),
+            settle_until: Mutex::new(HashMap::new()),
+            namings: Mutex::new(HashMap::new()),
+            launch_defaults: Mutex::new((None, None)),
+            claude_tmp_opening: Mutex::new(HashMap::new()),
+            sweeping_claude_tmp: AtomicBool::new(false),
+            sessions_read: AtomicBool::new(false),
+            following_new_ids: AtomicBool::new(false),
+            session_commands: OnceCell::new(),
+            native_host,
+            plugin_dir,
+            enter_wait: ENTER_WAIT,
+            end_wait: REMOVE_WAIT,
+        }
+    }
+}
+
+/// A CommandResult with nothing in it but `ok`.
+pub fn result(ok: bool) -> CommandResult {
+    CommandResult {
+        changes: None,
+        conflict: None,
+        ended: None,
+        error: None,
+        history: None,
+        needs_trust: None,
+        ok,
+        path: None,
+        queued: None,
+        session_id: None,
+        skills: None,
+        trust_warnings: None,
+        unapplied: None,
+        warning: None,
+        written: None,
+    }
+}
+
+pub fn error(e: impl Into<String>) -> CommandResult {
+    CommandResult {
+        error: Some(e.into()),
+        ..result(false)
+    }
+}
+
+/// The word a protocol enum is written as ("high", "opus").
+fn word<T: serde::Serialize>(v: &T) -> Option<String> {
+    serde_json::to_value(v).ok()?.as_str().map(String::from)
+}
+
+/// What happened to the switches asked for with an input (`id`: the request of the input that was handled).
+#[derive(Debug, Default)]
+pub struct InputOutcome {
+    pub id: Option<String>,
+    pub warnings: Vec<String>,
+}
+
+/// See type_input.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum TypeResult {
+    Sent,
+    NotTyped,
+    Unsure,
+}
+
+/// A Claude Code that started (see start_claude), or why not.
+pub struct ClaudeStarted {
+    pub session_id: String,
+    pub terminal: String,
+    pub pid: i64,
+    pub mcp_declined: bool,
+}
+
+pub struct StartFailed {
+    pub error: String,
+    pub needs_trust: Option<Vec<String>>,
+}
+
+impl From<String> for StartFailed {
+    fn from(error: String) -> StartFailed {
+        StartFailed {
+            error,
+            needs_trust: None,
+        }
+    }
+}
+
+/// How a Claude Code that is starting is waited for (see start_claude).
+#[derive(Default)]
+pub struct ClaudeStart {
+    pub claude_args: Vec<String>,
+    pub resuming: bool,
+    pub trust: bool,
+    /// Start it with `--chrome` (Claude in Chrome); its first explanation of it is closed with Enter.
+    pub chrome: bool,
+}
+
+async fn sleep(d: Duration) {
+    tokio::time::sleep(d).await;
+}
+
+impl Daemon {
+    fn l(&self) -> &Launched {
+        &self.launched
+    }
+
+    fn managed(&self) -> std::sync::MutexGuard<'_, ManagedSessions> {
+        self.launched.managed.lock().unwrap()
+    }
+
+    /// Saves managed.json: one write at a time, each of the sessions as they are when it runs, so that two changes
+    /// close together are both kept. Written next to the file and renamed over it, so that an exit while writing
+    /// leaves the last one.
+    pub async fn save_managed(&self) {
+        let _one = self.l().save_lock.lock().await;
+        let (file, text) = {
+            let m = self.managed();
+            (m.file.clone(), m.saved_text())
+        };
+        let write = || -> std::io::Result<()> {
+            use std::os::unix::fs::DirBuilderExt;
+            if let Some(dir) = file.parent() {
+                std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
+            }
+            let tmp = PathBuf::from(format!("{}.{}.tmp", file.display(), std::process::id()));
+            crate::terminal::write_private(&tmp, &text)?;
+            std::fs::rename(&tmp, &file)
+        };
+        if let Err(e) = write() {
+            log!("could not save {} {e}", file.display());
+        }
+    }
+
+    /// The tracked information of a session, as the last refresh found it.
+    fn tracked_info(&self, id: &str) -> Option<SessionInfo> {
+        self.state.lock().unwrap().tracked.get(id).cloned()
+    }
+
+    /// The sessions started before this daemon: those whose Claude Code and terminal still run are kept, and those
+    /// hibernated, which stay until they are used (#5).
+    pub async fn load_managed(self: &Arc<Self>) {
+        let file = self.managed().file.clone();
+        let Some(saved) = read_saved(&file) else { return };
+        let live = self.l().terminals.live().await;
+        let mut listed: Option<Option<Vec<AgentRow>>> = None;
+        let mut in_zellij: Option<HashSet<String>> = None;
+        for mut m in saved {
+            // Also for a fork that ended meanwhile: it can be opened again. Under /clear, the id it was forked under is
+            // its first.
+            if let Some(at) = m.rest.get("forkedAt").and_then(Int::from_json) {
+                let id = m.previous_ids.as_ref().and_then(|p| p.first()).unwrap_or(&m.session_id);
+                self.remember_fork(id, at.0);
+            }
+            let pid = m.pid.0;
+            let keep = if m.hibernated.is_some() {
+                // Nothing of it runs: it stays until it is used.
+                true
+            } else if m.woken_from.is_some() && !(is_alive(pid) && live.get(&m.terminal).is_some_and(|h| h.pid == pid))
+            {
+                // A terminal slow to answer is missing from `live`: its Claude Code still runs, and must not get a
+                // second one.
+                if listed.is_none() {
+                    listed = Some(list_agents(&self.cfg.claude_bin).await.ok());
+                }
+                let rows = listed.as_ref().unwrap();
+                if !(is_alive(pid) && rows.as_ref().is_none_or(|r| r.iter().any(|x| x.pid == Some(Int(pid))))) {
+                    // It ended before the inputs kept for it were typed: they wait for it to come back once more.
+                    m.hibernated = m.woken_from.take();
+                }
+                true
+            } else if !is_alive(pid) {
+                false
+            } else if !m.zellij {
+                live.get(&m.terminal).is_some_and(|h| h.pid == pid)
+            } else {
+                if in_zellij.is_none() {
+                    in_zellij = Some(self.l().terminals.zellij_sessions().await);
+                }
+                let found = in_zellij.as_ref().unwrap().contains(&m.terminal);
+                if found {
+                    self.l().terminals.use_zellij(&m.terminal);
+                }
+                found
+            };
+            if keep {
+                self.managed().add_loaded(m);
+            }
+        }
+        self.save_managed().await;
+        let (old, kept) = {
+            let mg = self.managed();
+            let old = mg.all().filter(|m| m.zellij).count();
+            let kept: HashSet<String> = mg
+                .all()
+                .filter_map(|m| match &m.hibernated {
+                    Some(h) => h.get("resumingIn").and_then(Value::as_str).map(String::from),
+                    None => Some(m.terminal.clone()),
+                })
+                .collect();
+            (old, kept)
+        };
+        if old > 0 {
+            log!(
+                "{old} session(s) started by gasho-daemon 0.10 or before still run in zellij; they are used through zellij until they end"
+            );
+        }
+        // Not closed: a terminal that no record names may still be someone's work (`gasho-daemon attach` shows it).
+        for (name, h) in &live {
+            if !kept.contains(name) {
+                log!(
+                    "terminal {name} (pid {}, {}) is not one of the sessions Gasho keeps; it is left as it is",
+                    h.pid,
+                    h.cwd
+                );
+            }
+        }
+    }
+
+    fn attachments_of(&self, session_id: &str) -> PathBuf {
+        self.cfg.attachments_dir.join(session_id)
+    }
+
+    /// The attachment folders of a session started from Gasho: of its id, and of the ids it had before /clear.
+    fn attachments_of_session(&self, m: &ManagedSession) -> Vec<PathBuf> {
+        std::iter::once(&m.session_id)
+            .chain(m.previous_ids.iter().flatten())
+            .map(|id| self.attachments_of(id))
+            .collect()
+    }
+
+    /// Removes attachment folders of sessions that are no longer running from Gasho.
+    pub fn prune_attachments(&self) {
+        let Ok(entries) = std::fs::read_dir(&self.cfg.attachments_dir) else {
+            return;
+        };
+        let kept: HashSet<String> = self
+            .managed()
+            .all()
+            .flat_map(|m| std::iter::once(m.session_id.clone()).chain(m.previous_ids.iter().flatten().cloned()))
+            .collect();
+        for e in entries.flatten() {
+            let name = e.file_name().to_string_lossy().into_owned();
+            if is_session_id(&name) && !kept.contains(&name) {
+                let _ = std::fs::remove_dir_all(e.path());
+            }
+        }
+    }
+
+    /// Starts the control socket, through which `gasho-daemon session …` and `worktree …` reach this daemon.
+    pub async fn start_control(self: &Arc<Self>) {
+        let file = control_socket_of(&self.cfg.state_dir);
+        let d = self.clone();
+        let handler: Handler = Arc::new(move |req| {
+            let d = d.clone();
+            Box::pin(async move { d.on_control(req).await })
+        });
+        match start_control_server(&file, handler).await {
+            Ok(()) => log!("gasho-daemon session … is answered on {}", file.display()),
+            Err(e) => log!("no control socket, so gasho-daemon session … cannot reach this daemon {e}"),
+        }
+    }
+
+    /// The messages of the Gasho server that this part answers; the others are given back.
+    pub fn on_launch_message(self: &Arc<Self>, m: HubToDaemon) -> Option<HubToDaemon> {
+        use HubToDaemon as H;
+        let (request_id, work): (String, BoxFuture<'static, CommandResult>) = match m {
+            H::LaunchDefaults { effort, model } => {
+                *self.l().launch_defaults.lock().unwrap() = (
+                    effort.filter(|e| *e != EffortLevel::Unrecognized),
+                    model.filter(|m| !matches!(m, SessionModel::Default | SessionModel::Unrecognized)),
+                );
+                return None;
+            }
+            H::WorktreeNameResult { request_id, result } => {
+                if let Some(tx) = self.l().namings.lock().unwrap().remove(&request_id) {
+                    let _ = tx.send(result);
+                }
+                return None;
+            }
+            H::SessionLaunch {
+                request_id,
+                cwd,
+                name,
+                trust,
+                agent,
+                effort,
+                model,
+            } => {
+                let d = self.clone();
+                let effort = effort.filter(|e| *e != EffortLevel::Unrecognized);
+                let model = model.filter(|m| !matches!(m, SessionModel::Default | SessionModel::Unrecognized));
+                (
+                    request_id,
+                    Box::pin(async move {
+                        d.launch(
+                            &cwd,
+                            name.as_deref(),
+                            trust == Some(true),
+                            agent,
+                            false,
+                            effort,
+                            model,
+                            None,
+                        )
+                        .await
+                    }),
+                )
+            }
+            H::SessionInput {
+                request_id,
+                session_id,
+                text,
+                model,
+                effort,
+                ultracode,
+                files,
+                ..
+            } => {
+                let d = self.clone();
+                let id = request_id.clone();
+                let switches = Switches {
+                    model,
+                    effort,
+                    ultracode,
+                };
+                (
+                    request_id,
+                    Box::pin(async move {
+                        d.input(&id, &session_id, &text, switches, files.unwrap_or_default())
+                            .await
+                    }),
+                )
+            }
+            H::SessionRename {
+                request_id,
+                session_id,
+                name,
+            } => {
+                let d = self.clone();
+                let id = request_id.clone();
+                (
+                    request_id,
+                    Box::pin(async move { d.rename(&session_id, &name, &id).await }),
+                )
+            }
+            H::SessionRemove {
+                request_id, session_id, ..
+            } => {
+                let d = self.clone();
+                (request_id, Box::pin(async move { d.remove(&session_id).await }))
+            }
+            H::SessionEnd {
+                request_id,
+                session_ids,
+            } => {
+                let d = self.clone();
+                (request_id, Box::pin(async move { d.end(&session_ids).await }))
+            }
+            H::WorktreeRemove {
+                request_id,
+                path,
+                branch,
+                force,
+                pushed,
+                ..
+            } => {
+                let d = self.clone();
+                (
+                    request_id,
+                    Box::pin(async move {
+                        d.remove_worktree(
+                            &path,
+                            branch.as_deref(),
+                            force == Some(true),
+                            &pushed.unwrap_or_default(),
+                        )
+                        .await
+                    }),
+                )
+            }
+            other => return Some(other),
+        };
+        let d = self.clone();
+        tokio::spawn(async move {
+            let result = work.await;
+            d.hub.send(DaemonToHub::CommandResult { request_id, result });
+        });
+        None
+    }
+
+    /// The Gasho server connected again: it tells its defaults again, if it has them.
+    pub fn launch_on_ready(&self) {
+        *self.l().launch_defaults.lock().unwrap() = (None, None);
+    }
+
+    // ---- starting a session ----
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn launch(
+        self: &Arc<Self>,
+        cwd: &str,
+        name: Option<&str>,
+        trust: bool,
+        agent: Option<AgentKind>,
+        chrome: bool,
+        effort: Option<EffortLevel>,
+        model: Option<SessionModel>,
+        launched_by: Option<&str>,
+    ) -> CommandResult {
+        if agent == Some(AgentKind::Codex) {
+            return error(if chrome { CODEX_NO_CHROME } else { NOT_YET });
+        }
+        if !self.state.lock().unwrap().can_launch {
+            return error(NO_TERMINAL);
+        }
+        let dir = crate::util::resolve(Path::new(cwd));
+        if !tokio::fs::metadata(&dir).await.is_ok_and(|m| m.is_dir()) {
+            return error(format!("フォルダーがありません：{}", dir.display()));
+        }
+        let dir_text = dir.to_string_lossy().into_owned();
+        // Without a name, "<folder>-gasho" until the first message names it (#15).
+        let given = name.map(str::trim).filter(|n| !n.is_empty());
+        let auto_name = given.is_none();
+        let rc_name = given.map(String::from).unwrap_or_else(|| {
+            format!(
+                "{}-gasho",
+                dir.file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default()
+            )
+        });
+        let mut claude_args = Vec::new();
+        if let Some(m) = model.as_ref().and_then(word) {
+            claude_args.extend(["--model".to_string(), m]);
+        }
+        if let Some(e) = effort.as_ref().and_then(word) {
+            claude_args.extend(["--effort".to_string(), e]);
+        }
+        let started = self
+            .start_claude(
+                &dir_text,
+                &rc_name,
+                ClaudeStart {
+                    claude_args,
+                    trust,
+                    chrome,
+                    ..ClaudeStart::default()
+                },
+                None,
+            )
+            .await;
+        let started = match started {
+            Ok(s) => s,
+            Err(f) => {
+                return CommandResult {
+                    needs_trust: f.needs_trust.is_some().then_some(true),
+                    trust_warnings: f.needs_trust,
+                    ..error(f.error)
+                };
+            }
+        };
+        let parent = launched_by.and_then(|id| self.parent_at(id));
+        let mut m = ManagedSession::new(&started.session_id, &started.terminal, started.pid, &dir_text, &rc_name);
+        m.auto_name = auto_name;
+        m.chrome = chrome;
+        m.launched_by = parent;
+        self.managed().add(m);
+        self.save_managed().await;
+        self.refresh_wait().await;
+        // A folder trusted just now is one to offer from now on.
+        let d = self.clone();
+        tokio::spawn(async move { d.refresh_folders().await });
+        CommandResult {
+            session_id: Some(started.session_id),
+            warning: started.mcp_declined.then(|| MCP_DECLINED.to_string()),
+            ..result(true)
+        }
+    }
+
+    /// The session `id` names (one Gasho started, also by an id it had before /clear, or another this daemon tracks),
+    /// as a parent remembers it: its id and folder now. None when it is not known: its folder cannot be told then.
+    pub fn parent_at(&self, id: &str) -> Option<SessionParent> {
+        let found = self.managed().find(id).map(|m| (m.session_id.clone(), m.cwd.clone()));
+        let (session_id, cwd) = match found {
+            Some(f) => f,
+            None => match self.tracked_info(id) {
+                Some(info) if !info.cwd.is_empty() => (id.to_string(), info.cwd),
+                _ => {
+                    log!("a session was launched from {id}, which gasho-daemon does not know; it has no parent");
+                    return None;
+                }
+            },
+        };
+        Some(SessionParent { session_id, cwd })
+    }
+
+    /// Starts `claude --remote-control=<rc_name> [claude_args…]` in `dir` in a new terminal, and waits until Claude
+    /// Code's file (or `claude agents`) has it with a session id. Claude Code's question whether to trust the folder is
+    /// answered with yes only when `trust` is given; otherwise nothing is started, and `needs_trust` says why. Its
+    /// question about the folder's new MCP servers is answered with Esc. On failure, the terminal is closed.
+    pub async fn start_claude(
+        self: &Arc<Self>,
+        dir: &str,
+        rc_name: &str,
+        o: ClaudeStart,
+        terminal: Option<String>,
+    ) -> Result<ClaudeStarted, StartFailed> {
+        let terminal = terminal.unwrap_or_else(|| terminal_name(rc_name, None));
+        let mut claude_args = o.claude_args.clone();
+        if o.chrome {
+            claude_args.push("--chrome".into());
+        }
+        // Until `claude agents` lists it, nothing says that the folder of a conversation being opened again is in use.
+        if let Some(at) = claude_args.iter().position(|a| a == "--resume")
+            && let Some(id) = claude_args.get(at + 1)
+        {
+            self.l()
+                .claude_tmp_opening
+                .lock()
+                .unwrap()
+                .insert(id.clone(), Instant::now() + LAUNCH_TIMEOUT);
+        }
+        // Claude Code does not start with a folder it cannot use: it then uses its default one.
+        let mut env = crate::managed::own_clean_env();
+        match prepare_claude_tmp(&self.cfg.claude_tmp_dir, uid()) {
+            Ok(()) => {
+                env.insert(
+                    "CLAUDE_CODE_TMPDIR".into(),
+                    self.cfg.claude_tmp_dir.to_string_lossy().into_owned(),
+                );
+            }
+            Err(e) => log!(
+                "cannot use {} for Claude Code's temporary files; starting it with its default folder {e}",
+                self.cfg.claude_tmp_dir.display()
+            ),
+        }
+        let commands = self
+            .l()
+            .session_commands
+            .get_or_init(|| async {
+                let c = session_commands(&self.l().native_host).await;
+                log!("status lines and hooks run on {}", c.status_line[0]);
+                c
+            })
+            .await
+            .clone();
+        // Its status line reports the context window and the plan's usage limits to gasho-daemon. Work in a worktree
+        // goes to a session of its own there, which Gasho shows.
+        let user = user_status_line(Path::new(dir), &self.cfg.claude_dir);
+        let mut more = Map::new();
+        more.insert("hooks".into(), Value::Object(guard_hooks(&commands.guard)));
+        let (status_args, status_env) = status_line_launch(
+            self.cfg.hook_port,
+            self.cfg.hook_secret.as_deref(),
+            user.as_ref(),
+            &commands.status_line,
+            more,
+        );
+        env.extend(status_env);
+        // One argument: a name starting with "-" (say "-wip") given on its own would be read as Claude Code's options.
+        let mut args = vec![format!("--remote-control={rc_name}")];
+        args.extend(claude_args.iter().cloned());
+        args.extend(status_args);
+        args.extend(agent_worktree_args(self.l().plugin_dir.as_deref()));
+        let pid = match self
+            .l()
+            .terminals
+            .start(TerminalStart {
+                name: terminal.clone(),
+                cwd: dir.into(),
+                file: self.cfg.claude_bin.clone(),
+                args,
+                env,
+            })
+            .await
+        {
+            Ok(pid) => pid,
+            Err(e) => {
+                log!("could not start a terminal for \"{rc_name}\" {e}");
+                return Err("Claude Code を起動できませんでした（端末を用意できませんでした）。"
+                    .to_string()
+                    .into());
+            }
+        };
+        self.l().own_pids.lock().unwrap().insert(pid);
+        log!(
+            "launching \"{rc_name}\" in {dir} (terminal {terminal}){}",
+            if claude_args.is_empty() {
+                String::new()
+            } else {
+                format!(" with {}", claude_args.join(" "))
+            }
+        );
+        self.claude_listed(&terminal, pid, dir, rc_name, &o).await
+    }
+
+    /// Answers what a Claude Code asks while it starts, until its file (or `claude agents`) has its session id.
+    async fn claude_listed(
+        self: &Arc<Self>,
+        terminal: &str,
+        pid: i64,
+        dir: &str,
+        rc_name: &str,
+        o: &ClaudeStart,
+    ) -> Result<ClaudeStarted, StartFailed> {
+        let terminals = &self.l().terminals;
+        let deadline = Instant::now() + LAUNCH_TIMEOUT;
+        let mut mcp_declined = false;
+        // Claude Code's file has the session id as soon as its list does (the list reads the file). The list, read on
+        // the side, took 20 s and more on a busy machine, and printed nothing when it was stopped then.
+        let listed: Arc<Mutex<Vec<AgentRow>>> = Arc::default();
+        let listing = Arc::new(AtomicBool::new(false));
+        let list_failed = Arc::new(AtomicBool::new(false));
+        let fail = |e: &str| -> StartFailed { e.to_string().into() };
+        while Instant::now() < deadline {
+            sleep(Duration::from_millis(500)).await;
+            // The dialogs are drawn at the bottom, in place of the prompt box. A conversation being resumed can quote
+            // their words above it, so only a dialog that has the keys counts.
+            let screen = terminals.screen(terminal).await.map(|s| s.plain).unwrap_or_default();
+            let question = trust_question(&screen);
+            if question.is_some() || (dialog_open(&screen) && at_bottom(&screen, trust_prompt_re(), 15)) {
+                if !o.trust {
+                    terminals.kill(terminal).await;
+                    return Err(StartFailed {
+                        error: "このフォルダーは、まだ Claude Code に信頼されていません。".into(),
+                        needs_trust: Some(question.map(|q| q.warnings).unwrap_or_default()),
+                    });
+                }
+                if question.is_none() || self.answer_trust(terminal).await.is_err() {
+                    terminals.kill(terminal).await;
+                    return Err(fail(
+                        "Claude Code の「このフォルダーを信頼するか」の確認に答えられませんでした。端末で一度 claude を起動して信頼してから、もう一度試してください。",
+                    ));
+                }
+                log!("\"{rc_name}\": trusted {dir} in Claude Code, as asked from Gasho");
+                continue;
+            }
+            if mcp_question_open(&screen) {
+                if self
+                    .close_with(terminal, "Esc", |s| !mcp_question_open(s))
+                    .await
+                    .is_err()
+                {
+                    terminals.kill(terminal).await;
+                    return Err(fail(
+                        "Claude Code が、このフォルダーの MCP サーバーを使うかを尋ねたまま、答えを受け付けませんでした。",
+                    ));
+                }
+                mcp_declined = true;
+                log!("\"{rc_name}\": started without the new MCP servers of {dir}");
+                continue;
+            }
+            if o.chrome && chrome_onboarding_open(&screen) {
+                if self
+                    .close_with(terminal, "Enter", |s| !chrome_onboarding_open(s))
+                    .await
+                    .is_err()
+                {
+                    terminals.kill(terminal).await;
+                    return Err(fail(
+                        "Claude Code が Claude in Chrome の説明を出したまま、Enter を受け付けませんでした。",
+                    ));
+                }
+                log!("\"{rc_name}\": closed the explanation of Claude in Chrome");
+                continue;
+            }
+            if o.resuming && resume_question_open(&screen) {
+                if self
+                    .close_with(terminal, "Esc", |s| !resume_question_open(s))
+                    .await
+                    .is_err()
+                {
+                    terminals.kill(terminal).await;
+                    return Err(fail(
+                        "Claude Code が会話の再開のしかたを尋ねたまま、答えを受け付けませんでした。",
+                    ));
+                }
+                continue;
+            }
+            let reg = read_registry(&self.cfg.claude_dir, Int(pid)).await;
+            let from_file = reg.and_then(|r| r.session_id).filter(|s| !s.is_empty());
+            let id = from_file.or_else(|| {
+                listed
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .find(|r| r.pid == Some(Int(pid)) && r.session_id.as_deref().is_some_and(|s| !s.is_empty()))
+                    .and_then(|r| r.session_id.clone())
+            });
+            if let Some(session_id) = id {
+                return Ok(ClaudeStarted {
+                    session_id,
+                    terminal: terminal.into(),
+                    pid,
+                    mcp_declined,
+                });
+            }
+            if !is_alive(pid) {
+                break;
+            }
+            if !listing.swap(true, Ordering::SeqCst) {
+                let (bin, listed, listing, list_failed) = (
+                    self.cfg.claude_bin.clone(),
+                    listed.clone(),
+                    listing.clone(),
+                    list_failed.clone(),
+                );
+                let rc = rc_name.to_string();
+                tokio::spawn(async move {
+                    match list_agents(&bin).await {
+                        Ok(rows) => *listed.lock().unwrap() = rows,
+                        Err(e) => {
+                            if !list_failed.swap(true, Ordering::SeqCst) {
+                                log!(
+                                    "\"{rc}\": could not read Claude Code's list of sessions, reading its file only {e}"
+                                );
+                            }
+                        }
+                    }
+                    listing.store(false, Ordering::SeqCst);
+                });
+            }
+        }
+        if let Ok(last) = terminals.screen(terminal).await {
+            log!(
+                "\"{rc_name}\" did not start; the end of its screen:\n{}",
+                bottom_lines(&last.plain, 8).join("\n")
+            );
+        }
+        terminals.kill(terminal).await;
+        Err(fail(
+            "Claude Code を起動できませんでした（時間内にセッションを確認できませんでした）。",
+        ))
+    }
+
+    /// Waits until the screen satisfies `done` (polling every `step`, up to `ms`).
+    async fn wait_screen(
+        &self,
+        terminal: &str,
+        done: impl Fn(&Screen) -> bool,
+        ms: Duration,
+        step: Duration,
+    ) -> Option<Screen> {
+        let mut waited = Duration::ZERO;
+        while waited < ms {
+            sleep(step).await;
+            waited += step;
+            if let Ok(s) = self.l().terminals.screen(terminal).await
+                && done(&s)
+            {
+                return Some(s);
+            }
+        }
+        None
+    }
+
+    /// Answers Claude Code's question whether to trust the folder with "Yes, I trust this folder": the cursor is moved
+    /// there one key at a time, reading the screen after each, and Enter is pressed only once it is there, and only
+    /// once. Fails when the question does not take the answer.
+    async fn answer_trust(&self, terminal: &str) -> Result<(), String> {
+        let t = &self.l().terminals;
+        let step = Duration::from_millis(200);
+        for _ in 0..6 {
+            let q =
+                trust_question(&t.screen(terminal).await?.plain).ok_or("the trust question is not on the screen")?;
+            if q.on_yes {
+                t.keys(terminal, &["Enter"]).await?;
+                if self
+                    .wait_screen(
+                        terminal,
+                        |s| trust_question(&s.plain).is_none(),
+                        Duration::from_secs(5),
+                        step,
+                    )
+                    .await
+                    .is_some()
+                {
+                    return Ok(());
+                }
+                return Err("the trust question did not close".into());
+            }
+            t.keys(terminal, &[if q.yes_below { "Down" } else { "Up" }]).await?;
+            self.wait_screen(
+                terminal,
+                |s| trust_question(&s.plain).is_some_and(|q| q.on_yes),
+                Duration::from_millis(1500),
+                step,
+            )
+            .await;
+        }
+        Err("the cursor did not reach \"Yes, I trust this folder\"".into())
+    }
+
+    /// `key` to what Claude Code shows while it starts (the question about a folder's new MCP servers: Esc; the
+    /// explanation of Claude in Chrome: Enter; the question about resuming an old, long session: Esc) until `closed`.
+    async fn close_with(&self, terminal: &str, key: &str, closed: impl Fn(&str) -> bool) -> Result<(), String> {
+        for _ in 0..3 {
+            self.l().terminals.keys(terminal, &[key]).await?;
+            if self
+                .wait_screen(
+                    terminal,
+                    |s| closed(&s.plain),
+                    Duration::from_secs(3),
+                    Duration::from_millis(200),
+                )
+                .await
+                .is_some()
+            {
+                return Ok(());
+            }
+        }
+        Err(format!("{key} did not close what Claude Code showed"))
+    }
+
+    // ---- typing into a session ----
+
+    /// Types an input into a session started from Gasho (session.input): only its text for now; switching the model,
+    /// the effort level and ultracode comes with #15.
+    pub async fn input(
+        self: &Arc<Self>,
+        request_id: &str,
+        session_id: &str,
+        text: &str,
+        switches: Switches,
+        files: Vec<InputFile>,
+    ) -> CommandResult {
+        // By the session's id from here on: `session_id` can be one the session had before /clear, and /clear can give
+        // it a new id while the files are written.
+        let Some((id, terminal, hibernated)) = self
+            .managed()
+            .find(session_id)
+            .map(|m| (m.session_id.clone(), m.terminal.clone(), m.hibernated.is_some()))
+        else {
+            return error(
+                "このセッションには Gasho から入力できません。入力できるのは、Gasho が起動したセッションだけです。",
+            );
+        };
+        let body = text.trim();
+        if body.is_empty() && files.is_empty() {
+            return error("入力が空です。");
+        }
+        if js_len(body) > MAX_INPUT {
+            return error(format!("入力が長すぎます（{MAX_INPUT} 文字まで）。"));
+        }
+        if let Some(refused) = refused_command(body).or_else(|| shell_input_problem(body, files.len())) {
+            return error(refused);
+        }
+        if hibernated {
+            return error(NO_WAKE);
+        }
+        let mut message = body.to_string();
+        if !files.is_empty() {
+            // Claude Code reads the files mentioned as @path when the message is sent.
+            let paths = match self.save_attachments(&id, &files) {
+                Ok(p) => p,
+                Err(e) => return error(e),
+            };
+            let mentions: Vec<String> = paths.iter().map(|p| format!("@{}", p.display())).collect();
+            message = [body.to_string(), mentions.join("\n")]
+                .into_iter()
+                .filter(|s| !s.is_empty())
+                .collect::<Vec<_>>()
+                .join("\n\n");
+        }
+        let unapplied = switches.fields();
+        let plain = unapplied.is_empty() && files.is_empty() && !body.starts_with(['/', '!']);
+        self.managed().enqueue(
+            &id,
+            QueuedInput {
+                id: Some(request_id.into()),
+                text: message,
+                while_busy: plain,
+                ..QueuedInput::default()
+            },
+        );
+        let mut outcome = None;
+        let mut failed = None;
+        // The queue may have held earlier inputs: what happened to those is not this request's to report.
+        match self.flush_input(&id).await {
+            Ok(Some(o)) if o.id.as_deref() == Some(request_id) => outcome = Some(o),
+            Ok(_) => {}
+            Err(e) => {
+                // The input is back on the queue and is sent later: saying that it failed would invite sending it
+                // again.
+                log!("could not send the input to {id} yet {e}");
+                failed =
+                    Some("Claude Code の画面を操作できませんでした。入力は待たせてあり、あとで送ります。".to_string());
+            }
+        }
+        let now = self
+            .managed()
+            .by_terminal(&terminal)
+            .map(|m| m.session_id.clone())
+            .unwrap_or(id);
+        let queued = self
+            .managed()
+            .waiting(&now)
+            .iter()
+            .any(|i| i.id.as_deref() == Some(request_id));
+        self.emit_sessions();
+        let mut warnings: Vec<String> = outcome.map(|o| o.warnings).unwrap_or_default();
+        warnings.extend(failed);
+        if !unapplied.is_empty() {
+            warnings.push(NO_SWITCH.into());
+        }
+        CommandResult {
+            queued: Some(queued),
+            warning: (!warnings.is_empty()).then(|| warnings.join(" ")),
+            unapplied: (!unapplied.is_empty()).then_some(unapplied),
+            ..result(true)
+        }
+    }
+
+    /// Saves files sent with an input into the session's attachment folder; returns their paths.
+    fn save_attachments(&self, session_id: &str, files: &[InputFile]) -> Result<Vec<PathBuf>, String> {
+        use std::io::Write;
+        use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+        let dir = self.attachments_of(session_id);
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&dir)
+            .map_err(|e| e.to_string())?;
+        // 20261112T130512
+        let iso = crate::util::iso_time(now_ms()).replace(['-', ':'], "");
+        let stamp: String = iso.chars().take(15).collect();
+        let engine = base64::engine::GeneralPurpose::new(
+            &base64::alphabet::STANDARD,
+            base64::engine::GeneralPurposeConfig::new()
+                .with_decode_padding_mode(base64::engine::DecodePaddingMode::Indifferent)
+                .with_decode_allow_trailing_bits(true),
+        );
+        let mut paths = Vec::new();
+        for (i, f) in files.iter().enumerate() {
+            let file = dir.join(format!("{stamp}-{}-{}", i + 1, safe_file_name(&f.name)));
+            let clean: String = f.data.chars().filter(|c| !c.is_whitespace()).collect();
+            let data = engine.decode(clean).map_err(|e| e.to_string())?;
+            let mut out = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(&file)
+                .map_err(|e| e.to_string())?;
+            out.write_all(&data).map_err(|e| e.to_string())?;
+            paths.push(file);
+        }
+        Ok(paths)
+    }
+
+    /// The session's status right now (not the last poll), so input is typed only while it is idle: from its file
+    /// while its Claude Code runs, else from the list.
+    async fn current_status(&self, pid: i64) -> Option<SessionStatus> {
+        let reg = if is_alive(pid) {
+            read_registry(&self.cfg.claude_dir, Int(pid)).await
+        } else {
+            None
+        };
+        if reg
+            .as_ref()
+            .and_then(|r| r.status.as_deref())
+            .is_some_and(|s| !s.is_empty())
+        {
+            return Some(session_status(None, reg.as_ref()));
+        }
+        let rows = list_agents(&self.cfg.claude_bin).await.ok()?;
+        let row = rows.into_iter().find(|r| r.pid == Some(Int(pid)))?;
+        Some(session_status(
+            Some(&row),
+            read_registry(&self.cfg.claude_dir, Int(pid)).await.as_ref(),
+        ))
+    }
+
+    /// Types the waiting inputs of the sessions started from Gasho, those that can take them now.
+    pub fn flush_waiting_inputs(self: &Arc<Self>) {
+        let ids: Vec<(String, String)> = self
+            .managed()
+            .all()
+            .filter(|m| m.hibernated.is_none())
+            .map(|m| (m.session_id.clone(), m.name.clone()))
+            .collect();
+        for (id, name) in ids {
+            if self.managed().pending(&id) == 0 {
+                continue;
+            }
+            // A failure leaves the input on the queue for the next try.
+            let d = self.clone();
+            tokio::spawn(async move {
+                if let Err(e) = d.flush_input(&id).await {
+                    log!("could not send the waiting input to {name} {e}");
+                }
+            });
+        }
+    }
+
+    /// Types the next waiting input if the session is idle and no dialog is open. One message per idle period. Returns
+    /// what happened (None when nothing was tried). Fails when a /model picker cannot be closed, or the terminal cannot
+    /// be used; the input is then back on the queue.
+    pub async fn flush_input(self: &Arc<Self>, session_id: &str) -> Result<Option<InputOutcome>, String> {
+        let Some(terminal) = self.managed().get(session_id).map(|m| m.terminal.clone()) else {
+            return Ok(None);
+        };
+        if !self.l().flushing.lock().unwrap().insert(terminal.clone()) {
+            return Ok(None);
+        }
+        let r = self.flush_in(&terminal).await;
+        self.l().flushing.lock().unwrap().remove(&terminal);
+        let typed = {
+            let mut m = self.managed();
+            match m.by_terminal(&terminal).map(|s| s.session_id.clone()) {
+                Some(id) => m.typed(&id),
+                None => false,
+            }
+        };
+        if typed {
+            self.save_managed().await;
+        }
+        r
+    }
+
+    /// The session in `terminal` now: its id (which /clear changes), PID and name.
+    fn session_in(&self, terminal: &str) -> Option<(String, i64, String, bool)> {
+        self.managed()
+            .by_terminal(terminal)
+            .map(|m| (m.session_id.clone(), m.pid.0, m.name.clone(), m.hibernated.is_some()))
+    }
+
+    async fn flush_in(self: &Arc<Self>, terminal: &str) -> Result<Option<InputOutcome>, String> {
+        let Some((id, pid, name, hibernated)) = self.session_in(terminal) else {
+            return Ok(None);
+        };
+        if hibernated || self.managed().pending(&id) == 0 {
+            return Ok(None);
+        }
+        let until = self.l().settle_until.lock().unwrap().get(&id).copied();
+        if let Some(until) = until {
+            let now = Instant::now();
+            if until > now {
+                self.schedule_refresh(until - now + Duration::from_millis(100));
+                return Ok(None);
+            }
+            self.l().settle_until.lock().unwrap().remove(&id);
+        }
+        let terminals = &self.l().terminals;
+        let status = self.current_status(pid).await;
+        if status != Some(SessionStatus::Idle) {
+            // Busy after an Enter that came back "unsure", pressed while the session was idle: Claude Code took it.
+            if let Some(head) = self.managed().peek_mut(&id)
+                && head.entered
+                && !head.entered_while_busy
+            {
+                head.seen_busy = true;
+            }
+            // Claude Code's list of background tasks left open is closed first: nothing can be typed while it is open,
+            // and Claude Code holds back what it would tell Claude until it is closed.
+            if let Ok(s) = terminals.screen(terminal).await
+                && tasks_dialog_open(&s.plain)
+            {
+                log!("{name}: closing Claude Code's list of background tasks, left open, before typing");
+                self.close_tasks(terminal).await;
+                self.schedule_refresh(Duration::from_millis(500));
+            }
+            // While Claude works, only #15 types (with the tool calls held).
+            return Ok(None);
+        }
+        let screen = terminals.screen(terminal).await?.plain;
+        // A /model picker (or its question) still open: close it first (Esc changes nothing there). Any other dialog,
+        // such as a permission request, is the person's to answer.
+        if !model_picker_options(&screen).is_empty() || switch_question(&screen).is_some() {
+            self.close_picker(terminal).await?;
+        } else if tasks_dialog_open(&screen) {
+            log!("{name}: closing Claude Code's list of background tasks, left open, before typing");
+            self.close_tasks(terminal).await;
+        } else if dialog_open(&screen) {
+            return Ok(None);
+        }
+        let Some(mut item) = self.managed().next(&id, false) else {
+            return Ok(None);
+        };
+        let mut out = InputOutcome {
+            id: item.id.clone(),
+            warnings: Vec::new(),
+        };
+        let later = |ms: Duration, why: &str| {
+            self.l()
+                .settle_until
+                .lock()
+                .unwrap()
+                .insert(id.clone(), Instant::now() + ms);
+            self.schedule_refresh(ms + Duration::from_millis(100));
+            log!("{name}: {why}");
+        };
+        if item.recheck {
+            // Begun before a restart, it may have been typed: only the transcript tells (#15). It waits.
+            self.managed().unshift(&id, item);
+            log!("{name}: an input kept over the restart may have been typed already; it waits");
+            return Ok(Some(out));
+        }
+        if item.kept_at.is_some() && !item.entered {
+            // Saved first: after a restart, only an input marked so can have been typed.
+            item.typing_at = Some(Int(now_ms()));
+            self.save_managed().await;
+        }
+        if item.entered && item.seen_busy {
+            // Taken since the Enter: the session has been busy.
+            log!("{name}: the input whose Enter was late has been taken");
+            self.emit_sessions();
+            return Ok(Some(out));
+        }
+        let entered_at = now_ms();
+        let typed = match self
+            .type_input(terminal, &item.text, item.entered, item.auto, None)
+            .await
+        {
+            Ok(t) => t,
+            Err(e) => {
+                if item.kept_at.is_some() {
+                    item.recheck = true;
+                }
+                self.managed().unshift(&id, item);
+                return Err(e);
+            }
+        };
+        // Kept on a retry: the item and its Enter stay as they were.
+        let base = QueuedInput {
+            id: item.id.clone(),
+            text: item.text.clone(),
+            auto: item.auto,
+            while_busy: item.while_busy,
+            kept_at: item.kept_at,
+            typing_at: item.typing_at,
+            ..QueuedInput::default()
+        };
+        match typed {
+            TypeResult::NotTyped => {
+                // A text whose Enter was pressed before stays marked so: it must never be pasted again.
+                let again = if item.entered {
+                    QueuedInput {
+                        entered: true,
+                        entered_at: Some(item.entered_at.unwrap_or(Int(entered_at))),
+                        seen_busy: item.seen_busy,
+                        entered_while_busy: item.entered_while_busy,
+                        ..base
+                    }
+                } else {
+                    base
+                };
+                self.managed().unshift(&id, again);
+                later(
+                    if item.auto { AUTO_RETRY } else { RETRY },
+                    "could not type the input; trying again later",
+                );
+                out.warnings
+                    .push("入力欄に入れられませんでした。少ししてから送り直します。".into());
+            }
+            TypeResult::Unsure => {
+                // Enter was pressed, but the box still held the text: Claude Code may take it late. It is never typed
+                // again; a later look drops it if it was taken, and presses Enter only if the box still holds it.
+                self.managed().unshift(
+                    &id,
+                    QueuedInput {
+                        entered: true,
+                        entered_at: Some(item.entered_at.unwrap_or(Int(entered_at))),
+                        entered_while_busy: item.entered_while_busy,
+                        ..base
+                    },
+                );
+                let secs = UNSURE_RETRY.as_secs();
+                later(
+                    UNSURE_RETRY,
+                    &format!("the input was not taken yet; looking again in {secs}s"),
+                );
+                out.warnings.push(format!(
+                    "送ったことを画面で確かめられませんでした。{secs} 秒後に入力欄を見て、まだ残っていれば送ります。"
+                ));
+            }
+            TypeResult::Sent => self.schedule_refresh(Duration::from_millis(500)),
+        }
+        self.emit_sessions();
+        Ok(Some(out))
+    }
+
+    /// Types `text` into Claude Code's prompt box and presses Enter once, checking each step on the screen:
+    /// - nothing is typed unless the prompt box is shown and no picker or dialog has the keys; a notice above the box
+    ///   that has the keys is closed first (the feedback survey with "0", the offer to set up auto mode with Esc);
+    /// - the box is emptied first (Claude Code may have put a stopped prompt back, or a key may have gone into it);
+    /// - the text must be in the box before Enter, and the box must let go of it after Enter.
+    ///
+    /// Enter is never pressed twice for one paste. With `entered` (an earlier call returned Unsure), nothing is typed:
+    /// Enter is pressed again only if the box still holds the text. With `keep_typed`, a box that holds text is left as
+    /// it is (someone may be typing in the terminal). With `hold_until` (#15: Claude works, and its tool calls are held
+    /// until then), the offer to set up auto mode is left open, as Esc would stop Claude, and no key is pressed late.
+    pub async fn type_input(
+        &self,
+        terminal: &str,
+        text: &str,
+        entered: bool,
+        keep_typed: bool,
+        hold_until: Option<Instant>,
+    ) -> Result<TypeResult, String> {
+        let t = &self.l().terminals;
+        let step = Duration::from_millis(150);
+        let in_time = || hold_until.is_none_or(|h| Instant::now() + TOOL_HOLD_MARGIN < h);
+        let enter = || async {
+            if let Err(e) = t.keys(terminal, &["Enter"]).await {
+                // The key may have reached the pane before the call failed.
+                log!("pressing Enter failed {e}");
+                return TypeResult::Unsure;
+            }
+            // Taken: the box lets go of the text (or a picker, such as /model's, takes its place).
+            let ms = match hold_until {
+                Some(h) => self.l().enter_wait.min(h.saturating_duration_since(Instant::now())),
+                None => self.l().enter_wait,
+            };
+            match self
+                .wait_screen(terminal, |s: &Screen| !prompt_holds(s, text), ms, step)
+                .await
+            {
+                Some(_) => TypeResult::Sent,
+                None => TypeResult::Unsure,
+            }
+        };
+        let clear = |s: Screen| async move {
+            let lines = prompt_box_lines(&s.plain).map_or(1, |l| l.len());
+            t.keys(terminal, &clear_prompt_keys(lines)).await
+        };
+        // Right after a picker or a command, Claude Code is still redrawing; wait for the prompt box.
+        let Some(mut ready) = self
+            .wait_screen(
+                terminal,
+                |s: &Screen| typed_in_box(s).is_some(),
+                Duration::from_secs(3),
+                step,
+            )
+            .await
+        else {
+            return Ok(TypeResult::NotTyped);
+        };
+        if entered {
+            // Taken after all if the box no longer holds the text. Otherwise press Enter, unless a notice above the
+            // box has the keys.
+            if !prompt_holds(&ready, text) {
+                return Ok(TypeResult::Sent);
+            }
+            if notice_key(&ready.plain).is_some() || !in_time() {
+                return Ok(TypeResult::NotTyped);
+            }
+            return Ok(enter().await);
+        }
+        let key = notice_key(&ready.plain);
+        if (key == Some("Esc") && hold_until.is_some()) || !in_time() {
+            return Ok(TypeResult::NotTyped);
+        }
+        if let Some(key) = key {
+            t.keys(terminal, &[key]).await?;
+            // Decide on what the screen shows now: had the notice not taken the key, a "0" is in the box.
+            match self
+                .wait_screen(
+                    terminal,
+                    |s: &Screen| notice_key(&s.plain).is_none() && typed_in_box(s).is_some(),
+                    Duration::from_millis(1500),
+                    step,
+                )
+                .await
+            {
+                Some(s) => ready = s,
+                None => return Ok(TypeResult::NotTyped),
+            }
+        }
+        if typed_in_box(&ready).is_some_and(|b| !b.is_empty()) {
+            if keep_typed {
+                return Ok(TypeResult::NotTyped);
+            }
+            clear(ready).await?;
+            if self
+                .wait_screen(
+                    terminal,
+                    |s: &Screen| typed_in_box(s).as_deref() == Some(""),
+                    Duration::from_millis(1500),
+                    step,
+                )
+                .await
+                .is_none()
+                || !in_time()
+            {
+                return Ok(TypeResult::NotTyped);
+            }
+        }
+        t.paste(terminal, text).await?;
+        // Enter only once the text is in the box. Otherwise an empty box after Enter could not tell "sent" from
+        // "never typed" (a redraw can drop a paste).
+        if self
+            .wait_screen(
+                terminal,
+                |s: &Screen| prompt_holds(s, text),
+                Duration::from_secs(2),
+                step,
+            )
+            .await
+            .is_none()
+            || !in_time()
+        {
+            if let Ok(s) = t.screen(terminal).await
+                && typed_in_box(&s).is_some_and(|b| !b.is_empty())
+            {
+                clear(s).await?;
+            }
+            return Ok(TypeResult::NotTyped);
+        }
+        Ok(enter().await)
+    }
+
+    /// Closes the /model picker, and the question it may have asked, with Esc (nothing is changed). Closed means that
+    /// the prompt box is back and nothing else has the keys; fails when that does not happen, so nothing is typed into
+    /// them.
+    async fn close_picker(&self, terminal: &str) -> Result<(), String> {
+        for _ in 0..3 {
+            self.l().terminals.keys(terminal, &["Esc"]).await?;
+            if self
+                .wait_screen(
+                    terminal,
+                    |s| prompt_box_lines(&s.plain).is_some() && !dialog_open(&s.plain),
+                    Duration::from_secs(3),
+                    Duration::from_millis(200),
+                )
+                .await
+                .is_some()
+            {
+                return Ok(());
+            }
+        }
+        Err("the /model picker did not close".into())
+    }
+
+    /// Closes Claude Code's list of background tasks with Esc.
+    async fn close_tasks(&self, terminal: &str) {
+        let t = &self.l().terminals;
+        for _ in 0..3 {
+            if !t.screen(terminal).await.is_ok_and(|s| tasks_dialog_open(&s.plain)) {
+                return;
+            }
+            if t.keys(terminal, &["Esc"]).await.is_err() {
+                break;
+            }
+            if self
+                .wait_screen(
+                    terminal,
+                    |s| !tasks_dialog_open(&s.plain),
+                    Duration::from_millis(1500),
+                    Duration::from_millis(150),
+                )
+                .await
+                .is_some()
+            {
+                return;
+            }
+        }
+        log!("could not close the list of background tasks in {terminal}");
+    }
+
+    // ---- renaming, ending and removing ----
+
+    /// Renames a session started from Gasho: in Gasho at once, and in Claude Code with /rename, which also renames its
+    /// Remote Control session (the name in the official apps). /rename is typed like an input, so only while the
+    /// session is idle: it waits while the session works. A /rename still waiting is replaced, not sent too.
+    pub async fn rename(self: &Arc<Self>, session_id: &str, name: &str, request_id: &str) -> CommandResult {
+        let Some((id, terminal, hibernated)) = self
+            .managed()
+            .find(session_id)
+            .map(|m| (m.session_id.clone(), m.terminal.clone(), m.hibernated.is_some()))
+        else {
+            return error("このセッションの名前は変えられません。変えられるのは、Gasho が起動したセッションだけです。");
+        };
+        let checked = match session_name(name) {
+            Ok(n) => n,
+            Err(e) => return error(e),
+        };
+        if hibernated {
+            // Told to Claude Code once it runs again (#5); renaming is no reason to bring it back.
+            {
+                let mut m = self.managed();
+                m.named(&id);
+                m.set_name(&id, &checked);
+                if let Some(h) = m.get_mut(&id).and_then(|s| s.hibernated.as_mut()) {
+                    h.insert("renamed".into(), Value::Bool(true));
+                }
+            }
+            self.save_managed().await;
+            log!("renaming hibernated {id} to \"{checked}\"");
+            self.emit_sessions();
+            return CommandResult {
+                queued: Some(false),
+                ..result(true)
+            };
+        }
+        // Also a name from the first message still waiting: the one asked for now wins.
+        let changed = {
+            let mut m = self.managed();
+            m.drop_where(&id, |i| is_rename(&i.text));
+            let named = m.named(&id);
+            m.set_name(&id, &checked) || named
+        };
+        if changed {
+            self.save_managed().await;
+        }
+        // Other inputs waiting go first, and typing them can take long: the answer does not wait for them.
+        let ahead = self.managed().pending(&id) > 0;
+        self.managed().enqueue(
+            &id,
+            QueuedInput {
+                id: Some(request_id.into()),
+                text: rename_command(&checked),
+                ..QueuedInput::default()
+            },
+        );
+        log!("renaming {id} to \"{checked}\"");
+        self.emit_sessions();
+        if ahead {
+            return CommandResult {
+                queued: Some(true),
+                ..result(true)
+            };
+        }
+        let mut warnings = Vec::new();
+        match self.flush_input(&id).await {
+            // The queue may have held earlier inputs: what happened to those is not this request's to report.
+            Ok(Some(o)) if o.id.as_deref() == Some(request_id) => warnings = o.warnings,
+            Ok(_) => {}
+            Err(e) => {
+                log!("could not send /rename to {id} yet {e}");
+                warnings.push(
+                    "Claude Code の画面を操作できませんでした。名前の変更は待たせてあり、あとで送ります。".into(),
+                );
+            }
+        }
+        self.emit_sessions();
+        let now = self
+            .managed()
+            .by_terminal(&terminal)
+            .map(|m| m.session_id.clone())
+            .unwrap_or(id);
+        CommandResult {
+            queued: Some(self.managed().pending(&now) > 0),
+            warning: (!warnings.is_empty()).then(|| warnings.join(" ")),
+            ..result(true)
+        }
+    }
+
+    /// Ends Claude Codes started outside Gasho (session.end), with SIGTERM to the process `claude agents` lists for
+    /// each; their conversations are kept.
+    pub async fn end(self: &Arc<Self>, session_ids: &[String]) -> CommandResult {
+        // A Claude Code that a plugin runs in its own folder is no session, and is never signalled.
+        let rows: Vec<AgentRow> = match list_agents(&self.cfg.claude_bin).await {
+            Ok(r) => r
+                .into_iter()
+                .filter(|r| {
+                    r.cwd
+                        .as_deref()
+                        .is_none_or(|c| !is_inside(Path::new(c), &self.cfg.plugin_data_dir))
+                })
+                .collect(),
+            Err(e) => return error(e),
+        };
+        let own = self.l().own_pids.lock().unwrap().clone();
+        if session_ids.iter().any(|id| {
+            self.managed().has(id)
+                || rows
+                    .iter()
+                    .any(|r| r.session_id.as_deref() == Some(id) && r.pid.is_some_and(|p| own.contains(&p.0)))
+        }) {
+            return error(
+                "Gasho が起動したセッションは、ここでは終了できません。終了するときは、セッションを削除してください。",
+            );
+        }
+        let label = |id: &str| {
+            let info = self.tracked_info(id);
+            info.as_ref()
+                .and_then(|i| {
+                    i.title
+                        .clone()
+                        .filter(|t| !t.is_empty())
+                        .or(i.name.clone().filter(|n| !n.is_empty()))
+                })
+                .unwrap_or_else(|| id.chars().take(8).collect())
+        };
+        let mut ended: Vec<String> = Vec::new();
+        let mut signalled: Vec<(String, i64)> = Vec::new();
+        let mut no_process: Vec<String> = Vec::new();
+        for id in session_ids {
+            match rows.iter().find(|r| r.session_id.as_deref() == Some(id)) {
+                None => ended.push(id.clone()),
+                Some(r) => match r.pid.filter(|p| p.0 != 0) {
+                    None => no_process.push(id.clone()),
+                    Some(p) => signalled.push((id.clone(), p.0)),
+                },
+            }
+        }
+        for (_, pid) in &signalled {
+            signal(*pid, libc::SIGTERM);
+        }
+        let mut waited = Duration::ZERO;
+        while waited < self.l().end_wait && signalled.iter().any(|(_, p)| is_alive(*p)) {
+            sleep(Duration::from_millis(250)).await;
+            waited += Duration::from_millis(250);
+        }
+        let running: Vec<String> = signalled
+            .iter()
+            .filter(|(_, p)| is_alive(*p))
+            .map(|(id, _)| id.clone())
+            .collect();
+        let newly: Vec<String> = signalled
+            .iter()
+            .filter(|(id, _)| !running.contains(id))
+            .map(|(id, _)| id.clone())
+            .collect();
+        ended.extend(newly);
+        if !ended.is_empty() {
+            let labels: Vec<String> = ended.iter().map(|id| label(id)).collect();
+            log!("ended Claude Code outside Gasho: {}", labels.join(", "));
+        }
+        let mut problems = Vec::new();
+        if !running.is_empty() {
+            let labels: Vec<String> = running.iter().map(|id| label(id)).collect();
+            problems.push(format!(
+                "次の会話の Claude Code は終了しませんでした。元の端末で終了してください：{}",
+                labels.join("、")
+            ));
+        }
+        if !no_process.is_empty() {
+            let labels: Vec<String> = no_process.iter().map(|id| label(id)).collect();
+            problems.push(format!(
+                "次の会話はバックグラウンドで動いているため、終了できません：{}",
+                labels.join("、")
+            ));
+        }
+        self.refresh_wait().await;
+        if ended.is_empty() {
+            return error(if problems.is_empty() {
+                "終了する会話がありません。".to_string()
+            } else {
+                problems.join(" ")
+            });
+        }
+        CommandResult {
+            ended: Some(ended),
+            warning: (!problems.is_empty()).then(|| problems.join(" ")),
+            ..result(true)
+        }
+    }
+
+    /// Removes a session started from Gasho. Claude Code is asked to end with SIGTERM, as on a shutdown: it ends its
+    /// Remote Control session, and its conversation is kept (`claude --resume` lists it). Then its terminal is closed,
+    /// which ends whatever still runs in it. Only a process that `claude agents` lists with this session's id is
+    /// signalled, so a PID used again by another process is never hit.
+    pub async fn remove(self: &Arc<Self>, session_id: &str) -> CommandResult {
+        let Some(m) = self.managed().get(session_id).cloned() else {
+            return error("このセッションは削除できません。削除できるのは、Gasho が起動したセッションだけです。");
+        };
+        // Its Claude Code and terminal have ended already; its PID may be another process's by now.
+        let asleep = m.hibernated.is_some();
+        // From here on nothing is typed into it, and Gasho no longer shows it.
+        if !asleep {
+            self.l().own_pids.lock().unwrap().insert(m.pid.0);
+        }
+        self.managed().remove(session_id);
+        if asleep {
+            self.state.lock().unwrap().tracked.shift_remove(session_id);
+        }
+        self.l().settle_until.lock().unwrap().remove(session_id);
+        self.save_managed().await;
+        self.emit_sessions();
+        if !asleep {
+            self.end_claude(&m, session_id).await;
+        }
+        for dir in self.attachments_of_session(&m) {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+        self.count_removed(session_id).await;
+        log!(
+            "removed session {} ({session_id}); closed its terminal {}",
+            m.name,
+            m.terminal
+        );
+        // Not waited for: a large folder takes a while, and the session is removed whether or not this works.
+        let d = self.clone();
+        let id = session_id.to_string();
+        tokio::spawn(async move { d.remove_claude_tmp(&id, m.pid.0).await });
+        self.refresh_wait().await;
+        result(true)
+    }
+
+    /// Ends a session's Claude Code with SIGTERM, which keeps its conversation, and closes its terminal, which ends
+    /// whatever still runs in it. One that does not end in time is killed with its terminal.
+    async fn end_claude(&self, m: &ManagedSession, session_id: &str) {
+        let rows = list_agents(&self.cfg.claude_bin).await.unwrap_or_default();
+        let ours = rows
+            .iter()
+            .find(|r| r.pid == Some(m.pid))
+            .is_some_and(|r| r.session_id.as_deref() == Some(session_id));
+        if !ours {
+            self.l().own_pids.lock().unwrap().remove(&m.pid.0);
+        }
+        if ours {
+            signal(m.pid.0, libc::SIGTERM);
+            let mut waited = Duration::ZERO;
+            while waited < REMOVE_WAIT && is_alive(m.pid.0) {
+                sleep(Duration::from_millis(250)).await;
+                waited += Duration::from_millis(250);
+            }
+        }
+        self.l().terminals.kill(&m.terminal).await;
+        if ours && is_alive(m.pid.0) {
+            log!("{} did not end; stopping it", m.name);
+            signal(m.pid.0, libc::SIGKILL);
+        }
+    }
+
+    /// Removes the temporary folder of a session just removed, once its Claude Code has ended. If it has not, or if
+    /// the folder is still needed, it stays, and the regular clean-up removes it when it is no longer used.
+    async fn remove_claude_tmp(&self, session_id: &str, pid: i64) {
+        let mut waited = Duration::ZERO;
+        while waited < CLAUDE_END_WAIT && is_alive(pid) {
+            sleep(Duration::from_millis(100)).await;
+            waited += Duration::from_millis(100);
+        }
+        if is_alive(pid) || self.claude_tmp_needed(session_id) {
+            log!("the temporary folder of {session_id} is left for the regular clean-up");
+            return;
+        }
+        if let Err(e) = remove_session_tmp(&self.cfg.claude_tmp_dir, session_id, uid()) {
+            log!("could not remove the temporary folder of {session_id} {e}");
+        }
+    }
+
+    /// Whether the temporary folder of `id` is needed by another session: one Gasho keeps that may write to it or was
+    /// forked from it, or a conversation being opened again. (The files a running session's conversation shows come
+    /// with the transcript, #3.)
+    fn claude_tmp_needed(&self, id: &str) -> bool {
+        self.managed().needs_tmp_of(id) || self.opening_claude_tmp(id)
+    }
+
+    /// Whether a Claude Code is being started on this conversation, and may not be listed yet.
+    fn opening_claude_tmp(&self, session_id: &str) -> bool {
+        let mut opening = self.l().claude_tmp_opening.lock().unwrap();
+        match opening.get(session_id) {
+            Some(until) if *until > Instant::now() => true,
+            Some(_) => {
+                opening.remove(session_id);
+                false
+            }
+            None => false,
+        }
+    }
+
+    /// Removes the temporary folders left behind by sessions that no longer run (Claude Code crashed, or ended while
+    /// gasho-daemon was stopped). Without the list of what runs, nothing is removed.
+    pub async fn sweep_claude_tmp(self: &Arc<Self>) {
+        if self.l().sweeping_claude_tmp.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        match list_agents(&self.cfg.claude_bin).await {
+            Ok(rows) => {
+                let running: HashSet<String> = rows.into_iter().filter_map(|r| r.session_id).collect();
+                let d = self.clone();
+                let swept = tokio::task::spawn_blocking(move || {
+                    let keep = |id: &str| {
+                        if running.contains(id) {
+                            return true;
+                        }
+                        let tracked = d.state.lock().unwrap().tracked.contains_key(id);
+                        tracked || d.claude_tmp_needed(id)
+                    };
+                    sweep_claude_tmp(&d.cfg.claude_tmp_dir, keep, now_ms(), CLAUDE_TMP_MAX_AGE, uid())
+                })
+                .await;
+                if let Ok(r) = swept {
+                    if !r.removed.is_empty() {
+                        log!(
+                            "removed {} temporary folder(s) of sessions that no longer run",
+                            r.removed.len()
+                        );
+                    }
+                    for (dir, e) in r.failed {
+                        log!("could not remove the temporary folder {} {e}", dir.display());
+                    }
+                }
+            }
+            Err(e) => log!("could not clean up the temporary folders of Claude Code {e}"),
+        }
+        self.l().sweeping_claude_tmp.store(false, Ordering::SeqCst);
+    }
+
+    // ---- what a refresh does for them ----
+
+    /// Sessions started from Gasho whose Claude Code `claude agents` lists under another id: /clear (or /resume) made
+    /// it go on in the same process with another conversation. The session stays Gasho's under the new id, with what is
+    /// kept for it. A process that started after the session was recorded is another Claude Code that got the same PID.
+    pub async fn follow_new_ids(&self, rows: &[AgentRow]) {
+        let mut changed = false;
+        {
+            let mut mg = self.managed();
+            let moves: Vec<(String, String, String)> = mg
+                .all()
+                .filter(|m| m.hibernated.is_none())
+                .filter_map(|m| {
+                    let row = rows
+                        .iter()
+                        .find(|r| r.pid == Some(m.pid) && r.session_id.as_deref().is_some_and(|s| !s.is_empty()))?;
+                    let to = row.session_id.clone()?;
+                    if to == m.session_id || row.started_at.is_some_and(|s| s.0 > m.launched_at.0) {
+                        return None;
+                    }
+                    Some((m.session_id.clone(), to, m.name.clone()))
+                })
+                .collect();
+            for (from, to, name) in moves {
+                if mg.has(&to) || !mg.rekey(&from, &to) {
+                    continue;
+                }
+                self.l().following_new_ids.store(true, Ordering::SeqCst);
+                let mut settle = self.l().settle_until.lock().unwrap();
+                if let Some(v) = settle.remove(&from) {
+                    settle.insert(to.clone(), v);
+                }
+                log!("{name}: Claude Code went on with another conversation ({to}) in place of {from}");
+                changed = true;
+            }
+        }
+        if changed {
+            self.save_managed().await;
+        }
+    }
+
+    /// After a refresh: the PIDs of Claude Codes that have ended are no longer Gasho's own, the sessions whose Claude
+    /// Code has ended are forgotten, and the waiting inputs are typed.
+    pub async fn after_refresh(self: &Arc<Self>, rows: &[AgentRow], seen: &HashSet<String>) {
+        // One that ended while `claude agents` was read is still in rows.
+        self.l()
+            .own_pids
+            .lock()
+            .unwrap()
+            .retain(|pid| is_alive(*pid) || rows.iter().any(|r| r.pid == Some(Int(*pid))));
+        self.forget_ended_sessions(seen).await;
+    }
+
+    /// Once a refresh has ended: the waiting inputs are typed, and the first one starts the clean-up.
+    pub fn refreshed(self: &Arc<Self>) {
+        self.flush_waiting_inputs();
+        if !self.l().sessions_read.swap(true, Ordering::SeqCst) {
+            let d = self.clone();
+            tokio::spawn(async move { d.sweep_claude_tmp().await });
+        }
+    }
+
+    /// What the screens of the sessions started from Gasho show now wins over the transcript: the line above the prompt
+    /// box ("◐ medium · ultracode · /effort", shown for a while after a change), the "ultracode" in the rule above the
+    /// box, and, before the first message, the model in the welcome banner (readManagedScreens; the permission dialogs
+    /// and the model names come with #15 and #5).
+    pub async fn read_managed_screens(&self) {
+        let sessions: Vec<(String, String)> = {
+            let flushing = self.l().flushing.lock().unwrap().clone();
+            self.managed()
+                .all()
+                .filter(|m| m.hibernated.is_none() && !flushing.contains(&m.terminal))
+                .map(|m| (m.session_id.clone(), m.terminal.clone()))
+                .collect()
+        };
+        for (id, terminal) in sessions {
+            if !self.state.lock().unwrap().tracked.contains_key(&id) {
+                continue;
+            }
+            let screen = self
+                .l()
+                .terminals
+                .screen(&terminal)
+                .await
+                .map(|s| s.plain)
+                .unwrap_or_default();
+            self.screen_shows(
+                &id,
+                status_line(&screen),
+                prompt_rule_ultracode(&screen),
+                banner_model(&screen),
+            )
+            .await;
+        }
+    }
+
+    /// Managed sessions whose Claude Code has exited: drop them and close their terminal.
+    async fn forget_ended_sessions(&self, seen: &HashSet<String>) {
+        let ended: Vec<ManagedSession> = self
+            .managed()
+            .all()
+            .filter(|m| m.hibernated.is_none() && !seen.contains(&m.session_id) && !is_alive(m.pid.0))
+            .cloned()
+            .collect();
+        let mut changed = false;
+        for m in ended {
+            let flushing = self.l().flushing.lock().unwrap().contains(&m.terminal);
+            if m.woken_from.is_some() && (flushing || self.managed().has_kept(&m.session_id)) {
+                // Once typing has stopped, what it was typing is back on the queue.
+                if flushing {
+                    continue;
+                }
+                self.back_to_hibernation(&m).await;
+                changed = true;
+                continue;
+            }
+            self.managed().remove(&m.session_id);
+            self.l().settle_until.lock().unwrap().remove(&m.session_id);
+            self.l().terminals.kill(&m.terminal).await;
+            for dir in self.attachments_of_session(&m) {
+                let _ = std::fs::remove_dir_all(dir);
+            }
+            log!("session {} ended; closed its terminal {}", m.name, m.terminal);
+            changed = true;
+        }
+        if changed {
+            self.save_managed().await;
+        }
+    }
+
+    /// The Claude Code of a session that had come back ended before the inputs kept for it were typed. They stay, and
+    /// the screen says so (#5 brings it back).
+    async fn back_to_hibernation(&self, m: &ManagedSession) {
+        {
+            let mut mg = self.managed();
+            if let Some(s) = mg.get_mut(&m.session_id) {
+                let mut h = s.woken_from.take().unwrap_or_default();
+                h.insert("resumeError".into(), json!(ENDED_WITH_INPUTS));
+                s.hibernated = Some(h);
+            }
+            mg.recheck_typed(&m.session_id);
+        }
+        self.l().settle_until.lock().unwrap().remove(&m.session_id);
+        self.l().terminals.kill(&m.terminal).await;
+        log!(
+            "{} ({}) ended before the inputs kept for it were typed; it is hibernated again",
+            m.name,
+            m.session_id
+        );
+    }
+
+    /// The sessions as they are sent: those Gasho is starting or removing are left out (sent, they would show as ones
+    /// opened outside Gasho), and those it started carry what Gasho keeps of them.
+    pub fn launched_view(&self, sessions: Vec<SessionInfo>) -> Vec<SessionInfo> {
+        let own = self.l().own_pids.lock().unwrap().clone();
+        let mg = self.managed();
+        sessions
+            .into_iter()
+            .filter(|i| mg.has(&i.session_id) || !i.pid.is_some_and(|p| own.contains(&p.0)))
+            .map(|mut i| {
+                let Some(m) = mg.get(&i.session_id) else { return i };
+                // A session started from Gasho keeps the name it was given (also its Remote Control name).
+                i.name = Some(m.name.clone());
+                i.managed = Some(true);
+                let pending = mg.pending_inputs(&i.session_id);
+                i.pending_inputs = (pending > 0).then_some(Int(pending as i64));
+                i.previous_session_ids = m.previous_ids.clone();
+                i.launched_by = m.launched_by.as_ref().map(|lb| SessionParent {
+                    session_id: mg
+                        .find(&lb.session_id)
+                        .map_or_else(|| lb.session_id.clone(), |p| p.session_id.clone()),
+                    cwd: lb.cwd.clone(),
+                });
+                i
+            })
+            .collect()
+    }
+
+    // ---- worktrees ----
+
+    /// Removes a worktree with the sessions in it (worktree.remove). Nothing is removed while the worktree has changes
+    /// that would be lost (unless `force`), nor when a session in it does not end. Those started outside Gasho are ended
+    /// first (that can fail); those started from Gasho are then removed as with remove. The changes are counted again
+    /// after the sessions have ended, as a session may have written files meanwhile.
+    pub async fn remove_worktree(
+        self: &Arc<Self>,
+        path: &str,
+        branch: Option<&str>,
+        force: bool,
+        pushed: &[String],
+    ) -> CommandResult {
+        let w = match removable_worktree(path).await {
+            Ok(w) => w,
+            Err(e) => return error(e),
+        };
+        if let Some(b) = branch
+            && Some(b) != w.branch.as_deref()
+        {
+            return error(format!(
+                "ブランチ {b} は、この worktree が checkout しているブランチではありません。"
+            ));
+        }
+        let check = || async {
+            if force {
+                return None;
+            }
+            match worktree_changes(Path::new(&w.path), pushed).await {
+                Ok(changes) => changes_problem(&changes).map(|problem| CommandResult {
+                    changes: Some(changes),
+                    ..error(problem)
+                }),
+                Err(e) => Some(error(e)),
+            }
+        };
+        if let Some(refused) = check().await {
+            return refused;
+        }
+        let top = Path::new(&w.path);
+        let own: Vec<String> = self
+            .managed()
+            .all()
+            .filter(|s| is_inside(Path::new(&s.cwd), top))
+            .map(|s| s.session_id.clone())
+            .collect();
+        let outside: Vec<String> = {
+            let st = self.state.lock().unwrap();
+            st.tracked
+                .values()
+                .filter(|i| is_inside(Path::new(&i.cwd), top) && !own.contains(&i.session_id))
+                .map(|i| i.session_id.clone())
+                .collect()
+        };
+        let outside: Vec<String> = outside.into_iter().filter(|id| !self.managed().has(id)).collect();
+        let mut ended: Vec<String> = Vec::new();
+        let with_ended = |r: CommandResult, ended: &Vec<String>| CommandResult {
+            ended: (!ended.is_empty()).then(|| ended.clone()),
+            ..r
+        };
+        if !outside.is_empty() {
+            let r = self.end(&outside).await;
+            ended.extend(r.ended.clone().unwrap_or_default());
+            if !r.ok || r.warning.is_some() {
+                let why = r.error.or(r.warning).unwrap_or_default();
+                return with_ended(error(format!("{why} worktree は削除していません。")), &ended);
+            }
+        }
+        let mut failed = Vec::new();
+        for id in &own {
+            if self.remove(id).await.ok {
+                ended.push(id.clone());
+            } else {
+                failed.push(id.clone());
+            }
+        }
+        if !failed.is_empty() {
+            return with_ended(
+                error(format!(
+                    "終了できないセッションがあるため、worktree は削除していません：{}",
+                    failed.join("、")
+                )),
+                &ended,
+            );
+        }
+        if let Some(late) = check().await {
+            return with_ended(late, &ended);
+        }
+        let warning = match remove_worktree(&w, force, branch.is_some()).await {
+            Ok(w) => w,
+            Err(e) => return with_ended(error(e), &ended),
+        };
+        log!(
+            "removed worktree {}{}{}{}",
+            w.path,
+            match branch {
+                Some(b) if warning.is_none() => format!(" and branch {b}"),
+                _ => String::new(),
+            },
+            if force { " (forced)" } else { "" },
+            if ended.is_empty() {
+                String::new()
+            } else {
+                format!("; ended {} session(s)", ended.len())
+            }
+        );
+        if let Some(w) = &warning {
+            log!("{w}");
+        }
+        self.forget_folder(&w.path);
+        // A worktree made later in the same folder is another one: it does not get this one's name.
+        if self.hub.connected() {
+            let d = self.clone();
+            let top = w.path.clone();
+            tokio::spawn(async move {
+                d.name_worktree(&top, None).await;
+            });
+        }
+        self.refresh_repos().await;
+        let d = self.clone();
+        tokio::spawn(async move { d.refresh_folders().await });
+        CommandResult {
+            ended: Some(ended),
+            warning,
+            ..result(true)
+        }
+    }
+
+    /// Asks the Gasho server, which keeps the names of worktrees, to name the one whose top folder is `top` (or to
+    /// take its name away).
+    async fn name_worktree(&self, top: &str, name: Option<&str>) -> CommandResult {
+        if !self.hub.connected() {
+            return error(
+                "Gasho サーバーにつながっていません。worktree の名前は Gasho サーバーに保存するので、つながってから試してください。",
+            );
+        }
+        let request_id = random_uuid();
+        let (tx, rx) = oneshot::channel();
+        self.l().namings.lock().unwrap().insert(request_id.clone(), tx);
+        self.hub.send(DaemonToHub::WorktreeName {
+            name: name.map(String::from),
+            path: top.into(),
+            request_id: request_id.clone(),
+        });
+        match tokio::time::timeout(NAMING_WAIT, rx).await {
+            Ok(Ok(r)) => r,
+            _ => {
+                self.l().namings.lock().unwrap().remove(&request_id);
+                error(
+                    "Gasho サーバーが答えませんでした。worktree の名前を保存できない古い版かもしれません（Gasho の「端末」の画面から更新できます）。",
+                )
+            }
+        }
+    }
+
+    // ---- the control socket ----
+
+    /// A request on the local control socket: done as the same command from the Gasho server is.
+    pub async fn on_control(self: &Arc<Self>, req: Value) -> Value {
+        let request_id = format!("control-{}", random_uuid());
+        let s = |k: &str| req.get(k).and_then(Value::as_str).map(String::from);
+        let flag = |k: &str| req.get(k) == Some(&Value::Bool(true));
+        let op = s("op").unwrap_or_default();
+        let answer = |r: CommandResult| serde_json::to_value(r).unwrap_or_else(|_| failure("could not answer"));
+        match op.as_str() {
+            "session.launch" => {
+                let cwd = s("cwd").unwrap_or_default();
+                log!("session.launch in {cwd} from the control socket");
+                let (effort, model) = *self.l().launch_defaults.lock().unwrap();
+                let agent = match s("agent").as_deref() {
+                    Some("codex") => Some(AgentKind::Codex),
+                    Some("claude") => Some(AgentKind::Claude),
+                    _ => None,
+                };
+                answer(
+                    self.launch(
+                        &cwd,
+                        s("name").as_deref(),
+                        flag("trust"),
+                        agent,
+                        flag("chrome"),
+                        effort,
+                        model,
+                        s("launchedBy").as_deref(),
+                    )
+                    .await,
+                )
+            }
+            "session.fork" => {
+                log!(
+                    "session.fork of {} from the control socket",
+                    s("sessionId").unwrap_or_default()
+                );
+                answer(error(NOT_YET))
+            }
+            "session.input" => answer(
+                self.input(
+                    &request_id,
+                    &s("sessionId").unwrap_or_default(),
+                    &s("text").unwrap_or_default(),
+                    Switches::default(),
+                    Vec::new(),
+                )
+                .await,
+            ),
+            "session.rename" => answer(
+                self.rename(
+                    &s("sessionId").unwrap_or_default(),
+                    &s("name").unwrap_or_default(),
+                    &request_id,
+                )
+                .await,
+            ),
+            "session.list" => {
+                self.refresh_wait().await;
+                json!({ "ok": true, "sessions": self.control_sessions() })
+            }
+            "session.remove" => {
+                let id = s("sessionId").unwrap_or_default();
+                log!("session.remove of {id} from the control socket");
+                answer(self.remove(&id).await)
+            }
+            "worktree.remove" => {
+                let path = s("path").unwrap_or_default();
+                let force = flag("force");
+                log!(
+                    "worktree.remove of {path}{} from the control socket",
+                    if force { " (forced)" } else { "" }
+                );
+                self.control_remove_worktree(&path, force).await
+            }
+            "worktree.name" => {
+                self.control_name_worktree(&s("path").unwrap_or_default(), s("name").as_deref())
+                    .await
+            }
+            _ => failure(&format!("unknown op: {op}")),
+        }
+    }
+
+    /// worktree.remove from the control socket: as from Gasho's screen (no branch deleted, nothing counted as pushed but
+    /// what a remote has), and the answer also names the worktree's folder and branch, and the sessions that ended.
+    async fn control_remove_worktree(self: &Arc<Self>, dir: &str, force: bool) -> Value {
+        let w = match removable_worktree(dir).await {
+            Ok(w) => w,
+            Err(e) => return failure(&e),
+        };
+        // Their names as they are before they end: once ended, they are gone from the lists.
+        let mut names: HashMap<String, String> = self
+            .managed()
+            .all()
+            .map(|m| (m.session_id.clone(), m.name.clone()))
+            .collect();
+        for i in self.state.lock().unwrap().tracked.values() {
+            if let Some(n) = i.name.as_ref().filter(|n| !n.is_empty()) {
+                names.insert(i.session_id.clone(), n.clone());
+            }
+        }
+        let r = self.remove_worktree(&w.path, None, force, &[]).await;
+        let ended_sessions: Vec<Value> = r
+            .ended
+            .iter()
+            .flatten()
+            .map(|id| match names.get(id) {
+                Some(n) => json!({ "sessionId": id, "name": n }),
+                None => json!({ "sessionId": id }),
+            })
+            .collect();
+        let mut v = serde_json::to_value(r).unwrap_or_default();
+        if let Some(o) = v.as_object_mut() {
+            o.insert("path".into(), json!(w.path));
+            if let Some(b) = &w.branch {
+                o.insert("branch".into(), json!(b));
+            }
+            if !ended_sessions.is_empty() {
+                o.insert("endedSessions".into(), Value::Array(ended_sessions));
+            }
+        }
+        v
+    }
+
+    /// worktree.name from the control socket: names the worktree `dir` is in, by its top folder as the sidebar knows it
+    /// (a folder outside any repository by itself), or takes its name away.
+    async fn control_name_worktree(&self, dir: &str, name: Option<&str>) -> Value {
+        if !Path::new(dir).is_absolute() {
+            return failure("フォルダーを絶対パスで指定してください。");
+        }
+        let Ok(real) = tokio::fs::canonicalize(dir).await else {
+            return failure(&format!("フォルダーがありません：{dir}"));
+        };
+        let top = match worktree_of(&real).await {
+            Some(w) => w.path,
+            None => real.to_string_lossy().into_owned(),
+        };
+        let r = self.name_worktree(&top, name).await;
+        let ok = r.ok;
+        let mut v = serde_json::to_value(r).unwrap_or_default();
+        if let Some(o) = v.as_object_mut() {
+            o.insert("path".into(), json!(top));
+            if let Some(n) = name.map(str::trim).filter(|n| ok && !n.is_empty()) {
+                o.insert("name".into(), json!(n));
+            }
+        }
+        v
+    }
+
+    /// The sessions Gasho started, under the names `claude agents` (and so ListAgents) shows.
+    pub fn control_sessions(&self) -> Vec<Value> {
+        // Read first: the state is never locked while the sessions are.
+        let tracked = self.state.lock().unwrap().tracked.clone();
+        let mg = self.managed();
+        mg.all()
+            .map(|m| {
+                let info = tracked.get(&m.session_id).cloned();
+                let listed = info.as_ref().and_then(|i| i.name.clone()).filter(|n| !n.is_empty());
+                let name = listed.unwrap_or_else(|| m.name.clone());
+                let mut o = Map::new();
+                o.insert("sessionId".into(), json!(m.session_id));
+                if let Some(p) = m.previous_ids.as_ref().filter(|p| !p.is_empty()) {
+                    o.insert("previousSessionIds".into(), json!(p));
+                }
+                o.insert("name".into(), json!(name));
+                if name != m.name {
+                    o.insert("gashoName".into(), json!(m.name));
+                }
+                o.insert("cwd".into(), json!(m.cwd));
+                o.insert("agent".into(), json!("claude"));
+                o.insert("terminal".into(), json!(m.terminal));
+                if m.chrome {
+                    o.insert("chrome".into(), json!(true));
+                }
+                let status = info.map_or(SessionStatus::Unknown, |i| i.status);
+                o.insert(
+                    "status".into(),
+                    serde_json::to_value(status).unwrap_or(json!("unknown")),
+                );
+                let pending = mg.pending_inputs(&m.session_id);
+                if pending > 0 {
+                    o.insert("pendingInputs".into(), json!(pending));
+                }
+                if !Path::new(&m.cwd).exists() {
+                    o.insert("cwdMissing".into(), json!(true));
+                }
+                if let Some(lb) = &m.launched_by {
+                    let now = mg
+                        .find(&lb.session_id)
+                        .map_or_else(|| lb.session_id.clone(), |p| p.session_id.clone());
+                    o.insert("launchedBy".into(), json!(now));
+                }
+                Value::Object(o)
+            })
+            .collect()
+    }
+}
+
+/// What an input asks to switch first (session.input's `model`, `effort` and `ultracode`).
+#[derive(Debug, Default)]
+pub struct Switches {
+    pub model: Option<SessionModel>,
+    pub effort: Option<EffortLevel>,
+    pub ultracode: Option<bool>,
+}
+
+impl Switches {
+    /// The fields asked for: this version switches none of them yet (#15).
+    fn fields(&self) -> Vec<SwitchField> {
+        let mut f = Vec::new();
+        if self.model.is_some() {
+            f.push(SwitchField::Model);
+        }
+        if self.effort.is_some() {
+            f.push(SwitchField::Effort);
+        }
+        if self.ultracode.is_some() {
+            f.push(SwitchField::Ultracode);
+        }
+        f
+    }
+}
+
+#[cfg(test)]
+mod tests;

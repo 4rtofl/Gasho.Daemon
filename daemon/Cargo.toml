@@ -5,16 +5,19 @@ edition = "2024"
 publish = false
 
 [dependencies]
-# The data of an image or a part of a video, as base64 (files.ts, media.ts).
+# The data of an image or a part of a video, and the files attached to an input, as base64 (files.ts, media.ts,
+# daemon.ts).
 base64 = "0.22"
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
 gasho-protocol = { path = "../protocol" }
 http-body-util = "0.1"
 hyper = { version = "1", features = ["http1", "server"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
-indexmap = "2"
+indexmap = { version = "2", features = ["serde"] }
 libc = "0.2"
 notify = "8"
+ring = "0.17"
+regex = { version = "1", default-features = false, features = ["std", "unicode"] }
 serde = { version = "1", features = ["derive"] }
 # Keeps the keys of an object in their order, as JSON.stringify does (a tool input summarized as JSON), and reads
 # numbers as JSON.parse does (a session's cost).
@@ -22,6 +25,7 @@ serde_json = { version = "1", features = ["float_roundtrip", "preserve_order"] }
 # SHA-256 of a file's bytes, which saving sends back (files.ts).
 sha2 = "0.10"
 tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "process", "rt", "signal", "sync", "time"] }
+unicode-normalization = "0.1"
 tokio-tungstenite = { version = "0.28", features = ["rustls-tls-webpki-roots"] }
 ureq = "3"
 

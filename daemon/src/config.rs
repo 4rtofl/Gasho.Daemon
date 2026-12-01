@@ -157,6 +157,10 @@ pub struct DaemonConfig {
     pub state_dir: PathBuf,
     /// The daemon parts' own files, one folder per plugin: a Claude Code running there is no session.
     pub plugin_data_dir: PathBuf,
+    /// Files sent with inputs, one folder per session; Claude reads them from here.
+    pub attachments_dir: PathBuf,
+    /// Given to the Claude Codes that Gasho starts as CLAUDE_CODE_TMPDIR (claude_tmp.rs).
+    pub claude_tmp_dir: PathBuf,
 }
 
 /// A port given in the environment, else 7741 (`Number(env.GASHO_HOOK_PORT ?? 7741)`).
@@ -206,10 +210,18 @@ pub fn load_config(creds: &Credentials) -> Result<DaemonConfig, String> {
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| "codex".into()),
         poll_interval_ms: poll.unwrap_or(3000),
-        state_dir,
         plugin_data_dir: xdg("XDG_DATA_HOME", &[".local", "share"])
             .join("gasho")
             .join("plugin-data"),
+        attachments_dir: xdg("XDG_DATA_HOME", &[".local", "share"])
+            .join("gasho")
+            .join("attachments"),
+        claude_tmp_dir: crate::claude_tmp::claude_tmp_root(
+            &state_dir,
+            std::env::var("GASHO_CLAUDE_TMPDIR").ok().as_deref(),
+            std::env::var("XDG_CACHE_HOME").ok().as_deref(),
+        ),
+        state_dir,
     })
 }
 

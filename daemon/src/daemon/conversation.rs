@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-use gasho_protocol::{DaemonToHub, Int, SessionInfo, SessionStatus};
+use gasho_protocol::{DaemonToHub, EffortLevel, Int, SessionInfo, SessionStatus};
 
 use super::Daemon;
 use crate::config::DaemonConfig;
@@ -44,6 +44,11 @@ pub(super) struct Conversation {
     tokens_due: bool,
     /// Its state when the tokens were last looked at (to see it stop working).
     status: Option<SessionStatus>,
+    /// Sessions started from Gasho: the model in Claude Code's welcome banner, until the transcript records one.
+    banner_model: Option<String>,
+    /// Sessions started from Gasho: the effort level last shown above the prompt box. Claude Code shows it only for a
+    /// while, and the transcript records none before the first message.
+    shown_effort: Option<EffortLevel>,
 }
 
 pub(super) type Shared = Arc<tokio::sync::Mutex<Conversation>>;
@@ -92,16 +97,17 @@ pub(super) fn claude_state(row: &AgentRow, reg: Option<&RegistryInfo>) -> Claude
     }
 }
 
-/// What the transcript says of the session (applyMeta).
-fn apply_meta(info: &mut SessionInfo, meta: &TranscriptMeta) {
+/// What the transcript says of the session (applyMeta), with what the screen of a session started from Gasho showed
+/// where the transcript says nothing yet.
+fn apply_meta(info: &mut SessionInfo, c: &Conversation) {
+    let meta = &c.meta;
     info.title = meta.title.clone();
     info.git_branch = meta.git_branch.clone();
     info.pr_links = meta.pr_links.clone();
     info.cost_usd = meta.cost_usd;
     info.last_activity_at = meta.last_activity_at.map(Int);
-    // The sessions started from Gasho also show the model and the effort shown on their screen (#4).
-    info.model = meta.model.clone();
-    info.effort = meta.effort;
+    info.model = meta.model.clone().or_else(|| c.banner_model.clone());
+    info.effort = meta.effort.or(c.shown_effort);
     info.ultracode = meta.ultracode;
 }
 
@@ -153,7 +159,7 @@ impl Daemon {
         if info.bridge_session_id.is_none() {
             info.bridge_session_id = c.meta.bridge_session_id.clone();
         }
-        apply_meta(info, &c.meta);
+        apply_meta(info, &c);
         // What Claude Code's state, as just read, says has ended is forgotten for good (only with the time it was
         // written: work recorded since is not for that state to judge).
         let started_at = info.started_at;
@@ -221,7 +227,7 @@ impl Daemon {
                 changed = true;
             }
             if appended {
-                apply_meta(info, &c.meta);
+                apply_meta(info, c);
                 changed = true;
             }
         }
@@ -272,9 +278,68 @@ impl Daemon {
     }
 
     /// The sessions whose tokens are counted: those started from Gasho, and when each was forked, if it is a fork.
-    /// They come with the sessions started from Gasho (managed.json, #4); until then, none.
-    fn counted_sessions(&self) -> Vec<(String, Option<i64>)> {
-        Vec::new()
+    pub(crate) fn counted_sessions(&self) -> Vec<(String, Option<i64>)> {
+        let managed = self.launched.managed.lock().unwrap();
+        managed
+            .all()
+            .map(|m| {
+                (
+                    m.session_id.clone(),
+                    m.rest.get("forkedAt").and_then(Int::from_json).map(|i| i.0),
+                )
+            })
+            .collect()
+    }
+
+    /// The session is a fork made at `at` (TokenDays::remember_fork): what its transcript has from before then is not
+    /// its own.
+    pub(crate) fn remember_fork(&self, session_id: &str, at: i64) {
+        self.reading.token_days.lock().unwrap().remember_fork(session_id, at);
+    }
+
+    /// What the screen of a session started from Gasho shows (readManagedScreens): the effort level and ultracode on the
+    /// line above the prompt box, ultracode in the rule above it, and the model in the welcome banner, which counts only
+    /// until the transcript records one. Returns whether the session changed.
+    pub(crate) async fn screen_shows(
+        &self,
+        session_id: &str,
+        status: Option<(EffortLevel, bool)>,
+        ultracode: Option<bool>,
+        banner: Option<String>,
+    ) -> bool {
+        let shared = self.conversation(session_id);
+        let mut c = shared.lock().await;
+        let mut s = self.state.lock().unwrap();
+        let Some(info) = s.tracked.get_mut(session_id) else {
+            return false;
+        };
+        let before = (info.effort, info.ultracode, info.model.clone());
+        if let Some((effort, on)) = status {
+            info.effort = Some(effort);
+            c.shown_effort = Some(effort);
+            info.ultracode = Some(on);
+        }
+        if ultracode.is_some() {
+            info.ultracode = ultracode;
+        }
+        if c.meta.model.is_none()
+            && let Some(b) = banner
+        {
+            c.banner_model = Some(b.clone());
+            info.model = Some(b);
+        }
+        before != (info.effort, info.ultracode, info.model.clone())
+    }
+
+    /// A session started from Gasho was removed: what it wrote since it was last counted is counted, and the days saved.
+    pub(crate) async fn count_removed(&self, session_id: &str) {
+        if let Some(shared) = self.reading.get(session_id) {
+            let mut c = shared.lock().await;
+            if let Some(tokens) = c.tokens.as_mut() {
+                self.count_last_tokens(session_id, tokens).await;
+            }
+        }
+        self.reading.token_days.lock().unwrap().save_now();
     }
 
     /// Whether a counted session has stopped working since its tokens were last looked at.
