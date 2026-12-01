@@ -1,0 +1,321 @@
+// The models as Claude Code's /model picker names them on this machine (models.json in the state folder, in the form
+// the TypeScript gasho-daemon writes): read from a picker on screen, and, when they are unknown or a day old, by opening
+// one idle session's picker and closing it again (Esc) without changing anything (the parts of daemon.ts for them).
+use std::sync::Arc;
+use std::time::Duration;
+
+use gasho_protocol::{Int, ModelOption, SessionModel, SessionStatus};
+
+use crate::daemon::Daemon;
+use crate::launch::TypeResult;
+use crate::log;
+use crate::machine::Models;
+use crate::screen::{PickerOption, model_picker_options, switch_question, typed_in_box};
+use crate::util::now_ms;
+
+/// How long the model names read from the /model picker are trusted before an idle session is asked again.
+const MODELS_MAX_AGE_MS: i64 = 24 * 3_600_000;
+/// At most one look at the /model picker just to read the model names, per this interval.
+const MODELS_PROBE_INTERVAL_MS: i64 = 10 * 60_000;
+/// A session is used to read the model names only once it has run this long (Claude Code has finished starting).
+const PROBE_MIN_AGE_MS: i64 = 30_000;
+/// After a look at the model names whose "/model" was not taken in time, how long to watch for the picker it opens.
+const LATE_PICKER_WATCH_MS: i64 = 5 * 60_000;
+/// How long to watch for a /model picker that Claude Code may still open (see close_late_picker).
+const LATE_PICKER_WAIT: Duration = Duration::from_secs(10);
+
+/// Which picker line stands for a model ("Default (recommended)", "Opus 5.5", …).
+pub fn picker_matches(label: &str, model: SessionModel) -> bool {
+    let word = match model {
+        SessionModel::Default => "Default",
+        SessionModel::Opus => "opus",
+        SessionModel::Fable => "fable",
+        SessionModel::Sonnet => "sonnet",
+        SessionModel::Haiku => "haiku",
+        SessionModel::Unrecognized => return false,
+    };
+    regex::Regex::new(&format!(r"(?i)^{word}\b"))
+        .expect("a pattern")
+        .is_match(label)
+}
+
+/// The models of the /model picker by Claude Code's names: "Opus 5.5", and for "default" the model it stands for
+/// ("Sonnet 5.5"), read from the start of its description.
+pub fn picker_catalog(options: &[PickerOption]) -> Vec<ModelOption> {
+    let ids = [
+        SessionModel::Default,
+        SessionModel::Opus,
+        SessionModel::Fable,
+        SessionModel::Sonnet,
+        SessionModel::Haiku,
+    ];
+    let mut out = Vec::new();
+    for id in ids {
+        let Some(o) = options.iter().find(|x| picker_matches(&x.label, id)) else {
+            continue;
+        };
+        let name = if id == SessionModel::Default {
+            o.detail
+                .as_deref()
+                .and_then(|d| d.split('·').next())
+                .map(|n| crate::js::trim(n).to_string())
+                .unwrap_or_default()
+        } else {
+            o.label.clone()
+        };
+        out.push(ModelOption {
+            id,
+            name: if name.is_empty() { o.label.clone() } else { name },
+        });
+    }
+    out
+}
+
+/// What a look at the model names came to.
+#[derive(Debug, PartialEq)]
+enum Probe {
+    Read,
+    NotRead,
+    /// Claude Code did not take the Enter of "/model" in time, and may still open the picker.
+    Unsure,
+}
+
+impl Daemon {
+    /// Keeps the model names read from a /model picker on screen, and tells the Gasho server. A list with fewer models
+    /// than a recent one is not taken (part of the picker may have been cut off). Returns whether the names were taken.
+    pub(crate) async fn remember_models(&self, screen: &str) -> bool {
+        let options = picker_catalog(&model_picker_options(screen));
+        if options.is_empty() {
+            return false;
+        }
+        let now = now_ms();
+        let models = {
+            let mut s = self.state.lock().unwrap();
+            if let Some(kept) = &s.models
+                && now - kept.at.0 < MODELS_MAX_AGE_MS
+                && options.len() < kept.options.len()
+            {
+                return false;
+            }
+            let models = Models { at: Int(now), options };
+            s.models = Some(models.clone());
+            models
+        };
+        let text = serde_json::json!({ "at": models.at, "options": models.options });
+        let file = self.cfg.state_dir.join("models.json");
+        let _ = crate::terminal::write_private(&file, &format!("{text}\n"));
+        self.emit_capabilities();
+        true
+    }
+
+    /// A /model picker may still open in this session from a look at the model names: watched until then.
+    pub(crate) fn forget_late_picker(&self, session_id: &str) {
+        self.launched.asleep.late_picker.lock().unwrap().remove(session_id);
+    }
+
+    /// The session went on under another id (/clear).
+    pub(crate) fn move_late_picker(&self, from: &str, to: &str) {
+        let mut late = self.launched.asleep.late_picker.lock().unwrap();
+        if let Some(v) = late.remove(from) {
+            late.insert(to.into(), v);
+        }
+    }
+
+    /// Closes a /model picker that a look at the model names opened late (see probe_models_in), while it is watched
+    /// for. A picker opened by someone at the session's terminal is left alone after that.
+    pub(crate) async fn close_probe_picker(&self, session_id: &str, terminal: &str, screen: &str) {
+        let until = self
+            .launched
+            .asleep
+            .late_picker
+            .lock()
+            .unwrap()
+            .get(session_id)
+            .copied();
+        let Some(until) = until else { return };
+        if now_ms() > until {
+            self.forget_late_picker(session_id);
+            return;
+        }
+        if model_picker_options(screen).is_empty() && switch_question(screen).is_none() {
+            return;
+        }
+        self.forget_late_picker(session_id);
+        if !self.launched.flushing.lock().unwrap().insert(terminal.into()) {
+            return;
+        }
+        if let Err(e) = self.close_picker(terminal).await {
+            log!("could not close the /model picker in {terminal} {e}");
+        }
+        self.launched.flushing.lock().unwrap().remove(terminal);
+    }
+
+    /// When the model names are unknown or old, the /model picker of the newest session that has been running for a
+    /// while and is idle is opened and closed again to read them: its conversation is the shortest, so the /model note
+    /// disturbs the least, and its Claude Code has finished starting.
+    pub(crate) async fn probe_models_when_stale(self: &Arc<Self>) {
+        let now = now_ms();
+        let stale = self
+            .state
+            .lock()
+            .unwrap()
+            .models
+            .as_ref()
+            .is_none_or(|m| now - m.at.0 > MODELS_MAX_AGE_MS);
+        if !stale || now < *self.launched.asleep.next_models_probe.lock().unwrap() {
+            return;
+        }
+        let idle = {
+            let flushing = self.launched.flushing.lock().unwrap().clone();
+            let tracked = self.state.lock().unwrap().tracked.clone();
+            let mg = self.managed();
+            let mut all: Vec<_> = mg.all().collect();
+            all.sort_by_key(|m| std::cmp::Reverse(m.launched_at.0));
+            all.into_iter()
+                .find(|m| {
+                    m.hibernated.is_none()
+                        && now - m.launched_at.0 > PROBE_MIN_AGE_MS
+                        && tracked.get(&m.session_id).map(|i| i.status) == Some(SessionStatus::Idle)
+                        && mg.pending(&m.session_id) == 0
+                        && !flushing.contains(&m.terminal)
+                })
+                .map(|m| (m.session_id.clone(), m.terminal.clone(), m.pid.0, m.name.clone()))
+        };
+        if let Some((id, terminal, pid, name)) = idle {
+            self.probe_models_in(&id, &terminal, pid, &name).await;
+        }
+    }
+
+    /// Reads the model names in a session's /model picker (opened and closed again); nothing else types meanwhile. Not
+    /// while someone is typing in the session's terminal (their text would be erased). After a failure, the next try
+    /// waits as long as the names are trusted: a picker that could not be read once is likely to stay so.
+    async fn probe_models_in(&self, id: &str, terminal: &str, pid: i64, name: &str) {
+        if !self.launched.flushing.lock().unwrap().insert(terminal.into()) {
+            return;
+        }
+        *self.launched.asleep.next_models_probe.lock().unwrap() = now_ms() + MODELS_PROBE_INTERVAL_MS;
+        let r = async {
+            if self.current_status(pid).await != Some(SessionStatus::Idle) {
+                return Ok(Probe::Read);
+            }
+            if typed_in_box(&self.launched.terminals.screen(terminal).await?).as_deref() != Some("") {
+                return Ok(Probe::Read);
+            }
+            self.probe_models(terminal).await
+        }
+        .await;
+        match r {
+            Ok(Probe::Read) => {}
+            Ok(probe) => {
+                *self.launched.asleep.next_models_probe.lock().unwrap() = now_ms() + MODELS_MAX_AGE_MS;
+                log!("could not read the model names in {name}; trying again in a day");
+                // The picker may open later still; it is closed when it does (see close_probe_picker).
+                if probe == Probe::Unsure {
+                    self.launched
+                        .asleep
+                        .late_picker
+                        .lock()
+                        .unwrap()
+                        .insert(id.into(), now_ms() + LATE_PICKER_WATCH_MS);
+                }
+            }
+            Err(e) => {
+                *self.launched.asleep.next_models_probe.lock().unwrap() = now_ms() + MODELS_MAX_AGE_MS;
+                log!("could not read the model names in {name} {e}");
+            }
+        }
+        self.launched.flushing.lock().unwrap().remove(terminal);
+    }
+
+    /// Opens the /model picker only to read the model names, and closes it again without changing anything (Esc).
+    async fn probe_models(&self, terminal: &str) -> Result<Probe, String> {
+        match self.type_input(terminal, "/model", false, false, None).await? {
+            TypeResult::NotTyped => return Ok(Probe::NotRead),
+            TypeResult::Unsure => {
+                self.close_late_picker(terminal).await?;
+                return Ok(Probe::Unsure);
+            }
+            TypeResult::Sent => {}
+        }
+        let opened = self
+            .wait_screen(
+                terminal,
+                |s| !model_picker_options(&s.plain).is_empty(),
+                Duration::from_secs(3),
+                Duration::from_millis(200),
+            )
+            .await;
+        let read = match opened {
+            Some(s) => self.remember_models(&s.plain).await,
+            None => false,
+        };
+        self.close_picker(terminal).await?;
+        Ok(if read { Probe::Read } else { Probe::NotRead })
+    }
+
+    /// After "/model" came back unsure from type_input, Claude Code may still open the picker: closed if it does.
+    pub(crate) async fn close_late_picker(&self, terminal: &str) -> Result<(), String> {
+        let opened = self
+            .wait_screen(
+                terminal,
+                |s| !model_picker_options(&s.plain).is_empty() || switch_question(&s.plain).is_some(),
+                LATE_PICKER_WAIT,
+                Duration::from_millis(200),
+            )
+            .await;
+        if opened.is_some() {
+            self.close_picker(terminal).await?;
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn option(label: &str, detail: Option<&str>) -> PickerOption {
+        PickerOption {
+            label: label.into(),
+            detail: detail.map(String::from),
+            cursor: false,
+            current: false,
+        }
+    }
+
+    #[test]
+    fn the_pickers_models_are_named_as_claude_code_names_them_and_default_by_the_model_it_stands_for() {
+        let options = [
+            option("Default (recommended)", Some("Sonnet 5.5 · Best for everyday tasks")),
+            option("Opus 5.5", Some("Most capable")),
+            option("Haiku 5.5", None),
+            option("Opus 4.6 (1M context)", None),
+        ];
+        assert_eq!(
+            picker_catalog(&options),
+            [
+                ModelOption {
+                    id: SessionModel::Default,
+                    name: "Sonnet 5.5".into()
+                },
+                ModelOption {
+                    id: SessionModel::Opus,
+                    name: "Opus 5.5".into()
+                },
+                ModelOption {
+                    id: SessionModel::Haiku,
+                    name: "Haiku 5.5".into()
+                },
+            ]
+        );
+        // Without a description, "default" keeps the picker's label.
+        assert_eq!(
+            picker_catalog(&[option("Default", None)]),
+            [ModelOption {
+                id: SessionModel::Default,
+                name: "Default".into()
+            }]
+        );
+        assert!(picker_catalog(&[]).is_empty());
+    }
+}

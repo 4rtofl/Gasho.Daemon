@@ -1,0 +1,807 @@
+// hibernate.test.ts and the fork and resume parts of launch.test.ts (4rtofl/Gasho 91a86d8): the daemon against a fake
+// terminal, a fake `claude agents` (a script that prints the agents in a file) and processes standing in for Claude
+// Code, which are signalled.
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+
+use gasho_protocol::{ModelOption, SessionModel};
+use serde_json::{Value, json};
+
+use super::*;
+use crate::config::DaemonConfig;
+use crate::launch::{Launched, Switches};
+use crate::machine::Models;
+use crate::screen::{Screen, plain_screen};
+use crate::terminal::{BoxFuture as TBoxFuture, SessionTerminal, TerminalStart};
+
+const SID: &str = "11111111-2222-3333-4444-777777777777";
+const HOUR: i64 = 3_600_000;
+
+fn rt() -> tokio::runtime::Runtime {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+}
+
+/// A process standing in for Claude Code, reaped once it ends (so that it is gone, not a zombie).
+fn claude_process() -> (i64, Arc<Mutex<Child>>) {
+    let mut c = Command::new("sh")
+        .args(["-c", "echo ready; exec sleep 600"])
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut out = c.stdout.take().unwrap();
+    let mut buf = [0u8; 6];
+    std::io::Read::read_exact(&mut out, &mut buf).unwrap();
+    let pid = i64::from(c.id());
+    let c = Arc::new(Mutex::new(c));
+    let reaper = c.clone();
+    std::thread::spawn(move || {
+        loop {
+            if reaper.lock().unwrap().try_wait().ok().flatten().is_some() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    });
+    (pid, c)
+}
+
+/// The terminal of the session: its prompt box, what was entered into it, and whether ultracode is on.
+#[derive(Default)]
+struct Term {
+    typed: String,
+    entered: Vec<String>,
+    ultracode: bool,
+    viewers: i64,
+    footer: String,
+    killed: Vec<String>,
+    started: Vec<TerminalStart>,
+    fail_start: bool,
+    procs: Vec<Arc<Mutex<Child>>>,
+}
+
+struct FakeTerm {
+    t: Mutex<Term>,
+    agents: PathBuf,
+    folder: String,
+    /// The id the Claude Codes it starts are listed under.
+    listed_as: Mutex<String>,
+}
+
+fn row(pid: i64, id: &str, folder: &str) -> Value {
+    json!({ "pid": pid, "sessionId": id, "cwd": folder, "status": "idle", "startedAt": now_ms() - 5 * HOUR })
+}
+
+impl FakeTerm {
+    fn t(&self) -> std::sync::MutexGuard<'_, Term> {
+        self.t.lock().unwrap()
+    }
+
+    fn agents(&self, rows: Value) {
+        std::fs::write(&self.agents, rows.to_string()).unwrap();
+    }
+
+    fn entered(&self) -> Vec<String> {
+        self.t().entered.clone()
+    }
+}
+
+impl Drop for FakeTerm {
+    fn drop(&mut self) {
+        for p in &self.t().procs {
+            let _ = p.lock().unwrap().kill();
+        }
+    }
+}
+
+impl SessionTerminal for FakeTerm {
+    fn start(&self, o: TerminalStart) -> TBoxFuture<'_, Result<i64, String>> {
+        let r = if self.t().fail_start {
+            Err("no terminal".to_string())
+        } else {
+            let (pid, c) = claude_process();
+            let mut t = self.t();
+            t.started.push(o);
+            t.procs.push(c);
+            drop(t);
+            let id = self.listed_as.lock().unwrap().clone();
+            self.agents(json!([row(pid, &id, &self.folder)]));
+            Ok(pid)
+        };
+        Box::pin(async move { r })
+    }
+
+    fn screen<'a>(&'a self, _: &'a str) -> TBoxFuture<'a, Result<Screen, String>> {
+        let t = self.t();
+        let rule = "─".repeat(50);
+        let top = format!("{}{}", "─".repeat(30), if t.ultracode { " ultracode ─" } else { "" });
+        let text = [
+            top,
+            format!("❯ {}", t.typed.replace('\n', "\n  ")),
+            rule,
+            t.footer.clone(),
+            String::new(),
+        ]
+        .join("\n");
+        Box::pin(async move { Ok(plain_screen(&text)) })
+    }
+
+    fn keys<'a>(&'a self, _: &'a str, keys: &'a [&'a str]) -> TBoxFuture<'a, Result<(), String>> {
+        let mut t = self.t();
+        for k in keys {
+            match *k {
+                "Ctrl u" | "Backspace" => t.typed.clear(),
+                "Enter" => {
+                    let typed = std::mem::take(&mut t.typed);
+                    if typed == "/effort ultracode on" {
+                        t.ultracode = true;
+                    }
+                    t.entered.push(typed);
+                }
+                _ => {}
+            }
+        }
+        Box::pin(async { Ok(()) })
+    }
+
+    fn paste<'a>(&'a self, _: &'a str, text: &'a str) -> TBoxFuture<'a, Result<(), String>> {
+        self.t().typed = text.to_string();
+        Box::pin(async { Ok(()) })
+    }
+
+    fn kill<'a>(&'a self, name: &'a str) -> TBoxFuture<'a, ()> {
+        self.t().killed.push(name.to_string());
+        Box::pin(async {})
+    }
+
+    fn live(&self) -> TBoxFuture<'_, IndexMap<String, HostHello>> {
+        Box::pin(async { IndexMap::new() })
+    }
+
+    fn hello<'a>(&'a self, name: &'a str) -> TBoxFuture<'a, Option<HostHello>> {
+        let h = HostHello {
+            name: name.into(),
+            pid: 0,
+            cwd: String::new(),
+            started_at: 0.0,
+            exited: None,
+            viewers: Some(self.t().viewers),
+        };
+        Box::pin(async move { Some(h) })
+    }
+
+    fn zellij_sessions(&self) -> TBoxFuture<'_, HashSet<String>> {
+        Box::pin(async { HashSet::new() })
+    }
+
+    fn use_zellij(&self, _: &str) {}
+}
+
+/// A daemon with one session started from Gasho, left alone for hours (setup in hibernate.test.ts).
+struct Setup {
+    _tmp: tempfile::TempDir,
+    dir: PathBuf,
+    folder: String,
+    claude_dir: PathBuf,
+    claude: String,
+    term: Arc<FakeTerm>,
+    first: (i64, Arc<Mutex<Child>>),
+    d: Arc<Daemon>,
+    sent: tokio::sync::mpsc::UnboundedReceiver<String>,
+    last: Vec<Value>,
+}
+
+/// A daemon on the files of `dir`, with what it sends (also a restart of gasho-daemon).
+fn make(
+    dir: &Path,
+    claude_dir: &Path,
+    claude: &str,
+    term: &Arc<FakeTerm>,
+) -> (Arc<Daemon>, tokio::sync::mpsc::UnboundedReceiver<String>) {
+    let cfg = DaemonConfig {
+        hub_url: "ws://127.0.0.1:1".into(),
+        machine_id: "m".into(),
+        token: "t".into(),
+        hook_port: 0,
+        hook_secret: None,
+        claude_dir: claude_dir.to_path_buf(),
+        claude_bin: claude.into(),
+        codex_bin: "codex".into(),
+        poll_interval_ms: 60_000,
+        state_dir: dir.to_path_buf(),
+        plugin_data_dir: dir.join("plugin-data"),
+        plugin_cache_dir: dir.join("plugin-cache"),
+        run_plugins: false,
+        gh_bin: "gh".into(),
+        attachments_dir: dir.join("attachments"),
+        claude_tmp_dir: dir.join("claude-tmp"),
+        hibernate_after_ms: Some(HOUR),
+    };
+    let mut launched = Launched::new(term.clone(), dir.join("managed.json"), "/x/host".into(), None);
+    launched.enter_wait = Duration::from_millis(400);
+    launched.end_wait = Duration::from_millis(500);
+    let (hub, sent) = crate::hub_client::connected();
+    let d = Daemon::new(cfg, launched, hub);
+    {
+        let mut s = d.state.lock().unwrap();
+        s.can_launch = true;
+        // Known and fresh: no session's /model picker is opened to read them.
+        s.models = Some(Models {
+            at: Int(now_ms()),
+            options: vec![ModelOption {
+                id: SessionModel::Haiku,
+                name: "Haiku 5.5".into(),
+            }],
+        });
+    }
+    d.start_refreshing();
+    (d, sent)
+}
+
+impl Setup {
+    /// A daemon on the same files (a restart of gasho-daemon), with what it sends.
+    fn make(&self) -> (Arc<Daemon>, tokio::sync::mpsc::UnboundedReceiver<String>) {
+        make(&self.dir, &self.claude_dir, &self.claude, &self.term)
+    }
+
+    /// The session as the last list of sessions sent shows it.
+    fn shown(&mut self) -> Option<Value> {
+        while let Ok(m) = self.sent.try_recv() {
+            let v: Value = serde_json::from_str(&m).unwrap();
+            if v["type"] == "sessions" {
+                self.last = v["sessions"].as_array().unwrap().clone();
+            }
+        }
+        self.last.iter().find(|s| s["sessionId"] == SID).cloned()
+    }
+}
+
+async fn setup() -> Setup {
+    let tmp = tempfile::Builder::new().prefix("gasho-hibernate-").tempdir().unwrap();
+    let dir = std::fs::canonicalize(tmp.path()).unwrap();
+    let agents = dir.join("agents.json");
+    let claude = dir.join("claude");
+    std::fs::write(&claude, format!("#!/bin/sh\ncat '{}'\n", agents.display())).unwrap();
+    std::fs::set_permissions(&claude, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let folder = dir.join("work");
+    std::fs::create_dir(&folder).unwrap();
+    let folder = folder.to_string_lossy().into_owned();
+    let claude_dir = dir.join("claude-dir");
+    std::fs::create_dir_all(claude_dir.join("projects").join("p")).unwrap();
+    std::fs::create_dir_all(claude_dir.join("sessions")).unwrap();
+    let old = crate::util::iso_time(now_ms() - 5 * HOUR);
+    std::fs::write(
+        claude_dir.join("projects").join("p").join(format!("{SID}.jsonl")),
+        format!(
+            "{}\n",
+            json!({ "type": "assistant", "uuid": "a1", "timestamp": old, "cwd": folder, "effort": "low", "message": { "role": "assistant", "model": "claude-haiku-5-5", "content": [{ "type": "text", "text": "はい" }] } })
+        ),
+    )
+    .unwrap();
+    let term = Arc::new(FakeTerm {
+        t: Mutex::new(Term {
+            footer: "  ⏵⏵ auto mode on (shift+tab to cycle)".into(),
+            ..Term::default()
+        }),
+        agents,
+        folder: folder.clone(),
+        listed_as: Mutex::new(SID.into()),
+    });
+    let first = claude_process();
+    term.t().procs.push(first.1.clone());
+    term.agents(json!([row(first.0, SID, &folder)]));
+    let claude = claude.to_string_lossy().into_owned();
+    let (d, sent) = make(&dir, &claude_dir, &claude, &term);
+    let s = Setup {
+        _tmp: tmp,
+        dir,
+        folder,
+        claude_dir,
+        claude,
+        term,
+        first,
+        d,
+        sent,
+        last: Vec::new(),
+    };
+    let mut m = ManagedSession::new(SID, "t1", s.first.0, &s.folder, "眠るセッション");
+    m.launched_at = Int(now_ms() - 5 * HOUR);
+    s.d.managed().add(m);
+    s.d.refresh_wait().await;
+    s
+}
+
+async fn until(what: &str, f: impl Fn() -> bool) {
+    let end = std::time::Instant::now() + Duration::from_secs(20);
+    while std::time::Instant::now() < end {
+        if f() {
+            return;
+        }
+        sleep(Duration::from_millis(50)).await;
+    }
+    panic!("timed out waiting for {what}");
+}
+
+fn input(d: &Arc<Daemon>, id: &str, text: &str) -> impl Future<Output = CommandResult> {
+    let d = d.clone();
+    let (id, text) = (id.to_string(), text.to_string());
+    async move { d.input("r1", &id, &text, Switches::default(), Vec::new()).await }
+}
+
+async fn waking(d: &Arc<Daemon>) {
+    let w = d.asleep().waking.lock().unwrap().get(SID).cloned();
+    if let Some(w) = w {
+        w.await;
+    }
+}
+
+fn signalled(c: &Arc<Mutex<Child>>) -> bool {
+    use std::os::unix::process::ExitStatusExt;
+    c.lock().unwrap().try_wait().ok().flatten().and_then(|s| s.signal()) == Some(libc::SIGTERM)
+}
+
+#[test]
+fn a_session_left_alone_ends_with_its_terminal_stays_listed_as_it_was_and_can_still_be_read() {
+    rt().block_on(async {
+        let mut s = setup().await;
+        s.d.hibernate_idle().await;
+        until("Claude Code ended", || signalled(&s.first.1)).await;
+        assert_eq!(s.term.t().killed, ["t1"]);
+        s.term.agents(json!([]));
+        s.d.refresh_wait().await;
+        assert!(s.d.managed().has(SID));
+        let shown = s.shown().unwrap();
+        assert_eq!(shown["hibernation"], "hibernated");
+        assert_eq!(shown["status"], "idle");
+        assert_eq!(shown["name"], "眠るセッション");
+        assert_eq!(shown["model"], "Haiku 5.5");
+        assert_eq!(shown.get("pid"), None);
+        assert!(s.d.conversation_state(SID).await.unwrap().has_transcript);
+        // What it goes on with is saved with it.
+        let saved: Value = serde_json::from_str(&std::fs::read_to_string(s.dir.join("managed.json")).unwrap()).unwrap();
+        let h = &saved[0]["hibernated"];
+        assert_eq!(
+            (&h["model"], &h["effort"], &h["permissionMode"]),
+            (&json!("Haiku 5.5"), &json!("low"), &json!("auto"))
+        );
+        // Not offered as a past conversation too.
+        assert_eq!(s.d.history(&s.folder, false).await.history, Some(Vec::new()));
+    });
+}
+
+#[test]
+fn text_in_the_prompt_box_an_open_terminal_or_a_waiting_input_keep_a_session_running() {
+    rt().block_on(async {
+        let s = setup().await;
+        s.term.t().typed = "書きかけ".into();
+        s.d.hibernate_idle().await;
+        s.term.t().typed.clear();
+        s.term.t().viewers = 1;
+        s.d.hibernate_idle().await;
+        s.term.t().viewers = 0;
+        s.term.t().footer = "  ⏵⏵ bypass permissions on (shift+tab to cycle)".into();
+        s.d.hibernate_idle().await;
+        s.term.t().footer = "  ⏵⏵ auto mode on (shift+tab to cycle)".into();
+        s.d.managed().enqueue(
+            SID,
+            QueuedInput {
+                text: "待っている".into(),
+                ..QueuedInput::default()
+            },
+        );
+        s.d.hibernate_idle().await;
+        assert!(!signalled(&s.first.1));
+        assert!(s.d.managed().get(SID).unwrap().hibernated.is_none());
+    });
+}
+
+#[test]
+fn an_input_brings_the_session_back_as_it_was_and_is_typed_once_it_runs() {
+    rt().block_on(async {
+        let mut s = setup().await;
+        s.d.state.lock().unwrap().tracked.get_mut(SID).unwrap().ultracode = Some(true);
+        s.d.hibernate_idle().await;
+        s.term.agents(json!([]));
+        s.d.refresh_wait().await;
+        let r = input(&s.d, SID, "続きをお願いします").await;
+        assert!(r.ok);
+        assert_eq!(r.queued, Some(true));
+        let shown = s.shown().unwrap();
+        assert_eq!(shown["hibernation"], "resuming");
+        assert_eq!(shown["pendingInputs"], 1);
+        waking(&s.d).await;
+        let term = s.term.clone();
+        until("the input was typed", || {
+            term.entered().iter().any(|e| e == "続きをお願いします")
+        })
+        .await;
+        let args = s.term.t().started[0].args.clone();
+        assert_eq!(
+            args[..7],
+            [
+                "--remote-control=眠るセッション",
+                "--resume",
+                SID,
+                "--model",
+                "claude-haiku-5-5",
+                "--effort",
+                "low"
+            ]
+        );
+        assert!(args.windows(2).any(|w| w == ["--permission-mode", "auto"]));
+        // Ultracode first: the input goes out with the session as it was.
+        assert_eq!(s.term.entered(), ["/effort ultracode on", "続きをお願いします"]);
+        let (hibernated, terminal) = {
+            let mg = s.d.managed();
+            let m = mg.get(SID).unwrap();
+            (m.hibernated.clone(), m.terminal.clone())
+        };
+        assert_eq!(hibernated, None);
+        assert_eq!(terminal, s.term.t().started[0].name);
+        s.d.refresh_wait().await;
+        assert_eq!(s.shown().unwrap().get("hibernation"), None);
+    });
+}
+
+#[test]
+fn a_session_that_cannot_come_back_says_why_keeps_the_input_and_comes_back_when_asked_again() {
+    rt().block_on(async {
+        let mut s = setup().await;
+        s.d.hibernate_idle().await;
+        s.term.agents(json!([]));
+        s.term.t().fail_start = true;
+        assert!(input(&s.d, SID, "失いたくない発言").await.ok);
+        waking(&s.d).await;
+        let shown = s.shown().unwrap();
+        assert_eq!(shown["hibernation"], "hibernated");
+        assert!(shown["resumeError"].as_str().unwrap().contains("起動できませんでした"));
+        assert_eq!(shown["pendingInputs"], 1);
+
+        // Kept over a restart of gasho-daemon too.
+        let (again, _) = s.make();
+        again.load_managed().await;
+        assert_eq!(again.managed().waiting(SID)[0].text, "失いたくない発言");
+        assert!(
+            again
+                .managed()
+                .get(SID)
+                .unwrap()
+                .hibernated
+                .as_ref()
+                .unwrap()
+                .resume_error
+                .as_deref()
+                .unwrap()
+                .contains("起動できませんでした")
+        );
+
+        s.term.t().fail_start = false;
+        assert!(s.d.wake_asked(SID).ok);
+        waking(&s.d).await;
+        let term = s.term.clone();
+        until("the input was typed", || {
+            term.entered().iter().any(|e| e == "失いたくない発言")
+        })
+        .await;
+        assert!(s.d.managed().get(SID).unwrap().hibernated.is_none());
+    });
+}
+
+#[test]
+fn a_restart_of_gasho_daemon_keeps_a_hibernated_session_and_its_conversation_can_still_be_read() {
+    rt().block_on(async {
+        let mut s = setup().await;
+        s.d.hibernate_idle().await;
+        s.term.agents(json!([]));
+        let (again, sent) = s.make();
+        again.load_managed().await;
+        again.refresh_wait().await;
+        s.sent = sent;
+        let shown = s.shown().unwrap();
+        assert_eq!(shown["hibernation"], "hibernated");
+        assert_eq!(shown["name"], "眠るセッション");
+        assert_eq!(shown["model"], "Haiku 5.5");
+        assert_eq!(shown["effort"], "low");
+        assert!(again.conversation_state(SID).await.unwrap().has_transcript);
+    });
+}
+
+#[test]
+fn renaming_a_hibernated_session_does_not_wake_it_claude_code_is_told_once_it_is_back() {
+    rt().block_on(async {
+        let s = setup().await;
+        s.d.hibernate_idle().await;
+        s.term.agents(json!([]));
+        assert!(s.d.rename(SID, "新しい名前", "r1").await.ok);
+        assert!(s.term.t().started.is_empty());
+        assert_eq!(s.d.managed().get(SID).unwrap().name, "新しい名前");
+        s.d.wake(SID).await;
+        let term = s.term.clone();
+        until("/rename was typed", || {
+            term.entered().iter().any(|e| e == "/rename 新しい名前")
+        })
+        .await;
+        assert_eq!(s.term.t().started[0].args[0], "--remote-control=新しい名前");
+    });
+}
+
+#[test]
+fn a_hibernated_session_opened_outside_gasho_is_no_longer_gashos() {
+    rt().block_on(async {
+        let mut s = setup().await;
+        s.d.hibernate_idle().await;
+        // The Claude Code that was ended, still in a list read before it ended, changes nothing.
+        s.term.agents(json!([row(s.first.0, SID, &s.folder)]));
+        s.d.refresh_wait().await;
+        assert!(s.d.managed().has(SID));
+        let (outside, c) = claude_process();
+        s.term.t().procs.push(c);
+        s.term.agents(json!([row(outside, SID, &s.folder)]));
+        s.d.refresh_wait().await;
+        assert!(!s.d.managed().has(SID));
+        let shown = s.shown().unwrap();
+        assert_eq!(shown.get("managed"), None);
+        assert_eq!(shown.get("hibernation"), None);
+        assert_eq!(shown["pid"], outside);
+    });
+}
+
+#[test]
+fn inputs_waiting_for_a_session_opened_outside_gasho_are_kept_and_it_comes_back_only_once_that_has_ended() {
+    rt().block_on(async {
+        let mut s = setup().await;
+        s.d.hibernate_idle().await;
+        s.term.agents(json!([]));
+        s.term.t().fail_start = true;
+        input(&s.d, SID, "預けた発言").await;
+        waking(&s.d).await;
+        s.term.t().fail_start = false;
+
+        let (outside, c) = claude_process();
+        s.term.agents(json!([row(outside, SID, &s.folder)]));
+        s.d.refresh_wait().await;
+        assert!(s.d.managed().has(SID));
+        assert_eq!(s.d.managed().pending(SID), 1);
+        let shown = s.shown().unwrap();
+        assert_eq!(shown["hibernation"], "hibernated");
+        assert!(shown["resumeError"].as_str().unwrap().contains("Gasho の外"));
+
+        // Asked to come back meanwhile: no second Claude Code on the conversation.
+        s.d.wake(SID).await;
+        assert!(s.term.t().started.is_empty());
+        assert!(
+            s.d.managed()
+                .get(SID)
+                .unwrap()
+                .hibernated
+                .as_ref()
+                .unwrap()
+                .resume_error
+                .as_deref()
+                .unwrap()
+                .contains("Gasho の外")
+        );
+
+        let _ = c.lock().unwrap().kill();
+        until("the outside Claude Code ended", || !is_alive(outside)).await;
+        s.term.agents(json!([]));
+        s.d.wake(SID).await;
+        let term = s.term.clone();
+        until("the input was typed", || {
+            term.entered().iter().any(|e| e == "預けた発言")
+        })
+        .await;
+        assert_eq!(s.term.t().started.len(), 1);
+    });
+}
+
+#[test]
+fn removing_a_hibernated_session_signals_nothing_and_forgets_it() {
+    rt().block_on(async {
+        let mut s = setup().await;
+        s.d.hibernate_idle().await;
+        s.term.agents(json!([]));
+        s.term.t().killed.clear();
+        assert!(s.d.remove(SID).await.ok);
+        assert!(s.term.t().killed.is_empty());
+        assert!(!s.d.managed().has(SID));
+        assert!(!s.d.state.lock().unwrap().tracked.contains_key(SID));
+        assert_eq!(s.shown(), None);
+    });
+}
+
+#[test]
+fn the_effort_level_and_the_work_claude_scheduled_are_kept_for_after_clear() {
+    rt().block_on(async {
+        let s = setup().await;
+        // The transcript's effort level, read while the session runs.
+        assert_eq!(s.d.managed().get(SID).unwrap().effort(), Some("low"));
+        // Scheduled from before this Claude Code started: that work ended with the process then.
+        s.d.remember(SID, None, Some(now_ms() - 6 * HOUR)).await;
+        assert_eq!(s.d.managed().get(SID).unwrap().scheduled_at(), None);
+        let at = now_ms() - 60_000;
+        s.d.remember(SID, Some(EffortLevel::High), Some(at)).await;
+        let saved: Value = serde_json::from_str(&std::fs::read_to_string(s.dir.join("managed.json")).unwrap()).unwrap();
+        assert_eq!(
+            (&saved[0]["effort"], &saved[0]["scheduledAt"]),
+            (&json!("high"), &json!(at))
+        );
+        // Work scheduled in its process keeps it running.
+        s.d.hibernate_idle().await;
+        assert!(s.d.managed().get(SID).unwrap().hibernated.is_none());
+    });
+}
+
+// ---- forks and conversations opened again (launch.test.ts) ----
+
+const FORK: &str = "33333333-2222-3333-4444-777777777777";
+
+#[test]
+fn a_fork_starts_a_copy_of_the_conversation_names_it_with_rename_and_keeps_where_it_came_from() {
+    rt().block_on(async {
+        let s = setup().await;
+        *s.term.listed_as.lock().unwrap() = FORK.into();
+        let r = s.d.fork(SID, None, None).await;
+        assert!(r.ok, "{r:?}");
+        assert_eq!(r.session_id.as_deref(), Some(FORK));
+        let args = s.term.t().started[0].args.clone();
+        assert_eq!(
+            args[..4],
+            [
+                "--remote-control=眠るセッション のフォーク",
+                "--resume",
+                SID,
+                "--fork-session"
+            ]
+        );
+        assert!(!args.contains(&"--chrome".to_string()));
+        assert_eq!(s.term.entered(), ["/rename 眠るセッション のフォーク"]);
+        let saved: Value = serde_json::from_str(&std::fs::read_to_string(s.dir.join("managed.json")).unwrap()).unwrap();
+        let copy = saved
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| m["sessionId"] == FORK)
+            .unwrap();
+        assert_eq!(copy["forkOf"], SID);
+        assert!(copy["forkedAt"].as_i64().is_some());
+        let forks: Value =
+            serde_json::from_str(&std::fs::read_to_string(s.dir.join("token-forks.json")).unwrap()).unwrap();
+        assert_eq!(forks[FORK], copy["forkedAt"]);
+        // Asked for from a session, it gets Claude in Chrome; a name can be given.
+        *s.term.listed_as.lock().unwrap() = "44444444-2222-3333-4444-777777777777".into();
+        let r = s.d.fork(SID, Some("確かめる"), Some(true)).await;
+        assert!(r.ok, "{r:?}");
+        assert!(s.term.t().started[1].args.contains(&"--chrome".to_string()));
+        assert!(s.term.t().started[1].args[0] == "--remote-control=確かめる");
+    });
+}
+
+#[test]
+fn a_fork_never_takes_the_session_it_was_forked_from_and_needs_a_conversation_and_gashos_session() {
+    rt().block_on(async {
+        let s = setup().await;
+        assert!(
+            s.d.fork("99999999-2222-3333-4444-777777777777", None, None)
+                .await
+                .error
+                .unwrap()
+                .contains("Gasho が起動したセッションだけ")
+        );
+        // Listed under the source's id only: the copy is never taken for it, and the launch times out.
+        let started = tokio::time::timeout(Duration::from_secs(2), s.d.fork(SID, None, None)).await;
+        assert!(started.is_err(), "still waiting for the copy's own id");
+        let mut m = ManagedSession::new("new", "t2", s.first.0, &s.folder, "まだ話していない");
+        m.launched_at = Int(now_ms());
+        s.d.managed().add(m);
+        assert!(
+            s.d.fork("new", None, None)
+                .await
+                .error
+                .unwrap()
+                .contains("まだ会話がありません")
+        );
+    });
+}
+
+#[test]
+fn past_conversations_are_listed_and_opened_again_under_their_title() {
+    rt().block_on(async {
+        let mut s = setup().await;
+        let old = "55555555-2222-3333-4444-777777777777";
+        let project = s
+            .claude_dir
+            .join("projects")
+            .join(crate::history::project_dir_name(&s.folder));
+        std::fs::create_dir_all(&project).unwrap();
+        std::fs::write(
+            project.join(format!("{old}.jsonl")),
+            format!(
+                "{}\n{}\n",
+                json!({ "type": "user", "cwd": s.folder, "message": { "role": "user", "content": "前の作業" } }),
+                json!({ "type": "ai-title", "aiTitle": "前の作業の題" })
+            ),
+        )
+        .unwrap();
+        let history = s.d.history(&s.folder, false).await.history.unwrap();
+        assert_eq!(history.len(), 1);
+        assert_eq!(history[0].session_id, old);
+        assert_eq!(history[0].title.as_deref(), Some("前の作業の題"));
+        // Open in a Claude Code now: not opened a second time.
+        assert!(s.d.resume(SID).await.error.unwrap().contains("別の Claude Code"));
+        assert!(
+            s.d.resume("66666666-2222-3333-4444-777777777777")
+                .await
+                .error
+                .unwrap()
+                .contains("見つかりません")
+        );
+        *s.term.listed_as.lock().unwrap() = old.into();
+        let r = s.d.resume(old).await;
+        assert!(r.ok, "{r:?}");
+        assert_eq!(
+            s.term.t().started[0].args[..3],
+            ["--remote-control=前の作業の題", "--resume", old]
+        );
+        let (name, auto) = {
+            let mg = s.d.managed();
+            let m = mg.get(old).unwrap();
+            (m.name.clone(), m.auto_name)
+        };
+        assert_eq!((name.as_str(), auto), ("前の作業の題", false));
+        assert_eq!(s.d.history(&s.folder, false).await.history, Some(Vec::new()));
+        s.shown();
+        let opened = s.last.iter().find(|x| x["sessionId"] == old).unwrap();
+        assert_eq!(
+            (&opened["managed"], &opened["name"]),
+            (&json!(true), &json!("前の作業の題"))
+        );
+    });
+}
+
+#[test]
+fn the_model_names_read_from_the_picker_are_kept_in_models_json_and_a_shorter_list_is_not_taken() {
+    rt().block_on(async {
+        let s = setup().await;
+        s.d.state.lock().unwrap().models = None;
+        let picker = |rows: &[&str]| {
+            let mut l = vec!["", "   Select model"];
+            l.extend(rows);
+            l.push("   Enter to set as default · s to use this session only · Esc to cancel");
+            l.join("\n")
+        };
+        let full = picker(&[
+            " ❯ 1. Default (recommended) ✔  Sonnet 5.5 · Best for everyday tasks",
+            "   2. Opus 5.5                 Most capable",
+            "   3. Haiku 5.5                Fastest",
+        ]);
+        assert!(s.d.remember_models(&full).await);
+        let saved: Value =
+            serde_json::from_str(&std::fs::read_to_string(s.dir.join("models.json")).unwrap()).unwrap();
+        assert_eq!(
+            saved["options"],
+            json!([{ "id": "default", "name": "Sonnet 5.5" }, { "id": "opus", "name": "Opus 5.5" }, { "id": "haiku", "name": "Haiku 5.5" }])
+        );
+        assert!(saved["at"].as_i64().is_some());
+        // Part of the picker cut off.
+        assert!(!s.d.remember_models(&picker(&["   2. Opus 5.5"])).await);
+        assert!(!s.d.remember_models("no picker").await);
+    });
+}
+
+#[test]
+fn when_the_model_names_are_unknown_an_idle_sessions_picker_is_opened_and_closed_again() {
+    rt().block_on(async {
+        let s = setup().await;
+        s.d.state.lock().unwrap().models = None;
+        s.d.probe_models_when_stale().await;
+        // The fake does not open a picker: it was typed, nothing was read, and the next look waits a day.
+        assert_eq!(s.term.entered(), ["/model"]);
+        assert!(*s.d.asleep().next_models_probe.lock().unwrap() > now_ms() + HOUR);
+        s.d.probe_models_when_stale().await;
+        assert_eq!(s.term.entered(), ["/model"]);
+    });
+}

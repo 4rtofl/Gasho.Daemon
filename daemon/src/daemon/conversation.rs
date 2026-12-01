@@ -26,6 +26,18 @@ const TOKENS_IDLE_MS: i64 = 30_000;
 /// The tokens per day are told to the Gasho server and saved at most this often.
 const TOKEN_DAYS_EVERY_MS: i64 = 60_000;
 
+/// What a conversation says that hibernating a session needs (see Daemon::conversation_state).
+pub(crate) struct ConversationState {
+    pub has_transcript: bool,
+    pub transcript: Option<PathBuf>,
+    pub claude_status: Option<String>,
+    pub claude_at: Option<f64>,
+    pub question: bool,
+    pub scheduled_at: Option<i64>,
+    pub named_model: Option<String>,
+    pub banner_model: Option<String>,
+}
+
 /// What the daemon keeps of a session's conversation (the transcript fields of Tracked in daemon.ts).
 #[derive(Default)]
 pub(super) struct Conversation {
@@ -131,7 +143,7 @@ impl Daemon {
     }
 
     /// Follows a session's transcript, once there is one, and takes what it says (the transcript part of update).
-    pub(super) async fn follow(self: &Arc<Self>, id: &str, claude: ClaudeState) {
+    pub(crate) async fn follow(self: &Arc<Self>, id: &str, claude: ClaudeState) {
         let shared = self.conversation(id);
         let mut c = shared.lock().await;
         c.claude = claude;
@@ -154,20 +166,25 @@ impl Daemon {
                 }
             }
         }
-        let mut s = self.state.lock().unwrap();
-        let Some(info) = s.tracked.get_mut(id) else { return };
-        if info.bridge_session_id.is_none() {
-            info.bridge_session_id = c.meta.bridge_session_id.clone();
+        let remembered = (c.meta.effort, c.meta.scheduled_at);
+        {
+            let mut s = self.state.lock().unwrap();
+            let Some(info) = s.tracked.get_mut(id) else { return };
+            if info.bridge_session_id.is_none() {
+                info.bridge_session_id = c.meta.bridge_session_id.clone();
+            }
+            apply_meta(info, &c);
+            // What Claude Code's state, as just read, says has ended is forgotten for good (only with the time it was
+            // written: work recorded since is not for that state to judge).
+            let started_at = info.started_at;
+            let claude = c.claude.clone();
+            if claude.at.is_some() {
+                c.meta.background.settle(|x| may_run(x, &claude, started_at));
+            }
+            apply_tasks(info, &c);
         }
-        apply_meta(info, &c);
-        // What Claude Code's state, as just read, says has ended is forgotten for good (only with the time it was
-        // written: work recorded since is not for that state to judge).
-        let started_at = info.started_at;
-        let claude = c.claude.clone();
-        if claude.at.is_some() {
-            c.meta.background.settle(|x| may_run(x, &claude, started_at));
-        }
-        apply_tasks(info, &c);
+        drop(c);
+        self.remember(id, remembered.0, remembered.1).await;
     }
 
     /// The sessions that ended: their conversations are dropped, and what they wrote since they were last counted is
@@ -203,6 +220,7 @@ impl Daemon {
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect();
         let mut changed = false;
+        let mut remembered = Vec::new();
         for (id, shared) in all {
             // One being opened (or read for a page) is looked at the next time.
             let Ok(mut guard) = shared.try_lock() else { continue };
@@ -228,8 +246,12 @@ impl Daemon {
             }
             if appended {
                 apply_meta(info, c);
+                remembered.push((id.clone(), c.meta.effort, c.meta.scheduled_at));
                 changed = true;
             }
+        }
+        for (id, effort, scheduled_at) in remembered {
+            self.remember(&id, effort, scheduled_at).await;
         }
         if changed {
             self.emit_sessions();
@@ -277,18 +299,47 @@ impl Daemon {
         self.hub.send(m);
     }
 
+    /// What a session's conversation says that hibernating it needs (see asleep.rs), once it is followed.
+    pub(crate) async fn conversation_state(&self, id: &str) -> Option<ConversationState> {
+        let shared = self.reading.get(id)?;
+        let c = shared.lock().await;
+        Some(ConversationState {
+            has_transcript: c.transcript.is_some(),
+            transcript: c.transcript.clone(),
+            claude_status: c.claude.status.clone(),
+            claude_at: c.claude.at,
+            question: c.meta.question.is_some(),
+            scheduled_at: c.meta.scheduled_at,
+            named_model: c.meta.named_model.clone(),
+            banner_model: c.banner_model.clone(),
+        })
+    }
+
+    /// A fork's copy seen by a refresh before its transcript was written would be streamed from its start: every copied
+    /// message would reach browsers as a new one. It is read as a whole instead; nobody has typed into it yet.
+    pub(crate) async fn read_whole_when_written(&self, id: &str) {
+        if let Some(shared) = self.reading.get(id) {
+            let mut c = shared.lock().await;
+            if c.transcript.is_none() {
+                c.saw_without_transcript = false;
+            }
+        }
+    }
+
+    /// Reads a transcript that no session follows (one left behind under an earlier id) for what it says.
+    pub(crate) async fn meta_of(&self, file: PathBuf) -> TranscriptMeta {
+        follow_transcript(file).await.1
+    }
+
+    /// Saves the tokens per day now (after a fork is remembered).
+    pub(crate) fn save_token_days(&self) {
+        self.reading.token_days.lock().unwrap().save_now();
+    }
+
     /// The sessions whose tokens are counted: those started from Gasho, and when each was forked, if it is a fork.
     pub(crate) fn counted_sessions(&self) -> Vec<(String, Option<i64>)> {
         let managed = self.launched.managed.lock().unwrap();
-        managed
-            .all()
-            .map(|m| {
-                (
-                    m.session_id.clone(),
-                    m.rest.get("forkedAt").and_then(Int::from_json).map(|i| i.0),
-                )
-            })
-            .collect()
+        managed.all().map(|m| (m.session_id.clone(), m.forked_at())).collect()
     }
 
     /// The session is a fork made at `at` (TokenDays::remember_fork): what its transcript has from before then is not

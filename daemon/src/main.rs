@@ -2,7 +2,9 @@
 // This version registers the working server, connects to the Gasho server, sends its sessions and passes on Claude
 // Code's hooks and status line reports (#2), reads the sessions' conversations, tokens, files and git (#3), and starts
 // sessions, types into them, renames, ends and removes them, with `gasho-daemon session`, `worktree` and `attach` (#4),
-// and runs the plugins' daemon parts (#7). It reads and writes the same files as the TypeScript one.
+// hibernates them and brings them back, forks them, opens past conversations again, reads the model names, and makes
+// folders and repositories (#5), and runs the plugins' daemon parts (#7). It reads and writes the same files as the TypeScript one.
+mod asleep;
 mod attach;
 mod claude_tmp;
 mod config;
@@ -10,9 +12,12 @@ mod control;
 mod daemon;
 mod env_file;
 mod files;
+mod folders;
 mod git;
 mod git_graph;
 mod github;
+mod hibernate;
+mod history;
 mod hook_relay;
 mod hooks;
 mod hub_client;
@@ -21,6 +26,7 @@ mod launch;
 mod machine;
 mod managed;
 mod media;
+mod models;
 mod plan_usage;
 mod plugin_host;
 mod plugins;

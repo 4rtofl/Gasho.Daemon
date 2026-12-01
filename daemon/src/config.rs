@@ -167,6 +167,9 @@ pub struct DaemonConfig {
     pub attachments_dir: PathBuf,
     /// Given to the Claude Codes that Gasho starts as CLAUDE_CODE_TMPDIR (claude_tmp.rs).
     pub claude_tmp_dir: PathBuf,
+    /// After how long without activity the sessions started from Gasho are hibernated (ms); None when that is turned
+    /// off (`GASHO_HIBERNATE=off`; hibernate.rs).
+    pub hibernate_after_ms: Option<i64>,
 }
 
 /// A port given in the environment, else 7741 (`Number(env.GASHO_HOOK_PORT ?? 7741)`).
@@ -229,6 +232,10 @@ pub fn load_config(creds: &Credentials) -> Result<DaemonConfig, String> {
             &state_dir,
             std::env::var("GASHO_CLAUDE_TMPDIR").ok().as_deref(),
             std::env::var("XDG_CACHE_HOME").ok().as_deref(),
+        ),
+        hibernate_after_ms: crate::hibernate::hibernate_after_ms(
+            std::env::var("GASHO_HIBERNATE").ok().as_deref(),
+            std::env::var("GASHO_HIBERNATE_AFTER_MINUTES").ok().as_deref(),
         ),
         state_dir,
     })

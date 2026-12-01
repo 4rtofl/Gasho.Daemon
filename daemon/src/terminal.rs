@@ -61,6 +61,9 @@ pub struct HostHello {
     /// Set once the program has exited; the host keeps its last screen for a while.
     #[serde(default)]
     pub exited: Option<Value>,
+    /// How many have the terminal open (`gasho-daemon attach`). Absent from a host started by an older gasho-daemon.
+    #[serde(default)]
+    pub viewers: Option<i64>,
 }
 
 /// The terminals of the sessions Gasho started, as the daemon uses them (SessionTerminals of terminal.ts). A trait, so
@@ -75,6 +78,10 @@ pub trait SessionTerminal: Send + Sync {
     fn kill<'a>(&'a self, name: &'a str) -> BoxFuture<'a, ()>;
     /// The built-in terminals that answer, with what each says about itself.
     fn live(&self) -> BoxFuture<'_, IndexMap<String, HostHello>>;
+    /// What the built-in terminal `name` says about itself, if it answers.
+    fn hello<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Option<HostHello>> {
+        Box::pin(async move { self.live().await.shift_remove(name) })
+    }
     /// The zellij sessions that run (none when zellij is not there).
     fn zellij_sessions(&self) -> BoxFuture<'_, HashSet<String>>;
     /// The terminal `name` is a zellij session of gasho-daemon 0.10 or before.
@@ -553,6 +560,10 @@ impl SessionTerminal for SessionTerminals {
 
     fn live(&self) -> BoxFuture<'_, IndexMap<String, HostHello>> {
         Box::pin(self.built_in.live())
+    }
+
+    fn hello<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Option<HostHello>> {
+        Box::pin(async move { self.built_in.hello(name).await.ok() })
     }
 
     fn zellij_sessions(&self) -> BoxFuture<'_, HashSet<String>> {

@@ -1,8 +1,10 @@
 // The daemon (daemon.ts, the parts of 4rtofl/Gasho.Daemon#2 and #3): registers with the Gasho server, sends the
 // sessions of this working server with what it has (capabilities, memory, registered repositories), and passes on
 // Claude Code's hooks and status line reports. The sessions' conversations, tokens, files and git (#3) are in
-// conversation.rs and reads.rs; the sessions Gasho starts are launch.rs's (#4). What the later parts do
-// (permissions, Codex's sessions, updates) is answered as not done yet. The plugins' daemon parts run in plugins.rs (#7).
+// conversation.rs and reads.rs; the sessions Gasho starts are launch.rs's (#4), and asleep.rs hibernates them, brings
+// them back, forks them and opens past conversations again, with the folders and repositories made from Gasho (#5).
+// What the later parts do (permissions, Codex's sessions, updates) is answered as not done yet. The plugins' daemon parts
+// run in plugins.rs (#7).
 mod conversation;
 mod reads;
 
@@ -94,7 +96,7 @@ pub struct State {
     folder_repos: Vec<FolderRepo>,
     registered_repos: Vec<RegisteredRepo>,
     repos_sent: String,
-    models: Option<Models>,
+    pub(crate) models: Option<Models>,
     emit_pending: bool,
     refresh_pending: bool,
     statuses_pending: bool,
@@ -108,7 +110,7 @@ pub struct Daemon {
     pub state: Mutex<State>,
     /// The sessions Gasho starts (launch.rs).
     pub launched: Launched,
-    registered: tokio::sync::Mutex<RegisteredRepos>,
+    pub(crate) registered: tokio::sync::Mutex<RegisteredRepos>,
     refresh_now: Notify,
     /// Count the reads that may overtake each other: a read that a later one overtook is not sent.
     claude_read: AtomicU64,
@@ -149,7 +151,7 @@ pub(crate) fn new_session_for_tests(session_id: &str, cwd: &str) -> SessionInfo 
     })
 }
 
-fn new_session(row: &AgentRow) -> SessionInfo {
+pub(crate) fn new_session(row: &AgentRow) -> SessionInfo {
     SessionInfo {
         agent: None,
         background: None,
@@ -303,8 +305,14 @@ impl Daemon {
             d.refresh_now.notify_one()
         });
         every(&d, Duration::from_secs(1), |d| async move { d.poll_tails().await });
+        if d.cfg.hibernate_after_ms.is_some() {
+            every(&d, crate::asleep::HIBERNATE_CHECK, |d| async move {
+                d.hibernate_idle().await
+            });
+        }
         let _watcher = d.watch_sessions();
         d.refresh_now.notify_one();
+        d.wake_interrupted();
 
         // Stopped by the service manager, kill or Ctrl+C: it ends as it would on its own (exit in daemon.ts).
         let Ok(mut term) = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) else {
@@ -581,6 +589,9 @@ impl Daemon {
                         continue;
                     }
                     seen.push(id.clone());
+                    if self.hibernated_row(&row).await {
+                        continue;
+                    }
                     self.state
                         .lock()
                         .unwrap()
@@ -589,7 +600,13 @@ impl Daemon {
                         .or_insert_with(|| new_session(&row));
                     self.update(&id, &row).await;
                 }
-                self.state.lock().unwrap().tracked.retain(|id, _| seen.contains(id));
+                // A hibernated session's conversation can still be read.
+                let asleep = self.hibernated_ids();
+                self.state
+                    .lock()
+                    .unwrap()
+                    .tracked
+                    .retain(|id, _| seen.contains(id) || asleep.contains(id));
                 self.launched.following_new_ids.store(false, Ordering::SeqCst);
                 self.after_refresh(&rows, &seen.iter().cloned().collect()).await;
                 self.forget_conversations().await;
@@ -643,7 +660,7 @@ impl Daemon {
     }
 
     /// The GitHub repository, the repositories inside, and the worktree of a folder, each found again after a while.
-    async fn folder_details(
+    pub(crate) async fn folder_details(
         &self,
         cwd: &str,
     ) -> (Option<GitHubRepo>, Option<Vec<SessionRepo>>, Option<SessionWorktree>) {
@@ -833,7 +850,7 @@ impl Daemon {
         self.emit_capabilities();
     }
 
-    fn emit_capabilities(&self) {
+    pub(crate) fn emit_capabilities(&self) {
         if !self.hub.connected() {
             return;
         }
@@ -897,6 +914,10 @@ impl Daemon {
         let Some(m) = self.on_launch_message(m) else {
             return;
         };
+        // Hibernation, forks, past conversations, folders and repositories (asleep.rs).
+        let Some(m) = self.on_asleep_message(m) else {
+            return;
+        };
         let reply = match m {
             H::Plugins { plugins } => return self.plugins.update(plugins),
             H::PluginCode {
@@ -931,19 +952,11 @@ impl Daemon {
                 return;
             }
             H::SessionLaunch { request_id, .. }
-            | H::FolderCreate { request_id, .. }
-            | H::RepoClone { request_id, .. }
-            | H::RepoRegister { request_id, .. }
-            | H::RepoUnregister { request_id, .. }
             | H::SessionInput { request_id, .. }
             | H::SessionInterrupt { request_id, .. }
             | H::SessionStopTask { request_id, .. }
             | H::SessionRename { request_id, .. }
-            | H::SessionFork { request_id, .. }
             | H::SessionRemove { request_id, .. }
-            | H::SessionHistory { request_id, .. }
-            | H::SessionResume { request_id, .. }
-            | H::SessionWake { request_id, .. }
             | H::SessionEnd { request_id, .. }
             | H::PermissionAnswer { request_id, .. }
             | H::DaemonUpdate { request_id, .. }
@@ -960,6 +973,15 @@ impl Daemon {
             | H::UsageGet
             | H::SessionSkills { .. }
             | H::FileWrite { .. } => return,
+            // Answered by on_asleep_message.
+            H::FolderCreate { .. }
+            | H::RepoClone { .. }
+            | H::RepoRegister { .. }
+            | H::RepoUnregister { .. }
+            | H::SessionFork { .. }
+            | H::SessionHistory { .. }
+            | H::SessionResume { .. }
+            | H::SessionWake { .. } => return,
             // launch.defaults and worktree.name.result are launch.rs's.
             H::Welcome | H::LaunchDefaults { .. } | H::WorktreeNameResult { .. } | H::Unrecognized => return,
         };

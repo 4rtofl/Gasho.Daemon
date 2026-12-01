@@ -1,6 +1,6 @@
 // The folders sessions can start in (launchableFolders in managed.ts), the repositories they are in (foldersRepos),
-// and the repositories registered with this gasho-daemon in repos.json in its state folder (RegisteredRepos in
-// repos.ts). repo.register and repo.unregister come with the operations on folders; the file is only read here.
+// and the repositories registered with this gasho-daemon (repo.register) in repos.json in its state folder
+// (RegisteredRepos in repos.ts), whose worktrees the sidebar lists also when they have no session.
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
@@ -11,6 +11,8 @@ use crate::git::{find_repos, github_repo_of, list_worktrees, worktree_of};
 use crate::util::tmp_dir;
 
 const UNREADABLE: &str = "リポジトリを読めません。フォルダーが無くなったか、git のリポジトリではなくなっています。";
+/// Repositories named in the message when a folder holds several.
+const NAMED: usize = 5;
 
 /// Folders Claude Code already trusts (from ~/.claude.json, an internal file) plus the given ones, if they exist; not
 /// the home folder itself, nor scratch folders.
@@ -51,10 +53,10 @@ pub async fn launchable_folders(home: &Path, extra: &[String]) -> Vec<String> {
     out
 }
 
-/// The repository `dir` is in, or else the one repository whose worktrees are directly inside it.
-async fn repo_of(dir: &Path) -> Option<String> {
+/// The repository `dir` is in, or else the one repository whose worktrees are directly inside it; or why there is none.
+async fn repo_of(dir: &Path) -> Result<String, String> {
     if let Some(w) = worktree_of(dir).await {
-        return Some(w.repo);
+        return Ok(w.repo);
     }
     let inside = join_all(
         find_repos(dir, 1, 400, 50)
@@ -64,17 +66,38 @@ async fn repo_of(dir: &Path) -> Option<String> {
     )
     .await;
     let repos: BTreeSet<String> = inside.into_iter().flatten().map(|w| w.repo).collect();
-    if repos.len() == 1 {
-        repos.into_iter().next()
-    } else {
-        None
+    match repos.len() {
+        1 => Ok(repos.into_iter().next().expect("one")),
+        0 => Err("このフォルダーは git のリポジトリの中になく、直下にもリポジトリがありません。".into()),
+        n => {
+            let names: Vec<String> = repos
+                .iter()
+                .take(NAMED)
+                .map(|r| {
+                    let base = Path::new(r)
+                        .file_name()
+                        .map(|b| b.to_string_lossy().into_owned())
+                        .unwrap_or_default();
+                    base.strip_suffix(".git").map(String::from).unwrap_or(base)
+                })
+                .collect();
+            let more = if n > NAMED {
+                format!(" ほか {} 個", n - NAMED)
+            } else {
+                String::new()
+            };
+            Err(format!(
+                "このフォルダーの直下には、別々のリポジトリが {n} 個あります（{}{more}）。登録するリポジトリのフォルダーを選んでください。",
+                names.join("、")
+            ))
+        }
     }
 }
 
 /// The repositories that `folders` are in, each once, with how many worktrees each has.
 pub async fn folders_repos(folders: &[String]) -> Vec<FolderRepo> {
     let found = join_all(folders.iter().map(|f| repo_of(Path::new(f)))).await;
-    let repos: BTreeSet<String> = found.into_iter().flatten().collect();
+    let repos: BTreeSet<String> = found.into_iter().filter_map(Result::ok).collect();
     let counted = join_all(repos.into_iter().map(|p| async move {
         let w = list_worktrees(Path::new(&p)).await.ok()?;
         Some(FolderRepo {
@@ -112,6 +135,48 @@ impl RegisteredRepos {
                 .collect(),
             _ => Vec::new(),
         };
+    }
+
+    /// Registers the repository that the folder `dir` is in: its own folder, also when `dir` is in another of its
+    /// worktrees. Outside a repository, `dir` may be the folder that a repository and its worktrees are kept side by
+    /// side in. Returns the repository's folder.
+    pub async fn register(&mut self, dir: &Path) -> Result<String, String> {
+        if !tokio::fs::metadata(dir).await.is_ok_and(|m| m.is_dir()) {
+            return Err(format!("フォルダーがありません：{}", dir.display()));
+        }
+        let repo = repo_of(dir).await?;
+        if !self.paths.contains(&repo) {
+            self.paths.push(repo.clone());
+            self.save().await;
+        }
+        Ok(repo)
+    }
+
+    pub async fn unregister(&mut self, repo: &str) {
+        if !self.paths.iter().any(|p| p == repo) {
+            return;
+        }
+        self.paths.retain(|p| p != repo);
+        self.save().await;
+    }
+
+    /// Writes repos.json (0600, in a 0700 folder) as repos.ts does: the list, indented by two spaces. Callers hold the
+    /// daemon's lock of the list, so one write runs at a time.
+    async fn save(&self) {
+        use std::os::unix::fs::DirBuilderExt;
+        let text = format!(
+            "{}\n",
+            serde_json::to_string_pretty(&self.paths).unwrap_or_else(|_| "[]".into())
+        );
+        let write = || -> std::io::Result<()> {
+            if let Some(dir) = self.file.parent() {
+                std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
+            }
+            crate::terminal::write_private(&self.file, &text)
+        };
+        if let Err(e) = write() {
+            crate::log!("could not save {} {e}", self.file.display());
+        }
     }
 
     /// The registered repositories with their worktrees, as git lists them now.
@@ -177,5 +242,62 @@ mod tests {
             serde_json::to_value(&read[0]).unwrap()["worktrees"],
             serde_json::json!([])
         );
+    }
+
+    #[tokio::test]
+    async fn a_folder_registers_the_repository_it_is_in_once_and_the_list_is_saved_as_repos_ts_saves_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(dir.path()).unwrap();
+        let repo = root.join("app");
+        std::fs::create_dir_all(repo.join("src")).unwrap();
+        let git = |args: &[&str]| {
+            assert!(
+                std::process::Command::new("git")
+                    .args(args)
+                    .current_dir(&repo)
+                    .output()
+                    .unwrap()
+                    .status
+                    .success()
+            )
+        };
+        git(&["init", "-q"]);
+        git(&[
+            "-c",
+            "user.email=a@b",
+            "-c",
+            "user.name=a",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "x",
+        ]);
+        let file = root.join("state").join("repos.json");
+        let mut r = RegisteredRepos::new(file.clone());
+        let app = repo.to_string_lossy().into_owned();
+        assert_eq!(r.register(&repo.join("src")).await, Ok(app.clone()));
+        // The folder it is kept in, beside nothing else: that one repository.
+        assert_eq!(r.register(&root).await, Ok(app.clone()));
+        assert_eq!(
+            std::fs::read_to_string(&file).unwrap(),
+            format!("[\n  {}\n]\n", serde_json::json!(app))
+        );
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
+        assert!(
+            r.register(&root.join("state"))
+                .await
+                .unwrap_err()
+                .contains("リポジトリがありません")
+        );
+        assert!(
+            r.register(&root.join("gone"))
+                .await
+                .unwrap_err()
+                .contains("フォルダーがありません")
+        );
+        r.unregister(&app).await;
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "[]\n");
     }
 }
