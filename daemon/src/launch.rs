@@ -2059,9 +2059,9 @@ impl Daemon {
 
     /// What the screens of the sessions started from Gasho show now wins over the transcript: the line above the prompt
     /// box ("◐ medium · ultracode · /effort", shown for a while after a change), the "ultracode" in the rule above the
-    /// box, and, before the first message, the model in the welcome banner (readManagedScreens; the permission dialogs
-    /// come with #15). When the model names are unknown or old, one idle session's /model picker is opened and closed
-    /// again (Esc) to read them (models.rs).
+    /// box, and, before the first message, the model in the welcome banner (readManagedScreens), with the permission
+    /// dialogs it shows (#15). When the model names are unknown or old, one idle session's /model picker is opened and
+    /// closed again (Esc) to read them (models.rs).
     pub async fn read_managed_screens(self: &Arc<Self>) {
         let sessions: Vec<(String, String)> = {
             let flushing = self.l().flushing.lock().unwrap().clone();
