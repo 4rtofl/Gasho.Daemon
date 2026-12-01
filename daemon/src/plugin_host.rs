@@ -1,0 +1,794 @@
+// One process running one version of a plugin's daemon part (HostProcess of plugins.ts). The TypeScript gasho-daemon
+// forks its plugin-host, which imports daemon.js; this one runs daemon.js itself (`node daemon.js`), into which the
+// plugin SDK (1.32 on) builds what plugin-host does (4rtofl/Gasho#383). The two say ToHost and FromHost to each other,
+// one message per line of JSON, over a Unix socket the process has at fd 3. The process ends its plugin's `stop` when
+// the socket closes, so it also ends when gasho-daemon is gone.
+use std::collections::HashMap;
+use std::os::fd::AsRawFd;
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use gasho_protocol::{FromHost, Int, LocalWire, MachineWire, SessionWire, ToHost, ToHostCode};
+use serde_json::{Map, Value};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::sync::{mpsc, oneshot, watch};
+
+use crate::github::{ExecCode, GitHubAsk, GitHubProxy};
+use crate::log;
+use crate::util::js_len;
+
+/// How long a new process may take to load the plugin and run its `start`.
+const READY: Duration = Duration::from_secs(10);
+/// How long `stop` may take before SIGTERM, and SIGTERM before SIGKILL.
+pub const STOP: Duration = Duration::from_secs(5);
+/// How long an old version keeps answering the calls it took before it is stopped.
+const DRAIN: Duration = Duration::from_secs(130);
+/// The heap a daemon part's Node.js may use.
+const MAX_OLD_SPACE: &str = "--max-old-space-size=512";
+
+pub const NOT_RUNNING: &str = "このプラグインは、この working server では動いていません。";
+const NO_ANSWER: &str = "working server から応答がありません。";
+const STOPPED: &str = "プラグインの処理が途中で止まりました。";
+const READ_ONLY: &str =
+    "GitHub を変える操作（ctx.github.write）は、gasho-plugin.json の kind が write のメソッドの中でだけできます。";
+const NO_NODE: &str =
+    "Node.js（node）が見つかりません。gasho-daemon の PATH から node を起動できるようにしてください。";
+/// A daemon.js of an SDK before 1.32 only exports the plugin: run by itself, it ends without a word.
+pub const OLD_SDK: &str =
+    "このプラグインの daemon.js は古い SDK でビルドされています。SDK 1.32 以降でビルドし直してください。";
+
+/// How a call was answered. `user`: the message is for the person (a PluginError).
+#[derive(Clone, Debug, PartialEq)]
+pub enum Answer {
+    /// What the method returned: none for `undefined`.
+    Ok(Option<Value>),
+    Err {
+        error: String,
+        user: bool,
+    },
+}
+
+impl Answer {
+    fn user(error: &str) -> Self {
+        Answer::Err {
+            error: error.into(),
+            user: true,
+        }
+    }
+}
+
+/// What a process tells the runner.
+pub enum HostEvent {
+    /// An event of the daemon part for the plugin's web parts (ctx.emit).
+    Event { topic: String, data: Value, retain: bool },
+    /// The process ended, with its exit code (none: by a signal).
+    Exit(Option<i32>),
+}
+
+struct Pending {
+    answer: oneshot::Sender<Answer>,
+    write: bool,
+}
+
+#[derive(Default)]
+struct State {
+    calls: HashMap<i64, Pending>,
+    next_id: i64,
+    /// Whether the process said anything at all (an old daemon.js ends without a word).
+    heard: bool,
+    /// Set once it ended.
+    exit: Option<Option<i32>>,
+}
+
+pub struct HostProcess {
+    pub hash: String,
+    pid: Option<u32>,
+    out: mpsc::UnboundedSender<String>,
+    state: Mutex<State>,
+    ready: watch::Sender<Option<Result<(), String>>>,
+    exited: watch::Sender<bool>,
+}
+
+/// What a process starts with.
+pub struct Init {
+    pub machine: MachineWire,
+    pub settings: Map<String, Value>,
+    pub local: LocalWire,
+}
+
+/// `node` on the PATH gasho-daemon runs with (the service's).
+pub fn find_node() -> Option<PathBuf> {
+    let path = std::env::var_os("PATH")?;
+    std::env::split_paths(&path)
+        .map(|d| d.join("node"))
+        .find(|f| is_executable(f))
+}
+
+fn is_executable(f: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::metadata(f).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+}
+
+fn signal(pid: Option<u32>, sig: i32) {
+    if let Some(pid) = pid {
+        // SAFETY: kill(2) of our child; it only sends a signal.
+        unsafe { libc::kill(pid as i32, sig) };
+    }
+}
+
+/// Logs each line a process writes, with the plugin's name before it.
+fn log_lines<R: tokio::io::AsyncRead + Unpin + Send + 'static>(stream: Option<R>, prefix: String) {
+    let Some(stream) = stream else { return };
+    tokio::spawn(async move {
+        let mut lines = BufReader::new(stream);
+        let mut buf = Vec::new();
+        loop {
+            buf.clear();
+            match lines.read_until(b'\n', &mut buf).await {
+                Ok(0) | Err(_) => break,
+                // A line that has not ended when the stream does is not logged (as plugins.ts).
+                Ok(_) if buf.last() != Some(&b'\n') => break,
+                Ok(_) => {
+                    let line = String::from_utf8_lossy(&buf);
+                    let line = line.trim_end_matches('\n');
+                    if !line.trim().is_empty() {
+                        log!("{prefix}{line}");
+                    }
+                }
+            }
+        }
+    });
+}
+
+impl HostProcess {
+    /// Starts `node daemon.js` for plugin `id` and tells it `init`. Its events and its end go to `events`. Fails when
+    /// no process could be started (no Node.js).
+    pub fn start(
+        id: &str,
+        hash: &str,
+        code_file: &Path,
+        init: Init,
+        github: Arc<GitHubProxy>,
+        events: mpsc::UnboundedSender<HostEvent>,
+    ) -> Result<Arc<HostProcess>, String> {
+        let node = find_node().ok_or_else(|| NO_NODE.to_string())?;
+        let (parent, child_end) = std::os::unix::net::UnixStream::pair().map_err(|e| e.to_string())?;
+        let child_fd = child_end.as_raw_fd();
+        let mut cmd = tokio::process::Command::new(&node);
+        cmd.arg(MAX_OLD_SPACE)
+            .arg(code_file)
+            .env("GASHO_PLUGIN", id)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        // SAFETY: only dup2 and fcntl, which are async-signal-safe, run between fork and exec.
+        unsafe {
+            cmd.pre_exec(move || {
+                if child_fd == 3 {
+                    // Already there: only the close-on-exec flag goes.
+                    let flags = libc::fcntl(3, libc::F_GETFD);
+                    if flags < 0 || libc::fcntl(3, libc::F_SETFD, flags & !libc::FD_CLOEXEC) < 0 {
+                        return Err(std::io::Error::last_os_error());
+                    }
+                } else if libc::dup2(child_fd, 3) < 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        let mut child = cmd.spawn().map_err(|e| format!("{}: {e}", node.display()))?;
+        // The process has its own; ours would keep the socket open after it ended.
+        drop(child_end);
+        parent.set_nonblocking(true).map_err(|e| e.to_string())?;
+        let socket = tokio::net::UnixStream::from_std(parent).map_err(|e| e.to_string())?;
+        let (mut reader, mut writer) = socket.into_split();
+        let prefix = format!("plugin {id}: ");
+        log_lines(child.stdout.take(), prefix.clone());
+        log_lines(child.stderr.take(), prefix.clone());
+
+        let (out, mut out_rx) = mpsc::unbounded_channel::<String>();
+        let proc = Arc::new(HostProcess {
+            hash: hash.into(),
+            pid: child.id(),
+            out,
+            state: Mutex::new(State {
+                next_id: 1,
+                ..State::default()
+            }),
+            ready: watch::Sender::new(None),
+            exited: watch::Sender::new(false),
+        });
+
+        // Writes what is sent, in order.
+        tokio::spawn(async move {
+            while let Some(line) = out_rx.recv().await {
+                if writer.write_all(line.as_bytes()).await.is_err() {
+                    break;
+                }
+            }
+        });
+        // Reads its messages: one per line, ended by "\n" only.
+        {
+            let p = proc.clone();
+            let events = events.clone();
+            tokio::spawn(async move {
+                let mut head: Vec<u8> = Vec::new();
+                let mut chunk = vec![0u8; 64 * 1024];
+                loop {
+                    let n = match reader.read(&mut chunk).await {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => n,
+                    };
+                    let mut from = 0;
+                    while let Some(i) = chunk[from..n].iter().position(|b| *b == b'\n') {
+                        head.extend_from_slice(&chunk[from..from + i]);
+                        p.receive(&head, &github, &events);
+                        head.clear();
+                        from += i + 1;
+                    }
+                    head.extend_from_slice(&chunk[from..n]);
+                }
+            });
+        }
+        // Its end.
+        {
+            let p = proc.clone();
+            tokio::spawn(async move {
+                let code = child.wait().await.ok().and_then(|s| s.code());
+                let (calls, heard) = {
+                    let mut s = p.state.lock().unwrap();
+                    s.exit = Some(code);
+                    (std::mem::take(&mut s.calls), s.heard)
+                };
+                for (_, c) in calls {
+                    let _ = c.answer.send(Answer::user(STOPPED));
+                }
+                let why = if code == Some(0) && !heard {
+                    OLD_SDK.to_string()
+                } else {
+                    format!(
+                        "起動できませんでした（終了コード {}）。",
+                        code.map_or("null".into(), |c| c.to_string())
+                    )
+                };
+                p.settle(Err(why));
+                p.exited.send_replace(true);
+                let _ = events.send(HostEvent::Exit(code));
+            });
+        }
+        {
+            let p = proc.clone();
+            tokio::spawn(async move {
+                tokio::time::sleep(READY).await;
+                p.settle(Err(format!("{}秒たっても動き始めませんでした。", READY.as_secs())));
+            });
+        }
+        proc.send(&ToHost::Init {
+            plugin: id.into(),
+            machine: init.machine,
+            settings: init.settings,
+            local: init.local,
+        });
+        Ok(proc)
+    }
+
+    /// Whether it started, once that is known (the first of: ready, failed, ended, timed out).
+    fn settle(&self, r: Result<(), String>) {
+        self.ready.send_if_modified(|v| {
+            if v.is_some() {
+                return false;
+            }
+            *v = Some(r);
+            true
+        });
+    }
+
+    /// Waits until the plugin is loaded and its `start` has run; why not, when it failed.
+    pub async fn ready(&self) -> Result<(), String> {
+        let mut rx = self.ready.subscribe();
+        let r = rx.wait_for(Option::is_some).await;
+        match r {
+            Ok(v) => v.clone().unwrap_or(Ok(())),
+            Err(_) => Err(STOPPED.into()),
+        }
+    }
+
+    pub fn alive(&self) -> bool {
+        self.state.lock().unwrap().exit.is_none()
+    }
+
+    /// The calls it is answering.
+    pub fn busy(&self) -> usize {
+        self.state.lock().unwrap().calls.len()
+    }
+
+    fn send(&self, m: &ToHost) {
+        self.send_value(serde_json::to_value(m).unwrap_or(Value::Null));
+    }
+
+    fn send_value(&self, v: Value) {
+        if !self.alive() {
+            return;
+        }
+        let _ = self.out.send(format!("{v}\n"));
+    }
+
+    pub fn settings(&self, settings: Map<String, Value>) {
+        self.send(&ToHost::Settings { settings });
+    }
+
+    pub fn folders(&self, folders: Vec<String>) {
+        self.send(&ToHost::Folders { folders });
+    }
+
+    /// One line from the process.
+    fn receive(self: &Arc<Self>, line: &[u8], github: &Arc<GitHubProxy>, events: &mpsc::UnboundedSender<HostEvent>) {
+        self.state.lock().unwrap().heard = true;
+        let Ok(m) = serde_json::from_slice::<FromHost>(line) else {
+            return;
+        };
+        match m {
+            FromHost::Ready => self.settle(Ok(())),
+            FromHost::Failed { error } => self.settle(Err(error)),
+            FromHost::Result {
+                data,
+                error,
+                id,
+                ok,
+                user,
+            } => {
+                let Some(c) = self.state.lock().unwrap().calls.remove(&id.0) else {
+                    return;
+                };
+                let answer = if ok {
+                    // `null` stays apart from `undefined` (none).
+                    Answer::Ok(data)
+                } else {
+                    Answer::Err {
+                        error: error.unwrap_or_default(),
+                        user: user == Some(true),
+                    }
+                };
+                let _ = c.answer.send(answer);
+            }
+            FromHost::Github {
+                args,
+                call,
+                id,
+                max_age_seconds,
+                max_buffer,
+                repo,
+                timeout_ms,
+                write,
+            } => {
+                let ask = GitHubAsk {
+                    args,
+                    repo,
+                    max_age_seconds: max_age_seconds.map(|v| v.0),
+                    timeout_ms: timeout_ms.map(|v| v.0),
+                    max_buffer: max_buffer.map(|v| v.0),
+                };
+                let p = self.clone();
+                let github = github.clone();
+                tokio::spawn(async move {
+                    let r = p.gh(ask, call, write, &github).await;
+                    p.send(&with_id(r, id));
+                });
+            }
+            FromHost::Event { topic, data, retain } => {
+                if !topic.is_empty() && js_len(&topic) <= 100 {
+                    let _ = events.send(HostEvent::Event { topic, data, retain });
+                }
+            }
+            FromHost::Unrecognized => {}
+        }
+    }
+
+    /// Runs what the daemon part asked gh for; a write only in a call of a write method, so that the operations log
+    /// has it.
+    async fn gh(&self, ask: GitHubAsk, call: Option<Int>, write: bool, github: &GitHubProxy) -> ToHost {
+        let allowed = call.is_some_and(|c| self.state.lock().unwrap().calls.get(&c.0).is_some_and(|p| p.write));
+        if write && !allowed {
+            return github_result(Err((READ_ONLY.into(), None, None, String::new(), String::new(), true)));
+        }
+        let r = if write {
+            github.write(ask).await
+        } else {
+            github.read(ask).await
+        };
+        github_result(match r {
+            Ok(o) => Ok((o.stdout, o.stderr)),
+            Err(e) => Err((e.message, e.code, e.killed, e.stdout, e.stderr, false)),
+        })
+    }
+
+    /// Calls `method` (or the daemon part's onSessionStop, `hook`), answered within `timeout`; past it, the call is
+    /// aborted.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn call(
+        &self,
+        method: &str,
+        params: Option<Value>,
+        session: Option<SessionWire>,
+        settings: Map<String, Value>,
+        timeout: Duration,
+        write: bool,
+        hook: bool,
+    ) -> Answer {
+        let (tx, mut rx) = oneshot::channel();
+        let id = {
+            let mut s = self.state.lock().unwrap();
+            if s.exit.is_some() {
+                return Answer::user(NOT_RUNNING);
+            }
+            let id = s.next_id;
+            s.next_id += 1;
+            s.calls.insert(id, Pending { answer: tx, write });
+            id
+        };
+        let m = ToHost::Call {
+            hook: hook.then(|| "sessionStop".to_string()),
+            id: Int(id),
+            method: method.into(),
+            params: params.clone().unwrap_or(Value::Null),
+            session,
+            settings,
+        };
+        let mut v = serde_json::to_value(&m).unwrap_or(Value::Null);
+        // No params is `undefined` to the method, not `null`.
+        if params.is_none()
+            && let Some(o) = v.as_object_mut()
+        {
+            o.remove("params");
+        }
+        self.send_value(v);
+        match tokio::time::timeout(timeout, &mut rx).await {
+            Ok(Ok(a)) => a,
+            Ok(Err(_)) => Answer::user(STOPPED),
+            Err(_) => {
+                if self.state.lock().unwrap().calls.remove(&id).is_none() {
+                    return rx.try_recv().unwrap_or(Answer::user(STOPPED));
+                }
+                self.send(&ToHost::Abort { id: Int(id) });
+                Answer::user(NO_ANSWER)
+            }
+        }
+    }
+
+    async fn exited_within(&self, d: Duration) -> bool {
+        let mut rx = self.exited.subscribe();
+        tokio::time::timeout(d, rx.wait_for(|e| *e)).await.is_ok()
+    }
+
+    /// Ends the process: `stop` first, then SIGTERM, then SIGKILL.
+    pub async fn stop(&self) {
+        if !self.alive() {
+            return;
+        }
+        self.send(&ToHost::Stop);
+        if self.exited_within(STOP).await {
+            return;
+        }
+        signal(self.pid, libc::SIGTERM);
+        if self.exited_within(STOP).await {
+            return;
+        }
+        signal(self.pid, libc::SIGKILL);
+        self.exited_within(STOP).await;
+    }
+
+    /// Ends the process once the calls it took are answered (or after DRAIN).
+    pub async fn retire(&self) {
+        let until = Instant::now() + DRAIN;
+        while self.busy() > 0 && Instant::now() < until && self.alive() {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        self.stop().await;
+    }
+}
+
+type GhFailure = (String, Option<ExecCode>, Option<bool>, String, String, bool);
+
+/// gh's answer, as a github.result without its id.
+fn github_result(r: Result<(String, String), GhFailure>) -> ToHost {
+    match r {
+        Ok((stdout, stderr)) => ToHost::GithubResult {
+            code: None,
+            error: None,
+            id: Int(0),
+            killed: None,
+            ok: true,
+            stderr,
+            stdout,
+            user: None,
+        },
+        Err((error, code, killed, stdout, stderr, user)) => ToHost::GithubResult {
+            code: code.map(|c| match c {
+                ExecCode::Number(n) => ToHostCode::Variant0(Int(n)),
+                ExecCode::Name(s) => ToHostCode::Variant1(s),
+            }),
+            error: Some(error),
+            id: Int(0),
+            killed,
+            ok: false,
+            stderr,
+            stdout,
+            user: user.then_some(true),
+        },
+    }
+}
+
+fn with_id(mut m: ToHost, call: Int) -> ToHost {
+    if let ToHost::GithubResult { id, .. } = &mut m {
+        *id = call;
+    }
+    m
+}
+
+/// What the tests of the daemon parts share: the probe plugin built with the SDK (tests/fixtures/probe).
+#[cfg(test)]
+pub(crate) mod testing {
+    use std::path::{Path, PathBuf};
+
+    pub fn fixture(name: &str) -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/probe")
+            .join(name)
+    }
+
+    /// Whether Node.js is there to run the daemon parts; the tests that need it pass without it.
+    pub fn have_node() -> bool {
+        let there = super::find_node().is_some();
+        if !there {
+            eprintln!("no node on PATH: the daemon part is not run");
+        }
+        there
+    }
+
+    /// A gh that prints its arguments, and fails (4) when the first is "fail".
+    pub fn fake_gh(dir: &Path) -> String {
+        use std::os::unix::fs::PermissionsExt;
+        let gh = dir.join("gh");
+        std::fs::write(
+            &gh,
+            "#!/bin/sh\nif [ \"$1\" = fail ]; then echo bad >&2; exit 4; fi\nprintf '%s ' \"$@\"\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).unwrap();
+        gh.to_string_lossy().into_owned()
+    }
+
+    /// Waits until `f` is true, for at most 10 s.
+    pub async fn until(mut f: impl FnMut() -> bool) {
+        for _ in 0..200 {
+            if f() {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        panic!("did not happen within 10 s");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::testing::*;
+    use super::*;
+    use serde_json::json;
+
+    fn settings(v: Value) -> Map<String, Value> {
+        v.as_object().cloned().unwrap()
+    }
+
+    fn start(file: &str, dir: &Path, s: Value) -> (Arc<HostProcess>, mpsc::UnboundedReceiver<HostEvent>) {
+        let data = dir.join("data");
+        std::fs::create_dir_all(&data).unwrap();
+        let (tx, rx) = mpsc::unbounded_channel();
+        let init = Init {
+            machine: MachineWire {
+                id: "m".into(),
+                name: "host".into(),
+            },
+            settings: settings(s),
+            local: LocalWire {
+                folders: vec!["/f".into()],
+                data_dir: data.to_string_lossy().into_owned(),
+            },
+        };
+        let github = Arc::new(GitHubProxy::new(fake_gh(dir)));
+        let p = HostProcess::start("probe", "0123456789abcdef", &fixture(file), init, github, tx).unwrap();
+        (p, rx)
+    }
+
+    async fn call(p: &HostProcess, method: &str, params: Option<Value>, write: bool) -> Answer {
+        p.call(method, params, None, Map::new(), Duration::from_secs(10), write, false)
+            .await
+    }
+
+    fn ok(a: Answer) -> Value {
+        match a {
+            Answer::Ok(Some(v)) => v,
+            other => panic!("not a value: {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_daemon_js_of_sdk_1_32_answers_over_fd_3() {
+        if !have_node() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let (p, mut events) = start("daemon-sdk-1.32.0.mjs", dir.path(), json!({"a": 1}));
+        p.ready().await.unwrap();
+        // What `start` emitted, with what it was started with.
+        let Some(HostEvent::Event { topic, data, retain }) = events.recv().await else {
+            panic!("no event")
+        };
+        assert_eq!((topic.as_str(), retain), ("started", false));
+        assert_eq!(
+            data,
+            json!({"settings": {"a": 1}, "folders": ["/f"], "machine": {"id": "m", "name": "host"}})
+        );
+
+        // No params is undefined to the method; null stays null, and undefined comes back as none.
+        let v = ok(call(&p, "echo", None, false).await);
+        assert_eq!(
+            (v["params"].clone(), v["plugin"].clone()),
+            (json!("undefined"), json!("probe"))
+        );
+        assert_eq!(
+            ok(call(&p, "echo", Some(Value::Null), false).await)["params"],
+            Value::Null
+        );
+        assert_eq!(call(&p, "nothing", None, false).await, Answer::Ok(None));
+        assert_eq!(call(&p, "nul", None, false).await, Answer::Ok(Some(Value::Null)));
+        let session = SessionWire {
+            agent: None,
+            cwd: "/w".into(),
+            git_branch: None,
+            github: None,
+            managed: true,
+            name: None,
+            repos: Vec::new(),
+            session_id: "s1".into(),
+        };
+        let v = p
+            .call(
+                "echo",
+                None,
+                Some(session),
+                settings(json!({"b": 2})),
+                Duration::from_secs(10),
+                false,
+                false,
+            )
+            .await;
+        let v = ok(v);
+        assert_eq!(
+            (v["session"]["sessionId"].clone(), v["settings"].clone()),
+            (json!("s1"), json!({"b": 2}))
+        );
+        p.folders(vec!["/g".into()]);
+        assert_eq!(ok(call(&p, "echo", None, false).await)["folders"], json!(["/g"]));
+
+        assert_eq!(
+            call(&p, "fail", None, false).await,
+            Answer::Err {
+                error: "not like this".into(),
+                user: true
+            }
+        );
+        assert_eq!(
+            call(&p, "crash", None, false).await,
+            Answer::Err {
+                error: "boom".into(),
+                user: false
+            }
+        );
+        assert_eq!(
+            call(&p, "missing", None, false).await,
+            Answer::Err {
+                error: "probe に missing という処理はありません。".into(),
+                user: true
+            }
+        );
+
+        // Past its time, a call is aborted.
+        let a = p
+            .call("wait", None, None, Map::new(), Duration::from_millis(300), false, false)
+            .await;
+        assert_eq!(a, Answer::user(NO_ANSWER));
+        let aborted = dir.path().join("data/aborted");
+        until(|| aborted.exists()).await;
+        assert_eq!(p.busy(), 0);
+
+        // gh, run here.
+        let v = ok(call(&p, "gh", Some(json!({"args": ["pr", "list"]})), false).await);
+        assert_eq!(v, json!({"ok": {"stdout": "pr list ", "stderr": ""}}));
+        let v = ok(call(&p, "gh", Some(json!({"args": ["fail"]})), false).await);
+        assert_eq!((v["code"].clone(), v["killed"].clone()), (json!(4), json!(false)));
+        assert!(
+            v["error"].as_str().unwrap().ends_with(" fail (exit code 4)\nbad\n"),
+            "{v}"
+        );
+        assert_eq!(
+            ok(call(&p, "ghWrite", Some(json!({"args": ["pr", "merge"]})), true).await),
+            json!("pr merge ")
+        );
+        assert_eq!(ok(call(&p, "ghWriteInRead", None, false).await), json!(READ_ONLY));
+
+        // ctx.emit.
+        assert_eq!(
+            ok(call(
+                &p,
+                "emit",
+                Some(json!({"topic": "t", "data": {"n": 1}, "retain": true})),
+                false
+            )
+            .await),
+            json!(true)
+        );
+        let Some(HostEvent::Event { topic, data, retain }) = events.recv().await else {
+            panic!("no event")
+        };
+        assert_eq!((topic.as_str(), data, retain), ("t", json!({"n": 1}), true));
+
+        // `stop` runs, and the process ends.
+        let started = Instant::now();
+        p.stop().await;
+        assert!(!p.alive());
+        assert!(started.elapsed() < STOP);
+        assert!(dir.path().join("data/stopped").exists());
+        assert_eq!(call(&p, "echo", None, false).await, Answer::user(NOT_RUNNING));
+    }
+
+    #[tokio::test]
+    async fn a_daemon_js_of_an_older_sdk_is_a_failure_with_its_reason() {
+        if !have_node() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let (p, _events) = start("daemon-sdk-1.31.0.mjs", dir.path(), json!({}));
+        assert_eq!(p.ready().await, Err(OLD_SDK.to_string()));
+    }
+
+    #[tokio::test]
+    async fn a_start_that_fails_tells_why() {
+        if !have_node() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let (p, _events) = start("daemon-sdk-1.32.0.mjs", dir.path(), json!({"failStart": true}));
+        assert_eq!(p.ready().await, Err("start failed".to_string()));
+    }
+
+    #[tokio::test]
+    async fn the_end_of_the_process_is_told() {
+        if !have_node() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let (p, mut events) = start("daemon-sdk-1.32.0.mjs", dir.path(), json!({}));
+        p.ready().await.unwrap();
+        let waiting = {
+            let p = p.clone();
+            tokio::spawn(async move { call(&p, "wait", None, false).await })
+        };
+        assert_eq!(ok(call(&p, "exit", None, false).await), json!("exiting"));
+        loop {
+            match events.recv().await {
+                Some(HostEvent::Exit(code)) => {
+                    assert_eq!(code, Some(3));
+                    break;
+                }
+                Some(_) => continue,
+                None => panic!("no end"),
+            }
+        }
+        // The calls under way are answered.
+        assert_eq!(waiting.await.unwrap(), Answer::user(STOPPED));
+        assert!(!p.alive());
+    }
+}

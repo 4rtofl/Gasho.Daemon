@@ -157,6 +157,12 @@ pub struct DaemonConfig {
     pub state_dir: PathBuf,
     /// The daemon parts' own files, one folder per plugin: a Claude Code running there is no session.
     pub plugin_data_dir: PathBuf,
+    /// The code of the plugins' daemon parts, as the Gasho server handed it over.
+    pub plugin_cache_dir: PathBuf,
+    /// False when GASHO_PLUGINS=none: no plugin's daemon part runs on this working server.
+    pub run_plugins: bool,
+    /// The GitHub CLI the daemon parts' ctx.github runs: GASHO_GH_BIN, or `gh` on PATH.
+    pub gh_bin: String,
 }
 
 /// A port given in the environment, else 7741 (`Number(env.GASHO_HOOK_PORT ?? 7741)`).
@@ -210,6 +216,9 @@ pub fn load_config(creds: &Credentials) -> Result<DaemonConfig, String> {
         plugin_data_dir: xdg("XDG_DATA_HOME", &[".local", "share"])
             .join("gasho")
             .join("plugin-data"),
+        plugin_cache_dir: xdg("XDG_CACHE_HOME", &[".cache"]).join("gasho").join("daemon-plugins"),
+        run_plugins: std::env::var("GASHO_PLUGINS").as_deref() != Ok("none"),
+        gh_bin: env_or("GASHO_GH_BIN", "gh"),
     })
 }
 

@@ -1,13 +1,18 @@
 // gasho-daemon in Rust: what 4rtofl/Gasho's apps/daemon (TypeScript) does, moved part by part (4rtofl/Gasho.Daemon#11).
 // This version registers the working server, connects to the Gasho server, sends its sessions and passes on Claude
-// Code's hooks and status line reports (#2). It reads and writes the same files as the TypeScript one.
+// Code's hooks and status line reports (#2), and runs the plugins' daemon parts (#7). It reads and writes the same files
+// as the TypeScript one.
 mod config;
 mod daemon;
 mod env_file;
 mod git;
+mod github;
+mod hook_relay;
 mod hooks;
 mod hub_client;
 mod machine;
+mod plugin_host;
+mod plugins;
 mod repos;
 mod sessions;
 mod statusline;
@@ -34,7 +39,7 @@ The hooks carry {SECRET_ENV} (if set) as a header; the daemon checks it.",
 }
 
 /// This machine's name (`os.hostname()`).
-fn hostname() -> String {
+pub(crate) fn hostname() -> String {
     let mut buf = [0u8; 256];
     // SAFETY: gethostname writes at most `buf.len()` bytes into `buf`.
     if unsafe { libc::gethostname(buf.as_mut_ptr().cast(), buf.len()) } != 0 {
@@ -85,16 +90,8 @@ fn main() -> ExitCode {
                 .enable_all()
                 .build()
                 .map_err(|e| e.to_string())?;
-            let code = rt.block_on(async {
-                // Stopped by the service manager, kill or Ctrl+C.
-                let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
-                    .map_err(|e| e.to_string())?;
-                tokio::select! {
-                    code = Daemon::run(cfg) => Ok::<i32, String>(code),
-                    _ = term.recv() => Ok(0),
-                    _ = tokio::signal::ctrl_c() => Ok(0),
-                }
-            })?;
+            // Daemon::run ends on SIGTERM and Ctrl+C too, once the plugins' daemon parts have stopped.
+            let code = rt.block_on(Daemon::run(cfg));
             Ok(ExitCode::from(code as u8))
         })(),
         "version" | "--version" => {
