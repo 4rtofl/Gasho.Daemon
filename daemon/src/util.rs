@@ -92,7 +92,7 @@ pub fn input_summary(input: Option<&Value>, max: usize) -> String {
     .find_map(|k| o.get(*k).filter(|v| !v.is_null()));
     match pick {
         Some(Value::String(s)) => clip(s, max),
-        _ => clip(&i.to_string(), max),
+        _ => clip(&crate::js::stringify(i), max),
     }
 }
 

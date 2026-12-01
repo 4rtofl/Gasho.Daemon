@@ -1,16 +1,26 @@
 // gasho-daemon in Rust: what 4rtofl/Gasho's apps/daemon (TypeScript) does, moved part by part (4rtofl/Gasho.Daemon#11).
 // This version registers the working server, connects to the Gasho server, sends its sessions and passes on Claude
-// Code's hooks and status line reports (#2). It reads and writes the same files as the TypeScript one.
+// Code's hooks and status line reports (#2), and reads the sessions' conversations, tokens, files and git (#3). It
+// reads and writes the same files as the TypeScript one.
 mod config;
 mod daemon;
 mod env_file;
+mod files;
 mod git;
+mod git_graph;
 mod hooks;
 mod hub_client;
+mod js;
 mod machine;
+mod media;
+mod plan_usage;
 mod repos;
 mod sessions;
+mod skills;
 mod statusline;
+mod token_days;
+mod tokens;
+mod transcript;
 mod util;
 
 use std::process::ExitCode;
@@ -85,16 +95,8 @@ fn main() -> ExitCode {
                 .enable_all()
                 .build()
                 .map_err(|e| e.to_string())?;
-            let code = rt.block_on(async {
-                // Stopped by the service manager, kill or Ctrl+C.
-                let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
-                    .map_err(|e| e.to_string())?;
-                tokio::select! {
-                    code = Daemon::run(cfg) => Ok::<i32, String>(code),
-                    _ = term.recv() => Ok(0),
-                    _ = tokio::signal::ctrl_c() => Ok(0),
-                }
-            })?;
+            // It ends on its own when stopped by the service manager, kill or Ctrl+C (Daemon::run).
+            let code = rt.block_on(Daemon::run(cfg));
             Ok(ExitCode::from(code as u8))
         })(),
         "version" | "--version" => {
