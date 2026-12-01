@@ -5,6 +5,10 @@
 // and runs the plugins' daemon parts (#7). It reads and writes the same files as the TypeScript one.
 mod attach;
 mod claude_tmp;
+mod codex;
+mod codex_map;
+mod codex_rpc;
+mod codex_sessions;
 mod config;
 mod control;
 mod daemon;

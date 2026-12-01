@@ -1,0 +1,572 @@
+// What Codex's app-server says, in Gasho's terms (codex-map.ts): a thread's status, the items of its conversation, and
+// the approvals it asks for. The app-server's messages are read as JSON, field by field, as the TypeScript version
+// reads only the fields it uses.
+use gasho_protocol::{
+    AskedOption, AskedQuestion, Int, PermissionDecision, PermissionRequestInfo, QuestionAnswer, SessionStatus,
+    TranscriptBlock, TranscriptEntry, TranscriptEntryRole,
+};
+use serde_json::{Map, Value, json};
+
+use crate::js::{string_of, stringify};
+use crate::util::{clip, iso_time};
+
+/// As for Claude Code's transcripts (transcript.rs).
+const MAX_TEXT: usize = 40000;
+const MAX_TOOL: usize = 2000;
+const MAX_SUMMARY: usize = 300;
+
+/// idle, busy, or waiting for an answer. After a system error the thread takes the next input, as an idle one does.
+pub fn session_status_of(status: Option<&Value>) -> SessionStatus {
+    match status.and_then(|s| s.get("type")).and_then(Value::as_str) {
+        Some("idle" | "systemError") => SessionStatus::Idle,
+        Some("active") => {
+            let waits = status
+                .and_then(|s| s.get("activeFlags"))
+                .and_then(Value::as_array)
+                .is_some_and(|f| {
+                    f.iter()
+                        .any(|f| matches!(f.as_str(), Some("waitingOnApproval" | "waitingOnUserInput")))
+                });
+            if waits {
+                SessionStatus::Waiting
+            } else {
+                SessionStatus::Busy
+            }
+        }
+        _ => SessionStatus::Unknown,
+    }
+}
+
+/// What turn/start takes as the text of an input.
+pub fn text_input(text: &str) -> Value {
+    json!([{ "type": "text", "text": text, "text_elements": [] }])
+}
+
+/// `new Date(ms).toISOString()` of a number; none for anything else (and for a time Date cannot hold).
+fn ts_of(ms: Option<&Value>) -> Option<String> {
+    let ms = ms?.as_f64()?;
+    (ms.is_finite() && ms.abs() <= 8.64e15).then(|| iso_time(ms.trunc() as i64))
+}
+
+/// `${v}` of a field that may be missing.
+pub fn text_of(v: Option<&Value>) -> String {
+    v.map_or_else(|| "undefined".to_string(), string_of)
+}
+
+fn item_id(item: &Value) -> String {
+    text_of(item.get("id"))
+}
+
+fn entry(uuid: String, ts: Option<String>, role: TranscriptEntryRole, blocks: Vec<TranscriptBlock>) -> TranscriptEntry {
+    TranscriptEntry {
+        blocks,
+        compaction: None,
+        interrupted: None,
+        is_sidechain: None,
+        role,
+        ts,
+        uuid,
+    }
+}
+
+fn text_block(text: String) -> TranscriptBlock {
+    TranscriptBlock::Text { text }
+}
+
+fn tool_use(item: &Value, name: String, input: &Value) -> TranscriptEntry {
+    entry(
+        format!("{}:use", item_id(item)),
+        ts_of(item.get("startedAtMs")),
+        TranscriptEntryRole::Assistant,
+        vec![TranscriptBlock::ToolUse {
+            id: item.get("id").map(string_of),
+            input: clip(&stringify(input), MAX_TOOL),
+            name,
+            sent: None,
+            summary: None,
+        }],
+    )
+}
+
+fn tool_result(item: &Value, content: &str, is_error: bool) -> TranscriptEntry {
+    let ms = match item.get("completedAtMs") {
+        None | Some(Value::Null) => item.get("startedAtMs"),
+        at => at,
+    };
+    entry(
+        format!("{}:result", item_id(item)),
+        ts_of(ms),
+        TranscriptEntryRole::User,
+        vec![TranscriptBlock::ToolResult {
+            content: clip(content, MAX_TOOL),
+            is_error,
+            tool_use_id: item.get("id").map(string_of),
+        }],
+    )
+}
+
+/// `{ ...a, key: v }` for the fields that are there: JSON has no undefined, so a field that is missing stays out.
+fn put(o: &mut Map<String, Value>, key: &str, v: Option<&Value>) {
+    if let Some(v) = v {
+        o.insert(key.into(), v.clone());
+    }
+}
+
+fn changes_of(item: &Value) -> Vec<Value> {
+    item.get("changes")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default()
+}
+
+fn file_change_input(item: &Value) -> Map<String, Value> {
+    let changes = changes_of(item)
+        .iter()
+        .map(|c| {
+            let mut o = Map::new();
+            put(&mut o, "path", c.get("path"));
+            put(&mut o, "kind", c.get("kind").and_then(|k| k.get("type")));
+            put(&mut o, "diff", c.get("diff"));
+            Value::Object(o)
+        })
+        .collect();
+    let mut o = Map::new();
+    o.insert("changes".into(), Value::Array(changes));
+    o
+}
+
+/// The paths of the files a change changes, as `String(path)`.
+fn paths_of(item: &Value) -> Vec<String> {
+    changes_of(item).iter().map(|c| text_of(c.get("path"))).collect()
+}
+
+fn refused(status: Option<&Value>) -> bool {
+    matches!(status.and_then(Value::as_str), Some("failed" | "declined"))
+}
+
+/// The entries of an item. A command and a file change show as a call when they start, and their result when they
+/// end; the rest shows once it is complete. Reasoning is not shown.
+pub fn entries_of_item(item: &Value, started: bool) -> Vec<TranscriptEntry> {
+    let ts = ts_of(item.get("startedAtMs"));
+    let in_progress = started || item.get("status").and_then(Value::as_str) == Some("inProgress");
+    match item.get("type").and_then(Value::as_str) {
+        Some("commandExecution") => {
+            let mut input = Map::new();
+            put(&mut input, "command", item.get("command"));
+            let use_ = tool_use(item, "Bash".into(), &Value::Object(input));
+            if in_progress {
+                return vec![use_];
+            }
+            let exit = item.get("exitCode").and_then(Value::as_f64);
+            let failed = refused(item.get("status")) || exit.is_some_and(|c| c != 0.0);
+            let output = item.get("aggregatedOutput").and_then(Value::as_str).unwrap_or("");
+            vec![use_, tool_result(item, output, failed)]
+        }
+        Some("fileChange") => {
+            let use_ = tool_use(item, "apply_patch".into(), &Value::Object(file_change_input(item)));
+            if in_progress {
+                return vec![use_];
+            }
+            vec![
+                use_,
+                tool_result(item, &paths_of(item).join("\n"), refused(item.get("status"))),
+            ]
+        }
+        Some("userMessage") => {
+            if started {
+                return Vec::new();
+            }
+            let content = item
+                .get("content")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            let text = content
+                .iter()
+                .filter(|c| c.get("type").and_then(Value::as_str) == Some("text"))
+                .filter_map(|c| c.get("text").and_then(Value::as_str))
+                .collect::<Vec<_>>()
+                .join("\n");
+            if text.is_empty() {
+                return Vec::new();
+            }
+            vec![entry(
+                item_id(item),
+                ts,
+                TranscriptEntryRole::User,
+                vec![text_block(clip(&text, MAX_TEXT))],
+            )]
+        }
+        Some("agentMessage") => match item.get("text").and_then(Value::as_str) {
+            Some(text) if !started && !text.is_empty() => vec![entry(
+                item_id(item),
+                ts,
+                TranscriptEntryRole::Assistant,
+                vec![text_block(clip(text, MAX_TEXT))],
+            )],
+            _ => Vec::new(),
+        },
+        Some("reasoning") => Vec::new(),
+        _ => {
+            if started {
+                return Vec::new();
+            }
+            let input: Map<String, Value> = item
+                .as_object()
+                .into_iter()
+                .flatten()
+                .filter(|(k, _)| !matches!(k.as_str(), "type" | "id" | "startedAtMs" | "completedAtMs"))
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect();
+            let mut e = tool_use(item, text_of(item.get("type")), &Value::Object(input));
+            e.uuid = item_id(item);
+            vec![e]
+        }
+    }
+}
+
+/// What a turn's end adds to the conversation: the mark of an interrupted turn, the error of a failed one.
+pub fn entries_of_turn_end(turn: &Value) -> Vec<TranscriptEntry> {
+    let ts = turn
+        .get("completedAt")
+        .and_then(Value::as_f64)
+        .and_then(|s| ts_of(Some(&json!(s * 1000.0))));
+    let id = text_of(turn.get("id"));
+    match turn.get("status").and_then(Value::as_str) {
+        Some("interrupted") => vec![TranscriptEntry {
+            interrupted: Some(true),
+            ..entry(
+                format!("{id}:interrupted"),
+                ts,
+                TranscriptEntryRole::User,
+                vec![text_block("[Request interrupted by user]".into())],
+            )
+        }],
+        Some("failed") => match error_message(turn) {
+            Some(message) => vec![entry(
+                format!("{id}:error"),
+                ts,
+                TranscriptEntryRole::System,
+                vec![text_block(clip(message, MAX_TEXT))],
+            )],
+            None => Vec::new(),
+        },
+        _ => Vec::new(),
+    }
+}
+
+/// The message of a turn's error (`turn.error?.message`), when it says one.
+pub fn error_message(turn: &Value) -> Option<&str> {
+    turn.get("error")
+        .and_then(|e| e.get("message"))
+        .and_then(Value::as_str)
+        .filter(|m| !m.is_empty())
+}
+
+/// A whole conversation, from its turns and its items (each of them in order).
+pub fn transcript_of(turns: &[Value], items: &[(String, Value)]) -> Vec<TranscriptEntry> {
+    let mut entries = Vec::new();
+    for turn in turns {
+        let id = turn.get("id").and_then(Value::as_str);
+        for (turn_id, item) in items {
+            if Some(turn_id.as_str()) == id {
+                entries.extend(entries_of_item(item, false));
+            }
+        }
+        entries.extend(entries_of_turn_end(turn));
+    }
+    entries
+}
+
+/// The last thing the agent said in a turn.
+pub fn last_agent_text(items: Option<&Value>) -> Option<String> {
+    items?
+        .as_array()?
+        .iter()
+        .filter(|i| i.get("type").and_then(Value::as_str) == Some("agentMessage"))
+        .filter_map(|i| i.get("text").and_then(Value::as_str))
+        .rfind(|t| !t.is_empty())
+        .map(String::from)
+}
+
+pub fn event_summary(text: Option<&str>) -> Option<String> {
+    text.filter(|t| !t.is_empty()).map(|t| clip(t, MAX_SUMMARY))
+}
+
+/// An approval or a question Codex waits for an answer to.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CodexRequest {
+    /// The JSON-RPC id to answer.
+    pub id: Value,
+    pub method: String,
+    pub params: Map<String, Value>,
+    pub info: PermissionRequestInfo,
+}
+
+/// `JSON.stringify(v, null, 2)`.
+pub fn stringify_pretty(v: &Value) -> String {
+    fn write(v: &Value, depth: usize, out: &mut String) {
+        let pad = |d: usize| "  ".repeat(d);
+        match v {
+            Value::Array(a) if !a.is_empty() => {
+                out.push('[');
+                for (i, x) in a.iter().enumerate() {
+                    out.push_str(if i == 0 { "\n" } else { ",\n" });
+                    out.push_str(&pad(depth + 1));
+                    write(x, depth + 1, out);
+                }
+                out.push('\n');
+                out.push_str(&pad(depth));
+                out.push(']');
+            }
+            Value::Object(o) if !o.is_empty() => {
+                out.push('{');
+                for (i, (k, x)) in o.iter().enumerate() {
+                    out.push_str(if i == 0 { "\n" } else { ",\n" });
+                    out.push_str(&pad(depth + 1));
+                    out.push_str(&stringify(&Value::String(k.clone())));
+                    out.push_str(": ");
+                    write(x, depth + 1, out);
+                }
+                out.push('\n');
+                out.push_str(&pad(depth));
+                out.push('}');
+            }
+            v => out.push_str(&stringify(v)),
+        }
+    }
+    let mut out = String::new();
+    write(v, 0, &mut out);
+    out
+}
+
+fn asked(params: &Map<String, Value>) -> Vec<Value> {
+    params
+        .get("questions")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default()
+}
+
+fn str_field<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
+    v.get(key).and_then(Value::as_str).filter(|s| !s.is_empty())
+}
+
+fn options_of(q: &Value) -> Vec<Value> {
+    q.get("options").and_then(Value::as_array).cloned().unwrap_or_default()
+}
+
+/// The request as Gasho's cards show it; none for one they cannot answer. `item`: the item it is about, as it started
+/// (a file change's request does not say what it changes).
+pub fn request_of(
+    id: &Value,
+    method: &str,
+    params: &Map<String, Value>,
+    item: Option<&Value>,
+    now: i64,
+) -> Option<CodexRequest> {
+    let reason = params.get("reason").and_then(Value::as_str).filter(|r| !r.is_empty());
+    let with_reason = |mut o: Map<String, Value>| {
+        if let Some(r) = reason {
+            o.insert("reason".into(), json!(r));
+        }
+        Value::Object(o)
+    };
+    let info = |tool_name: &str, input: Value, summary: Option<String>| PermissionRequestInfo {
+        always: None,
+        answer_as_message: None,
+        at: Int(now),
+        id: format!("codex-{}", string_of(id)),
+        input: clip(&stringify_pretty(&input), MAX_TOOL),
+        plan: None,
+        questions: None,
+        summary,
+        tool_name: tool_name.into(),
+    };
+    let info = match method {
+        "item/commandExecution/requestApproval" => {
+            let command = params.get("command").and_then(Value::as_str).unwrap_or("");
+            let mut o = Map::new();
+            o.insert("command".into(), json!(command));
+            put(&mut o, "cwd", params.get("cwd"));
+            let always = params
+                .get("proposedExecpolicyAmendment")
+                .and_then(Value::as_array)
+                .filter(|a| !a.is_empty())
+                .map(|a| join(a, " "));
+            PermissionRequestInfo {
+                always,
+                ..info("Bash", with_reason(o), Some(clip(command, MAX_SUMMARY)))
+            }
+        }
+        "item/fileChange/requestApproval" => {
+            let summary = item.map(paths_of).unwrap_or_default().join(", ");
+            let input = item.map(file_change_input).unwrap_or_default();
+            info(
+                "apply_patch",
+                with_reason(input),
+                (!summary.is_empty()).then(|| clip(&summary, MAX_SUMMARY)),
+            )
+        }
+        "item/permissions/requestApproval" => {
+            let summary = params.get("reason").and_then(Value::as_str).unwrap_or("");
+            let mut o = Map::new();
+            put(&mut o, "permissions", params.get("permissions"));
+            put(&mut o, "cwd", params.get("cwd"));
+            info(
+                "Permissions",
+                with_reason(o),
+                (!summary.is_empty()).then(|| clip(summary, MAX_SUMMARY)),
+            )
+        }
+        "item/tool/requestUserInput" => {
+            let questions: Vec<AskedQuestion> = asked(params)
+                .iter()
+                .map(|q| AskedQuestion {
+                    header: str_field(q, "header").map(String::from),
+                    multi_select: None,
+                    options: options_of(q)
+                        .iter()
+                        .map(|o| AskedOption {
+                            description: str_field(o, "description").map(String::from),
+                            label: text_of(o.get("label")),
+                            preview: None,
+                        })
+                        .collect(),
+                    question: text_of(q.get("question")),
+                })
+                .collect();
+            // In the order JSON.stringify writes them: question, header, options (label, description).
+            let shown: Vec<Value> = questions
+                .iter()
+                .map(|q| {
+                    let mut o = Map::new();
+                    o.insert("question".into(), json!(q.question));
+                    if let Some(h) = &q.header {
+                        o.insert("header".into(), json!(h));
+                    }
+                    let options: Vec<Value> = q
+                        .options
+                        .iter()
+                        .map(|x| {
+                            let mut p = Map::new();
+                            p.insert("label".into(), json!(x.label));
+                            if let Some(d) = &x.description {
+                                p.insert("description".into(), json!(d));
+                            }
+                            Value::Object(p)
+                        })
+                        .collect();
+                    o.insert("options".into(), Value::Array(options));
+                    Value::Object(o)
+                })
+                .collect();
+            let summary = clip(questions.first().map_or("", |q| q.question.as_str()), MAX_SUMMARY);
+            PermissionRequestInfo {
+                questions: Some(questions),
+                ..info("AskUserQuestion", json!({ "questions": shown }), Some(summary))
+            }
+        }
+        _ => return None,
+    };
+    Some(CodexRequest {
+        id: id.clone(),
+        method: method.into(),
+        params: params.clone(),
+        info,
+    })
+}
+
+/// `a.join(sep)`.
+fn join(a: &[Value], sep: &str) -> String {
+    a.iter()
+        .map(|x| match x {
+            Value::Null => String::new(),
+            x => string_of(x),
+        })
+        .collect::<Vec<_>>()
+        .join(sep)
+}
+
+const NO_ALWAYS: &str = "この確認には「今後も許可」を使えません。";
+const CANNOT_ANSWER: &str = "この確認には答えられません。";
+
+/// What to answer a request with, for Gasho's answer; the error when that answer cannot be given to this request.
+pub fn reply_of(
+    r: &CodexRequest,
+    decision: PermissionDecision,
+    answers: Option<&[QuestionAnswer]>,
+) -> Result<Value, String> {
+    use PermissionDecision as D;
+    if decision == D::Unrecognized {
+        return Err(CANNOT_ANSWER.into());
+    }
+    match r.method.as_str() {
+        "item/commandExecution/requestApproval" => match decision {
+            D::Allow => Ok(json!({ "decision": "accept" })),
+            D::Deny => Ok(json!({ "decision": "decline" })),
+            _ => match r
+                .params
+                .get("proposedExecpolicyAmendment")
+                .filter(|a| a.as_array().is_some_and(|a| !a.is_empty()))
+            {
+                Some(amendment) => Ok(json!({
+                    "decision": { "acceptWithExecpolicyAmendment": { "execpolicy_amendment": amendment } }
+                })),
+                None => Err(NO_ALWAYS.into()),
+            },
+        },
+        "item/fileChange/requestApproval" => match decision {
+            D::Always => Err(NO_ALWAYS.into()),
+            D::Allow => Ok(json!({ "decision": "accept" })),
+            _ => Ok(json!({ "decision": "decline" })),
+        },
+        "item/permissions/requestApproval" => match decision {
+            D::Always => Err(NO_ALWAYS.into()),
+            D::Deny => Ok(json!({ "permissions": {}, "scope": "turn" })),
+            _ => {
+                let granted: Map<String, Value> = r
+                    .params
+                    .get("permissions")
+                    .and_then(Value::as_object)
+                    .into_iter()
+                    .flatten()
+                    .filter(|(_, v)| !v.is_null())
+                    .map(|(k, v)| (k.clone(), v.clone()))
+                    .collect();
+                Ok(json!({ "permissions": granted, "scope": "turn" }))
+            }
+        },
+        "item/tool/requestUserInput" => {
+            if decision == D::Deny {
+                return Ok(json!({ "answers": {} }));
+            }
+            let mut replies = Map::new();
+            for (i, q) in asked(&r.params).iter().enumerate() {
+                let a = answers.and_then(|a| a.get(i));
+                let options = options_of(q);
+                let mut chosen: Vec<Value> = a
+                    .map(|a| a.picked.as_slice())
+                    .unwrap_or_default()
+                    .iter()
+                    .filter_map(|k| usize::try_from(k.0).ok().and_then(|k| options.get(k)))
+                    .filter(|o| !o.is_null())
+                    .map(|o| o.get("label").cloned().unwrap_or(Value::Null))
+                    .collect();
+                if let Some(text) = a
+                    .and_then(|a| a.text.as_deref())
+                    .map(crate::js::trim)
+                    .filter(|t| !t.is_empty())
+                {
+                    chosen.push(json!(text));
+                }
+                replies.insert(text_of(q.get("id")), json!({ "answers": chosen }));
+            }
+            Ok(json!({ "answers": replies }))
+        }
+        _ => Err(CANNOT_ANSWER.into()),
+    }
+}
+
+#[cfg(test)]
+mod tests;

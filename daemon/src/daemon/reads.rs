@@ -180,14 +180,16 @@ impl Daemon {
         None
     }
 
-    /// The folder of a session this daemon knows (Codex's sessions come with #6).
+    /// The folder of a session this daemon knows, of either agent.
     fn folder_of(&self, session_id: &str) -> Option<PathBuf> {
-        self.state
+        let tracked = self
+            .state
             .lock()
             .unwrap()
             .tracked
             .get(session_id)
-            .map(|i| PathBuf::from(&i.cwd))
+            .map(|i| PathBuf::from(&i.cwd));
+        tracked.or_else(|| self.codex.cwd_of(session_id).map(PathBuf::from))
     }
 
     async fn github_of(&self, cwd: &Path) -> Option<GitHubRepo> {
@@ -268,7 +270,7 @@ impl Daemon {
 
     /// The skills and commands a session's Claude Code takes after "/".
     async fn skills(&self, session_id: &str) -> CommandResult {
-        // Codex's sessions have none (#6).
+        // Codex's sessions have none (answered in codex.rs).
         let Some((cwd, worktree)) = self
             .state
             .lock()
