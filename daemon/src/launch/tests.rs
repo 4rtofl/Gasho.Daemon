@@ -1597,3 +1597,106 @@ fn the_daemon_ends_the_sessions_in_the_worktree_those_outside_gasho_first_then_r
         }
     });
 }
+
+// ---- what #3 reads, for the sessions Gasho starts ----
+
+#[test]
+fn the_screen_of_a_session_started_from_gasho_gives_its_model_and_effort_until_the_transcript_has_them_and_its_skills_include_the_plugins()
+ {
+    rt().block_on(async {
+        let f = fixture();
+        let plugin = f.dir.join("claude-plugin");
+        let skill = plugin.join("skills").join("launch-gasho-session");
+        std::fs::create_dir_all(&skill).unwrap();
+        std::fs::write(
+            skill.join("SKILL.md"),
+            "---\nname: launch-gasho-session\ndescription: Starts a session in a worktree.\n---\n",
+        )
+        .unwrap();
+        let fake = Arc::new(FakeStart::new(&f));
+        let mut launched = Launched::new(
+            fake.clone(),
+            f.dir.join("managed.json"),
+            HOST.into(),
+            Some(plugin.clone()),
+        );
+        launched.enter_wait = Duration::from_millis(400);
+        let (hub, mut sent) = crate::hub_client::connected();
+        let d = Daemon::new(f.config(), launched, hub);
+        d.state.lock().unwrap().can_launch = true;
+        d.start_refreshing();
+        let r = d
+            .launch(&folder_of(&f), Some("shown"), true, None, false, None, None, None)
+            .await;
+        assert!(r.ok);
+        assert_eq!(
+            fake.started.lock().unwrap()[0]
+                .args
+                .iter()
+                .filter(|a| *a == "--plugin-dir")
+                .count(),
+            1
+        );
+        // The banner says "Opus 5.5 · Claude Ultra" and the line above the prompt box "◐ medium · /effort".
+        d.refresh_wait().await;
+        let info = d.state.lock().unwrap().tracked.get(SID).cloned().unwrap();
+        assert_eq!(info.model.as_deref(), Some("Opus 5.5"));
+        assert_eq!(info.effort, Some(EffortLevel::Medium));
+        assert_eq!(info.ultracode, Some(false));
+        let _ = sessions_sent(&mut sent);
+        d.on_hub_message(HubToDaemon::SessionSkills {
+            request_id: "r".into(),
+            session_id: SID.into(),
+        });
+        let mut skills = None;
+        for _ in 0..100 {
+            sleep(Duration::from_millis(20)).await;
+            while let Ok(m) = sent.try_recv() {
+                let v: Value = serde_json::from_str(&m).unwrap();
+                if v["type"] == "command.result" && v["requestId"] == "r" {
+                    skills = Some(v["result"]["skills"].clone());
+                }
+            }
+            if skills.is_some() {
+                break;
+            }
+        }
+        let skills = skills.unwrap();
+        assert!(
+            skills
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|s| s["name"].as_str().unwrap().ends_with("launch-gasho-session")),
+            "{skills}"
+        );
+    });
+}
+
+#[test]
+fn the_forks_kept_in_managed_json_are_remembered_for_the_tokens_also_one_that_has_ended() {
+    rt().block_on(async {
+        let f = fixture();
+        std::fs::write(
+            f.dir.join("managed.json"),
+            json!([
+                { "sessionId": "fork-now", "previousIds": ["fork-first"], "pid": 999_999_999, "cwd": "/x", "name": "x", "launchedAt": 1, "forkOf": "s0", "forkedAt": 1_795_000_000_000_i64, "terminal": "t" },
+                { "sessionId": "plain", "pid": 999_999_999, "cwd": "/x", "name": "y", "launchedAt": 1, "terminal": "u" },
+            ])
+            .to_string(),
+        )
+        .unwrap();
+        let (d, _) = f.daemon(Arc::new(FakeStart::new(&f)));
+        d.load_managed().await;
+        // Its Claude Code has ended: it is no longer kept, and its fork stays known under the id it was forked under.
+        assert!(!d.managed().has("fork-now"));
+        d.count_removed("fork-now").await;
+        let forks: Value = serde_json::from_str(&std::fs::read_to_string(f.dir.join("token-forks.json")).unwrap()).unwrap();
+        assert_eq!(forks, json!({ "fork-first": 1_795_000_000_000_i64 }));
+        // A session kept is counted, with when it was forked.
+        let mut m = ManagedSession::new("counted", "t", own_pid(), "/x", "z");
+        m.rest.insert("forkedAt".into(), json!(5));
+        d.managed().add(m);
+        assert_eq!(d.counted_sessions(), [("counted".to_string(), Some(5))]);
+    });
+}

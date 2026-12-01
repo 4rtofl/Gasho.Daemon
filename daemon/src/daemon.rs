@@ -523,6 +523,7 @@ impl Daemon {
                 self.launched.following_new_ids.store(false, Ordering::SeqCst);
                 self.after_refresh(&rows, &seen.iter().cloned().collect()).await;
                 self.forget_conversations().await;
+                self.read_managed_screens().await;
                 self.count_tokens().await;
                 self.emit_sessions();
                 self.refreshed();
@@ -818,7 +819,7 @@ impl Daemon {
         self.hub.send(m);
     }
 
-    fn on_hub_message(self: &Arc<Self>, m: HubToDaemon) {
+    pub(crate) fn on_hub_message(self: &Arc<Self>, m: HubToDaemon) {
         use HubToDaemon as H;
         // What the screen reads of a session (reads.rs), and the sessions Gasho starts (launch.rs).
         let Some(m) = self.on_read_message(m) else { return };

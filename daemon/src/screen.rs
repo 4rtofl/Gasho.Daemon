@@ -4,7 +4,10 @@
 // background tasks are read further in #15.
 use std::sync::LazyLock;
 
+use gasho_protocol::EffortLevel;
 use regex::Regex;
+
+use crate::util::js_len;
 
 fn re(s: &str) -> Regex {
     Regex::new(s).expect("a valid pattern")
@@ -364,6 +367,50 @@ pub fn notice_key(screen: &str) -> Option<&'static str> {
     } else {
         None
     }
+}
+
+/// The model in Claude Code's welcome banner, drawn when it starts and before the first message is recorded:
+/// " ▐▛███▛█   Claude Code v2.1.322" / "▝▜██████▀  Sonnet 5.5 · Claude Ultra". In a narrow terminal the plan has a line
+/// of its own, and the logo starts below the title: "           Claude Code v2.1.332" / " ▐▛███▛█   Sonnet 5.5 with high
+/// effort" / "▝▜██████▀  Claude Pro". None when the banner is not on the screen.
+pub fn banner_model(screen: &str) -> Option<String> {
+    let lines: Vec<&str> = screen.split('\n').collect();
+    let at = lines.iter().position(|l| regex!(r"Claude Code v\d").is_match(l))?;
+    // The logo is drawn with block elements (U+2580–U+259F).
+    let next = lines.get(at + 1).copied().unwrap_or("");
+    let rest = regex!(r"^[\s\x{2580}-\x{259f}]+").replace(next, "");
+    let rest = rest.trim_end();
+    // Without the logo on the title's line, the line below it is the model alone; otherwise the model ends at "·".
+    let model = if regex!(r"^\s*Claude Code v").is_match(lines[at]) {
+        Some(rest.to_string())
+    } else {
+        regex!(r"^(.+?)\s+·\s").captures(rest).map(|m| m[1].to_string())
+    }?;
+    // Started with --effort, Claude Code adds the effort level ("Haiku 5.5 with low effort"), which a narrow terminal
+    // can cut: "Opus 4.6 (1M context) with high ef…".
+    let name = regex!(r"(?i)\s+with\s+(?:\S+\s+effort|.*…)$").replace(&model, "");
+    let name = name.trim();
+    (!name.is_empty() && js_len(name) <= 40 && name.chars().any(|c| c.is_ascii_digit())).then(|| name.to_string())
+}
+
+/// Whether the prompt box says ultracode is on: Claude Code writes "ultracode" into the rule above the box while it is
+/// on. None when the screen shows no prompt box.
+pub fn prompt_rule_ultracode(screen: &str) -> Option<bool> {
+    let lines = screen_lines(screen);
+    let (top, _) = prompt_box(&lines)?;
+    Some(regex!(r"(?i)\bultracode\b").is_match(lines[top]))
+}
+
+/// The effort level and ultracode as Claude Code shows them, for a while after a change, on the line right above the
+/// prompt box ("◐ medium · ultracode · /effort"). Only that line counts: the terminal can still show such lines from
+/// earlier frames higher up. None when the line is not there.
+pub fn status_line(screen: &str) -> Option<(EffortLevel, bool)> {
+    let lines = screen_lines(screen);
+    let (top, _) = prompt_box(&lines)?;
+    let line = lines.get(top.checked_sub(1)?)?;
+    let m = regex!(r"(?i)\b(low|medium|high|xhigh|max)\b(\s*·\s*ultracode)?\s*·\s*/effort\s*$").captures(line)?;
+    let effort = serde_json::from_value(serde_json::Value::String(m[1].to_lowercase())).ok()?;
+    Some((effort, m.get(2).is_some()))
 }
 
 /// The lines of Claude Code's prompt box. None when the screen does not show the prompt box.

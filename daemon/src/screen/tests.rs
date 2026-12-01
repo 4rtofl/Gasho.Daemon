@@ -1,5 +1,6 @@
 // The screens of managed.test.ts and launch.test.ts (4rtofl/Gasho 91a86d8), for what this version reads of them.
 use super::*;
+use gasho_protocol::EffortLevel;
 
 const RULE: &str = "──────────────────────────────────────────────────";
 
@@ -721,4 +722,145 @@ fn the_list_of_background_tasks_is_open_only_at_the_bottom_of_the_screen() {
     assert!(!tasks_dialog_open(&screen_with(&["❯ "])));
     // The hint quoted without the panel above it.
     assert!(!tasks_dialog_open("  Background\n  Esc to close"));
+}
+
+#[test]
+fn status_line_reads_the_effort_level_and_ultracode_shown_above_the_prompt_box() {
+    let screen = |status: &str| {
+        [
+            "● はい".to_string(),
+            format!("                  {status}"),
+            RULE.into(),
+            "❯ ".into(),
+            RULE.into(),
+        ]
+        .join("\n")
+    };
+    assert_eq!(
+        status_line(&screen("◐ medium · ultracode · /effort")),
+        Some((EffortLevel::Medium, true))
+    );
+    assert_eq!(
+        status_line(&screen("● high · /effort")),
+        Some((EffortLevel::High, false))
+    );
+    assert_eq!(status_line(&screen("◈ max · /effort")), Some((EffortLevel::Max, false)));
+    assert_eq!(status_line("no status here"), None);
+    // A status line left from an earlier frame higher up does not count.
+    assert_eq!(
+        status_line(&["   ◐ medium · ultracode · /effort", "● はい", RULE, "❯ ", RULE].join("\n")),
+        None
+    );
+    // The picker's own effort line ("Ultracode on (/effort)") is not the status line.
+    assert_eq!(
+        status_line("   ◐ Medium effort (default) ←/→ to adjust ·\n   Ultracode on (/effort)"),
+        None
+    );
+}
+
+#[test]
+fn prompt_rule_ultracode_reads_the_ultracode_mark_in_the_rule_above_the_prompt_box() {
+    assert_eq!(
+        prompt_rule_ultracode(
+            &[
+                "● はい".to_string(),
+                format!("{} ultracode ─", "─".repeat(38)),
+                "❯ ".into(),
+                RULE.into()
+            ]
+            .join("\n")
+        ),
+        Some(true)
+    );
+    assert_eq!(prompt_rule_ultracode(&screen_with(&["❯ "])), Some(false));
+    assert_eq!(prompt_rule_ultracode("no prompt box"), None);
+    // As the ANSI dump of v2.1.322 has it.
+    assert_eq!(prompt_rule_ultracode(&read_screen(&ansi_bottom()).plain), Some(true));
+}
+
+#[test]
+fn the_model_in_claude_codes_welcome_banner_is_read_before_the_transcript_has_one() {
+    let banner = |second: &str| {
+        [
+            "",
+            " ▐▛███▛█   Claude Code v2.1.322",
+            second,
+            " ▝▝   ▝▝   ~/repos/Bobert",
+            "",
+            "  /remote-control is active · Continue here, on",
+        ]
+        .join("\n")
+    };
+    assert_eq!(
+        banner_model(&banner("▝▜██████▀  Sonnet 5.5 · Claude Ultra")).as_deref(),
+        Some("Sonnet 5.5")
+    );
+    assert_eq!(
+        banner_model(&banner("▝▜██████▀  Opus 4.6 (1M context) · API Usage Billing")).as_deref(),
+        Some("Opus 4.6 (1M context)")
+    );
+    // Started with --effort, Claude Code 2.1.328 adds the effort level to the name.
+    assert_eq!(
+        banner_model(&banner("▝▜██████▀  Haiku 5.5 with low effort · Claude Ultra")).as_deref(),
+        Some("Haiku 5.5")
+    );
+    assert_eq!(
+        banner_model(&banner(
+            "▝▜██████▀  Opus 4.6 (1M context) with xhigh effort · API Usage Billing"
+        ))
+        .as_deref(),
+        Some("Opus 4.6 (1M context)")
+    );
+    // Not the banner's model line, or no banner at all.
+    assert_eq!(banner_model(&banner("▝▜██████▀  ~/repos/Bobert")), None);
+    assert_eq!(banner_model(&screen_with(&["❯ "])), None);
+}
+
+#[test]
+fn the_model_is_read_from_the_banner_that_a_50_column_terminal_splits_from_the_plan() {
+    // As Claude Code 2.1.332 draws it: the logo starts on the model's line, and a long line is cut with "…".
+    let banner = |model: &str| {
+        [
+            "".to_string(),
+            "           Claude Code v2.1.332".into(),
+            format!(" ▐▛███▛█   {model}"),
+            "▝▜██████▀  Claude Pro".into(),
+            " ▝▝   ▝▝   ~/…/363-banner-model".into(),
+            "".into(),
+        ]
+        .join("\n")
+    };
+    assert_eq!(
+        banner_model(&banner("Sonnet 5.5 with high effort")).as_deref(),
+        Some("Sonnet 5.5")
+    );
+    assert_eq!(
+        banner_model(&banner("Sonnet 4.5 (1M context)")).as_deref(),
+        Some("Sonnet 4.5 (1M context)")
+    );
+    assert_eq!(
+        banner_model(&banner("Opus 4.6 (1M context) with high ef…")).as_deref(),
+        Some("Opus 4.6 (1M context)")
+    );
+    assert_eq!(
+        banner_model(&banner("Sonnet 4.6 (1M context) with max e…")).as_deref(),
+        Some("Sonnet 4.6 (1M context)")
+    );
+    assert_eq!(
+        banner_model(&banner("Opus 4.5 (1M context) with medium …")).as_deref(),
+        Some("Opus 4.5 (1M context)")
+    );
+    // A working folder with a number in its path is not a model, nor is one on the line below the one-line banner's logo.
+    assert_eq!(banner_model(&banner("")), None);
+    assert_eq!(
+        banner_model(
+            &[
+                " ▐▛███▛█   Claude Code v2.1.332",
+                "▝▜██████▀  ~/repos/app-2",
+                " ▝▝   ▝▝"
+            ]
+            .join("\n")
+        ),
+        None
+    );
 }

@@ -31,9 +31,10 @@ use crate::managed::{
     rename_command, safe_file_name, session_name, shell_input_problem, signal, terminal_name,
 };
 use crate::screen::{
-    Screen, at_bottom, bottom_lines, chrome_onboarding_open, clear_prompt_keys, dialog_open, mcp_question_open,
-    model_picker_options, notice_key, prompt_box_lines, prompt_holds, resume_question_open, switch_question,
-    tasks_dialog_open, trust_prompt_re, trust_question, typed_in_box,
+    Screen, at_bottom, banner_model, bottom_lines, chrome_onboarding_open, clear_prompt_keys, dialog_open,
+    mcp_question_open, model_picker_options, notice_key, prompt_box_lines, prompt_holds, prompt_rule_ultracode,
+    resume_question_open, status_line, switch_question, tasks_dialog_open, trust_prompt_re, trust_question,
+    typed_in_box,
 };
 use crate::session_args::{
     SessionCommands, agent_worktree_args, guard_hooks, session_commands, status_line_launch, user_status_line,
@@ -107,7 +108,8 @@ pub struct Launched {
     session_commands: OnceCell<SessionCommands>,
     /// The terminal host, whose relay and hook the sessions run.
     native_host: PathBuf,
-    plugin_dir: Option<PathBuf>,
+    /// The plugin the sessions are started with (its skills, which session.skills lists too).
+    pub plugin_dir: Option<PathBuf>,
     /// How long the prompt box may take to let go of a text after Enter.
     pub enter_wait: Duration,
     /// How long a Claude Code started outside Gasho may take to end after SIGTERM (see end).
@@ -273,6 +275,12 @@ impl Daemon {
         let mut listed: Option<Option<Vec<AgentRow>>> = None;
         let mut in_zellij: Option<HashSet<String>> = None;
         for mut m in saved {
+            // Also for a fork that ended meanwhile: it can be opened again. Under /clear, the id it was forked under is
+            // its first.
+            if let Some(at) = m.rest.get("forkedAt").and_then(Int::from_json) {
+                let id = m.previous_ids.as_ref().and_then(|p| p.first()).unwrap_or(&m.session_id);
+                self.remember_fork(id, at.0);
+            }
             let pid = m.pid.0;
             let keep = if m.hibernated.is_some() {
                 // Nothing of it runs: it stays until it is used.
@@ -1696,6 +1704,7 @@ impl Daemon {
         for dir in self.attachments_of_session(&m) {
             let _ = std::fs::remove_dir_all(dir);
         }
+        self.count_removed(session_id).await;
         log!(
             "removed session {} ({session_id}); closed its terminal {}",
             m.name,
@@ -1869,6 +1878,40 @@ impl Daemon {
         if !self.l().sessions_read.swap(true, Ordering::SeqCst) {
             let d = self.clone();
             tokio::spawn(async move { d.sweep_claude_tmp().await });
+        }
+    }
+
+    /// What the screens of the sessions started from Gasho show now wins over the transcript: the line above the prompt
+    /// box ("◐ medium · ultracode · /effort", shown for a while after a change), the "ultracode" in the rule above the
+    /// box, and, before the first message, the model in the welcome banner (readManagedScreens; the permission dialogs
+    /// and the model names come with #15 and #5).
+    pub async fn read_managed_screens(&self) {
+        let sessions: Vec<(String, String)> = {
+            let flushing = self.l().flushing.lock().unwrap().clone();
+            self.managed()
+                .all()
+                .filter(|m| m.hibernated.is_none() && !flushing.contains(&m.terminal))
+                .map(|m| (m.session_id.clone(), m.terminal.clone()))
+                .collect()
+        };
+        for (id, terminal) in sessions {
+            if !self.state.lock().unwrap().tracked.contains_key(&id) {
+                continue;
+            }
+            let screen = self
+                .l()
+                .terminals
+                .screen(&terminal)
+                .await
+                .map(|s| s.plain)
+                .unwrap_or_default();
+            self.screen_shows(
+                &id,
+                status_line(&screen),
+                prompt_rule_ultracode(&screen),
+                banner_model(&screen),
+            )
+            .await;
         }
     }
 

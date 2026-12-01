@@ -88,7 +88,6 @@ impl TokenDays {
     }
 
     /// The session is a fork made at `at`: replies in its transcript from before then are not its own.
-    #[allow(dead_code)] // Called by the forks and the sessions started from Gasho (#4, #5).
     pub fn remember_fork(&mut self, session_id: &str, at: i64) {
         if self.forks.get(session_id) == Some(&at) {
             return;
