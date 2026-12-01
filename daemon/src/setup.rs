@@ -1,0 +1,801 @@
+// Setting up gasho-daemon on a working server (setup.ts, node-path.ts): `doctor` checks what is in place, and
+// `service print` writes the file that keeps the daemon running (a systemd user service on Linux, a launchd agent on
+// macOS) with this machine's paths. The service's file is the one the TypeScript gasho-daemon writes (4rtofl/Gasho#386):
+// /bin/sh starts `current`'s binary for this machine if it has one, else Node.js on its lib/cli.js, so that a version
+// that goes back by switching `current` starts as it is, whichever of the two it is.
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use crate::install::{Layout, SERVICE_SCRIPT, cli_in, package_in};
+use crate::util::{Run, home_dir};
+
+/// One line of `doctor`: ✓ in place, ! missing but only a feature is lost, ✗ the daemon cannot work.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Level {
+    Ok,
+    Warn,
+    Fail,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Check {
+    pub level: Level,
+    pub name: String,
+    pub detail: String,
+    /// What to do about it.
+    pub hint: Option<String>,
+}
+
+fn check(level: Level, name: &str, detail: impl Into<String>, hint: Option<String>) -> Check {
+    Check {
+        level,
+        name: name.into(),
+        detail: detail.into(),
+        hint,
+    }
+}
+
+/// "v24.1.0", "git version 2.43.0", "2.1.323 (Claude Code)" → [24, 1, 0] …
+pub fn version_of(text: &str) -> Option<[u64; 3]> {
+    let re = regex::Regex::new(r"(\d+)\.(\d+)(?:\.(\d+))?").expect("a pattern");
+    let m = re.captures(text)?;
+    let n = |i: usize| m.get(i).map_or(Some(0), |g| g.as_str().parse().ok());
+    Some([n(1)?, n(2)?, n(3)?])
+}
+
+pub fn at_least(found: &[u64], min: &[u64]) -> bool {
+    for (i, &b) in min.iter().enumerate() {
+        let a = found.get(i).copied().unwrap_or(0);
+        if a != b {
+            return a > b;
+        }
+    }
+    true
+}
+
+/// Runs a command to see what is installed: None when it is not installed; its output (stdout and stderr, trimmed)
+/// when it ran, also when it failed (gh auth status fails when logged out), "error" when that is empty.
+async fn probe(cmd: &str, args: &[&str]) -> Option<String> {
+    let o = Run {
+        timeout: Duration::from_secs(10),
+        ..Run::default()
+    };
+    match crate::util::run_both(cmd, args, &o).await {
+        Ok((out, err)) => Some(crate::js::trim(&format!("{out}{err}")).to_string()),
+        Err(e) if e.not_found => None,
+        Err(e) => {
+            let said = crate::js::trim(&format!("{}{}", e.stdout, e.stderr)).to_string();
+            Some(if said.is_empty() { "error".into() } else { said })
+        }
+    }
+}
+
+/// Whether something listens on 127.0.0.1:`port` (the daemon's hook server, so the daemon is running).
+async fn listening(port: u16) -> bool {
+    matches!(
+        tokio::time::timeout(
+            Duration::from_secs(2),
+            tokio::net::TcpStream::connect(("127.0.0.1", port))
+        )
+        .await,
+        Ok(Ok(_))
+    )
+}
+
+/// The status the Gasho server answers at its address with, or None when it cannot be reached in 5 s.
+fn server_status(server: &str) -> Option<u16> {
+    let agent = ureq::Agent::config_builder()
+        .http_status_as_error(false)
+        .timeout_global(Some(Duration::from_secs(5)))
+        .build()
+        .new_agent();
+    agent.get(server).call().ok().map(|r| r.status().as_u16())
+}
+
+pub struct DoctorInput<'a> {
+    pub claude_bin: &'a str,
+    pub gh_bin: &'a str,
+    pub hook_port: u16,
+    pub settings_file: &'a Path,
+    /// The service's file (service_file), for the Node.js it runs.
+    pub service_file: Option<&'a Path>,
+    /// How to type gasho-daemon here, for the hints (see install.rs).
+    pub command: &'a str,
+    /// The Node.js the service and the plugins use.
+    pub node: &'a str,
+    /// The terminal host beside this program.
+    pub terminal_host: &'a Path,
+}
+
+/// What gasho-daemon needs on this machine, and what each missing thing costs.
+pub async fn doctor(o: &DoctorInput<'_>) -> Vec<Check> {
+    let daemon = o.command;
+    let mut checks = Vec::new();
+    // Node.js runs the plugins' daemon parts and npm, which updates gasho-daemon.
+    match probe(o.node, &["--version"]).await.filter(|v| v != "error") {
+        Some(v) => {
+            let version = v.trim_start_matches('v').to_string();
+            let found = version_of(&version).map_or(vec![0], |n| n.to_vec());
+            checks.push(if at_least(&found, &[24]) {
+                check(Level::Ok, "Node.js", version, None)
+            } else {
+                check(
+                    Level::Fail,
+                    "Node.js",
+                    version,
+                    Some("Node.js 24 以上を入れてください".into()),
+                )
+            });
+        }
+        None => checks.push(check(
+            Level::Fail,
+            "Node.js",
+            "見つかりません",
+            Some("Node.js 24 以上を入れてください（プラグインと、Gasho からの更新に使います）".into()),
+        )),
+    }
+
+    let file = crate::config::credentials_path();
+    match crate::config::load_credentials(&file) {
+        Err(_) => checks.push(check(
+            Level::Fail,
+            "登録",
+            format!("{} がありません", file.display()),
+            Some(format!(
+                "Gasho サーバーで登録コードを出し、{daemon} register --server http://<Gasho サーバー>:7740 --code <コード>"
+            )),
+        )),
+        Ok(creds) => {
+            let name = if creds.name.is_empty() {
+                crate::hostname()
+            } else {
+                creds.name.clone()
+            };
+            checks.push(check(
+                Level::Ok,
+                "登録",
+                format!("「{name}」として {} に登録済み", creds.server),
+                None,
+            ));
+            let server = creds.server.clone();
+            let status = tokio::task::spawn_blocking(move || server_status(&server))
+                .await
+                .ok()
+                .flatten();
+            checks.push(match status {
+                None => check(
+                    Level::Fail,
+                    "Gasho サーバー",
+                    format!("{} につながりません", creds.server),
+                    Some("Gasho サーバーが動いているか、アドレスが合っているかを確かめてください".into()),
+                ),
+                Some(403) => check(
+                    Level::Fail,
+                    "Gasho サーバー",
+                    "このマシンからの接続が許可されていません",
+                    Some("Gasho サーバーの GASHO_ALLOW_NETS に、このマシンのネットワークを入れてください".into()),
+                ),
+                Some(_) => check(Level::Ok, "Gasho サーバー", "つながります", None),
+            });
+        }
+    }
+
+    let claude = probe(o.claude_bin, &["--version"]).await.filter(|c| c != "error");
+    checks.push(match claude {
+        Some(c) => check(Level::Ok, "Claude Code", c.split('\n').next().unwrap_or(&c).to_string(), None),
+        None => check(
+            Level::Fail,
+            "Claude Code",
+            format!("{} が見つかりません", o.claude_bin),
+            Some("Claude Code を入れて、端末で一度 claude を起動してログインしてください（パスが違うときは GASHO_CLAUDE_BIN）".into()),
+        ),
+    });
+
+    let host_runs = crate::install::executable(o.terminal_host)
+        && probe(&o.terminal_host.to_string_lossy(), &["--version"])
+            .await
+            .is_some_and(|v| v != "error");
+    checks.push(if host_runs && crate::machine::terminal_works() {
+        check(Level::Ok, "端末", "セッションの端末を作れます", None)
+    } else {
+        check(
+            Level::Warn,
+            "端末",
+            "作れません",
+            Some(format!(
+                "Gasho からセッションを起動して指示を送るのに使います（ないと見るだけになります）。gasho-daemon と同じフォルダーに、動く gasho-terminal-host が要ります（{}）",
+                o.terminal_host.display()
+            )),
+        )
+    });
+
+    let git = probe("git", &["--version"]).await;
+    checks.push(match git {
+        Some(g) => check(Level::Ok, "git", dotted(version_of(&g)), None),
+        None => check(
+            Level::Warn,
+            "git",
+            "ありません",
+            Some("ブランチグラフに使います".into()),
+        ),
+    });
+
+    let gh = probe(o.gh_bin, &["--version"]).await.filter(|g| g != "error");
+    match gh {
+        None => checks.push(check(
+            Level::Warn,
+            "GitHub CLI",
+            "ありません",
+            Some("GitHub プラグインの Issues と Pull requests と、新しいセッションの「GitHub から clone」に使います。gh を入れて gh auth login でログインしてください".into()),
+        )),
+        Some(gh) => {
+            let auth = probe(o.gh_bin, &["auth", "status"]).await;
+            let logged_in = auth.is_some_and(|a| a.to_lowercase().contains("logged in to"));
+            checks.push(if logged_in {
+                check(
+                    Level::Ok,
+                    "GitHub CLI",
+                    format!("{}、ログイン済み", dotted(version_of(&gh))),
+                    None,
+                )
+            } else {
+                check(
+                    Level::Warn,
+                    "GitHub CLI",
+                    "ログインしていません",
+                    Some("GitHub プラグインの Issues と Pull requests と、新しいセッションの「GitHub から clone」に使います。gh auth login でログインしてください".into()),
+                )
+            });
+        }
+    }
+
+    let settings = std::fs::read_to_string(o.settings_file).unwrap_or_default();
+    let events = crate::hooks::installed_hook_events(&settings, o.hook_port);
+    checks.push(if !settings.contains(&crate::hooks::hook_url(o.hook_port)) {
+        check(
+            Level::Warn,
+            "hooks",
+            "入っていません",
+            Some("通知（応答の完了、確認待ち）と、Gasho からの権限の確認への回答に使います。docs/daemon-setup.md の「通知を使う」を見てください".into()),
+        )
+    } else if !events.iter().any(|e| e == "PermissionRequest") {
+        check(
+            Level::Warn,
+            "hooks",
+            "PermissionRequest が入っていません",
+            Some("Gasho から権限の確認に答えるのに使います。hooks install をもう一度実行してください".into()),
+        )
+    } else {
+        check(
+            Level::Ok,
+            "hooks",
+            format!("{} に入っています", o.settings_file.display()),
+            None,
+        )
+    });
+
+    checks.push(if listening(o.hook_port).await {
+        check(
+            Level::Ok,
+            "daemon",
+            format!("動いています（127.0.0.1:{}）", o.hook_port),
+            None,
+        )
+    } else {
+        check(
+            Level::Warn,
+            "daemon",
+            "動いていません",
+            Some(format!(
+                "{daemon} run で動かすか、常駐させてください（{daemon} service install）"
+            )),
+        )
+    });
+    checks.push(chrome_host_check(&native_host_dirs(&home_dir())));
+    let service = o.service_file.and_then(|f| std::fs::read_to_string(f).ok());
+    if let Some(c) = service.and_then(|t| service_node_check(&t, daemon, &|n| stable_node(n, &realpath))) {
+        checks.push(c);
+    }
+    checks
+}
+
+fn dotted(v: Option<[u64; 3]>) -> String {
+    v.map(|n| n.iter().map(u64::to_string).collect::<Vec<_>>().join("."))
+        .unwrap_or_default()
+}
+
+/// The native messaging host through which the Claude extension in Chrome reaches Claude Code (Claude in Chrome).
+pub const CHROME_HOST: &str = "com.anthropic.claude_code_browser_extension.json";
+
+/// The folders of NativeMessagingHosts of the browsers Claude in Chrome works with, on this platform, by name.
+pub fn native_host_dirs(home: &Path) -> Vec<(&'static str, PathBuf)> {
+    let mac = |parts: &[&str]| {
+        parts
+            .iter()
+            .fold(home.join("Library").join("Application Support"), |p, s| p.join(s))
+            .join("NativeMessagingHosts")
+    };
+    let linux = |parts: &[&str]| {
+        parts
+            .iter()
+            .fold(home.join(".config"), |p, s| p.join(s))
+            .join("NativeMessagingHosts")
+    };
+    if cfg!(target_os = "macos") {
+        return vec![
+            ("Chrome", mac(&["Google", "Chrome"])),
+            ("Chromium", mac(&["Chromium"])),
+            ("Edge", mac(&["Microsoft Edge"])),
+            ("Brave", mac(&["BraveSoftware", "Brave-Browser"])),
+        ];
+    }
+    if cfg!(target_os = "linux") {
+        return vec![
+            ("Chrome", linux(&["google-chrome"])),
+            ("Chromium", linux(&["chromium"])),
+            ("Edge", linux(&["microsoft-edge"])),
+            ("Brave", linux(&["BraveSoftware", "Brave-Browser"])),
+        ];
+    }
+    Vec::new()
+}
+
+/// Whether a Chrome on this machine can reach Claude Code (Claude in Chrome): the native messaging host's file, which
+/// Claude Code writes the first time it starts with --chrome, in one of the browsers' folders, and the program it
+/// names. Without one, Claude in Chrome still reaches a Chrome on another computer whose Claude extension is signed in
+/// to the same claude.ai account, so a missing one is no warning.
+pub fn chrome_host_check(dirs: &[(&str, PathBuf)]) -> Check {
+    let name = "Claude in Chrome";
+    let why = "セッションが Chrome を操作して Web アプリを確かめるのに使います（gasho-daemon session fork --chrome）";
+    if dirs.is_empty() {
+        let platform = crate::install::machine();
+        let platform = platform.split('-').next().unwrap_or("");
+        return check(
+            Level::Warn,
+            name,
+            format!("このマシン（{platform}）では確かめられません"),
+            Some(why.into()),
+        );
+    }
+    let (mut found, mut broken) = (Vec::new(), Vec::new());
+    for (browser, dir) in dirs {
+        let Ok(text) = std::fs::read_to_string(dir.join(CHROME_HOST)) else {
+            continue;
+        };
+        let program = serde_json::from_str::<serde_json::Value>(&text)
+            .ok()
+            .and_then(|v| v.get("path").and_then(|p| p.as_str()).map(str::to_string));
+        let runs = program.is_some_and(|p| crate::install::executable(Path::new(&p)));
+        if runs {
+            found.push(*browser);
+        } else {
+            broken.push(*browser);
+        }
+    }
+    if !found.is_empty() {
+        return check(
+            Level::Ok,
+            name,
+            format!(
+                "{} の native messaging host があります（拡張機能が入っているかは、ここからは確かめられません）",
+                found.join("・")
+            ),
+            None,
+        );
+    }
+    if !broken.is_empty() {
+        return check(
+            Level::Warn,
+            name,
+            format!(
+                "{} の native messaging host が起動するプログラムがありません",
+                broken.join("・")
+            ),
+            Some(format!(
+                "{why}。端末で一度 claude --chrome を起動すると、作り直されます"
+            )),
+        );
+    }
+    check(
+        Level::Ok,
+        name,
+        "このマシンの Chrome にはつながりません（native messaging host なし）。同じ claude.ai アカウントでサインインした、別のコンピューターの Chrome の拡張機能にはつながります",
+        None,
+    )
+}
+
+/// Whether the service's file runs Node.js from Homebrew's folder for one version, which `brew upgrade` removes; None
+/// when the file names no Node.js. `service install` writes a path that stays.
+pub fn service_node_check(text: &str, command: &str, stable: &dyn Fn(&str) -> String) -> Option<Check> {
+    let node = service_node(text)?;
+    if cellar_node(&node).is_none() {
+        return Some(check(Level::Ok, "常駐の Node.js", node, None));
+    }
+    let better = stable(&node);
+    let hint = if better == node {
+        format!(
+            "brew upgrade node で消えると、daemon が起動できなくなります。{command} service install をもう一度実行してください（版が変わっても変わらないパスにします）"
+        )
+    } else {
+        format!(
+            "brew upgrade node で消えると、daemon が起動できなくなります。{command} service install をもう一度実行すると、{better} にします"
+        )
+    };
+    Some(check(
+        Level::Warn,
+        "常駐の Node.js",
+        format!("Homebrew の版ごとのフォルダーです（{node}）"),
+        Some(hint),
+    ))
+}
+
+fn mark(level: Level) -> &'static str {
+    match level {
+        Level::Ok => "✓",
+        Level::Warn => "!",
+        Level::Fail => "✗",
+    }
+}
+
+/// Columns a text takes in a terminal: CJK and other wide characters take two.
+fn columns(s: &str) -> usize {
+    s.chars().map(|c| if c as u32 > 0x2e7f { 2 } else { 1 }).sum()
+}
+
+pub fn format_checks(checks: &[Check], version: &str) -> String {
+    let width = checks.iter().map(|c| columns(&c.name)).max().unwrap_or(0) + 2;
+    let mut lines = vec![format!("gasho-daemon {version} のセットアップの確認"), String::new()];
+    for c in checks {
+        lines.push(format!(
+            "{} {}{}{}",
+            mark(c.level),
+            c.name,
+            " ".repeat(width - columns(&c.name)),
+            c.detail
+        ));
+        if let Some(h) = &c.hint {
+            lines.push(format!("    → {h}"));
+        }
+    }
+    let fails = checks.iter().filter(|c| c.level == Level::Fail).count();
+    let warns = checks.iter().filter(|c| c.level == Level::Warn).count();
+    lines.push(String::new());
+    lines.push(if fails > 0 {
+        format!("✗ が {fails} 件あります。直してから daemon を動かしてください。")
+    } else if warns > 0 {
+        "daemon は動かせます。! の機能は、入れるまで使えません。".into()
+    } else {
+        "すべて揃っています。".into()
+    });
+    lines.join("\n")
+}
+
+// ---- keeping the daemon running ----
+
+/// Where the daemon's own settings go (GASHO_HOOK_SECRET and the like); the daemon reads it when it starts.
+pub const ENV_FILE: &str = "~/.config/gasho/daemon.env";
+
+pub struct ServiceInput<'a> {
+    /// The command that runs gasho-daemon, before "run" (see service_command in install.rs).
+    pub argv: &'a [String],
+    /// The folder it runs in.
+    pub cwd: &'a str,
+    /// PATH for the daemon: Node.js, Claude Code, gh and git must be found in it.
+    pub path: &'a str,
+    pub home: &'a str,
+}
+
+/// Folders npm puts first on PATH while it runs a command (npx, npm exec, npm run): the package's own bin folder in
+/// npx's cache, node_modules/.bin of the folder it runs in and of each folder above it, and its node-gyp shim. They mean
+/// nothing to a service, and npx's may be gone later.
+fn added_by_npm(dir: &str) -> bool {
+    let d = dir.strip_suffix('/').unwrap_or(dir);
+    d == "node_modules/.bin"
+        || d.ends_with("/node_modules/.bin")
+        || dir.contains("/_npx/")
+        || d.ends_with("/node-gyp-bin")
+}
+
+/// The PATH the service gets: Node.js's folder first, then this shell's PATH (where claude and gh are found).
+pub fn service_path(node: &str, env_path: Option<&str>) -> String {
+    let node_dir = Path::new(node)
+        .parent()
+        .map(|d| d.to_string_lossy().into_owned())
+        .filter(|d| !d.is_empty())
+        .unwrap_or_else(|| ".".into());
+    let mut dirs: Vec<String> = Vec::new();
+    for d in std::iter::once(node_dir.as_str()).chain(env_path.unwrap_or("").split(':').filter(|d| !added_by_npm(d))) {
+        if !d.is_empty() && !dirs.iter().any(|x| x == d) {
+            dirs.push(d.to_string());
+        }
+    }
+    dirs.join(":")
+}
+
+fn systemd_quote(s: &str) -> String {
+    format!(
+        "\"{}\"",
+        s.replace('\\', "\\\\").replace('"', "\\\"").replace('%', "%%")
+    )
+}
+
+/// ExecStart also expands "$NAME", and makes "$$" a "$" (SERVICE_SCRIPT has "$1" and the like).
+fn exec_quote(s: &str) -> String {
+    systemd_quote(s).replace('$', "$$")
+}
+
+/// A systemd user service (~/.config/systemd/user/gasho-daemon.service).
+pub fn systemd_unit(o: &ServiceInput) -> String {
+    let exec: Vec<String> = o.argv.iter().map(|a| exec_quote(a)).collect();
+    format!(
+        "[Unit]
+Description=gasho-daemon (Gasho の working server)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory={}
+ExecStart={} run
+Environment={}
+# GASHO_HOOK_SECRET などは、ここではなく {ENV_FILE} に書く（gasho-daemon が起動するときに読む）
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target
+",
+        o.cwd.replace('%', "%%"),
+        exec.join(" "),
+        systemd_quote(&format!("PATH={}", o.path))
+    )
+}
+
+fn xml(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+
+/// The label of the launchd agent.
+pub const LAUNCHD_LABEL: &str = "local.gasho.daemon";
+
+/// The name of the systemd user service.
+pub const SYSTEMD_UNIT: &str = "gasho-daemon.service";
+
+/// Where `service install` writes the service's file: None on a system without systemd or launchd.
+pub fn service_file(home: &Path) -> Option<PathBuf> {
+    if cfg!(target_os = "linux") {
+        let config = match std::env::var("XDG_CONFIG_HOME") {
+            Ok(x) if !x.is_empty() => PathBuf::from(x),
+            _ => home.join(".config"),
+        };
+        return Some(config.join("systemd").join("user").join(SYSTEMD_UNIT));
+    }
+    if cfg!(target_os = "macos") {
+        return Some(
+            home.join("Library")
+                .join("LaunchAgents")
+                .join(format!("{LAUNCHD_LABEL}.plist")),
+        );
+    }
+    None
+}
+
+/// How long launchd's agent may take to go after `launchctl bootout`, in steps of LAUNCHD_POLL_S seconds (10 s).
+pub const LAUNCHD_GONE_POLLS: u32 = 50;
+const LAUNCHD_POLL_S: f64 = 0.2;
+/// How many quiet tries of `launchctl bootstrap`, a second apart, come before its last one (whose error is shown).
+pub const LAUNCHD_BOOTSTRAP_RETRIES: u32 = 5;
+
+/// A command the service manager is given; one that may fail does so quietly.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ServiceStep {
+    pub argv: Vec<String>,
+    pub may_fail: bool,
+}
+
+fn step(argv: &[&str], may_fail: bool) -> ServiceStep {
+    ServiceStep {
+        argv: argv.iter().map(|s| s.to_string()).collect(),
+        may_fail,
+    }
+}
+
+/// The form of a service's file for `layout`: Script runs SERVICE_SCRIPT on `current` (what `service install` writes,
+/// the TypeScript one's too), which also starts a version without lib/cli.js; Cli runs Node.js on current's lib/cli.js,
+/// as the TypeScript `service install` wrote before 0.41.0, which cannot. None: neither (changed by hand, or not
+/// managed).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ServiceForm {
+    Script,
+    Cli,
+}
+
+pub fn service_form(text: &str, layout: &Layout) -> Option<ServiceForm> {
+    let argv = service_argv(text)?;
+    let at = |i: usize| argv.get(i).map(String::as_str);
+    let package = package_in(&layout.current).to_string_lossy().into_owned();
+    if at(0) == Some("/bin/sh") && at(1) == Some("-c") && at(2) == Some(SERVICE_SCRIPT) && at(5) == Some(&package) {
+        return Some(ServiceForm::Script);
+    }
+    let cli = cli_in(&layout.current).to_string_lossy().into_owned();
+    if argv.len() == 3 && at(1) == Some(&cli) && at(2) == Some("run") {
+        return Some(ServiceForm::Cli);
+    }
+    None
+}
+
+/// launchd's commands that replace a loaded agent with the one in `file`: bootout (it may fail: the agent was not
+/// loaded yet), then wait until launchd has let the agent go, then bootstrap. bootout can return while the old agent is
+/// still being stopped, and a bootstrap then fails with "Bootstrap failed: 5: Input/output error". The wait ends when
+/// `launchctl print` no longer finds the agent, or after LAUNCHD_GONE_POLLS; bootstrap is tried again a second later
+/// when it fails anyway, quietly but for the last try. The scripts get their values as arguments, never quoted into
+/// them.
+pub fn launchd_replace_commands(label: &str, file: &str, uid: u32) -> Vec<ServiceStep> {
+    let domain = format!("gui/{uid}");
+    let target = format!("{domain}/{label}");
+    let wait = format!(
+        r#"i=0; while launchctl print "$1" >/dev/null 2>&1; do i=$((i+1)); [ "$i" -ge {LAUNCHD_GONE_POLLS} ] && exit 0; sleep {LAUNCHD_POLL_S}; done"#
+    );
+    let bootstrap = format!(
+        r#"n=0; until launchctl bootstrap "$1" "$2" 2>/dev/null; do n=$((n+1)); sleep 1; if [ "$n" -ge {LAUNCHD_BOOTSTRAP_RETRIES} ]; then exec launchctl bootstrap "$1" "$2"; fi; done"#
+    );
+    vec![
+        step(&["launchctl", "bootout", &target], true),
+        step(&["/bin/sh", "-c", &wait, "sh", &target], true),
+        step(&["/bin/sh", "-c", &bootstrap, "sh", &domain, file], false),
+    ]
+}
+
+/// The commands that make the service manager read the service's file again and start the daemon with it (stopping
+/// the one it runs now).
+pub fn activate_commands(file: &str, uid: u32) -> Vec<ServiceStep> {
+    if cfg!(target_os = "macos") {
+        return launchd_replace_commands(LAUNCHD_LABEL, file, uid);
+    }
+    let unit = SYSTEMD_UNIT.trim_end_matches(".service");
+    vec![
+        step(&["systemctl", "--user", "daemon-reload"], false),
+        step(&["systemctl", "--user", "enable", unit], false),
+        step(&["systemctl", "--user", "restart", unit], false),
+    ]
+}
+
+/// A launchd agent (~/Library/LaunchAgents/local.gasho.daemon.plist).
+pub fn launchd_plist(o: &ServiceInput) -> String {
+    let log = Path::new(o.home).join("Library/Logs/gasho-daemon.log");
+    let log = xml(&log.to_string_lossy());
+    let args: Vec<String> = o
+        .argv
+        .iter()
+        .map(String::as_str)
+        .chain(["run"])
+        .map(|a| format!("    <string>{}</string>", xml(a)))
+        .collect();
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>{LAUNCHD_LABEL}</string>
+  <key>ProgramArguments</key>
+  <array>
+{}
+  </array>
+  <key>WorkingDirectory</key>
+  <string>{}</string>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key>
+    <string>{}</string>
+  </dict>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <true/>
+  <key>ThrottleInterval</key>
+  <integer>5</integer>
+  <key>StandardOutPath</key>
+  <string>{log}</string>
+  <key>StandardErrorPath</key>
+  <string>{log}</string>
+</dict>
+</plist>
+"#,
+        args.join("\n"),
+        xml(o.cwd),
+        xml(o.path)
+    )
+}
+
+// ---- the Node.js the service's file names (node-path.ts) ----
+//
+// process.execPath is the real file, and Homebrew keeps that under a folder named for its version
+// (/opt/homebrew/Cellar/node/26.13.0_1/bin/node), which `brew upgrade` and `brew cleanup` remove; the service could not
+// start any more. Homebrew's links to it keep their names across versions, so the service names one of them instead. A
+// Node.js put in by hand stays until its owner removes it, so its path is kept as it is.
+
+/// Homebrew's folder of a version of its node formula: the prefix it is under, and the formula (node, node@24).
+pub fn cellar_node(node: &str) -> Option<(String, String)> {
+    let re = regex::Regex::new(r"^(.*)/Cellar/(node(?:@[^/]+)?)/[^/]+/bin/node$").expect("a pattern");
+    let m = re.captures(node)?;
+    let prefix = m.get(1).map_or("", |g| g.as_str());
+    Some((
+        if prefix.is_empty() { "/".into() } else { prefix.into() },
+        m[2].to_string(),
+    ))
+}
+
+pub fn realpath(file: &str) -> Option<String> {
+    std::fs::canonicalize(file)
+        .ok()
+        .map(|p| p.to_string_lossy().into_owned())
+}
+
+/// A path to `node` that stays the same across Homebrew's versions and leads to the same file: the formula's link in
+/// opt (there for keg-only formulas such as node@24 too), then the one in bin. Any other path, or one whose links lead
+/// elsewhere (another formula linked in bin), is kept as it is.
+pub fn stable_node(node: &str, realpath: &dyn Fn(&str) -> Option<String>) -> String {
+    let Some((prefix, formula)) = cellar_node(node) else {
+        return node.into();
+    };
+    let Some(target) = realpath(node) else {
+        return node.into();
+    };
+    let base = if prefix == "/" { String::new() } else { prefix };
+    for link in [format!("{base}/opt/{formula}/bin/node"), format!("{base}/bin/node")] {
+        if realpath(&link).as_deref() == Some(target.as_str()) {
+            return link;
+        }
+    }
+    node.into()
+}
+
+fn unescape_xml(s: &str) -> String {
+    s.replace("&quot;", "\"")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&amp;", "&")
+}
+
+/// The command a service's file runs: the words of systemd's ExecStart, or launchd's ProgramArguments.
+pub fn service_argv(text: &str) -> Option<Vec<String>> {
+    let exec = regex::Regex::new(r"(?m)^ExecStart=(.*)$").expect("a pattern");
+    if let Some(m) = exec.captures(text) {
+        let word = regex::Regex::new(r#""((?:[^"\\]|\\.)*)"|(\S+)"#).expect("a pattern");
+        let escaped = regex::Regex::new(r"\\(.)").expect("a pattern");
+        return Some(
+            word.captures_iter(&m[1])
+                .map(|w| match w.get(1) {
+                    Some(q) => escaped
+                        .replace_all(q.as_str(), "$1")
+                        .replace("%%", "%")
+                        .replace("$$", "$"),
+                    None => w[2].to_string(),
+                })
+                .collect(),
+        );
+    }
+    let plist = regex::Regex::new(r"<key>ProgramArguments</key>\s*<array>([\s\S]*?)</array>").expect("a pattern");
+    let m = plist.captures(text)?;
+    let string = regex::Regex::new(r"<string>([^<]*)</string>").expect("a pattern");
+    Some(string.captures_iter(&m[1]).map(|s| unescape_xml(&s[1])).collect())
+}
+
+/// The Node.js a service's file runs: the one SERVICE_SCRIPT is given (install.rs), or the first word of the command.
+pub fn service_node(text: &str) -> Option<String> {
+    let argv = service_argv(text)?;
+    if argv.first().map(String::as_str) == Some("/bin/sh")
+        && argv.get(1).map(String::as_str) == Some("-c")
+        && argv.get(2).map(String::as_str) == Some(SERVICE_SCRIPT)
+    {
+        return argv.get(4).cloned();
+    }
+    argv.into_iter().next()
+}
+
+#[cfg(test)]
+mod tests;

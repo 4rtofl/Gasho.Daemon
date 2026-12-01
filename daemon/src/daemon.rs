@@ -4,25 +4,27 @@
 // conversation.rs and reads.rs; the sessions Gasho starts are launch.rs's (#4), and those of Codex codex.rs's (#6).
 // Typing while Claude works, permissions, questions and stopping (#15) are busy.rs's, answering.rs's and
 // stopping.rs's; asleep.rs hibernates the sessions Gasho starts, brings them back, forks them and opens past
-// conversations again, with the folders and repositories made from Gasho (#5). What the later parts do (updates) is
-// answered as not done yet. The plugins' daemon parts run in plugins.rs (#7).
+// conversations again, with the folders and repositories made from Gasho (#5). The plugins' daemon parts run in
+// plugins.rs (#7). Updates from Gasho are self_update.rs's, and the trial of a version an update started is trial.rs's
+// (#8).
 mod answering;
 pub(crate) mod busy;
 pub(crate) mod codex;
 mod conversation;
 mod reads;
 mod stopping;
+mod trial;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use gasho_protocol::{
-    AgentInfo, AgentOperation, CommandResult, DaemonToHub, DaemonUpdateInfo, FolderRepo, GitHubRepo, HubToDaemon,
-    InputFeature, Int, MachineAgents, MachineWire, RegisteredRepo, SessionInfo, SessionModel, SessionRepo,
-    SessionStatus, SessionWire, SessionWireReposItem, SessionWorktree,
+    AgentInfo, AgentOperation, CommandResult, DaemonToHub, FolderRepo, GitHubRepo, HubToDaemon, InputFeature, Int,
+    MachineAgents, MachineWire, RegisteredRepo, SessionInfo, SessionModel, SessionRepo, SessionStatus, SessionWire,
+    SessionWireReposItem, SessionWorktree,
 };
 use indexmap::IndexMap;
 use serde_json::Value;
@@ -40,13 +42,15 @@ use crate::log;
 use crate::machine::{self, ClaudeInfo, Models};
 use crate::plugins::{PluginOptions, PluginRunner};
 use crate::repos::{RegisteredRepos, folders_repos, launchable_folders};
+use crate::self_update::{UpdateSetup, Updater};
 use crate::sessions::{AgentRow, RegistryInfo, list_agents, rc_mode_of, read_registry, session_status, waiting_for_of};
 use crate::statusline::status_line_of;
 use crate::util::{home_dir, is_inside, now_ms};
 use conversation::{Reading, claude_state};
 
 /// The version of the TypeScript gasho-daemon this one does what it does of (4rtofl/Gasho 91a86d8), which the Gasho
-/// server is told.
+/// server is told. It is also the npm package's version (scripts/pack.ts reads it here, and the release writes it here):
+/// an update checks that the installed gasho-daemon says the version it asked npm for.
 pub const DAEMON_VERSION: &str = "0.40.0";
 
 const GITHUB_CACHE: Duration = Duration::from_secs(5 * 60);
@@ -80,7 +84,9 @@ const CLAUDE_OPERATIONS: [AgentOperation; 8] = [
 
 /// The answer to what this version cannot do yet.
 pub const NOT_YET: &str = "Rust 版の gasho-daemon では、まだできません。";
-const NO_UPDATE: &str = "Rust 版の gasho-daemon は、まだ Gasho から更新できません。";
+
+/// The daemon `run` started, for the signals that end it (see `quit`).
+pub static RUNNING: std::sync::OnceLock<std::sync::Weak<Daemon>> = std::sync::OnceLock::new();
 
 /// A cached answer about a folder, and when it was found.
 type Cache<T> = HashMap<String, (Instant, T)>;
@@ -133,6 +139,11 @@ pub struct Daemon {
     pub(crate) busy: busy::Busy,
     /// The sessions of Codex that Gasho started (#6).
     pub codex: Arc<CodexSessions>,
+    /// Updates of gasho-daemon from Gasho (#8): set by `run`, as it was installed. Without it, as from a clone: Gasho
+    /// cannot update it.
+    pub(crate) updater: std::sync::OnceLock<Arc<Updater>>,
+    /// gasho-daemon has begun to end (`quit`).
+    exiting: AtomicBool,
 }
 
 /// A value of a field that `tracked` keeps as found in the folder (see `Daemon::cached`).
@@ -246,13 +257,15 @@ impl Daemon {
             codex_read: AtomicU64::new(0),
             folder_repos_read: AtomicU64::new(0),
             repos_read: AtomicU64::new(0),
+            updater: std::sync::OnceLock::new(),
+            exiting: AtomicBool::new(false),
         });
         let _ = me.set(Arc::downgrade(&d));
         d
     }
 
-    /// Runs the daemon until it is stopped: returns the exit code once the Gasho server has rejected the registration.
-    pub async fn run(cfg: DaemonConfig, launched: Launched) -> i32 {
+    /// Runs the daemon until it is stopped (`quit`). Returns only when it could not start: with the exit code.
+    pub async fn run(cfg: DaemonConfig, launched: Launched, update: UpdateSetup) -> i32 {
         log!("machine {}, Gasho server {}", cfg.machine_id, cfg.hub_url);
         if cfg.hook_secret.is_none() {
             log!("GASHO_HOOK_SECRET is not set; hook requests are accepted without a secret");
@@ -272,6 +285,10 @@ impl Daemon {
         let (hub, connector) = hub_client::new();
         let url = cfg.hub_url.clone();
         let d = Daemon::new(cfg, launched, hub);
+        let _ = RUNNING.set(Arc::downgrade(&d));
+        d.start_updates(update);
+        // On trial (just started by an update): a failure from here on is recorded for the version before (trial.rs).
+        let on_trial = d.begin_trial();
         {
             let mut s = d.state.lock().unwrap();
             s.can_launch = can_launch;
@@ -319,6 +336,9 @@ impl Daemon {
         };
         if let Err(e) = start_hook_server(d.cfg.hook_port, d.cfg.hook_secret.clone(), on).await {
             log!("cannot listen on 127.0.0.1:{}: {e}", d.cfg.hook_port);
+            if let Some(u) = d.updater.get() {
+                u.record_failure(&format!("listen 127.0.0.1:{}: {e}", d.cfg.hook_port));
+            }
             return 1;
         }
         d.start_control().await;
@@ -335,18 +355,11 @@ impl Daemon {
         let _watcher = d.watch_sessions();
         d.refresh_now.notify_one();
         d.wake_interrupted();
+        d.trial_started(on_trial);
 
-        // Stopped by the service manager, kill or Ctrl+C: it ends as it would on its own (exit in daemon.ts).
-        let Ok(mut term) = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) else {
-            return 1;
-        };
+        // Stopped by the service manager, kill or Ctrl+C: main.rs's signal task ends it (`quit`).
         let code = loop {
-            let e = tokio::select! {
-                e = events.recv() => e,
-                _ = term.recv() => break 0,
-                _ = tokio::signal::ctrl_c() => break 0,
-            };
-            match e {
+            match events.recv().await {
                 Some(HubEvent::Ready) => d.on_ready(),
                 Some(HubEvent::Message(m)) => d.on_hub_message(*m),
                 Some(HubEvent::Rejected(reason)) => {
@@ -354,13 +367,27 @@ impl Daemon {
                         "the Gasho server rejected this machine ({reason}). Its registration was revoked or is unknown;"
                     );
                     log!("register again: gasho-daemon register --server <url> --code <code>");
+                    // Not this version's failure: the version before would be rejected all the same.
+                    if let Some(u) = d.updater.get() {
+                        u.stopped_on_trial();
+                    }
                     break 1;
                 }
                 None => break 0,
             }
         };
-        d.exit().await;
+        d.quit(code).await;
         code
+    }
+
+    /// Ends gasho-daemon with `code` once it has done what `exit` does. Only the first call counts: an update may end it
+    /// while a signal does (exit in daemon.ts).
+    pub async fn quit(&self, code: i32) {
+        if self.exiting.swap(true, Ordering::SeqCst) {
+            return std::future::pending().await;
+        }
+        self.exit().await;
+        std::process::exit(code);
     }
 
     /// Before gasho-daemon ends (exit in daemon.ts): the plan's usage is no longer read, the plugins' daemon parts stop
@@ -930,17 +957,7 @@ impl Daemon {
             folders: s.folders.clone(),
             models,
             models_at: s.models.as_ref().map(|m| m.at),
-            update: Some(DaemonUpdateInfo {
-                can_update: false,
-                command: None,
-                failed: None,
-                installed: None,
-                previous: None,
-                progress: None,
-                reason: Some(NO_UPDATE.into()),
-                rolled_back: None,
-                trial_ms: None,
-            }),
+            update: Some(self.update_info()),
         };
         drop(s);
         self.hub.send(m);
@@ -993,12 +1010,15 @@ impl Daemon {
                 });
                 return;
             }
+            H::DaemonUpdate { request_id, version } => DaemonToHub::CommandResult {
+                request_id,
+                result: self.start_update(&version),
+            },
             H::SessionLaunch { request_id, .. }
             | H::SessionInput { request_id, .. }
             | H::SessionRename { request_id, .. }
             | H::SessionRemove { request_id, .. }
             | H::SessionEnd { request_id, .. }
-            | H::DaemonUpdate { request_id, .. }
             | H::WorktreeRemove { request_id, .. } => DaemonToHub::CommandResult {
                 request_id,
                 result: failed(NOT_YET),

@@ -1,0 +1,16 @@
+[Unit]
+Description=gasho-daemon (Gasho の working server)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/home/u
+ExecStart="/bin/sh" "-c" "n=$$1 d=$$2 b=$$2/$$3; shift 3; [ -x \"$$b\" ] && exec \"$$b\" \"$$@\"; exec \"$$n\" \"$$d/lib/cli.js\" \"$$@\"" "gasho-daemon" "/opt/node 24/bin/node" "/home/u/.local/share/gasho/daemon/current/node_modules/@4rtofl/gasho-daemon" "native/linux-x64/gasho-daemon" run
+Environment="PATH=/opt/node 24/bin:/usr/bin:/home/u/100%%/bin"
+# GASHO_HOOK_SECRET などは、ここではなく ~/.config/gasho/daemon.env に書く（gasho-daemon が起動するときに読む）
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target

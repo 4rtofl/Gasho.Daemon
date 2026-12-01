@@ -27,6 +27,113 @@ pub fn hook_url(port: u16) -> String {
     format!("http://127.0.0.1:{port}/hooks")
 }
 
+/// Events Gasho registers (HOOK_EVENTS in hooks.ts). SessionStart is left out because the docs say it does not
+/// support http hooks; new sessions are found through `claude agents --json`. PermissionRequest is held until it is
+/// answered (see permissions.rs), with a timeout of its own.
+pub const HOOK_EVENTS: [&str; 9] = [
+    "SessionEnd",
+    "UserPromptSubmit",
+    "PreToolUse",
+    "PostToolUse",
+    "PostToolUseFailure",
+    "Notification",
+    "Stop",
+    "StopFailure",
+    "PermissionRequest",
+];
+
+/// The `hooks` object to merge into ~/.claude/settings.json. The secret is written as a literal header value.
+/// Interpolating it from an environment variable would only work once every Claude Code process (including running
+/// `claude rc` servers) was restarted with that variable.
+pub fn hooks_config(port: u16, secret: Option<&str>) -> Value {
+    let mut handler = serde_json::json!({ "type": "http", "url": hook_url(port), "timeout": 5 });
+    if let Some(s) = secret {
+        let mut headers = serde_json::Map::new();
+        headers.insert(SECRET_HEADER.into(), s.into());
+        handler["headers"] = Value::Object(headers);
+    }
+    let mut hooks = serde_json::Map::new();
+    for e in HOOK_EVENTS {
+        let mut h = handler.clone();
+        if e == "PermissionRequest" {
+            h["timeout"] = crate::session_args::PERMISSION_TIMEOUT_S.into();
+        }
+        hooks.insert(e.into(), serde_json::json!([{ "hooks": [h] }]));
+    }
+    Value::Object(hooks)
+}
+
+/// The events a Claude Code settings file (its text) sends to Gasho's hook URL.
+pub fn installed_hook_events(settings_text: &str, port: u16) -> Vec<String> {
+    let Ok(settings) = serde_json::from_str::<Value>(settings_text) else {
+        return Vec::new();
+    };
+    let url = hook_url(port);
+    let Some(hooks) = settings.get("hooks").and_then(Value::as_object) else {
+        return Vec::new();
+    };
+    hooks
+        .iter()
+        .filter(|(_, groups)| {
+            groups.as_array().is_some_and(|gs| {
+                gs.iter().any(|g| {
+                    g.get("hooks")
+                        .and_then(Value::as_array)
+                        .is_some_and(|hs| hs.iter().any(|h| h.get("url").and_then(Value::as_str) == Some(&url)))
+                })
+            })
+        })
+        .map(|(e, _)| e.clone())
+        .collect()
+}
+
+/// Merges Gasho's hooks into a Claude Code settings file, replacing earlier Gasho entries (same URL). Writes a backup
+/// next to the file first; returns its path ("" when there was no file).
+pub fn install_hooks(settings_file: &std::path::Path, port: u16, secret: Option<&str>) -> Result<String, String> {
+    let shown = settings_file.display();
+    let original = match std::fs::read_to_string(settings_file) {
+        Ok(t) => Some(t),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(format!("{shown}: {e}")),
+    };
+    let mut settings = match &original {
+        Some(t) => serde_json::from_str::<Value>(t).map_err(|e| format!("{shown}: {e}"))?,
+        None => Value::Object(serde_json::Map::new()),
+    };
+    // JSON.parse may give something other than an object; Object properties are then set on nothing.
+    let Some(obj) = settings.as_object_mut() else {
+        return Err(format!("{shown}: not a JSON object"));
+    };
+    let url = hook_url(port);
+    let mut hooks = match obj.get("hooks") {
+        Some(Value::Object(h)) => h.clone(),
+        _ => serde_json::Map::new(),
+    };
+    let ours = hooks_config(port, secret);
+    for event in HOOK_EVENTS {
+        let groups = hooks.get(event).and_then(Value::as_array).cloned().unwrap_or_default();
+        let mut kept: Vec<Value> = groups
+            .into_iter()
+            .filter(|g| {
+                !g.get("hooks")
+                    .and_then(Value::as_array)
+                    .is_some_and(|hs| hs.iter().any(|h| h.get("url").and_then(Value::as_str) == Some(&url)))
+            })
+            .collect();
+        kept.extend(ours[event].as_array().cloned().unwrap_or_default());
+        hooks.insert(event.into(), Value::Array(kept));
+    }
+    obj.insert("hooks".into(), Value::Object(hooks));
+    let mut backup = String::new();
+    if let Some(o) = &original {
+        backup = format!("{}.gasho-backup-{}", settings_file.display(), crate::util::now_ms());
+        std::fs::write(&backup, o).map_err(|e| format!("{backup}: {e}"))?;
+    }
+    std::fs::write(settings_file, format!("{}\n", crate::js::stringify_pretty(&settings)))
+        .map_err(|e| format!("{shown}: {e}"))?;
+    Ok(backup)
+}
+
 /// Whether a prompt is one Claude Code submitted by itself: a background task or subagent ended, or another agent or
 /// session sent a message (`^\s*<(task-notification|agent-message|cross-session-message)[\s>]`).
 fn automatic_prompt(prompt: &str) -> bool {
@@ -382,5 +489,55 @@ mod tests {
         );
         assert!(summarize_hook(&json!({"hook_event_name":"Stop"}), 5).is_none());
         assert!(summarize_hook(&json!({"hook_event_name":"","session_id":"s"}), 5).is_none());
+    }
+
+    #[test]
+    fn hooks_config_is_hooks_ts_s() {
+        let c = hooks_config(7741, Some("s3"));
+        assert_eq!(
+            crate::js::stringify(&c["Stop"]),
+            r#"[{"hooks":[{"type":"http","url":"http://127.0.0.1:7741/hooks","timeout":5,"headers":{"x-gasho-secret":"s3"}}]}]"#
+        );
+        assert_eq!(
+            crate::js::stringify(&c["PermissionRequest"]),
+            r#"[{"hooks":[{"type":"http","url":"http://127.0.0.1:7741/hooks","timeout":3600,"headers":{"x-gasho-secret":"s3"}}]}]"#
+        );
+        let keys: Vec<&str> = c.as_object().unwrap().keys().map(String::as_str).collect();
+        assert_eq!(keys, HOOK_EVENTS.to_vec());
+        assert!(hooks_config(7741, None)["Stop"][0]["hooks"][0].get("headers").is_none());
+    }
+
+    #[test]
+    fn install_hooks_replaces_gashos_own_and_keeps_the_rest() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("settings.json");
+        // No file yet: written without a backup.
+        assert_eq!(install_hooks(&file, 7741, None).unwrap(), "");
+        let first = std::fs::read_to_string(&file).unwrap();
+        assert!(first.starts_with("{\n  \"hooks\": {\n    \"SessionEnd\": ["));
+        assert!(first.ends_with("}\n"));
+        assert_eq!(installed_hook_events(&first, 7741).len(), 9);
+        assert!(installed_hook_events(&first, 7742).is_empty());
+        // Someone else's hook and setting stay; Gasho's are replaced, not added again.
+        let mut v: Value = serde_json::from_str(&first).unwrap();
+        v["model"] = json!("opus");
+        v["hooks"]["Stop"]
+            .as_array_mut()
+            .unwrap()
+            .insert(0, json!({"hooks": [{"type": "command", "command": "say done"}]}));
+        std::fs::write(&file, crate::js::stringify_pretty(&v)).unwrap();
+        let backup = install_hooks(&file, 7741, Some("x")).unwrap();
+        assert!(backup.contains("settings.json.gasho-backup-"));
+        assert_eq!(
+            std::fs::read_to_string(&backup).unwrap(),
+            crate::js::stringify_pretty(&v)
+        );
+        let after: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        assert_eq!(after["model"], "opus");
+        let stop = after["hooks"]["Stop"].as_array().unwrap();
+        assert_eq!(stop.len(), 2);
+        assert_eq!(stop[0]["hooks"][0]["command"], "say done");
+        assert_eq!(stop[1]["hooks"][0]["headers"]["x-gasho-secret"], "x");
+        assert_eq!(installed_hook_events("not json", 7741), Vec::<String>::new());
     }
 }

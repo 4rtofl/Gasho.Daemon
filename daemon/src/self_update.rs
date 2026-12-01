@@ -1,0 +1,952 @@
+// Updating gasho-daemon from Gasho (daemon.update; self-update.ts). Each version is installed in a folder of its own
+// (Layout in install.rs) and the service runs the one `current` links to. An update installs the new version beside the
+// running one, runs it once to see that it starts, waits for the inputs still to be typed into sessions (they are not
+// kept over a restart), writes the trial and switches `current`, and ends with UPDATE_EXIT_CODE; the service manager
+// (systemd: Restart=on-failure, launchd: KeepAlive) starts the new version. Until the switch nothing changes, so a
+// failed update leaves the running version as it was. The sessions' terminals are processes of their own and go on
+// (each runs from the folder of the version that started it, which is kept while it runs).
+//
+// The new version is on trial until it has been up for a while and its check passed (confirm). One that ends before
+// that is taken back at its next start, which it makes itself (start_on_trial): it switches `current` to the version
+// before and ends, for the service to start that one. `gasho-daemon run` does that before anything else (main.rs),
+// before it reads its settings or reaches the network, so that a version that fails as it starts still goes back.
+// Why a version on trial ended goes to last-error.json (record_failure), for the version before to show it.
+//
+// The files (update.json, trial.json, rollback.json, last-error.json), the folders and the link are those of the
+// TypeScript gasho-daemon: either goes back to the other, and either takes the other's trial.
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::Duration;
+
+use gasho_protocol::{
+    CommandResult, DaemonUpdateInfo, DaemonUpdateInfoFailed, DaemonUpdateInfoProgress, DaemonUpdateInfoRolledBack,
+    DaemonUpdateStep, Int,
+};
+use serde_json::{Value, json};
+
+use crate::install::{Install, Layout, PACKAGE_NAME, binary_path, cli_in, is_version, program_in, version_dir};
+use crate::setup::{LAUNCHD_LABEL, SYSTEMD_UNIT, ServiceForm, service_form};
+use crate::util::{Run, now_ms};
+
+/// How gasho-daemon ends to be started again as another version (EX_TEMPFAIL: the service manager restarts it).
+pub const UPDATE_EXIT_CODE: i32 = 75;
+const INSTALL_TIMEOUT: Duration = Duration::from_secs(10 * 60);
+const CHECK_TIMEOUT: Duration = Duration::from_secs(60);
+/// After the switch: time for the last step to reach the Gasho server before the process ends.
+const EXIT_DELAY: Duration = Duration::from_millis(500);
+/// How long a version started by an update is on trial, as the Gasho server's (GASHO_DAEMON_PROBATION_MS).
+pub const TRIAL_MS: i64 = 60_000;
+/// The longest trial, as the Gasho server takes it: longer, the screen would not say it goes back.
+pub const TRIAL_MAX_MS: i64 = 3_600_000;
+/// How long a version that went back by itself is told about.
+const ROLLBACK_SHOWN_MS: i64 = 7 * 24 * 3_600_000;
+/// Why a version on trial ended, when it did not record it (it was killed, or ended without saying why).
+const ENDED_UNCONFIRMED: &str = "起動したあと、確かめが済む前に止まりました。";
+
+/// What runs on the working server to make gasho-daemon updatable from Gasho, or to update it by hand.
+pub fn install_command() -> String {
+    format!("npx {PACKAGE_NAME}@latest service install")
+}
+
+/// How long a version started by an update is on trial: GASHO_DAEMON_PROBATION_MS rounded, when it is one up to
+/// TRIAL_MAX_MS (msUpTo in config.ts), else TRIAL_MS.
+pub fn trial_ms_of(value: Option<&str>) -> i64 {
+    value
+        .filter(|v| !v.is_empty())
+        .and_then(js_number)
+        .and_then(Int::from_f64)
+        .map(|n| n.0)
+        .filter(|n| *n > 0 && *n <= TRIAL_MAX_MS)
+        .unwrap_or(TRIAL_MS)
+}
+
+/// `Number(text)` for a decimal number: blank is 0, anything else not a number is NaN (None).
+fn js_number(text: &str) -> Option<f64> {
+    let t = crate::js::trim(text);
+    if t.is_empty() {
+        return Some(0.0);
+    }
+    match t {
+        "Infinity" | "+Infinity" => Some(f64::INFINITY),
+        "-Infinity" => Some(f64::NEG_INFINITY),
+        _ if t
+            .bytes()
+            .all(|b| b.is_ascii_digit() || matches!(b, b'.' | b'e' | b'E' | b'+' | b'-')) =>
+        {
+            t.parse().ok()
+        }
+        _ => None,
+    }
+}
+
+/// The last update, kept beside the versions (the version to go back to), or the last one that went back by itself.
+#[derive(Clone, Debug, PartialEq)]
+pub struct UpdateRecord {
+    pub from: String,
+    pub to: String,
+    pub at: i64,
+    pub error: Option<String>,
+}
+
+/// An update on trial: the version it came from and went to, and how many times the new one was started.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Trial {
+    pub from: String,
+    pub to: String,
+    pub at: i64,
+    pub starts: i64,
+}
+
+fn trial_json(t: &Trial) -> Value {
+    json!({ "from": t.from, "to": t.to, "at": t.at, "starts": t.starts })
+}
+
+/// Runs a command for an update: its stdout, or the end of what it said (npm prints its error last, then where its log
+/// is).
+async fn run(cmd: &str, args: &[&str], cwd: &Path, timeout: Duration) -> Result<String, String> {
+    let o = Run {
+        cwd: Some(cwd),
+        timeout,
+        max_buffer: 16 * 1024 * 1024,
+        ..Run::default()
+    };
+    crate::util::run(cmd, args, &o).await.map_err(|e| {
+        let text = format!("{}\n{}", e.stderr, e.stdout);
+        let lines: Vec<&str> = crate::js::trim(&text)
+            .split('\n')
+            .filter(|l| !l.contains("A complete log of this run"))
+            .collect();
+        let said = lines[lines.len().saturating_sub(5)..].join("\n");
+        if e.killed {
+            "時間がかかりすぎたので止めました".to_string()
+        } else if said.is_empty() {
+            e.message
+        } else {
+            said
+        }
+    })
+}
+
+/// Node.js: the one npm runs this with (npx), else the first `node` on PATH (the service's PATH has its folder first).
+pub fn node_of() -> String {
+    if let Ok(n) = std::env::var("npm_node_execpath")
+        && !n.is_empty()
+    {
+        return n;
+    }
+    which("node").map_or_else(|| "node".into(), |p| p.to_string_lossy().into_owned())
+}
+
+/// The first `name` on PATH that may be run.
+pub fn which(name: &str) -> Option<PathBuf> {
+    let path = std::env::var_os("PATH")?;
+    std::env::split_paths(&path)
+        .filter(|d| !d.as_os_str().is_empty())
+        .map(|d| d.join(name))
+        .find(|f| f.is_file() && crate::install::executable(f))
+}
+
+/// npm: GASHO_NPM_BIN, or the npm beside the Node.js, or the one on PATH.
+pub fn npm_of(node: &str) -> String {
+    if let Ok(n) = std::env::var("GASHO_NPM_BIN")
+        && !n.is_empty()
+    {
+        return n;
+    }
+    let beside = Path::new(node).parent().map(|d| d.join("npm"));
+    match beside {
+        Some(b) if b.exists() => b.to_string_lossy().into_owned(),
+        _ => "npm".into(),
+    }
+}
+
+/// `Date.now().toString(36)`.
+fn base36(mut n: u64) -> String {
+    let mut s = Vec::new();
+    loop {
+        s.push(b"0123456789abcdefghijklmnopqrstuvwxyz"[(n % 36) as usize]);
+        n /= 36;
+        if n == 0 {
+            break;
+        }
+    }
+    s.reverse();
+    String::from_utf8(s).unwrap_or_default()
+}
+
+/// Installs `version` of gasho-daemon in its folder of `versions`, unless it is there. It is installed in a hidden
+/// folder first and then moved into place, so that a folder of `versions` is always a whole install.
+pub async fn install_version(layout: &Layout, version: &str, npm: &str, node: &str) -> Result<PathBuf, String> {
+    let dir = version_dir(layout, version);
+    if program_in(&dir, node).is_some() {
+        return Ok(dir);
+    }
+    std::fs::create_dir_all(&layout.versions).map_err(|e| format!("{}: {e}", layout.versions.display()))?;
+    let tmp = layout.versions.join(format!(
+        ".{version}-{}-{}",
+        std::process::id(),
+        base36(now_ms().max(0) as u64)
+    ));
+    let result = async {
+        std::fs::create_dir(&tmp).map_err(|e| format!("{}: {e}", tmp.display()))?;
+        let pkg = json!({ "private": true, "description": format!("gasho-daemon {version}") });
+        std::fs::write(
+            tmp.join("package.json"),
+            format!("{}\n", crate::js::stringify_pretty(&pkg)),
+        )
+        .map_err(|e| e.to_string())?;
+        // --prefer-online: a version published since npm last read the package's list of versions is found.
+        let spec = format!("{PACKAGE_NAME}@{version}");
+        run(
+            npm,
+            &[
+                "install",
+                "--prefer-online",
+                "--no-audit",
+                "--no-fund",
+                "--omit=dev",
+                &spec,
+            ],
+            &tmp,
+            INSTALL_TIMEOUT,
+        )
+        .await
+        .map_err(|e| format!("npm で {spec} を入れられませんでした：{e}"))?;
+        if program_in(&tmp, node).is_none() {
+            return Err(format!(
+                "npm で入れた {spec} に、lib/cli.js も、このマシンの実行できる {} もありません。",
+                binary_path()
+            ));
+        }
+        // A folder left without a whole install (by hand) is replaced.
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::rename(&tmp, &dir).map_err(|e| format!("{}: {e}", dir.display()))
+    }
+    .await;
+    let _ = std::fs::remove_dir_all(&tmp);
+    result.map(|()| dir)
+}
+
+/// Runs the installed version once as the service would (program_in), with `version`, which loads all of it, and
+/// checks that it says it is `version`.
+pub async fn check_version(dir: &Path, version: &str, node: &str) -> Result<(), String> {
+    let argv =
+        program_in(dir, node).unwrap_or_else(|| vec![node.to_string(), cli_in(dir).to_string_lossy().into_owned()]);
+    let mut args: Vec<&str> = argv[1..].iter().map(String::as_str).collect();
+    args.push("version");
+    let out = run(&argv[0], &args, dir, CHECK_TIMEOUT)
+        .await
+        .map_err(|e| format!("入れた gasho-daemon {version} が起動しませんでした：{e}"))?;
+    let said = crate::js::trim(out.trim_end_matches(|c: char| crate::js::is_space(c)))
+        .rsplit('\n')
+        .next()
+        .map(crate::js::trim)
+        .unwrap_or("");
+    if said != version {
+        let said = if said.is_empty() { "不明な版" } else { said };
+        return Err(format!("入れた gasho-daemon が {version} ではなく {said} でした。"));
+    }
+    Ok(())
+}
+
+/// Points `current` at `version`, at once: the link is made aside and renamed over the old one.
+pub fn switch_to(layout: &Layout, version: &str) -> std::io::Result<()> {
+    std::fs::create_dir_all(&layout.root)?;
+    let mut tmp = layout.current.clone().into_os_string();
+    tmp.push(format!(".{}", std::process::id()));
+    let tmp = PathBuf::from(tmp);
+    let _ = std::fs::remove_file(&tmp);
+    let versions = layout.versions.file_name().unwrap_or_default();
+    std::os::unix::fs::symlink(Path::new(versions).join(version), &tmp)?;
+    std::fs::rename(&tmp, &layout.current)
+}
+
+/// The version `current` links to, if it links to one.
+pub fn current_version(layout: &Layout) -> Option<String> {
+    let target = std::fs::read_link(&layout.current).ok()?;
+    let version = target.file_name()?.to_string_lossy().into_owned();
+    is_version(&version).then_some(version)
+}
+
+/// The versions installed in `versions`, oldest first.
+pub fn installed_versions(layout: &Layout, node: &str) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(&layout.versions)
+        .map(|rd| {
+            rd.filter_map(|e| e.ok())
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .filter(|n| is_version(n) && program_in(&version_dir(layout, n), node).is_some())
+                .collect()
+        })
+        .unwrap_or_default();
+    names.sort_by(|a, b| compare_versions(a, b));
+    names
+}
+
+pub fn compare_versions(a: &str, b: &str) -> std::cmp::Ordering {
+    let parts = |s: &str| -> Vec<f64> { s.split('.').map(|p| p.parse::<f64>().unwrap_or(f64::NAN)).collect() };
+    let (pa, pb) = (parts(a), parts(b));
+    for i in 0..3 {
+        let d = pa.get(i).copied().unwrap_or(0.0) - pb.get(i).copied().unwrap_or(0.0);
+        if d != 0.0 && !d.is_nan() {
+            return if d < 0.0 {
+                std::cmp::Ordering::Less
+            } else {
+                std::cmp::Ordering::Greater
+            };
+        }
+    }
+    std::cmp::Ordering::Equal
+}
+
+/// Notes that `current` went from one version to another: the new one can go back to the old one.
+pub fn record_update(layout: &Layout, from: &str, to: &str) -> std::io::Result<()> {
+    let record = json!({ "from": from, "to": to, "at": now_ms() });
+    std::fs::write(
+        &layout.update_file,
+        format!("{}\n", crate::js::stringify_pretty(&record)),
+    )
+}
+
+fn read_json(file: &Path) -> Option<Value> {
+    serde_json::from_str(&std::fs::read_to_string(file).ok()?).ok()
+}
+
+pub fn read_record(file: &Path) -> Option<UpdateRecord> {
+    let r = read_json(file)?;
+    Some(UpdateRecord {
+        from: r.get("from")?.as_str()?.into(),
+        to: r.get("to")?.as_str()?.into(),
+        at: Int::from_json(r.get("at")?)?.0,
+        error: r.get("error").and_then(Value::as_str).map(str::to_string),
+    })
+}
+
+/// Written aside and renamed over the file, so that it is never read half written.
+fn write_whole(file: &Path, text: &str) -> std::io::Result<()> {
+    let mut tmp = file.as_os_str().to_os_string();
+    tmp.push(format!(".{}.tmp", std::process::id()));
+    std::fs::write(&tmp, text)?;
+    std::fs::rename(&tmp, file)
+}
+
+fn write_json(file: &Path, value: &Value) -> std::io::Result<()> {
+    write_whole(file, &format!("{}\n", crate::js::stringify_pretty(value)))
+}
+
+pub fn read_trial(file: &Path) -> Option<Trial> {
+    let t = read_json(file)?;
+    let from = t.get("from")?.as_str()?;
+    let to = t.get("to")?.as_str()?;
+    if !is_version(from) || !is_version(to) {
+        return None;
+    }
+    let num = |k: &str| t.get(k).and_then(Int::from_json).map_or(0, |n| n.0);
+    Some(Trial {
+        from: from.into(),
+        to: to.into(),
+        at: num("at"),
+        starts: num("starts"),
+    })
+}
+
+/// Starts the trial of `to`: written before `current` is switched, so that the new version's starts are counted.
+pub fn begin_trial(layout: &Layout, from: &str, to: &str, now: i64) -> std::io::Result<()> {
+    std::fs::create_dir_all(&layout.root)?;
+    let _ = std::fs::remove_file(&layout.last_error_file);
+    let trial = Trial {
+        from: from.into(),
+        to: to.into(),
+        at: now,
+        starts: 0,
+    };
+    write_json(&layout.trial_file, &trial_json(&trial))?;
+    switch_to(layout, to)
+}
+
+/// What gasho-daemon run as the service does first, by the trial on record and the version `current` links to.
+#[derive(Debug, PartialEq)]
+pub enum StartPlan {
+    /// No trial, or a trial of `current` that is not this version (started by hand): start.
+    Start,
+    /// A trial of another version than `current` (a switch that did not finish, one done by hand): forget it, start.
+    DropTrial,
+    /// The first start of this version on trial: count it, then start.
+    Try(Trial),
+    /// This version on trial started before and ended without being confirmed: go back to the version before.
+    Rollback(Trial),
+}
+
+pub fn plan_start(trial: Option<Trial>, current: Option<&str>, version: &str) -> StartPlan {
+    let Some(trial) = trial else { return StartPlan::Start };
+    if Some(trial.to.as_str()) != current {
+        return StartPlan::DropTrial;
+    }
+    if trial.to != version {
+        return StartPlan::Start;
+    }
+    if trial.starts >= 1 {
+        return StartPlan::Rollback(trial);
+    }
+    StartPlan::Try(trial)
+}
+
+/// What gasho-daemon `run`, as the service, does before anything else (see the top of this file): counts its start
+/// when it is on trial, or takes it back when it started before and was not confirmed: `current` goes back to the
+/// version before, with why (rollback.json). Returns the version it went back to; the process then ends with
+/// UPDATE_EXIT_CODE, for the service to start that one. Nothing here may fail the start: what cannot be read is no
+/// trial, and what cannot be written is logged.
+pub fn start_on_trial(layout: &Layout, version: &str, log: &dyn Fn(&str), now: i64) -> Option<String> {
+    let plan = plan_start(
+        read_trial(&layout.trial_file),
+        current_version(layout).as_deref(),
+        version,
+    );
+    let trial = match plan {
+        StartPlan::Start => return None,
+        StartPlan::DropTrial => {
+            let _ = std::fs::remove_file(&layout.trial_file);
+            return None;
+        }
+        StartPlan::Try(t) => {
+            let counted = Trial {
+                starts: t.starts + 1,
+                ..t
+            };
+            if let Err(e) = write_json(&layout.trial_file, &trial_json(&counted)) {
+                log(&format!("could not count the start on trial: {e}"));
+            }
+            return None;
+        }
+        StartPlan::Rollback(t) => t,
+    };
+    let Trial { from, to, .. } = trial;
+    // Only whether it is there: the Node.js named does not matter.
+    if program_in(&version_dir(layout, &from), "node").is_none() {
+        log(&format!(
+            "{to} did not start well, but {from} is not installed any more; staying with {to}"
+        ));
+        let _ = std::fs::remove_file(&layout.trial_file);
+        return None;
+    }
+    let error = read_json(&layout.last_error_file)
+        .and_then(|l| l.get("message").and_then(Value::as_str).map(str::to_string))
+        .filter(|m| !m.is_empty())
+        .unwrap_or_else(|| ENDED_UNCONFIRMED.into());
+    if let Err(e) = switch_to(layout, &from) {
+        log(&format!(
+            "{to} did not start well, but could not go back to {from}: {e}"
+        ));
+        return None;
+    }
+    let back = json!({ "from": to, "to": from, "error": error, "at": now });
+    if let Err(e) = write_json(&layout.rollback_file, &back) {
+        log(&format!("could not write {}: {e}", layout.rollback_file.display()));
+    }
+    let _ = std::fs::remove_file(&layout.trial_file);
+    let _ = std::fs::remove_file(&layout.last_error_file);
+    log(&format!("{to} did not start well; went back to {from}: {error}"));
+    Some(from)
+}
+
+/// A stop of `version` on trial (SIGTERM, a restart of the machine) is not a failure: its next start tries it again.
+/// By the trial on record, so that it holds from the moment start_on_trial counted the start.
+pub fn stopped_on_trial(layout: &Layout, version: &str) {
+    let Some(trial) = read_trial(&layout.trial_file) else {
+        return;
+    };
+    if trial.to != version || trial.starts == 0 {
+        return;
+    }
+    // When it cannot be written, the next start goes back: better than not starting at all.
+    let _ = write_json(&layout.trial_file, &trial_json(&Trial { starts: 0, ..trial }));
+}
+
+/// On trial, why `version` is ending: its next start goes back to the version before, with it (recordFailure). Only
+/// for the trial start_on_trial counted.
+pub fn record_failure(layout: &Layout, version: &str, message: &str, now: i64) {
+    let Some(trial) = read_trial(&layout.trial_file) else {
+        return;
+    };
+    if trial.to != version || trial.starts == 0 {
+        return;
+    }
+    let units: Vec<u16> = message.encode_utf16().take(2000).collect();
+    let message = String::from_utf16_lossy(&units);
+    // When it cannot be written, the next start goes back all the same, without saying why.
+    let _ = write_json(&layout.last_error_file, &json!({ "message": message, "at": now }));
+}
+
+/// The versions that running processes use: a session's terminal runs from the folder of the version that started it,
+/// and gasho-daemon itself from its own. None when the processes cannot be listed (then nothing is removed).
+pub fn versions_in(layout: &Layout, processes: &str) -> std::collections::HashSet<String> {
+    let mut used = std::collections::HashSet::new();
+    let mut dirs = vec![layout.versions.clone()];
+    if let Ok(real) = std::fs::canonicalize(&layout.versions)
+        && real != layout.versions
+    {
+        dirs.push(real);
+    }
+    for dir in dirs {
+        let prefix = format!("{}/", dir.display());
+        for line in processes.split('\n') {
+            let mut from = 0;
+            while let Some(at) = line[from..].find(&prefix) {
+                let start = from + at + prefix.len();
+                let version = line[start..].split('/').next().unwrap_or("");
+                if is_version(version) {
+                    used.insert(version.to_string());
+                }
+                from = start;
+            }
+        }
+    }
+    used
+}
+
+async fn list_processes() -> Option<String> {
+    let o = Run {
+        cwd: Some(Path::new("/")),
+        timeout: Duration::from_secs(10),
+        max_buffer: 16 * 1024 * 1024,
+        ..Run::default()
+    };
+    crate::util::run("ps", &["-A", "-o", "args="], &o).await.ok()
+}
+
+/// Whether gasho-daemon runs as the service `service install` set up, which starts it again when it ends: on Linux, in
+/// the systemd user service's cgroup; on macOS, started by launchd (its parent) as the agent.
+pub fn run_as_service() -> bool {
+    if cfg!(target_os = "linux") {
+        let cgroup = std::fs::read_to_string("/proc/self/cgroup").unwrap_or_default();
+        return cgroup.split('\n').any(|l| l.ends_with(&format!("/{SYSTEMD_UNIT}")));
+    }
+    if cfg!(target_os = "macos") {
+        // SAFETY: getppid(2) has no arguments and cannot fail.
+        let parent = unsafe { libc::getppid() };
+        return std::env::var("XPC_SERVICE_NAME").as_deref() == Ok(LAUNCHD_LABEL) && parent == 1;
+    }
+    false
+}
+
+/// How this gasho-daemon was installed and runs, for updates from Gasho.
+#[derive(Clone, Debug)]
+pub struct UpdateSetup {
+    pub install: Install,
+    pub layout: Layout,
+    /// Run as the service `service install` set up.
+    pub service: bool,
+    /// The service's file (checkServiceStartsBinary reads it).
+    pub service_file: Option<PathBuf>,
+}
+
+type Callback<T> = Box<dyn Fn() -> T + Send + Sync>;
+
+pub struct UpdaterOptions {
+    pub setup: UpdateSetup,
+    /// The running version (DAEMON_VERSION).
+    pub version: String,
+    pub npm: String,
+    pub node: String,
+    /// How many inputs are still to be typed into sessions.
+    pub waiting: Callback<usize>,
+    /// The update's state changed (sent to the Gasho server with the capabilities).
+    pub changed: Callback<()>,
+    /// Ends the process, for the service to start the new version.
+    pub exit: Box<dyn Fn(i32) + Send + Sync>,
+    /// How long a version started by an update is on trial (TRIAL_MS).
+    pub trial_ms: i64,
+    pub wait: Duration,
+    pub poll: Duration,
+    /// Date.now().
+    pub now: Callback<i64>,
+}
+
+#[derive(Default)]
+struct UpdateState {
+    progress: Option<DaemonUpdateInfoProgress>,
+    failed: Option<DaemonUpdateInfoFailed>,
+    installed: Vec<String>,
+    previous: Option<String>,
+    rolled_back: Option<DaemonUpdateInfoRolledBack>,
+    /// This version's trial, when it was started by an update as the service and is not confirmed yet.
+    trial: Option<Trial>,
+}
+
+fn progress(version: &str, step: DaemonUpdateStep, at: i64) -> DaemonUpdateInfoProgress {
+    DaemonUpdateInfoProgress {
+        at: Int(at),
+        step,
+        version: version.into(),
+    }
+}
+
+fn step_log(step: DaemonUpdateStep) -> &'static str {
+    match step {
+        DaemonUpdateStep::Install => "installing",
+        DaemonUpdateStep::Check => "checking",
+        DaemonUpdateStep::Wait => "waiting for the inputs still to be typed",
+        DaemonUpdateStep::Restart => "switched; ending so that the service starts it",
+        DaemonUpdateStep::Trial | DaemonUpdateStep::Unrecognized => "on trial",
+    }
+}
+
+fn info_without_update(reason: &str, command: Option<String>) -> DaemonUpdateInfo {
+    DaemonUpdateInfo {
+        can_update: false,
+        command,
+        failed: None,
+        installed: None,
+        previous: None,
+        progress: None,
+        reason: Some(reason.into()),
+        rolled_back: None,
+        trial_ms: None,
+    }
+}
+
+/// What a gasho-daemon that cannot be updated (built from a clone) tells the Gasho server.
+pub fn repo_info() -> DaemonUpdateInfo {
+    info_without_update(
+        "リポジトリの clone からビルドして動かしているので、Gasho からは更新できません。git pull してビルドし直してから、gasho-daemon を動かし直してください。",
+        None,
+    )
+}
+
+fn result(ok: bool, error: Option<String>) -> CommandResult {
+    CommandResult {
+        changes: None,
+        conflict: None,
+        ended: None,
+        error,
+        history: None,
+        needs_trust: None,
+        ok,
+        path: None,
+        queued: None,
+        session_id: None,
+        skills: None,
+        trust_warnings: None,
+        unapplied: None,
+        warning: None,
+        written: None,
+    }
+}
+
+/// The update of this gasho-daemon from Gasho: whether it can be, the one under way, and this version's trial.
+pub struct Updater {
+    o: UpdaterOptions,
+    state: Mutex<UpdateState>,
+}
+
+impl Updater {
+    pub fn new(o: UpdaterOptions) -> std::sync::Arc<Updater> {
+        std::sync::Arc::new(Updater {
+            o,
+            state: Mutex::new(UpdateState::default()),
+        })
+    }
+
+    fn layout(&self) -> &Layout {
+        &self.o.setup.layout
+    }
+
+    fn now(&self) -> i64 {
+        (self.o.now)()
+    }
+
+    fn managed(&self) -> bool {
+        matches!(self.o.setup.install, Install::Managed { .. })
+    }
+
+    /// How long a version started by an update is on trial.
+    pub fn trial_ms(&self) -> i64 {
+        self.o.trial_ms
+    }
+
+    /// Reads the versions installed beside this one, the one it replaced, its trial and what went back by itself.
+    pub fn load(&self) {
+        if !self.managed() {
+            return;
+        }
+        let layout = self.layout();
+        let version = &self.o.version;
+        let installed = installed_versions(layout, &self.o.node);
+        let trial = read_trial(&layout.trial_file);
+        let record = read_record(&layout.update_file);
+        let back = read_record(&layout.rollback_file);
+        let mut s = self.state.lock().unwrap();
+        // Only the service's process counts its starts (start_on_trial); one started by hand is not on trial.
+        s.trial = trial.filter(|t| self.o.setup.service && &t.to == version);
+        let from = s
+            .trial
+            .as_ref()
+            .map(|t| t.from.clone())
+            .or_else(|| record.filter(|r| &r.to == version).map(|r| r.from));
+        s.previous = from.filter(|f| installed.contains(f));
+        s.installed = installed;
+        s.rolled_back = back
+            .filter(|b| &b.to == version && self.now() - b.at < ROLLBACK_SHOWN_MS)
+            .map(|b| DaemonUpdateInfoRolledBack {
+                at: Int(b.at),
+                error: b.error,
+                from: b.from,
+                to: b.to,
+            });
+        if let Some(t) = &s.trial
+            && s.progress.is_none()
+        {
+            s.progress = Some(progress(version, DaemonUpdateStep::Trial, t.at));
+        }
+    }
+
+    /// Whether this version is on trial (just started by an update).
+    pub fn on_trial(&self) -> bool {
+        self.state.lock().unwrap().trial.is_some()
+    }
+
+    pub fn info(&self) -> DaemonUpdateInfo {
+        match &self.o.setup.install {
+            Install::Repo { .. } => return repo_info(),
+            Install::Managed { .. } => {}
+            _ => {
+                return info_without_update(
+                    "Gasho から更新できるようにするには、working server でこのコマンドを一度実行してください。常駐の設定が、Gasho から更新できる形に変わります。",
+                    Some(install_command()),
+                );
+            }
+        }
+        if !self.o.setup.service {
+            return info_without_update(
+                "常駐させずに動かしているので、Gasho からは更新できません。working server でこのコマンドを実行すると、常駐させて Gasho から更新できるようになります。",
+                Some(install_command()),
+            );
+        }
+        let s = self.state.lock().unwrap();
+        let installed: Vec<String> = s.installed.iter().filter(|v| **v != self.o.version).cloned().collect();
+        DaemonUpdateInfo {
+            can_update: true,
+            command: None,
+            failed: s.failed.clone(),
+            installed: (!installed.is_empty()).then_some(installed),
+            previous: s.previous.clone(),
+            progress: s.progress.clone(),
+            reason: None,
+            rolled_back: s.rolled_back.clone(),
+            trial_ms: Some(Int(self.trial_ms())),
+        }
+    }
+
+    /// Begins an update to `version` (or back to it); the result says whether it has begun.
+    pub fn start(self: &std::sync::Arc<Self>, version: &str) -> CommandResult {
+        let info = self.info();
+        if !info.can_update {
+            return result(
+                false,
+                Some(info.reason.unwrap_or_else(|| "Gasho からは更新できません。".into())),
+            );
+        }
+        if !is_version(version) {
+            return result(false, Some("版の指定が正しくありません。".into()));
+        }
+        if version == self.o.version {
+            return result(false, Some(format!("すでに {version} で動いています。")));
+        }
+        {
+            let mut s = self.state.lock().unwrap();
+            if let Some(p) = &s.progress
+                && p.step != DaemonUpdateStep::Trial
+            {
+                return result(false, Some(format!("{} に更新している途中です。", p.version)));
+            }
+            s.failed = None;
+        }
+        // At once, as the TypeScript one does before its first await: a second start is refused meanwhile.
+        self.step(version, DaemonUpdateStep::Install);
+        let me = self.clone();
+        let version = version.to_string();
+        tokio::spawn(async move { me.run(&version).await });
+        result(true, None)
+    }
+
+    fn step(&self, version: &str, step: DaemonUpdateStep) {
+        self.state.lock().unwrap().progress = Some(progress(version, step, self.now()));
+        crate::log!("update to {version}: {}", step_log(step));
+        (self.o.changed)();
+    }
+
+    async fn run(&self, version: &str) {
+        if let Err(error) = self.try_update(version).await {
+            crate::log!("update to {version} failed: {error}");
+            {
+                let mut s = self.state.lock().unwrap();
+                s.progress = s
+                    .trial
+                    .as_ref()
+                    .map(|t| progress(&self.o.version, DaemonUpdateStep::Trial, t.at));
+                s.failed = Some(DaemonUpdateInfoFailed {
+                    at: Int(self.now()),
+                    error,
+                    version: version.into(),
+                });
+            }
+            (self.o.changed)();
+        }
+    }
+
+    async fn try_update(&self, version: &str) -> Result<(), String> {
+        let (layout, npm, node) = (self.layout(), &self.o.npm, &self.o.node);
+        let dir = install_version(layout, version, npm, node).await?;
+        // A service's file of the form before runs lib/cli.js alone: the version would neither start nor go back.
+        if !cli_in(&dir).exists() {
+            self.check_service_starts_binary(version)?;
+        }
+        self.step(version, DaemonUpdateStep::Check);
+        check_version(&dir, version, node).await?;
+        self.load();
+        self.wait_for_inputs(version).await?;
+        // A version still on trial is replaced as if it had been confirmed: it is the one the new version came from.
+        begin_trial(layout, &self.o.version, version, self.now()).map_err(|e| e.to_string())?;
+        self.state.lock().unwrap().trial = None;
+        record_update(layout, &self.o.version, version).map_err(|e| e.to_string())?;
+        self.step(version, DaemonUpdateStep::Restart);
+        tokio::time::sleep(EXIT_DELAY).await;
+        (self.o.exit)(UPDATE_EXIT_CODE);
+        Ok(())
+    }
+
+    /// Ends this version's trial once it has been up for a while and its check passed (Daemon): what went back by
+    /// itself before is forgotten, and the versions no longer needed are removed.
+    pub async fn confirm(&self) {
+        if !self.on_trial() {
+            return;
+        }
+        let layout = self.layout();
+        // Not the trial of a version an update under way has just switched to.
+        if read_trial(&layout.trial_file).is_some_and(|t| t.to == self.o.version) {
+            let _ = std::fs::remove_file(&layout.trial_file);
+        }
+        let _ = std::fs::remove_file(&layout.rollback_file);
+        let _ = std::fs::remove_file(&layout.last_error_file);
+        {
+            let mut s = self.state.lock().unwrap();
+            s.trial = None;
+            if s.progress.as_ref().is_some_and(|p| p.step == DaemonUpdateStep::Trial) {
+                s.progress = None;
+            }
+        }
+        crate::log!("{} started well; it is no longer on trial", self.o.version);
+        self.load();
+        (self.o.changed)();
+        // Confirmed already: a folder that cannot be removed is no reason to end this version.
+        self.prune().await;
+    }
+
+    fn check_service_starts_binary(&self, version: &str) -> Result<(), String> {
+        let file = self.o.setup.service_file.as_deref();
+        let text = file.and_then(|f| std::fs::read_to_string(f).ok());
+        if text.is_some_and(|t| service_form(&t, self.layout()) == Some(ServiceForm::Script)) {
+            return Ok(());
+        }
+        Err(format!(
+            "gasho-daemon {version} には lib/cli.js が無いので、この working server の常駐の設定（{}）では起動できません。working server で {} を実行してから、もう一度更新してください。",
+            file.map_or_else(|| "不明".into(), |f| f.display().to_string()),
+            install_command()
+        ))
+    }
+
+    /// On trial, why this version is ending (a panic, a failure to start): its next start goes back to the version
+    /// before, with it.
+    pub fn record_failure(&self, message: &str) {
+        if self.on_trial() {
+            record_failure(self.layout(), &self.o.version, message, self.now());
+        }
+    }
+
+    /// On trial, a stop (SIGTERM, a restart of the machine) is not a failure: the next start tries this version again.
+    pub fn stopped_on_trial(&self) {
+        if self.on_trial() {
+            stopped_on_trial(self.layout(), &self.o.version);
+        }
+    }
+
+    /// Waits until no input is left to type (they would be lost with the restart); gives up after a while.
+    async fn wait_for_inputs(&self, version: &str) -> Result<(), String> {
+        let until = tokio::time::Instant::now() + self.o.wait;
+        let mut n = (self.o.waiting)();
+        if n == 0 {
+            return Ok(());
+        }
+        self.step(version, DaemonUpdateStep::Wait);
+        while n > 0 {
+            if tokio::time::Instant::now() >= until {
+                return Err(format!(
+                    "送るのを待っている入力が {n} 件残っているので、更新をやめました。入力が送られてから、もう一度更新してください。"
+                ));
+            }
+            tokio::time::sleep(self.o.poll).await;
+            n = (self.o.waiting)();
+        }
+        Ok(())
+    }
+
+    /// Removes the folders of the versions no longer needed: all but the running one, the one to go back to, and those
+    /// a running process uses; and what an update left half-done. Returns the versions removed.
+    pub async fn prune(&self) -> Vec<String> {
+        let Some(list) = list_processes().await else {
+            return Vec::new();
+        };
+        self.prune_with(&list)
+    }
+
+    pub fn prune_with(&self, processes: &str) -> Vec<String> {
+        if !self.managed() || self.state.lock().unwrap().progress.is_some() {
+            return Vec::new();
+        }
+        let layout = self.layout();
+        let mut keep = versions_in(layout, processes);
+        keep.insert(self.o.version.clone());
+        if let Some(p) = self.state.lock().unwrap().previous.clone() {
+            keep.insert(p);
+        }
+        if let Some(c) = current_version(layout) {
+            keep.insert(c);
+        }
+        let mut removed = Vec::new();
+        let names: Vec<String> = std::fs::read_dir(&layout.versions)
+            .map(|rd| {
+                rd.filter_map(|e| e.ok())
+                    .map(|e| e.file_name().to_string_lossy().into_owned())
+                    .collect()
+            })
+            .unwrap_or_default();
+        for name in names {
+            // Left by an update that did not finish (none is under way now).
+            let leftover = name.starts_with('.');
+            if !leftover && (!is_version(&name) || keep.contains(&name)) {
+                continue;
+            }
+            let path = layout.versions.join(&name);
+            let gone = if path.is_dir() && !path.is_symlink() {
+                std::fs::remove_dir_all(&path)
+            } else {
+                std::fs::remove_file(&path)
+            };
+            if let Err(e) = gone {
+                crate::log!("could not remove the versions no longer used: {}: {e}", path.display());
+                continue;
+            }
+            if !leftover {
+                removed.push(name);
+            }
+        }
+        if !removed.is_empty() {
+            crate::log!("removed the versions no longer used: {}", removed.join(", "));
+            self.load();
+            (self.o.changed)();
+        }
+        removed
+    }
+}
+
+#[cfg(test)]
+mod tests;

@@ -233,6 +233,11 @@ impl CodexSessions {
         self.inner.lock().unwrap()
     }
 
+    /// The inputs still to be typed into the threads (waitingInputs): an update waits for them.
+    pub fn waiting_inputs(&self) -> usize {
+        self.lock().threads.values().map(|t| t.queue.len()).sum()
+    }
+
     fn changed(&self) {
         (self.o.changed)();
     }
