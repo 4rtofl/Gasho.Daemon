@@ -346,7 +346,7 @@ fn a_terminal_that_refuses_a_request_answers_what_is_not_json_or_hangs_up_says_s
             format!("{} closed the connection", sock("hangs"))
         );
         // A socket nobody listens on is that of a host that died: it is cleared away.
-        std::fs::write(t.dir.join("dead.sock"), "").unwrap();
+        drop(std::os::unix::net::UnixListener::bind(t.dir.join("dead.sock")).unwrap());
         std::fs::write(t.dir.join("dead.json"), "{}").unwrap();
         assert!(!t.live().await.contains_key("dead"));
         assert!(!t.dir.join("dead.json").exists());
