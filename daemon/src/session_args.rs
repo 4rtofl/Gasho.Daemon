@@ -4,8 +4,11 @@
 //   prints the status line the user set up, so that the terminal shows what it showed before;
 // - a PreToolUse hook that stops the Agent tool's `isolation: "worktree"` and EnterWorktree, which would work out of
 //   Gasho's sight, and says what to do instead: a session of its own in the worktree;
-// - the plugin with the skill to start that session (`--plugin-dir`), and the same rule in `--append-system-prompt`.
-// The relay and the hook are gasho-terminal-host's `statusline-relay` and `worktree-guard-hook`. None of these touches
+// - the plugin with the skill to start that session (`--plugin-dir`), and the same rule in `--append-system-prompt`;
+// - a PermissionRequest hook for Claude's questions (AskUserQuestion), so that they reach Gasho without "hooks install"
+//   (questionHooks of hooks.ts).
+// The relay and the hooks are gasho-terminal-host's `statusline-relay`, `worktree-guard-hook` and `question-hook`
+// (question-hook.ts runs on Node.js in the TypeScript gasho-daemon, whose package has JavaScript). None of these touches
 // the person's settings: they hold for the sessions Gasho starts, and only while they run.
 use std::path::{Path, PathBuf};
 
@@ -36,12 +39,14 @@ pub fn system_prompt() -> String {
     )
 }
 
-/// The commands, as words, that Claude Code runs in the sessions Gasho starts: the status line's (the relay) and the
-/// PreToolUse hook's. Claude Code starts them at every update and every call of those tools.
+/// The commands, as words, that Claude Code runs in the sessions Gasho starts: the status line's (the relay), the
+/// PreToolUse hook's, and the question hook's (which takes the hook server's URL after these words). Claude Code starts
+/// them at every update and every call of those tools.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SessionCommands {
     pub status_line: Vec<String>,
     pub guard: Vec<String>,
+    pub question: Vec<String>,
 }
 
 /// The commands of the sessions started here: the terminal host's. Says so when the host does not run the relay (one
@@ -62,7 +67,8 @@ pub async fn session_commands(native: &Path) -> SessionCommands {
     }
     SessionCommands {
         status_line: vec![host.clone(), "statusline-relay".into()],
-        guard: vec![host, "worktree-guard-hook".into()],
+        guard: vec![host.clone(), "worktree-guard-hook".into()],
+        question: vec![host, "question-hook".into()],
     }
 }
 
@@ -169,6 +175,25 @@ pub fn guard_hooks(command: &[String]) -> Map<String, Value> {
     hooks.insert(
         "PreToolUse".into(),
         json!([{ "matcher": GUARD_MATCHER, "hooks": [{ "type": "command", "command": command_of(command), "timeout": 10 }] }]),
+    );
+    hooks
+}
+
+/// How long Claude Code waits for an answer from Gasho to a question (seconds). Its dialog is shown meanwhile and can
+/// be answered there; past this, the hook gives no decision and only the dialog is left (PERMISSION_TIMEOUT_S).
+pub const PERMISSION_TIMEOUT_S: u64 = 3600;
+
+/// The PermissionRequest hook to put in the `--settings` of the sessions Gasho starts, so that Claude's questions reach
+/// Gasho without "hooks install": `command` (its words) with the hook server's URL. The transcript cannot stand in for
+/// it: a question's dialog may open before Claude's reply has ended, and the transcript then has no record of the
+/// question until it is answered (2.1.332).
+pub fn question_hooks(command: &[String], port: u16) -> Map<String, Value> {
+    let mut words = command.to_vec();
+    words.push(crate::hooks::hook_url(port));
+    let mut hooks = Map::new();
+    hooks.insert(
+        "PermissionRequest".into(),
+        json!([{ "matcher": "AskUserQuestion", "hooks": [{ "type": "command", "command": command_of(&words), "timeout": PERMISSION_TIMEOUT_S }] }]),
     );
     hooks
 }
@@ -306,6 +331,13 @@ mod tests {
 
     #[test]
     fn the_hook_stops_work_in_a_worktree_and_the_rule_points_to_the_skill() {
+        assert_eq!(
+            Value::Object(question_hooks(
+                &["/x/gasho-terminal-host".into(), "question-hook".into()],
+                7741
+            )),
+            json!({ "PermissionRequest": [{ "matcher": "AskUserQuestion", "hooks": [{ "type": "command", "command": "'/x/gasho-terminal-host' 'question-hook' 'http://127.0.0.1:7741/hooks'", "timeout": 3600 }] }] })
+        );
         let hooks = guard_hooks(&["/x/gasho-terminal-host".into(), "worktree-guard-hook".into()]);
         assert_eq!(
             Value::Object(hooks),
