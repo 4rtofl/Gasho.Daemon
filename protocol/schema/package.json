@@ -1,0 +1,12 @@
+{
+  "name": "gasho-protocol-schema",
+  "private": true,
+  "description": "Makes the JSON Schema of Gasho's protocol (protocol.ts) for protogen; see ../README.md",
+  "scripts": {
+    "schema": "ts-json-schema-generator --path roots.ts --type Root --tsconfig tsconfig.json --out protocol.schema.json"
+  },
+  "devDependencies": {
+    "ts-json-schema-generator": "2.4.0",
+    "typescript": "5.9.3"
+  }
+}
