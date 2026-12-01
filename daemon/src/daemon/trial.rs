@@ -138,9 +138,15 @@ impl Daemon {
         });
         let previous = std::panic::take_hook();
         let on_panic = failing.clone();
+        let records = u.clone();
         std::panic::set_hook(Box::new(move |info| {
             previous(info);
-            on_panic.fail(panic_message(info));
+            let why = panic_message(info);
+            // Here, at once: the release build aborts on a panic (panic = "abort"), before any task could write it.
+            if on_panic.armed.load(Ordering::SeqCst) && !on_panic.done.load(Ordering::SeqCst) {
+                records.record_failure(&why);
+            }
+            on_panic.fail(why);
         }));
         let d = self.clone();
         let f = failing.clone();
