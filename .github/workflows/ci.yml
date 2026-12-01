@@ -24,6 +24,26 @@ jobs:
       - uses: actions/checkout@v4
       - run: cargo fmt --all --check
 
+  # The protocol's Rust types are made from its TypeScript and kept in the repository (protocol/README.md): made again
+  # here, they must be the same. The other jobs build what is kept, without Node.js.
+  protocol:
+    name: protocol
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: protocol-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
+      - run: protocol/generate.sh
+      - run: git diff --exit-code -- protocol
+
   check:
     name: ${{ matrix.command }} (${{ matrix.platform }})
     runs-on: ${{ matrix.os }}

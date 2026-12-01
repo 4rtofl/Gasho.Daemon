@@ -1,0 +1,111 @@
+# protocol の整数の印（`Int`）を付けた 83 か所の確かめ
+
+Gasho の main（91a86d8、2026-11-30）の `packages/protocol/src/index.ts` で、`number` のフィールドのうち、小数になりうるもの（`percent`・`costUSD`・設定の `min`/`max`/`step`/`default`）を除いた 83 か所。それぞれ、値を作っている TS のコードを追って確かめた。行番号は protocol のもの。パスは `apps/` か `packages/` から。
+
+判定:
+- **整数**: Gasho のコードが整数を作る（`Date.now()`、`Math.round`、`length`、`fs.Stats.size`、数え上げ、`Number.isInteger` で確かめた値など）
+- **外部**: 外部の値（Claude Code・Codex・GitHub・OS）をそのまま入れている。外部では整数だが、Gasho は整数か確かめていない
+- **小数あり**: Gasho のコードの道筋で、小数が入りうる
+
+## 小数あり（6 か所）
+
+| 行 | 型.フィールド | 入る道筋 | 箇所 |
+|---|---|---|---|
+| 624 | DaemonUpdateInfo.trialMs | 環境変数 `GASHO_DAEMON_PROBATION_MS` を `Number()` し、範囲だけ確かめる | daemon/src/config.ts:59,67-70 |
+| 854 | PluginMethodSpec.timeoutSeconds | `gasho-plugin.json` の値を、有限で `0 < t ≤ 120` かだけ確かめる | hub/src/plugins.ts:229-233 |
+| 1106 | GitHubAsk.maxAgeSeconds | プラグインが `ctx.github` に渡した値を、SDK も daemon も丸めずに通す（daemon は範囲に収めるだけ） | plugin-sdk/src/host.ts:98-99, daemon/src/github.ts:43 |
+| 1107 | GitHubAsk.timeoutMs | 同上 | 同上 |
+| 1108 | GitHubAsk.maxBuffer | 同上 | 同上 |
+| 1234 | HubToDaemon plugin.request.timeoutMs | `timeoutSeconds * 1000` を丸めない（0.0015 → 1.5、1.005 → 1004.9999999999999） | hub/src/plugin-hub.ts:265 |
+
+## 普段は整数だが、異常な要求で小数になりうる（3 か所）
+
+| 行 | 型.フィールド | 入る道筋 | 箇所 |
+|---|---|---|---|
+| 1215 | HubToDaemon transcript.get.before | ブラウザーの値を確かめずに中継する（数でない値も通る） | hub/src/hub.ts:1019 |
+| 1215 | HubToDaemon transcript.get.limit | `Math.min(Math.max(1, limit), 500)` で範囲だけ絞る。数でなければ NaN → `null` | hub/src/hub.ts:1018 |
+| 836 | TranscriptPage.start | 上の `limit` が小数だと、Codex のセッションでは `end - limit` が小数になる（Claude のセッションでは例外になり `start: 0` を返す） | daemon/src/codex-sessions.ts:228-229 |
+
+正規の画面は、`before` に前のページの `start`、`limit` に 80 を送る（web/src/lib/store.ts:826,835）。
+
+## 外部（10 か所）
+
+| 行 | 型.フィールド | 元の値 | 箇所 |
+|---|---|---|---|
+| 45 | PrLink.number | transcript の `pr-link.prNumber`（GitHub の PR 番号） | daemon/src/transcript.ts:391 |
+| 102 | SessionInfo.pid | `claude agents --json` の pid | daemon/src/daemon.ts:977 |
+| 110 | SessionInfo.startedAt | Claude: `claude agents --json` の startedAt（ミリ秒）。Codex: `thread.createdAt * 1000`（Codex app-server の秒。i64 であることはこのリポジトリでは確かめられない） | daemon/src/daemon.ts:980, codex-sessions.ts:584 |
+| 118 | SessionInfo.lastActivityAt | Codex 分だけ `thread.updatedAt * 1000`（上と同じ）。ほかは `Date.parse`・`Date.now()` | daemon/src/codex-sessions.ts:585 |
+| 258 | ContextWindow.used | status line の `total_input_tokens`（`count()` は有限と範囲だけ見る） | daemon/src/statusline.ts:177 |
+| 260 | ContextWindow.size | status line の `context_window_size` | daemon/src/statusline.ts:178 |
+| 332 | TokenUsage.input | transcript の `usage.input_tokens` | daemon/src/tokens.ts:50 |
+| 333 | TokenUsage.output | `usage.output_tokens` | daemon/src/tokens.ts:51 |
+| 335 | TokenUsage.cacheWrite | `usage.cache_creation_input_tokens` | daemon/src/tokens.ts:52 |
+| 337 | TokenUsage.cacheRead | `usage.cache_read_input_tokens` | daemon/src/tokens.ts:53 |
+
+## 整数（64 か所）
+
+| 行 | 型.フィールド | 根拠 | 箇所 |
+|---|---|---|---|
+| 27 | BackgroundTask.startedAt | transcript の timestamp を `Date.parse` | daemon/src/transcript.ts:312 |
+| 94 | FolderRepo.worktreeCount | `length` | daemon/src/repos.ts:32 |
+| 122 | SessionInfo.pendingInputs | `length`・件数 | daemon/src/daemon.ts:1150 ほか |
+| 198 | PermissionRequestInfo.at | `Date.now()`・`Date.parse`・0 | daemon/src/permissions.ts:398 ほか |
+| 245 | QuestionAnswer.picked | 配列の添字。hub と daemon で `Number.isInteger` を確かめる | hub/src/hub.ts:328, daemon/src/permissions.ts:137 |
+| 264 | ContextWindow.at | `Date.now()` | daemon/src/statusline.ts:169 |
+| 272 | UsageWindow.resetsAt | `Math.round(resets_at * 1000)` | daemon/src/statusline.ts:160 |
+| 285 | PlanLimits.at | `Date.now()` | daemon/src/statusline.ts:186 |
+| 294 | PlanUsageWindow.resetsAt | ISO 文字列を `Date.parse` | daemon/src/plan-usage.ts:56 |
+| 304 | PlanUsage.at | `Date.now()` | daemon/src/plan-usage.ts:86 |
+| 380 | MediaPart.size | `fs.Stats.size`。hub で `Number.isSafeInteger` | daemon/src/media.ts:90 |
+| 381 | MediaPart.mtime | `Math.round(mtimeMs)` | daemon/src/media.ts:90 |
+| 383 | MediaPart.offset | `Number.isSafeInteger` で確かめた要求の値 | daemon/src/media.ts:67 |
+| 407 | HookEvent.at | `Date.now()` | daemon/src/hooks.ts:74 ほか |
+| 445 | GashoNotification.at | HookEvent.at を写す | hub/src/notify.ts:49 |
+| 488 | PushPayload.badge | 数え上げ | hub/src/hub.ts:918-924 |
+| 492 | TokenDay.tokens | トークン数の和。hub で `Number.isSafeInteger` | daemon/src/tokens.ts:148, hub/src/hub.ts:381 |
+| 496 | MachineMemory.total | kB × 1024・`os.totalmem()` | daemon/src/memory.ts:14,40 |
+| 497 | MachineMemory.used | 整数どうしの差・積 | daemon/src/memory.ts:19,29 |
+| 536 | MachineInfo.lastSeen | `Date.now()`・SQLite の INTEGER 列 | hub/src/hub.ts:669, store.ts:341 |
+| 553 | MachineInfo.modelsAt | daemon の `Date.now()` | daemon/src/daemon.ts:1298 |
+| 615 | DaemonUpdateInfo.progress.at | `Date.now()` | daemon/src/self-update.ts:370 |
+| 617 | DaemonUpdateInfo.failed.at | `Date.now()` | daemon/src/self-update.ts:449 |
+| 619 | DaemonUpdateInfo.rolledBack.at | `Date.now()` で書いた記録 | daemon/src/self-update.ts:160 |
+| 650 | HubUpdateInfo.progress.at | `Date.now()` | hub/src/self-update.ts:236 |
+| 652 | HubUpdateInfo.failed.at | `Date.now()` | hub/src/self-update.ts:328 |
+| 654 | HubUpdateInfo.rolledBack.at | `Date.now()` で書いた記録 | hub/src/self-update.ts:152 |
+| 694 | LatestVersions.checkedAt | `Date.now()` | hub/src/latest.ts:92 |
+| 708 | DeviceInfo.createdAt | INTEGER 列・`Date.now()` | hub/src/store.ts:52 |
+| 709 | DeviceInfo.lastSeenAt | INTEGER 列 | hub/src/store.ts:53 |
+| 731 | PairingCode.expiresAt | `Date.now()` + 10 分 | hub/src/store.ts:275 |
+| 746 | GitCommit.at | git の %at（整数秒）× 1000 | daemon/src/git.ts:78 |
+| 757 | GitBranch.ahead | `\d+` を Number | daemon/src/git.ts:42 |
+| 758 | GitBranch.behind | 同上 | daemon/src/git.ts:43 |
+| 776 | GitGraph.staged・unstaged・untracked（3） | `++` で数える | daemon/src/git.ts:84-96 |
+| 788 | DirEntry.size | `fs.Stats.size` | daemon/src/files.ts:155 |
+| 789 | DirEntry.mtime | `Math.round(mtimeMs)` | daemon/src/files.ts:155 |
+| 807 | FileStamp.size | `bytes.length` | daemon/src/files.ts:284 |
+| 809 | FileStamp.mtime | `Math.round` | daemon/src/files.ts:284 |
+| 820 | FileContent.size | `fs.Stats.size`・`length` | daemon/src/files.ts:209 |
+| 821 | FileContent.mtime | `Math.round` | daemon/src/files.ts:209 |
+| 837 | TranscriptPage.total | `length` | daemon/src/transcript.ts:647 |
+| 866 | PluginSettingSpec(string).maxLength | hub が `Number.isInteger` を確かめる | hub/src/plugins.ts:147 |
+| 1008 | CatalogPlugin.size | hub が `Number.isInteger` を確かめる | hub/src/catalog.ts:79 |
+| 1024 | PluginCatalog.checkedAt | `Date.now()` | hub/src/catalog.ts:224 |
+| 1114 | GitHubAnswer.code | 終了コード（spawn の失敗では "ENOENT" などの文字列。型は `number \| string` か確かめる） | daemon/src/exec.ts:76,89 |
+| 1120・1121・1124 | ToHost の id（3） | 連番 | daemon/src/plugins.ts:210 |
+| 1131・1132・1134 | FromHost の id（3） | ToHost の id を返す・連番 | plugin-sdk/src/host.ts:84,172 |
+| 1134 | FromHost github.call | ToHost call の id | plugin-sdk/src/host.ts:99 |
+| 1151 | DaemonToHub capabilities.modelsAt | `Date.now()` | daemon/src/daemon.ts:1262 |
+| 1224 | HubToDaemon media.get.offset | Range を `\d*` と `Number.isSafeInteger` で確かめる | hub/src/media.ts:17-33 |
+| 1224 | HubToDaemon media.get.length | 同上 | 同上 |
+| 1318 | ClientToHub transcript.get.before | 画面は前のページの start を送る（受ける hub は確かめない） | web/src/lib/store.ts:826 |
+| 1318 | ClientToHub transcript.get.limit | 画面は定数 80 を送る（同上） | web/src/lib/store.ts:835 |
+| 1337 | ClientToHub usage.get.maxAgeMs | 画面は定数か 0。daemon には中継しない | web/src/components/session-footer.tsx:65 |
+| 1549 | WorktreeChanges.uncommitted | `length` | daemon/src/worktrees.ts:46 |
+| 1551 | WorktreeChanges.unpushed | `git rev-list --count` | daemon/src/worktrees.ts:48 |
+| 1609 | PastConversation.lastActivityAt | `Math.round(mtime)` | daemon/src/transcript.ts:818 |
+
+## 印を付けなかった `percent` について
+
+`ContextWindow.percent`・`UsageWindow.percent`・`PlanUsageWindow.percent` は、Claude Code の status line と get_usage の値をそのまま入れていて、整数の保証はない（`ContextWindow.percent` のコメントは「a whole number」だが、確かめていない）。f64 のままにしたのは正しい。

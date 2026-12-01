@@ -1,0 +1,3218 @@
+{
+  "$ref": "#/definitions/Root",
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "definitions": {
+    "AgentInfo": {
+      "additionalProperties": false,
+      "description": "An agent installed on a working server.",
+      "properties": {
+        "canLaunch": {
+          "description": "gasho-daemon starts sessions of this agent (session.launch's `agent`). Absent from one that only reports the agent.",
+          "type": "boolean"
+        },
+        "operations": {
+          "description": "What its sessions can do. Absent from a gasho-daemon that does not tell: there, only Claude Code runs, and it can do all of it.",
+          "items": {
+            "$ref": "#/definitions/AgentOperation"
+          },
+          "type": "array"
+        },
+        "status": {
+          "$ref": "#/definitions/AgentStatus"
+        },
+        "version": {
+          "description": "Its version (x.y.z), when it told it.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "status"
+      ],
+      "type": "object"
+    },
+    "AgentKind": {
+      "description": "The coding agents Gasho knows.",
+      "enum": [
+        "claude",
+        "codex"
+      ],
+      "type": "string"
+    },
+    "AgentOperation": {
+      "description": "What a session of an agent can do besides talking: switch the model, the effort level and ultracode, carry files, be forked, list its work in the background, offer skills after \"/\", and run shell commands after \"!\".",
+      "enum": [
+        "model",
+        "effort",
+        "ultracode",
+        "files",
+        "fork",
+        "background",
+        "skills",
+        "shell"
+      ],
+      "type": "string"
+    },
+    "AgentStatus": {
+      "description": "Whether an agent can be used on a working server. available: it is logged in. loginRequired: it is installed but not logged in. unknown: it is installed, but it could not tell (its settings cannot be read, or it did not answer).",
+      "enum": [
+        "available",
+        "loginRequired",
+        "unknown"
+      ],
+      "type": "string"
+    },
+    "AskedOption": {
+      "additionalProperties": false,
+      "properties": {
+        "description": {
+          "type": "string"
+        },
+        "label": {
+          "type": "string"
+        },
+        "preview": {
+          "description": "Something to look at when the option is chosen (a mockup, a code snippet), shown in a monospace box.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "label"
+      ],
+      "type": "object"
+    },
+    "AskedQuestion": {
+      "additionalProperties": false,
+      "description": "One question of an AskUserQuestion.",
+      "properties": {
+        "header": {
+          "description": "A short label for it (\"Auth method\").",
+          "type": "string"
+        },
+        "multiSelect": {
+          "description": "More than one option can be chosen.",
+          "type": "boolean"
+        },
+        "options": {
+          "items": {
+            "$ref": "#/definitions/AskedOption"
+          },
+          "type": "array"
+        },
+        "question": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "question",
+        "options"
+      ],
+      "type": "object"
+    },
+    "BackgroundTask": {
+      "additionalProperties": false,
+      "description": "Work that Claude Code runs in the background for a session (a tool called with `run_in_background`, a monitor, a subagent, a workflow). It runs on after Claude's turn has ended, until it finishes or is stopped.",
+      "properties": {
+        "command": {
+          "description": "Shells and monitors: the command.",
+          "type": "string"
+        },
+        "id": {
+          "description": "Claude Code's id for it (a shell's task id, a subagent's agentId).",
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/definitions/BackgroundTaskKind"
+        },
+        "startedAt": {
+          "$ref": "#/definitions/Int",
+          "description": "When Claude started it (ms)."
+        },
+        "title": {
+          "description": "What it is for: the description Claude gave it, or else what it runs.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "kind",
+        "title"
+      ],
+      "type": "object"
+    },
+    "BackgroundTaskKind": {
+      "description": "What a background task is: a shell command, a monitor (a command whose output wakes Claude), a subagent, a workflow.",
+      "enum": [
+        "shell",
+        "monitor",
+        "agent",
+        "workflow"
+      ],
+      "type": "string"
+    },
+    "CommandResult": {
+      "additionalProperties": false,
+      "properties": {
+        "changes": {
+          "$ref": "#/definitions/WorktreeChanges",
+          "description": "worktree.remove without `force`: not removed because of these."
+        },
+        "conflict": {
+          "description": "file.write with `baseHash`: the file changed after it was read (by Claude, or anyone else), so it was not written.",
+          "type": "boolean"
+        },
+        "ended": {
+          "description": "session.end: the sessions whose Claude Code has ended (or had ended already). worktree.remove: the sessions it ended (also when it then failed).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "error": {
+          "type": "string"
+        },
+        "history": {
+          "description": "session.history: the conversations, the latest first.",
+          "items": {
+            "$ref": "#/definitions/PastConversation"
+          },
+          "type": "array"
+        },
+        "needsTrust": {
+          "description": "session.launch without `trust`: Claude Code asked whether to trust the folder, so nothing was started. `trustWarnings`: what Claude Code pointed out about the folder's own settings while asking (as it wrote it, in English), such as permissions the folder allows in advance.",
+          "type": "boolean"
+        },
+        "ok": {
+          "type": "boolean"
+        },
+        "path": {
+          "description": "folder.create, repo.clone: the folder that was made (an absolute path). repo.register: the repository's folder.",
+          "type": "string"
+        },
+        "queued": {
+          "type": "boolean"
+        },
+        "sessionId": {
+          "description": "session.launch, session.fork, session.resume: the new session. session.input: whether the input waits for the session to become idle; session.rename: whether `/rename` does.",
+          "type": "string"
+        },
+        "skills": {
+          "description": "session.skills: what can be typed after \"/\", by name.",
+          "items": {
+            "$ref": "#/definitions/SkillInfo"
+          },
+          "type": "array"
+        },
+        "trustWarnings": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "unapplied": {
+          "description": "session.input: what was asked to switch but was not switched (the session keeps what it had).",
+          "items": {
+            "$ref": "#/definitions/SwitchField"
+          },
+          "type": "array"
+        },
+        "warning": {
+          "description": "Sent, but something asked for did not happen (e.g. the model could not be switched).",
+          "type": "string"
+        },
+        "written": {
+          "$ref": "#/definitions/FileStamp",
+          "description": "file.write: the file as written."
+        }
+      },
+      "required": [
+        "ok"
+      ],
+      "type": "object"
+    },
+    "ContextWindow": {
+      "additionalProperties": false,
+      "description": "A session's context window, from Claude Code's status line (its `context_window`).",
+      "properties": {
+        "at": {
+          "$ref": "#/definitions/Int",
+          "description": "When Claude Code reported it (ms since the epoch, the working server's clock)."
+        },
+        "percent": {
+          "description": "The share used, 0-100, as Claude Code works it out (a whole number).",
+          "type": "number"
+        },
+        "size": {
+          "$ref": "#/definitions/Int",
+          "description": "The size of the model's context window (200000, 1000000)."
+        },
+        "used": {
+          "$ref": "#/definitions/Int",
+          "description": "Input tokens in the context now: the latest reply's input, cache writes and cache reads."
+        }
+      },
+      "required": [
+        "used",
+        "size",
+        "percent",
+        "at"
+      ],
+      "type": "object"
+    },
+    "DaemonPluginEntry": {
+      "additionalProperties": false,
+      "description": "A plugin whose daemon part gasho-daemon may have to run, as the Gasho server tells it.",
+      "properties": {
+        "hash": {
+          "description": "The version of daemon.js to run (its hash); gasho-daemon asks for the code it does not have (plugin.code.get).",
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "run": {
+          "description": "Whether to run it (it is enabled): on every working server alike.",
+          "type": "boolean"
+        },
+        "sessionStop": {
+          "description": "It has the permission \"session.notification\": its onSessionStop is asked when a session stops (plugin API 1.15).",
+          "type": "boolean"
+        },
+        "settings": {
+          "additionalProperties": {},
+          "description": "The values of its settings with scope \"server\".",
+          "type": "object"
+        }
+      },
+      "required": [
+        "id",
+        "hash",
+        "run",
+        "settings"
+      ],
+      "type": "object"
+    },
+    "DaemonPluginStatus": {
+      "additionalProperties": false,
+      "description": "A plugin's daemon part, as gasho-daemon tells the Gasho server.",
+      "properties": {
+        "error": {
+          "type": "string"
+        },
+        "hash": {
+          "description": "The version that runs.",
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "state": {
+          "enum": [
+            "running",
+            "stopped",
+            "off",
+            "failed"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "state"
+      ],
+      "type": "object"
+    },
+    "DaemonToHub": {
+      "anyOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "daemonVersion": {
+              "type": "string"
+            },
+            "machineId": {
+              "type": "string"
+            },
+            "token": {
+              "type": "string"
+            },
+            "type": {
+              "const": "hello",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "machineId",
+            "token",
+            "daemonVersion"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "sessions": {
+              "items": {
+                "$ref": "#/definitions/SessionInfo"
+              },
+              "type": "array"
+            },
+            "type": {
+              "const": "sessions",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "sessions"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "entries": {
+              "items": {
+                "$ref": "#/definitions/TranscriptEntry"
+              },
+              "type": "array"
+            },
+            "sessionId": {
+              "type": "string"
+            },
+            "type": {
+              "const": "transcript.append",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "sessionId",
+            "entries"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "entries": {
+              "items": {
+                "$ref": "#/definitions/TranscriptEntry"
+              },
+              "type": "array"
+            },
+            "error": {
+              "type": "string"
+            },
+            "requestId": {
+              "type": "string"
+            },
+            "sessionId": {
+              "type": "string"
+            },
+            "start": {
+              "$ref": "#/definitions/Int"
+            },
+            "total": {
+              "$ref": "#/definitions/Int"
+            },
+            "type": {
+              "const": "transcript.page",
+              "type": "string"
+            }
+          },
+          "required": [
+            "entries",
+            "requestId",
+            "sessionId",
+            "start",
+            "total",
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "event": {
+              "$ref": "#/definitions/HookEvent"
+            },
+            "type": {
+              "const": "hook",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "event"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "agents": {
+              "$ref": "#/definitions/MachineAgents",
+              "description": "The agents found on the working server (sent again when they change)."
+            },
+            "canEnd": {
+              "description": "Answers session.end.",
+              "type": "boolean"
+            },
+            "canLaunch": {
+              "type": "boolean"
+            },
+            "canListSkills": {
+              "description": "Answers session.skills.",
+              "type": "boolean"
+            },
+            "canReadUsage": {
+              "description": "Answers usage.get.",
+              "type": "boolean"
+            },
+            "canRemoveWorktree": {
+              "description": "Answers worktree.remove.",
+              "type": "boolean"
+            },
+            "canResume": {
+              "description": "Answers session.history and session.resume.",
+              "type": "boolean"
+            },
+            "claudeSubscriptionType": {
+              "type": "string"
+            },
+            "features": {
+              "items": {
+                "$ref": "#/definitions/InputFeature"
+              },
+              "type": "array"
+            },
+            "folderRepos": {
+              "items": {
+                "$ref": "#/definitions/FolderRepo"
+              },
+              "type": "array"
+            },
+            "folders": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "models": {
+              "items": {
+                "$ref": "#/definitions/ModelOption"
+              },
+              "type": "array"
+            },
+            "modelsAt": {
+              "$ref": "#/definitions/Int"
+            },
+            "type": {
+              "const": "capabilities",
+              "type": "string"
+            },
+            "update": {
+              "$ref": "#/definitions/DaemonUpdateInfo",
+              "description": "Whether Gasho can update it, and the update under way (sent again at each step)."
+            }
+          },
+          "required": [
+            "type",
+            "canLaunch",
+            "folders"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "requestId": {
+              "type": "string"
+            },
+            "result": {
+              "$ref": "#/definitions/CommandResult"
+            },
+            "type": {
+              "const": "command.result",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "requestId",
+            "result"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "repos": {
+              "items": {
+                "$ref": "#/definitions/RegisteredRepo"
+              },
+              "type": "array"
+            },
+            "type": {
+              "const": "repos",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "repos"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "error": {
+              "type": "string"
+            },
+            "graph": {
+              "$ref": "#/definitions/GitGraph"
+            },
+            "repo": {
+              "type": "string"
+            },
+            "requestId": {
+              "type": "string"
+            },
+            "sessionId": {
+              "type": "string"
+            },
+            "type": {
+              "const": "git.graph",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "requestId",
+            "sessionId"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "dir": {
+              "$ref": "#/definitions/DirListing"
+            },
+            "error": {
+              "type": "string"
+            },
+            "path": {
+              "type": "string"
+            },
+            "requestId": {
+              "type": "string"
+            },
+            "sessionId": {
+              "type": "string"
+            },
+            "type": {
+              "const": "dir",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "requestId",
+            "sessionId",
+            "path"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "error": {
+              "type": "string"
+            },
+            "file": {
+              "$ref": "#/definitions/FileContent"
+            },
+            "path": {
+              "type": "string"
+            },
+            "requestId": {
+              "type": "string"
+            },
+            "sessionId": {
+              "type": "string"
+            },
+            "type": {
+              "const": "file",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "requestId",
+            "sessionId",
+            "path"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "error": {
+              "type": "string"
+            },
+            "media": {
+              "$ref": "#/definitions/MediaPart"
+            },
+            "notFound": {
+              "type": "boolean"
+            },
+            "requestId": {
+              "type": "string"
+            },
+            "type": {
+              "const": "media",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "requestId"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "api": {
+              "type": "string"
+            },
+            "plugins": {
+              "items": {
+                "$ref": "#/definitions/DaemonPluginStatus"
+              },
+              "type": "array"
+            },
+            "type": {
+              "const": "plugin.status",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "api",
+            "plugins"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "hash": {
+              "type": "string"
+            },
+            "plugin": {
+              "type": "string"
+            },
+            "type": {
+              "const": "plugin.code.get",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "plugin",
+            "hash"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "error": {
+              "type": "string"
+            },
+            "requestId": {
+              "type": "string"
+            },
+            "result": {},
+            "type": {
+              "const": "plugin.response",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "requestId"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "data": {},
+            "plugin": {
+              "type": "string"
+            },
+            "retain": {
+              "type": "boolean"
+            },
+            "topic": {
+              "type": "string"
+            },
+            "type": {
+              "const": "plugin.event",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "plugin",
+            "topic"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "memory": {
+              "$ref": "#/definitions/MachineMemory"
+            },
+            "type": {
+              "const": "memory",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "error": {
+              "type": "string"
+            },
+            "type": {
+              "const": "usage",
+              "type": "string"
+            },
+            "usage": {
+              "$ref": "#/definitions/PlanUsage"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "days": {
+              "items": {
+                "$ref": "#/definitions/TokenDay"
+              },
+              "type": "array"
+            },
+            "type": {
+              "const": "token.days",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "days"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "name": {
+              "type": "string"
+            },
+            "path": {
+              "type": "string"
+            },
+            "requestId": {
+              "type": "string"
+            },
+            "type": {
+              "const": "worktree.name",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "requestId",
+            "path"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "DaemonUpdateInfo": {
+      "additionalProperties": false,
+      "description": "Updating gasho-daemon from Gasho (daemon.update). gasho-daemon installs each version in a folder of its own beside the others, and its service (systemd, launchd) runs the one chosen; it can be updated from Gasho only when it runs that way (`gasho-daemon service install`).",
+      "properties": {
+        "canUpdate": {
+          "description": "Whether daemon.update can be sent.",
+          "type": "boolean"
+        },
+        "command": {
+          "description": "What to run on the working server to update it by hand, or to make it updatable from Gasho.",
+          "type": "string"
+        },
+        "failed": {
+          "additionalProperties": false,
+          "description": "The last update, when it failed before the switch; nothing was changed.",
+          "properties": {
+            "at": {
+              "$ref": "#/definitions/Int"
+            },
+            "error": {
+              "type": "string"
+            },
+            "version": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "version",
+            "error",
+            "at"
+          ],
+          "type": "object"
+        },
+        "installed": {
+          "description": "The versions installed beside the running one, which daemon.update switches to without downloading them.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "previous": {
+          "description": "The version this one replaced, when it was started by an update: the one to go back to.",
+          "type": "string"
+        },
+        "progress": {
+          "additionalProperties": false,
+          "description": "An update under way: the version it goes to, and its step (since `at`, ms since the epoch); or the trial of this version after one (step \"trial\").",
+          "properties": {
+            "at": {
+              "$ref": "#/definitions/Int"
+            },
+            "step": {
+              "$ref": "#/definitions/DaemonUpdateStep"
+            },
+            "version": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "version",
+            "step",
+            "at"
+          ],
+          "type": "object"
+        },
+        "reason": {
+          "description": "Why it cannot, for people.",
+          "type": "string"
+        },
+        "rolledBack": {
+          "additionalProperties": false,
+          "description": "The last update that went back by itself: the version that did not start, and why.",
+          "properties": {
+            "at": {
+              "$ref": "#/definitions/Int"
+            },
+            "error": {
+              "type": "string"
+            },
+            "from": {
+              "type": "string"
+            },
+            "to": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "from",
+            "to",
+            "at"
+          ],
+          "type": "object"
+        },
+        "trialMs": {
+          "$ref": "#/definitions/Int",
+          "description": "How long (ms) a version started by an update is on trial: one that ends sooner goes back to the version before by itself. Absent from a gasho-daemon that does not go back."
+        }
+      },
+      "required": [
+        "canUpdate"
+      ],
+      "type": "object"
+    },
+    "DaemonUpdateStep": {
+      "description": "A step of an update of gasho-daemon (daemon.update), in order: installing the version beside the running one, checking that it starts, waiting for the inputs still to be typed, restarting, and the trial of the new version (it goes back to the previous one by itself when it ends before the trial is over).",
+      "enum": [
+        "install",
+        "check",
+        "wait",
+        "restart",
+        "trial"
+      ],
+      "type": "string"
+    },
+    "DeviceKind": {
+      "description": "Something registered with the Gasho server: a browser or a working server.",
+      "enum": [
+        "browser",
+        "machine"
+      ],
+      "type": "string"
+    },
+    "DirEntry": {
+      "additionalProperties": false,
+      "description": "Something in a folder inside a session's folder. A symbolic link is what it points to (`link`), and is not opened when it points outside the session's folder (`outside`). \"other\": anything else, such as a socket or a broken link.",
+      "properties": {
+        "kind": {
+          "enum": [
+            "dir",
+            "file",
+            "other"
+          ],
+          "type": "string"
+        },
+        "link": {
+          "type": "boolean"
+        },
+        "mtime": {
+          "$ref": "#/definitions/Int"
+        },
+        "name": {
+          "type": "string"
+        },
+        "outside": {
+          "type": "boolean"
+        },
+        "size": {
+          "$ref": "#/definitions/Int",
+          "description": "Files: their size in bytes, and when they were last changed (ms since the epoch)."
+        }
+      },
+      "required": [
+        "name",
+        "kind"
+      ],
+      "type": "object"
+    },
+    "DirListing": {
+      "additionalProperties": false,
+      "description": "The entries of a folder inside a session's folder, folders first, then by name. Git's own `.git` is left out.",
+      "properties": {
+        "entries": {
+          "items": {
+            "$ref": "#/definitions/DirEntry"
+          },
+          "type": "array"
+        },
+        "path": {
+          "description": "From the session's folder, \"/\"-separated: \"\" for the folder itself, \"src/lib\" for one inside it.",
+          "type": "string"
+        },
+        "truncated": {
+          "description": "More entries are there than were sent.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "path",
+        "entries",
+        "truncated"
+      ],
+      "type": "object"
+    },
+    "EffortLevel": {
+      "description": "Claude Code's effort levels, lowest first.",
+      "enum": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ],
+      "type": "string"
+    },
+    "FileContent": {
+      "additionalProperties": false,
+      "description": "A file inside a session's folder, as gasho-daemon read it: a UTF-8 text file's text (up to 1 MB), or an image's data to show (up to 5 MB). Otherwise neither, with why: the file is binary (or text in another encoding than UTF-8), or too large to send.",
+      "properties": {
+        "binary": {
+          "type": "boolean"
+        },
+        "hash": {
+          "description": "SHA-256 of the bytes that were read, in hex; saving sends it back, so that changes made meanwhile are not lost.",
+          "type": "string"
+        },
+        "image": {
+          "additionalProperties": false,
+          "properties": {
+            "data": {
+              "type": "string"
+            },
+            "mime": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "mime",
+            "data"
+          ],
+          "type": "object"
+        },
+        "mtime": {
+          "$ref": "#/definitions/Int"
+        },
+        "path": {
+          "description": "As asked for: from the session's folder, \"/\"-separated.",
+          "type": "string"
+        },
+        "size": {
+          "$ref": "#/definitions/Int"
+        },
+        "text": {
+          "description": "The text as it is in the file, with its line endings and byte order mark.",
+          "type": "string"
+        },
+        "tooLarge": {
+          "type": "boolean"
+        },
+        "writable": {
+          "description": "gasho-daemon may write it (the file's permissions).",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "path",
+        "size",
+        "mtime",
+        "writable"
+      ],
+      "type": "object"
+    },
+    "FileStamp": {
+      "additionalProperties": false,
+      "description": "A text file as it was just written, to tell whether it changes again.",
+      "properties": {
+        "hash": {
+          "description": "SHA-256 of its bytes, in hex.",
+          "type": "string"
+        },
+        "mtime": {
+          "$ref": "#/definitions/Int",
+          "description": "When it was last changed (ms since the epoch)."
+        },
+        "size": {
+          "$ref": "#/definitions/Int"
+        }
+      },
+      "required": [
+        "hash",
+        "size",
+        "mtime"
+      ],
+      "type": "object"
+    },
+    "FolderRepo": {
+      "additionalProperties": false,
+      "description": "A repository that MachineInfo.folders are in (or, for a folder outside any repository, whose worktrees are directly inside it): one that repo.register would register for one of those folders.",
+      "properties": {
+        "path": {
+          "description": "Its folder, as SessionWorktree.repo names it.",
+          "type": "string"
+        },
+        "worktreeCount": {
+          "$ref": "#/definitions/Int",
+          "description": "How many worktrees `git worktree list` gives it (the main one too), as RegisteredRepo.worktrees counts them."
+        }
+      },
+      "required": [
+        "path",
+        "worktreeCount"
+      ],
+      "type": "object"
+    },
+    "GitBranch": {
+      "additionalProperties": false,
+      "properties": {
+        "ahead": {
+          "$ref": "#/definitions/Int",
+          "description": "Commits on the branch that its upstream does not have (not pushed yet), and the other way round."
+        },
+        "behind": {
+          "$ref": "#/definitions/Int"
+        },
+        "hash": {
+          "type": "string"
+        },
+        "name": {
+          "description": "\"main\" for a local branch, \"origin/main\" for a remote one.",
+          "type": "string"
+        },
+        "remote": {
+          "type": "boolean"
+        },
+        "upstream": {
+          "type": "string"
+        },
+        "upstreamGone": {
+          "description": "The upstream branch was deleted.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "name",
+        "remote",
+        "hash"
+      ],
+      "type": "object"
+    },
+    "GitCommit": {
+      "additionalProperties": false,
+      "properties": {
+        "at": {
+          "$ref": "#/definitions/Int",
+          "description": "Commit time, ms since the epoch."
+        },
+        "author": {
+          "type": "string"
+        },
+        "hash": {
+          "type": "string"
+        },
+        "parents": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "refs": {
+          "items": {
+            "$ref": "#/definitions/GitRef"
+          },
+          "type": "array"
+        },
+        "subject": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "hash",
+        "parents",
+        "subject",
+        "author",
+        "at",
+        "refs"
+      ],
+      "type": "object"
+    },
+    "GitGraph": {
+      "additionalProperties": false,
+      "description": "Branches and recent history of the repository a session works in.",
+      "properties": {
+        "branches": {
+          "items": {
+            "$ref": "#/definitions/GitBranch"
+          },
+          "type": "array"
+        },
+        "changes": {
+          "additionalProperties": false,
+          "description": "Uncommitted changes in the session's folder.",
+          "properties": {
+            "staged": {
+              "$ref": "#/definitions/Int"
+            },
+            "unstaged": {
+              "$ref": "#/definitions/Int"
+            },
+            "untracked": {
+              "$ref": "#/definitions/Int"
+            }
+          },
+          "required": [
+            "staged",
+            "unstaged",
+            "untracked"
+          ],
+          "type": "object"
+        },
+        "commits": {
+          "description": "Newest first, children before their parents.",
+          "items": {
+            "$ref": "#/definitions/GitCommit"
+          },
+          "type": "array"
+        },
+        "github": {
+          "$ref": "#/definitions/GitHubRepo"
+        },
+        "head": {
+          "description": "Checked-out branch; undefined when HEAD is detached.",
+          "type": "string"
+        },
+        "headHash": {
+          "type": "string"
+        },
+        "root": {
+          "description": "Top folder of the repository (or of the worktree).",
+          "type": "string"
+        },
+        "truncated": {
+          "description": "More commits exist than were sent.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "root",
+        "branches",
+        "commits",
+        "truncated"
+      ],
+      "type": "object"
+    },
+    "GitHubRepo": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "owner": {
+          "type": "string"
+        },
+        "url": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "owner",
+        "name",
+        "url"
+      ],
+      "type": "object"
+    },
+    "GitRef": {
+      "additionalProperties": false,
+      "description": "A branch or tag that points at a commit.",
+      "properties": {
+        "kind": {
+          "enum": [
+            "local",
+            "remote",
+            "tag"
+          ],
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "kind"
+      ],
+      "type": "object"
+    },
+    "HookEvent": {
+      "additionalProperties": false,
+      "description": "A Claude Code hook event, reduced to what the dashboard shows.",
+      "properties": {
+        "at": {
+          "$ref": "#/definitions/Int"
+        },
+        "automatic": {
+          "description": "On a UserPromptSubmit that Claude Code sent by itself, not for something the user typed: a background task or a subagent ended (`<task-notification>`), or another session or agent sent a message. The turn it starts ends in a Stop like any other. Older gasho-daemon versions do not set it.",
+          "type": "boolean"
+        },
+        "cwd": {
+          "type": "string"
+        },
+        "event": {
+          "type": "string"
+        },
+        "notification": {
+          "$ref": "#/definitions/PluginStopNotification",
+          "description": "On a Stop: what a plugin's daemon part says of the end of this turn (onSessionStop, plugin API 1.15), in place of Gasho's own \"の応答が終わりました\". Older gasho-daemon versions do not set it."
+        },
+        "notificationType": {
+          "type": "string"
+        },
+        "sessionId": {
+          "type": "string"
+        },
+        "summary": {
+          "type": "string"
+        },
+        "toolName": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "sessionId",
+        "event",
+        "at"
+      ],
+      "type": "object"
+    },
+    "HubToDaemon": {
+      "anyOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "const": "welcome",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "effort": {
+              "$ref": "#/definitions/EffortLevel"
+            },
+            "model": {
+              "$ref": "#/definitions/SessionModel"
+            },
+            "type": {
+              "const": "launch.defaults",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "before": {
+              "$ref": "#/definitions/Int"
+            },
+            "limit": {
+              "$ref": "#/definitions/Int"
+            },
+            "requestId": {
+              "type": "string"
+            },
+            "sessionId": {
+              "type": "string"
+            },
+            "type": {
+              "const": "transcript.get",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "requestId",
+            "sessionId",
+            "limit"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "repo": {
+              "type": "string"
+            },
+            "requestId": {
+              "type": "string"
+            },
+            "sessionId": {
+              "type": "string"
+            },
+            "type": {
+              "const": "git.graph.get",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "requestId",
+            "sessionId"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "path": {
+              "type": "string"
+            },
+            "requestId": {
+              "type": "string"
+            },
+            "sessionId": {
+              "type": "string"
+            },
+            "type": {
+              "const": "dir.get",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "requestId",
+            "sessionId",
+            "path"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "path": {
+              "type": "string"
+            },
+            "requestId": {
+              "type": "string"
+            },
+            "sessionId": {
+              "type": "string"
+            },
+            "type": {
+              "const": "file.get",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "requestId",
+            "sessionId",
+            "path"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "length": {
+              "$ref": "#/definitions/Int"
+            },
+            "offset": {
+              "$ref": "#/definitions/Int"
+            },
+            "path": {
+              "type": "string"
+            },
+            "requestId": {
+              "type": "string"
+            },
+            "sessionId": {
+              "type": "string"
+            },
+            "type": {
+              "const": "media.get",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "requestId",
+            "sessionId",
+            "path",
+            "offset",
+            "length"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "agent": {
+              "$ref": "#/definitions/AgentKind"
+            },
+            "cwd": {
+              "type": "string"
+            },
+            "effort": {
+              "$ref": "#/definitions/EffortLevel"
+            },
+            "model": {
+              "$ref": "#/definitions/SessionModel"
+            },
+            "name": {
+              "type": "string"
+            },
+            "requestId": {
+              "type": "string"
+            },
+            "trust": {
+              "type": "boolean"
+            },
+            "type": {
+              "const": "session.launch",
+              "type": "string"
+            }
+          },
+          "required": [
+            "cwd",
+            "requestId",
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "name": {
+              "type": "string"
+            },
+            "parent": {
+              "type": "string"
+            },
+            "requestId": {
+              "type": "string"
+            },
+            "type": {
+              "const": "folder.create",
+              "type": "string"
+            }
+          },
+          "required": [
+            "name",
+            "parent",
+            "requestId",
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "name": {
+              "type": "string"
+            },
+            "parent": {
+              "type": "string"
+            },
+            "repo": {
+              "type": "string"
+            },
+            "requestId": {
+              "type": "string"
+            },
+            "type": {
+              "const": "repo.clone",
+              "type": "string"
+            }
+          },
+          "required": [
+            "parent",
+            "repo",
+            "requestId",
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "path": {
+              "type": "string"
+            },
+            "requestId": {
+              "type": "string"
+            },
+            "type": {
+              "const": "repo.register",
+              "type": "string"
+            }
+          },
+          "required": [
+            "path",
+            "requestId",
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "path": {
+              "type": "string"
+            },
+            "requestId": {
+              "type": "string"
+            },
+            "type": {
+              "const": "repo.unregister",
+              "type": "string"
+            }
+          },
+          "required": [
+            "path",
+            "requestId",
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "effort": {
+              "$ref": "#/definitions/EffortLevel"
+            },
+            "files": {
+              "items": {
+                "$ref": "#/definitions/InputFile"
+              },
+              "type": "array"
+            },
+            "model": {
+              "$ref": "#/definitions/SessionModel"
+            },
+            "requestId": {
+              "type": "string"
+            },
+            "sessionId": {
+              "type": "string"
+            },
+            "text": {
+              "type": "string"
+            },
+            "type": {
+              "const": "session.input",
+              "type": "string"
+            },
+            "ultracode": {
+              "type": "boolean"
+            },
+            "via": {
+              "description": "Sent by a plugin (its id), for the operations log.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "requestId",
+            "sessionId",
+            "text",
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "requestId": {
+              "type": "string"
+            },
+            "sessionId": {
+              "type": "string"
+            },
+            "type": {
+              "const": "session.interrupt",
+              "type": "string"
+            }
+          },
+          "required": [
+            "requestId",
+            "sessionId",
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "requestId": {
+              "type": "string"
+            },
+            "sessionId": {
+              "type": "string"
+            },
+            "taskId": {
+              "type": "string"
+            },
+            "type": {
+              "const": "session.stopTask",
+              "type": "string"
+            }
+          },
+          "required": [
+            "requestId",
+            "sessionId",
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "name": {
+              "type": "string"
+            },
+            "requestId": {
+              "type": "string"
+            },
+            "sessionId": {
+              "type": "string"
+            },
+            "type": {
+              "const": "session.rename",
+              "type": "string"
+            }
+          },
+          "required": [
+            "name",
+            "requestId",
+            "sessionId",
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "name": {
+              "type": "string"
+            },
+            "requestId": {
+              "type": "string"
+            },
+            "sessionId": {
+              "type": "string"
+            },
+            "type": {
+              "const": "session.fork",
+              "type": "string"
+            }
+          },
+          "required": [
+            "requestId",
+            "sessionId",
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "requestId": {
+              "type": "string"
+            },
+            "sessionId": {
+              "type": "string"
+            },
+            "type": {
+              "const": "session.remove",
+              "type": "string"
+            },
+            "via": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "requestId",
+            "sessionId",
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "cwd": {
+              "type": "string"
+            },
+            "requestId": {
+              "type": "string"
+            },
+            "subfolders": {
+              "type": "boolean"
+            },
+            "type": {
+              "const": "session.history",
+              "type": "string"
+            }
+          },
+          "required": [
+            "cwd",
+            "requestId",
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "requestId": {
+              "type": "string"
+            },
+            "sessionId": {
+              "type": "string"
+            },
+            "type": {
+              "const": "session.skills",
+              "type": "string"
+            }
+          },
+          "required": [
+            "requestId",
+            "sessionId",
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "requestId": {
+              "type": "string"
+            },
+            "sessionId": {
+              "type": "string"
+            },
+            "type": {
+              "const": "session.resume",
+              "type": "string"
+            }
+          },
+          "required": [
+            "requestId",
+            "sessionId",
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "requestId": {
+              "type": "string"
+            },
+            "sessionId": {
+              "type": "string"
+            },
+            "type": {
+              "const": "session.wake",
+              "type": "string"
+            }
+          },
+          "required": [
+            "requestId",
+            "sessionId",
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "requestId": {
+              "type": "string"
+            },
+            "sessionIds": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "type": {
+              "const": "session.end",
+              "type": "string"
+            }
+          },
+          "required": [
+            "requestId",
+            "sessionIds",
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "answers": {
+              "items": {
+                "$ref": "#/definitions/QuestionAnswer"
+              },
+              "type": "array"
+            },
+            "decision": {
+              "$ref": "#/definitions/PermissionDecision"
+            },
+            "message": {
+              "type": "string"
+            },
+            "mode": {
+              "$ref": "#/definitions/PlanMode"
+            },
+            "permissionId": {
+              "type": "string"
+            },
+            "requestId": {
+              "type": "string"
+            },
+            "sessionId": {
+              "type": "string"
+            },
+            "type": {
+              "const": "permission.answer",
+              "type": "string"
+            }
+          },
+          "required": [
+            "decision",
+            "permissionId",
+            "requestId",
+            "sessionId",
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "baseHash": {
+              "type": "string"
+            },
+            "content": {
+              "type": "string"
+            },
+            "create": {
+              "type": "boolean"
+            },
+            "path": {
+              "type": "string"
+            },
+            "requestId": {
+              "type": "string"
+            },
+            "sessionId": {
+              "type": "string"
+            },
+            "type": {
+              "const": "file.write",
+              "type": "string"
+            }
+          },
+          "required": [
+            "content",
+            "path",
+            "requestId",
+            "sessionId",
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "requestId": {
+              "type": "string"
+            },
+            "type": {
+              "const": "daemon.update",
+              "type": "string"
+            },
+            "version": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "requestId",
+            "type",
+            "version"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "branch": {
+              "type": "string"
+            },
+            "force": {
+              "type": "boolean"
+            },
+            "path": {
+              "type": "string"
+            },
+            "pushed": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "requestId": {
+              "type": "string"
+            },
+            "type": {
+              "const": "worktree.remove",
+              "type": "string"
+            },
+            "via": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "path",
+            "requestId",
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "plugins": {
+              "items": {
+                "$ref": "#/definitions/DaemonPluginEntry"
+              },
+              "type": "array"
+            },
+            "type": {
+              "const": "plugins",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "plugins"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "code": {
+              "type": "string"
+            },
+            "error": {
+              "type": "string"
+            },
+            "hash": {
+              "type": "string"
+            },
+            "plugin": {
+              "type": "string"
+            },
+            "type": {
+              "const": "plugin.code",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "plugin",
+            "hash"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "method": {
+              "type": "string"
+            },
+            "params": {},
+            "plugin": {
+              "type": "string"
+            },
+            "requestId": {
+              "type": "string"
+            },
+            "sessionId": {
+              "type": "string"
+            },
+            "timeoutMs": {
+              "$ref": "#/definitions/Int"
+            },
+            "type": {
+              "const": "plugin.request",
+              "type": "string"
+            },
+            "write": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "type",
+            "requestId",
+            "plugin",
+            "method",
+            "timeoutMs"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "requestId": {
+              "type": "string"
+            },
+            "result": {
+              "$ref": "#/definitions/CommandResult"
+            },
+            "type": {
+              "const": "worktree.name.result",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "requestId",
+            "result"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "const": "usage.get",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "InputFeature": {
+      "anyOf": [
+        {
+          "$ref": "#/definitions/SwitchField"
+        },
+        {
+          "const": "files",
+          "type": "string"
+        }
+      ],
+      "description": "What gasho-daemon can do with an input besides typing it: switch these, and carry files."
+    },
+    "InputFile": {
+      "additionalProperties": false,
+      "description": "A file sent with an input, base64-encoded. The Gasho server allows 5 files and 10 MB in all per input.",
+      "properties": {
+        "data": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "data"
+      ],
+      "type": "object"
+    },
+    "Int": {
+      "type": "integer"
+    },
+    "MachineAgents": {
+      "additionalProperties": false,
+      "description": "The agents gasho-daemon looked for and found on its working server: one that is not installed is not listed.",
+      "properties": {
+        "claude": {
+          "$ref": "#/definitions/AgentInfo"
+        },
+        "codex": {
+          "$ref": "#/definitions/AgentInfo"
+        }
+      },
+      "type": "object"
+    },
+    "MachineMemory": {
+      "additionalProperties": false,
+      "description": "A working server's memory as a whole, in bytes. `used` leaves out what the system can take back at once (the page cache).",
+      "properties": {
+        "total": {
+          "$ref": "#/definitions/Int"
+        },
+        "used": {
+          "$ref": "#/definitions/Int"
+        }
+      },
+      "required": [
+        "total",
+        "used"
+      ],
+      "type": "object"
+    },
+    "MediaPart": {
+      "additionalProperties": false,
+      "description": "Part of an image or a video Claude sent to the person in a session (media.get).",
+      "properties": {
+        "data": {
+          "type": "string"
+        },
+        "mime": {
+          "description": "Its type, by the extension of its name (\"image/png\", \"video/mp4\").",
+          "type": "string"
+        },
+        "mtime": {
+          "$ref": "#/definitions/Int"
+        },
+        "offset": {
+          "$ref": "#/definitions/Int",
+          "description": "Where the part starts in the file, and its bytes, base64-encoded: fewer than asked for at the end of the file."
+        },
+        "size": {
+          "$ref": "#/definitions/Int",
+          "description": "The whole file: its size in bytes, and when it was last changed (ms since the epoch)."
+        }
+      },
+      "required": [
+        "mime",
+        "size",
+        "mtime",
+        "offset",
+        "data"
+      ],
+      "type": "object"
+    },
+    "ModelOption": {
+      "additionalProperties": false,
+      "description": "A model as Claude Code's /model picker names it on a working server (\"Opus 5.5\"; for \"default\", the model it stands for).",
+      "properties": {
+        "id": {
+          "$ref": "#/definitions/SessionModel"
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "name"
+      ],
+      "type": "object"
+    },
+    "PairRequest": {
+      "additionalProperties": false,
+      "description": "POST /api/pair",
+      "properties": {
+        "code": {
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/definitions/DeviceKind"
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "code",
+        "kind",
+        "name"
+      ],
+      "type": "object"
+    },
+    "PairResponse": {
+      "additionalProperties": false,
+      "description": "Response of POST /api/pair. `token` is returned to machines only; browsers get it as a cookie.",
+      "properties": {
+        "deviceId": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "token": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "deviceId",
+        "name"
+      ],
+      "type": "object"
+    },
+    "PastConversation": {
+      "additionalProperties": false,
+      "description": "A conversation Claude Code keeps on a working server, which no Claude Code has open now.",
+      "properties": {
+        "cwd": {
+          "description": "The folder it ran in.",
+          "type": "string"
+        },
+        "lastActivityAt": {
+          "$ref": "#/definitions/Int",
+          "description": "When its transcript was last written (ms since the epoch)."
+        },
+        "sessionId": {
+          "type": "string"
+        },
+        "title": {
+          "description": "Its name (/rename), or the title Claude Code gave it, or the start of its first message.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "sessionId",
+        "cwd",
+        "lastActivityAt"
+      ],
+      "type": "object"
+    },
+    "PermissionDecision": {
+      "description": "allow: this once. always: this time and from now on, as Claude Code suggests. deny: Claude stops and waits.",
+      "enum": [
+        "allow",
+        "always",
+        "deny"
+      ],
+      "type": "string"
+    },
+    "PermissionRequestInfo": {
+      "additionalProperties": false,
+      "description": "A permission Claude Code asks for before using a tool.",
+      "properties": {
+        "always": {
+          "description": "What \"allow from now on\" would allow, in Claude Code's notation (\"Bash(npm test:*)\"), when Claude Code suggests a permanent rule for this request; absent when it does not, and \"always\" cannot be answered.",
+          "type": "string"
+        },
+        "answerAsMessage": {
+          "description": "A question that gasho-daemon holds no hook for (it restarted while the question was open, the hook timed out, or it was spent): shown from the transcript, for a session started from Gasho. Answering it closes Claude Code's dialog (Claude is told the person declined it) and sends the answers as the next message.",
+          "type": "boolean"
+        },
+        "at": {
+          "$ref": "#/definitions/Int"
+        },
+        "id": {
+          "description": "Given by gasho-daemon; answers name it.",
+          "type": "string"
+        },
+        "input": {
+          "description": "The tool's input as pretty JSON, clipped.",
+          "type": "string"
+        },
+        "plan": {
+          "description": "ExitPlanMode: the plan Claude asks to go ahead with (Markdown, clipped). \"allow\" approves it (and the session goes on in the `mode` given); \"deny\" with a `message` sends it back for Claude to plan again. Absent when gasho-daemon cannot approve a plan (before this field).",
+          "type": "string"
+        },
+        "questions": {
+          "description": "AskUserQuestion: the questions Claude asks the person. \"allow\" answers them with `answers`; without answers, Claude Code would keep its own dialog open. Absent when gasho-daemon cannot pass answers on (before this field).",
+          "items": {
+            "$ref": "#/definitions/AskedQuestion"
+          },
+          "type": "array"
+        },
+        "summary": {
+          "description": "Its most telling field (the command, the file, …).",
+          "type": "string"
+        },
+        "toolName": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "toolName",
+        "input",
+        "at"
+      ],
+      "type": "object"
+    },
+    "PlanLimits": {
+      "additionalProperties": false,
+      "description": "The Claude.ai plan's usage limits, from Claude Code's status line (its `rate_limits`, which Claude Code reads from the headers of the API's replies). They are the account's, the same for every session that uses its login.",
+      "properties": {
+        "at": {
+          "$ref": "#/definitions/Int",
+          "description": "When Claude Code reported them (ms since the epoch, the working server's clock)."
+        },
+        "fiveHour": {
+          "$ref": "#/definitions/UsageWindow",
+          "description": "The 5-hour limit; some plans have none."
+        },
+        "sevenDay": {
+          "$ref": "#/definitions/UsageWindow",
+          "description": "The weekly limit, all models together."
+        }
+      },
+      "required": [
+        "at"
+      ],
+      "type": "object"
+    },
+    "PlanMode": {
+      "description": "The permission mode a session goes on in once its plan is approved: auto mode, or asking before each edit.",
+      "enum": [
+        "auto",
+        "default"
+      ],
+      "type": "string"
+    },
+    "PlanUsage": {
+      "additionalProperties": false,
+      "description": "The Claude.ai plan's usage limits, as gasho-daemon read them with Claude Code's get_usage (as its /usage does). Unlike PlanLimits, they hold the weekly limits of single models (Fable, …). They are the account's: the same for every session that uses the working server's Claude Code login.",
+      "properties": {
+        "at": {
+          "$ref": "#/definitions/Int",
+          "description": "When they were read (ms since the epoch, the working server's clock)."
+        },
+        "available": {
+          "description": "false: get_usage cannot read them with the working server's Claude Code login: it does not use a Claude.ai plan (an API key and the like), or its token may not read the account's usage (claude setup-token).",
+          "type": "boolean"
+        },
+        "fiveHour": {
+          "$ref": "#/definitions/PlanUsageWindow",
+          "description": "The 5-hour limit; some plans have none."
+        },
+        "models": {
+          "description": "The weekly limits of single models, named as Claude.ai names them.",
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "percent": {
+                "type": "number"
+              },
+              "resetsAt": {
+                "$ref": "#/definitions/Int"
+              }
+            },
+            "required": [
+              "name",
+              "percent"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "sevenDay": {
+          "$ref": "#/definitions/PlanUsageWindow",
+          "description": "The weekly limit, all models together."
+        },
+        "sevenDaySonnet": {
+          "$ref": "#/definitions/PlanUsageWindow",
+          "description": "The weekly limit of the Sonnet models (\"Current week (Sonnet only)\" of /usage), on the plans /usage shows it for."
+        }
+      },
+      "required": [
+        "at",
+        "available",
+        "models"
+      ],
+      "type": "object"
+    },
+    "PlanUsageWindow": {
+      "additionalProperties": false,
+      "description": "A usage limit as Claude Code's get_usage reads it: the share used (0-100), and when it starts again (ms since the epoch). Claude.ai gives some without a time (a window nothing has been used in yet).",
+      "properties": {
+        "percent": {
+          "type": "number"
+        },
+        "resetsAt": {
+          "$ref": "#/definitions/Int"
+        }
+      },
+      "required": [
+        "percent"
+      ],
+      "type": "object"
+    },
+    "PluginStopNotification": {
+      "additionalProperties": false,
+      "description": "What a plugin's daemon part says when a session stops (onSessionStop, plugin API 1.15).",
+      "properties": {
+        "body": {
+          "type": "string"
+        },
+        "plugin": {
+          "description": "The plugin's id.",
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "plugin",
+        "title"
+      ],
+      "type": "object"
+    },
+    "PrLink": {
+      "additionalProperties": false,
+      "properties": {
+        "number": {
+          "$ref": "#/definitions/Int"
+        },
+        "repository": {
+          "type": "string"
+        },
+        "url": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "number",
+        "url",
+        "repository"
+      ],
+      "type": "object"
+    },
+    "QuestionAnswer": {
+      "additionalProperties": false,
+      "description": "The answer to one question of an AskUserQuestion: the options chosen (indexes into its `options`; at most one when it is not multiSelect) and what the person wrote instead of an option, or besides them.",
+      "properties": {
+        "picked": {
+          "items": {
+            "$ref": "#/definitions/Int"
+          },
+          "type": "array"
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "picked"
+      ],
+      "type": "object"
+    },
+    "RcMode": {
+      "description": "How the session is reachable from the official apps.\n- server: spawned by `claude remote-control` (server mode)\n- interactive: an interactive session with Remote Control enabled\n- none: a local session without Remote Control",
+      "enum": [
+        "server",
+        "interactive",
+        "none"
+      ],
+      "type": "string"
+    },
+    "RegisteredRepo": {
+      "additionalProperties": false,
+      "description": "A repository registered with a working server (repo.register): the sidebar lists its worktrees, also without sessions.",
+      "properties": {
+        "error": {
+          "description": "Why its worktrees could not be read (its folder is gone, or is no longer a repository).",
+          "type": "string"
+        },
+        "github": {
+          "$ref": "#/definitions/GitHubRepo"
+        },
+        "path": {
+          "description": "Its folder, as SessionWorktree.repo names it.",
+          "type": "string"
+        },
+        "worktrees": {
+          "description": "Its worktrees whose folder is there, as `git worktree list` gives them (the main one first).",
+          "items": {
+            "$ref": "#/definitions/RepoWorktree"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "path",
+        "worktrees"
+      ],
+      "type": "object"
+    },
+    "RepoWorktree": {
+      "additionalProperties": false,
+      "properties": {
+        "branch": {
+          "description": "Absent when HEAD is detached.",
+          "type": "string"
+        },
+        "path": {
+          "description": "Its top folder, as SessionWorktree.path names it.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path"
+      ],
+      "type": "object"
+    },
+    "Root": {
+      "additionalProperties": false,
+      "properties": {
+        "daemonToHub": {
+          "$ref": "#/definitions/DaemonToHub"
+        },
+        "hubToDaemon": {
+          "$ref": "#/definitions/HubToDaemon"
+        },
+        "pairRequest": {
+          "$ref": "#/definitions/PairRequest"
+        },
+        "pairResponse": {
+          "$ref": "#/definitions/PairResponse"
+        }
+      },
+      "required": [
+        "daemonToHub",
+        "hubToDaemon",
+        "pairRequest",
+        "pairResponse"
+      ],
+      "type": "object"
+    },
+    "SentFile": {
+      "additionalProperties": false,
+      "description": "A file Claude sent to the person (Claude Code's SendUserFile tool).",
+      "properties": {
+        "kind": {
+          "$ref": "#/definitions/SentFileKind"
+        },
+        "path": {
+          "description": "Where it is on the working server: an absolute path (one the call gave from the session's folder is made absolute). A path that could not be made absolute stays as the call gave it, as a \"file\".",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "kind"
+      ],
+      "type": "object"
+    },
+    "SentFileKind": {
+      "description": "What a file Claude sent to the person is shown as, by the extension of its name: an image or a video in the conversation, any other file by its name only.",
+      "enum": [
+        "image",
+        "video",
+        "file"
+      ],
+      "type": "string"
+    },
+    "SentFiles": {
+      "additionalProperties": false,
+      "description": "The files Claude sent to the person with a call of Claude Code's SendUserFile tool.",
+      "properties": {
+        "attach": {
+          "description": "Claude asked for them to be offered as files rather than shown (display \"attach\").",
+          "type": "boolean"
+        },
+        "caption": {
+          "type": "string"
+        },
+        "files": {
+          "items": {
+            "$ref": "#/definitions/SentFile"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "files"
+      ],
+      "type": "object"
+    },
+    "SessionInfo": {
+      "additionalProperties": false,
+      "properties": {
+        "agent": {
+          "$ref": "#/definitions/AgentKind",
+          "description": "The agent that runs the session. Absent means Claude Code."
+        },
+        "background": {
+          "description": "Work Claude Code runs in the background for the session, oldest first, as its transcript records it; absent when none runs, and from a gasho-daemon that does not read it. Sessions started from Gasho can stop it (`session.stopTask`).",
+          "items": {
+            "$ref": "#/definitions/BackgroundTask"
+          },
+          "type": "array"
+        },
+        "bridgeSessionId": {
+          "description": "`session_…` id used in https://claude.ai/code/<id>.",
+          "type": "string"
+        },
+        "context": {
+          "$ref": "#/definitions/ContextWindow",
+          "description": "Sessions started from Gasho by a gasho-daemon of plugin API 1.4 or later: the context window, as Claude Code's status line last reported it. Absent until the session's first reply."
+        },
+        "costUSD": {
+          "type": "number"
+        },
+        "cwd": {
+          "type": "string"
+        },
+        "effort": {
+          "$ref": "#/definitions/EffortLevel",
+          "description": "Sessions started from Gasho: the effort level and ultracode as Claude Code shows them above the prompt."
+        },
+        "gitBranch": {
+          "type": "string"
+        },
+        "github": {
+          "$ref": "#/definitions/GitHubRepo"
+        },
+        "hibernation": {
+          "description": "Sessions started from Gasho that nobody used for a while: \"hibernated\" while their Claude Code does not run (their conversation can still be read, and `status` stays \"idle\"), \"resuming\" while it starts again. An input sent to the session brings it back and is typed then. Absent while the session runs.",
+          "enum": [
+            "hibernated",
+            "resuming"
+          ],
+          "type": "string"
+        },
+        "kind": {
+          "type": "string"
+        },
+        "lastActivityAt": {
+          "$ref": "#/definitions/Int"
+        },
+        "launchedBy": {
+          "$ref": "#/definitions/SessionParent",
+          "description": "Sessions started with `gasho-daemon session launch` from another session's Claude Code (a session's Agent sets up a worktree and starts a session in it; see the skill gasho:launch-gasho-session): that session. Absent for the rest, and from a gasho-daemon before it was added."
+        },
+        "limits": {
+          "$ref": "#/definitions/PlanLimits",
+          "description": "…and the Claude.ai plan's usage limits, as of the session's latest reply. Absent until then, and when the session does not use a Claude.ai plan (an API key)."
+        },
+        "managed": {
+          "description": "Started by Gasho (in a terminal of gasho-daemon's), so Gasho can send input to it.",
+          "type": "boolean"
+        },
+        "model": {
+          "description": "The model the session uses, as Claude Code names it (\"Opus 5.5\"); from the transcript.",
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "pendingInputs": {
+          "$ref": "#/definitions/Int",
+          "description": "Inputs waiting until the session is idle."
+        },
+        "permissionRequests": {
+          "description": "Permission requests waiting for an answer, oldest first (Claude Code's PermissionRequest hook). They can be answered from Gasho (`permission.answer`), or in the terminal or the official apps, which removes them here.",
+          "items": {
+            "$ref": "#/definitions/PermissionRequestInfo"
+          },
+          "type": "array"
+        },
+        "pid": {
+          "$ref": "#/definitions/Int"
+        },
+        "prLinks": {
+          "items": {
+            "$ref": "#/definitions/PrLink"
+          },
+          "type": "array"
+        },
+        "previousSessionIds": {
+          "description": "Sessions started from Gasho: the ids the session had before, oldest first. /clear (and /resume) make Claude Code go on in the same process under a new id; a page still open on an earlier id goes to this session.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "rcMode": {
+          "$ref": "#/definitions/RcMode"
+        },
+        "repos": {
+          "description": "Repositories inside the folder, when the folder is not in a repository but holds some (a workspace of repos).",
+          "items": {
+            "$ref": "#/definitions/SessionRepo"
+          },
+          "type": "array"
+        },
+        "resumeError": {
+          "description": "Why a hibernated session could not be brought back; `session.wake` tries again. Inputs sent to it are kept.",
+          "type": "string"
+        },
+        "sessionId": {
+          "description": "Local session id (UUID); for Codex, the id of its thread.",
+          "type": "string"
+        },
+        "startedAt": {
+          "$ref": "#/definitions/Int"
+        },
+        "status": {
+          "$ref": "#/definitions/SessionStatus"
+        },
+        "title": {
+          "description": "Title generated by Claude Code (`ai-title` in the transcript).",
+          "type": "string"
+        },
+        "tokenHours": {
+          "description": "…and per hour over the last 48 hours, oldest first: [start of the hour (ms), use]. Hours without use are left out.",
+          "items": {
+            "items": [
+              {
+                "type": "number"
+              },
+              {
+                "$ref": "#/definitions/TokenUsage"
+              }
+            ],
+            "maxItems": 2,
+            "minItems": 2,
+            "type": "array"
+          },
+          "type": "array"
+        },
+        "tokens": {
+          "$ref": "#/definitions/TokenUsage",
+          "description": "Sessions started from Gasho: the tokens used so far, by the session's replies and its subagents'."
+        },
+        "ultracode": {
+          "type": "boolean"
+        },
+        "waitingFor": {
+          "type": "string"
+        },
+        "worktree": {
+          "$ref": "#/definitions/SessionWorktree",
+          "description": "Absent when the folder is not in a repository."
+        }
+      },
+      "required": [
+        "sessionId",
+        "cwd",
+        "status",
+        "rcMode",
+        "prLinks"
+      ],
+      "type": "object"
+    },
+    "SessionModel": {
+      "description": "Models a session started from Gasho can switch to, as Claude Code's /model picker lists them.",
+      "enum": [
+        "default",
+        "opus",
+        "fable",
+        "sonnet",
+        "haiku"
+      ],
+      "type": "string"
+    },
+    "SessionParent": {
+      "additionalProperties": false,
+      "description": "The session whose Claude Code started a session with `gasho-daemon session launch`, as it was then. A parent's id changes with /clear: `sessionId` is its id now while gasho-daemon keeps the parent (one of the sessions it started), and the id it had then otherwise (the parent may be gone). `cwd` stays: the worktree of the parent can outlive it.",
+      "properties": {
+        "cwd": {
+          "description": "The parent's folder when it started the session.",
+          "type": "string"
+        },
+        "sessionId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "sessionId",
+        "cwd"
+      ],
+      "type": "object"
+    },
+    "SessionRepo": {
+      "additionalProperties": false,
+      "description": "A Git repository inside a session's folder, for a folder that is not itself in a repository.",
+      "properties": {
+        "branch": {
+          "type": "string"
+        },
+        "github": {
+          "$ref": "#/definitions/GitHubRepo"
+        },
+        "path": {
+          "description": "Path from the session's folder, such as \"app\" or \"org/app\".",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path"
+      ],
+      "type": "object"
+    },
+    "SessionStatus": {
+      "description": "Status reported by `claude agents --json`. Claude Code reports \"busy\" also after Claude's turn has ended while work it started runs on in the background; gasho-daemon reports \"idle\" when only shells and monitors run on then (see SessionInfo.background).",
+      "enum": [
+        "busy",
+        "waiting",
+        "idle",
+        "unknown"
+      ],
+      "type": "string"
+    },
+    "SessionWorktree": {
+      "additionalProperties": false,
+      "description": "The git worktree a session's folder is in. Older gasho-daemons do not tell it.",
+      "properties": {
+        "branch": {
+          "description": "Absent when HEAD is detached.",
+          "type": "string"
+        },
+        "path": {
+          "description": "The worktree's top folder.",
+          "type": "string"
+        },
+        "repo": {
+          "description": "The repository: the folder of its main worktree (of the repository itself, when bare). Its worktrees share it.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "repo"
+      ],
+      "type": "object"
+    },
+    "SkillInfo": {
+      "additionalProperties": false,
+      "description": "A skill or custom command that a session's Claude Code takes after \"/\".",
+      "properties": {
+        "description": {
+          "description": "The start of its description (or of its text, when it has none), on one line.",
+          "type": "string"
+        },
+        "name": {
+          "description": "What follows the \"/\" (\"impl-review\", \"nakamaba:nakamaba\", \"anthropic-skills:pdf\").",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "type": "object"
+    },
+    "SwitchField": {
+      "description": "What can be switched with an input, for this session only.",
+      "enum": [
+        "model",
+        "effort",
+        "ultracode"
+      ],
+      "type": "string"
+    },
+    "TokenDay": {
+      "description": "The tokens a working server's sessions started from Gasho used on a day: [YYYY-MM-DD in Japan Standard Time, tokens].",
+      "items": [
+        {
+          "title": "day",
+          "type": "string"
+        },
+        {
+          "$ref": "#/definitions/Int",
+          "title": "tokens"
+        }
+      ],
+      "maxItems": 2,
+      "minItems": 2,
+      "type": "array"
+    },
+    "TokenUsage": {
+      "additionalProperties": false,
+      "description": "Tokens as Claude Code records them for each reply.",
+      "properties": {
+        "cacheRead": {
+          "$ref": "#/definitions/Int",
+          "description": "Read from the prompt cache (the conversation so far, read again at every turn)."
+        },
+        "cacheWrite": {
+          "$ref": "#/definitions/Int",
+          "description": "Written to the prompt cache."
+        },
+        "input": {
+          "$ref": "#/definitions/Int"
+        },
+        "output": {
+          "$ref": "#/definitions/Int"
+        }
+      },
+      "required": [
+        "input",
+        "output",
+        "cacheWrite",
+        "cacheRead"
+      ],
+      "type": "object"
+    },
+    "TranscriptBlock": {
+      "anyOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "text": {
+              "type": "string"
+            },
+            "type": {
+              "const": "text",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "text"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "input": {
+              "type": "string"
+            },
+            "name": {
+              "type": "string"
+            },
+            "sent": {
+              "$ref": "#/definitions/SentFiles"
+            },
+            "summary": {
+              "type": "string"
+            },
+            "type": {
+              "const": "tool_use",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "name",
+            "input"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "content": {
+              "type": "string"
+            },
+            "isError": {
+              "type": "boolean"
+            },
+            "toolUseId": {
+              "type": "string"
+            },
+            "type": {
+              "const": "tool_result",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "content",
+            "isError"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "const": "image",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "TranscriptEntry": {
+      "additionalProperties": false,
+      "properties": {
+        "blocks": {
+          "items": {
+            "$ref": "#/definitions/TranscriptBlock"
+          },
+          "type": "array"
+        },
+        "compaction": {
+          "description": "Set on the two system entries of a compaction, when Claude Code summarized the conversation to free its context: \"mark\" is where it did (\"Conversation compacted\"), \"summary\" is the summary the conversation goes on from (Claude Code records it as a user message, which the user did not write). The summary follows its mark.",
+          "enum": [
+            "mark",
+            "summary"
+          ],
+          "type": "string"
+        },
+        "interrupted": {
+          "description": "True when the entry is Claude Code's \"[Request interrupted by user]\" marker.",
+          "type": "boolean"
+        },
+        "isSidechain": {
+          "type": "boolean"
+        },
+        "role": {
+          "enum": [
+            "user",
+            "assistant",
+            "system"
+          ],
+          "type": "string"
+        },
+        "ts": {
+          "type": "string"
+        },
+        "uuid": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "uuid",
+        "role",
+        "blocks"
+      ],
+      "type": "object"
+    },
+    "UsageWindow": {
+      "additionalProperties": false,
+      "description": "A usage limit of the Claude.ai plan: the share of it used, and when it starts again.",
+      "properties": {
+        "percent": {
+          "description": "0-100",
+          "type": "number"
+        },
+        "resetsAt": {
+          "$ref": "#/definitions/Int",
+          "description": "ms since the epoch"
+        }
+      },
+      "required": [
+        "percent",
+        "resetsAt"
+      ],
+      "type": "object"
+    },
+    "WorktreeChanges": {
+      "additionalProperties": false,
+      "description": "What keeps a worktree from being removed without `force` (worktree.remove).",
+      "properties": {
+        "uncommitted": {
+          "$ref": "#/definitions/Int",
+          "description": "Uncommitted changes: files changed, staged or untracked (`git status --porcelain`)."
+        },
+        "unpushed": {
+          "$ref": "#/definitions/Int",
+          "description": "Commits of its HEAD that no remote branch has, nor any of the commits given as `pushed`."
+        }
+      },
+      "required": [
+        "uncommitted",
+        "unpushed"
+      ],
+      "type": "object"
+    }
+  }
+}

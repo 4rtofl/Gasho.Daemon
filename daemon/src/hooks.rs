@@ -1,0 +1,258 @@
+// Receives Claude Code's hooks (type: "http") and the status line relay's reports on 127.0.0.1 (hooks.ts).
+// PermissionRequest and PreToolUse are answered at once like the other hooks: holding them for an answer from Gasho
+// comes with the sessions that Gasho types into.
+use std::net::SocketAddr;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use gasho_protocol::{HookEvent, Int};
+use http_body_util::{BodyExt, Full, Limited};
+use hyper::body::{Bytes, Incoming};
+use hyper::service::service_fn;
+use hyper::{Method, Request, Response, StatusCode};
+use hyper_util::rt::TokioIo;
+use serde_json::Value;
+use tokio::net::TcpListener;
+
+use crate::log;
+use crate::util::{clip, input_summary, non_empty, str_of};
+
+pub const SECRET_HEADER: &str = "x-gasho-secret";
+pub const SECRET_ENV: &str = "GASHO_HOOK_SECRET";
+/// A body larger than this closes the connection unanswered.
+const MAX_BODY: usize = 2 * 1024 * 1024;
+
+pub fn hook_url(port: u16) -> String {
+    format!("http://127.0.0.1:{port}/hooks")
+}
+
+/// Whether a prompt is one Claude Code submitted by itself: a background task or subagent ended, or another agent or
+/// session sent a message (`^\s*<(task-notification|agent-message|cross-session-message)[\s>]`).
+fn automatic_prompt(prompt: &str) -> bool {
+    let rest = prompt.trim_start_matches(|c: char| c.is_whitespace() || c == '\u{feff}');
+    ["<task-notification", "<agent-message", "<cross-session-message"]
+        .iter()
+        .any(|tag| {
+            rest.strip_prefix(tag)
+                .and_then(|after| after.chars().next())
+                .is_some_and(|c| c == '>' || c.is_whitespace() || c == '\u{feff}')
+        })
+}
+
+/// Reduces a hook payload to what the dashboard needs (summarizeHook). Tool inputs and outputs are not forwarded in
+/// full.
+pub fn summarize_hook(p: &Value, now: i64) -> Option<HookEvent> {
+    let event = non_empty(p, "hook_event_name")?.to_string();
+    let session_id = non_empty(p, "session_id")?.to_string();
+    let mut ev = HookEvent {
+        at: Int(now),
+        automatic: None,
+        cwd: non_empty(p, "cwd").map(str::to_string),
+        event,
+        notification: None,
+        notification_type: None,
+        session_id,
+        summary: None,
+        tool_name: non_empty(p, "tool_name").map(str::to_string),
+    };
+    let text = |k: &str| str_of(p.get(k));
+    match ev.event.as_str() {
+        "UserPromptSubmit" => {
+            let prompt = text("prompt").unwrap_or("");
+            ev.summary = Some(clip(prompt, 300));
+            if automatic_prompt(prompt) {
+                ev.automatic = Some(true);
+            }
+        }
+        "PreToolUse" | "PostToolUse" | "PostToolUseFailure" | "PermissionRequest" => {
+            ev.summary = Some(input_summary(p.get("tool_input"), 200));
+        }
+        "Notification" => {
+            ev.notification_type = text("notification_type").map(str::to_string);
+            ev.summary = Some(clip(text("message").unwrap_or(""), 300));
+        }
+        "Stop" | "SubagentStop" => ev.summary = Some(clip(text("last_assistant_message").unwrap_or(""), 300)),
+        "StopFailure" => ev.summary = Some(clip(text("error").or_else(|| text("message")).unwrap_or(""), 300)),
+        "SessionEnd" => ev.summary = text("reason").map(str::to_string),
+        _ => {}
+    }
+    Some(ev)
+}
+
+/// What the hook server passes on.
+pub enum Received {
+    /// A hook (POST /hooks), answered already.
+    Hook(Value),
+    /// What a session's status line relay sent (POST /statusline).
+    StatusLine(Value),
+}
+
+/// Logs a rejected request at most once a minute.
+struct Rejections {
+    last: Mutex<Option<Instant>>,
+}
+
+impl Rejections {
+    fn reject(&self, status: StatusCode, why: String) -> Response<Full<Bytes>> {
+        let mut last = self.last.lock().unwrap();
+        if last.is_none_or(|t| t.elapsed() > Duration::from_secs(60)) {
+            *last = Some(Instant::now());
+            log!("rejected a hook {why}");
+        }
+        empty(status, false)
+    }
+}
+
+fn empty(status: StatusCode, json: bool) -> Response<Full<Bytes>> {
+    let mut r = Response::builder().status(status);
+    if json {
+        r = r
+            .header("content-type", "application/json")
+            .header("content-length", "0");
+    }
+    r.body(Full::new(Bytes::new())).expect("a response with valid headers")
+}
+
+async fn handle(
+    req: Request<Incoming>,
+    secret: Option<Arc<str>>,
+    rejections: Arc<Rejections>,
+    on: Arc<dyn Fn(Received) + Send + Sync>,
+) -> Result<Response<Full<Bytes>>, Box<dyn std::error::Error + Send + Sync>> {
+    let target = req.uri().path_and_query().map(|p| p.as_str()).unwrap_or("");
+    let status_line = target == "/statusline";
+    if req.method() != Method::POST || (target != "/hooks" && !status_line) {
+        return Ok(empty(StatusCode::NOT_FOUND, false));
+    }
+    let headers = req.headers();
+    // A web page open in a browser on this machine can post here too. The browser sends Origin with it, and sends it
+    // without asking first (CORS) only as text/plain or a form. Claude Code's hooks and the relay send JSON, no Origin.
+    if let Some(origin) = headers.get("origin") {
+        let origin = String::from_utf8_lossy(origin.as_bytes()).into_owned();
+        return Ok(rejections.reject(
+            StatusCode::FORBIDDEN,
+            format!("with an Origin header ({}), sent by a web page", clip(&origin, 100)),
+        ));
+    }
+    let ty = headers
+        .get("content-type")
+        .map(|v| String::from_utf8_lossy(v.as_bytes()).into_owned())
+        .unwrap_or_default();
+    if !ty
+        .split(';')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .eq_ignore_ascii_case("application/json")
+    {
+        return Ok(rejections.reject(
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            format!("that is not application/json ({})", clip(&ty, 100)),
+        ));
+    }
+    if let Some(secret) = &secret
+        && headers.get(SECRET_HEADER).map(|v| v.as_bytes()) != Some(secret.as_bytes())
+    {
+        return Ok(rejections.reject(
+            StatusCode::UNAUTHORIZED,
+            format!("without a valid {SECRET_HEADER} header (run \"hooks install\" again with the same {SECRET_ENV})"),
+        ));
+    }
+    // Too large: the error closes the connection without an answer, as hooks.ts's req.destroy() does.
+    let body = Limited::new(req.into_body(), MAX_BODY).collect().await?.to_bytes();
+    let payload = match serde_json::from_slice::<Value>(&body) {
+        Ok(v @ (Value::Object(_) | Value::Array(_))) => Some(v),
+        Ok(_) => None,
+        Err(e) => {
+            log!("ignored a hook body that is not JSON {e}");
+            None
+        }
+    };
+    if let Some(p) = payload {
+        on(if status_line {
+            Received::StatusLine(p)
+        } else {
+            Received::Hook(p)
+        });
+    }
+    Ok(empty(StatusCode::OK, true))
+}
+
+/// Listens on 127.0.0.1:`port`: answers every hook with an empty 200 and passes it to `on`; the relay posts to
+/// /statusline with the same secret.
+pub async fn start_hook_server(
+    port: u16,
+    secret: Option<String>,
+    on: Arc<dyn Fn(Received) + Send + Sync>,
+) -> std::io::Result<()> {
+    let listener = TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], port))).await?;
+    log!("hooks: listening on {}", hook_url(port));
+    let secret: Option<Arc<str>> = secret.map(Arc::from);
+    let rejections = Arc::new(Rejections { last: Mutex::new(None) });
+    tokio::spawn(async move {
+        loop {
+            let Ok((stream, _)) = listener.accept().await else {
+                continue;
+            };
+            let (secret, rejections, on) = (secret.clone(), rejections.clone(), on.clone());
+            tokio::spawn(async move {
+                let service = service_fn(move |req| handle(req, secret.clone(), rejections.clone(), on.clone()));
+                let _ = hyper::server::conn::http1::Builder::new()
+                    .serve_connection(TokioIo::new(stream), service)
+                    .await;
+            });
+        }
+    });
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn ev(p: Value) -> Value {
+        serde_json::to_value(summarize_hook(&p, 5).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn summarizes_as_hooks_ts() {
+        assert_eq!(
+            ev(json!({"hook_event_name":"UserPromptSubmit","session_id":"s","cwd":"/w","prompt":"hi"})),
+            json!({"sessionId":"s","event":"UserPromptSubmit","at":5,"cwd":"/w","summary":"hi"})
+        );
+        assert_eq!(
+            ev(json!({"hook_event_name":"UserPromptSubmit","session_id":"s","prompt":"  <task-notification>\n…"}))["automatic"],
+            json!(true)
+        );
+        assert_eq!(
+            ev(json!({"hook_event_name":"UserPromptSubmit","session_id":"s","prompt":"<task-notifications>"}))
+                .get("automatic"),
+            None
+        );
+        assert_eq!(
+            ev(
+                json!({"hook_event_name":"PreToolUse","session_id":"s","tool_name":"Bash","tool_input":{"command":"ls"}})
+            ),
+            json!({"sessionId":"s","event":"PreToolUse","at":5,"toolName":"Bash","summary":"ls"})
+        );
+        assert_eq!(
+            ev(json!({"hook_event_name":"Notification","session_id":"s","message":"m"})),
+            json!({"sessionId":"s","event":"Notification","at":5,"summary":"m"})
+        );
+        assert_eq!(
+            ev(json!({"hook_event_name":"StopFailure","session_id":"s","message":"m"}))["summary"],
+            json!("m")
+        );
+        assert_eq!(
+            ev(json!({"hook_event_name":"SessionEnd","session_id":"s"})),
+            json!({"sessionId":"s","event":"SessionEnd","at":5})
+        );
+        assert_eq!(
+            ev(json!({"hook_event_name":"Other","session_id":"s","cwd":""})),
+            json!({"sessionId":"s","event":"Other","at":5})
+        );
+        assert!(summarize_hook(&json!({"hook_event_name":"Stop"}), 5).is_none());
+        assert!(summarize_hook(&json!({"hook_event_name":"","session_id":"s"}), 5).is_none());
+    }
+}
