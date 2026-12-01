@@ -1,29 +1,51 @@
 // gasho-daemon in Rust: what 4rtofl/Gasho's apps/daemon (TypeScript) does, moved part by part (4rtofl/Gasho.Daemon#11).
 // This version registers the working server, connects to the Gasho server, sends its sessions and passes on Claude
-// Code's hooks and status line reports (#2). It reads and writes the same files as the TypeScript one.
+// Code's hooks and status line reports (#2), and starts sessions, types into them, renames, ends and removes them, with
+// `gasho-daemon session`, `worktree` and `attach` (#4). It reads and writes the same files as the TypeScript one.
+mod attach;
+mod claude_tmp;
 mod config;
+mod control;
 mod daemon;
 mod env_file;
 mod git;
 mod hooks;
 mod hub_client;
+mod launch;
 mod machine;
+mod managed;
 mod repos;
+mod screen;
+mod session_args;
 mod sessions;
 mod statusline;
+mod terminal;
 mod util;
+mod worktrees;
 
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::Arc;
 
 use crate::config::{credentials_path, load_config, load_credentials, register, save_credentials};
+use crate::control::{
+    REQUEST_WAIT, SESSION_USAGE, SessionCliIo, WORKTREE_USAGE, WorktreeCliIo, boxed, control_request,
+    control_socket_of, session_command, worktree_command,
+};
 use crate::daemon::{DAEMON_VERSION, Daemon};
 use crate::hooks::SECRET_ENV;
+use crate::launch::Launched;
+use crate::terminal::{SessionTerminals, Terminals, Zellij, native_host};
 
 fn usage() -> String {
     format!(
         "usage: gasho-daemon <command>
   register --server URL --code CODE [--name NAME]  register this working server with the Gasho server
   run                                              start the daemon
+  attach [NAME]                                    show the terminal of a session Gasho started, and type into it
+                                                   (Ctrl+] leaves it running); without NAME, list the terminals
+{SESSION_USAGE}
+{WORKTREE_USAGE}
   version                                          print the version
 
 The registration is stored in {} (GASHO_DAEMON_CONFIG to change).
@@ -42,6 +64,39 @@ fn hostname() -> String {
     }
     let end = buf.iter().position(|b| *b == 0).unwrap_or(buf.len());
     String::from_utf8_lossy(&buf[..end]).into_owned()
+}
+
+/// The state folder: beside the registration.
+fn state_dir() -> PathBuf {
+    credentials_path().parent().map(Path::to_path_buf).unwrap_or_default()
+}
+
+fn runtime() -> Result<tokio::runtime::Runtime, String> {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|e| e.to_string())
+}
+
+/// What the daemon keeps of the sessions Gasho starts: their terminals (gasho-terminal-host beside this program),
+/// managed.json, and the plugin they are started with.
+fn launched(cfg: &config::DaemonConfig) -> Launched {
+    let env = managed::own_clean_env();
+    let host = native_host();
+    let terminals = SessionTerminals::new(
+        Terminals::new(&cfg.state_dir, env.clone(), host.clone(), true),
+        Zellij::new(&env),
+    );
+    let plugin_dir = session_args::plugin_dir();
+    if plugin_dir.is_none() {
+        log!("no claude-plugin beside gasho-daemon; sessions start without the skill to launch sessions in worktrees");
+    }
+    Launched::new(
+        Arc::new(terminals),
+        cfg.state_dir.join("managed.json"),
+        host,
+        plugin_dir,
+    )
 }
 
 fn main() -> ExitCode {
@@ -81,21 +136,77 @@ fn main() -> ExitCode {
         "run" => (|| {
             let creds = load_credentials(&credentials_path())?;
             let cfg = load_config(&creds)?;
-            let rt = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .map_err(|e| e.to_string())?;
+            let rt = runtime()?;
             let code = rt.block_on(async {
                 // Stopped by the service manager, kill or Ctrl+C.
                 let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
                     .map_err(|e| e.to_string())?;
+                let launched = launched(&cfg);
                 tokio::select! {
-                    code = Daemon::run(cfg) => Ok::<i32, String>(code),
+                    code = Daemon::run(cfg, launched) => Ok::<i32, String>(code),
                     _ = term.recv() => Ok(0),
                     _ = tokio::signal::ctrl_c() => Ok(0),
                 }
             })?;
             Ok(ExitCode::from(code as u8))
+        })(),
+        "attach" => (|| {
+            let state_dir = state_dir();
+            runtime()?.block_on(async {
+                if let Some(name) = args.get(1) {
+                    return attach::attach(&state_dir, name).await.map(|_| ExitCode::SUCCESS);
+                }
+                let list = attach::list_terminals(&state_dir).await;
+                if list.is_empty() {
+                    println!("no session terminals are running");
+                }
+                for t in list {
+                    println!(
+                        "{}\t{}{}",
+                        t.name,
+                        t.cwd,
+                        if t.exited.is_some() { "\t(ended)" } else { "" }
+                    );
+                }
+                Ok(ExitCode::SUCCESS)
+            })
+        })(),
+        "session" => (|| {
+            let socket = control_socket_of(&state_dir());
+            let io = SessionCliIo {
+                request: Box::new(|req| {
+                    let socket = socket.clone();
+                    boxed(async move { control_request(&socket, &req, REQUEST_WAIT).await })
+                }),
+                read_file: Box::new(|f| std::fs::read_to_string(f).map_err(|e| format!("{f}: {e}"))),
+                read_stdin: Box::new(|_| {
+                    let mut text = String::new();
+                    std::io::Read::read_to_string(&mut std::io::stdin(), &mut text)
+                        .map(|_| text)
+                        .map_err(|e| e.to_string())
+                }),
+                out: Box::new(|s| println!("{s}")),
+                note: Box::new(|s| eprintln!("{s}")),
+                sleep: Box::new(|d| boxed(tokio::time::sleep(d))),
+                caller_session_id: std::env::var("CLAUDE_CODE_SESSION_ID").ok().filter(|s| !s.is_empty()),
+                rename_wait: std::time::Duration::from_secs(60),
+                poll: std::time::Duration::from_secs(1),
+            };
+            runtime()?.block_on(session_command(&args[1..], &io))?;
+            Ok(ExitCode::SUCCESS)
+        })(),
+        "worktree" => (|| {
+            let socket = control_socket_of(&state_dir());
+            let io = WorktreeCliIo {
+                request: Box::new(|req, wait| {
+                    let socket = socket.clone();
+                    boxed(async move { control_request(&socket, &req, wait).await })
+                }),
+                out: Box::new(|s| println!("{s}")),
+                resolve: Box::new(|p| util::resolve(Path::new(p)).to_string_lossy().into_owned()),
+            };
+            runtime()?.block_on(worktree_command(&args[1..], &io))?;
+            Ok(ExitCode::SUCCESS)
         })(),
         "version" | "--version" => {
             println!("{DAEMON_VERSION}");

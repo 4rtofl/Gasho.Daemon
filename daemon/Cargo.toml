@@ -5,18 +5,22 @@ edition = "2024"
 publish = false
 
 [dependencies]
+base64 = "0.22"
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
 gasho-protocol = { path = "../protocol" }
 http-body-util = "0.1"
 hyper = { version = "1", features = ["http1", "server"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
-indexmap = "2"
+indexmap = { version = "2", features = ["serde"] }
 libc = "0.2"
 notify = "8"
+ring = "0.17"
+regex = { version = "1", default-features = false, features = ["std", "unicode"] }
 serde = { version = "1", features = ["derive"] }
 # Keeps the keys of an object in their order, as JSON.stringify does (a tool input summarized as JSON).
 serde_json = { version = "1", features = ["preserve_order"] }
 tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "process", "rt", "signal", "sync", "time"] }
+unicode-normalization = "0.1"
 tokio-tungstenite = { version = "0.28", features = ["rustls-tls-webpki-roots"] }
 ureq = "3"
 

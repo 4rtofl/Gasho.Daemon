@@ -1,0 +1,724 @@
+// The screens of managed.test.ts and launch.test.ts (4rtofl/Gasho 91a86d8), for what this version reads of them.
+use super::*;
+
+const RULE: &str = "──────────────────────────────────────────────────";
+
+/// Screens dumped from Claude Code v2.1.322 in a 50-column zellij pane.
+fn screen_with(boxed: &[&str]) -> String {
+    let mut lines = vec![
+        " ▐▛███▛█   Claude Code v2.1.322",
+        "  /remote-control is active · Continue here, on",
+        "❯ 前の指示",
+        "● はい",
+        RULE,
+    ];
+    lines.extend_from_slice(boxed);
+    lines.extend_from_slice(&[RULE, "  ⏵⏵ auto mode on (shift+tab to cycle)", ""]);
+    lines.join("\n")
+}
+
+fn owned(v: &[&str]) -> Vec<String> {
+    v.iter().map(|s| s.to_string()).collect()
+}
+
+#[test]
+fn prompt_box_lines_reads_the_prompt_box_at_the_bottom_of_the_screen() {
+    assert_eq!(prompt_box_lines(&screen_with(&["❯ "])), Some(owned(&["❯"])));
+    assert_eq!(
+        prompt_box_lines(&screen_with(&[
+            "❯ 停止の実験 その2。",
+            "  二行目です。",
+            "  三行目は折り返される"
+        ])),
+        Some(owned(&[
+            "❯ 停止の実験 その2。",
+            "  二行目です。",
+            "  三行目は折り返される"
+        ]))
+    );
+    assert_eq!(
+        prompt_box_lines(&screen_with(&["❯ [Pasted text #2 +40 lines]"])),
+        Some(owned(&["❯ [Pasted text #2 +40 lines]"]))
+    );
+    assert_eq!(
+        prompt_box_lines(&screen_with(&[" Do you want to proceed?", " ❯ 1. Yes"])),
+        None
+    );
+    assert_eq!(prompt_box_lines("no prompt here"), None);
+}
+
+#[test]
+fn the_rule_above_the_prompt_box_can_carry_a_name_that_leaves_few_rules_before_it_or_none() {
+    // As Claude Code draws it after /rename, in a 50-column terminal: a fork's name left only four "─".
+    let named = |rule: &str, boxed: &[&str]| {
+        let mut lines = vec![
+            "❯ /rename Gasho iPhone用クライアントアプリ のフォーク",
+            "  ⎿  Session renamed to: Gasho",
+            rule,
+        ];
+        lines.extend_from_slice(boxed);
+        lines.extend_from_slice(&[RULE, "  ⏵⏵ auto mode on"]);
+        lines.join("\n")
+    };
+    let fork = "──── Gasho iPhone用クライアントアプリ のフォーク ─";
+    assert_eq!(prompt_box_lines(&named(fork, &["❯ "])), Some(owned(&["❯"])));
+    assert_eq!(typed_in_box(&plain_screen(&named(fork, &["❯ "]))).as_deref(), Some(""));
+    assert!(!dialog_open(&named(fork, &["❯ "])));
+    assert!(prompt_holds(
+        &plain_screen(&named(fork, &["❯ npx でのdaemonパッケージのセットアップをしたい"])),
+        "npx でのdaemonパッケージのセットアップをしたい"
+    ));
+    // Should a name fill the whole rule, only the "─" at its end may be left.
+    assert_eq!(
+        prompt_box_lines(&named(" Gasho iPhone用クライアントアプリ のフォーク のフ… ─", &["❯ "])),
+        Some(owned(&["❯"]))
+    );
+    // A dialog's options are indented: still no prompt box, whatever the rule above them carries.
+    assert_eq!(
+        prompt_box_lines(&named(fork, &[" Do you want to proceed?", " ❯ 1. Yes"])),
+        None
+    );
+}
+
+#[test]
+fn clear_prompt_keys_sends_one_ctrl_u_and_backspace_pair_per_line_plus_one() {
+    assert_eq!(clear_prompt_keys(1), ["Ctrl u", "Backspace", "Ctrl u", "Backspace"]);
+    assert_eq!(clear_prompt_keys(3).len(), 8);
+    assert_eq!(clear_prompt_keys(0).len(), 4);
+    assert!(!clear_prompt_keys(5).contains(&"Ctrl c"));
+}
+
+/// The /model picker as Claude Code v2.1.322 draws it in a 50-column pane (descriptions wrap onto more lines).
+const PICKER: &str = "❯ 1. 前の回答の箇条書き
+▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
+   Select model
+   Switch between Claude models. Your pick
+     1.  Default (recommended)  Opus 5.5 · Best
+                                for everyday,
+     2.  Opus 5.5               For complex
+     3.  Fable 5.2              For your
+   ❯ 4.  Sonnet 5.5 ✔           Most efficient
+     5.  Haiku 5.5              Fastest for
+     ▸   More models
+   ◐ Medium effort (default) ←/→ to adjust
+   Enter to set as default · s to use this
+   session only · Esc to cancel";
+
+#[test]
+fn model_picker_options_reads_the_model_picker_its_cursor_and_the_current_model() {
+    let options = model_picker_options(PICKER);
+    assert_eq!(
+        options.iter().map(|o| o.label.as_str()).collect::<Vec<_>>(),
+        [
+            "Default (recommended)",
+            "Opus 5.5",
+            "Fable 5.2",
+            "Sonnet 5.5",
+            "Haiku 5.5"
+        ]
+    );
+    assert_eq!(
+        options.iter().map(|o| (o.cursor, o.current)).collect::<Vec<_>>(),
+        [
+            (false, false),
+            (false, false),
+            (false, false),
+            (true, true),
+            (false, false)
+        ]
+    );
+    assert!(model_picker_options("❯ 1. something\n❯ /model").is_empty());
+    assert!(dialog_open(PICKER));
+}
+
+#[test]
+fn prompt_holds_tells_whether_the_box_holds_the_text_folded_or_collapsed_into_pasted_text() {
+    let held = |screen: &str, text: &str| prompt_holds(&plain_screen(screen), text);
+    assert!(held(
+        &screen_with(&["❯ これは停止の実験です。「はい」とだけ返してくだ", "  さい。"]),
+        "これは停止の実験です。「はい」とだけ返してください。"
+    ));
+    assert!(held(&screen_with(&["❯ [Pasted text #2 +40 lines]"]), "長い\n指示"));
+    assert!(!held(&screen_with(&["❯ "]), "これは"));
+    assert!(!held(&screen_with(&["❯ Try \"edit hub.test.ts to...\""]), "これは"));
+    assert!(!held("no prompt box", "これは"));
+}
+
+/// The bottom of a screen dumped with `zellij action dump-screen --ansi` from Claude Code v2.1.322: the conversation
+/// shows the user's message, and the prompt box below shows Claude Code's suggestion to send it again, drawn dim.
+fn ansi_bottom() -> String {
+    [
+        "\x1b[38;2;153;153;153m\x1b[48;2;55;55;55m\x1b[22m\x1b[23m❯ \x1b[38;2;255;255;255m\x1b[48;2;55;55;55m\x1b[22m「はい」とだけ返してください。\x1b[39m".to_string(),
+        String::new(),
+        "\x1b[38;2;255;255;255m\x1b[49m\x1b[22m\x1b[23m●\x1b[m はい".to_string(),
+        String::new(),
+        format!(
+            "\x1b[38;2;136;136;136m\x1b[49m\x1b[22m\x1b[24m\x1b[22m\x1b[23m{}\x1b[m \x1b[38;2;175;135;255m\x1b[49m\x1b[22multracode\x1b[m \x1b[38;2;136;136;136m─",
+            "─".repeat(38)
+        ),
+        "\x1b[m❯\u{a0}\x1b[39m\x1b[49m\x1b[29m\x1b[28m\x1b[27m\x1b[25m\x1b[25m\x1b[22m\x1b[24m\x1b[2m\x1b[23m「はい」とだけ返してください。".to_string(),
+        format!("\x1b[38;2;136;136;136m\x1b[49m\x1b[22m\x1b[24m\x1b[22m\x1b[23m{}", "─".repeat(50)),
+        "\x1b[m  \x1b[38;2;255;193;7m\x1b[49m\x1b[22m⏵⏵ auto mode on\x1b[38;2;153;153;153m (shift+tab to cycle)\x1b[m".to_string(),
+        String::new(),
+    ]
+    .join("\n")
+}
+
+#[test]
+fn read_screen_leaves_what_is_drawn_dim_out_of_the_typed_text_and_keeps_every_line() {
+    let s = read_screen(&ansi_bottom());
+    assert_eq!(s.plain.split('\n').count(), s.typed.split('\n').count());
+    assert!(!s.plain.contains('\x1b'));
+    // The suggestion in the box is on the screen, but nobody typed it.
+    assert_eq!(
+        prompt_box_lines(&s.plain),
+        Some(owned(&["❯\u{a0}「はい」とだけ返してください。"]))
+    );
+    assert_eq!(typed_in_box(&s).as_deref(), Some(""));
+    assert!(!prompt_holds(&s, "「はい」とだけ返してください。"));
+    // Typed text in the same place counts.
+    let typed = read_screen(&ansi_bottom().replace("\x1b[2m\x1b[23m「はい」", "\x1b[22m\x1b[23m「はい」"));
+    assert!(prompt_holds(&typed, "「はい」とだけ返してください。"));
+    // Colours whose values contain a 2 ("38;2;…", "48;5;2") are not dim; SGR 0, an empty SGR and 22 end dim.
+    assert_eq!(
+        read_screen("\x1b[38;2;2;2;2ma\x1b[48;5;2mb\x1b[2mc\x1b[0md\x1b[2me\x1b[mf\x1b[2;1mg\x1b[22mh").typed,
+        "abdfh"
+    );
+    assert_eq!(
+        read_screen("\x1b]8;;https://example.com\x07link\x1b]8;;\x07 \x1b(Bok").plain,
+        "link ok"
+    );
+    // A dim run that crosses a line break keeps the break.
+    assert_eq!(read_screen("\x1b[2mone\ntwo\x1b[22m three").typed, "\n three");
+}
+
+#[test]
+fn the_question_before_a_model_switch_is_recognised_at_the_bottom_only() {
+    let question = [
+        "● はい",
+        "   Your next response will be slower and use",
+        "   more tokens",
+        "   This conversation is cached for the current",
+        "   model. Switching to Haiku 5.5 means the full",
+        "   history gets re-read.",
+        "   ❯ 1. Yes, switch to Haiku 5.5",
+        "     2. No, go back",
+    ]
+    .join("\n");
+    assert_eq!(
+        switch_question(&question),
+        Some(SwitchQuestion {
+            on_yes: true,
+            about_cache: true
+        })
+    );
+    assert_eq!(
+        switch_question(&question.replace("   ❯ 1.", "     1.").replace("     2.", "   ❯ 2.")),
+        Some(SwitchQuestion {
+            on_yes: false,
+            about_cache: true
+        })
+    );
+    assert!(dialog_open(&question));
+    // The same choices for a confirmation a hook asks for: not Gasho's to answer.
+    let hook = [
+        "   Switch model?",
+        "   A PreModelSwitch hook asked you to confirm",
+        "   ❯ 1. Yes, switch to Fable 5.2",
+        "     2. No, go back",
+    ]
+    .join("\n");
+    assert_eq!(
+        switch_question(&hook),
+        Some(SwitchQuestion {
+            on_yes: true,
+            about_cache: false
+        })
+    );
+    // Quoted in the conversation, with the prompt box below it: not a question.
+    let quoted = screen_with(&["❯ "]).replace("● はい", &format!("● はい\n{question}"));
+    assert_eq!(switch_question(&quoted), None);
+    assert!(!dialog_open(&quoted));
+    assert_eq!(typed_in_box(&plain_screen(&quoted)).as_deref(), Some(""));
+}
+
+/// The picker after ultracode was turned on and the default model moved to Sonnet 5.5 (its label gets cut short).
+const PICKER_DEFAULT_SONNET: &str = "▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔ ● high · ultracode · /effort ▔
+   Select model
+   ❯ 1.  Default (recommend… ✔  Sonnet 5.5 ·
+                                Efficient for
+     2.  Opus 5.5               For complex
+     3.  Fable 5.2              For your
+     4.  Sonnet 5.5             Most efficient
+     5.  Haiku 5.5              Fastest for
+     ▸   More models
+   ◉ xHigh effort ←/→ to adjust · Ultracode on
+   (/effort)
+   Enter to set as default · s to use this
+   session only · Esc to cancel";
+
+#[test]
+fn the_model_picker_is_read_only_at_the_bottom_of_the_screen_not_where_the_conversation_quotes_one() {
+    let options = model_picker_options(PICKER_DEFAULT_SONNET);
+    assert_eq!(options[0].label, "Default (recommend…");
+    assert!(options[0].cursor && options[0].current);
+    let quoted = [
+        "● The picker looked like this:",
+        "   Select model",
+        "   ❯ 1.  Default (recommended) ✔  Opus 5.5 · Best",
+        "   ◐ High effort ←/→ to adjust",
+        "   Enter to set as default · s to use this session only · Esc to cancel",
+    ]
+    .join("\n");
+    // A quote above the prompt box is not a picker.
+    let with_box = screen_with(&["❯ "]).replace("● はい", &quoted);
+    assert!(model_picker_options(&with_box).is_empty());
+    assert!(!dialog_open(&with_box));
+    // A quote above the real picker: the real one (the last) is read.
+    let both = format!("{quoted}\n{PICKER_DEFAULT_SONNET}");
+    assert_eq!(model_picker_options(&both).len(), 5);
+    assert!(dialog_open(&both));
+    assert_eq!(typed_in_box(&plain_screen(&both)), None);
+}
+
+#[test]
+fn at_bottom_looks_at_the_last_lines_only_read_as_one_text() {
+    let mut lines = vec!["Do you want to proceed?"];
+    lines.extend(std::iter::repeat_n("● 作業中", 20));
+    lines.extend([" Do you trust the files in this", " folder?", ""]);
+    let screen = lines.join("\n");
+    assert!(!at_bottom(&screen, &re(r"Do you want to proceed\?"), 15));
+    assert!(at_bottom(&screen, &re("trust the files in this folder"), 15));
+    assert!(at_bottom(&screen, &re(r"Do you want to proceed\?"), 30));
+}
+
+#[test]
+fn claude_codes_cursor_on_the_first_character_of_a_dim_suggestion_is_not_typed_text() {
+    // Without the terminal's own cursor, the first character is drawn reversed and the rest dim.
+    let boxed = |inner: &str| {
+        [
+            "─".repeat(50),
+            format!("❯ {inner}"),
+            "─".repeat(50),
+            "  ⏵⏵ auto mode on (shift+tab to cycle)".to_string(),
+        ]
+        .join("\n")
+    };
+    let typed = |inner: &str| typed_in_box(&read_screen(&boxed(inner)));
+    assert_eq!(
+        typed("\x1b[7m「\x1b[27m\x1b[2mはい」とだけ返してください。\x1b[22m").as_deref(),
+        Some("")
+    );
+    assert_eq!(
+        typed("\x1b[7mT\x1b[27m\x1b[2mry \"edit hub.test.ts to...\"\x1b[22m").as_deref(),
+        Some("")
+    );
+    // A reversed character inside typed text (the cursor moved back) is typed text.
+    assert_eq!(typed("ab\x1b[7mc\x1b[27md").as_deref(), Some("abcd"));
+    assert_eq!(typed("abc\x1b[7m \x1b[27m").as_deref(), Some("abc"));
+}
+
+#[test]
+fn with_the_prompt_box_at_the_bottom_words_in_the_box_or_the_conversation_do_not_count_as_a_dialog() {
+    // The user's own message names a permission dialog; Claude's last reply asks the same.
+    let own = screen_with(&["❯ 「Do you want to proceed?」と聞かれたら 1 を選んで"]);
+    assert!(!dialog_open(&own));
+    assert!(prompt_holds(
+        &plain_screen(&own),
+        "「Do you want to proceed?」と聞かれたら 1 を選んで"
+    ));
+    let reply = screen_with(&["❯ "]).replace(
+        "● はい",
+        "● Removing them is irreversible. Do you want to proceed?\n  Or trust this folder first.",
+    );
+    assert!(!dialog_open(&reply));
+    assert_eq!(typed_in_box(&plain_screen(&reply)).as_deref(), Some(""));
+    // A real permission dialog has no prompt box below it.
+    let dialog = [
+        " ▐▛███▛█   Claude Code v2.1.322",
+        "● Bash(rm -rf build)",
+        " Do you want to proceed?",
+        " ❯ 1. Yes",
+        "   2. No",
+        "",
+    ]
+    .join("\n");
+    assert!(dialog_open(&dialog));
+    assert_eq!(typed_in_box(&plain_screen(&dialog)), None);
+}
+
+#[test]
+fn a_text_starting_with_an_exclamation_mark_puts_the_box_in_shell_mode_and_the_box_is_still_read() {
+    let shell = screen_with(&["! git status"]);
+    assert_eq!(prompt_box_lines(&shell), Some(owned(&["! git status"])));
+    assert!(prompt_holds(&plain_screen(&shell), "!git status"));
+    assert!(prompt_holds(&plain_screen(&shell), "! git status"));
+}
+
+#[test]
+fn the_survey_counts_only_right_above_the_prompt_box_and_only_with_its_choices() {
+    let survey = screen_with(&["❯ "]).replace(
+        "● はい",
+        "● はい\n● How is Claude doing this session? (optional)\n  1: Bad    2: Fine   3: Good   0: Dismiss",
+    );
+    assert!(survey_open(&survey));
+    assert!(!dialog_open(&survey));
+    // Quoted in the conversation, with more below it.
+    let quoted = screen_with(&["❯ "]).replace(
+        "● はい",
+        "● 「How is Claude doing this session?」と「1: Bad 2: Fine 3: Good 0: Dismiss」が出ます。\n✻ Churned for 1s",
+    );
+    assert!(!survey_open(&quoted));
+    assert!(!survey_open(
+        "● How is Claude doing this session? (optional)\n  1: Bad    2: Fine   3: Good   0: Dismiss"
+    ));
+}
+
+#[test]
+fn the_offer_to_set_up_auto_mode_above_the_prompt_box_is_closed_with_esc_and_only_when_it_is_shown_there() {
+    // As Claude Code 2.1.325 draws it in a 50-column terminal: the box stays below it, holding a dim suggestion.
+    let offer = screen_with(&["❯ PATで進めて"]).replace(
+        "● はい",
+        &[
+            "● はい",
+            RULE,
+            "  Teach auto mode about your environment?",
+            "",
+            "  Auto mode works better when it knows your",
+            "  environment. Takes about a minute.",
+            "",
+            "  ❯ 1. Yes",
+            "    2. Not now",
+            "    3. Don't show again",
+            "",
+            "  Enter to confirm · Esc to cancel",
+        ]
+        .join("\n"),
+    );
+    assert!(auto_mode_offer_open(&offer));
+    assert_eq!(notice_key(&offer), Some("Esc"));
+    assert!(!dialog_open(&offer));
+    // Quoted in the conversation, with more below it.
+    let quoted = screen_with(&["❯ "]).replace(
+        "● はい",
+        "● 「Teach auto mode about your environment?」が出ます。\n  Enter to confirm · Esc to cancel と出ます。\n✻ Churned for 1s",
+    );
+    assert!(!auto_mode_offer_open(&quoted));
+    // Another question that ends the same way is not taken for it.
+    let other = screen_with(&["❯ "]).replace(
+        "● はい",
+        &[
+            "● はい",
+            RULE,
+            "  Something else?",
+            "  ❯ 1. Yes",
+            "  Enter to confirm · Esc to cancel",
+        ]
+        .join("\n"),
+    );
+    assert!(!auto_mode_offer_open(&other));
+    assert_eq!(notice_key(&other), None);
+    assert_eq!(notice_key(&screen_with(&["❯ "])), None);
+}
+
+#[test]
+fn the_question_is_judged_by_its_own_lines_hook_in_the_conversation_above_does_not_make_it_a_hooks_question() {
+    let question = |conversation: &str, subtitle: &str| {
+        [
+            conversation.to_string(),
+            "   Switch model?".to_string(),
+            format!("   {subtitle}"),
+            "   This conversation is cached for the current".to_string(),
+            "   model. Switching to Haiku 5.5 means the full".to_string(),
+            "   history gets re-read.".to_string(),
+            "   ❯ 1. Yes, switch to Haiku 5.5".to_string(),
+            "     2. No, go back".to_string(),
+        ]
+        .join("\n")
+    };
+    assert_eq!(
+        switch_question(&question(
+            "● Stop の hook を settings.json に登録しました。",
+            "Your next response will be slower and use more tokens"
+        )),
+        Some(SwitchQuestion {
+            on_yes: true,
+            about_cache: true
+        })
+    );
+    assert_eq!(
+        switch_question(&question("● はい", "A PreModelSwitch hook asked you to confirm")),
+        Some(SwitchQuestion {
+            on_yes: true,
+            about_cache: false
+        })
+    );
+}
+
+#[test]
+fn claude_codes_question_when_resuming_an_old_long_session_is_a_dialog_quoted_in_the_conversation_it_is_not() {
+    let question = [
+        " ▐▛███▛█   Claude Code v2.1.323",
+        "❯ 前の指示",
+        "● はい",
+        "",
+        " This session is 3h 5m old and 142.3k tokens.",
+        "",
+        " Resuming the full session will consume a",
+        " substantial portion of your usage limits. We",
+        " recommend resuming from a summary.",
+        "",
+        " ❯ 1. Resume from summary (recommended)",
+        "   2. Resume full session as-is",
+        "   3. Don't ask me again",
+        "",
+        " Enter to confirm · Esc to cancel",
+        "",
+    ]
+    .join("\n");
+    assert!(resume_question_open(&question));
+    assert!(dialog_open(&question));
+    assert_eq!(typed_in_box(&plain_screen(&question)), None);
+    // Answered: the prompt box is back, and the conversation above may still mention the question.
+    let quoted = screen_with(&["❯ "]).replace(
+        "● はい",
+        "● This session is 3h 5m old and 142.3k tokens. Resume full session as-is を選ぶと…",
+    );
+    assert!(!resume_question_open(&quoted));
+    assert!(!dialog_open(&quoted));
+    assert_eq!(typed_in_box(&plain_screen(&quoted)).as_deref(), Some(""));
+}
+
+#[test]
+fn resume_this_conversation_is_the_question_when_resuming_asked_of_a_running_session_it_is_not() {
+    let question = [
+        "  Resume this conversation?",
+        "",
+        "  This conversation has been inactive for 1h 37m",
+        "  and is 583.9k tokens long. Resuming it will",
+        "  use about 12% of your 5-hour usage limit.",
+        "",
+        "  ❯ 1. Resume",
+        "    2. Start a new conversation  Claude can look",
+        "                                 this one up if",
+        "                                 you refer to",
+        "                                 it later",
+        "",
+        "  Enter to confirm · Esc to resume",
+        "",
+    ]
+    .join("\n");
+    assert!(resume_question_open(&question));
+    assert!(dialog_open(&question));
+    assert_eq!(typed_in_box(&plain_screen(&question)), None);
+    // Asked when a message is sent in a running session, Esc takes the message back instead.
+    assert!(!resume_question_open(
+        &question.replace("Esc to resume", "Esc to dismiss")
+    ));
+    let quoted = screen_with(&["❯ "]).replace("● はい", &format!("● 画面にはこう出ます。\n{question}"));
+    assert!(!resume_question_open(&quoted));
+    assert!(!dialog_open(&quoted));
+    assert_eq!(typed_in_box(&plain_screen(&quoted)).as_deref(), Some(""));
+}
+
+// launch.test.ts: screens as Claude Code 2.1.323 drew them in a 50-column zellij pane.
+
+pub(crate) fn trust_screen(on_yes: bool, warnings: &[&str]) -> String {
+    let mut lines: Vec<String> = [
+        RULE,
+        " Accessing workspace:",
+        "",
+        " /tmp/claude-1000/-home-rg-repos-Gasho/2591f41f-b",
+        " ad4-4ca0-8809-bfaab0522045/scratchpad/trust-prob",
+        " e/cloned",
+        "",
+        " Quick safety check: Is this a project you",
+        " created or one you trust? (Like your own code, a",
+        " well-known open source project, or work from",
+        " your team). If not, take a moment to review",
+        " what's in this folder first.",
+        "",
+        " Claude Code'll be able to read, edit, and",
+        " execute files here.",
+        "",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect();
+    for w in warnings {
+        lines.extend(w.split('\n').map(String::from));
+        lines.push(String::new());
+    }
+    lines.push(" Security guide".into());
+    lines.push(String::new());
+    lines.push(format!("{} No, exit", if on_yes { "  " } else { " ❯" }));
+    lines.push(format!("{} Yes, I trust this folder", if on_yes { " ❯" } else { "  " }));
+    lines.extend(["", " Enter to confirm · Esc to cancel", "", ""].map(String::from));
+    lines.join("\n")
+}
+
+const PERMISSIONS_WARNING: &str = " ⚠ This folder pre-approves 1 tool permission in
+ .claude/settings.json:
+   Bash(ls:*)
+ These will apply without asking. Only proceed if
+ you trust this configuration.";
+
+pub(crate) fn mcp_screen() -> String {
+    [
+        RULE,
+        "  New MCP server found in this project: demo",
+        "  MCP servers may execute code or access system",
+        "  resources. All tool calls require approval.",
+        "  Learn more in the MCP documentation.",
+        "",
+        "    Use this MCP server",
+        "    Use this and all future MCP servers in this",
+        "    project",
+        "  ❯ Continue without using this MCP server",
+        "",
+        "  Enter to confirm · Esc to cancel",
+        "",
+    ]
+    .join("\n")
+}
+
+/// Claude Code's explanation the first time it starts with --chrome, drawn from its words in 2.1.331.
+pub(crate) fn chrome_screen() -> String {
+    [
+        RULE,
+        "  Claude in Chrome",
+        "",
+        "  Claude can use Chrome through its extension: open",
+        "  sites, fill forms, take screenshots, record GIFs,",
+        "  and read console logs and network requests.",
+        "",
+        "  Claude Code asks before Claude browses, clicks, or",
+        "  types on a site, unless your permission mode or a",
+        "  rule in /permissions answers for you. Sites you",
+        "  approved in the extension don't carry over.",
+        "",
+        "  For more info, use /chrome or visit",
+        "  https://code.claude.com/docs/en/chrome",
+        "",
+        "  Enter to continue · Esc to close",
+        "",
+    ]
+    .join("\n")
+}
+
+pub(crate) fn repl_screen(above: &[&str]) -> String {
+    let mut lines = vec![
+        " ▐▛███▛█   Claude Code v2.1.323",
+        "▝▜██████▀  Opus 5.5 · Claude Ultra",
+        " ▝▝   ▝▝   /…/scratchpad/trust-probe/parent",
+    ];
+    lines.extend_from_slice(above);
+    lines.extend_from_slice(&[
+        "                              ◐ medium · /effort",
+        RULE,
+        "❯ ",
+        RULE,
+        "  ⏵⏵ auto mode on (shift+tab to cycle) · ← for …",
+        "",
+    ]);
+    lines.join("\n")
+}
+
+#[test]
+fn the_trust_question_is_found_by_its_two_choices_at_the_bottom_with_where_the_cursor_is() {
+    assert_eq!(
+        trust_question(&trust_screen(false, &[])),
+        Some(TrustQuestion {
+            on_yes: false,
+            yes_below: true,
+            warnings: vec![]
+        })
+    );
+    assert_eq!(
+        trust_question(&trust_screen(true, &[])),
+        Some(TrustQuestion {
+            on_yes: true,
+            yes_below: true,
+            warnings: vec![]
+        })
+    );
+    assert!(dialog_open(&trust_screen(false, &[])));
+    assert_eq!(typed_in_box(&plain_screen(&trust_screen(false, &[]))), None);
+    // Quoted in a conversation above the prompt box, the same words are not the question.
+    let quoted = repl_screen(&[
+        "● Claude Code asked:",
+        " ❯ No, exit",
+        "   Yes, I trust this folder",
+        "  Enter to confirm · Esc to cancel",
+    ]);
+    assert_eq!(trust_question(&quoted), None);
+}
+
+#[test]
+fn what_claude_code_points_out_about_the_folders_settings_comes_with_the_question_one_paragraph_each() {
+    let q = trust_question(&trust_screen(
+        false,
+        &[
+            PERMISSIONS_WARNING,
+            " ⚠ This folder configures hooks that run commands,\n declared in .claude/settings.json.",
+        ],
+    ))
+    .unwrap();
+    assert_eq!(
+        q.warnings,
+        [
+            "⚠ This folder pre-approves 1 tool permission in .claude/settings.json: Bash(ls:*) These will apply without asking. Only proceed if you trust this configuration.",
+            "⚠ This folder configures hooks that run commands, declared in .claude/settings.json.",
+        ]
+    );
+}
+
+#[test]
+fn the_explanation_of_claude_in_chrome_is_open_only_while_it_has_the_keys() {
+    assert!(chrome_onboarding_open(&chrome_screen()));
+    assert!(dialog_open(&chrome_screen()));
+    assert_eq!(typed_in_box(&plain_screen(&chrome_screen())), None);
+    assert!(!chrome_onboarding_open(&repl_screen(&[])));
+    assert!(!chrome_onboarding_open(&repl_screen(&[
+        "● It said: Claude can use Chrome through its extension: open sites"
+    ])));
+    assert!(!chrome_onboarding_open(&mcp_screen()));
+}
+
+#[test]
+fn the_question_about_a_folders_new_mcp_servers_is_open_only_while_it_has_the_keys() {
+    assert!(mcp_question_open(&mcp_screen()));
+    assert!(dialog_open(&mcp_screen()));
+    assert!(mcp_question_open(&mcp_screen().replace(
+        "New MCP server found in this project: demo",
+        "2 new MCP servers found in this project"
+    )));
+    assert!(!mcp_question_open(&repl_screen(&[])));
+    assert!(!mcp_question_open(&repl_screen(&[
+        "● It said: New MCP server found in this project: demo"
+    ])));
+    assert!(!mcp_question_open(&trust_screen(false, &[])));
+}
+
+#[test]
+fn the_list_of_background_tasks_is_open_only_at_the_bottom_of_the_screen() {
+    // As Claude Code 2.1.331 draws it (background.test.ts).
+    let list = [
+        "▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔",
+        "  Background",
+        "  1 active shell",
+        "",
+        "  ❯ ● sleep 900                        running",
+        "",
+        "  ↑/↓ to navigate · Esc to close",
+        "",
+    ]
+    .join("\n");
+    assert!(tasks_dialog_open(&list));
+    assert!(tasks_dialog_open(
+        "  ● sleep 900\n\n  ← to go back · x to stop · Esc to close\n"
+    ));
+    assert!(!tasks_dialog_open(&screen_with(&["❯ "])));
+    // The hint quoted without the panel above it.
+    assert!(!tasks_dialog_open("  Background\n  Esc to close"));
+}

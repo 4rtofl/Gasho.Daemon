@@ -1,0 +1,1599 @@
+// launch.test.ts, typing.test.ts, control.test.ts and worktrees.test.ts (4rtofl/Gasho 91a86d8), for what this
+// version does: the daemon against a fake terminal and a fake `claude` (a script that prints the agents in a file),
+// with real processes standing in for Claude Code where one is signalled.
+use std::process::{Child, Command, Stdio};
+
+use super::*;
+use crate::config::DaemonConfig;
+use crate::screen::read_screen;
+use crate::screen::tests::{chrome_screen, mcp_screen, repl_screen, trust_screen};
+
+const SID: &str = "11111111-2222-3333-4444-666666666666";
+const HOST: &str = "/x/gasho-terminal-host";
+
+fn rt() -> tokio::runtime::Runtime {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+}
+
+fn own_pid() -> i64 {
+    i64::from(std::process::id())
+}
+
+/// A folder of the test's own, with a fake `claude` that prints `agents.json`.
+struct Fixture {
+    _tmp: tempfile::TempDir,
+    dir: PathBuf,
+    folder: PathBuf,
+    agents: PathBuf,
+    claude_dir: PathBuf,
+    claude: String,
+}
+
+fn fixture() -> Fixture {
+    let tmp = tempfile::Builder::new().prefix("gasho-launch-").tempdir().unwrap();
+    let dir = std::fs::canonicalize(tmp.path()).unwrap();
+    let agents = dir.join("agents.json");
+    std::fs::write(&agents, "[]").unwrap();
+    let claude = dir.join("claude");
+    std::fs::write(&claude, format!("#!/bin/sh\ncat '{}'\n", agents.display())).unwrap();
+    std::fs::set_permissions(&claude, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let folder = dir.join("cloned");
+    std::fs::create_dir(&folder).unwrap();
+    let claude_dir = dir.join("claude-dir");
+    std::fs::create_dir_all(claude_dir.join("sessions")).unwrap();
+    Fixture {
+        _tmp: tmp,
+        folder,
+        agents,
+        claude_dir,
+        claude: claude.to_string_lossy().into_owned(),
+        dir,
+    }
+}
+
+impl Fixture {
+    fn config(&self) -> DaemonConfig {
+        DaemonConfig {
+            hub_url: "ws://127.0.0.1:1".into(),
+            machine_id: "m".into(),
+            token: "t".into(),
+            hook_port: 0,
+            hook_secret: None,
+            claude_dir: self.claude_dir.clone(),
+            claude_bin: self.claude.clone(),
+            codex_bin: "codex".into(),
+            poll_interval_ms: 60_000,
+            state_dir: self.dir.clone(),
+            plugin_data_dir: self.dir.join("plugin-data"),
+            attachments_dir: self.dir.join("attachments"),
+            claude_tmp_dir: self.dir.join("claude-tmp"),
+        }
+    }
+
+    /// A daemon whose sessions run in `terminals`, connected to a Gasho server that keeps what is sent.
+    fn daemon(
+        &self,
+        terminals: Arc<dyn SessionTerminal>,
+    ) -> (Arc<Daemon>, tokio::sync::mpsc::UnboundedReceiver<String>) {
+        let mut launched = Launched::new(terminals, self.dir.join("managed.json"), HOST.into(), None);
+        launched.enter_wait = Duration::from_millis(400);
+        let (hub, sent) = crate::hub_client::connected();
+        let d = Daemon::new(self.config(), launched, hub);
+        d.state.lock().unwrap().can_launch = true;
+        d.start_refreshing();
+        (d, sent)
+    }
+
+    fn write_agents(&self, rows: Value) {
+        std::fs::write(&self.agents, rows.to_string()).unwrap();
+    }
+
+    /// Claude Code's file of the process `pid` (~/.claude/sessions/<pid>.json).
+    fn registry(&self, pid: i64, v: Value) {
+        std::fs::write(
+            self.claude_dir.join("sessions").join(format!("{pid}.json")),
+            v.to_string(),
+        )
+        .unwrap();
+    }
+}
+
+/// The lists of sessions sent so far, by their ids and whether Gasho started them.
+fn sessions_sent(sent: &mut tokio::sync::mpsc::UnboundedReceiver<String>) -> Vec<Vec<Value>> {
+    let mut out = Vec::new();
+    while let Ok(m) = sent.try_recv() {
+        let v: Value = serde_json::from_str(&m).unwrap();
+        if v["type"] == "sessions" {
+            out.push(v["sessions"].as_array().unwrap().clone());
+        }
+    }
+    out
+}
+
+/// A process standing in for Claude Code, reaped once it ends (so that it is gone, not a zombie). With `stays`, it
+/// does not end on SIGTERM.
+fn child(stays: bool) -> (i64, Arc<Mutex<Child>>) {
+    let script = if stays {
+        "trap '' TERM; echo ready; while :; do sleep 1; done"
+    } else {
+        "echo ready; exec sleep 600"
+    };
+    let mut c = Command::new("sh")
+        .args(["-c", script])
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut out = c.stdout.take().unwrap();
+    let mut buf = [0u8; 6];
+    std::io::Read::read_exact(&mut out, &mut buf).unwrap();
+    let pid = i64::from(c.id());
+    let c = Arc::new(Mutex::new(c));
+    let reaper = c.clone();
+    std::thread::spawn(move || {
+        loop {
+            if reaper.lock().unwrap().try_wait().ok().flatten().is_some() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    });
+    (pid, c)
+}
+
+fn kill_child(c: &Arc<Mutex<Child>>) {
+    let _ = c.lock().unwrap().kill();
+}
+
+async fn until(what: &str, f: impl Fn() -> bool) {
+    let end = Instant::now() + Duration::from_secs(10);
+    while Instant::now() < end {
+        if f() {
+            return;
+        }
+        sleep(Duration::from_millis(20)).await;
+    }
+    panic!("timed out waiting for {what}");
+}
+
+// ---- launching (launch.test.ts) ----
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Shown {
+    Trust,
+    Mcp,
+    Chrome,
+    Repl,
+    Exited,
+}
+
+/// Claude Code starting in a folder it does not trust, as far as the daemon sees and drives it.
+struct FakeStart {
+    mcp: bool,
+    chrome: bool,
+    warnings: Vec<&'static str>,
+    agents: PathBuf,
+    folder: String,
+    /// The name `claude agents` lists the session under, if any.
+    listed_as: Option<&'static str>,
+    /// Claude Code's file, written when `claude agents` prints nothing.
+    registry: Option<PathBuf>,
+    /// The PID the terminal answers with (this process's, else a child's), and what is written once it has started.
+    pid: Mutex<i64>,
+    shown: Mutex<Shown>,
+    cursor: Mutex<usize>,
+    chrome_shown: Mutex<bool>,
+    keys: Mutex<Vec<String>>,
+    started: Mutex<Vec<TerminalStart>>,
+    killed: Mutex<Vec<String>>,
+    /// Starts right at the prompt (the folder is trusted).
+    trusted: bool,
+}
+
+impl FakeStart {
+    fn new(f: &Fixture) -> FakeStart {
+        FakeStart {
+            mcp: false,
+            chrome: false,
+            warnings: Vec::new(),
+            agents: f.agents.clone(),
+            folder: folder_of(f),
+            listed_as: None,
+            registry: None,
+            pid: Mutex::new(own_pid()),
+            shown: Mutex::new(Shown::Trust),
+            cursor: Mutex::new(0),
+            chrome_shown: Mutex::new(false),
+            keys: Mutex::new(Vec::new()),
+            started: Mutex::new(Vec::new()),
+            killed: Mutex::new(Vec::new()),
+            trusted: false,
+        }
+    }
+
+    fn to(&self, mut state: Shown) {
+        if state == Shown::Repl && self.chrome && !*self.chrome_shown.lock().unwrap() {
+            *self.chrome_shown.lock().unwrap() = true;
+            state = Shown::Chrome;
+        }
+        *self.shown.lock().unwrap() = state;
+        // Once its prompt is up, `claude agents` lists the session, and Claude Code's file has its id.
+        if state != Shown::Repl {
+            return;
+        }
+        let pid = *self.pid.lock().unwrap();
+        let mut row = json!({ "pid": pid, "sessionId": SID, "cwd": self.folder, "status": "idle" });
+        if let Some(name) = self.listed_as {
+            row["name"] = json!(name);
+        }
+        match &self.registry {
+            Some(r) => std::fs::write(r, row.to_string()).unwrap(),
+            None => std::fs::write(&self.agents, json!([row]).to_string()).unwrap(),
+        }
+    }
+
+    fn keys(&self) -> Vec<String> {
+        self.keys.lock().unwrap().clone()
+    }
+}
+
+impl SessionTerminal for FakeStart {
+    fn start(&self, o: TerminalStart) -> BoxFuture<'_, Result<i64, String>> {
+        self.started.lock().unwrap().push(o);
+        if self.trusted {
+            self.to(Shown::Repl);
+        }
+        let pid = *self.pid.lock().unwrap();
+        Box::pin(async move { Ok(pid) })
+    }
+
+    fn screen<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Result<Screen, String>> {
+        let text = match *self.shown.lock().unwrap() {
+            Shown::Trust => trust_screen(*self.cursor.lock().unwrap() == 1, &self.warnings),
+            Shown::Mcp => mcp_screen(),
+            Shown::Chrome => chrome_screen(),
+            Shown::Repl => repl_screen(&[]),
+            Shown::Exited => String::new(),
+        };
+        Box::pin(async move { Ok(read_screen(&text)) })
+    }
+
+    fn keys<'a>(&'a self, _: &'a str, keys: &'a [&'a str]) -> BoxFuture<'a, Result<(), String>> {
+        for k in keys {
+            self.keys.lock().unwrap().push(k.to_string());
+            let shown = *self.shown.lock().unwrap();
+            match (shown, *k) {
+                (Shown::Trust, "Down") => *self.cursor.lock().unwrap() = 1,
+                (Shown::Trust, "Up") => *self.cursor.lock().unwrap() = 0,
+                (Shown::Trust, "Enter") => {
+                    let yes = *self.cursor.lock().unwrap() == 1;
+                    self.to(match (yes, self.mcp) {
+                        (false, _) => Shown::Exited,
+                        (true, true) => Shown::Mcp,
+                        (true, false) => Shown::Repl,
+                    });
+                }
+                (Shown::Trust, "Esc") => self.to(Shown::Exited),
+                (Shown::Mcp | Shown::Chrome, "Esc" | "Enter") => self.to(Shown::Repl),
+                _ => {}
+            }
+        }
+        Box::pin(async { Ok(()) })
+    }
+
+    fn paste<'a>(&'a self, _: &'a str, _: &'a str) -> BoxFuture<'a, Result<(), String>> {
+        Box::pin(async { Ok(()) })
+    }
+
+    fn kill<'a>(&'a self, name: &'a str) -> BoxFuture<'a, ()> {
+        self.killed.lock().unwrap().push(name.to_string());
+        *self.shown.lock().unwrap() = Shown::Exited;
+        Box::pin(async {})
+    }
+
+    fn live(&self) -> BoxFuture<'_, indexmap::IndexMap<String, crate::terminal::HostHello>> {
+        Box::pin(async { indexmap::IndexMap::new() })
+    }
+
+    fn zellij_sessions(&self) -> BoxFuture<'_, HashSet<String>> {
+        Box::pin(async { HashSet::new() })
+    }
+
+    fn use_zellij(&self, _: &str) {}
+}
+
+fn folder_of(f: &Fixture) -> String {
+    f.folder.to_string_lossy().into_owned()
+}
+
+/// `--settings` among the arguments Claude Code was started with.
+fn settings_of(args: &[String]) -> Value {
+    let at = args.iter().position(|a| a == "--settings").unwrap();
+    serde_json::from_str(&args[at + 1]).unwrap()
+}
+
+#[test]
+fn without_trust_the_launch_stops_at_the_question_nothing_is_pressed_and_claude_codes_warnings_come_back() {
+    rt().block_on(async {
+        let f = fixture();
+        let mut fake = FakeStart::new(&f);
+        fake.warnings = vec![
+            " ⚠ This folder pre-approves 1 tool permission in\n .claude/settings.json:\n   Bash(ls:*)\n These will apply without asking. Only proceed if\n you trust this configuration.",
+        ];
+        let fake = Arc::new(fake);
+        let (d, _) = f.daemon(fake.clone());
+        let r = d.launch(&folder_of(&f), Some("clone-test"), false, None, false, None, None, None).await;
+        assert!(!r.ok);
+        assert_eq!(r.needs_trust, Some(true));
+        assert!(r.error.unwrap().contains("まだ Claude Code に信頼されていません"));
+        assert_eq!(
+            r.trust_warnings.unwrap(),
+            ["⚠ This folder pre-approves 1 tool permission in .claude/settings.json: Bash(ls:*) These will apply without asking. Only proceed if you trust this configuration."]
+        );
+        assert!(fake.keys().is_empty());
+        assert_eq!(fake.killed.lock().unwrap().len(), 1);
+        assert!(!d.managed().has(SID));
+    });
+}
+
+#[test]
+fn with_trust_the_cursor_is_moved_to_yes_before_the_one_enter_and_the_session_starts() {
+    rt().block_on(async {
+        let f = fixture();
+        let fake = Arc::new(FakeStart::new(&f));
+        let (d, _) = f.daemon(fake.clone());
+        let r = d
+            .launch(&folder_of(&f), Some("clone-test"), true, None, false, None, None, None)
+            .await;
+        assert!(r.ok, "{:?}", r.error);
+        assert_eq!(r.session_id.as_deref(), Some(SID));
+        assert_eq!(r.warning, None);
+        assert_eq!(fake.keys(), ["Down", "Enter"]);
+        assert!(fake.killed.lock().unwrap().is_empty());
+        assert_eq!(d.managed().get(SID).unwrap().cwd, folder_of(&f));
+        // Claude Code runs with Remote Control in the folder, in a terminal named after the session, and its status
+        // line is the relay that reports the context window and the plan's limits.
+        let started = fake.started.lock().unwrap().clone();
+        assert_eq!(started.len(), 1);
+        let s = &started[0];
+        assert_eq!(s.args[..2], ["--remote-control=clone-test", "--settings"]);
+        assert_eq!(
+            settings_of(&s.args),
+            json!({
+                "hooks": guard_hooks(&[HOST.into(), "worktree-guard-hook".into()]),
+                "statusLine": { "type": "command", "command": format!("'{HOST}' 'statusline-relay'") },
+            })
+        );
+        assert_eq!(s.file, f.claude);
+        assert_eq!(
+            s.env.get("GASHO_STATUSLINE_URL").map(String::as_str),
+            Some("http://127.0.0.1:0/statusline")
+        );
+        assert_eq!(s.env.get("GASHO_STATUSLINE_COMMAND"), None);
+        // Its temporary files go to the daemon's own folder.
+        assert_eq!(
+            s.env.get("CLAUDE_CODE_TMPDIR").map(PathBuf::from),
+            Some(f.dir.join("claude-tmp"))
+        );
+        assert_eq!(s.env.get("TERM").map(String::as_str), Some("xterm-256color"));
+        // The rule about worktrees, without the plugin when it is not beside gasho-daemon.
+        assert_eq!(s.args[s.args.len() - 2], "--append-system-prompt");
+        assert!(!s.args.iter().any(|a| a == "--plugin-dir"));
+        assert_eq!(s.cwd, folder_of(&f));
+        assert!(
+            regex::Regex::new("^gasho-clone-test-[0-9a-f]{4}$")
+                .unwrap()
+                .is_match(&s.name),
+            "{}",
+            s.name
+        );
+        assert_eq!(d.managed().get(SID).unwrap().terminal, s.name);
+        // Saved as the TypeScript gasho-daemon saves it.
+        let saved: Value = serde_json::from_str(&std::fs::read_to_string(f.dir.join("managed.json")).unwrap()).unwrap();
+        assert_eq!(saved[0]["sessionId"], SID);
+        assert_eq!(saved[0]["terminal"], json!(s.name));
+        assert_eq!(saved[0]["pid"], json!(own_pid()));
+        assert!(saved[0].get("autoName").is_none());
+    });
+}
+
+#[test]
+fn with_claude_agents_printing_nothing_the_session_starts_with_the_id_in_claude_codes_file() {
+    rt().block_on(async {
+        let f = fixture();
+        std::fs::write(&f.claude, "#!/bin/sh\n").unwrap();
+        let mut fake = FakeStart::new(&f);
+        fake.registry = Some(f.claude_dir.join("sessions").join(format!("{}.json", own_pid())));
+        let fake = Arc::new(fake);
+        let (d, _) = f.daemon(fake.clone());
+        let r = d
+            .launch(&folder_of(&f), Some("clone-test"), true, None, false, None, None, None)
+            .await;
+        assert_eq!(r.session_id.as_deref(), Some(SID), "{:?}", r.error);
+        assert!(fake.killed.lock().unwrap().is_empty());
+        assert_eq!(d.managed().get(SID).unwrap().cwd, folder_of(&f));
+    });
+}
+
+#[test]
+fn a_claude_code_that_ends_before_it_has_a_session_id_fails_the_launch_and_its_terminal_is_closed() {
+    rt().block_on(async {
+        let f = fixture();
+        std::fs::write(&f.claude, "#!/bin/sh\n").unwrap();
+        let mut fake = FakeStart::new(&f);
+        fake.registry = Some(f.claude_dir.join("sessions").join("none.json"));
+        let (pid, c) = child(false);
+        *fake.pid.lock().unwrap() = pid;
+        let fake = Arc::new(fake);
+        let (d, _) = f.daemon(fake.clone());
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(1500));
+            let _ = c.lock().unwrap().kill();
+        });
+        let r = d
+            .launch(&folder_of(&f), Some("clone-test"), true, None, false, None, None, None)
+            .await;
+        assert!(!r.ok);
+        assert!(r.error.unwrap().contains("時間内にセッションを確認できませんでした"));
+        assert_eq!(fake.killed.lock().unwrap().len(), 1);
+        assert!(!d.managed().has(SID));
+    });
+}
+
+#[test]
+fn the_status_line_the_user_set_up_for_the_folder_keeps_running_through_the_relay() {
+    rt().block_on(async {
+        let f = fixture();
+        std::fs::create_dir(f.folder.join(".claude")).unwrap();
+        std::fs::write(
+            f.folder.join(".claude").join("settings.json"),
+            r#"{"statusLine":{"type":"command","command":"./line.sh","padding":0}}"#,
+        )
+        .unwrap();
+        let fake = Arc::new(FakeStart::new(&f));
+        let (d, _) = f.daemon(fake.clone());
+        assert!(
+            d.launch(&folder_of(&f), Some("clone-test"), true, None, false, None, None, None)
+                .await
+                .ok
+        );
+        let s = fake.started.lock().unwrap()[0].clone();
+        assert_eq!(settings_of(&s.args)["statusLine"]["padding"], json!(0));
+        assert_eq!(
+            s.env.get("GASHO_STATUSLINE_COMMAND").map(String::as_str),
+            Some("./line.sh")
+        );
+    });
+}
+
+#[test]
+fn the_question_about_the_folders_mcp_servers_that_follows_is_answered_with_esc_and_the_launch_says_so() {
+    rt().block_on(async {
+        let f = fixture();
+        let mut fake = FakeStart::new(&f);
+        fake.mcp = true;
+        let fake = Arc::new(fake);
+        let (d, _) = f.daemon(fake.clone());
+        let r = d
+            .launch(&folder_of(&f), None, true, None, false, None, None, None)
+            .await;
+        assert_eq!(r.session_id.as_deref(), Some(SID));
+        assert!(
+            r.warning
+                .unwrap()
+                .contains("MCP サーバーは、使わない設定にして起動しました")
+        );
+        assert_eq!(fake.keys(), ["Down", "Enter", "Esc"]);
+        // Without a name: "<folder>-gasho" until the first message names it.
+        let m = d.managed().get(SID).unwrap().clone();
+        assert_eq!(m.name, "cloned-gasho");
+        assert!(m.auto_name);
+    });
+}
+
+#[test]
+fn with_chrome_claude_code_starts_with_chrome_its_explanation_is_closed_with_enter_and_the_session_keeps_it() {
+    rt().block_on(async {
+        let f = fixture();
+        let mut fake = FakeStart::new(&f);
+        fake.chrome = true;
+        let fake = Arc::new(fake);
+        let (d, _) = f.daemon(fake.clone());
+        let r = d
+            .launch(
+                &folder_of(&f),
+                Some("browse"),
+                true,
+                Some(AgentKind::Claude),
+                true,
+                None,
+                None,
+                None,
+            )
+            .await;
+        assert_eq!(r.session_id.as_deref(), Some(SID));
+        assert_eq!(fake.keys(), ["Down", "Enter", "Enter"]);
+        assert_eq!(
+            fake.started.lock().unwrap()[0].args[..2],
+            ["--remote-control=browse", "--chrome"]
+        );
+        assert!(d.managed().get(SID).unwrap().chrome);
+        assert_eq!(d.control_sessions()[0]["chrome"], json!(true));
+    });
+}
+
+#[test]
+fn without_chrome_claude_code_starts_as_before_and_an_explanation_of_claude_in_chrome_is_not_answered() {
+    rt().block_on(async {
+        let f = fixture();
+        let fake = Arc::new(FakeStart::new(&f));
+        let (d, _) = f.daemon(fake.clone());
+        assert!(
+            d.launch(&folder_of(&f), Some("plain"), true, None, false, None, None, None)
+                .await
+                .ok
+        );
+        let args = fake.started.lock().unwrap()[0].args.clone();
+        assert!(!args.iter().any(|a| a == "--chrome" || a == "--effort"));
+        assert!(!d.managed().get(SID).unwrap().chrome);
+        assert!(d.control_sessions()[0].get("chrome").is_none());
+        assert_eq!(fake.keys(), ["Down", "Enter"]);
+    });
+}
+
+#[test]
+fn with_a_model_and_an_effort_level_claude_code_starts_with_model_before_effort() {
+    rt().block_on(async {
+        let f = fixture();
+        let fake = Arc::new(FakeStart::new(&f));
+        let (d, _) = f.daemon(fake.clone());
+        let r = d
+            .launch(
+                &folder_of(&f),
+                Some("deep"),
+                true,
+                None,
+                false,
+                Some(EffortLevel::High),
+                None,
+                None,
+            )
+            .await;
+        assert!(r.ok);
+        assert_eq!(
+            fake.started.lock().unwrap()[0].args[..3],
+            ["--remote-control=deep", "--effort", "high"]
+        );
+        d.managed().remove(SID);
+        *fake.shown.lock().unwrap() = Shown::Trust;
+        let r = d
+            .launch(
+                &folder_of(&f),
+                Some("tuned"),
+                true,
+                None,
+                false,
+                Some(EffortLevel::High),
+                Some(SessionModel::Opus),
+                None,
+            )
+            .await;
+        assert!(r.ok);
+        assert_eq!(
+            fake.started.lock().unwrap()[1].args[..5],
+            ["--remote-control=tuned", "--model", "opus", "--effort", "high"]
+        );
+    });
+}
+
+#[test]
+fn codex_is_not_started_here_and_never_with_claude_in_chrome() {
+    rt().block_on(async {
+        let f = fixture();
+        let fake = Arc::new(FakeStart::new(&f));
+        let (d, _) = f.daemon(fake.clone());
+        let r = d
+            .launch(
+                &folder_of(&f),
+                Some("x"),
+                true,
+                Some(AgentKind::Codex),
+                true,
+                None,
+                None,
+                None,
+            )
+            .await;
+        assert!(r.error.unwrap().contains("Claude Code のセッションでだけ"));
+        let r = d
+            .launch(
+                &folder_of(&f),
+                Some("x"),
+                true,
+                Some(AgentKind::Codex),
+                false,
+                None,
+                None,
+                None,
+            )
+            .await;
+        assert_eq!(r.error.as_deref(), Some(NOT_YET));
+        assert!(fake.started.lock().unwrap().is_empty());
+        let r = d
+            .launch("/nonexistent/folder", Some("x"), true, None, false, None, None, None)
+            .await;
+        assert!(r.error.unwrap().contains("フォルダーがありません"));
+    });
+}
+
+#[test]
+fn a_launch_from_another_session_remembers_it_as_the_parent_by_the_id_it_has_now() {
+    rt().block_on(async {
+        let f = fixture();
+        let fake = Arc::new(FakeStart::new(&f));
+        let (d, _) = f.daemon(fake.clone());
+        let parent_cwd = f.dir.to_string_lossy().into_owned();
+        let mut parent = ManagedSession::new("parent-now", "t-p", own_pid(), &parent_cwd, "parent");
+        parent.previous_ids = Some(vec!["parent-before".into()]);
+        d.managed().add(parent);
+        let r = d
+            .launch(
+                &folder_of(&f),
+                Some("child"),
+                true,
+                None,
+                false,
+                None,
+                None,
+                Some("parent-before"),
+            )
+            .await;
+        assert!(r.ok);
+        let expected = SessionParent {
+            session_id: "parent-now".into(),
+            cwd: parent_cwd.clone(),
+        };
+        assert_eq!(d.managed().get(SID).unwrap().launched_by.as_ref(), Some(&expected));
+        // The parent goes on under a new id (/clear): the child names it by that one.
+        d.managed().rekey("parent-now", "parent-later");
+        let listed = d.control_sessions();
+        let child = listed.iter().find(|s| s["sessionId"] == SID).unwrap();
+        assert_eq!(child["launchedBy"], "parent-later");
+        let sent = d.launched_view(vec![SessionInfo {
+            session_id: SID.into(),
+            ..serde_json::from_value(
+                json!({ "sessionId": SID, "cwd": "/x", "status": "idle", "rcMode": "none", "prLinks": [] }),
+            )
+            .unwrap()
+        }]);
+        assert_eq!(sent[0].launched_by.as_ref().unwrap().session_id, "parent-later");
+        // Once Gasho no longer keeps the parent, it stays as it was remembered.
+        d.managed().remove("parent-later");
+        let listed = d.control_sessions();
+        assert_eq!(
+            listed.iter().find(|s| s["sessionId"] == SID).unwrap()["launchedBy"],
+            "parent-now"
+        );
+        // A session gasho-daemon does not know of is no parent.
+        assert_eq!(d.parent_at("stranger"), None);
+    });
+}
+
+#[test]
+fn a_launch_from_the_control_socket_starts_with_the_gasho_servers_default_model_and_effort_level() {
+    rt().block_on(async {
+        let f = fixture();
+        let fake = Arc::new(FakeStart::new(&f));
+        let (d, _) = f.daemon(fake.clone());
+        let launch = || async {
+            d.managed().remove(SID);
+            *fake.shown.lock().unwrap() = Shown::Trust;
+            let r = d
+                .on_control(json!({ "op": "session.launch", "cwd": folder_of(&f), "name": "defaults", "trust": true }))
+                .await;
+            assert_eq!(r["ok"], json!(true), "{r}");
+            fake.started.lock().unwrap().last().unwrap().args.clone()
+        };
+        // The Gasho server has told nothing (an older one never does): the arguments are those of before.
+        let plain = launch().await;
+        assert!(!plain.iter().any(|a| a == "--model" || a == "--effort"));
+        d.on_launch_message(HubToDaemon::LaunchDefaults {
+            effort: Some(EffortLevel::High),
+            model: Some(SessionModel::Opus),
+        });
+        let args = launch().await;
+        assert_eq!(args[1..5], ["--model", "opus", "--effort", "high"]);
+        // Set back to Claude Code's own defaults.
+        d.on_launch_message(HubToDaemon::LaunchDefaults {
+            effort: None,
+            model: None,
+        });
+        assert_eq!(launch().await[..2], plain[..2]);
+        // Forgotten at the next welcome, after which a Gasho server that has them says them again.
+        d.on_launch_message(HubToDaemon::LaunchDefaults {
+            effort: Some(EffortLevel::High),
+            model: Some(SessionModel::Opus),
+        });
+        d.launch_on_ready();
+        assert!(!launch().await.iter().any(|a| a == "--model"));
+    });
+}
+
+#[test]
+fn ending_sessions_opened_outside_gasho_signals_the_process_claude_agents_lists_for_each_and_kills_none_that_stays() {
+    rt().block_on(async {
+        let f = fixture();
+        let fake = Arc::new(FakeStart::new(&f));
+        let (ends, ends_c) = child(false);
+        let (stays, stays_c) = child(true);
+        let mut launched = Launched::new(fake, f.dir.join("managed.json"), HOST.into(), None);
+        launched.end_wait = Duration::from_millis(500);
+        let (hub, _sent) = crate::hub_client::connected();
+        let d = Daemon::new(f.config(), launched, hub);
+        d.start_refreshing();
+        f.write_agents(json!([{ "pid": ends, "sessionId": "out-1" }, { "pid": stays, "sessionId": "out-2" }]));
+        // "gone": `claude agents` no longer lists it, so it has ended already.
+        let r = d.end(&["out-1".into(), "out-2".into(), "gone".into()]).await;
+        assert!(r.ok);
+        let mut ended = r.ended.unwrap();
+        ended.sort();
+        assert_eq!(ended, ["gone", "out-1"]);
+        assert!(r.warning.unwrap().contains("終了しませんでした"));
+        assert!(!is_alive(ends));
+        assert!(is_alive(stays));
+        // One that Gasho started is not ended here.
+        d.managed().add(ManagedSession::new("mine", "t", stays, "/x", "mine"));
+        assert!(
+            d.end(&["mine".into()])
+                .await
+                .error
+                .unwrap()
+                .contains("セッションを削除してください")
+        );
+        kill_child(&ends_c);
+        kill_child(&stays_c);
+    });
+}
+
+#[test]
+fn after_a_restart_no_sessions_are_sent_before_the_first_refresh_has_ended_also_one_that_failed() {
+    rt().block_on(async {
+        let f = fixture();
+        let (d, mut sent) = f.daemon(Arc::new(FakeStart::new(&f)));
+        d.emit_sessions();
+        assert!(sessions_sent(&mut sent).is_empty());
+        std::fs::write(&f.agents, "not json").unwrap();
+        d.refresh_wait().await;
+        assert_eq!(sessions_sent(&mut sent), [Vec::<Value>::new()]);
+        f.write_agents(json!([{ "pid": own_pid(), "sessionId": "s1", "cwd": folder_of(&f), "status": "idle" }]));
+        d.refresh_wait().await;
+        let lists = sessions_sent(&mut sent);
+        assert_eq!(lists.len(), 1);
+        assert_eq!(lists[0][0]["sessionId"], "s1");
+    });
+}
+
+#[test]
+fn a_claude_code_that_gasho_is_starting_or_removing_is_neither_sent_nor_ended_as_one_opened_outside_gasho() {
+    rt().block_on(async {
+        let f = fixture();
+        let fake = Arc::new(FakeStart::new(&f));
+        let (mine, mine_c) = child(false);
+        *fake.pid.lock().unwrap() = mine;
+        let (d, mut sent) = f.daemon(fake.clone());
+        // Listed before its prompt is up (Claude Code lists it at once): not sent, and not ended from outside.
+        f.write_agents(json!([{ "pid": mine, "sessionId": SID, "cwd": folder_of(&f), "status": "idle" }]));
+        let d2 = d.clone();
+        let folder = folder_of(&f);
+        let launching = tokio::spawn(async move {
+            d2.launch(&folder, Some("mine"), true, None, false, None, None, None)
+                .await
+        });
+        until("the launch to begin", || d.l().own_pids.lock().unwrap().contains(&mine)).await;
+        d.refresh_wait().await;
+        assert!(sessions_sent(&mut sent).iter().flatten().all(|s| s["sessionId"] != SID));
+        let r = d.end(&[SID.into()]).await;
+        assert!(!r.ok);
+        assert!(is_alive(mine));
+        assert!(launching.await.unwrap().ok);
+        let last = sessions_sent(&mut sent).pop().unwrap();
+        assert_eq!(
+            last.iter().find(|s| s["sessionId"] == SID).unwrap()["managed"],
+            json!(true)
+        );
+        // Taken off Gasho's sessions at once, it runs on until SIGTERM ends it. The refresh after it is still given a
+        // listing that has it, as one read just before it ended is.
+        assert!(d.remove(SID).await.ok);
+        assert!(!is_alive(mine));
+        d.refresh_wait().await;
+        let unmanaged: Vec<Value> = sessions_sent(&mut sent)
+            .into_iter()
+            .flatten()
+            .filter(|s| s.get("managed").is_none() && s["sessionId"] == SID)
+            .collect();
+        assert!(unmanaged.is_empty(), "{unmanaged:?}");
+        assert!(fake.killed.lock().unwrap().len() == 1);
+        kill_child(&mine_c);
+    });
+}
+
+#[test]
+fn after_clear_a_session_started_from_gasho_goes_on_under_its_new_id_with_its_waiting_inputs_and_attachments() {
+    rt().block_on(async {
+        let f = fixture();
+        let fake = Arc::new(FakeStart::new(&f));
+        let (claude, claude_c) = child(false);
+        let (d, mut sent) = f.daemon(fake.clone());
+        const OLD: &str = "aaaaaaaa-0000-4000-8000-000000000001";
+        const NEW: &str = "aaaaaaaa-0000-4000-8000-000000000002";
+        const OTHER: &str = "aaaaaaaa-0000-4000-8000-000000000003";
+        // Busy: nothing is typed meanwhile.
+        f.registry(claude, json!({ "pid": claude, "sessionId": OLD, "status": "busy" }));
+        let agents = |id: &str, started_at: i64| {
+            f.write_agents(json!([{ "pid": claude, "sessionId": id, "cwd": folder_of(&f), "status": "busy", "startedAt": started_at }]))
+        };
+        let launched_at = now_ms();
+        let mut m = ManagedSession::new(OLD, "t-old", claude, &folder_of(&f), "-wip");
+        m.launched_at = Int(launched_at);
+        d.managed().add(m);
+        d.managed().enqueue(OLD, QueuedInput {
+            text: "次の指示".into(),
+            ..QueuedInput::default()
+        });
+        for id in [OLD, NEW, OTHER] {
+            std::fs::create_dir_all(f.dir.join("attachments").join(id)).unwrap();
+        }
+        // A Claude Code that got the same PID after the session was recorded is another one.
+        agents(NEW, launched_at + 1000);
+        d.refresh_wait().await;
+        assert!(d.managed().has(OLD));
+        // /clear: the same Claude Code, listed under a new id.
+        agents(NEW, launched_at - 1000);
+        d.refresh_wait().await;
+        assert!(!d.managed().has(OLD));
+        assert_eq!(d.managed().waiting(NEW)[0].text, "次の指示");
+        let last = sessions_sent(&mut sent).pop().unwrap();
+        let s = last.iter().find(|s| s["sessionId"] == NEW).unwrap();
+        assert_eq!(s["managed"], json!(true));
+        assert_eq!(s["name"], "-wip");
+        assert_eq!(s["previousSessionIds"], json!([OLD]));
+        let saved: Value = serde_json::from_str(&std::fs::read_to_string(f.dir.join("managed.json")).unwrap()).unwrap();
+        assert_eq!(saved, json!([{ "sessionId": NEW, "pid": claude, "cwd": folder_of(&f), "name": "-wip", "launchedAt": launched_at, "previousIds": [OLD], "terminal": "t-old" }]));
+        // gasho-daemon session send|remove <the id from before> finds it.
+        let listed = d.control_sessions();
+        assert_eq!(listed[0]["sessionId"], NEW);
+        assert_eq!(listed[0]["previousSessionIds"], json!([OLD]));
+        // An input to the id from before waits under the new one.
+        let r = d.input("r3", OLD, "前の ID で", Switches::default(), Vec::new()).await;
+        assert_eq!(r.queued, Some(true));
+        assert_eq!(d.managed().pending(NEW), 2);
+        // The files attached before /clear stay while the session runs, and go with it.
+        d.prune_attachments();
+        let mut left: Vec<String> = std::fs::read_dir(f.dir.join("attachments"))
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        left.sort();
+        assert_eq!(left, [OLD, NEW]);
+        assert!(d.remove(NEW).await.ok);
+        assert_eq!(std::fs::read_dir(f.dir.join("attachments")).unwrap().count(), 0);
+        assert!(!is_alive(claude));
+        kill_child(&claude_c);
+    });
+}
+
+#[test]
+fn a_new_session_is_answered_with_only_after_a_list_of_sessions_that_has_it_is_sent_also_while_a_refresh_runs() {
+    rt().block_on(async {
+        let f = fixture();
+        // `claude agents` takes a while, as on a busy machine.
+        std::fs::write(
+            &f.claude,
+            format!("#!/bin/sh\nsleep 0.6\ncat '{}'\n", f.agents.display()),
+        )
+        .unwrap();
+        let mut fake = FakeStart::new(&f);
+        fake.trusted = true;
+        let fake = Arc::new(fake);
+        let (d, mut sent) = f.daemon(fake.clone());
+        // A refresh reads `claude agents` before the session starts.
+        d.schedule_refresh(Duration::ZERO);
+        sleep(Duration::from_millis(100)).await;
+        let r = d
+            .launch(&folder_of(&f), Some("x"), false, None, false, None, None, None)
+            .await;
+        assert_eq!(r.session_id.as_deref(), Some(SID));
+        let last = sessions_sent(&mut sent).pop().unwrap();
+        assert!(
+            last.iter()
+                .any(|s| s["sessionId"] == SID && s["managed"] == json!(true))
+        );
+    });
+}
+
+#[test]
+fn temporary_folders_are_given_removed_with_the_session_once_it_has_ended_and_kept_while_needed() {
+    rt().block_on(async {
+        let f = fixture();
+        let fake = Arc::new(FakeStart::new(&f));
+        let (d, _) = f.daemon(fake.clone());
+        // One that cannot be used: Claude Code starts with its default one.
+        std::fs::write(f.dir.join("claude-tmp"), "a file").unwrap();
+        assert!(
+            d.launch(&folder_of(&f), Some("x"), true, None, false, None, None, None)
+                .await
+                .ok
+        );
+        assert!(!fake.started.lock().unwrap()[0].env.contains_key("CLAUDE_CODE_TMPDIR"));
+        std::fs::remove_file(f.dir.join("claude-tmp")).unwrap();
+        // The first refresh started the first clean-up; one at a time.
+        until("the first clean-up", || {
+            !d.l().sweeping_claude_tmp.load(Ordering::SeqCst)
+        })
+        .await;
+
+        let root = f
+            .dir
+            .join("claude-tmp")
+            .join(format!("claude-{}", uid()))
+            .join("-home-rg-repo");
+        let folder = |id: &str| {
+            let dir = root.join(id);
+            std::fs::create_dir_all(dir.join("scratchpad")).unwrap();
+            let long = std::time::SystemTime::now() - Duration::from_secs(30 * 24 * 3600);
+            for p in [dir.join("scratchpad"), dir.clone()] {
+                std::fs::File::open(&p).unwrap().set_modified(long).unwrap();
+            }
+            dir
+        };
+        const GONE: &str = "aaaaaaaa-0000-4000-8000-0000000000a1";
+        const EARLIER: &str = "aaaaaaaa-0000-4000-8000-0000000000a2";
+        const OPENING: &str = "aaaaaaaa-0000-4000-8000-0000000000a3";
+        const RUNNING: &str = "aaaaaaaa-0000-4000-8000-0000000000a4";
+        let (gone, earlier, opening, running, own) = (
+            folder(GONE),
+            folder(EARLIER),
+            folder(OPENING),
+            folder(RUNNING),
+            folder(SID),
+        );
+        let mut m = d.managed().get(SID).unwrap().clone();
+        m.previous_ids = Some(vec![EARLIER.into()]);
+        d.managed().add(m);
+        d.l()
+            .claude_tmp_opening
+            .lock()
+            .unwrap()
+            .insert(OPENING.into(), Instant::now() + Duration::from_secs(30));
+        f.write_agents(json!([{ "pid": own_pid(), "sessionId": RUNNING }]));
+        // Nothing is removed without the list of what runs.
+        std::fs::write(&f.claude, "#!/bin/sh\nexit 1\n").unwrap();
+        d.sweep_claude_tmp().await;
+        assert!(gone.exists());
+        std::fs::write(&f.claude, format!("#!/bin/sh\ncat '{}'\n", f.agents.display())).unwrap();
+        d.sweep_claude_tmp().await;
+        assert!(!gone.exists());
+        assert!(earlier.exists() && opening.exists() && running.exists() && own.exists());
+        // Removing the session removes its folder once its Claude Code has ended (this test's process does not:
+        // its folder is left for the clean-up).
+        let other = d.clone();
+        other.remove_claude_tmp(SID, own_pid()).await;
+        assert!(own.exists());
+        let (pid, c) = child(false);
+        kill_child(&c);
+        until("the child to end", || !is_alive(pid)).await;
+        d.managed().remove(SID);
+        d.remove_claude_tmp(SID, pid).await;
+        assert!(!own.exists());
+    });
+}
+
+// ---- typing (typing.test.ts) ----
+
+#[derive(Clone)]
+enum TypedKey {
+    Key(String),
+    Paste(String),
+}
+
+/// Claude Code 2.1.322's prompt box, as far as the daemon sees and drives it.
+#[derive(Default)]
+struct ClaudeState {
+    box_text: String,
+    conversation: Vec<String>,
+    /// How long Claude Code takes to act on an Enter in the prompt box.
+    enter_delay: Duration,
+    /// The next Enter in the prompt box is lost.
+    lose_enter: bool,
+    submitted: Vec<String>,
+    queue: std::collections::VecDeque<TypedKey>,
+    busy_until: Option<Instant>,
+    pending: Option<String>,
+    /// The Enter key fails after it reached the pane.
+    enter_fails: bool,
+    /// Screens read from now on fail, after this many more.
+    screen_fails_after: Option<usize>,
+    /// Lines drawn right above the prompt box, such as a notice.
+    above: Vec<String>,
+}
+
+impl ClaudeState {
+    fn pump(&mut self) {
+        loop {
+            if self.busy_until.is_some_and(|t| Instant::now() < t) {
+                return;
+            }
+            if let Some(text) = self.pending.take() {
+                self.box_text.clear();
+                self.conversation.push(format!("❯ {text}"));
+                self.submitted.push(text);
+                continue;
+            }
+            let Some(k) = self.queue.pop_front() else { return };
+            match k {
+                TypedKey::Paste(t) => self.box_text.push_str(&t),
+                TypedKey::Key(k) => self.key(&k),
+            }
+        }
+    }
+
+    fn key(&mut self, key: &str) {
+        match key {
+            "Ctrl u" => {
+                let keep = self.box_text.rfind('\n').map_or(0, |i| i + 1);
+                self.box_text.truncate(keep);
+            }
+            "Backspace" => {
+                self.box_text.pop();
+            }
+            "Enter" => {
+                if self.box_text.is_empty() {
+                    return;
+                }
+                if std::mem::take(&mut self.lose_enter) {
+                    return;
+                }
+                self.busy_until = Some(Instant::now() + self.enter_delay);
+                self.pending = Some(self.box_text.clone());
+            }
+            "Esc" => self
+                .above
+                .retain(|l| !l.contains("Teach auto mode") && !l.contains("Esc to cancel")),
+            "0" if self.above.iter().any(|l| l.contains("Dismiss")) => self.above.clear(),
+            k if k.chars().count() == 1 => self.box_text.push_str(k),
+            _ => {}
+        }
+    }
+
+    /// The screen, as a dump of the terminal gives it. An empty box shows a suggestion, drawn dim.
+    fn ansi(&mut self) -> String {
+        self.pump();
+        let mut lines = vec![
+            " ▐▛███▛█   Claude Code v2.1.322".to_string(),
+            "❯ 前の指示".into(),
+            "● はい".into(),
+        ];
+        lines.extend(self.conversation.iter().cloned());
+        lines.extend(self.above.iter().cloned());
+        lines.push("─".repeat(50));
+        if self.box_text.is_empty() {
+            lines.push("❯ \x1b[2m前の指示をもう一度\x1b[22m".into());
+        } else {
+            for (i, l) in self.box_text.split('\n').enumerate() {
+                lines.push(if i == 0 { format!("❯ {l}") } else { format!("  {l}") });
+            }
+        }
+        lines.push("─".repeat(50));
+        lines.push("  ⏵⏵ auto mode on (shift+tab to cycle)".into());
+        lines.push(String::new());
+        lines.join("\n")
+    }
+}
+
+struct FakeClaude(Mutex<ClaudeState>);
+
+impl FakeClaude {
+    fn new() -> Arc<FakeClaude> {
+        Arc::new(FakeClaude(Mutex::new(ClaudeState::default())))
+    }
+
+    fn s(&self) -> std::sync::MutexGuard<'_, ClaudeState> {
+        self.0.lock().unwrap()
+    }
+
+    fn submitted(&self) -> Vec<String> {
+        let mut s = self.s();
+        s.pump();
+        s.submitted.clone()
+    }
+}
+
+impl SessionTerminal for FakeClaude {
+    fn start(&self, _: TerminalStart) -> BoxFuture<'_, Result<i64, String>> {
+        Box::pin(async { Err("no".to_string()) })
+    }
+
+    fn screen<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Result<Screen, String>> {
+        let mut s = self.s();
+        let failed = match s.screen_fails_after.as_mut() {
+            Some(0) => true,
+            Some(n) => {
+                *n -= 1;
+                false
+            }
+            None => false,
+        };
+        let r = if failed {
+            Err("dump-screen failed".to_string())
+        } else {
+            Ok(read_screen(&s.ansi()))
+        };
+        Box::pin(async move { r })
+    }
+
+    fn keys<'a>(&'a self, _: &'a str, keys: &'a [&'a str]) -> BoxFuture<'a, Result<(), String>> {
+        let mut s = self.s();
+        for k in keys {
+            s.queue.push_back(TypedKey::Key(k.to_string()));
+        }
+        s.pump();
+        let fail = s.enter_fails && keys.contains(&"Enter");
+        Box::pin(async move {
+            if fail {
+                Err("send-keys timed out".into())
+            } else {
+                Ok(())
+            }
+        })
+    }
+
+    fn paste<'a>(&'a self, _: &'a str, text: &'a str) -> BoxFuture<'a, Result<(), String>> {
+        let mut s = self.s();
+        s.queue.push_back(TypedKey::Paste(text.to_string()));
+        s.pump();
+        Box::pin(async { Ok(()) })
+    }
+
+    fn kill<'a>(&'a self, _: &'a str) -> BoxFuture<'a, ()> {
+        Box::pin(async {})
+    }
+
+    fn live(&self) -> BoxFuture<'_, indexmap::IndexMap<String, crate::terminal::HostHello>> {
+        Box::pin(async { indexmap::IndexMap::new() })
+    }
+
+    fn zellij_sessions(&self) -> BoxFuture<'_, HashSet<String>> {
+        Box::pin(async { HashSet::new() })
+    }
+
+    fn use_zellij(&self, _: &str) {}
+}
+
+/// A daemon whose terminal is the fake Claude Code and whose session is idle (its Claude Code is this process).
+fn typing(f: &Fixture, c: Arc<FakeClaude>) -> Arc<Daemon> {
+    let (d, _) = f.daemon(c);
+    f.registry(
+        own_pid(),
+        json!({ "pid": own_pid(), "sessionId": SID, "status": "idle" }),
+    );
+    d.managed()
+        .add(ManagedSession::new(SID, "z", own_pid(), &folder_of(f), "fake"));
+    d
+}
+
+fn status(f: &Fixture, s: &str) {
+    f.registry(own_pid(), json!({ "pid": own_pid(), "sessionId": SID, "status": s }));
+}
+
+#[test]
+fn the_dim_suggestion_in_an_empty_box_is_not_typed_text_the_input_goes_in_once_and_is_sent() {
+    rt().block_on(async {
+        let f = fixture();
+        let c = FakeClaude::new();
+        let d = typing(&f, c.clone());
+        assert_eq!(
+            d.type_input("z", "テストを直して", false, false, None).await,
+            Ok(TypeResult::Sent)
+        );
+        assert_eq!(c.submitted(), ["テストを直して"]);
+    });
+}
+
+#[test]
+fn an_enter_taken_late_is_never_pressed_again_the_next_look_finds_the_box_empty_and_types_nothing() {
+    rt().block_on(async {
+        let f = fixture();
+        let c = FakeClaude::new();
+        c.s().enter_delay = Duration::from_millis(900);
+        let d = typing(&f, c.clone());
+        assert_eq!(
+            d.type_input("z", "長い作業をお願いします", false, false, None).await,
+            Ok(TypeResult::Unsure)
+        );
+        sleep(Duration::from_millis(700)).await;
+        assert_eq!(
+            d.type_input("z", "長い作業をお願いします", true, false, None).await,
+            Ok(TypeResult::Sent)
+        );
+        assert_eq!(c.submitted(), ["長い作業をお願いします"]);
+    });
+}
+
+#[test]
+fn a_lost_enter_is_pressed_once_more_when_the_next_look_finds_the_text_still_in_the_box() {
+    rt().block_on(async {
+        let f = fixture();
+        let c = FakeClaude::new();
+        c.s().lose_enter = true;
+        let d = typing(&f, c.clone());
+        assert_eq!(
+            d.type_input("z", "消えた Enter", false, false, None).await,
+            Ok(TypeResult::Unsure)
+        );
+        assert_eq!(
+            d.type_input("z", "消えた Enter", true, false, None).await,
+            Ok(TypeResult::Sent)
+        );
+        assert_eq!(c.submitted(), ["消えた Enter"]);
+    });
+}
+
+#[test]
+fn a_box_someone_types_in_is_left_alone_by_gasho_daemons_own_inputs_and_emptied_for_the_others() {
+    rt().block_on(async {
+        let f = fixture();
+        let c = FakeClaude::new();
+        c.s().box_text = "途中まで".into();
+        let d = typing(&f, c.clone());
+        assert_eq!(
+            d.type_input("z", "/rename x", false, true, None).await,
+            Ok(TypeResult::NotTyped)
+        );
+        assert_eq!(c.s().box_text, "途中まで");
+        assert_eq!(
+            d.type_input("z", "続けて", false, false, None).await,
+            Ok(TypeResult::Sent)
+        );
+        assert_eq!(c.submitted(), ["続けて"]);
+    });
+}
+
+#[test]
+fn a_notice_above_the_prompt_box_is_closed_first() {
+    rt().block_on(async {
+        let f = fixture();
+        let c = FakeClaude::new();
+        c.s().above = vec![
+            "● How is Claude doing this session? (optional)".into(),
+            "  1: Bad    2: Fine   3: Good   0: Dismiss".into(),
+        ];
+        let d = typing(&f, c.clone());
+        assert_eq!(
+            d.type_input("z", "はい", false, false, None).await,
+            Ok(TypeResult::Sent)
+        );
+        assert_eq!(c.submitted(), ["はい"]);
+    });
+}
+
+#[test]
+fn after_a_stop_a_text_whose_late_enter_was_taken_is_not_sent_again_when_claude_code_puts_it_back_in_the_box() {
+    rt().block_on(async {
+        let f = fixture();
+        let c = FakeClaude::new();
+        c.s().enter_delay = Duration::from_millis(900);
+        let d = typing(&f, c.clone());
+        let r = d
+            .input("r", SID, "テストを流して", Switches::default(), Vec::new())
+            .await;
+        assert!(r.warning.unwrap().contains("まだ残っていれば送ります"));
+        sleep(Duration::from_millis(700)).await;
+        // Claude Code took the Enter late and works on it.
+        assert_eq!(c.submitted(), ["テストを流して"]);
+        // The session is seen busy.
+        status(&f, "busy");
+        d.l().settle_until.lock().unwrap().clear();
+        d.flush_input(SID).await.unwrap();
+        status(&f, "idle");
+        // Stopped before the reply: Claude Code puts the text back into the box.
+        c.s().box_text = "テストを流して".into();
+        d.l().settle_until.lock().unwrap().clear();
+        d.flush_input(SID).await.unwrap();
+        sleep(Duration::from_millis(300)).await;
+        assert_eq!(c.submitted(), ["テストを流して"]);
+        assert_eq!(d.managed().pending(SID), 0);
+    });
+}
+
+#[test]
+fn a_text_whose_enter_may_have_been_pressed_is_never_pasted_again_even_when_a_later_try_finds_no_prompt_box() {
+    rt().block_on(async {
+        let f = fixture();
+        let c = FakeClaude::new();
+        {
+            let mut s = c.s();
+            // The Enter key fails after it reached the pane, and Claude Code takes it late.
+            s.enter_delay = Duration::from_millis(900);
+            s.enter_fails = true;
+        }
+        let d = typing(&f, c.clone());
+        let r = d
+            .input("r", SID, "一度だけ送って", Switches::default(), Vec::new())
+            .await;
+        assert_eq!(r.queued, Some(true));
+        c.s().enter_fails = false;
+        assert!(d.managed().peek_mut(SID).unwrap().entered);
+        // The next try finds no prompt box (the screen cannot be read): the text stays marked as entered.
+        sleep(Duration::from_millis(700)).await;
+        c.s().screen_fails_after = Some(1);
+        d.l().settle_until.lock().unwrap().clear();
+        let _ = d.flush_input(SID).await;
+        c.s().screen_fails_after = None;
+        assert!(d.managed().peek_mut(SID).unwrap().entered);
+        d.l().settle_until.lock().unwrap().clear();
+        d.flush_input(SID).await.unwrap();
+        sleep(Duration::from_millis(300)).await;
+        assert_eq!(c.submitted(), ["一度だけ送って"]);
+        assert_eq!(d.managed().pending(SID), 0);
+    });
+}
+
+#[test]
+fn while_claude_works_nothing_is_typed_and_an_input_reports_only_its_own_outcome() {
+    rt().block_on(async {
+        let f = fixture();
+        let c = FakeClaude::new();
+        let d = typing(&f, c.clone());
+        status(&f, "busy");
+        let r = d.input("first", SID, "あとで", Switches::default(), Vec::new()).await;
+        assert_eq!(r.queued, Some(true));
+        assert_eq!(r.warning, None);
+        assert!(c.submitted().is_empty());
+        status(&f, "idle");
+        // The earlier input goes first; this one waits, and says nothing of the earlier one's.
+        let r = d
+            .input(
+                "mine",
+                SID,
+                "後の指示",
+                Switches {
+                    model: Some(SessionModel::Opus),
+                    ..Switches::default()
+                },
+                Vec::new(),
+            )
+            .await;
+        assert_eq!(r.queued, Some(true));
+        // What this version cannot switch yet is said so.
+        assert_eq!(r.unapplied, Some(vec![SwitchField::Model]));
+        assert_eq!(r.warning.as_deref(), Some(NO_SWITCH));
+        assert_eq!(c.submitted(), ["あとで"]);
+    });
+}
+
+#[test]
+fn inputs_are_checked_before_anything_is_typed_and_files_are_mentioned_after_the_text() {
+    rt().block_on(async {
+        let f = fixture();
+        let c = FakeClaude::new();
+        let d = typing(&f, c.clone());
+        let input = |text: &'static str, files: Vec<InputFile>| {
+            let d = d.clone();
+            async move { d.input("r", SID, text, Switches::default(), files).await }
+        };
+        assert!(input("   ", vec![]).await.error.unwrap().contains("入力が空です"));
+        assert!(
+            input("/model opus", vec![])
+                .await
+                .error
+                .unwrap()
+                .contains("入力欄のモデルの選択")
+        );
+        assert!(input("!", vec![]).await.error.unwrap().contains("実行するコマンド"));
+        let long: &'static str = Box::leak("x".repeat(MAX_INPUT + 1).into_boxed_str());
+        assert!(input(long, vec![]).await.error.unwrap().contains("入力が長すぎます"));
+        assert!(
+            d.input("r", "other", "x", Switches::default(), Vec::new())
+                .await
+                .error
+                .unwrap()
+                .contains("Gasho が起動したセッションだけ")
+        );
+        assert!(c.submitted().is_empty());
+        let file = InputFile {
+            name: "../画面 1.png".into(),
+            data: base64::engine::general_purpose::STANDARD.encode("png"),
+        };
+        let r = input("見て", vec![file]).await;
+        assert!(r.ok, "{:?}", r.error);
+        let sent = c.submitted();
+        let (text, mention) = sent[0].split_once("\n\n").unwrap();
+        assert_eq!(text, "見て");
+        let path = mention.strip_prefix('@').unwrap();
+        assert!(path.starts_with(&*f.dir.join("attachments").join(SID).to_string_lossy()));
+        assert!(path.ends_with("-1-画面_1.png"), "{path}");
+        assert_eq!(std::fs::read_to_string(path).unwrap(), "png");
+    });
+}
+
+#[test]
+fn a_rename_is_typed_as_rename_and_one_still_waiting_is_replaced() {
+    rt().block_on(async {
+        let f = fixture();
+        let c = FakeClaude::new();
+        let d = typing(&f, c.clone());
+        status(&f, "busy");
+        assert_eq!(d.rename(SID, "a", "r1").await.queued, Some(true));
+        assert_eq!(d.rename(SID, "  新しい名前  ", "r2").await.queued, Some(true));
+        assert_eq!(d.managed().get(SID).unwrap().name, "新しい名前");
+        assert_eq!(
+            d.managed()
+                .waiting(SID)
+                .iter()
+                .map(|i| i.text.as_str())
+                .collect::<Vec<_>>(),
+            ["/rename 新しい名前"]
+        );
+        assert!(d.rename(SID, "一行目\n二行目", "r3").await.error.is_some());
+        status(&f, "idle");
+        d.flush_input(SID).await.unwrap();
+        assert_eq!(c.submitted(), ["/rename 新しい名前"]);
+        let saved: Value = serde_json::from_str(&std::fs::read_to_string(f.dir.join("managed.json")).unwrap()).unwrap();
+        assert_eq!(saved[0]["name"], "新しい名前");
+    });
+}
+
+// ---- the control socket (control.test.ts) ----
+
+#[test]
+fn through_the_socket_a_launch_is_the_daemons_and_the_rename_and_the_prompt_wait_on_its_input_queue_in_that_order() {
+    use crate::control::{REQUEST_WAIT, SessionCliIo, boxed, control_request, session_command};
+    rt().block_on(async {
+        let f = fixture();
+        let mut fake = FakeStart::new(&f);
+        fake.trusted = true;
+        fake.listed_as = Some("wt-3c");
+        let fake = Arc::new(fake);
+        let (d, _) = f.daemon(fake.clone());
+        // Busy: the inputs stay on the queue, where the daemon types them from once the session is idle.
+        f.registry(own_pid(), json!({ "pid": own_pid(), "status": "busy" }));
+        // Claude Code lists a new session under a name of its own, whatever --remote-control was given.
+        let listed_as = |name: &str| {
+            f.write_agents(json!([{ "pid": own_pid(), "sessionId": SID, "cwd": folder_of(&f), "name": name, "status": "busy" }]))
+        };
+        // Once the session has started, it is listed under its folder's name; once renamed, under its own.
+        let d2 = d.clone();
+        let agents = f.agents.clone();
+        let folder = folder_of(&f);
+        let follow = Arc::new(AtomicBool::new(true));
+        let following = follow.clone();
+        tokio::spawn(async move {
+            while following.load(Ordering::SeqCst) {
+                sleep(Duration::from_millis(50)).await;
+                let renamed = d2.managed().waiting(SID).iter().any(|i| i.text.starts_with("/rename"));
+                let name = if renamed { "impl-79" } else { "wt-3c" };
+                if d2.managed().has(SID) && following.load(Ordering::SeqCst) {
+                    let row = json!([{ "pid": own_pid(), "sessionId": SID, "cwd": folder, "name": name, "status": "busy" }]);
+                    std::fs::write(&agents, row.to_string()).unwrap();
+                }
+            }
+        });
+        d.start_control().await;
+        let file = control_socket_of(&f.dir);
+        let out = Arc::new(Mutex::new(Vec::<String>::new()));
+        let printed = out.clone();
+        let io = SessionCliIo {
+            request: Box::new(move |req| {
+                let file = file.clone();
+                boxed(async move { control_request(&file, &req, REQUEST_WAIT).await })
+            }),
+            read_file: Box::new(|_| Ok(String::new())),
+            read_stdin: Box::new(|_| Ok(String::new())),
+            out: Box::new(move |s| printed.lock().unwrap().push(s.to_string())),
+            note: Box::new(|_| {}),
+            sleep: Box::new(|d| boxed(tokio::time::sleep(d))),
+            caller_session_id: None,
+            rename_wait: Duration::from_secs(10),
+            poll: Duration::from_millis(50),
+        };
+        let args: Vec<String> = ["launch", "--cwd", &folder_of(&f), "--name", "impl-79", "--prompt", "Issue #79 を実装して"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        session_command(&args, &io).await.unwrap();
+        assert_eq!(fake.started.lock().unwrap()[0].args[0], "--remote-control=impl-79");
+        let r: Value = serde_json::from_str(&out.lock().unwrap()[0]).unwrap();
+        assert_eq!(r["sessionId"], SID);
+        assert_eq!(r["name"], "impl-79");
+        assert_eq!(r["cwd"], json!(folder_of(&f)));
+        assert!(regex::Regex::new("^gasho-impl-79-[0-9a-f]{4}$").unwrap().is_match(r["terminal"].as_str().unwrap()));
+        assert_eq!(
+            d.managed().waiting(SID).iter().map(|i| i.text.as_str()).collect::<Vec<_>>(),
+            ["/rename impl-79", "Issue #79 を実装して"]
+        );
+        // The list shows the name Claude Code lists, with Gasho's when it differs.
+        follow.store(false, Ordering::SeqCst);
+        sleep(Duration::from_millis(100)).await;
+        listed_as("wt-3c");
+        d.refresh_wait().await;
+        let listed = d.control_sessions();
+        assert_eq!(
+            listed,
+            [json!({ "sessionId": SID, "name": "wt-3c", "gashoName": "impl-79", "cwd": folder_of(&f), "agent": "claude", "terminal": r["terminal"], "status": "busy", "pendingInputs": 2 })]
+        );
+        // Only sessions Gasho started take input, as from the Gasho server.
+        let refused = control_request(
+            &control_socket_of(&f.dir),
+            &json!({ "op": "session.input", "sessionId": "other", "text": "x" }),
+            REQUEST_WAIT,
+        )
+        .await
+        .unwrap();
+        assert_eq!(refused["ok"], json!(false));
+        assert!(refused["error"].as_str().unwrap().contains("Gasho が起動したセッションだけ"));
+    });
+}
+
+// ---- removing a worktree (worktrees.test.ts) ----
+
+#[test]
+fn the_daemon_ends_the_sessions_in_the_worktree_those_outside_gasho_first_then_removes_it_and_its_branch() {
+    let t = crate::worktrees::tests::setup();
+    rt().block_on(async {
+        let f = fixture();
+        let fake = Arc::new(FakeStart::new(&f));
+        let (d, _) = f.daemon(fake.clone());
+        let done = t.done.to_string_lossy().into_owned();
+        let wip = t.wip.to_string_lossy().into_owned();
+        let (mine, mine_c) = child(false);
+        let (orca, orca_c) = child(false);
+        let (elsewhere, elsewhere_c) = child(false);
+        f.write_agents(json!([
+            { "pid": mine, "sessionId": "mine", "cwd": done, "name": "done-impl", "status": "idle" },
+            { "pid": orca, "sessionId": "orca", "cwd": done, "name": "orca-review", "status": "idle" },
+            { "pid": elsewhere, "sessionId": "elsewhere", "cwd": wip, "status": "idle" },
+        ]));
+        for (id, pid, cwd) in [("mine", mine, &done), ("elsewhere", elsewhere, &wip)] {
+            f.registry(pid, json!({ "pid": pid, "sessionId": id, "status": "busy" }));
+            d.managed()
+                .add(ManagedSession::new(id, &format!("t-{id}"), pid, cwd, id));
+        }
+        d.refresh_wait().await;
+        // Changes are refused before anything ends.
+        std::fs::write(t.done.join("new.txt"), "x").unwrap();
+        let refused = d.remove_worktree(&done, None, false, &[]).await;
+        assert_eq!(refused.changes.map(|c| c.uncommitted.0), Some(1));
+        assert!(is_alive(orca) && is_alive(mine));
+        std::fs::remove_file(t.done.join("new.txt")).unwrap();
+        assert!(
+            d.remove_worktree(&done, Some("main"), false, &[])
+                .await
+                .error
+                .unwrap()
+                .contains("checkout しているブランチではありません")
+        );
+        // Through the control socket: as from the screen, with the names of the sessions that ended.
+        let r = d.on_control(json!({ "op": "worktree.remove", "path": done })).await;
+        assert_eq!(r["ok"], json!(true), "{r}");
+        assert_eq!(r["ended"], json!(["orca", "mine"]));
+        assert_eq!(
+            r["endedSessions"],
+            json!([{ "sessionId": "orca", "name": "orca-review" }, { "sessionId": "mine", "name": "done-impl" }])
+        );
+        assert_eq!(r["branch"], "feat/done");
+        assert!(!t.done.exists());
+        assert!(!is_alive(orca) && !is_alive(mine) && is_alive(elsewhere));
+        assert!(d.managed().has("elsewhere") && !d.managed().has("mine"));
+        // The branch stays, as from the screen; with `branch`, it goes too.
+        assert_eq!(t.branches(), ["feat/done", "feat/wip", "main"]);
+        f.write_agents(json!([{ "pid": elsewhere, "sessionId": "elsewhere", "cwd": wip, "status": "idle" }]));
+        let r = d.remove_worktree(&wip, Some("feat/wip"), false, &[]).await;
+        assert_eq!(r.ended, Some(vec!["elsewhere".to_string()]));
+        assert_eq!(t.branches(), ["feat/done", "main"]);
+        for c in [mine_c, orca_c, elsewhere_c] {
+            kill_child(&c);
+        }
+    });
+}

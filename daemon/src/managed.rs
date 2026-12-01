@@ -1,0 +1,720 @@
+// Sessions that Gasho starts itself (managed.ts): `claude --remote-control` running in a terminal of its own
+// (terminal.rs; zellij for those that gasho-daemon 0.10 and before started). Gasho types into these (paste + Enter);
+// the official apps can still use them. They are kept in managed.json in the state folder, in the form the
+// TypeScript gasho-daemon reads and writes, with their waiting inputs, so that a restart of either keeps them.
+// What this version does not use of a record yet (hibernation, forks, …) is kept as it was read.
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+
+use gasho_protocol::{Int, SessionParent};
+use indexmap::IndexMap;
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+use unicode_normalization::UnicodeNormalization;
+
+use crate::log;
+use crate::util::{js_len, now_ms};
+
+/// At most this many earlier ids are kept for a session (see `ManagedSession::previous_ids`).
+pub const MAX_PREVIOUS_IDS: usize = 20;
+
+/// Names of sessions started from Gasho: at most this many characters (as JavaScript counts them).
+pub const MAX_SESSION_NAME: usize = 60;
+
+fn is_false(b: &bool) -> bool {
+    !*b
+}
+
+/// An input waiting to be typed, and what to switch first (for this session only); QueuedInput of managed.ts.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QueuedInput {
+    /// The request that asked for it, so its outcome goes back to that request only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    pub text: String,
+    /// The model, effort level and ultracode to switch to first (#15 switches them; kept as they were asked).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ultracode: Option<bool>,
+    /// Typed while Claude works, too (#15): only a plain text.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub while_busy: bool,
+    /// Enter was pressed while Claude worked: the session being busy since says nothing about it.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub entered_while_busy: bool,
+    /// Enter was pressed for this text (at `entered_at`), but the prompt box still held it when Gasho stopped waiting.
+    /// The text is never typed again (that could send it twice).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub entered: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entered_at: Option<Int>,
+    /// The session was seen busy since Enter was pressed: Claude Code took it.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub seen_busy: bool,
+    /// Sent by gasho-daemon on its own, not asked for by anyone: it never empties a prompt box that holds text, and
+    /// does not count as an input waiting.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub auto: bool,
+    /// Sent to a hibernated session, which has come back since (when, in ms): it stays saved until it has been typed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kept_at: Option<Int>,
+    /// When typing this kept input began (ms), saved before the first key: only such an input may have been typed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub typing_at: Option<Int>,
+    /// It may have been typed without Gasho knowing (see `typing_at`): the transcript tells (#15).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub recheck: bool,
+}
+
+/// A session Gasho started (ManagedSession of managed.ts).
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ManagedSession {
+    pub session_id: String,
+    /// The session's terminal, by name (gasho-<name>-xxxx; see terminal.rs). Saved as `terminal`, or as
+    /// `zellijSession` for a session in zellij (see `zellij`).
+    #[serde(skip)]
+    pub terminal: String,
+    /// The terminal is a zellij session: gasho-daemon 0.10 and before started it.
+    #[serde(skip)]
+    pub zellij: bool,
+    /// Claude Code's PID.
+    pub pid: Int,
+    pub cwd: String,
+    pub name: String,
+    pub launched_at: Int,
+    /// Started with `gasho-daemon session launch` from another session's Claude Code: that session, with the id it
+    /// had then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub launched_by: Option<SessionParent>,
+    /// A fork: the session it was forked from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fork_of: Option<String>,
+    /// Started with `--chrome` (Claude in Chrome).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub chrome: bool,
+    /// Started without a name: it is to be named after its first message (#15).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub auto_name: bool,
+    /// The ids the session had before, oldest first: /clear (and /resume) make Claude Code go on in the same process
+    /// under a new id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous_ids: Option<Vec<String>>,
+    /// Earlier ids that another session has taken over by opening that conversation again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub released_ids: Option<Vec<String>>,
+    /// The session is hibernated (hibernate.ts, #5): kept as it was read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hibernated: Option<Map<String, Value>>,
+    /// What it has just come back from, saved with the inputs kept for it until they are typed (#5).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub woken_from: Option<Map<String, Value>>,
+    /// What this version does not read (forkedAt, effort, scheduledAt, …), kept as it was.
+    #[serde(flatten)]
+    pub rest: Map<String, Value>,
+}
+
+impl ManagedSession {
+    /// A session just started.
+    pub fn new(session_id: &str, terminal: &str, pid: i64, cwd: &str, name: &str) -> ManagedSession {
+        ManagedSession {
+            session_id: session_id.into(),
+            terminal: terminal.into(),
+            zellij: false,
+            pid: Int(pid),
+            cwd: cwd.into(),
+            name: name.into(),
+            launched_at: Int(now_ms()),
+            launched_by: None,
+            fork_of: None,
+            chrome: false,
+            auto_name: false,
+            previous_ids: None,
+            released_ids: None,
+            hibernated: None,
+            woken_from: None,
+            rest: Map::new(),
+        }
+    }
+
+    /// The record as it is saved: `terminal` (or `zellijSession`) after the rest, as managed.ts writes it.
+    fn saved(&self, inputs: Option<(&str, Vec<QueuedInput>)>) -> Value {
+        let mut v = serde_json::to_value(self).unwrap_or(Value::Null);
+        if let (Some((field, inputs)), Some(o)) = (inputs, v.as_object_mut())
+            && let Some(Value::Object(h)) = o.get_mut(field)
+        {
+            h.insert("inputs".into(), serde_json::to_value(inputs).unwrap_or_default());
+        }
+        if let Some(o) = v.as_object_mut() {
+            let key = if self.zellij { "zellijSession" } else { "terminal" };
+            o.insert(key.into(), Value::String(self.terminal.clone()));
+        }
+        v
+    }
+}
+
+/// A saved record: `terminal`, or `zellijSession` for a session in zellij (saved by gasho-daemon 0.10 or before).
+fn session_of(v: Value) -> Result<ManagedSession, String> {
+    let Value::Object(mut o) = v else {
+        return Err("a session is not an object".into());
+    };
+    let (terminal, zellij) = match (o.remove("zellijSession"), o.remove("terminal")) {
+        (Some(Value::String(z)), _) => (z, true),
+        (_, Some(Value::String(t))) => (t, false),
+        _ => (String::new(), false),
+    };
+    let mut m: ManagedSession = serde_json::from_value(Value::Object(o)).map_err(|e| e.to_string())?;
+    m.terminal = terminal;
+    m.zellij = zellij;
+    Ok(m)
+}
+
+/// The inputs saved with a record (`hibernated.inputs`, `wokenFrom.inputs`), taken out of it.
+fn take_inputs(h: &mut Option<Map<String, Value>>) -> Vec<QueuedInput> {
+    let Some(h) = h.as_mut() else { return Vec::new() };
+    match h.remove("inputs") {
+        Some(v) => serde_json::from_value(v).unwrap_or_default(),
+        None => Vec::new(),
+    }
+}
+
+/// Reads managed.json. None when there is none yet (the first start), or when it cannot be read (logged; the sessions
+/// it named are then taken as ones started outside Gasho).
+pub fn read_saved(file: &Path) -> Option<Vec<ManagedSession>> {
+    let text = match std::fs::read_to_string(file) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
+        Err(e) => {
+            log!(
+                "cannot read {}; starting without the sessions it kept {e}",
+                file.display()
+            );
+            return None;
+        }
+    };
+    let list = serde_json::from_str::<Value>(&text)
+        .map_err(|e| e.to_string())
+        .and_then(|v| match v {
+            Value::Array(a) => a.into_iter().map(session_of).collect(),
+            _ => Err("not a list".to_string()),
+        });
+    match list {
+        Ok(l) => Some(l),
+        Err(e) => {
+            log!(
+                "cannot read {}; starting without the sessions it kept {e}",
+                file.display()
+            );
+            None
+        }
+    }
+}
+
+/// The sessions Gasho started and the input waiting for each (ManagedSessions of managed.ts). Saving is the daemon's
+/// (`Daemon::save_managed`), one write at a time, of the sessions as they are when it runs.
+pub struct ManagedSessions {
+    pub file: PathBuf,
+    sessions: IndexMap<String, ManagedSession>,
+    queues: HashMap<String, Vec<QueuedInput>>,
+    /// The kept input being typed into each session: off the queue, and still saved.
+    typing: HashMap<String, QueuedInput>,
+}
+
+impl ManagedSessions {
+    pub fn new(file: PathBuf) -> ManagedSessions {
+        ManagedSessions {
+            file,
+            sessions: IndexMap::new(),
+            queues: HashMap::new(),
+            typing: HashMap::new(),
+        }
+    }
+
+    /// A session read from the file and kept: its saved inputs wait again.
+    pub fn add_loaded(&mut self, mut m: ManagedSession) {
+        let mut inputs = take_inputs(&mut m.hibernated);
+        if inputs.is_empty() {
+            inputs = take_inputs(&mut m.woken_from);
+        } else {
+            take_inputs(&mut m.woken_from);
+        }
+        let id = m.session_id.clone();
+        self.sessions.insert(id.clone(), m);
+        if !inputs.is_empty() {
+            self.queues.insert(id.clone(), inputs);
+        }
+        self.recheck_typed(&id);
+    }
+
+    /// The file's text: the sessions as they are now. Other sessions' inputs are not kept (they are typed within
+    /// moments); a hibernated one's wait for it to come back, and those kept for one that came back until typed.
+    pub fn saved_text(&self) -> String {
+        let list: Vec<Value> = self
+            .sessions
+            .values()
+            .map(|m| {
+                let waiting: Vec<QueuedInput> = self
+                    .queues
+                    .get(&m.session_id)
+                    .map(|q| q.iter().filter(|i| !i.auto).cloned().collect())
+                    .unwrap_or_default();
+                let kept = if m.woken_from.is_some() {
+                    self.kept_inputs(&m.session_id)
+                } else {
+                    Vec::new()
+                };
+                if m.hibernated.is_some() && !waiting.is_empty() {
+                    m.saved(Some(("hibernated", waiting)))
+                } else if !kept.is_empty() {
+                    m.saved(Some(("wokenFrom", kept)))
+                } else {
+                    m.saved(None)
+                }
+            })
+            .collect();
+        format!(
+            "{}\n",
+            serde_json::to_string_pretty(&list).unwrap_or_else(|_| "[]".into())
+        )
+    }
+
+    /// The inputs kept for a session that has come back, the one being typed first, as they are saved.
+    fn kept_inputs(&self, session_id: &str) -> Vec<QueuedInput> {
+        self.typing
+            .get(session_id)
+            .into_iter()
+            .chain(self.queues.get(session_id).into_iter().flatten())
+            .filter(|i| i.kept_at.is_some())
+            .cloned()
+            .collect()
+    }
+
+    /// Whether inputs kept for a session that has come back are still to be typed.
+    pub fn has_kept(&self, session_id: &str) -> bool {
+        !self.kept_inputs(session_id).is_empty()
+    }
+
+    /// Gasho lost sight of the session: the inputs it had begun to type are looked for in the transcript first.
+    pub fn recheck_typed(&mut self, session_id: &str) {
+        for input in self.queues.get_mut(session_id).into_iter().flatten() {
+            if input.typing_at.is_some() {
+                input.recheck = true;
+            }
+        }
+    }
+
+    /// The input taken with `next` is dealt with. Whether it was one kept, so that the file changes.
+    pub fn typed(&mut self, session_id: &str) -> bool {
+        self.typing.remove(session_id).is_some()
+    }
+
+    pub fn has(&self, session_id: &str) -> bool {
+        self.sessions.contains_key(session_id)
+    }
+
+    pub fn get(&self, session_id: &str) -> Option<&ManagedSession> {
+        self.sessions.get(session_id)
+    }
+
+    pub fn get_mut(&mut self, session_id: &str) -> Option<&mut ManagedSession> {
+        self.sessions.get_mut(session_id)
+    }
+
+    /// The session that runs in `terminal` (a session's id changes with /clear; its terminal does not).
+    pub fn by_terminal(&self, terminal: &str) -> Option<&ManagedSession> {
+        self.sessions.values().find(|m| m.terminal == terminal)
+    }
+
+    /// The session that runs under `session_id`, or that had it before /clear: a page that has not yet heard of the
+    /// new id still sends the one it shows.
+    pub fn find(&self, session_id: &str) -> Option<&ManagedSession> {
+        self.sessions.get(session_id).or_else(|| {
+            self.sessions.values().find(|m| {
+                m.previous_ids
+                    .as_ref()
+                    .is_some_and(|p| p.iter().any(|x| x == session_id))
+            })
+        })
+    }
+
+    pub fn all(&self) -> impl Iterator<Item = &ManagedSession> {
+        self.sessions.values()
+    }
+
+    pub fn add(&mut self, m: ManagedSession) {
+        let id = m.session_id.clone();
+        self.sessions.insert(id.clone(), m);
+        self.claim(&id);
+    }
+
+    /// `id` is a session's own now (an earlier conversation opened again): a session that had it before /clear lets it
+    /// go, so that the notifications and attachments under it stay with the session that runs it.
+    fn claim(&mut self, id: &str) {
+        for m in self.sessions.values_mut() {
+            if m.session_id == id {
+                continue;
+            }
+            let Some(prev) = m.previous_ids.as_mut() else { continue };
+            if !prev.iter().any(|x| x == id) {
+                continue;
+            }
+            prev.retain(|x| x != id);
+            if prev.is_empty() {
+                m.previous_ids = None;
+            }
+            let mut released: Vec<String> = m
+                .released_ids
+                .take()
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|x| x != id)
+                .collect();
+            released.push(id.to_string());
+            let skip = released.len().saturating_sub(MAX_PREVIOUS_IDS);
+            m.released_ids = Some(released.split_off(skip));
+        }
+    }
+
+    /// Whether a session kept here may still need the temporary folder of `id`: its own, an earlier one, or the one it
+    /// was forked from.
+    pub fn needs_tmp_of(&self, id: &str) -> bool {
+        self.find(id).is_some()
+            || self.sessions.values().any(|m| {
+                m.fork_of.as_deref() == Some(id) || m.released_ids.as_ref().is_some_and(|r| r.iter().any(|x| x == id))
+            })
+    }
+
+    /// Whether the name changed.
+    pub fn set_name(&mut self, session_id: &str, name: &str) -> bool {
+        match self.sessions.get_mut(session_id) {
+            Some(m) if m.name != name => {
+                m.name = name.to_string();
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// The session is named now, so it no longer takes a name from its first message. Whether it was still to.
+    pub fn named(&mut self, session_id: &str) -> bool {
+        match self.sessions.get_mut(session_id) {
+            Some(m) if m.auto_name => {
+                m.auto_name = false;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Takes waiting inputs off the queue that `matches`, except one whose Enter was pressed already (Claude Code may
+    /// have taken it). Returns how many were taken off.
+    pub fn drop_where(&mut self, session_id: &str, matches: impl Fn(&QueuedInput) -> bool) -> usize {
+        let Some(q) = self.queues.get_mut(session_id) else {
+            return 0;
+        };
+        let before = q.len();
+        q.retain(|i| i.entered || !matches(i));
+        before - q.len()
+    }
+
+    pub fn remove(&mut self, session_id: &str) {
+        self.sessions.shift_remove(session_id);
+        self.queues.remove(session_id);
+        self.typing.remove(session_id);
+    }
+
+    /// The session goes on under the id `to` (see `ManagedSession::previous_ids`), with its waiting inputs.
+    pub fn rekey(&mut self, from: &str, to: &str) -> bool {
+        if self.sessions.contains_key(to) {
+            return false;
+        }
+        let Some(at) = self.sessions.get_index_of(from) else {
+            return false;
+        };
+        let (_, mut m) = self.sessions.shift_remove_index(at).expect("the session");
+        // Back to an earlier conversation (/resume): that id is the session's again, not an earlier one.
+        let mut prev: Vec<String> = m
+            .previous_ids
+            .take()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|x| x != to)
+            .collect();
+        prev.push(from.to_string());
+        let skip = prev.len().saturating_sub(MAX_PREVIOUS_IDS);
+        m.previous_ids = Some(prev.split_off(skip));
+        m.session_id = to.to_string();
+        self.sessions.insert(to.to_string(), m);
+        self.claim(to);
+        if let Some(q) = self.queues.remove(from) {
+            self.queues.insert(to.to_string(), q);
+        }
+        if let Some(t) = self.typing.remove(from) {
+            self.typing.insert(to.to_string(), t);
+        }
+        true
+    }
+
+    pub fn enqueue(&mut self, session_id: &str, input: QueuedInput) -> usize {
+        let q = self.queues.entry(session_id.to_string()).or_default();
+        q.push(input);
+        q.len()
+    }
+
+    /// Where the input to type next waits (None: none). While Claude works (`busy`), it is the first one not
+    /// gasho-daemon's own, and only if it may be typed then (see `QueuedInput::while_busy`).
+    pub fn next_at(&self, session_id: &str, busy: bool) -> Option<usize> {
+        let q = self.queues.get(session_id)?;
+        if !busy {
+            return (!q.is_empty()).then_some(0);
+        }
+        let at = q.iter().position(|i| !i.auto)?;
+        q[at].while_busy.then_some(at)
+    }
+
+    /// Takes the input to type next off the queue (see `next_at`).
+    pub fn next(&mut self, session_id: &str, busy: bool) -> Option<QueuedInput> {
+        let at = self.next_at(session_id, busy)?;
+        let item = self.queues.get_mut(session_id)?.remove(at);
+        if item.kept_at.is_some() {
+            self.typing.insert(session_id.to_string(), item.clone());
+        }
+        Some(item)
+    }
+
+    /// Puts an input back at the front, e.g. when sending it failed.
+    pub fn unshift(&mut self, session_id: &str, input: QueuedInput) {
+        self.typing.remove(session_id);
+        self.queues.entry(session_id.to_string()).or_default().insert(0, input);
+    }
+
+    pub fn pending(&self, session_id: &str) -> usize {
+        self.queues.get(session_id).map_or(0, Vec::len)
+    }
+
+    /// The input that is sent next, without taking it off the queue.
+    pub fn peek_mut(&mut self, session_id: &str) -> Option<&mut QueuedInput> {
+        self.queues.get_mut(session_id)?.first_mut()
+    }
+
+    /// The inputs waiting, the next first.
+    pub fn waiting(&self, session_id: &str) -> &[QueuedInput] {
+        self.queues.get(session_id).map_or(&[], Vec::as_slice)
+    }
+
+    /// The inputs waiting that someone asked for (not gasho-daemon's own).
+    pub fn pending_inputs(&self, session_id: &str) -> usize {
+        self.waiting(session_id).iter().filter(|i| !i.auto).count()
+    }
+}
+
+/// Commands that would change Claude Code's defaults for every new session, not only this one: `/model …` and
+/// `/effort …` (except `/effort ultracode on|off`, which is for this session only). Returns the reason, or None when
+/// the text can be sent.
+pub fn refused_command(text: &str) -> Option<&'static str> {
+    let model = regex::Regex::new(r"(?i)^\s*/model(?:\s|$)").expect("a pattern");
+    let effort = regex::Regex::new(r"(?i)^\s*/effort(?:\s|$)").expect("a pattern");
+    let ultracode = regex::Regex::new(r"(?i)^\s*/effort\s+ultracode\s+(?:on|off)\s*$").expect("a pattern");
+    if model.is_match(text) {
+        return Some(
+            "モデルは、入力欄のモデルの選択で切り替えてください。/model で切り替えると、これから始めるすべてのセッションの既定のモデルも変わります。",
+        );
+    }
+    if effort.is_match(text) && !ultracode.is_match(text) {
+        return Some(
+            "Effort は、入力欄の Effort のボタンで切り替えてください。/effort で切り替えると、これから始めるすべてのセッションの既定の Effort も変わります（/effort ultracode on と off は、このセッションだけなので送れます）。",
+        );
+    }
+    None
+}
+
+/// Why an input in Claude Code's shell mode ("!" and a command, `body` trimmed) cannot be typed, or None: one with
+/// nothing after the "!", or one with files, which would be mentioned after the command and run by the shell too.
+pub fn shell_input_problem(body: &str, files: usize) -> Option<&'static str> {
+    let rest = body.strip_prefix('!')?;
+    if rest.trim().is_empty() {
+        return Some("「!」のあとに、実行するコマンドを入れてください。");
+    }
+    if files > 0 {
+        return Some("シェルのコマンド（「!」で始まる入力）には、ファイルを添付できません。");
+    }
+    None
+}
+
+/// A file name that is safe on disk and in an `@path` mention: letters (any script), digits, dot, dash and underscore;
+/// everything else becomes "_". The end of the name (with its extension) is kept when it is long.
+pub fn safe_file_name(name: &str) -> String {
+    let base = name.rsplit(['\\', '/']).next().unwrap_or("");
+    let nfc: String = base.nfc().collect();
+    let unsafe_run = regex::Regex::new(r"[^\p{L}\p{N}._-]+").expect("a pattern");
+    let cleaned = unsafe_run.replace_all(&nfc, "_");
+    let cleaned = cleaned.trim_start_matches(['.', '_']);
+    // The last 100 UTF-16 units, as `slice(-100)` takes them.
+    let mut tail: Vec<char> = Vec::new();
+    let mut units = 0;
+    for c in cleaned.chars().rev() {
+        if units + c.len_utf16() > 100 {
+            break;
+        }
+        units += c.len_utf16();
+        tail.push(c);
+    }
+    let out: String = tail.into_iter().rev().collect();
+    if out.is_empty() { "file".into() } else { out }
+}
+
+/// Checks a session's name for Gasho and for Claude Code's /rename, which takes the rest of its line. Returns the
+/// name without spaces around it, or an error message.
+pub fn session_name(name: &str) -> Result<String, String> {
+    let trimmed = name.trim();
+    if trimmed.is_empty() {
+        return Err("名前を入れてください。".into());
+    }
+    if js_len(trimmed) > MAX_SESSION_NAME {
+        return Err(format!("名前は{MAX_SESSION_NAME}文字までです。"));
+    }
+    if trimmed.chars().any(char::is_control) {
+        return Err("名前に改行や制御文字は使えません。".into());
+    }
+    Ok(trimmed.to_string())
+}
+
+/// What renames a session in Claude Code (and its Remote Control session, so in the official apps too).
+pub fn rename_command(name: &str) -> String {
+    format!("/rename {name}")
+}
+
+/// Whether an input is a /rename (or its alias /name).
+pub fn is_rename(text: &str) -> bool {
+    let t = text.trim_start();
+    ["/rename", "/name"].iter().any(|c| {
+        t.strip_prefix(c)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with(char::is_whitespace))
+    })
+}
+
+/// Environment for the terminals and the Claude Code they start. Nothing else is inherited: the daemon may itself run
+/// inside Claude Code or zellij (CLAUDECODE, ZELLIJ_SESSION_NAME, …), which would confuse both. XDG_RUNTIME_DIR lets
+/// systemd-run reach the user's systemd.
+pub fn clean_env(env: &[(String, String)]) -> IndexMap<String, String> {
+    let mut out: IndexMap<String, String> = [
+        ("TERM", "xterm-256color"),
+        ("COLORTERM", "truecolor"),
+        ("LANG", "C.UTF-8"),
+    ]
+    .into_iter()
+    .map(|(k, v)| (k.to_string(), v.to_string()))
+    .collect();
+    for k in [
+        "HOME",
+        "USER",
+        "LOGNAME",
+        "PATH",
+        "SHELL",
+        "LANG",
+        "LC_ALL",
+        "XDG_RUNTIME_DIR",
+        "TMPDIR",
+    ] {
+        if let Some((_, v)) = env.iter().find(|(name, v)| name == k && !v.is_empty()) {
+            out.insert(k.to_string(), v.clone());
+        }
+    }
+    out
+}
+
+/// `clean_env` of this process's environment.
+pub fn own_clean_env() -> IndexMap<String, String> {
+    let env: Vec<(String, String)> = std::env::vars().collect();
+    clean_env(&env)
+}
+
+/// A few random bytes, as hex.
+pub fn random_hex(bytes: usize) -> String {
+    let mut buf = vec![0u8; bytes];
+    if let Ok(mut f) = std::fs::File::open("/dev/urandom") {
+        use std::io::Read;
+        let _ = f.read_exact(&mut buf);
+    }
+    buf.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// A random UUID (version 4), as `crypto.randomUUID()` gives.
+pub fn random_uuid() -> String {
+    let h = random_hex(16);
+    let b = h.as_bytes();
+    let variant = ['8', '9', 'a', 'b'][usize::from(b[16] % 4)];
+    format!(
+        "{}-{}-4{}-{}{}-{}",
+        &h[0..8],
+        &h[8..12],
+        &h[13..16],
+        variant,
+        &h[17..20],
+        &h[20..32]
+    )
+}
+
+/// The name of a new session's terminal: "gasho-", the start of `label` in lowercase letters and digits, and a
+/// random suffix. It names the terminal's socket and its systemd scope too, and `gasho-daemon attach` takes it.
+pub fn terminal_name(label: &str, suffix: Option<&str>) -> String {
+    let mut slug = String::new();
+    let mut dash = false;
+    for c in label.to_lowercase().chars() {
+        if c.is_ascii_lowercase() || c.is_ascii_digit() {
+            slug.push(c);
+            dash = false;
+        } else if !dash {
+            slug.push('-');
+            dash = true;
+        }
+    }
+    let slug: String = slug.trim_matches('-').chars().take(24).collect();
+    let suffix = suffix.map_or_else(|| random_hex(2), str::to_string);
+    format!(
+        "gasho-{}-{suffix}",
+        if slug.is_empty() { "session" } else { slug.as_str() }
+    )
+}
+
+/// `systemd-run` arguments that run a command in a systemd user scope of its own (`<unit>.scope`): a session that
+/// gasho-daemon's service started would otherwise end with each restart of gasho-daemon. `extra`: what this machine's
+/// systemd-run needs to run the command as it is given (see NO_EXPANSION).
+pub fn scope_args(unit: &str, extra: &[String]) -> Vec<String> {
+    let mut args: Vec<String> = ["--user", "--scope", "--quiet", "--collect"].map(String::from).to_vec();
+    args.extend(extra.iter().cloned());
+    args.push(format!("--unit={unit}"));
+    args.push("--".into());
+    args
+}
+
+/// systemd 254 and later expand "$VAR" in the command that systemd-run runs, also with --scope:
+/// `--expand-environment=no` runs the command as it is given. Older versions lack the switch, and expand nothing.
+pub const NO_EXPANSION: &str = "--expand-environment=no";
+
+/// Whether a process runs (`process.kill(pid, 0)`).
+pub fn is_alive(pid: i64) -> bool {
+    let Ok(pid) = i32::try_from(pid) else { return false };
+    if pid <= 0 {
+        return false;
+    }
+    // SAFETY: kill(2) with signal 0 only checks that the process exists and may be signalled.
+    unsafe { libc::kill(pid, 0) == 0 }
+}
+
+/// Sends a signal to a process; nothing happens if it has ended.
+pub fn signal(pid: i64, sig: i32) {
+    if let Ok(pid) = i32::try_from(pid)
+        && pid > 0
+    {
+        // SAFETY: kill(2) only sends a signal.
+        unsafe { libc::kill(pid, sig) };
+    }
+}
+
+#[cfg(test)]
+mod tests;

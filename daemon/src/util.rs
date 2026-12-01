@@ -180,6 +180,8 @@ pub struct Run<'a> {
     pub env: &'a [(&'a str, &'a str)],
     /// In a process group of its own, stopped as a whole (exec.ts); else only the command is stopped (execFile).
     pub own_group: bool,
+    /// With `env` only, not this process's environment (execFile's `env`).
+    pub clear_env: bool,
 }
 
 impl Default for Run<'_> {
@@ -190,6 +192,7 @@ impl Default for Run<'_> {
             max_buffer: 1024 * 1024,
             env: &[],
             own_group: false,
+            clear_env: false,
         }
     }
 }
@@ -213,6 +216,9 @@ pub async fn run(cmd: &str, args: &[&str], o: &Run<'_>) -> Result<String, RunErr
         .kill_on_drop(true);
     if let Some(cwd) = o.cwd {
         c.current_dir(cwd);
+    }
+    if o.clear_env {
+        c.env_clear();
     }
     for (k, v) in o.env {
         c.env(k, v);
