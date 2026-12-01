@@ -107,18 +107,82 @@ pub struct ManagedSession {
     /// Earlier ids that another session has taken over by opening that conversation again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub released_ids: Option<Vec<String>>,
-    /// The session is hibernated (hibernate.ts, #5): kept as it was read.
+    /// The session is hibernated: its Claude Code and terminal have ended (`pid` and `terminal` are those it had), and
+    /// `claude --resume` brings it back when it is used (hibernate.rs).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub hibernated: Option<Map<String, Value>>,
-    /// What it has just come back from, saved with the inputs kept for it until they are typed (#5).
+    pub hibernated: Option<Hibernated>,
+    /// What it has just come back from, saved with the inputs kept for it until they are typed. After a restart of
+    /// gasho-daemon they are typed then; if its Claude Code has ended meanwhile, it is hibernated again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub woken_from: Option<Map<String, Value>>,
+    pub woken_from: Option<Hibernated>,
     /// What this version does not read (forkedAt, effort, scheduledAt, …), kept as it was.
     #[serde(flatten)]
     pub rest: Map<String, Value>,
 }
 
+/// A hibernated session: what it goes on with once it is brought back (Hibernated of managed.ts).
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Hibernated {
+    #[serde(default)]
+    pub at: Int,
+    /// The model and effort level it used, as Gasho shows them; `claude --resume` does not keep them (see
+    /// hibernate::resume_args).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ultracode: Option<bool>,
+    /// The permission mode it was in: after /clear, `claude --resume` would not go back to it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub permission_mode: Option<String>,
+    /// Renamed while hibernated: Claude Code is told with /rename once it runs again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub renamed: Option<bool>,
+    /// Why it could not be brought back the last time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resume_error: Option<String>,
+    /// The id of Claude's question it was left with, once that was answered from Gasho while it slept (#15).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answered_question: Option<String>,
+    /// The terminal it is being brought back in, saved before that terminal starts: a restart of gasho-daemon
+    /// meanwhile takes that terminal over instead of starting a second Claude Code on the conversation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resuming_in: Option<String>,
+    /// What this version does not read, kept as it was (and, only while it is read, the inputs saved with it).
+    #[serde(flatten)]
+    pub rest: Map<String, Value>,
+}
+
 impl ManagedSession {
+    /// When it was forked (`forkedAt`): its transcript starts with a copy of the conversation it was forked from.
+    pub fn forked_at(&self) -> Option<i64> {
+        self.rest.get("forkedAt").and_then(Int::from_json).map(|i| i.0)
+    }
+
+    /// The effort level last known of it (`effort`). After /clear, neither the new transcript nor the screen says it.
+    pub fn effort(&self) -> Option<&str> {
+        self.rest.get("effort").and_then(Value::as_str)
+    }
+
+    pub fn set_effort(&mut self, effort: &str) {
+        self.rest.insert("effort".into(), Value::String(effort.into()));
+    }
+
+    /// When Claude last scheduled work in this Claude Code (`scheduledAt`: CronCreate, ScheduleWakeup). The work stays
+    /// in the process after /clear, while the new transcript does not mention it; it is lost when the process ends.
+    pub fn scheduled_at(&self) -> Option<i64> {
+        self.rest.get("scheduledAt").and_then(Int::from_json).map(|i| i.0)
+    }
+
+    pub fn set_scheduled_at(&mut self, at: Option<i64>) {
+        match at {
+            Some(at) => self.rest.insert("scheduledAt".into(), Value::from(at)),
+            None => self.rest.shift_remove("scheduledAt"),
+        };
+    }
+
     /// A session just started.
     pub fn new(session_id: &str, terminal: &str, pid: i64, cwd: &str, name: &str) -> ManagedSession {
         ManagedSession {
@@ -174,9 +238,9 @@ fn session_of(v: Value) -> Result<ManagedSession, String> {
 }
 
 /// The inputs saved with a record (`hibernated.inputs`, `wokenFrom.inputs`), taken out of it.
-fn take_inputs(h: &mut Option<Map<String, Value>>) -> Vec<QueuedInput> {
+fn take_inputs(h: &mut Option<Hibernated>) -> Vec<QueuedInput> {
     let Some(h) = h.as_mut() else { return Vec::new() };
-    match h.remove("inputs") {
+    match h.rest.shift_remove("inputs") {
         Some(v) => serde_json::from_value(v).unwrap_or_default(),
         None => Vec::new(),
     }
@@ -305,6 +369,23 @@ impl ManagedSessions {
                 input.recheck = true;
             }
         }
+    }
+
+    /// The session has come back: what waits for it stays saved until it is typed. Whether anything does.
+    pub fn keep_waiting(&mut self, session_id: &str) -> bool {
+        let now = now_ms();
+        let mut any = false;
+        for input in self
+            .queues
+            .get_mut(session_id)
+            .into_iter()
+            .flatten()
+            .filter(|i| !i.auto)
+        {
+            input.kept_at.get_or_insert(Int(now));
+            any = true;
+        }
+        any
     }
 
     /// The input taken with `next` is dealt with. Whether it was one kept, so that the file changes.
@@ -581,6 +662,22 @@ pub fn session_name(name: &str) -> Result<String, String> {
         return Err("名前に改行や制御文字は使えません。".into());
     }
     Ok(trimmed.to_string())
+}
+
+/// The name of a fork, when none is given: the session's name and "のフォーク", within the length allowed.
+pub fn fork_name(of: &str) -> String {
+    const SUFFIX: &str = " のフォーク";
+    let room = MAX_SESSION_NAME - js_len(SUFFIX);
+    let mut head = String::new();
+    let mut units = 0;
+    for c in of.chars() {
+        if units + c.len_utf16() > room {
+            break;
+        }
+        units += c.len_utf16();
+        head.push(c);
+    }
+    format!("{}{SUFFIX}", head.trim_end())
 }
 
 /// What renames a session in Claude Code (and its Remote Control session, so in the official apps too).

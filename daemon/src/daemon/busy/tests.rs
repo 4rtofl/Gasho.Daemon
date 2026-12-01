@@ -141,6 +141,7 @@ impl Fixture {
             gh_bin: "gh".into(),
             attachments_dir: self.dir.join("attachments"),
             claude_tmp_dir: self.dir.join("claude-tmp"),
+            hibernate_after_ms: None,
         };
         let mut launched = Launched::new(
             fake,
@@ -1193,14 +1194,21 @@ fn a_question_a_session_was_hibernated_with_is_answered_as_a_message_kept_for_wh
     rt().block_on(async {
         let f = Fixture::new();
         let (d, c) = asking(&f);
-        d.managed().get_mut(SID).unwrap().hibernated = Some(serde_json::Map::new());
+        d.managed().get_mut(SID).unwrap().hibernated = Some(crate::managed::Hibernated::default());
         assert!(requests(&d).is_some());
         let r = answer(&d, "question:toolu_1", PermissionDecision::Allow, picked(&[1]), None).await;
         assert_eq!(r.queued, Some(true));
         assert!(c.0.lock().unwrap().keys.is_empty());
         assert_eq!(
-            d.managed().get(SID).unwrap().hibernated.as_ref().unwrap()["answeredQuestion"],
-            "toolu_1"
+            d.managed()
+                .get(SID)
+                .unwrap()
+                .hibernated
+                .as_ref()
+                .unwrap()
+                .answered_question
+                .as_deref(),
+            Some("toolu_1")
         );
         assert!(d.managed().waiting(SID)[0].text.contains("再開してから送っています"));
         assert_eq!(requests(&d), None);

@@ -8,7 +8,6 @@ use std::time::Duration;
 use gasho_protocol::{
     CommandResult, PermissionDecision, PermissionRequestInfo, PlanMode, QuestionAnswer, SessionInfo, SessionStatus,
 };
-use serde_json::Value;
 use tokio::time::Instant;
 
 use super::Daemon;
@@ -64,7 +63,7 @@ impl Daemon {
             // A hibernated session still asks the question it was left with, until that is answered (see
             // answer_asleep).
             match &m.hibernated {
-                Some(h) => h.get("answeredQuestion").and_then(Value::as_str) == Some(q.tool_use_id.as_str()),
+                Some(h) => h.answered_question.as_deref() == Some(q.tool_use_id.as_str()),
                 None => info.status != SessionStatus::Waiting,
             }
         };
@@ -197,10 +196,9 @@ impl Daemon {
 
     /// Answers the question a session was hibernated with. Its Claude Code has ended, and `claude --resume` does not
     /// bring the dialog back: the answers go as the next message, kept with the session and typed once it is back, as
-    /// an input sent to it would be. "deny" only stops showing the question. Bringing the session back for the answer
-    /// is #5's (wake).
+    /// an input sent to it would be, and the session is brought back for them. "deny" only stops showing the question.
     async fn answer_asleep(
-        &self,
+        self: &Arc<Self>,
         session_id: &str,
         name: &str,
         tool_use_id: &str,
@@ -210,7 +208,7 @@ impl Daemon {
         {
             let mut mg = self.managed();
             if let Some(h) = mg.get_mut(session_id).and_then(|m| m.hibernated.as_mut()) {
-                h.insert("answeredQuestion".into(), Value::String(tool_use_id.into()));
+                h.answered_question = Some(tool_use_id.into());
             }
             if let Some(text) = &message {
                 mg.enqueue(
@@ -224,6 +222,9 @@ impl Daemon {
             }
         }
         self.save_managed().await;
+        if message.is_some() {
+            drop(self.wake(session_id));
+        }
         self.emit_sessions();
         log!(
             "{name}: answered the question it was hibernated with{}",

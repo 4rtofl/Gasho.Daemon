@@ -294,7 +294,10 @@ fn a_hibernated_sessions_inputs_are_kept_with_it_and_what_this_version_does_not_
     let mut a = load(&file, |_| true);
     // Begun to be typed before the restart: the transcript tells whether it was (#15).
     assert!(a.waiting("s1")[0].recheck);
-    assert_eq!(a.get("s1").unwrap().hibernated.as_ref().unwrap().get("inputs"), None);
+    assert_eq!(
+        a.get("s1").unwrap().hibernated.as_ref().unwrap().rest.get("inputs"),
+        None
+    );
     // gasho-daemon's own inputs are not saved.
     a.enqueue(
         "s1",

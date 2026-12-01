@@ -25,7 +25,7 @@ use crate::util::js_len;
 /// How often the repository, branch and worktree of Codex's sessions are read again.
 const CODEX_DETAILS: Duration = Duration::from_secs(15);
 const MAX_INPUT: usize = 20_000;
-const CODEX_NO_FORK: &str = "Codex のセッションは、Gasho からはフォークできません。";
+pub(crate) const CODEX_NO_FORK: &str = "Codex のセッションは、Gasho からはフォークできません。";
 const CODEX_NO_TASKS: &str = "Codex のセッションには、バックグラウンドの作業の一覧がありません。";
 
 /// Codex's sessions, which reach the daemon (its folders, the Gasho server) through `me`.

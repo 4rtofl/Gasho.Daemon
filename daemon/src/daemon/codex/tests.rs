@@ -90,6 +90,7 @@ impl Fixture {
             gh_bin: "gh".into(),
             attachments_dir: dir.join("attachments"),
             claude_tmp_dir: dir.join("claude-tmp"),
+            hibernate_after_ms: None,
         };
         let launched = Launched::new(
             Arc::new(NoTerminals),
@@ -250,6 +251,15 @@ async fn a_session_of_codex_is_started_listed_read_typed_into_and_removed_as_fro
     )
     .await;
     assert_eq!(r["error"], "Codex のセッションは、Gasho からはフォークできません。");
+    // Nor through the control socket; and Codex's sessions are no sessions to hibernate, bring back or open again
+    // (#5): they are not among those Gasho keeps in managed.json.
+    assert_eq!(
+        d.fork(THREAD, None, None).await.error.as_deref(),
+        Some("Codex のセッションは、Gasho からはフォークできません。")
+    );
+    assert!(!d.wake_asked(THREAD).ok);
+    assert!(!d.managed().has(THREAD));
+    assert!(d.hibernated_ids().is_empty());
     let r = ask(
         &d,
         &mut sent,

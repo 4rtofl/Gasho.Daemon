@@ -24,6 +24,7 @@ use crate::hooks::Hold;
 use crate::launch::{InputOutcome, TypeResult, error, result};
 use crate::log;
 use crate::managed::{QueuedInput, is_rename, rename_command, session_name};
+use crate::models::{model_name, same_model};
 use crate::permissions::PermissionRequests;
 use crate::screen::{
     Screen, dialog_open, model_picker_options, prompt_box_lines, prompt_rule_ultracode, switch_question,
@@ -83,25 +84,6 @@ impl From<String> for SwitchError {
     fn from(e: String) -> SwitchError {
         SwitchError::Failed(e)
     }
-}
-
-/// The name of a model for messages. The picker's names with their versions ("Opus 5.5") come with the model names of
-/// models.json (#5); until then, the names of the kinds.
-fn model_name(model: SessionModel) -> &'static str {
-    match model {
-        SessionModel::Default | SessionModel::Unrecognized => "既定のモデル",
-        SessionModel::Opus => "Opus",
-        SessionModel::Fable => "Fable",
-        SessionModel::Sonnet => "Sonnet",
-        SessionModel::Haiku => "Haiku",
-    }
-}
-
-/// Whether the session already uses the model asked for: its name ("Opus 5.5") is the one the picker gives for that
-/// model. Without the picker's names (models.json, #5), it cannot be told, and the model is switched (as daemon.ts does
-/// before it has read them).
-fn same_model(_current: Option<&str>, _model: SessionModel) -> bool {
-    false
 }
 
 fn effort_name(e: EffortLevel) -> &'static str {
@@ -518,7 +500,10 @@ impl Daemon {
         let info: Option<SessionInfo> = self.state.lock().unwrap().tracked.get(session_id).cloned();
         let model = parse_word::<SessionModel>(item.model.as_deref())
             .filter(|m| *m != SessionModel::Unrecognized)
-            .filter(|m| !same_model(info.as_ref().and_then(|i| i.model.as_deref()), *m));
+            .filter(|m| {
+                let models = self.state.lock().unwrap().models.clone();
+                !same_model(models.as_ref(), info.as_ref().and_then(|i| i.model.as_deref()), *m)
+            });
         let effort = parse_word::<EffortLevel>(item.effort.as_deref())
             .filter(|e| *e != EffortLevel::Unrecognized)
             .filter(|e| Some(*e) != info.as_ref().and_then(|i| i.effort));
@@ -587,12 +572,14 @@ impl Daemon {
         else {
             give_up!("モデルの選択画面を開けませんでした。");
         };
+        self.remember_models(&opened.plain).await;
         let options = model_picker_options(&opened.plain);
         let cursor_at = options.iter().position(|o| o.cursor);
         let mut target = cursor_at;
         if let Some(m) = model {
             let Some(to) = options.iter().position(|o| picker_matches(&o.label, m)) else {
-                give_up!(format!("{} はこのセッションでは選べません。", model_name(m)));
+                let name = model_name(self.state.lock().unwrap().models.as_ref(), m);
+                give_up!(format!("{name} はこのセッションでは選べません。"));
             };
             target = Some(to);
             let steps = to as i64 - cursor_at.unwrap_or(0) as i64;

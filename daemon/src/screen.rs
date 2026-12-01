@@ -422,6 +422,25 @@ pub fn status_line(screen: &str) -> Option<(EffortLevel, bool)> {
     Some((effort, m.get(2).is_some()))
 }
 
+/// The permission mode Claude Code shows under the prompt box ("⏸ manual mode on · ? for shortcuts", "⏵⏵ accept edits
+/// on (shift+tab to cycle)"), by the name `--permission-mode` takes. A status line can be drawn there too. None when the
+/// screen does not show one of these: "bypass permissions" is left out on purpose, as starting in it asks for a
+/// confirmation that nobody would answer (permissionModeShown in managed.ts).
+pub fn permission_mode_shown(screen: &str) -> Option<&'static str> {
+    let lines = screen_lines(screen);
+    let (_, bottom) = prompt_box(&lines)?;
+    lines[bottom + 1..].iter().find_map(|line| {
+        let m = regex!(r"^\s*\S+\s+(manual mode|accept edits|plan mode|auto mode|don't ask) on\b").captures(line)?;
+        Some(match &m[1] {
+            "manual mode" => "manual",
+            "accept edits" => "acceptEdits",
+            "plan mode" => "plan",
+            "auto mode" => "auto",
+            _ => "dontAsk",
+        })
+    })
+}
+
 /// The lines of Claude Code's prompt box. None when the screen does not show the prompt box.
 pub fn prompt_box_lines(screen: &str) -> Option<Vec<String>> {
     let lines = screen_lines(screen);
@@ -452,6 +471,8 @@ pub(crate) fn picker_lines(screen: &str) -> Option<Vec<&str>> {
 #[derive(Debug, PartialEq)]
 pub struct PickerOption {
     pub label: String,
+    /// The start of the description column ("Sonnet 5.5 ·" for "Default (recommended)").
+    pub detail: Option<String>,
     /// The picker's cursor (❯) is on this line.
     pub cursor: bool,
     /// The model the session uses now (✔).
@@ -468,6 +489,7 @@ pub fn model_picker_options(screen: &str) -> Vec<PickerOption> {
         let label = &m[2];
         options.push(PickerOption {
             label: regex!(r"\s*✔\s*$").replace(label, "").trim().to_string(),
+            detail: m.get(3).map(|d| d.as_str().trim().to_string()),
             cursor: m.get(1).is_some(),
             current: label.contains('✔'),
         });
