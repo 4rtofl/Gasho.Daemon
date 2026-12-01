@@ -332,3 +332,24 @@ fn json_is_written_with_two_spaces_as_javascript_does() {
         "{\n  \"a\": [\n    1,\n    2.5,\n    {\n      \"b\": null\n    }\n  ],\n  \"c\": {}\n}"
     );
 }
+
+#[test]
+fn a_decision_this_version_does_not_know_is_answered_as_typescript_does() {
+    let u = PermissionDecision::Unrecognized;
+    let command = command_request(json!({ "proposedExecpolicyAmendment": ["ls"] }));
+    assert_eq!(
+        reply_of(&command, u, None),
+        reply_of(&command, PermissionDecision::Always, None)
+    );
+    assert!(reply_of(&command_request(json!({})), u, None).is_err());
+    let item = json!({ "type": "fileChange", "id": "p1", "changes": [] });
+    let p = params(json!({ "threadId": "t", "itemId": "p1" }));
+    let change = request_of(&json!(1), "item/fileChange/requestApproval", &p, Some(&item), 100).unwrap();
+    assert_eq!(reply_of(&change, u, None), Ok(json!({ "decision": "decline" })));
+    let p = params(json!({ "threadId": "t", "permissions": { "network": { "enabled": true } } }));
+    let more = request_of(&json!(2), "item/permissions/requestApproval", &p, None, 100).unwrap();
+    assert_eq!(
+        reply_of(&more, u, None),
+        reply_of(&more, PermissionDecision::Allow, None)
+    );
+}

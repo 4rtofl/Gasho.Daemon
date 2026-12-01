@@ -498,9 +498,8 @@ pub fn reply_of(
     answers: Option<&[QuestionAnswer]>,
 ) -> Result<Value, String> {
     use PermissionDecision as D;
-    if decision == D::Unrecognized {
-        return Err(CANNOT_ANSWER.into());
-    }
+    // A decision this version does not know takes the way replyOf of codex-map.ts gives it (as "always" for a
+    // command, "decline" for a file change, as "allow" for the rest), as the answers to Claude Code's sessions do.
     match r.method.as_str() {
         "item/commandExecution/requestApproval" => match decision {
             D::Allow => Ok(json!({ "decision": "accept" })),
