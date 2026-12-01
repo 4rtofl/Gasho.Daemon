@@ -1,0 +1,123 @@
+# Publishes gasho-daemon (@4rtofl/gasho-daemon) to GitHub Packages from main, when what goes into it changed since its
+# last release (scripts/release.ts decides the version, commits it to main, tags the commit daemon-v<version> and
+# publishes). It runs only when started (workflow_dispatch): by hand, or by the Cloudflare Worker that starts 4rtofl/Gasho's
+# release every 15 minutes (infra/release-trigger there), once this repository is added to it.
+#
+# Nothing is published from here until gasho-daemon switches to this one (4rtofl/Gasho.Daemon#9): the same package is
+# not published from two repositories. What it needs then (the package's Manage Actions access, RELEASE_DEPLOY_KEY,
+# the Worker) is in README.md.
+#
+# The package has gasho-daemon and gasho-terminal-host for macOS arm64 and Linux x64: the plan job decides what to
+# release, the native job builds both programs on a runner of each machine (they carry the version, so after it is
+# written), and the release job packs them. All build from the commit the plan chose (ref).
+name: Release
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write # the commit of the version and the tag
+  packages: write
+  pull-requests: read # the labels of the merged pull requests
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      plan: ${{ steps.plan.outputs.plan }}
+      ref: ${{ steps.plan.outputs.ref }}
+      release: ${{ steps.plan.outputs.release }}
+      todo: ${{ steps.plan.outputs.todo }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          registry-url: https://npm.pkg.github.com
+          scope: "@4rtofl"
+      - id: plan
+        run: node scripts/release.ts plan
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  native:
+    needs: plan
+    if: needs.plan.outputs.todo == 'true'
+    strategy:
+      matrix:
+        include:
+          - platform: darwin-arm64
+            runner: macos-15
+          - platform: linux-x64
+            runner: ubuntu-latest
+    runs-on: ${{ matrix.runner }}
+    env:
+      PLAN: ${{ needs.plan.outputs.plan }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.plan.outputs.ref }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - if: needs.plan.outputs.release == 'true'
+        run: node scripts/release.ts apply
+      # The static build for Linux links with musl.
+      - if: matrix.platform == 'linux-x64'
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
+      - run: node scripts/native.ts ${{ matrix.platform }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: native-${{ matrix.platform }}
+          path: native/
+          if-no-files-found: error
+          retention-days: 7
+
+  release:
+    needs: [plan, native]
+    if: ${{ !cancelled() && needs.plan.outputs.todo == 'true' && needs.native.result == 'success' }}
+    runs-on: ubuntu-latest
+    env:
+      PLAN: ${{ needs.plan.outputs.plan }}
+      # The package is not built without the programs of each machine (scripts/pack.ts).
+      GASHO_NATIVE_REQUIRED: "1"
+    steps:
+      # main needs the approval of its code owner, and only the repository's deploy keys may push to it directly. The
+      # release commit goes through the write deploy key in RELEASE_DEPLOY_KEY: checkout makes origin an SSH remote with
+      # it, and release.ts pushes there.
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.plan.outputs.ref }}
+          fetch-depth: 0
+          ssh-key: ${{ secrets.RELEASE_DEPLOY_KEY }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          registry-url: https://npm.pkg.github.com
+          scope: "@4rtofl"
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: native-*
+          path: native
+          merge-multiple: true
+      - if: needs.plan.outputs.release == 'true'
+        run: node scripts/release.ts apply
+      - if: needs.plan.outputs.release == 'true'
+        run: cargo test --workspace --locked
+      - if: needs.plan.outputs.release == 'true'
+        run: node scripts/release.ts pack
+      - id: commit
+        if: needs.plan.outputs.release == 'true'
+        run: node scripts/release.ts commit
+      - run: node scripts/release.ts publish
+        env:
+          TAGS: ${{ steps.commit.outputs.tags }}
+          NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
