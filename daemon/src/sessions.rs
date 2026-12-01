@@ -1,0 +1,211 @@
+// Finds Claude Code sessions on this machine (sessions.ts). `claude agents --json` is the supported interface;
+// ~/.claude/sessions/<pid>.json is internal and only read for the Remote Control session id and for the state Claude
+// Code recorded there last (the list takes seconds on a busy machine, 20 s and more).
+use std::path::Path;
+use std::time::Duration;
+
+use gasho_protocol::{Int, RcMode, SessionStatus};
+use serde_json::Value;
+
+use crate::util::{Run, run, str_of, tmp_dir};
+
+/// A row of `claude agents --json`. The numbers the protocol has as integers are rounded, and left out when they are
+/// no numbers (4rtofl/Gasho.Hub#1).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct AgentRow {
+    pub pid: Option<Int>,
+    pub cwd: Option<String>,
+    pub kind: Option<String>,
+    pub started_at: Option<Int>,
+    pub session_id: Option<String>,
+    pub name: Option<String>,
+    pub status: Option<String>,
+    pub waiting_for: Option<String>,
+    pub state: Option<String>,
+}
+
+impl AgentRow {
+    pub fn of(v: &Value) -> AgentRow {
+        let s = |k: &str| str_of(v.get(k)).map(str::to_string);
+        AgentRow {
+            pid: v.get("pid").and_then(Int::from_json),
+            cwd: s("cwd"),
+            kind: s("kind"),
+            started_at: v.get("startedAt").and_then(Int::from_json),
+            session_id: s("sessionId"),
+            name: s("name"),
+            status: s("status"),
+            waiting_for: s("waitingFor"),
+            state: s("state"),
+        }
+    }
+}
+
+/// The rows of `claude agents --json` (none when it prints no array).
+pub fn agents_of(stdout: &str) -> Result<Vec<AgentRow>, String> {
+    let data: Value = serde_json::from_str(stdout).map_err(|e| format!("claude agents --json: {e}"))?;
+    Ok(data
+        .as_array()
+        .map(|rows| rows.iter().map(AgentRow::of).collect())
+        .unwrap_or_default())
+}
+
+pub async fn list_agents(claude_bin: &str) -> Result<Vec<AgentRow>, String> {
+    let tmp = tmp_dir();
+    let o = Run {
+        cwd: Some(&tmp),
+        // It took 21 to 27 s on a Mac with a load average of 170 (2026-11-18); stopped earlier, it printed nothing.
+        timeout: Duration::from_secs(60),
+        max_buffer: 10 * 1024 * 1024,
+        ..Run::default()
+    };
+    let stdout = run(claude_bin, &["agents", "--json"], &o)
+        .await
+        .map_err(|e| e.message)?;
+    agents_of(&stdout)
+}
+
+pub fn map_status(row: &AgentRow) -> SessionStatus {
+    match row.status.as_deref() {
+        Some("busy") => return SessionStatus::Busy,
+        Some("waiting") => return SessionStatus::Waiting,
+        Some("idle") => return SessionStatus::Idle,
+        _ => {}
+    }
+    // Background sessions report `state` instead.
+    match row.state.as_deref() {
+        Some("working") => SessionStatus::Busy,
+        Some("blocked") => SessionStatus::Waiting,
+        Some("done" | "failed" | "stopped") => SessionStatus::Idle,
+        _ => SessionStatus::Unknown,
+    }
+}
+
+/// What ~/.claude/sessions/<pid>.json says.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct RegistryInfo {
+    pub session_id: Option<String>,
+    pub bridge_session_id: Option<String>,
+    pub entrypoint: Option<String>,
+    /// "busy", "waiting", "idle", or "shell" (Claude's turn has ended and only shells and monitors run on).
+    pub status: Option<String>,
+    pub waiting_for: Option<String>,
+    /// When Claude Code wrote that state (ms).
+    pub status_at: Option<f64>,
+}
+
+pub fn registry_of(text: &str) -> Option<RegistryInfo> {
+    let d: Value = serde_json::from_str(text).ok()?;
+    let s = |k: &str| str_of(d.get(k)).map(str::to_string);
+    Some(RegistryInfo {
+        session_id: s("sessionId"),
+        bridge_session_id: s("bridgeSessionId"),
+        entrypoint: s("entrypoint"),
+        status: s("status"),
+        waiting_for: s("waitingFor"),
+        status_at: d.get("statusUpdatedAt").and_then(Value::as_f64).filter(|n| *n != 0.0),
+    })
+}
+
+pub async fn read_registry(claude_dir: &Path, pid: Int) -> Option<RegistryInfo> {
+    let text = tokio::fs::read_to_string(claude_dir.join("sessions").join(format!("{pid}.json")))
+        .await
+        .ok()?;
+    registry_of(&text)
+}
+
+/// Gasho's state of a session: the one Claude Code wrote last in its file, else the list's. "shell" is idle: Claude
+/// waits for the person then, while only shells and monitors run on.
+pub fn session_status(row: Option<&AgentRow>, registry: Option<&RegistryInfo>) -> SessionStatus {
+    match registry.and_then(|r| r.status.as_deref()) {
+        Some("busy") => SessionStatus::Busy,
+        Some("waiting") => SessionStatus::Waiting,
+        Some("idle" | "shell") => SessionStatus::Idle,
+        _ => row.map_or(SessionStatus::Unknown, map_status),
+    }
+}
+
+/// What a session waits for, from where its state came (see session_status).
+pub fn waiting_for_of(row: Option<&AgentRow>, registry: Option<&RegistryInfo>) -> Option<String> {
+    match registry {
+        Some(r) if r.status.as_deref().is_some_and(|s| !s.is_empty()) => r.waiting_for.clone(),
+        _ => row.and_then(|r| r.waiting_for.clone()),
+    }
+}
+
+pub fn rc_mode_of(reg: Option<&RegistryInfo>) -> RcMode {
+    match reg {
+        Some(r) if r.bridge_session_id.as_deref().is_some_and(|s| !s.is_empty()) => {
+            // Children of `claude remote-control` run as SDK processes; interactive sessions run as `cli`.
+            if r.entrypoint.as_deref() == Some("sdk-cli") {
+                RcMode::Server
+            } else {
+                RcMode::Interactive
+            }
+        }
+        _ => RcMode::None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_the_list_leniently() {
+        let rows = agents_of(
+            r#"[{"pid":12.6,"cwd":"/w","startedAt":"soon","sessionId":"s","status":"busy","extra":1},{"pid":-3},7]"#,
+        )
+        .unwrap();
+        assert_eq!(rows[0].pid, Some(Int(13)));
+        assert_eq!(rows[0].started_at, None);
+        assert_eq!(rows[0].cwd.as_deref(), Some("/w"));
+        assert_eq!(rows[1].pid, Some(Int(-3)));
+        assert_eq!(rows[2], AgentRow::default());
+        assert!(agents_of("{}").unwrap().is_empty());
+        assert!(agents_of("").is_err());
+    }
+
+    #[test]
+    fn states_as_sessions_ts() {
+        let row = |status: Option<&str>, state: Option<&str>| AgentRow {
+            status: status.map(Into::into),
+            state: state.map(Into::into),
+            ..AgentRow::default()
+        };
+        assert_eq!(map_status(&row(Some("waiting"), None)), SessionStatus::Waiting);
+        assert_eq!(map_status(&row(Some("other"), Some("failed"))), SessionStatus::Idle);
+        assert_eq!(map_status(&row(None, Some("working"))), SessionStatus::Busy);
+        assert_eq!(map_status(&row(None, None)), SessionStatus::Unknown);
+        let reg = |status: &str| RegistryInfo {
+            status: Some(status.into()),
+            waiting_for: None,
+            ..RegistryInfo::default()
+        };
+        let busy = row(Some("busy"), None);
+        assert_eq!(session_status(Some(&busy), Some(&reg("shell"))), SessionStatus::Idle);
+        assert_eq!(session_status(Some(&busy), Some(&reg("odd"))), SessionStatus::Busy);
+        assert_eq!(session_status(None, None), SessionStatus::Unknown);
+        let waiting = AgentRow {
+            waiting_for: Some("input needed".into()),
+            ..busy.clone()
+        };
+        assert_eq!(waiting_for_of(Some(&waiting), Some(&reg("busy"))), None);
+        assert_eq!(waiting_for_of(Some(&waiting), None).as_deref(), Some("input needed"));
+    }
+
+    #[test]
+    fn remote_control() {
+        let reg = |bridge: Option<&str>, entry: &str| RegistryInfo {
+            bridge_session_id: bridge.map(Into::into),
+            entrypoint: Some(entry.into()),
+            ..RegistryInfo::default()
+        };
+        assert_eq!(rc_mode_of(Some(&reg(Some("session_1"), "sdk-cli"))), RcMode::Server);
+        assert_eq!(rc_mode_of(Some(&reg(Some("session_1"), "cli"))), RcMode::Interactive);
+        assert_eq!(rc_mode_of(Some(&reg(None, "cli"))), RcMode::None);
+        assert_eq!(rc_mode_of(None), RcMode::None);
+        let r = registry_of(r#"{"sessionId":"s","status":"idle","statusUpdatedAt":5}"#).unwrap();
+        assert_eq!((r.status.as_deref(), r.status_at), (Some("idle"), Some(5.0)));
+    }
+}

@@ -1,0 +1,363 @@
+// What several parts use: the log, time, text clipped as TypeScript counts it, paths, and running a command (util.ts,
+// exec.ts and the execFile calls of 4rtofl/Gasho's apps/daemon/src).
+use std::path::{Component, Path, PathBuf};
+use std::process::Stdio;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use serde_json::Value;
+use tokio::io::AsyncReadExt;
+use tokio::process::Command;
+
+/// Milliseconds since the epoch (`Date.now()`).
+pub fn now_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+/// `new Date(ms).toISOString()`: 2026-12-01T09:30:00.000Z.
+pub fn iso_time(ms: i64) -> String {
+    let secs = ms.div_euclid(1000);
+    let (days, rest) = (secs.div_euclid(86_400), secs.rem_euclid(86_400));
+    // Howard Hinnant's days_from_civil, backwards.
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    format!(
+        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}.{:03}Z",
+        rest / 3600,
+        rest % 3600 / 60,
+        rest % 60,
+        ms.rem_euclid(1000)
+    )
+}
+
+/// The daemon's log line on stdout, as util.ts's `log` prints it.
+#[macro_export]
+macro_rules! log {
+    ($($arg:tt)*) => {
+        println!("{} [gasho-daemon] {}", $crate::util::iso_time($crate::util::now_ms()), format!($($arg)*))
+    };
+}
+
+/// The length of a text as JavaScript counts it (UTF-16 code units).
+pub fn js_len(s: &str) -> usize {
+    s.encode_utf16().count()
+}
+
+/// `clip` of util.ts: the first `max` UTF-16 code units and how many more there were. A character cut in half (an
+/// emoji at the end) becomes U+FFFD, where TypeScript would keep half of it.
+pub fn clip(s: &str, max: usize) -> String {
+    let len = js_len(s);
+    if len <= max {
+        return s.to_string();
+    }
+    let head: Vec<u16> = s.encode_utf16().take(max).collect();
+    format!("{}… (+{} chars)", String::from_utf16_lossy(&head), len - max)
+}
+
+/// `str` of util.ts: the value when it is a string.
+pub fn str_of(v: Option<&Value>) -> Option<&str> {
+    v.and_then(Value::as_str)
+}
+
+/// A field of an object that is a non-empty string (where TypeScript tests it with `if (s)`).
+pub fn non_empty<'a>(o: &'a Value, key: &str) -> Option<&'a str> {
+    str_of(o.get(key)).filter(|s| !s.is_empty())
+}
+
+/// `inputSummary` of util.ts: the most telling field of a tool input, else the input as JSON, clipped.
+pub fn input_summary(input: Option<&Value>, max: usize) -> String {
+    let Some(i @ Value::Object(o)) = input else {
+        return String::new();
+    };
+    let pick = [
+        "command",
+        "file_path",
+        "path",
+        "pattern",
+        "url",
+        "query",
+        "description",
+        "prompt",
+    ]
+    .iter()
+    .find_map(|k| o.get(*k).filter(|v| !v.is_null()));
+    match pick {
+        Some(Value::String(s)) => clip(s, max),
+        _ => clip(&i.to_string(), max),
+    }
+}
+
+/// `os.tmpdir()`: TMPDIR without its trailing slash, else /tmp.
+pub fn tmp_dir() -> PathBuf {
+    match std::env::var("TMPDIR") {
+        Ok(t) if !t.is_empty() => {
+            let trimmed = t.trim_end_matches('/');
+            PathBuf::from(if trimmed.is_empty() { "/" } else { trimmed })
+        }
+        _ => PathBuf::from("/tmp"),
+    }
+}
+
+/// `os.homedir()`.
+pub fn home_dir() -> PathBuf {
+    std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/"))
+}
+
+/// `path.resolve(p)`: absolute, without `.` and `..`, as text (no symbolic link is followed).
+pub fn resolve(p: &Path) -> PathBuf {
+    let joined = if p.is_absolute() {
+        p.to_path_buf()
+    } else {
+        std::env::current_dir().unwrap_or_default().join(p)
+    };
+    let mut out = PathBuf::from("/");
+    for c in joined.components() {
+        match c {
+            Component::ParentDir => {
+                out.pop();
+            }
+            Component::Normal(n) => out.push(n),
+            _ => {}
+        }
+    }
+    out
+}
+
+/// `path.relative(from, to)`, both made absolute first.
+pub fn relative(from: &Path, to: &Path) -> PathBuf {
+    let (from, to) = (resolve(from), resolve(to));
+    let f: Vec<_> = from.components().collect();
+    let t: Vec<_> = to.components().collect();
+    let common = f.iter().zip(&t).take_while(|(a, b)| a == b).count();
+    let mut out = PathBuf::new();
+    for _ in common..f.len() {
+        out.push("..");
+    }
+    for c in &t[common..] {
+        out.push(c);
+    }
+    out
+}
+
+/// `isInside` of statusline.ts: whether `dir` is `root` or inside it.
+pub fn is_inside(dir: &Path, root: &Path) -> bool {
+    let rel = relative(root, dir);
+    let first = rel.components().next();
+    rel.as_os_str().is_empty() || !matches!(first, Some(Component::ParentDir)) && !rel.is_absolute()
+}
+
+/// How a command that was run failed: as Node.js's child_process tells it.
+#[derive(Debug, Default)]
+pub struct RunError {
+    /// The command could not be started because it is not there (ENOENT).
+    pub not_found: bool,
+    /// It was stopped: it took too long, or wrote too much. Read by the parts that tell gh's errors.
+    #[allow(dead_code)]
+    pub killed: bool,
+    #[allow(dead_code)]
+    pub code: Option<i32>,
+    pub stdout: String,
+    pub stderr: String,
+    pub message: String,
+}
+
+/// How to run a command (execFile's options, and exec.ts's).
+pub struct Run<'a> {
+    pub cwd: Option<&'a Path>,
+    pub timeout: Duration,
+    pub max_buffer: usize,
+    pub env: &'a [(&'a str, &'a str)],
+    /// In a process group of its own, stopped as a whole (exec.ts); else only the command is stopped (execFile).
+    pub own_group: bool,
+}
+
+impl Default for Run<'_> {
+    fn default() -> Self {
+        Run {
+            cwd: None,
+            timeout: Duration::from_secs(30),
+            max_buffer: 1024 * 1024,
+            env: &[],
+            own_group: false,
+        }
+    }
+}
+
+fn signal(pid: Option<u32>, group: bool, sig: i32) {
+    if let Some(pid) = pid {
+        let pid = pid as i32;
+        // SAFETY: kill(2) with a pid of our child (or its group); it only sends a signal.
+        unsafe { libc::kill(if group { -pid } else { pid }, sig) };
+    }
+}
+
+/// Runs `cmd args…` without a shell: its stdout when it ends with 0, else why not. Over `timeout` or `max_buffer` of
+/// output, it gets SIGTERM (its group, with `own_group`), and SIGKILL 5 s later.
+pub async fn run(cmd: &str, args: &[&str], o: &Run<'_>) -> Result<String, RunError> {
+    let mut c = Command::new(cmd);
+    c.args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    if let Some(cwd) = o.cwd {
+        c.current_dir(cwd);
+    }
+    for (k, v) in o.env {
+        c.env(k, v);
+    }
+    if o.own_group {
+        c.process_group(0);
+    }
+    let mut child = match c.spawn() {
+        Ok(child) => child,
+        Err(e) => {
+            return Err(RunError {
+                not_found: e.kind() == std::io::ErrorKind::NotFound,
+                message: format!("{cmd}: {e}"),
+                ..RunError::default()
+            });
+        }
+    };
+    let pid = child.id();
+    let (mut out, mut err) = (child.stdout.take(), child.stderr.take());
+    let read = async {
+        let (mut o_buf, mut e_buf) = (Vec::new(), Vec::new());
+        let (mut o_done, mut e_done) = (out.is_none(), err.is_none());
+        let mut chunk_o = [0u8; 8192];
+        let mut chunk_e = [0u8; 8192];
+        while !(o_done && e_done) {
+            tokio::select! {
+                r = async { out.as_mut().unwrap().read(&mut chunk_o).await }, if !o_done => match r {
+                    Ok(0) | Err(_) => o_done = true,
+                    Ok(n) => o_buf.extend_from_slice(&chunk_o[..n]),
+                },
+                r = async { err.as_mut().unwrap().read(&mut chunk_e).await }, if !e_done => match r {
+                    Ok(0) | Err(_) => e_done = true,
+                    Ok(n) => e_buf.extend_from_slice(&chunk_e[..n]),
+                },
+            }
+            if o_buf.len() + e_buf.len() > o.max_buffer {
+                return (o_buf, e_buf, true);
+            }
+        }
+        (o_buf, e_buf, false)
+    };
+    let (stdout, stderr, killed, status) = match tokio::time::timeout(o.timeout, read).await {
+        Ok((so, se, too_much)) => {
+            if too_much {
+                signal(pid, o.own_group, libc::SIGTERM);
+            }
+            let status = wait_or_kill(&mut child, pid, o.own_group).await;
+            (so, se, too_much, status)
+        }
+        Err(_) => {
+            signal(pid, o.own_group, libc::SIGTERM);
+            let status = wait_or_kill(&mut child, pid, o.own_group).await;
+            (Vec::new(), Vec::new(), true, status)
+        }
+    };
+    let stdout = String::from_utf8_lossy(&stdout).into_owned();
+    let stderr = String::from_utf8_lossy(&stderr).into_owned();
+    match status {
+        Some(0) if !killed => Ok(stdout),
+        code => Err(RunError {
+            killed,
+            code,
+            message: format!("Command failed: {cmd} {}\n{stderr}", args.join(" ")),
+            stdout,
+            stderr,
+            ..RunError::default()
+        }),
+    }
+}
+
+/// Waits for a child that was asked to end, killing it (or its group) when it has not ended in 5 s.
+async fn wait_or_kill(child: &mut tokio::process::Child, pid: Option<u32>, group: bool) -> Option<i32> {
+    match tokio::time::timeout(Duration::from_secs(5), child.wait()).await {
+        Ok(Ok(s)) => s.code(),
+        _ => {
+            signal(pid, group, libc::SIGKILL);
+            child.wait().await.ok().and_then(|s| s.code())
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn iso_time_is_as_javascript_writes_it() {
+        assert_eq!(iso_time(0), "1970-01-01T00:00:00.000Z");
+        assert_eq!(iso_time(1_764_581_400_123), "2025-12-01T09:30:00.123Z");
+        assert_eq!(iso_time(951_782_400_000), "2000-02-29T00:00:00.000Z");
+    }
+
+    #[test]
+    fn clip_counts_as_javascript() {
+        assert_eq!(clip("abc", 3), "abc");
+        assert_eq!(clip("abcdef", 3), "abc… (+3 chars)");
+        assert_eq!(clip("日本語です", 2), "日本… (+3 chars)");
+        // An emoji is two code units.
+        assert_eq!(clip("😀😀", 3), "😀\u{fffd}… (+1 chars)");
+    }
+
+    #[test]
+    fn input_summary_picks_as_util_ts() {
+        let v: Value = serde_json::json!({"description": "d", "command": "ls -la"});
+        assert_eq!(input_summary(Some(&v), 200), "ls -la");
+        let v: Value = serde_json::json!({"command": 5, "b": 1});
+        assert_eq!(input_summary(Some(&v), 200), r#"{"command":5,"b":1}"#);
+        let v: Value = serde_json::json!({"command": null, "path": "p"});
+        assert_eq!(input_summary(Some(&v), 200), "p");
+        assert_eq!(input_summary(Some(&Value::String("x".into())), 200), "");
+        assert_eq!(input_summary(None, 200), "");
+    }
+
+    #[test]
+    fn paths_as_node() {
+        assert_eq!(relative(Path::new("/a/b"), Path::new("/a/b/c/d")), PathBuf::from("c/d"));
+        assert_eq!(relative(Path::new("/a/b"), Path::new("/a/x")), PathBuf::from("../x"));
+        assert!(is_inside(Path::new("/a/b/c"), Path::new("/a/b")));
+        assert!(is_inside(Path::new("/a/b"), Path::new("/a/b/")));
+        assert!(!is_inside(Path::new("/a/bc"), Path::new("/a/b")));
+        assert!(is_inside(Path::new("/a/b/..c"), Path::new("/a/b")));
+        assert_eq!(resolve(Path::new("/a/./b/../c")), PathBuf::from("/a/c"));
+    }
+
+    #[tokio::test]
+    async fn run_tells_why_it_failed() {
+        let o = Run::default();
+        assert_eq!(run("sh", &["-c", "printf hi"], &o).await.unwrap(), "hi");
+        let e = run("sh", &["-c", "echo no >&2; exit 3"], &o).await.unwrap_err();
+        assert_eq!((e.code, e.stderr.as_str(), e.killed), (Some(3), "no\n", false));
+        assert!(run("gasho-no-such-command", &[], &o).await.unwrap_err().not_found);
+        let quick = Run {
+            timeout: Duration::from_millis(100),
+            ..Run::default()
+        };
+        assert!(run("sleep", &["5"], &quick).await.unwrap_err().killed);
+        let small = Run {
+            max_buffer: 10,
+            ..Run::default()
+        };
+        assert!(
+            run("sh", &["-c", "yes | head -c 100000"], &small)
+                .await
+                .unwrap_err()
+                .killed
+        );
+    }
+}

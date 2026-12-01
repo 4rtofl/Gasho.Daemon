@@ -1,0 +1,309 @@
+// What this working server has, for the Gasho server's screens: its memory (memory.ts), Claude Code and Codex
+// (claude-status.ts, codex.ts), whether it can start terminals, and the models as Claude Code's /model picker named
+// them last (models.json, written by the sessions Gasho types into).
+use std::path::Path;
+use std::time::Duration;
+
+use gasho_protocol::{AgentInfo, AgentStatus, Int, MachineMemory, ModelOption};
+use serde::Deserialize;
+
+use crate::util::{Run, RunError, run};
+
+/// /proc/meminfo: used is MemTotal - MemAvailable. None without them (a kernel older than 3.14 has no MemAvailable).
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub fn memory_of_meminfo(text: &str) -> Option<MachineMemory> {
+    let kb = |name: &str| {
+        text.lines().find_map(|l| {
+            let v = l.strip_prefix(name)?.strip_prefix(':')?.strip_suffix(" kB")?;
+            let digits = v.trim_start();
+            (v.len() > digits.len() && !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()))
+                .then(|| digits.parse::<i64>().ok().map(|n| n * 1024))
+                .flatten()
+        })
+    };
+    let total = kb("MemTotal").filter(|t| *t != 0)?;
+    let available = kb("MemAvailable")?;
+    Some(MachineMemory {
+        total: Int(total),
+        used: Int((total - available).max(0)),
+    })
+}
+
+/// The output of macOS's vm_stat: used is what Activity Monitor calls Memory Used (the apps' memory that cannot be
+/// purged, wired memory and what the compressor holds).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn memory_of_vm_stat(text: &str, total: i64) -> Option<MachineMemory> {
+    let page_size = text
+        .split("page size of ")
+        .nth(1)?
+        .split(" bytes")
+        .next()?
+        .parse::<i64>()
+        .ok()?;
+    let pages = |name: &str| {
+        text.lines().find_map(|l| {
+            let v = l.strip_prefix(name)?.strip_prefix(':')?;
+            let digits = v.trim_start();
+            let digits = digits.strip_suffix('.').unwrap_or(digits);
+            (v.len() > v.trim_start().len() && !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()))
+                .then(|| digits.parse::<i64>().ok())
+                .flatten()
+        })
+    };
+    let used = (pages("Anonymous pages")? - pages("Pages purgeable")?
+        + pages("Pages wired down")?
+        + pages("Pages occupied by compressor")?)
+        * page_size;
+    if total <= 0 {
+        return None;
+    }
+    Some(MachineMemory {
+        total: Int(total),
+        used: Int(used.clamp(0, total)),
+    })
+}
+
+#[cfg(target_os = "macos")]
+fn total_memory() -> i64 {
+    let mut size: u64 = 0;
+    let mut len = std::mem::size_of::<u64>();
+    // SAFETY: sysctlbyname writes at most `len` bytes into `size`.
+    let ok = unsafe {
+        libc::sysctlbyname(
+            c"hw.memsize".as_ptr(),
+            (&mut size as *mut u64).cast(),
+            &mut len,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if ok == 0 { size as i64 } else { 0 }
+}
+
+/// This machine's memory now; none when it cannot be told.
+pub async fn read_memory() -> Option<MachineMemory> {
+    #[cfg(target_os = "linux")]
+    {
+        memory_of_meminfo(&tokio::fs::read_to_string("/proc/meminfo").await.ok()?)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let o = Run {
+            timeout: Duration::from_secs(5),
+            own_group: true,
+            ..Run::default()
+        };
+        let out = run("/usr/bin/vm_stat", &[], &o).await.ok()?;
+        memory_of_vm_stat(&out, total_memory())
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    {
+        None
+    }
+}
+
+/// Runs an agent's command as exec.ts does, in a group of its own, for at most 10 s.
+async fn agent_command(bin: &str, args: &[&str]) -> Result<String, RunError> {
+    let env = [
+        ("GH_PROMPT_DISABLED", "1"),
+        ("GIT_TERMINAL_PROMPT", "0"),
+        ("NO_COLOR", "1"),
+    ];
+    let o = Run {
+        timeout: Duration::from_secs(10),
+        max_buffer: 8 * 1024 * 1024,
+        env: &env,
+        own_group: true,
+        ..Run::default()
+    };
+    run(bin, args, &o).await
+}
+
+/// The version on a line such as "2.1.327 (Claude Code)": `^(\d+\.\d+\.\d+\S*)\s+\(Claude Code\)\s*$`.
+pub fn claude_version_of(output: &str) -> Option<String> {
+    output.lines().find_map(|l| {
+        let v = l.trim_end().strip_suffix("(Claude Code)")?;
+        let version = v.trim_end();
+        (version.len() < v.len() && is_version(version)).then(|| version.to_string())
+    })
+}
+
+/// `\d+\.\d+\.\d+\S*`, whole.
+fn is_version(s: &str) -> bool {
+    let mut parts = s.splitn(3, '.');
+    let digits = |p: Option<&str>| p.is_some_and(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()));
+    let (a, b, c) = (parts.next(), parts.next(), parts.next());
+    let Some(c) = c else { return false };
+    let lead = c.bytes().take_while(u8::is_ascii_digit).count();
+    digits(a) && digits(b) && lead > 0 && !c.chars().any(char::is_whitespace)
+}
+
+/// Claude Code on this machine.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ClaudeInfo {
+    pub status: AgentStatus,
+    pub subscription_type: Option<String>,
+    pub version: Option<String>,
+}
+
+/// What `claude auth status --json` says; it exits with 1 when not logged in, and says so all the same.
+pub fn claude_auth_of(stdout: Option<&str>) -> (AgentStatus, Option<String>) {
+    let Some(v) = stdout.and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok()) else {
+        return (AgentStatus::Unknown, None);
+    };
+    match v.get("loggedIn") {
+        Some(serde_json::Value::Bool(true)) => (
+            AgentStatus::Available,
+            v.get("subscriptionType").and_then(|s| s.as_str()).map(str::to_string),
+        ),
+        Some(serde_json::Value::Bool(false)) => (AgentStatus::LoginRequired, None),
+        _ => (AgentStatus::Unknown, None),
+    }
+}
+
+/// Claude Code here. Gasho needs it, so one that cannot be run is told as a state not known.
+pub async fn detect_claude(bin: &str) -> ClaudeInfo {
+    let version = match agent_command(bin, &["--version"]).await {
+        Ok(out) => claude_version_of(&out),
+        Err(_) => {
+            return ClaudeInfo {
+                status: AgentStatus::Unknown,
+                subscription_type: None,
+                version: None,
+            };
+        }
+    };
+    let (status, subscription_type) = match agent_command(bin, &["auth", "status", "--json"]).await {
+        Ok(out) => claude_auth_of(Some(&out)),
+        Err(e) => claude_auth_of(Some(&e.stdout)),
+    };
+    ClaudeInfo {
+        status,
+        subscription_type,
+        version,
+    }
+}
+
+/// The version on a line such as "codex-cli 0.170.0": `^codex-cli\s+(\d+\.\d+\.\d+\S*)\s*$`.
+pub fn codex_version_of(output: &str) -> Option<String> {
+    output.lines().find_map(|l| {
+        let v = l.strip_prefix("codex-cli")?;
+        let version = v.trim();
+        (v.len() > v.trim_start().len() && is_version(version)).then(|| version.to_string())
+    })
+}
+
+/// Codex here; none when it is not installed. Its login is told by `codex login status`, which says "Not logged in"
+/// on stderr and exits with 1.
+pub async fn detect_codex(bin: &str) -> Option<AgentInfo> {
+    let version = match agent_command(bin, &["--version"]).await {
+        Ok(out) => codex_version_of(&out),
+        Err(e) if e.not_found => return None,
+        Err(_) => {
+            return Some(AgentInfo {
+                status: AgentStatus::Unknown,
+                version: None,
+                can_launch: None,
+                operations: None,
+            });
+        }
+    };
+    let status = match agent_command(bin, &["login", "status"]).await {
+        Ok(_) => AgentStatus::Available,
+        Err(e)
+            if e.stderr
+                .lines()
+                .any(|l| l.strip_prefix("Not logged in").is_some_and(|r| r.trim().is_empty())) =>
+        {
+            AgentStatus::LoginRequired
+        }
+        Err(_) => AgentStatus::Unknown,
+    };
+    Some(AgentInfo {
+        status,
+        version,
+        can_launch: None,
+        operations: None,
+    })
+}
+
+/// Whether this machine can open a pseudo-terminal, which the sessions Gasho starts run in.
+pub fn terminal_works() -> bool {
+    let (mut master, mut slave) = (0, 0);
+    // SAFETY: openpty writes the two descriptors, which are closed right after.
+    let ok = unsafe {
+        libc::openpty(
+            &mut master,
+            &mut slave,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        )
+    };
+    if ok != 0 {
+        return false;
+    }
+    // SAFETY: the descriptors openpty gave.
+    unsafe {
+        libc::close(master);
+        libc::close(slave);
+    }
+    true
+}
+
+/// models.json in the state folder: the models as Claude Code's /model picker names them, and when they were read.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct Models {
+    pub at: Int,
+    pub options: Vec<ModelOption>,
+}
+
+pub async fn read_models(state_dir: &Path) -> Option<Models> {
+    let text = tokio::fs::read_to_string(state_dir.join("models.json")).await.ok()?;
+    serde_json::from_str(&text).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn meminfo() {
+        let m = memory_of_meminfo("MemTotal:       16000 kB\nMemFree: 1 kB\nMemAvailable:    6000 kB\n").unwrap();
+        assert_eq!((m.total, m.used), (Int(16_384_000), Int(10_240_000)));
+        assert!(memory_of_meminfo("MemTotal: 16000 kB\n").is_none());
+    }
+
+    #[test]
+    fn vm_stat() {
+        let text = "Mach Virtual Memory Statistics: (page size of 16384 bytes)\nPages free:                               10.\nAnonymous pages:                        100.\nPages purgeable:                         10.\nPages wired down:                        20.\nPages occupied by compressor:             5.\n";
+        let m = memory_of_vm_stat(text, 10_000_000).unwrap();
+        assert_eq!(m.used, Int(115 * 16384));
+        assert!(memory_of_vm_stat("page size of 16384 bytes\n", 1).is_none());
+    }
+
+    #[test]
+    fn versions() {
+        assert_eq!(claude_version_of("2.1.327 (Claude Code)\n").as_deref(), Some("2.1.327"));
+        assert_eq!(
+            claude_version_of("2.1.327-beta.1  (Claude Code) \n").as_deref(),
+            Some("2.1.327-beta.1")
+        );
+        assert_eq!(claude_version_of("Claude Code 2.1"), None);
+        assert_eq!(codex_version_of("codex-cli 0.170.0\n").as_deref(), Some("0.170.0"));
+        assert_eq!(codex_version_of("codex-cli0.170.0"), None);
+    }
+
+    #[test]
+    fn auth() {
+        assert_eq!(
+            claude_auth_of(Some(r#"{"loggedIn":true,"subscriptionType":"max"}"#)),
+            (AgentStatus::Available, Some("max".into()))
+        );
+        assert_eq!(
+            claude_auth_of(Some(r#"{"loggedIn":false}"#)),
+            (AgentStatus::LoginRequired, None)
+        );
+        assert_eq!(claude_auth_of(Some("oops")), (AgentStatus::Unknown, None));
+    }
+}
