@@ -86,6 +86,11 @@ pub trait SessionTerminal: Send + Sync {
     fn zellij_sessions(&self) -> BoxFuture<'_, HashSet<String>>;
     /// The terminal `name` is a zellij session of gasho-daemon 0.10 or before.
     fn use_zellij(&self, name: &str);
+    /// `command` as it runs in a systemd user scope of its own named `name`, where the terminals get one (Codex's
+    /// app-server, which must not stop with gasho-daemon's service); as it is elsewhere.
+    fn in_own_scope<'a>(&'a self, _name: &'a str, command: Vec<String>) -> BoxFuture<'a, Vec<String>> {
+        Box::pin(async move { command })
+    }
 }
 
 /// Where the terminals keep their sockets, settings and logs: beside the daemon's registration.
@@ -367,6 +372,19 @@ impl Terminals {
         let _ = request(&self.socket_of(name), &json!({ "op": "kill" }), Duration::from_secs(5)).await;
     }
 
+    /// `command` in a systemd user scope of its own (`<name>.scope`) where the terminals get one (inOwnScope of
+    /// terminal.ts).
+    pub async fn in_own_scope(&self, name: &str, command: Vec<String>) -> Vec<String> {
+        match self.scope_flags().await {
+            Some(extra) => ["systemd-run".to_string()]
+                .into_iter()
+                .chain(scope_args(name, extra))
+                .chain(command)
+                .collect(),
+            None => command,
+        }
+    }
+
     /// How systemd-run starts a user scope here that runs its command as it is given, "$" included (see
     /// NO_EXPANSION): each way is tried on a command that prints "$$", with --expand-environment=no first, then
     /// without it (systemd older than 254). None when neither prints it unchanged, or when there is no user manager
@@ -578,6 +596,10 @@ impl SessionTerminal for SessionTerminals {
 
     fn use_zellij(&self, name: &str) {
         self.in_zellij.lock().unwrap().insert(name.to_string());
+    }
+
+    fn in_own_scope<'a>(&'a self, name: &'a str, command: Vec<String>) -> BoxFuture<'a, Vec<String>> {
+        Box::pin(self.built_in.in_own_scope(name, command))
     }
 }
 

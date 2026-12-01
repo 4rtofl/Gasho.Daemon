@@ -64,7 +64,8 @@ impl Fixture {
             hook_secret: None,
             claude_dir: self.claude_dir.clone(),
             claude_bin: self.claude.clone(),
-            codex_bin: "codex".into(),
+            // No Codex here (daemon/codex/tests.rs starts sessions of Codex).
+            codex_bin: self.dir.join("no-codex").to_string_lossy().into_owned(),
             poll_interval_ms: 60_000,
             state_dir: self.dir.clone(),
             plugin_data_dir: self.dir.join("plugin-data"),
@@ -598,7 +599,7 @@ fn with_a_model_and_an_effort_level_claude_code_starts_with_model_before_effort(
 }
 
 #[test]
-fn codex_is_not_started_here_and_never_with_claude_in_chrome() {
+fn codex_is_never_started_with_claude_in_chrome_nor_where_it_is_not_installed() {
     rt().block_on(async {
         let f = fixture();
         let fake = Arc::new(FakeStart::new(&f));
@@ -628,7 +629,10 @@ fn codex_is_not_started_here_and_never_with_claude_in_chrome() {
                 None,
             )
             .await;
-        assert_eq!(r.error.as_deref(), Some(NOT_YET));
+        assert_eq!(
+            r.error.as_deref(),
+            Some("この working server には Codex が入っていません。")
+        );
         assert!(fake.started.lock().unwrap().is_empty());
         let r = d
             .launch("/nonexistent/folder", Some("x"), true, None, false, None, None, None)

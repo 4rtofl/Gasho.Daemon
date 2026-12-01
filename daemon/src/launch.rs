@@ -3,7 +3,8 @@
 // only while it is idle and nothing else has the keys), renaming it with /rename, ending and removing sessions,
 // removing a worktree with the sessions in it, and the local control socket that `gasho-daemon session` and
 // `gasho-daemon worktree` use. Typing while Claude works and the switches typed with an input (#15) go through
-// daemon/busy.rs. Hibernation, forks and conversations opened again are asleep.rs's (#5); Codex (#6) comes later.
+// daemon/busy.rs, and Codex's sessions go to daemon/codex.rs (#6). Hibernation, forks and conversations opened again
+// are asleep.rs's (#5).
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -23,8 +24,8 @@ use crate::claude_tmp::{
     CLAUDE_TMP_MAX_AGE, is_session_id, prepare_claude_tmp, remove_session_tmp, sweep_claude_tmp, uid,
 };
 use crate::control::{Handler, control_socket_of, failure, start_control_server};
+use crate::daemon::Daemon;
 use crate::daemon::busy::SwitchError;
-use crate::daemon::{Daemon, NOT_YET};
 use crate::git::worktree_of;
 use crate::log;
 use crate::managed::{
@@ -568,7 +569,11 @@ impl Daemon {
         launched_by: Option<&str>,
     ) -> CommandResult {
         if agent == Some(AgentKind::Codex) {
-            return error(if chrome { CODEX_NO_CHROME } else { NOT_YET });
+            return if chrome {
+                error(CODEX_NO_CHROME)
+            } else {
+                self.launch_codex(cwd, name).await
+            };
         }
         if !self.state.lock().unwrap().can_launch {
             return error(NO_TERMINAL);
@@ -997,6 +1002,9 @@ impl Daemon {
         switches: Switches,
         files: Vec<InputFile>,
     ) -> CommandResult {
+        if self.codex.has(session_id) {
+            return self.input_to_codex(session_id, text, &switches, files.len()).await;
+        }
         // By the session's id from here on: `session_id` can be one the session had before /clear, and /clear can give
         // it a new id while the files are written.
         let Some((id, terminal, hibernated)) = self
@@ -1638,6 +1646,9 @@ impl Daemon {
     /// Remote Control session (the name in the official apps). /rename is typed like an input, so only while the
     /// session is idle: it waits while the session works. A /rename still waiting is replaced, not sent too.
     pub async fn rename(self: &Arc<Self>, session_id: &str, name: &str, request_id: &str) -> CommandResult {
+        if self.codex.has(session_id) {
+            return self.rename_codex(session_id, name).await;
+        }
         let Some((id, terminal, hibernated)) = self
             .managed()
             .find(session_id)
@@ -1827,6 +1838,10 @@ impl Daemon {
     /// which ends whatever still runs in it. Only a process that `claude agents` lists with this session's id is
     /// signalled, so a PID used again by another process is never hit.
     pub async fn remove(self: &Arc<Self>, session_id: &str) -> CommandResult {
+        if self.codex.has(session_id) {
+            log!("removing Codex's session {session_id}; its conversation stays with Codex");
+            return self.codex.remove(session_id).await;
+        }
         if !self.managed().has(session_id) {
             return error("このセッションは削除できません。削除できるのは、Gasho が起動したセッションだけです。");
         }
@@ -2212,6 +2227,15 @@ impl Daemon {
             .all()
             .filter(|s| is_inside(Path::new(&s.cwd), top))
             .map(|s| s.session_id.clone())
+            .collect::<Vec<_>>()
+            .into_iter()
+            .chain(
+                self.codex
+                    .sessions()
+                    .into_iter()
+                    .filter(|s| is_inside(Path::new(&s.cwd), top))
+                    .map(|s| s.session_id),
+            )
             .collect();
         let outside: Vec<String> = {
             let st = self.state.lock().unwrap();
@@ -2426,6 +2450,11 @@ impl Daemon {
                 names.insert(i.session_id.clone(), n.clone());
             }
         }
+        for s in self.codex.sessions() {
+            if let Some(n) = s.name.filter(|n| !n.is_empty()) {
+                names.insert(s.session_id, n);
+            }
+        }
         let r = self.remove_worktree(&w.path, None, force, &[]).await;
         let ended_sessions: Vec<Value> = r
             .ended
@@ -2519,6 +2548,30 @@ impl Daemon {
                 }
                 Value::Object(o)
             })
+            .chain(self.codex.sessions().into_iter().map(|s| {
+                let mut o = Map::new();
+                let name = s.name.clone().unwrap_or_else(|| {
+                    Path::new(&s.cwd)
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_default()
+                });
+                o.insert("sessionId".into(), json!(s.session_id));
+                o.insert("name".into(), json!(name));
+                o.insert("cwd".into(), json!(s.cwd));
+                o.insert("agent".into(), json!("codex"));
+                o.insert(
+                    "status".into(),
+                    serde_json::to_value(s.status).unwrap_or(json!("unknown")),
+                );
+                if let Some(p) = s.pending_inputs {
+                    o.insert("pendingInputs".into(), json!(p.0));
+                }
+                if !Path::new(&s.cwd).exists() {
+                    o.insert("cwdMissing".into(), json!(true));
+                }
+                Value::Object(o)
+            }))
             .collect()
     }
 }

@@ -7,6 +7,10 @@
 mod asleep;
 mod attach;
 mod claude_tmp;
+mod codex;
+mod codex_map;
+mod codex_rpc;
+mod codex_sessions;
 mod config;
 mod control;
 mod daemon;
