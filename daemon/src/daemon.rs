@@ -1,8 +1,11 @@
-// The daemon (daemon.ts, the parts of 4rtofl/Gasho.Daemon#2): registers with the Gasho server, sends the sessions of
-// this working server with what it has (capabilities, memory, registered repositories), and passes on Claude Code's
-// hooks and status line reports, and runs the plugins' daemon parts (#7, plugins.rs). What the later parts do
-// (conversations, starting and typing into sessions, permissions, Codex's sessions, updates) is answered as not done
-// yet.
+// The daemon (daemon.ts, the parts of 4rtofl/Gasho.Daemon#2 and #3): registers with the Gasho server, sends the
+// sessions of this working server with what it has (capabilities, memory, registered repositories), and passes on
+// Claude Code's hooks and status line reports. The sessions' conversations, tokens, files and git (#3) are in
+// conversation.rs and reads.rs; the sessions Gasho starts are launch.rs's (#4). What the later parts do
+// (permissions, Codex's sessions, updates) is answered as not done yet. The plugins' daemon parts run in plugins.rs (#7).
+mod conversation;
+mod reads;
+
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -16,7 +19,7 @@ use gasho_protocol::{
 };
 use indexmap::IndexMap;
 use serde_json::Value;
-use tokio::sync::{Notify, mpsc};
+use tokio::sync::{Notify, mpsc, oneshot};
 
 use crate::config::DaemonConfig;
 use crate::git::{github_repo_of, nested_repos, worktree_of};
@@ -24,6 +27,7 @@ use crate::github::GitHubProxy;
 use crate::hook_relay::HookRelay;
 use crate::hooks::{Received, start_hook_server, summarize_hook};
 use crate::hub_client::{self, Hub, HubEvent};
+use crate::launch::Launched;
 use crate::log;
 use crate::machine::{self, ClaudeInfo, Models};
 use crate::plugins::{PluginOptions, PluginRunner};
@@ -31,6 +35,7 @@ use crate::repos::{RegisteredRepos, folders_repos, launchable_folders};
 use crate::sessions::{AgentRow, RegistryInfo, list_agents, rc_mode_of, read_registry, session_status, waiting_for_of};
 use crate::statusline::status_line_of;
 use crate::util::{home_dir, is_inside, now_ms};
+use conversation::{Reading, claude_state};
 
 /// The version of the TypeScript gasho-daemon this one does what it does of (4rtofl/Gasho 91a86d8), which the Gasho
 /// server is told.
@@ -66,15 +71,15 @@ const CLAUDE_OPERATIONS: [AgentOperation; 8] = [
 ];
 
 /// The answer to what this version cannot do yet.
-const NOT_YET: &str = "Rust 版の gasho-daemon では、まだできません。";
+pub const NOT_YET: &str = "Rust 版の gasho-daemon では、まだできません。";
 const NO_UPDATE: &str = "Rust 版の gasho-daemon は、まだ Gasho から更新できません。";
 
 /// A cached answer about a folder, and when it was found.
 type Cache<T> = HashMap<String, (Instant, T)>;
 
 #[derive(Default)]
-struct State {
-    tracked: IndexMap<String, SessionInfo>,
+pub struct State {
+    pub tracked: IndexMap<String, SessionInfo>,
     last_sent: String,
     /// Whether a refresh has ended since the start. Until then no sessions are sent: the list would be empty, and the
     /// Gasho server would drop the sessions it kept from before the restart.
@@ -82,7 +87,7 @@ struct State {
     github: Cache<Option<GitHubRepo>>,
     repos: Cache<Option<Vec<SessionRepo>>>,
     worktrees: Cache<Option<SessionWorktree>>,
-    can_launch: bool,
+    pub can_launch: bool,
     claude: Option<ClaudeInfo>,
     codex: Option<AgentInfo>,
     folders: Vec<String>,
@@ -93,12 +98,16 @@ struct State {
     emit_pending: bool,
     refresh_pending: bool,
     statuses_pending: bool,
+    /// The callers waiting for the refresh that runs next (see refresh_wait).
+    refresh_waiters: Vec<oneshot::Sender<()>>,
 }
 
 pub struct Daemon {
-    cfg: DaemonConfig,
-    hub: Hub,
-    state: Mutex<State>,
+    pub cfg: DaemonConfig,
+    pub hub: Hub,
+    pub state: Mutex<State>,
+    /// The sessions Gasho starts (launch.rs).
+    pub launched: Launched,
     registered: tokio::sync::Mutex<RegisteredRepos>,
     refresh_now: Notify,
     /// Count the reads that may overtake each other: a read that a later one overtook is not sent.
@@ -110,6 +119,8 @@ pub struct Daemon {
     plugins: Arc<PluginRunner>,
     /// Passes the hooks on to the Gasho server, a Stop with what the plugins say of it.
     hook_relay: Arc<HookRelay>,
+    /// The conversations, the tokens and the plan's usage (#3).
+    reading: Reading,
 }
 
 /// A value of a field that `tracked` keeps as found in the folder (see `Daemon::cached`).
@@ -126,6 +137,16 @@ fn apply_status(info: &mut SessionInfo, row: Option<&AgentRow>, reg: Option<&Reg
     info.status = session_status(row, reg);
     info.waiting_for = waiting_for_of(row, reg);
     info.status != before
+}
+
+/// A session as `refresh` first tracks it, for the tests of other modules.
+#[cfg(test)]
+pub(crate) fn new_session_for_tests(session_id: &str, cwd: &str) -> SessionInfo {
+    new_session(&AgentRow {
+        session_id: Some(session_id.into()),
+        cwd: Some(cwd.into()),
+        ..AgentRow::default()
+    })
 }
 
 fn new_session(row: &AgentRow) -> SessionInfo {
@@ -188,8 +209,35 @@ fn failed(error: &str) -> CommandResult {
 }
 
 impl Daemon {
+    /// A daemon with what it keeps of the sessions Gasho starts (`launched`), and the connection to the Gasho server.
+    pub fn new(cfg: DaemonConfig, launched: Launched, hub: Hub) -> Arc<Daemon> {
+        let registered = RegisteredRepos::new(cfg.state_dir.join("repos.json"));
+        let reading = Reading::new(&cfg);
+        reading.token_days.lock().unwrap().load();
+        // The plugins reach the daemon (its sessions and folders) once it is made.
+        let me = Arc::new(std::sync::OnceLock::new());
+        let (plugins, hook_relay) = plugin_parts(&cfg, &hub, &me);
+        let d = Arc::new(Daemon {
+            plugins,
+            hook_relay,
+            hub,
+            cfg,
+            state: Mutex::new(State::default()),
+            launched,
+            reading,
+            registered: tokio::sync::Mutex::new(registered),
+            refresh_now: Notify::new(),
+            claude_read: AtomicU64::new(0),
+            codex_read: AtomicU64::new(0),
+            folder_repos_read: AtomicU64::new(0),
+            repos_read: AtomicU64::new(0),
+        });
+        let _ = me.set(Arc::downgrade(&d));
+        d
+    }
+
     /// Runs the daemon until it is stopped: returns the exit code once the Gasho server has rejected the registration.
-    pub async fn run(cfg: DaemonConfig) -> i32 {
+    pub async fn run(cfg: DaemonConfig, launched: Launched) -> i32 {
         log!("machine {}, Gasho server {}", cfg.machine_id, cfg.hub_url);
         if cfg.hook_secret.is_none() {
             log!("GASHO_HOOK_SECRET is not set; hook requests are accepted without a secret");
@@ -200,7 +248,6 @@ impl Daemon {
             token: cfg.token.clone(),
             daemon_version: DAEMON_VERSION.to_string(),
         };
-        let registered = RegisteredRepos::new(cfg.state_dir.join("repos.json"));
         let can_launch = machine::terminal_works();
         if !can_launch {
             log!("no pseudo-terminal on this machine; sessions cannot be started from Gasho");
@@ -209,27 +256,20 @@ impl Daemon {
         // It connects below, once the folders and the repositories have been read (as daemon.ts does).
         let (hub, connector) = hub_client::new();
         let url = cfg.hub_url.clone();
-        // The plugins reach the daemon (its sessions and folders) once it is made.
-        let me = Arc::new(std::sync::OnceLock::new());
-        let (plugins, hook_relay) = plugin_parts(&cfg, &hub, &me);
-        let d = Arc::new(Daemon {
-            plugins,
-            hook_relay,
-            hub,
-            cfg,
-            state: Mutex::new(State {
-                can_launch,
-                models,
-                ..State::default()
-            }),
-            registered: tokio::sync::Mutex::new(registered),
-            refresh_now: Notify::new(),
-            claude_read: AtomicU64::new(0),
-            codex_read: AtomicU64::new(0),
-            folder_repos_read: AtomicU64::new(0),
-            repos_read: AtomicU64::new(0),
+        let d = Daemon::new(cfg, launched, hub);
+        {
+            let mut s = d.state.lock().unwrap();
+            s.can_launch = can_launch;
+            s.models = models;
+        }
+        d.load_managed().await;
+        d.prune_attachments();
+        // The first clean-up follows the first refresh that succeeds.
+        every(&d, crate::claude_tmp::CLAUDE_TMP_SWEEP, |d| async move {
+            if d.launched.sessions_read.load(Ordering::SeqCst) {
+                d.sweep_claude_tmp().await;
+            }
         });
-        let _ = me.set(Arc::downgrade(&d));
 
         d.refresh_folders().await;
         every(&d, FOLDERS_REFRESH, |d| async move { d.refresh_folders().await });
@@ -257,68 +297,72 @@ impl Daemon {
             log!("cannot listen on 127.0.0.1:{}: {e}", d.cfg.hook_port);
             return 1;
         }
-        // One refresh at a time; one asked for meanwhile runs after it (refreshAgain in daemon.ts).
-        spawn(&d, |d| async move {
-            loop {
-                d.refresh_now.notified().await;
-                d.refresh().await;
-            }
-        });
+        d.start_control().await;
+        d.start_refreshing();
         every(&d, Duration::from_millis(d.cfg.poll_interval_ms), |d| async move {
             d.refresh_now.notify_one()
         });
+        every(&d, Duration::from_secs(1), |d| async move { d.poll_tails().await });
         let _watcher = d.watch_sessions();
         d.refresh_now.notify_one();
 
-        // Stopped by the service manager, kill or Ctrl+C.
-        let mut term = match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
-            Ok(t) => t,
-            Err(e) => {
-                log!("cannot watch for SIGTERM: {e}");
-                return 1;
-            }
+        // Stopped by the service manager, kill or Ctrl+C: it ends as it would on its own (exit in daemon.ts).
+        let Ok(mut term) = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) else {
+            return 1;
         };
         let code = loop {
-            tokio::select! {
-                e = events.recv() => match e {
-                    Some(HubEvent::Ready) => d.on_ready(),
-                    Some(HubEvent::Message(m)) => d.on_hub_message(*m),
-                    Some(HubEvent::Rejected(reason)) => {
-                        log!(
-                            "the Gasho server rejected this machine ({reason}). Its registration was revoked or is unknown;"
-                        );
-                        log!("register again: gasho-daemon register --server <url> --code <code>");
-                        break 1;
-                    }
-                    None => break 0,
-                },
+            let e = tokio::select! {
+                e = events.recv() => e,
                 _ = term.recv() => break 0,
                 _ = tokio::signal::ctrl_c() => break 0,
+            };
+            match e {
+                Some(HubEvent::Ready) => d.on_ready(),
+                Some(HubEvent::Message(m)) => d.on_hub_message(*m),
+                Some(HubEvent::Rejected(reason)) => {
+                    log!(
+                        "the Gasho server rejected this machine ({reason}). Its registration was revoked or is unknown;"
+                    );
+                    log!("register again: gasho-daemon register --server <url> --code <code>");
+                    break 1;
+                }
+                None => break 0,
             }
         };
         d.exit().await;
         code
     }
 
-    /// Before gasho-daemon ends: the plugins' daemon parts stop (each runs its `stop`, killed after a few seconds:
-    /// PluginRunner::stop_all), so that what they started, as a command run from a panel, does not stay behind.
+    /// Before gasho-daemon ends (exit in daemon.ts): the plan's usage is no longer read, the plugins' daemon parts stop
+    /// (each runs its `stop`, killed after a few seconds: PluginRunner::stop_all), so that what they started, as a
+    /// command run from a panel, does not stay behind, and the tokens per day are saved.
     pub async fn exit(&self) {
+        self.reading.plan_usage.stop();
         self.plugins.stop_all().await;
+        self.reading.token_days.lock().unwrap().save_now();
     }
 
     /// The session a plugin's call names, as this daemon tracks it: its folder, and the repositories found inside it.
-    /// A plugin never gets a folder the browser named, only these. Not `managed`: this version does not start sessions
-    /// yet (#4), so none is Gasho's.
-    async fn plugin_session(&self, session_id: &str) -> Option<SessionWire> {
+    /// A plugin never gets a folder the browser named, only these. `managed`: Gasho started it (managed.json), and
+    /// keeps the name it was given.
+    pub(crate) async fn plugin_session(&self, session_id: &str) -> Option<SessionWire> {
         let info = self.state.lock().unwrap().tracked.get(session_id).cloned()?;
+        let managed = self
+            .launched
+            .managed
+            .lock()
+            .unwrap()
+            .get(session_id)
+            .map(|m| m.name.clone());
         let (_, repos, _) = self.folder_details(&info.cwd).await;
         Some(SessionWire {
             agent: Some(gasho_protocol::AgentKind::Claude),
             cwd: info.cwd,
             git_branch: info.git_branch,
             github: info.github,
-            managed: false,
-            name: info.name,
+            managed: managed.is_some(),
+            // As daemon.ts: the name Gasho gave it, else the list's; an empty one is none.
+            name: managed.or(info.name).filter(|n| !n.is_empty()),
             repos: repos
                 .unwrap_or_default()
                 .into_iter()
@@ -358,6 +402,7 @@ impl Daemon {
     }
 
     fn on_ready(self: &Arc<Self>) {
+        self.launch_on_ready();
         {
             let mut s = self.state.lock().unwrap();
             s.last_sent.clear();
@@ -366,6 +411,7 @@ impl Daemon {
         self.emit_sessions();
         self.emit_capabilities();
         self.emit_repos();
+        self.emit_all_token_days();
         // Hook events kept while disconnected go after the sessions they are of.
         self.hub.flush_queued();
         spawn(self, |d| async move { d.emit_memory().await });
@@ -442,7 +488,31 @@ impl Daemon {
         });
     }
 
-    fn schedule_refresh(self: &Arc<Self>, delay: Duration) {
+    /// Refreshes one at a time; one asked for meanwhile runs after it (refreshAgain in daemon.ts).
+    pub fn start_refreshing(self: &Arc<Self>) {
+        spawn(self, |d| async move {
+            loop {
+                d.refresh_now.notified().await;
+                let waiters = std::mem::take(&mut d.state.lock().unwrap().refresh_waiters);
+                d.refresh().await;
+                for w in waiters {
+                    let _ = w.send(());
+                }
+            }
+        });
+    }
+
+    /// Reads the sessions again, and returns once they are sent. Called while a refresh runs, it waits for the next one
+    /// to end: the one running may have read `claude agents` before what the caller changed, and a session just
+    /// started would then reach the browser after the answer that opens its page (which would say it is gone).
+    pub async fn refresh_wait(self: &Arc<Self>) {
+        let (tx, rx) = oneshot::channel();
+        self.state.lock().unwrap().refresh_waiters.push(tx);
+        self.refresh_now.notify_one();
+        let _ = rx.await;
+    }
+
+    pub fn schedule_refresh(self: &Arc<Self>, delay: Duration) {
         if std::mem::replace(&mut self.state.lock().unwrap().refresh_pending, true) {
             return;
         }
@@ -491,6 +561,7 @@ impl Daemon {
             }
         }
         if changed {
+            self.count_due_tokens().await;
             self.emit_sessions();
         }
     }
@@ -499,8 +570,9 @@ impl Daemon {
     async fn refresh(self: &Arc<Self>) {
         match list_agents(&self.cfg.claude_bin).await {
             Ok(rows) => {
+                self.follow_new_ids(&rows).await;
                 let mut seen = Vec::new();
-                for row in rows {
+                for row in rows.clone() {
                     let (Some(id), Some(cwd)) = (row.session_id.clone(), row.cwd.clone()) else {
                         continue;
                     };
@@ -518,9 +590,18 @@ impl Daemon {
                     self.update(&id, &row).await;
                 }
                 self.state.lock().unwrap().tracked.retain(|id, _| seen.contains(id));
+                self.launched.following_new_ids.store(false, Ordering::SeqCst);
+                self.after_refresh(&rows, &seen.iter().cloned().collect()).await;
+                self.forget_conversations().await;
+                self.read_managed_screens().await;
+                self.count_tokens().await;
                 self.emit_sessions();
+                self.refreshed();
             }
             Err(e) => log!("refresh failed {e}"),
+        }
+        if self.launched.following_new_ids.swap(false, Ordering::SeqCst) {
+            self.emit_sessions();
         }
         // Also after a failed one: the sessions from before the restart would otherwise show on as if they still ran.
         let first = !std::mem::replace(&mut self.state.lock().unwrap().refreshed, true);
@@ -543,18 +624,22 @@ impl Daemon {
             .map(|i| i.cwd.clone())
             .unwrap_or_default();
         let (github, repos, worktree) = self.folder_details(&cwd).await;
-        let mut s = self.state.lock().unwrap();
-        let Some(info) = s.tracked.get_mut(id) else { return };
-        info.pid = row.pid;
-        info.kind = row.kind.clone();
-        info.name = row.name.clone();
-        info.started_at = row.started_at;
-        apply_status(info, Some(row), reg.as_ref());
-        info.rc_mode = rc_mode_of(reg.as_ref());
-        info.bridge_session_id = reg.and_then(|r| r.bridge_session_id);
-        info.github = github;
-        info.repos = repos;
-        info.worktree = worktree;
+        let claude = claude_state(row, reg.as_ref());
+        {
+            let mut s = self.state.lock().unwrap();
+            let Some(info) = s.tracked.get_mut(id) else { return };
+            info.pid = row.pid;
+            info.kind = row.kind.clone();
+            info.name = row.name.clone();
+            info.started_at = row.started_at;
+            apply_status(info, Some(row), reg.as_ref());
+            info.rc_mode = rc_mode_of(reg.as_ref());
+            info.bridge_session_id = reg.and_then(|r| r.bridge_session_id);
+            info.github = github;
+            info.repos = repos;
+            info.worktree = worktree;
+        }
+        self.follow(id, claude).await;
     }
 
     /// The GitHub repository, the repositories inside, and the worktree of a folder, each found again after a while.
@@ -610,12 +695,19 @@ impl Daemon {
         (github, repos, worktree)
     }
 
-    fn emit_sessions(&self) {
-        let mut s = self.state.lock().unwrap();
-        if !s.refreshed {
+    pub fn emit_sessions(&self) {
+        let tracked: Vec<SessionInfo> = {
+            let s = self.state.lock().unwrap();
+            if !s.refreshed {
+                return;
+            }
+            s.tracked.values().cloned().collect()
+        };
+        if self.launched.following_new_ids.load(Ordering::SeqCst) {
             return;
         }
-        let mut sessions: Vec<SessionInfo> = s.tracked.values().cloned().collect();
+        let mut sessions = self.launched_view(tracked);
+        let mut s = self.state.lock().unwrap();
         sessions.sort_by_key(|i| std::cmp::Reverse(i.last_activity_at.map_or(0, |a| a.0)));
         let Ok(json) = serde_json::to_string(&sessions) else {
             return;
@@ -628,7 +720,7 @@ impl Daemon {
         self.hub.send(DaemonToHub::Sessions { sessions });
     }
 
-    async fn refresh_folders(self: &Arc<Self>) {
+    pub async fn refresh_folders(self: &Arc<Self>) {
         let cwds: Vec<String> = self
             .state
             .lock()
@@ -666,7 +758,12 @@ impl Daemon {
         self.emit_capabilities();
     }
 
-    async fn refresh_repos(self: &Arc<Self>) {
+    /// The repositories inside `dir` are read again when next asked for (a worktree there was removed).
+    pub fn forget_folder(&self, dir: &str) {
+        self.state.lock().unwrap().repos.remove(dir);
+    }
+
+    pub async fn refresh_repos(self: &Arc<Self>) {
         let read = self.repos_read.fetch_add(1, Ordering::SeqCst) + 1;
         let repos = self.registered.lock().await.read().await;
         if read != self.repos_read.load(Ordering::SeqCst) {
@@ -793,60 +890,14 @@ impl Daemon {
         self.hub.send(m);
     }
 
-    fn on_hub_message(self: &Arc<Self>, m: HubToDaemon) {
+    pub(crate) fn on_hub_message(self: &Arc<Self>, m: HubToDaemon) {
         use HubToDaemon as H;
-        let error = Some(NOT_YET.to_string());
+        // What the screen reads of a session (reads.rs), and the sessions Gasho starts (launch.rs).
+        let Some(m) = self.on_read_message(m) else { return };
+        let Some(m) = self.on_launch_message(m) else {
+            return;
+        };
         let reply = match m {
-            H::TranscriptGet {
-                request_id, session_id, ..
-            } => DaemonToHub::TranscriptPage {
-                entries: Vec::new(),
-                error,
-                request_id,
-                session_id,
-                start: Int(0),
-                total: Int(0),
-            },
-            H::GitGraphGet {
-                request_id,
-                session_id,
-                repo,
-            } => DaemonToHub::GitGraph {
-                error,
-                graph: None,
-                repo,
-                request_id,
-                session_id,
-            },
-            H::DirGet {
-                request_id,
-                session_id,
-                path,
-            } => DaemonToHub::Dir {
-                dir: None,
-                error,
-                path,
-                request_id,
-                session_id,
-            },
-            H::FileGet {
-                request_id,
-                session_id,
-                path,
-            } => DaemonToHub::File {
-                error,
-                file: None,
-                path,
-                request_id,
-                session_id,
-            },
-            H::MediaGet { request_id, .. } => DaemonToHub::Media {
-                error,
-                media: None,
-                not_found: None,
-                request_id,
-            },
-            H::UsageGet => DaemonToHub::Usage { error, usage: None },
             H::Plugins { plugins } => return self.plugins.update(plugins),
             H::PluginCode {
                 code,
@@ -891,19 +942,25 @@ impl Daemon {
             | H::SessionFork { request_id, .. }
             | H::SessionRemove { request_id, .. }
             | H::SessionHistory { request_id, .. }
-            | H::SessionSkills { request_id, .. }
             | H::SessionResume { request_id, .. }
             | H::SessionWake { request_id, .. }
             | H::SessionEnd { request_id, .. }
             | H::PermissionAnswer { request_id, .. }
-            | H::FileWrite { request_id, .. }
             | H::DaemonUpdate { request_id, .. }
             | H::WorktreeRemove { request_id, .. } => DaemonToHub::CommandResult {
                 request_id,
                 result: failed(NOT_YET),
             },
-            // launch.defaults is for the launches, and worktree.name.result for `gasho-daemon worktree`: neither runs
-            // here yet.
+            // Answered by on_read_message.
+            H::TranscriptGet { .. }
+            | H::GitGraphGet { .. }
+            | H::DirGet { .. }
+            | H::FileGet { .. }
+            | H::MediaGet { .. }
+            | H::UsageGet
+            | H::SessionSkills { .. }
+            | H::FileWrite { .. } => return,
+            // launch.defaults and worktree.name.result are launch.rs's.
             H::Welcome | H::LaunchDefaults { .. } | H::WorktreeNameResult { .. } | H::Unrecognized => return,
         };
         self.hub.send(reply);

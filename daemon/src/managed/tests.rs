@@ -1,0 +1,354 @@
+// managed.test.ts (4rtofl/Gasho 91a86d8), for what this version has of managed.ts.
+use super::*;
+
+fn session(id: &str, terminal: &str, pid: i64, cwd: &str, name: &str, launched_at: i64) -> ManagedSession {
+    let mut m = ManagedSession::new(id, terminal, pid, cwd, name);
+    m.launched_at = Int(launched_at);
+    m
+}
+
+fn input(text: &str) -> QueuedInput {
+    QueuedInput {
+        text: text.into(),
+        ..QueuedInput::default()
+    }
+}
+
+/// What the daemon does on a save (Daemon::save_managed), without its lock.
+fn save(a: &ManagedSessions) {
+    std::fs::write(&a.file, a.saved_text()).unwrap();
+}
+
+fn load(file: &Path, keep: impl Fn(&ManagedSession) -> bool) -> ManagedSessions {
+    let mut b = ManagedSessions::new(file.to_path_buf());
+    for m in read_saved(file).unwrap_or_default() {
+        if keep(&m) {
+            b.add_loaded(m);
+        }
+    }
+    b
+}
+
+#[test]
+fn clean_env_keeps_only_what_claude_code_and_zellij_need() {
+    let env: Vec<(String, String)> = [
+        ("HOME", "/home/rg"),
+        ("PATH", "/usr/bin"),
+        ("USER", "rg"),
+        ("CLAUDECODE", "1"),
+        ("CLAUDE_CODE_SESSION_ID", "x"),
+        ("ZELLIJ_SESSION_NAME", "main"),
+        ("ZELLIJ", "0"),
+        ("GASHO_HOOK_SECRET", "secret"),
+    ]
+    .iter()
+    .map(|(k, v)| (k.to_string(), v.to_string()))
+    .collect();
+    let env = clean_env(&env);
+    assert_eq!(env.get("HOME").map(String::as_str), Some("/home/rg"));
+    assert_eq!(env.get("TERM").map(String::as_str), Some("xterm-256color"));
+    for k in [
+        "CLAUDECODE",
+        "CLAUDE_CODE_SESSION_ID",
+        "ZELLIJ_SESSION_NAME",
+        "ZELLIJ",
+        "GASHO_HOOK_SECRET",
+    ] {
+        assert_eq!(env.get(k), None, "{k}");
+    }
+}
+
+#[test]
+fn terminal_names_are_safe_and_unique_per_launch() {
+    assert_eq!(terminal_name("Bobert の作業", Some("ab12")), "gasho-bobert-ab12");
+    assert_eq!(terminal_name("!!!", Some("ab12")), "gasho-session-ab12");
+    assert_ne!(terminal_name("x", None), terminal_name("x", None));
+    assert_eq!(terminal_name("x", None).len(), "gasho-x-".len() + 4);
+}
+
+#[test]
+fn sessions_in_zellij_are_read_and_saved_the_way_those_daemons_save_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("managed.json");
+    let old = serde_json::json!({ "sessionId": "s1", "zellijSession": "gasho-old-ab12", "pid": 1, "cwd": "/x", "name": "x", "launchedAt": 1 });
+    let now = serde_json::json!({ "sessionId": "s2", "terminal": "gasho-new-cd34", "pid": 2, "cwd": "/y", "name": "y", "launchedAt": 2 });
+    std::fs::write(&file, serde_json::to_string(&[&old, &now]).unwrap()).unwrap();
+    let a = load(&file, |_| true);
+    let seen: Vec<_> = a
+        .all()
+        .map(|m| (m.session_id.as_str(), m.terminal.as_str(), m.zellij))
+        .collect();
+    assert_eq!(seen, [("s1", "gasho-old-ab12", true), ("s2", "gasho-new-cd34", false)]);
+    // Saved again, each in its own form: an older daemon still finds the session in zellij.
+    save(&a);
+    let saved: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    assert_eq!(saved, serde_json::json!([old, now]));
+}
+
+#[test]
+fn managed_sessions_keep_their_input_queue_in_order_and_survive_a_reload() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("managed.json");
+    let mut a = ManagedSessions::new(file.clone());
+    a.add(session("s1", "z1", 1, "/x", "x", 1));
+    a.add(session("s2", "z2", 2, "/y", "y", 2));
+    save(&a);
+    let one = QueuedInput {
+        model: Some("sonnet".into()),
+        ..input("one")
+    };
+    assert_eq!(a.enqueue("s1", one.clone()), 1);
+    assert_eq!(a.enqueue("s1", input("two")), 2);
+    let first = a.next("s1", false);
+    assert_eq!(first.as_ref(), Some(&one));
+    a.unshift("s1", first.unwrap());
+    assert_eq!(
+        [a.next("s1", false), a.next("s1", false), a.next("s1", false)],
+        [Some(one), Some(input("two")), None]
+    );
+    // s1's process is gone.
+    let b = load(&file, |m| m.session_id == "s2");
+    assert_eq!(b.all().map(|m| m.session_id.as_str()).collect::<Vec<_>>(), ["s2"]);
+}
+
+#[test]
+fn a_session_goes_on_under_its_new_id_an_id_it_had_is_let_go_once_a_session_runs_under_it_again() {
+    let mut a = ManagedSessions::new(PathBuf::from("/nonexistent/managed.json"));
+    let ids = |a: &ManagedSessions| -> Vec<(String, Option<Vec<String>>)> {
+        a.all()
+            .map(|m| (m.session_id.clone(), m.previous_ids.clone()))
+            .collect()
+    };
+    let v = |s: &[&str]| Some(s.iter().map(|x| x.to_string()).collect::<Vec<_>>());
+    let add = |a: &mut ManagedSessions, id: &str, pid: i64| a.add(session(id, id, pid, "/x", id, 1));
+    add(&mut a, "A", 1);
+    a.rekey("A", "B");
+    a.rekey("B", "C");
+    assert_eq!(ids(&a), [("C".to_string(), v(&["A", "B"]))]);
+    // /resume back to an earlier conversation: that id is the session's own again.
+    a.rekey("C", "A");
+    assert_eq!(ids(&a), [("A".to_string(), v(&["B", "C"]))]);
+    // Another session that opens a conversation from before /clear runs under its id.
+    add(&mut a, "B", 2);
+    assert_eq!(ids(&a), [("A".to_string(), v(&["C"])), ("B".to_string(), None)]);
+    add(&mut a, "D", 3);
+    a.rekey("D", "C");
+    assert_eq!(
+        ids(&a),
+        [
+            ("A".to_string(), None),
+            ("B".to_string(), None),
+            ("C".to_string(), v(&["D"]))
+        ]
+    );
+    assert!(a.needs_tmp_of("B") && a.needs_tmp_of("D"));
+    // An id let go stays among the released ones: work started under it may still write to its folder.
+    assert_eq!(a.get("A").unwrap().released_ids, v(&["B", "C"]));
+    assert!(a.needs_tmp_of("C"));
+    // The latest MAX_PREVIOUS_IDS ids are kept.
+    let mut had = Vec::new();
+    let mut id = "B".to_string();
+    for i in 0..MAX_PREVIOUS_IDS + 5 {
+        had.push(id.clone());
+        let to = format!("b{i}");
+        a.rekey(&id, &to);
+        id = to;
+    }
+    assert_eq!(
+        a.get(&id).unwrap().previous_ids.as_deref(),
+        Some(&had[had.len() - MAX_PREVIOUS_IDS..])
+    );
+    assert_eq!(a.find("b10").map(|m| m.session_id.as_str()), Some(id.as_str()));
+}
+
+#[test]
+fn the_saved_file_keeps_the_last_state_and_an_unreadable_one_is_none() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("managed.json");
+    let mut a = ManagedSessions::new(file.clone());
+    a.add(session("s1", "z1", 1, "/x", "x", 1));
+    a.set_name("s1", "renamed");
+    a.add(session("s2", "z2", 2, "/y", "y", 2));
+    save(&a);
+    let saved: Vec<Value> = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    assert_eq!(
+        saved.iter().map(|m| m["name"].as_str().unwrap()).collect::<Vec<_>>(),
+        ["renamed", "y"]
+    );
+    for broken in [r#"[{"sessionId": "s1", "termi"#, "{}"] {
+        std::fs::write(&file, broken).unwrap();
+        assert_eq!(read_saved(&file), None);
+    }
+    std::fs::remove_file(&file).unwrap();
+    assert_eq!(read_saved(&file), None);
+}
+
+#[test]
+fn commands_that_would_change_the_defaults_of_every_new_session_are_refused() {
+    for text in [
+        "/model",
+        "/model sonnet",
+        "  /model\nopus",
+        "/MODEL haiku",
+        "/effort",
+        "/effort high",
+        "/effort ultracode",
+        "/effort ultracode on please",
+    ] {
+        assert!(refused_command(text).is_some(), "{text}");
+    }
+    for text in [
+        "/effort ultracode on",
+        "/effort ultracode off",
+        " /effort ultracode on ",
+        "/exit",
+        "/models の説明をして",
+        "model を変えて",
+        "please /model",
+        "/model-review を実行して",
+        "/effort-estimate この課題",
+        "/model:fast",
+    ] {
+        assert_eq!(refused_command(text), None, "{text}");
+    }
+}
+
+#[test]
+fn safe_file_name_keeps_letters_of_any_script_and_the_extension_and_nothing_that_could_leave_the_folder() {
+    assert_eq!(safe_file_name("画面 1.png"), "画面_1.png");
+    assert_eq!(safe_file_name("../../etc/passwd"), "passwd");
+    assert_eq!(safe_file_name("..\\secret.txt"), "secret.txt");
+    assert_eq!(safe_file_name(".env"), "env");
+    assert_eq!(safe_file_name("a;b|c$(d).sh"), "a_b_c_d_.sh");
+    assert_eq!(safe_file_name(""), "file");
+    let long = safe_file_name(&format!("{}.pdf", "x".repeat(150)));
+    assert_eq!(long.len(), 100);
+    assert!(long.ends_with(".pdf"));
+    // Written in decomposed form (as macOS names files), it is saved composed.
+    assert_eq!(safe_file_name("か\u{3099}.txt"), "が.txt");
+}
+
+#[test]
+fn session_names_are_one_line_of_at_most_60_characters() {
+    assert_eq!(session_name("  Bobert の調査  "), Ok("Bobert の調査".into()));
+    assert!(session_name("   ").is_err());
+    assert!(session_name(&"x".repeat(MAX_SESSION_NAME + 1)).is_err());
+    assert_eq!(
+        session_name(&"x".repeat(MAX_SESSION_NAME)),
+        Ok("x".repeat(MAX_SESSION_NAME))
+    );
+    // /rename takes the rest of its line: a second line would be typed as a message of its own.
+    assert!(session_name("一行目\n/model opus").is_err());
+    assert!(session_name("tab\there").is_err());
+    assert_eq!(rename_command("調査 その2"), "/rename 調査 その2");
+    assert!(is_rename("/rename 調査") && is_rename("/name x") && is_rename("/rename"));
+    assert!(!is_rename("/renamed") && !is_rename("rename this") && !is_rename("/model"));
+}
+
+#[test]
+fn a_rename_still_waiting_is_replaced_but_not_one_whose_enter_was_pressed_names_are_kept_on_save() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("managed.json");
+    let mut a = ManagedSessions::new(file.clone());
+    let mut m = session("s1", "z1", 1, "/x", "x", 1);
+    m.fork_of = Some("s0".into());
+    m.rest.insert("forkedAt".into(), Value::from(1));
+    a.add(m);
+    a.enqueue("s1", input("最初の指示"));
+    a.enqueue("s1", input(&rename_command("a")));
+    a.enqueue(
+        "s1",
+        QueuedInput {
+            entered: true,
+            entered_at: Some(Int(5)),
+            ..input(&rename_command("b"))
+        },
+    );
+    assert_eq!(a.drop_where("s1", |i| is_rename(&i.text)), 1);
+    assert_eq!(
+        a.waiting("s1").iter().map(|i| i.text.as_str()).collect::<Vec<_>>(),
+        ["最初の指示", "/rename b"]
+    );
+    assert_eq!(a.drop_where("nobody", |_| true), 0);
+    assert!(a.set_name("s1", "新しい名前"));
+    assert!(!a.set_name("s1", "新しい名前"));
+    assert!(!a.set_name("nobody", "x"));
+    save(&a);
+    let saved: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    assert_eq!(
+        saved,
+        serde_json::json!([{ "sessionId": "s1", "terminal": "z1", "pid": 1, "cwd": "/x", "name": "新しい名前", "launchedAt": 1, "forkOf": "s0", "forkedAt": 1 }])
+    );
+}
+
+#[test]
+fn a_hibernated_sessions_inputs_are_kept_with_it_and_what_this_version_does_not_read_stays() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("managed.json");
+    let saved = serde_json::json!([{
+        "sessionId": "s1", "pid": 1, "cwd": "/x", "name": "x", "launchedAt": 1, "effort": "high", "scheduledAt": 7,
+        "hibernated": { "at": 5, "model": "Opus 5.5", "inputs": [{ "id": "r1", "text": "続けて", "keptAt": 9, "typingAt": 10 }] },
+        "terminal": "z1"
+    }]);
+    std::fs::write(&file, saved.to_string()).unwrap();
+    let mut a = load(&file, |_| true);
+    // Begun to be typed before the restart: the transcript tells whether it was (#15).
+    assert!(a.waiting("s1")[0].recheck);
+    assert_eq!(a.get("s1").unwrap().hibernated.as_ref().unwrap().get("inputs"), None);
+    // gasho-daemon's own inputs are not saved.
+    a.enqueue(
+        "s1",
+        QueuedInput {
+            auto: true,
+            ..input("/rename x")
+        },
+    );
+    save(&a);
+    let again: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    let mut expected = saved.clone();
+    expected[0]["hibernated"]["inputs"][0]["recheck"] = Value::Bool(true);
+    assert_eq!(again, expected);
+}
+
+#[test]
+fn the_next_input_while_claude_works_is_only_one_that_may_be_typed_then() {
+    let mut a = ManagedSessions::new(PathBuf::from("/nonexistent/managed.json"));
+    a.add(session("s1", "z1", 1, "/x", "x", 1));
+    a.enqueue(
+        "s1",
+        QueuedInput {
+            auto: true,
+            ..input("/rename x")
+        },
+    );
+    a.enqueue("s1", input("/compact"));
+    assert_eq!(a.next_at("s1", false), Some(0));
+    assert_eq!(a.next_at("s1", true), None);
+    assert_eq!(a.pending_inputs("s1"), 1);
+    a.drop_where("s1", |i| i.text == "/compact");
+    a.enqueue(
+        "s1",
+        QueuedInput {
+            while_busy: true,
+            ..input("続けて")
+        },
+    );
+    assert_eq!(a.next_at("s1", true), Some(1));
+}
+
+#[test]
+fn shell_inputs_need_a_command_and_take_no_files() {
+    assert!(shell_input_problem("!", 0).is_some());
+    assert!(shell_input_problem("!  ", 0).is_some());
+    assert!(shell_input_problem("!ls", 1).is_some());
+    assert_eq!(shell_input_problem("!ls", 0), None);
+    assert_eq!(shell_input_problem("ls", 3), None);
+}
+
+#[test]
+fn uuids_are_version_4() {
+    let id = random_uuid();
+    let re = regex::Regex::new(r"^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$").unwrap();
+    assert!(re.is_match(&id), "{id}");
+    assert_ne!(id, random_uuid());
+}

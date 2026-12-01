@@ -1,0 +1,322 @@
+// What the sessions Gasho starts are started with, besides Claude Code's own options (statusline.ts and
+// agent-worktrees.ts):
+// - a status line command that relays the context window and the plan's limits to gasho-daemon (/statusline) and
+//   prints the status line the user set up, so that the terminal shows what it showed before;
+// - a PreToolUse hook that stops the Agent tool's `isolation: "worktree"` and EnterWorktree, which would work out of
+//   Gasho's sight, and says what to do instead: a session of its own in the worktree;
+// - the plugin with the skill to start that session (`--plugin-dir`), and the same rule in `--append-system-prompt`.
+// The relay and the hook are gasho-terminal-host's `statusline-relay` and `worktree-guard-hook`. None of these touches
+// the person's settings: they hold for the sessions Gasho starts, and only while they run.
+use std::path::{Path, PathBuf};
+
+use indexmap::IndexMap;
+use serde_json::{Map, Value, json};
+
+use crate::log;
+use crate::util::{Run, run};
+
+/// The variables the relay reads: where to send, the hook server's secret, and the user's own status line command.
+pub const RELAY_URL_ENV: &str = "GASHO_STATUSLINE_URL";
+pub const RELAY_SECRET_ENV: &str = "GASHO_STATUSLINE_SECRET";
+pub const RELAY_COMMAND_ENV: &str = "GASHO_STATUSLINE_COMMAND";
+
+/// The plugin's name, as its skills are called ("gasho:launch-gasho-session").
+const LAUNCH_SKILL: &str = "gasho:launch-gasho-session";
+
+/// The tools the hook looks at: the Agent tool (Task in older Claude Code) and EnterWorktree.
+pub const GUARD_MATCHER: &str = "Agent|Task|EnterWorktree";
+
+/// What to do instead of a subagent in a worktree, appended to the system prompt.
+pub fn system_prompt() -> String {
+    let instead = format!(
+        "worktree を作り、その中に Gasho のセッションを `gasho-daemon session launch` で起動して、そのセッションに指示する。手順はスキル {LAUNCH_SKILL} にある（git worktree add で worktree を作り、`gasho-daemon session launch --cwd <worktree> --name <名前> --trust --prompt-file <指示文>` で起動して指示文を送る）。"
+    );
+    format!(
+        "このセッションは Gasho（gasho-daemon）が起動した。Gasho の利用者は、画面でセッションを見守る。worktree で作業するとき、また作業を worktree に分けて任せるときは、Agent ツールの isolation: \"worktree\" の Subagent や EnterWorktree を使わず、{instead}「Subagent でやって」と頼まれても、worktree を使う作業はこの形にする（これらは hook で止められる）。worktree を使わない Subagent（Explore などの調べもの）はそのまま使ってよい。"
+    )
+}
+
+/// The commands, as words, that Claude Code runs in the sessions Gasho starts: the status line's (the relay) and the
+/// PreToolUse hook's. Claude Code starts them at every update and every call of those tools.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SessionCommands {
+    pub status_line: Vec<String>,
+    pub guard: Vec<String>,
+}
+
+/// The commands of the sessions started here: the terminal host's. Says so when the host does not run the relay (one
+/// built before the relay was in it takes the word for its settings file, and fails).
+pub async fn session_commands(native: &Path) -> SessionCommands {
+    let host = native.to_string_lossy().into_owned();
+    // With nothing to send and no command of the user's, the relay reads its input and ends with 0.
+    let o = Run {
+        timeout: std::time::Duration::from_secs(10),
+        clear_env: true,
+        ..Run::default()
+    };
+    if let Err(e) = run(&host, &["statusline-relay"], &o).await {
+        log!(
+            "the terminal host {host} does not run the status line here ({}); the sessions' status lines and hooks may fail",
+            e.message
+        );
+    }
+    SessionCommands {
+        status_line: vec![host.clone(), "statusline-relay".into()],
+        guard: vec![host, "worktree-guard-hook".into()],
+    }
+}
+
+/// A word for the shell, as it is (bash runs the status line's and the hook's commands).
+pub fn shell_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "'\\''"))
+}
+
+fn command_of(words: &[String]) -> String {
+    words.iter().map(|w| shell_quote(w)).collect::<Vec<_>>().join(" ")
+}
+
+/// A status line as Claude Code's settings describe it (`statusLine`), of type "command".
+#[derive(Clone, Debug, PartialEq)]
+pub struct StatusLineSetting {
+    pub command: String,
+    pub padding: Option<serde_json::Number>,
+    pub refresh_interval: Option<serde_json::Number>,
+    pub hide_vim_mode_indicator: bool,
+}
+
+fn setting_of(v: &Value) -> Option<StatusLineSetting> {
+    let s = v.as_object()?;
+    let command = s.get("command")?.as_str()?.trim();
+    if s.get("type").and_then(Value::as_str) != Some("command") || command.is_empty() {
+        return None;
+    }
+    let num = |k: &str| match s.get(k) {
+        Some(Value::Number(n)) => Some(n.clone()),
+        _ => None,
+    };
+    Some(StatusLineSetting {
+        command: command.to_string(),
+        padding: num("padding"),
+        refresh_interval: num("refreshInterval").filter(|n| n.as_f64().is_some_and(|f| f >= 1.0)),
+        hide_vim_mode_indicator: s.get("hideVimModeIndicator") == Some(&Value::Bool(true)),
+    })
+}
+
+/// The status line the user set up for sessions in `cwd`, as Claude Code picks it: the folder's local settings, then
+/// its shared ones, then the user's. The settings of an organization's policy are left out: they win over
+/// `--settings` anyway, and then the relay never runs.
+pub fn user_status_line(cwd: &Path, claude_dir: &Path) -> Option<StatusLineSetting> {
+    for file in [
+        cwd.join(".claude").join("settings.local.json"),
+        cwd.join(".claude").join("settings.json"),
+        claude_dir.join("settings.json"),
+    ] {
+        let Ok(text) = std::fs::read_to_string(&file) else {
+            continue;
+        };
+        let Ok(settings) = serde_json::from_str::<Value>(&text) else {
+            continue;
+        };
+        match settings.get("statusLine") {
+            None => continue,
+            Some(raw) => return setting_of(raw),
+        }
+    }
+    None
+}
+
+/// The arguments and the environment that make a session's status line command the relay. The user's own status
+/// line keeps its padding and its interval, and the relay runs its command, so that the terminal shows what it showed.
+/// `more`: more settings to pass in the same `--settings` (the hooks).
+pub fn status_line_launch(
+    port: u16,
+    secret: Option<&str>,
+    user: Option<&StatusLineSetting>,
+    relay: &[String],
+    more: Map<String, Value>,
+) -> (Vec<String>, IndexMap<String, String>) {
+    let mut status_line = Map::new();
+    status_line.insert("type".into(), json!("command"));
+    status_line.insert("command".into(), json!(command_of(relay)));
+    if let Some(u) = user {
+        if let Some(p) = &u.padding {
+            status_line.insert("padding".into(), Value::Number(p.clone()));
+        }
+        if let Some(r) = &u.refresh_interval {
+            status_line.insert("refreshInterval".into(), Value::Number(r.clone()));
+        }
+        if u.hide_vim_mode_indicator {
+            status_line.insert("hideVimModeIndicator".into(), Value::Bool(true));
+        }
+    }
+    let mut settings = more;
+    settings.insert("statusLine".into(), Value::Object(status_line));
+    let mut env = IndexMap::new();
+    env.insert(RELAY_URL_ENV.to_string(), format!("http://127.0.0.1:{port}/statusline"));
+    if let Some(s) = secret {
+        env.insert(RELAY_SECRET_ENV.to_string(), s.to_string());
+    }
+    if let Some(u) = user {
+        env.insert(RELAY_COMMAND_ENV.to_string(), u.command.clone());
+    }
+    (vec!["--settings".into(), Value::Object(settings).to_string()], env)
+}
+
+/// The PreToolUse hook to put in a session's `--settings`, running `command` (its words). Claude Code adds it to the
+/// hooks of the person's and the folder's settings; it replaces none of them.
+pub fn guard_hooks(command: &[String]) -> Map<String, Value> {
+    let mut hooks = Map::new();
+    hooks.insert(
+        "PreToolUse".into(),
+        json!([{ "matcher": GUARD_MATCHER, "hooks": [{ "type": "command", "command": command_of(command), "timeout": 10 }] }]),
+    );
+    hooks
+}
+
+/// The plugin's folder (claude-plugin, with the skills): beside this program, or beside its folder, as the package
+/// puts it. None when it is not there.
+pub fn plugin_dir() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let dir = exe.parent()?;
+    [dir.join("claude-plugin"), dir.parent()?.join("claude-plugin")]
+        .into_iter()
+        .find(|d| d.is_dir())
+}
+
+/// The arguments that give a session the plugin and the rule (the hook goes with the status line's `--settings`).
+pub fn agent_worktree_args(plugin_dir: Option<&Path>) -> Vec<String> {
+    let mut args = Vec::new();
+    if let Some(dir) = plugin_dir {
+        args.push("--plugin-dir".into());
+        args.push(dir.to_string_lossy().into_owned());
+    }
+    args.push("--append-system-prompt".into());
+    args.push(system_prompt());
+    args
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn user_status_line_takes_the_folders_local_settings_then_its_shared_ones_then_the_users() {
+        let root = tempfile::tempdir().unwrap();
+        let cwd = root.path().join("repo");
+        let claude_dir = root.path().join("claude");
+        std::fs::create_dir_all(cwd.join(".claude")).unwrap();
+        std::fs::create_dir_all(&claude_dir).unwrap();
+        let line = |command: &str| StatusLineSetting {
+            command: command.into(),
+            padding: None,
+            refresh_interval: None,
+            hide_vim_mode_indicator: false,
+        };
+        assert_eq!(user_status_line(&cwd, &claude_dir), None);
+        std::fs::write(
+            claude_dir.join("settings.json"),
+            r#"{"statusLine":{"type":"command","command":"~/bin/line","padding":1,"refreshInterval":5}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            user_status_line(&cwd, &claude_dir),
+            Some(StatusLineSetting {
+                padding: Some(1.into()),
+                refresh_interval: Some(5.into()),
+                ..line("~/bin/line")
+            })
+        );
+        std::fs::write(
+            cwd.join(".claude").join("settings.json"),
+            r#"{"statusLine":{"type":"command","command":"project-line"}}"#,
+        )
+        .unwrap();
+        assert_eq!(user_status_line(&cwd, &claude_dir), Some(line("project-line")));
+        // A local file that is not JSON is passed over, as one without a status line.
+        std::fs::write(cwd.join(".claude").join("settings.local.json"), "{ not json").unwrap();
+        assert_eq!(user_status_line(&cwd, &claude_dir), Some(line("project-line")));
+        std::fs::write(
+            cwd.join(".claude").join("settings.local.json"),
+            r#"{"statusLine":{"type":"command","command":"local-line","hideVimModeIndicator":true}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            user_status_line(&cwd, &claude_dir),
+            Some(StatusLineSetting {
+                hide_vim_mode_indicator: true,
+                ..line("local-line")
+            })
+        );
+    }
+
+    #[test]
+    fn status_line_launch_makes_the_relay_the_status_line_keeping_the_users_padding_interval_and_command() {
+        let user = StatusLineSetting {
+            command: "~/bin/line --short".into(),
+            padding: Some(2.into()),
+            refresh_interval: Some(10.into()),
+            hide_vim_mode_indicator: false,
+        };
+        let relay = [
+            "/opt/node 24/bin/node".to_string(),
+            "/lib/statusline-relay.js".to_string(),
+        ];
+        let (args, env) = status_line_launch(7741, Some("s3cret"), Some(&user), &relay, Map::new());
+        assert_eq!(args[0], "--settings");
+        assert_eq!(
+            serde_json::from_str::<Value>(&args[1]).unwrap(),
+            json!({ "statusLine": { "type": "command", "command": "'/opt/node 24/bin/node' '/lib/statusline-relay.js'", "padding": 2, "refreshInterval": 10 } })
+        );
+        let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+        assert_eq!(
+            env,
+            [
+                ("GASHO_STATUSLINE_URL", "http://127.0.0.1:7741/statusline"),
+                ("GASHO_STATUSLINE_SECRET", "s3cret"),
+                ("GASHO_STATUSLINE_COMMAND", "~/bin/line --short"),
+            ]
+        );
+        // Without a status line of the user's, and without a secret.
+        let relay = ["node".to_string(), "/r.js".to_string()];
+        let (args, env) = status_line_launch(7741, None, None, &relay, Map::new());
+        assert_eq!(
+            serde_json::from_str::<Value>(&args[1]).unwrap(),
+            json!({ "statusLine": { "type": "command", "command": "'node' '/r.js'" } })
+        );
+        assert_eq!(env.len(), 1);
+        // Other settings go in the same --settings, before the status line.
+        let mut more = Map::new();
+        more.insert("hooks".into(), json!({ "Stop": [] }));
+        let (args, _) = status_line_launch(7741, None, None, &relay, more);
+        assert_eq!(
+            args[1],
+            r#"{"hooks":{"Stop":[]},"statusLine":{"type":"command","command":"'node' '/r.js'"}}"#
+        );
+    }
+
+    #[test]
+    fn shell_quote_keeps_quotes_and_dollar_signs_as_they_are() {
+        let word = "it's $HOME";
+        let out = std::process::Command::new("bash")
+            .args(["-c", &format!("printf %s {}", shell_quote(word))])
+            .output()
+            .unwrap();
+        assert_eq!(String::from_utf8(out.stdout).unwrap(), word);
+    }
+
+    #[test]
+    fn the_hook_stops_work_in_a_worktree_and_the_rule_points_to_the_skill() {
+        let hooks = guard_hooks(&["/x/gasho-terminal-host".into(), "worktree-guard-hook".into()]);
+        assert_eq!(
+            Value::Object(hooks),
+            json!({ "PreToolUse": [{ "matcher": "Agent|Task|EnterWorktree", "hooks": [{ "type": "command", "command": "'/x/gasho-terminal-host' 'worktree-guard-hook'", "timeout": 10 }] }] })
+        );
+        let args = agent_worktree_args(Some(Path::new("/pkg/claude-plugin")));
+        assert_eq!(
+            args[..3],
+            ["--plugin-dir", "/pkg/claude-plugin", "--append-system-prompt"]
+        );
+        assert!(args[3].contains("gasho:launch-gasho-session"));
+        assert_eq!(agent_worktree_args(None)[0], "--append-system-prompt");
+    }
+}

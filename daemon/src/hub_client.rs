@@ -83,6 +83,14 @@ pub fn new() -> (Hub, Connector) {
     (hub.clone(), Connector { hub, out })
 }
 
+/// A connection that is ready, with what is sent on it (for tests).
+#[cfg(test)]
+pub fn connected() -> (Hub, mpsc::UnboundedReceiver<String>) {
+    let (hub, c) = new();
+    hub.ready.store(true, Ordering::SeqCst);
+    (hub, c.out)
+}
+
 /// Connects to `url` and keeps connecting; `hello` is the first message of each connection. Events go to `events`;
 /// on `Ready`, the daemon sends what it rebuilds, then `flush_queued`.
 pub fn connect(c: Connector, url: String, hello: DaemonToHub, events: mpsc::UnboundedSender<HubEvent>) {

@@ -1,0 +1,763 @@
+// control.test.ts (4rtofl/Gasho 91a86d8): the socket, and `gasho-daemon session` and `worktree` against a fake daemon.
+// The requests through the socket to the daemon's own commands are tested with the daemon (ops tests).
+use std::cell::RefCell;
+use std::sync::Mutex;
+
+use super::*;
+
+const SID: &str = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
+
+fn rt() -> tokio::runtime::Runtime {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+}
+
+fn args(a: &[&str]) -> Vec<String> {
+    a.iter().map(|s| s.to_string()).collect()
+}
+
+struct Printed {
+    out: RefCell<Vec<String>>,
+    notes: RefCell<Vec<String>>,
+}
+
+fn printed() -> &'static Printed {
+    Box::leak(Box::new(Printed {
+        out: RefCell::new(Vec::new()),
+        notes: RefCell::new(Vec::new()),
+    }))
+}
+
+fn cli<'a>(request: impl Fn(Value) -> BoxFuture<'a, Result<Value, String>> + 'a, p: &'a Printed) -> SessionCliIo<'a> {
+    SessionCliIo {
+        request: Box::new(request),
+        read_file: Box::new(|f| Ok(format!("file:{f}"))),
+        read_stdin: Box::new(|_| Ok("from stdin".into())),
+        out: Box::new(|s| p.out.borrow_mut().push(s.to_string())),
+        note: Box::new(|s| p.notes.borrow_mut().push(s.to_string())),
+        sleep: Box::new(|_| boxed(async {})),
+        caller_session_id: None,
+        rename_wait: Duration::from_secs(60),
+        poll: Duration::ZERO,
+    }
+}
+
+fn out_json(p: &Printed, i: usize) -> Value {
+    serde_json::from_str(&p.out.borrow()[i]).unwrap()
+}
+
+#[test]
+fn the_control_socket_answers_one_json_line_per_request_only_for_its_owner_and_checks_what_it_is_sent() {
+    use std::os::unix::fs::PermissionsExt;
+    rt().block_on(async {
+        let dir = tempfile::tempdir().unwrap();
+        let file = control_socket_of(dir.path());
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let s = seen.clone();
+        let handler: Handler = Arc::new(move |req| {
+            s.lock().unwrap().push(req);
+            boxed(async { json!({ "ok": true, "sessionId": "s1" }) })
+        });
+        start_control_server(&file, handler).await.unwrap();
+        assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
+        let req = json!({ "op": "session.launch", "cwd": "/x", "name": "n", "trust": true });
+        assert_eq!(
+            control_request(&file, &req, REQUEST_WAIT).await.unwrap(),
+            json!({ "ok": true, "sessionId": "s1" })
+        );
+        assert_eq!(*seen.lock().unwrap(), [req]);
+        let bad = control_request(&file, &json!({ "op": "session.input", "sessionId": "s" }), REQUEST_WAIT)
+            .await
+            .unwrap();
+        assert_eq!(bad["ok"], json!(false));
+        assert!(bad["error"].as_str().unwrap().contains("text must be a string"));
+        let unknown = control_request(&file, &json!({ "op": "nope" }), REQUEST_WAIT)
+            .await
+            .unwrap();
+        assert_eq!(unknown["ok"], json!(false));
+        assert_eq!(seen.lock().unwrap().len(), 1);
+        // Another daemon with the same state folder does not take the socket over.
+        let other: Handler = Arc::new(|_| boxed(async { json!({ "ok": true }) }));
+        assert!(
+            start_control_server(&file, other)
+                .await
+                .unwrap_err()
+                .contains("another gasho-daemon answers")
+        );
+    });
+}
+
+#[test]
+fn a_socket_left_behind_by_a_daemon_that_ended_is_replaced() {
+    rt().block_on(async {
+        let dir = tempfile::tempdir().unwrap();
+        let file = control_socket_of(dir.path());
+        // A daemon killed while it listened leaves its socket file, which nobody answers on.
+        drop(std::os::unix::net::UnixListener::bind(&file).unwrap());
+        assert!(file.exists());
+        let handler: Handler = Arc::new(|_| boxed(async { json!({ "ok": true, "sessions": [] }) }));
+        start_control_server(&file, handler).await.unwrap();
+        assert_eq!(
+            control_request(&file, &json!({ "op": "session.list" }), REQUEST_WAIT)
+                .await
+                .unwrap(),
+            json!({ "ok": true, "sessions": [] })
+        );
+    });
+}
+
+#[test]
+fn when_the_daemon_does_not_run_the_session_commands_say_so_and_what_to_do() {
+    rt().block_on(async {
+        let dir = tempfile::tempdir().unwrap();
+        let file = control_socket_of(dir.path());
+        let e = control_request(&file, &json!({ "op": "session.list" }), REQUEST_WAIT)
+            .await
+            .unwrap_err();
+        assert!(e.contains("gasho-daemon is not running"), "{e}");
+        let p = printed();
+        let f = file.clone();
+        let io = cli(
+            move |req| {
+                let f = f.clone();
+                boxed(async move { control_request(&f, &req, REQUEST_WAIT).await })
+            },
+            p,
+        );
+        let d = dir.path().to_string_lossy().into_owned();
+        let re = regex::Regex::new(r"(?s)not running: nothing answers on .*control\.sock.*gasho-daemon run").unwrap();
+        for a in [
+            args(&["list"]),
+            args(&["launch", "--cwd", &d]),
+            args(&["send", "x", "--text", "hi"]),
+            args(&["remove", "x"]),
+        ] {
+            let e = session_command(&a, &io).await.unwrap_err();
+            assert!(re.is_match(&e), "{e}");
+        }
+        let wt = WorktreeCliIo {
+            request: Box::new(move |req, ms| {
+                let f = file.clone();
+                boxed(async move { control_request(&f, &req, ms).await })
+            }),
+            out: Box::new(|_| {}),
+            resolve: Box::new(|p| p.to_string()),
+        };
+        assert!(
+            worktree_command(&args(&["remove", &d]), &wt)
+                .await
+                .unwrap_err()
+                .contains("not running: nothing answers on")
+        );
+    });
+}
+
+#[test]
+fn parse_request_keeps_only_the_fields_of_each_op() {
+    assert_eq!(
+        parse_request(&json!({ "op": "session.launch", "cwd": "/a", "trust": "yes", "extra": 1 })),
+        Ok(json!({ "op": "session.launch", "cwd": "/a" }))
+    );
+    assert_eq!(
+        parse_request(&json!({ "op": "session.list", "x": 1 })),
+        Ok(json!({ "op": "session.list" }))
+    );
+    assert!(
+        parse_request(&json!({ "op": "session.rename", "sessionId": "s" }))
+            .unwrap_err()
+            .contains("name must be a string")
+    );
+    assert!(parse_request(&Value::Null).unwrap_err().contains("unknown op"));
+    assert_eq!(
+        parse_request(&json!({ "op": "session.remove", "sessionId": "s", "force": true })),
+        Ok(json!({ "op": "session.remove", "sessionId": "s" }))
+    );
+    assert!(
+        parse_request(&json!({ "op": "session.remove" }))
+            .unwrap_err()
+            .contains("sessionId must be a string")
+    );
+    assert_eq!(
+        parse_request(&json!({ "op": "worktree.remove", "path": "/w", "force": true, "branch": "b", "pushed": ["x"] })),
+        Ok(json!({ "op": "worktree.remove", "path": "/w", "force": true }))
+    );
+    assert_eq!(
+        parse_request(&json!({ "op": "worktree.remove", "path": "/w", "force": "yes" })),
+        Ok(json!({ "op": "worktree.remove", "path": "/w" }))
+    );
+    assert!(
+        parse_request(&json!({ "op": "worktree.remove", "path": 1 }))
+            .unwrap_err()
+            .contains("path must be a string")
+    );
+    // An agent it knows, and no other; chrome only as true.
+    assert_eq!(
+        parse_request(&json!({ "op": "session.launch", "cwd": "/a", "agent": "codex" })),
+        Ok(json!({ "op": "session.launch", "cwd": "/a", "agent": "codex" }))
+    );
+    assert!(
+        parse_request(&json!({ "op": "session.launch", "cwd": "/a", "agent": "gemini" }))
+            .unwrap_err()
+            .contains("unknown agent")
+    );
+    assert_eq!(
+        parse_request(&json!({ "op": "session.launch", "cwd": "/a", "chrome": "yes" })),
+        Ok(json!({ "op": "session.launch", "cwd": "/a" }))
+    );
+    assert_eq!(
+        parse_request(&json!({ "op": "session.fork", "sessionId": "s", "chrome": true, "name": "n" })),
+        Ok(json!({ "op": "session.fork", "sessionId": "s", "name": "n", "chrome": true }))
+    );
+    assert_eq!(
+        parse_request(&json!({ "op": "worktree.name", "path": "/w", "name": "n", "force": true })),
+        Ok(json!({ "op": "worktree.name", "path": "/w", "name": "n" }))
+    );
+    assert!(
+        parse_request(&json!({ "op": "worktree.name", "path": "/w", "name": 1 }))
+            .unwrap_err()
+            .contains("name must be a string")
+    );
+}
+
+/// A daemon as the control socket sees it: sessions with the names Claude Code lists, and a launch.
+struct FakeDaemon {
+    listed_as: &'static str,
+    rename_shows: bool,
+    calls: RefCell<Vec<Value>>,
+    session: RefCell<Option<Value>>,
+}
+
+impl FakeDaemon {
+    fn new(listed_as: &'static str, rename_shows: bool) -> &'static FakeDaemon {
+        Box::leak(Box::new(FakeDaemon {
+            listed_as,
+            rename_shows,
+            calls: RefCell::new(Vec::new()),
+            session: RefCell::new(None),
+        }))
+    }
+
+    fn answer(&self, req: Value) -> Value {
+        self.calls.borrow_mut().push(req.clone());
+        match req["op"].as_str().unwrap() {
+            "session.launch" => {
+                let mut s = json!({ "sessionId": SID, "name": self.listed_as, "cwd": req["cwd"], "terminal": "gasho-x-1234", "agent": "claude", "status": "idle" });
+                if let Some(n) = req.get("name") {
+                    s["gashoName"] = n.clone();
+                }
+                if let Some(l) = req.get("launchedBy") {
+                    s["launchedBy"] = l.clone();
+                }
+                *self.session.borrow_mut() = Some(s);
+                json!({ "ok": true, "sessionId": SID })
+            }
+            "session.rename" => {
+                if self.rename_shows
+                    && let Some(s) = self.session.borrow_mut().as_mut()
+                {
+                    s["name"] = req["name"].clone();
+                    s.as_object_mut().unwrap().remove("gashoName");
+                }
+                json!({ "ok": true, "queued": false })
+            }
+            "session.input" if req["sessionId"] == SID => json!({ "ok": true, "queued": false }),
+            "session.input" => json!({ "ok": false, "error": "no such session" }),
+            "session.list" => {
+                json!({ "ok": true, "sessions": self.session.borrow().iter().cloned().collect::<Vec<_>>() })
+            }
+            op => json!({ "ok": false, "error": format!("unexpected {op}") }),
+        }
+    }
+
+    fn ops(&self) -> Vec<String> {
+        self.calls
+            .borrow()
+            .iter()
+            .map(|c| c["op"].as_str().unwrap().to_string())
+            .collect()
+    }
+}
+
+fn against(f: &'static FakeDaemon, p: &'static Printed) -> SessionCliIo<'static> {
+    cli(move |req| boxed(std::future::ready(Ok(f.answer(req)))), p)
+}
+
+#[test]
+fn launch_with_a_name_renames_the_session_first_waits_until_claude_code_lists_it_so_then_types_the_prompt() {
+    rt().block_on(async {
+        let f = FakeDaemon::new("worktree-ab", true);
+        let p = printed();
+        let mut io = against(f, p);
+        io.caller_session_id = None;
+        session_command(
+            &args(&[
+                "launch", "--cwd", "/repo/wt", "--name", "impl-79", "--trust", "--prompt", "do #79",
+            ]),
+            &io,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            f.ops(),
+            [
+                "session.launch",
+                "session.list",
+                "session.rename",
+                "session.list",
+                "session.input"
+            ]
+        );
+        assert_eq!(
+            f.calls.borrow()[0],
+            json!({ "op": "session.launch", "cwd": "/repo/wt", "name": "impl-79", "trust": true })
+        );
+        assert_eq!(
+            f.calls.borrow()[4],
+            json!({ "op": "session.input", "sessionId": SID, "text": "do #79" })
+        );
+        assert_eq!(
+            out_json(p, 0),
+            json!({ "sessionId": SID, "name": "impl-79", "cwd": "/repo/wt", "terminal": "gasho-x-1234" })
+        );
+        assert_eq!(*p.notes.borrow(), ["renaming the session to \"impl-79\""]);
+    });
+}
+
+#[test]
+fn launch_without_a_name_gives_the_name_claude_code_lists_and_a_prompt_can_come_from_a_file_or_standard_input() {
+    rt().block_on(async {
+        for (flags, text) in [
+            (["--prompt-file", "p.md"], "file:p.md"),
+            (["--prompt", "-"], "from stdin"),
+        ] {
+            let f = FakeDaemon::new("wt-9f", true);
+            let p = printed();
+            let mut a = args(&["launch", "--cwd", "/repo/wt"]);
+            a.extend(args(&flags));
+            session_command(&a, &against(f, p)).await.unwrap();
+            assert_eq!(f.ops(), ["session.launch", "session.list", "session.input"]);
+            assert_eq!(
+                f.calls.borrow()[2],
+                json!({ "op": "session.input", "sessionId": SID, "text": text })
+            );
+            assert_eq!(out_json(p, 0)["name"], json!("wt-9f"));
+        }
+    });
+}
+
+#[test]
+fn a_rename_claude_code_does_not_show_in_time_leaves_a_warning_and_the_name_it_still_lists() {
+    rt().block_on(async {
+        let f = FakeDaemon::new("wt-9f", false);
+        let p = printed();
+        let mut io = against(f, p);
+        io.rename_wait = Duration::ZERO;
+        session_command(&args(&["launch", "--cwd", "/repo/wt", "--name", "impl"]), &io)
+            .await
+            .unwrap();
+        let r = out_json(p, 0);
+        assert_eq!(r["name"], json!("wt-9f"));
+        assert!(
+            r["warning"]
+                .as_str()
+                .unwrap()
+                .contains("does not list the session as \"impl\" yet")
+        );
+    });
+}
+
+#[test]
+fn launch_from_a_sessions_claude_code_passes_that_session_on_as_the_parent() {
+    rt().block_on(async {
+        let f = FakeDaemon::new("wt-9f", true);
+        let p = printed();
+        let mut io = against(f, p);
+        io.caller_session_id = Some("parent-id".into());
+        session_command(&args(&["launch", "--cwd", "/repo/wt", "--chrome"]), &io)
+            .await
+            .unwrap();
+        assert_eq!(
+            f.calls.borrow()[0],
+            json!({ "op": "session.launch", "cwd": "/repo/wt", "chrome": true, "launchedBy": "parent-id" })
+        );
+        assert_eq!(out_json(p, 0)["launchedBy"], json!("parent-id"));
+    });
+}
+
+#[test]
+fn a_launch_that_fails_says_why_and_nothing_is_typed() {
+    rt().block_on(async {
+        let calls: &'static RefCell<Vec<String>> = Box::leak(Box::new(RefCell::new(Vec::new())));
+        let p = printed();
+        let io = cli(
+            |req| {
+                calls.borrow_mut().push(req["op"].as_str().unwrap().to_string());
+                boxed(std::future::ready(Ok(
+                    json!({ "ok": false, "error": "このフォルダーは、まだ Claude Code に信頼されていません。", "needsTrust": true }),
+                )))
+            },
+            p,
+        );
+        let e = session_command(&args(&["launch", "--cwd", "/x", "--prompt", "hi"]), &io)
+            .await
+            .unwrap_err();
+        assert!(e.contains("信頼されていません"));
+        assert_eq!(*calls.borrow(), ["session.launch"]);
+        assert!(session_command(&args(&["launch"]), &io).await.unwrap_err().contains("needs --cwd"));
+        assert!(
+            session_command(&args(&["launch", "--cwd", "/x", "--prompt", "a", "--prompt-file", "b"]), &io)
+                .await
+                .unwrap_err()
+                .contains("only once")
+        );
+        assert!(
+            session_command(&args(&["launch", "--cwd", "/x", "--agent", "gemini"]), &io)
+                .await
+                .unwrap_err()
+                .contains("unknown agent: gemini")
+        );
+    });
+}
+
+fn listing(
+    sessions: Value,
+    sent: &'static RefCell<Vec<Value>>,
+    answer: fn(&Value) -> Value,
+) -> impl Fn(Value) -> BoxFuture<'static, Result<Value, String>> {
+    move |req| {
+        let r = if req["op"] == "session.list" {
+            json!({ "ok": true, "sessions": sessions.clone() })
+        } else {
+            sent.borrow_mut().push(req.clone());
+            answer(&req)
+        };
+        boxed(std::future::ready(Ok(r)))
+    }
+}
+
+#[test]
+fn send_finds_the_session_by_the_name_claude_code_lists_its_gasho_name_or_its_id() {
+    rt().block_on(async {
+        let sessions = json!([
+            { "sessionId": "id-1", "name": "impl-79", "cwd": "/a", "terminal": "t1", "agent": "claude", "status": "idle" },
+            { "sessionId": "id-2", "name": "wt-ab", "gashoName": "review", "cwd": "/b", "terminal": "t2", "agent": "claude", "status": "busy" },
+        ]);
+        let sent: &'static RefCell<Vec<Value>> = Box::leak(Box::new(RefCell::new(Vec::new())));
+        let p = printed();
+        let io = cli(
+            listing(sessions.clone(), sent, |req| json!({ "ok": true, "queued": req["sessionId"] == "id-2" })),
+            p,
+        );
+        session_command(&args(&["send", "impl-79", "--text", "hello"]), &io).await.unwrap();
+        session_command(&args(&["send", "review", "--file", "msg.txt"]), &io).await.unwrap();
+        session_command(&args(&["send", "id-2", "-"]), &io).await.unwrap();
+        assert_eq!(
+            *sent.borrow(),
+            [
+                json!({ "op": "session.input", "sessionId": "id-1", "text": "hello" }),
+                json!({ "op": "session.input", "sessionId": "id-2", "text": "file:msg.txt" }),
+                json!({ "op": "session.input", "sessionId": "id-2", "text": "from stdin" }),
+            ]
+        );
+        assert_eq!(out_json(p, 1), json!({ "sessionId": "id-2", "name": "wt-ab", "queued": true }));
+        assert!(
+            session_command(&args(&["send", "nobody", "--text", "x"]), &io)
+                .await
+                .unwrap_err()
+                .contains("no session started by Gasho is named \"nobody\"")
+        );
+        assert!(session_command(&args(&["send", "impl-79"]), &io).await.unwrap_err().contains("needs --text"));
+        let list = sessions.as_array().unwrap();
+        let mut twice = list.clone();
+        let mut third = list[0].clone();
+        third["sessionId"] = json!("id-3");
+        twice.push(third);
+        assert!(pick(&twice, "impl-79").unwrap_err().contains("2 sessions are named"));
+        // After /clear, the id from before still finds it.
+        let mut cleared = list[1].clone();
+        cleared["sessionId"] = json!("id-3");
+        cleared["previousSessionIds"] = json!(["id-2"]);
+        let after = [list[0].clone(), cleared];
+        assert_eq!(pick(&after, "id-2").unwrap()["sessionId"], json!("id-3"));
+    });
+}
+
+#[test]
+fn list_prints_one_line_per_session_or_json() {
+    rt().block_on(async {
+        let sessions = json!([{ "sessionId": "id-1", "name": "impl-79", "cwd": "/a", "terminal": "t1", "agent": "claude", "status": "idle" }]);
+        let sent: &'static RefCell<Vec<Value>> = Box::leak(Box::new(RefCell::new(Vec::new())));
+        let p = printed();
+        let io = cli(listing(sessions.clone(), sent, |_| json!({ "ok": true })), p);
+        session_command(&args(&["list"]), &io).await.unwrap();
+        session_command(&args(&["list", "--json"]), &io).await.unwrap();
+        assert_eq!(p.out.borrow()[0], "impl-79\tidle\t/a\tid-1\tclaude");
+        assert_eq!(out_json(p, 1), sessions);
+        let p = printed();
+        session_command(&args(&["list"]), &cli(listing(json!([]), sent, |_| json!({ "ok": true })), p))
+            .await
+            .unwrap();
+        assert!(p.out.borrow()[0].contains("no sessions"));
+        // A session whose folder is gone says so.
+        let mut gone = sessions.clone();
+        gone[0]["cwdMissing"] = json!(true);
+        let p = printed();
+        let io = cli(listing(gone, sent, |_| json!({ "ok": true })), p);
+        session_command(&args(&["list"]), &io).await.unwrap();
+        session_command(&args(&["list", "--json"]), &io).await.unwrap();
+        assert_eq!(p.out.borrow()[0], "impl-79\tidle\t/a\tid-1\tclaude\t(folder missing)");
+        assert_eq!(out_json(p, 1)[0]["cwdMissing"], json!(true));
+    });
+}
+
+#[test]
+fn codex_has_no_terminal_and_the_list_says_which_agent_runs_each_session() {
+    rt().block_on(async {
+        let codex = json!({ "sessionId": "thread-1", "name": "調査", "cwd": "/a", "agent": "codex", "status": "idle" });
+        let calls: &'static RefCell<Vec<Value>> = Box::leak(Box::new(RefCell::new(Vec::new())));
+        let p = printed();
+        let io = cli(
+            move |req| {
+                calls.borrow_mut().push(req.clone());
+                let r = if req["op"] == "session.launch" {
+                    json!({ "ok": true, "sessionId": "thread-1" })
+                } else {
+                    json!({ "ok": true, "sessions": [codex.clone()] })
+                };
+                boxed(std::future::ready(Ok(r)))
+            },
+            p,
+        );
+        session_command(
+            &args(&[
+                "launch",
+                "--cwd",
+                "/a",
+                "--name",
+                "調査",
+                "--agent",
+                "codex",
+                "--prompt",
+                "はじめて",
+            ]),
+            &io,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            calls.borrow()[0],
+            json!({ "op": "session.launch", "cwd": "/a", "name": "調査", "agent": "codex" })
+        );
+        assert_eq!(
+            calls.borrow().last().unwrap(),
+            &json!({ "op": "session.input", "sessionId": "thread-1", "text": "はじめて" })
+        );
+        assert_eq!(
+            out_json(p, 0),
+            json!({ "sessionId": "thread-1", "name": "調査", "cwd": "/a", "agent": "codex" })
+        );
+        session_command(&args(&["list"]), &io).await.unwrap();
+        assert_eq!(p.out.borrow()[1], "調査\tidle\t/a\tthread-1\tcodex");
+    });
+}
+
+#[test]
+fn session_remove_finds_the_session_as_send_does_removes_it_by_its_id_and_says_why_when_the_daemon_refuses() {
+    rt().block_on(async {
+        let sessions = json!([
+            { "sessionId": "id-1", "name": "impl-79", "cwd": "/gone", "terminal": "t1", "agent": "claude", "status": "idle", "cwdMissing": true },
+            { "sessionId": "id-2", "name": "wt-ab", "gashoName": "review", "cwd": "/b", "terminal": "t2", "agent": "claude", "status": "busy" },
+        ]);
+        let sent: &'static RefCell<Vec<Value>> = Box::leak(Box::new(RefCell::new(Vec::new())));
+        let p = printed();
+        let io = cli(
+            listing(sessions, sent, |req| {
+                if req["sessionId"] == "id-2" {
+                    json!({ "ok": false, "error": "削除できません。" })
+                } else {
+                    json!({ "ok": true })
+                }
+            }),
+            p,
+        );
+        session_command(&args(&["remove", "impl-79"]), &io).await.unwrap();
+        assert_eq!(*sent.borrow(), [json!({ "op": "session.remove", "sessionId": "id-1" })]);
+        assert_eq!(out_json(p, 0), json!({ "sessionId": "id-1", "name": "impl-79", "cwd": "/gone" }));
+        assert!(session_command(&args(&["remove", "review"]), &io).await.unwrap_err().contains("削除できません。"));
+        assert!(
+            session_command(&args(&["remove", "nobody"]), &io)
+                .await
+                .unwrap_err()
+                .contains("no session started by Gasho is named \"nobody\"")
+        );
+        assert!(
+            session_command(&args(&["remove"]), &io)
+                .await
+                .unwrap_err()
+                .contains("needs the session's name or id")
+        );
+        assert_eq!(sent.borrow().len(), 2);
+    });
+}
+
+#[test]
+fn fork_finds_the_session_as_send_does_forks_it_by_its_id_then_types_the_prompt_into_the_copy() {
+    rt().block_on(async {
+        let source = json!({ "sessionId": "id-1", "name": "impl-79", "cwd": "/a", "terminal": "t1", "agent": "claude", "status": "idle" });
+        let copy = json!({ "sessionId": "id-9", "name": "impl-79 のフォーク", "cwd": "/a", "terminal": "t9", "agent": "claude", "status": "idle", "chrome": true });
+        let calls: &'static RefCell<Vec<Value>> = Box::leak(Box::new(RefCell::new(Vec::new())));
+        let p = printed();
+        let io = cli(
+            move |req| {
+                calls.borrow_mut().push(req.clone());
+                let r = match req["op"].as_str().unwrap() {
+                    "session.fork" => json!({ "ok": true, "sessionId": "id-9" }),
+                    "session.list" => json!({ "ok": true, "sessions": [source.clone(), copy.clone()] }),
+                    _ => json!({ "ok": true }),
+                };
+                boxed(std::future::ready(Ok(r)))
+            },
+            p,
+        );
+        session_command(&args(&["fork", "impl-79", "--chrome", "--prompt", "check it"]), &io)
+            .await
+            .unwrap();
+        {
+        let c = calls.borrow();
+        assert_eq!(c[1], json!({ "op": "session.fork", "sessionId": "id-1", "chrome": true }));
+        assert_eq!(c.last().unwrap(), &json!({ "op": "session.input", "sessionId": "id-9", "text": "check it" }));
+        assert_eq!(
+            out_json(p, 0),
+            json!({ "sessionId": "id-9", "name": "impl-79 のフォーク", "cwd": "/a", "terminal": "t9", "chrome": true, "forkOf": "id-1" })
+        );
+        }
+        assert!(session_command(&args(&["fork"]), &io).await.unwrap_err().contains("needs the session's name or id"));
+    });
+}
+
+struct WorktreeFake {
+    sent: RefCell<Vec<(Value, Duration)>>,
+    answer: RefCell<Value>,
+    out: RefCell<Vec<String>>,
+}
+
+fn worktree_cli(f: &'static WorktreeFake) -> WorktreeCliIo<'static> {
+    WorktreeCliIo {
+        request: Box::new(move |req, ms| {
+            f.sent.borrow_mut().push((req, ms));
+            boxed(std::future::ready(Ok(f.answer.borrow().clone())))
+        }),
+        out: Box::new(move |s| f.out.borrow_mut().push(s.to_string())),
+        resolve: Box::new(|p| {
+            crate::util::resolve(&Path::new("/here").join(p))
+                .to_string_lossy()
+                .into_owned()
+        }),
+    }
+}
+
+#[test]
+fn worktree_remove_sends_the_folder_as_an_absolute_path_waits_long_enough_and_prints_what_it_removed_or_why_not() {
+    rt().block_on(async {
+        let f: &'static WorktreeFake = Box::leak(Box::new(WorktreeFake {
+            sent: RefCell::new(Vec::new()),
+            answer: RefCell::new(json!({
+                "ok": true, "ended": ["id-1"], "path": "/repo-wt/79", "branch": "feat/79",
+                "endedSessions": [{ "sessionId": "id-1", "name": "impl-79" }],
+            })),
+            out: RefCell::new(Vec::new()),
+        }));
+        let io = worktree_cli(f);
+        worktree_command(&args(&["remove", "79"]), &io).await.unwrap();
+        worktree_command(&args(&["remove", "--force", "/repo-wt/79"]), &io).await.unwrap();
+        let sent: Vec<Value> = f.sent.borrow().iter().map(|(r, _)| r.clone()).collect();
+        assert_eq!(
+            sent,
+            [
+                json!({ "op": "worktree.remove", "path": "/here/79" }),
+                json!({ "op": "worktree.remove", "path": "/repo-wt/79", "force": true }),
+            ]
+        );
+        assert!(f.sent.borrow()[0].1 >= Duration::from_secs(160));
+        assert_eq!(
+            serde_json::from_str::<Value>(&f.out.borrow()[0]).unwrap(),
+            json!({ "path": "/repo-wt/79", "branch": "feat/79", "ended": [{ "sessionId": "id-1", "name": "impl-79" }] })
+        );
+        *f.answer.borrow_mut() = json!({ "ok": false, "error": "この worktree には未コミットの変更が 2 件あるため、削除していません。", "changes": { "uncommitted": 2, "unpushed": 0 } });
+        assert!(worktree_command(&args(&["remove", "/repo-wt/79"]), &io).await.unwrap_err().contains("未コミットの変更が 2 件"));
+        *f.answer.borrow_mut() = json!({ "ok": false, "error": "終了できないセッションがあるため、worktree は削除していません：id-2", "endedSessions": [{ "sessionId": "id-1", "name": "impl-79" }] });
+        let e = worktree_command(&args(&["remove", "/repo-wt/79"]), &io).await.unwrap_err();
+        assert!(regex::Regex::new(r"(?s)終了できないセッション.*ended meanwhile: impl-79").unwrap().is_match(&e), "{e}");
+        let before = f.sent.borrow().len();
+        assert!(worktree_command(&args(&["remove"]), &io).await.unwrap_err().contains("needs one folder"));
+        assert!(worktree_command(&args(&["remove", "a", "b"]), &io).await.unwrap_err().contains("needs one folder"));
+        assert!(worktree_command(&args(&["remove", "a", "--branch"]), &io).await.unwrap_err().contains("does not take --branch"));
+        assert!(regex::Regex::new(r"(?s)usage:.*worktree remove").unwrap().is_match(&worktree_command(&args(&["list"]), &io).await.unwrap_err()));
+        assert_eq!(f.sent.borrow().len(), before);
+    });
+}
+
+#[test]
+fn worktree_name_sends_the_folder_as_an_absolute_path_with_one_name_or_clear_and_prints_the_worktrees_folder() {
+    rt().block_on(async {
+        let f: &'static WorktreeFake = Box::leak(Box::new(WorktreeFake {
+            sent: RefCell::new(Vec::new()),
+            answer: RefCell::new(json!({ "ok": true, "path": "/repo-wt/255", "name": "#255 name" })),
+            out: RefCell::new(Vec::new()),
+        }));
+        let io = worktree_cli(f);
+        worktree_command(&args(&["name", "src", "#255 name"]), &io)
+            .await
+            .unwrap();
+        *f.answer.borrow_mut() = json!({ "ok": true, "path": "/repo-wt/255" });
+        worktree_command(&args(&["name", "--clear", "/repo-wt/255"]), &io)
+            .await
+            .unwrap();
+        let sent: Vec<Value> = f.sent.borrow().iter().map(|(r, _)| r.clone()).collect();
+        assert_eq!(
+            sent,
+            [
+                json!({ "op": "worktree.name", "path": "/here/src", "name": "#255 name" }),
+                json!({ "op": "worktree.name", "path": "/repo-wt/255" }),
+            ]
+        );
+        let printed: Vec<Value> = f
+            .out
+            .borrow()
+            .iter()
+            .map(|s| serde_json::from_str(s).unwrap())
+            .collect();
+        assert_eq!(
+            printed,
+            [
+                json!({ "path": "/repo-wt/255", "name": "#255 name" }),
+                json!({ "path": "/repo-wt/255" })
+            ]
+        );
+        *f.answer.borrow_mut() = json!({ "ok": false, "error": "Gasho サーバーにつながっていません。" });
+        assert!(
+            worktree_command(&args(&["name", "/repo-wt/255", "x"]), &io)
+                .await
+                .unwrap_err()
+                .contains("つながっていません")
+        );
+        let before = f.sent.borrow().len();
+        // Unquoted, "#255 name" would reach it as two words (or none, after a shell's "#").
+        for a in [
+            args(&["name", "/repo-wt/255", "255", "name"]),
+            args(&["name", "/repo-wt/255"]),
+            args(&["name", "/repo-wt/255", "x", "--clear"]),
+        ] {
+            assert!(worktree_command(&a, &io).await.unwrap_err().contains("one name"));
+        }
+        assert!(
+            worktree_command(&args(&["name", "/repo-wt/255", "--force"]), &io)
+                .await
+                .unwrap_err()
+                .contains("does not take --force")
+        );
+        assert_eq!(f.sent.borrow().len(), before);
+    });
+}
