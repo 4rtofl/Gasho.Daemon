@@ -1,7 +1,7 @@
 // The rules of the side that reads the protocol (4rtofl/Gasho.Hub#1): a `type` or a value it does not know does not
 // fail the whole message, an optional field that is absent stays apart from one that is empty, and an integer may come
 // as a finite number, which is rounded.
-use gasho_protocol::{DaemonToHub, EffortLevel, HubToDaemon, InputFeature, Int, SessionStatus};
+use gasho_protocol::{DaemonToHub, EffortLevel, FromHost, HubToDaemon, InputFeature, Int, SessionStatus, ToHost};
 use serde_json::{Value, json};
 
 fn h2d(s: &str) -> Result<HubToDaemon, String> {
@@ -111,4 +111,81 @@ fn outside_values_are_rounded_or_dropped() {
     assert_eq!(Int::from_json(&json!(null)), None);
     assert_eq!(Int::from_json(&json!(1e300)), None);
     assert_eq!(Int::from_f64(f64::NAN), None);
+}
+
+#[test]
+fn the_messages_of_a_plugins_process_follow_the_rules_too() {
+    let from = |s: &str| serde_json::from_str::<FromHost>(s).map_err(|e| e.to_string());
+    // Tagged by `t`: one not known is unrecognized, fields not known are left out.
+    assert_eq!(from(r#"{"t":"future","x":1}"#).unwrap(), FromHost::Unrecognized);
+    assert_eq!(from(r#"{"t":"ready","x":1}"#).unwrap(), FromHost::Ready);
+    // A result that is ok and one that is not are one variant.
+    assert_eq!(
+        from(r#"{"t":"result","id":2.4,"ok":false,"error":"e","user":true}"#).unwrap(),
+        FromHost::Result {
+            data: None,
+            error: Some("e".into()),
+            id: Int(2),
+            ok: false,
+            user: Some(true)
+        }
+    );
+    assert!(matches!(
+        from(r#"{"t":"result","id":1,"ok":true,"data":{"a":1}}"#).unwrap(),
+        FromHost::Result {
+            ok: true,
+            data: Some(_),
+            ..
+        }
+    ));
+    // So are gh's answers.
+    let to = serde_json::to_value(ToHost::GithubResult {
+        code: None,
+        error: None,
+        id: Int(3),
+        killed: None,
+        ok: true,
+        stderr: String::new(),
+        stdout: "o".into(),
+        user: None,
+    })
+    .unwrap();
+    assert_eq!(
+        to,
+        json!({"t": "github.result", "id": 3, "ok": true, "stderr": "", "stdout": "o"})
+    );
+    assert_eq!(serde_json::to_value(ToHost::Stop).unwrap(), json!({"t": "stop"}));
+}
+
+#[test]
+fn null_is_a_value_in_an_optional_unknown() {
+    let m =
+        h2d(r#"{"type":"plugin.request","requestId":"r","plugin":"p","method":"m","params":null,"timeoutMs":1000}"#)
+            .unwrap();
+    assert!(matches!(
+        m,
+        HubToDaemon::PluginRequest {
+            params: Some(Value::Null),
+            ..
+        }
+    ));
+    let m = h2d(r#"{"type":"plugin.request","requestId":"r","plugin":"p","method":"m","timeoutMs":1000}"#).unwrap();
+    assert!(matches!(m, HubToDaemon::PluginRequest { params: None, .. }));
+    let back = again(&DaemonToHub::PluginResponse {
+        error: None,
+        request_id: "r".into(),
+        result: Some(Value::Null),
+    });
+    assert_eq!(
+        back,
+        json!({"type": "plugin.response", "requestId": "r", "result": null})
+    );
+    let r = serde_json::from_str::<FromHost>(r#"{"t":"result","id":1,"ok":true,"data":null}"#).unwrap();
+    assert!(matches!(
+        r,
+        FromHost::Result {
+            data: Some(Value::Null),
+            ..
+        }
+    ));
 }
