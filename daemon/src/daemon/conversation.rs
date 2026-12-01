@@ -1,0 +1,407 @@
+// The conversations of the sessions (the parts of daemon.ts that #3 moves): each session's transcript is followed,
+// what it says goes into the session (title, branch, PRs, model, effort, background work, …), what is appended is
+// sent as transcript.append, and the Gasho screen reads it a page at a time (transcript.get). The tokens of the
+// sessions started from Gasho are counted from their transcripts, and the tokens per day kept and told (token.days).
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+
+use gasho_protocol::{DaemonToHub, Int, SessionInfo, SessionStatus};
+
+use super::Daemon;
+use crate::config::DaemonConfig;
+use crate::plan_usage::PlanUsageReader;
+use crate::sessions::{AgentRow, RegistryInfo, map_status};
+use crate::token_days::TokenDays;
+use crate::tokens::TokenCounter;
+use crate::transcript::{
+    ClaudeState, TranscriptMeta, TranscriptTail, append_batches, find_transcript, follow_transcript, may_run,
+    running_tasks,
+};
+use crate::util::now_ms;
+
+/// An idle session's tokens are counted again after this long (a working one at every refresh, and once it stops).
+const TOKENS_IDLE_MS: i64 = 30_000;
+/// The tokens per day are told to the Gasho server and saved at most this often.
+const TOKEN_DAYS_EVERY_MS: i64 = 60_000;
+
+/// What the daemon keeps of a session's conversation (the transcript fields of Tracked in daemon.ts).
+#[derive(Default)]
+pub(super) struct Conversation {
+    pub(super) transcript: Option<PathBuf>,
+    pub(super) tail: Option<TranscriptTail>,
+    pub(super) meta: TranscriptMeta,
+    /// The transcript did not exist yet when the session was first seen (Claude Code writes it on the first message).
+    saw_without_transcript: bool,
+    /// Claude Code's own state of the session, as its registry has it, else as its list does.
+    claude: ClaudeState,
+    /// Sessions started from Gasho: the tokens they used, and when they were last counted.
+    tokens: Option<TokenCounter>,
+    tokens_at: Option<i64>,
+    /// It has stopped working since they were counted: its last reply, written just before, is counted without
+    /// waiting.
+    tokens_due: bool,
+    /// Its state when the tokens were last looked at (to see it stop working).
+    status: Option<SessionStatus>,
+}
+
+pub(super) type Shared = Arc<tokio::sync::Mutex<Conversation>>;
+
+/// What the daemon keeps for the conversations, the tokens and the plan's usage.
+pub(super) struct Reading {
+    conversations: Mutex<HashMap<String, Shared>>,
+    pub(super) token_days: Mutex<TokenDays>,
+    token_days_at: Mutex<i64>,
+    /// Reads the Claude.ai plan's usage limits with Claude Code's get_usage (usage.get).
+    pub(super) plan_usage: PlanUsageReader,
+    polling: AtomicBool,
+}
+
+impl Reading {
+    pub(super) fn new(cfg: &DaemonConfig) -> Self {
+        Reading {
+            conversations: Mutex::new(HashMap::new()),
+            token_days: Mutex::new(TokenDays::new(cfg.state_dir.join("token-days.json"))),
+            token_days_at: Mutex::new(0),
+            // In the plugins' data folder, where no Claude Code is taken for a session; "_" keeps it apart from a
+            // plugin's own.
+            plan_usage: PlanUsageReader::new(cfg.claude_bin.clone(), cfg.plugin_data_dir.join("_usage")),
+            polling: AtomicBool::new(false),
+        }
+    }
+
+    pub(super) fn get(&self, id: &str) -> Option<Shared> {
+        self.conversations.lock().unwrap().get(id).cloned()
+    }
+}
+
+/// Claude Code's own state of a session: its registry's, else its list's.
+pub(super) fn claude_state(row: &AgentRow, reg: Option<&RegistryInfo>) -> ClaudeState {
+    match reg.and_then(|r| r.status.clone()).filter(|s| !s.is_empty()) {
+        Some(status) => ClaudeState {
+            status: Some(status),
+            at: reg.and_then(|r| r.status_at),
+        },
+        None => ClaudeState {
+            status: serde_json::to_value(map_status(row))
+                .ok()
+                .and_then(|v| v.as_str().map(str::to_string)),
+            at: None,
+        },
+    }
+}
+
+/// What the transcript says of the session (applyMeta).
+fn apply_meta(info: &mut SessionInfo, meta: &TranscriptMeta) {
+    info.title = meta.title.clone();
+    info.git_branch = meta.git_branch.clone();
+    info.pr_links = meta.pr_links.clone();
+    info.cost_usd = meta.cost_usd;
+    info.last_activity_at = meta.last_activity_at.map(Int);
+    // The sessions started from Gasho also show the model and the effort shown on their screen (#4).
+    info.model = meta.model.clone();
+    info.effort = meta.effort;
+    info.ultracode = meta.ultracode;
+}
+
+/// The background work still running (applyTasks); returns whether that changed.
+fn apply_tasks(info: &mut SessionInfo, c: &Conversation) -> bool {
+    let running = running_tasks(&c.meta.background.list(), &c.claude, info.started_at);
+    let before = info.background.take();
+    info.background = (!running.is_empty()).then_some(running);
+    info.background != before
+}
+
+impl Daemon {
+    fn conversation(&self, id: &str) -> Shared {
+        self.reading
+            .conversations
+            .lock()
+            .unwrap()
+            .entry(id.into())
+            .or_default()
+            .clone()
+    }
+
+    /// Follows a session's transcript, once there is one, and takes what it says (the transcript part of update).
+    pub(super) async fn follow(self: &Arc<Self>, id: &str, claude: ClaudeState) {
+        let shared = self.conversation(id);
+        let mut c = shared.lock().await;
+        c.claude = claude;
+        if c.transcript.is_none() {
+            match find_transcript(&self.cfg.claude_dir, id).await {
+                None => c.saw_without_transcript = true,
+                Some(found) if c.saw_without_transcript => {
+                    // Written after it was first seen: streamed from the start, so that browsers that loaded the (then
+                    // empty) conversation receive the first messages too.
+                    c.transcript = Some(found.clone());
+                    c.meta = TranscriptMeta::default();
+                    c.tail = Some(TranscriptTail::new(found));
+                }
+                Some(found) => {
+                    // A long conversation takes seconds to read: a page asked for meanwhile waits for it.
+                    let (tail, meta) = follow_transcript(found.clone()).await;
+                    c.transcript = Some(found);
+                    c.meta = meta;
+                    c.tail = Some(tail);
+                }
+            }
+        }
+        let mut s = self.state.lock().unwrap();
+        let Some(info) = s.tracked.get_mut(id) else { return };
+        if info.bridge_session_id.is_none() {
+            info.bridge_session_id = c.meta.bridge_session_id.clone();
+        }
+        apply_meta(info, &c.meta);
+        // What Claude Code's state, as just read, says has ended is forgotten for good (only with the time it was
+        // written: work recorded since is not for that state to judge).
+        let started_at = info.started_at;
+        let claude = c.claude.clone();
+        if claude.at.is_some() {
+            c.meta.background.settle(|x| may_run(x, &claude, started_at));
+        }
+        apply_tasks(info, &c);
+    }
+
+    /// The sessions that ended: their conversations are dropped, and what they wrote since they were last counted is
+    /// counted (their days stay after they are gone).
+    pub(super) async fn forget_conversations(&self) {
+        let gone: Vec<(String, Shared)> = {
+            let tracked: Vec<String> = self.state.lock().unwrap().tracked.keys().cloned().collect();
+            let mut all = self.reading.conversations.lock().unwrap();
+            let ids: Vec<String> = all.keys().filter(|id| !tracked.contains(id)).cloned().collect();
+            ids.into_iter()
+                .filter_map(|id| all.remove(&id).map(|c| (id, c)))
+                .collect()
+        };
+        for (id, shared) in gone {
+            let mut c = shared.lock().await;
+            if let Some(tokens) = c.tokens.as_mut() {
+                self.count_last_tokens(&id, tokens).await;
+            }
+        }
+    }
+
+    /// Sends what was appended to the transcripts (every second), and what that says of the sessions.
+    pub(super) async fn poll_tails(self: &Arc<Self>) {
+        if self.reading.polling.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let all: Vec<(String, Shared)> = self
+            .reading
+            .conversations
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        let mut changed = false;
+        for (id, shared) in all {
+            // One being opened (or read for a page) is looked at the next time.
+            let Ok(mut guard) = shared.try_lock() else { continue };
+            let c = &mut *guard;
+            let Some(tail) = c.tail.as_mut() else { continue };
+            let mut appended = false;
+            let hub = &self.hub;
+            tail.read(&mut c.meta, |entries| {
+                for batch in append_batches(entries, None) {
+                    hub.send(DaemonToHub::TranscriptAppend {
+                        session_id: id.clone(),
+                        entries: batch,
+                    });
+                }
+                appended = true;
+            })
+            .await;
+            let mut s = self.state.lock().unwrap();
+            let Some(info) = s.tracked.get_mut(&id) else { continue };
+            // Background work can start or end without an entry to show (Claude Code queues its notice first).
+            if apply_tasks(info, c) {
+                changed = true;
+            }
+            if appended {
+                apply_meta(info, &c.meta);
+                changed = true;
+            }
+        }
+        if changed {
+            self.emit_sessions();
+        }
+        self.reading.polling.store(false, Ordering::SeqCst);
+    }
+
+    /// Answers transcript.get with a page of the conversation.
+    pub(super) async fn send_transcript_page(
+        &self,
+        request_id: String,
+        session_id: String,
+        before: Option<Int>,
+        limit: Int,
+    ) {
+        let reply = |entries, start, total, error: Option<String>| DaemonToHub::TranscriptPage {
+            request_id: request_id.clone(),
+            session_id: session_id.clone(),
+            entries,
+            start: Int(start),
+            total: Int(total),
+            error,
+        };
+        // Codex's sessions are read by the parts of #6.
+        if !self.state.lock().unwrap().tracked.contains_key(&session_id) {
+            self.hub.send(reply(Vec::new(), 0, 0, Some("session not found".into())));
+            return;
+        }
+        let Some(shared) = self.reading.get(&session_id) else {
+            self.hub.send(reply(Vec::new(), 0, 0, None));
+            return;
+        };
+        // Waits for the first read of the transcript.
+        let c = shared.lock().await;
+        let Some(tail) = c.tail.as_ref() else {
+            // A new session has no transcript until its first message; that is an empty conversation, not an error.
+            self.hub.send(reply(Vec::new(), 0, 0, None));
+            return;
+        };
+        let m = match tail.page(before.map(|b| b.0), limit.0).await {
+            Ok(p) => reply(p.entries, p.start, p.total, None),
+            Err(e) => reply(Vec::new(), 0, 0, Some(format!("Error: {e}"))),
+        };
+        drop(c);
+        self.hub.send(m);
+    }
+
+    /// The sessions whose tokens are counted: those started from Gasho, and when each was forked, if it is a fork.
+    /// They come with the sessions started from Gasho (managed.json, #4); until then, none.
+    fn counted_sessions(&self) -> Vec<(String, Option<i64>)> {
+        Vec::new()
+    }
+
+    /// Whether a counted session has stopped working since its tokens were last looked at.
+    fn note_stops(&self, c: &mut Conversation, status: SessionStatus) {
+        if c.status == Some(SessionStatus::Busy) && status != SessionStatus::Busy {
+            c.tokens_due = true;
+        }
+        c.status = Some(status);
+    }
+
+    /// The tokens of the last reply go in the same list as the end of the work (readStatuses).
+    pub(super) async fn count_due_tokens(self: &Arc<Self>) {
+        let mut due = false;
+        for (id, _) in self.counted_sessions() {
+            let Some(shared) = self.reading.get(&id) else { continue };
+            let status = self.state.lock().unwrap().tracked.get(&id).map(|i| i.status);
+            let mut c = shared.lock().await;
+            if let Some(status) = status {
+                self.note_stops(&mut c, status);
+            }
+            due |= c.tokens_due;
+        }
+        if due {
+            self.count_tokens().await;
+        }
+    }
+
+    /// Sessions started from Gasho: the tokens they have used, read from their transcripts and their subagents'.
+    pub(super) async fn count_tokens(self: &Arc<Self>) {
+        let now = now_ms();
+        for (id, forked_at) in self.counted_sessions() {
+            let Some(shared) = self.reading.get(&id) else { continue };
+            let mut c = shared.lock().await;
+            let Some(transcript) = c.transcript.clone() else {
+                continue;
+            };
+            let Some(status) = self.state.lock().unwrap().tracked.get(&id).map(|i| i.status) else {
+                continue;
+            };
+            self.note_stops(&mut c, status);
+            // A fork's transcript starts with a copy of the conversation it was forked from: not this session's
+            // tokens. A fork opened again from the history is known as one only by what was remembered when it was
+            // made.
+            if c.tokens.is_none() {
+                let since = self.reading.token_days.lock().unwrap().forked_at(&id).or(forked_at);
+                c.tokens = Some(TokenCounter::new(transcript, since));
+            }
+            if status != SessionStatus::Busy && !c.tokens_due && c.tokens_at.is_some_and(|at| now - at < TOKENS_IDLE_MS)
+            {
+                continue;
+            }
+            c.tokens_at = Some(now);
+            c.tokens_due = false;
+            let Some(tokens) = c.tokens.as_mut() else { continue };
+            tokens.update().await;
+            let (totals, hours, complete) = (tokens.totals(), tokens.hours(now), tokens.complete());
+            if complete {
+                self.reading.token_days.lock().unwrap().record(&id, &tokens.days(), now);
+            }
+            if let Some(info) = self.state.lock().unwrap().tracked.get_mut(&id) {
+                info.tokens = Some(totals.wire());
+                info.token_hours = Some(hours.into_iter().map(|(h, u)| (Int(h), u.wire())).collect());
+            }
+        }
+        self.emit_token_days(now);
+    }
+
+    /// What a session that has ended wrote since it was last counted: its days stay after it is gone.
+    async fn count_last_tokens(&self, session_id: &str, tokens: &mut TokenCounter) {
+        loop {
+            tokens.update().await;
+            if tokens.complete() {
+                break;
+            }
+        }
+        self.reading
+            .token_days
+            .lock()
+            .unwrap()
+            .record(session_id, &tokens.days(), now_ms());
+    }
+
+    /// The days whose totals changed, at most once a minute; they are saved at the same pace.
+    fn emit_token_days(&self, now: i64) {
+        {
+            let mut at = self.reading.token_days_at.lock().unwrap();
+            if now - *at < TOKEN_DAYS_EVERY_MS {
+                return;
+            }
+            *at = now;
+        }
+        let mut days = self.reading.token_days.lock().unwrap();
+        days.save(now);
+        if !self.hub.connected() {
+            return;
+        }
+        let changed = days.take_changed();
+        drop(days);
+        if !changed.is_empty() {
+            self.hub.send(DaemonToHub::TokenDays { days: changed });
+        }
+    }
+
+    /// The whole year, once connected: also what changed while the Gasho server could not be told.
+    pub(super) fn emit_all_token_days(&self) {
+        let now = now_ms();
+        *self.reading.token_days_at.lock().unwrap() = now;
+        let days = self.reading.token_days.lock().unwrap().all(now);
+        self.hub.send(DaemonToHub::TokenDays { days });
+    }
+
+    /// What is done as gasho-daemon ends: a read of the plan's usage under way is stopped, and the tokens per day saved.
+    pub(super) fn exit(&self) {
+        self.reading.plan_usage.stop();
+        self.reading.token_days.lock().unwrap().save_now();
+    }
+
+    /// The files Claude sent in a session's conversation that the screen may read (media.get), or None for a session
+    /// this daemon does not follow.
+    pub(super) async fn sent_file(&self, session_id: &str, path: &str) -> Option<bool> {
+        if !self.state.lock().unwrap().tracked.contains_key(session_id) {
+            return None;
+        }
+        let Some(shared) = self.reading.get(session_id) else {
+            return Some(false);
+        };
+        let c = shared.lock().await;
+        Some(c.meta.sent_files.as_ref().is_some_and(|f| f.contains(path)))
+    }
+}

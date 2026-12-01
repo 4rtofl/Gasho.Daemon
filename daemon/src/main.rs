@@ -1,25 +1,35 @@
 // gasho-daemon in Rust: what 4rtofl/Gasho's apps/daemon (TypeScript) does, moved part by part (4rtofl/Gasho.Daemon#11).
 // This version registers the working server, connects to the Gasho server, sends its sessions and passes on Claude
-// Code's hooks and status line reports (#2), and starts sessions, types into them, renames, ends and removes them, with
-// `gasho-daemon session`, `worktree` and `attach` (#4). It reads and writes the same files as the TypeScript one.
+// Code's hooks and status line reports (#2), reads the sessions' conversations, tokens, files and git (#3), and starts
+// sessions, types into them, renames, ends and removes them, with `gasho-daemon session`, `worktree` and `attach` (#4).
+// It reads and writes the same files as the TypeScript one.
 mod attach;
 mod claude_tmp;
 mod config;
 mod control;
 mod daemon;
 mod env_file;
+mod files;
 mod git;
+mod git_graph;
 mod hooks;
 mod hub_client;
+mod js;
 mod launch;
 mod machine;
 mod managed;
+mod media;
+mod plan_usage;
 mod repos;
 mod screen;
 mod session_args;
 mod sessions;
+mod skills;
 mod statusline;
 mod terminal;
+mod token_days;
+mod tokens;
+mod transcript;
 mod util;
 mod worktrees;
 
@@ -137,17 +147,9 @@ fn main() -> ExitCode {
             let creds = load_credentials(&credentials_path())?;
             let cfg = load_config(&creds)?;
             let rt = runtime()?;
-            let code = rt.block_on(async {
-                // Stopped by the service manager, kill or Ctrl+C.
-                let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
-                    .map_err(|e| e.to_string())?;
-                let launched = launched(&cfg);
-                tokio::select! {
-                    code = Daemon::run(cfg, launched) => Ok::<i32, String>(code),
-                    _ = term.recv() => Ok(0),
-                    _ = tokio::signal::ctrl_c() => Ok(0),
-                }
-            })?;
+            let launched = launched(&cfg);
+            // It ends on its own when stopped by the service manager, kill or Ctrl+C (Daemon::run).
+            let code = rt.block_on(Daemon::run(cfg, launched));
             Ok(ExitCode::from(code as u8))
         })(),
         "attach" => (|| {
