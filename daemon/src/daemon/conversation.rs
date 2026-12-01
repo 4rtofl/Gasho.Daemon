@@ -272,7 +272,7 @@ impl Daemon {
             total: Int(total),
             error,
         };
-        // Codex's sessions are read by the parts of #6.
+        // Codex's sessions are read in codex.rs.
         if !self.state.lock().unwrap().tracked.contains_key(&session_id) {
             self.hub.send(reply(Vec::new(), 0, 0, Some("session not found".into())));
             return;

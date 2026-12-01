@@ -1,10 +1,13 @@
 // The daemon (daemon.ts, the parts of 4rtofl/Gasho.Daemon#2 and #3): registers with the Gasho server, sends the
 // sessions of this working server with what it has (capabilities, memory, registered repositories), and passes on
 // Claude Code's hooks and status line reports. The sessions' conversations, tokens, files and git (#3) are in
-// conversation.rs and reads.rs; the sessions Gasho starts are launch.rs's (#4). What the later parts do
-// (permissions, Codex's sessions, updates) is answered as not done yet. The plugins' daemon parts run in plugins.rs (#7).
+// conversation.rs and reads.rs; the sessions Gasho starts are launch.rs's (#4), and those of Codex codex.rs's (#6).
+// Typing while Claude works, permissions, questions and stopping (#15) are busy.rs's, answering.rs's and
+// stopping.rs's. What the later parts do (updates) is answered as not done yet. The plugins' daemon parts run in
+// plugins.rs (#7).
 mod answering;
 pub(crate) mod busy;
+mod codex;
 mod conversation;
 mod reads;
 mod stopping;
@@ -24,6 +27,7 @@ use indexmap::IndexMap;
 use serde_json::Value;
 use tokio::sync::{Notify, mpsc, oneshot};
 
+use crate::codex_sessions::CodexSessions;
 use crate::config::DaemonConfig;
 use crate::git::{github_repo_of, nested_repos, worktree_of};
 use crate::github::GitHubProxy;
@@ -126,6 +130,8 @@ pub struct Daemon {
     reading: Reading,
     /// The hooks held, and what typing while Claude works, switching and answering need (#15).
     pub(crate) busy: busy::Busy,
+    /// The sessions of Codex that Gasho started (#6).
+    pub codex: Arc<CodexSessions>,
 }
 
 /// A value of a field that `tracked` keeps as found in the folder (see `Daemon::cached`).
@@ -222,7 +228,9 @@ impl Daemon {
         // The plugins reach the daemon (its sessions and folders) once it is made.
         let me = Arc::new(std::sync::OnceLock::new());
         let (plugins, hook_relay) = plugin_parts(&cfg, &hub, &me);
+        let codex = codex::codex_parts(&cfg, &hub, launched.terminals.clone(), &me);
         let d = Arc::new(Daemon {
+            codex,
             plugins,
             hook_relay,
             hub,
@@ -288,6 +296,7 @@ impl Daemon {
         every(&d, AGENTS_REFRESH, |d| async move {
             tokio::join!(d.refresh_claude(), d.refresh_codex());
         });
+        d.start_codex().await;
 
         hub_client::connect(connector, url, hello, events_tx);
         every(&d, MEMORY_REFRESH, |d| async move { d.emit_memory().await });
@@ -360,6 +369,9 @@ impl Daemon {
     /// A plugin never gets a folder the browser named, only these. `managed`: Gasho started it (managed.json), and
     /// keeps the name it was given.
     pub(crate) async fn plugin_session(&self, session_id: &str) -> Option<SessionWire> {
+        if self.codex.has(session_id) {
+            return self.codex_plugin_session(session_id).await;
+        }
         let info = self.state.lock().unwrap().tracked.get(session_id).cloned()?;
         let managed = self
             .launched
@@ -732,6 +744,7 @@ impl Daemon {
         }
         let mut sessions = self.launched_view(tracked);
         self.with_permission_requests(&mut sessions);
+        sessions.extend(self.codex.sessions());
         let mut s = self.state.lock().unwrap();
         sessions.sort_by_key(|i| std::cmp::Reverse(i.last_activity_at.map_or(0, |a| a.0)));
         let Ok(json) = serde_json::to_string(&sessions) else {
@@ -753,6 +766,7 @@ impl Daemon {
             .tracked
             .values()
             .map(|i| i.cwd.clone())
+            .chain(self.codex.sessions().into_iter().map(|s| s.cwd))
             .collect();
         let folders = launchable_folders(&home_dir(), &cwds).await;
         // Not waited for (git runs in every folder), and read again also when the folders are the same: their
@@ -917,7 +931,9 @@ impl Daemon {
 
     pub(crate) fn on_hub_message(self: &Arc<Self>, m: HubToDaemon) {
         use HubToDaemon as H;
-        // What the screen reads of a session (reads.rs), and the sessions Gasho starts (launch.rs).
+        // What is asked of Codex's sessions (codex.rs), what the screen reads of a session (reads.rs), and the
+        // sessions Gasho starts (launch.rs).
+        let Some(m) = self.on_codex_message(m) else { return };
         let Some(m) = self.on_read_message(m) else { return };
         let Some(m) = self.on_launch_message(m) else {
             return;
