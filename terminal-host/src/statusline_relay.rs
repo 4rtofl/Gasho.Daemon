@@ -66,6 +66,17 @@ fn send(input: &[u8]) {
 /// POSTs `body` as JSON to `url` (http://<host>:<port><path>, as statusLineUrl gives it), with the hook server's secret,
 /// and waits for the answer: the hook server answers once it has read the whole update.
 fn post(url: &str, body: &str, secret: Option<&str>, deadline: Instant) -> io::Result<()> {
+    let mut stream = send_request(url, body, secret, Some(deadline))?;
+    match stream.read(&mut [0u8; 256])? {
+        0 => Err(io::ErrorKind::UnexpectedEof.into()),
+        _ => Ok(()),
+    }
+}
+
+/// Connects to `url` and sends `body` as a JSON POST with the hook server's secret; returns the connection to read the
+/// answer from. With a `deadline`, connecting, writing and reading time out then; without one, the answer is waited
+/// for as long as it takes (the question hook's).
+pub fn send_request(url: &str, body: &str, secret: Option<&str>, deadline: Option<Instant>) -> io::Result<TcpStream> {
     let invalid = |what: &str| io::Error::new(io::ErrorKind::InvalidInput, what.to_string());
     let rest = url.strip_prefix("http://").ok_or_else(|| invalid("not an http URL"))?;
     let (authority, path) = rest.find('/').map_or((rest, "/"), |i| rest.split_at(i));
@@ -84,15 +95,21 @@ fn post(url: &str, body: &str, secret: Option<&str>, deadline: Instant) -> io::R
     } else {
         format!("{authority}:80")
     };
-    let left = || {
-        deadline
+    let left = || match deadline {
+        None => Ok(None),
+        Some(d) => d
             .checked_duration_since(Instant::now())
             .filter(|d| !d.is_zero())
-            .ok_or(io::ErrorKind::TimedOut)
+            .map(Some)
+            .ok_or(io::ErrorKind::TimedOut),
     };
     let mut stream = None;
     for a in address.to_socket_addrs()? {
-        if let Ok(s) = TcpStream::connect_timeout(&a, left()?) {
+        let s = match left()? {
+            Some(t) => TcpStream::connect_timeout(&a, t),
+            None => TcpStream::connect(a),
+        };
+        if let Ok(s) = s {
             stream = Some(s);
             break;
         }
@@ -103,13 +120,10 @@ fn post(url: &str, body: &str, secret: Option<&str>, deadline: Instant) -> io::R
         "POST {path} HTTP/1.1\r\nHost: {authority}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n{secret}Connection: close\r\n\r\n{body}",
         body.len()
     );
-    stream.set_write_timeout(Some(left()?))?;
+    stream.set_write_timeout(left()?)?;
     stream.write_all(request.as_bytes())?;
-    stream.set_read_timeout(Some(left()?))?;
-    match stream.read(&mut [0u8; 256])? {
-        0 => Err(io::ErrorKind::UnexpectedEof.into()),
-        _ => Ok(()),
-    }
+    stream.set_read_timeout(left()?)?;
+    Ok(stream)
 }
 
 /// Runs the user's status line command as Claude Code would (bash, else sh), with the JSON on its stdin and the
