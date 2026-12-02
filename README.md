@@ -12,7 +12,7 @@ Gasho の gasho-daemon（Claude Code のセッションを起動し、Gasho サ�
 | `protocol/` | Gasho の protocol の Rust の型（`gasho-protocol`）。TypeScript の protocol から作る。4rtofl/Gasho.Hub#2 のあとで Gasho.Hub に移す（`protocol/README.md`） |
 | `protogen/` | protocol の JSON Schema から Rust の型を作る道具。`protocol/` と一緒に Gasho.Hub に移す |
 | `claude-plugin/` | gasho-daemon が起動するセッションに `--plugin-dir` で読ませるスキル。4rtofl/Gasho の `apps/daemon/claude-plugin`（8720bef）の写し |
-| `package/`・`scripts/` | npm パッケージ（`@4rtofl/gasho-daemon`）の `bin/gasho-daemon` と README、それを作る処理（`native.ts`・`pack.ts`）と公開の処理（`release.ts`） |
+| `scripts/` | リリースのファイル（tarball と `manifest.json`）を作る処理（`native.ts`・`pack.ts`）と確かめる処理（`check-release.ts`）、GitHub Releases への公開の処理（`release.ts`） |
 
 `terminal-host/` は、4rtofl/Gasho の `apps/daemon/terminal-host` から履歴ごと移したものです。Rust 版に切り替えるまでは、配っている gasho-daemon は Gasho の側をビルドして使います。Gasho の側を直したときは、ここにも同じ直しを入れます。
 
@@ -28,32 +28,38 @@ cargo test --workspace --locked
 
 protocol の型（`protocol/src/generated.rs`）は、CI の `protocol` の job が、`protocol/generate.sh` で作り直したものと同じかを確かめます（Node.js が要ります）。
 
-## npm パッケージ
+## リリース（GitHub Releases）
 
-Rust の gasho-daemon は、TS 版と同じく npm パッケージ `@4rtofl/gasho-daemon`（GitHub Packages）で配り、Gasho の「端末」の画面から更新します（#11 の 2）。パッケージに JS は入れず、次のものだけを入れます。
+Rust の gasho-daemon は 1.0.0 から、このリポジトリの GitHub Releases に、マシンごとの tarball として置きます（#11 の 2026-12-02 のコメント）。npm には公開しません（TS 版は今までどおり npm の `@4rtofl/gasho-daemon` の 0.y.z）。1 つのリリース（tag は `daemon-v<版>`）に置くものは次のとおりです。
 
-| パス | 中身 |
+| ファイル | 中身 |
 |---|---|
-| `bin/gasho-daemon` | npx から起動する sh。このマシンの `native/<platform>-<arch>/gasho-daemon` を起動する（無ければ理由を出して 1 で終わる） |
-| `native/darwin-arm64/`・`native/linux-x64/` | `gasho-daemon` と `gasho-terminal-host`（Linux は musl で静的にリンク）。gasho-daemon は gasho-terminal-host を自分と同じフォルダーに探すので、同じ版を同じフォルダーに入れる |
-| `claude-plugin/` | セッションに読ませるスキル。gasho-daemon は自分のフォルダーから 2 つ上までに探す |
-| `package.json`・`README.md` | `bin` は `bin/gasho-daemon`、dependencies は無し、`engines.node` は `>=24`（プラグインと npm での更新に Node.js を使う） |
+| `gasho-daemon-darwin-arm64.tar.gz`・`gasho-daemon-linux-x64.tar.gz` | `gasho-daemon`・`gasho-terminal-host`・`claude-plugin/` が、展開すると一番上に平らに並ぶ（上にフォルダーは無い）。Linux は musl で静的にリンク。gasho-daemon は gasho-terminal-host と `claude-plugin/` を自分と同じフォルダーに探す |
+| `manifest.json` | `{ "version": "1.0.0", "platforms": { "linux-x64": { "file": "gasho-daemon-linux-x64.tar.gz", "sha256": "…", "size": … }, … } }`。gasho-daemon の更新（#26）と install.sh（#25）が、取った tarball をこれで確かめる |
+
+各 tarball の出どころは artifact attestations で確かめられます（GitHub CLI が要る）。
+
+```sh
+gh attestation verify gasho-daemon-linux-x64.tar.gz -R 4rtofl/Gasho.Daemon
+```
 
 手元で作るとき（cargo と Node.js 24 が要る）：
 
 ```sh
-node scripts/native.ts            # このマシンの分を native/ に作る（リリースは native.ts <platform>-<arch> を各マシンで）
-node scripts/pack.ts              # dist/package に作る。版は daemon/src/daemon.rs の DAEMON_VERSION
-cd dist/package && npm pack       # 中身と大きさを見る
+node scripts/native.ts               # このマシンの分を native/ に作る（リリースは native.ts <platform>-<arch> を各マシンで）
+node scripts/pack.ts                 # dist/release に tarball と manifest.json を作る。版は daemon/src/daemon.rs の DAEMON_VERSION
+node scripts/check-release.ts        # manifest.json の SHA-256・大きさと tarball の中身を確かめ、このマシンの分を展開して流す
 ```
 
-CI の `native`・`package` の job が、Mac と Linux の分を作って 1 つのパッケージにし、`npm pack` してから入れて `bin/gasho-daemon version` を流します。
+CI の `native`・`package`・`tarball` の job が、Mac と Linux の分を作って tarball と `manifest.json` にし、それぞれのマシンで `check-release.ts` を流します（展開した `gasho-daemon version` が `DAEMON_VERSION` を返し、`gasho-terminal-host --version` が動く）。
 
 ### service と更新
 
 `gasho-daemon service install` は、TS 版（4rtofl/Gasho#386 の 0.41.0）と同じ形の常駐の設定ファイルを書きます。`/bin/sh` が、`current` のパッケージにこのマシンのバイナリがあればそれを、無ければ `node lib/cli.js` を `run` で起動するので、Rust 版と TS 版のどちらに `current` を切り替えても、同じファイルで起動します。版ごとのフォルダー（`~/.local/share/gasho/daemon/versions/<版>`、`GASHO_DAEMON_HOME`）・`current`・`update.json`・`trial.json`・`rollback.json`・`last-error.json` も TS 版と同じ形で読み書きします。
 
 Gasho からの更新（`daemon.update`）は、`npm install`（`GASHO_NPM_BIN`）で `versions/<版>` に入れ、そのバイナリ（TS 版なら `node lib/cli.js`）で `version` を流して確かめ、送るのを待っている入力が無くなってから `trial.json` を書いて `current` を切り替え、75 で終わります。service の仕組みが新しい版を起動します。
+
+この節の `current` のパッケージの形と npm からの更新は、#8 で作った npm パッケージのときのものです。リリースの tarball の平らな形に合わせるのは #25（install.sh と `gasho-daemon install`）、Releases から取って更新するのは #26 です。
 
 ### 試しの期間（TS 版と Rust 版が互いに戻れる前提）
 
@@ -65,11 +71,18 @@ Gasho からの更新（`daemon.update`）は、`npm install`（`GASHO_NPM_BIN`�
 
 `version` は通るのに `run` で試しのファイルを読む前に落ちる版は、service に起動され続けて（systemd は StartLimit で止まる）、前の版に戻りません。`run` の最初の部分を変えるときは、この前提を崩さないでください。
 
-### 公開（まだしない）
+### 公開
 
-同じパッケージを 2 つのリポジトリから公開しないため、Rust 版への切り替え（#9）までは公開しません。`.github/workflows/release.yml`（`scripts/release.ts`）は `workflow_dispatch` だけで動き、切り替えのときに次の設定が要ります。
+`.github/workflows/release.yml`（`scripts/release.ts`）は `workflow_dispatch` だけで動きます。4rtofl/Gasho の `infra/release-trigger`（Cloudflare Worker）が 15 分ごとに起動します。
 
-- `@4rtofl/gasho-daemon` のパッケージの設定（Manage Actions access）に、Gasho.Daemon を Write で足す（4rtofl/Gasho#340）
+- 版は `1.y.z`。前の tag（`daemon-v<版>`）から gasho-daemon に入るもの（`release.ts` の `SOURCES`）が変わっていれば公開する。`enhancement` のラベルの PR があれば y を、無ければ z を上げる。tag が無いとき（最初）は `DAEMON_VERSION` の版（1.0.0）のまま
+- 公開済みかは Releases で見る（下書きでないリリースがあれば公開済み）。版を書いた commit と tag を main に push してから、リリースを下書きで作り、tarball と `manifest.json` を全部置いてから下書きを外す。tag を push したのに公開できなかった版は、次の実行がそれだけを公開する（残った下書きは消して作り直す）
+- リリースの説明は、版の上げ方と、前の tag からマージした PR の一覧（`node scripts/release.ts notes <tag>` で見られる）
+- tarball の出どころを `actions/attest-build-provenance` で残す
+- Actions の変数 `DAEMON_PRERELEASE` が `true` のあいだは pre-release にする（Rust 版への切り替え、#9 で外す）
+
+公開に要る設定：
+
 - 版の commit と tag を main に push するデプロイキーを、このリポジトリの Deploy keys（Write）と secrets の `RELEASE_DEPLOY_KEY` に入れる
-- 4rtofl/Gasho の `infra/release-trigger`（Cloudflare Worker）の `DISPATCHES` に、このリポジトリの `release.yml` を足す（置き場は 4rtofl/Gasho#339）
-- `daemon/src/daemon.rs` の `DAEMON_VERSION` を、公開済みの TS 版より新しい版にする（`release.ts plan` は、公開済みの版や古い版では止まる）
+- Actions の変数 `DAEMON_PRERELEASE` を `true` にする（release-trigger に足す前に）
+- 4rtofl/Gasho の `infra/release-trigger` の `DISPATCHES` に、このリポジトリの `release.yml` を足し、トークンに Gasho.Daemon の Actions の Read and write を足す

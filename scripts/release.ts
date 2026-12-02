@@ -1,33 +1,40 @@
-// Publishes gasho-daemon (@4rtofl/gasho-daemon) from main, as 4rtofl/Gasho's scripts/release.ts did for the TypeScript
-// one: the workflow .github/workflows/release.yml runs it. gasho-daemon is released when what goes into it changed since
-// its last tag (daemon-v<version>); without any tag yet, it is released at the version in its source (its first release
-// from this repository, which must be newer than the TypeScript one's last: a version already published stops the plan).
+// Publishes gasho-daemon to the GitHub Releases of this repository from main, as 4rtofl/Gasho's scripts/release.ts did
+// for the TypeScript one on npm: the workflow .github/workflows/release.yml runs it. gasho-daemon is released when what
+// goes into it changed since its last tag (daemon-v<version>); without any tag yet, it is released at the version in its
+// source (its first release, 1.0.0: a version with a release already, or older than the newest release, stops the plan).
 //
-// Versions are x.y.z, x fixed at 0. y goes up for a new feature and z for a fix; z goes back to 0 when y goes up. A
-// release is a feature when a pull request merged since the last tag has the label "enhancement". Pull requests do not
-// touch the version: the release writes it into the source (DAEMON_VERSION in daemon/src/daemon.rs, which gasho-daemon
-// says to `version` and an update checks), commits that to main and tags the commit.
+// Versions are x.y.z, x fixed at 1 (the TypeScript one is 0.y.z on npm). y goes up for a new feature and z for a fix; z
+// goes back to 0 when y goes up. A release is a feature when a pull request merged since the last tag has the label
+// "enhancement". Pull requests do not touch the version: the release writes it into the source (DAEMON_VERSION in
+// daemon/src/daemon.rs, which gasho-daemon says to `version` and an update checks), commits that to main and tags the
+// commit.
 //
-//   node scripts/release.ts plan      what to release, and the tags not published yet (also fine to run by hand)
-//   node scripts/release.ts apply     writes the new version into the source
-//   node scripts/release.ts pack      builds the package to release, to check it before anything is pushed
-//   node scripts/release.ts commit    commits the version, tags the commit and pushes both to main at once
-//   node scripts/release.ts publish   builds each tag still to publish and publishes it to GitHub Packages
+// A release is made as a draft, given all its files, and then published: a version counts as released when its release
+// is published (not a draft). A tag pushed without a published release (a run that failed after the push) is published
+// by the next run, alone; a draft left by a failed run is deleted and made again.
 //
-// The steps after plan read the plan from $PLAN, and publish the new tags from $TAGS. In GitHub Actions, plan and commit
-// write their results to $GITHUB_OUTPUT. The programs for each machine are built before pack and publish
-// (scripts/native.ts), from the commit the plan was made on (base), with the version apply wrote.
+//   node scripts/release.ts plan          what to release, or the tag still to publish (also fine to run by hand)
+//   node scripts/release.ts apply         writes the new version into the source
+//   node scripts/release.ts pack          builds the files of the release (pack.ts) and checks their version
+//   node scripts/release.ts commit        commits the version, tags the commit and pushes both to main at once
+//   node scripts/release.ts publish       makes the release of $TAG with the files in dist/release and publishes it
+//   node scripts/release.ts notes <tag>   prints what the release of <tag> says (to look at it by hand)
+//
+// The steps after plan read the plan from $PLAN. In GitHub Actions, plan and commit write their results to $GITHUB_OUTPUT.
+// The programs for each machine are built before pack (scripts/native.ts), from the commit the plan chose (ref), with the
+// version apply wrote. With DAEMON_PRERELEASE=true (the Actions variable), the release is a pre-release.
 import { execFileSync, spawnSync } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
-import { DAEMON_RS, DAEMON_VERSION_RE, daemonVersion, OUT, PACKAGE_NAME } from "./pack.ts";
+import { DAEMON_RS, DAEMON_VERSION_RE, daemonVersion, OUT, pack, readManifest, releaseFiles } from "./pack.ts";
 import { ROOT } from "./native.ts";
 
 /** The label that makes a merged pull request a new feature (y goes up) instead of a fix (z goes up). */
 export const FEATURE_LABEL = "enhancement";
 export const TAG_PREFIX = "daemon-v";
-const MAJOR = 0;
-/** What goes into the package: a change under these paths releases it. */
+export const MAJOR = 1;
+/** What goes into a release: a change under these paths releases it. */
 export const SOURCES = [
   "daemon/src",
   "daemon/Cargo.toml",
@@ -36,7 +43,6 @@ export const SOURCES = [
   "protocol/src",
   "protocol/Cargo.toml",
   "claude-plugin",
-  "package",
   "scripts/pack.ts",
   "scripts/native.ts",
   "Cargo.toml",
@@ -52,8 +58,8 @@ export interface Plan {
   /** What this run builds and publishes from: `base` (with the new version written), or the tag still to publish. */
   ref: string;
   release?: { from: string; version: string; tag: string; bump: Bump; why: string; pulls: number[] };
-  /** Tags whose version is not on GitHub Packages yet (a publish that failed after the tag was pushed). */
-  pending: string[];
+  /** A tag without a published release (a run that failed after the tag was pushed): this run publishes only it. */
+  pending?: string;
 }
 
 export function parseVersion(version: string): [number, number, number] {
@@ -75,12 +81,31 @@ export function compareVersions(a: string, b: string): number {
   return va[0] - vb[0] || va[1] - vb[1] || va[2] - vb[2];
 }
 
-/** The newest of the tags `<prefix><x.y.z>`; other tags with the prefix are ignored. */
-export function latestTag(tags: string[], prefix: string): string | undefined {
-  const versions = tags.filter((t) => t.startsWith(prefix) && /^\d+\.\d+\.\d+$/.test(t.slice(prefix.length))).map((t) => t.slice(prefix.length));
+/** The newest of the tags `<prefix><x.y.z>`, older than `below` when given; other tags with the prefix are ignored. */
+export function latestTag(tags: string[], prefix: string, below?: string): string | undefined {
+  const versions = tags
+    .filter((t) => t.startsWith(prefix) && /^\d+\.\d+\.\d+$/.test(t.slice(prefix.length)))
+    .map((t) => t.slice(prefix.length))
+    .filter((v) => below === undefined || compareVersions(v, below) < 0);
   versions.sort(compareVersions);
   const last = versions.at(-1);
   return last === undefined ? undefined : prefix + last;
+}
+
+export interface Pull {
+  number: number;
+  title: string;
+  labels: string[];
+}
+
+/** What a release says: how the version went up, and the pull requests merged since the tag before it. */
+export function releaseNotes(version: string, from: string | undefined, pulls: Pull[]): string {
+  if (from === undefined) return `gasho-daemon ${version}（最初の公開）\n`;
+  const features = pulls.filter((p) => p.labels.includes(FEATURE_LABEL)).map((p) => `#${p.number}`);
+  const minor = parseVersion(version)[1] !== parseVersion(from)[1];
+  const why = minor ? `機能の追加${features.length ? `。${FEATURE_LABEL}: ${features.join(", ")}` : ""}` : "修正";
+  const list = pulls.length ? pulls.map((p) => `- #${p.number} ${p.title}`).join("\n") : "なし（main に直接入った変更）";
+  return `gasho-daemon ${from} → ${version}（${why}）\n\n## マージした PR\n\n${list}\n`;
 }
 
 function makePlan(): Plan {
@@ -89,28 +114,29 @@ function makePlan(): Plan {
   const tag = latestTag(tags, TAG_PREFIX);
   const published = publishedVersions();
   if (!tag) {
-    // Its first release from here: the version in its source, as it is (nothing to compare with).
+    // Its first release: the version in its source, as it is (nothing to compare with).
     const version = daemonVersion();
-    if (published.includes(version)) fail(`${PACKAGE_NAME}@${version} is published already (by 4rtofl/Gasho or by hand): write a newer version in ${DAEMON_RS}`);
+    if (parseVersion(version)[0] !== MAJOR) fail(`${version} in ${DAEMON_RS} does not have the fixed x ${MAJOR}`);
+    if (published.includes(version)) fail(`${TAG_PREFIX}${version} has a release already (made by hand?): write a newer version in ${DAEMON_RS}`);
     const newest = [...published].sort(compareVersions).at(-1);
-    if (newest && compareVersions(version, newest) < 0) fail(`${version} is older than ${PACKAGE_NAME}@${newest}: write a newer version in ${DAEMON_RS}`);
+    if (newest && compareVersions(version, newest) < 0) fail(`${version} is older than the release ${TAG_PREFIX}${newest}: write a newer version in ${DAEMON_RS}`);
     console.log(`gasho-daemon: no tag yet; first release ${version}`);
-    return { base, ref: base, release: { from: "", version, tag: TAG_PREFIX + version, bump: "first", why: "最初の公開", pulls: [] }, pending: [] };
+    return { base, ref: base, release: { from: "", version, tag: TAG_PREFIX + version, bump: "first", why: "最初の公開", pulls: [] } };
   }
   const from = tag.slice(TAG_PREFIX.length);
   // The programs carry the version: one run builds them from one commit. A tag left unpublished goes first, alone.
   if (!published.includes(from)) {
-    console.log(`${tag}: tagged but not on GitHub Packages yet; publishing it, and what is new in the next run`);
-    return { base, ref: tag, pending: [tag] };
+    console.log(`${tag}: tagged but its release is not published yet; publishing it, and what is new in the next run`);
+    return { base, ref: tag, pending: tag };
   }
   const source = daemonVersion();
   if (source !== from) console.log(`::warning::gasho-daemon: the source says ${source}, the last tag ${tag}; the tag wins`);
   const changed = git("diff", "--name-only", tag, "HEAD", "--", ...SOURCES).split("\n").filter(Boolean);
   if (changed.length === 0) {
     console.log(`gasho-daemon: no change since ${tag}`);
-    return { base, ref: base, pending: [] };
+    return { base, ref: base };
   }
-  const pulls = pullRequests(tag);
+  const pulls = pullRequests(`${tag}..HEAD`);
   const features = pulls.filter((p) => p.labels.includes(FEATURE_LABEL)).map((p) => p.number);
   const bump: Bump = features.length > 0 ? "minor" : "patch";
   const version = nextVersion(from, bump, MAJOR);
@@ -126,21 +152,15 @@ function makePlan(): Plan {
       why: bump === "minor" ? `機能の追加。${FEATURE_LABEL}: ${features.map((n) => `#${n}`).join(", ")}` : "修正",
       pulls: pulls.map((p) => p.number),
     },
-    pending: [],
   };
 }
 
-interface Pull {
-  number: number;
-  labels: string[];
-}
-
-/** The merged pull requests of the commits after `tag` that touch the sources. A commit pushed to main directly has none. */
-function pullRequests(tag: string): Pull[] {
-  const shas = git("log", "--format=%H", `${tag}..HEAD`, "--", ...SOURCES).split("\n").filter(Boolean);
+/** The merged pull requests of the commits in `range` that touch the sources. A commit pushed to main directly has none. */
+function pullRequests(range: string): Pull[] {
+  const shas = git("log", "--format=%H", range, "--", ...SOURCES).split("\n").filter(Boolean);
   const pulls = new Map<number, Pull>();
   for (const sha of shas) {
-    const args = ["api", `repos/{owner}/{repo}/commits/${sha}/pulls`, "--jq", "[.[] | select(.merged_at != null) | {number, labels: [.labels[].name]}]"];
+    const args = ["api", `repos/{owner}/{repo}/commits/${sha}/pulls`, "--jq", "[.[] | select(.merged_at != null) | {number, title, labels: [.labels[].name]}]"];
     const gh = spawnSync("gh", args, { cwd: ROOT, encoding: "utf8" });
     if (gh.status !== 0) {
       if (/No commit found/.test(gh.stderr)) {
@@ -154,19 +174,22 @@ function pullRequests(tag: string): Pull[] {
   return [...pulls.values()].sort((a, b) => a.number - b.number);
 }
 
-/** The versions of the package on GitHub Packages; none for a package not published yet (npm's E404). */
+interface Release {
+  tagName: string;
+  isDraft: boolean;
+}
+
+function releases(): Release[] {
+  const out = run("gh", ["release", "list", "--limit", "1000", "--json", "tagName,isDraft"]);
+  return (JSON.parse(out) as Release[]).filter((r) => r.tagName.startsWith(TAG_PREFIX));
+}
+
+/** The versions with a published release (not a draft). */
 function publishedVersions(): string[] {
-  let out: string;
-  try {
-    out = execFileSync("npm", ["view", PACKAGE_NAME, "versions", "--json"], { cwd: ROOT, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: 64 << 20 });
-  } catch (e) {
-    const said = `${(e as { stdout?: unknown }).stdout ?? ""}\n${(e as { stderr?: unknown }).stderr ?? ""}`;
-    if (/\bE404\b/.test(said)) return [];
-    process.stderr.write(said);
-    throw e;
-  }
-  const versions = JSON.parse(out) as string | string[];
-  return Array.isArray(versions) ? versions : [versions];
+  return releases()
+    .filter((r) => !r.isDraft)
+    .map((r) => r.tagName.slice(TAG_PREFIX.length))
+    .filter((v) => /^\d+\.\d+\.\d+$/.test(v));
 }
 
 function writeVersion(version: string): void {
@@ -177,14 +200,13 @@ function writeVersion(version: string): void {
 }
 
 function build(version: string): void {
-  run(process.execPath, [path.join(ROOT, "scripts/pack.ts")], "inherit");
-  const built = JSON.parse(fs.readFileSync(path.join(OUT, "package.json"), "utf8")) as { name: string; version: string };
-  if (built.name !== PACKAGE_NAME || built.version !== version) fail(`built ${built.name}@${built.version}, not ${PACKAGE_NAME}@${version}`);
+  const manifest = pack();
+  if (manifest.version !== version) fail(`built gasho-daemon ${manifest.version}, not ${version}`);
 }
 
-function commit(plan: Plan): string[] {
+function commit(plan: Plan): string {
   const r = plan.release;
-  if (!r) return [];
+  if (!r) return "";
   if (git("rev-parse", "HEAD") !== plan.base) fail("HEAD is not the commit the plan was made on");
   const others = git("diff", "--name-only", "HEAD").split("\n").filter((f) => f && f !== DAEMON_RS);
   if (others.length) fail(`files other than the version changed: ${others.join(", ")}`);
@@ -206,28 +228,45 @@ function commit(plan: Plan): string[] {
     if (remote === plan.base) throw e;
     git("tag", "-d", r.tag);
     console.log(`::notice::main moved on (${remote.slice(0, 7)}) while releasing; the next run releases it`);
-    return [];
+    return "";
   }
   console.log(`pushed ${git("rev-parse", "--short", "HEAD")} to main with ${r.tag}`);
-  return [r.tag];
+  return r.tag;
+}
+
+/** What the release of `tag` says, from the tag before it (the newest older one in its history). */
+function notesOf(tag: string): string {
+  const version = tag.slice(TAG_PREFIX.length);
+  const tags = git("tag", "--list", "--merged", tag).split("\n").filter(Boolean);
+  const previous = latestTag(tags, TAG_PREFIX, version);
+  return releaseNotes(version, previous?.slice(TAG_PREFIX.length), previous ? pullRequests(`${previous}..${tag}`) : []);
 }
 
 /**
- * Publishes each tag not on GitHub Packages yet. The programs in native/ were built from its commit (plan.ref; a pending tag
- * of an earlier run is published by a run of its own: pack.ts refuses programs built from another source).
+ * Makes the release of `tag` with the files pack.ts built in dist/release, from the tag's commit (the checkout: a tag of an
+ * earlier run is published by a run of its own), as a draft, and publishes it once all its files are there.
  */
-function publish(tags: string[]): void {
-  for (const tag of tags) {
-    const version = tag.slice(TAG_PREFIX.length);
-    if (publishedVersions().includes(version)) {
-      console.log(`${PACKAGE_NAME}@${version} is already published`);
-      continue;
-    }
-    if (git("rev-parse", "HEAD") !== git("rev-parse", `${tag}^{commit}`)) git("checkout", "--quiet", "--detach", tag);
-    if (daemonVersion() !== version) fail(`${tag} does not match the version in its source, ${daemonVersion()}`);
-    build(version);
-    run("npm", ["publish", OUT], "inherit");
+function publish(tag: string): void {
+  const version = tag.slice(TAG_PREFIX.length);
+  const existing = releases().find((r) => r.tagName === tag);
+  if (existing && !existing.isDraft) {
+    console.log(`${tag} is already published`);
+    return;
   }
+  if (git("rev-parse", "HEAD") !== git("rev-parse", `${tag}^{commit}`)) fail(`the files were built from ${git("rev-parse", "--short", "HEAD")}, not from ${tag}`);
+  const manifest = readManifest();
+  if (manifest.version !== version) fail(`dist/release is of ${manifest.version}, not ${version}`);
+  if (existing) {
+    console.log(`${tag}: deleting the draft a failed run left`);
+    run("gh", ["release", "delete", tag, "--yes"], "inherit");
+  }
+  const notes = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "gasho-daemon-notes-")), "notes.md");
+  fs.writeFileSync(notes, notesOf(tag));
+  const prerelease = process.env.DAEMON_PRERELEASE === "true";
+  const files = releaseFiles(manifest).map((f) => path.join(OUT, f));
+  run("gh", ["release", "create", tag, "--draft", "--verify-tag", "--title", `gasho-daemon ${version}`, "--notes-file", notes, ...(prerelease ? ["--prerelease"] : []), ...files], "inherit");
+  run("gh", ["release", "edit", tag, "--draft=false"], "inherit");
+  console.log(`published ${tag}${prerelease ? " (pre-release)" : ""}: ${releaseFiles(manifest).join(", ")}`);
 }
 
 function git(...args: string[]): string {
@@ -262,7 +301,8 @@ if (import.meta.main) {
     output({
       plan: JSON.stringify(plan),
       release: String(plan.release !== undefined),
-      todo: String(plan.release !== undefined || plan.pending.length > 0),
+      todo: String(plan.release !== undefined || plan.pending !== undefined),
+      pending: plan.pending ?? "",
       ref: plan.ref,
       base: plan.base,
     });
@@ -273,14 +313,19 @@ if (import.meta.main) {
       console.log(`gasho-daemon: wrote ${r.version}`);
     }
   } else if (step === "pack") {
-    const r = planFromEnv().release;
-    if (r) build(r.version);
+    const plan = planFromEnv();
+    const version = plan.release?.version ?? plan.pending?.slice(TAG_PREFIX.length);
+    if (version) build(version);
   } else if (step === "commit") {
-    output({ tags: JSON.stringify(commit(planFromEnv())) });
+    output({ tag: commit(planFromEnv()) });
   } else if (step === "publish") {
-    publish([...(JSON.parse(process.env.TAGS || "[]") as string[]), ...planFromEnv().pending]);
+    const tag = process.env.TAG;
+    if (!tag) fail("TAG is not set: give it the tag to publish");
+    publish(tag);
+  } else if (step === "notes" && process.argv[3]) {
+    process.stdout.write(notesOf(process.argv[3]));
   } else {
-    console.error("usage: node scripts/release.ts plan | apply | pack | commit | publish");
+    console.error("usage: node scripts/release.ts plan | apply | pack | commit | publish | notes <tag>");
     process.exit(2);
   }
 }

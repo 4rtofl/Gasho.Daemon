@@ -1,6 +1,6 @@
 # Checks every pull request and every push to main: the format, the lints and the tests, each as a check of its own, so
-# that a pull request shows which of them failed. The lints and the tests run on both platforms the npm package carries
-# binaries for (native/darwin-arm64 and native/linux-x64), since the terminal code differs between them.
+# that a pull request shows which of them failed. The lints and the tests run on both platforms a release has a tarball
+# for (darwin-arm64 and linux-x64), since the terminal code differs between them.
 name: CI
 
 on:
@@ -72,9 +72,9 @@ jobs:
           key: ${{ matrix.command }}-${{ matrix.platform }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
       - run: ${{ matrix.run }}
 
-  # The npm package (scripts/pack.ts), as the release builds it: gasho-daemon and gasho-terminal-host for each machine,
-  # built on a runner of its own (scripts/native.ts), then packed together. Its contents and size are in the log of
-  # `npm pack`; the package is installed from the tarball (no registry) and its bin/gasho-daemon run.
+  # The files of a release, as the release builds them: gasho-daemon and gasho-terminal-host for each machine, built on
+  # a runner of its own (scripts/native.ts), then packed into a tarball each with manifest.json (scripts/pack.ts). Each
+  # machine checks them as install.sh and an update read them, and runs what its tarball has (scripts/check-release.ts).
   native:
     name: native (${{ matrix.platform }})
     runs-on: ${{ matrix.os }}
@@ -126,18 +126,34 @@ jobs:
       - run: node scripts/pack.ts
         env:
           GASHO_NATIVE_REQUIRED: "1"
-      - run: npm pack --pack-destination .. 2>&1
-        working-directory: dist/package
-      - name: install the tarball and run it
-        run: |
-          set -eu
-          tmp=$(mktemp -d)
-          cd "$tmp"
-          echo '{"private": true}' > package.json
-          npm install --no-audit --no-fund "$GITHUB_WORKSPACE"/dist/*.tgz
-          want=$(sed -n 's/^pub const DAEMON_VERSION: &str = "\(.*\)";$/\1/p' "$GITHUB_WORKSPACE/daemon/src/daemon.rs")
-          got=$(node_modules/.bin/gasho-daemon version)
-          echo "bin/gasho-daemon version: $got"
-          [ "$got" = "$want" ]
-          npx --no-install gasho-daemon version
-          ls -la node_modules/@4rtofl/gasho-daemon/native/*
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release
+          path: dist/release/
+          if-no-files-found: error
+          retention-days: 3
+
+  tarball:
+    name: tarball (${{ matrix.platform }})
+    needs: package
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux-x64
+            os: ubuntu-latest
+          - platform: darwin-arm64
+            os: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: actions/download-artifact@v4
+        with:
+          name: release
+          path: dist/release
+      - run: node scripts/check-release.ts
+        env:
+          GASHO_NATIVE_REQUIRED: "1"

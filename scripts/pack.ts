@@ -1,18 +1,35 @@
-// Builds the npm package of gasho-daemon (@4rtofl/gasho-daemon on GitHub Packages) in dist/package: no JavaScript, only
-// gasho-daemon and gasho-terminal-host built for each machine in native/<platform>-<arch>/ (native.ts), the few lines
-// of sh that npx runs (bin/gasho-daemon, which runs the one for this machine), the plugin gasho-daemon gives the
-// sessions it starts (claude-plugin/, which it finds above its folder), a package.json and a README. The version is
-// DAEMON_VERSION, the one gasho-daemon tells the Gasho server and says to `version`, which an update checks. Publish
-// with `npm publish dist/package`. With GASHO_NATIVE_REQUIRED=1 (the release), the programs missing for one of
-// RELEASE_TARGETS fail the build.
+// Builds the files of a release of gasho-daemon (GitHub Releases of 4rtofl/Gasho.Daemon) in dist/release:
+//
+//   gasho-daemon-<platform>-<arch>.tar.gz   for each machine built in native/<platform>-<arch>/ (native.ts):
+//                                            gasho-daemon, gasho-terminal-host and claude-plugin/, side by side at the
+//                                            top of the tarball (no folder above them). gasho-daemon finds
+//                                            gasho-terminal-host and claude-plugin/ beside itself.
+//   manifest.json                            the version, and the file, SHA-256 and size of each tarball. The update of
+//                                            gasho-daemon (#26) and install.sh (#25) check what they download with it.
+//
+// The version is DAEMON_VERSION, the one gasho-daemon tells the Gasho server and says to `version`. With
+// GASHO_NATIVE_REQUIRED=1 (the release and CI), the programs missing for one of RELEASE_TARGETS fail the build.
+import { execFileSync } from "node:child_process";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { BINARIES, NATIVE_DIR, RELEASE_TARGETS, ROOT, SOURCE_FILE, sourceHash } from "./native.ts";
 
-export const PACKAGE_NAME = "@4rtofl/gasho-daemon";
 export const DAEMON_RS = "daemon/src/daemon.rs";
 export const DAEMON_VERSION_RE = /^pub const DAEMON_VERSION: &str = "([^"]*)";$/m;
-export const OUT = path.join(ROOT, "dist/package");
+export const OUT = path.join(ROOT, "dist/release");
+export const MANIFEST = "manifest.json";
+/** What a tarball has at its top, and nothing else. */
+export const CONTENTS = [...BINARIES, "claude-plugin"];
+
+export interface Manifest {
+  version: string;
+  platforms: Record<string, { file: string; sha256: string; size: number }>;
+}
+
+export function tarballName(platform: string): string {
+  return `gasho-daemon-${platform}.tar.gz`;
+}
 
 export function daemonVersion(): string {
   const version = DAEMON_VERSION_RE.exec(fs.readFileSync(path.join(ROOT, DAEMON_RS), "utf8"))?.[1];
@@ -20,48 +37,64 @@ export function daemonVersion(): string {
   return version;
 }
 
-function pack(): void {
+export function sha256(file: string): string {
+  return crypto.createHash("sha256").update(fs.readFileSync(file)).digest("hex");
+}
+
+/** The files of the release in OUT, the manifest last: what release.ts puts on the release. */
+export function releaseFiles(manifest: Manifest): string[] {
+  return [...Object.values(manifest.platforms).map((p) => p.file), MANIFEST];
+}
+
+export function readManifest(dir = OUT): Manifest {
+  return JSON.parse(fs.readFileSync(path.join(dir, MANIFEST), "utf8")) as Manifest;
+}
+
+/** The same bytes from the same files where GNU tar is there (the release and CI): no owner, no time, sorted. */
+function tar(out: string, dir: string): void {
+  const gnu = /GNU tar/.test(execFileSync("tar", ["--version"], { encoding: "utf8" }));
+  const args = gnu ? ["--sort=name", "--owner=0", "--group=0", "--numeric-owner", "--mtime=@0", "--use-compress-program=gzip -n"] : ["-z"];
+  execFileSync("tar", [...args, "-cf", out, "-C", dir, ...CONTENTS], { stdio: "inherit" });
+}
+
+export function pack(): Manifest {
   const version = daemonVersion();
   fs.rmSync(OUT, { recursive: true, force: true });
-  fs.mkdirSync(path.join(OUT, "bin"), { recursive: true });
-  fs.copyFileSync(path.join(ROOT, "package/bin/gasho-daemon"), path.join(OUT, "bin/gasho-daemon"));
-  fs.chmodSync(path.join(OUT, "bin/gasho-daemon"), 0o755);
-  fs.cpSync(path.join(ROOT, "claude-plugin"), path.join(OUT, "claude-plugin"), { recursive: true });
-  fs.copyFileSync(path.join(ROOT, "package/README.md"), path.join(OUT, "README.md"));
+  fs.mkdirSync(OUT, { recursive: true });
 
   // Only the programs built from this source, both of them for each machine.
   const source = sourceHash();
   const platforms = fs.existsSync(NATIVE_DIR) ? fs.readdirSync(NATIVE_DIR).filter((p) => BINARIES.some((b) => fs.existsSync(path.join(NATIVE_DIR, p, b)))).sort() : [];
-  for (const platform of platforms) {
-    const missing = BINARIES.filter((b) => !fs.existsSync(path.join(NATIVE_DIR, platform, b)));
-    if (missing.length > 0) throw new Error(`native/${platform} has no ${missing.join(", ")}: build it again (scripts/native.ts)`);
-    const stamp = path.join(NATIVE_DIR, platform, SOURCE_FILE);
-    const built = fs.existsSync(stamp) ? fs.readFileSync(stamp, "utf8").trim() : undefined;
-    if (built !== source) throw new Error(`native/${platform} was built from another source: build it again (scripts/native.ts)`);
-    fs.mkdirSync(path.join(OUT, "native", platform), { recursive: true });
-    for (const name of BINARIES) {
-      fs.copyFileSync(path.join(NATIVE_DIR, platform, name), path.join(OUT, "native", platform, name));
-      // An artifact of GitHub Actions does not keep the mode.
-      fs.chmodSync(path.join(OUT, "native", platform, name), 0o755);
-    }
-  }
   if (platforms.length === 0) throw new Error("no gasho-daemon built in native/: build it first (scripts/native.ts)");
   const missing = Object.keys(RELEASE_TARGETS).filter((p) => !platforms.includes(p));
   if (process.env.GASHO_NATIVE_REQUIRED === "1" && missing.length > 0) throw new Error(`no gasho-daemon built for ${missing.join(", ")} in native/`);
 
-  const pkg = {
-    name: PACKAGE_NAME,
-    version,
-    description: "gasho-daemon: Gasho の working server で動き、Claude Code のセッションを Gasho サーバーにつなぐ",
-    bin: { "gasho-daemon": "bin/gasho-daemon" },
-    files: ["bin", "claude-plugin", "native"],
-    engines: { node: ">=24" },
-    repository: { type: "git", url: "git+https://github.com/4rtofl/Gasho.Daemon.git" },
-    homepage: "https://github.com/4rtofl/Gasho/blob/main/docs/daemon-setup.md",
-    publishConfig: { registry: "https://npm.pkg.github.com" },
-  };
-  fs.writeFileSync(path.join(OUT, "package.json"), `${JSON.stringify(pkg, null, 2)}\n`);
-  console.log(`built ${PACKAGE_NAME}@${version} in ${path.relative(process.cwd(), OUT) || "."} (machines: ${platforms.join(", ")})`);
+  const manifest: Manifest = { version, platforms: {} };
+  const stage = path.join(OUT, ".stage");
+  for (const platform of platforms) {
+    const lacking = BINARIES.filter((b) => !fs.existsSync(path.join(NATIVE_DIR, platform, b)));
+    if (lacking.length > 0) throw new Error(`native/${platform} has no ${lacking.join(", ")}: build it again (scripts/native.ts)`);
+    const stamp = path.join(NATIVE_DIR, platform, SOURCE_FILE);
+    const built = fs.existsSync(stamp) ? fs.readFileSync(stamp, "utf8").trim() : undefined;
+    if (built !== source) throw new Error(`native/${platform} was built from another source: build it again (scripts/native.ts)`);
+
+    const dir = path.join(stage, platform);
+    fs.mkdirSync(dir, { recursive: true });
+    for (const name of BINARIES) {
+      fs.copyFileSync(path.join(NATIVE_DIR, platform, name), path.join(dir, name));
+      // An artifact of GitHub Actions does not keep the mode.
+      fs.chmodSync(path.join(dir, name), 0o755);
+    }
+    fs.cpSync(path.join(ROOT, "claude-plugin"), path.join(dir, "claude-plugin"), { recursive: true });
+    const file = tarballName(platform);
+    tar(path.join(OUT, file), dir);
+    manifest.platforms[platform] = { file, sha256: sha256(path.join(OUT, file)), size: fs.statSync(path.join(OUT, file)).size };
+  }
+  fs.rmSync(stage, { recursive: true, force: true });
+  fs.writeFileSync(path.join(OUT, MANIFEST), `${JSON.stringify(manifest, null, 2)}\n`);
+  for (const [platform, p] of Object.entries(manifest.platforms)) console.log(`${platform}: ${p.file} ${p.size} bytes, sha256 ${p.sha256}`);
+  console.log(`built gasho-daemon ${version} in ${path.relative(process.cwd(), OUT) || "."} (machines: ${platforms.join(", ")})`);
+  return manifest;
 }
 
 if (import.meta.main) pack();
