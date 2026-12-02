@@ -24,6 +24,19 @@ jobs:
       - uses: actions/checkout@v4
       - run: cargo fmt --all --check
 
+  # The Cloudflare Worker of gasho.4rtofl.org/daemon/ (infra/install): its tests, on Node.js 24's own test runner, need
+  # no npm install.
+  install-worker:
+    name: install-worker
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npm test
+        working-directory: infra/install
+
   # The protocol's Rust types are made from its TypeScript and kept in the repository (protocol/README.md): made again
   # here, they must be the same. The other jobs build what is kept, without Node.js.
   protocol:

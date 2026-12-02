@@ -37,6 +37,8 @@ Rust の gasho-daemon は 1.0.0 から、このリポジトリの GitHub Release
 | `gasho-daemon-darwin-arm64.tar.gz`・`gasho-daemon-linux-x64.tar.gz` | `gasho-daemon`・`gasho-terminal-host`・`claude-plugin/` が、展開すると一番上に平らに並ぶ（上にフォルダーは無い）。Linux は musl で静的にリンク。gasho-daemon は gasho-terminal-host と `claude-plugin/` を自分と同じフォルダーに探す |
 | `manifest.json` | `{ "version": "1.0.0", "platforms": { "linux-x64": { "file": "gasho-daemon-linux-x64.tar.gz", "sha256": "…", "size": … }, … } }`。gasho-daemon の更新（#26）と install.sh（#25）が、取った tarball をこれで確かめる |
 
+install.sh と gasho-daemon は、これらのファイルを `https://gasho.4rtofl.org/daemon/` から取ります。返すのは Cloudflare Worker です（[infra/install/README.md](infra/install/README.md)）。
+
 各 tarball の出どころは artifact attestations で確かめられます（GitHub CLI が要る）。
 
 ```sh

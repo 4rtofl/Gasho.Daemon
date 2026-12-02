@@ -1,0 +1,15 @@
+{
+  "name": "gasho-daemon-install",
+  "description": "gasho.4rtofl.org/daemon/ から、gasho-daemon のリリース（GitHub Releases）を返す Cloudflare Worker",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "tail": "wrangler tail",
+    "test": "node --test --disable-warning=ExperimentalWarning \"test/*.test.ts\""
+  },
+  "devDependencies": {
+    "wrangler": "^4.170.0"
+  }
+}
