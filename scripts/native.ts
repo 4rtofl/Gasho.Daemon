@@ -1,7 +1,7 @@
 // Builds gasho-daemon and gasho-terminal-host into native/<platform>-<arch>/ (the platform and the CPU as Node.js names
-// them), where pack.ts takes them into the npm package. gasho-daemon finds gasho-terminal-host beside itself, so the two
-// go into one folder, built from one source: a session's terminal host must know what the daemon of its version asks
-// of it (the question hook, #15). Needs cargo (and rustup, for a release target).
+// them), where pack.ts takes them into the tarball of each machine. gasho-daemon finds gasho-terminal-host beside
+// itself, so the two go into one folder, built from one source: a session's terminal host must know what the daemon of
+// its version asks of it (the question hook, #15). Needs cargo (and rustup, for a release target).
 //
 //   node scripts/native.ts                       for this machine
 //   node scripts/native.ts <platform>-<arch>     for one of RELEASE_TARGETS (the release builds each on a runner of its
@@ -13,11 +13,11 @@ import path from "node:path";
 
 export const ROOT = path.resolve(import.meta.dirname, "..");
 export const NATIVE_DIR = path.join(ROOT, "native");
-/** The programs of the package, side by side in each folder of native/. */
+/** The programs of a release, side by side in each folder of native/ (and at the top of each tarball). */
 export const BINARIES = ["gasho-daemon", "gasho-terminal-host"];
 /** Beside the programs: the sourceHash they were built from. */
 export const SOURCE_FILE = "source";
-/** The machines the npm package has gasho-daemon for (as Node.js names them), and Rust's target for each. */
+/** The machines a release has a tarball for (as Node.js names them), and Rust's target for each. */
 export const RELEASE_TARGETS: Record<string, string> = {
   "darwin-arm64": "aarch64-apple-darwin",
   // musl, linked statically: it runs whatever glibc the machine has.
@@ -26,7 +26,7 @@ export const RELEASE_TARGETS: Record<string, string> = {
 /** What the programs are built from (crates and files under the folders, but target/ and node_modules/). */
 const SOURCES = ["Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "daemon/Cargo.toml", "daemon/src", "terminal-host/Cargo.toml", "terminal-host/src", "protocol/Cargo.toml", "protocol/src"];
 
-/** A hash of the programs' source, so that no program built from another source gets into a package. */
+/** A hash of the programs' source, so that no program built from another source gets into a release. */
 export function sourceHash(): string {
   const h = crypto.createHash("sha256");
   const walk = (rel: string) => {

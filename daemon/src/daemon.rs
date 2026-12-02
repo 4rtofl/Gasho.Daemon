@@ -48,10 +48,10 @@ use crate::statusline::status_line_of;
 use crate::util::{home_dir, is_inside, now_ms};
 use conversation::{Reading, claude_state};
 
-/// The version of the TypeScript gasho-daemon this one does what it does of (4rtofl/Gasho 91a86d8), which the Gasho
-/// server is told. It is also the npm package's version (scripts/pack.ts reads it here, and the release writes it here):
-/// an update checks that the installed gasho-daemon says the version it asked npm for.
-pub const DAEMON_VERSION: &str = "0.40.0";
+/// The version of this gasho-daemon, which the Gasho server is told: 1.y.z (the TypeScript one is 0.y.z; this one does
+/// what 4rtofl/Gasho 91a86d8's does). It is also the version of the release (scripts/pack.ts reads it here, and the
+/// release writes it here): an update checks that the installed gasho-daemon says the version it asked for.
+pub const DAEMON_VERSION: &str = "1.0.0";
 
 const GITHUB_CACHE: Duration = Duration::from_secs(5 * 60);
 const REPOS_CACHE: Duration = Duration::from_secs(60);
