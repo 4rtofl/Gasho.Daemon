@@ -13,13 +13,13 @@ Gasho のセッションでは、worktree での作業を Agent ツールの `is
 
 ## 1. gasho-daemon の呼び方を決める
 
-`gasho-daemon` が PATH にあればそれを使う。`service install` で入れた daemon（managed install）は PATH に無いので、`current` のパッケージの `bin/gasho-daemon` を呼ぶ。それが無い版（TypeScript の gasho-daemon）では、`current` の `lib/cli.js` を node で直接呼ぶ。Bash の呼び出しをまたいでシェルの変数は残らないので、毎回同じ書き方で始める。
+install.sh（`gasho-daemon install`）で入れた daemon は、`current` の `gasho-daemon` を呼ぶ。セッションの PATH に `~/.local/bin` が無くても呼べるように、これを先に探す。無ければ PATH の `gasho-daemon` を使い、それも無い版（TypeScript の gasho-daemon）では、`current` の `lib/cli.js` を node で直接呼ぶ。Bash の呼び出しをまたいでシェルの変数は残らないので、毎回同じ書き方で始める。
 
 ```sh
-D=${GASHO_DAEMON_HOME:-${XDG_DATA_HOME:-$HOME/.local/share}/gasho/daemon}/current/node_modules/@4rtofl/gasho-daemon
-GD="node $D/lib/cli.js"
-[ -x "$D/bin/gasho-daemon" ] && GD=$D/bin/gasho-daemon
+C=${GASHO_DAEMON_HOME:-${XDG_DATA_HOME:-$HOME/.local/share}/gasho/daemon}/current
+GD="node $C/node_modules/@4rtofl/gasho-daemon/lib/cli.js"
 command -v gasho-daemon >/dev/null && GD=gasho-daemon
+[ -x "$C/gasho-daemon" ] && GD=$C/gasho-daemon
 $GD session list
 ```
 

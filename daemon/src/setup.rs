@@ -1,12 +1,12 @@
 // Setting up gasho-daemon on a working server (setup.ts, node-path.ts): `doctor` checks what is in place, and
 // `service print` writes the file that keeps the daemon running (a systemd user service on Linux, a launchd agent on
-// macOS) with this machine's paths. The service's file is the one the TypeScript gasho-daemon writes (4rtofl/Gasho#386):
-// /bin/sh starts `current`'s binary for this machine if it has one, else Node.js on its lib/cli.js, so that a version
-// that goes back by switching `current` starts as it is, whichever of the two it is.
+// macOS) with this machine's paths. /bin/sh starts `current`'s gasho-daemon if it has one, else Node.js on the
+// TypeScript gasho-daemon's lib/cli.js, so that a version that goes back by switching `current` starts as it is,
+// whichever of the two it is (SERVICE_SCRIPT in install.rs).
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use crate::install::{Layout, SERVICE_SCRIPT, cli_in, package_in};
+use crate::install::{Layout, SERVICE_SCRIPT, TS_SERVICE_SCRIPT, cli_in, ts_package_in};
 use crate::util::{Run, home_dir};
 
 /// One line of `doctor`: ✓ in place, ! missing but only a feature is lost, ✗ the daemon cannot work.
@@ -101,7 +101,7 @@ pub struct DoctorInput<'a> {
     pub service_file: Option<&'a Path>,
     /// How to type gasho-daemon here, for the hints (see install.rs).
     pub command: &'a str,
-    /// The Node.js the service and the plugins use.
+    /// The Node.js the plugins' daemon parts run on (and the service runs the TypeScript gasho-daemon with).
     pub node: &'a str,
     /// The terminal host beside this program.
     pub terminal_host: &'a Path,
@@ -111,7 +111,10 @@ pub struct DoctorInput<'a> {
 pub async fn doctor(o: &DoctorInput<'_>) -> Vec<Check> {
     let daemon = o.command;
     let mut checks = Vec::new();
-    // Node.js runs the plugins' daemon parts and npm, which updates gasho-daemon.
+    // Node.js runs only the plugins' daemon parts: without it, the rest works.
+    let node_hint = || {
+        Some("プラグインの daemon の部分を動かすのに使います（無いと、その部分だけが動きません）。Node.js 24 以上を入れてください".to_string())
+    };
     match probe(o.node, &["--version"]).await.filter(|v| v != "error") {
         Some(v) => {
             let version = v.trim_start_matches('v').to_string();
@@ -119,20 +122,10 @@ pub async fn doctor(o: &DoctorInput<'_>) -> Vec<Check> {
             checks.push(if at_least(&found, &[24]) {
                 check(Level::Ok, "Node.js", version, None)
             } else {
-                check(
-                    Level::Fail,
-                    "Node.js",
-                    version,
-                    Some("Node.js 24 以上を入れてください".into()),
-                )
+                check(Level::Warn, "Node.js", version, node_hint())
             });
         }
-        None => checks.push(check(
-            Level::Fail,
-            "Node.js",
-            "見つかりません",
-            Some("Node.js 24 以上を入れてください（プラグインと、Gasho からの更新に使います）".into()),
-        )),
+        None => checks.push(check(Level::Warn, "Node.js", "見つかりません", node_hint())),
     }
 
     let file = crate::config::credentials_path();
@@ -496,15 +489,25 @@ fn added_by_npm(dir: &str) -> bool {
         || d.ends_with("/node-gyp-bin")
 }
 
-/// The PATH the service gets: Node.js's folder first, then this shell's PATH (where claude and gh are found).
+/// The PATH the service gets: Node.js's folder first (when there is one: Node.js is not needed but by the plugins),
+/// then this shell's PATH (where claude and gh are found).
 pub fn service_path(node: &str, env_path: Option<&str>) -> String {
     let node_dir = Path::new(node)
         .parent()
         .map(|d| d.to_string_lossy().into_owned())
         .filter(|d| !d.is_empty())
         .unwrap_or_else(|| ".".into());
+    let node_dir = if Path::new(node).is_absolute() || node.contains('/') {
+        Some(node_dir)
+    } else {
+        None
+    };
     let mut dirs: Vec<String> = Vec::new();
-    for d in std::iter::once(node_dir.as_str()).chain(env_path.unwrap_or("").split(':').filter(|d| !added_by_npm(d))) {
+    for d in node_dir
+        .iter()
+        .map(String::as_str)
+        .chain(env_path.unwrap_or("").split(':').filter(|d| !added_by_npm(d)))
+    {
         if !d.is_empty() && !dirs.iter().any(|x| x == d) {
             dirs.push(d.to_string());
         }
@@ -603,22 +606,29 @@ fn step(argv: &[&str], may_fail: bool) -> ServiceStep {
     }
 }
 
-/// The form of a service's file for `layout`: Script runs SERVICE_SCRIPT on `current` (what `service install` writes,
-/// the TypeScript one's too), which also starts a version without lib/cli.js; Cli runs Node.js on current's lib/cli.js,
-/// as the TypeScript `service install` wrote before 0.41.0, which cannot. None: neither (changed by hand, or not
-/// managed).
+/// The form of a service's file for `layout`: Script runs SERVICE_SCRIPT on `current` (what `gasho-daemon install`
+/// writes), which starts a release of the Rust gasho-daemon and the TypeScript one alike; TsScript runs
+/// TS_SERVICE_SCRIPT on current's package, as the TypeScript `service install` writes since 0.41.0, and Cli runs
+/// Node.js on current's lib/cli.js, as it wrote before: neither starts a release of the Rust one. None: none of them
+/// (changed by hand, or not managed).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum ServiceForm {
     Script,
+    TsScript,
     Cli,
 }
 
 pub fn service_form(text: &str, layout: &Layout) -> Option<ServiceForm> {
     let argv = service_argv(text)?;
     let at = |i: usize| argv.get(i).map(String::as_str);
-    let package = package_in(&layout.current).to_string_lossy().into_owned();
-    if at(0) == Some("/bin/sh") && at(1) == Some("-c") && at(2) == Some(SERVICE_SCRIPT) && at(5) == Some(&package) {
+    let shell = at(0) == Some("/bin/sh") && at(1) == Some("-c");
+    let current = layout.current.to_string_lossy().into_owned();
+    if shell && at(2) == Some(SERVICE_SCRIPT) && at(5) == Some(&current) {
         return Some(ServiceForm::Script);
+    }
+    let package = ts_package_in(&layout.current).to_string_lossy().into_owned();
+    if shell && at(2) == Some(TS_SERVICE_SCRIPT) && at(5) == Some(&package) {
+        return Some(ServiceForm::TsScript);
     }
     let cli = cli_in(&layout.current).to_string_lossy().into_owned();
     if argv.len() == 3 && at(1) == Some(&cli) && at(2) == Some("run") {
@@ -785,12 +795,15 @@ pub fn service_argv(text: &str) -> Option<Vec<String>> {
     Some(string.captures_iter(&m[1]).map(|s| unescape_xml(&s[1])).collect())
 }
 
-/// The Node.js a service's file runs: the one SERVICE_SCRIPT is given (install.rs), or the first word of the command.
+/// The Node.js a service's file runs: the one SERVICE_SCRIPT (or TS_SERVICE_SCRIPT) is given (install.rs), or the
+/// first word of the command.
 pub fn service_node(text: &str) -> Option<String> {
     let argv = service_argv(text)?;
     if argv.first().map(String::as_str) == Some("/bin/sh")
         && argv.get(1).map(String::as_str) == Some("-c")
-        && argv.get(2).map(String::as_str) == Some(SERVICE_SCRIPT)
+        && argv
+            .get(2)
+            .is_some_and(|s| s == SERVICE_SCRIPT || s == TS_SERVICE_SCRIPT)
     {
         return argv.get(4).cloned();
     }

@@ -1,35 +1,31 @@
-// How this gasho-daemon was installed (install.ts): built from a clone of the repository (cargo), as the npm package
-// run through npx (kept in npx's cache, which npm may clear), as that package installed for good (npm install -g), or
-// by `service install` in a folder of its own per version (see Layout), which Gasho can update. The commands it
+// How this gasho-daemon was installed (install.ts): built from a clone of the repository (cargo), or by install.sh
+// (`gasho-daemon install`) in a folder of its own per version (see Layout), which Gasho can update. The commands it
 // suggests and the service that keeps it running depend on it. The folders, the files beside them and the service's
-// command are those of the TypeScript gasho-daemon, so that either can run from what the other set up.
+// command are shared with the TypeScript gasho-daemon (npm's 0.y.z), so that either can run from what the other set up:
+// a folder of `versions` holds a release of the Rust one flat (gasho-daemon, gasho-terminal-host and claude-plugin/ side
+// by side, as its tarball has them), or the npm package of the TypeScript one (node_modules/@4rtofl/gasho-daemon).
 use std::path::{Component, Path, PathBuf};
 
 use crate::util::home_dir;
 
-/// The package on GitHub Packages (npm.pkg.github.com); its scope is the repository's owner.
-pub const PACKAGE_NAME: &str = "@4rtofl/gasho-daemon";
+/// The TypeScript gasho-daemon's npm package (0.y.z), as a folder of `versions` holds it.
+pub const TS_PACKAGE: &str = "@4rtofl/gasho-daemon";
+
+/// Where releases are downloaded from (#24): <base>/install.sh, <base>/latest.json, <base>/<version>/<file>.
+pub const RELEASES_ENV: &str = "GASHO_DAEMON_RELEASES";
+pub const DEFAULT_RELEASES: &str = "https://gasho.4rtofl.org/daemon";
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Install {
-    /// Built from a clone of the repository: the program as cargo built it.
-    Repo {
-        program: PathBuf,
-    },
-    Npx,
-    /// The npm package installed for good (npm install -g): its program.
-    Package {
-        program: PathBuf,
-    },
-    /// Installed by `service install` (or by an update) in `versions/<version>` of the layout.
-    Managed {
-        version: String,
-    },
+    /// Built from a clone of the repository (or run from where install.sh unpacked it): the program as it is.
+    Repo { program: PathBuf },
+    /// Installed by `gasho-daemon install` (or by an update) in `versions/<version>` of the layout.
+    Managed { version: String },
 }
 
-/// Where `service install` and updates put gasho-daemon: each version in a folder of its own (an npm prefix:
-/// versions/0.15.0/node_modules/@4rtofl/gasho-daemon), and `current`, a link to the one the service runs. Switching
-/// versions changes the link alone; the service's file stays as it is.
+/// Where `gasho-daemon install` and updates put gasho-daemon: each version in a folder of its own (versions/1.0.0/,
+/// flat), and `current`, a link to the one the service runs. Switching versions changes the link alone; the service's
+/// file stays as it is.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Layout {
     pub root: PathBuf,
@@ -73,7 +69,7 @@ pub fn layout_in(root: &Path) -> Layout {
     }
 }
 
-/// A version as the package registry has it, and as a folder of `versions` is named: x.y.z
+/// A version as a release (and the npm registry) has it, and as a folder of `versions` is named: x.y.z
 /// (`/^\d{1,9}\.\d{1,9}\.\d{1,9}$/`).
 pub fn is_version(s: &str) -> bool {
     let parts: Vec<&str> = s.split('.').collect();
@@ -83,20 +79,21 @@ pub fn is_version(s: &str) -> bool {
             .all(|p| (1..=9).contains(&p.len()) && p.bytes().all(|b| b.is_ascii_digit()))
 }
 
-/// The folder of a version, the package inside it, and the package's cli.js.
+/// The folder of a version.
 pub fn version_dir(layout: &Layout, version: &str) -> PathBuf {
     layout.versions.join(version)
 }
 
-pub fn package_in(dir: &Path) -> PathBuf {
-    PACKAGE_NAME.split('/').fold(dir.join("node_modules"), |p, s| p.join(s))
+/// The TypeScript gasho-daemon's package in a folder of `versions`, and its cli.js.
+pub fn ts_package_in(dir: &Path) -> PathBuf {
+    TS_PACKAGE.split('/').fold(dir.join("node_modules"), |p, s| p.join(s))
 }
 
 pub fn cli_in(dir: &Path) -> PathBuf {
-    package_in(dir).join("lib").join("cli.js")
+    ts_package_in(dir).join("lib").join("cli.js")
 }
 
-/// This machine as Node.js names it (`process.platform`-`process.arch`), as the package names the folders of native/.
+/// This machine as Node.js names it (`process.platform`-`process.arch`), as a release names its tarballs.
 pub fn machine() -> String {
     let platform = match std::env::consts::OS {
         "macos" => "darwin",
@@ -111,13 +108,12 @@ pub fn machine() -> String {
     format!("{platform}-{arch}")
 }
 
-/// Where a package has gasho-daemon built for this machine, from the package's folder: native/<platform>-<arch>/.
-pub fn binary_path() -> String {
-    format!("native/{}/gasho-daemon", machine())
-}
+/// The program of a release (and, beside it, gasho-terminal-host and claude-plugin/).
+pub const PROGRAM: &str = "gasho-daemon";
 
+/// gasho-daemon in a folder of `versions` (or wherever a release is unpacked).
 pub fn binary_in(dir: &Path) -> PathBuf {
-    package_in(dir).join(binary_path())
+    dir.join(PROGRAM)
 }
 
 /// Whether a file may be run (`fs.accessSync(file, X_OK)`).
@@ -130,9 +126,9 @@ pub fn executable(file: &Path) -> bool {
     unsafe { libc::access(c.as_ptr(), libc::X_OK) == 0 }
 }
 
-/// What runs the version installed in `dir`: its binary for this machine if it has one that may be run (as the
-/// service's SERVICE_SCRIPT chooses, with `[ -x ]`), else its cli.js on Node.js; None when it has neither (not a whole
-/// install, or none for this machine).
+/// What runs the version installed in `dir`: its gasho-daemon if it may be run (as the service's SERVICE_SCRIPT
+/// chooses, with `[ -x ]`), else the TypeScript one's cli.js on Node.js; None when it has neither (not a whole
+/// install).
 pub fn program_in(dir: &Path, node: &str) -> Option<Vec<String>> {
     let binary = binary_in(dir);
     if executable(&binary) {
@@ -154,8 +150,8 @@ pub fn versions_dirs(layout: &Layout) -> Vec<PathBuf> {
     dirs
 }
 
-/// How the program at `program` (its real path) was installed: in a folder of `versions_dirs`, in npx's cache, in
-/// node_modules, or else built from a clone (installOf in install.ts, with the binary in place of cli.js).
+/// How the program at `program` (its real path) was installed: as the gasho-daemon of a folder of `versions_dirs`, or
+/// else built from a clone (or run from anywhere else, such as where install.sh unpacked it).
 pub fn install_of(program: &Path, versions_dirs: &[PathBuf]) -> Install {
     for dir in versions_dirs {
         let Ok(rel) = program.strip_prefix(dir) else { continue };
@@ -169,80 +165,75 @@ pub fn install_of(program: &Path, versions_dirs: &[PathBuf]) -> Install {
             };
         }
     }
-    let parts: Vec<_> = program.components().collect();
-    let has = |name: &str| parts.iter().any(|c| c.as_os_str() == name);
-    if has("_npx") {
-        return Install::Npx;
-    }
-    if has("node_modules") {
-        return Install::Package {
-            program: program.to_path_buf(),
-        };
-    }
     Install::Repo {
         program: program.to_path_buf(),
     }
 }
 
-/// How this program was installed (its real path, as Node.js sees a file it runs).
-pub fn this_install(layout: &Layout) -> Install {
-    let program = std::env::current_exe()
+/// This program's real path (through ~/.local/bin/gasho-daemon and `current`).
+pub fn this_program() -> PathBuf {
+    std::env::current_exe()
         .and_then(std::fs::canonicalize)
-        .unwrap_or_default();
-    install_of(&program, &versions_dirs(layout))
+        .unwrap_or_default()
 }
 
-/// The command to type for gasho-daemon, in messages ("… register", "… run").
+/// How this program was installed.
+pub fn this_install(layout: &Layout) -> Install {
+    install_of(&this_program(), &versions_dirs(layout))
+}
+
+/// The command to type for gasho-daemon, in messages ("… register", "… run"): the link `gasho-daemon install` puts in
+/// ~/.local/bin, or the program built from a clone.
 pub fn command_of(i: &Install) -> String {
     match i {
         Install::Repo { program } => program.to_string_lossy().into_owned(),
-        Install::Npx | Install::Managed { .. } => format!("npx {PACKAGE_NAME}"),
-        Install::Package { .. } => "gasho-daemon".into(),
+        Install::Managed { .. } => PROGRAM.into(),
     }
 }
 
-/// What the service set up by `service install` runs: /bin/sh -c SERVICE_SCRIPT gasho-daemon <node> <package>
-/// BINARY_PATH run, the package being the one in `current`. It runs the package's binary for this machine if it has
-/// one, else its lib/cli.js on Node.js, so that one file starts both gasho-daemon in TypeScript and in Rust, and a
-/// version that goes back by switching `current` starts as it is. The values are arguments, never quoted into it;
-/// the TypeScript gasho-daemon writes the same.
-pub const SERVICE_SCRIPT: &str =
+/// Where releases are downloaded from: GASHO_DAEMON_RELEASES, else gasho.4rtofl.org/daemon (#24).
+pub fn releases_base() -> String {
+    match std::env::var(RELEASES_ENV) {
+        Ok(b) if !b.is_empty() => b.trim_end_matches('/').to_string(),
+        _ => DEFAULT_RELEASES.into(),
+    }
+}
+
+/// What runs on the working server to install gasho-daemon, to switch from the TypeScript one, or to set it up again.
+pub fn install_command() -> String {
+    format!("curl -fsSL {}/install.sh | sh", releases_base())
+}
+
+/// What the service set up by `gasho-daemon install` runs: /bin/sh -c SERVICE_SCRIPT gasho-daemon <node> <current> run.
+/// It runs current's gasho-daemon if it has one, else the TypeScript gasho-daemon's lib/cli.js on Node.js, so that a
+/// version that goes back by switching `current` starts as it is, whichever of the two it is. The values are
+/// arguments, never quoted into it.
+pub const SERVICE_SCRIPT: &str = r#"n=$1 c=$2; shift 2; [ -x "$c/gasho-daemon" ] && exec "$c/gasho-daemon" "$@"; exec "$n" "$c/node_modules/@4rtofl/gasho-daemon/lib/cli.js" "$@""#;
+
+/// The script the TypeScript gasho-daemon's `service install` writes (0.41.0, 4rtofl/Gasho#386), on current's package:
+/// /bin/sh -c TS_SERVICE_SCRIPT gasho-daemon <node> <package> native/<machine>/gasho-daemon run. It cannot start a
+/// release of the Rust one, which is flat.
+pub const TS_SERVICE_SCRIPT: &str =
     r#"n=$1 d=$2 b=$2/$3; shift 3; [ -x "$b" ] && exec "$b" "$@"; exec "$n" "$d/lib/cli.js" "$@""#;
 
-/// What the service set up by `service install` runs (before "run"), with `node` for a version without the binary.
+/// What the service set up by `gasho-daemon install` runs (before "run"), with `node` for a version without
+/// gasho-daemon (the TypeScript one).
 pub fn managed_argv(node: &str, layout: &Layout) -> Vec<String> {
     vec![
         "/bin/sh".into(),
         "-c".into(),
         SERVICE_SCRIPT.into(),
-        "gasho-daemon".into(),
+        PROGRAM.into(),
         node.into(),
-        package_in(&layout.current).to_string_lossy().into_owned(),
-        binary_path(),
+        layout.current.to_string_lossy().into_owned(),
     ]
 }
 
-/// What the service runs (before "run") and in which folder. npx's cache is not a place to point at, so a service set
-/// up from npx runs npx again for the same version, from its cache when it is there (--prefer-offline). One set up by
-/// `service install` runs the version that `current` links to (SERVICE_SCRIPT). One built from a clone runs that
-/// program (the TypeScript one runs the clone's cli.ts, in the clone).
-pub fn service_command(i: &Install, node: &str, version: &str, home: &Path, layout: &Layout) -> (Vec<String>, PathBuf) {
+/// What the service runs (before "run") and in which folder: the version that `current` links to (SERVICE_SCRIPT),
+/// or the program built from a clone.
+pub fn service_command(i: &Install, node: &str, home: &Path, layout: &Layout) -> (Vec<String>, PathBuf) {
     match i {
-        Install::Repo { program } | Install::Package { program } => {
-            (vec![program.to_string_lossy().into_owned()], home.to_path_buf())
-        }
-        Install::Npx => {
-            let npx = Path::new(node).parent().unwrap_or(Path::new("")).join("npx");
-            (
-                vec![
-                    npx.to_string_lossy().into_owned(),
-                    "--yes".into(),
-                    "--prefer-offline".into(),
-                    format!("{PACKAGE_NAME}@{version}"),
-                ],
-                home.to_path_buf(),
-            )
-        }
+        Install::Repo { program } => (vec![program.to_string_lossy().into_owned()], home.to_path_buf()),
         Install::Managed { .. } => (managed_argv(node, layout), home.to_path_buf()),
     }
 }
@@ -263,7 +254,7 @@ mod tests {
     }
 
     #[test]
-    fn the_layout_is_the_typescript_ones() {
+    fn the_layout_is_the_typescript_ones_and_a_release_lies_flat_in_its_folder() {
         let l = layout_in(Path::new("/h/.local/share/gasho/daemon"));
         assert_eq!(l.current, Path::new("/h/.local/share/gasho/daemon/current"));
         assert_eq!(l.trial_file, Path::new("/h/.local/share/gasho/daemon/trial.json"));
@@ -276,11 +267,8 @@ mod tests {
             Path::new("/h/.local/share/gasho/daemon/versions/0.41.0/node_modules/@4rtofl/gasho-daemon/lib/cli.js")
         );
         assert_eq!(
-            binary_in(&version_dir(&l, "0.42.0")),
-            Path::new(&format!(
-                "/h/.local/share/gasho/daemon/versions/0.42.0/node_modules/@4rtofl/gasho-daemon/native/{}/gasho-daemon",
-                machine()
-            ))
+            binary_in(&version_dir(&l, "1.0.0")),
+            Path::new("/h/.local/share/gasho/daemon/versions/1.0.0/gasho-daemon")
         );
     }
 
@@ -298,36 +286,39 @@ mod tests {
     fn how_it_was_installed_from_where_it_runs() {
         let l = layout_in(Path::new("/h/d"));
         let dirs = vec![l.versions.clone(), PathBuf::from("/real/d/versions")];
-        let managed = binary_in(&version_dir(&l, "0.42.0"));
+        let managed = binary_in(&version_dir(&l, "1.0.0"));
         assert_eq!(
             install_of(&managed, &dirs),
             Install::Managed {
-                version: "0.42.0".into()
+                version: "1.0.0".into()
             }
         );
         // Through the real path of the versions folder.
-        let real = binary_in(Path::new("/real/d/versions/0.42.1"));
+        let real = Path::new("/real/d/versions/1.0.1/gasho-daemon");
         assert_eq!(
-            install_of(&real, &dirs),
+            install_of(real, &dirs),
             Install::Managed {
-                version: "0.42.1".into()
+                version: "1.0.1".into()
             }
         );
-        // Not the package's binary: some other program in a version's folder.
-        let other = version_dir(&l, "0.42.0").join("gasho-daemon");
-        assert!(matches!(install_of(&other, &dirs), Install::Repo { .. }));
-        let npx = Path::new("/h/.npm/_npx/abc/node_modules/@4rtofl/gasho-daemon/native/linux-x64/gasho-daemon");
-        assert_eq!(install_of(npx, &dirs), Install::Npx);
-        let global = Path::new("/usr/lib/node_modules/@4rtofl/gasho-daemon/native/linux-x64/gasho-daemon");
-        assert!(matches!(install_of(global, &dirs), Install::Package { .. }));
+        // Not the release's gasho-daemon: some other program in a version's folder, or one deeper in it.
+        for other in [
+            version_dir(&l, "1.0.0").join("gasho-terminal-host"),
+            version_dir(&l, "1.0.0").join("node_modules/@4rtofl/gasho-daemon/bin/gasho-daemon"),
+            l.versions.join(".1.0.0-12-abc/gasho-daemon"),
+        ] {
+            assert!(matches!(install_of(&other, &dirs), Install::Repo { .. }), "{other:?}");
+        }
+        // Where install.sh unpacked it, and built from a clone.
+        let unpacked = Path::new("/tmp/gasho-daemon.XXXX/gasho-daemon");
+        assert!(matches!(install_of(unpacked, &dirs), Install::Repo { .. }));
         let built = Path::new("/src/Gasho.Daemon/target/release/gasho-daemon");
-        assert!(matches!(install_of(built, &dirs), Install::Repo { .. }));
-        assert_eq!(command_of(&Install::Npx), "npx @4rtofl/gasho-daemon");
+        assert_eq!(command_of(&install_of(built, &dirs)), built.to_string_lossy());
         assert_eq!(
             command_of(&Install::Managed {
-                version: "0.42.0".into()
+                version: "1.0.0".into()
             }),
-            "npx @4rtofl/gasho-daemon"
+            "gasho-daemon"
         );
     }
 
@@ -343,29 +334,24 @@ mod tests {
                 SERVICE_SCRIPT.into(),
                 "gasho-daemon".into(),
                 "/usr/bin/node".into(),
-                "/h/d/current/node_modules/@4rtofl/gasho-daemon".into(),
-                format!("native/{}/gasho-daemon", machine()),
+                "/h/d/current".into(),
             ]
         );
-        let (npx, cwd) = service_command(&Install::Npx, "/opt/node/bin/node", "0.42.0", Path::new("/h"), &l);
-        assert_eq!(
-            npx,
-            vec![
-                "/opt/node/bin/npx",
-                "--yes",
-                "--prefer-offline",
-                "@4rtofl/gasho-daemon@0.42.0"
-            ]
-        );
+        let built = Install::Repo {
+            program: "/src/target/release/gasho-daemon".into(),
+        };
+        let (argv, cwd) = service_command(&built, "/opt/node/bin/node", Path::new("/h"), &l);
+        assert_eq!(argv, vec!["/src/target/release/gasho-daemon"]);
         assert_eq!(cwd, Path::new("/h"));
     }
 
     #[test]
-    fn the_script_runs_the_binary_else_cli_js() {
+    fn the_script_runs_current_s_gasho_daemon_else_the_typescript_cli_js() {
         let dir = tempfile::tempdir().unwrap();
-        let pkg = dir.path().join("pkg");
-        std::fs::create_dir_all(pkg.join("lib")).unwrap();
-        std::fs::write(pkg.join("lib/cli.js"), "").unwrap();
+        let current = dir.path().join("current");
+        let cli = cli_in(&current);
+        std::fs::create_dir_all(cli.parent().unwrap()).unwrap();
+        std::fs::write(&cli, "").unwrap();
         let node = dir.path().join("node");
         std::fs::write(&node, "#!/bin/sh\necho node \"$@\"\n").unwrap();
         use std::os::unix::fs::PermissionsExt;
@@ -374,22 +360,30 @@ mod tests {
             let out = std::process::Command::new("/bin/sh")
                 .args(["-c", SERVICE_SCRIPT, "gasho-daemon"])
                 .arg(&node)
-                .arg(&pkg)
-                .args(["native/x/gasho-daemon", "run"])
+                .arg(&current)
+                .arg("run")
                 .output()
                 .unwrap();
             String::from_utf8(out.stdout).unwrap()
         };
-        assert_eq!(run(), format!("node {}/lib/cli.js run\n", pkg.display()));
-        std::fs::create_dir_all(pkg.join("native/x")).unwrap();
-        std::fs::write(pkg.join("native/x/gasho-daemon"), "#!/bin/sh\necho binary \"$@\"\n").unwrap();
+        assert_eq!(run(), format!("node {} run\n", cli.display()));
+        let binary = binary_in(&current);
+        std::fs::write(&binary, "#!/bin/sh\necho binary \"$@\"\n").unwrap();
         // Not runnable: still cli.js.
         assert!(run().starts_with("node "));
-        std::fs::set_permissions(
-            pkg.join("native/x/gasho-daemon"),
-            std::fs::Permissions::from_mode(0o755),
-        )
-        .unwrap();
+        std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755)).unwrap();
         assert_eq!(run(), "binary run\n");
+    }
+
+    #[test]
+    fn releases_come_from_gasho_4rtofl_org_unless_told_otherwise() {
+        // Only reads the variable; the tests do not set it.
+        if std::env::var_os(RELEASES_ENV).is_none() {
+            assert_eq!(releases_base(), "https://gasho.4rtofl.org/daemon");
+            assert_eq!(
+                install_command(),
+                "curl -fsSL https://gasho.4rtofl.org/daemon/install.sh | sh"
+            );
+        }
     }
 }

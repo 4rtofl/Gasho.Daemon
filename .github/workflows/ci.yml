@@ -157,3 +157,42 @@ jobs:
       - run: node scripts/check-release.ts
         env:
           GASHO_NATIVE_REQUIRED: "1"
+
+  # install.sh of the release, as a working server runs it (scripts/check-install.sh): from a folder laid out as
+  # gasho.4rtofl.org/daemon/ is, into the runner's own home. A tarball that does not match changes nothing; the release
+  # is put in versions/<version>/ with `current`, ~/.local/bin/gasho-daemon and the service's file. On macOS, with a
+  # registration to a Gasho server that is not there, launchd starts it, and `gasho-daemon session list` reaches it.
+  # The tests of install.sh and of how a release fills it in (scripts/*.test.ts) run with each machine's sh first.
+  install:
+    name: install.sh (${{ matrix.platform }})
+    needs: package
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux-x64
+            os: ubuntu-latest
+          - platform: darwin-arm64
+            os: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: actions/download-artifact@v4
+        with:
+          name: release
+          path: dist/release
+      - run: node --test scripts/*.test.ts
+      - if: matrix.platform == 'darwin-arm64'
+        name: register with a Gasho server that is not there
+        run: |
+          mkdir -p ~/.config/gasho
+          printf '{"server":"http://127.0.0.1:9","machineId":"ci","token":"ci","name":"ci"}\n' > ~/.config/gasho/daemon.json
+      - run: sh scripts/check-install.sh dist/release
+      - if: always() && matrix.platform == 'darwin-arm64'
+        name: the launchd agent and its log
+        run: |
+          launchctl print "gui/$(id -u)/local.gasho.daemon" | head -n 30 || true
+          tail -n 50 ~/Library/Logs/gasho-daemon.log || true

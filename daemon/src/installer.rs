@@ -1,0 +1,365 @@
+// `gasho-daemon install` (#25): what install.sh runs once it has downloaded a release, checked it and unpacked it. It
+// puts the release in its folder of the layout (versions/<version>/, flat, as the tarball has it), links `current` and
+// ~/.local/bin/gasho-daemon to it, writes the service's file (systemd, launchd) and, by what it finds installed:
+//
+//   - another version (the TypeScript gasho-daemon 0.x, or a 1.x): takes over from it as an update does. It writes
+//     update.json and trial.json (from that version, to this one), switches `current`, has the service manager start
+//     this version, and waits until its trial ends: confirmed, or gone back to the version before by itself
+//     (start_on_trial in self_update.rs), or still not settled after a while
+//   - this version: sets the service's file and the links right
+//   - nothing: registers with --server and --code when given, and starts the service once registered
+//
+// and last runs `doctor`. The pieces that put a release in place (place_release, finish_version) are for the update
+// from GitHub Releases too (#26).
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use crate::install::{Install, Layout, PROGRAM, binary_in, is_version, version_dir};
+use crate::self_update::{self, read_record, read_trial};
+use crate::setup;
+
+/// What a release has beside gasho-daemon, at the top of its tarball.
+pub const TERMINAL_HOST: &str = "gasho-terminal-host";
+pub const PLUGIN_DIR: &str = "claude-plugin";
+
+/// How `gasho-daemon install` ends: the version is running (or set up to), it went back to the version before, or its
+/// trial had not ended when it stopped waiting.
+pub const EXIT_ROLLED_BACK: u8 = 1;
+pub const EXIT_UNSETTLED: u8 = 2;
+
+/// The arguments of `gasho-daemon install` (install.sh passes on its own).
+#[derive(Debug, Default, PartialEq)]
+pub struct InstallArgs {
+    pub server: Option<String>,
+    pub code: Option<String>,
+    pub name: Option<String>,
+}
+
+pub fn parse_args(args: &[String]) -> Result<InstallArgs, String> {
+    let mut out = InstallArgs::default();
+    let mut i = 0;
+    while i < args.len() {
+        let value = || {
+            args.get(i + 1)
+                .filter(|v| !v.starts_with("--"))
+                .cloned()
+                .ok_or_else(|| format!("{} needs a value", args[i]))
+        };
+        match args[i].as_str() {
+            "--server" => out.server = Some(value()?),
+            "--code" => out.code = Some(value()?),
+            "--name" => out.name = Some(value()?),
+            other => return Err(format!("unknown argument: {other}")),
+        }
+        i += 2;
+    }
+    if out.server.is_some() != out.code.is_some() {
+        return Err("--server and --code go together".into());
+    }
+    if out.name.is_some() && out.server.is_none() {
+        return Err("--name goes with --server and --code".into());
+    }
+    Ok(out)
+}
+
+// ---- putting a release in place ----
+
+/// Whether `dir` holds a whole release: gasho-daemon that may be run, gasho-terminal-host and claude-plugin/.
+pub fn whole_release(dir: &Path) -> bool {
+    crate::install::executable(&binary_in(dir)) && dir.join(TERMINAL_HOST).is_file() && dir.join(PLUGIN_DIR).is_dir()
+}
+
+/// Copies a file, a folder (with what is in it) or a link, keeping the mode of files.
+fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
+    let meta = std::fs::symlink_metadata(from)?;
+    if meta.file_type().is_symlink() {
+        return std::os::unix::fs::symlink(std::fs::read_link(from)?, to);
+    }
+    if meta.is_dir() {
+        std::fs::create_dir(to)?;
+        for e in std::fs::read_dir(from)? {
+            let e = e?;
+            copy_tree(&e.path(), &to.join(e.file_name()))?;
+        }
+        return Ok(());
+    }
+    std::fs::copy(from, to).map(|_| ())
+}
+
+/// The TypeScript gasho-daemon's skills, in the sessions it started before the switch, call gasho-daemon as
+/// `current/node_modules/@4rtofl/gasho-daemon/bin/gasho-daemon`: a link there to the release's gasho-daemon keeps them
+/// working. Remove it once every machine has switched and those sessions are gone.
+pub const TS_SKILLS_LINK: &str = "node_modules/@4rtofl/gasho-daemon/bin/gasho-daemon";
+
+pub fn link_for_ts_skills(dir: &Path) -> std::io::Result<()> {
+    let link = dir.join(TS_SKILLS_LINK);
+    if let Some(parent) = link.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let _ = std::fs::remove_file(&link);
+    // From node_modules/@4rtofl/gasho-daemon/bin/ up to the version's folder.
+    std::os::unix::fs::symlink(Path::new("../../../..").join(PROGRAM), &link)
+}
+
+/// Finishes a release put together in `staged` (a hidden folder of `versions`, staging_dir): adds the link for the
+/// TypeScript skills and renames it into versions/<version>, replacing a folder there that is not a whole release.
+pub fn finish_version(layout: &Layout, version: &str, staged: &Path) -> Result<PathBuf, String> {
+    let dir = version_dir(layout, version);
+    link_for_ts_skills(staged).map_err(|e| format!("{}: {e}", staged.display()))?;
+    if !whole_release(staged) {
+        return Err(format!(
+            "{} is not a whole release of gasho-daemon ({PROGRAM}, {TERMINAL_HOST} and {PLUGIN_DIR}/)",
+            staged.display()
+        ));
+    }
+    // A folder left without a whole release (by hand) is replaced.
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::rename(staged, &dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    Ok(dir)
+}
+
+/// Puts the release unpacked in `from` in versions/<version>: copied into a hidden folder first and then renamed, so
+/// that a folder of `versions` is always a whole release. One there already is kept (it may run the sessions'
+/// terminals), with the link for the TypeScript skills made again.
+pub fn place_release(layout: &Layout, version: &str, from: &Path) -> Result<PathBuf, String> {
+    let dir = version_dir(layout, version);
+    if whole_release(&dir) {
+        link_for_ts_skills(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        return Ok(dir);
+    }
+    if !whole_release(from) {
+        return Err(format!(
+            "{} has no whole release of gasho-daemon beside it ({PROGRAM}, {TERMINAL_HOST} and {PLUGIN_DIR}/): run gasho-daemon install from what install.sh unpacked",
+            from.display()
+        ));
+    }
+    std::fs::create_dir_all(&layout.versions).map_err(|e| format!("{}: {e}", layout.versions.display()))?;
+    let staged = self_update::staging_dir(layout, version);
+    let result = (|| {
+        std::fs::create_dir(&staged).map_err(|e| format!("{}: {e}", staged.display()))?;
+        for name in [PROGRAM, TERMINAL_HOST, PLUGIN_DIR] {
+            copy_tree(&from.join(name), &staged.join(name))
+                .map_err(|e| format!("{}: {e}", from.join(name).display()))?;
+        }
+        finish_version(layout, version, &staged)
+    })();
+    let _ = std::fs::remove_dir_all(&staged);
+    result
+}
+
+// ---- ~/.local/bin and PATH ----
+
+/// Where `gasho-daemon install` links gasho-daemon, for the shell and for the skills of the sessions.
+pub fn bin_dir(home: &Path) -> PathBuf {
+    home.join(".local").join("bin")
+}
+
+#[derive(Debug, PartialEq)]
+pub enum BinLink {
+    /// The link is there (made now, or as it was).
+    Linked(PathBuf),
+    /// Something else is at its place, left as it is.
+    Taken(PathBuf),
+}
+
+/// Links ~/.local/bin/gasho-daemon to `current`'s gasho-daemon (made aside and renamed over the link before). A file
+/// there that is no link is left as it is.
+pub fn link_bin(layout: &Layout, home: &Path) -> std::io::Result<BinLink> {
+    let dir = bin_dir(home);
+    let link = dir.join(PROGRAM);
+    let target = binary_in(&layout.current);
+    match std::fs::symlink_metadata(&link) {
+        Ok(m) if !m.file_type().is_symlink() => return Ok(BinLink::Taken(link)),
+        Ok(_) if std::fs::read_link(&link)? == target => return Ok(BinLink::Linked(link)),
+        _ => {}
+    }
+    std::fs::create_dir_all(&dir)?;
+    let tmp = dir.join(format!(".{PROGRAM}.{}", std::process::id()));
+    let _ = std::fs::remove_file(&tmp);
+    std::os::unix::fs::symlink(&target, &tmp)?;
+    std::fs::rename(&tmp, &link)?;
+    Ok(BinLink::Linked(link))
+}
+
+/// Whether `dir` is one of the folders of a PATH.
+pub fn on_path(dir: &Path, path: &str) -> bool {
+    path.split(':')
+        .any(|d| !d.is_empty() && Path::new(d.trim_end_matches('/')) == dir)
+}
+
+/// The shell's file that puts ~/.local/bin on PATH, and the line for it: by the name of the login shell ($SHELL).
+pub fn rc_for(home: &Path, shell: &str, zdotdir: Option<&str>, macos: bool) -> (PathBuf, String) {
+    let name = Path::new(shell)
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let export = r#"export PATH="$HOME/.local/bin:$PATH""#.to_string();
+    match name.as_str() {
+        "zsh" => (
+            zdotdir
+                .filter(|d| !d.is_empty())
+                .map_or_else(|| home.to_path_buf(), PathBuf::from)
+                .join(".zshrc"),
+            export,
+        ),
+        // Terminal on macOS starts a login shell, which reads .bash_profile but not .bashrc.
+        "bash" if macos => (home.join(".bash_profile"), export),
+        "bash" => (home.join(".bashrc"), export),
+        "fish" => (
+            home.join(".config/fish/conf.d/gasho-daemon.fish"),
+            r#"fish_add_path "$HOME/.local/bin""#.into(),
+        ),
+        _ => (home.join(".profile"), export),
+    }
+}
+
+/// What marks the line `gasho-daemon install` adds, so that it is added once.
+pub const RC_MARK: &str = "# added by gasho-daemon install";
+
+/// Adds `line` (with RC_MARK) at the end of `file`, unless it has it. Returns whether it added it.
+pub fn add_line(file: &Path, line: &str) -> std::io::Result<bool> {
+    let text = std::fs::read_to_string(file).unwrap_or_default();
+    if text.contains(RC_MARK) {
+        return Ok(false);
+    }
+    if let Some(dir) = file.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let gap = if text.is_empty() || text.ends_with('\n') {
+        ""
+    } else {
+        "\n"
+    };
+    use std::io::Write;
+    let mut f = std::fs::OpenOptions::new().append(true).create(true).open(file)?;
+    write!(f, "{gap}\n{RC_MARK}\n{line}\n")?;
+    Ok(true)
+}
+
+// ---- the service ----
+
+/// Writes the service's file, keeping a different one before it as <file>.bak. Returns whether it changed.
+pub fn write_service_file(file: &Path, text: &str) -> Result<bool, String> {
+    let shown = file.display();
+    let old = std::fs::read_to_string(file).ok();
+    if old.as_deref() == Some(text) {
+        return Ok(false);
+    }
+    if let Some(dir) = file.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    }
+    if let Some(old) = old {
+        std::fs::write(format!("{shown}.bak"), old).map_err(|e| format!("{shown}.bak: {e}"))?;
+        println!("kept the old file as {shown}.bak");
+    }
+    std::fs::write(file, text).map_err(|e| format!("{shown}: {e}"))?;
+    println!("wrote {shown}");
+    Ok(true)
+}
+
+/// Has the service manager read the service's file again and (re)start the daemon with it.
+pub fn activate(file: &Path) -> Result<(), String> {
+    // SAFETY: getuid(2) cannot fail.
+    let uid = unsafe { libc::getuid() };
+    for step in setup::activate_commands(&file.to_string_lossy(), uid) {
+        let mut c = std::process::Command::new(&step.argv[0]);
+        c.args(&step.argv[1..]).stdin(std::process::Stdio::null());
+        if step.may_fail {
+            c.stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null());
+        }
+        let ran = c.status();
+        let ok = ran.as_ref().is_ok_and(|s| s.success());
+        if !ok && !step.may_fail {
+            let why = match ran {
+                Ok(s) => format!("Command failed: {} ({s})", step.argv.join(" ")),
+                Err(e) => e.to_string(),
+            };
+            return Err(format!("{} failed: {why}", step.argv.join(" ")));
+        }
+    }
+    Ok(())
+}
+
+/// Where the service's log is, for a message.
+pub fn log_hint(home: &Path) -> String {
+    if cfg!(target_os = "macos") {
+        format!("tail -n 100 {}", home.join("Library/Logs/gasho-daemon.log").display())
+    } else {
+        "journalctl --user -u gasho-daemon -n 100".into()
+    }
+}
+
+// ---- the trial ----
+
+/// How the trial of `to`, switched to from `from` at `since`, ended.
+#[derive(Debug, PartialEq)]
+pub enum TrialEnd {
+    Confirmed,
+    RolledBack { error: Option<String> },
+}
+
+/// How the trial of `to` stands, by the files of the layout: confirmed when `current` is `to` and no trial of it is on
+/// record (the version confirmed removes it), gone back when the record of what went back by itself says so since
+/// the switch. None while it is on trial.
+pub fn trial_end(layout: &Layout, from: &str, to: &str, since: i64) -> Option<TrialEnd> {
+    if let Some(back) = read_record(&layout.rollback_file)
+        && back.from == to
+        && back.to == from
+        && back.at >= since
+    {
+        return Some(TrialEnd::RolledBack { error: back.error });
+    }
+    let current = self_update::current_version(layout);
+    let on_trial = read_trial(&layout.trial_file).is_some_and(|t| t.to == to);
+    (current.as_deref() == Some(to) && !on_trial).then_some(TrialEnd::Confirmed)
+}
+
+/// Waits until the trial ends, or `wait` has gone by.
+pub async fn wait_for_trial(layout: &Layout, from: &str, to: &str, since: i64, wait: Duration) -> Option<TrialEnd> {
+    let until = tokio::time::Instant::now() + wait;
+    loop {
+        if let Some(end) = trial_end(layout, from, to, since) {
+            return Some(end);
+        }
+        if tokio::time::Instant::now() >= until {
+            return None;
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+}
+
+/// How long to wait for the trial: the trial itself, and time for the service manager to start each version (systemd
+/// waits 5 s before a restart, launchd as long) and for the version before to start again when it goes back.
+pub fn trial_wait(trial_ms: i64) -> Duration {
+    Duration::from_millis(trial_ms.max(0) as u64) + Duration::from_secs(120)
+}
+
+/// What is installed, as `gasho-daemon install` finds it.
+#[derive(Debug, PartialEq)]
+pub enum Found {
+    Nothing,
+    This,
+    /// Another version, which `current` links to and which is there to go back to.
+    Other(String),
+}
+
+pub fn found(layout: &Layout, version: &str) -> Found {
+    match self_update::current_version(layout) {
+        Some(v) if v == version => Found::This,
+        Some(v) if is_version(&v) && crate::install::program_in(&version_dir(layout, &v), "node").is_some() => {
+            Found::Other(v)
+        }
+        _ => Found::Nothing,
+    }
+}
+
+/// The install of `version` as `gasho-daemon install` leaves it.
+pub fn managed(version: &str) -> Install {
+    Install::Managed {
+        version: version.into(),
+    }
+}
+
+#[cfg(test)]
+mod tests;

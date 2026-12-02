@@ -45,6 +45,7 @@ export const SOURCES = [
   "claude-plugin",
   "scripts/pack.ts",
   "scripts/native.ts",
+  "scripts/install.sh",
   "Cargo.toml",
   "Cargo.lock",
   "rust-toolchain.toml",

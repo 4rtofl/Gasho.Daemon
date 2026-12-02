@@ -37,16 +37,17 @@ struct Fake<'a> {
     fail: bool,
     /// The installed gasho-daemon says this version instead.
     prints: Option<&'a str>,
-    /// The binary goes at this path of the package instead of native/<this machine>/gasho-daemon.
+    /// The binary goes at this path of the folder instead of gasho-daemon at its top.
     binary_at: Option<&'a str>,
     /// Only a lib/cli.js (the TypeScript gasho-daemon), which prints its version on Node.js.
     cli_only: bool,
 }
 
-/// A stand-in for npm: `install … <name>@<version>` makes the package in node_modules of the folder it runs in.
+/// A stand-in for npm: `install … <name>@<version>` makes a release in the folder it runs in (gasho-daemon at its top),
+/// or the TypeScript one's package in its node_modules. (The update from GitHub Releases replaces npm in #26.)
 fn fake_npm(dir: &Path, f: Fake) -> String {
     let npm = dir.join(format!("npm-{}", rand_name()));
-    let binary = f.binary_at.map_or_else(binary_path, str::to_string);
+    let binary = f.binary_at.unwrap_or("gasho-daemon");
     let prints = f.prints.map_or_else(|| "$version".to_string(), str::to_string);
     let body = if f.fail {
         "echo 'npm error code E404' >&2\necho 'npm error 404 Not Found - GET https://npm.pkg.github.com/@4rtofl%2fgasho-daemon' >&2\necho 'npm error A complete log of this run can be found in: /x.log' >&2\nexit 1\n".to_string()
@@ -56,7 +57,7 @@ fn fake_npm(dir: &Path, f: Fake) -> String {
         )
     } else {
         format!(
-            "b=\"node_modules/$name/{binary}\"\nmkdir -p \"$(dirname \"$b\")\"\nprintf '#!/bin/sh\\necho %s\\n' \"{prints}\" > \"$b\"\nchmod 755 \"$b\"\n"
+            "b=\"{binary}\"\nmkdir -p \"$(dirname \"$b\")\"\nprintf '#!/bin/sh\\necho %s\\n' \"{prints}\" > \"$b\"\nchmod 755 \"$b\"\n"
         )
     };
     write_exec(
@@ -190,7 +191,7 @@ fn listing(dir: &Path) -> Vec<String> {
 }
 
 #[test]
-fn only_a_gasho_daemon_installed_by_service_install_and_run_as_its_service_can_be_updated_from_gasho() {
+fn only_a_gasho_daemon_installed_by_install_sh_and_run_as_its_service_can_be_updated_from_gasho() {
     let e = setup();
     let repo = updater(
         &e.layout,
@@ -206,20 +207,6 @@ fn only_a_gasho_daemon_installed_by_service_install_and_run_as_its_service_can_b
     assert!(info.reason.unwrap().contains("git pull"));
     assert_eq!(info.command, None);
 
-    let npx = updater(
-        &e.layout,
-        Opts {
-            install: Some(Install::Npx),
-            ..Opts::default()
-        },
-    );
-    assert!(!npx.updater.info().can_update);
-    assert_eq!(
-        npx.updater.info().command.as_deref(),
-        Some("npx @4rtofl/gasho-daemon@latest service install")
-    );
-    assert!(!npx.updater.start("0.15.0").ok);
-
     let foreground = updater(
         &e.layout,
         Opts {
@@ -232,8 +219,9 @@ fn only_a_gasho_daemon_installed_by_service_install_and_run_as_its_service_can_b
     assert!(info.reason.unwrap().contains("常駐させずに"));
     assert_eq!(
         info.command.as_deref(),
-        Some("npx @4rtofl/gasho-daemon@latest service install")
+        Some(crate::install::install_command().as_str())
     );
+    assert!(!foreground.updater.start("0.15.0").ok);
 
     let r = updater(&e.layout, Opts::default());
     assert_eq!(
@@ -676,7 +664,7 @@ async fn a_version_without_lib_cli_js_is_installed_when_it_has_the_binary_for_th
     assert_eq!(settled(&refused).await, "failed");
     let error = last(&refused).failed.unwrap().error;
     assert!(error.contains("0.41.0 には lib/cli.js が無いので"), "{error}");
-    assert!(error.contains("npx @4rtofl/gasho-daemon@latest service install"));
+    assert!(error.contains(&crate::install::install_command()));
     assert_eq!(current_version(l).as_deref(), Some("0.40.0"));
 
     std::fs::write(&file, &now).unwrap();
@@ -695,7 +683,7 @@ async fn a_version_without_lib_cli_js_is_installed_when_it_has_the_binary_for_th
     assert_eq!(settled(&other).await, "failed");
     let error = last(&other).failed.unwrap().error;
     assert!(
-        error.contains("lib/cli.js も、このマシンの実行できる native/"),
+        error.contains("lib/cli.js も、実行できる gasho-daemon もありません"),
         "{error}"
     );
 
@@ -772,9 +760,7 @@ fn the_versions_no_longer_used_are_removed_but_not_the_one_to_go_back_to_nor_one
     std::fs::write(&l.update_file, r#"{"from":"0.14.0","to":"0.15.0","at":1}"#).unwrap();
     let terminal = format!(
         "{} --socket /x/y.sock",
-        version_dir(l, "0.12.0")
-            .join("node_modules/@4rtofl/gasho-daemon/native/linux-x64/gasho-terminal-host")
-            .display()
+        version_dir(l, "0.12.0").join("gasho-terminal-host").display()
     );
     let ps = ["/usr/bin/zsh", &terminal, ""].join("\n");
     assert_eq!(

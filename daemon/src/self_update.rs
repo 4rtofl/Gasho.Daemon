@@ -24,7 +24,7 @@ use gasho_protocol::{
 };
 use serde_json::{Value, json};
 
-use crate::install::{Install, Layout, PACKAGE_NAME, binary_path, cli_in, is_version, program_in, version_dir};
+use crate::install::{Install, Layout, TS_PACKAGE, cli_in, install_command, is_version, program_in, version_dir};
 use crate::setup::{LAUNCHD_LABEL, SYSTEMD_UNIT, ServiceForm, service_form};
 use crate::util::{Run, now_ms};
 
@@ -42,11 +42,6 @@ pub const TRIAL_MAX_MS: i64 = 3_600_000;
 const ROLLBACK_SHOWN_MS: i64 = 7 * 24 * 3_600_000;
 /// Why a version on trial ended, when it did not record it (it was killed, or ended without saying why).
 const ENDED_UNCONFIRMED: &str = "起動したあと、確かめが済む前に止まりました。";
-
-/// What runs on the working server to make gasho-daemon updatable from Gasho, or to update it by hand.
-pub fn install_command() -> String {
-    format!("npx {PACKAGE_NAME}@latest service install")
-}
 
 /// How long a version started by an update is on trial: GASHO_DAEMON_PROBATION_MS rounded, when it is one up to
 /// TRIAL_MAX_MS (msUpTo in config.ts), else TRIAL_MS.
@@ -127,7 +122,8 @@ async fn run(cmd: &str, args: &[&str], cwd: &Path, timeout: Duration) -> Result<
     })
 }
 
-/// Node.js: the one npm runs this with (npx), else the first `node` on PATH (the service's PATH has its folder first).
+/// Node.js: the one npm runs this with (npm_node_execpath), else the first `node` on PATH (the service's PATH has its
+/// folder first).
 pub fn node_of() -> String {
     if let Ok(n) = std::env::var("npm_node_execpath")
         && !n.is_empty()
@@ -161,7 +157,7 @@ pub fn npm_of(node: &str) -> String {
 }
 
 /// `Date.now().toString(36)`.
-fn base36(mut n: u64) -> String {
+pub(crate) fn base36(mut n: u64) -> String {
     let mut s = Vec::new();
     loop {
         s.push(b"0123456789abcdefghijklmnopqrstuvwxyz"[(n % 36) as usize]);
@@ -174,6 +170,16 @@ fn base36(mut n: u64) -> String {
     String::from_utf8(s).unwrap_or_default()
 }
 
+/// A hidden folder of `versions` to put `version` together in, before it is renamed into place (prune removes one an
+/// install left).
+pub fn staging_dir(layout: &Layout, version: &str) -> PathBuf {
+    layout.versions.join(format!(
+        ".{version}-{}-{}",
+        std::process::id(),
+        base36(now_ms().max(0) as u64)
+    ))
+}
+
 /// Installs `version` of gasho-daemon in its folder of `versions`, unless it is there. It is installed in a hidden
 /// folder first and then moved into place, so that a folder of `versions` is always a whole install.
 pub async fn install_version(layout: &Layout, version: &str, npm: &str, node: &str) -> Result<PathBuf, String> {
@@ -182,11 +188,7 @@ pub async fn install_version(layout: &Layout, version: &str, npm: &str, node: &s
         return Ok(dir);
     }
     std::fs::create_dir_all(&layout.versions).map_err(|e| format!("{}: {e}", layout.versions.display()))?;
-    let tmp = layout.versions.join(format!(
-        ".{version}-{}-{}",
-        std::process::id(),
-        base36(now_ms().max(0) as u64)
-    ));
+    let tmp = staging_dir(layout, version);
     let result = async {
         std::fs::create_dir(&tmp).map_err(|e| format!("{}: {e}", tmp.display()))?;
         let pkg = json!({ "private": true, "description": format!("gasho-daemon {version}") });
@@ -196,7 +198,7 @@ pub async fn install_version(layout: &Layout, version: &str, npm: &str, node: &s
         )
         .map_err(|e| e.to_string())?;
         // --prefer-online: a version published since npm last read the package's list of versions is found.
-        let spec = format!("{PACKAGE_NAME}@{version}");
+        let spec = format!("{TS_PACKAGE}@{version}");
         run(
             npm,
             &[
@@ -214,8 +216,7 @@ pub async fn install_version(layout: &Layout, version: &str, npm: &str, node: &s
         .map_err(|e| format!("npm で {spec} を入れられませんでした：{e}"))?;
         if program_in(&tmp, node).is_none() {
             return Err(format!(
-                "npm で入れた {spec} に、lib/cli.js も、このマシンの実行できる {} もありません。",
-                binary_path()
+                "npm で入れた {spec} に、lib/cli.js も、実行できる gasho-daemon もありません。"
             ));
         }
         // A folder left without a whole install (by hand) is replaced.
@@ -705,15 +706,8 @@ impl Updater {
     }
 
     pub fn info(&self) -> DaemonUpdateInfo {
-        match &self.o.setup.install {
-            Install::Repo { .. } => return repo_info(),
-            Install::Managed { .. } => {}
-            _ => {
-                return info_without_update(
-                    "Gasho から更新できるようにするには、working server でこのコマンドを一度実行してください。常駐の設定が、Gasho から更新できる形に変わります。",
-                    Some(install_command()),
-                );
-            }
+        if let Install::Repo { .. } = &self.o.setup.install {
+            return repo_info();
         }
         if !self.o.setup.service {
             return info_without_update(

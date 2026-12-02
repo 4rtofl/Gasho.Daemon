@@ -3,6 +3,7 @@
 //   - manifest.json has the version in the source, and a SHA-256 and size that match each
 //     tarball; with GASHO_NATIVE_REQUIRED=1, a tarball for each of RELEASE_TARGETS
 //   - each tarball has gasho-daemon, gasho-terminal-host and claude-plugin/ at its top, and nothing else
+//   - install.sh has the version and the SHA-256 of each tarball of manifest.json, and is scripts/install.sh with them
 //   - the tarball of this machine, unpacked, runs: `gasho-daemon version` says the version, and
 //     `gasho-terminal-host --version` works
 //
@@ -12,7 +13,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { RELEASE_TARGETS } from "./native.ts";
-import { CONTENTS, daemonVersion, MANIFEST, OUT, readManifest, sha256, tarballName } from "./pack.ts";
+import { CONTENTS, daemonVersion, INSTALL_SH, INSTALL_TEMPLATE, installScript, MANIFEST, OUT, readInstallScript, readManifest, sha256, tarballName } from "./pack.ts";
 
 function check(dir: string): void {
   const manifest = readManifest(dir);
@@ -38,6 +39,21 @@ function check(dir: string): void {
     const tops = [...new Set(execFileSync("tar", ["-tzf", file], { encoding: "utf8" }).split("\n").filter(Boolean).map((e) => e.replace(/^\.\//, "").split("/")[0]))].sort();
     if (tops.join(" ") !== [...CONTENTS].sort().join(" ")) problems.push(`${platform}: ${p.file} has ${tops.join(", ")} at its top, not ${CONTENTS.join(", ")}`);
     console.log(`${platform}: ${p.file} ${size} bytes, sha256 ${hash}`);
+  }
+
+  const script = path.join(dir, INSTALL_SH);
+  if (!fs.existsSync(script)) {
+    problems.push(`${INSTALL_SH} is not there`);
+  } else {
+    const text = fs.readFileSync(script, "utf8");
+    const said = readInstallScript(text);
+    if (said.version !== want) problems.push(`${INSTALL_SH} says ${said.version || "no version"}, not ${want}`);
+    for (const [platform, hash] of Object.entries(said.sha256)) {
+      const p = manifest.platforms[platform];
+      if (hash !== (p?.sha256 ?? "")) problems.push(`${INSTALL_SH} has sha256 ${hash || "(none)"} for ${platform}, ${MANIFEST} ${p?.sha256 ?? "(none)"}`);
+    }
+    if (text !== installScript(fs.readFileSync(INSTALL_TEMPLATE, "utf8"), manifest)) problems.push(`${INSTALL_SH} is not scripts/${INSTALL_SH} with the version and the SHA-256 written into it`);
+    console.log(`${INSTALL_SH}: ${said.version}, ${Object.entries(said.sha256).filter(([, h]) => h).map(([p]) => p).join(", ")}`);
   }
 
   const here = `${process.platform}-${process.arch}`;

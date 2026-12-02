@@ -3,16 +3,19 @@
 Gasho の gasho-daemon（Claude Code のセッションを起動し、Gasho サーバーにつなぐマシンごとのプロセス）を、Rust で書くリポジトリです。
 全部の機能がそろうまでは、4rtofl/Gasho の `apps/daemon` の TypeScript の gasho-daemon が動いています（切り替えの計画は #11）。
 
+入れ方と、TS 版からの切り替えは [docs/install.md](docs/install.md) にあります（`curl -fsSL https://gasho.4rtofl.org/daemon/install.sh | sh`）。
+
 ## 中身
 
 | フォルダー | 中身 |
 |---|---|
-| `daemon/` | Rust の `gasho-daemon`。TS 版から段階ごとに移している途中（#11）。今は Gasho サーバーへの登録とつなぎ方、セッションの一覧、hooks と status line の報告の受け口（#2）、会話・トークン・ファイル・git・スキル（#3）、セッションの起動・文字の入力・名前の変更・終了・削除、worktree の削除、`gasho-daemon session`・`worktree`・`attach`（#4）、Codex のセッション（#6）、休止と再開・フォーク・過去の会話からの再開・モデルの一覧・フォルダーとリポジトリの操作（#5）、プラグインの daemon の部分（#7）、`service`・`doctor`・`hooks` と Gasho からの更新（#8） |
+| `daemon/` | Rust の `gasho-daemon`。TS 版から段階ごとに移している途中（#11）。今は Gasho サーバーへの登録とつなぎ方、セッションの一覧、hooks と status line の報告の受け口（#2）、会話・トークン・ファイル・git・スキル（#3）、セッションの起動・文字の入力・名前の変更・終了・削除、worktree の削除、`gasho-daemon session`・`worktree`・`attach`（#4）、Codex のセッション（#6）、休止と再開・フォーク・過去の会話からの再開・モデルの一覧・フォルダーとリポジトリの操作（#5）、プラグインの daemon の部分（#7）、`service`・`doctor`・`hooks` と Gasho からの更新（#8）、install.sh から流す `install`（#25） |
 | `terminal-host/` | `gasho-terminal-host`。セッションの端末、status line の中継（`statusline-relay`）、worktree の hook（`worktree-guard-hook`） |
 | `protocol/` | Gasho の protocol の Rust の型（`gasho-protocol`）。TypeScript の protocol から作る。4rtofl/Gasho.Hub#2 のあとで Gasho.Hub に移す（`protocol/README.md`） |
 | `protogen/` | protocol の JSON Schema から Rust の型を作る道具。`protocol/` と一緒に Gasho.Hub に移す |
 | `claude-plugin/` | gasho-daemon が起動するセッションに `--plugin-dir` で読ませるスキル。4rtofl/Gasho の `apps/daemon/claude-plugin`（8720bef）の写し |
-| `scripts/` | リリースのファイル（tarball と `manifest.json`）を作る処理（`native.ts`・`pack.ts`）と確かめる処理（`check-release.ts`）、GitHub Releases への公開の処理（`release.ts`） |
+| `scripts/` | リリースのファイル（tarball・`manifest.json`・`install.sh`）を作る処理（`native.ts`・`pack.ts`、install.sh のひな形 `install.sh`）と確かめる処理（`check-release.ts`・`check-install.sh`・`install.test.ts`）、GitHub Releases への公開の処理（`release.ts`） |
+| `docs/` | 入れ方（`install.md`） |
 
 `terminal-host/` は、4rtofl/Gasho の `apps/daemon/terminal-host` から履歴ごと移したものです。Rust 版に切り替えるまでは、配っている gasho-daemon は Gasho の側をビルドして使います。Gasho の側を直したときは、ここにも同じ直しを入れます。
 
@@ -28,6 +31,12 @@ cargo test --workspace --locked
 
 protocol の型（`protocol/src/generated.rs`）は、CI の `protocol` の job が、`protocol/generate.sh` で作り直したものと同じかを確かめます（Node.js が要ります）。
 
+スクリプトのテスト（install.sh と、リリースが install.sh に版と SHA-256 を書き込む処理）は Node.js 24 で流します。
+
+```sh
+node --test scripts/*.test.ts
+```
+
 ## リリース（GitHub Releases）
 
 Rust の gasho-daemon は 1.0.0 から、このリポジトリの GitHub Releases に、マシンごとの tarball として置きます（#11 の 2026-12-02 のコメント）。npm には公開しません（TS 版は今までどおり npm の `@4rtofl/gasho-daemon` の 0.y.z）。1 つのリリース（tag は `daemon-v<版>`）に置くものは次のとおりです。
@@ -35,7 +44,8 @@ Rust の gasho-daemon は 1.0.0 から、このリポジトリの GitHub Release
 | ファイル | 中身 |
 |---|---|
 | `gasho-daemon-darwin-arm64.tar.gz`・`gasho-daemon-linux-x64.tar.gz` | `gasho-daemon`・`gasho-terminal-host`・`claude-plugin/` が、展開すると一番上に平らに並ぶ（上にフォルダーは無い）。Linux は musl で静的にリンク。gasho-daemon は gasho-terminal-host と `claude-plugin/` を自分と同じフォルダーに探す |
-| `manifest.json` | `{ "version": "1.0.0", "platforms": { "linux-x64": { "file": "gasho-daemon-linux-x64.tar.gz", "sha256": "…", "size": … }, … } }`。gasho-daemon の更新（#26）と install.sh（#25）が、取った tarball をこれで確かめる |
+| `manifest.json` | `{ "version": "1.0.0", "platforms": { "linux-x64": { "file": "gasho-daemon-linux-x64.tar.gz", "sha256": "…", "size": … }, … } }`。gasho-daemon の更新（#26）が、取った tarball をこれで確かめる |
+| `install.sh` | `scripts/install.sh` に、その版と各 tarball の SHA-256 を書き込んだもの（`pack.ts` の `installScript`）。このマシンの tarball を取って確かめ、展開した `gasho-daemon install` を流す（[docs/install.md](docs/install.md)） |
 
 各 tarball の出どころは artifact attestations で確かめられます（GitHub CLI が要る）。
 
@@ -47,19 +57,22 @@ gh attestation verify gasho-daemon-linux-x64.tar.gz -R 4rtofl/Gasho.Daemon
 
 ```sh
 node scripts/native.ts               # このマシンの分を native/ に作る（リリースは native.ts <platform>-<arch> を各マシンで）
-node scripts/pack.ts                 # dist/release に tarball と manifest.json を作る。版は daemon/src/daemon.rs の DAEMON_VERSION
-node scripts/check-release.ts        # manifest.json の SHA-256・大きさと tarball の中身を確かめ、このマシンの分を展開して流す
+node scripts/pack.ts                 # dist/release に tarball・manifest.json・install.sh を作る。版は daemon/src/daemon.rs の DAEMON_VERSION
+node scripts/check-release.ts        # manifest.json・install.sh の SHA-256・大きさと tarball の中身を確かめ、このマシンの分を展開して流す
 ```
 
-CI の `native`・`package`・`tarball` の job が、Mac と Linux の分を作って tarball と `manifest.json` にし、それぞれのマシンで `check-release.ts` を流します（展開した `gasho-daemon version` が `DAEMON_VERSION` を返し、`gasho-terminal-host --version` が動く）。
+CI の `native`・`package`・`tarball` の job が、Mac と Linux の分を作って tarball・`manifest.json`・`install.sh` にし、それぞれのマシンで `check-release.ts` を流します（展開した `gasho-daemon version` が `DAEMON_VERSION` を返し、`gasho-terminal-host --version` が動く）。`install.sh` の job は、それぞれのマシンで `scripts/*.test.ts` と、runner のホームに install.sh で入れる `scripts/check-install.sh` を流します（SHA-256 が合わない tarball では何も変えずに止まる。Mac では、つながらない Gasho サーバーへの登録を置いて、launchd が起動した daemon に `gasho-daemon session list` が届くまで）。
 
 ### service と更新
 
-`gasho-daemon service install` は、TS 版（4rtofl/Gasho#386 の 0.41.0）と同じ形の常駐の設定ファイルを書きます。`/bin/sh` が、`current` のパッケージにこのマシンのバイナリがあればそれを、無ければ `node lib/cli.js` を `run` で起動するので、Rust 版と TS 版のどちらに `current` を切り替えても、同じファイルで起動します。版ごとのフォルダー（`~/.local/share/gasho/daemon/versions/<版>`、`GASHO_DAEMON_HOME`）・`current`・`update.json`・`trial.json`・`rollback.json`・`last-error.json` も TS 版と同じ形で読み書きします。
+`gasho-daemon install`（install.sh が流す。[docs/install.md](docs/install.md)）は、リリースを `~/.local/share/gasho/daemon/versions/<版>/`（`GASHO_DAEMON_HOME`）に tarball と同じ平らな形で置き、`current` と `~/.local/bin/gasho-daemon` をそこに向けて、常駐の設定ファイルを書きます。`/bin/sh` が、`current/gasho-daemon` があればそれを、無ければ TS 版の `node current/node_modules/@4rtofl/gasho-daemon/lib/cli.js` を `run` で起動するので、Rust 版と TS 版のどちらに `current` を切り替えても、同じファイルで起動します（`install.rs` の `SERVICE_SCRIPT`）。`current`・`update.json`・`trial.json`・`rollback.json`・`last-error.json` は TS 版と同じ形で読み書きします。
 
-Gasho からの更新（`daemon.update`）は、`npm install`（`GASHO_NPM_BIN`）で `versions/<版>` に入れ、そのバイナリ（TS 版なら `node lib/cli.js`）で `version` を流して確かめ、送るのを待っている入力が無くなってから `trial.json` を書いて `current` を切り替え、75 で終わります。service の仕組みが新しい版を起動します。
+- 別の版（TS 版の 0.x、前の 1.x）が入っているときは、更新と同じ形で引き継ぎ（`trial.json` を書いて `current` を切り替え、起動し直す）、試しの期間の結果を待って出す。戻ったときは 1、待つあいだに結果が出なければ 2 で終わる
+- 切り替えの前に TS 版が起動したセッションのスキルのため、`versions/<版>/node_modules/@4rtofl/gasho-daemon/bin/gasho-daemon` に `gasho-daemon` へのリンクを置く（全部のマシンが切り替わってしばらくしたら外す）
+- `service install` は、入っている版（`current`）の常駐の設定ファイルを書き直して起動し直すだけ。何も入れない
+- `register` は、常駐の設定ファイルがあれば常駐を始める（登録コードを付けずに install.sh を流したとき）
 
-この節の `current` のパッケージの形と npm からの更新は、#8 で作った npm パッケージのときのものです。リリースの tarball の平らな形に合わせるのは #25（install.sh と `gasho-daemon install`）、Releases から取って更新するのは #26 です。
+Gasho からの更新（`daemon.update`）は、今は `npm install`（`GASHO_NPM_BIN`）で `versions/<版>` に入れ、そのバイナリ（TS 版なら `node lib/cli.js`）で `version` を流して確かめ、送るのを待っている入力が無くなってから `trial.json` を書いて `current` を切り替え、75 で終わります。service の仕組みが新しい版を起動します。npm の代わりに GitHub Releases から取るのは #26 です（`installer.rs` の `finish_version` で、取って展開したものを `versions/<版>` に置ける）。
 
 ### 試しの期間（TS 版と Rust 版が互いに戻れる前提）
 

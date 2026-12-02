@@ -3,8 +3,9 @@
 // Code's hooks and status line reports (#2), reads the sessions' conversations, tokens, files and git (#3), and starts
 // sessions, types into them, renames, ends and removes them, with `gasho-daemon session`, `worktree` and `attach` (#4),
 // hibernates them and brings them back, forks them, opens past conversations again, reads the model names, and makes
-// folders and repositories (#5), runs the plugins' daemon parts (#7), and is installed and updated as the npm package,
-// with `service`, `doctor` and `hooks` (#8). It reads and writes the same files as the TypeScript one.
+// folders and repositories (#5), runs the plugins' daemon parts (#7), is updated from Gasho and set up with `service`,
+// `doctor` and `hooks` (#8), and is installed by install.sh with `install` (#25). It reads and writes the same files as
+// the TypeScript one.
 //
 // `run`, as the service after an update, deals with the trial first (self_update.rs): before it reads its settings or
 // reaches the network, it counts its start in trial.json, or goes back to the version before and ends with 75 when it
@@ -33,6 +34,7 @@ mod hook_relay;
 mod hooks;
 mod hub_client;
 mod install;
+mod installer;
 mod js;
 mod launch;
 mod machine;
@@ -70,7 +72,7 @@ use crate::control::{
 };
 use crate::daemon::{DAEMON_VERSION, Daemon};
 use crate::hooks::SECRET_ENV;
-use crate::install::{Install, Layout, command_of, layout_of, this_install};
+use crate::install::{Install, Layout, command_of, layout_of, this_install, this_program};
 use crate::launch::Launched;
 use crate::self_update::{UPDATE_EXIT_CODE, UpdateSetup};
 use crate::terminal::{SessionTerminals, Terminals, Zellij, native_host};
@@ -79,12 +81,15 @@ use crate::util::home_dir;
 fn usage(command: &str) -> String {
     format!(
         "usage: {command} <command>
+  install [--server URL --code CODE [--name NAME]]
+                                                   install this release in a folder of its own and keep it running
+                                                   (a systemd user service on Linux, a launchd agent on macOS),
+                                                   taking over from the version installed; install.sh runs it
   register --server URL --code CODE [--name NAME]  register this working server with the Gasho server
   run                                              start the daemon
   doctor                                           check what the daemon needs on this machine
-  service install                                  install this version in a folder of its own and keep it running
-                                                   (a systemd user service on Linux, a launchd agent on macOS);
-                                                   Gasho can then update it
+  service install                                  write the file that keeps the installed version running again,
+                                                   and restart it
   service print                                    print the file that keeps the daemon running
   hooks print                                      print the hooks to add to Claude Code settings
   hooks install [--settings FILE]                  merge the hooks into FILE (default ~/.claude/settings.json)
@@ -153,8 +158,8 @@ fn this_platform() -> String {
         .to_string()
 }
 
-/// The Node.js the service runs a version without the binary with, and npm with: the real file of the one npm runs
-/// this with (process.execPath of the TypeScript one), as a path Homebrew keeps across its versions (setup.rs).
+/// The Node.js the service runs the TypeScript gasho-daemon with (when `current` goes back to it), as a path Homebrew
+/// keeps across its versions (setup.rs). "node" when there is none.
 fn service_node() -> String {
     let node = self_update::node_of();
     let real = setup::realpath(&node).unwrap_or(node);
@@ -165,7 +170,7 @@ fn service_node() -> String {
 fn service_text(how: &Install, layout: &Layout, command: &str) -> Result<String, String> {
     let home = home_dir();
     let node = service_node();
-    let (argv, cwd) = install::service_command(how, &node, DAEMON_VERSION, &home, layout);
+    let (argv, cwd) = install::service_command(how, &node, &home, layout);
     let path = setup::service_path(&node, std::env::var("PATH").ok().as_deref());
     let input = setup::ServiceInput {
         argv: &argv,
@@ -197,86 +202,210 @@ fn user_name() -> String {
     }
 }
 
-/// `service install`: puts this version in its folder of the layout (from the package registry, unless it runs from
-/// there already), links `current` to it, writes the service's file to run `current`, and has the service manager
-/// (re)start the daemon with it. Built from a clone, the service runs that program, which Gasho cannot update.
-async fn service_install(install: &Install, layout: &Layout, command: &str) -> Result<(), String> {
-    let Some(file) = setup::service_file(&home_dir()) else {
-        return Err(format!(
-            "no service for {}; run the daemon with: {command} run",
-            this_platform()
-        ));
-    };
-    let mut how = install.clone();
-    if !matches!(install, Install::Repo { .. }) {
-        let version = DAEMON_VERSION;
-        println!("installing gasho-daemon {version} in {}", layout.versions.display());
-        let node = setup::realpath(&self_update::node_of()).unwrap_or_else(self_update::node_of);
-        let dir = self_update::install_version(layout, version, &self_update::npm_of(&node), &node).await?;
-        self_update::check_version(&dir, version, &node).await?;
-        let before = self_update::current_version(layout);
-        self_update::switch_to(layout, version).map_err(|e| format!("{}: {e}", layout.current.display()))?;
-        if let Some(b) = before.filter(|b| b != version) {
-            self_update::record_update(layout, &b, version).map_err(|e| e.to_string())?;
-        }
-        how = Install::Managed {
-            version: version.into(),
-        };
+/// On Linux, a user service stops when its user logs out, unless lingering is on.
+fn linger_hint() {
+    if !cfg!(target_os = "linux") {
+        return;
     }
-    let text = service_text(&how, layout, command)?;
-    let shown = file.display();
-    let old = std::fs::read_to_string(&file).ok();
-    if let Some(dir) = file.parent() {
-        std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let user = user_name();
+    let linger = std::process::Command::new("loginctl")
+        .args(["show-user", &user, "-p", "Linger", "--value"])
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .unwrap_or_default();
+    if linger == "no" {
+        println!("to keep it running while you are logged out: loginctl enable-linger {user}");
     }
-    if let Some(old) = old.filter(|o| *o != text) {
-        std::fs::write(format!("{shown}.bak"), old).map_err(|e| format!("{shown}.bak: {e}"))?;
-        println!("kept the old file as {shown}.bak");
-    }
-    std::fs::write(&file, &text).map_err(|e| format!("{shown}: {e}"))?;
-    println!("wrote {shown}");
-    // SAFETY: getuid(2) cannot fail.
-    let uid = unsafe { libc::getuid() };
-    for step in setup::activate_commands(&file.to_string_lossy(), uid) {
-        let mut c = std::process::Command::new(&step.argv[0]);
-        c.args(&step.argv[1..]);
-        if step.may_fail {
-            c.stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null());
-        }
-        let ran = c.status();
-        let ok = ran.as_ref().is_ok_and(|s| s.success());
-        if !ok && !step.may_fail {
-            let why = match ran {
-                Ok(s) => format!("Command failed: {} ({s})", step.argv.join(" ")),
-                Err(e) => e.to_string(),
-            };
-            return Err(format!("{} failed: {why}", step.argv.join(" ")));
-        }
-    }
+}
+
+fn service_file_or_err(command: &str) -> Result<PathBuf, String> {
+    setup::service_file(&home_dir())
+        .ok_or_else(|| format!("no service for {}; run the daemon with: {command} run", this_platform()))
+}
+
+/// `service install`: writes the service's file again for the version installed (`current`, as `gasho-daemon
+/// install` set it up) or, built from a clone, for this program, and has the service manager (re)start the daemon with
+/// it. It installs nothing: install.sh does.
+fn service_install(install: &Install, layout: &Layout, command: &str) -> Result<(), String> {
+    let file = service_file_or_err(command)?;
+    let text = service_text(install, layout, command)?;
+    installer::write_service_file(&file, &text)?;
+    installer::activate(&file)?;
     println!(
         "{}",
-        match &how {
+        match install {
             Install::Managed { version } =>
                 format!("gasho-daemon {version} runs as a service; Gasho can update it from now on"),
-            _ => "gasho-daemon runs as a service (from this clone)".into(),
+            Install::Repo { .. } => "gasho-daemon runs as a service (from this clone)".into(),
         }
     );
-    if cfg!(target_os = "linux") {
-        let user = user_name();
-        let linger = std::process::Command::new("loginctl")
-            .args(["show-user", &user, "-p", "Linger", "--value"])
-            .stderr(std::process::Stdio::null())
-            .output()
-            .ok()
-            .filter(|o| o.status.success())
-            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-            .unwrap_or_default();
-        if linger == "no" {
-            println!("to keep it running while you are logged out: loginctl enable-linger {user}");
+    linger_hint();
+    Ok(())
+}
+
+/// Registers with the Gasho server and saves the registration.
+fn register_with(server: &str, code: &str, name: Option<String>) -> Result<(), String> {
+    let name = name
+        .or_else(|| std::env::var("GASHO_MACHINE").ok())
+        .unwrap_or_else(hostname);
+    let creds = register(server, code, &name)?;
+    let file = credentials_path();
+    save_credentials(&file, &creds).map_err(|e| format!("{}: {e}", file.display()))?;
+    println!(
+        "registered \"{}\" ({}) with {}",
+        creds.name, creds.machine_id, creds.server
+    );
+    println!("saved to {}", file.display());
+    Ok(())
+}
+
+/// Whether the daemon's hook server answers (it runs), waiting up to `wait` for it.
+async fn wait_listening(wait: std::time::Duration) -> bool {
+    let Ok(port) = config::hook_port() else { return false };
+    let until = tokio::time::Instant::now() + wait;
+    loop {
+        if tokio::net::TcpStream::connect(("127.0.0.1", port)).await.is_ok() {
+            return true;
+        }
+        if tokio::time::Instant::now() >= until {
+            return false;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    }
+}
+
+/// `install` (installer.rs): run from what install.sh unpacked.
+async fn install_release(args: &[String], layout: &Layout) -> Result<ExitCode, String> {
+    let a = installer::parse_args(args).map_err(|e| format!("{e}\n\n{}", usage(PROGRAM_NAME)))?;
+    let version = DAEMON_VERSION;
+    let command = PROGRAM_NAME;
+    let file = service_file_or_err(command)?;
+    let home = home_dir();
+    let program = this_program();
+    let from = program.parent().map(Path::to_path_buf).unwrap_or_default();
+    let found = installer::found(layout, version);
+
+    // Registered first: a wrong code changes nothing.
+    if let (Some(server), Some(code)) = (&a.server, &a.code) {
+        register_with(server, code, a.name.clone())?;
+    }
+    let registered = load_credentials(&credentials_path()).is_ok();
+
+    println!("installing gasho-daemon {version} in {}", layout.versions.display());
+    let node = service_node();
+    let dir = installer::place_release(layout, version, &from)?;
+    self_update::check_version(&dir, version, &node).await?;
+
+    match installer::link_bin(layout, &home).map_err(|e| format!("{}: {e}", installer::bin_dir(&home).display()))? {
+        installer::BinLink::Linked(link) => println!(
+            "linked {} to {}",
+            link.display(),
+            install::binary_in(&layout.current).display()
+        ),
+        installer::BinLink::Taken(link) => println!(
+            "left {} as it is (it is not a link); run {} instead",
+            link.display(),
+            install::binary_in(&layout.current).display()
+        ),
+    }
+    let bin = installer::bin_dir(&home);
+    if !installer::on_path(&bin, &std::env::var("PATH").unwrap_or_default()) {
+        let shell = std::env::var("SHELL").unwrap_or_default();
+        let zdotdir = std::env::var("ZDOTDIR").ok();
+        let (rc, line) = installer::rc_for(&home, &shell, zdotdir.as_deref(), cfg!(target_os = "macos"));
+        match installer::add_line(&rc, &line) {
+            Ok(true) => println!("added {} to PATH in {}", bin.display(), rc.display()),
+            Ok(false) => println!("{} puts {} on PATH already", rc.display(), bin.display()),
+            Err(e) => println!("could not add {} to PATH in {}: {e}", bin.display(), rc.display()),
+        }
+        println!("open a new shell to use gasho-daemon (or run: {line})");
+    }
+
+    let managed = installer::managed(version);
+    let text = service_text(&managed, layout, command)?;
+    let mut code = ExitCode::SUCCESS;
+    match found {
+        installer::Found::This => {
+            let changed = installer::write_service_file(&file, &text)?;
+            if changed && registered {
+                installer::activate(&file)?;
+                println!(
+                    "gasho-daemon {version} was installed already; restarted it with the service's file written again"
+                );
+            } else {
+                println!("gasho-daemon {version} is installed already");
+            }
+        }
+        installer::Found::Other(before) if registered => {
+            let old = std::fs::read_to_string(&file).ok();
+            installer::write_service_file(&file, &text)?;
+            let since = util::now_ms();
+            self_update::begin_trial(layout, &before, version, since).map_err(|e| e.to_string())?;
+            self_update::record_update(layout, &before, version).map_err(|e| e.to_string())?;
+            println!("switching from gasho-daemon {before} to {version}");
+            if let Err(e) = installer::activate(&file) {
+                // Back as it was: the version before, and its service's file.
+                let _ = self_update::switch_to(layout, &before);
+                let _ = std::fs::remove_file(&layout.trial_file);
+                let _ = std::fs::remove_file(&layout.update_file);
+                if let Some(old) = old {
+                    let _ = std::fs::write(&file, old);
+                }
+                let _ = installer::activate(&file);
+                return Err(format!(
+                    "could not restart the service, so gasho-daemon {before} stays: {e}"
+                ));
+            }
+            let trial_ms = self_update::trial_ms_of(std::env::var("GASHO_DAEMON_PROBATION_MS").ok().as_deref());
+            let wait = installer::trial_wait(trial_ms);
+            println!(
+                "waiting for gasho-daemon {version} to start and be confirmed (its trial takes {} s; up to {} s)",
+                trial_ms / 1000,
+                wait.as_secs()
+            );
+            match installer::wait_for_trial(layout, &before, version, since, wait).await {
+                Some(installer::TrialEnd::Confirmed) => println!("gasho-daemon {version} runs and is confirmed"),
+                Some(installer::TrialEnd::RolledBack { error }) => {
+                    println!(
+                        "gasho-daemon {version} did not start well, so it went back to {before}: {}",
+                        error.unwrap_or_else(|| "no reason recorded".into())
+                    );
+                    println!("see the log: {}", installer::log_hint(&home));
+                    // The version before starts once the service manager starts it again (systemd waits 5 s).
+                    wait_listening(std::time::Duration::from_secs(30)).await;
+                    code = ExitCode::from(installer::EXIT_ROLLED_BACK);
+                }
+                None => {
+                    println!(
+                        "gasho-daemon {version} is not confirmed yet; it goes back to {before} by itself if it does not start well. See the log: {}",
+                        installer::log_hint(&home)
+                    );
+                    code = ExitCode::from(installer::EXIT_UNSETTLED);
+                }
+            }
+        }
+        installer::Found::Other(_) | installer::Found::Nothing => {
+            installer::write_service_file(&file, &text)?;
+            self_update::switch_to(layout, version).map_err(|e| format!("{}: {e}", layout.current.display()))?;
+            if registered {
+                installer::activate(&file)?;
+                println!("gasho-daemon {version} runs as a service");
+                wait_listening(std::time::Duration::from_secs(15)).await;
+            } else {
+                println!(
+                    "gasho-daemon {version} is installed; register this machine to start it:\n  {command} register --server http://<Gasho server>:7740 --code <code>"
+                );
+            }
         }
     }
-    Ok(())
+    linger_hint();
+    println!();
+    let checks = doctor_checks(command).await?;
+    println!("{}", setup::format_checks(&checks, version));
+    Ok(code)
 }
 
 /// `run`: the trial first (see the top of this file), then the daemon. A stop by the service manager, kill or Ctrl+C
@@ -330,6 +459,33 @@ fn run_daemon(install: &Install, layout: &Layout) -> Result<ExitCode, String> {
     })
 }
 
+/// The command the messages of `install` give: the link in ~/.local/bin.
+const PROGRAM_NAME: &str = install::PROGRAM;
+
+/// `doctor`'s checks, with `command` in its hints.
+async fn doctor_checks(command: &str) -> Result<Vec<setup::Check>, String> {
+    let claude_bin = std::env::var("GASHO_CLAUDE_BIN").unwrap_or_else(|_| "claude".into());
+    let gh_bin = std::env::var("GASHO_GH_BIN").unwrap_or_else(|_| "gh".into());
+    let claude_dir = std::env::var_os("GASHO_CLAUDE_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home_dir().join(".claude"));
+    let settings_file = claude_dir.join("settings.json");
+    let service_file = setup::service_file(&home_dir());
+    let node = self_update::node_of();
+    let host = native_host();
+    let input = setup::DoctorInput {
+        claude_bin: &claude_bin,
+        gh_bin: &gh_bin,
+        hook_port: config::hook_port()?,
+        settings_file: &settings_file,
+        service_file: service_file.as_deref(),
+        command,
+        node: &node,
+        terminal_host: &host,
+    };
+    Ok(setup::doctor(&input).await)
+}
+
 fn main() -> ExitCode {
     // The daemon's own settings in daemon.env next to the registration, read by every command; a value set in the
     // shell wins.
@@ -340,8 +496,8 @@ fn main() -> ExitCode {
         }
     }
     let args: Vec<String> = std::env::args().skip(1).collect();
-    // How this copy was installed (built from a clone, npx, npm install -g, or `service install`): the command to
-    // suggest and what a service runs.
+    // How this copy was installed (built from a clone, or by `gasho-daemon install`): the command to suggest and what a
+    // service runs.
     let layout = layout_of();
     let install = this_install(&layout);
     let command = command_of(&install);
@@ -357,41 +513,20 @@ fn main() -> ExitCode {
             let (Some(server), Some(code)) = (opt("--server"), opt("--code")) else {
                 return Err(usage());
             };
-            let name = opt("--name")
-                .or_else(|| std::env::var("GASHO_MACHINE").ok())
-                .unwrap_or_else(hostname);
-            let creds = register(&server, &code, &name)?;
-            let file = credentials_path();
-            save_credentials(&file, &creds).map_err(|e| format!("{}: {e}", file.display()))?;
-            println!(
-                "registered \"{}\" ({}) with {}",
-                creds.name, creds.machine_id, creds.server
-            );
-            println!("saved to {}", file.display());
+            register_with(&server, &code, opt("--name"))?;
+            // Installed by `gasho-daemon install` without a registration: its service starts now.
+            if let Some(file) = setup::service_file(&home_dir()).filter(|f| f.exists())
+                && self_update::current_version(&layout).is_some()
+            {
+                installer::activate(&file)?;
+                println!("started the service ({})", file.display());
+            }
             Ok(ExitCode::SUCCESS)
         })(),
+        "install" => runtime().and_then(|rt| rt.block_on(install_release(&args[1..], &layout))),
         "run" => run_daemon(&install, &layout),
         "doctor" => (|| {
-            let claude_bin = std::env::var("GASHO_CLAUDE_BIN").unwrap_or_else(|_| "claude".into());
-            let gh_bin = std::env::var("GASHO_GH_BIN").unwrap_or_else(|_| "gh".into());
-            let claude_dir = std::env::var_os("GASHO_CLAUDE_DIR")
-                .map(PathBuf::from)
-                .unwrap_or_else(|| home_dir().join(".claude"));
-            let settings_file = claude_dir.join("settings.json");
-            let service_file = setup::service_file(&home_dir());
-            let node = self_update::node_of();
-            let host = native_host();
-            let input = setup::DoctorInput {
-                claude_bin: &claude_bin,
-                gh_bin: &gh_bin,
-                hook_port: config::hook_port()?,
-                settings_file: &settings_file,
-                service_file: service_file.as_deref(),
-                command: &command,
-                node: &node,
-                terminal_host: &host,
-            };
-            let checks = runtime()?.block_on(setup::doctor(&input));
+            let checks = runtime()?.block_on(doctor_checks(&command))?;
             println!("{}", setup::format_checks(&checks, DAEMON_VERSION));
             Ok(if checks.iter().any(|c| c.level == setup::Level::Fail) {
                 ExitCode::FAILURE
@@ -401,7 +536,7 @@ fn main() -> ExitCode {
         })(),
         "service" => (|| {
             match args.get(1).map(String::as_str) {
-                Some("install") => runtime()?.block_on(service_install(&install, &layout, &command))?,
+                Some("install") => service_install(&install, &layout, &command)?,
                 Some("print") => print!("{}", service_text(&install, &layout, &command)?),
                 _ => return Err(usage()),
             }

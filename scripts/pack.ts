@@ -5,7 +5,9 @@
 //                                            top of the tarball (no folder above them). gasho-daemon finds
 //                                            gasho-terminal-host and claude-plugin/ beside itself.
 //   manifest.json                            the version, and the file, SHA-256 and size of each tarball. The update of
-//                                            gasho-daemon (#26) and install.sh (#25) check what they download with it.
+//                                            gasho-daemon (#26) checks what it downloads with it.
+//   install.sh                               scripts/install.sh with the version and the SHA-256 of each tarball written
+//                                            into it (installScript): it checks what it downloads with them.
 //
 // The version is DAEMON_VERSION, the one gasho-daemon tells the Gasho server and says to `version`. With
 // GASHO_NATIVE_REQUIRED=1 (the release and CI), the programs missing for one of RELEASE_TARGETS fail the build.
@@ -19,6 +21,9 @@ export const DAEMON_RS = "daemon/src/daemon.rs";
 export const DAEMON_VERSION_RE = /^pub const DAEMON_VERSION: &str = "([^"]*)";$/m;
 export const OUT = path.join(ROOT, "dist/release");
 export const MANIFEST = "manifest.json";
+export const INSTALL_SH = "install.sh";
+/** The template of install.sh: "@VERSION@" and "@SHA256_<PLATFORM>@" (DARWIN_ARM64, LINUX_X64) are filled in. */
+export const INSTALL_TEMPLATE = path.join(ROOT, "scripts", INSTALL_SH);
 /** What a tarball has at its top, and nothing else. */
 export const CONTENTS = [...BINARIES, "claude-plugin"];
 
@@ -41,9 +46,31 @@ export function sha256(file: string): string {
   return crypto.createHash("sha256").update(fs.readFileSync(file)).digest("hex");
 }
 
-/** The files of the release in OUT, the manifest last: what release.ts puts on the release. */
+/** The files of the release in OUT, the manifest and install.sh last: what release.ts puts on the release. */
 export function releaseFiles(manifest: Manifest): string[] {
-  return [...Object.values(manifest.platforms).map((p) => p.file), MANIFEST];
+  return [...Object.values(manifest.platforms).map((p) => p.file), MANIFEST, INSTALL_SH];
+}
+
+/** The placeholder of a platform's SHA-256 in install.sh: darwin-arm64 → @SHA256_DARWIN_ARM64@. */
+export function shaPlaceholder(platform: string): string {
+  return `@SHA256_${platform.toUpperCase().replace(/-/g, "_")}@`;
+}
+
+/** install.sh for the release `manifest` says: the version and each tarball's SHA-256, empty for one not built. */
+export function installScript(template: string, manifest: Manifest): string {
+  let text = template.replaceAll("@VERSION@", manifest.version);
+  for (const platform of Object.keys(RELEASE_TARGETS)) text = text.replaceAll(shaPlaceholder(platform), manifest.platforms[platform]?.sha256 ?? "");
+  const left = /@(VERSION|SHA256_[A-Z0-9_]+)@/.exec(text);
+  if (left) throw new Error(`${INSTALL_SH}: ${left[0]} is left unfilled (a platform not in RELEASE_TARGETS?)`);
+  return text;
+}
+
+/** What install.sh says it installs: its version and the SHA-256 of each platform (empty when it has none). */
+export function readInstallScript(text: string): { version: string; sha256: Record<string, string> } {
+  const value = (name: string) => new RegExp(`^${name}="([^"]*)"$`, "m").exec(text)?.[1];
+  const sha256: Record<string, string> = {};
+  for (const platform of Object.keys(RELEASE_TARGETS)) sha256[platform] = value(shaPlaceholder(platform).slice(1, -1)) ?? "";
+  return { version: value("VERSION") ?? "", sha256 };
 }
 
 export function readManifest(dir = OUT): Manifest {
@@ -92,6 +119,7 @@ export function pack(): Manifest {
   }
   fs.rmSync(stage, { recursive: true, force: true });
   fs.writeFileSync(path.join(OUT, MANIFEST), `${JSON.stringify(manifest, null, 2)}\n`);
+  fs.writeFileSync(path.join(OUT, INSTALL_SH), installScript(fs.readFileSync(INSTALL_TEMPLATE, "utf8"), manifest), { mode: 0o755 });
   for (const [platform, p] of Object.entries(manifest.platforms)) console.log(`${platform}: ${p.file} ${p.size} bytes, sha256 ${p.sha256}`);
   console.log(`built gasho-daemon ${version} in ${path.relative(process.cwd(), OUT) || "."} (machines: ${platforms.join(", ")})`);
   return manifest;
