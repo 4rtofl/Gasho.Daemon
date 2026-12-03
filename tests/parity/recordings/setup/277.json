@@ -2,7 +2,7 @@
   "parties": {
     "cli": [
       {
-        "a<hostname>s": [
+        "args": [
           "doctor"
         ],
         "code": 1,

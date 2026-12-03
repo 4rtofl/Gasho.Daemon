@@ -2,7 +2,7 @@
   "parties": {
     "claude": [
       {
-        "a<hostname>s": [
+        "args": [
           "--version"
         ],
         "cwd": "<dir-1>",
@@ -35,7 +35,7 @@
     ],
     "cli": [
       {
-        "a<hostname>s": [
+        "args": [
           "hooks",
           "install"
         ],
@@ -44,7 +44,7 @@
         "stdout": "installed Gasho hooks into <dir-1>/home/.claude/settings.json\nnote: GASHO_HOOK_SECRET is not set, so the hooks carry no secret header\n"
       },
       {
-        "a<hostname>s": [
+        "args": [
           "doctor"
         ],
         "code": 0,

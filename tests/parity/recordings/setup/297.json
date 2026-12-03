@@ -2,7 +2,7 @@
   "parties": {
     "claude": [
       {
-        "a<hostname>s": [
+        "args": [
           "--version"
         ],
         "cwd": "<dir-1>",
@@ -33,7 +33,7 @@
         "tty": false
       },
       {
-        "a<hostname>s": [
+        "args": [
           "--version"
         ],
         "cwd": "<dir-1>",
@@ -66,7 +66,7 @@
     ],
     "cli": [
       {
-        "a<hostname>s": [
+        "args": [
           "doctor"
         ],
         "code": 1,
@@ -74,7 +74,7 @@
         "stdout": "gasho-daemon <daemon-version> のセットアップの確認\n\n✓ Node.js           <node-version>\n✓ 登録              「<hostname>」として http://127.0.0.1:<gasho-port> に登録済み\n✗ Gasho サーバー    このマシンからの接続が許可されていません\n    → Gasho サーバーの GASHO_ALLOW_NETS に、このマシンのネットワークを入れてください\n✓ Claude Code       2.1.326 (Claude Code)\n✓ 端末              セッションの端末を作れます\n✓ git               <git-version>\n! GitHub CLI        ログインしていません\n    → GitHub プラグインの Issues と Pull requests と、新しいセッションの「GitHub から clone」に使います。gh auth login でログインしてください\n! hooks             PermissionRequest が入っていません\n    → Gasho から権限の確認に答えるのに使います。hooks install をもう一度実行してください\n! daemon            動いていません\n    → npx @4rtofl/gasho-daemon run で動かすか、常駐させてください（npx @4rtofl/gasho-daemon service install）\n✓ Claude in Chrome  このマシンの Chrome にはつながりません（native messaging host なし）。同じ claude.ai アカウントでサインインした、別のコンピューターの Chrome の拡張機能にはつながります\n\n✗ が 1 件あります。直してから daemon を動かしてください。\n"
       },
       {
-        "a<hostname>s": [
+        "args": [
           "doctor"
         ],
         "code": 1,

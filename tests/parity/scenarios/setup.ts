@@ -31,7 +31,8 @@ async function freePort(s: Scene, name: string): Promise<number> {
 function machine(s: Scene): void {
   s.secret(execFileSync("git", ["--version"], { encoding: "utf8" }).trim().replace(/^git version /, ""), "<git-version>");
   s.secret(process.versions.node, "<node-version>");
-  s.secret(os.hostname(), "<hostname>");
+  // Only where doctor names the machine: the host's name may be a short word found elsewhere (in "args", say).
+  s.secret(`「${os.hostname()}」として`, "「<hostname>」として");
 }
 
 /** Registered with a Gasho server at `server`, as `name`. */
