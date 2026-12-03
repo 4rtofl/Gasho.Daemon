@@ -4,35 +4,53 @@ use std::collections::HashMap;
 use std::os::unix::fs::PermissionsExt;
 
 use super::*;
-use crate::install::{binary_path, layout_in, managed_argv};
+use crate::install::{binary_in, layout_in, managed_argv};
 
 const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/service");
 
-/// The service's file of 0.41.0 for this machine (the fixture was written on Linux x64).
+/// The service's file the TypeScript gasho-daemon 0.41.0 writes (on Linux x64).
 fn fixture(name: &str) -> String {
-    std::fs::read_to_string(Path::new(FIXTURES).join(name))
-        .unwrap()
-        .replace("native/linux-x64/gasho-daemon", &binary_path())
+    std::fs::read_to_string(Path::new(FIXTURES).join(name)).unwrap()
+}
+
+/// The command the TypeScript gasho-daemon 0.41.0's `service install` writes (TS_SERVICE_SCRIPT on current's package).
+fn ts_argv(node: &str, layout: &Layout) -> Vec<String> {
+    vec![
+        "/bin/sh".into(),
+        "-c".into(),
+        TS_SERVICE_SCRIPT.into(),
+        "gasho-daemon".into(),
+        node.into(),
+        ts_package_in(&layout.current).to_string_lossy().into_owned(),
+        "native/linux-x64/gasho-daemon".into(),
+    ]
 }
 
 #[test]
-fn the_services_files_are_byte_for_byte_those_of_the_typescript_gasho_daemon() {
+fn the_services_files_are_written_as_the_typescript_gasho_daemon_writes_them_and_each_form_is_told_apart() {
     let layout = layout_in(Path::new("/home/u/.local/share/gasho/daemon"));
     let node = "/opt/node 24/bin/node";
-    let argv = managed_argv(node, &layout);
     let path = service_path(
         node,
         Some("/usr/bin:/home/u/.npm/_npx/x/node_modules/.bin:/opt/node 24/bin:/home/u/100%/bin"),
     );
+    let ts = ts_argv(node, &layout);
     let input = ServiceInput {
-        argv: &argv,
+        argv: &ts,
         cwd: "/home/u",
         path: &path,
         home: "/home/u",
     };
+    // Byte for byte the TypeScript one's, given its command: the rest of the file is the same in either.
     assert_eq!(systemd_unit(&input), fixture("gasho-daemon.service"));
     assert_eq!(launchd_plist(&input), fixture("local.gasho.daemon.plist"));
-    // Either is read back as the form that starts the binary, with the Node.js for a version without it.
+    for text in [fixture("gasho-daemon.service"), fixture("local.gasho.daemon.plist")] {
+        assert_eq!(service_form(&text, &layout), Some(ServiceForm::TsScript));
+        assert_eq!(service_node(&text).as_deref(), Some(node));
+    }
+    // The form `gasho-daemon install` writes: read back as it was written, with the Node.js for the TypeScript one.
+    let argv = managed_argv(node, &layout);
+    let input = ServiceInput { argv: &argv, ..input };
     for text in [systemd_unit(&input), launchd_plist(&input)] {
         assert_eq!(service_form(&text, &layout), Some(ServiceForm::Script));
         assert_eq!(
@@ -55,11 +73,12 @@ fn the_services_script_runs_as_systemd_and_launchd_give_it_its_words() {
     // systemd gives ExecStart's words unquoted, with "$$" as "$": what service_argv reads back runs the script.
     let dir = tempfile::tempdir().unwrap();
     let layout = layout_in(dir.path());
-    let pkg = package_in(&layout.current);
-    let binary = pkg.join(binary_path());
-    std::fs::create_dir_all(binary.parent().unwrap()).unwrap();
+    let version = dir.path().join("versions/1.0.0");
+    let binary = binary_in(&version);
+    std::fs::create_dir_all(&version).unwrap();
     std::fs::write(&binary, "#!/bin/sh\necho \"rust $*\"\n").unwrap();
     std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::os::unix::fs::symlink("versions/1.0.0", &layout.current).unwrap();
     let argv = managed_argv("/no/node", &layout);
     let path = "/usr/bin:/bin";
     let unit = systemd_unit(&ServiceInput {
@@ -95,6 +114,8 @@ fn the_service_gets_nodes_folder_first_then_the_shells_path_each_once_without_wh
         "/opt/node/bin:/usr/bin:/home/u/.local/bin"
     );
     assert_eq!(service_path("/usr/bin/node", None), "/usr/bin");
+    // No Node.js found ("node", as node_of says then): the shell's PATH alone.
+    assert_eq!(service_path("node", Some("/usr/bin:/bin")), "/usr/bin:/bin");
     let npx_path = [
         "/home/u/.npm/_npx/24d82d1acaca0cc6/node_modules/.bin",
         "/home/u/node_modules/.bin",

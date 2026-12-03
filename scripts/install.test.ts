@@ -1,0 +1,135 @@
+// install.sh and how a release fills it in (pack.ts): node --test scripts/
+//
+// install.sh runs here against a release made up in a temporary folder (GASHO_DAEMON_RELEASES=file://…), whose
+// gasho-daemon only prints what it was given: nothing is installed. uname is faked through PATH for other machines.
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import crypto from "node:crypto";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { after, test } from "node:test";
+import { INSTALL_TEMPLATE, installScript, type Manifest, readInstallScript, shaPlaceholder } from "./pack.ts";
+
+const template = fs.readFileSync(INSTALL_TEMPLATE, "utf8");
+const here = `${process.platform}-${process.arch}`;
+const made: string[] = [];
+after(() => {
+  for (const dir of made) fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test("a release writes its version and the SHA-256 of each tarball into install.sh", () => {
+  assert.equal(shaPlaceholder("darwin-arm64"), "@SHA256_DARWIN_ARM64@");
+  const manifest: Manifest = {
+    version: "1.2.3",
+    platforms: { "linux-x64": { file: "gasho-daemon-linux-x64.tar.gz", sha256: "a".repeat(64), size: 1 } },
+  };
+  const text = installScript(template, manifest);
+  assert.deepEqual(readInstallScript(text), { version: "1.2.3", sha256: { "darwin-arm64": "", "linux-x64": "a".repeat(64) } });
+  assert.doesNotMatch(text, /@(VERSION|SHA256_[A-Z0-9_]+)@/);
+  // The rest of it as it is.
+  assert.equal(text.split("\n").length, template.split("\n").length);
+  assert.throws(() => installScript(`${template}\nX="@SHA256_PLAN9_MIPS@"\n`, manifest), /@SHA256_PLAN9_MIPS@ is left unfilled/);
+});
+
+interface Made {
+  dir: string;
+  releases: string;
+  script: string;
+  log: string;
+}
+
+/** A release of `version` for this machine in <dir>/releases/<version>/, and its install.sh. */
+function makeRelease(version: string, o: { exit?: number; badSha?: boolean } = {}): Made {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gasho-install-test-"));
+  made.push(dir);
+  const log = path.join(dir, "ran.log");
+  const unpacked = path.join(dir, "unpacked");
+  fs.mkdirSync(path.join(unpacked, "claude-plugin"), { recursive: true });
+  // Says how it was run.
+  fs.writeFileSync(path.join(unpacked, "gasho-daemon"), `#!/bin/sh\nprintf '%s\\n' "$@" > "${log}"\nexit ${o.exit ?? 0}\n`, { mode: 0o755 });
+  fs.writeFileSync(path.join(unpacked, "gasho-terminal-host"), "#!/bin/sh\n", { mode: 0o755 });
+  const releases = path.join(dir, "releases");
+  fs.mkdirSync(path.join(releases, version), { recursive: true });
+  const file = `gasho-daemon-${here}.tar.gz`;
+  const tarball = path.join(releases, version, file);
+  const tar = spawnSync("tar", ["-czf", tarball, "-C", unpacked, "gasho-daemon", "gasho-terminal-host", "claude-plugin"]);
+  assert.equal(tar.status, 0, String(tar.stderr));
+  const sha = o.badSha ? "0".repeat(64) : crypto.createHash("sha256").update(fs.readFileSync(tarball)).digest("hex");
+  const script = path.join(dir, "install.sh");
+  fs.writeFileSync(script, installScript(template, { version, platforms: { [here]: { file, sha256: sha, size: 0 } } }));
+  return { dir, releases, script, log };
+}
+
+function runScript(m: Made, args: string[], env: Record<string, string> = {}) {
+  const tmp = path.join(m.dir, "tmp");
+  fs.mkdirSync(tmp, { recursive: true });
+  // As `curl … | sh -s -- …` runs it: the script on stdin.
+  return spawnSync("sh", ["-s", "--", ...args], {
+    input: fs.readFileSync(m.script),
+    encoding: "utf8",
+    env: { ...process.env, GASHO_DAEMON_RELEASES: `file://${m.releases}`, TMPDIR: tmp, ...env },
+  });
+}
+
+const supported = here === "linux-x64" || here === "darwin-arm64";
+
+test("install.sh downloads the release of this machine, checks it, and runs its gasho-daemon install with the arguments", { skip: !supported }, () => {
+  const m = makeRelease("1.0.0");
+  const r = runScript(m, ["--server", "http://gasho:7740", "--code", "123 456"]);
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, new RegExp(`downloading gasho-daemon 1.0.0 for ${here} from file://.*/1.0.0/gasho-daemon-${here}.tar.gz`));
+  assert.match(r.stdout, /checked its SHA-256/);
+  assert.deepEqual(fs.readFileSync(m.log, "utf8").split("\n"), ["install", "--server", "http://gasho:7740", "--code", "123 456", ""]);
+  // The temporary folder is gone.
+  assert.deepEqual(fs.readdirSync(path.join(m.dir, "tmp")), []);
+});
+
+test("install.sh ends as gasho-daemon install ends, and cleans up", { skip: !supported }, () => {
+  const m = makeRelease("1.0.0", { exit: 2 });
+  const r = runScript(m, []);
+  assert.equal(r.status, 2);
+  assert.deepEqual(fs.readFileSync(m.log, "utf8").split("\n"), ["install", ""]);
+  assert.deepEqual(fs.readdirSync(path.join(m.dir, "tmp")), []);
+});
+
+test("a tarball whose SHA-256 does not match is not unpacked nor run", { skip: !supported }, () => {
+  const m = makeRelease("1.0.0", { badSha: true });
+  const r = runScript(m, []);
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /has SHA-256 [0-9a-f]{64}, not 0{64}: it is not the release of gasho-daemon 1.0.0, so nothing was changed/);
+  assert.equal(fs.existsSync(m.log), false);
+  assert.deepEqual(fs.readdirSync(path.join(m.dir, "tmp")), []);
+});
+
+test("a release that is not there stops install.sh", { skip: !supported }, () => {
+  const m = makeRelease("1.0.0");
+  fs.rmSync(path.join(m.releases, "1.0.0"), { recursive: true });
+  const r = runScript(m, []);
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /could not download file:\/\//);
+  assert.equal(fs.existsSync(m.log), false);
+});
+
+test("on another machine install.sh says which it runs on, and the template refuses to run", () => {
+  const m = makeRelease("1.0.0");
+  const bin = path.join(m.dir, "bin");
+  fs.mkdirSync(bin);
+  fs.writeFileSync(path.join(bin, "uname"), '#!/bin/sh\ncase "$1" in -s) echo Linux ;; -m) echo aarch64 ;; esac\n', { mode: 0o755 });
+  const r = runScript(m, [], { PATH: `${bin}:${process.env.PATH}` });
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /no release for this machine \(Linux aarch64\); it runs on macOS \(Apple silicon\) and Linux \(x86_64\)/);
+  assert.equal(fs.existsSync(m.log), false);
+
+  // A release without the tarball of a supported machine.
+  const other = here === "linux-x64" ? "darwin-arm64" : "linux-x64";
+  fs.writeFileSync(path.join(bin, "uname"), other === "linux-x64" ? '#!/bin/sh\ncase "$1" in -s) echo Linux ;; -m) echo x86_64 ;; esac\n' : '#!/bin/sh\ncase "$1" in -s) echo Darwin ;; -m) echo arm64 ;; esac\n');
+  const none = runScript(m, [], { PATH: `${bin}:${process.env.PATH}` });
+  assert.equal(none.status, 1);
+  assert.match(none.stderr, new RegExp(`gasho-daemon 1.0.0 has no release for ${other}`));
+
+  fs.writeFileSync(m.script, template);
+  const t = runScript(m, []);
+  assert.equal(t.status, 1);
+  assert.match(t.stderr, /this is the template of install.sh/);
+});
