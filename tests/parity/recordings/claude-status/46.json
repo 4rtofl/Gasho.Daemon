@@ -134,6 +134,40 @@
       },
       {
         "in": {
+          "repos": [],
+          "type": "repos"
+        }
+      },
+      {
+        "in": {
+          "days": [],
+          "type": "token.days"
+        }
+      },
+      {
+        "in": {
+          "api": "1.21",
+          "plugins": [],
+          "type": "plugin.status"
+        }
+      },
+      {
+        "in": {
+          "memory": {
+            "total": "<varies>",
+            "used": "<varies>"
+          },
+          "type": "memory"
+        }
+      },
+      {
+        "closed": 1006,
+        "reason": ""
+      }
+    ],
+    "gasho:ws-1:capabilities": [
+      {
+        "in": {
           "agents": {
             "claude": {
               "canLaunch": true,
@@ -176,38 +210,6 @@
             "reason": "常駐させずに動かしているので、Gasho からは更新できません。working server でこのコマンドを実行すると、常駐させて Gasho から更新できるようになります。"
           }
         }
-      },
-      {
-        "in": {
-          "repos": [],
-          "type": "repos"
-        }
-      },
-      {
-        "in": {
-          "days": [],
-          "type": "token.days"
-        }
-      },
-      {
-        "in": {
-          "api": "1.21",
-          "plugins": [],
-          "type": "plugin.status"
-        }
-      },
-      {
-        "in": {
-          "memory": {
-            "total": "<varies>",
-            "used": "<varies>"
-          },
-          "type": "memory"
-        }
-      },
-      {
-        "closed": 1006,
-        "reason": ""
       }
     ],
     "gasho:ws-1:sessions": [
@@ -234,37 +236,6 @@
       },
       {
         "in": {
-          "agents": {
-            "codex": {
-              "canLaunch": true,
-              "operations": [],
-              "status": "unknown"
-            }
-          },
-          "canEnd": true,
-          "canLaunch": true,
-          "canListSkills": true,
-          "canReadUsage": true,
-          "canRemoveWorktree": true,
-          "canResume": true,
-          "features": [
-            "model",
-            "effort",
-            "ultracode",
-            "files"
-          ],
-          "folderRepos": [],
-          "folders": [],
-          "type": "capabilities",
-          "update": {
-            "canUpdate": false,
-            "command": "npx @4rtofl/gasho-daemon@latest service install",
-            "reason": "常駐させずに動かしているので、Gasho からは更新できません。working server でこのコマンドを実行すると、常駐させて Gasho から更新できるようになります。"
-          }
-        }
-      },
-      {
-        "in": {
           "repos": [],
           "type": "repos"
         }
@@ -290,7 +261,9 @@
           },
           "type": "memory"
         }
-      },
+      }
+    ],
+    "gasho:ws-2:capabilities": [
       {
         "in": {
           "agents": {

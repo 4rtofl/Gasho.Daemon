@@ -12,8 +12,8 @@
 
 ### 常駐させずに動かしているときに出す、常駐させるコマンド
 
-- 場面：gasho-daemon が Gasho サーバーにつながる場面すべて（`<接続>:setup` の `capabilities`。`hub-client.test.ts:136`・`174` では流れの中）
-- 場所：`$.gasho:ws-<n>[…].in.update.command`（`capabilities`）
+- 場面：gasho-daemon が Gasho サーバーにつながる場面すべて
+- 場所：`$.gasho:ws-<n>:capabilities[…].in.update.command`
 - TypeScript 版：`npx @4rtofl/gasho-daemon@latest service install`
 - Rust 版：`curl -fsSL https://gasho.4rtofl.org/daemon/install.sh | sh`
 - 理由：入れ方の違い（「違ってよいもの」の npm に関わる入れ方）。Rust 版は npm で配らない

@@ -5,7 +5,7 @@ TypeScript 版の gasho-daemon（npm の `@4rtofl/gasho-daemon`、`ts-daemon/VER
 - 場面（`scenarios/<元のファイル>.ts`）は、4rtofl/Gasho の `apps/daemon/test` の 1 件を、外から（CLI、制御ソケット、hooks の受け口、偽の Gasho サーバー、偽の claude・gh・npm）同じことをする形に作り直したものです。ID は元のファイルと行番号（`ts-daemon/COMMIT` の時点）です
 - 記録（`recordings/<元のファイル>/<行>.json`）は、TypeScript 版で取り、コミットします。相手ごとの一覧で、ID・時刻・トークン・ポート・一時フォルダー・版の番号は `<uuid-1>` のような決まった値に置き換えます（`lib/normalize.ts`。Gasho.Hub の写し）。マシンと時で変わる値（メモリの使用量）は `<varies>` にします（`lib/gasho.ts` の `VARIES`）
 - 入れた版のファイル（`gasho-terminal-host`、`claude-plugin`）は、置き場所が実装で違うので `<terminal-host>`・`<claude-plugin>` にします。端末の名前の末尾、Claude Code の一時フォルダーの名前、いまの時刻（ミリ秒）も決まった値にします（`lib/scenario.ts`）
-- gasho-daemon が送る `sessions`（毎回、そのときの全部）は、届いた順には記録しません。いつ・何回送るかは、画面やファイルを読む時で決まり、同じ版でも毎回違うためです。場面が落ち着いたとき（`settle`）の最後の `sessions` を、前と変わっていれば `<接続>:sessions` に記録します。`transcript.append` は、セッションごとにまとめて `<接続>:transcripts` に記録します。`memory` は、つないだときのものだけを記録します
+- gasho-daemon が送る `sessions` と `capabilities`（どちらも毎回、そのときの全部）は、届いた順には記録しません。いつ・何回送るかは、画面やファイルを読む時、Claude Code と Codex を調べ終える時で決まり、同じ版でも毎回違うためです。場面が落ち着いたとき（`settle`）の最後のものを、前と変わっていれば `<接続>:sessions`・`<接続>:capabilities` に記録します。`transcript.append` は、セッションごとにまとめて `<接続>:transcripts` に記録します。`memory` は、つないだときのものだけを記録します
 - 違ってよいものは `differences.md` に書き、PR で認めます
 
 ## 偽のコマンド

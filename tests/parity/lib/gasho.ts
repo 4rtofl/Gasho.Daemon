@@ -38,6 +38,9 @@ function masked(m: Message): Message {
   return out as Message;
 }
 
+/** The messages that each say a whole state, recorded as snapshots (Connection.snapshot). */
+const STATES = ["sessions", "capabilities"];
+
 export class Connection {
   readonly party: string;
   private queue: Message[] = [];
@@ -69,7 +72,7 @@ export class Connection {
       }
       if (m.type && this.ignored.has(m.type)) return;
       if (process.env.PARITY_DEBUG) console.error(`${party} in ${JSON.stringify(m).slice(0, 400)}`);
-      if (m.type === "sessions") this.sessions = m;
+      if (STATES.includes(String(m.type))) this.states.set(String(m.type), m);
       else if (m.type === "transcript.append") {
         const list = this.transcripts.get(String(m.sessionId)) ?? [];
         list.push(...((m.entries as unknown[] | undefined) ?? []));
@@ -84,22 +87,24 @@ export class Connection {
   }
 
   /**
-   * The sessions and the transcripts gasho-daemon sends are not recorded as they come: when it sends `sessions` (each
-   * time the whole list) and how it cuts a transcript into transcript.append depend on when it reads the screens and
-   * the files. `snapshot` records the last `sessions` as "<party>:sessions" when it changed since the last snapshot
+   * The states and the transcripts gasho-daemon sends are not recorded as they come. When it sends `sessions` (each
+   * time the whole list) and `capabilities` (each time all of them, again once it has looked at Claude Code and Codex),
+   * and how it cuts a transcript into transcript.append, depend on when it reads the screens, the files and the agents.
+   * `snapshot` records the last of each state as "<party>:<type>" when it changed since the last snapshot
    * (Scene.settle takes one once all is quiet); the transcripts are recorded at the end, one entry per session with
    * all it was sent, as "<party>:transcripts".
    */
-  private sessions?: Message;
-  private snapped?: string;
+  private states = new Map<string, Message>();
+  private snapped = new Map<string, string>();
   private transcripts = new Map<string, unknown[]>();
 
   snapshot(): void {
-    if (!this.sessions) return;
-    const text = JSON.stringify(this.sessions);
-    if (text === this.snapped) return;
-    this.snapped = text;
-    this.rec.add(`${this.party}:sessions`, { in: masked(this.sessions) });
+    for (const [type, m] of this.states) {
+      const text = JSON.stringify(m);
+      if (text === this.snapped.get(type)) continue;
+      this.snapped.set(type, text);
+      this.rec.add(`${this.party}:${type}`, { in: masked(m) });
+    }
   }
 
   /** Records the transcripts (see snapshot), in the order of what they say. */

@@ -73,15 +73,7 @@
         }
       }
     ],
-    "gasho:ws-1:sessions": [
-      {
-        "in": {
-          "sessions": [],
-          "type": "sessions"
-        }
-      }
-    ],
-    "gasho:ws-1:setup": [
+    "gasho:ws-1:capabilities": [
       {
         "in": {
           "agents": {
@@ -126,38 +118,17 @@
             "reason": "常駐させずに動かしているので、Gasho からは更新できません。working server でこのコマンドを実行すると、常駐させて Gasho から更新できるようになります。"
           }
         }
-      },
+      }
+    ],
+    "gasho:ws-1:sessions": [
       {
         "in": {
-          "agents": {
-            "codex": {
-              "canLaunch": true,
-              "operations": [],
-              "status": "unknown"
-            }
-          },
-          "canEnd": true,
-          "canLaunch": true,
-          "canListSkills": true,
-          "canReadUsage": true,
-          "canRemoveWorktree": true,
-          "canResume": true,
-          "features": [
-            "model",
-            "effort",
-            "ultracode",
-            "files"
-          ],
-          "folderRepos": [],
-          "folders": [],
-          "type": "capabilities",
-          "update": {
-            "canUpdate": false,
-            "command": "npx @4rtofl/gasho-daemon@latest service install",
-            "reason": "常駐させずに動かしているので、Gasho からは更新できません。working server でこのコマンドを実行すると、常駐させて Gasho から更新できるようになります。"
-          }
+          "sessions": [],
+          "type": "sessions"
         }
-      },
+      }
+    ],
+    "gasho:ws-1:setup": [
       {
         "in": {
           "api": "1.21",
