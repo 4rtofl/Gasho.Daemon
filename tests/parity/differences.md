@@ -63,7 +63,7 @@
 - TypeScript 版：`npx @4rtofl/gasho-daemon register …`、`npx @4rtofl/gasho-daemon run`、`npx @4rtofl/gasho-daemon service install`
 - Rust 版：`gasho-daemon register …`、`gasho-daemon run`、`gasho-daemon service install`
 - 理由：入れ方の違い（「違ってよいもの」の npm に関わる入れ方）。Rust 版は `~/.local/bin/gasho-daemon` を置くので、そのまま呼べる
-- 認めた PR：この場面を足す PR（番号は PR を作るときに書きます）
+- 認めた PR：#33
 
 ## まだ認めていないもの
 
