@@ -1,0 +1,59 @@
+{
+  "parties": {
+    "cli": [
+      {
+        "args": [
+          "register",
+          "--server",
+          "http://<gasho-host>/somewhere/",
+          "--code",
+          "<code-1>",
+          "--name",
+          "ubuntu"
+        ],
+        "code": 0,
+        "stderr": "",
+        "stdout": "registered \"ubuntu (2)\" (m1) with http://<gasho-host>\nsaved to <dir-1>/state/daemon.json\n"
+      }
+    ],
+    "files": [
+      {
+        "content": {
+          "machineId": "m1",
+          "name": "ubuntu (2)",
+          "server": "http://<gasho-host>",
+          "token": "<machine-token>"
+        },
+        "dirMode": "700",
+        "mode": "600",
+        "path": "<dir-1>/state/daemon.json"
+      }
+    ],
+    "gasho:http": [
+      {
+        "req": {
+          "body": {
+            "code": "<code-1>",
+            "kind": "machine",
+            "name": "ubuntu"
+          },
+          "headers": {
+            "content-type": "application/json"
+          },
+          "method": "POST",
+          "path": "/api/pair"
+        },
+        "res": {
+          "body": {
+            "deviceId": "m1",
+            "name": "ubuntu (2)",
+            "token": "<machine-token>"
+          },
+          "status": 200
+        }
+      }
+    ]
+  },
+  "source": "hub-client.test.ts:61",
+  "title": "a registration code is exchanged for this machine's id and token, kept with the Gasho server's address alone"
+}

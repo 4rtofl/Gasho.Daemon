@@ -57,6 +57,40 @@ jobs:
       - run: protocol/generate.sh
       - run: git diff --exit-code -- protocol
 
+  # The parity tests (tests/parity/README.md): the Rust gasho-daemon built here, run through the scenarios and compared
+  # with the TypeScript gasho-daemon's recordings, but for the differences differences.json approved. It needs only the
+  # fakes of 4rtofl/Gasho (public), not the TypeScript gasho-daemon, which only recording runs.
+  parity:
+    name: parity
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: parity-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
+      - run: cargo build --locked -p gasho-daemon -p gasho-terminal-host
+      - run: npm ci
+      - run: node tests/parity/ts-daemon/prepare.ts harness
+      - run: npm run parity:check
+        env:
+          PARITY_IMPL: rust
+          PARITY_DAEMON_BIN: target/debug/gasho-daemon
+      # What the Rust gasho-daemon recorded where it differs, to read beside the recordings.
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: parity-out
+          path: tests/parity/.out/
+          if-no-files-found: ignore
+          retention-days: 7
+
   check:
     name: ${{ matrix.command }} (${{ matrix.platform }})
     runs-on: ${{ matrix.os }}

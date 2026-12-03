@@ -1,0 +1,40 @@
+# 突き合わせの試験
+
+TypeScript 版の gasho-daemon（npm の `@4rtofl/gasho-daemon`、`ts-daemon/VERSION` の版）と Rust 版を、同じ場面で動かして比べます（#31）。形は Gasho.Hub の `tests/parity/` とそろえています。
+
+- 場面（`scenarios/<元のファイル>.ts`）は、4rtofl/Gasho の `apps/daemon/test` の 1 件を、外から（CLI、制御ソケット、hooks の受け口、偽の Gasho サーバー、偽の claude・gh・npm）同じことをする形に作り直したものです。ID は元のファイルと行番号（`ts-daemon/COMMIT` の時点）です
+- 記録（`recordings/<元のファイル>/<行>.json`）は、TypeScript 版で取り、コミットします。相手ごとの一覧で、ID・時刻・トークン・ポート・一時フォルダー・版の番号は `<uuid-1>` のような決まった値に置き換えます（`lib/normalize.ts`。Gasho.Hub の写し）。マシンと時で変わる値（メモリの使用量）は `<varies>` にします（`lib/gasho.ts` の `VARIES`）
+- 入れた版のファイル（`gasho-terminal-host`、`claude-plugin`）は、置き場所が実装で違うので `<terminal-host>`・`<claude-plugin>` にします。端末の名前の末尾、Claude Code の一時フォルダーの名前、いまの時刻（ミリ秒）も決まった値にします（`lib/scenario.ts`）
+- gasho-daemon が送る `sessions`（毎回、そのときの全部）は、届いた順には記録しません。いつ・何回送るかは、画面やファイルを読む時で決まり、同じ版でも毎回違うためです。場面が落ち着いたとき（`settle`）の最後の `sessions` を、前と変わっていれば `<接続>:sessions` に記録します。`transcript.append` は、セッションごとにまとめて `<接続>:transcripts` に記録します。`memory` は、つないだときのものだけを記録します
+- 違ってよいものは `differences.md` に書き、PR で認めます
+
+## 偽のコマンド
+
+- claude は `fakes/claude.ts` です。4rtofl/Gasho の `e2e/harness/bin/claude.ts` と同じ表（`$HOME/.gasho-e2e/claude.json`）で答え、それに加えて、呼ばれたときの引数・フォルダー・環境変数と、端末で打たれたキーを記録します（記録の相手 `claude`）。起動の前の画面（フォルダーの信頼、MCP サーバー、Claude in Chrome）、名前の付け直し（`/rename`）、`/clear` も真似ます
+- gh と npm は、4rtofl/Gasho の `e2e/harness` のものをそのまま使います
+- worktree の場面は、場面のフォルダーに本物の git のリポジトリを作ります（`lib/git.ts`。commit の書き手と時刻を決めているので、SHA は毎回同じです）
+
+## 動かし方
+
+Node.js 24 と、GitHub Packages の `@4rtofl` を読める `.npmrc`（CI では `NODE_AUTH_TOKEN`）が要ります。
+
+```sh
+npm ci
+npm run parity:prepare                    # TypeScript 版と、偽のコマンド（4rtofl/Gasho の e2e/harness）を .cache/ に取る
+npm run parity:record                     # TypeScript 版で記録を取る（各場面を 2 回流し、同じでなければ失敗）
+npm run parity:check                      # TypeScript 版で、記録と比べる
+PARITY_IMPL=rust PARITY_DAEMON_BIN=target/debug/gasho-daemon npm run parity:check   # Rust 版で、記録と比べる
+```
+
+- `GASHO_REPO=<4rtofl/Gasho の clone>` で、偽のコマンドの取り出し元を手元の clone にできます
+- Rust 版は、`PARITY_DAEMON_BIN` の横に `gasho-terminal-host` が要ります（`cargo build` か、リリースの tarball を展開したもの）
+- 違ったときは、Rust 版の記録が `.out/rust/` に残り、最初に違う場所が出ます
+- Rust 版の check は、`differences.json` で認めた違いを除いて比べます（`differences.md`）
+- Rust 版の check だけなら、TypeScript 版は要りません。`node tests/parity/ts-daemon/prepare.ts harness` で偽のコマンドだけを取れば、`.npmrc` も要りません
+- CI（`.github/workflows/ci.yml` の `parity`）は、PR ごとに Rust 版を `cargo build` して、この check を流します
+
+## 隔離
+
+各場面は、`/tmp/gdp-*` の一時フォルダー（HOME、XDG のフォルダー、登録、Claude Code と Codex のフォルダー）と空いているポートで daemon を動かします。このマシンで常駐している gasho-daemon と、その `~/.config/gasho/`・`~/.local/share/gasho/` には触りません。
+
+daemon は、場面ごとの `GASHO_DAEMON_HOME` の `current` から起動します（`versions` は `.cache/versions/` へのリンク）。両方の版が、working server と同じく「入れた版」として動きます。

@@ -1,0 +1,84 @@
+{
+  "parties": {
+    "cli": [
+      {
+        "args": [
+          "session",
+          "list"
+        ],
+        "code": 1,
+        "stderr": "gasho-daemon is not running: nothing answers on <dir-1>/state/control.sock.\nStart it (gasho-daemon run, or gasho-daemon service install to keep it running). If it runs, it may be a version without the control socket: update it from Gasho, or use the state folder it runs with (GASHO_DAEMON_CONFIG).\n",
+        "stdout": ""
+      },
+      {
+        "args": [
+          "session",
+          "launch",
+          "--cwd",
+          "<dir-1>"
+        ],
+        "code": 1,
+        "stderr": "gasho-daemon is not running: nothing answers on <dir-1>/state/control.sock.\nStart it (gasho-daemon run, or gasho-daemon service install to keep it running). If it runs, it may be a version without the control socket: update it from Gasho, or use the state folder it runs with (GASHO_DAEMON_CONFIG).\n",
+        "stdout": ""
+      },
+      {
+        "args": [
+          "session",
+          "send",
+          "x",
+          "--text",
+          "hi"
+        ],
+        "code": 1,
+        "stderr": "gasho-daemon is not running: nothing answers on <dir-1>/state/control.sock.\nStart it (gasho-daemon run, or gasho-daemon service install to keep it running). If it runs, it may be a version without the control socket: update it from Gasho, or use the state folder it runs with (GASHO_DAEMON_CONFIG).\n",
+        "stdout": ""
+      },
+      {
+        "args": [
+          "session",
+          "remove",
+          "x"
+        ],
+        "code": 1,
+        "stderr": "gasho-daemon is not running: nothing answers on <dir-1>/state/control.sock.\nStart it (gasho-daemon run, or gasho-daemon service install to keep it running). If it runs, it may be a version without the control socket: update it from Gasho, or use the state folder it runs with (GASHO_DAEMON_CONFIG).\n",
+        "stdout": ""
+      },
+      {
+        "args": [
+          "worktree",
+          "remove",
+          "<dir-1>"
+        ],
+        "code": 1,
+        "stderr": "gasho-daemon is not running: nothing answers on <dir-1>/state/control.sock.\nStart it (gasho-daemon run, or gasho-daemon service install to keep it running). If it runs, it may be a version without the control socket: update it from Gasho, or use the state folder it runs with (GASHO_DAEMON_CONFIG).\n",
+        "stdout": ""
+      }
+    ],
+    "gasho:http": [
+      {
+        "req": {
+          "body": {
+            "code": "<code-1>",
+            "kind": "machine",
+            "name": "ubuntu"
+          },
+          "headers": {
+            "content-type": "application/json"
+          },
+          "method": "POST",
+          "path": "/api/pair"
+        },
+        "res": {
+          "body": {
+            "deviceId": "m1",
+            "name": "ubuntu",
+            "token": "<machine-token>"
+          },
+          "status": 201
+        }
+      }
+    ]
+  },
+  "source": "control.test.ts:97",
+  "title": "when the daemon does not run, the session commands say so and what to do"
+}

@@ -1,0 +1,457 @@
+{
+  "parties": {
+    "claude": [
+      {
+        "args": [
+          "--version"
+        ],
+        "cwd": "<dir-1>",
+        "env": {
+          "CODEX_HOME": "<dir-1>/codex",
+          "GASHO_CLAUDE_BIN": "<parity>/fakes/claude.ts",
+          "GASHO_CLAUDE_DIR": "<dir-1>/home/.claude",
+          "GASHO_CLAUDE_TMPDIR": "<dir-1>/claude-tmp",
+          "GASHO_CODEX_BIN": "/bin/false",
+          "GASHO_DAEMON_CONFIG": "<dir-1>/state/daemon.json",
+          "GASHO_DAEMON_HOME": "<dir-1>/layout",
+          "GASHO_GH_BIN": "<parity>/.cache/harness-8720befbcea276e21d87a549b419d53c0620f165/e2e/harness/bin/gh.ts",
+          "GASHO_HOOK_PORT": "<hook-port-1>",
+          "GASHO_MACHINE": "ubuntu",
+          "GASHO_NPM_BIN": "<parity>/.cache/harness-8720befbcea276e21d87a549b419d53c0620f165/e2e/harness/bin/npm.ts",
+          "GASHO_POLL_MS": "1000",
+          "GH_PROMPT_DISABLED": "1",
+          "GIT_TERMINAL_PROMPT": "0",
+          "HOME": "<dir-1>/home",
+          "LANG": "C.UTF-8",
+          "NO_COLOR": "1",
+          "PATH": "<node-bin>:/usr/local/bin:/usr/bin:/bin",
+          "SHELL": "/bin/sh",
+          "TZ": "UTC",
+          "USER": "parity",
+          "XDG_CACHE_HOME": "<dir-1>/cache",
+          "XDG_CONFIG_HOME": "<dir-1>/config",
+          "XDG_DATA_HOME": "<dir-1>/data"
+        },
+        "pid": "<claude-2>",
+        "tty": false
+      }
+    ],
+    "gasho:http": [
+      {
+        "req": {
+          "body": {
+            "code": "<code-1>",
+            "kind": "machine",
+            "name": "ubuntu"
+          },
+          "headers": {
+            "content-type": "application/json"
+          },
+          "method": "POST",
+          "path": "/api/pair"
+        },
+        "res": {
+          "body": {
+            "deviceId": "m1",
+            "name": "ubuntu",
+            "token": "<machine-token>"
+          },
+          "status": 201
+        }
+      }
+    ],
+    "gasho:ws-1": [
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "event": "PermissionRequest",
+            "sessionId": "s1",
+            "summary": "npm test",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "event": "PermissionRequest",
+            "sessionId": "s1",
+            "summary": "ls",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "pwd",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "ls",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "event": "Stop",
+            "sessionId": "s1",
+            "summary": ""
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "event": "PermissionRequest",
+            "sessionId": "s1",
+            "summary": "npm test",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      }
+    ],
+    "gasho:ws-1:sessions": [
+      {
+        "in": {
+          "sessions": [],
+          "type": "sessions"
+        }
+      },
+      {
+        "in": {
+          "sessions": [
+            {
+              "cwd": "<dir-1>/work",
+              "kind": "interactive",
+              "permissionRequests": [
+                {
+                  "always": "Bash(npm test:*)",
+                  "at": "<epoch-ms>",
+                  "id": "<uuid-1>",
+                  "input": "{\n  \"command\": \"npm test\",\n  \"description\": \"Run tests\"\n}",
+                  "summary": "npm test",
+                  "toolName": "Bash"
+                }
+              ],
+              "pid": "<pid:s1>",
+              "prLinks": [],
+              "rcMode": "none",
+              "sessionId": "s1",
+              "startedAt": "<time>",
+              "status": "busy"
+            }
+          ],
+          "type": "sessions"
+        }
+      },
+      {
+        "in": {
+          "sessions": [
+            {
+              "cwd": "<dir-1>/work",
+              "kind": "interactive",
+              "pid": "<pid:s1>",
+              "prLinks": [],
+              "rcMode": "none",
+              "sessionId": "s1",
+              "startedAt": "<time>",
+              "status": "busy"
+            }
+          ],
+          "type": "sessions"
+        }
+      }
+    ],
+    "gasho:ws-1:setup": [
+      {
+        "in": {
+          "agents": {
+            "claude": {
+              "canLaunch": true,
+              "operations": [
+                "model",
+                "effort",
+                "ultracode",
+                "files",
+                "fork",
+                "background",
+                "skills",
+                "shell"
+              ],
+              "status": "unknown"
+            },
+            "codex": {
+              "canLaunch": true,
+              "operations": [],
+              "status": "unknown"
+            }
+          },
+          "canEnd": true,
+          "canLaunch": true,
+          "canListSkills": true,
+          "canReadUsage": true,
+          "canRemoveWorktree": true,
+          "canResume": true,
+          "features": [
+            "model",
+            "effort",
+            "ultracode",
+            "files"
+          ],
+          "folderRepos": [],
+          "folders": [],
+          "type": "capabilities",
+          "update": {
+            "canUpdate": false,
+            "command": "npx @4rtofl/gasho-daemon@latest service install",
+            "reason": "常駐させずに動かしているので、Gasho からは更新できません。working server でこのコマンドを実行すると、常駐させて Gasho から更新できるようになります。"
+          }
+        }
+      },
+      {
+        "in": {
+          "agents": {
+            "codex": {
+              "canLaunch": true,
+              "operations": [],
+              "status": "unknown"
+            }
+          },
+          "canEnd": true,
+          "canLaunch": true,
+          "canListSkills": true,
+          "canReadUsage": true,
+          "canRemoveWorktree": true,
+          "canResume": true,
+          "features": [
+            "model",
+            "effort",
+            "ultracode",
+            "files"
+          ],
+          "folderRepos": [],
+          "folders": [],
+          "type": "capabilities",
+          "update": {
+            "canUpdate": false,
+            "command": "npx @4rtofl/gasho-daemon@latest service install",
+            "reason": "常駐させずに動かしているので、Gasho からは更新できません。working server でこのコマンドを実行すると、常駐させて Gasho から更新できるようになります。"
+          }
+        }
+      },
+      {
+        "in": {
+          "api": "1.21",
+          "plugins": [],
+          "type": "plugin.status"
+        }
+      },
+      {
+        "in": {
+          "daemonVersion": "<daemon-version>",
+          "machineId": "m1",
+          "token": "<machine-token>",
+          "type": "hello"
+        }
+      },
+      {
+        "in": {
+          "days": [],
+          "type": "token.days"
+        }
+      },
+      {
+        "in": {
+          "memory": {
+            "total": "<varies>",
+            "used": "<varies>"
+          },
+          "type": "memory"
+        }
+      },
+      {
+        "in": {
+          "repos": [],
+          "type": "repos"
+        }
+      },
+      {
+        "out": {
+          "type": "welcome"
+        }
+      }
+    ],
+    "hooks": [
+      {
+        "req": {
+          "body": {
+            "hook_event_name": "PostToolUse",
+            "session_id": "s1",
+            "tool_input": {
+              "command": "pwd"
+            },
+            "tool_name": "Bash"
+          },
+          "headers": {},
+          "path": "/hooks"
+        },
+        "res": {
+          "body": "",
+          "status": 200
+        }
+      },
+      {
+        "req": {
+          "body": {
+            "hook_event_name": "PostToolUse",
+            "session_id": "s1",
+            "tool_input": {
+              "command": "ls"
+            },
+            "tool_name": "Bash"
+          },
+          "headers": {},
+          "path": "/hooks"
+        },
+        "res": {
+          "body": "",
+          "status": 200
+        }
+      },
+      {
+        "req": {
+          "body": {
+            "hook_event_name": "PermissionRequest",
+            "permission_suggestions": [
+              {
+                "behavior": "allow",
+                "destination": "localSettings",
+                "rules": [
+                  {
+                    "ruleContent": "npm test:*",
+                    "toolName": "Bash"
+                  }
+                ],
+                "type": "addRules"
+              }
+            ],
+            "session_id": "s1",
+            "tool_input": {
+              "command": "ls"
+            },
+            "tool_name": "Bash"
+          },
+          "headers": {},
+          "path": "/hooks"
+        },
+        "res": {
+          "body": "",
+          "status": 200
+        }
+      },
+      {
+        "req": {
+          "body": {
+            "hook_event_name": "Stop",
+            "session_id": "s1"
+          },
+          "headers": {},
+          "path": "/hooks"
+        },
+        "res": {
+          "body": "",
+          "status": 200
+        }
+      },
+      {
+        "req": {
+          "body": {
+            "hook_event_name": "PermissionRequest",
+            "permission_suggestions": [
+              {
+                "behavior": "allow",
+                "destination": "localSettings",
+                "rules": [
+                  {
+                    "ruleContent": "npm test:*",
+                    "toolName": "Bash"
+                  }
+                ],
+                "type": "addRules"
+              }
+            ],
+            "session_id": "s1",
+            "tool_input": {
+              "command": "npm test",
+              "description": "Run tests"
+            },
+            "tool_name": "Bash"
+          },
+          "headers": {},
+          "path": "/hooks"
+        },
+        "res": {
+          "body": "",
+          "status": 200
+        }
+      },
+      {
+        "req": {
+          "body": {
+            "hook_event_name": "PermissionRequest",
+            "permission_suggestions": [
+              {
+                "behavior": "allow",
+                "destination": "localSettings",
+                "rules": [
+                  {
+                    "ruleContent": "npm test:*",
+                    "toolName": "Bash"
+                  }
+                ],
+                "type": "addRules"
+              }
+            ],
+            "session_id": "s1",
+            "tool_input": {
+              "command": "npm test",
+              "description": "Run tests"
+            },
+            "tool_name": "Bash"
+          },
+          "headers": {},
+          "path": "/hooks"
+        },
+        "res": {
+          "body": "",
+          "status": 200
+        }
+      }
+    ]
+  },
+  "source": "permissions.test.ts:73",
+  "title": "answered elsewhere: the call's PostToolUse, the end of the turn, or the dialog closing let go of it with no decision"
+}

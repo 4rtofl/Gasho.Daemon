@@ -1,0 +1,330 @@
+{
+  "parties": {
+    "claude": [
+      {
+        "args": [
+          "--version"
+        ],
+        "cwd": "<dir-1>",
+        "env": {
+          "CODEX_HOME": "<dir-1>/codex",
+          "GASHO_CLAUDE_BIN": "<parity>/fakes/claude.ts",
+          "GASHO_CLAUDE_DIR": "<dir-1>/home/.claude",
+          "GASHO_CLAUDE_TMPDIR": "<dir-1>/claude-tmp",
+          "GASHO_CODEX_BIN": "/bin/false",
+          "GASHO_DAEMON_CONFIG": "<dir-1>/state/daemon.json",
+          "GASHO_DAEMON_HOME": "<dir-1>/layout",
+          "GASHO_GH_BIN": "<parity>/.cache/harness-8720befbcea276e21d87a549b419d53c0620f165/e2e/harness/bin/gh.ts",
+          "GASHO_HOOK_PORT": "<hook-port-1>",
+          "GASHO_MACHINE": "ubuntu",
+          "GASHO_NPM_BIN": "<parity>/.cache/harness-8720befbcea276e21d87a549b419d53c0620f165/e2e/harness/bin/npm.ts",
+          "GASHO_POLL_MS": "1000",
+          "GH_PROMPT_DISABLED": "1",
+          "GIT_TERMINAL_PROMPT": "0",
+          "HOME": "<dir-1>/home",
+          "LANG": "C.UTF-8",
+          "NO_COLOR": "1",
+          "PATH": "<node-bin>:/usr/local/bin:/usr/bin:/bin",
+          "SHELL": "/bin/sh",
+          "TZ": "UTC",
+          "USER": "parity",
+          "XDG_CACHE_HOME": "<dir-1>/cache",
+          "XDG_CONFIG_HOME": "<dir-1>/config",
+          "XDG_DATA_HOME": "<dir-1>/data"
+        },
+        "pid": "<claude-1>",
+        "tty": false
+      }
+    ],
+    "gasho:http": [
+      {
+        "req": {
+          "body": {
+            "code": "<code-1>",
+            "kind": "machine",
+            "name": "ubuntu"
+          },
+          "headers": {
+            "content-type": "application/json"
+          },
+          "method": "POST",
+          "path": "/api/pair"
+        },
+        "res": {
+          "body": {
+            "deviceId": "m1",
+            "name": "ubuntu",
+            "token": "<machine-token>"
+          },
+          "status": 201
+        }
+      }
+    ],
+    "gasho:ws-1": [
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "automatic": true,
+            "event": "UserPromptSubmit",
+            "sessionId": "s1",
+            "summary": "<task-notification>\n<task-id>b1</task-id>"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "automatic": true,
+            "event": "UserPromptSubmit",
+            "sessionId": "s1",
+            "summary": "<agent-message from=\"a1\">done</agent-message>"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "automatic": true,
+            "event": "UserPromptSubmit",
+            "sessionId": "s1",
+            "summary": "<cross-session-message from=\"uds:/x.sock\" from-name=\"x\">hi"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "event": "UserPromptSubmit",
+            "sessionId": "s1",
+            "summary": "テストを流して"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "event": "UserPromptSubmit",
+            "sessionId": "s1",
+            "summary": "\n\n<pasted_content id=\"ab12\">\n<task-notification>"
+          },
+          "type": "hook"
+        }
+      }
+    ],
+    "gasho:ws-1:sessions": [
+      {
+        "in": {
+          "sessions": [],
+          "type": "sessions"
+        }
+      }
+    ],
+    "gasho:ws-1:setup": [
+      {
+        "in": {
+          "agents": {
+            "claude": {
+              "canLaunch": true,
+              "operations": [
+                "model",
+                "effort",
+                "ultracode",
+                "files",
+                "fork",
+                "background",
+                "skills",
+                "shell"
+              ],
+              "status": "unknown"
+            },
+            "codex": {
+              "canLaunch": true,
+              "operations": [],
+              "status": "unknown"
+            }
+          },
+          "canEnd": true,
+          "canLaunch": true,
+          "canListSkills": true,
+          "canReadUsage": true,
+          "canRemoveWorktree": true,
+          "canResume": true,
+          "features": [
+            "model",
+            "effort",
+            "ultracode",
+            "files"
+          ],
+          "folderRepos": [],
+          "folders": [],
+          "type": "capabilities",
+          "update": {
+            "canUpdate": false,
+            "command": "npx @4rtofl/gasho-daemon@latest service install",
+            "reason": "常駐させずに動かしているので、Gasho からは更新できません。working server でこのコマンドを実行すると、常駐させて Gasho から更新できるようになります。"
+          }
+        }
+      },
+      {
+        "in": {
+          "agents": {
+            "codex": {
+              "canLaunch": true,
+              "operations": [],
+              "status": "unknown"
+            }
+          },
+          "canEnd": true,
+          "canLaunch": true,
+          "canListSkills": true,
+          "canReadUsage": true,
+          "canRemoveWorktree": true,
+          "canResume": true,
+          "features": [
+            "model",
+            "effort",
+            "ultracode",
+            "files"
+          ],
+          "folderRepos": [],
+          "folders": [],
+          "type": "capabilities",
+          "update": {
+            "canUpdate": false,
+            "command": "npx @4rtofl/gasho-daemon@latest service install",
+            "reason": "常駐させずに動かしているので、Gasho からは更新できません。working server でこのコマンドを実行すると、常駐させて Gasho から更新できるようになります。"
+          }
+        }
+      },
+      {
+        "in": {
+          "api": "1.21",
+          "plugins": [],
+          "type": "plugin.status"
+        }
+      },
+      {
+        "in": {
+          "daemonVersion": "<daemon-version>",
+          "machineId": "m1",
+          "token": "<machine-token>",
+          "type": "hello"
+        }
+      },
+      {
+        "in": {
+          "days": [],
+          "type": "token.days"
+        }
+      },
+      {
+        "in": {
+          "memory": {
+            "total": "<varies>",
+            "used": "<varies>"
+          },
+          "type": "memory"
+        }
+      },
+      {
+        "in": {
+          "repos": [],
+          "type": "repos"
+        }
+      },
+      {
+        "out": {
+          "type": "welcome"
+        }
+      }
+    ],
+    "hooks": [
+      {
+        "req": {
+          "body": {
+            "hook_event_name": "UserPromptSubmit",
+            "prompt": "<task-notification>\n<task-id>b1</task-id>",
+            "session_id": "s1"
+          },
+          "headers": {},
+          "path": "/hooks"
+        },
+        "res": {
+          "body": "",
+          "status": 200
+        }
+      },
+      {
+        "req": {
+          "body": {
+            "hook_event_name": "UserPromptSubmit",
+            "prompt": "<agent-message from=\"a1\">done</agent-message>",
+            "session_id": "s1"
+          },
+          "headers": {},
+          "path": "/hooks"
+        },
+        "res": {
+          "body": "",
+          "status": 200
+        }
+      },
+      {
+        "req": {
+          "body": {
+            "hook_event_name": "UserPromptSubmit",
+            "prompt": "<cross-session-message from=\"uds:/x.sock\" from-name=\"x\">hi",
+            "session_id": "s1"
+          },
+          "headers": {},
+          "path": "/hooks"
+        },
+        "res": {
+          "body": "",
+          "status": 200
+        }
+      },
+      {
+        "req": {
+          "body": {
+            "hook_event_name": "UserPromptSubmit",
+            "prompt": "テストを流して",
+            "session_id": "s1"
+          },
+          "headers": {},
+          "path": "/hooks"
+        },
+        "res": {
+          "body": "",
+          "status": 200
+        }
+      },
+      {
+        "req": {
+          "body": {
+            "hook_event_name": "UserPromptSubmit",
+            "prompt": "\n\n<pasted_content id=\"ab12\">\n<task-notification>",
+            "session_id": "s1"
+          },
+          "headers": {},
+          "path": "/hooks"
+        },
+        "res": {
+          "body": "",
+          "status": 200
+        }
+      }
+    ]
+  },
+  "source": "hooks.test.ts:41",
+  "title": "summarizeHook marks the prompts Claude Code submits by itself (#91)"
+}

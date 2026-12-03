@@ -1,0 +1,410 @@
+// A scenario of the parity tests: it drives gasho-daemon from outside (its command line, its hook port, a fake Gasho
+// server, the fake claude, gh and npm) and records what each party saw, one list per party. The shape is Gasho.Hub's
+// tests/parity/lib/scenario.ts.
+//
+// PARITY_MODE=record (with the TypeScript gasho-daemon) runs each scenario twice, checks that both runs recorded the
+// same, and writes recordings/<file>/<line>.json. PARITY_MODE=check (the default) runs it once and compares with that
+// file (with the Rust gasho-daemon, after turning the differences differences.json approved back); on a difference it
+// writes what it recorded to .out/ and fails with where they first differ.
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import net from "node:net";
+import path from "node:path";
+import { test } from "node:test";
+import { Daemon, type DaemonOptions, IMPL, installFiles } from "./daemon.ts";
+import { approve } from "./differences.ts";
+import { type Connection, Gasho, PAIRED } from "./gasho.ts";
+import { canonical, firstDifference, Normalizer } from "./normalize.ts";
+import { Recording, sleep } from "./record.ts";
+
+const ROOT = path.resolve(import.meta.dirname, "..");
+const MODE = process.env.PARITY_MODE === "record" ? "record" : "check";
+
+/** What a scenario is given. */
+export class Scene {
+  readonly rec = new Recording();
+  readonly daemons: Daemon[] = [];
+  readonly gashos: Gasho[] = [];
+  private literals: Record<string, string> = {};
+
+  /** A fake Gasho server of its own. */
+  async gasho(): Promise<Gasho> {
+    const n = this.gashos.length + 1;
+    const g = await Gasho.create(this.rec, n === 1 ? "gasho" : `gasho-${n}`);
+    this.gashos.push(g);
+    this.literals[`127.0.0.1:${g.port}`] = n === 1 ? "<gasho-host>" : `<gasho-host-${n}>`;
+    return g;
+  }
+
+  /** A gasho-daemon of its own, not started. */
+  async daemon(opts: DaemonOptions = {}): Promise<Daemon> {
+    const d = await Daemon.create(opts);
+    this.daemons.push(d);
+    const n = this.daemons.length;
+    this.literals[d.dir] = `<dir-${n}>`;
+    this.literals[String(d.hookPort)] = `<hook-port-${n}>`;
+    const version = (await d.cli(["version"])).stdout.trim();
+    if (version) this.literals[version] = "<daemon-version>";
+    Object.assign(this.literals, installFiles(), {
+      // The paths of this machine: Node.js (in PATH), and this folder (the fakes).
+      [process.execPath]: "<node>",
+      [path.dirname(process.execPath)]: "<node-bin>",
+      [path.resolve(import.meta.dirname, "..")]: "<parity>",
+    });
+    return d;
+  }
+
+  /** Registers `d` with `g`: a scenario's setup. Its command line is not recorded; what `g` is sent is. */
+  async register(d: Daemon, g: Gasho, name = "ubuntu"): Promise<void> {
+    this.secret(PAIRED.token, "<machine-token>");
+    const r = await d.cli(["register", "--server", g.url, "--code", "ABCD-EFGH", "--name", name]);
+    assert.equal(r.code, 0, `register: ${r.stdout}${r.stderr}`);
+  }
+
+  /**
+   * The common start: a fake Gasho server, and a gasho-daemon registered with it, started and welcomed, after it has
+   * said what it says on connecting. What it said then is recorded apart, as "<connection>:setup", in no order: the
+   * order on connecting depends on when Claude Code answers (hub-client's scenarios check it).
+   * `before` runs once it is registered, before it starts (to set what a fake answers from the start). After the
+   * setup, `memory` is no longer recorded.
+   */
+  async connected(opts: DaemonOptions = {}, before?: (d: Daemon) => void): Promise<{ g: Gasho; d: Daemon; c: Connection }> {
+    const g = await this.gasho();
+    const d = await this.daemon(opts);
+    await this.register(d, g);
+    before?.(d);
+    d.start();
+    const c = await g.welcome(1);
+    await this.hookPortUp(d);
+    await this.settle(1000);
+    this.setAside(c);
+    // Taken: the scenario waits for what comes after.
+    while (c.pending().length > 0) await c.next();
+    // The memory in use is told on connecting (in the setup) and then every so often: when, depends on how long the
+    // scenario takes.
+    g.ignore.add("memory");
+    return { g, d, c };
+  }
+
+  /** Moves what `c` has recorded so far to "<its party>:setup", sorted. */
+  setAside(c: Connection): void {
+    const list = this.rec.parties.get(c.party) ?? [];
+    this.rec.parties.delete(c.party);
+    const n = new Normalizer({ literals: this.literals });
+    const sorted = [...list].sort((a, b) => canonical(n.value(this.named(a))).localeCompare(canonical(n.value(this.named(b)))));
+    for (const e of sorted) this.rec.add(`${c.party}:setup`, e);
+  }
+
+  /**
+   * A session of Claude Code started outside Gasho (Daemon.agent), in `<dir>/work`, waited for in the sessions `c`
+   * is sent. Its pid becomes "<pid:sessionId>".
+   */
+  async session(d: Daemon, c: Connection, row: { sessionId: string; status?: string; name?: string; pid?: number }) {
+    const cwd = path.join(d.dir, "work");
+    fs.mkdirSync(cwd, { recursive: true });
+    const pid = d.agent({ cwd, ...row });
+    this.pid(pid, row.sessionId);
+    return c.next((m) => m.type === "sessions" && (m.sessions as { sessionId: string; status: string }[]).some((x) => x.sessionId === row.sessionId && x.status === (row.status ?? "idle")), 20_000);
+  }
+
+  /** A process's pid, recorded as "<pid:name>" (as a number and in text). */
+  pid(pid: number | undefined, name: string): void {
+    if (pid === undefined) return;
+    this.secret(String(pid), `<pid:${name}>`);
+    this.numbers.set(pid, `<pid:${name}>`);
+  }
+
+  /**
+   * What each gasho-daemon's fake claude was run with and sent, as the party "claude" ("claude-<n>" for the n-th
+   * gasho-daemon from the second): each run of it (but `claude agents --json`, read every second) with its arguments,
+   * folder and environment, what it was typed (as one string) and the signals it got. Its pids become "<claude-N>".
+   */
+  recordClaude(): void {
+    this.daemons.forEach((d, i) => {
+      const party = i === 0 ? "claude" : `claude-${i + 1}`;
+      const runs = new Map<number, Record<string, unknown>>();
+      for (const e of d.claudeLog()) {
+        const pid = e.pid as number;
+        const call = e.call as { args: string[] } | undefined;
+        if (call?.args[0] === "agents") continue;
+        let run = runs.get(pid);
+        if (!run) {
+          if (!call) continue;
+          if (!this.numbers.has(pid)) this.numbers.set(pid, `<claude-${this.numbers.size + 1}>`);
+          runs.set(pid, (run = { pid, ...call }));
+          continue;
+        }
+        if (typeof e.keys === "string") run.keys = `${(run.keys as string | undefined) ?? ""}${e.keys}`;
+        if (typeof e.signal === "string") (run.signals as string[] | undefined)?.push(e.signal) ?? (run.signals = [e.signal]);
+      }
+      for (const run of runs.values()) this.rec.add(party, run);
+    });
+  }
+
+  /** Something the scenario worked out, recorded as it is (after placeholders). */
+  fact(name: string, value: unknown): void {
+    this.rec.add("facts", { [name]: value });
+  }
+
+  /** A command of gasho-daemon's command line, recorded with what it printed and how it ended. */
+  async cli(d: Daemon, args: string[], opts: { env?: Record<string, string>; stdin?: string; cwd?: string } = {}) {
+    const r = await d.cli(args, opts.env, opts.stdin, opts.cwd);
+    // Output that is JSON is compared as JSON: not by its spacing or the order of its keys.
+    let stdout: unknown = r.stdout;
+    try {
+      if (/^\s*[[{]/.test(r.stdout)) stdout = { json: JSON.parse(r.stdout) };
+    } catch {
+      // kept as text
+    }
+    this.rec.add("cli", { args, code: r.code, stdout, stderr: r.stderr });
+    return r;
+  }
+
+  /**
+   * One request on gasho-daemon's control socket (<state>/control.sock), as one JSON line, recorded with the line it
+   * answers under "control"; `raw` is sent as it is.
+   */
+  async control(d: Daemon, req: unknown, raw?: string): Promise<unknown> {
+    const line = raw ?? JSON.stringify(req);
+    const answer = await new Promise<string>((resolve, reject) => {
+      const sock = net.connect(path.join(d.stateDir, "control.sock"));
+      let got = "";
+      sock.on("data", (b) => {
+        got += String(b);
+        const i = got.indexOf("\n");
+        if (i >= 0) {
+          sock.destroy();
+          resolve(got.slice(0, i));
+        }
+      });
+      sock.on("error", reject);
+      sock.on("end", () => resolve(got));
+      sock.on("connect", () => sock.write(`${line}\n`));
+      setTimeout(() => {
+        sock.destroy();
+        resolve(got);
+      }, 60_000).unref();
+    });
+    let res: unknown = answer;
+    try {
+      res = JSON.parse(answer);
+    } catch {
+      // kept as text
+    }
+    this.rec.add("control", { req: line, res });
+    return res;
+  }
+
+  /**
+   * A request to gasho-daemon's hook port (POST /hooks by default, as Claude Code's hooks send them), recorded with its
+   * answer under "hooks" unless `record` is false.
+   */
+  async hook(d: Daemon, body: unknown, opts: { path?: string; headers?: Record<string, string>; record?: boolean; signal?: AbortSignal } = {}) {
+    const headers = { "content-type": "application/json", ...opts.headers };
+    const p = opts.path ?? "/hooks";
+    let res: Response;
+    try {
+      res = await fetch(`http://127.0.0.1:${d.hookPort}${p}`, { method: "POST", headers, body: typeof body === "string" ? body : JSON.stringify(body), signal: opts.signal });
+    } catch (e) {
+      // Given up by the scenario, as Claude Code gives up a hook (closes the connection).
+      if (!opts.signal?.aborted) throw e;
+      if (opts.record !== false) this.rec.add("hooks", { req: { path: p, headers: opts.headers ?? {}, body }, abandoned: true });
+      return { status: 0, body: undefined };
+    }
+    const text = await res.text();
+    let resBody: unknown = text;
+    try {
+      resBody = text ? JSON.parse(text) : "";
+    } catch {
+      // kept as text
+    }
+    if (opts.record !== false) this.rec.add("hooks", { req: { path: p, headers: opts.headers ?? {}, body }, res: { status: res.status, body: resBody } });
+    return { status: res.status, body: resBody };
+  }
+
+  /** Waits until gasho-daemon's hook port answers. */
+  async hookPortUp(d: Daemon, ms = 20_000): Promise<void> {
+    const until = Date.now() + ms;
+    for (;;) {
+      try {
+        await fetch(`http://127.0.0.1:${d.hookPort}/`, { signal: AbortSignal.timeout(1000) });
+        return;
+      } catch {
+        if (Date.now() > until) throw new Error(`gasho-daemon's hook port did not answer in ${ms} ms`);
+        await sleep(100);
+      }
+    }
+  }
+
+  /** A file, recorded with its mode and what is in it (JSON parsed), or as missing. */
+  file(p: string): void {
+    if (!fs.existsSync(p)) {
+      this.rec.add("files", { path: p, missing: true });
+      return;
+    }
+    const st = fs.statSync(p);
+    if (!st.isFile()) {
+      const kind = st.isSocket() ? "socket" : st.isDirectory() ? "directory" : "other";
+      this.rec.add("files", { path: p, kind, mode: (st.mode & 0o777).toString(8) });
+      return;
+    }
+    const text = fs.readFileSync(p, "utf8");
+    let content: unknown = text;
+    try {
+      content = JSON.parse(text);
+    } catch {
+      // kept as text
+    }
+    const mode = (fs.statSync(p).mode & 0o777).toString(8);
+    const dirMode = (fs.statSync(path.dirname(p)).mode & 0o777).toString(8);
+    this.rec.add("files", { path: p, mode, dirMode, content });
+  }
+
+  /** A value to write as `name` wherever it appears in the recording (a token, a code). */
+  secret(value: string, name: string): void {
+    this.literals[value] = name;
+  }
+
+  /** Waits until no WebSocket connection has received anything for `ms`, so that what gasho-daemon still sends is recorded. */
+  async settle(ms = 500): Promise<void> {
+    // Counted from now as well: what was just done may not have been sent yet.
+    const since = Date.now();
+    for (;;) {
+      const last = Math.max(since, ...this.gashos.flatMap((g) => g.connections.map((c) => c.lastMessageAt)));
+      const wait = last + ms - Date.now();
+      if (wait <= 0) {
+        for (const c of this.gashos.flatMap((g) => g.connections)) c.snapshot();
+        return;
+      }
+      await sleep(wait);
+    }
+  }
+
+  /** Numbers to write as a name (pids): Normalizer replaces strings only. */
+  private numbers = new Map<number, string>();
+
+  /**
+   * Values of gasho-daemon's own that differ every run, in the shape Normalizer gives (numbered by first appearance):
+   * the temporary folder a session of Claude Code is given (CLAUDE_CODE_TMPDIR, a random name), and the end of a
+   * terminal's name ("gasho-<session's name>-<4 random hex digits>", when that is the whole value).
+   */
+  private patterns: [RegExp, string][] = [
+    [/(?<=\/claude-tmp\/)[0-9a-f]{12}(?![0-9a-f])/g, "claude-tmp"],
+    [/(?<=^gasho-.+-)[0-9a-f]{4}$/g, "terminal"],
+  ];
+  private seen = new Map<string, string>();
+
+  private patterned(text: string): string {
+    let out = text;
+    for (const [re, kind] of this.patterns) {
+      out = out.replace(re, (m) => {
+        const key = `${kind}:${m}`;
+        let p = this.seen.get(key);
+        if (!p) {
+          p = `<${kind}-${[...this.seen.keys()].filter((k) => k.startsWith(`${kind}:`)).length + 1}>`;
+          this.seen.set(key, p);
+        }
+        return p;
+      });
+    }
+    return out;
+  }
+
+  private named(v: unknown): unknown {
+    if (typeof v === "string") return this.patterned(v);
+    // A time of now in milliseconds since the epoch (context.at, limits.at): within a day of the run.
+    if (typeof v === "number" && !this.numbers.has(v) && Math.abs(v - Date.now()) < 86_400_000) return "<epoch-ms>";
+    if (typeof v === "number") return this.numbers.get(v) ?? v;
+    if (Array.isArray(v)) return v.map((x) => this.named(x));
+    if (v && typeof v === "object") return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, this.named(x)]));
+    return v;
+  }
+
+  normalized(): Record<string, unknown> {
+    const n = new Normalizer({ literals: this.literals });
+    const out: Record<string, unknown> = {};
+    for (const [party, list] of [...this.rec.parties.entries()].sort((a, b) => a[0].localeCompare(b[0]))) out[party] = n.value(this.named(list));
+    return out;
+  }
+
+  async dispose(): Promise<void> {
+    for (const d of this.daemons) await d.dispose();
+    for (const g of this.gashos) await g.dispose();
+  }
+}
+
+const clip = (s: string | undefined) => (s === undefined ? "nothing" : s.length > 300 ? `${s.slice(0, 300)}…` : s);
+
+/** Every place two recordings differ (firstDifference, Gasho.Hub's, gives the first). */
+function differences(a: unknown, b: unknown, at = "$", out: { at: string; expected: unknown; actual: unknown }[] = []) {
+  if (a === b) return out;
+  if (typeof a !== typeof b || a === null || b === null || typeof a !== "object" || Array.isArray(a) !== Array.isArray(b)) {
+    out.push({ at, expected: a, actual: b });
+    return out;
+  }
+  if (Array.isArray(a) && Array.isArray(b)) {
+    for (let i = 0; i < Math.max(a.length, b.length); i++) {
+      if (i >= a.length || i >= b.length) out.push({ at: `${at}[${i}]`, expected: a[i], actual: b[i] });
+      else differences(a[i], b[i], `${at}[${i}]`, out);
+    }
+    return out;
+  }
+  const ao = a as Record<string, unknown>;
+  const bo = b as Record<string, unknown>;
+  for (const k of [...new Set([...Object.keys(ao), ...Object.keys(bo)])].sort()) differences(ao[k], bo[k], `${at}.${k}`, out);
+  return out;
+}
+
+/** A failing scenario shows what gasho-daemon printed. */
+function withLogs(scene: Scene, e: unknown): Error {
+  const logs = scene.daemons.map((d, i) => `--- gasho-daemon ${i + 1} ---\n${d.log.slice(-4000)}`).join("\n");
+  return new Error(`${e instanceof Error ? e.stack : String(e)}\n${logs}`);
+}
+
+async function runOnce(fn: (s: Scene) => Promise<void>): Promise<Record<string, unknown>> {
+  const scene = new Scene();
+  try {
+    await fn(scene);
+    await scene.settle();
+    for (const c of scene.gashos.flatMap((g) => g.connections)) c.recordTranscripts();
+    scene.recordClaude();
+    return scene.normalized();
+  } catch (e) {
+    throw withLogs(scene, e);
+  } finally {
+    await scene.dispose();
+  }
+}
+
+/**
+ * A scenario made from one test of 4rtofl/Gasho's apps/daemon/test (`source` is "<file>:<line>" at the commit in
+ * ts-daemon/COMMIT), recorded as recordings/<file>/<line>.json.
+ */
+export function scenario(source: string, title: string, fn: (s: Scene) => Promise<void>, opts: { timeout?: number } = {}): void {
+  const [file = "", line = ""] = source.split(":");
+  const out = path.join(ROOT, "recordings", file.replace(/\.test\.ts$/, ""), `${line}.json`);
+  test(`${source} ${title}`, { timeout: opts.timeout ?? 120_000 }, async () => {
+    if (MODE === "record") {
+      assert.equal(IMPL, "ts", "recordings are made with the TypeScript gasho-daemon");
+      const a = await runOnce(fn);
+      const b = await runOnce(fn);
+      const d = firstDifference(a, b);
+      if (d) assert.fail(`two runs recorded differently at ${d.at}: ${canonical(d.expected)} / ${canonical(d.actual)}`);
+      fs.mkdirSync(path.dirname(out), { recursive: true });
+      fs.writeFileSync(out, `${canonical({ source, title, parties: a })}\n`);
+      return;
+    }
+    const recorded = await runOnce(fn);
+    // The Rust gasho-daemon may differ where differences.json approved it.
+    const got = IMPL === "rust" ? approve(source, recorded) : recorded;
+    const want = (JSON.parse(fs.readFileSync(out, "utf8")) as { parties: unknown }).parties;
+    const d = firstDifference(want, got);
+    if (d) {
+      const actual = path.join(ROOT, ".out", IMPL, path.relative(path.join(ROOT, "recordings"), out));
+      fs.mkdirSync(path.dirname(actual), { recursive: true });
+      fs.writeFileSync(actual, `${canonical({ source, title, parties: recorded })}\n`);
+      const all = differences(want, got).slice(0, 20).map((x) => `  ${x.at}: expected ${clip(canonical(x.expected))}, got ${clip(canonical(x.actual))}`);
+      assert.fail(`differs from the recording (all of it: ${actual}):\n${all.join("\n")}`);
+    }
+  });
+}
