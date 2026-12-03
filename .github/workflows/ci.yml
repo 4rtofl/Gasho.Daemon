@@ -209,3 +209,48 @@ jobs:
         run: |
           launchctl print "gui/$(id -u)/local.gasho.daemon" | head -n 30 || true
           tail -n 50 ~/Library/Logs/gasho-daemon.log || true
+
+  # gasho-daemon update on macOS, as a working server runs it (scripts/check-update.sh): the release and the next
+  # version (scripts/next-release.ts: this source with z + 1) are served as gasho.4rtofl.org/daemon/ serves them, with
+  # its two redirects (scripts/serve-releases.ts). The release is installed with its install.sh, registered with a Gasho
+  # server that is not there, and launchd's gasho-daemon updates itself: a release that does not match changes nothing,
+  # the latest is confirmed after its trial, and going back downloads nothing. Linux is checked by hand in a container
+  # with systemd (a runner has no user systemd).
+  update:
+    name: update (darwin-arm64)
+    needs: package
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: next-release-darwin-arm64-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: release
+          path: dist/release
+      - name: the release and the next version
+        run: |
+          from=$(node -p 'JSON.parse(require("fs").readFileSync("dist/release/manifest.json", "utf8")).version')
+          to=$(node --input-type=module -e 'import { nextVersion } from "./scripts/next-release.ts"; console.log(nextVersion(process.argv[1]))' "$from")
+          mkdir -p dist/releases
+          cp -R dist/release "dist/releases/$from"
+          node scripts/next-release.ts "$to" --platform darwin-arm64
+          printf 'FROM=%s\nTO=%s\n' "$from" "$to" >>"$GITHUB_ENV"
+      - name: register with a Gasho server that is not there
+        run: |
+          mkdir -p ~/.config/gasho
+          printf '{"server":"http://127.0.0.1:9","machineId":"ci","token":"ci","name":"ci"}\n' > ~/.config/gasho/daemon.json
+      - run: sh scripts/check-update.sh dist/releases "$FROM" "$TO"
+      - if: always()
+        name: the launchd agent and its log
+        run: |
+          launchctl print "gui/$(id -u)/local.gasho.daemon" | head -n 30 || true
+          tail -n 80 ~/Library/Logs/gasho-daemon.log || true

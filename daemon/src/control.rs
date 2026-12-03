@@ -1,6 +1,6 @@
 // The daemon's local control socket (control.ts): a Unix socket in its state folder (0600, so only the user who runs
 // it), through which `gasho-daemon session …` and `gasho-daemon worktree …` start sessions, type into them, list and
-// remove them, and remove worktrees, without the Gasho server. One line of JSON per request, one line of JSON back,
+// remove them, remove worktrees, and `gasho-daemon update` updates it, without the Gasho server. One line of JSON per request, one line of JSON back,
 // then the connection closes. What it does is what the same commands from the Gasho server do: nothing of its own.
 // Naming a worktree is the exception: the Gasho server keeps the names, and the daemon asks it.
 // Requests and answers are handled as JSON, in the form control.ts gives them.
@@ -174,6 +174,12 @@ pub fn parse_request(v: &Value) -> Result<Value, String> {
             if flag("force") {
                 put("force", json!(true));
             }
+        }
+        "daemon.status" => put("op", json!(op)),
+        "daemon.update" => {
+            let version = s("version", false)?;
+            put("op", json!(op));
+            put("version", json!(version));
         }
         "worktree.name" => {
             let path = s("path", false)?;

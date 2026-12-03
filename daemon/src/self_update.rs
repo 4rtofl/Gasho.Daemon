@@ -6,6 +6,11 @@
 // failed update leaves the running version as it was. The sessions' terminals are processes of their own and go on
 // (each runs from the folder of the version that started it, which is kept while it runs).
 //
+// A version is installed from the releases (release.rs, GASHO_DAEMON_RELEASES): the tarball of this machine is
+// downloaded beside the versions, checked against the manifest's size and SHA-256, unpacked into a hidden folder and
+// renamed into versions/<version>. A version there already (a 1.x, or the TypeScript 0.x that install.sh switched from)
+// is switched to as it is: that is how Gasho goes back to the version before. npm is not used.
+//
 // The new version is on trial until it has been up for a while and its check passed (confirm). One that ends before
 // that is taken back at its next start, which it makes itself (start_on_trial): it switches `current` to the version
 // before and ends, for the service to start that one. `gasho-daemon run` does that before anything else (main.rs),
@@ -24,13 +29,12 @@ use gasho_protocol::{
 };
 use serde_json::{Value, json};
 
-use crate::install::{Install, Layout, TS_PACKAGE, cli_in, install_command, is_version, program_in, version_dir};
+use crate::install::{Install, Layout, cli_in, install_command, is_version, machine, program_in, version_dir};
 use crate::setup::{LAUNCHD_LABEL, SYSTEMD_UNIT, ServiceForm, service_form};
 use crate::util::{Run, now_ms};
 
 /// How gasho-daemon ends to be started again as another version (EX_TEMPFAIL: the service manager restarts it).
 pub const UPDATE_EXIT_CODE: i32 = 75;
-const INSTALL_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 const CHECK_TIMEOUT: Duration = Duration::from_secs(60);
 /// After the switch: time for the last step to reach the Gasho server before the process ends.
 const EXIT_DELAY: Duration = Duration::from_millis(500);
@@ -96,8 +100,7 @@ fn trial_json(t: &Trial) -> Value {
     json!({ "from": t.from, "to": t.to, "at": t.at, "starts": t.starts })
 }
 
-/// Runs a command for an update: its stdout, or the end of what it said (npm prints its error last, then where its log
-/// is).
+/// Runs a command for an update: its stdout, or the end of what it said.
 async fn run(cmd: &str, args: &[&str], cwd: &Path, timeout: Duration) -> Result<String, String> {
     let o = Run {
         cwd: Some(cwd),
@@ -107,10 +110,7 @@ async fn run(cmd: &str, args: &[&str], cwd: &Path, timeout: Duration) -> Result<
     };
     crate::util::run(cmd, args, &o).await.map_err(|e| {
         let text = format!("{}\n{}", e.stderr, e.stdout);
-        let lines: Vec<&str> = crate::js::trim(&text)
-            .split('\n')
-            .filter(|l| !l.contains("A complete log of this run"))
-            .collect();
+        let lines: Vec<&str> = crate::js::trim(&text).split('\n').collect();
         let said = lines[lines.len().saturating_sub(5)..].join("\n");
         if e.killed {
             "時間がかかりすぎたので止めました".to_string()
@@ -122,14 +122,9 @@ async fn run(cmd: &str, args: &[&str], cwd: &Path, timeout: Duration) -> Result<
     })
 }
 
-/// Node.js: the one npm runs this with (npm_node_execpath), else the first `node` on PATH (the service's PATH has its
-/// folder first).
+/// Node.js, for the service's PATH and to run the TypeScript gasho-daemon (a 0.x to go back to): the first `node` on
+/// PATH (the service's PATH has its folder first).
 pub fn node_of() -> String {
-    if let Ok(n) = std::env::var("npm_node_execpath")
-        && !n.is_empty()
-    {
-        return n;
-    }
     which("node").map_or_else(|| "node".into(), |p| p.to_string_lossy().into_owned())
 }
 
@@ -140,20 +135,6 @@ pub fn which(name: &str) -> Option<PathBuf> {
         .filter(|d| !d.as_os_str().is_empty())
         .map(|d| d.join(name))
         .find(|f| f.is_file() && crate::install::executable(f))
-}
-
-/// npm: GASHO_NPM_BIN, or the npm beside the Node.js, or the one on PATH.
-pub fn npm_of(node: &str) -> String {
-    if let Ok(n) = std::env::var("GASHO_NPM_BIN")
-        && !n.is_empty()
-    {
-        return n;
-    }
-    let beside = Path::new(node).parent().map(|d| d.join("npm"));
-    match beside {
-        Some(b) if b.exists() => b.to_string_lossy().into_owned(),
-        _ => "npm".into(),
-    }
 }
 
 /// `Date.now().toString(36)`.
@@ -180,52 +161,64 @@ pub fn staging_dir(layout: &Layout, version: &str) -> PathBuf {
     ))
 }
 
-/// Installs `version` of gasho-daemon in its folder of `versions`, unless it is there. It is installed in a hidden
-/// folder first and then moved into place, so that a folder of `versions` is always a whole install.
-pub async fn install_version(layout: &Layout, version: &str, npm: &str, node: &str) -> Result<PathBuf, String> {
+/// Whether `version` comes from the releases: 1.x. The TypeScript gasho-daemon (0.x) is on npm only, and is gone back
+/// to only while it is installed.
+pub fn from_releases(version: &str) -> bool {
+    version.split('.').next() == Some("1")
+}
+
+/// Runs blocking work (ureq, the file system) on a thread of its own.
+async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T, String> + Send + 'static) -> Result<T, String> {
+    tokio::task::spawn_blocking(f).await.map_err(|e| e.to_string())?
+}
+
+/// Installs `version` of gasho-daemon in its folder of `versions` from the releases at `releases`, unless it is there
+/// (then it is used as it is, the TypeScript one too). The tarball is downloaded and unpacked beside the versions in
+/// hidden places (removed whatever happens; prune removes what a killed update left), checked, and renamed into
+/// place, so that a folder of `versions` is always a whole install.
+pub async fn install_version(layout: &Layout, version: &str, node: &str, releases: &str) -> Result<PathBuf, String> {
     let dir = version_dir(layout, version);
     if program_in(&dir, node).is_some() {
         return Ok(dir);
     }
-    std::fs::create_dir_all(&layout.versions).map_err(|e| format!("{}: {e}", layout.versions.display()))?;
-    let tmp = staging_dir(layout, version);
-    let result = async {
-        std::fs::create_dir(&tmp).map_err(|e| format!("{}: {e}", tmp.display()))?;
-        let pkg = json!({ "private": true, "description": format!("gasho-daemon {version}") });
-        std::fs::write(
-            tmp.join("package.json"),
-            format!("{}\n", crate::js::stringify_pretty(&pkg)),
-        )
-        .map_err(|e| e.to_string())?;
-        // --prefer-online: a version published since npm last read the package's list of versions is found.
-        let spec = format!("{TS_PACKAGE}@{version}");
-        run(
-            npm,
-            &[
-                "install",
-                "--prefer-online",
-                "--no-audit",
-                "--no-fund",
-                "--omit=dev",
-                &spec,
-            ],
-            &tmp,
-            INSTALL_TIMEOUT,
-        )
-        .await
-        .map_err(|e| format!("npm で {spec} を入れられませんでした：{e}"))?;
-        if program_in(&tmp, node).is_none() {
-            return Err(format!(
-                "npm で入れた {spec} に、lib/cli.js も、実行できる gasho-daemon もありません。"
-            ));
-        }
-        // A folder left without a whole install (by hand) is replaced.
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::rename(&tmp, &dir).map_err(|e| format!("{}: {e}", dir.display()))
+    if !from_releases(version) {
+        return Err(if version.starts_with("0.") {
+            format!(
+                "gasho-daemon {version} は TS 版（npm の 0.x）で、この working server に入っていないので、Gasho からは入れられません。TS 版へは、入っている版（前の版）にだけ戻せます。"
+            )
+        } else {
+            format!("gasho-daemon {version} は 1.x ではないので、この版からは更新できません。")
+        });
     }
+    let (base, v) = (releases.to_string(), version.to_string());
+    let manifest = blocking(move || crate::release::manifest(&base, &v)).await?;
+    let machine = machine();
+    let Some(asset) = manifest.platforms.get(&machine).cloned() else {
+        return Err(format!(
+            "gasho-daemon {version} には、このマシン（{machine}）のものがありません。"
+        ));
+    };
+    std::fs::create_dir_all(&layout.versions).map_err(|e| format!("{}: {e}", layout.versions.display()))?;
+    let staged = staging_dir(layout, version);
+    let mut tarball = staged.clone().into_os_string();
+    tarball.push(".tar.gz");
+    let tarball = PathBuf::from(tarball);
+    let url = crate::release::asset_url(releases, version, &asset);
+    let (l, v, s, t) = (layout.clone(), version.to_string(), staged.clone(), tarball.clone());
+    let result = blocking(move || {
+        crate::release::download(&url, &asset, &t)?;
+        std::fs::create_dir(&s).map_err(|e| format!("{}: {e}", s.display()))?;
+        crate::release::unpack(&t, &s)?;
+        crate::installer::finish_version(&l, &v, &s).map_err(|_| {
+            format!(
+                "gasho-daemon {v} の tarball に、gasho-daemon・gasho-terminal-host・claude-plugin/ がそろっていません。"
+            )
+        })
+    })
     .await;
-    let _ = std::fs::remove_dir_all(&tmp);
-    result.map(|()| dir)
+    let _ = std::fs::remove_file(&tarball);
+    let _ = std::fs::remove_dir_all(&staged);
+    result
 }
 
 /// Runs the installed version once as the service would (program_in), with `version`, which loads all of it, and
@@ -546,8 +539,9 @@ pub struct UpdaterOptions {
     pub setup: UpdateSetup,
     /// The running version (DAEMON_VERSION).
     pub version: String,
-    pub npm: String,
     pub node: String,
+    /// Where the versions are downloaded from (releases_base).
+    pub releases: String,
     /// How many inputs are still to be typed into sessions.
     pub waiting: Callback<usize>,
     /// The update's state changed (sent to the Gasho server with the capabilities).
@@ -647,7 +641,7 @@ impl Updater {
         })
     }
 
-    fn layout(&self) -> &Layout {
+    pub fn layout(&self) -> &Layout {
         &self.o.setup.layout
     }
 
@@ -788,8 +782,8 @@ impl Updater {
     }
 
     async fn try_update(&self, version: &str) -> Result<(), String> {
-        let (layout, npm, node) = (self.layout(), &self.o.npm, &self.o.node);
-        let dir = install_version(layout, version, npm, node).await?;
+        let (layout, node) = (self.layout(), &self.o.node);
+        let dir = install_version(layout, version, node, &self.o.releases).await?;
         // A service's file of the form before runs lib/cli.js alone: the version would neither start nor go back.
         if !cli_in(&dir).exists() {
             self.check_service_starts_binary(version)?;

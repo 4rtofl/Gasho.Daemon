@@ -58,7 +58,27 @@ TS 版（`service install` で常駐させた 0.x）のマシンで、install.sh
 - 切り替えの前に TS 版が起動したセッションのスキルは、`current/node_modules/@4rtofl/gasho-daemon/bin/gasho-daemon` を呼びます。Rust 版の `versions/<版>/` には、そこに `gasho-daemon` へのリンクを置いてあります
 - 前の 1.x が入っているマシンで、新しい版の install.sh を流したときも、同じ形で引き継ぎます。同じ版が入っているときは、常駐の設定とリンクだけを直します
 
-TS 版は `versions/` に残ります。確定したあとも、Gasho の画面の「前の版に戻す」で TS 版に戻せます（#26）。
+TS 版は `versions/` に残ります。確定したあとも、Gasho の画面の「前の版に戻す」で TS 版に戻せます（#26）。戻った TS 版は、確定したあと `versions/` の 1.x を片付けます（TS 版は平らな 1.x を版として数えない）。もう一度 Rust 版にするときは、install.sh を流します。
+
+## 更新
+
+1.x になったあとは、gasho-daemon が自分で `https://gasho.4rtofl.org/daemon/` から新しい版を取って入れ替えます（#26）。npm と Node.js は使いません。自動では更新しません。始めるのは、Gasho の「端末」の画面の「更新」か、working server での次のコマンドだけです。
+
+```sh
+gasho-daemon update           # 最新のリリース（<取り先>/latest.json）に
+gasho-daemon update 1.2.3     # 版を決めて（前の版に戻すときも）
+```
+
+- 常駐している gasho-daemon に control socket で頼み、進み具合を出しながら、新しい版が起動して確定するまで待ちます（試しの期間＋2 分まで）。確定したら 0、失敗したか、新しい版が起動に失敗して前の版に戻ったら 1（理由とログの見方を出す）、待つあいだに済まなければ 2 で終わります。すでにその版なら何もせず 0 です
+- 版を省いたとき、最新のリリースがまだ無い（pre-release しか無い）と、版を指定するように言って 1 で終わります
+- gasho-daemon が常駐していない（install.sh で入れていない、手で `run` している）ときは、理由と install.sh のコマンドを出して 1 で終わります
+
+更新は、画面からでもコマンドからでも同じです。
+
+1. `versions/<版>` にすでにあれば、取らずにそれを使う（前の 1.x、install.sh で切り替える前の TS 版の 0.x）。無ければ、1.x だけを取る。0.x（npm にしか無い）と 1.x でない版は、理由を付けて断る
+2. `<取り先>/<版>/manifest.json` を読み、このマシンの tarball を `versions/.<版>-<pid>-<時刻>.tar.gz` に取る（リダイレクトをたどる）。大きさと SHA-256 が `manifest.json` と合わなければ、途中で切れたら、ファイルが無ければ、何も変えずに失敗する（取ったものは消す）
+3. `versions/.<版>-…/` に展開して、`gasho-daemon`・`gasho-terminal-host`・`claude-plugin/` がそろっていれば `versions/<版>` に rename し、その版のバイナリで `version` を流して確かめる
+4. 送るのを待っている入力が無くなるまで待ち（5 分まで）、`trial.json`・`update.json` を書いて `current` を切り替え、常駐の仕組みに新しい版を起動させる。試しの期間（60 秒）のうちに止まった版は、次の起動で前の版に戻り、画面に理由が出る
 
 ## 手で TS 版に戻すとき
 
@@ -88,8 +108,19 @@ sha256sum gasho-daemon-linux-x64.tar.gz                                     # Ma
 
 ## 試しの環境から入れる
 
-`GASHO_DAEMON_RELEASES` で、tarball の取り先を変えられます。`<取り先>/<版>/gasho-daemon-<platform>.tar.gz` を取ります。手元のフォルダーなら `file://` で指せます。
+`GASHO_DAEMON_RELEASES` で、tarball の取り先を変えられます。`<取り先>/<版>/gasho-daemon-<platform>.tar.gz` を取ります。install.sh は、手元のフォルダーを `file://` で指せます。
 
 ```sh
 GASHO_DAEMON_RELEASES=file:///srv/releases sh install.sh
 ```
+
+gasho-daemon の更新は HTTP(S) だけを読みます。常駐している gasho-daemon は、登録の横の `daemon.env`（`~/.config/gasho/daemon.env`）に書いた `GASHO_DAEMON_RELEASES` を使います。試しの Gasho では、`scripts/serve-releases.ts` が、フォルダーのリリースを `gasho.4rtofl.org/daemon/` と同じ形（tarball は 2 回のリダイレクトのあと）で返します。
+
+```sh
+node scripts/next-release.ts 1.0.2                          # この source を版だけ変えてビルドし、dist/releases/1.0.2 に置く
+cp -R dist/release dist/releases/1.0.1                      # pack.ts が作ったリリース
+node scripts/serve-releases.ts dist/releases --port 17760   # http://127.0.0.1:17760/daemon（--latest 1.0.2 で latest.json も）
+echo GASHO_DAEMON_RELEASES=http://127.0.0.1:17760/daemon >> ~/.config/gasho/daemon.env
+```
+
+`scripts/check-update.sh` は、これを使って、install.sh で入れた版から `gasho-daemon update` で次の版に更新して戻すまでを確かめます（CI の `update (darwin-arm64)`）。

@@ -1,6 +1,6 @@
-// Updating gasho-daemon from Gasho (self-update.test.ts): the versions are installed with a fake npm (a shell script
-// that "installs" a binary for this machine, or a lib/cli.js, that prints its version), in a layout in a temporary
-// folder; nothing is downloaded and no process ends.
+// Updating gasho-daemon from Gasho (self-update.test.ts): the versions are downloaded from a stand-in for the releases
+// on 127.0.0.1 (release/fake.rs: releases whose gasho-daemon is a shell script that prints its version), into a layout
+// in a temporary folder; no process ends.
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex};
 
 use super::*;
 use crate::install::{binary_in, layout_in};
+use crate::release::fake::{Answer, Contents, Server, release};
 
 struct Env {
     dir: tempfile::TempDir,
@@ -30,46 +31,13 @@ fn write_exec(file: &Path, text: &str) {
     std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o755)).unwrap();
 }
 
-/// What the fake npm does.
-#[derive(Default)]
-struct Fake<'a> {
-    /// npm fails as for a version that is not published.
-    fail: bool,
-    /// The installed gasho-daemon says this version instead.
-    prints: Option<&'a str>,
-    /// The binary goes at this path of the folder instead of gasho-daemon at its top.
-    binary_at: Option<&'a str>,
-    /// Only a lib/cli.js (the TypeScript gasho-daemon), which prints its version on Node.js.
-    cli_only: bool,
-}
-
-/// A stand-in for npm: `install … <name>@<version>` makes a release in the folder it runs in (gasho-daemon at its top),
-/// or the TypeScript one's package in its node_modules. (The update from GitHub Releases replaces npm in #26.)
-fn fake_npm(dir: &Path, f: Fake) -> String {
-    let npm = dir.join(format!("npm-{}", rand_name()));
-    let binary = f.binary_at.unwrap_or("gasho-daemon");
-    let prints = f.prints.map_or_else(|| "$version".to_string(), str::to_string);
-    let body = if f.fail {
-        "echo 'npm error code E404' >&2\necho 'npm error 404 Not Found - GET https://npm.pkg.github.com/@4rtofl%2fgasho-daemon' >&2\necho 'npm error A complete log of this run can be found in: /x.log' >&2\nexit 1\n".to_string()
-    } else if f.cli_only {
-        format!(
-            "mkdir -p \"node_modules/$name/lib\"\nprintf 'console.log(\"%s\");\\n' \"{prints}\" > \"node_modules/$name/lib/cli.js\"\n"
-        )
-    } else {
-        format!(
-            "b=\"{binary}\"\nmkdir -p \"$(dirname \"$b\")\"\nprintf '#!/bin/sh\\necho %s\\n' \"{prints}\" > \"$b\"\nchmod 755 \"$b\"\n"
-        )
-    };
-    write_exec(
-        &npm,
-        &format!("#!/bin/sh\nfor a; do spec=$a; done\nname=${{spec%@*}}\nversion=${{spec##*@}}\n{body}"),
-    );
-    npm.to_string_lossy().into_owned()
-}
-
-fn rand_name() -> String {
-    static N: AtomicUsize = AtomicUsize::new(0);
-    N.fetch_add(1, Ordering::SeqCst).to_string()
+/// A stand-in for the releases, with these.
+fn serving(releases: Vec<(&str, Contents)>) -> Server {
+    let s = Server::start();
+    for (v, c) in releases {
+        s.release(&release(v, c));
+    }
+    s
 }
 
 /// A version installed as an update would have installed it: the binary for this machine, which prints its version.
@@ -84,7 +52,7 @@ struct Opts<'a> {
     version: &'a str,
     install: Option<Install>,
     service: bool,
-    npm: String,
+    releases: String,
     waiting: Box<dyn Fn() -> usize + Send + Sync>,
     wait: Duration,
     now: Option<i64>,
@@ -97,7 +65,7 @@ impl Default for Opts<'_> {
             version: "0.14.0",
             install: None,
             service: true,
-            npm: "npm-not-used".into(),
+            releases: "http://127.0.0.1:9/not-used".into(),
             waiting: Box::new(|| 0),
             wait: Duration::from_secs(5),
             now: None,
@@ -131,8 +99,8 @@ fn updater(layout: &Layout, o: Opts) -> Run {
                 .or_else(|| Some(layout.root.parent().unwrap().join("gasho-daemon.service"))),
         },
         version: o.version.into(),
-        npm: o.npm,
         node: "node".into(),
+        releases: o.releases,
         waiting: o.waiting,
         changed: Box::new(move || {
             if let Some(u) = m.get().and_then(std::sync::Weak::upgrade) {
@@ -237,74 +205,78 @@ fn only_a_gasho_daemon_installed_by_install_sh_and_run_as_its_service_can_be_upd
 }
 
 #[tokio::test]
-async fn an_update_installs_the_version_beside_the_running_one_checks_it_switches_current_and_ends_for_the_service_to_start_it()
+async fn an_update_downloads_the_version_beside_the_running_one_checks_it_switches_current_and_ends_for_the_service_to_start_it()
  {
     let e = setup();
-    installed(&e.layout, "0.14.0");
-    switch_to(&e.layout, "0.14.0").unwrap();
-    let npm = fake_npm(e.dir.path(), Fake::default());
+    installed(&e.layout, "1.14.0");
+    switch_to(&e.layout, "1.14.0").unwrap();
+    let server = serving(vec![("1.15.0", Contents::default())]);
     let r = updater(
         &e.layout,
         Opts {
-            npm: npm.clone(),
+            version: "1.14.0",
+            releases: server.base.clone(),
             ..Opts::default()
         },
     );
     r.updater.load();
-    assert!(r.updater.start("0.15.0").ok);
+    assert!(r.updater.start("1.15.0").ok);
     assert_eq!(
-        r.updater.start("0.15.1").error.as_deref(),
-        Some("0.15.0 に更新している途中です。")
+        r.updater.start("1.15.1").error.as_deref(),
+        Some("1.15.0 に更新している途中です。")
     );
     assert_eq!(settled(&r).await, "exited");
     use DaemonUpdateStep::*;
     assert_eq!(steps(&r), vec![Some(Install), Some(Check), Some(Restart)]);
-    assert_eq!(current_version(&e.layout).as_deref(), Some("0.15.0"));
+    // The manifest, then the tarball through the redirects.
+    let asked = server.asked();
+    assert_eq!(asked[0], "/daemon/1.15.0/manifest.json");
+    assert_eq!(asked.len(), 4, "{asked:?}");
+    assert_eq!(current_version(&e.layout).as_deref(), Some("1.15.0"));
     assert_eq!(
         std::fs::read_link(&e.layout.current).unwrap(),
-        Path::new("versions/0.15.0")
+        Path::new("versions/1.15.0")
     );
-    assert_eq!(installed_versions(&e.layout, "node"), vec!["0.14.0", "0.15.0"]);
-    // Nothing half-done is left in versions.
-    assert_eq!(listing(&e.layout.versions), vec!["0.14.0", "0.15.0"]);
+    assert_eq!(installed_versions(&e.layout, "node"), vec!["1.14.0", "1.15.0"]);
+    // Flat, as install.sh puts a release, with the link for the TypeScript skills; nothing half-done is left.
+    let dir = version_dir(&e.layout, "1.15.0");
+    assert!(crate::installer::whole_release(&dir));
+    assert!(dir.join(crate::installer::TS_SKILLS_LINK).is_symlink());
+    assert_eq!(listing(&e.layout.versions), vec!["1.14.0", "1.15.0"]);
     // The new version is on trial: its starts are counted. The files are the TypeScript one's.
     let trial = read_trial(&e.layout.trial_file).unwrap();
     assert_eq!(
         (trial.from.as_str(), trial.to.as_str(), trial.starts),
-        ("0.14.0", "0.15.0", 0)
+        ("1.14.0", "1.15.0", 0)
     );
     let text = std::fs::read_to_string(&e.layout.trial_file).unwrap();
-    assert!(text.starts_with("{\n  \"from\": \"0.14.0\",\n  \"to\": \"0.15.0\",\n  \"at\": "));
+    assert!(text.starts_with("{\n  \"from\": \"1.14.0\",\n  \"to\": \"1.15.0\",\n  \"at\": "));
     assert!(text.ends_with(",\n  \"starts\": 0\n}\n"));
     let update = std::fs::read_to_string(&e.layout.update_file).unwrap();
-    assert!(update.starts_with("{\n  \"from\": \"0.14.0\",\n  \"to\": \"0.15.0\",\n  \"at\": "));
+    assert!(update.starts_with("{\n  \"from\": \"1.14.0\",\n  \"to\": \"1.15.0\",\n  \"at\": "));
 
-    // The new version knows the one it replaced, to go back to; going back installs nothing, also while on trial.
+    // The new version knows the one it replaced, to go back to; going back downloads nothing, also while on trial.
+    let nothing = Server::start();
     let next = updater(
         &e.layout,
         Opts {
-            version: "0.15.0",
-            npm: fake_npm(
-                e.dir.path(),
-                Fake {
-                    fail: true,
-                    ..Fake::default()
-                },
-            ),
+            version: "1.15.0",
+            releases: nothing.base.clone(),
             ..Opts::default()
         },
     );
     next.updater.load();
     let info = next.updater.info();
     assert_eq!(info.progress.map(|p| p.step), Some(Trial));
-    assert_eq!(info.previous.as_deref(), Some("0.14.0"));
-    assert_eq!(info.installed, Some(vec!["0.14.0".to_string()]));
-    assert!(next.updater.start("0.14.0").ok);
+    assert_eq!(info.previous.as_deref(), Some("1.14.0"));
+    assert_eq!(info.installed, Some(vec!["1.14.0".to_string()]));
+    assert!(next.updater.start("1.14.0").ok);
     assert_eq!(settled(&next).await, "exited");
-    assert_eq!(current_version(&e.layout).as_deref(), Some("0.14.0"));
+    assert_eq!(nothing.asked(), Vec::<String>::new());
+    assert_eq!(current_version(&e.layout).as_deref(), Some("1.14.0"));
     // The version on trial was replaced as if it had been confirmed: going back is on trial in turn.
     let back = read_trial(&e.layout.trial_file).unwrap();
-    assert_eq!((back.from.as_str(), back.to.as_str()), ("0.15.0", "0.14.0"));
+    assert_eq!((back.from.as_str(), back.to.as_str()), ("1.15.0", "1.14.0"));
 }
 
 #[tokio::test]
@@ -504,80 +476,138 @@ fn a_trial_the_typescript_gasho_daemon_wrote_is_read_and_a_failure_is_recorded_o
 }
 
 #[tokio::test]
-async fn a_failed_install_or_a_version_that_does_not_start_changes_nothing_and_says_why() {
+async fn a_failed_download_or_a_version_that_does_not_start_changes_nothing_and_says_why() {
     let e = setup();
     let l = &e.layout;
-    installed(l, "0.14.0");
-    switch_to(l, "0.14.0").unwrap();
+    installed(l, "1.14.0");
+    switch_to(l, "1.14.0").unwrap();
+    let server = serving(vec![
+        ("1.15.0", Contents::default()),
+        (
+            "1.15.1",
+            Contents {
+                prints: Some("1.13.9"),
+                ..Contents::default()
+            },
+        ),
+        (
+            "1.15.2",
+            Contents {
+                no_terminal_host: true,
+                ..Contents::default()
+            },
+        ),
+    ]);
+    let fails = |version: &'static str| {
+        let r = updater(
+            l,
+            Opts {
+                version: "1.14.0",
+                releases: server.base.clone(),
+                ..Opts::default()
+            },
+        );
+        async move {
+            assert!(r.updater.start(version).ok);
+            assert_eq!(settled(&r).await, "failed", "{version}");
+            let info = last(&r);
+            assert_eq!(info.progress, None);
+            let failed = info.failed.unwrap();
+            assert_eq!(failed.version, version);
+            // Nothing changed, and nothing is left beside the versions.
+            assert_eq!(current_version(l).as_deref(), Some("1.14.0"));
+            assert!(!l.trial_file.exists());
+            assert!(
+                listing(&l.versions).iter().all(|n| !n.starts_with('.')),
+                "{:?}",
+                listing(&l.versions)
+            );
+            failed.error
+        }
+    };
 
-    let not_found = updater(
-        l,
-        Opts {
-            npm: fake_npm(
-                e.dir.path(),
-                Fake {
-                    fail: true,
-                    ..Fake::default()
-                },
-            ),
-            ..Opts::default()
-        },
-    );
-    not_found.updater.start("0.15.0");
-    assert_eq!(settled(&not_found).await, "failed");
-    let failed = last(&not_found).failed.unwrap();
-    assert_eq!(failed.version, "0.15.0");
-    assert!(
-        failed
-            .error
-            .contains("npm で @4rtofl/gasho-daemon@0.15.0 を入れられませんでした"),
-        "{}",
-        failed.error
-    );
-    assert!(failed.error.contains("404 Not Found"));
-    assert!(!failed.error.contains("A complete log of this run"));
-    assert_eq!(last(&not_found).progress, None);
-    assert_eq!(current_version(l).as_deref(), Some("0.14.0"));
-    assert_eq!(listing(&l.versions), vec!["0.14.0"]);
-
-    let wrong = updater(
-        l,
-        Opts {
-            npm: fake_npm(
-                e.dir.path(),
-                Fake {
-                    prints: Some("0.13.9"),
-                    ..Fake::default()
-                },
-            ),
-            ..Opts::default()
-        },
-    );
-    wrong.updater.start("0.15.0");
-    assert_eq!(settled(&wrong).await, "failed");
+    let e1 = fails("1.16.0").await;
     assert_eq!(
-        last(&wrong).failed.unwrap().error,
-        "入れた gasho-daemon が 0.15.0 ではなく 0.13.9 でした。"
+        e1,
+        format!(
+            "gasho-daemon 1.16.0 のリリースがありません（{}/1.16.0/manifest.json が 404）。",
+            server.base
+        )
     );
-    assert_eq!(current_version(l).as_deref(), Some("0.14.0"));
-    let again = updater(l, Opts::default());
+    // The tarball: cut off, another one, missing.
+    let tarball = release("1.15.0", Contents::default()).tarball;
+    let half = tarball.len() / 2;
+    server.tarball("1.15.0", Answer::Cut(tarball.clone(), half));
+    let cut = fails("1.15.0").await;
+    assert!(cut.contains(&format!("途中で切れました（{half} バイト）")), "{cut}");
+    let mut other = tarball.clone();
+    other[30] ^= 1;
+    server.tarball("1.15.0", Answer::Body(other));
+    assert!(
+        fails("1.15.0")
+            .await
+            .contains("の SHA-256 が manifest.json と合いません")
+    );
+    server.tarball("1.15.0", Answer::Status(404));
+    assert!(fails("1.15.0").await.contains("がありません（404）。"));
+    assert_eq!(listing(&l.versions), vec!["1.14.0"]);
+    // No tarball for this machine.
+    let m = r#"{"version":"1.17.0","platforms":{"plan9-mips":{"file":"gasho-daemon-plan9-mips.tar.gz","sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","size":1}}}"#;
+    server.answer("/1.17.0/manifest.json", Answer::Body(m.as_bytes().to_vec()));
+    assert_eq!(
+        fails("1.17.0").await,
+        format!(
+            "gasho-daemon 1.17.0 には、このマシン（{}）のものがありません。",
+            crate::install::machine()
+        )
+    );
+    // Not a whole release.
+    assert!(
+        fails("1.15.2")
+            .await
+            .contains("gasho-terminal-host・claude-plugin/ がそろっていません")
+    );
+    // Not 1.x: the TypeScript one is on npm only, and another major version is not this one's to install.
+    assert!(
+        fails("0.41.0")
+            .await
+            .contains("は TS 版（npm の 0.x）で、この working server に入っていないので")
+    );
+    assert_eq!(
+        fails("2.0.0").await,
+        "gasho-daemon 2.0.0 は 1.x ではないので、この版からは更新できません。"
+    );
+
+    // Installed, but says another version: not switched to; it stays for the next try.
+    assert_eq!(
+        fails("1.15.1").await,
+        "入れた gasho-daemon が 1.15.1 ではなく 1.13.9 でした。"
+    );
+    let again = updater(
+        l,
+        Opts {
+            version: "1.14.0",
+            ..Opts::default()
+        },
+    );
     again.updater.load();
-    assert_eq!(again.updater.info().installed, Some(vec!["0.15.0".to_string()]));
+    assert_eq!(again.updater.info().installed, Some(vec!["1.15.1".to_string()]));
 }
 
 #[tokio::test]
 async fn an_update_waits_for_the_inputs_still_to_be_typed_and_gives_up_when_they_stay() {
     let e = setup();
     let l = &e.layout;
-    installed(l, "0.14.0");
-    switch_to(l, "0.14.0").unwrap();
-    let npm = fake_npm(e.dir.path(), Fake::default());
+    installed(l, "1.14.0");
+    switch_to(l, "1.14.0").unwrap();
+    let server = serving(vec![("1.15.0", Contents::default()), ("1.15.1", Contents::default())]);
 
     let left = Arc::new(AtomicUsize::new(3));
     let waits = updater(
         l,
         Opts {
-            npm: npm.clone(),
+            version: "1.14.0",
+            releases: server.base.clone(),
             waiting: Box::new(move || {
                 let n = left.load(Ordering::SeqCst);
                 if n > 0 {
@@ -588,7 +618,7 @@ async fn an_update_waits_for_the_inputs_still_to_be_typed_and_gives_up_when_they
             ..Opts::default()
         },
     );
-    waits.updater.start("0.15.0");
+    waits.updater.start("1.15.0");
     assert_eq!(settled(&waits).await, "exited");
     use DaemonUpdateStep::*;
     assert_eq!(
@@ -596,17 +626,18 @@ async fn an_update_waits_for_the_inputs_still_to_be_typed_and_gives_up_when_they
         vec![Some(Install), Some(Check), Some(Wait), Some(Restart)]
     );
 
-    switch_to(l, "0.14.0").unwrap();
+    switch_to(l, "1.14.0").unwrap();
     let stuck = updater(
         l,
         Opts {
-            npm,
+            version: "1.14.0",
+            releases: server.base.clone(),
             waiting: Box::new(|| 2),
             wait: Duration::from_millis(50),
             ..Opts::default()
         },
     );
-    stuck.updater.start("0.15.1");
+    stuck.updater.start("1.15.1");
     assert_eq!(settled(&stuck).await, "failed");
     assert!(
         last(&stuck)
@@ -615,9 +646,9 @@ async fn an_update_waits_for_the_inputs_still_to_be_typed_and_gives_up_when_they
             .error
             .contains("送るのを待っている入力が 2 件残っているので、更新をやめました")
     );
-    assert_eq!(current_version(l).as_deref(), Some("0.14.0"));
+    assert_eq!(current_version(l).as_deref(), Some("1.14.0"));
     assert!(
-        binary_in(&version_dir(l, "0.15.1")).exists(),
+        binary_in(&version_dir(l, "1.15.1")).exists(),
         "the installed version stays, for the next try"
     );
 }
@@ -641,76 +672,54 @@ fn service_texts(layout: &Layout, home: &str) -> (String, String) {
 }
 
 #[tokio::test]
-async fn a_version_without_lib_cli_js_is_installed_when_it_has_the_binary_for_this_machine_once_the_services_file_starts_it()
- {
+async fn a_release_is_installed_from_the_typescript_one_only_once_the_services_file_starts_it() {
     let e = setup();
     let l = &e.layout;
-    installed(l, "0.40.0");
-    switch_to(l, "0.40.0").unwrap();
+    installed(l, "0.41.0");
+    switch_to(l, "0.41.0").unwrap();
     let file = e.dir.path().join("gasho-daemon.service");
     let (now, before) = service_texts(l, &e.dir.path().to_string_lossy());
-    let npm = fake_npm(e.dir.path(), Fake::default());
-    let opts = |npm: String| Opts {
-        version: "0.40.0",
-        npm,
+    let server = serving(vec![("1.0.0", Contents::default())]);
+    let opts = || Opts {
+        version: "0.41.0",
+        releases: server.base.clone(),
         service_file: Some(file.clone()),
         ..Opts::default()
     };
 
-    // The service's file of the form before would start lib/cli.js, which is not there: refused before the switch.
+    // The service's file of the form before would start lib/cli.js, which a release has not: refused before the
+    // switch (install.sh sets it up).
     std::fs::write(&file, &before).unwrap();
-    let refused = updater(l, opts(npm.clone()));
-    refused.updater.start("0.41.0");
+    let refused = updater(l, opts());
+    refused.updater.start("1.0.0");
     assert_eq!(settled(&refused).await, "failed");
     let error = last(&refused).failed.unwrap().error;
-    assert!(error.contains("0.41.0 には lib/cli.js が無いので"), "{error}");
+    assert!(error.contains("1.0.0 には lib/cli.js が無いので"), "{error}");
     assert!(error.contains(&crate::install::install_command()));
-    assert_eq!(current_version(l).as_deref(), Some("0.40.0"));
+    assert_eq!(current_version(l).as_deref(), Some("0.41.0"));
 
     std::fs::write(&file, &now).unwrap();
-    // Neither lib/cli.js nor a binary for this machine: not installed.
-    let other = updater(
-        l,
-        opts(fake_npm(
-            e.dir.path(),
-            Fake {
-                binary_at: Some("native/plan9-mips/gasho-daemon"),
-                ..Fake::default()
-            },
-        )),
-    );
-    other.updater.start("0.43.0");
-    assert_eq!(settled(&other).await, "failed");
-    let error = last(&other).failed.unwrap().error;
-    assert!(
-        error.contains("lib/cli.js も、実行できる gasho-daemon もありません"),
-        "{error}"
-    );
-
-    let r = updater(l, opts(npm));
-    r.updater.start("0.41.0");
+    let r = updater(l, opts());
+    r.updater.start("1.0.0");
     assert_eq!(settled(&r).await, "exited");
-    assert_eq!(current_version(l).as_deref(), Some("0.41.0"));
-    assert_eq!(installed_versions(l, "node"), vec!["0.40.0", "0.41.0"]);
+    assert_eq!(current_version(l).as_deref(), Some("1.0.0"));
+    assert_eq!(installed_versions(l, "node"), vec!["0.41.0", "1.0.0"]);
 }
 
 #[tokio::test]
-async fn a_typescript_version_with_lib_cli_js_only_is_installed_and_checked_on_node() {
-    // Going back to the TypeScript gasho-daemon from Gasho: its lib/cli.js runs on Node.js (skipped without node).
-    if which("node").is_none() {
-        return;
-    }
+async fn going_back_to_the_typescript_version_install_sh_switched_from_runs_its_lib_cli_js_on_node() {
+    // Gasho's "前の版に戻す" after install.sh: the TypeScript one stays in versions/ and its lib/cli.js runs on
+    // Node.js; nothing is downloaded (skipped without node).
+    let Some(node) = which("node") else { return };
     let e = setup();
     let l = &e.layout;
-    installed(l, "0.42.0");
-    switch_to(l, "0.42.0").unwrap();
-    let npm = fake_npm(
-        e.dir.path(),
-        Fake {
-            cli_only: true,
-            ..Fake::default()
-        },
-    );
+    installed(l, "1.0.0");
+    let cli = cli_in(&version_dir(l, "0.41.0"));
+    std::fs::create_dir_all(cli.parent().unwrap()).unwrap();
+    std::fs::write(&cli, "console.log(\"0.41.0\");\n").unwrap();
+    switch_to(l, "1.0.0").unwrap();
+    std::fs::write(&l.update_file, r#"{"from":"0.41.0","to":"1.0.0","at":1}"#).unwrap();
+    let nothing = Server::start();
     let states = Arc::new(Mutex::new(Vec::new()));
     let s = states.clone();
     let exited = Arc::new(Mutex::new(None));
@@ -718,15 +727,15 @@ async fn a_typescript_version_with_lib_cli_js_only_is_installed_and_checked_on_n
     let u = Updater::new(UpdaterOptions {
         setup: UpdateSetup {
             install: Install::Managed {
-                version: "0.42.0".into(),
+                version: "1.0.0".into(),
             },
             layout: l.clone(),
             service: true,
             service_file: None,
         },
-        version: "0.42.0".into(),
-        npm,
-        node: which("node").unwrap().to_string_lossy().into_owned(),
+        version: "1.0.0".into(),
+        node: node.to_string_lossy().into_owned(),
+        releases: nothing.base.clone(),
         waiting: Box::new(|| 0),
         changed: Box::new(move || s.lock().unwrap().push(())),
         exit: Box::new(move |c| *x.lock().unwrap() = Some(c)),
@@ -735,6 +744,8 @@ async fn a_typescript_version_with_lib_cli_js_only_is_installed_and_checked_on_n
         poll: Duration::from_millis(10),
         now: Box::new(now_ms),
     });
+    u.load();
+    assert_eq!(u.info().previous.as_deref(), Some("0.41.0"));
     assert!(u.start("0.41.0").ok);
     for _ in 0..1000 {
         if exited.lock().unwrap().is_some() || u.info().failed.is_some() {
@@ -745,7 +756,9 @@ async fn a_typescript_version_with_lib_cli_js_only_is_installed_and_checked_on_n
     assert_eq!(u.info().failed, None);
     assert_eq!(*exited.lock().unwrap(), Some(UPDATE_EXIT_CODE));
     assert_eq!(current_version(l).as_deref(), Some("0.41.0"));
-    assert!(cli_in(&version_dir(l, "0.41.0")).exists());
+    assert_eq!(nothing.asked(), Vec::<String>::new());
+    let trial = read_trial(&l.trial_file).unwrap();
+    assert_eq!((trial.from.as_str(), trial.to.as_str()), ("1.0.0", "0.41.0"));
 }
 
 #[test]
