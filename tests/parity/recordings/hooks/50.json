@@ -1,0 +1,261 @@
+{
+  "parties": {
+    "cli": [
+      {
+        "args": [
+          "hooks",
+          "print"
+        ],
+        "code": 0,
+        "stderr": "",
+        "stdout": {
+          "json": {
+            "hooks": {
+              "Notification": [
+                {
+                  "hooks": [
+                    {
+                      "timeout": 5,
+                      "type": "http",
+                      "url": "http://127.0.0.1:<hook-port-1>/hooks"
+                    }
+                  ]
+                }
+              ],
+              "PermissionRequest": [
+                {
+                  "hooks": [
+                    {
+                      "timeout": 3600,
+                      "type": "http",
+                      "url": "http://127.0.0.1:<hook-port-1>/hooks"
+                    }
+                  ]
+                }
+              ],
+              "PostToolUse": [
+                {
+                  "hooks": [
+                    {
+                      "timeout": 5,
+                      "type": "http",
+                      "url": "http://127.0.0.1:<hook-port-1>/hooks"
+                    }
+                  ]
+                }
+              ],
+              "PostToolUseFailure": [
+                {
+                  "hooks": [
+                    {
+                      "timeout": 5,
+                      "type": "http",
+                      "url": "http://127.0.0.1:<hook-port-1>/hooks"
+                    }
+                  ]
+                }
+              ],
+              "PreToolUse": [
+                {
+                  "hooks": [
+                    {
+                      "timeout": 5,
+                      "type": "http",
+                      "url": "http://127.0.0.1:<hook-port-1>/hooks"
+                    }
+                  ]
+                }
+              ],
+              "SessionEnd": [
+                {
+                  "hooks": [
+                    {
+                      "timeout": 5,
+                      "type": "http",
+                      "url": "http://127.0.0.1:<hook-port-1>/hooks"
+                    }
+                  ]
+                }
+              ],
+              "Stop": [
+                {
+                  "hooks": [
+                    {
+                      "timeout": 5,
+                      "type": "http",
+                      "url": "http://127.0.0.1:<hook-port-1>/hooks"
+                    }
+                  ]
+                }
+              ],
+              "StopFailure": [
+                {
+                  "hooks": [
+                    {
+                      "timeout": 5,
+                      "type": "http",
+                      "url": "http://127.0.0.1:<hook-port-1>/hooks"
+                    }
+                  ]
+                }
+              ],
+              "UserPromptSubmit": [
+                {
+                  "hooks": [
+                    {
+                      "timeout": 5,
+                      "type": "http",
+                      "url": "http://127.0.0.1:<hook-port-1>/hooks"
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        }
+      },
+      {
+        "args": [
+          "hooks",
+          "print"
+        ],
+        "code": 0,
+        "stderr": "",
+        "stdout": {
+          "json": {
+            "hooks": {
+              "Notification": [
+                {
+                  "hooks": [
+                    {
+                      "headers": {
+                        "x-gasho-secret": "s3cret"
+                      },
+                      "timeout": 5,
+                      "type": "http",
+                      "url": "http://127.0.0.1:<hook-port-1>/hooks"
+                    }
+                  ]
+                }
+              ],
+              "PermissionRequest": [
+                {
+                  "hooks": [
+                    {
+                      "headers": {
+                        "x-gasho-secret": "s3cret"
+                      },
+                      "timeout": 3600,
+                      "type": "http",
+                      "url": "http://127.0.0.1:<hook-port-1>/hooks"
+                    }
+                  ]
+                }
+              ],
+              "PostToolUse": [
+                {
+                  "hooks": [
+                    {
+                      "headers": {
+                        "x-gasho-secret": "s3cret"
+                      },
+                      "timeout": 5,
+                      "type": "http",
+                      "url": "http://127.0.0.1:<hook-port-1>/hooks"
+                    }
+                  ]
+                }
+              ],
+              "PostToolUseFailure": [
+                {
+                  "hooks": [
+                    {
+                      "headers": {
+                        "x-gasho-secret": "s3cret"
+                      },
+                      "timeout": 5,
+                      "type": "http",
+                      "url": "http://127.0.0.1:<hook-port-1>/hooks"
+                    }
+                  ]
+                }
+              ],
+              "PreToolUse": [
+                {
+                  "hooks": [
+                    {
+                      "headers": {
+                        "x-gasho-secret": "s3cret"
+                      },
+                      "timeout": 5,
+                      "type": "http",
+                      "url": "http://127.0.0.1:<hook-port-1>/hooks"
+                    }
+                  ]
+                }
+              ],
+              "SessionEnd": [
+                {
+                  "hooks": [
+                    {
+                      "headers": {
+                        "x-gasho-secret": "s3cret"
+                      },
+                      "timeout": 5,
+                      "type": "http",
+                      "url": "http://127.0.0.1:<hook-port-1>/hooks"
+                    }
+                  ]
+                }
+              ],
+              "Stop": [
+                {
+                  "hooks": [
+                    {
+                      "headers": {
+                        "x-gasho-secret": "s3cret"
+                      },
+                      "timeout": 5,
+                      "type": "http",
+                      "url": "http://127.0.0.1:<hook-port-1>/hooks"
+                    }
+                  ]
+                }
+              ],
+              "StopFailure": [
+                {
+                  "hooks": [
+                    {
+                      "headers": {
+                        "x-gasho-secret": "s3cret"
+                      },
+                      "timeout": 5,
+                      "type": "http",
+                      "url": "http://127.0.0.1:<hook-port-1>/hooks"
+                    }
+                  ]
+                }
+              ],
+              "UserPromptSubmit": [
+                {
+                  "hooks": [
+                    {
+                      "headers": {
+                        "x-gasho-secret": "s3cret"
+                      },
+                      "timeout": 5,
+                      "type": "http",
+                      "url": "http://127.0.0.1:<hook-port-1>/hooks"
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        }
+      }
+    ]
+  },
+  "source": "hooks.test.ts:50",
+  "title": "hooksConfig registers http hooks with a literal secret header and leaves out SessionStart"
+}

@@ -1,0 +1,117 @@
+{
+  "parties": {
+    "cli": [
+      {
+        "args": [
+          "register",
+          "--server",
+          "http://<gasho-host>",
+          "--code",
+          "WRONG",
+          "--name",
+          "ubuntu"
+        ],
+        "code": 1,
+        "stderr": "registration failed (400): invalid or expired code\n",
+        "stdout": ""
+      },
+      {
+        "args": [
+          "register",
+          "--server",
+          "http://<gasho-host>",
+          "--code",
+          "WRONG",
+          "--name",
+          "ubuntu"
+        ],
+        "code": 1,
+        "stderr": "registration failed (200): OK\n",
+        "stdout": ""
+      },
+      {
+        "args": [
+          "register",
+          "--server",
+          "http://<gasho-host>",
+          "--code",
+          "WRONG",
+          "--name",
+          "ubuntu"
+        ],
+        "code": 1,
+        "stderr": "registration failed (502): Bad Gateway\n",
+        "stdout": ""
+      }
+    ],
+    "files": [
+      {
+        "missing": true,
+        "path": "<dir-1>/state/daemon.json"
+      }
+    ],
+    "gasho:http": [
+      {
+        "req": {
+          "body": {
+            "code": "WRONG",
+            "kind": "machine",
+            "name": "ubuntu"
+          },
+          "headers": {
+            "content-type": "application/json"
+          },
+          "method": "POST",
+          "path": "/api/pair"
+        },
+        "res": {
+          "body": {
+            "error": "invalid or expired code"
+          },
+          "status": 400
+        }
+      },
+      {
+        "req": {
+          "body": {
+            "code": "WRONG",
+            "kind": "machine",
+            "name": "ubuntu"
+          },
+          "headers": {
+            "content-type": "application/json"
+          },
+          "method": "POST",
+          "path": "/api/pair"
+        },
+        "res": {
+          "body": {
+            "deviceId": "m1",
+            "name": "ubuntu"
+          },
+          "status": 200
+        }
+      },
+      {
+        "req": {
+          "body": {
+            "code": "WRONG",
+            "kind": "machine",
+            "name": "ubuntu"
+          },
+          "headers": {
+            "content-type": "application/json"
+          },
+          "method": "POST",
+          "path": "/api/pair"
+        },
+        "res": {
+          "body": "<html>Bad Gateway</html>",
+          "status": 502
+        }
+      }
+    ]
+  },
+  "source": "hub-client.test.ts:74",
+  "title": "a refused registration says the status and the Gasho server's reason, and an answer without a token is refused"
+}

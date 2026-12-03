@@ -1,0 +1,259 @@
+{
+  "parties": {
+    "claude": [
+      {
+        "args": [
+          "--version"
+        ],
+        "cwd": "<dir-1>",
+        "env": {
+          "CODEX_HOME": "<dir-1>/codex",
+          "GASHO_CLAUDE_BIN": "<parity>/fakes/claude.ts",
+          "GASHO_CLAUDE_DIR": "<dir-1>/home/.claude",
+          "GASHO_CLAUDE_TMPDIR": "<dir-1>/claude-tmp",
+          "GASHO_CODEX_BIN": "/bin/false",
+          "GASHO_DAEMON_CONFIG": "<dir-1>/state/daemon.json",
+          "GASHO_DAEMON_HOME": "<dir-1>/layout",
+          "GASHO_GH_BIN": "<parity>/.cache/harness-8720befbcea276e21d87a549b419d53c0620f165/e2e/harness/bin/gh.ts",
+          "GASHO_HOOK_PORT": "<hook-port-1>",
+          "GASHO_MACHINE": "ubuntu",
+          "GASHO_NPM_BIN": "<parity>/.cache/harness-8720befbcea276e21d87a549b419d53c0620f165/e2e/harness/bin/npm.ts",
+          "GASHO_POLL_MS": "1000",
+          "GH_PROMPT_DISABLED": "1",
+          "GIT_TERMINAL_PROMPT": "0",
+          "HOME": "<dir-1>/home",
+          "LANG": "C.UTF-8",
+          "NO_COLOR": "1",
+          "PATH": "<node-bin>:/usr/local/bin:/usr/bin:/bin",
+          "SHELL": "/bin/sh",
+          "TZ": "UTC",
+          "USER": "parity",
+          "XDG_CACHE_HOME": "<dir-1>/cache",
+          "XDG_CONFIG_HOME": "<dir-1>/config",
+          "XDG_DATA_HOME": "<dir-1>/data"
+        },
+        "pid": "<claude-1>",
+        "tty": false
+      },
+      {
+        "args": [
+          "--remote-control=browse",
+          "--chrome",
+          "--settings",
+          "{\"hooks\":{\"PreToolUse\":[{\"matcher\":\"Agent|Task|EnterWorktree\",\"hooks\":[{\"type\":\"command\",\"command\":\"'<terminal-host>' 'worktree-guard-hook'\",\"timeout\":10}]}],\"PermissionRequest\":[{\"matcher\":\"AskUserQuestion\",\"hooks\":[{\"type\":\"command\",\"command\":\"'<node>' '<daemon-lib>/question-hook.js' 'http://127.0.0.1:<hook-port-1>/hooks'\",\"timeout\":3600}]}]},\"statusLine\":{\"type\":\"command\",\"command\":\"'<terminal-host>' 'statusline-relay'\"}}",
+          "--plugin-dir",
+          "<claude-plugin>",
+          "--append-system-prompt",
+          "このセッションは Gasho（gasho-daemon）が起動した。Gasho の利用者は、画面でセッションを見守る。worktree で作業するとき、また作業を worktree に分けて任せるときは、Agent ツールの isolation: \"worktree\" の Subagent や EnterWorktree を使わず、worktree を作り、その中に Gasho のセッションを `gasho-daemon session launch` で起動して、そのセッションに指示する。手順はスキル gasho:launch-gasho-session にある（git worktree add で worktree を作り、`gasho-daemon session launch --cwd <worktree> --name <名前> --trust --prompt-file <指示文>` で起動して指示文を送る）。「Subagent でやって」と頼まれても、worktree を使う作業はこの形にする（これらは hook で止められる）。worktree を使わない Subagent（Explore などの調べもの）はそのまま使ってよい。"
+        ],
+        "cwd": "<dir-1>/cloned",
+        "env": {
+          "CLAUDE_CODE_TMPDIR": "<dir-1>/claude-tmp/<claude-tmp-1>",
+          "COLORTERM": "truecolor",
+          "GASHO_STATUSLINE_URL": "http://127.0.0.1:<hook-port-1>/statusline",
+          "HOME": "<dir-1>/home",
+          "LANG": "C.UTF-8",
+          "PATH": "<node-bin>:/usr/local/bin:/usr/bin:/bin",
+          "PWD": "<dir-1>/cloned",
+          "SHELL": "/bin/sh",
+          "TERM": "xterm-256color",
+          "USER": "parity"
+        },
+        "keys": "\u001b[B\r\r",
+        "pid": "<claude-2>",
+        "tty": true
+      }
+    ],
+    "cli": [
+      {
+        "args": [
+          "session",
+          "launch",
+          "--cwd",
+          "<dir-1>/cloned",
+          "--name",
+          "browse",
+          "--trust",
+          "--chrome"
+        ],
+        "code": 0,
+        "stderr": "",
+        "stdout": {
+          "json": {
+            "chrome": true,
+            "cwd": "<dir-1>/cloned",
+            "name": "browse",
+            "sessionId": "<uuid-1>",
+            "terminal": "gasho-browse-<terminal-1>"
+          }
+        }
+      },
+      {
+        "args": [
+          "session",
+          "list",
+          "--json"
+        ],
+        "code": 0,
+        "stderr": "",
+        "stdout": {
+          "json": [
+            {
+              "agent": "claude",
+              "chrome": true,
+              "cwd": "<dir-1>/cloned",
+              "name": "browse",
+              "sessionId": "<uuid-1>",
+              "status": "idle",
+              "terminal": "gasho-browse-<terminal-1>"
+            }
+          ]
+        }
+      }
+    ],
+    "gasho:http": [
+      {
+        "req": {
+          "body": {
+            "code": "<code-1>",
+            "kind": "machine",
+            "name": "ubuntu"
+          },
+          "headers": {
+            "content-type": "application/json"
+          },
+          "method": "POST",
+          "path": "/api/pair"
+        },
+        "res": {
+          "body": {
+            "deviceId": "m1",
+            "name": "ubuntu",
+            "token": "<machine-token>"
+          },
+          "status": 201
+        }
+      }
+    ],
+    "gasho:ws-1:capabilities": [
+      {
+        "in": {
+          "agents": {
+            "claude": {
+              "canLaunch": true,
+              "operations": [
+                "model",
+                "effort",
+                "ultracode",
+                "files",
+                "fork",
+                "background",
+                "skills",
+                "shell"
+              ],
+              "status": "unknown"
+            },
+            "codex": {
+              "canLaunch": true,
+              "operations": [],
+              "status": "unknown"
+            }
+          },
+          "canEnd": true,
+          "canLaunch": true,
+          "canListSkills": true,
+          "canReadUsage": true,
+          "canRemoveWorktree": true,
+          "canResume": true,
+          "features": [
+            "model",
+            "effort",
+            "ultracode",
+            "files"
+          ],
+          "folderRepos": [],
+          "folders": [],
+          "type": "capabilities",
+          "update": {
+            "canUpdate": false,
+            "command": "npx @4rtofl/gasho-daemon@latest service install",
+            "reason": "常駐させずに動かしているので、Gasho からは更新できません。working server でこのコマンドを実行すると、常駐させて Gasho から更新できるようになります。"
+          }
+        }
+      }
+    ],
+    "gasho:ws-1:sessions": [
+      {
+        "in": {
+          "sessions": [],
+          "type": "sessions"
+        }
+      },
+      {
+        "in": {
+          "sessions": [
+            {
+              "cwd": "<dir-1>/cloned",
+              "kind": "interactive",
+              "managed": true,
+              "name": "browse",
+              "pid": "<claude-2>",
+              "prLinks": [],
+              "rcMode": "none",
+              "sessionId": "<uuid-1>",
+              "startedAt": "<time>",
+              "status": "idle",
+              "ultracode": false
+            }
+          ],
+          "type": "sessions"
+        }
+      }
+    ],
+    "gasho:ws-1:setup": [
+      {
+        "in": {
+          "api": "1.21",
+          "plugins": [],
+          "type": "plugin.status"
+        }
+      },
+      {
+        "in": {
+          "daemonVersion": "<daemon-version>",
+          "machineId": "m1",
+          "token": "<machine-token>",
+          "type": "hello"
+        }
+      },
+      {
+        "in": {
+          "days": [],
+          "type": "token.days"
+        }
+      },
+      {
+        "in": {
+          "memory": {
+            "total": "<varies>",
+            "used": "<varies>"
+          },
+          "type": "memory"
+        }
+      },
+      {
+        "in": {
+          "repos": [],
+          "type": "repos"
+        }
+      },
+      {
+        "out": {
+          "type": "welcome"
+        }
+      }
+    ]
+  },
+  "source": "launch.test.ts:349",
+  "title": "with chrome, Claude Code starts with --chrome, its explanation is closed with Enter, and the session keeps it"
+}

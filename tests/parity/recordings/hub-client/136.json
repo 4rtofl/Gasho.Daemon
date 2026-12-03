@@ -1,0 +1,6681 @@
+{
+  "parties": {
+    "claude": [
+      {
+        "args": [
+          "--version"
+        ],
+        "cwd": "<dir-1>",
+        "env": {
+          "CODEX_HOME": "<dir-1>/codex",
+          "GASHO_CLAUDE_BIN": "<parity>/fakes/claude.ts",
+          "GASHO_CLAUDE_DIR": "<dir-1>/home/.claude",
+          "GASHO_CLAUDE_TMPDIR": "<dir-1>/claude-tmp",
+          "GASHO_CODEX_BIN": "/bin/false",
+          "GASHO_DAEMON_CONFIG": "<dir-1>/state/daemon.json",
+          "GASHO_DAEMON_HOME": "<dir-1>/layout",
+          "GASHO_GH_BIN": "<parity>/.cache/harness-8720befbcea276e21d87a549b419d53c0620f165/e2e/harness/bin/gh.ts",
+          "GASHO_HOOK_PORT": "<hook-port-1>",
+          "GASHO_MACHINE": "ubuntu",
+          "GASHO_NPM_BIN": "<parity>/.cache/harness-8720befbcea276e21d87a549b419d53c0620f165/e2e/harness/bin/npm.ts",
+          "GASHO_POLL_MS": "1000",
+          "GH_PROMPT_DISABLED": "1",
+          "GIT_TERMINAL_PROMPT": "0",
+          "HOME": "<dir-1>/home",
+          "LANG": "C.UTF-8",
+          "NO_COLOR": "1",
+          "PATH": "<node-bin>:/usr/local/bin:/usr/bin:/bin",
+          "SHELL": "/bin/sh",
+          "TZ": "UTC",
+          "USER": "parity",
+          "XDG_CACHE_HOME": "<dir-1>/cache",
+          "XDG_CONFIG_HOME": "<dir-1>/config",
+          "XDG_DATA_HOME": "<dir-1>/data"
+        },
+        "pid": "<claude-1>",
+        "tty": false
+      }
+    ],
+    "facts": [
+      {
+        "what the hook port answered the 502 hook events": [
+          200
+        ]
+      },
+      {
+        "sent before welcome": []
+      },
+      {
+        "connections": 1
+      }
+    ],
+    "gasho:http": [
+      {
+        "req": {
+          "body": {
+            "code": "<code-1>",
+            "kind": "machine",
+            "name": "ubuntu"
+          },
+          "headers": {
+            "content-type": "application/json"
+          },
+          "method": "POST",
+          "path": "/api/pair"
+        },
+        "res": {
+          "body": {
+            "deviceId": "m1",
+            "name": "ubuntu",
+            "token": "<machine-token>"
+          },
+          "status": 201
+        }
+      }
+    ],
+    "gasho:ws-1": [
+      {
+        "in": {
+          "daemonVersion": "<daemon-version>",
+          "machineId": "m1",
+          "token": "<machine-token>",
+          "type": "hello"
+        }
+      },
+      {
+        "out": {
+          "type": "welcome"
+        }
+      },
+      {
+        "in": {
+          "repos": [],
+          "type": "repos"
+        }
+      },
+      {
+        "in": {
+          "days": [],
+          "type": "token.days"
+        }
+      },
+      {
+        "in": {
+          "api": "1.21",
+          "plugins": [],
+          "type": "plugin.status"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 2",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 3",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 4",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 5",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 6",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 7",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 8",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 9",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 10",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 11",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 12",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 13",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 14",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 15",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 16",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 17",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 18",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 19",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 20",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 21",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 22",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 23",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 24",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 25",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 26",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 27",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 28",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 29",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 30",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 31",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 32",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 33",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 34",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 35",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 36",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 37",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 38",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 39",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 40",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 41",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 42",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 43",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 44",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 45",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 46",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 47",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 48",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 49",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 50",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 51",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 52",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 53",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 54",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 55",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 56",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 57",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 58",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 59",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 60",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 61",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 62",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 63",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 64",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 65",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 66",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 67",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 68",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 69",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 70",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 71",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 72",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 73",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 74",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 75",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 76",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 77",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 78",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 79",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 80",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 81",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 82",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 83",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 84",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 85",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 86",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 87",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 88",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 89",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 90",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 91",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 92",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 93",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 94",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 95",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 96",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 97",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 98",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 99",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 100",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 101",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 102",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 103",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 104",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 105",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 106",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 107",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 108",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 109",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 110",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 111",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 112",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 113",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 114",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 115",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 116",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 117",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 118",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 119",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 120",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 121",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 122",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 123",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 124",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 125",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 126",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 127",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 128",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 129",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 130",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 131",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 132",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 133",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 134",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 135",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 136",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 137",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 138",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 139",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 140",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 141",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 142",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 143",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 144",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 145",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 146",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 147",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 148",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 149",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 150",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 151",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 152",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 153",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 154",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 155",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 156",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 157",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 158",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 159",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 160",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 161",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 162",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 163",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 164",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 165",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 166",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 167",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 168",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 169",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 170",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 171",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 172",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 173",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 174",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 175",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 176",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 177",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 178",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 179",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 180",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 181",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 182",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 183",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 184",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 185",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 186",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 187",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 188",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 189",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 190",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 191",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 192",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 193",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 194",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 195",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 196",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 197",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 198",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 199",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 200",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 201",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 202",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 203",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 204",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 205",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 206",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 207",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 208",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 209",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 210",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 211",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 212",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 213",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 214",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 215",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 216",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 217",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 218",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 219",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 220",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 221",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 222",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 223",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 224",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 225",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 226",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 227",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 228",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 229",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 230",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 231",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 232",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 233",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 234",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 235",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 236",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 237",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 238",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 239",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 240",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 241",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 242",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 243",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 244",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 245",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 246",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 247",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 248",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 249",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 250",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 251",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 252",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 253",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 254",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 255",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 256",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 257",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 258",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 259",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 260",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 261",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 262",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 263",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 264",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 265",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 266",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 267",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 268",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 269",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 270",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 271",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 272",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 273",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 274",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 275",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 276",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 277",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 278",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 279",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 280",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 281",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 282",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 283",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 284",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 285",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 286",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 287",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 288",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 289",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 290",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 291",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 292",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 293",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 294",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 295",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 296",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 297",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 298",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 299",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 300",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 301",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 302",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 303",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 304",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 305",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 306",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 307",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 308",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 309",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 310",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 311",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 312",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 313",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 314",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 315",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 316",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 317",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 318",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 319",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 320",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 321",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 322",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 323",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 324",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 325",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 326",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 327",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 328",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 329",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 330",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 331",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 332",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 333",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 334",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 335",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 336",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 337",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 338",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 339",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 340",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 341",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 342",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 343",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 344",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 345",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 346",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 347",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 348",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 349",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 350",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 351",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 352",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 353",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 354",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 355",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 356",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 357",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 358",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 359",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 360",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 361",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 362",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 363",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 364",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 365",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 366",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 367",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 368",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 369",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 370",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 371",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 372",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 373",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 374",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 375",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 376",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 377",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 378",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 379",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 380",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 381",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 382",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 383",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 384",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 385",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 386",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 387",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 388",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 389",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 390",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 391",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 392",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 393",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 394",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 395",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 396",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 397",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 398",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 399",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 400",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 401",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 402",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 403",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 404",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 405",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 406",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 407",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 408",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 409",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 410",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 411",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 412",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 413",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 414",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 415",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 416",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 417",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 418",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 419",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 420",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 421",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 422",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 423",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 424",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 425",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 426",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 427",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 428",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 429",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 430",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 431",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 432",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 433",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 434",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 435",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 436",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 437",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 438",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 439",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 440",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 441",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 442",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 443",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 444",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 445",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 446",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 447",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 448",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 449",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 450",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 451",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 452",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 453",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 454",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 455",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 456",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 457",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 458",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 459",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 460",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 461",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 462",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 463",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 464",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 465",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 466",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 467",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 468",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 469",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 470",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 471",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 472",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 473",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 474",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 475",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 476",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 477",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 478",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 479",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 480",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 481",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 482",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 483",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 484",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 485",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 486",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 487",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 488",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 489",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 490",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 491",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 492",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 493",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 494",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 495",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 496",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 497",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 498",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 499",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 500",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "/work",
+            "event": "PostToolUse",
+            "sessionId": "s1",
+            "summary": "echo 501",
+            "toolName": "Bash"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "memory": {
+            "total": "<varies>",
+            "used": "<varies>"
+          },
+          "type": "memory"
+        }
+      },
+      {
+        "close": 4001,
+        "reason": "revoked"
+      }
+    ],
+    "gasho:ws-1:capabilities": [
+      {
+        "in": {
+          "agents": {
+            "claude": {
+              "canLaunch": true,
+              "operations": [
+                "model",
+                "effort",
+                "ultracode",
+                "files",
+                "fork",
+                "background",
+                "skills",
+                "shell"
+              ],
+              "status": "unknown"
+            },
+            "codex": {
+              "canLaunch": true,
+              "operations": [],
+              "status": "unknown"
+            }
+          },
+          "canEnd": true,
+          "canLaunch": true,
+          "canListSkills": true,
+          "canReadUsage": true,
+          "canRemoveWorktree": true,
+          "canResume": true,
+          "features": [
+            "model",
+            "effort",
+            "ultracode",
+            "files"
+          ],
+          "folderRepos": [],
+          "folders": [],
+          "type": "capabilities",
+          "update": {
+            "canUpdate": false,
+            "command": "npx @4rtofl/gasho-daemon@latest service install",
+            "reason": "常駐させずに動かしているので、Gasho からは更新できません。working server でこのコマンドを実行すると、常駐させて Gasho から更新できるようになります。"
+          }
+        }
+      }
+    ],
+    "gasho:ws-1:sessions": [
+      {
+        "in": {
+          "sessions": [],
+          "type": "sessions"
+        }
+      }
+    ]
+  },
+  "source": "hub-client.test.ts:136",
+  "title": "hook events are kept while not connected and sent once welcomed (the latest 500); other messages are not kept"
+}
