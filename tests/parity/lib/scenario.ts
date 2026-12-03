@@ -108,10 +108,13 @@ export class Scene {
     return c.next((m) => m.type === "sessions" && (m.sessions as { sessionId: string; status: string }[]).some((x) => x.sessionId === row.sessionId && x.status === (row.status ?? "idle")), 20_000);
   }
 
-  /** A process's pid, recorded as "<pid:name>" (as a number and in text). */
+  /**
+   * A process's pid, recorded as "<pid:name>" (as a number and in text). In text, only where it is not part of a longer
+   * word: a pid's digits may also be found in a hash.
+   */
   pid(pid: number | undefined, name: string): void {
     if (pid === undefined) return;
-    this.secret(String(pid), `<pid:${name}>`);
+    this.patterns.push([new RegExp(`(?<![0-9A-Za-z])${pid}(?![0-9A-Za-z])`, "g"), `<pid:${name}>`]);
     this.numbers.set(pid, `<pid:${name}>`);
   }
 
@@ -288,7 +291,8 @@ export class Scene {
   /**
    * Values of gasho-daemon's own that differ every run, in the shape Normalizer gives (numbered by first appearance):
    * the temporary folder a session of Claude Code is given (CLAUDE_CODE_TMPDIR, a random name), and the end of a
-   * terminal's name ("gasho-<session's name>-<4 random hex digits>", when that is the whole value).
+   * terminal's name ("gasho-<session's name>-<4 random hex digits>", when that is the whole value). A name in <> is
+   * written as it is (pids).
    */
   private patterns: [RegExp, string][] = [
     [/(?<=\/claude-tmp\/)[0-9a-f]{12}(?![0-9a-f])/g, "claude-tmp"],
@@ -300,6 +304,7 @@ export class Scene {
     let out = text;
     for (const [re, kind] of this.patterns) {
       out = out.replace(re, (m) => {
+        if (kind.startsWith("<")) return kind;
         const key = `${kind}:${m}`;
         let p = this.seen.get(key);
         if (!p) {
