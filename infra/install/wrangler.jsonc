@@ -1,0 +1,17 @@
+{
+	"$schema": "node_modules/wrangler/config-schema.json",
+	// gasho.4rtofl.org/daemon/ から、gasho-daemon のリリース（4rtofl/Gasho.Daemon の GitHub Releases）を返す。README.md を参照
+	"name": "gasho-daemon-install",
+	"main": "src/index.ts",
+	"compatibility_date": "2026-11-01",
+	"workers_dev": false,
+	// /daemon/ の外は、この Worker では受けない。gasho.4rtofl.org の DNS（proxy あり）は先に作っておく
+	"routes": [{ "pattern": "gasho.4rtofl.org/daemon/*", "zone_name": "4rtofl.org" }],
+	"observability": {
+		"enabled": true
+	},
+	"vars": {
+		// リリースの置き場。置き場を変えるときは、ここと src/index.ts だけを直す
+		"RELEASES": "https://github.com/4rtofl/Gasho.Daemon/releases"
+	}
+}
