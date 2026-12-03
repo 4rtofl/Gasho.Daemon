@@ -98,11 +98,6 @@ export function prepareRust(bin: string): string {
   return version;
 }
 
-export function prepare(): void {
-  prepareDaemon();
-  prepareHarness();
-}
-
 if (import.meta.main) {
   if (process.argv[2] !== "harness") console.log(prepareDaemon());
   console.log(prepareHarness());

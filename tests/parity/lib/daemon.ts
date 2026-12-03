@@ -12,7 +12,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import fs from "node:fs";
 import net from "node:net";
 import path from "node:path";
-import { FAKE_BIN, prepare, prepareRust, VERSION, VERSIONS_DIR } from "../ts-daemon/prepare.ts";
+import { FAKE_BIN, prepareDaemon, prepareHarness, prepareRust, VERSION, VERSIONS_DIR } from "../ts-daemon/prepare.ts";
 import { sleep } from "./record.ts";
 
 /** The fake claude of the parity tests (fakes/claude.ts); gh and npm are 4rtofl/Gasho's. */
@@ -93,7 +93,9 @@ export class Daemon {
   }
 
   static async create(opts: DaemonOptions = {}): Promise<Daemon> {
-    prepare();
+    // The Rust gasho-daemon is compared with the recordings alone: it needs no TypeScript one.
+    if (IMPL === "ts") prepareDaemon();
+    prepareHarness();
     const dir = fs.mkdtempSync("/tmp/gdp-");
     const hookPort = await freePort();
     const home = path.join(dir, "home");
