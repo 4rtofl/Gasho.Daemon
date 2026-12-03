@@ -1,0 +1,16 @@
+{
+  "parties": {
+    "cli": [
+      {
+        "a<hostname>s": [
+          "doctor"
+        ],
+        "code": 1,
+        "stderr": "",
+        "stdout": "gasho-daemon <daemon-version> のセットアップの確認\n\n✓ Node.js           <node-version>\n✗ 登録              <dir-1>/state/daemon.json がありません\n    → Gasho サーバーで登録コードを出し、npx @4rtofl/gasho-daemon register --server http://<Gasho サーバー>:7740 --code <コード>\n✗ Claude Code       <dir-1>/no-claude が見つかりません\n    → Claude Code を入れて、端末で一度 claude を起動してログインしてください（パスが違うときは GASHO_CLAUDE_BIN）\n✓ 端末              セッションの端末を作れます\n✓ git               <git-version>\n! GitHub CLI        ありません\n    → GitHub プラグインの Issues と Pull requests と、新しいセッションの「GitHub から clone」に使います。gh を入れて gh auth login でログインしてください\n! hooks             入っていません\n    → 通知（応答の完了、確認待ち）と、Gasho からの権限の確認への回答に使います。docs/daemon-setup.md の「通知を使う」を見てください\n! daemon            動いていません\n    → npx @4rtofl/gasho-daemon run で動かすか、常駐させてください（npx @4rtofl/gasho-daemon service install）\n✓ Claude in Chrome  このマシンの Chrome にはつながりません（native messaging host なし）。同じ claude.ai アカウントでサインインした、別のコンピューターの Chrome の拡張機能にはつながります\n\n✗ が 2 件あります。直してから daemon を動かしてください。\n"
+      }
+    ]
+  },
+  "source": "setup.test.ts:277",
+  "title": "doctor says what is missing and how to get it, with the command for gasho-daemon as installed"
+}

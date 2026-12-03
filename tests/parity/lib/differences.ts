@@ -5,7 +5,7 @@
 // Each approval names its scenes ("*" for every one, or "<file>:<line>") and where in the recording it is (`at`: one
 // segment per key or index; "*" matches any, and a segment with "*" in it matches keys of that shape). It is one of:
 // - value: the Rust value there is replaced by the TypeScript one.
-// - text: in the strings there, the Rust text is replaced by the TypeScript text.
+// - text: in the strings there, the Rust text is replaced by the TypeScript text (or each of a list of such pairs).
 // - order: in the lists there, of the two entries the TypeScript gasho-daemon sends in this order (each matched by the
 //   keys it has), a first one the Rust gasho-daemon sends after a run of the second ones is moved back before them.
 import fs from "node:fs";
@@ -17,7 +17,7 @@ type Approval = {
   scenes: "*" | string[];
   at: string[];
   value?: Pair<unknown>;
-  text?: Pair<string>;
+  text?: Pair<string> | Pair<string>[];
   order?: { ts: [unknown, unknown] };
 };
 
@@ -61,7 +61,9 @@ function apply(a: Approval, parties: Record<string, unknown>): void {
   visit(parties, a.at, (holder, key) => {
     const h = holder as Record<string | number, unknown>;
     if (a.value && JSON.stringify(h[key]) === JSON.stringify(a.value.rust)) h[key] = structuredClone(a.value.ts);
-    if (a.text && typeof h[key] === "string") h[key] = (h[key] as string).split(a.text.rust).join(a.text.ts);
+    if (a.text && typeof h[key] === "string") {
+      for (const t of [a.text].flat()) h[key] = (h[key] as string).split(t.rust).join(t.ts);
+    }
     const list = h[key];
     if (a.order && Array.isArray(list)) {
       const [first, then] = a.order.ts;
