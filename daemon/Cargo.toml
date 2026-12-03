@@ -8,6 +8,8 @@ publish = false
 # The data of an image or a part of a video, and the files attached to an input, as base64 (files.ts, media.ts,
 # daemon.ts).
 base64 = "0.22"
+# Unpacks a release downloaded by an update (self_update.rs): its tarball is gzipped.
+flate2 = "1"
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
 gasho-protocol = { path = "../protocol" }
 http-body-util = "0.1"
@@ -24,6 +26,8 @@ serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip", "preserve_order"] }
 # SHA-256 of a file's bytes, which saving sends back (files.ts).
 sha2 = "0.10"
+# Unpacks the tarball of a release downloaded by an update (self_update.rs).
+tar = { version = "0.4", default-features = false }
 tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "process", "rt", "signal", "sync", "time"] }
 unicode-normalization = "0.1"
 tokio-tungstenite = { version = "0.28", features = ["rustls-tls-webpki-roots"] }

@@ -170,6 +170,20 @@ fn parse_request_keeps_only_the_fields_of_each_op() {
             .contains("name must be a string")
     );
     assert!(parse_request(&Value::Null).unwrap_err().contains("unknown op"));
+    // gasho-daemon update.
+    assert_eq!(
+        parse_request(&json!({ "op": "daemon.status", "x": 1 })),
+        Ok(json!({ "op": "daemon.status" }))
+    );
+    assert_eq!(
+        parse_request(&json!({ "op": "daemon.update", "version": "1.0.2", "x": 1 })),
+        Ok(json!({ "op": "daemon.update", "version": "1.0.2" }))
+    );
+    assert!(
+        parse_request(&json!({ "op": "daemon.update" }))
+            .unwrap_err()
+            .contains("version must be a string")
+    );
     assert_eq!(
         parse_request(&json!({ "op": "session.remove", "sessionId": "s", "force": true })),
         Ok(json!({ "op": "session.remove", "sessionId": "s" }))

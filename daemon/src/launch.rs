@@ -2424,6 +2424,12 @@ impl Daemon {
                 );
                 self.control_remove_worktree(&path, force).await
             }
+            "daemon.status" => self.control_status(),
+            "daemon.update" => {
+                let version = s("version").unwrap_or_default();
+                log!("daemon.update to {version} from the control socket");
+                answer(self.start_update(&version))
+            }
             "worktree.name" => {
                 self.control_name_worktree(&s("path").unwrap_or_default(), s("name").as_deref())
                     .await

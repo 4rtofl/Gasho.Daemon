@@ -4,8 +4,8 @@
 // sessions, types into them, renames, ends and removes them, with `gasho-daemon session`, `worktree` and `attach` (#4),
 // hibernates them and brings them back, forks them, opens past conversations again, reads the model names, and makes
 // folders and repositories (#5), runs the plugins' daemon parts (#7), is updated from Gasho and set up with `service`,
-// `doctor` and `hooks` (#8), and is installed by install.sh with `install` (#25). It reads and writes the same files as
-// the TypeScript one.
+// `doctor` and `hooks` (#8), is installed by install.sh with `install` (#25), and updates itself from the releases on
+// GitHub, from Gasho or with `update` (#26). It reads and writes the same files as the TypeScript one.
 //
 // `run`, as the service after an update, deals with the trial first (self_update.rs): before it reads its settings or
 // reaches the network, it counts its start in trial.json, or goes back to the version before and ends with 75 when it
@@ -45,6 +45,7 @@ mod permissions;
 mod plan_usage;
 mod plugin_host;
 mod plugins;
+mod release;
 mod repos;
 mod screen;
 mod self_update;
@@ -58,6 +59,7 @@ mod token_days;
 mod tokens;
 mod tool_hold;
 mod transcript;
+mod update_cli;
 mod util;
 mod worktrees;
 
@@ -76,6 +78,7 @@ use crate::install::{Install, Layout, command_of, layout_of, this_install, this_
 use crate::launch::Launched;
 use crate::self_update::{UPDATE_EXIT_CODE, UpdateSetup};
 use crate::terminal::{SessionTerminals, Terminals, Zellij, native_host};
+use crate::update_cli::{UPDATE_USAGE, UpdateCliIo, update_command};
 use crate::util::home_dir;
 
 fn usage(command: &str) -> String {
@@ -97,6 +100,7 @@ fn usage(command: &str) -> String {
                                                    (Ctrl+] leaves it running); without NAME, list the terminals
 {SESSION_USAGE}
 {WORKTREE_USAGE}
+{UPDATE_USAGE}
   version                                          print the version
 
 The registration is stored in {} (GASHO_DAEMON_CONFIG to change).
@@ -627,6 +631,34 @@ fn main() -> ExitCode {
             };
             runtime()?.block_on(worktree_command(&args[1..], &io))?;
             Ok(ExitCode::SUCCESS)
+        })(),
+        "update" => (|| {
+            let socket = control_socket_of(&state_dir());
+            let releases = install::releases_base();
+            let io = UpdateCliIo {
+                request: Box::new(|req| {
+                    let socket = socket.clone();
+                    boxed(async move { control_request(&socket, &req, REQUEST_WAIT).await })
+                }),
+                latest: Box::new(|| {
+                    let base = releases.clone();
+                    boxed(async move {
+                        tokio::task::spawn_blocking(move || release::latest_version(&base))
+                            .await
+                            .map_err(|e| e.to_string())?
+                    })
+                }),
+                out: Box::new(|s| println!("{s}")),
+                sleep: Box::new(|d| boxed(tokio::time::sleep(d))),
+                now: Box::new(util::now_ms),
+                install_command: install::install_command(),
+                releases: releases.clone(),
+                log_hint: installer::log_hint(&home_dir()),
+                poll: std::time::Duration::from_secs(1),
+                switch_wait: update_cli::SWITCH_WAIT,
+            };
+            let code = runtime()?.block_on(update_command(&args[1..], &io))?;
+            Ok(ExitCode::from(code))
         })(),
         "version" | "--version" => {
             println!("{DAEMON_VERSION}");

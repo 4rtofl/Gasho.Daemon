@@ -15,7 +15,7 @@ use tokio::sync::Notify;
 
 use super::{DAEMON_VERSION, Daemon, failed};
 use crate::log;
-use crate::self_update::{UpdateSetup, Updater, UpdaterOptions, node_of, npm_of, repo_info, trial_ms_of};
+use crate::self_update::{UpdateSetup, Updater, UpdaterOptions, node_of, repo_info, trial_ms_of};
 
 /// How long after starting the folders of versions no longer used are removed (see Updater::prune).
 const PRUNE_VERSIONS: Duration = Duration::from_secs(2 * 60);
@@ -69,8 +69,8 @@ impl Daemon {
         let updater = Updater::new(UpdaterOptions {
             setup,
             version: DAEMON_VERSION.into(),
-            npm: npm_of(&node),
             node,
+            releases: crate::install::releases_base(),
             waiting: Box::new(move || waiting.upgrade().map_or(0, |d| d.inputs_to_type())),
             changed: Box::new(move || {
                 if let Some(d) = changed.upgrade() {
@@ -96,8 +96,20 @@ impl Daemon {
         self.updater.get().map_or_else(repo_info, |u| u.info())
     }
 
+    /// What `gasho-daemon update` reads on the control socket (daemon.status): the running version, where its versions
+    /// are, and its update as the Gasho server is told of it.
+    pub(crate) fn control_status(&self) -> serde_json::Value {
+        let home = self.updater.get().map(|u| u.layout().root.clone());
+        serde_json::json!({
+            "ok": true,
+            "version": DAEMON_VERSION,
+            "home": home,
+            "update": self.update_info(),
+        })
+    }
+
     /// daemon.update: begins an update to `version`.
-    pub(super) fn start_update(&self, version: &str) -> CommandResult {
+    pub(crate) fn start_update(&self, version: &str) -> CommandResult {
         match self.updater.get() {
             Some(u) => u.start(version),
             None => failed(repo_info().reason.as_deref().unwrap_or_default()),
@@ -309,5 +321,17 @@ mod tests {
         );
         // Nothing is waiting to be typed.
         assert_eq!(d.inputs_to_type(), 0);
+
+        // gasho-daemon update asks the same on the control socket.
+        let status = d.on_control(serde_json::json!({ "op": "daemon.status" })).await;
+        assert_eq!(status["ok"], true);
+        assert_eq!(status["version"], DAEMON_VERSION);
+        assert_eq!(status["home"], dir.path().join("daemon").to_string_lossy().as_ref());
+        assert_eq!(status["update"]["canUpdate"], true);
+        let started = d
+            .on_control(serde_json::json!({ "op": "daemon.update", "version": DAEMON_VERSION }))
+            .await;
+        assert_eq!(started["ok"], false);
+        assert_eq!(started["error"], format!("すでに {DAEMON_VERSION} で動いています。"));
     }
 }
