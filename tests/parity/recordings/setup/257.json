@@ -1,0 +1,58 @@
+{
+  "parties": {
+    "claude": [
+      {
+        "args": [
+          "--version"
+        ],
+        "cwd": "<dir-1>",
+        "env": {
+          "CODEX_HOME": "<dir-1>/codex",
+          "GASHO_CLAUDE_BIN": "<parity>/fakes/claude.ts",
+          "GASHO_CLAUDE_DIR": "<dir-1>/home/.claude",
+          "GASHO_CLAUDE_TMPDIR": "<dir-1>/claude-tmp",
+          "GASHO_CODEX_BIN": "/bin/false",
+          "GASHO_DAEMON_CONFIG": "<dir-1>/state/daemon.json",
+          "GASHO_DAEMON_HOME": "<dir-1>/layout",
+          "GASHO_GH_BIN": "<parity>/.cache/harness-8720befbcea276e21d87a549b419d53c0620f165/e2e/harness/bin/gh.ts",
+          "GASHO_HOOK_PORT": "<hook-port-1>",
+          "GASHO_MACHINE": "ubuntu",
+          "GASHO_NPM_BIN": "<parity>/.cache/harness-8720befbcea276e21d87a549b419d53c0620f165/e2e/harness/bin/npm.ts",
+          "GASHO_POLL_MS": "1000",
+          "HOME": "<dir-1>/home",
+          "LANG": "C.UTF-8",
+          "PATH": "<node-bin>:/usr/local/bin:/usr/bin:/bin",
+          "SHELL": "/bin/sh",
+          "TZ": "UTC",
+          "USER": "parity",
+          "XDG_CACHE_HOME": "<dir-1>/cache",
+          "XDG_CONFIG_HOME": "<dir-1>/config",
+          "XDG_DATA_HOME": "<dir-1>/data"
+        },
+        "pid": "<claude-1>",
+        "tty": false
+      }
+    ],
+    "cli": [
+      {
+        "args": [
+          "hooks",
+          "install"
+        ],
+        "code": 0,
+        "stderr": "",
+        "stdout": "installed Gasho hooks into <dir-1>/home/.claude/settings.json\nnote: GASHO_HOOK_SECRET is not set, so the hooks carry no secret header\n"
+      },
+      {
+        "args": [
+          "doctor"
+        ],
+        "code": 0,
+        "stderr": "",
+        "stdout": "gasho-daemon <daemon-version> のセットアップの確認\n\n✓ Node.js           <node-version>\n✓ 登録              「ubuntu」として http://127.0.0.1:<gasho-port> に登録済み\n✓ Gasho サーバー    つながります\n✓ Claude Code       2.1.326 (Claude Code)\n✓ 端末              セッションの端末を作れます\n✓ git               <git-version>\n✓ GitHub CLI        2.80.0、ログイン済み\n✓ hooks             <dir-1>/home/.claude/settings.json に入っています\n✓ daemon            動いています（127.0.0.1:<hook-port-1>）\n✓ Claude in Chrome  このマシンの Chrome にはつながりません（native messaging host なし）。同じ claude.ai アカウントでサインインした、別のコンピューターの Chrome の拡張機能にはつながります\n\nすべて揃っています。\n"
+      }
+    ]
+  },
+  "source": "setup.test.ts:257",
+  "title": "doctor finds all that gasho-daemon needs: registered, the Gasho server answering, claude, gh logged in, the hooks, the daemon running"
+}

@@ -19,6 +19,8 @@
 // - `listedAs`: a session is listed under that name, not the one --remote-control gave, until /rename (as Claude
 //   Code lists a new session under a name of its own)
 // - "/clear" typed in a session gives it a new id and a new transcript, in the same process
+// - a reply (`replies`) can take a while (`delayMs`, the session working meanwhile) and record tokens (`usage`)
+// - the lines `claude -p` reads are recorded too ({ stdin })
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
@@ -110,7 +112,11 @@ interface Table {
   answers?: Answer[];
   agents?: AgentRow[];
   controls?: Record<string, { response: unknown } | { error: string }>;
-  replies?: { text: string; reply: string }[];
+  /**
+   * What it answers when it is sent `text` (by default, it repeats the text): after `delayMs`, working meanwhile, and
+   * with the tokens of `usage` in the reply's record (as Claude Code records them).
+   */
+  replies?: { text: string; reply: string; delayMs?: number; usage?: Record<string, number> }[];
   trust?: { warnings?: string[] };
   mcp?: boolean;
   chrome?: boolean;
@@ -172,6 +178,7 @@ function runningSessions(): AgentRow[] {
 
 async function controlRequests(table: Table): Promise<number> {
   for await (const line of readline.createInterface({ input: process.stdin })) {
+    record({ stdin: line });
     let m: { type?: unknown; request_id?: unknown; request?: { subtype?: unknown } };
     try {
       m = JSON.parse(line) as typeof m;
@@ -232,9 +239,12 @@ function session(table: Table): Promise<number> {
   };
   let transcript = path.join(home, ".claude", "projects", cwd.replace(/[^a-zA-Z0-9]/g, "-"), `${sessionId}.jsonl`);
   let parent: string | null = null;
-  const write = (role: "user" | "assistant", text: string) => {
+  const write = (role: "user" | "assistant", text: string, usage?: Record<string, number>) => {
     const uuid = randomUUID();
-    const message = role === "user" ? { role, content: text } : { role, model: "claude-opus-5-5", content: [{ type: "text", text }] };
+    const message =
+      role === "user"
+        ? { role, content: text }
+        : { role, model: "claude-opus-5-5", content: [{ type: "text", text }], ...(usage ? { id: `msg_${uuid}`, usage } : {}) };
     fs.mkdirSync(path.dirname(transcript), { recursive: true });
     fs.appendFileSync(transcript, `${JSON.stringify({ type: role, uuid, parentUuid: parent, sessionId: row.sessionId, cwd, timestamp: new Date().toISOString(), message })}\n`);
     parent = uuid;
@@ -271,9 +281,11 @@ function session(table: Table): Promise<number> {
     saveRow();
     write("user", text);
     draw();
-    const answer = readTable().replies?.find((r) => r.text === text)?.reply ?? `fake claude: ${text}`;
+    const found = readTable().replies?.find((r) => r.text === text);
+    const answer = found?.reply ?? `fake claude: ${text}`;
+    if (found?.delayMs) await new Promise((r) => setTimeout(r, found.delayMs));
     said.push(...fold(`● ${answer}`, COLS), "");
-    write("assistant", answer);
+    write("assistant", answer, found?.usage);
     row.status = "idle";
     saveRow();
     draw();

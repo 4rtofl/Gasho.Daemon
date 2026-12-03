@@ -1,0 +1,88 @@
+{
+  "parties": {
+    "claude": [
+      {
+        "args": [
+          "--version"
+        ],
+        "cwd": "<dir-1>",
+        "env": {
+          "CODEX_HOME": "<dir-1>/codex",
+          "GASHO_CLAUDE_BIN": "<parity>/fakes/claude.ts",
+          "GASHO_CLAUDE_DIR": "<dir-1>/home/.claude",
+          "GASHO_CLAUDE_TMPDIR": "<dir-1>/claude-tmp",
+          "GASHO_CODEX_BIN": "/bin/false",
+          "GASHO_DAEMON_CONFIG": "<dir-1>/state/daemon.json",
+          "GASHO_DAEMON_HOME": "<dir-1>/layout",
+          "GASHO_GH_BIN": "<parity>/.cache/harness-8720befbcea276e21d87a549b419d53c0620f165/e2e/harness/bin/gh.ts",
+          "GASHO_HOOK_PORT": "<hook-port-1>",
+          "GASHO_MACHINE": "ubuntu",
+          "GASHO_NPM_BIN": "<parity>/.cache/harness-8720befbcea276e21d87a549b419d53c0620f165/e2e/harness/bin/npm.ts",
+          "GASHO_POLL_MS": "1000",
+          "HOME": "<dir-1>/home",
+          "LANG": "C.UTF-8",
+          "PATH": "<node-bin>:/usr/local/bin:/usr/bin:/bin",
+          "SHELL": "/bin/sh",
+          "TZ": "UTC",
+          "USER": "parity",
+          "XDG_CACHE_HOME": "<dir-1>/cache",
+          "XDG_CONFIG_HOME": "<dir-1>/config",
+          "XDG_DATA_HOME": "<dir-1>/data"
+        },
+        "pid": "<claude-1>",
+        "tty": false
+      },
+      {
+        "args": [
+          "--version"
+        ],
+        "cwd": "<dir-1>",
+        "env": {
+          "CODEX_HOME": "<dir-1>/codex",
+          "GASHO_CLAUDE_BIN": "<parity>/fakes/claude.ts",
+          "GASHO_CLAUDE_DIR": "<dir-1>/home/.claude",
+          "GASHO_CLAUDE_TMPDIR": "<dir-1>/claude-tmp",
+          "GASHO_CODEX_BIN": "/bin/false",
+          "GASHO_DAEMON_CONFIG": "<dir-1>/state/daemon.json",
+          "GASHO_DAEMON_HOME": "<dir-1>/layout",
+          "GASHO_GH_BIN": "<parity>/.cache/harness-8720befbcea276e21d87a549b419d53c0620f165/e2e/harness/bin/gh.ts",
+          "GASHO_HOOK_PORT": "<hook-port-1>",
+          "GASHO_MACHINE": "ubuntu",
+          "GASHO_NPM_BIN": "<parity>/.cache/harness-8720befbcea276e21d87a549b419d53c0620f165/e2e/harness/bin/npm.ts",
+          "GASHO_POLL_MS": "1000",
+          "HOME": "<dir-1>/home",
+          "LANG": "C.UTF-8",
+          "PATH": "<node-bin>:/usr/local/bin:/usr/bin:/bin",
+          "SHELL": "/bin/sh",
+          "TZ": "UTC",
+          "USER": "parity",
+          "XDG_CACHE_HOME": "<dir-1>/cache",
+          "XDG_CONFIG_HOME": "<dir-1>/config",
+          "XDG_DATA_HOME": "<dir-1>/data"
+        },
+        "pid": "<claude-2>",
+        "tty": false
+      }
+    ],
+    "cli": [
+      {
+        "args": [
+          "doctor"
+        ],
+        "code": 1,
+        "stderr": "",
+        "stdout": "gasho-daemon <daemon-version> のセットアップの確認\n\n✓ Node.js           <node-version>\n✓ 登録              「<hostname>」として http://127.0.0.1:<gasho-port> に登録済み\n✗ Gasho サーバー    このマシンからの接続が許可されていません\n    → Gasho サーバーの GASHO_ALLOW_NETS に、このマシンのネットワークを入れてください\n✓ Claude Code       2.1.326 (Claude Code)\n✓ 端末              セッションの端末を作れます\n✓ git               <git-version>\n! GitHub CLI        ログインしていません\n    → GitHub プラグインの Issues と Pull requests と、新しいセッションの「GitHub から clone」に使います。gh auth login でログインしてください\n! hooks             PermissionRequest が入っていません\n    → Gasho から権限の確認に答えるのに使います。hooks install をもう一度実行してください\n! daemon            動いていません\n    → npx @4rtofl/gasho-daemon run で動かすか、常駐させてください（npx @4rtofl/gasho-daemon service install）\n✓ Claude in Chrome  このマシンの Chrome にはつながりません（native messaging host なし）。同じ claude.ai アカウントでサインインした、別のコンピューターの Chrome の拡張機能にはつながります\n\n✗ が 1 件あります。直してから daemon を動かしてください。\n"
+      },
+      {
+        "args": [
+          "doctor"
+        ],
+        "code": 1,
+        "stderr": "",
+        "stdout": "gasho-daemon <daemon-version> のセットアップの確認\n\n✓ Node.js           <node-version>\n✓ 登録              「ubuntu」として http://127.0.0.1:<gone-port> に登録済み\n✗ Gasho サーバー    http://127.0.0.1:<gone-port> につながりません\n    → Gasho サーバーが動いているか、アドレスが合っているかを確かめてください\n✓ Claude Code       2.1.326 (Claude Code)\n✓ 端末              セッションの端末を作れます\n✓ git               <git-version>\n! GitHub CLI        ログインしていません\n    → GitHub プラグインの Issues と Pull requests と、新しいセッションの「GitHub から clone」に使います。gh auth login でログインしてください\n! hooks             PermissionRequest が入っていません\n    → Gasho から権限の確認に答えるのに使います。hooks install をもう一度実行してください\n! daemon            動いていません\n    → npx @4rtofl/gasho-daemon run で動かすか、常駐させてください（npx @4rtofl/gasho-daemon service install）\n✓ Claude in Chrome  このマシンの Chrome にはつながりません（native messaging host なし）。同じ claude.ai アカウントでサインインした、別のコンピューターの Chrome の拡張機能にはつながります\n\n✗ が 1 件あります。直してから daemon を動かしてください。\n"
+      }
+    ]
+  },
+  "source": "setup.test.ts:297",
+  "title": "doctor tells a Gasho server that refuses this machine from one it cannot reach, gh logged out, and hooks without PermissionRequest"
+}

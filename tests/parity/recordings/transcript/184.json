@@ -1,0 +1,706 @@
+{
+  "parties": {
+    "claude": [
+      {
+        "args": [
+          "--version"
+        ],
+        "cwd": "<dir-1>",
+        "env": {
+          "CODEX_HOME": "<dir-1>/codex",
+          "GASHO_CLAUDE_BIN": "<parity>/fakes/claude.ts",
+          "GASHO_CLAUDE_DIR": "<dir-1>/home/.claude",
+          "GASHO_CLAUDE_TMPDIR": "<dir-1>/claude-tmp",
+          "GASHO_CODEX_BIN": "/bin/false",
+          "GASHO_DAEMON_CONFIG": "<dir-1>/state/daemon.json",
+          "GASHO_DAEMON_HOME": "<dir-1>/layout",
+          "GASHO_GH_BIN": "<parity>/.cache/harness-8720befbcea276e21d87a549b419d53c0620f165/e2e/harness/bin/gh.ts",
+          "GASHO_HOOK_PORT": "<hook-port-1>",
+          "GASHO_MACHINE": "ubuntu",
+          "GASHO_NPM_BIN": "<parity>/.cache/harness-8720befbcea276e21d87a549b419d53c0620f165/e2e/harness/bin/npm.ts",
+          "GASHO_POLL_MS": "1000",
+          "GH_PROMPT_DISABLED": "1",
+          "GIT_TERMINAL_PROMPT": "0",
+          "HOME": "<dir-1>/home",
+          "LANG": "C.UTF-8",
+          "NO_COLOR": "1",
+          "PATH": "<node-bin>:/usr/local/bin:/usr/bin:/bin",
+          "SHELL": "/bin/sh",
+          "TZ": "UTC",
+          "USER": "parity",
+          "XDG_CACHE_HOME": "<dir-1>/cache",
+          "XDG_CONFIG_HOME": "<dir-1>/config",
+          "XDG_DATA_HOME": "<dir-1>/data"
+        },
+        "pid": "<claude-2>",
+        "tty": false
+      }
+    ],
+    "gasho:http": [
+      {
+        "req": {
+          "body": {
+            "code": "<code-1>",
+            "kind": "machine",
+            "name": "ubuntu"
+          },
+          "headers": {
+            "content-type": "application/json"
+          },
+          "method": "POST",
+          "path": "/api/pair"
+        },
+        "res": {
+          "body": {
+            "deviceId": "m1",
+            "name": "ubuntu",
+            "token": "<machine-token>"
+          },
+          "status": 201
+        }
+      }
+    ],
+    "gasho:ws-1": [
+      {
+        "out": {
+          "limit": 80,
+          "requestId": "t-s1-latest-80",
+          "sessionId": "s1",
+          "type": "transcript.get"
+        }
+      },
+      {
+        "in": {
+          "entries": "<list of 80 items, sha256 16b3e6570fedcb8a>",
+          "requestId": "t-s1-latest-80",
+          "sessionId": "s1",
+          "start": 920,
+          "total": 1000,
+          "type": "transcript.page"
+        }
+      },
+      {
+        "out": {
+          "before": 920,
+          "limit": 80,
+          "requestId": "t-s1-920-80",
+          "sessionId": "s1",
+          "type": "transcript.get"
+        }
+      },
+      {
+        "in": {
+          "entries": "<list of 80 items, sha256 9bf311ae203df019>",
+          "requestId": "t-s1-920-80",
+          "sessionId": "s1",
+          "start": 840,
+          "total": 1000,
+          "type": "transcript.page"
+        }
+      },
+      {
+        "out": {
+          "before": 400,
+          "limit": 80,
+          "requestId": "t-s1-400-80",
+          "sessionId": "s1",
+          "type": "transcript.get"
+        }
+      },
+      {
+        "in": {
+          "entries": "<list of 80 items, sha256 370aa9c501c61efa>",
+          "requestId": "t-s1-400-80",
+          "sessionId": "s1",
+          "start": 320,
+          "total": 1000,
+          "type": "transcript.page"
+        }
+      },
+      {
+        "out": {
+          "before": 330,
+          "limit": 80,
+          "requestId": "t-s1-330-80",
+          "sessionId": "s1",
+          "type": "transcript.get"
+        }
+      },
+      {
+        "in": {
+          "entries": "<list of 80 items, sha256 9a249046bbde988b>",
+          "requestId": "t-s1-330-80",
+          "sessionId": "s1",
+          "start": 250,
+          "total": 1000,
+          "type": "transcript.page"
+        }
+      },
+      {
+        "out": {
+          "before": 80,
+          "limit": 80,
+          "requestId": "t-s1-80-80",
+          "sessionId": "s1",
+          "type": "transcript.get"
+        }
+      },
+      {
+        "in": {
+          "entries": "<list of 80 items, sha256 e64c444b691f0d5d>",
+          "requestId": "t-s1-80-80",
+          "sessionId": "s1",
+          "start": 0,
+          "total": 1000,
+          "type": "transcript.page"
+        }
+      },
+      {
+        "out": {
+          "before": 30,
+          "limit": 80,
+          "requestId": "t-s1-30-80",
+          "sessionId": "s1",
+          "type": "transcript.get"
+        }
+      },
+      {
+        "in": {
+          "entries": [
+            {
+              "blocks": [
+                {
+                  "text": "<text of 1002 characters, sha256 0c01da7b32e24f02>",
+                  "type": "text"
+                }
+              ],
+              "isSidechain": false,
+              "role": "user",
+              "uuid": "u0"
+            },
+            {
+              "blocks": [
+                {
+                  "text": "<text of 1009 characters, sha256 a341111a0570dd03>",
+                  "type": "text"
+                }
+              ],
+              "isSidechain": false,
+              "role": "user",
+              "uuid": "u1"
+            },
+            {
+              "blocks": [
+                {
+                  "text": "<text of 1016 characters, sha256 aabadb860e98790a>",
+                  "type": "text"
+                }
+              ],
+              "isSidechain": false,
+              "role": "user",
+              "uuid": "u2"
+            },
+            {
+              "blocks": [
+                {
+                  "text": "<text of 1023 characters, sha256 940dc6d504a58500>",
+                  "type": "text"
+                }
+              ],
+              "isSidechain": false,
+              "role": "user",
+              "uuid": "u3"
+            },
+            {
+              "blocks": [
+                {
+                  "text": "<text of 1030 characters, sha256 a355b99a3c3558c3>",
+                  "type": "text"
+                }
+              ],
+              "isSidechain": false,
+              "role": "user",
+              "uuid": "u4"
+            },
+            {
+              "blocks": [
+                {
+                  "text": "<text of 1037 characters, sha256 c9b63f42990b91ee>",
+                  "type": "text"
+                }
+              ],
+              "isSidechain": false,
+              "role": "user",
+              "uuid": "u5"
+            },
+            {
+              "blocks": [
+                {
+                  "text": "<text of 1044 characters, sha256 25de4a1162f763c3>",
+                  "type": "text"
+                }
+              ],
+              "isSidechain": false,
+              "role": "user",
+              "uuid": "u6"
+            },
+            {
+              "blocks": [
+                {
+                  "text": "<text of 1051 characters, sha256 9623a116ed5c7482>",
+                  "type": "text"
+                }
+              ],
+              "isSidechain": false,
+              "role": "user",
+              "uuid": "u7"
+            },
+            {
+              "blocks": [
+                {
+                  "text": "<text of 1058 characters, sha256 4851f6c57504a2b7>",
+                  "type": "text"
+                }
+              ],
+              "isSidechain": false,
+              "role": "user",
+              "uuid": "u8"
+            },
+            {
+              "blocks": [
+                {
+                  "text": "<text of 1065 characters, sha256 0827c011b7e65c88>",
+                  "type": "text"
+                }
+              ],
+              "isSidechain": false,
+              "role": "user",
+              "uuid": "u9"
+            },
+            {
+              "blocks": [
+                {
+                  "text": "<text of 1073 characters, sha256 11b18157afb55fc0>",
+                  "type": "text"
+                }
+              ],
+              "isSidechain": false,
+              "role": "user",
+              "uuid": "u10"
+            },
+            {
+              "blocks": [
+                {
+                  "text": "<text of 1080 characters, sha256 ba69a886e5abfaee>",
+                  "type": "text"
+                }
+              ],
+              "isSidechain": false,
+              "role": "user",
+              "uuid": "u11"
+            },
+            {
+              "blocks": [
+                {
+                  "text": "<text of 1087 characters, sha256 d04a0899efd4b4e6>",
+                  "type": "text"
+                }
+              ],
+              "isSidechain": false,
+              "role": "user",
+              "uuid": "u12"
+            },
+            {
+              "blocks": [
+                {
+                  "text": "<text of 1003 characters, sha256 497ab82d668777fd>",
+                  "type": "text"
+                }
+              ],
+              "isSidechain": false,
+              "role": "user",
+              "uuid": "u13"
+            },
+            {
+              "blocks": [
+                {
+                  "text": "<text of 1010 characters, sha256 0eb790f083ebc65c>",
+                  "type": "text"
+                }
+              ],
+              "isSidechain": false,
+              "role": "user",
+              "uuid": "u14"
+            },
+            {
+              "blocks": [
+                {
+                  "text": "<text of 1017 characters, sha256 048446d06df4073b>",
+                  "type": "text"
+                }
+              ],
+              "isSidechain": false,
+              "role": "user",
+              "uuid": "u15"
+            },
+            {
+              "blocks": [
+                {
+                  "text": "<text of 1024 characters, sha256 0babe44aae9efe84>",
+                  "type": "text"
+                }
+              ],
+              "isSidechain": false,
+              "role": "user",
+              "uuid": "u16"
+            },
+            {
+              "blocks": [
+                {
+                  "text": "<text of 1031 characters, sha256 2c60b5f62d61f5e3>",
+                  "type": "text"
+                }
+              ],
+              "isSidechain": false,
+              "role": "user",
+              "uuid": "u17"
+            },
+            {
+              "blocks": [
+                {
+                  "text": "<text of 1038 characters, sha256 306ff70409a17544>",
+                  "type": "text"
+                }
+              ],
+              "isSidechain": false,
+              "role": "user",
+              "uuid": "u18"
+            },
+            {
+              "blocks": [
+                {
+                  "text": "<text of 1045 characters, sha256 a76ff308b55cbbfa>",
+                  "type": "text"
+                }
+              ],
+              "isSidechain": false,
+              "role": "user",
+              "uuid": "u19"
+            },
+            {
+              "blocks": [
+                {
+                  "text": "<text of 1052 characters, sha256 3b93fb31faa42bc6>",
+                  "type": "text"
+                }
+              ],
+              "isSidechain": false,
+              "role": "user",
+              "uuid": "u20"
+            },
+            {
+              "blocks": [
+                {
+                  "text": "<text of 1059 characters, sha256 c29b213a129890b8>",
+                  "type": "text"
+                }
+              ],
+              "isSidechain": false,
+              "role": "user",
+              "uuid": "u21"
+            },
+            {
+              "blocks": [
+                {
+                  "text": "<text of 1066 characters, sha256 0fae4ec37781d41e>",
+                  "type": "text"
+                }
+              ],
+              "isSidechain": false,
+              "role": "user",
+              "uuid": "u22"
+            },
+            {
+              "blocks": [
+                {
+                  "text": "<text of 1073 characters, sha256 2e3c4070df53fe4b>",
+                  "type": "text"
+                }
+              ],
+              "isSidechain": false,
+              "role": "user",
+              "uuid": "u23"
+            },
+            {
+              "blocks": [
+                {
+                  "text": "<text of 1080 characters, sha256 5d8207a392d1237e>",
+                  "type": "text"
+                }
+              ],
+              "isSidechain": false,
+              "role": "user",
+              "uuid": "u24"
+            },
+            {
+              "blocks": [
+                {
+                  "text": "<text of 1087 characters, sha256 569f26a3fc1b85bc>",
+                  "type": "text"
+                }
+              ],
+              "isSidechain": false,
+              "role": "user",
+              "uuid": "u25"
+            },
+            {
+              "blocks": [
+                {
+                  "text": "<text of 1003 characters, sha256 bef4c9e83342166d>",
+                  "type": "text"
+                }
+              ],
+              "isSidechain": false,
+              "role": "user",
+              "uuid": "u26"
+            },
+            {
+              "blocks": [
+                {
+                  "text": "<text of 1010 characters, sha256 8e9b62497d537fcd>",
+                  "type": "text"
+                }
+              ],
+              "isSidechain": false,
+              "role": "user",
+              "uuid": "u27"
+            },
+            {
+              "blocks": [
+                {
+                  "text": "<text of 1017 characters, sha256 ae0fa1dc4ad8d2b6>",
+                  "type": "text"
+                }
+              ],
+              "isSidechain": false,
+              "role": "user",
+              "uuid": "u28"
+            },
+            {
+              "blocks": [
+                {
+                  "text": "<text of 1024 characters, sha256 509c6b495f7f5ccc>",
+                  "type": "text"
+                }
+              ],
+              "isSidechain": false,
+              "role": "user",
+              "uuid": "u29"
+            }
+          ],
+          "requestId": "t-s1-30-80",
+          "sessionId": "s1",
+          "start": 0,
+          "total": 1000,
+          "type": "transcript.page"
+        }
+      },
+      {
+        "out": {
+          "before": 0,
+          "limit": 80,
+          "requestId": "t-s1-0-80",
+          "sessionId": "s1",
+          "type": "transcript.get"
+        }
+      },
+      {
+        "in": {
+          "entries": [],
+          "requestId": "t-s1-0-80",
+          "sessionId": "s1",
+          "start": 0,
+          "total": 1000,
+          "type": "transcript.page"
+        }
+      },
+      {
+        "out": {
+          "limit": 2,
+          "requestId": "t-s1-latest-2",
+          "sessionId": "s1",
+          "type": "transcript.get"
+        }
+      },
+      {
+        "in": {
+          "entries": [
+            {
+              "blocks": [
+                {
+                  "text": "<text of 1081 characters, sha256 bba8c17beb183c86>",
+                  "type": "text"
+                }
+              ],
+              "isSidechain": false,
+              "role": "user",
+              "uuid": "u999"
+            },
+            {
+              "blocks": [
+                {
+                  "text": "next",
+                  "type": "text"
+                }
+              ],
+              "isSidechain": false,
+              "role": "user",
+              "uuid": "u1000"
+            }
+          ],
+          "requestId": "t-s1-latest-2",
+          "sessionId": "s1",
+          "start": 999,
+          "total": 1001,
+          "type": "transcript.page"
+        }
+      }
+    ],
+    "gasho:ws-1:capabilities": [
+      {
+        "in": {
+          "agents": {
+            "claude": {
+              "canLaunch": true,
+              "operations": [
+                "model",
+                "effort",
+                "ultracode",
+                "files",
+                "fork",
+                "background",
+                "skills",
+                "shell"
+              ],
+              "status": "unknown"
+            },
+            "codex": {
+              "canLaunch": true,
+              "operations": [],
+              "status": "unknown"
+            }
+          },
+          "canEnd": true,
+          "canLaunch": true,
+          "canListSkills": true,
+          "canReadUsage": true,
+          "canRemoveWorktree": true,
+          "canResume": true,
+          "features": [
+            "model",
+            "effort",
+            "ultracode",
+            "files"
+          ],
+          "folderRepos": [],
+          "folders": [],
+          "type": "capabilities",
+          "update": {
+            "canUpdate": false,
+            "command": "npx @4rtofl/gasho-daemon@latest service install",
+            "reason": "常駐させずに動かしているので、Gasho からは更新できません。working server でこのコマンドを実行すると、常駐させて Gasho から更新できるようになります。"
+          }
+        }
+      }
+    ],
+    "gasho:ws-1:sessions": [
+      {
+        "in": {
+          "sessions": [],
+          "type": "sessions"
+        }
+      },
+      {
+        "in": {
+          "sessions": [
+            {
+              "cwd": "<dir-1>/work",
+              "kind": "interactive",
+              "pid": "<pid:s1>",
+              "prLinks": [],
+              "rcMode": "none",
+              "sessionId": "s1",
+              "startedAt": "<time>",
+              "status": "idle",
+              "title": "t999"
+            }
+          ],
+          "type": "sessions"
+        }
+      }
+    ],
+    "gasho:ws-1:setup": [
+      {
+        "in": {
+          "api": "1.21",
+          "plugins": [],
+          "type": "plugin.status"
+        }
+      },
+      {
+        "in": {
+          "daemonVersion": "<daemon-version>",
+          "machineId": "m1",
+          "token": "<machine-token>",
+          "type": "hello"
+        }
+      },
+      {
+        "in": {
+          "days": [],
+          "type": "token.days"
+        }
+      },
+      {
+        "in": {
+          "memory": {
+            "total": "<varies>",
+            "used": "<varies>"
+          },
+          "type": "memory"
+        }
+      },
+      {
+        "in": {
+          "repos": [],
+          "type": "repos"
+        }
+      },
+      {
+        "out": {
+          "type": "welcome"
+        }
+      }
+    ],
+    "gasho:ws-1:transcripts": [
+      {
+        "entries": [
+          {
+            "blocks": [
+              {
+                "text": "next",
+                "type": "text"
+              }
+            ],
+            "isSidechain": false,
+            "role": "user",
+            "uuid": "u1000"
+          }
+        ],
+        "sessionId": "s1"
+      }
+    ]
+  },
+  "source": "transcript.test.ts:184",
+  "title": "a page is read from its entries' lines alone, across the pieces the file was read in"
+}

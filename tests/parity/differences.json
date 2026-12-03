@@ -4,7 +4,7 @@
       "title": "常駐させずに動かしているときに出す、常駐させるコマンド",
       "scenes": "*",
       "at": [
-        "gasho:*",
+        "gasho*",
         "*",
         "in",
         "update",
@@ -98,6 +98,32 @@
         "ts": "Unexpected token 'o', \"not json\" is not valid JSON",
         "rust": "expected ident at line 1 column 2"
       }
+    },
+    {
+      "title": "doctor のヒントに出す、gasho-daemon のコマンド",
+      "scenes": [
+        "setup.test.ts:277",
+        "setup.test.ts:297"
+      ],
+      "at": [
+        "cli",
+        "*",
+        "stdout"
+      ],
+      "text": [
+        {
+          "ts": "し、npx @4rtofl/gasho-daemon register ",
+          "rust": "し、gasho-daemon register "
+        },
+        {
+          "ts": "→ npx @4rtofl/gasho-daemon run で",
+          "rust": "→ gasho-daemon run で"
+        },
+        {
+          "ts": "（npx @4rtofl/gasho-daemon service install）",
+          "rust": "（gasho-daemon service install）"
+        }
+      ]
     }
   ]
 }

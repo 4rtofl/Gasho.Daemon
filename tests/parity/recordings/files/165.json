@@ -1,0 +1,329 @@
+{
+  "parties": {
+    "claude": [
+      {
+        "args": [
+          "--version"
+        ],
+        "cwd": "<dir-1>",
+        "env": {
+          "CODEX_HOME": "<dir-1>/codex",
+          "GASHO_CLAUDE_BIN": "<parity>/fakes/claude.ts",
+          "GASHO_CLAUDE_DIR": "<dir-1>/home/.claude",
+          "GASHO_CLAUDE_TMPDIR": "<dir-1>/claude-tmp",
+          "GASHO_CODEX_BIN": "/bin/false",
+          "GASHO_DAEMON_CONFIG": "<dir-1>/state/daemon.json",
+          "GASHO_DAEMON_HOME": "<dir-1>/layout",
+          "GASHO_GH_BIN": "<parity>/.cache/harness-8720befbcea276e21d87a549b419d53c0620f165/e2e/harness/bin/gh.ts",
+          "GASHO_HOOK_PORT": "<hook-port-1>",
+          "GASHO_MACHINE": "ubuntu",
+          "GASHO_NPM_BIN": "<parity>/.cache/harness-8720befbcea276e21d87a549b419d53c0620f165/e2e/harness/bin/npm.ts",
+          "GASHO_POLL_MS": "1000",
+          "GH_PROMPT_DISABLED": "1",
+          "GIT_TERMINAL_PROMPT": "0",
+          "HOME": "<dir-1>/home",
+          "LANG": "C.UTF-8",
+          "NO_COLOR": "1",
+          "PATH": "<node-bin>:/usr/local/bin:/usr/bin:/bin",
+          "SHELL": "/bin/sh",
+          "TZ": "UTC",
+          "USER": "parity",
+          "XDG_CACHE_HOME": "<dir-1>/cache",
+          "XDG_CONFIG_HOME": "<dir-1>/config",
+          "XDG_DATA_HOME": "<dir-1>/data"
+        },
+        "pid": "<claude-2>",
+        "tty": false
+      }
+    ],
+    "gasho:http": [
+      {
+        "req": {
+          "body": {
+            "code": "<code-1>",
+            "kind": "machine",
+            "name": "ubuntu"
+          },
+          "headers": {
+            "content-type": "application/json"
+          },
+          "method": "POST",
+          "path": "/api/pair"
+        },
+        "res": {
+          "body": {
+            "deviceId": "m1",
+            "name": "ubuntu",
+            "token": "<machine-token>"
+          },
+          "status": 201
+        }
+      }
+    ],
+    "gasho:ws-1": [
+      {
+        "out": {
+          "path": "a.bin",
+          "requestId": "f1",
+          "sessionId": "s1",
+          "type": "file.get"
+        }
+      },
+      {
+        "in": {
+          "file": {
+            "binary": true,
+            "hash": "2b068a6e083e0adb730df40bf468a75a216c5e00e3a3f9539b5baabf6b1d96d4",
+            "mtime": "<epoch-ms>",
+            "path": "a.bin",
+            "size": 4,
+            "writable": true
+          },
+          "path": "a.bin",
+          "requestId": "f1",
+          "sessionId": "s1",
+          "type": "file"
+        }
+      },
+      {
+        "out": {
+          "path": "sjis.txt",
+          "requestId": "f2",
+          "sessionId": "s1",
+          "type": "file.get"
+        }
+      },
+      {
+        "in": {
+          "file": {
+            "binary": true,
+            "hash": "76abfec101af50529a04704db28332f8edece7be044d9037ac7fa1dc94f7d092",
+            "mtime": "<epoch-ms>",
+            "path": "sjis.txt",
+            "size": 4,
+            "writable": true
+          },
+          "path": "sjis.txt",
+          "requestId": "f2",
+          "sessionId": "s1",
+          "type": "file"
+        }
+      },
+      {
+        "out": {
+          "path": "big.log",
+          "requestId": "f3",
+          "sessionId": "s1",
+          "type": "file.get"
+        }
+      },
+      {
+        "in": {
+          "file": {
+            "mtime": "<epoch-ms>",
+            "path": "big.log",
+            "size": 1048577,
+            "tooLarge": true,
+            "writable": true
+          },
+          "path": "big.log",
+          "requestId": "f3",
+          "sessionId": "s1",
+          "type": "file"
+        }
+      },
+      {
+        "out": {
+          "path": "shot.PNG",
+          "requestId": "f4",
+          "sessionId": "s1",
+          "type": "file.get"
+        }
+      },
+      {
+        "in": {
+          "file": {
+            "hash": "02a3e298f1533f62558c58e4c70edcab9af5a50d62d925fd5390942020fb0fb8",
+            "image": {
+              "data": "iVBORw0KGgoAAAANSUhEUg==",
+              "mime": "image/png"
+            },
+            "mtime": "<epoch-ms>",
+            "path": "shot.PNG",
+            "size": 16,
+            "writable": true
+          },
+          "path": "shot.PNG",
+          "requestId": "f4",
+          "sessionId": "s1",
+          "type": "file"
+        }
+      },
+      {
+        "out": {
+          "path": "logo.svg",
+          "requestId": "f5",
+          "sessionId": "s1",
+          "type": "file.get"
+        }
+      },
+      {
+        "in": {
+          "file": {
+            "hash": "d4dc56669143034f31aa309635d4113d9ad76a02b1739da22c965ed2049be9e6",
+            "mtime": "<epoch-ms>",
+            "path": "logo.svg",
+            "size": 6,
+            "text": "<svg/>",
+            "writable": true
+          },
+          "path": "logo.svg",
+          "requestId": "f5",
+          "sessionId": "s1",
+          "type": "file"
+        }
+      },
+      {
+        "out": {
+          "path": "ok",
+          "requestId": "f6",
+          "sessionId": "s1",
+          "type": "file.get"
+        }
+      },
+      {
+        "in": {
+          "file": {
+            "hash": "2689367b205c16ce32ed4200942b8b8b1e262dfc70d9bc9fbc77c49699a4f1df",
+            "mtime": "<epoch-ms>",
+            "path": "ok",
+            "size": 2,
+            "text": "ok",
+            "writable": true
+          },
+          "path": "ok",
+          "requestId": "f6",
+          "sessionId": "s1",
+          "type": "file"
+        }
+      }
+    ],
+    "gasho:ws-1:capabilities": [
+      {
+        "in": {
+          "agents": {
+            "claude": {
+              "canLaunch": true,
+              "operations": [
+                "model",
+                "effort",
+                "ultracode",
+                "files",
+                "fork",
+                "background",
+                "skills",
+                "shell"
+              ],
+              "status": "unknown"
+            },
+            "codex": {
+              "canLaunch": true,
+              "operations": [],
+              "status": "unknown"
+            }
+          },
+          "canEnd": true,
+          "canLaunch": true,
+          "canListSkills": true,
+          "canReadUsage": true,
+          "canRemoveWorktree": true,
+          "canResume": true,
+          "features": [
+            "model",
+            "effort",
+            "ultracode",
+            "files"
+          ],
+          "folderRepos": [],
+          "folders": [],
+          "type": "capabilities",
+          "update": {
+            "canUpdate": false,
+            "command": "npx @4rtofl/gasho-daemon@latest service install",
+            "reason": "常駐させずに動かしているので、Gasho からは更新できません。working server でこのコマンドを実行すると、常駐させて Gasho から更新できるようになります。"
+          }
+        }
+      }
+    ],
+    "gasho:ws-1:sessions": [
+      {
+        "in": {
+          "sessions": [],
+          "type": "sessions"
+        }
+      },
+      {
+        "in": {
+          "sessions": [
+            {
+              "cwd": "<dir-1>/work",
+              "kind": "interactive",
+              "pid": "<pid:s1>",
+              "prLinks": [],
+              "rcMode": "none",
+              "sessionId": "s1",
+              "startedAt": "<time>",
+              "status": "idle"
+            }
+          ],
+          "type": "sessions"
+        }
+      }
+    ],
+    "gasho:ws-1:setup": [
+      {
+        "in": {
+          "api": "1.21",
+          "plugins": [],
+          "type": "plugin.status"
+        }
+      },
+      {
+        "in": {
+          "daemonVersion": "<daemon-version>",
+          "machineId": "m1",
+          "token": "<machine-token>",
+          "type": "hello"
+        }
+      },
+      {
+        "in": {
+          "days": [],
+          "type": "token.days"
+        }
+      },
+      {
+        "in": {
+          "memory": {
+            "total": "<varies>",
+            "used": "<varies>"
+          },
+          "type": "memory"
+        }
+      },
+      {
+        "in": {
+          "repos": [],
+          "type": "repos"
+        }
+      },
+      {
+        "out": {
+          "type": "welcome"
+        }
+      }
+    ]
+  },
+  "source": "files.test.ts:165",
+  "title": "binary files, text that is not UTF-8, and files too large are not sent; images are"
+}

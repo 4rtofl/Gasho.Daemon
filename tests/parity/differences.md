@@ -5,7 +5,7 @@
 認めた違いは、`differences.json` にも書きます。Rust 版の check は、このファイルを読み、認めた違いを TypeScript 版の値に戻してから記録と比べます（`lib/differences.ts`）。1 件ごとに、場面（`scenes`）、場所（`at`）と、次のどれか 1 つを書きます。
 
 - `value`：その場所の値が、Rust 版の値なら TypeScript 版の値に戻す
-- `text`：その場所の文字列の中の、Rust 版の文を TypeScript 版の文に戻す
+- `text`：その場所の文字列の中の、Rust 版の文を TypeScript 版の文に戻す（組をいくつか書けます）
 - `order`：その場所の列で、TypeScript 版が先に送るものを Rust 版が後ろのものの並びのあとに送っていたら、その並びの前に戻す
 
 ## 認めたもの
@@ -13,7 +13,7 @@
 ### 常駐させずに動かしているときに出す、常駐させるコマンド
 
 - 場面：gasho-daemon が Gasho サーバーにつながる場面すべて
-- 場所：`$.gasho:ws-<n>:capabilities[…].in.update.command`
+- 場所：`$.<Gasho サーバー>:ws-<n>:capabilities[…].in.update.command`
 - TypeScript 版：`npx @4rtofl/gasho-daemon@latest service install`
 - Rust 版：`curl -fsSL https://gasho.4rtofl.org/daemon/install.sh | sh`
 - 理由：入れ方の違い（「違ってよいもの」の npm に関わる入れ方）。Rust 版は npm で配らない
@@ -55,6 +55,15 @@
 - Rust 版：`expected ident at line 1 column 2`（serde_json の文）
 - 理由：読むライブラリーの文をそのまま返している。`ok: false` は同じ
 - 認めた PR：#32
+
+### doctor のヒントに出す、gasho-daemon のコマンド
+
+- 場面：`setup.test.ts:277`・`setup.test.ts:297`
+- 場所：`$.cli[…].stdout`（「登録」と「daemon」のヒント）
+- TypeScript 版：`npx @4rtofl/gasho-daemon register …`、`npx @4rtofl/gasho-daemon run`、`npx @4rtofl/gasho-daemon service install`
+- Rust 版：`gasho-daemon register …`、`gasho-daemon run`、`gasho-daemon service install`
+- 理由：入れ方の違い（「違ってよいもの」の npm に関わる入れ方）。Rust 版は `~/.local/bin/gasho-daemon` を置くので、そのまま呼べる
+- 認めた PR：#33
 
 ## まだ認めていないもの
 

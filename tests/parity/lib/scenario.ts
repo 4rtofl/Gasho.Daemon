@@ -7,6 +7,7 @@
 // file (with the Rust gasho-daemon, after turning the differences differences.json approved back); on a difference it
 // writes what it recorded to .out/ and fails with where they first differ.
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import net from "node:net";
 import path from "node:path";
@@ -107,17 +108,20 @@ export class Scene {
     return c.next((m) => m.type === "sessions" && (m.sessions as { sessionId: string; status: string }[]).some((x) => x.sessionId === row.sessionId && x.status === (row.status ?? "idle")), 20_000);
   }
 
-  /** A process's pid, recorded as "<pid:name>" (as a number and in text). */
+  /**
+   * A process's pid, recorded as "<pid:name>" (as a number and in text). In text, only where it is not part of a longer
+   * word: a pid's digits may also be found in a hash.
+   */
   pid(pid: number | undefined, name: string): void {
     if (pid === undefined) return;
-    this.secret(String(pid), `<pid:${name}>`);
+    this.patterns.push([new RegExp(`(?<![0-9A-Za-z])${pid}(?![0-9A-Za-z])`, "g"), `<pid:${name}>`]);
     this.numbers.set(pid, `<pid:${name}>`);
   }
 
   /**
    * What each gasho-daemon's fake claude was run with and sent, as the party "claude" ("claude-<n>" for the n-th
    * gasho-daemon from the second): each run of it (but `claude agents --json`, read every second) with its arguments,
-   * folder and environment, what it was typed (as one string) and the signals it got. Its pids become "<claude-N>".
+   * folder and environment, what it was typed (as one string), the lines it read as `claude -p` and the signals it got. Its pids become "<claude-N>".
    */
   recordClaude(): void {
     this.daemons.forEach((d, i) => {
@@ -136,6 +140,7 @@ export class Scene {
         }
         if (typeof e.keys === "string") run.keys = `${(run.keys as string | undefined) ?? ""}${e.keys}`;
         if (typeof e.signal === "string") (run.signals as string[] | undefined)?.push(e.signal) ?? (run.signals = [e.signal]);
+        if (typeof e.stdin === "string") (run.stdin as string[] | undefined)?.push(e.stdin) ?? (run.stdin = [e.stdin]);
       }
       for (const run of runs.values()) this.rec.add(party, run);
     });
@@ -286,7 +291,8 @@ export class Scene {
   /**
    * Values of gasho-daemon's own that differ every run, in the shape Normalizer gives (numbered by first appearance):
    * the temporary folder a session of Claude Code is given (CLAUDE_CODE_TMPDIR, a random name), and the end of a
-   * terminal's name ("gasho-<session's name>-<4 random hex digits>", when that is the whole value).
+   * terminal's name ("gasho-<session's name>-<4 random hex digits>", when that is the whole value). A name in <> is
+   * written as it is (pids).
    */
   private patterns: [RegExp, string][] = [
     [/(?<=\/claude-tmp\/)[0-9a-f]{12}(?![0-9a-f])/g, "claude-tmp"],
@@ -298,6 +304,7 @@ export class Scene {
     let out = text;
     for (const [re, kind] of this.patterns) {
       out = out.replace(re, (m) => {
+        if (kind.startsWith("<")) return kind;
         const key = `${kind}:${m}`;
         let p = this.seen.get(key);
         if (!p) {
@@ -311,6 +318,12 @@ export class Scene {
   }
 
   private named(v: unknown): unknown {
+    // The day of the run (in UTC, as gasho-daemon's TZ), when that is the whole value (a day of token.days).
+    if (typeof v === "string" && /^\d{4}-\d{2}-\d{2}$/.test(v)) {
+      const day = (ago: number) => new Date(Date.now() - ago).toISOString().slice(0, 10);
+      if (v === day(0)) return "<today>";
+      if (v === day(86_400_000)) return "<yesterday>";
+    }
     if (typeof v === "string") return this.patterned(v);
     // A time of now in milliseconds since the epoch (context.at, limits.at): within a day of the run.
     if (typeof v === "number" && !this.numbers.has(v) && Math.abs(v - Date.now()) < 86_400_000) return "<epoch-ms>";
@@ -320,10 +333,20 @@ export class Scene {
     return v;
   }
 
+  /**
+   * Set by a scenario whose messages are large (a folder of 2000 files, pages of long messages): after the other
+   * placeholders, a string longer than 300 characters and a list of more than 50 items are recorded as their length
+   * and the start of their SHA-256, so that the recording stays small and still tells any change.
+   */
+  condensed = false;
+
   normalized(): Record<string, unknown> {
     const n = new Normalizer({ literals: this.literals });
     const out: Record<string, unknown> = {};
-    for (const [party, list] of [...this.rec.parties.entries()].sort((a, b) => a[0].localeCompare(b[0]))) out[party] = n.value(this.named(list));
+    for (const [party, list] of [...this.rec.parties.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
+      const v = n.value(this.named(list));
+      out[party] = this.condensed ? (v as unknown[]).map(condense) : v;
+    }
     return out;
   }
 
@@ -331,6 +354,16 @@ export class Scene {
     for (const d of this.daemons) await d.dispose();
     for (const g of this.gashos) await g.dispose();
   }
+}
+
+const sha = (text: string) => createHash("sha256").update(text).digest("hex").slice(0, 16);
+
+/** A value with its long strings and lists put as their length and hash (Scene.condensed). */
+function condense(v: unknown): unknown {
+  if (typeof v === "string") return v.length > 300 ? `<text of ${v.length} characters, sha256 ${sha(v)}>` : v;
+  if (Array.isArray(v)) return v.length > 50 ? `<list of ${v.length} items, sha256 ${sha(canonical(v))}>` : v.map(condense);
+  if (v && typeof v === "object") return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, condense(x)]));
+  return v;
 }
 
 const clip = (s: string | undefined) => (s === undefined ? "nothing" : s.length > 300 ? `${s.slice(0, 300)}…` : s);

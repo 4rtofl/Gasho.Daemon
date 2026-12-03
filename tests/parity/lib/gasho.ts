@@ -153,6 +153,11 @@ export class Connection {
     });
   }
 
+  /** Drops the messages received and not taken yet that match (they stay recorded): a wait then sees only new ones. */
+  drop(want?: Match): void {
+    this.queue = this.queue.filter((m) => !matches(m, want));
+  }
+
   /** The messages received and not taken yet; they are recorded either way. */
   pending(): Message[] {
     return [...this.queue];
