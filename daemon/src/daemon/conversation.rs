@@ -554,3 +554,6 @@ impl Daemon {
         Some(c.meta.sent_files.as_ref().is_some_and(|f| f.contains(path)))
     }
 }
+
+#[cfg(test)]
+mod tests;

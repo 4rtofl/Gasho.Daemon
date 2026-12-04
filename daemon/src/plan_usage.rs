@@ -307,6 +307,8 @@ struct ReaderState {
 /// Reads the limits at most once every KEEP_MS: asks that come while Claude Code is being asked get the same answer,
 /// so that several browsers do not start several Claude Codes.
 pub struct PlanUsageReader {
+    /// The time now, in ms (the tests set it).
+    now: fn() -> i64,
     claude: String,
     /// Where Claude Code runs: a folder gasho-daemon does not list sessions of.
     dir: PathBuf,
@@ -320,6 +322,7 @@ pub struct PlanUsageReader {
 impl PlanUsageReader {
     pub fn new(claude: String, dir: PathBuf) -> Self {
         PlanUsageReader {
+            now: now_ms,
             claude,
             dir,
             state: Mutex::new(ReaderState::default()),
@@ -330,10 +333,11 @@ impl PlanUsageReader {
 
     /// The limits, or why they could not be read (in words for the person).
     pub async fn read(&self) -> Result<PlanUsage, String> {
+        let now = self.now;
         let (run, fut) = {
             let mut s = self.state.lock().unwrap();
             if let Some(last) = &s.last
-                && now_ms() - last.at.0 < KEEP_MS
+                && now() - last.at.0 < KEEP_MS
             {
                 return Ok(last.clone());
             }
@@ -354,7 +358,7 @@ impl PlanUsageReader {
                         })?;
                         let asked = ask_claude(&claude, &dir, run, stopped).await;
                         match asked.answer {
-                            Some(answer) => usage_of(&answer, now_ms()),
+                            Some(answer) => usage_of(&answer, now()),
                             None => Err(failure(&asked)),
                         }
                     }
@@ -600,5 +604,165 @@ mod tests {
             missing.read().await.unwrap_err(),
             "Claude Code が見つかりません（gasho-daemon の GASHO_CLAUDE_BIN）。"
         );
+    }
+
+    /// What Claude Code 2.1.325 answered to get_usage on a Claude.ai plan without a 5-hour limit (fields cut down).
+    fn usage_answer() -> Value {
+        json!({
+            "type": "control_response",
+            "response": {
+                "subtype": "success",
+                "request_id": "usage",
+                "response": {
+                    "session": {"total_cost_usd": 0, "model_usage": {}},
+                    "subscription_type": "max",
+                    "rate_limits_available": true,
+                    "rate_limits": {
+                        "five_hour": null,
+                        "seven_day": {"utilization": 36, "resets_at": "2026-11-18T08:00:00.027769+00:00", "limit_dollars": null},
+                        "seven_day_opus": null,
+                        "seven_day_sonnet": null,
+                        "tangelo": null,
+                        "limits": [{"kind": "weekly_all", "group": "weekly", "percent": 36, "resets_at": "2026-11-18T08:00:00.027769+00:00"}],
+                        "model_scoped": [{"display_name": "Fable", "utilization": 0, "resets_at": "2026-11-18T08:00:00+00:00"}],
+                    },
+                    "behaviors": null,
+                },
+            },
+        })
+    }
+
+    /// What Claude Code printed: a message per line.
+    fn out(messages: &[&Value]) -> String {
+        messages.iter().map(|m| format!("{m}\n")).collect()
+    }
+
+    fn window(percent: f64, resets_at: Option<&str>) -> Option<PlanUsageWindow> {
+        Some(PlanUsageWindow {
+            percent,
+            resets_at: resets_at.map(|r| Int(js::date_parse(r).unwrap())),
+        })
+    }
+
+    // plan-usage.test.ts:53
+    #[test]
+    fn usage_of_keeps_a_limit_without_a_reset_time_and_the_sonnet_week_on_the_plans_usage_shows_it_for() {
+        let mut a = usage_answer();
+        let limits = &mut a["response"]["response"]["rate_limits"];
+        limits["five_hour"] = json!({"utilization": 0, "resets_at": null});
+        limits["seven_day_sonnet"] = json!({"utilization": 4, "resets_at": "2026-11-18T08:00:00Z"});
+        let read = usage_of(&out(&[&a]), 1).unwrap();
+        assert_eq!(read.five_hour, window(0.0, None));
+        assert_eq!(read.seven_day_sonnet, window(4.0, Some("2026-11-18T08:00:00Z")));
+        for plan in [json!("team"), Value::Null] {
+            a["response"]["response"]["subscription_type"] = plan.clone();
+            let sonnet = usage_of(&out(&[&a]), 1).unwrap().seven_day_sonnet;
+            assert_eq!(sonnet.map(|w| w.percent), Some(4.0), "{plan}");
+        }
+        a["response"]["response"]["subscription_type"] = json!("pro");
+        assert_eq!(usage_of(&out(&[&a]), 1).unwrap().seven_day_sonnet, None);
+    }
+
+    // plan-usage.test.ts:67
+    #[test]
+    fn usage_of_tells_an_account_without_a_claude_ai_plan_from_an_answer_it_cannot_read() {
+        let mut api_key = usage_answer();
+        api_key["response"]["response"]["rate_limits_available"] = json!(false);
+        api_key["response"]["response"]["rate_limits"] = Value::Null;
+        assert_eq!(
+            usage_of(&out(&[&api_key]), 5),
+            Ok(PlanUsage {
+                at: Int(5),
+                available: false,
+                five_hour: None,
+                seven_day: None,
+                seven_day_sonnet: None,
+                models: Vec::new(),
+            })
+        );
+
+        let mut unread = api_key.clone();
+        unread["response"]["response"]["rate_limits_available"] = json!(true);
+        assert_eq!(
+            usage_of(&out(&[&unread]), 5),
+            Err("使用量の上限を読めませんでした（Claude.ai から使用量を読めませんでした）。".into())
+        );
+
+        let mut empty = usage_answer();
+        empty["response"]["response"]["rate_limits"] = json!({
+            "five_hour": null,
+            "seven_day": null,
+            "model_scoped": [{"display_name": "Fable", "utilization": null, "resets_at": null}],
+        });
+        assert_eq!(
+            usage_of(&out(&[&empty]), 5),
+            Err("使用量の上限を読めませんでした（答えに上限がありませんでした）。".into())
+        );
+    }
+
+    // plan-usage.test.ts:82
+    #[test]
+    fn usage_of_passes_over_what_is_not_its_answer_and_says_when_there_is_none() {
+        let init = json!({"type": "control_response", "response": {"subtype": "success", "request_id": "init", "response": {"commands": [{"name": "usage"}]}}});
+        let noise = "not json \"usage\"\n{\"type\":\"system\",\"subtype\":\"init\",\"usage\":1}\n";
+        let read = usage_of(&format!("{noise}{}", out(&[&usage_answer()])), 1).unwrap();
+        assert_eq!(read.seven_day.map(|w| w.percent), Some(36.0));
+        assert_eq!(
+            usage_of(&out(&[&init]), 1),
+            Err("使用量の上限を読めませんでした（Claude Code が get_usage に答えませんでした）。".into())
+        );
+        let failed = json!({"type": "control_response", "response": {"subtype": "error", "request_id": "usage", "error": "get_usage is not supported in this context"}});
+        assert_eq!(
+            usage_of(&out(&[&failed]), 1),
+            Err("使用量の上限を読めませんでした（get_usage is not supported in this context）。".into())
+        );
+    }
+
+    /// The reader's time in plan-usage.test.ts:175.
+    static CLOCK: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(1_000_000);
+
+    // plan-usage.test.ts:175
+    #[tokio::test]
+    async fn the_reader_starts_one_claude_code_for_asks_that_come_together_and_keeps_the_answer_for_a_while() {
+        use std::sync::atomic::Ordering::SeqCst;
+        let tmp = tempfile::tempdir().unwrap();
+        let tmp = std::fs::canonicalize(tmp.path()).unwrap();
+        // A stand-in for Claude Code that notes each run and the folder it runs in.
+        let script = tmp.join("claude");
+        std::fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\npwd >> '{}'\nread a\nread b\nsleep 0.1\necho '{}'\n",
+                tmp.join("runs").display(),
+                usage_answer()
+            ),
+        )
+        .unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let runs = || -> Vec<String> {
+            std::fs::read_to_string(tmp.join("runs"))
+                .unwrap_or_default()
+                .lines()
+                .map(str::to_string)
+                .collect()
+        };
+        let dir = tmp.join("_usage");
+        let mut reader = PlanUsageReader::new(script.to_string_lossy().into(), dir.clone());
+        reader.now = || CLOCK.load(SeqCst);
+
+        let (a, b) = tokio::join!(reader.read(), reader.read());
+        let a = a.unwrap();
+        assert_eq!(b, Ok(a.clone()));
+        assert_eq!(runs(), [dir.to_string_lossy()]);
+        assert_eq!(a.at, Int(1_000_000));
+
+        CLOCK.fetch_add(KEEP_MS - 1, SeqCst);
+        assert_eq!(reader.read().await, Ok(a.clone()));
+        assert_eq!(runs().len(), 1);
+        CLOCK.fetch_add(2, SeqCst);
+        let again = reader.read().await.unwrap();
+        assert_eq!(runs().len(), 2);
+        assert_eq!(again.at, Int(1_000_000 + KEEP_MS + 1));
     }
 }
