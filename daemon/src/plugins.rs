@@ -920,7 +920,7 @@ async fn prune(base: &Path, keep: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::plugin_host::testing::{fake_gh, fixture, have_node};
+    use crate::plugin_host::testing::{ON_SESSION_STOP, fake_gh, fixture, have_node, sdk_with};
     use serde_json::json;
 
     #[test]
@@ -1037,10 +1037,15 @@ mod tests {
 
         /// Hands over the code of version `hash` once it is asked for.
         async fn give(&mut self, hash: &str, file: &str) {
+            self.give_code(hash, std::fs::read_to_string(fixture(file)).unwrap())
+                .await;
+        }
+
+        /// Hands over `code` as version `hash` once it is asked for.
+        async fn give_code(&mut self, hash: &str, code: String) {
             let h = hash.to_string();
             self.next(|m| matches!(&m, DaemonToHub::PluginCodeGet { hash, .. } if *hash == h).then_some(()))
                 .await;
-            let code = std::fs::read_to_string(fixture(file)).unwrap();
             self.runner.on_code("probe".into(), hash.into(), Some(code), None);
         }
 
@@ -1142,6 +1147,52 @@ mod tests {
         p.runner.stop_all().await;
         assert!(stopped.exists());
         assert!(at.elapsed() < Duration::from_secs(5));
+    }
+
+    /// A probe whose daemon part runs `on_session_stop` in place of its own onSessionStop.
+    async fn stopping_with(on_session_stop: &str) -> Probe {
+        let mut p = probe(true);
+        p.runner.update(vec![entry(V1)]);
+        p.give_code(V1, sdk_with(ON_SESSION_STOP, on_session_stop)).await;
+        p.status(DaemonPluginStatusState::Running).await;
+        p
+    }
+
+    // plugins.test.ts:214
+    #[tokio::test]
+    async fn on_session_stops_long_notification_is_cut_before_it_goes_to_the_gasho_server() {
+        if !have_node() {
+            return;
+        }
+        let p = stopping_with(
+            "\tonSessionStop: () => ({ title: \"  \" + \"長\".repeat(1000), body: \"本\".repeat(1000) }),\n",
+        )
+        .await;
+        assert_eq!(
+            p.runner.session_stop("s1").await,
+            Some(PluginStopNotification {
+                body: Some("本".repeat(STOP_BODY_MAX)),
+                plugin: "probe".into(),
+                title: "長".repeat(STOP_TITLE_MAX),
+            })
+        );
+        p.runner.stop_all().await;
+    }
+
+    // plugins.test.ts:225
+    #[tokio::test]
+    async fn on_session_stop_that_does_not_answer_in_time_leaves_gashos_own_notification() {
+        if !have_node() {
+            return;
+        }
+        let p = stopping_with(
+            "\tonSessionStop: (ctx) => new Promise((r) => ctx.signal.addEventListener(\"abort\", () => r({ title: \"遅い\" }))),\n",
+        )
+        .await;
+        let from = Instant::now();
+        assert_eq!(p.runner.session_stop("s1").await, None);
+        assert!(from.elapsed() < SESSION_STOP + Duration::from_secs(1));
+        p.runner.stop_all().await;
     }
 
     #[tokio::test]

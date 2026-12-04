@@ -124,4 +124,35 @@ mod tests {
         assert_eq!(status_line_of(&json!({"session_id":"x".repeat(201)}), NOW), None);
         assert_eq!(status_line_of(&json!("s"), NOW), None);
     }
+
+    // statusline.test.ts:47
+    #[test]
+    fn status_line_of_leaves_out_what_does_not_look_right() {
+        let window = json!({
+            "total_input_tokens": 45615,
+            "total_output_tokens": 50,
+            "context_window_size": 1000000,
+            "current_usage": {"input_tokens": 2, "output_tokens": 50, "cache_creation_input_tokens": 17761, "cache_read_input_tokens": 27852},
+            "used_percentage": 5,
+            "remaining_percentage": 95
+        });
+        assert_eq!(status_line_of(&Value::Null, NOW), None);
+        assert_eq!(status_line_of(&json!({"context_window": window}), NOW), None);
+        assert_eq!(status_line_of(&json!({"session_id": "x".repeat(201)}), NOW), None);
+        let mut odd_window = window.clone();
+        odd_window["used_percentage"] = json!(140);
+        let odd = json!({
+            "session_id": "s1",
+            "context_window": odd_window,
+            "rate_limits": {"seven_day": {"used_percentage": "35", "resets_at": 1794988800}, "five_hour": {"used_percentage": 3}}
+        });
+        assert_eq!(
+            status_line_of(&odd, NOW),
+            Some(StatusLineReport {
+                session_id: "s1".into(),
+                context: None,
+                limits: None
+            })
+        );
+    }
 }
