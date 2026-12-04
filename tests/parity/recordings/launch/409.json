@@ -453,6 +453,74 @@
             "reason": "常駐させずに動かしているので、Gasho からは更新できません。working server でこのコマンドを実行すると、常駐させて Gasho から更新できるようになります。"
           }
         }
+      },
+      {
+        "in": {
+          "agents": {
+            "claude": {
+              "canLaunch": true,
+              "operations": [
+                "model",
+                "effort",
+                "ultracode",
+                "files",
+                "fork",
+                "background",
+                "skills",
+                "shell"
+              ],
+              "status": "unknown"
+            },
+            "codex": {
+              "canLaunch": true,
+              "operations": [],
+              "status": "unknown"
+            }
+          },
+          "canEnd": true,
+          "canLaunch": true,
+          "canListSkills": true,
+          "canReadUsage": true,
+          "canRemoveWorktree": true,
+          "canResume": true,
+          "features": [
+            "model",
+            "effort",
+            "ultracode",
+            "files"
+          ],
+          "folderRepos": [],
+          "folders": [],
+          "models": [
+            {
+              "id": "default",
+              "name": "Sonnet 5.5"
+            },
+            {
+              "id": "opus",
+              "name": "Opus 5.5"
+            },
+            {
+              "id": "fable",
+              "name": "Fable 5.2"
+            },
+            {
+              "id": "sonnet",
+              "name": "Sonnet 5.5"
+            },
+            {
+              "id": "haiku",
+              "name": "Haiku 5.5"
+            }
+          ],
+          "modelsAt": "<epoch-ms>",
+          "type": "capabilities",
+          "update": {
+            "canUpdate": false,
+            "command": "npx @4rtofl/gasho-daemon@latest service install",
+            "reason": "常駐させずに動かしているので、Gasho からは更新できません。working server でこのコマンドを実行すると、常駐させて Gasho から更新できるようになります。"
+          }
+        }
       }
     ],
     "gasho:ws-1:plugin.status": [
@@ -746,19 +814,19 @@
               }
             ],
             "isSidechain": false,
-            "role": "user",
+            "role": "system",
             "ts": "<time>",
             "uuid": "<uuid-8>"
           },
           {
             "blocks": [
               {
-                "text": "fake claude: /model",
+                "text": "Kept model as `Sonnet 5.5`",
                 "type": "text"
               }
             ],
             "isSidechain": false,
-            "role": "assistant",
+            "role": "system",
             "ts": "<time>",
             "uuid": "<uuid-9>"
           }
