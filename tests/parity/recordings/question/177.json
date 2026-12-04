@@ -181,38 +181,38 @@
       },
       {
         "in": {
-          "event": {
-            "at": "<epoch-ms>",
-            "cwd": "<dir-1>/work",
-            "event": "PermissionRequest",
-            "sessionId": "<uuid-1>",
-            "summary": "{\"questions\":[{\"question\":\"daemon の版をどちらに使いますか？\",\"header\":\"版の番号\",\"options\":[{\"label\":\"PR #9 を 0.11.0 で出す (Recommended)\"},{\"label\":\"PR #8 を先に待つ\"}],\"multiSelect\":false}]}",
-            "toolName": "AskUserQuestion"
-          },
-          "type": "hook"
-        }
-      },
-      {
-        "in": {
-          "event": {
-            "at": "<epoch-ms>",
-            "cwd": "<dir-1>/work",
-            "event": "PermissionRequest",
-            "sessionId": "<uuid-1>",
-            "summary": "{\"questions\":[{\"question\":\"daemon の版をどちらに使いますか？\",\"header\":\"版の番号\",\"options\":[{\"label\":\"PR #9 を 0.11.0 で出す (Recommended)\"},{\"label\":\"PR #8 を先に待つ\"}],\"multiSelect\":false}]}",
-            "toolName": "AskUserQuestion"
-          },
-          "type": "hook"
-        }
-      },
-      {
-        "in": {
           "requestId": "r2",
           "result": {
             "ok": true,
             "queued": false
           },
           "type": "command.result"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "<dir-1>/work",
+            "event": "PermissionRequest",
+            "sessionId": "<uuid-1>",
+            "summary": "{\"questions\":[{\"question\":\"daemon の版をどちらに使いますか？\",\"header\":\"版の番号\",\"options\":[{\"label\":\"PR #9 を 0.11.0 で出す (Recommended)\"},{\"label\":\"PR #8 を先に待つ\"}],\"multiSelect\":false}]}",
+            "toolName": "AskUserQuestion"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "<dir-1>/work",
+            "event": "PermissionRequest",
+            "sessionId": "<uuid-1>",
+            "summary": "{\"questions\":[{\"question\":\"daemon の版をどちらに使いますか？\",\"header\":\"版の番号\",\"options\":[{\"label\":\"PR #9 を 0.11.0 で出す (Recommended)\"},{\"label\":\"PR #8 を先に待つ\"}],\"multiSelect\":false}]}",
+            "toolName": "AskUserQuestion"
+          },
+          "type": "hook"
         }
       },
       {
