@@ -6,7 +6,7 @@ TypeScript 版の gasho-daemon（npm の `@4rtofl/gasho-daemon`、`ts-daemon/VER
 - 記録（`recordings/<元のファイル>/<行>.json`）は、TypeScript 版で取り、コミットします。相手ごとの一覧で、ID・時刻・トークン・ポート・一時フォルダー・版の番号は `<uuid-1>` のような決まった値に置き換えます（`lib/normalize.ts`。Gasho.Hub の写し）。マシンと時で変わる値（メモリの使用量）は `<varies>` にします（`lib/gasho.ts` の `VARIES`）
 - 入れた版のファイル（`gasho-terminal-host`、`claude-plugin`）は、置き場所が実装で違うので `<terminal-host>`・`<claude-plugin>` にします。端末の名前の末尾、Claude Code の一時フォルダーの名前、いまの時刻（ミリ秒）、今日と昨日の日付（値の全体が日付のとき）も決まった値にします（`lib/scenario.ts`）
 - 答えが大きい場面（2000 個のファイルのフォルダー、長い発言の会話のページ）は、`s.condensed` にします。300 文字より長い文字列と、50 個より多い列を、長さと SHA-256 の頭で記録します。記録は小さくなり、中身が 1 文字でも違えば分かります
-- gasho-daemon が送る `sessions` と `capabilities`（どちらも毎回、そのときの全部）は、届いた順には記録しません。いつ・何回送るかは、画面やファイルを読む時、Claude Code と Codex を調べ終える時で決まり、同じ版でも毎回違うためです。場面が落ち着いたとき（`settle`）の最後のものを、前と変わっていれば `<接続>:sessions`・`<接続>:capabilities` に記録します。`transcript.append` は、セッションごとにまとめて `<接続>:transcripts` に記録します。`memory` は、つないだときのものだけを記録します
+- gasho-daemon が送る `sessions`・`capabilities`・`plugin.status`（どれも毎回、そのときの全部）は、届いた順には記録しません。いつ・何回送るかは、画面やファイルを読む時、Claude Code と Codex を調べ終える時、プラグインのコードが届く時で決まり、同じ版でも毎回違うためです。場面が落ち着いたとき（`settle`）の最後のものを、前と変わっていれば `<接続>:sessions`・`<接続>:capabilities`・`<接続>:plugin.status` に記録します。`transcript.append` は、セッションごとにまとめて `<接続>:transcripts` に記録します。`memory` は、つないだときのものだけを記録します
 - 違ってよいものは `differences.md` に書き、PR で認めます
 
 ## 偽のコマンド
@@ -14,6 +14,8 @@ TypeScript 版の gasho-daemon（npm の `@4rtofl/gasho-daemon`、`ts-daemon/VER
 - claude は `fakes/claude.ts` です。4rtofl/Gasho の `e2e/harness/bin/claude.ts` と同じ表（`$HOME/.gasho-e2e/claude.json`）で答え、それに加えて、呼ばれたときの引数・フォルダー・環境変数と、端末で打たれたキー、`claude -p` で読んだ行を記録します（記録の相手 `claude`）。起動の前の画面（フォルダーの信頼、MCP サーバー、Claude in Chrome）、名前の付け直し（`/rename`）、`/clear` も真似ます。答え（`replies`）には、答えるまでの時間（その間は動いている）と、使ったトークンの数を書けます
 - 会話のファイル、スキル、Claude Code の設定は、場面のホームの下（`GASHO_CLAUDE_DIR`、`~/.claude.json`）に、Claude Code が置く形で場面が書きます
 - gh と npm は、4rtofl/Gasho の `e2e/harness` のものをそのまま使います
+- codex は `fakes/codex.ts` です。表（`$CODEX_HOME/fake.json`）で答え、`codex app-server daemon start` には、場面の偽の app-server（`lib/codex.ts`）の socket を答えます。偽の app-server は、4rtofl/Gasho の `codex-sessions.test.ts` の `FakeAppServer` と同じものです。gasho-daemon とのやりとりを、届いた順に記録の相手 `codex` に記録します。Codex の場面だけが、`GASHO_CODEX_BIN` でこれを使います（ほかの場面は `/bin/false`）
+- プラグインの daemon の部分は、偽の Gasho サーバーとして場面が渡します（`scenarios/plugins.ts`）。コードは、プラグインの SDK 1.32 がビルドする形にします。TypeScript 版は import し、Rust 版は `node daemon.js` で動かすので、両方が同じコードを動かします。SDK の部分は、Rust 版の試験のもの（`daemon/tests/fixtures/probe/daemon-sdk-1.32.0.mjs`）を使います
 - worktree の場面は、場面のフォルダーに本物の git のリポジトリを作ります（`lib/git.ts`。commit の書き手と時刻を決めているので、SHA は毎回同じです）
 
 ## 動かし方

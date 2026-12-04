@@ -326,6 +326,15 @@
         }
       }
     ],
+    "gasho:ws-1:plugin.status": [
+      {
+        "in": {
+          "api": "1.21",
+          "plugins": [],
+          "type": "plugin.status"
+        }
+      }
+    ],
     "gasho:ws-1:sessions": [
       {
         "in": {
@@ -436,13 +445,6 @@
     "gasho:ws-1:setup": [
       {
         "in": {
-          "api": "1.21",
-          "plugins": [],
-          "type": "plugin.status"
-        }
-      },
-      {
-        "in": {
           "daemonVersion": "<daemon-version>",
           "machineId": "m1",
           "token": "<machine-token>",
@@ -501,13 +503,6 @@
           "days": [],
           "type": "token.days"
         }
-      },
-      {
-        "in": {
-          "api": "1.21",
-          "plugins": [],
-          "type": "plugin.status"
-        }
       }
     ],
     "gasho:ws-2:capabilities": [
@@ -554,6 +549,15 @@
             "command": "npx @4rtofl/gasho-daemon@latest service install",
             "reason": "常駐させずに動かしているので、Gasho からは更新できません。working server でこのコマンドを実行すると、常駐させて Gasho から更新できるようになります。"
           }
+        }
+      }
+    ],
+    "gasho:ws-2:plugin.status": [
+      {
+        "in": {
+          "api": "1.21",
+          "plugins": [],
+          "type": "plugin.status"
         }
       }
     ],
