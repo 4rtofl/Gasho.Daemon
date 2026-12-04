@@ -70,11 +70,14 @@ scenario("question.test.ts:177", "a question the transcript does not have yet is
       {
         text: "版の番号を決めて",
         reply: "PR #8 を待ちます",
-        ask: { calls: [{ name: "AskUserQuestion", input }], screen: SCREEN, waitingFor: "input needed", transcript: false, hook: true, times: 2 },
+        // Asked once the input has been answered: else which comes first, that answer or the question's hook, depends
+        // on when gasho-daemon sees the message taken.
+        ask: { calls: [{ name: "AskUserQuestion", input }], screen: SCREEN, waitingFor: "input needed", transcript: false, hook: true, times: 2, after: "ask" },
       },
     ],
   });
   await c.command({ type: "session.input", sessionId: id, text: "版の番号を決めて" }, 30_000);
+  fs.writeFileSync(path.join(d.home, ".gasho-e2e", "ask"), "");
   const [r] = requestsOf(await listing(c, id, 1), id);
   await s.settle(1500);
   await c.command({ type: "permission.answer", sessionId: id, permissionId: r?.id ?? "", decision: "allow", answers: [{ picked: [1] }] }, 30_000);

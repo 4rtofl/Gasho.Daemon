@@ -72,6 +72,8 @@ interface Ask {
   transcript?: boolean;
   hook?: boolean;
   times?: number;
+  /** Asked only once this file of $HOME/.gasho-e2e exists (the scene makes it): until then, the session works. */
+  after?: string;
 }
 const RULE_ = "─".repeat(50);
 function trustScreen(onYes: boolean, warnings: string[]): string {
@@ -427,6 +429,10 @@ function session(table: Table): Promise<number> {
       for (const command of hookCommands(h.event)) record({ hook: h.event, stdin: h.stdin, stdout: await runHook(command, h.stdin) });
     }
     const ask = found?.ask;
+    if (ask?.after) {
+      const file = path.join(home, FAKES_DIR, ask.after);
+      while (!fs.existsSync(file)) await new Promise((r) => setTimeout(r, 50));
+    }
     if (ask) {
       const ids = ask.calls.map(() => `toolu_${++calls}`);
       if (ask.transcript !== false) write("assistant", ask.calls.map((c, i) => ({ type: "tool_use", id: ids[i], name: c.name, input: c.input })));
