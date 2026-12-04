@@ -1745,5 +1745,577 @@ mod tests {
         assert_eq!(batches.len(), 2);
     }
 
+    /// The entry of one record, as it is sent (JSON), or Null when the record has none.
+    fn one(rec: Value, meta: &mut TranscriptMeta) -> Value {
+        serde_json::to_value(parse_record(&rec, meta)).unwrap()
+    }
+
+    /// The text of an entry's first block.
+    fn first_text(e: Option<TranscriptEntry>) -> Option<String> {
+        match e?.blocks.into_iter().next()? {
+            TranscriptBlock::Text { text } => Some(text),
+            _ => None,
+        }
+    }
+
+    /// What a slash command printed, as a user message.
+    fn printed(text: &str, meta: &mut TranscriptMeta) -> Value {
+        one(
+            json!({"type": "user", "uuid": text, "message": {"role": "user", "content": format!("<local-command-stdout>{text}</local-command-stdout>")}}),
+            meta,
+        )
+    }
+
+    // transcript.test.ts:47
+    #[test]
+    fn assistant_tool_use_and_user_tool_result_thinking_is_dropped() {
+        let mut meta = TranscriptMeta::default();
+        let a = one(
+            json!({"type": "assistant", "uuid": "a1", "message": {"content": [
+                {"type": "thinking", "thinking": "..."},
+                {"type": "text", "text": "実行します"},
+                {"type": "tool_use", "id": "toolu_1", "name": "Bash", "input": {"command": "touch perm-1.txt"}}
+            ]}}),
+            &mut meta,
+        );
+        let types: Vec<&Value> = a["blocks"].as_array().unwrap().iter().map(|b| &b["type"]).collect();
+        assert_eq!(types, ["text", "tool_use"]);
+        assert_eq!(a["blocks"][1]["summary"], "touch perm-1.txt");
+        // The summary is taken before the input is clipped, so long inputs still get one.
+        let long = one(
+            json!({"type": "assistant", "uuid": "a2", "message": {"content": [{"type": "tool_use", "id": "t2", "name": "Write", "input": {"file_path": "/x.ts", "content": "a".repeat(5000)}}]}}),
+            &mut meta,
+        );
+        assert_eq!(long["blocks"][0]["summary"], "/x.ts");
+        assert!(long["blocks"][0]["input"].as_str().unwrap().chars().count() < 2100);
+        let r = one(
+            json!({"type": "user", "uuid": "u2", "message": {"content": [{"type": "tool_result", "tool_use_id": "toolu_1", "content": [{"type": "text", "text": "ok"}], "is_error": false}]}}),
+            &mut meta,
+        );
+        assert_eq!(
+            r["blocks"][0],
+            json!({"type": "tool_result", "toolUseId": "toolu_1", "content": "ok", "isError": false})
+        );
+    }
+
+    // transcript.test.ts:97
+    #[test]
+    fn long_texts_are_sent_whole_only_a_runaway_text_is_cut() {
+        let text_of = |rec: Value| first_text(parse_record(&rec, &mut TranscriptMeta::default()));
+        // An answer with diagrams and tables: one of 8,229 characters was cut at 4,000, in the middle of a diagram.
+        let answer = "│ 図の行 │\n".repeat(1000);
+        assert_eq!(
+            text_of(
+                json!({"type": "assistant", "uuid": "a1", "message": {"content": [{"type": "text", "text": answer}]}})
+            ),
+            Some(answer)
+        );
+        // Gasho sends messages of up to 20,000 characters.
+        let message = "あ".repeat(20000);
+        assert_eq!(
+            text_of(json!({"type": "user", "uuid": "u1", "message": {"role": "user", "content": message}})),
+            Some(message)
+        );
+        // Past 40,000 characters, the rest is left out and how much is noted.
+        let runaway = "x".repeat(40010);
+        assert_eq!(
+            text_of(
+                json!({"type": "assistant", "uuid": "a2", "message": {"content": [{"type": "text", "text": runaway}]}})
+            ),
+            Some(format!("{}… (+10 chars)", "x".repeat(40000)))
+        );
+    }
+
+    // transcript.test.ts:135
+    #[test]
+    fn is_meta_records_and_account_records_are_skipped() {
+        let mut meta = TranscriptMeta::default();
+        assert_eq!(
+            one(
+                json!({"type": "user", "isMeta": true, "message": {"content": "caveat"}}),
+                &mut meta
+            ),
+            Value::Null
+        );
+        assert_eq!(
+            one(json!({"type": "session-owner", "accountUuid": "x"}), &mut meta),
+            Value::Null
+        );
+    }
+
+    // transcript.test.ts:141
+    #[test]
+    fn to_url_session_id_maps_cse_to_session() {
+        assert_eq!(to_url_session_id("cse_01X"), "session_01X");
+        assert_eq!(to_url_session_id("session_01X"), "session_01X");
+    }
+
+    // transcript.test.ts:146
+    #[tokio::test]
+    async fn tail_returns_only_complete_lines_even_when_a_multibyte_character_is_split_across_writes() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("s.jsonl");
+        std::fs::write(
+            &file,
+            format!(
+                "{}\n",
+                json!({"type": "user", "uuid": "1", "message": {"content": "最初"}})
+            ),
+        )
+        .unwrap();
+        let (mut tail, _) = follow_transcript(file.clone()).await;
+        assert_eq!(tail.page(None, 80).await.unwrap().total, 1);
+
+        let mut meta = TranscriptMeta::default();
+        let line = format!(
+            "{}\n",
+            json!({"type": "assistant", "uuid": "2", "message": {"content": [{"type": "text", "text": "日本語の応答"}]}})
+        );
+        let line = line.as_bytes();
+        // Inside the 3-byte character.
+        let cut = line.windows(3).position(|w| w == "本".as_bytes()).unwrap() + 1;
+        let append = |bytes: &[u8]| {
+            std::fs::OpenOptions::new()
+                .append(true)
+                .open(&file)
+                .unwrap()
+                .write_all(bytes)
+                .unwrap()
+        };
+        append(&line[..cut]);
+        let mut got = Vec::new();
+        tail.read(&mut meta, |e| got.extend(e)).await;
+        assert!(got.is_empty());
+        assert_eq!(tail.page(None, 80).await.unwrap().entries.len(), 1);
+        append(&line[cut..]);
+        tail.read(&mut meta, |e| got.extend(e)).await;
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].blocks, [text_block("日本語の応答".into())]);
+    }
+
+    // transcript.test.ts:240
+    #[test]
+    fn appended_entries_are_sent_in_runs_that_each_stay_within_the_limit_in_order() {
+        let entries: Vec<TranscriptEntry> = (0..50)
+            .map(|i| {
+                entry(
+                    &format!("u{i}"),
+                    None,
+                    TranscriptEntryRole::User,
+                    vec![text_block("あ".repeat(300))],
+                    false,
+                )
+            })
+            .collect();
+        let bytes = |e: &TranscriptEntry| serde_json::to_vec(e).unwrap().len();
+        let size = bytes(&entries[0]);
+        let batches = append_batches(entries.clone(), Some(size * 8));
+        assert_eq!(batches.len(), 7);
+        assert!(batches.iter().all(|b| b.iter().map(bytes).sum::<usize>() <= size * 8));
+        assert_eq!(batches.concat(), entries);
+        // An entry larger than the limit goes alone.
+        assert_eq!(
+            append_batches(entries[..2].to_vec(), Some(size - 1)),
+            [vec![entries[0].clone()], vec![entries[1].clone()]]
+        );
+    }
+
+    // transcript.test.ts:253 (records as Claude Code v2.1.322 writes them)
+    #[test]
+    fn slash_commands_and_their_output_become_notes_and_a_model_switch_updates_the_sessions_model() {
+        let mut meta = TranscriptMeta::default();
+        let command = one(
+            json!({"type": "user", "uuid": "c1", "message": {"role": "user", "content": "<command-name>/model</command-name>\n            <command-message>model</command-message>\n            <command-args>sonnet</command-args>"}}),
+            &mut meta,
+        );
+        assert_eq!(command["role"], "system");
+        assert_eq!(command["blocks"], json!([{"type": "text", "text": "/model sonnet"}]));
+        let output = printed("Set model to `Haiku 5.5` for this session only", &mut meta);
+        assert_eq!(output["role"], "system");
+        assert_eq!(
+            output["blocks"],
+            json!([{"type": "text", "text": "Set model to `Haiku 5.5` for this session only"}])
+        );
+        assert_eq!(meta.model.as_deref(), Some("Haiku 5.5"));
+        printed("Kept model as `Haiku 5.5`", &mut meta);
+        assert_eq!(meta.model.as_deref(), Some("Haiku 5.5"));
+    }
+
+    // transcript.test.ts:279
+    #[test]
+    fn a_skill_called_as_a_slash_command_is_a_note_with_its_arguments_not_the_tags() {
+        // Claude Code writes `<command-message>` first for a skill (#83).
+        let mut meta = TranscriptMeta::default();
+        let e = one(
+            json!({"type": "user", "uuid": "k1", "message": {"role": "user", "content": "<command-message>launch-gasho-session</command-message>\n<command-name>/launch-gasho-session</command-name>\n<command-args>#6</command-args>"}}),
+            &mut meta,
+        );
+        assert_eq!(e["role"], "system");
+        assert_eq!(
+            e["blocks"],
+            json!([{"type": "text", "text": "/launch-gasho-session #6"}])
+        );
+        let bare = one(
+            json!({"type": "user", "uuid": "k2", "message": {"role": "user", "content": "<command-message>simplify</command-message>\n<command-name>/simplify</command-name>"}}),
+            &mut meta,
+        );
+        assert_eq!(bare["blocks"], json!([{"type": "text", "text": "/simplify"}]));
+    }
+
+    // transcript.test.ts:302
+    #[test]
+    fn the_model_comes_from_the_model_attachment_and_from_replies_but_not_from_subagents() {
+        let mut meta = TranscriptMeta::default();
+        parse_record(
+            &json!({"type": "attachment", "attachment": {"type": "model", "identity": {"modelId": "claude-opus-5-5", "marketingName": "Opus 5.5"}}}),
+            &mut meta,
+        );
+        assert_eq!(meta.model.as_deref(), Some("Opus 5.5"));
+        parse_record(
+            &json!({"type": "assistant", "uuid": "a1", "isSidechain": true, "message": {"model": "claude-haiku-5-5", "content": [{"type": "text", "text": "x"}]}}),
+            &mut meta,
+        );
+        assert_eq!(meta.model.as_deref(), Some("Opus 5.5"));
+        parse_record(
+            &json!({"type": "assistant", "uuid": "a2", "message": {"model": "claude-fable-5-1", "content": [{"type": "text", "text": "y"}]}}),
+            &mut meta,
+        );
+        assert_eq!(meta.model.as_deref(), Some("Fable 5.1"));
+        parse_record(
+            &json!({"type": "assistant", "uuid": "a3", "message": {"model": "<synthetic>", "content": [{"type": "text", "text": "API Error"}]}}),
+            &mut meta,
+        );
+        assert_eq!(meta.model.as_deref(), Some("Fable 5.1"));
+        assert_eq!(model_label("claude-sonnet-5-5"), "Sonnet 5.5");
+        assert_eq!(model_label("gpt-x"), "gpt-x");
+    }
+
+    // transcript.test.ts:316
+    #[test]
+    fn a_message_sent_while_claude_worked_shows_as_the_persons_but_claude_codes_notices_queued_so_do_not() {
+        let queued = |prompt: &str, origin: Value, side: bool| {
+            json!({
+                "type": "attachment",
+                "uuid": "q1",
+                "timestamp": "2026-11-25T11:03:14.238Z",
+                "attachment": {"type": "queued_command", "prompt": prompt, "commandMode": "prompt", "origin": origin, "humanTurn": true},
+                "isSidechain": side,
+            })
+        };
+        assert_eq!(
+            one(
+                queued("QUEUED-ONE: what is 2+2?", json!({"kind": "human"}), false),
+                &mut TranscriptMeta::default()
+            ),
+            json!({"uuid": "q1", "ts": "2026-11-25T11:03:14.238Z", "role": "user", "blocks": [{"type": "text", "text": "QUEUED-ONE: what is 2+2?"}], "isSidechain": false})
+        );
+        let notice = "<task-notification>\n<task-id>b1</task-id>\n<status>completed</status>\n</task-notification>";
+        assert_eq!(
+            one(
+                queued(notice, json!({"kind": "task-notification"}), false),
+                &mut TranscriptMeta::default()
+            ),
+            Value::Null
+        );
+        assert_eq!(
+            one(
+                queued("x", json!({"kind": "human"}), true),
+                &mut TranscriptMeta::default()
+            ),
+            Value::Null
+        );
+    }
+
+    // transcript.test.ts:342
+    #[test]
+    fn commands_recorded_as_system_records_are_notes_too() {
+        let mut meta = TranscriptMeta::default();
+        let e = one(
+            json!({"type": "system", "subtype": "local_command", "uuid": "s1", "content": "<local-command-stdout>Kept model as `Sonnet 5.5`</local-command-stdout>"}),
+            &mut meta,
+        );
+        assert_eq!(
+            e["blocks"],
+            json!([{"type": "text", "text": "Kept model as `Sonnet 5.5`"}])
+        );
+        let command = one(
+            json!({"type": "system", "subtype": "local_command", "uuid": "s2", "content": "<command-name>/model</command-name>\n  <command-message>model</command-message>\n  <command-args></command-args>"}),
+            &mut meta,
+        );
+        assert_eq!(command["blocks"], json!([{"type": "text", "text": "/model"}]));
+    }
+
+    // transcript.test.ts:356
+    #[test]
+    fn rename_or_name_and_what_it_printed_are_not_shown_in_the_chat() {
+        let mut meta = TranscriptMeta::default();
+        let name = "端末画面とプラグイン画面の更新ボタン";
+        // As Claude Code records the /rename gasho-daemon sends.
+        let records = [
+            json!({"type": "system", "subtype": "local_command", "uuid": "r1", "content": format!("<command-name>/rename</command-name>\n            <command-message>rename</command-message>\n            <command-args>{name}</command-args>")}),
+            json!({"type": "system", "subtype": "local_command", "uuid": "r2", "content": format!("<local-command-stdout>Session renamed to: {name}</local-command-stdout>"), "commandRun": {"command": "rename", "args": name}}),
+            json!({"type": "user", "uuid": "r3", "message": {"role": "user", "content": format!("<command-name>/name</command-name>\n  <command-args>{name}</command-args>")}}),
+            json!({"type": "user", "uuid": "r4", "message": {"role": "user", "content": format!("<local-command-stdout>Session renamed to: {name}</local-command-stdout>")}}),
+            // What else it prints, and words it may print one day: the record says which command printed them.
+            json!({"type": "system", "subtype": "local_command", "uuid": "r5", "content": format!("<local-command-stdout>Session is named: {name} (a newer rename landed first)</local-command-stdout>"), "commandRun": {"command": "rename", "args": ""}}),
+            json!({"type": "system", "subtype": "local_command", "uuid": "r6", "content": "<local-command-stdout>Couldn't generate a name: no conversation yet. Usage: /rename <name></local-command-stdout>", "commandRun": {"command": "rename", "args": ""}}),
+            json!({"type": "system", "subtype": "local_command", "uuid": "r7", "content": format!("<local-command-stdout>Now called {name}</local-command-stdout>"), "commandRun": {"command": "name", "args": name}}),
+            json!({"type": "user", "uuid": "r8", "message": {"role": "user", "content": format!("<local-command-stdout>Session is named: {name} (a newer rename landed first)</local-command-stdout>")}}),
+        ];
+        for rec in records {
+            let uuid = rec["uuid"].clone();
+            assert_eq!(one(rec, &mut meta), Value::Null, "{uuid}");
+        }
+        // Other commands are still notes, and what they print still counts.
+        let other = one(
+            json!({"type": "system", "subtype": "local_command", "uuid": "r9", "content": "<command-name>/model</command-name>"}),
+            &mut meta,
+        );
+        assert_eq!(other["blocks"], json!([{"type": "text", "text": "/model"}]));
+        let said = "Set model to Opus 5.5 for this session only";
+        let output = one(
+            json!({"type": "system", "subtype": "local_command", "uuid": "r10", "content": format!("<local-command-stdout>{said}</local-command-stdout>"), "commandRun": {"command": "model", "args": ""}}),
+            &mut meta,
+        );
+        assert_eq!(output["blocks"], json!([{"type": "text", "text": said}]));
+        assert_eq!(meta.model.as_deref(), Some("Opus 5.5"));
+    }
+
+    // transcript.test.ts:381
+    #[test]
+    fn the_effort_level_comes_from_replies_and_from_effort_and_model_output_ultracode_from_effort_ultracode() {
+        let mut meta = TranscriptMeta::default();
+        parse_record(
+            &json!({"type": "assistant", "uuid": "a", "effort": "medium", "message": {"model": "claude-haiku-5-5", "content": [{"type": "text", "text": "はい"}]}}),
+            &mut meta,
+        );
+        assert_eq!(meta.effort, Some(EffortLevel::Medium));
+        printed(
+            "Set effort level to high (saved as your default for new sessions): Comprehensive implementation",
+            &mut meta,
+        );
+        assert_eq!(meta.effort, Some(EffortLevel::High));
+        printed(
+            "Ultracode on (this session only): dynamic workflows on every task. Effort stays high.",
+            &mut meta,
+        );
+        assert_eq!(meta.ultracode, Some(true));
+        printed(
+            "Set model to `Sonnet 5.5 (default)` for this session only with `xhigh` effort",
+            &mut meta,
+        );
+        assert_eq!(meta.effort, Some(EffortLevel::Xhigh));
+        assert_eq!(meta.model.as_deref(), Some("Sonnet 5.5 (default)"));
+        printed("Ultracode off. Effort stays xhigh.", &mut meta);
+        assert_eq!(meta.ultracode, Some(false));
+        assert_eq!(meta.effort, Some(EffortLevel::Xhigh));
+    }
+
+    // transcript.test.ts:398
+    #[test]
+    fn session_only_model_switches_are_counted_so_a_new_one_can_be_told_from_earlier_ones() {
+        let mut meta = TranscriptMeta::default();
+        printed(
+            "Set model to `Sonnet 5.5` and saved as your default for new sessions",
+            &mut meta,
+        );
+        assert_eq!(meta.session_switches, None);
+        printed(
+            "Set model to `Haiku 5.5` for this session only with `high` effort",
+            &mut meta,
+        );
+        printed("Kept model as `Haiku 5.5`", &mut meta);
+        printed("Set model to `Sonnet 5.5 (default)` for this session only", &mut meta);
+        assert_eq!(meta.session_switches, Some(2));
+    }
+
+    // transcript.test.ts:409
+    #[test]
+    fn the_name_given_with_rename_or_name_is_recorded_as_custom_title_and_the_last_one_counts() {
+        let mut meta = TranscriptMeta::default();
+        assert_eq!(
+            one(
+                json!({"type": "custom-title", "customTitle": "フォークの試し", "sessionId": "s1"}),
+                &mut meta
+            ),
+            Value::Null
+        );
+        assert_eq!(meta.custom_title.as_deref(), Some("フォークの試し"));
+        parse_record(
+            &json!({"type": "custom-title", "customTitle": "  調査 その2 "}),
+            &mut meta,
+        );
+        assert_eq!(meta.custom_title.as_deref(), Some("調査 その2"));
+        // Nothing usable: the name stays.
+        parse_record(&json!({"type": "custom-title", "customTitle": "   "}), &mut meta);
+        parse_record(&json!({"type": "custom-title"}), &mut meta);
+        assert_eq!(meta.custom_title.as_deref(), Some("調査 その2"));
+        // The title Claude Code generates is another thing.
+        parse_record(&json!({"type": "ai-title", "aiTitle": "テストの整理"}), &mut meta);
+        assert_eq!(meta.custom_title.as_deref(), Some("調査 その2"));
+        assert_eq!(meta.title.as_deref(), Some("テストの整理"));
+    }
+
+    // transcript.test.ts:426 (records as Claude Code v2.1.323 writes them when it compacts the conversation)
+    #[test]
+    fn a_compaction_is_a_mark_and_a_summary_not_something_the_user_said() {
+        let mut meta = TranscriptMeta::default();
+        let mark = one(
+            json!({
+                "type": "system",
+                "subtype": "compact_boundary",
+                "content": "Conversation compacted",
+                "isMeta": false,
+                "uuid": "m1",
+                "timestamp": "2026-11-13T16:47:18.040Z",
+                "level": "info",
+                "compactMetadata": {"trigger": "auto", "preTokens": 237557},
+            }),
+            &mut meta,
+        );
+        assert_eq!(
+            mark,
+            json!({
+                "uuid": "m1",
+                "ts": "2026-11-13T16:47:18.040Z",
+                "role": "system",
+                "blocks": [{"type": "text", "text": "Conversation compacted"}],
+                "isSidechain": false,
+                "compaction": "mark",
+            })
+        );
+        let content = [
+            "This session is being continued from a previous conversation that ran out of context. The summary below covers the earlier portion of the conversation.\n\n",
+            "<system-reminder>\n<tools-used-before-summary>Bash, Read</tools-used-before-summary>\n</system-reminder>\n",
+            "Summary:\n## 依頼\n- 連続したツールをまとめる\n\n",
+            "If you need specific details from before compaction (like exact code snippets, error messages, or content you generated), read the full transcript at: /home/u/.claude/projects/x/s.jsonl\n",
+            "Continue the conversation from where it left off without asking the user any further questions.\n\n",
+            "The messages after this summary are the most recent messages from before compaction, kept verbatim.",
+        ]
+        .concat();
+        let summary = one(
+            json!({"type": "user", "uuid": "s1", "parentUuid": "m1", "isVisibleInTranscriptOnly": true, "isCompactSummary": true, "message": {"role": "user", "content": content}}),
+            &mut meta,
+        );
+        assert_eq!(summary["role"], "system");
+        assert_eq!(summary["compaction"], "summary");
+        assert_eq!(
+            summary["blocks"],
+            json!([{"type": "text", "text": "## 依頼\n- 連続したツールをまとめる"}])
+        );
+    }
+
+    // transcript.test.ts:465
+    #[test]
+    fn the_summary_of_a_compaction_keeps_text_of_another_shape_and_lines_it_quotes() {
+        assert_eq!(compact_summary_text("  要約だけ  "), "要約だけ");
+        let quoted =
+            "Summary:\n- 次の行で終わる:\n\nIf you need specific details from before compaction (quoted)\n- 続き";
+        assert_eq!(
+            compact_summary_text(&format!(
+                "前置き\n{quoted}\n\nIf you need specific details from before compaction, read …"
+            )),
+            "- 次の行で終わる:\n\nIf you need specific details from before compaction (quoted)\n- 続き"
+        );
+        // "Summary:" counts only near the start; later, it is part of the summary.
+        let late = format!("{}\nSummary:\nmore", "x".repeat(3000));
+        assert_eq!(compact_summary_text(&late), late);
+        // Claude Code v2.1.323 once left the model's closing tag in.
+        assert_eq!(
+            compact_summary_text(
+                "前置き\nSummary:\n1. 依頼\n</summary>\n\nIf you need specific details from before compaction …"
+            ),
+            "1. 依頼"
+        );
+    }
+
+    // transcript.test.ts:479
+    #[test]
+    fn claudes_latest_question_is_kept_whole_while_it_has_no_answer_its_result_or_a_new_message_clears_it() {
+        let mut meta = TranscriptMeta::default();
+        let long = "x".repeat(3000);
+        let input = json!({"questions": [{"question": "Which color?", "header": "Color", "options": [{"label": "Red", "description": long}, {"label": "Blue"}]}]});
+        let ask = |id: &str, side: bool, meta: &mut TranscriptMeta| {
+            parse_record(
+                &json!({
+                    "type": "assistant",
+                    "uuid": format!("a-{id}"),
+                    "timestamp": "2026-11-14T07:53:36.089Z",
+                    "message": {"role": "assistant", "content": [{"type": "tool_use", "id": id, "name": "AskUserQuestion", "input": input}]},
+                    "isSidechain": side,
+                }),
+                meta,
+            )
+        };
+        let result = |id: &str, meta: &mut TranscriptMeta| {
+            parse_record(
+                &json!({"type": "user", "uuid": format!("r-{id}"), "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": id, "content": "answered"}]}}),
+                meta,
+            );
+        };
+
+        let e = ask("toolu_1", false, &mut meta).unwrap();
+        // The entry shows the input clipped; the question is kept whole, to answer it by.
+        let TranscriptBlock::ToolUse { input: shown, .. } = &e.blocks[0] else {
+            panic!()
+        };
+        assert!(shown.chars().count() < 3000);
+        assert_eq!(
+            meta.question,
+            Some(Question {
+                tool_use_id: "toolu_1".into(),
+                input: input.as_object().unwrap().clone(),
+                at: Some(ms("2026-11-14T07:53:36.089Z")),
+            })
+        );
+        // Another call's result leaves it; its own clears it.
+        result("toolu_other", &mut meta);
+        assert_eq!(meta.question.as_ref().map(|q| q.tool_use_id.as_str()), Some("toolu_1"));
+        result("toolu_1", &mut meta);
+        assert_eq!(meta.question, None);
+
+        ask("toolu_2", false, &mut meta);
+        parse_record(
+            &json!({"type": "user", "uuid": "u", "message": {"role": "user", "content": "やっぱり別の案で"}}),
+            &mut meta,
+        );
+        assert_eq!(meta.question, None);
+        // A subagent's question is not the session's.
+        ask("toolu_3", true, &mut meta);
+        assert_eq!(meta.question, None);
+    }
+
+    // transcript.test.ts:552
+    #[test]
+    fn claude_codes_notice_that_background_work_ended_is_a_note_not_something_the_user_said() {
+        let notice = [
+            "<task-notification>\n<task-id>blzugcwfb</task-id>\n<tool-use-id>toolu_1</tool-use-id>\n<output-file>/tmp/x.output</output-file>\n",
+            "<status>completed</status>\n<summary>Background command \"Wait for the run\" completed (exit code 0)</summary>\n</task-notification>",
+        ]
+        .concat();
+        let mut meta = TranscriptMeta::default();
+        let e = one(
+            json!({"type": "user", "uuid": "n1", "origin": {"kind": "task-notification"}, "message": {"role": "user", "content": notice}}),
+            &mut meta,
+        );
+        assert_eq!(e["role"], "system");
+        assert_eq!(
+            e["blocks"],
+            json!([{"type": "text", "text": "Background command \"Wait for the run\" completed (exit code 0)"}])
+        );
+        let arr = one(
+            json!({"type": "user", "uuid": "n2", "message": {"role": "user", "content": [{"type": "text", "text": notice}]}}),
+            &mut meta,
+        );
+        assert_eq!(arr["role"], "system");
+        // What the person wrote alongside a notice stays theirs, without the notice.
+        let mixed = one(
+            json!({"type": "user", "uuid": "n3", "message": {"role": "user", "content": format!("{notice}\n直して")}}),
+            &mut meta,
+        );
+        assert_eq!(mixed["role"], "user");
+        assert_eq!(mixed["blocks"], json!([{"type": "text", "text": "直して"}]));
+    }
+
     use std::io::Write;
 }
