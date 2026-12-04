@@ -109,6 +109,20 @@ export class Scene {
   }
 
   /**
+   * A session started from Gasho in `<dir>/work`, named `name` (without one, as Gasho starts it then), the fake claude trusting the folder and answering from
+   * `table` besides: its id, once gasho-daemon has settled after it.
+   */
+  async launched(d: Daemon, c: Connection, name: string | undefined, table: Record<string, unknown> = {}): Promise<string> {
+    const cwd = path.join(d.dir, "work");
+    fs.mkdirSync(cwd, { recursive: true });
+    d.claude({ trust: {}, ...table });
+    const r = (await c.command({ type: "session.launch", cwd, ...(name === undefined ? {} : { name }), trust: true }, 60_000)) as { result: { ok: boolean; sessionId?: string } };
+    await this.settle(1500);
+    if (!r.result.ok || !r.result.sessionId) throw new Error(`the launch of ${name} failed`);
+    return r.result.sessionId;
+  }
+
+  /**
    * A process's pid, recorded as "<pid:name>" (as a number and in text). In text, only where it is not part of a longer
    * word: a pid's digits may also be found in a hash.
    */
@@ -121,7 +135,7 @@ export class Scene {
   /**
    * What each gasho-daemon's fake claude was run with and sent, as the party "claude" ("claude-<n>" for the n-th
    * gasho-daemon from the second): each run of it (but `claude agents --json`, read every second) with its arguments,
-   * folder and environment, what it was typed (as one string), the lines it read as `claude -p` and the signals it got. Its pids become "<claude-N>".
+   * folder and environment, what it was typed (as one string), the lines it read as `claude -p`, the signals it got, what the hooks it ran printed and keys it got where they do harm (events). Its pids become "<claude-N>".
    */
   recordClaude(): void {
     this.daemons.forEach((d, i) => {
@@ -140,7 +154,19 @@ export class Scene {
         }
         if (typeof e.keys === "string") run.keys = `${(run.keys as string | undefined) ?? ""}${e.keys}`;
         if (typeof e.signal === "string") (run.signals as string[] | undefined)?.push(e.signal) ?? (run.signals = [e.signal]);
+        if (typeof e.event === "string") (run.events as string[] | undefined)?.push(e.event) ?? (run.events = [e.event]);
         if (typeof e.stdin === "string") (run.stdin as string[] | undefined)?.push(e.stdin) ?? (run.stdin = [e.stdin]);
+        if (typeof e.hook === "string") {
+          // What a hook printed is compared as JSON, when it is.
+          let out: unknown = e.stdout;
+          try {
+            out = JSON.parse(String(e.stdout));
+          } catch {
+            // as it is
+          }
+          const h = { hook: e.hook, ...(e.stdin === undefined ? {} : { stdin: e.stdin }), stdout: out };
+          (run.hooks as unknown[] | undefined)?.push(h) ?? (run.hooks = [h]);
+        }
       }
       for (const run of runs.values()) this.rec.add(party, run);
     });
@@ -291,12 +317,15 @@ export class Scene {
   /**
    * Values of gasho-daemon's own that differ every run, in the shape Normalizer gives (numbered by first appearance):
    * the temporary folder a session of Claude Code is given (CLAUDE_CODE_TMPDIR, a random name), and the end of a
-   * terminal's name ("gasho-<session's name>-<4 random hex digits>", when that is the whole value). A name in <> is
+   * terminal's name ("gasho-<session's name>-<4 random hex digits>", when that is the whole value), when an attachment
+   * was saved (the start of its file's name). A name in <> is
    * written as it is (pids).
    */
   private patterns: [RegExp, string][] = [
     [/(?<=\/claude-tmp\/)[0-9a-f]{12}(?![0-9a-f])/g, "claude-tmp"],
     [/(?<=^gasho-.+-)[0-9a-f]{4}$/g, "terminal"],
+    // An attachment's file is named after when it was saved ("20261204T055400-1-a.txt").
+    [/(?<=\/attachments\/[^/]+\/)\d{8}T\d{6}(?=-\d+-)/g, "<saved>"],
   ];
   private seen = new Map<string, string>();
 

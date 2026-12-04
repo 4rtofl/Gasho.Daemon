@@ -191,7 +191,7 @@ export class Daemon {
    * sleeps: one started outside Gasho, as far as gasho-daemon can tell. Gives its pid. Called again with the same
    * sessionId, it changes the row (its status, say).
    */
-  agent(row: { sessionId: string; cwd: string; status?: string; name?: string; pid?: number }): number {
+  agent(row: { sessionId: string; cwd: string; status?: string; name?: string; pid?: number; waitingFor?: string; state?: string }): number {
     const claude = (this.tables.claude ??= {});
     const rows = ((claude.agents as Record<string, unknown>[] | undefined) ??= []);
     const i = rows.findIndex((r) => r.sessionId === row.sessionId);
@@ -201,11 +201,45 @@ export class Daemon {
       this.sleepers.push(p);
       pid = p.pid ?? 0;
     }
-    const full = { pid, cwd: row.cwd, kind: "interactive", startedAt: 1_700_000_000_000, sessionId: row.sessionId, name: row.name, status: row.status ?? "idle" };
+    const full = {
+      pid,
+      cwd: row.cwd,
+      kind: "interactive",
+      startedAt: 1_700_000_000_000,
+      sessionId: row.sessionId,
+      name: row.name,
+      // A session in the background reports `state` instead.
+      ...(row.state ? { state: row.state } : { status: row.status ?? "idle" }),
+      ...(row.waitingFor ? { waitingFor: row.waitingFor } : {}),
+    };
     if (i >= 0) rows[i] = full;
     else rows.push(full);
     this.fake("claude", claude);
     return pid;
+  }
+
+  /** Waits until the fake claude has been typed `text` `n` times in all (by any of its sessions). */
+  async typed(text: string, n = 1, ms = 60_000): Promise<void> {
+    const until = Date.now() + ms;
+    for (;;) {
+      const keys = this.claudeLog()
+        .map((e) => (typeof e.keys === "string" ? e.keys : ""))
+        .join("");
+      if (keys.split(text).length - 1 >= n) return;
+      if (Date.now() > until) throw new Error(`${text} was not typed ${n} times in ${ms} ms`);
+      await sleep(200);
+    }
+  }
+
+  /** The session `sessionId` started outside Gasho (agent) has ended: it is no longer listed, and its process is gone. */
+  agentGone(sessionId: string): void {
+    const claude = (this.tables.claude ??= {});
+    const rows = (claude.agents as Record<string, unknown>[] | undefined) ?? [];
+    const row = rows.find((r) => r.sessionId === sessionId);
+    claude.agents = rows.filter((r) => r !== row);
+    this.fake("claude", claude);
+    const sleeper = this.sleepers.find((p) => p.pid === row?.pid);
+    sleeper?.kill("SIGKILL");
   }
 
   /** The calls of the fake gh or npm so far, oldest first: { args, cwd, at }. */
