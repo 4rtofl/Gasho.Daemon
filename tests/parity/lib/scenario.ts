@@ -389,8 +389,11 @@ export class Scene {
     const n = new Normalizer({ literals: this.literals });
     const out: Record<string, unknown> = {};
     for (const [party, list] of [...this.rec.parties.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
-      const v = n.value(this.named(list));
-      out[party] = this.condensed ? (v as unknown[]).map(condense) : v;
+      let v = n.value(this.named(list)) as unknown[];
+      // A state taken again (see Connection.snapshot) that differs only in what differs every run (a time, say) is
+      // the same state: whether it is taken again depends on when gasho-daemon sent it.
+      if (STATE_PARTY.test(party)) v = v.filter((x, i) => i === 0 || canonical(x) !== canonical(v[i - 1]));
+      out[party] = this.condensed ? v.map(condense) : v;
     }
     return out;
   }
@@ -408,6 +411,9 @@ export class Scene {
     for (const g of this.gashos) await g.dispose();
   }
 }
+
+/** The parties of the states Connection.snapshot records. */
+const STATE_PARTY = /:(sessions|capabilities|plugin\.status)$/;
 
 const sha = (text: string) => createHash("sha256").update(text).digest("hex").slice(0, 16);
 
