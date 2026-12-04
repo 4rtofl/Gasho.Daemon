@@ -314,6 +314,52 @@ fn a_hibernated_sessions_inputs_are_kept_with_it_and_what_this_version_does_not_
 }
 
 #[test]
+fn an_input_kept_for_a_session_stays_saved_while_it_is_typed_and_no_longer() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("managed.json");
+    let mut a = ManagedSessions::new(file.clone());
+    let mut m = session("s", "t", 1, "/a", "a", 1);
+    m.woken_from = Some(Hibernated {
+        at: Int(2),
+        effort: Some("low".into()),
+        ..Hibernated::default()
+    });
+    a.add(m);
+    a.enqueue(
+        "s",
+        QueuedInput {
+            id: Some("r1".into()),
+            ..input("預けた発言")
+        },
+    );
+    a.enqueue(
+        "s",
+        QueuedInput {
+            id: Some("r2".into()),
+            ..input("次の発言")
+        },
+    );
+    assert!(a.keep_waiting("s"));
+    a.next("s", false).unwrap();
+    a.typing.get_mut("s").unwrap().typing_at = Some(Int(now_ms()));
+    save(&a);
+
+    let b = load(&file, |_| true);
+    assert_eq!(b.waiting("s")[0].text, "預けた発言");
+    assert!(b.waiting("s")[0].recheck);
+    assert_eq!(b.waiting("s")[1].text, "次の発言");
+    assert!(!b.waiting("s")[1].recheck);
+
+    assert!(a.typed("s"));
+    assert_eq!(a.next("s", false).unwrap().text, "次の発言");
+    assert!(a.typed("s"));
+    save(&a);
+    let c = load(&file, |_| true);
+    assert_eq!(c.pending("s"), 0);
+    assert_eq!(c.get("s").unwrap().woken_from, None);
+}
+
+#[test]
 fn the_next_input_while_claude_works_is_only_one_that_may_be_typed_then() {
     let mut a = ManagedSessions::new(PathBuf::from("/nonexistent/managed.json"));
     a.add(session("s1", "z1", 1, "/x", "x", 1));

@@ -831,6 +831,33 @@ fn a_session_started_without_a_name_is_named_after_its_first_message_in_gasho_at
 }
 
 #[test]
+fn a_read_of_the_transcript_while_the_rename_is_typed_does_not_ask_for_it_once_more() {
+    rt().block_on(async {
+        let f = Fixture::new();
+        let mut t = Typing::new();
+        // Claude Code takes the Enter a while after it is pressed: the /rename is still being typed meanwhile.
+        t.enter_delay = Duration::from_millis(300);
+        let c = fake(t);
+        let d = typing(&f, c.clone(), "busy");
+        let file = started_without_name(&f, &d).await;
+        write(&file, &[first_message(), title()]);
+        d.poll_tails().await;
+        settled(&d).await;
+        f.status("idle");
+        d.l().settle_until.lock().unwrap().clear();
+        // The /rename is on no queue while it is typed; the transcript is read meanwhile, with no name recorded yet.
+        let (typed, ()) = tokio::join!(d.flush_input(SID), async {
+            sleep(400).await;
+            d.poll_tails().await;
+        });
+        typed.unwrap();
+        settled(&d).await;
+        assert_eq!(submitted(&c), ["/rename セッション名の自動設定"]);
+        assert_eq!(d.managed().pending(SID), 0);
+    });
+}
+
+#[test]
 fn the_name_from_the_first_message_never_empties_a_box_someone_is_typing_in_and_gives_way_to_a_name_given_in_the_terminal()
  {
     rt().block_on(async {

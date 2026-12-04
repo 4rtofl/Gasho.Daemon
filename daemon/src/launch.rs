@@ -1305,6 +1305,11 @@ impl Daemon {
         let Some(mut item) = self.managed().next(id, busy) else {
             return Ok(None);
         };
+        if item.auto {
+            // Counted as sent from here on: while it is typed, it is on no queue, and a read of the transcript meanwhile
+            // must not ask for the name once more (see name_after_title). Put back on the queue, it waits there.
+            self.busy.title_sent.lock().unwrap().insert(id.to_string());
+        }
         let mut out = InputOutcome {
             id: item.id.clone(),
             ..InputOutcome::default()
@@ -1351,9 +1356,6 @@ impl Daemon {
             };
             if taken {
                 log!("{name}: the input whose Enter was late has been taken");
-                if item.auto {
-                    self.busy.title_sent.lock().unwrap().insert(id.to_string());
-                }
                 self.emit_sessions();
                 return Ok(Some(out));
             }
@@ -1452,9 +1454,6 @@ impl Daemon {
                 ));
             }
             TypeResult::Sent => {
-                if item.auto {
-                    self.busy.title_sent.lock().unwrap().insert(id.to_string());
-                }
                 self.schedule_refresh(Duration::from_millis(500));
             }
         }

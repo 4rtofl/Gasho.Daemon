@@ -208,6 +208,13 @@ impl ManagedSession {
     /// The record as it is saved: `terminal` (or `zellijSession`) after the rest, as managed.ts writes it.
     fn saved(&self, inputs: Option<(&str, Vec<QueuedInput>)>) -> Value {
         let mut v = serde_json::to_value(self).unwrap_or(Value::Null);
+        // What it came back from is saved only with the inputs kept for it: once they are typed, a restart must not take
+        // it for a session that has just come back (one whose Claude Code has ended is then gone, not hibernated again).
+        if !matches!(inputs, Some(("wokenFrom", _)))
+            && let Some(o) = v.as_object_mut()
+        {
+            o.remove("wokenFrom");
+        }
         if let (Some((field, inputs)), Some(o)) = (inputs, v.as_object_mut())
             && let Some(Value::Object(h)) = o.get_mut(field)
         {

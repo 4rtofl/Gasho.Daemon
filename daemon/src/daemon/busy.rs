@@ -60,7 +60,8 @@ pub(crate) struct Busy {
     /// The user's messages Claude Code recorded lately, per session (when each was seen, and its text): to tell whether
     /// an Enter it took late went through.
     prompts: Mutex<HashMap<String, Vec<(i64, String)>>>,
-    /// Sessions whose /rename to the name from the first message was sent, until Claude Code records it.
+    /// Sessions whose /rename to the name from the first message was sent (or is being typed), until Claude Code records
+    /// it.
     pub(crate) title_sent: Mutex<HashSet<String>>,
     /// When each session was last asked to stop (see stopping.rs).
     pub(super) last_stop: Mutex<HashMap<String, Instant>>,
