@@ -69,7 +69,16 @@ export class Scene {
    * `before` runs once it is registered, before it starts (to set what a fake answers from the start). After the
    * setup, `memory` is no longer recorded.
    */
-  async connected(opts: DaemonOptions = {}, before?: (d: Daemon) => void): Promise<{ g: Gasho; d: Daemon; c: Connection }> {
+  /**
+   * gasho-daemon started (after `before`) and connected; what it sent until it was quiet is set aside. `ready` is
+   * waited for first, when it starts on work of its own that has pauses (bringing back a session, say), which would
+   * otherwise be set aside half done.
+   */
+  async connected(
+    opts: DaemonOptions = {},
+    before?: (d: Daemon) => void,
+    ready?: (d: Daemon) => Promise<void>,
+  ): Promise<{ g: Gasho; d: Daemon; c: Connection }> {
     const g = await this.gasho();
     const d = await this.daemon(opts);
     await this.register(d, g);
@@ -77,6 +86,13 @@ export class Scene {
     d.start();
     const c = await g.welcome(1);
     await this.hookPortUp(d);
+    if (ready) {
+      // The memory in use is told on connecting and then every so often: how often it is told while `ready` waits
+      // depends on how long that takes, so only the first is kept.
+      await c.next((m) => m.type === "memory", 10_000);
+      g.ignore.add("memory");
+      await ready(d);
+    }
     await this.settle(1000);
     this.setAside(c);
     // Taken: the scenario waits for what comes after.
@@ -373,8 +389,11 @@ export class Scene {
     const n = new Normalizer({ literals: this.literals });
     const out: Record<string, unknown> = {};
     for (const [party, list] of [...this.rec.parties.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
-      const v = n.value(this.named(list));
-      out[party] = this.condensed ? (v as unknown[]).map(condense) : v;
+      let v = n.value(this.named(list)) as unknown[];
+      // A state taken again (see Connection.snapshot) that differs only in what differs every run (a time, say) is
+      // the same state: whether it is taken again depends on when gasho-daemon sent it.
+      if (STATE_PARTY.test(party)) v = v.filter((x, i) => i === 0 || canonical(x) !== canonical(v[i - 1]));
+      out[party] = this.condensed ? v.map(condense) : v;
     }
     return out;
   }
@@ -392,6 +411,9 @@ export class Scene {
     for (const g of this.gashos) await g.dispose();
   }
 }
+
+/** The parties of the states Connection.snapshot records. */
+const STATE_PARTY = /:(sessions|capabilities|plugin\.status)$/;
 
 const sha = (text: string) => createHash("sha256").update(text).digest("hex").slice(0, 16);
 

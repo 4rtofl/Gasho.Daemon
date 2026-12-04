@@ -231,6 +231,20 @@ export class Daemon {
     }
   }
 
+  /**
+   * Waits until gasho-daemon has listed the agents (`claude agents --json`) `n` more times: with 2, once wholly after
+   * what the scenario changed before.
+   */
+  async listedAgain(n = 2, ms = 60_000): Promise<void> {
+    const listed = () => this.claudeLog().filter((e) => (e.call as { args?: string[] } | undefined)?.args?.[0] === "agents").length;
+    const want = listed() + n;
+    const until = Date.now() + ms;
+    while (listed() < want) {
+      if (Date.now() > until) throw new Error(`the agents were not listed ${n} more times in ${ms} ms`);
+      await sleep(200);
+    }
+  }
+
   /** The session `sessionId` started outside Gasho (agent) has ended: it is no longer listed, and its process is gone. */
   agentGone(sessionId: string): void {
     const claude = (this.tables.claude ??= {});
@@ -245,15 +259,13 @@ export class Daemon {
   /** The calls of the fake gh or npm so far, oldest first: { args, cwd, at }. */
   calls(name: "gh" | "npm"): { args: string[]; cwd: string; at: number }[] {
     const file = path.join(this.home, ".gasho-e2e", `${name}.calls.jsonl`);
-    const text = fs.existsSync(file) ? fs.readFileSync(file, "utf8") : "";
-    return text.split("\n").filter(Boolean).map((l) => JSON.parse(l) as { args: string[]; cwd: string; at: number });
+    return lines(file).map((l) => JSON.parse(l) as { args: string[]; cwd: string; at: number });
   }
 
   /** What the fake claude recorded so far (fakes/claude.ts): { pid, call } | { pid, keys } | { pid, signal }. */
   claudeLog(): Record<string, unknown>[] {
     const file = path.join(this.home, ".gasho-e2e", "claude.parity.jsonl");
-    const text = fs.existsSync(file) ? fs.readFileSync(file, "utf8") : "";
-    return text.split("\n").filter(Boolean).map((l) => JSON.parse(l) as Record<string, unknown>);
+    return lines(file).map((l) => JSON.parse(l) as Record<string, unknown>);
   }
 
   /** The state folder: the registration's (GASHO_DAEMON_CONFIG's) folder, where gasho-daemon keeps what it knows. */
@@ -298,4 +310,10 @@ export class Daemon {
     await sleep(100);
     fs.rmSync(this.dir, { recursive: true, force: true });
   }
+}
+
+/** The whole lines of a file a fake appends to: not the last one while it is still being written. */
+function lines(file: string): string[] {
+  const text = fs.existsSync(file) ? fs.readFileSync(file, "utf8") : "";
+  return text.split("\n").slice(0, -1).filter(Boolean);
 }

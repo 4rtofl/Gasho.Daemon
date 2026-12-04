@@ -106,14 +106,21 @@ scenario("codex-sessions.test.ts:203", "when Codex refuses a waiting input, the 
 
 scenario("codex-sessions.test.ts:222", "when a turn ends before turn/start is answered, the input waiting behind it is sent", async (s) => {
   const { c, server } = await launched(s);
-  server.handlers.set("turn/start", () => {
-    const id = `fast-${server.called("turn/start").length}`;
+  let second: Promise<unknown> | undefined;
+  server.handlers.set("turn/start", async () => {
+    const n = server.called("turn/start").length;
+    const id = `fast-${n}`;
+    // The second input is answered (it waits) before the first turn ends: else which gasho-daemon tells first, that
+    // answer or the turn's Stop, depends on when each is done.
+    if (n === 1) await second;
     server.notify("thread/status/changed", { status: { type: "active", activeFlags: [] } });
     server.notify("turn/completed", { turn: { id, status: "completed" } });
     server.notify("thread/status/changed", { status: { type: "idle" } });
     return { turn: { id, status: "completed" } };
   });
-  await Promise.all([input(c, "1つ目"), input(c, "2つ目")]);
+  const first = input(c, "1つ目");
+  second = input(c, "2つ目");
+  await Promise.all([first, second]);
   await until("the second input", () => server.called("turn/start").length === 2);
   await s.settle(1500);
 });

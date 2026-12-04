@@ -64,7 +64,13 @@ function keep(d: Daemon, sessions: Record<string, unknown>[]): void {
  * gasho-daemon started with the sessions `sessions` gives in its file, the session's transcript written hours ago, and
  * the fake claude answering from `table`. `before` runs first.
  */
-async function started(s: Scene, sessions: (d: Daemon) => Record<string, unknown>[], table: Record<string, unknown> = {}, before?: (d: Daemon) => void) {
+async function started(
+  s: Scene,
+  sessions: (d: Daemon) => Record<string, unknown>[],
+  table: Record<string, unknown> = {},
+  before?: (d: Daemon) => void,
+  ready?: (d: Daemon) => Promise<void>,
+) {
   return s.connected({}, (d) => {
     s.pid(GONE, "gone");
     before?.(d);
@@ -72,7 +78,7 @@ async function started(s: Scene, sessions: (d: Daemon) => Record<string, unknown
     append(d, SID, reply(d));
     keep(d, sessions(d));
     d.claude(table);
-  });
+  }, ready);
 }
 
 type Row = { sessionId: string; status: string; hibernation?: string; resumeError?: string; pendingInputs?: number; permissionRequests?: { id: string }[] };
@@ -274,8 +280,9 @@ scenario("hibernate.test.ts:961", "inputs waiting for a session opened outside G
   // Asked to come back meanwhile: no second Claude Code on the conversation.
   await c.command({ type: "session.wake", sessionId: SID }, 30_000);
   await s.settle(2000);
+  // Asked once gasho-daemon has seen that it ended. What it shows meanwhile depends on when it lists the agents.
   d.agentGone(SID);
-  await s.settle(2000);
+  await d.listedAgain();
   await c.command({ type: "session.wake", sessionId: SID }, 30_000);
   await d.typed("預けた発言");
   await back(c);
@@ -308,11 +315,20 @@ scenario("hibernate.test.ts:1107", "a PID that another conversation's Claude Cod
 });
 
 scenario("hibernate.test.ts:1199", "a restart after the terminal it was coming back in has gone starts it once more", async (s) => {
-  const { d, c } = await started(s, (d) => [
-    asleep(d, {}, { at: Date.now(), model: undefined, effort: undefined, permissionMode: undefined, resumingIn: "gasho-眠るセッション-0c2d", inputs: [{ id: "r1", text: "やり直す発言" }] }),
-  ]);
-  await d.typed("やり直す発言");
-  await back(c);
+  // Brought back as gasho-daemon starts: it has typed the input, and read the names of the models from the /model
+  // picker, before what it sent on connecting is set aside (it sends nothing more after that).
+  await started(
+    s,
+    (d) => [
+      asleep(d, {}, { at: Date.now(), model: undefined, effort: undefined, permissionMode: undefined, resumingIn: "gasho-眠るセッション-0c2d", inputs: [{ id: "r1", text: "やり直す発言" }] }),
+    ],
+    {},
+    undefined,
+    async (d) => {
+      await d.typed("やり直す発言");
+      await d.typed("/model");
+    },
+  );
   await s.settle(2000);
 });
 

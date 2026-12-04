@@ -333,63 +333,6 @@
           ],
           "type": "sessions"
         }
-      },
-      {
-        "in": {
-          "sessions": [
-            {
-              "agent": "codex",
-              "cwd": "<dir-1>/work",
-              "lastActivityAt": "<epoch-ms>",
-              "managed": true,
-              "model": "gpt-test",
-              "prLinks": [],
-              "rcMode": "none",
-              "sessionId": "thread-1",
-              "startedAt": 100000,
-              "status": "busy"
-            }
-          ],
-          "type": "sessions"
-        }
-      },
-      {
-        "in": {
-          "sessions": [
-            {
-              "agent": "codex",
-              "cwd": "<dir-1>/work",
-              "lastActivityAt": "<epoch-ms>",
-              "managed": true,
-              "model": "gpt-test",
-              "prLinks": [],
-              "rcMode": "none",
-              "sessionId": "thread-1",
-              "startedAt": 100000,
-              "status": "busy"
-            }
-          ],
-          "type": "sessions"
-        }
-      },
-      {
-        "in": {
-          "sessions": [
-            {
-              "agent": "codex",
-              "cwd": "<dir-1>/work",
-              "lastActivityAt": "<epoch-ms>",
-              "managed": true,
-              "model": "gpt-test",
-              "prLinks": [],
-              "rcMode": "none",
-              "sessionId": "thread-1",
-              "startedAt": 100000,
-              "status": "busy"
-            }
-          ],
-          "type": "sessions"
-        }
       }
     ],
     "gasho:ws-1:setup": [
