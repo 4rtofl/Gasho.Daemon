@@ -1336,10 +1336,12 @@ impl Daemon {
             item.entered_at = None;
             item.seen_busy = false;
             item.entered_while_busy = false;
+            self.managed().typing_as(id, &item);
         }
         if item.kept_at.is_some() && !item.entered {
             // Saved first: after a restart, only an input marked so can have been typed.
             item.typing_at = Some(Int(now_ms()));
+            self.managed().typing_as(id, &item);
             self.save_managed().await;
         }
         if item.entered {
@@ -1687,6 +1689,8 @@ impl Daemon {
         if changed {
             self.save_managed().await;
         }
+        // /clear may have given the session its new id meanwhile: the /rename waits under that one.
+        let id = self.managed().find(&id).map_or(id, |m| m.session_id.clone());
         // Other inputs waiting go first, and typing them can take long: the answer does not wait for them.
         let ahead = self.managed().pending(&id) > 0;
         self.managed().enqueue(

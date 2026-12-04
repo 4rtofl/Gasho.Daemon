@@ -1457,6 +1457,37 @@ fn a_rename_is_typed_as_rename_and_one_still_waiting_is_replaced() {
     });
 }
 
+#[test]
+fn a_rename_that_waits_while_clear_gives_the_session_a_new_id_waits_under_the_new_id() {
+    // launch.test.ts:635.
+    const NEW: &str = "11111111-2222-3333-4444-666666666667";
+    rt().block_on(async {
+        let f = fixture();
+        let c = FakeClaude::new();
+        let d = typing(&f, c.clone());
+        status(&f, "busy");
+        // /clear while the new name is saved.
+        let held = d.l().save_lock.lock().await;
+        let renaming = tokio::spawn({
+            let d = d.clone();
+            async move { d.rename(SID, "y", "r1").await }
+        });
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(d.managed().rekey(SID, NEW));
+        drop(held);
+        assert_eq!(renaming.await.unwrap().queued, Some(true));
+        assert_eq!(
+            d.managed()
+                .waiting(NEW)
+                .iter()
+                .map(|i| i.text.as_str())
+                .collect::<Vec<_>>(),
+            ["/rename y"]
+        );
+        assert_eq!(d.managed().pending(SID), 0);
+    });
+}
+
 // ---- the control socket (control.test.ts) ----
 
 #[test]

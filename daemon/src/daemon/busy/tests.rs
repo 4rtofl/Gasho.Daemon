@@ -221,6 +221,9 @@ struct Typing {
     on_paste: Option<Box<dyn FnMut() -> oneshot::Receiver<Option<Value>> + Send>>,
     started: Option<oneshot::Receiver<Option<Value>>>,
     waited_at_enter: Option<bool>,
+    /// A file read as a text is pasted (the daemon's managed.json), and what it held then.
+    read_at_paste: Option<PathBuf>,
+    read_then: Vec<Value>,
     queue: VecDeque<Key>,
     busy_until: Option<Instant>,
     pending: Option<String>,
@@ -245,6 +248,8 @@ impl Typing {
             on_paste: None,
             started: None,
             waited_at_enter: None,
+            read_at_paste: None,
+            read_then: Vec::new(),
             queue: VecDeque::new(),
             busy_until: None,
             pending: None,
@@ -371,6 +376,10 @@ impl Fake for Typing {
     }
 
     fn paste(&mut self, text: &str) {
+        if let Some(file) = &self.read_at_paste {
+            self.read_then
+                .push(serde_json::from_str(&std::fs::read_to_string(file).unwrap()).unwrap());
+        }
         self.queue.push_back(Key::Paste(text.into()));
         self.pump();
     }
@@ -992,6 +1001,34 @@ fn an_enter_taken_late_is_found_in_the_transcript_and_an_input_kept_over_a_resta
         );
         d.flush_input(SID).await.unwrap();
         assert_eq!(submitted(&c), ["まだ届いていない指示"]);
+    });
+}
+
+#[test]
+fn an_input_kept_for_a_session_that_has_come_back_is_marked_in_the_file_before_its_first_key_is_typed() {
+    // hibernate.test.ts:709.
+    rt().block_on(async {
+        let f = Fixture::new();
+        let c = fake(Typing::new());
+        let d = typing(&f, c.clone(), "idle");
+        d.managed().get_mut(SID).unwrap().woken_from = Some(crate::managed::Hibernated::default());
+        d.managed().enqueue(
+            SID,
+            QueuedInput {
+                text: "預けた発言".into(),
+                ..QueuedInput::default()
+            },
+        );
+        assert!(d.managed().keep_waiting(SID));
+        d.save_managed().await;
+        let file = f.dir.join("managed.json");
+        let before: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        assert_eq!(before[0]["wokenFrom"]["inputs"][0].get("typingAt"), None);
+        c.0.lock().unwrap().read_at_paste = Some(file);
+        d.flush_input(SID).await.unwrap();
+        let then = c.0.lock().unwrap().read_then.clone();
+        assert!(then[0][0]["wokenFrom"]["inputs"][0]["typingAt"].is_i64());
+        assert_eq!(submitted(&c), ["預けた発言"]);
     });
 }
 

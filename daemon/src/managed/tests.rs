@@ -340,8 +340,9 @@ fn an_input_kept_for_a_session_stays_saved_while_it_is_typed_and_no_longer() {
         },
     );
     assert!(a.keep_waiting("s"));
-    a.next("s", false).unwrap();
-    a.typing.get_mut("s").unwrap().typing_at = Some(Int(now_ms()));
+    let mut first = a.next("s", false).unwrap();
+    first.typing_at = Some(Int(now_ms()));
+    a.typing_as("s", &first);
     save(&a);
 
     let b = load(&file, |_| true);

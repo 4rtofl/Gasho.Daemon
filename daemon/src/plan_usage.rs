@@ -17,6 +17,7 @@ use gasho_protocol::{Int, PlanUsage, PlanUsageModelsItem, PlanUsageWindow};
 use serde_json::Value;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Command;
+use tokio::sync::watch;
 
 use crate::js;
 use crate::util::now_ms;
@@ -172,10 +173,19 @@ fn kill_group(pid: u32, sig: i32) {
     unsafe { libc::kill(-(pid as i32), sig) };
 }
 
+/// Waits until the reader is stopped.
+async fn until_stopped(stopped: &mut watch::Receiver<bool>) {
+    if stopped.wait_for(|s| *s).await.is_err() {
+        // The reader is gone: nothing stops this one any more.
+        std::future::pending::<()>().await;
+    }
+}
+
 /// Runs Claude Code with the two requests on its stdin and gives its answer as soon as it prints it: it takes seconds
 /// more to end, which it does by itself once it has answered (its stdin is closed). Its process group gets SIGTERM,
-/// then SIGKILL, if it still runs `RUN` after its start, or when the reader is stopped.
-async fn ask_claude(claude: &str, cwd: &std::path::Path, running: Arc<Mutex<Option<u32>>>) -> Asked {
+/// then SIGKILL, if it still runs `run` after its start, or when the reader is stopped (`stopped`); the answer is then
+/// "killed" at once.
+async fn ask_claude(claude: &str, cwd: &std::path::Path, run: Duration, mut stopped: watch::Receiver<bool>) -> Asked {
     let mut c = Command::new(claude);
     c.args(ARGS)
         .current_dir(cwd)
@@ -194,7 +204,6 @@ async fn ask_claude(claude: &str, cwd: &std::path::Path, running: Arc<Mutex<Opti
         }
     };
     let pid = child.id().unwrap_or(0);
-    *running.lock().unwrap() = Some(pid);
     if let Some(mut stdin) = child.stdin.take() {
         // It may end before it has read all of its stdin.
         let _ = stdin.write_all(format!("{INIT}\n{USAGE}\n").as_bytes()).await;
@@ -225,35 +234,40 @@ async fn ask_claude(claude: &str, cwd: &std::path::Path, running: Arc<Mutex<Opti
         }
         None
     };
-    let started = tokio::time::Instant::now();
-    let result = tokio::time::timeout(RUN, answer).await;
+    let deadline = tokio::time::Instant::now() + run;
     let mut asked = Asked::default();
-    match result {
-        Ok(Some(line)) => asked.answer = Some(line),
-        Ok(None) => {
+    tokio::select! {
+        biased;
+        () = until_stopped(&mut stopped) => asked.killed = true,
+        result = tokio::time::timeout_at(deadline, answer) => match result {
+            Ok(Some(line)) => asked.answer = Some(line),
             // It ended (or closed its output) without answering.
-            let left = RUN.saturating_sub(started.elapsed());
-            match tokio::time::timeout(left, child.wait()).await {
-                Ok(Ok(status)) => asked.code = status.code(),
-                _ => asked.killed = true,
-            }
-        }
-        Err(_) => asked.killed = true,
+            Ok(None) => tokio::select! {
+                biased;
+                () = until_stopped(&mut stopped) => asked.killed = true,
+                ended = tokio::time::timeout_at(deadline, child.wait()) => match ended {
+                    Ok(Ok(status)) => asked.code = status.code(),
+                    _ => asked.killed = true,
+                },
+            },
+            Err(_) => asked.killed = true,
+        },
     }
     asked.stderr = stderr.lock().unwrap().clone();
-    // It is stopped once the time is up, also after it has answered; and it is waited for, not to stay a zombie.
+    // It is stopped once the time is up or the reader is stopped, also after it has answered; and it is waited for,
+    // not to stay a zombie.
     tokio::spawn(async move {
-        let left = RUN.saturating_sub(started.elapsed());
-        if tokio::time::timeout(left, child.wait()).await.is_err() {
+        let ended = tokio::select! {
+            biased;
+            ended = tokio::time::timeout_at(deadline, child.wait()) => ended.is_ok(),
+            () = until_stopped(&mut stopped) => false,
+        };
+        if !ended {
             kill_group(pid, libc::SIGTERM);
             if tokio::time::timeout(KILL, child.wait()).await.is_err() {
                 kill_group(pid, libc::SIGKILL);
                 let _ = child.wait().await;
             }
-        }
-        let mut r = running.lock().unwrap();
-        if *r == Some(pid) {
-            *r = None;
         }
     });
     asked
@@ -297,8 +311,10 @@ pub struct PlanUsageReader {
     /// Where Claude Code runs: a folder gasho-daemon does not list sessions of.
     dir: PathBuf,
     state: Mutex<ReaderState>,
-    /// The process group of the Claude Code being asked, to stop it with gasho-daemon.
-    child: Arc<Mutex<Option<u32>>>,
+    /// How long Claude Code may take to answer (`RUN`).
+    run: Duration,
+    /// Set when gasho-daemon stops: a read under way, and any later one, ends at once and Claude Code is stopped.
+    stopped: watch::Sender<bool>,
 }
 
 impl PlanUsageReader {
@@ -307,7 +323,8 @@ impl PlanUsageReader {
             claude,
             dir,
             state: Mutex::new(ReaderState::default()),
-            child: Arc::new(Mutex::new(None)),
+            run: RUN,
+            stopped: watch::channel(false).0,
         }
     }
 
@@ -324,13 +341,18 @@ impl PlanUsageReader {
                 Some((run, fut)) => (*run, fut.clone()),
                 None => {
                     s.runs += 1;
-                    let (claude, dir, child) = (self.claude.clone(), self.dir.clone(), self.child.clone());
+                    let (claude, dir, run, stopped) = (
+                        self.claude.clone(),
+                        self.dir.clone(),
+                        self.run,
+                        self.stopped.subscribe(),
+                    );
                     let fut = async move {
                         tokio::fs::create_dir_all(&dir).await.map_err(|e| {
                             crate::log!("could not read the plan's usage limits {e}");
                             "使用量の上限を読めませんでした。".to_string()
                         })?;
-                        let asked = ask_claude(&claude, &dir, child).await;
+                        let asked = ask_claude(&claude, &dir, run, stopped).await;
                         match asked.answer {
                             Some(answer) => usage_of(&answer, now_ms()),
                             None => Err(failure(&asked)),
@@ -356,9 +378,7 @@ impl PlanUsageReader {
 
     /// Stops a read under way (gasho-daemon is stopping).
     pub fn stop(&self) {
-        if let Some(pid) = *self.child.lock().unwrap() {
-            kill_group(pid, libc::SIGTERM);
-        }
+        self.stopped.send_replace(true);
     }
 }
 
@@ -438,6 +458,118 @@ mod tests {
             ..Asked::default()
         };
         assert_eq!(failure(&a), "使用量の上限を読めませんでした（bad login）。");
+        // plan-usage.test.ts:209.
+        let a = Asked {
+            spawn_error: Some("EACCES".into()),
+            ..Asked::default()
+        };
+        assert_eq!(
+            failure(&a),
+            "Claude Code を起動できませんでした（gasho-daemon の GASHO_CLAUDE_BIN、EACCES）。"
+        );
+        let a = Asked {
+            killed: true,
+            ..Asked::default()
+        };
+        assert_eq!(failure(&a), "使用量の上限を、時間内に読めませんでした。");
+        let a = Asked {
+            code: Some(0),
+            ..Asked::default()
+        };
+        assert_eq!(
+            failure(&a),
+            "使用量の上限を読めませんでした（Claude Code が get_usage に答えませんでした）。"
+        );
+    }
+
+    /// A Claude Code that never answers: it starts a child and writes its own pid and the child's to files of
+    /// `dir`, and with `stays` it does not end on SIGTERM.
+    fn silent_claude(dir: &std::path::Path, stays: bool) -> String {
+        let script = dir.join("claude");
+        let trap = if stays { "trap '' TERM\n" } else { "" };
+        std::fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\n{trap}echo $$ > '{d}/pid'\nsleep 600 &\necho $! > '{d}/child'\nwait\n",
+                d = dir.display()
+            ),
+        )
+        .unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        script.to_string_lossy().into()
+    }
+
+    async fn pid_in(file: std::path::PathBuf) -> i32 {
+        for _ in 0..100 {
+            if let Some(pid) = std::fs::read_to_string(&file).ok().and_then(|s| s.trim().parse().ok()) {
+                return pid;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        panic!("no pid in {}", file.display());
+    }
+
+    fn alive(pid: i32) -> bool {
+        // SAFETY: kill(2) with signal 0 only asks whether the process is there.
+        unsafe { libc::kill(pid, 0) == 0 }
+    }
+
+    async fn until_gone(pids: &[i32], within: Duration) {
+        let end = tokio::time::Instant::now() + within;
+        while pids.iter().any(|p| alive(*p)) {
+            assert!(tokio::time::Instant::now() < end, "still running: {pids:?}");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn claude_code_and_what_it_started_are_stopped_when_it_does_not_answer_in_time() {
+        // plan-usage.test.ts:137.
+        let dir = tempfile::tempdir().unwrap();
+        let claude = silent_claude(dir.path(), false);
+        let asked = ask_claude(
+            &claude,
+            dir.path(),
+            Duration::from_millis(1500),
+            watch::channel(false).1,
+        )
+        .await;
+        assert!(asked.killed);
+        assert_eq!(asked.answer, None);
+        let child = pid_in(dir.path().join("child")).await;
+        until_gone(&[child], Duration::from_secs(3)).await;
+    }
+
+    #[tokio::test]
+    async fn stopping_the_reader_ends_a_read_at_once_and_stops_claude_code_with_sigkill_when_sigterm_does_not() {
+        // plan-usage.test.ts:150 and the end of 209.
+        let dir = tempfile::tempdir().unwrap();
+        let mut r = PlanUsageReader::new(silent_claude(dir.path(), true), dir.path().join("_usage"));
+        r.run = Duration::from_secs(60);
+        let r = Arc::new(r);
+        let reading = tokio::spawn({
+            let r = r.clone();
+            async move { r.read().await }
+        });
+        let child = pid_in(dir.path().join("child")).await;
+        let pid = pid_in(dir.path().join("pid")).await;
+        let stopped = tokio::time::Instant::now();
+        r.stop();
+        assert_eq!(
+            reading.await.unwrap().unwrap_err(),
+            "使用量の上限を、時間内に読めませんでした。"
+        );
+        assert!(stopped.elapsed() < Duration::from_secs(1));
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert!(alive(pid), "SIGTERM is ignored");
+        until_gone(&[pid, child], KILL + Duration::from_secs(2)).await;
+        // A read after the stop starts no Claude Code that would stay.
+        std::fs::remove_file(dir.path().join("pid")).unwrap();
+        assert_eq!(
+            r.read().await.unwrap_err(),
+            "使用量の上限を、時間内に読めませんでした。"
+        );
     }
 
     #[tokio::test]

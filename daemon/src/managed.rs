@@ -574,6 +574,14 @@ impl ManagedSessions {
         Some(item)
     }
 
+    /// The kept input being typed has changed (marked as begun, or to be typed from the start): it is saved so.
+    /// `next` gave a copy of it.
+    pub fn typing_as(&mut self, session_id: &str, input: &QueuedInput) {
+        if let Some(t) = self.typing.get_mut(session_id) {
+            *t = input.clone();
+        }
+    }
+
     /// Puts an input back at the front, e.g. when sending it failed.
     pub fn unshift(&mut self, session_id: &str, input: QueuedInput) {
         self.typing.remove(session_id);
