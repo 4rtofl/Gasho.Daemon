@@ -69,7 +69,16 @@ export class Scene {
    * `before` runs once it is registered, before it starts (to set what a fake answers from the start). After the
    * setup, `memory` is no longer recorded.
    */
-  async connected(opts: DaemonOptions = {}, before?: (d: Daemon) => void): Promise<{ g: Gasho; d: Daemon; c: Connection }> {
+  /**
+   * gasho-daemon started (after `before`) and connected; what it sent until it was quiet is set aside. `ready` is
+   * waited for first, when it starts on work of its own that has pauses (bringing back a session, say), which would
+   * otherwise be set aside half done.
+   */
+  async connected(
+    opts: DaemonOptions = {},
+    before?: (d: Daemon) => void,
+    ready?: (d: Daemon) => Promise<void>,
+  ): Promise<{ g: Gasho; d: Daemon; c: Connection }> {
     const g = await this.gasho();
     const d = await this.daemon(opts);
     await this.register(d, g);
@@ -77,6 +86,13 @@ export class Scene {
     d.start();
     const c = await g.welcome(1);
     await this.hookPortUp(d);
+    if (ready) {
+      // The memory in use is told on connecting and then every so often: how often it is told while `ready` waits
+      // depends on how long that takes, so only the first is kept.
+      await c.next((m) => m.type === "memory", 10_000);
+      g.ignore.add("memory");
+      await ready(d);
+    }
     await this.settle(1000);
     this.setAside(c);
     // Taken: the scenario waits for what comes after.
