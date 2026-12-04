@@ -39,7 +39,7 @@ function masked(m: Message): Message {
 }
 
 /** The messages that each say a whole state, recorded as snapshots (Connection.snapshot). */
-const STATES = ["sessions", "capabilities"];
+const STATES = ["sessions", "capabilities", "plugin.status"];
 
 export class Connection {
   readonly party: string;
@@ -78,6 +78,7 @@ export class Connection {
         list.push(...((m.entries as unknown[] | undefined) ?? []));
         this.transcripts.set(String(m.sessionId), list);
       } else rec.add(party, { in: masked(m) });
+      this.answering.get(String(m.type))?.(m);
       const i = this.waiters.findIndex((w) => matches(m, w.want));
       if (i >= 0) {
         const [w] = this.waiters.splice(i, 1);
@@ -85,6 +86,9 @@ export class Connection {
       } else this.queue.push(m);
     });
   }
+
+  /** What is done at once when a message of a type comes (the Gasho server's own answers), besides queueing it. */
+  readonly answering = new Map<string, (m: Message) => void>();
 
   /**
    * The states and the transcripts gasho-daemon sends are not recorded as they come. When it sends `sessions` (each

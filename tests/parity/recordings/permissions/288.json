@@ -169,6 +169,15 @@
         }
       }
     ],
+    "gasho:ws-1:plugin.status": [
+      {
+        "in": {
+          "api": "1.21",
+          "plugins": [],
+          "type": "plugin.status"
+        }
+      }
+    ],
     "gasho:ws-1:sessions": [
       {
         "in": {
@@ -195,13 +204,6 @@
       }
     ],
     "gasho:ws-1:setup": [
-      {
-        "in": {
-          "api": "1.21",
-          "plugins": [],
-          "type": "plugin.status"
-        }
-      },
       {
         "in": {
           "daemonVersion": "<daemon-version>",

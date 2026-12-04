@@ -1,0 +1,474 @@
+{
+  "parties": {
+    "claude": [
+      {
+        "args": [
+          "--version"
+        ],
+        "cwd": "<dir-1>",
+        "env": {
+          "CODEX_HOME": "<dir-1>/codex",
+          "GASHO_CLAUDE_BIN": "<parity>/fakes/claude.ts",
+          "GASHO_CLAUDE_DIR": "<dir-1>/home/.claude",
+          "GASHO_CLAUDE_TMPDIR": "<dir-1>/claude-tmp",
+          "GASHO_CODEX_BIN": "<parity>/fakes/codex.ts",
+          "GASHO_DAEMON_CONFIG": "<dir-1>/state/daemon.json",
+          "GASHO_DAEMON_HOME": "<dir-1>/layout",
+          "GASHO_GH_BIN": "<parity>/.cache/harness-8720befbcea276e21d87a549b419d53c0620f165/e2e/harness/bin/gh.ts",
+          "GASHO_HOOK_PORT": "<hook-port-1>",
+          "GASHO_MACHINE": "ubuntu",
+          "GASHO_NPM_BIN": "<parity>/.cache/harness-8720befbcea276e21d87a549b419d53c0620f165/e2e/harness/bin/npm.ts",
+          "GASHO_POLL_MS": "1000",
+          "GH_PROMPT_DISABLED": "1",
+          "GIT_TERMINAL_PROMPT": "0",
+          "HOME": "<dir-1>/home",
+          "LANG": "C.UTF-8",
+          "NO_COLOR": "1",
+          "PATH": "<node-bin>:/usr/local/bin:/usr/bin:/bin",
+          "SHELL": "/bin/sh",
+          "TZ": "UTC",
+          "USER": "parity",
+          "XDG_CACHE_HOME": "<dir-1>/cache",
+          "XDG_CONFIG_HOME": "<dir-1>/config",
+          "XDG_DATA_HOME": "<dir-1>/data"
+        },
+        "pid": "<claude-1>",
+        "tty": false
+      },
+      {
+        "args": [
+          "--version"
+        ],
+        "cwd": "<dir-1>",
+        "env": {
+          "CODEX_HOME": "<dir-1>/codex",
+          "GASHO_CLAUDE_BIN": "<parity>/fakes/claude.ts",
+          "GASHO_CLAUDE_DIR": "<dir-1>/home/.claude",
+          "GASHO_CLAUDE_TMPDIR": "<dir-1>/claude-tmp",
+          "GASHO_CODEX_BIN": "<parity>/fakes/codex.ts",
+          "GASHO_DAEMON_CONFIG": "<dir-1>/state/daemon.json",
+          "GASHO_DAEMON_HOME": "<dir-1>/layout",
+          "GASHO_GH_BIN": "<parity>/.cache/harness-8720befbcea276e21d87a549b419d53c0620f165/e2e/harness/bin/gh.ts",
+          "GASHO_HOOK_PORT": "<hook-port-1>",
+          "GASHO_MACHINE": "ubuntu",
+          "GASHO_NPM_BIN": "<parity>/.cache/harness-8720befbcea276e21d87a549b419d53c0620f165/e2e/harness/bin/npm.ts",
+          "GASHO_POLL_MS": "1000",
+          "GH_PROMPT_DISABLED": "1",
+          "GIT_TERMINAL_PROMPT": "0",
+          "HOME": "<dir-1>/home",
+          "LANG": "C.UTF-8",
+          "NO_COLOR": "1",
+          "PATH": "<node-bin>:/usr/local/bin:/usr/bin:/bin",
+          "SHELL": "/bin/sh",
+          "TZ": "UTC",
+          "USER": "parity",
+          "XDG_CACHE_HOME": "<dir-1>/cache",
+          "XDG_CONFIG_HOME": "<dir-1>/config",
+          "XDG_DATA_HOME": "<dir-1>/data"
+        },
+        "pid": "<claude-2>",
+        "tty": false
+      }
+    ],
+    "codex": [
+      {
+        "call": {
+          "method": "initialize",
+          "params": {
+            "capabilities": null,
+            "clientInfo": {
+              "name": "gasho_daemon",
+              "title": "Gasho",
+              "version": "<daemon-version>"
+            }
+          }
+        }
+      },
+      {
+        "call": {
+          "method": "initialized",
+          "notification": true,
+          "params": {}
+        }
+      },
+      {
+        "call": {
+          "method": "thread/start",
+          "params": {
+            "cwd": "<dir-1>/work"
+          }
+        }
+      },
+      {
+        "call": {
+          "method": "turn/start",
+          "params": {
+            "input": [
+              {
+                "text": "x",
+                "text_elements": [],
+                "type": "text"
+              }
+            ],
+            "threadId": "thread-1"
+          }
+        }
+      },
+      {
+        "call": {
+          "method": "turn/interrupt",
+          "params": {
+            "threadId": "thread-1",
+            "turnId": "turn-1"
+          }
+        }
+      },
+      {
+        "call": {
+          "method": "thread/unsubscribe",
+          "params": {
+            "threadId": "thread-1"
+          }
+        }
+      }
+    ],
+    "facts": [
+      {
+        "codex-threads.json": []
+      }
+    ],
+    "gasho:http": [
+      {
+        "req": {
+          "body": {
+            "code": "<code-1>",
+            "kind": "machine",
+            "name": "ubuntu"
+          },
+          "headers": {
+            "content-type": "application/json"
+          },
+          "method": "POST",
+          "path": "/api/pair"
+        },
+        "res": {
+          "body": {
+            "deviceId": "m1",
+            "name": "ubuntu",
+            "token": "<machine-token>"
+          },
+          "status": 201
+        }
+      }
+    ],
+    "gasho:ws-1": [
+      {
+        "out": {
+          "agent": "codex",
+          "cwd": "<dir-1>/work",
+          "requestId": "r1",
+          "type": "session.launch"
+        }
+      },
+      {
+        "in": {
+          "requestId": "r1",
+          "result": {
+            "ok": true,
+            "sessionId": "thread-1"
+          },
+          "type": "command.result"
+        }
+      },
+      {
+        "out": {
+          "requestId": "r2",
+          "sessionId": "thread-1",
+          "text": "x",
+          "type": "session.input"
+        }
+      },
+      {
+        "in": {
+          "requestId": "r2",
+          "result": {
+            "ok": true,
+            "queued": false
+          },
+          "type": "command.result"
+        }
+      },
+      {
+        "out": {
+          "requestId": "r3",
+          "sessionId": "thread-1",
+          "type": "session.remove"
+        }
+      },
+      {
+        "in": {
+          "event": {
+            "at": "<epoch-ms>",
+            "cwd": "<dir-1>/work",
+            "event": "SessionEnd",
+            "sessionId": "thread-1",
+            "summary": "removed"
+          },
+          "type": "hook"
+        }
+      },
+      {
+        "in": {
+          "requestId": "r3",
+          "result": {
+            "ok": true
+          },
+          "type": "command.result"
+        }
+      },
+      {
+        "closed": 1006,
+        "reason": ""
+      }
+    ],
+    "gasho:ws-1:capabilities": [
+      {
+        "in": {
+          "agents": {
+            "claude": {
+              "canLaunch": true,
+              "operations": [
+                "model",
+                "effort",
+                "ultracode",
+                "files",
+                "fork",
+                "background",
+                "skills",
+                "shell"
+              ],
+              "status": "unknown"
+            },
+            "codex": {
+              "canLaunch": true,
+              "operations": [],
+              "status": "available",
+              "version": "0.170.0"
+            }
+          },
+          "canEnd": true,
+          "canLaunch": true,
+          "canListSkills": true,
+          "canReadUsage": true,
+          "canRemoveWorktree": true,
+          "canResume": true,
+          "features": [
+            "model",
+            "effort",
+            "ultracode",
+            "files"
+          ],
+          "folderRepos": [],
+          "folders": [],
+          "type": "capabilities",
+          "update": {
+            "canUpdate": false,
+            "command": "npx @4rtofl/gasho-daemon@latest service install",
+            "reason": "常駐させずに動かしているので、Gasho からは更新できません。working server でこのコマンドを実行すると、常駐させて Gasho から更新できるようになります。"
+          }
+        }
+      }
+    ],
+    "gasho:ws-1:plugin.status": [
+      {
+        "in": {
+          "api": "1.21",
+          "plugins": [],
+          "type": "plugin.status"
+        }
+      }
+    ],
+    "gasho:ws-1:sessions": [
+      {
+        "in": {
+          "sessions": [],
+          "type": "sessions"
+        }
+      },
+      {
+        "in": {
+          "sessions": [
+            {
+              "agent": "codex",
+              "cwd": "<dir-1>/work",
+              "lastActivityAt": "<epoch-ms>",
+              "managed": true,
+              "model": "gpt-test",
+              "prLinks": [],
+              "rcMode": "none",
+              "sessionId": "thread-1",
+              "startedAt": 100000,
+              "status": "idle"
+            }
+          ],
+          "type": "sessions"
+        }
+      },
+      {
+        "in": {
+          "sessions": [
+            {
+              "agent": "codex",
+              "cwd": "<dir-1>/work",
+              "lastActivityAt": "<epoch-ms>",
+              "managed": true,
+              "model": "gpt-test",
+              "prLinks": [],
+              "rcMode": "none",
+              "sessionId": "thread-1",
+              "startedAt": 100000,
+              "status": "busy"
+            }
+          ],
+          "type": "sessions"
+        }
+      },
+      {
+        "in": {
+          "sessions": [],
+          "type": "sessions"
+        }
+      }
+    ],
+    "gasho:ws-1:setup": [
+      {
+        "in": {
+          "daemonVersion": "<daemon-version>",
+          "machineId": "m1",
+          "token": "<machine-token>",
+          "type": "hello"
+        }
+      },
+      {
+        "in": {
+          "days": [],
+          "type": "token.days"
+        }
+      },
+      {
+        "in": {
+          "memory": {
+            "total": "<varies>",
+            "used": "<varies>"
+          },
+          "type": "memory"
+        }
+      },
+      {
+        "in": {
+          "repos": [],
+          "type": "repos"
+        }
+      },
+      {
+        "out": {
+          "type": "welcome"
+        }
+      }
+    ],
+    "gasho:ws-2": [
+      {
+        "in": {
+          "daemonVersion": "<daemon-version>",
+          "machineId": "m1",
+          "token": "<machine-token>",
+          "type": "hello"
+        }
+      },
+      {
+        "out": {
+          "type": "welcome"
+        }
+      },
+      {
+        "in": {
+          "repos": [],
+          "type": "repos"
+        }
+      },
+      {
+        "in": {
+          "days": [],
+          "type": "token.days"
+        }
+      }
+    ],
+    "gasho:ws-2:capabilities": [
+      {
+        "in": {
+          "agents": {
+            "claude": {
+              "canLaunch": true,
+              "operations": [
+                "model",
+                "effort",
+                "ultracode",
+                "files",
+                "fork",
+                "background",
+                "skills",
+                "shell"
+              ],
+              "status": "unknown"
+            },
+            "codex": {
+              "canLaunch": true,
+              "operations": [],
+              "status": "available",
+              "version": "0.170.0"
+            }
+          },
+          "canEnd": true,
+          "canLaunch": true,
+          "canListSkills": true,
+          "canReadUsage": true,
+          "canRemoveWorktree": true,
+          "canResume": true,
+          "features": [
+            "model",
+            "effort",
+            "ultracode",
+            "files"
+          ],
+          "folderRepos": [],
+          "folders": [],
+          "type": "capabilities",
+          "update": {
+            "canUpdate": false,
+            "command": "npx @4rtofl/gasho-daemon@latest service install",
+            "reason": "常駐させずに動かしているので、Gasho からは更新できません。working server でこのコマンドを実行すると、常駐させて Gasho から更新できるようになります。"
+          }
+        }
+      }
+    ],
+    "gasho:ws-2:plugin.status": [
+      {
+        "in": {
+          "api": "1.21",
+          "plugins": [],
+          "type": "plugin.status"
+        }
+      }
+    ],
+    "gasho:ws-2:sessions": [
+      {
+        "in": {
+          "sessions": [],
+          "type": "sessions"
+        }
+      }
+    ]
+  },
+  "source": "codex-sessions.test.ts:488",
+  "title": "removing a session stops its turn and leaves the thread; the conversation stays with Codex"
+}

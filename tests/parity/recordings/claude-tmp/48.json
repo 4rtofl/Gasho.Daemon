@@ -344,6 +344,15 @@
         }
       }
     ],
+    "gasho-2:ws-1:plugin.status": [
+      {
+        "in": {
+          "api": "1.21",
+          "plugins": [],
+          "type": "plugin.status"
+        }
+      }
+    ],
     "gasho-2:ws-1:sessions": [
       {
         "in": {
@@ -373,13 +382,6 @@
       }
     ],
     "gasho-2:ws-1:setup": [
-      {
-        "in": {
-          "api": "1.21",
-          "plugins": [],
-          "type": "plugin.status"
-        }
-      },
       {
         "in": {
           "daemonVersion": "<daemon-version>",
@@ -507,6 +509,15 @@
         }
       }
     ],
+    "gasho-3:ws-1:plugin.status": [
+      {
+        "in": {
+          "api": "1.21",
+          "plugins": [],
+          "type": "plugin.status"
+        }
+      }
+    ],
     "gasho-3:ws-1:sessions": [
       {
         "in": {
@@ -536,13 +547,6 @@
       }
     ],
     "gasho-3:ws-1:setup": [
-      {
-        "in": {
-          "api": "1.21",
-          "plugins": [],
-          "type": "plugin.status"
-        }
-      },
       {
         "in": {
           "daemonVersion": "<daemon-version>",
@@ -670,6 +674,15 @@
         }
       }
     ],
+    "gasho-4:ws-1:plugin.status": [
+      {
+        "in": {
+          "api": "1.21",
+          "plugins": [],
+          "type": "plugin.status"
+        }
+      }
+    ],
     "gasho-4:ws-1:sessions": [
       {
         "in": {
@@ -699,13 +712,6 @@
       }
     ],
     "gasho-4:ws-1:setup": [
-      {
-        "in": {
-          "api": "1.21",
-          "plugins": [],
-          "type": "plugin.status"
-        }
-      },
       {
         "in": {
           "daemonVersion": "<daemon-version>",
@@ -833,6 +839,15 @@
         }
       }
     ],
+    "gasho:ws-1:plugin.status": [
+      {
+        "in": {
+          "api": "1.21",
+          "plugins": [],
+          "type": "plugin.status"
+        }
+      }
+    ],
     "gasho:ws-1:sessions": [
       {
         "in": {
@@ -862,13 +877,6 @@
       }
     ],
     "gasho:ws-1:setup": [
-      {
-        "in": {
-          "api": "1.21",
-          "plugins": [],
-          "type": "plugin.status"
-        }
-      },
       {
         "in": {
           "daemonVersion": "<daemon-version>",

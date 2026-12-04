@@ -124,13 +124,6 @@
       },
       {
         "in": {
-          "api": "1.21",
-          "plugins": [],
-          "type": "plugin.status"
-        }
-      },
-      {
-        "in": {
           "memory": {
             "total": "<varies>",
             "used": "<varies>"
@@ -184,6 +177,15 @@
             "command": "npx @4rtofl/gasho-daemon@latest service install",
             "reason": "常駐させずに動かしているので、Gasho からは更新できません。working server でこのコマンドを実行すると、常駐させて Gasho から更新できるようになります。"
           }
+        }
+      }
+    ],
+    "gasho:ws-1:plugin.status": [
+      {
+        "in": {
+          "api": "1.21",
+          "plugins": [],
+          "type": "plugin.status"
         }
       }
     ],

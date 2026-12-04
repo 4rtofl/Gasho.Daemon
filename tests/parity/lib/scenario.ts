@@ -350,8 +350,16 @@ export class Scene {
     return out;
   }
 
+  /** Runs `done` when the scene ends, after its gasho-daemons have stopped (a fake server of the scene's own, say). */
+  afterwards(done: () => Promise<void> | void): void {
+    this.cleanups.push(done);
+  }
+
+  private cleanups: (() => Promise<void> | void)[] = [];
+
   async dispose(): Promise<void> {
     for (const d of this.daemons) await d.dispose();
+    for (const done of this.cleanups) await done();
     for (const g of this.gashos) await g.dispose();
   }
 }
