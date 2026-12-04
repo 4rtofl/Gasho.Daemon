@@ -2,7 +2,7 @@
 // what it says goes into the session (title, branch, PRs, model, effort, background work, …), what is appended is
 // sent as transcript.append, and the Gasho screen reads it a page at a time (transcript.get). The tokens of the
 // sessions started from Gasho are counted from their transcripts, and the tokens per day kept and told (token.days).
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex};
 use gasho_protocol::{DaemonToHub, EffortLevel, Int, SessionInfo, SessionStatus};
 
 use super::Daemon;
+use crate::claude_tmp::{session_of_tmp_file, uid};
 use crate::config::DaemonConfig;
 use crate::plan_usage::PlanUsageReader;
 use crate::sessions::{AgentRow, RegistryInfo, map_status};
@@ -132,6 +133,25 @@ fn apply_tasks(info: &mut SessionInfo, c: &Conversation) -> bool {
 }
 
 impl Daemon {
+    /// The sessions whose temporary folder holds an image or video that the conversation of a session this daemon
+    /// follows shows (a fork's conversation still names the files of the one it was forked from), but `except`'s own.
+    pub(crate) async fn tmp_shown_by_others(&self, except: Option<&str>) -> HashSet<String> {
+        let tracked: Vec<String> = self.state.lock().unwrap().tracked.keys().cloned().collect();
+        let mut shown = HashSet::new();
+        for id in tracked.iter().filter(|id| Some(id.as_str()) != except) {
+            let Some(shared) = self.reading.get(id) else {
+                continue;
+            };
+            let c = shared.lock().await;
+            for file in c.meta.sent_files.iter().flatten() {
+                if let Some(of) = session_of_tmp_file(file, uid()) {
+                    shown.insert(of.to_string());
+                }
+            }
+        }
+        shown
+    }
+
     fn conversation(&self, id: &str) -> Shared {
         self.reading
             .conversations

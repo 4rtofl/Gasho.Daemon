@@ -96,6 +96,16 @@ fn removable(root: &Path, dir: &Path) -> bool {
     }
 }
 
+/// The session whose temporary folder a file is in, by Claude Code's layout (`claude-<uid>/<folder>/<session id>/…`). A
+/// fork's conversation still names the files of the one it was forked from.
+pub fn session_of_tmp_file(file: &str, uid: u32) -> Option<&str> {
+    let parts: Vec<&str> = file.split('/').collect();
+    let own = format!("claude-{uid}");
+    let at = parts.iter().position(|p| *p == own)?;
+    let id = *parts.get(at + 2)?;
+    (parts.len() > at + 3 && is_session_id(id)).then_some(id)
+}
+
 /// The folders Claude Code made for a session under `root`: looked up on disk, never put together from the session's
 /// folder.
 pub fn session_tmp_dirs(root: &Path, session_id: &str, uid: u32) -> Vec<PathBuf> {

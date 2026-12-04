@@ -278,6 +278,42 @@ scenario("launch.test.ts:875", "a temporary folder that cannot be removed does n
   }
 }, { timeout: 120_000 });
 
+/** A record of Claude Code's SendUserFile in a transcript, sending `files` (as Claude Code 2.1.318 records it). */
+function sent(cwd: string, files: string[]): string {
+  const call = {
+    type: "assistant",
+    uuid: `a-${path.basename(files[0] ?? "")}`,
+    cwd,
+    timestamp: "2026-11-15T09:00:00.000Z",
+    message: { model: "claude-opus-5-5", content: [{ type: "tool_use", id: "t1", name: "SendUserFile", input: { files, status: "normal" } }] },
+  };
+  return `${JSON.stringify(call)}\n`;
+}
+
+scenario("launch.test.ts:920", "a folder stays while a running session shows a file from it, but a session's own files do not keep it", async (s) => {
+  const { d, c, folder } = await setup(s);
+  const transcript = (cwd: string, id: string) => path.join(d.home, ".claude", "projects", cwd.replace(/[^a-zA-Z0-9]/g, "-"), `${id}.jsonl`);
+  const shown = await started(s, c, folder, "shown");
+  const own = await started(s, c, folder, "own");
+  const root = claudeTmp(d)!;
+  const shownDir = oldTmpFolder(root, shown);
+  const ownDir = oldTmpFolder(root, own);
+  // A session started outside Gasho shows an image from the first one's folder; the second shows one of its own.
+  const work = path.join(d.dir, "work");
+  fs.mkdirSync(path.dirname(transcript(work, "viewer")), { recursive: true });
+  fs.writeFileSync(transcript(work, "viewer"), sent(work, [path.join(shownDir, "scratchpad", "a.png")]));
+  fs.mkdirSync(path.dirname(transcript(folder, own)), { recursive: true });
+  fs.appendFileSync(transcript(folder, own), sent(folder, [path.join(ownDir, "scratchpad", "b.png")]));
+  await s.session(d, c, { sessionId: "viewer" });
+  await s.settle(1500);
+  await c.command({ type: "session.remove", sessionId: shown }, 30_000);
+  await c.command({ type: "session.remove", sessionId: own }, 30_000);
+  for (let i = 0; i < 40 && fs.existsSync(ownDir); i++) await new Promise((r) => setTimeout(r, 100));
+  await s.settle(1500);
+  s.fact("the folder shown by another is there", fs.existsSync(shownDir));
+  s.fact("the folder of its own files is there", fs.existsSync(ownDir));
+}, { timeout: 120_000 });
+
 scenario("launch.test.ts:1016", "a session Gasho starts loads its plugin, the hook that stops work in a worktree, and the rule; the status line stays", async (s) => {
   const { c, folder } = await setup(s);
   await launch(s, c, { cwd: folder, name: "plain", trust: true });

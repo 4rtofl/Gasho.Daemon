@@ -1918,7 +1918,10 @@ impl Daemon {
             sleep(Duration::from_millis(100)).await;
             waited += Duration::from_millis(100);
         }
-        if is_alive(pid) || self.claude_tmp_needed(session_id) {
+        if is_alive(pid)
+            || self.claude_tmp_needed(session_id)
+            || self.tmp_shown_by_others(Some(session_id)).await.contains(session_id)
+        {
             log!("the temporary folder of {session_id} is left for the regular clean-up");
             return;
         }
@@ -1928,8 +1931,8 @@ impl Daemon {
     }
 
     /// Whether the temporary folder of `id` is needed by another session: one Gasho keeps that may write to it or was
-    /// forked from it, or a conversation being opened again. (The files a running session's conversation shows come
-    /// with the transcript, #3.)
+    /// forked from it, or a conversation being opened again. A running session whose conversation shows an image or
+    /// video from it is told by tmp_shown_by_others, which reads the conversations.
     fn claude_tmp_needed(&self, id: &str) -> bool {
         self.managed().needs_tmp_of(id) || self.opening_claude_tmp(id)
     }
@@ -1956,6 +1959,7 @@ impl Daemon {
         match list_agents(&self.cfg.claude_bin).await {
             Ok(rows) => {
                 let running: HashSet<String> = rows.into_iter().filter_map(|r| r.session_id).collect();
+                let shown = self.tmp_shown_by_others(None).await;
                 let d = self.clone();
                 let swept = tokio::task::spawn_blocking(move || {
                     let keep = |id: &str| {
@@ -1963,7 +1967,7 @@ impl Daemon {
                             return true;
                         }
                         let tracked = d.state.lock().unwrap().tracked.contains_key(id);
-                        tracked || d.claude_tmp_needed(id)
+                        tracked || shown.contains(id) || d.claude_tmp_needed(id)
                     };
                     sweep_claude_tmp(&d.cfg.claude_tmp_dir, keep, now_ms(), CLAUDE_TMP_MAX_AGE, uid())
                 })

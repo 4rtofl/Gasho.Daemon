@@ -41,7 +41,7 @@
 ### AskUserQuestion の hook のコマンド
 
 - 場面：セッションを起動する場面すべて（`launch.test.ts`・`control.test.ts`・`statusline.test.ts`・`worktrees.test.ts`）
-- 場所：`$.claude[…].args`（`--settings` の `hooks.PermissionRequest`）
+- 場所：`$.claude[…].args`（`--settings` の `hooks.PermissionRequest`）。2 つ目からの gasho-daemon の `claude-<n>` も
 - TypeScript 版：`'<node>' '<daemon-lib>/question-hook.js' 'http://127.0.0.1:<hook-port-1>/hooks'`
 - Rust 版：`'<terminal-host>' 'question-hook' 'http://127.0.0.1:<hook-port-1>/hooks'`
 - 理由：hook の中身を動かすプログラムの違い。どちらも同じ受け口に同じものを送り、答えを Claude Code に返す。Rust 版は Node.js を使わない

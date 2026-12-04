@@ -73,7 +73,7 @@
       "title": "AskUserQuestion の hook のコマンド",
       "scenes": "*",
       "at": [
-        "claude",
+        "claude*",
         "*",
         "args",
         "*"
