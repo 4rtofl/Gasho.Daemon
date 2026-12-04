@@ -293,4 +293,16 @@ mod tests {
         assert_eq!(rel, ["a", "b/c", "w"]);
         assert_eq!(find_repos(p, 2, 400, 1).await.len(), 1);
     }
+
+    // git.test.ts:234
+    #[tokio::test]
+    async fn find_repos_stops_after_the_folder_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        for i in 0..30 {
+            std::fs::create_dir_all(dir.path().join(format!("d{i:02}/.git"))).unwrap();
+        }
+        // The folder searched is the first of the 11.
+        assert_eq!(find_repos(dir.path(), 2, 11, 50).await.len(), 10);
+        assert_eq!(find_repos(dir.path(), 2, 400, 5).await.len(), 5);
+    }
 }

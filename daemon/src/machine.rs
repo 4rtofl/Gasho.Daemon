@@ -193,6 +193,20 @@ pub fn codex_version_of(output: &str) -> Option<String> {
     })
 }
 
+/// What a failed `codex login status` says, from its stderr: "Not logged in" asks for a login. It exits with 1 as well
+/// when it fails for another reason (settings that cannot be read), which logging in would not mend.
+pub fn codex_login_status_of(stderr: Option<&str>) -> AgentStatus {
+    let not_logged_in = stderr.is_some_and(|s| {
+        s.lines()
+            .any(|l| l.strip_prefix("Not logged in").is_some_and(|r| r.trim().is_empty()))
+    });
+    if not_logged_in {
+        AgentStatus::LoginRequired
+    } else {
+        AgentStatus::Unknown
+    }
+}
+
 /// Codex here; none when it is not installed. Its login is told by `codex login status`, which says "Not logged in"
 /// on stderr and exits with 1.
 pub async fn detect_codex(bin: &str) -> Option<AgentInfo> {
@@ -210,14 +224,7 @@ pub async fn detect_codex(bin: &str) -> Option<AgentInfo> {
     };
     let status = match agent_command(bin, &["login", "status"]).await {
         Ok(_) => AgentStatus::Available,
-        Err(e)
-            if e.stderr
-                .lines()
-                .any(|l| l.strip_prefix("Not logged in").is_some_and(|r| r.trim().is_empty())) =>
-        {
-            AgentStatus::LoginRequired
-        }
-        Err(_) => AgentStatus::Unknown,
+        Err(e) => codex_login_status_of(Some(&e.stderr)),
     };
     Some(AgentInfo {
         status,
@@ -305,5 +312,115 @@ mod tests {
             (AgentStatus::LoginRequired, None)
         );
         assert_eq!(claude_auth_of(Some("oops")), (AgentStatus::Unknown, None));
+    }
+
+    // memory.test.ts:10
+    #[test]
+    fn a_meminfo_without_mem_available_or_mem_total_tells_nothing() {
+        assert_eq!(
+            memory_of_meminfo("MemTotal:       16000000 kB\nMemFree:          400000 kB\n"),
+            None
+        );
+        assert_eq!(memory_of_meminfo("MemAvailable:    6000000 kB\n"), None);
+        assert_eq!(memory_of_meminfo(""), None);
+    }
+
+    /// What vm_stat prints, as memory.test.ts has it.
+    const VM_STAT: &str = "Mach Virtual Memory Statistics: (page size of 16384 bytes)
+Pages free:                               10000.
+Pages active:                            200000.
+Pages inactive:                          190000.
+Pages speculative:                         5000.
+Pages throttled:                              0.
+Pages wired down:                         60000.
+Pages purgeable:                           4000.
+\"Translation faults\":                 123456789.
+File-backed pages:                       150000.
+Anonymous pages:                         240000.
+Pages stored in compressor:               90000.
+Pages occupied by compressor:             30000.
+";
+
+    // memory.test.ts:37
+    #[test]
+    fn a_vm_stat_that_cannot_be_read_tells_nothing_and_used_never_passes_the_total() {
+        assert_eq!(memory_of_vm_stat("vm_stat: failed", 1024), None);
+        assert_eq!(
+            memory_of_vm_stat(&VM_STAT.replace("Pages wired down", "Wired"), 1024),
+            None
+        );
+        assert_eq!(memory_of_vm_stat(VM_STAT, 0), None);
+        assert_eq!(
+            memory_of_vm_stat(VM_STAT, 1024),
+            Some(MachineMemory {
+                total: Int(1024),
+                used: Int(1024)
+            })
+        );
+    }
+
+    // codex.test.ts:20
+    #[test]
+    fn the_version_is_read_from_what_codex_version_prints() {
+        assert_eq!(codex_version_of("codex-cli 0.170.0\n").as_deref(), Some("0.170.0"));
+        assert_eq!(
+            codex_version_of("WARNING: something\ncodex-cli 0.171.0-alpha.2\n").as_deref(),
+            Some("0.171.0-alpha.2")
+        );
+        assert_eq!(codex_version_of("something else 1.2.3\n"), None);
+        assert_eq!(codex_version_of(""), None);
+    }
+
+    // codex.test.ts:27
+    #[test]
+    fn only_not_logged_in_asks_for_a_login_another_failure_of_the_command_is_not_known() {
+        assert_eq!(
+            codex_login_status_of(Some("Not logged in\n")),
+            AgentStatus::LoginRequired
+        );
+        assert_eq!(
+            codex_login_status_of(Some("WARNING: no aliases\nNot logged in\n")),
+            AgentStatus::LoginRequired
+        );
+        assert_eq!(
+            codex_login_status_of(Some("Error loading configuration: CODEX_HOME points to /x\n")),
+            AgentStatus::Unknown
+        );
+        // Stopped: it said nothing.
+        assert_eq!(codex_login_status_of(Some("")), AgentStatus::Unknown);
+        assert_eq!(codex_login_status_of(None), AgentStatus::Unknown);
+    }
+
+    // claude-status.test.ts:27
+    #[test]
+    fn auth_status_keeps_only_login_and_a_reported_subscription_type() {
+        let status = |logged_in: bool, subscription_type: Option<serde_json::Value>| {
+            let mut v = serde_json::json!({ "loggedIn": logged_in, "authMethod": "claude.ai", "email": "someone@example.com", "orgName": "組織" });
+            if let Some(t) = subscription_type {
+                v["subscriptionType"] = t;
+            }
+            v.to_string()
+        };
+        let auth = |s: &str| claude_auth_of(Some(s));
+        assert_eq!(
+            auth(&status(true, Some("pro".into()))),
+            (AgentStatus::Available, Some("pro".into()))
+        );
+        assert_eq!(
+            auth(&status(true, Some("max".into()))),
+            (AgentStatus::Available, Some("max".into()))
+        );
+        assert_eq!(
+            auth(&status(true, Some(serde_json::Value::Null))),
+            (AgentStatus::Available, None)
+        );
+        assert_eq!(auth(&status(true, None)), (AgentStatus::Available, None));
+        assert_eq!(
+            auth(&status(false, Some("pro".into()))),
+            (AgentStatus::LoginRequired, None)
+        );
+        assert_eq!(auth("{}"), (AgentStatus::Unknown, None));
+        assert_eq!(auth("not json"), (AgentStatus::Unknown, None));
+        assert_eq!(claude_auth_of(None), (AgentStatus::Unknown, None));
     }
 }

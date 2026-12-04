@@ -651,6 +651,59 @@ fn fork_finds_the_session_as_send_does_forks_it_by_its_id_then_types_the_prompt_
     });
 }
 
+// control.test.ts:529
+#[test]
+fn fork_waits_until_claude_code_lists_the_copy_under_its_own_name_and_says_so_when_it_does_not_in_time() {
+    const COPY: &str = "ffffffff-0000-1111-2222-444444444444";
+    rt().block_on(async {
+        for shows in [true, false] {
+            let lists: &'static RefCell<usize> = Box::leak(Box::new(RefCell::new(0)));
+            let p = printed();
+            let mut io = cli(
+                move |req| {
+                    let r = if req["op"] == "session.fork" {
+                        json!({ "ok": true, "sessionId": COPY })
+                    } else {
+                        *lists.borrow_mut() += 1;
+                        // Until Claude Code shows the /rename, the copy is listed under the source's name.
+                        let renamed = shows && *lists.borrow() >= 4;
+                        let mut copy = json!({ "sessionId": COPY, "name": if renamed { "src-chrome" } else { "src" }, "cwd": "/w", "agent": "claude", "status": "idle" });
+                        if !renamed {
+                            copy["gashoName"] = json!("src-chrome");
+                        }
+                        json!({ "ok": true, "sessions": [
+                            { "sessionId": SID, "name": "src", "cwd": "/w", "agent": "claude", "status": "idle" },
+                            copy,
+                        ] })
+                    };
+                    boxed(std::future::ready(Ok(r)))
+                },
+                p,
+            );
+            io.rename_wait = if shows {
+                Duration::from_secs(60)
+            } else {
+                Duration::ZERO
+            };
+            session_command(&args(&["fork", SID, "--name", "src-chrome"]), &io)
+                .await
+                .unwrap();
+            let r = out_json(p, 0);
+            if shows {
+                assert_eq!(r["name"], json!("src-chrome"));
+                assert_eq!(r.get("warning"), None);
+            } else {
+                assert_eq!(r["name"], json!("src"));
+                let warning = r["warning"].as_str().unwrap();
+                assert!(
+                    warning.contains("does not list the copy as \"src-chrome\" yet"),
+                    "{warning}"
+                );
+            }
+        }
+    });
+}
+
 struct WorktreeFake {
     sent: RefCell<Vec<(Value, Duration)>>,
     answer: RefCell<Value>,

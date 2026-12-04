@@ -2318,4 +2318,107 @@ mod tests {
     }
 
     use std::io::Write;
+
+    // permission-dialog.test.ts:211
+    #[test]
+    fn the_transcript_keeps_the_calls_without_a_result_until_the_person_writes() {
+        let mut meta = TranscriptMeta::default();
+        let call = |meta: &mut TranscriptMeta, id: &str, name: &str, input: Value| {
+            parse_record(
+                &json!({ "type": "assistant", "uuid": id, "timestamp": "2026-11-14T17:13:11.780Z", "cwd": "/w", "message": { "role": "assistant", "content": [{ "type": "tool_use", "id": id, "name": name, "input": input }] } }),
+                meta,
+            );
+        };
+        let result = |meta: &mut TranscriptMeta, id: &str| {
+            parse_record(
+                &json!({ "type": "user", "uuid": format!("r{id}"), "message": { "role": "user", "content": [{ "type": "tool_result", "tool_use_id": id, "content": "ok" }] } }),
+                meta,
+            );
+        };
+        let dialog = |meta: &TranscriptMeta| {
+            crate::permissions::dialog_call(meta.open_calls.as_deref(), None).map(|c| c.tool_use_id.clone())
+        };
+        call(&mut meta, "toolu_1", "Read", json!({ "file_path": "/a" }));
+        result(&mut meta, "toolu_1");
+        assert_eq!(meta.open_calls, None);
+        call(&mut meta, "toolu_2", "Agent", json!({ "prompt": "調べて" }));
+        call(
+            &mut meta,
+            "toolu_3",
+            "Bash",
+            json!({ "command": "touch first-aaa.txt" }),
+        );
+        let open = meta.open_calls.clone().unwrap();
+        assert_eq!(
+            open.iter().map(|c| c.tool_use_id.as_str()).collect::<Vec<_>>(),
+            ["toolu_2", "toolu_3"]
+        );
+        // A dialog shows paths from the folder Claude was in when it made the call.
+        assert_eq!(open[1].cwd.as_deref(), Some("/w"));
+        // A subagent asks nothing in the main transcript: the dialog is the command's.
+        assert_eq!(dialog(&meta).as_deref(), Some("toolu_3"));
+        result(&mut meta, "toolu_3");
+        assert_eq!(dialog(&meta), None);
+        parse_record(
+            &json!({ "type": "user", "uuid": "u", "message": { "role": "user", "content": "やめて" } }),
+            &mut meta,
+        );
+        assert_eq!(meta.open_calls, None);
+    }
+
+    // media.test.ts:74
+    #[test]
+    fn files_claude_asked_to_offer_as_files_are_marked_so_a_call_of_another_shape_is_only_a_tool_call() {
+        // A call of SendUserFile as Claude Code 2.1.318 records it.
+        let send_call = |id: &str, input: Value, cwd: Option<&str>| {
+            let mut r = json!({ "type": "assistant", "uuid": format!("a-{id}"), "timestamp": "2026-11-15T09:00:00.000Z", "message": { "model": "claude-opus-5-5", "content": [{ "type": "tool_use", "id": id, "name": "SendUserFile", "input": input }] } });
+            if let Some(cwd) = cwd {
+                r["cwd"] = json!(cwd);
+            }
+            r
+        };
+        let sent_by = |e: Option<TranscriptEntry>| match e.map(|e| e.blocks.into_iter().next()) {
+            Some(Some(TranscriptBlock::ToolUse { sent, .. })) => (true, sent.map(|s| serde_json::to_value(s).unwrap())),
+            _ => (false, None),
+        };
+        let here = Some("/home/rg/repos/Gasho");
+        let mut meta = TranscriptMeta::default();
+        let attach = parse_record(
+            &send_call(
+                "t1",
+                json!({ "files": ["/w/out.png"], "status": "normal", "display": "attach" }),
+                here,
+            ),
+            &mut meta,
+        );
+        assert_eq!(
+            sent_by(attach),
+            (
+                true,
+                Some(json!({ "files": [{ "path": "/w/out.png", "kind": "image" }], "attach": true }))
+            )
+        );
+        for input in [
+            json!({ "files": [] }),
+            json!({ "files": "/w/a.png" }),
+            json!({ "files": [1] }),
+            json!({ "path": "/w/a.png" }),
+        ] {
+            let e = parse_record(&send_call("t2", input.clone(), here), &mut meta);
+            assert_eq!(sent_by(e), (true, None), "{input}");
+        }
+        // A relative path without the folder it is from cannot be found: it is listed as given, never read.
+        let lost = parse_record(&send_call("t3", json!({ "files": ["shot.png"] }), None), &mut meta);
+        assert_eq!(
+            sent_by(lost),
+            (true, Some(json!({ "files": [{ "path": "shot.png", "kind": "file" }] })))
+        );
+        // Another tool of that name from a subagent's or the person's side is not Claude sending files to the person.
+        let other = parse_record(
+            &json!({ "type": "user", "uuid": "u", "message": { "content": [{ "type": "tool_use", "id": "t4", "name": "SendUserFile", "input": { "files": ["/w/x.png"] } }] } }),
+            &mut meta,
+        );
+        assert_eq!(sent_by(other).1, None);
+        assert_eq!(meta.sent_files.unwrap().into_iter().collect::<Vec<_>>(), ["/w/out.png"]);
+    }
 }

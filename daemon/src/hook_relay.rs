@@ -147,4 +147,22 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(10)).await;
         assert!(relay.held.lock().unwrap().is_empty());
     }
+
+    // hook-relay.test.ts:43. A plugin's onSessionStop that fails is logged and answered as nothing by
+    // PluginRunner::session_stop, so the relay is asked the same in both cases.
+    #[tokio::test]
+    async fn a_stop_goes_without_a_notification_when_the_plugins_say_nothing_or_fail() {
+        let (tx, mut sent) = mpsc::unbounded_channel();
+        let relay = HookRelay::new(
+            Arc::new(move |e: HookEvent| {
+                let _ = tx.send(e);
+            }),
+            Arc::new(|| true),
+            Arc::new(|_| Box::pin(async { None })),
+        );
+        relay.pass(hook("Stop", "s1"));
+        let e = sent.recv().await.unwrap();
+        assert_eq!(e.event, "Stop");
+        assert_eq!(e.notification, None);
+    }
 }

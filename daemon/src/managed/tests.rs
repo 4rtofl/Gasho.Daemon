@@ -175,12 +175,16 @@ fn the_saved_file_keeps_the_last_state_and_an_unreadable_one_is_none() {
         saved.iter().map(|m| m["name"].as_str().unwrap()).collect::<Vec<_>>(),
         ["renamed", "y"]
     );
+    // managed.test.ts:149: a file that cannot be read is logged (saved_of tells why); none yet is the first start, and
+    // nothing is logged.
     for broken in [r#"[{"sessionId": "s1", "termi"#, "{}"] {
         std::fs::write(&file, broken).unwrap();
         assert_eq!(read_saved(&file), None);
+        assert!(saved_of(&file).is_err(), "{broken}");
     }
     std::fs::remove_file(&file).unwrap();
     assert_eq!(read_saved(&file), None);
+    assert_eq!(saved_of(&file), Ok(None));
 }
 
 #[test]
