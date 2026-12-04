@@ -17,6 +17,8 @@ use crate::terminal::{BoxFuture as TBoxFuture, SessionTerminal, TerminalStart};
 
 const SID: &str = "11111111-2222-3333-4444-777777777777";
 const HOUR: i64 = 3_600_000;
+/// How long a Claude Code being ended is given to end (see Launched::end_wait).
+const END_WAIT: Duration = Duration::from_millis(500);
 
 fn rt() -> tokio::runtime::Runtime {
     tokio::runtime::Builder::new_current_thread()
@@ -61,6 +63,14 @@ struct Term {
     started: Vec<TerminalStart>,
     fail_start: bool,
     procs: Vec<Arc<Mutex<Child>>>,
+    /// The terminals the terminal host answers for, and their Claude Code's PID (`live`). A terminal slow to answer is
+    /// missing.
+    live: IndexMap<String, i64>,
+    /// What the screen shows in place of the prompt box drawn from the rest.
+    screen: Option<String>,
+    /// A file read as a terminal starts, and what it held then.
+    read_at_start: Option<PathBuf>,
+    read: Vec<String>,
 }
 
 struct FakeTerm {
@@ -104,6 +114,9 @@ impl SessionTerminal for FakeTerm {
         } else {
             let (pid, c) = claude_process();
             let mut t = self.t();
+            if let Some(file) = t.read_at_start.clone() {
+                t.read.push(std::fs::read_to_string(file).unwrap_or_default());
+            }
             t.started.push(o);
             t.procs.push(c);
             drop(t);
@@ -116,6 +129,9 @@ impl SessionTerminal for FakeTerm {
 
     fn screen<'a>(&'a self, _: &'a str) -> TBoxFuture<'a, Result<Screen, String>> {
         let t = self.t();
+        if let Some(text) = t.screen.clone() {
+            return Box::pin(async move { Ok(plain_screen(&text)) });
+        }
         let rule = "─".repeat(50);
         let top = format!("{}{}", "─".repeat(30), if t.ultracode { " ultracode ─" } else { "" });
         let text = [
@@ -158,7 +174,23 @@ impl SessionTerminal for FakeTerm {
     }
 
     fn live(&self) -> TBoxFuture<'_, IndexMap<String, HostHello>> {
-        Box::pin(async { IndexMap::new() })
+        let live = self
+            .t()
+            .live
+            .iter()
+            .map(|(name, pid)| {
+                let h = HostHello {
+                    name: name.clone(),
+                    pid: *pid,
+                    cwd: self.folder.clone(),
+                    started_at: 0.0,
+                    exited: None,
+                    viewers: Some(0),
+                };
+                (name.clone(), h)
+            })
+            .collect();
+        Box::pin(async move { live })
     }
 
     fn hello<'a>(&'a self, name: &'a str) -> TBoxFuture<'a, Option<HostHello>> {
@@ -200,6 +232,7 @@ fn make(
     claude_dir: &Path,
     claude: &str,
     term: &Arc<FakeTerm>,
+    end_wait: Duration,
 ) -> (Arc<Daemon>, tokio::sync::mpsc::UnboundedReceiver<String>) {
     let cfg = DaemonConfig {
         hub_url: "ws://127.0.0.1:1".into(),
@@ -222,7 +255,7 @@ fn make(
     };
     let mut launched = Launched::new(term.clone(), dir.join("managed.json"), "/x/host".into(), None);
     launched.enter_wait = Duration::from_millis(400);
-    launched.end_wait = Duration::from_millis(500);
+    launched.end_wait = end_wait;
     let (hub, sent) = crate::hub_client::connected();
     let d = Daemon::new(cfg, launched, hub);
     {
@@ -244,7 +277,12 @@ fn make(
 impl Setup {
     /// A daemon on the same files (a restart of gasho-daemon), with what it sends.
     fn make(&self) -> (Arc<Daemon>, tokio::sync::mpsc::UnboundedReceiver<String>) {
-        make(&self.dir, &self.claude_dir, &self.claude, &self.term)
+        self.make_waiting(END_WAIT)
+    }
+
+    /// A restart that gives a Claude Code being ended `end_wait` to end.
+    fn make_waiting(&self, end_wait: Duration) -> (Arc<Daemon>, tokio::sync::mpsc::UnboundedReceiver<String>) {
+        make(&self.dir, &self.claude_dir, &self.claude, &self.term, end_wait)
     }
 
     /// The session as the last list of sessions sent shows it.
@@ -294,7 +332,7 @@ async fn setup() -> Setup {
     term.t().procs.push(first.1.clone());
     term.agents(json!([row(first.0, SID, &folder)]));
     let claude = claude.to_string_lossy().into_owned();
-    let (d, sent) = make(&dir, &claude_dir, &claude, &term);
+    let (d, sent) = make(&dir, &claude_dir, &claude, &term, END_WAIT);
     let s = Setup {
         _tmp: tmp,
         dir,
@@ -931,5 +969,630 @@ fn declining_the_question_a_session_was_hibernated_with_only_stops_showing_it_an
         assert!(!s.d.is_waking(SID));
         assert!(s.term.t().started.is_empty());
         assert_eq!(s.d.managed().pending(SID), 0);
+    });
+}
+
+// ---- restarts, /clear and what keeps a session running (hibernate.test.ts) ----
+
+const NEXT: &str = "33333333-2222-3333-4444-777777777777";
+
+fn hibernated_now() -> Hibernated {
+    Hibernated {
+        at: Int(now_ms()),
+        ..Hibernated::default()
+    }
+}
+
+fn queued(id: &str, text: &str) -> QueuedInput {
+    QueuedInput {
+        id: Some(id.into()),
+        text: text.into(),
+        ..QueuedInput::default()
+    }
+}
+
+/// A reply of Claude's at `at`, which records no effort level.
+fn reply(uuid: &str, at: i64, folder: &str) -> String {
+    json!({ "type": "assistant", "uuid": uuid, "timestamp": crate::util::iso_time(at), "cwd": folder, "message": { "role": "assistant", "model": "claude-haiku-5-5", "content": [{ "type": "text", "text": "はい" }] } }).to_string()
+}
+
+/// The person said `text` at `at`, as the transcript records it.
+fn said(text: &str, at: i64) -> String {
+    json!({ "type": "user", "uuid": format!("u{at}"), "timestamp": crate::util::iso_time(at), "message": { "role": "user", "content": text } }).to_string()
+}
+
+fn append(file: &Path, line: &str) {
+    use std::io::Write;
+    let mut f = std::fs::OpenOptions::new().append(true).open(file).unwrap();
+    writeln!(f, "{line}").unwrap();
+}
+
+fn pid_of(c: &Arc<Mutex<Child>>) -> i64 {
+    i64::from(c.lock().unwrap().id())
+}
+
+fn hibernated(d: &Daemon, id: &str) -> Option<Hibernated> {
+    d.managed().get(id).unwrap().hibernated.clone()
+}
+
+impl Setup {
+    fn transcript(&self, id: &str) -> PathBuf {
+        self.claude_dir.join("projects").join("p").join(format!("{id}.jsonl"))
+    }
+
+    /// The Claude Code started last.
+    fn last(&self) -> Arc<Mutex<Child>> {
+        self.term.t().procs.last().unwrap().clone()
+    }
+
+    fn saved(&self) -> Vec<ManagedSession> {
+        crate::managed::read_saved(&self.dir.join("managed.json")).unwrap()
+    }
+
+    /// Claude scheduled work four hours ago, and /clear is about to give the session the id NEXT
+    /// (scheduledThenCleared).
+    fn scheduled_then_cleared(&self) -> i64 {
+        let at = now_ms() - 4 * HOUR;
+        self.d.managed().get_mut(SID).unwrap().launched_at = Int(at - HOUR / 2);
+        append(
+            &self.transcript(SID),
+            &json!({ "type": "assistant", "uuid": "c1", "timestamp": crate::util::iso_time(at), "cwd": self.folder, "message": { "role": "assistant", "content": [{ "type": "tool_use", "id": "c1", "name": "CronCreate", "input": {} }] } }).to_string(),
+        );
+        std::fs::write(self.transcript(NEXT), format!("{}\n", reply("n1", at, &self.folder))).unwrap();
+        at
+    }
+
+    /// A session has come back with the inputs kept for it, and gasho-daemon stops before typing them
+    /// (backButNotTyped). Returns its transcript.
+    async fn back_but_not_typed(&self, texts: &[&str]) -> PathBuf {
+        self.d.hibernate_idle().await;
+        self.term.agents(json!([]));
+        for (i, text) in texts.iter().enumerate() {
+            self.d.managed().enqueue(SID, queued(&format!("r{i}"), text));
+        }
+        self.d.save_managed().await;
+        // This gasho-daemon types nothing from here on.
+        self.d
+            .launched
+            .settle_until
+            .lock()
+            .unwrap()
+            .insert(SID.into(), Instant::now() + Duration::from_secs(3600));
+        self.d.wake(SID).await;
+        assert_eq!(self.d.managed().pending(SID), texts.len());
+        let name = self.term.t().started[0].name.clone();
+        let pid = pid_of(&self.last());
+        self.term.t().live.insert(name, pid);
+        self.transcript(SID)
+    }
+
+    /// Typing the next kept input begins now: it is marked so (typingAt).
+    fn typing_begins(&self) {
+        let mut mg = self.d.managed();
+        let mut item = mg.next(SID, false).unwrap();
+        item.typing_at = Some(Int(now_ms()));
+        mg.unshift(SID, item);
+    }
+}
+
+// hibernate.test.ts:337
+#[test]
+fn a_session_stopped_from_gasho_and_left_alone_is_hibernated_once_the_stop_has_settled() {
+    rt().block_on(async {
+        let s = setup().await;
+        let mut busy = row(s.first.0, SID, &s.folder);
+        busy["status"] = json!("busy");
+        s.term.agents(json!([busy]));
+        s.d.refresh_wait().await;
+        assert!(s.d.interrupt(SID).await.ok);
+        assert!(s.d.launched.settle_until.lock().unwrap().contains_key(SID));
+        s.term.agents(json!([row(s.first.0, SID, &s.folder)]));
+        s.d.refresh_wait().await;
+
+        s.d.hibernate_idle().await;
+        assert!(!signalled(&s.first.1));
+        assert_eq!(hibernated(&s.d, SID), None);
+
+        let d = s.d.clone();
+        until("the stop has settled", || {
+            d.launched
+                .settle_until
+                .lock()
+                .unwrap()
+                .get(SID)
+                .is_none_or(|u| Instant::now() > *u)
+        })
+        .await;
+        s.d.hibernate_idle().await;
+        until("Claude Code ended", || signalled(&s.first.1)).await;
+        assert!(hibernated(&s.d, SID).is_some());
+    });
+}
+
+// hibernate.test.ts:388
+#[test]
+fn the_effort_level_known_before_clear_is_the_one_a_session_comes_back_with() {
+    rt().block_on(async {
+        const NEW: &str = "22222222-2222-3333-4444-777777777777";
+        let s = setup().await;
+        assert_eq!(s.d.managed().get(SID).unwrap().effort(), Some("low"));
+        s.d.save_managed().await;
+        assert_eq!(s.saved()[0].effort(), Some("low"));
+
+        // /clear: the same process goes on under a new id, with a transcript that records no effort level.
+        std::fs::write(
+            s.transcript(NEW),
+            format!("{}\n", reply("b1", now_ms() - 5 * HOUR, &s.folder)),
+        )
+        .unwrap();
+        let launched_at = s.d.managed().get(SID).unwrap().launched_at;
+        s.d.managed().get_mut(SID).unwrap().launched_at = Int(now_ms());
+        s.term.agents(json!([row(s.first.0, NEW, &s.folder)]));
+        s.d.refresh_wait().await;
+        s.d.managed()
+            .get_mut(NEW)
+            .expect("the session goes on under its new id")
+            .launched_at = launched_at;
+        assert_eq!(s.d.tracked_info(NEW).unwrap().effort, None);
+
+        s.d.hibernate_idle().await;
+        let h = hibernated(&s.d, NEW).expect("hibernated");
+        assert_eq!(h.effort.as_deref(), Some("low"));
+        let args = resume_args(
+            NEW,
+            &ResumeState {
+                model: h.model,
+                effort: h.effort,
+                permission_mode: h.permission_mode,
+            },
+        );
+        assert!(args.windows(2).any(|w| w == ["--effort", "low"]));
+    });
+}
+
+// hibernate.test.ts:421
+#[test]
+fn the_effort_level_shown_above_the_prompt_box_stays_once_it_is_gone_while_the_transcript_records_none_before_the_first_message()
+ {
+    rt().block_on(async {
+        let s = setup().await;
+        // Known already; the transcript, read anew by a restart, records none.
+        s.d.managed().get_mut(SID).unwrap().set_effort("high");
+        s.d.save_managed().await;
+        std::fs::write(
+            s.transcript(SID),
+            format!("{}\n", reply("a1", now_ms() - 5 * HOUR, &s.folder)),
+        )
+        .unwrap();
+        s.term.t().live.insert("t1".into(), s.first.0);
+        let (again, _) = s.make();
+        again.load_managed().await;
+        again.refresh_wait().await;
+        assert_eq!(again.tracked_info(SID).unwrap().effort, None);
+
+        let rule = "─".repeat(50);
+        s.term.t().screen = Some(
+            [
+                "● high · /effort",
+                &rule,
+                "❯ ",
+                &rule,
+                "  ⏵⏵ auto mode on (shift+tab to cycle)",
+                "",
+            ]
+            .join("\n"),
+        );
+        again.read_managed_screens().await;
+        assert_eq!(again.tracked_info(SID).unwrap().effort, Some(EffortLevel::High));
+        // A /model picker opened and closed again takes the line away; the transcript is read again.
+        s.term.t().screen = None;
+        again.read_managed_screens().await;
+        append(&s.transcript(SID), &said("続けて", now_ms() - 5 * HOUR));
+        again.poll_tails().await;
+        assert_eq!(again.tracked_info(SID).unwrap().effort, Some(EffortLevel::High));
+    });
+}
+
+// hibernate.test.ts:465
+#[test]
+fn work_scheduled_before_clear_keeps_the_session_running_for_it_stays_in_the_process() {
+    rt().block_on(async {
+        let s = setup().await;
+        let at = s.scheduled_then_cleared();
+        s.d.poll_tails().await;
+        assert_eq!(s.d.managed().get(SID).unwrap().scheduled_at(), Some(at));
+        s.d.save_managed().await;
+        assert_eq!(s.saved()[0].scheduled_at(), Some(at));
+
+        s.term.agents(json!([row(s.first.0, NEXT, &s.folder)]));
+        s.d.refresh_wait().await;
+        assert_eq!(s.d.conversation_state(NEXT).await.unwrap().scheduled_at, None);
+        s.d.hibernate_idle().await;
+        assert!(!signalled(&s.first.1));
+        assert_eq!(hibernated(&s.d, NEXT), None);
+    });
+}
+
+// hibernate.test.ts:488
+#[test]
+fn work_scheduled_before_a_clear_that_gasho_daemon_did_not_see_keeps_the_session_running_too() {
+    rt().block_on(async {
+        let s = setup().await;
+        let at = s.scheduled_then_cleared();
+        s.d.save_managed().await;
+        s.term.t().live.insert("t1".into(), s.first.0);
+        s.term.agents(json!([row(s.first.0, NEXT, &s.folder)]));
+
+        let (again, _) = s.make();
+        again.load_managed().await;
+        again.refresh_wait().await;
+        assert_eq!(again.managed().get(NEXT).unwrap().scheduled_at(), Some(at));
+        again.hibernate_idle().await;
+        assert!(!signalled(&s.first.1));
+        assert_eq!(hibernated(&again, NEXT), None);
+    });
+}
+
+// hibernate.test.ts:509
+#[test]
+fn what_was_scheduled_is_forgotten_when_the_session_comes_back_for_its_process_has_ended() {
+    rt().block_on(async {
+        let s = setup().await;
+        let at = now_ms() - 4 * HOUR;
+        {
+            let mut mg = s.d.managed();
+            let m = mg.get_mut(SID).unwrap();
+            m.set_scheduled_at(Some(at));
+            m.hibernated = Some(hibernated_now());
+        }
+        s.term.agents(json!([]));
+        s.d.wake(SID).await;
+        assert_eq!(hibernated(&s.d, SID), None);
+        assert_eq!(s.d.managed().get(SID).unwrap().scheduled_at(), None);
+
+        // The old transcript still says so, about a process that is gone.
+        s.d.remember(SID, None, Some(at)).await;
+        assert_eq!(s.d.managed().get(SID).unwrap().scheduled_at(), None);
+    });
+}
+
+// hibernate.test.ts:572
+#[test]
+fn a_session_whose_permission_mode_cannot_be_told_or_gone_back_to_keeps_running() {
+    rt().block_on(async {
+        let s = setup().await;
+        for footer in ["  ⏵⏵ bypass permissions on (shift+tab to cycle)", "  ? for shortcuts"] {
+            s.term.t().footer = footer.into();
+            s.d.hibernate_idle().await;
+            assert!(!signalled(&s.first.1));
+            assert_eq!(hibernated(&s.d, SID), None);
+        }
+        // Shown again, it is.
+        s.term.t().footer = "  ⏸ manual mode on · ? for shortcuts".into();
+        s.d.hibernate_idle().await;
+        assert_eq!(
+            hibernated(&s.d, SID).unwrap().permission_mode.as_deref(),
+            Some("manual")
+        );
+    });
+}
+
+// hibernate.test.ts:732
+#[test]
+fn an_input_being_typed_at_a_restart_is_compared_from_when_typing_began() {
+    rt().block_on(async {
+        let s = setup().await;
+        let transcript = s.back_but_not_typed(&["続けて", "続けて"]).await;
+        s.d.managed().next(SID, false).unwrap();
+        s.d.managed().typed(SID);
+        append(&transcript, &said("続けて", now_ms()));
+        sleep(Duration::from_millis(5)).await;
+        s.typing_begins();
+        s.d.save_managed().await;
+
+        let (again, _) = s.make();
+        again.load_managed().await;
+        again.refresh_wait().await;
+        let term = s.term.clone();
+        until("the input was typed", || term.entered().iter().any(|e| e == "続けて")).await;
+    });
+}
+
+// hibernate.test.ts:753
+#[test]
+fn an_input_being_typed_at_a_restart_is_compared_whole() {
+    rt().block_on(async {
+        let s = setup().await;
+        let transcript = s.back_but_not_typed(&["はい"]).await;
+        s.typing_begins();
+        s.d.save_managed().await;
+        sleep(Duration::from_millis(5)).await;
+        append(&transcript, &said("はい、この方針で進めてください", now_ms()));
+
+        let (again, _) = s.make();
+        again.load_managed().await;
+        again.refresh_wait().await;
+        let term = s.term.clone();
+        until("the input was typed", || term.entered().iter().any(|e| e == "はい")).await;
+    });
+}
+
+// hibernate.test.ts:801
+#[test]
+fn a_terminal_slow_to_answer_at_a_restart_does_not_start_a_second_claude_code() {
+    rt().block_on(async {
+        let s = setup().await;
+        s.back_but_not_typed(&["預けた発言"]).await;
+        s.term.t().live.clear();
+
+        let (again, _) = s.make();
+        again.load_managed().await;
+        assert_eq!(hibernated(&again, SID), None);
+        assert_eq!(again.managed().pending(SID), 1);
+        again.wake_interrupted();
+        again.refresh_wait().await;
+        let term = s.term.clone();
+        until("the input was typed", || {
+            term.entered().iter().any(|e| e == "預けた発言")
+        })
+        .await;
+        assert_eq!(s.term.t().started.len(), 1);
+        assert!(!signalled(&s.last()));
+        assert!(is_alive(pid_of(&s.last())));
+    });
+}
+
+// hibernate.test.ts:822
+#[test]
+fn a_pid_that_another_process_has_taken_at_a_restart_counts_as_ended() {
+    rt().block_on(async {
+        let s = setup().await;
+        s.back_but_not_typed(&["預けた発言"]).await;
+        s.term.t().live.clear();
+        s.term.agents(json!([]));
+
+        let (again, _) = s.make();
+        again.load_managed().await;
+        assert!(hibernated(&again, SID).is_some());
+        assert_eq!(again.managed().pending(SID), 1);
+    });
+}
+
+// hibernate.test.ts:999
+#[test]
+fn the_terminal_a_session_comes_back_in_is_saved_before_it_starts() {
+    rt().block_on(async {
+        let s = setup().await;
+        s.d.hibernate_idle().await;
+        s.term.agents(json!([]));
+        s.term.t().read_at_start = Some(s.dir.join("managed.json"));
+        s.d.wake(SID).await;
+        let read = s.term.t().read[0].clone();
+        let saved: Value = serde_json::from_str(&read).unwrap();
+        let name = s.term.t().started[0].name.clone();
+        assert_eq!(saved[0]["hibernated"]["resumingIn"], json!(name));
+        assert_eq!(hibernated(&s.d, SID), None);
+    });
+}
+
+// hibernate.test.ts:1018
+#[test]
+fn a_restart_while_a_session_is_being_ended_one_that_goes_on_running_is_not_hibernated_and_nothing_starts_a_second() {
+    rt().block_on(async {
+        let s = setup().await;
+        s.d.managed().get_mut(SID).unwrap().hibernated = Some(hibernated_now());
+        s.d.managed().enqueue(SID, queued("r1", "止まらなかった発言"));
+        s.d.save_managed().await;
+        s.term.t().live.insert("t1".into(), s.first.0);
+
+        let (again, _) = s.make();
+        again.load_managed().await;
+        again.wake_interrupted();
+        assert_eq!(hibernated(&again, SID), None);
+        again.refresh_wait().await;
+        let term = s.term.clone();
+        until("the input was typed", || {
+            term.entered().iter().any(|e| e == "止まらなかった発言")
+        })
+        .await;
+        assert!(s.term.t().started.is_empty());
+        assert!(!signalled(&s.first.1));
+    });
+}
+
+// hibernate.test.ts:1040
+#[test]
+fn a_restart_while_a_session_is_being_ended_with_its_terminal_slow_to_answer_it_goes_on_and_nothing_starts_a_second() {
+    rt().block_on(async {
+        let mut s = setup().await;
+        s.d.managed().get_mut(SID).unwrap().hibernated = Some(hibernated_now());
+        s.d.managed().enqueue(SID, queued("r1", "遅い端末への発言"));
+        s.d.save_managed().await;
+        s.term.t().live.clear();
+
+        let (again, sent) = s.make();
+        s.sent = sent;
+        again.load_managed().await;
+        again.wake_interrupted();
+        assert_eq!(hibernated(&again, SID), None);
+        again.refresh_wait().await;
+        let term = s.term.clone();
+        until("the input was typed", || {
+            term.entered().iter().any(|e| e == "遅い端末への発言")
+        })
+        .await;
+        assert!(s.term.t().started.is_empty());
+        assert!(!signalled(&s.first.1));
+        assert_eq!(s.shown().unwrap().get("hibernation"), None);
+    });
+}
+
+// hibernate.test.ts:1063
+#[test]
+fn a_restart_while_a_session_is_being_ended_with_its_terminal_slow_to_answer_one_that_ends_in_time_stays_hibernated() {
+    rt().block_on(async {
+        let s = setup().await;
+        s.d.managed().get_mut(SID).unwrap().hibernated = Some(hibernated_now());
+        s.d.save_managed().await;
+        s.term.t().live.clear();
+
+        let (again, _) = s.make_waiting(Duration::from_secs(5));
+        let pid = s.first.0;
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(100));
+            crate::managed::signal(pid, libc::SIGTERM);
+        });
+        again.load_managed().await;
+        assert!(hibernated(&again, SID).is_some());
+        assert_eq!(s.term.t().killed, ["t1"]);
+        assert!(s.term.t().started.is_empty());
+    });
+}
+
+// hibernate.test.ts:1082
+#[test]
+fn a_claude_code_not_listed_at_the_restart_is_still_found_before_a_second_is_started() {
+    rt().block_on(async {
+        let s = setup().await;
+        s.d.managed().get_mut(SID).unwrap().hibernated = Some(hibernated_now());
+        s.d.save_managed().await;
+        s.term.agents(json!([]));
+
+        let (again, _) = s.make();
+        again.load_managed().await;
+        assert!(hibernated(&again, SID).is_some());
+
+        s.term.agents(json!([row(s.first.0, SID, &s.folder)]));
+        assert!(input(&again, SID, "あとから届いた発言").await.ok);
+        waking(&again).await;
+        let term = s.term.clone();
+        until("the input was typed", || {
+            term.entered().iter().any(|e| e == "あとから届いた発言")
+        })
+        .await;
+        assert_eq!(hibernated(&again, SID), None);
+        assert!(s.term.t().started.is_empty());
+        assert!(!signalled(&s.first.1));
+    });
+}
+
+// hibernate.test.ts:1145
+#[test]
+fn a_restart_while_a_session_is_being_ended_one_that_has_ended_stays_hibernated_and_its_terminal_is_closed() {
+    rt().block_on(async {
+        let s = setup().await;
+        s.d.managed().get_mut(SID).unwrap().hibernated = Some(hibernated_now());
+        s.d.save_managed().await;
+        s.term.t().live.insert("t1".into(), s.first.0);
+        crate::managed::signal(s.first.0, libc::SIGTERM);
+        until("Claude Code ended", || !is_alive(s.first.0)).await;
+        s.term.agents(json!([]));
+
+        let (again, _) = s.make();
+        again.load_managed().await;
+        assert_eq!(s.term.t().killed, ["t1"]);
+        assert!(hibernated(&again, SID).is_some());
+        assert!(s.term.t().started.is_empty());
+    });
+}
+
+// hibernate.test.ts:1165
+#[test]
+fn a_restart_while_a_session_is_coming_back_takes_its_terminal_over_and_keeps_what_waits_for_it() {
+    rt().block_on(async {
+        let s = setup().await;
+        let _ = s.first.1.lock().unwrap().kill();
+        until("Claude Code ended", || !is_alive(s.first.0)).await;
+        let (resumed, c) = claude_process();
+        s.term.t().procs.push(c);
+        s.term.agents(json!([row(resumed, SID, &s.folder)]));
+        s.term.t().live.insert("t2".into(), resumed);
+        s.d.managed().get_mut(SID).unwrap().hibernated = Some(Hibernated {
+            resuming_in: Some("t2".into()),
+            ..hibernated_now()
+        });
+        s.d.managed().enqueue(SID, queued("r1", "再開を待つ発言"));
+        s.d.save_managed().await;
+
+        let (again, _) = s.make();
+        again.load_managed().await;
+        // Listed before it is gone on with: it is Gasho's own, not a conversation opened outside.
+        again.refresh_wait().await;
+        assert!(again.managed().has(SID));
+        assert_eq!(again.managed().pending(SID), 1);
+
+        again.wake_interrupted();
+        waking(&again).await;
+        let term = s.term.clone();
+        until("the input was typed", || {
+            term.entered().iter().any(|e| e == "再開を待つ発言")
+        })
+        .await;
+        assert!(s.term.t().started.is_empty());
+        assert!(s.term.t().killed.is_empty());
+        let (terminal, pid) = {
+            let mg = again.managed();
+            let m = mg.get(SID).unwrap();
+            (m.terminal.clone(), m.pid.0)
+        };
+        assert_eq!((terminal.as_str(), pid), ("t2", resumed));
+        assert_eq!(hibernated(&again, SID), None);
+    });
+}
+
+// hibernate.test.ts:1222
+#[test]
+fn a_session_that_something_is_typing_into_is_not_hibernated() {
+    rt().block_on(async {
+        let s = setup().await;
+        s.d.launched.flushing.lock().unwrap().insert("t1".into());
+        s.d.hibernate_idle().await;
+        assert!(!signalled(&s.first.1));
+        assert_eq!(hibernated(&s.d, SID), None);
+    });
+}
+
+// hibernate.test.ts:1256
+#[test]
+fn a_session_whose_hibernation_cannot_be_saved_goes_on_running_and_takes_what_is_sent_to_it() {
+    rt().block_on(async {
+        let mut s = setup().await;
+        // The save waits until it is let go, and fails then: managed.json cannot be replaced.
+        let held = s.d.launched.save_lock.lock().await;
+        let file = s.dir.join("managed.json");
+        let _ = std::fs::remove_file(&file);
+        std::fs::create_dir(&file).unwrap();
+        let d = s.d.clone();
+        let going = tokio::spawn(async move { d.hibernate_idle().await });
+        let d = s.d.clone();
+        until("it began to hibernate", || {
+            d.asleep().hibernating.lock().unwrap().contains_key(SID)
+        })
+        .await;
+
+        // Sent while the save is under way: it must not start a second Claude Code.
+        let sender = s.d.clone();
+        let sending = tokio::spawn(async move {
+            sender
+                .input("r1", SID, "保存できなかったときの発言", Switches::default(), Vec::new())
+                .await
+        });
+        until("the input waits", || d.managed().pending(SID) == 1).await;
+        drop(held);
+        assert!(sending.await.unwrap().ok);
+        going.await.unwrap();
+        waking(&s.d).await;
+        std::fs::remove_dir(&file).unwrap();
+
+        assert!(!signalled(&s.first.1));
+        assert_eq!(hibernated(&s.d, SID), None);
+        assert!(s.term.t().started.is_empty());
+        s.d.refresh_wait().await;
+        assert_eq!(s.shown().unwrap().get("hibernation"), None);
+        let term = s.term.clone();
+        until("the input was typed", || {
+            term.entered().iter().any(|e| e == "保存できなかったときの発言")
+        })
+        .await;
     });
 }

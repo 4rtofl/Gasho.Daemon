@@ -80,7 +80,7 @@ pub struct Launched {
     pub terminals: Arc<dyn SessionTerminal>,
     pub managed: Mutex<ManagedSessions>,
     /// One write of managed.json at a time (see save_managed).
-    save_lock: tokio::sync::Mutex<()>,
+    pub(crate) save_lock: tokio::sync::Mutex<()>,
     /// The PIDs of the Claude Codes Gasho is starting or has started in this run, and of one it is removing, until
     /// they end and `claude agents` no longer lists them. While one starts or is being removed, it is not among
     /// Gasho's sessions, and is still none started outside Gasho.

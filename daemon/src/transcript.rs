@@ -2318,4 +2318,45 @@ mod tests {
     }
 
     use std::io::Write;
+
+    // hibernate.test.ts:118
+    #[tokio::test]
+    async fn the_transcript_keeps_the_models_full_name_past_its_replies_until_another_model_replies() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("t.jsonl");
+        let named = json!({ "type": "attachment", "attachment": { "type": "model", "identity": { "modelId": "claude-opus-4-6", "marketingName": "Opus 4.6 (1M context)" } } });
+        let reply = |uuid: &str, model: &str| json!({ "type": "assistant", "uuid": uuid, "timestamp": "2026-11-18T01:00:00.000Z", "message": { "role": "assistant", "model": model, "content": [{ "type": "text", "text": "はい" }] } });
+        std::fs::write(&file, format!("{named}\n{}\n", reply("a1", "claude-opus-4-6"))).unwrap();
+        let (mut tail, mut meta) = follow_transcript(file.clone()).await;
+        assert_eq!(meta.model.as_deref(), Some("Opus 4.6"));
+        assert_eq!(meta.named_model.as_deref(), Some("Opus 4.6 (1M context)"));
+
+        writeln!(
+            std::fs::OpenOptions::new().append(true).open(&file).unwrap(),
+            "{}",
+            reply("a2", "claude-sonnet-5-5")
+        )
+        .unwrap();
+        tail.read(&mut meta, |_| {}).await;
+        assert_eq!(meta.model.as_deref(), Some("Sonnet 5.5"));
+        assert_eq!(meta.named_model, None);
+    }
+
+    // hibernate.test.ts:162
+    #[tokio::test]
+    async fn work_claude_scheduled_to_run_later_is_noticed_in_the_transcript() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("t.jsonl");
+        let lines: String = [
+            ("Read", "2026-11-18T01:00:00.000Z"),
+            ("CronCreate", "2026-11-18T02:00:00.000Z"),
+            ("Bash", "2026-11-18T03:00:00.000Z"),
+        ]
+        .iter()
+        .map(|(name, at)| format!("{}\n", call(name, name, json!({}), at)))
+        .collect();
+        std::fs::write(&file, lines).unwrap();
+        let (_, meta) = follow_transcript(file).await;
+        assert_eq!(meta.scheduled_at, Some(ms("2026-11-18T02:00:00.000Z")));
+    }
 }
