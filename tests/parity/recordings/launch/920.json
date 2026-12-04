@@ -430,17 +430,17 @@
             "blocks": [
               {
                 "id": "t1",
-                "input": "{\"files\":[\"<dir-1>/claude-tmp/<claude-tmp-1>/claude-1000/-home-rg-repo/<uuid-2>/scratchpad/b.png\"],\"status\":\"normal\"}",
+                "input": "{\"files\":[\"<dir-1>/claude-tmp/<claude-tmp-1>/claude-<uid>/-home-rg-repo/<uuid-2>/scratchpad/b.png\"],\"status\":\"normal\"}",
                 "name": "SendUserFile",
                 "sent": {
                   "files": [
                     {
                       "kind": "image",
-                      "path": "<dir-1>/claude-tmp/<claude-tmp-1>/claude-1000/-home-rg-repo/<uuid-2>/scratchpad/b.png"
+                      "path": "<dir-1>/claude-tmp/<claude-tmp-1>/claude-<uid>/-home-rg-repo/<uuid-2>/scratchpad/b.png"
                     }
                   ]
                 },
-                "summary": "{\"files\":[\"<dir-1>/claude-tmp/<claude-tmp-1>/claude-1000/-home-rg-repo/<uuid-2>/scratchpad/b.png\"],\"status\":\"normal\"}",
+                "summary": "{\"files\":[\"<dir-1>/claude-tmp/<claude-tmp-1>/claude-<uid>/-home-rg-repo/<uuid-2>/scratchpad/b.png\"],\"status\":\"normal\"}",
                 "type": "tool_use"
               }
             ],

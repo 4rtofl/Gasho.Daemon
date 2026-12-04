@@ -292,6 +292,8 @@ function sent(cwd: string, files: string[]): string {
 
 scenario("launch.test.ts:920", "a folder stays while a running session shows a file from it, but a session's own files do not keep it", async (s) => {
   const { d, c, folder } = await setup(s);
+  // The user id is in the files' paths (a runner's is not this one's).
+  s.secret(`claude-${process.getuid?.() ?? 0}`, "claude-<uid>");
   const transcript = (cwd: string, id: string) => path.join(d.home, ".claude", "projects", cwd.replace(/[^a-zA-Z0-9]/g, "-"), `${id}.jsonl`);
   const shown = await started(s, c, folder, "shown");
   const own = await started(s, c, folder, "own");
