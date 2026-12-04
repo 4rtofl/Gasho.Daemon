@@ -277,3 +277,18 @@ fn a_folder_that_does_not_exist_yet_is_nothing_to_clean_up() {
     assert_eq!(sweep(&t.dir.join("none"), nobody, NOW), SweepResult::default());
     assert!(remove_session_tmp(&t.dir.join("none"), A, UID).unwrap().is_empty());
 }
+
+#[test]
+fn a_file_in_a_session_s_temporary_folder_names_that_session_other_paths_name_none() {
+    assert_eq!(
+        session_of_tmp_file(&format!("/c/claude-{UID}/-w/{A}/scratchpad/a.png"), UID),
+        Some(A)
+    );
+    assert_eq!(session_of_tmp_file(&format!("/c/claude-{UID}/-w/{A}"), UID), None);
+    assert_eq!(
+        session_of_tmp_file(&format!("/c/claude-{UID}/-w/not-a-session/a.png"), UID),
+        None
+    );
+    assert_eq!(session_of_tmp_file(&format!("/c/claude-1/-w/{A}/a.png"), UID), None);
+    assert_eq!(session_of_tmp_file(&format!("/home/rg/{A}/a.png"), UID), None);
+}
