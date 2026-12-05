@@ -787,4 +787,46 @@ mod tests {
             .unwrap_err();
         assert!(e.message.contains("(output too large)"), "{}", e.message);
     }
+
+    // plugins.test.ts:524
+    #[tokio::test]
+    async fn a_command_that_takes_too_long_is_stopped_with_the_processes_it_started_and_says_so() {
+        let dir = tempfile::tempdir().unwrap();
+        let pid_file = dir.path().join("pid");
+        // Long enough for sh to write the pid on a busy machine.
+        let script = format!("sleep 60 & echo $! > \"{}\"; wait", pid_file.display());
+        let e = exec("/bin/sh", &s(&["-c", &script]), Duration::from_secs(2), 1024)
+            .await
+            .unwrap_err();
+        assert!(
+            e.message.starts_with("Command failed: /bin/sh -c ")
+                && e.message.contains(" (stopped (took too long or was aborted))"),
+            "{}",
+            e.message
+        );
+        assert_eq!(e.killed, Some(true));
+        let pid: i32 = std::fs::read_to_string(&pid_file).unwrap().trim().parse().unwrap();
+        // SAFETY: kill(2) with no signal only asks whether the process is there.
+        let alive = || unsafe { libc::kill(pid, 0) } == 0;
+        let until = std::time::Instant::now() + Duration::from_secs(10);
+        while alive() && std::time::Instant::now() < until {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(!alive());
+    }
+
+    // plugins.test.ts:554. Only what gh is run with: the commands of ctx.exec, with a folder and an environment of
+    // their own, are run by the plugin SDK in the daemon part's own process now, not by gasho-daemon.
+    #[tokio::test]
+    async fn a_command_runs_where_it_is_told_never_asked_anything_by_gh_or_git_and_only_with_arguments_as_strings() {
+        let said = exec(
+            "/bin/sh",
+            &s(&["-c", r#"echo "$GH_PROMPT_DISABLED $GIT_TERMINAL_PROMPT $NO_COLOR""#]),
+            Duration::from_secs(5),
+            1024,
+        )
+        .await
+        .unwrap();
+        assert_eq!(said.stdout, "1 0 1\n");
+    }
 }

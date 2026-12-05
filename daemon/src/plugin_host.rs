@@ -538,6 +538,19 @@ pub(crate) mod testing {
             .join(name)
     }
 
+    /// The probe's `onSessionStop`, and its `stop`, as daemon-sdk-1.32.0.mjs has them (see sdk_with).
+    pub const ON_SESSION_STOP: &str = "\tasync onSessionStop(ctx) {\n\t\treturn {\n\t\t\ttitle: `done ${ctx.session.sessionId}`,\n\t\t\tbody: ctx.session.cwd\n\t\t};\n\t},\n";
+    pub const STOP_HOOK: &str =
+        "\tasync stop() {\n\t\tfs.writeFileSync(path.join(dataDir$1, \"stopped\"), String(process.pid));\n\t},\n";
+
+    /// The probe built with SDK 1.32.0, with the part `from` of its definition replaced by `to`: a daemon part that does
+    /// something else there, without building another one.
+    pub fn sdk_with(from: &str, to: &str) -> String {
+        let code = std::fs::read_to_string(fixture("daemon-sdk-1.32.0.mjs")).unwrap();
+        assert_eq!(code.matches(from).count(), 1, "{from}");
+        code.replace(from, to)
+    }
+
     /// Whether Node.js is there to run the daemon parts; the tests that need it pass without it.
     pub fn have_node() -> bool {
         let there = super::find_node().is_some();
@@ -790,5 +803,96 @@ mod tests {
         // The calls under way are answered.
         assert_eq!(waiting.await.unwrap(), Answer::user(STOPPED));
         assert!(!p.alive());
+    }
+
+    /// `code` run as gasho-daemon runs a daemon.js (node, with a Unix socket at fd 3), told to start with `dir` as its
+    /// folder: the process, and gasho-daemon's end of the socket, once it is ready.
+    fn run_daemon_js(code: &str, dir: &Path) -> (std::process::Child, std::os::unix::net::UnixStream) {
+        use std::io::{BufRead, Write};
+        use std::os::unix::process::CommandExt;
+        let file = dir.join("daemon.mjs");
+        std::fs::write(&file, code).unwrap();
+        let (ours, theirs) = std::os::unix::net::UnixStream::pair().unwrap();
+        let fd = theirs.as_raw_fd();
+        let mut cmd = std::process::Command::new(find_node().unwrap());
+        cmd.arg(&file)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        // SAFETY: only dup2 runs between fork and exec; it is async-signal-safe.
+        unsafe {
+            cmd.pre_exec(move || {
+                if libc::dup2(fd, 3) < 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        let child = cmd.spawn().unwrap();
+        drop(theirs);
+        let init = serde_json::json!({ "t": "init", "plugin": "hello", "machine": { "id": "m1", "name": "ubuntu" }, "settings": {}, "local": { "folders": [], "dataDir": dir } });
+        (&ours).write_all(format!("{init}\n").as_bytes()).unwrap();
+        let mut said = std::io::BufReader::new(ours.try_clone().unwrap());
+        // What `start` emits comes first.
+        loop {
+            let mut line = String::new();
+            assert!(said.read_line(&mut line).unwrap() > 0, "ended before it was ready");
+            match serde_json::from_str::<Value>(&line).unwrap()["t"].as_str() {
+                Some("ready") => break,
+                Some("event") => continue,
+                _ => panic!("not ready: {line}"),
+            }
+        }
+        (child, ours)
+    }
+
+    /// The exit code of `child` once it has ended, within `within`.
+    fn exit_code(child: &mut std::process::Child, within: Duration) -> Option<i32> {
+        let until = Instant::now() + within;
+        while Instant::now() < until {
+            if let Some(s) = child.try_wait().unwrap() {
+                return s.code();
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let _ = child.kill();
+        panic!("still running after {within:?}");
+    }
+
+    // plugins.test.ts:431
+    #[test]
+    fn a_daemon_part_runs_its_stop_when_gasho_daemon_is_gone_or_sends_sigterm_and_ends_after_5_seconds_when_stop_does_not()
+     {
+        if !have_node() {
+            return;
+        }
+        let code = std::fs::read_to_string(fixture("daemon-sdk-1.32.0.mjs")).unwrap();
+        // gasho-daemon ended without a word (it crashed, or was killed): the socket and the pipes close.
+        let dir = tempfile::tempdir().unwrap();
+        let (mut gone, socket) = run_daemon_js(&code, dir.path());
+        drop((gone.stdout.take(), gone.stderr.take(), socket));
+        assert_eq!(exit_code(&mut gone, Duration::from_secs(15)), Some(0));
+        assert!(dir.path().join("stopped").exists());
+
+        // systemd stops a service by sending SIGTERM to all of its processes at once.
+        let dir = tempfile::tempdir().unwrap();
+        let (mut term, _socket) = run_daemon_js(&code, dir.path());
+        // SAFETY: kill(2) of our child; it only sends a signal.
+        unsafe { libc::kill(term.id() as i32, libc::SIGTERM) };
+        assert_eq!(exit_code(&mut term, Duration::from_secs(15)), Some(0));
+        assert!(dir.path().join("stopped").exists());
+
+        // A stop that never ends, and keeps the process busy: it would run on after gasho-daemon for good.
+        let dir = tempfile::tempdir().unwrap();
+        let stuck = sdk_with(
+            STOP_HOOK,
+            "\tstop: () => new Promise(() => setInterval(() => {}, 1000)),\n",
+        );
+        let (mut stuck, socket) = run_daemon_js(&stuck, dir.path());
+        let at = Instant::now();
+        drop(socket);
+        assert_eq!(exit_code(&mut stuck, Duration::from_secs(15)), Some(0));
+        assert!(at.elapsed() < Duration::from_secs(15));
+        assert!(!dir.path().join("stopped").exists());
     }
 }
