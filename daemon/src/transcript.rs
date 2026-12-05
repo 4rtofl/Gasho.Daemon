@@ -2318,4 +2318,322 @@ mod tests {
     }
 
     use std::io::Write;
+
+    // ---- background.test.ts: work that Claude runs in the background, as the transcript tells it ----
+
+    const CALLED: &str = "2026-11-14T16:13:41.000Z";
+    const ANSWERED: &str = "2026-11-14T16:13:42.000Z";
+
+    /// Claude Code's notice about a task: one that ended with `status`, else an event of one that runs on.
+    fn notice(task_id: &str, status: Option<&str>) -> String {
+        let said = status.map_or("<event>tick</event>\n".to_string(), |s| {
+            format!("<status>{s}</status>\n")
+        });
+        format!("<task-notification>\n<task-id>{task_id}</task-id>\n{said}<summary>…</summary>\n</task-notification>")
+    }
+
+    fn read(meta: &mut TranscriptMeta, records: &[Value]) {
+        for r in records {
+            parse_record(r, meta);
+        }
+    }
+
+    fn background_ids(meta: &TranscriptMeta) -> Vec<String> {
+        meta.background.list().into_iter().map(|t| t.id).collect()
+    }
+
+    // background.test.ts:42
+    #[test]
+    fn a_background_shell_is_open_from_its_result_until_claude_codes_notice_that_it_ended() {
+        let mut meta = TranscriptMeta::default();
+        read(
+            &mut meta,
+            &[call(
+                "t1",
+                "Bash",
+                json!({"command": "sleep 300", "description": "first sleep", "run_in_background": true}),
+                CALLED,
+            )],
+        );
+        // Not started yet: only the call is known.
+        assert!(meta.background.list().is_empty());
+        read(
+            &mut meta,
+            &[result(
+                "t1",
+                "Command running in background with ID: bb5iuyc21. Output is being written to: /tmp/x",
+                Some(json!({"stdout": "", "backgroundTaskId": "bb5iuyc21"})),
+                ANSWERED,
+            )],
+        );
+        assert_eq!(
+            meta.background.list(),
+            [BackgroundTask {
+                id: "bb5iuyc21".into(),
+                kind: BackgroundTaskKind::Shell,
+                title: "first sleep".into(),
+                command: Some("sleep 300".into()),
+                started_at: Some(Int(ms(CALLED))),
+            }]
+        );
+        // Claude Code queues its notice first; that is enough.
+        read(
+            &mut meta,
+            &[
+                json!({"type": "queue-operation", "operation": "enqueue", "content": notice("bb5iuyc21", Some("killed"))}),
+            ],
+        );
+        assert!(meta.background.list().is_empty());
+    }
+
+    // background.test.ts:56
+    #[test]
+    fn subagents_monitors_and_workflows_a_monitors_events_do_not_end_it() {
+        let mut meta = TranscriptMeta::default();
+        read(
+            &mut meta,
+            &[
+                call(
+                    "a1",
+                    "Agent",
+                    json!({"description": "license reader", "prompt": "…", "subagent_type": "general-purpose", "run_in_background": true}),
+                    CALLED,
+                ),
+                result(
+                    "a1",
+                    "Async agent launched successfully.\nagentId: aa43377f5d165f814",
+                    Some(json!({"isAsync": true, "status": "async_launched", "agentId": "aa43377f5d165f814"})),
+                    ANSWERED,
+                ),
+                call(
+                    "m1",
+                    "Monitor",
+                    json!({"command": "tail -f app.log | grep --line-buffered ERROR", "description": "errors in app.log", "timeout_ms": 30000}),
+                    CALLED,
+                ),
+                result(
+                    "m1",
+                    "Monitor started (task b1b4b0csk, expires in 30s …)",
+                    Some(json!({"taskId": "b1b4b0csk", "timeoutMs": 30000, "persistent": false})),
+                    ANSWERED,
+                ),
+                call(
+                    "w1",
+                    "Workflow",
+                    json!({"script": "export const meta = { name: 'review-changes', description: '…' }"}),
+                    CALLED,
+                ),
+                result(
+                    "w1",
+                    "Workflow launched in background. Task ID: wf7",
+                    Some(json!({"taskId": "wf7"})),
+                    ANSWERED,
+                ),
+                // A subagent that ran in the foreground started nothing.
+                call(
+                    "a2",
+                    "Agent",
+                    json!({"description": "quick look", "prompt": "…"}),
+                    CALLED,
+                ),
+                result(
+                    "a2",
+                    "Done.",
+                    Some(json!({"status": "completed", "agentId": "ab1"})),
+                    ANSWERED,
+                ),
+            ],
+        );
+        let got: Vec<(String, BackgroundTaskKind, String)> = meta
+            .background
+            .list()
+            .into_iter()
+            .map(|t| (t.id, t.kind, t.title))
+            .collect();
+        let want = [
+            ("aa43377f5d165f814", BackgroundTaskKind::Agent, "license reader"),
+            ("b1b4b0csk", BackgroundTaskKind::Monitor, "errors in app.log"),
+            ("wf7", BackgroundTaskKind::Workflow, "review-changes"),
+        ]
+        .map(|(id, kind, title)| (id.to_string(), kind, title.to_string()));
+        assert_eq!(got, want);
+        // Delivered as a message to Claude: a monitor's event, then the end of the subagent.
+        read(
+            &mut meta,
+            &[
+                json!({"type": "user", "uuid": "n1", "message": {"role": "user", "content": notice("b1b4b0csk", None)}}),
+                json!({"type": "attachment", "attachment": {"type": "queued_command", "prompt": notice("aa43377f5d165f814", Some("completed"))}}),
+            ],
+        );
+        assert_eq!(background_ids(&meta), ["b1b4b0csk", "wf7"]);
+    }
+
+    // background.test.ts:81
+    #[test]
+    fn what_ends_background_work_and_what_does_not() {
+        let mut meta = TranscriptMeta::default();
+        for (id, task) in [("t1", "b1"), ("t2", "b2"), ("t3", "b3")] {
+            read(
+                &mut meta,
+                &[
+                    call(
+                        id,
+                        "Bash",
+                        json!({"command": format!("job {task}"), "run_in_background": true}),
+                        CALLED,
+                    ),
+                    result(
+                        id,
+                        &format!("Command running in background with ID: {task}."),
+                        Some(json!({"backgroundTaskId": task})),
+                        ANSWERED,
+                    ),
+                ],
+            );
+        }
+        read(
+            &mut meta,
+            &[
+                // A notice quoted in a tool's result (a file Claude read) is no notice.
+                result("read", &notice("b1", Some("completed")), None, ANSWERED),
+                // Claude's TaskStop.
+                call("s1", "TaskStop", json!({"task_id": "b2"}), CALLED),
+                result(
+                    "s1",
+                    "Successfully stopped task: b2",
+                    Some(json!({"task_id": "b2"})),
+                    ANSWERED,
+                ),
+                // A subagent's own work is not followed.
+                json!({"type": "user", "isSidechain": true, "uuid": "sc", "message": {"role": "user", "content": notice("b3", Some("completed"))}}),
+            ],
+        );
+        assert_eq!(background_ids(&meta), ["b1", "b3"]);
+        // A failed call starts nothing; an end recorded before the start keeps the work from being opened.
+        let mut failed = result("t8", "Permission denied", None, ANSWERED);
+        failed["message"] = json!({"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t8", "content": "Permission denied", "is_error": true}]});
+        read(
+            &mut meta,
+            &[
+                json!({"type": "queue-operation", "content": notice("b9", Some("completed"))}),
+                call(
+                    "t9",
+                    "Bash",
+                    json!({"command": "fast", "run_in_background": true}),
+                    CALLED,
+                ),
+                result(
+                    "t9",
+                    "Command running in background with ID: b9.",
+                    Some(json!({"backgroundTaskId": "b9"})),
+                    ANSWERED,
+                ),
+                call(
+                    "t8",
+                    "Bash",
+                    json!({"command": "nope", "run_in_background": true}),
+                    CALLED,
+                ),
+                failed,
+            ],
+        );
+        assert_eq!(background_ids(&meta), ["b1", "b3"]);
+    }
+
+    // background.test.ts:108
+    #[test]
+    fn results_recorded_together_are_told_apart_by_their_text() {
+        let mut meta = TranscriptMeta::default();
+        read(
+            &mut meta,
+            &[
+                call(
+                    "t1",
+                    "Bash",
+                    json!({"command": "npm run dev", "description": "dev server", "run_in_background": true}),
+                    CALLED,
+                ),
+                call("t2", "Bash", json!({"command": "echo with ID: x1"}), CALLED),
+                json!({
+                    "type": "user",
+                    "uuid": "u",
+                    "message": {"role": "user", "content": [
+                        {"type": "tool_result", "tool_use_id": "t1", "content": "Command running in background with ID: bdev1. Output is being written to: /tmp/x"},
+                        {"type": "tool_result", "tool_use_id": "t2", "content": "with ID: x1"}
+                    ]},
+                    "toolUseResult": {"backgroundTaskId": "bdev1"}
+                }),
+            ],
+        );
+        let got: Vec<(String, String)> = meta.background.list().into_iter().map(|t| (t.id, t.title)).collect();
+        assert_eq!(got, [("bdev1".to_string(), "dev server".to_string())]);
+    }
+
+    // background.test.ts:147
+    #[test]
+    fn a_subagent_whose_end_claude_code_did_not_record_is_forgotten_once_claude_code_says_no_subagent_runs() {
+        let mut meta = TranscriptMeta::default();
+        read(
+            &mut meta,
+            &[
+                call(
+                    "a1",
+                    "Agent",
+                    json!({"description": "copyright reader 2", "prompt": "…"}),
+                    "2026-11-14T16:23:04.000Z",
+                ),
+                result(
+                    "a1",
+                    "Async agent launched successfully.",
+                    Some(json!({"status": "async_launched", "agentId": "aeec7"})),
+                    "2026-11-14T16:23:04.500Z",
+                ),
+                call(
+                    "t1",
+                    "Bash",
+                    json!({"command": "sleep 900", "run_in_background": true}),
+                    "2026-11-14T16:30:00.000Z",
+                ),
+                result(
+                    "t1",
+                    "Command running in background with ID: b1.",
+                    Some(json!({"backgroundTaskId": "b1"})),
+                    "2026-11-14T16:30:00.500Z",
+                ),
+            ],
+        );
+        let claude = ClaudeState {
+            status: Some("shell".into()),
+            at: Some(ms("2026-11-14T16:31:00.000Z") as f64),
+        };
+        meta.background.settle(|x| may_run(x, &claude, None));
+        assert_eq!(background_ids(&meta), ["b1"]);
+        // Another subagent later makes Claude Code say "busy": the one that ended does not come back.
+        read(
+            &mut meta,
+            &[
+                call(
+                    "a2",
+                    "Agent",
+                    json!({"description": "copyright reader 5", "prompt": "…"}),
+                    "2026-11-14T16:40:00.000Z",
+                ),
+                result(
+                    "a2",
+                    "Async agent launched successfully.",
+                    Some(json!({"status": "async_launched", "agentId": "a5"})),
+                    "2026-11-14T16:40:00.500Z",
+                ),
+            ],
+        );
+        let busy = ClaudeState {
+            status: Some("busy".into()),
+            at: Some(ms("2026-11-14T16:40:01.000Z") as f64),
+        };
+        let running: Vec<String> = running_tasks(&meta.background.list(), &busy, None)
+            .into_iter()
+            .map(|t| t.id)
+            .collect();
+        assert_eq!(running, ["b1", "a5"]);
+    }
 }
