@@ -70,7 +70,7 @@ CI の `native`・`package`・`tarball` の job が、Mac と Linux の分を作
 `gasho-daemon install`（install.sh が流す。[docs/install.md](docs/install.md)）は、リリースを `~/.local/share/gasho/daemon/versions/<版>/`（`GASHO_DAEMON_HOME`）に tarball と同じ平らな形で置き、`current` と `~/.local/bin/gasho-daemon` をそこに向けて、常駐の設定ファイルを書きます。`/bin/sh` が、`current/gasho-daemon` があればそれを、無ければ TS 版の `node current/node_modules/@4rtofl/gasho-daemon/lib/cli.js` を `run` で起動するので、Rust 版と TS 版のどちらに `current` を切り替えても、同じファイルで起動します（`install.rs` の `SERVICE_SCRIPT`）。`current`・`update.json`・`trial.json`・`rollback.json`・`last-error.json` は TS 版と同じ形で読み書きします。
 
 - 別の版（TS 版の 0.x、前の 1.x）が入っているときは、更新と同じ形で引き継ぎ（`trial.json` を書いて `current` を切り替え、起動し直す）、試しの期間の結果を待って出す。戻ったときは 1、待つあいだに結果が出なければ 2 で終わる
-- 切り替えの前に TS 版が起動したセッションのスキルのため、`versions/<版>/node_modules/@4rtofl/gasho-daemon/bin/gasho-daemon` に `gasho-daemon` へのリンクを置く（全部のマシンが切り替わってしばらくしたら外す）
+- 切り替えの前に TS 版が起動したセッションのスキルのため、`versions/<版>/node_modules/@4rtofl/gasho-daemon/bin/gasho-daemon` に `gasho-daemon` へのリンクを置く。TS 版に戻したとき、TS 版が Rust 版を入っている版と見るように、`versions/<版>/node_modules/@4rtofl/gasho-daemon/native/<マシン>/gasho-daemon` にも置く（全部のマシンが切り替わってしばらくしたら外す）
 - `service install` は、入っている版（`current`）の常駐の設定ファイルを書き直して起動し直すだけ。何も入れない
 - `register` は、常駐の設定ファイルがあれば常駐を始める（登録コードを付けずに install.sh を流したとき）
 

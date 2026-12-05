@@ -242,6 +242,9 @@ async fn an_update_downloads_the_version_beside_the_running_one_checks_it_switch
     let dir = version_dir(&e.layout, "1.15.0");
     assert!(crate::installer::whole_release(&dir));
     assert!(dir.join(crate::installer::TS_SKILLS_LINK).is_symlink());
+    assert!(crate::install::executable(
+        &dir.join(crate::installer::ts_program_link())
+    ));
     assert_eq!(listing(&e.layout.versions), vec!["1.14.0", "1.15.0"]);
     // The new version is on trial: its starts are counted. The files are the TypeScript one's.
     let trial = read_trial(&e.layout.trial_file).unwrap();
@@ -909,7 +912,6 @@ fn release_links(fixture: &Value) -> Vec<(String, String)> {
 /// the TypeScript gasho-daemon gone back to from the Rust one does not see the Rust one installed (its programIn looks
 /// only there and at lib/cli.js), and neither goes back to it nor shows it.
 #[test]
-#[ignore = "waits for the installer to link native/<machine>/gasho-daemon (#37)"]
 fn a_release_the_installer_puts_has_the_links_the_typescript_one_sees_it_by() {
     let dir = tempfile::tempdir().unwrap();
     crate::installer::link_for_ts_skills(dir.path()).unwrap();
