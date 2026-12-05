@@ -123,9 +123,6 @@ jobs:
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 24
       - uses: actions/cache@v4
         with:
           path: |
@@ -137,6 +134,10 @@ jobs:
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: test
         run: cargo test --workspace --locked
+      # Node.js only for scripts/native.ts.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
       - name: native
         run: node scripts/native.ts darwin-arm64
       - uses: actions/upload-artifact@v4
