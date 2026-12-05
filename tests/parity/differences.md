@@ -72,7 +72,7 @@
 - TypeScript 版：無い
 - Rust 版：`true`（`daemon.json` の `server` につなぐとき。`GASHO_HUB_URL` でつなぐ先を決めたときは `false`）
 - 理由：Rust 版だけが、登録した URL が WebSocket にならないとき `/.well-known/gasho-hub` で Gasho サーバーを見つけ直し、`daemon.json` の `server` を書き換える（4rtofl/Gasho.Epic#4）。Gasho サーバーは、これが `true` でない gasho-daemon がつながっていれば、ポートを移す更新を止める（4rtofl/Gasho.Hub#29）
-- 認めた PR：#PR
+- 認めた PR：#52
 
 ## 単体試験で見つかったもの
 
