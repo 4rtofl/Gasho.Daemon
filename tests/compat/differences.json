@@ -1,0 +1,14 @@
+{
+  "approved": [
+    {
+      "title": "AskUserQuestion の hook のコマンド",
+      "scenes": "*",
+      "pairs": ["ts>rust", "rust>rust", "fixture>rust"],
+      "at": ["claude", "*", "args", "*"],
+      "text": {
+        "ts": "'<node>' '<daemon-lib>/question-hook.js' ",
+        "rust": "'<terminal-host>' 'question-hook' "
+      }
+    }
+  ]
+}

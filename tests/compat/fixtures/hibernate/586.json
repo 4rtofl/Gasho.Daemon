@@ -1,0 +1,46 @@
+{
+  "at": 1796456453637,
+  "vars": {},
+  "files": {
+    "<dir>/state/managed.json": {
+      "mode": "600",
+      "json": [
+        {
+          "sessionId": "11111111-2222-3333-4444-555555555555",
+          "pid": 2679705,
+          "cwd": "<dir>/work",
+          "name": "眠るセッション",
+          "launchedAt": 1796456444146,
+          "effort": "low",
+          "hibernated": {
+            "at": 1796452841049,
+            "model": "Haiku 5.5",
+            "effort": "low",
+            "permissionMode": "auto",
+            "resumeError": "Claude Code を起動できませんでした（時間内にセッションを確認できませんでした）。",
+            "inputs": [
+              {
+                "id": "r1",
+                "text": "預けた発言",
+                "whileBusy": true,
+                "keptAt": 1796456444146,
+                "typingAt": 1796456444350,
+                "recheck": true
+              },
+              {
+                "id": "r2",
+                "text": "次の発言",
+                "whileBusy": true
+              }
+            ]
+          },
+          "terminal": "gasho-session-8eca"
+        }
+      ]
+    },
+    "<dir>/home/.claude/projects/<dashed-dir>-work/11111111-2222-3333-4444-555555555555.jsonl": {
+      "mode": "664",
+      "text": "{\"sessionId\":\"11111111-2222-3333-4444-555555555555\",\"cwd\":\"<dir>/work\",\"type\":\"assistant\",\"uuid\":\"a1\",\"timestamp\":\"2026-12-05T02:40:41.049Z\",\"effort\":\"low\",\"message\":{\"id\":\"msg_a1\",\"role\":\"assistant\",\"model\":\"claude-haiku-5-5\",\"usage\":{},\"content\":[{\"type\":\"text\",\"text\":\"はい\"}]}}\n"
+    }
+  }
+}

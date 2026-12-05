@@ -261,6 +261,46 @@ mod tests {
         assert!(origin("nonsense").is_err());
     }
 
+    // hub-client.test.ts:17
+    #[test]
+    fn the_registration_is_saved_for_this_user_only_and_read_back_a_missing_or_incomplete_file_says_to_register_again()
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("gasho").join("daemon.json");
+        assert!(
+            load_credentials(&file)
+                .unwrap_err()
+                .starts_with(&format!("{} not found. Register this machine first", file.display()))
+        );
+        let c = |token: &str| Credentials {
+            server: "http://hub:7740".into(),
+            machine_id: "m1".into(),
+            token: token.into(),
+            name: "ubuntu".into(),
+        };
+        save_credentials(&file, &c("secret")).unwrap();
+        assert_eq!(fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
+        assert_eq!(
+            fs::metadata(file.parent().unwrap()).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+        assert_eq!(load_credentials(&file).unwrap(), c("secret"));
+        // Saved over a file that others could read, it is made private again.
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).unwrap();
+        save_credentials(&file, &c("secret2")).unwrap();
+        assert_eq!(fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
+        assert_eq!(load_credentials(&file).unwrap().token, "secret2");
+
+        fs::write(&file, r#"{"server":"http://hub:7740","machineId":"m1"}"#).unwrap();
+        assert!(
+            load_credentials(&file)
+                .unwrap_err()
+                .ends_with("is incomplete; register this machine again")
+        );
+        fs::write(&file, r#"{"server":"http://hub:7740","machineId":"m1","token":"t"}"#).unwrap();
+        assert_eq!(load_credentials(&file).unwrap().name, "");
+    }
+
     #[test]
     fn credentials_round_trip_in_the_ts_form() {
         let dir = tempfile::tempdir().unwrap();
