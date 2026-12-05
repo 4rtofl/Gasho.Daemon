@@ -239,6 +239,39 @@ mod tests {
         assert_eq!((c.staged.0, c.unstaged.0, c.untracked.0), (3, 3, 1));
     }
 
+    // git.test.ts:74
+    #[test]
+    fn parse_log_and_parse_status_read_gits_machine_readable_output() {
+        let a = "a".repeat(40);
+        let b = "b".repeat(40);
+        let commits = parse_log(
+            &format!("{a}\0{b}\0Ama\x001700000000\0マージする\n{b}\0\0Ama\x001600000000\0最初\n"),
+            &HashMap::new(),
+        );
+        let got: Vec<(String, Vec<String>, String, i64)> = commits
+            .into_iter()
+            .map(|c| (c.hash, c.parents, c.subject, c.at.0))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                (a.clone(), vec![b.clone()], "マージする".to_string(), 1_700_000_000_000),
+                (b, vec![], "最初".to_string(), 1_600_000_000_000),
+            ]
+        );
+        let status = [
+            "# branch.oid x",
+            "1 M. N... 100644 100644 100644 x y a.ts",
+            "1 .M N... 100644 100644 100644 x y b.ts",
+            "1 MM N... x",
+            "? new.txt",
+            "",
+        ]
+        .join("\n");
+        let c = parse_status(&status);
+        assert_eq!((c.staged.0, c.unstaged.0, c.untracked.0), (2, 2, 1));
+    }
+
     #[tokio::test]
     async fn graph_of_a_repository() {
         let dir = tempfile::tempdir().unwrap();

@@ -418,6 +418,40 @@ mod tests {
         assert!(c.hours(at("2026-11-15T00:00:00Z")).is_empty());
     }
 
+    // tokens.test.ts:68
+    #[tokio::test]
+    async fn counts_at_once_read_on_from_where_the_transcript_was_and_miss_none_of_what_is_written_after() {
+        let dir = tempfile::tempdir().unwrap();
+        let transcript = dir.path().join("s1.jsonl");
+        std::fs::write(
+            &transcript,
+            reply("m1", "2026-11-18T02:00:00Z", json!({"output_tokens": 1}), ""),
+        )
+        .unwrap();
+        // The daemon holds a counter as here (conversation.rs), so the counts asked at once take turns.
+        let c = std::sync::Arc::new(tokio::sync::Mutex::new(TokenCounter::new(transcript.clone(), None)));
+        futures_util::future::join_all((0..10).map(|_| {
+            let c = c.clone();
+            async move { c.lock().await.update().await }
+        }))
+        .await;
+        // A reply written after is longer than they could have moved the offset on (else the file seems rewritten and
+        // is read again from the start).
+        append(
+            &transcript,
+            (reply(
+                "m2",
+                "2026-11-18T02:01:00Z",
+                json!({"output_tokens": 10}),
+                &"、".repeat(1000),
+            ) + &reply("m3", "2026-11-18T02:02:00Z", json!({"output_tokens": 100}), ""))
+                .as_bytes(),
+        );
+        let mut c = c.lock().await;
+        c.update().await;
+        assert_eq!(c.totals().output, 111);
+    }
+
     #[tokio::test]
     async fn a_fork_leaves_out_what_it_copied() {
         let dir = tempfile::tempdir().unwrap();

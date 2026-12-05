@@ -446,6 +446,66 @@ mod tests {
         });
     }
 
+    // hooks.test.ts:105
+    #[tokio::test]
+    async fn hook_server_answers_a_pre_tool_use_only_when_on_pre_tool_use_says_claude_code_goes_on_with_the_tool_call_then()
+     {
+        let answers = Arc::new(Mutex::new(Vec::<oneshot::Sender<Option<Value>>>::new()));
+        let on: OnReceived = {
+            let answers = answers.clone();
+            Arc::new(move |r| {
+                let Received::Hook(p) = r else { return None };
+                if p["hook_event_name"] != "PreToolUse" {
+                    return None;
+                }
+                let (tx, rx) = oneshot::channel();
+                answers.lock().unwrap().push(tx);
+                Some(Hold {
+                    reply: rx,
+                    dropped: None,
+                })
+            })
+        };
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        serve(listener, None, on);
+        let mut c = post(
+            port,
+            &json!({ "hook_event_name": "PreToolUse", "session_id": "s1", "tool_use_id": "t1" }),
+        )
+        .await;
+        while answers.lock().unwrap().is_empty() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let mut buf = [0u8; 1];
+        let early = tokio::time::timeout(Duration::from_millis(50), c.read(&mut buf)).await;
+        assert!(early.is_err(), "answered before it was told to");
+        answers.lock().unwrap().remove(0).send(None).unwrap();
+        let mut out = String::new();
+        c.read_to_string(&mut out).await.unwrap();
+        assert!(out.starts_with("HTTP/1.1 200 OK\r\n"), "{out}");
+        assert_eq!(out.split("\r\n\r\n").nth(1), Some(""));
+    }
+
+    // hooks.test.ts:152
+    #[test]
+    fn installed_hook_events_lists_the_events_sent_to_gasho_so_an_install_without_permission_request_can_be_told_apart()
+    {
+        let ours = json!({ "type": "http", "url": "http://127.0.0.1:7741/hooks" });
+        let text = json!({
+            "hooks": {
+                "Stop": [{ "hooks": [ours] }],
+                "PreToolUse": [{ "hooks": [{ "type": "command", "command": "x" }] }],
+                "Notification": [{ "hooks": [ours] }],
+            }
+        })
+        .to_string();
+        assert_eq!(installed_hook_events(&text, 7741), ["Stop", "Notification"]);
+        let all = json!({ "hooks": hooks_config(7741, None) }).to_string();
+        assert!(installed_hook_events(&all, 7741).contains(&"PermissionRequest".to_string()));
+        assert!(installed_hook_events("not json", 7741).is_empty());
+    }
+
     fn ev(p: Value) -> Value {
         serde_json::to_value(summarize_hook(&p, 5).unwrap()).unwrap()
     }

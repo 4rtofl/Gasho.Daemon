@@ -220,17 +220,24 @@ fn claude_in_chrome_the_native_messaging_host_is_looked_for_in_each_browsers_fol
     assert!(ok.detail.starts_with("Chrome の native messaging host があります"));
 }
 
+// setup.test.ts:349
 #[test]
-fn the_browsers_folders_of_native_messaging_hosts_are_this_platforms() {
-    let dirs = native_host_dirs(Path::new("/h"));
-    if cfg!(target_os = "macos") {
-        assert_eq!(
-            dirs[0].1,
-            Path::new("/h/Library/Application Support/Google/Chrome/NativeMessagingHosts")
-        );
-    } else {
-        assert_eq!(dirs[0].1, Path::new("/h/.config/google-chrome/NativeMessagingHosts"));
-    }
+fn the_browsers_folders_of_native_messaging_hosts_are_those_of_macos_and_linux() {
+    let home = Path::new("/h");
+    assert_eq!(
+        native_host_dirs_on(home, "macos")[0],
+        (
+            "Chrome",
+            PathBuf::from("/h/Library/Application Support/Google/Chrome/NativeMessagingHosts")
+        )
+    );
+    assert_eq!(
+        native_host_dirs_on(home, "linux")[0],
+        ("Chrome", PathBuf::from("/h/.config/google-chrome/NativeMessagingHosts"))
+    );
+    assert_eq!(native_host_dirs_on(home, "windows"), []);
+    // This machine's are those of its system.
+    assert_eq!(native_host_dirs(home), native_host_dirs_on(home, std::env::consts::OS));
 }
 
 #[test]
@@ -275,6 +282,24 @@ fn homebrews_folder_for_a_version_of_node_is_recognized_and_the_service_names_a_
     for node in ["/home/u/.local/opt/node-v24.22.2-linux-x64/bin/node", "/usr/bin/node"] {
         assert_eq!(stable_node(node, &never), node);
     }
+}
+
+// node-path.test.ts:42
+#[test]
+fn a_keg_only_node_24_not_linked_in_bin_gets_its_link_in_opt() {
+    // A Homebrew prefix: Cellar/node@24/<version>/bin/node, and opt/node@24 linked to it; no bin/node.
+    let tmp = tempfile::Builder::new().prefix("gasho-brew-").tempdir().unwrap();
+    let prefix = std::fs::canonicalize(tmp.path()).unwrap();
+    let keg = prefix.join("Cellar/node@24/24.22.2");
+    std::fs::create_dir_all(keg.join("bin")).unwrap();
+    std::fs::write(keg.join("bin/node"), "").unwrap();
+    std::fs::create_dir(prefix.join("opt")).unwrap();
+    std::os::unix::fs::symlink("../Cellar/node@24/24.22.2", prefix.join("opt/node@24")).unwrap();
+    let node = realpath(&keg.join("bin/node").to_string_lossy()).unwrap();
+    assert_eq!(
+        stable_node(&node, &realpath),
+        prefix.join("opt/node@24/bin/node").to_string_lossy()
+    );
 }
 
 #[test]

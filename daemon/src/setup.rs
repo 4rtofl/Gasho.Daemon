@@ -302,6 +302,11 @@ pub const CHROME_HOST: &str = "com.anthropic.claude_code_browser_extension.json"
 
 /// The folders of NativeMessagingHosts of the browsers Claude in Chrome works with, on this platform, by name.
 pub fn native_host_dirs(home: &Path) -> Vec<(&'static str, PathBuf)> {
+    native_host_dirs_on(home, std::env::consts::OS)
+}
+
+/// native_host_dirs on the system `os` names (std::env::consts::OS).
+fn native_host_dirs_on(home: &Path, os: &str) -> Vec<(&'static str, PathBuf)> {
     let mac = |parts: &[&str]| {
         parts
             .iter()
@@ -314,7 +319,7 @@ pub fn native_host_dirs(home: &Path) -> Vec<(&'static str, PathBuf)> {
             .fold(home.join(".config"), |p, s| p.join(s))
             .join("NativeMessagingHosts")
     };
-    if cfg!(target_os = "macos") {
+    if os == "macos" {
         return vec![
             ("Chrome", mac(&["Google", "Chrome"])),
             ("Chromium", mac(&["Chromium"])),
@@ -322,7 +327,7 @@ pub fn native_host_dirs(home: &Path) -> Vec<(&'static str, PathBuf)> {
             ("Brave", mac(&["BraveSoftware", "Brave-Browser"])),
         ];
     }
-    if cfg!(target_os = "linux") {
+    if os == "linux" {
         return vec![
             ("Chrome", linux(&["google-chrome"])),
             ("Chromium", linux(&["chromium"])),
