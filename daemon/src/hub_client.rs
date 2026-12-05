@@ -257,8 +257,8 @@ mod tests {
     }
 
     /// A fake Gasho server: each connection's first message (hello) is recorded, then it is answered by `answer`, one
-    /// per connection in turn (the last one again): welcome and keep it open, welcome and close it, or close it with
-    /// a code.
+    /// per connection in turn (the last one again): welcome and keep it open, welcome and close it once the test
+    /// says so (the `Notify` returned), or close it with a code.
     #[derive(Clone, Copy)]
     enum Answer {
         Welcome,
@@ -266,17 +266,20 @@ mod tests {
         Close(u16),
     }
 
-    async fn fake_hub(answers: Vec<Answer>) -> (String, Log) {
+    async fn fake_hub(answers: Vec<Answer>) -> (String, Log, Arc<tokio::sync::Notify>) {
         let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", l.local_addr().unwrap());
         let hellos: Log = Arc::default();
         let seen = hellos.clone();
+        let close_now = Arc::new(tokio::sync::Notify::new());
+        let closing = close_now.clone();
         tokio::spawn(async move {
             let mut n = 0;
             while let Ok((s, _)) = l.accept().await {
                 let answer = answers[n.min(answers.len() - 1)];
                 n += 1;
                 let seen = seen.clone();
+                let closing = closing.clone();
                 tokio::spawn(async move {
                     let Ok(mut ws) = tokio_tungstenite::accept_async(s).await else {
                         return;
@@ -297,6 +300,7 @@ mod tests {
                         Answer::Welcome | Answer::WelcomeThenClose => {
                             let _ = ws.send(Message::text(r#"{"type":"welcome"}"#)).await;
                             if matches!(answer, Answer::WelcomeThenClose) {
+                                closing.notified().await;
                                 let _ = ws.send(close(1001)).await;
                             }
                         }
@@ -305,7 +309,7 @@ mod tests {
                 });
             }
         });
-        (base, hellos)
+        (base, hellos, close_now)
     }
 
     fn hello() -> DaemonToHub {
@@ -355,7 +359,7 @@ mod tests {
 
     #[tokio::test]
     async fn where_gasho_web_answers_it_finds_the_gasho_server_at_well_known_keeps_its_url_and_stays_with_it() {
-        let (hub_url, hellos) = fake_hub(vec![Answer::WelcomeThenClose, Answer::Welcome]).await;
+        let (hub_url, hellos, close_now) = fake_hub(vec![Answer::WelcomeThenClose, Answer::Welcome]).await;
         let (web, paths) = fake_web(Some(format!(r#"{{"hub":"{hub_url}"}}"#))).await;
         let (hub, mut rx, moved) = start(&web);
 
@@ -366,6 +370,7 @@ mod tests {
         let h: serde_json::Value = serde_json::from_str(&hellos.lock().unwrap()[0]).unwrap();
         assert_eq!(h["token"], "secret");
         assert_eq!(h["machineId"], "m1");
+        close_now.notify_one();
 
         // Disconnected, it connects to the Gasho server's new URL, without asking gasho-web again.
         assert!(matches!(next_event(&mut rx).await, HubEvent::Ready));
@@ -388,7 +393,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_gasho_server_that_was_named_and_refuses_the_machine_is_not_kept_nor_does_it_stop_the_connecting() {
-        let (hub_url, hellos) = fake_hub(vec![Answer::Close(CLOSE_INVALID_CREDENTIALS)]).await;
+        let (hub_url, hellos, _) = fake_hub(vec![Answer::Close(CLOSE_INVALID_CREDENTIALS)]).await;
         let (web, paths) = fake_web(Some(format!(r#"{{"hub":"{hub_url}"}}"#))).await;
         let (_hub, mut rx, moved) = start(&web);
         let asked = |p: &str| paths.lock().unwrap().iter().filter(|x| *x == p).count();
