@@ -696,6 +696,72 @@ mod tests {
         assert_eq!(ran(&runs), 2);
     }
 
+    /// The ask of a `github` line of a daemon part, as plugin_host reads it.
+    fn ask_of_line(limits: serde_json::Value) -> GitHubAsk {
+        let mut line =
+            serde_json::json!({"t": "github", "id": 1, "write": false, "args": ["pr", "list", "--repo", "o/n"]});
+        line.as_object_mut()
+            .unwrap()
+            .extend(limits.as_object().unwrap().clone());
+        match crate::plugin_host::from_host(line.to_string().as_bytes()) {
+            Some(gasho_protocol::FromHost::Github {
+                args,
+                repo,
+                max_age_seconds,
+                timeout_ms,
+                max_buffer,
+                ..
+            }) => GitHubAsk {
+                args,
+                repo,
+                max_age_seconds: max_age_seconds.map(|v| v.0),
+                timeout_ms: timeout_ms.map(|v| v.0),
+                max_buffer: max_buffer.map(|v| v.0),
+            },
+            m => panic!("{line} is read as {m:?}"),
+        }
+    }
+
+    // As github.ts's clamp: a limit that is no number is as not given, and a number past the range of i64 is as the
+    // nearest end of it (so at the limit's bound). Before, such a line was dropped and the call waited until aborted.
+    #[tokio::test]
+    async fn the_limits_a_plugin_gives_that_are_no_number_or_too_large_are_the_default_or_the_bound() {
+        let (p, runs, clock) = controlled();
+        let mb8 = 8 * 1024 * 1024;
+        start(
+            &p,
+            ask_of_line(serde_json::json!({"timeoutMs": "1000", "maxBuffer": true})),
+        );
+        start(
+            &p,
+            ask_of_line(serde_json::json!({"timeoutMs": 1e20, "maxBuffer": -1e20})),
+        );
+        start(
+            &p,
+            ask_of_line(serde_json::json!({"timeoutMs": -1e20, "maxBuffer": 18446744073709551615u64})),
+        );
+        start(
+            &p,
+            ask_of_line(serde_json::json!({"timeoutMs": [1000], "maxBuffer": {"n": 1}})),
+        );
+        assert_eq!(
+            runs.lock().unwrap().iter().map(|r| r.limits).collect::<Vec<_>>(),
+            [
+                limits(30_000, mb8),
+                limits(120_000, 1024),
+                limits(1000, 32 * 1024 * 1024),
+            ]
+        );
+        answer(&runs, 0);
+        tick().await;
+        // 100 s on: 1e20 seconds is at most 600 (kept), "1000" is the default 30 (gh runs again).
+        clock.fetch_add(100_000, Ordering::SeqCst);
+        start(&p, ask_of_line(serde_json::json!({"maxAgeSeconds": 1e20})));
+        assert_eq!(ran(&runs), 3);
+        start(&p, ask_of_line(serde_json::json!({"maxAgeSeconds": "1000"})));
+        assert_eq!(ran(&runs), 4);
+    }
+
     // github.test.ts:94
     #[tokio::test]
     async fn a_write_drops_what_is_kept_of_its_repository_and_a_read_that_ran_across_it_is_not_kept() {
