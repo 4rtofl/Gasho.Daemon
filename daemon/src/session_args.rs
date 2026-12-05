@@ -353,6 +353,8 @@ mod tests {
             ["--plugin-dir", "/pkg/claude-plugin", "--append-system-prompt"]
         );
         assert!(args[3].contains("gasho:launch-gasho-session"));
+        // agent-worktrees.test.ts:16
+        assert!(args[3].contains("gasho-daemon session launch"));
         assert_eq!(agent_worktree_args(None)[0], "--append-system-prompt");
     }
 }

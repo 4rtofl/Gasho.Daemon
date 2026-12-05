@@ -764,4 +764,34 @@ mod tests {
         .collect();
         assert_eq!(got, want);
     }
+
+    // agent-worktrees.test.ts:80
+    #[tokio::test]
+    async fn the_plugin_has_the_skills_and_the_menu_of_a_session_started_with_it_lists_them_under_its_name() {
+        let plugin = Path::new(env!("CARGO_MANIFEST_DIR")).join("../claude-plugin");
+        let manifest = read_json(&plugin.join(".claude-plugin/plugin.json")).await.unwrap();
+        assert_eq!(manifest["name"], "gasho");
+        let empty = tempfile::tempdir().unwrap();
+        let places = |plugin_dirs: Vec<PathBuf>| SkillPlaces {
+            claude_dir: empty.path().join("claude"),
+            claude_json: empty.path().join("claude.json"),
+            cwd: empty.path().to_path_buf(),
+            worktree: None,
+            plugin_dirs,
+        };
+        let names: Vec<String> = list_skills(&places(vec![plugin]))
+            .await
+            .into_iter()
+            .map(|s| s.name)
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "gasho:launch-gasho-session",
+                "gasho:remove-gasho-worktree",
+                "gasho:verify-in-chrome"
+            ]
+        );
+        assert!(list_skills(&places(Vec::new())).await.is_empty());
+    }
 }

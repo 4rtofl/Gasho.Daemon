@@ -1961,3 +1961,36 @@ fn a_plugin_is_told_a_session_gasho_started_is_managed_with_the_name_it_was_give
         assert!(d.plugin_session("unknown").await.is_none());
     });
 }
+
+// managed.test.ts:149 (the saving; managed/tests.rs has the reading)
+#[test]
+fn saves_close_together_are_written_one_at_a_time_and_the_last_state_is_kept() {
+    rt().block_on(async {
+        let f = fixture();
+        let file = f.dir.join("state").join("managed.json");
+        let launched = Launched::new(Arc::new(FakeStart::new(&f)), file.clone(), HOST.into(), None);
+        let (hub, _sent) = crate::hub_client::connected();
+        let d = Daemon::new(f.config(), launched, hub);
+        // A rename and a refresh that save at the same time.
+        d.managed().add(ManagedSession::new("s1", "z1", 1, "/x", "x"));
+        let first = {
+            let d = d.clone();
+            tokio::spawn(async move { d.try_save_managed().await })
+        };
+        d.managed().set_name("s1", "renamed");
+        d.managed().add(ManagedSession::new("s2", "z2", 2, "/y", "y"));
+        let (a, b) = tokio::join!(first, d.try_save_managed());
+        a.unwrap().unwrap();
+        b.unwrap();
+        let saved: Vec<Value> = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        assert_eq!(
+            saved.iter().map(|m| m["name"].as_str().unwrap()).collect::<Vec<_>>(),
+            ["renamed", "y"]
+        );
+        let left: Vec<String> = std::fs::read_dir(file.parent().unwrap())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(left, ["managed.json"]);
+    });
+}

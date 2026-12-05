@@ -39,3 +39,49 @@ fn reply(input: &[u8]) -> Option<Value> {
         }
     }))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pre(tool_name: &str, tool_input: Value) -> Vec<u8> {
+        json!({ "hook_event_name": "PreToolUse", "session_id": "s", "tool_name": tool_name, "tool_input": tool_input })
+            .to_string()
+            .into_bytes()
+    }
+
+    // agent-worktrees.test.ts:16
+    #[test]
+    fn a_subagent_in_a_worktree_and_enter_worktree_are_stopped_with_the_way_to_do_it_instead() {
+        for payload in [
+            pre("Agent", json!({ "prompt": "do it", "isolation": "worktree" })),
+            pre("Task", json!({ "isolation": "worktree" })),
+            pre("EnterWorktree", json!({})),
+        ] {
+            let r = reply(&payload).unwrap();
+            let out = &r["hookSpecificOutput"];
+            assert_eq!(out["hookEventName"], "PreToolUse");
+            assert_eq!(out["permissionDecision"], "deny");
+            let reason = out["permissionDecisionReason"].as_str().unwrap();
+            assert!(reason.contains("gasho-daemon session launch"), "{reason}");
+            assert!(reason.contains("gasho:launch-gasho-session"), "{reason}");
+        }
+    }
+
+    // agent-worktrees.test.ts:27
+    #[test]
+    fn subagents_without_a_worktree_other_tools_and_what_cannot_be_read_are_let_through() {
+        for payload in [
+            pre("Agent", json!({ "prompt": "look", "subagent_type": "Explore" })),
+            pre("Agent", json!({ "isolation": "remote" })),
+            pre("Bash", json!({ "command": "git worktree add ../x" })),
+            pre("ExitWorktree", json!({})),
+            b"{}".to_vec(),
+            b"null".to_vec(),
+            b"\"text\"".to_vec(),
+            b"text".to_vec(),
+        ] {
+            assert_eq!(reply(&payload), None, "{}", String::from_utf8_lossy(&payload));
+        }
+    }
+}

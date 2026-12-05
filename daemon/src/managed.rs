@@ -256,32 +256,26 @@ fn take_inputs(h: &mut Option<Hibernated>) -> Vec<QueuedInput> {
 /// Reads managed.json. None when there is none yet (the first start), or when it cannot be read (logged; the sessions
 /// it named are then taken as ones started outside Gasho).
 pub fn read_saved(file: &Path) -> Option<Vec<ManagedSession>> {
+    saved_of(file).unwrap_or_else(|e| {
+        log!(
+            "cannot read {}; starting without the sessions it kept {e}",
+            file.display()
+        );
+        None
+    })
+}
+
+/// managed.json as read: none when there is none yet, or why it cannot be read.
+fn saved_of(file: &Path) -> Result<Option<Vec<ManagedSession>>, String> {
     let text = match std::fs::read_to_string(file) {
         Ok(t) => t,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
-        Err(e) => {
-            log!(
-                "cannot read {}; starting without the sessions it kept {e}",
-                file.display()
-            );
-            return None;
-        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e.to_string()),
     };
-    let list = serde_json::from_str::<Value>(&text)
-        .map_err(|e| e.to_string())
-        .and_then(|v| match v {
-            Value::Array(a) => a.into_iter().map(session_of).collect(),
-            _ => Err("not a list".to_string()),
-        });
-    match list {
-        Ok(l) => Some(l),
-        Err(e) => {
-            log!(
-                "cannot read {}; starting without the sessions it kept {e}",
-                file.display()
-            );
-            None
-        }
+    let v = serde_json::from_str::<Value>(&text).map_err(|e| e.to_string())?;
+    match v {
+        Value::Array(a) => a.into_iter().map(session_of).collect::<Result<_, _>>().map(Some),
+        _ => Err("not a list".to_string()),
     }
 }
 

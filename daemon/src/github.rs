@@ -550,6 +550,205 @@ mod tests {
         assert_eq!(runs.load(Ordering::SeqCst), 6);
     }
 
+    /// What the gh of `controlled` was asked to run; it answers when the test says.
+    struct Run {
+        args: Vec<String>,
+        limits: Limits,
+        answer: Option<tokio::sync::oneshot::Sender<()>>,
+    }
+
+    type Runs = Arc<Mutex<Vec<Run>>>;
+
+    /// A proxy whose gh answers "<args> #<run>" when the test calls `answer` (github.test.ts's `proxy`).
+    fn controlled() -> (GitHubProxy, Runs, Arc<AtomicI64>) {
+        let runs: Runs = Arc::new(Mutex::new(Vec::new()));
+        let clock = Arc::new(AtomicI64::new(0));
+        let r = runs.clone();
+        let run: Runner = Arc::new(move |args: Vec<String>, limits| {
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            let mut runs = r.lock().unwrap();
+            let stdout = format!("{} #{}", args.join(" "), runs.len() + 1);
+            runs.push(Run {
+                args,
+                limits,
+                answer: Some(tx),
+            });
+            async move {
+                let _ = rx.await;
+                Ok(ExecOutput {
+                    stdout,
+                    stderr: String::new(),
+                })
+            }
+            .boxed()
+        });
+        let c = clock.clone();
+        (
+            GitHubProxy::with(run, Arc::new(move || c.load(Ordering::SeqCst))),
+            runs,
+            clock,
+        )
+    }
+
+    fn answer(runs: &Runs, i: usize) {
+        let tx = runs.lock().unwrap()[i].answer.take().unwrap();
+        tx.send(()).unwrap();
+    }
+
+    fn ran(runs: &Runs) -> usize {
+        runs.lock().unwrap().len()
+    }
+
+    /// Asks for a read without waiting for its answer (`void p.read(…)`): gh runs on all the same.
+    fn start(p: &GitHubProxy, ask: GitHubAsk) {
+        drop(p.read(ask));
+    }
+
+    /// Lets the tasks that kept gh's answers run.
+    async fn tick() {
+        for _ in 0..20 {
+            tokio::task::yield_now().await;
+        }
+    }
+
+    fn limits(timeout_ms: u64, max_buffer: usize) -> Limits {
+        Limits {
+            timeout: Duration::from_millis(timeout_ms),
+            max_buffer,
+        }
+    }
+
+    // github.test.ts:54
+    #[tokio::test]
+    async fn a_read_with_other_limits_does_not_wait_for_gh_run_with_anothers() {
+        let (p, runs, _) = controlled();
+        let list = ["pr", "list", "--repo", "o/n"];
+        let with = |timeout_ms: Option<i64>, max_buffer: Option<i64>| GitHubAsk {
+            timeout_ms,
+            max_buffer,
+            ..ask(&list)
+        };
+        start(&p, with(Some(1000), None));
+        start(&p, with(Some(120_000), None));
+        start(&p, with(None, Some(1024)));
+        // The same limits, given or not, still run gh once.
+        start(&p, with(None, None));
+        start(&p, with(Some(30_000), None));
+        let mb8 = 8 * 1024 * 1024;
+        assert_eq!(
+            runs.lock().unwrap().iter().map(|r| r.limits).collect::<Vec<_>>(),
+            [
+                limits(1000, mb8),
+                limits(120_000, mb8),
+                limits(30_000, 1024),
+                limits(30_000, mb8),
+            ]
+        );
+    }
+
+    // github.test.ts:74
+    #[tokio::test]
+    async fn the_limits_a_plugin_gives_with_a_fraction_are_rounded_to_whole_numbers() {
+        let (p, runs, clock) = controlled();
+        let list = ["pr", "list", "--repo", "o/n"];
+        // As plugin_host reads them from the daemon part: the protocol's Int rounds a number with a fraction.
+        let int = |v: &str| Some(serde_json::from_str::<gasho_protocol::Int>(v).unwrap().0);
+        start(
+            &p,
+            GitHubAsk {
+                timeout_ms: int("1500.4"),
+                max_buffer: int("2048.5"),
+                ..ask(&list)
+            },
+        );
+        assert_eq!(runs.lock().unwrap()[0].limits, limits(1500, 2049));
+        // The same limits as whole numbers wait for the same gh.
+        start(
+            &p,
+            GitHubAsk {
+                timeout_ms: Some(1500),
+                max_buffer: Some(2049),
+                ..ask(&list)
+            },
+        );
+        assert_eq!(ran(&runs), 1);
+        answer(&runs, 0);
+        tick().await;
+        // 0.4 seconds is 0 (gh runs again), 9.6 is 10.
+        start(
+            &p,
+            GitHubAsk {
+                max_age_seconds: int("0.4"),
+                ..ask(&list)
+            },
+        );
+        assert_eq!(ran(&runs), 2);
+        answer(&runs, 1);
+        tick().await;
+        clock.fetch_add(9_800, Ordering::SeqCst);
+        start(
+            &p,
+            GitHubAsk {
+                max_age_seconds: int("9.6"),
+                ..ask(&list)
+            },
+        );
+        assert_eq!(ran(&runs), 2);
+    }
+
+    // github.test.ts:94
+    #[tokio::test]
+    async fn a_write_drops_what_is_kept_of_its_repository_and_a_read_that_ran_across_it_is_not_kept() {
+        let (p, runs, _) = controlled();
+        let pulls = ["pr", "list", "--repo", "o/n"];
+        let issue = ["api", "repos/o/n/issues/1"];
+        let other = ["pr", "list", "-R", "o/other"];
+        let search = ["search", "prs", "--author", "@me"];
+        for args in [&pulls[..], &issue, &other, &search] {
+            start(&p, ask(args));
+        }
+        for i in 0..4 {
+            answer(&runs, i);
+        }
+        tick().await;
+        assert_eq!(ran(&runs), 4);
+
+        // Asked before the write ends: what gh says may be from before it.
+        start(
+            &p,
+            GitHubAsk {
+                max_age_seconds: Some(0),
+                ..ask(&pulls)
+            },
+        );
+        let write = GitHubAsk {
+            repo: Some("o/n".into()),
+            ..ask(&["issue", "edit", "1", "--repo", "o/n", "--add-assignee", "@me"])
+        };
+        let (written, ()) = tokio::join!(p.write(write), async {
+            tick().await;
+            answer(&runs, 5);
+        });
+        written.unwrap();
+        answer(&runs, 4);
+        tick().await;
+
+        let before = ran(&runs);
+        for args in [&pulls[..], &issue, &other, &search] {
+            start(&p, ask(args));
+        }
+        // o/n and the search (its repository is not known) run gh again; o/other is answered from what was kept.
+        assert_eq!(
+            runs.lock().unwrap()[before..]
+                .iter()
+                .map(|r| r.args.clone())
+                .collect::<Vec<_>>(),
+            [s(&pulls), s(&issue), s(&search)]
+        );
+        let e = p.write(ask(&["issue", "comment", "1"])).await.unwrap_err();
+        assert!(e.message.contains("repo"), "{}", e.message);
+    }
+
     #[tokio::test]
     async fn exec_fails_as_exec_ts() {
         let ok = exec(
