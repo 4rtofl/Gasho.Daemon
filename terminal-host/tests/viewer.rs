@@ -46,7 +46,9 @@ struct Host {
 
 impl Host {
     fn start(name: &str, script: &str) -> Host {
-        let dir = std::env::temp_dir().join(format!("gasho-viewer-{}-{name}", std::process::id()));
+        // In /tmp, not TMPDIR: a Unix socket's path is at most 103 bytes on macOS, and a runner's TMPDIR
+        // (/var/folders/…/T/, 49 bytes) leaves too little for the rest once the PID has five digits.
+        let dir = PathBuf::from("/tmp").join(format!("gasho-viewer-{}-{name}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let socket = dir.join(format!("{name}.sock"));
         let config = dir.join(format!("{name}.json"));
