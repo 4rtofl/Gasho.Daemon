@@ -211,8 +211,8 @@ pub fn install_command() -> String {
 pub const SERVICE_SCRIPT: &str = r#"n=$1 c=$2; shift 2; [ -x "$c/gasho-daemon" ] && exec "$c/gasho-daemon" "$@"; exec "$n" "$c/node_modules/@4rtofl/gasho-daemon/lib/cli.js" "$@""#;
 
 /// The script the TypeScript gasho-daemon's `service install` writes (0.41.0, 4rtofl/Gasho#386), on current's package:
-/// /bin/sh -c TS_SERVICE_SCRIPT gasho-daemon <node> <package> native/<machine>/gasho-daemon run. It cannot start a
-/// release of the Rust one, which is flat.
+/// /bin/sh -c TS_SERVICE_SCRIPT gasho-daemon <node> <package> native/<machine>/gasho-daemon run. A release of the Rust
+/// one, which is flat, it starts only through the link installer::ts_program_link() (not there in 1.0.9 and older).
 pub const TS_SERVICE_SCRIPT: &str =
     r#"n=$1 d=$2 b=$2/$3; shift 3; [ -x "$b" ] && exec "$b" "$@"; exec "$n" "$d/lib/cli.js" "$@""#;
 
