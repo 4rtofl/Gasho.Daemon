@@ -1,0 +1,277 @@
+{
+  "ts": "0.41.0",
+  "rust": "1.0.9",
+  "now": 1796400000000,
+  "release": {
+    "node_modules/@4rtofl/gasho-daemon/bin/gasho-daemon": "../../../../gasho-daemon",
+    "node_modules/@4rtofl/gasho-daemon/native/<machine>/gasho-daemon": "../../../../../gasho-daemon"
+  },
+  "runs": [
+    {
+      "what": "from the TypeScript 0.41.0 to the Rust 1.0.9",
+      "start": "0.41.0",
+      "steps": [
+        {
+          "by": "ts",
+          "what": "0.41.0 begins the trial of 1.0.9 and switches current (beginTrial, recordUpdate)",
+          "after": {
+            "current": "versions/1.0.9",
+            "files": {
+              "update.json": "{\n  \"from\": \"0.41.0\",\n  \"to\": \"1.0.9\",\n  \"at\": 1796400000000\n}\n",
+              "trial.json": "{\n  \"from\": \"0.41.0\",\n  \"to\": \"1.0.9\",\n  \"at\": 1796400000000,\n  \"starts\": 0\n}\n",
+              "rollback.json": null,
+              "last-error.json": null
+            }
+          }
+        },
+        {
+          "by": "rust",
+          "what": "1.0.9 starts on trial: its start is counted (startOnTrial)",
+          "after": {
+            "current": "versions/1.0.9",
+            "files": {
+              "update.json": "{\n  \"from\": \"0.41.0\",\n  \"to\": \"1.0.9\",\n  \"at\": 1796400000000\n}\n",
+              "trial.json": "{\n  \"from\": \"0.41.0\",\n  \"to\": \"1.0.9\",\n  \"at\": 1796400000000,\n  \"starts\": 1\n}\n",
+              "rollback.json": null,
+              "last-error.json": null
+            }
+          }
+        },
+        {
+          "by": "rust",
+          "what": "1.0.9 on trial tells the version it came from, and that it is on trial",
+          "result": {
+            "previous": "0.41.0",
+            "progress": {
+              "version": "1.0.9",
+              "step": "trial",
+              "at": 1796400000000
+            },
+            "installed": [
+              "0.41.0"
+            ]
+          },
+          "after": {
+            "current": "versions/1.0.9",
+            "files": {
+              "update.json": "{\n  \"from\": \"0.41.0\",\n  \"to\": \"1.0.9\",\n  \"at\": 1796400000000\n}\n",
+              "trial.json": "{\n  \"from\": \"0.41.0\",\n  \"to\": \"1.0.9\",\n  \"at\": 1796400000000,\n  \"starts\": 1\n}\n",
+              "rollback.json": null,
+              "last-error.json": null
+            }
+          }
+        },
+        {
+          "by": "rust",
+          "what": "1.0.9 is stopped (SIGTERM): its next start tries it again (stoppedOnTrial)",
+          "after": {
+            "current": "versions/1.0.9",
+            "files": {
+              "update.json": "{\n  \"from\": \"0.41.0\",\n  \"to\": \"1.0.9\",\n  \"at\": 1796400000000\n}\n",
+              "trial.json": "{\n  \"from\": \"0.41.0\",\n  \"to\": \"1.0.9\",\n  \"at\": 1796400000000,\n  \"starts\": 0\n}\n",
+              "rollback.json": null,
+              "last-error.json": null
+            }
+          }
+        },
+        {
+          "by": "rust",
+          "what": "1.0.9 starts on trial again (startOnTrial)",
+          "after": {
+            "current": "versions/1.0.9",
+            "files": {
+              "update.json": "{\n  \"from\": \"0.41.0\",\n  \"to\": \"1.0.9\",\n  \"at\": 1796400000000\n}\n",
+              "trial.json": "{\n  \"from\": \"0.41.0\",\n  \"to\": \"1.0.9\",\n  \"at\": 1796400000000,\n  \"starts\": 1\n}\n",
+              "rollback.json": null,
+              "last-error.json": null
+            }
+          }
+        },
+        {
+          "by": "rust",
+          "what": "1.0.9 on trial ends with an error, which it records (recordFailure)",
+          "after": {
+            "current": "versions/1.0.9",
+            "files": {
+              "update.json": "{\n  \"from\": \"0.41.0\",\n  \"to\": \"1.0.9\",\n  \"at\": 1796400000000\n}\n",
+              "trial.json": "{\n  \"from\": \"0.41.0\",\n  \"to\": \"1.0.9\",\n  \"at\": 1796400000000,\n  \"starts\": 1\n}\n",
+              "rollback.json": null,
+              "last-error.json": "{\n  \"message\": \"Cannot read properties of undefined\",\n  \"at\": 1796400000003\n}\n"
+            }
+          }
+        },
+        {
+          "by": "rust",
+          "what": "1.0.9 starts again, and goes back to 0.41.0 (startOnTrial)",
+          "result": "0.41.0",
+          "after": {
+            "current": "versions/0.41.0",
+            "files": {
+              "update.json": "{\n  \"from\": \"0.41.0\",\n  \"to\": \"1.0.9\",\n  \"at\": 1796400000000\n}\n",
+              "trial.json": null,
+              "rollback.json": "{\n  \"from\": \"1.0.9\",\n  \"to\": \"0.41.0\",\n  \"error\": \"Cannot read properties of undefined\",\n  \"at\": 1796400000004\n}\n",
+              "last-error.json": null
+            }
+          }
+        },
+        {
+          "by": "ts",
+          "what": "the version current links to tells what became of the update",
+          "result": {
+            "rolledBack": {
+              "from": "1.0.9",
+              "to": "0.41.0",
+              "at": 1796400000004,
+              "error": "Cannot read properties of undefined"
+            },
+            "installed": [
+              "1.0.9"
+            ]
+          },
+          "after": {
+            "current": "versions/0.41.0",
+            "files": {
+              "update.json": "{\n  \"from\": \"0.41.0\",\n  \"to\": \"1.0.9\",\n  \"at\": 1796400000000\n}\n",
+              "trial.json": null,
+              "rollback.json": "{\n  \"from\": \"1.0.9\",\n  \"to\": \"0.41.0\",\n  \"error\": \"Cannot read properties of undefined\",\n  \"at\": 1796400000004\n}\n",
+              "last-error.json": null
+            }
+          }
+        }
+      ]
+    },
+    {
+      "what": "from the Rust 1.0.9 back to the TypeScript 0.41.0 (Gasho's 前の版に戻す)",
+      "start": "1.0.9",
+      "steps": [
+        {
+          "by": "rust",
+          "what": "1.0.9 begins the trial of 0.41.0 and switches current (beginTrial, recordUpdate)",
+          "after": {
+            "current": "versions/0.41.0",
+            "files": {
+              "update.json": "{\n  \"from\": \"1.0.9\",\n  \"to\": \"0.41.0\",\n  \"at\": 1796400000000\n}\n",
+              "trial.json": "{\n  \"from\": \"1.0.9\",\n  \"to\": \"0.41.0\",\n  \"at\": 1796400000000,\n  \"starts\": 0\n}\n",
+              "rollback.json": null,
+              "last-error.json": null
+            }
+          }
+        },
+        {
+          "by": "ts",
+          "what": "0.41.0 starts on trial: its start is counted (startOnTrial)",
+          "after": {
+            "current": "versions/0.41.0",
+            "files": {
+              "update.json": "{\n  \"from\": \"1.0.9\",\n  \"to\": \"0.41.0\",\n  \"at\": 1796400000000\n}\n",
+              "trial.json": "{\n  \"from\": \"1.0.9\",\n  \"to\": \"0.41.0\",\n  \"at\": 1796400000000,\n  \"starts\": 1\n}\n",
+              "rollback.json": null,
+              "last-error.json": null
+            }
+          }
+        },
+        {
+          "by": "ts",
+          "what": "0.41.0 on trial tells the version it came from, and that it is on trial",
+          "result": {
+            "previous": "1.0.9",
+            "progress": {
+              "version": "0.41.0",
+              "step": "trial",
+              "at": 1796400000000
+            },
+            "installed": [
+              "1.0.9"
+            ]
+          },
+          "after": {
+            "current": "versions/0.41.0",
+            "files": {
+              "update.json": "{\n  \"from\": \"1.0.9\",\n  \"to\": \"0.41.0\",\n  \"at\": 1796400000000\n}\n",
+              "trial.json": "{\n  \"from\": \"1.0.9\",\n  \"to\": \"0.41.0\",\n  \"at\": 1796400000000,\n  \"starts\": 1\n}\n",
+              "rollback.json": null,
+              "last-error.json": null
+            }
+          }
+        },
+        {
+          "by": "ts",
+          "what": "0.41.0 is stopped (SIGTERM): its next start tries it again (stoppedOnTrial)",
+          "after": {
+            "current": "versions/0.41.0",
+            "files": {
+              "update.json": "{\n  \"from\": \"1.0.9\",\n  \"to\": \"0.41.0\",\n  \"at\": 1796400000000\n}\n",
+              "trial.json": "{\n  \"from\": \"1.0.9\",\n  \"to\": \"0.41.0\",\n  \"at\": 1796400000000,\n  \"starts\": 0\n}\n",
+              "rollback.json": null,
+              "last-error.json": null
+            }
+          }
+        },
+        {
+          "by": "ts",
+          "what": "0.41.0 starts on trial again (startOnTrial)",
+          "after": {
+            "current": "versions/0.41.0",
+            "files": {
+              "update.json": "{\n  \"from\": \"1.0.9\",\n  \"to\": \"0.41.0\",\n  \"at\": 1796400000000\n}\n",
+              "trial.json": "{\n  \"from\": \"1.0.9\",\n  \"to\": \"0.41.0\",\n  \"at\": 1796400000000,\n  \"starts\": 1\n}\n",
+              "rollback.json": null,
+              "last-error.json": null
+            }
+          }
+        },
+        {
+          "by": "ts",
+          "what": "0.41.0 on trial ends with an error, which it records (recordFailure)",
+          "after": {
+            "current": "versions/0.41.0",
+            "files": {
+              "update.json": "{\n  \"from\": \"1.0.9\",\n  \"to\": \"0.41.0\",\n  \"at\": 1796400000000\n}\n",
+              "trial.json": "{\n  \"from\": \"1.0.9\",\n  \"to\": \"0.41.0\",\n  \"at\": 1796400000000,\n  \"starts\": 1\n}\n",
+              "rollback.json": null,
+              "last-error.json": "{\n  \"message\": \"Cannot read properties of undefined\",\n  \"at\": 1796400000003\n}\n"
+            }
+          }
+        },
+        {
+          "by": "ts",
+          "what": "0.41.0 starts again, and goes back to 1.0.9 (startOnTrial)",
+          "result": "1.0.9",
+          "after": {
+            "current": "versions/1.0.9",
+            "files": {
+              "update.json": "{\n  \"from\": \"1.0.9\",\n  \"to\": \"0.41.0\",\n  \"at\": 1796400000000\n}\n",
+              "trial.json": null,
+              "rollback.json": "{\n  \"from\": \"0.41.0\",\n  \"to\": \"1.0.9\",\n  \"error\": \"Cannot read properties of undefined\",\n  \"at\": 1796400000004\n}\n",
+              "last-error.json": null
+            }
+          }
+        },
+        {
+          "by": "rust",
+          "what": "the version current links to tells what became of the update",
+          "result": {
+            "rolledBack": {
+              "from": "0.41.0",
+              "to": "1.0.9",
+              "at": 1796400000004,
+              "error": "Cannot read properties of undefined"
+            },
+            "installed": [
+              "0.41.0"
+            ]
+          },
+          "after": {
+            "current": "versions/1.0.9",
+            "files": {
+              "update.json": "{\n  \"from\": \"1.0.9\",\n  \"to\": \"0.41.0\",\n  \"at\": 1796400000000\n}\n",
+              "trial.json": null,
+              "rollback.json": "{\n  \"from\": \"0.41.0\",\n  \"to\": \"1.0.9\",\n  \"error\": \"Cannot read properties of undefined\",\n  \"at\": 1796400000004\n}\n",
+              "last-error.json": null
+            }
+          }
+        }
+      ]
+    }
+  ]
+}

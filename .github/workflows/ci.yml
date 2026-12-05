@@ -93,6 +93,40 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
+  # The file compatibility tests (tests/compat/README.md): the Rust gasho-daemon built here reads the files the
+  # TypeScript gasho-daemon wrote when the recordings were made (fixtures/), and writes the same files itself, but for
+  # the differences differences.json approved. Like parity, it needs no TypeScript gasho-daemon (a private package):
+  # the TypeScript one reading what the Rust one wrote is run by hand (npm run compat:check). The files of an update are
+  # compared in the Rust unit tests (self_update/tests.rs), which test runs.
+  compat:
+    name: compat
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: compat-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
+      - run: cargo build --locked -p gasho-daemon -p gasho-terminal-host
+      - run: npm ci
+      - run: node tests/parity/ts-daemon/prepare.ts harness
+      - run: npm run compat:ci
+        env:
+          PARITY_DAEMON_BIN: target/debug/gasho-daemon
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: compat-out
+          path: tests/compat/.out/
+          if-no-files-found: ignore
+          retention-days: 7
+
   check:
     name: ${{ matrix.command }} (linux-x64)
     runs-on: ubuntu-latest

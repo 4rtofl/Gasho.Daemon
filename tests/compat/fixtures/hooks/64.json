@@ -1,0 +1,148 @@
+{
+  "at": 1796458158279,
+  "vars": {},
+  "files": {
+    "<dir>/home/.claude/settings.json": {
+      "mode": "644",
+      "json": {
+        "theme": "dark",
+        "hooks": {
+          "Stop": [
+            {
+              "hooks": [
+                {
+                  "type": "command",
+                  "command": "echo hi"
+                }
+              ]
+            },
+            {
+              "hooks": [
+                {
+                  "type": "http",
+                  "url": "http://127.0.0.1:<hook-port>/hooks",
+                  "timeout": 5,
+                  "headers": {
+                    "x-gasho-secret": "secret-of-the-hooks"
+                  }
+                }
+              ]
+            }
+          ],
+          "SessionEnd": [
+            {
+              "hooks": [
+                {
+                  "type": "http",
+                  "url": "http://127.0.0.1:<hook-port>/hooks",
+                  "timeout": 5,
+                  "headers": {
+                    "x-gasho-secret": "secret-of-the-hooks"
+                  }
+                }
+              ]
+            }
+          ],
+          "UserPromptSubmit": [
+            {
+              "hooks": [
+                {
+                  "type": "http",
+                  "url": "http://127.0.0.1:<hook-port>/hooks",
+                  "timeout": 5,
+                  "headers": {
+                    "x-gasho-secret": "secret-of-the-hooks"
+                  }
+                }
+              ]
+            }
+          ],
+          "PreToolUse": [
+            {
+              "hooks": [
+                {
+                  "type": "http",
+                  "url": "http://127.0.0.1:<hook-port>/hooks",
+                  "timeout": 5,
+                  "headers": {
+                    "x-gasho-secret": "secret-of-the-hooks"
+                  }
+                }
+              ]
+            }
+          ],
+          "PostToolUse": [
+            {
+              "hooks": [
+                {
+                  "type": "http",
+                  "url": "http://127.0.0.1:<hook-port>/hooks",
+                  "timeout": 5,
+                  "headers": {
+                    "x-gasho-secret": "secret-of-the-hooks"
+                  }
+                }
+              ]
+            }
+          ],
+          "PostToolUseFailure": [
+            {
+              "hooks": [
+                {
+                  "type": "http",
+                  "url": "http://127.0.0.1:<hook-port>/hooks",
+                  "timeout": 5,
+                  "headers": {
+                    "x-gasho-secret": "secret-of-the-hooks"
+                  }
+                }
+              ]
+            }
+          ],
+          "Notification": [
+            {
+              "hooks": [
+                {
+                  "type": "http",
+                  "url": "http://127.0.0.1:<hook-port>/hooks",
+                  "timeout": 5,
+                  "headers": {
+                    "x-gasho-secret": "secret-of-the-hooks"
+                  }
+                }
+              ]
+            }
+          ],
+          "StopFailure": [
+            {
+              "hooks": [
+                {
+                  "type": "http",
+                  "url": "http://127.0.0.1:<hook-port>/hooks",
+                  "timeout": 5,
+                  "headers": {
+                    "x-gasho-secret": "secret-of-the-hooks"
+                  }
+                }
+              ]
+            }
+          ],
+          "PermissionRequest": [
+            {
+              "hooks": [
+                {
+                  "type": "http",
+                  "url": "http://127.0.0.1:<hook-port>/hooks",
+                  "timeout": 3600,
+                  "headers": {
+                    "x-gasho-secret": "secret-of-the-hooks"
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      }
+    }
+  }
+}

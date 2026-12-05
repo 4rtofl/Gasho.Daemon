@@ -1477,6 +1477,40 @@ fn a_claude_code_not_listed_at_the_restart_is_still_found_before_a_second_is_sta
 }
 
 // hibernate.test.ts:1145
+// hibernate.test.ts:1126
+#[test]
+fn a_restart_keeps_the_tokens_counted_per_day_and_when_each_fork_was_made() {
+    rt().block_on(async {
+        let s = setup().await;
+        let today = crate::token_days::token_day_of(now_ms());
+        std::fs::write(
+            s.dir.join("token-days.json"),
+            json!({ "removed-session": { today.clone(): 1234 } }).to_string(),
+        )
+        .unwrap();
+        std::fs::write(
+            s.dir.join("token-forks.json"),
+            json!({ "removed-fork": now_ms() - HOUR }).to_string(),
+        )
+        .unwrap();
+        let forked_at = now_ms() - 2 * HOUR;
+        s.d.managed()
+            .get_mut(SID)
+            .unwrap()
+            .rest
+            .insert("forkedAt".into(), json!(forked_at));
+        s.d.save_managed().await;
+
+        let (again, _) = s.make();
+        again.load_managed().await;
+        let mut days = again.token_days_for_tests();
+        let all: Vec<(String, i64)> = days.all(now_ms()).into_iter().map(|d| (d.0.0, d.0.1.0)).collect();
+        assert_eq!(all, [(today, 1234)]);
+        assert!(days.forked_at("removed-fork").is_some());
+        assert_eq!(days.forked_at(SID), Some(forked_at));
+    });
+}
+
 #[test]
 fn a_restart_while_a_session_is_being_ended_one_that_has_ended_stays_hibernated_and_its_terminal_is_closed() {
     rt().block_on(async {

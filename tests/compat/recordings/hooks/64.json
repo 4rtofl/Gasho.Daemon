@@ -1,0 +1,314 @@
+{
+  "parties": {
+    "cli": [
+      {
+        "args": [
+          "hooks",
+          "install"
+        ],
+        "code": 0,
+        "stderr": "",
+        "stdout": "installed Gasho hooks into <dir-1>/home/.claude/settings.json (backup: <dir-1>/home/.claude/settings.json.gasho-backup-<0-1>)\n"
+      }
+    ],
+    "facts": [
+      {
+        "backup": "{\n  \"theme\": \"dark\",\n  \"hooks\": {\n    \"Stop\": [\n      {\n        \"hooks\": [\n          {\n            \"type\": \"command\",\n            \"command\": \"echo hi\"\n          }\n        ]\n      },\n      {\n        \"hooks\": [\n          {\n            \"type\": \"http\",\n            \"url\": \"http://127.0.0.1:<hook-port-1>/hooks\",\n            \"timeout\": 5,\n            \"headers\": {\n              \"x-gasho-secret\": \"<hook-secret>\"\n            }\n          }\n        ]\n      }\n    ],\n    \"SessionEnd\": [\n      {\n        \"hooks\": [\n          {\n            \"type\": \"http\",\n            \"url\": \"http://127.0.0.1:<hook-port-1>/hooks\",\n            \"timeout\": 5,\n            \"headers\": {\n              \"x-gasho-secret\": \"<hook-secret>\"\n            }\n          }\n        ]\n      }\n    ],\n    \"UserPromptSubmit\": [\n      {\n        \"hooks\": [\n          {\n            \"type\": \"http\",\n            \"url\": \"http://127.0.0.1:<hook-port-1>/hooks\",\n            \"timeout\": 5,\n            \"headers\": {\n              \"x-gasho-secret\": \"<hook-secret>\"\n            }\n          }\n        ]\n      }\n    ],\n    \"PreToolUse\": [\n      {\n        \"hooks\": [\n          {\n            \"type\": \"http\",\n            \"url\": \"http://127.0.0.1:<hook-port-1>/hooks\",\n            \"timeout\": 5,\n            \"headers\": {\n              \"x-gasho-secret\": \"<hook-secret>\"\n            }\n          }\n        ]\n      }\n    ],\n    \"PostToolUse\": [\n      {\n        \"hooks\": [\n          {\n            \"type\": \"http\",\n            \"url\": \"http://127.0.0.1:<hook-port-1>/hooks\",\n            \"timeout\": 5,\n            \"headers\": {\n              \"x-gasho-secret\": \"<hook-secret>\"\n            }\n          }\n        ]\n      }\n    ],\n    \"PostToolUseFailure\": [\n      {\n        \"hooks\": [\n          {\n            \"type\": \"http\",\n            \"url\": \"http://127.0.0.1:<hook-port-1>/hooks\",\n            \"timeout\": 5,\n            \"headers\": {\n              \"x-gasho-secret\": \"<hook-secret>\"\n            }\n          }\n        ]\n      }\n    ],\n    \"Notification\": [\n      {\n        \"hooks\": [\n          {\n            \"type\": \"http\",\n            \"url\": \"http://127.0.0.1:<hook-port-1>/hooks\",\n            \"timeout\": 5,\n            \"headers\": {\n              \"x-gasho-secret\": \"<hook-secret>\"\n            }\n          }\n        ]\n      }\n    ],\n    \"StopFailure\": [\n      {\n        \"hooks\": [\n          {\n            \"type\": \"http\",\n            \"url\": \"http://127.0.0.1:<hook-port-1>/hooks\",\n            \"timeout\": 5,\n            \"headers\": {\n              \"x-gasho-secret\": \"<hook-secret>\"\n            }\n          }\n        ]\n      }\n    ],\n    \"PermissionRequest\": [\n      {\n        \"hooks\": [\n          {\n            \"type\": \"http\",\n            \"url\": \"http://127.0.0.1:<hook-port-1>/hooks\",\n            \"timeout\": 3600,\n            \"headers\": {\n              \"x-gasho-secret\": \"<hook-secret>\"\n            }\n          }\n        ]\n      }\n    ]\n  }\n}\n"
+      }
+    ],
+    "files": [
+      {
+        "content": {
+          "hooks": {
+            "Notification": [
+              {
+                "hooks": [
+                  {
+                    "headers": {
+                      "x-gasho-secret": "<hook-secret>"
+                    },
+                    "timeout": 5,
+                    "type": "http",
+                    "url": "http://127.0.0.1:<hook-port-1>/hooks"
+                  }
+                ]
+              }
+            ],
+            "PermissionRequest": [
+              {
+                "hooks": [
+                  {
+                    "headers": {
+                      "x-gasho-secret": "<hook-secret>"
+                    },
+                    "timeout": 3600,
+                    "type": "http",
+                    "url": "http://127.0.0.1:<hook-port-1>/hooks"
+                  }
+                ]
+              }
+            ],
+            "PostToolUse": [
+              {
+                "hooks": [
+                  {
+                    "headers": {
+                      "x-gasho-secret": "<hook-secret>"
+                    },
+                    "timeout": 5,
+                    "type": "http",
+                    "url": "http://127.0.0.1:<hook-port-1>/hooks"
+                  }
+                ]
+              }
+            ],
+            "PostToolUseFailure": [
+              {
+                "hooks": [
+                  {
+                    "headers": {
+                      "x-gasho-secret": "<hook-secret>"
+                    },
+                    "timeout": 5,
+                    "type": "http",
+                    "url": "http://127.0.0.1:<hook-port-1>/hooks"
+                  }
+                ]
+              }
+            ],
+            "PreToolUse": [
+              {
+                "hooks": [
+                  {
+                    "headers": {
+                      "x-gasho-secret": "<hook-secret>"
+                    },
+                    "timeout": 5,
+                    "type": "http",
+                    "url": "http://127.0.0.1:<hook-port-1>/hooks"
+                  }
+                ]
+              }
+            ],
+            "SessionEnd": [
+              {
+                "hooks": [
+                  {
+                    "headers": {
+                      "x-gasho-secret": "<hook-secret>"
+                    },
+                    "timeout": 5,
+                    "type": "http",
+                    "url": "http://127.0.0.1:<hook-port-1>/hooks"
+                  }
+                ]
+              }
+            ],
+            "Stop": [
+              {
+                "hooks": [
+                  {
+                    "command": "echo hi",
+                    "type": "command"
+                  }
+                ]
+              },
+              {
+                "hooks": [
+                  {
+                    "headers": {
+                      "x-gasho-secret": "<hook-secret>"
+                    },
+                    "timeout": 5,
+                    "type": "http",
+                    "url": "http://127.0.0.1:<hook-port-1>/hooks"
+                  }
+                ]
+              }
+            ],
+            "StopFailure": [
+              {
+                "hooks": [
+                  {
+                    "headers": {
+                      "x-gasho-secret": "<hook-secret>"
+                    },
+                    "timeout": 5,
+                    "type": "http",
+                    "url": "http://127.0.0.1:<hook-port-1>/hooks"
+                  }
+                ]
+              }
+            ],
+            "UserPromptSubmit": [
+              {
+                "hooks": [
+                  {
+                    "headers": {
+                      "x-gasho-secret": "<hook-secret>"
+                    },
+                    "timeout": 5,
+                    "type": "http",
+                    "url": "http://127.0.0.1:<hook-port-1>/hooks"
+                  }
+                ]
+              }
+            ]
+          },
+          "theme": "dark"
+        },
+        "dirMode": "755",
+        "mode": "644",
+        "path": "<dir-1>/home/.claude/settings.json"
+      }
+    ],
+    "written": [
+      {
+        "content": {
+          "hooks": {
+            "Notification": [
+              {
+                "hooks": [
+                  {
+                    "headers": {
+                      "x-gasho-secret": "<hook-secret>"
+                    },
+                    "timeout": 5,
+                    "type": "http",
+                    "url": "http://127.0.0.1:<hook-port-1>/hooks"
+                  }
+                ]
+              }
+            ],
+            "PermissionRequest": [
+              {
+                "hooks": [
+                  {
+                    "headers": {
+                      "x-gasho-secret": "<hook-secret>"
+                    },
+                    "timeout": 3600,
+                    "type": "http",
+                    "url": "http://127.0.0.1:<hook-port-1>/hooks"
+                  }
+                ]
+              }
+            ],
+            "PostToolUse": [
+              {
+                "hooks": [
+                  {
+                    "headers": {
+                      "x-gasho-secret": "<hook-secret>"
+                    },
+                    "timeout": 5,
+                    "type": "http",
+                    "url": "http://127.0.0.1:<hook-port-1>/hooks"
+                  }
+                ]
+              }
+            ],
+            "PostToolUseFailure": [
+              {
+                "hooks": [
+                  {
+                    "headers": {
+                      "x-gasho-secret": "<hook-secret>"
+                    },
+                    "timeout": 5,
+                    "type": "http",
+                    "url": "http://127.0.0.1:<hook-port-1>/hooks"
+                  }
+                ]
+              }
+            ],
+            "PreToolUse": [
+              {
+                "hooks": [
+                  {
+                    "headers": {
+                      "x-gasho-secret": "<hook-secret>"
+                    },
+                    "timeout": 5,
+                    "type": "http",
+                    "url": "http://127.0.0.1:<hook-port-1>/hooks"
+                  }
+                ]
+              }
+            ],
+            "SessionEnd": [
+              {
+                "hooks": [
+                  {
+                    "headers": {
+                      "x-gasho-secret": "<hook-secret>"
+                    },
+                    "timeout": 5,
+                    "type": "http",
+                    "url": "http://127.0.0.1:<hook-port-1>/hooks"
+                  }
+                ]
+              }
+            ],
+            "Stop": [
+              {
+                "hooks": [
+                  {
+                    "command": "echo hi",
+                    "type": "command"
+                  }
+                ]
+              },
+              {
+                "hooks": [
+                  {
+                    "headers": {
+                      "x-gasho-secret": "<hook-secret>"
+                    },
+                    "timeout": 5,
+                    "type": "http",
+                    "url": "http://127.0.0.1:<hook-port-1>/hooks"
+                  }
+                ]
+              }
+            ],
+            "StopFailure": [
+              {
+                "hooks": [
+                  {
+                    "headers": {
+                      "x-gasho-secret": "<hook-secret>"
+                    },
+                    "timeout": 5,
+                    "type": "http",
+                    "url": "http://127.0.0.1:<hook-port-1>/hooks"
+                  }
+                ]
+              }
+            ],
+            "UserPromptSubmit": [
+              {
+                "hooks": [
+                  {
+                    "headers": {
+                      "x-gasho-secret": "<hook-secret>"
+                    },
+                    "timeout": 5,
+                    "type": "http",
+                    "url": "http://127.0.0.1:<hook-port-1>/hooks"
+                  }
+                ]
+              }
+            ]
+          },
+          "theme": "dark"
+        },
+        "dirMode": "755",
+        "mode": "644",
+        "path": "<dir-1>/home/.claude/settings.json"
+      }
+    ]
+  },
+  "source": "hooks.test.ts:64",
+  "title": "hooks install keeps other settings and hooks, and does not put its own twice over the other gasho-daemon's"
+}
