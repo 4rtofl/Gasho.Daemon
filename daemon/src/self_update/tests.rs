@@ -242,6 +242,9 @@ async fn an_update_downloads_the_version_beside_the_running_one_checks_it_switch
     let dir = version_dir(&e.layout, "1.15.0");
     assert!(crate::installer::whole_release(&dir));
     assert!(dir.join(crate::installer::TS_SKILLS_LINK).is_symlink());
+    assert!(crate::install::executable(
+        &dir.join(crate::installer::ts_program_link())
+    ));
     assert_eq!(listing(&e.layout.versions), vec!["1.14.0", "1.15.0"]);
     // The new version is on trial: its starts are counted. The files are the TypeScript one's.
     let trial = read_trial(&e.layout.trial_file).unwrap();

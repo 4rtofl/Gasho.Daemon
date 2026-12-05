@@ -6,7 +6,7 @@
 #
 #   - a release whose tarball does not match its manifest.json: update ends with 1, and nothing changes
 #   - update without a version: to the latest release (the second), confirmed after its trial (0); current, the link in
-#     ~/.local/bin and the service's gasho-daemon say it
+#     ~/.local/bin and the service's gasho-daemon say it; it has the links through which the TypeScript one reaches it
 #   - update to the first again: switched to without downloading it (0)
 #
 #   sh scripts/check-update.sh <releases> <from> <to>
@@ -33,6 +33,11 @@ config=${GASHO_DAEMON_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/gasho/daemon.jso
 root=${GASHO_DAEMON_HOME:-${XDG_DATA_HOME:-$HOME/.local/share}/gasho/daemon}
 [ ! -e "$root" ] || fail "$root is there already: run this on a machine without gasho-daemon"
 bin=$HOME/.local/bin/gasho-daemon
+# This machine as Node.js names it (machine() in daemon/src/install.rs): where the TypeScript gasho-daemon looks for a
+# version's program, node_modules/@4rtofl/gasho-daemon/native/<machine>/gasho-daemon.
+case $(uname -s) in Darwin) platform=darwin ;; *) platform=$(uname -s | tr '[:upper:]' '[:lower:]') ;; esac
+case $(uname -m) in x86_64) arch=x64 ;; aarch64 | arm64) arch=arm64 ;; *) arch=$(uname -m) ;; esac
+machine=$platform-$arch
 
 work=$(mktemp -d)
 server=
@@ -85,6 +90,8 @@ echo "--- update to the latest"
 [ ! -e "$root/trial.json" ] || fail "trial.json is left: $to is not confirmed"
 [ "$("$bin" version)" = "$to" ] || fail "~/.local/bin/gasho-daemon version is not $to"
 [ -L "$root/versions/$to/node_modules/@4rtofl/gasho-daemon/bin/gasho-daemon" ] || fail "versions/$to has no link for the TypeScript skills"
+[ "$("$root/versions/$to/node_modules/@4rtofl/gasho-daemon/native/$machine/gasho-daemon" version)" = "$to" ] ||
+  fail "versions/$to has no link at native/$machine/gasho-daemon, where the TypeScript one looks for it"
 [ -z "$(find "$root/versions" -mindepth 1 -maxdepth 1 -name '.*')" ] || fail "something is left hidden in versions/"
 grep -q "GET /assets/$to/" "$work/server.log" || fail "the tarball of $to was not downloaded through the redirects"
 "$bin" session list >/dev/null || fail "gasho-daemon session list does not reach $to"

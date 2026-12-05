@@ -56,9 +56,12 @@ TS 版（`service install` で常駐させた 0.x）のマシンで、install.sh
 
 - 動いていたセッションは、そのまま続けて使えます（セッションの端末は daemon とは別のプロセスで、Rust 版が引き継ぎます）
 - 切り替えの前に TS 版が起動したセッションのスキルは、`current/node_modules/@4rtofl/gasho-daemon/bin/gasho-daemon` を呼びます。Rust 版の `versions/<版>/` には、そこに `gasho-daemon` へのリンクを置いてあります
+- TS 版は、版のフォルダーの `node_modules/@4rtofl/gasho-daemon/native/<マシン>/gasho-daemon`（`<マシン>` は `linux-x64`・`darwin-arm64` など）か `lib/cli.js` を見て、入っている版と数えます。Rust 版の `versions/<版>/` には、そこにも `gasho-daemon` へのリンクを置いてあります
 - 前の 1.x が入っているマシンで、新しい版の install.sh を流したときも、同じ形で引き継ぎます。同じ版が入っているときは、常駐の設定とリンクだけを直します
 
-TS 版は `versions/` に残ります。確定したあとも、Gasho の画面の「前の版に戻す」で TS 版に戻せます（#26）。戻った TS 版は、確定したあと `versions/` の 1.x を片付けます（TS 版は平らな 1.x を版として数えない）。もう一度 Rust 版にするときは、install.sh を流します。
+TS 版は `versions/` に残ります。確定したあとも、Gasho の画面の「前の版に戻す」で TS 版に戻せます（#26）。戻った TS 版は、上のリンクで 1.x を入っている版と見ます。試しの期間にうまく起動しなければ 1.x に戻り、確定したあとは、戻る前の 1.x を前の版として残して（ほかの 1.x は片付けます）、画面からもう一度 1.x に進めます。
+
+1.0.9 までの版は、`native/` のリンクを持たずに置かれています。そこから TS 版に戻すと、TS 版は 1.x を見ず、うまく起動しなくても 1.x に戻らず、確定したあと 1.x を片付けます。リンクは、次の更新で置く版と、`gasho-daemon install`（install.sh）で入れ直した版に作られます。もう一度 Rust 版にするときは、install.sh を流します。
 
 ## 更新
 

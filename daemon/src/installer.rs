@@ -91,14 +91,34 @@ fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
 /// working. Remove it once every machine has switched and those sessions are gone.
 pub const TS_SKILLS_LINK: &str = "node_modules/@4rtofl/gasho-daemon/bin/gasho-daemon";
 
-pub fn link_for_ts_skills(dir: &Path) -> std::io::Result<()> {
-    let link = dir.join(TS_SKILLS_LINK);
+/// Where the TypeScript gasho-daemon looks for a version's program (`binaryIn` in its install.ts):
+/// node_modules/@4rtofl/gasho-daemon/native/<machine>/gasho-daemon. Without a link there to the release's gasho-daemon,
+/// a TypeScript version gone back to from this one does not take this one for installed: it would neither go back to it
+/// when its trial fails nor show it as the previous version. Remove it with TS_SKILLS_LINK.
+pub fn ts_program_link() -> PathBuf {
+    Path::new("node_modules/@4rtofl/gasho-daemon/native")
+        .join(crate::install::machine())
+        .join(PROGRAM)
+}
+
+/// Makes a link at `rel` in `dir` to `dir`'s gasho-daemon, replacing what is there.
+fn link_to_program(dir: &Path, rel: &Path) -> std::io::Result<()> {
+    let link = dir.join(rel);
     if let Some(parent) = link.parent() {
         std::fs::create_dir_all(parent)?;
     }
     let _ = std::fs::remove_file(&link);
-    // From node_modules/@4rtofl/gasho-daemon/bin/ up to the version's folder.
-    std::os::unix::fs::symlink(Path::new("../../../..").join(PROGRAM), &link)
+    // From the link's folder up to the version's folder.
+    let up = rel.parent().map_or(0, |p| p.components().count());
+    let target = (0..up).fold(PathBuf::new(), |p, _| p.join("..")).join(PROGRAM);
+    std::os::unix::fs::symlink(target, &link)
+}
+
+/// Makes the links through which the TypeScript gasho-daemon reaches the release's gasho-daemon: TS_SKILLS_LINK and
+/// ts_program_link().
+pub fn link_for_ts_skills(dir: &Path) -> std::io::Result<()> {
+    link_to_program(dir, Path::new(TS_SKILLS_LINK))?;
+    link_to_program(dir, &ts_program_link())
 }
 
 /// Finishes a release put together in `staged` (a hidden folder of `versions`, staging_dir): adds the link for the

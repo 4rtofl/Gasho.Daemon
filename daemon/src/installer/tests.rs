@@ -114,6 +114,39 @@ fn a_release_is_copied_flat_into_its_folder_through_a_hidden_one_with_the_link_f
     assert!(!cli_in(&placed).exists());
 }
 
+/// A TypeScript version gone back to from a release takes the release for installed by its program at
+/// node_modules/@4rtofl/gasho-daemon/native/<machine>/gasho-daemon (`binaryIn` in its install.ts): without it, it would
+/// neither go back to the release when its trial fails nor show it as the previous version (Gasho.Daemon#37).
+#[test]
+fn a_placed_release_has_the_program_where_the_typescript_one_looks_for_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let from = dir.path().join("unpacked");
+    unpacked(&from, "1.0.0");
+    let l = layout_in(&dir.path().join("daemon"));
+    let placed = place_release(&l, "1.0.0", &from).unwrap();
+
+    let m = crate::install::machine();
+    let link = placed.join(format!("node_modules/@4rtofl/gasho-daemon/native/{m}/gasho-daemon"));
+    assert_eq!(link, placed.join(ts_program_link()));
+    assert_eq!(
+        std::fs::read_link(&link).unwrap(),
+        Path::new("../../../../../gasho-daemon")
+    );
+    // fs.accessSync(binaryIn(dir), X_OK) holds, and it runs the release's gasho-daemon.
+    assert!(crate::install::executable(&link));
+    let out = std::process::Command::new(&link).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "1.0.0\n");
+
+    // A release put in place before the link was made (1.0.9 and older) gets it from `gasho-daemon install`.
+    std::fs::remove_dir_all(placed.join("node_modules")).unwrap();
+    place_release(&l, "1.0.0", &from).unwrap();
+    assert_eq!(
+        std::fs::read_link(&link).unwrap(),
+        Path::new("../../../../../gasho-daemon")
+    );
+    assert!(placed.join(TS_SKILLS_LINK).is_symlink());
+}
+
 #[test]
 fn a_whole_release_in_place_is_kept_and_a_half_one_replaced() {
     let dir = tempfile::tempdir().unwrap();
