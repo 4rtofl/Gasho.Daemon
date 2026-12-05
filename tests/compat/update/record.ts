@@ -11,6 +11,9 @@
 // the same state; the steps `by` "ts" it takes as recorded: the TypeScript gasho-daemon reads what the Rust one wrote,
 // since it is the same.
 //
+// The Rust release is put as its installer is to put it (RELEASE_LINKS), which the steps from the Rust one back to the
+// TypeScript one depend on.
+//
 //   node tests/compat/update/record.ts     writes tests/compat/fixtures/update/steps.json
 import fs from "node:fs";
 import os from "node:os";
@@ -54,7 +57,21 @@ function state(l: Layout): State {
   return { current, files };
 }
 
-/** A layout with the TypeScript 0.41.0 (as npm put it) and a Rust release (as install.sh puts it), `current` at `at`. */
+/**
+ * The links a Rust release (versions/<version>) has for the TypeScript gasho-daemon, from the release's folder, with
+ * `<machine>` for this machine as Node.js names it. The skills of the sessions a TypeScript one started call gasho-daemon
+ * at bin/; and a TypeScript one sees a version installed only where its programIn looks (install.ts: BINARY_PATH,
+ * native/<machine>/gasho-daemon, or lib/cli.js): without the link at native/, the TypeScript one gone back to from the
+ * Rust one does not see the Rust one, and neither goes back to it nor shows it. Where the installer has to put these
+ * (daemon/src/installer.rs, link_for_ts_skills), its test compares.
+ */
+const RELEASE_LINKS: Record<string, string> = {
+  "node_modules/@4rtofl/gasho-daemon/bin/gasho-daemon": "../../../../gasho-daemon",
+  "node_modules/@4rtofl/gasho-daemon/native/<machine>/gasho-daemon": "../../../../../gasho-daemon",
+};
+const MACHINE = `${process.platform}-${process.arch}`;
+
+/** A layout with the TypeScript 0.41.0 (as npm put it) and a Rust release (RELEASE_LINKS), `current` at `at`. */
 function layout(at: string): Layout {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "gasho-compat-update-"));
   const l = install.layoutOf({ GASHO_DAEMON_HOME: root });
@@ -63,9 +80,13 @@ function layout(at: string): Layout {
   fs.writeFileSync(path.join(ts, "lib", "cli.js"), `console.log("${VERSION}");\n`);
   fs.writeFileSync(path.join(ts, "package.json"), JSON.stringify({ name: "@4rtofl/gasho-daemon", version: VERSION }));
   const rust = path.join(l.versions, RUST);
-  fs.mkdirSync(path.join(rust, "node_modules", "@4rtofl", "gasho-daemon", "bin"), { recursive: true });
+  fs.mkdirSync(rust, { recursive: true });
   for (const f of ["gasho-daemon", "gasho-terminal-host"]) fs.writeFileSync(path.join(rust, f), `#!/bin/sh\necho ${RUST}\n`, { mode: 0o755 });
-  fs.symlinkSync("../../../../gasho-daemon", path.join(rust, "node_modules", "@4rtofl", "gasho-daemon", "bin", "gasho-daemon"));
+  for (const [link, to] of Object.entries(RELEASE_LINKS)) {
+    const at = path.join(rust, link.replace("<machine>", MACHINE));
+    fs.mkdirSync(path.dirname(at), { recursive: true });
+    fs.symlinkSync(to, at);
+  }
   fs.symlinkSync(path.join("versions", at), l.current);
   return l;
 }
@@ -142,5 +163,5 @@ for (const run of runs) {
   out.push({ what: run.what, start: run.start, steps });
 }
 fs.mkdirSync(path.dirname(OUT), { recursive: true });
-fs.writeFileSync(OUT, `${JSON.stringify({ ts: VERSION, rust: RUST, now: NOW, runs: out }, null, 2)}\n`);
+fs.writeFileSync(OUT, `${JSON.stringify({ ts: VERSION, rust: RUST, now: NOW, release: RELEASE_LINKS, runs: out }, null, 2)}\n`);
 console.log(OUT);

@@ -2,6 +2,10 @@
   "ts": "0.41.0",
   "rust": "1.0.9",
   "now": 1796400000000,
+  "release": {
+    "node_modules/@4rtofl/gasho-daemon/bin/gasho-daemon": "../../../../gasho-daemon",
+    "node_modules/@4rtofl/gasho-daemon/native/<machine>/gasho-daemon": "../../../../../gasho-daemon"
+  },
   "runs": [
     {
       "what": "from the TypeScript 0.41.0 to the Rust 1.0.9",
@@ -119,7 +123,10 @@
               "to": "0.41.0",
               "at": 1796400000004,
               "error": "Cannot read properties of undefined"
-            }
+            },
+            "installed": [
+              "1.0.9"
+            ]
           },
           "after": {
             "current": "versions/0.41.0",
@@ -167,11 +174,15 @@
           "by": "ts",
           "what": "0.41.0 on trial tells the version it came from, and that it is on trial",
           "result": {
+            "previous": "1.0.9",
             "progress": {
               "version": "0.41.0",
               "step": "trial",
               "at": 1796400000000
-            }
+            },
+            "installed": [
+              "1.0.9"
+            ]
           },
           "after": {
             "current": "versions/0.41.0",
@@ -225,27 +236,38 @@
         {
           "by": "ts",
           "what": "0.41.0 starts again, and goes back to 1.0.9 (startOnTrial)",
+          "result": "1.0.9",
           "after": {
-            "current": "versions/0.41.0",
+            "current": "versions/1.0.9",
             "files": {
               "update.json": "{\n  \"from\": \"1.0.9\",\n  \"to\": \"0.41.0\",\n  \"at\": 1796400000000\n}\n",
               "trial.json": null,
-              "rollback.json": null,
-              "last-error.json": "{\n  \"message\": \"Cannot read properties of undefined\",\n  \"at\": 1796400000003\n}\n"
+              "rollback.json": "{\n  \"from\": \"0.41.0\",\n  \"to\": \"1.0.9\",\n  \"error\": \"Cannot read properties of undefined\",\n  \"at\": 1796400000004\n}\n",
+              "last-error.json": null
             }
           }
         },
         {
-          "by": "ts",
+          "by": "rust",
           "what": "the version current links to tells what became of the update",
-          "result": {},
+          "result": {
+            "rolledBack": {
+              "from": "0.41.0",
+              "to": "1.0.9",
+              "at": 1796400000004,
+              "error": "Cannot read properties of undefined"
+            },
+            "installed": [
+              "0.41.0"
+            ]
+          },
           "after": {
-            "current": "versions/0.41.0",
+            "current": "versions/1.0.9",
             "files": {
               "update.json": "{\n  \"from\": \"1.0.9\",\n  \"to\": \"0.41.0\",\n  \"at\": 1796400000000\n}\n",
               "trial.json": null,
-              "rollback.json": null,
-              "last-error.json": "{\n  \"message\": \"Cannot read properties of undefined\",\n  \"at\": 1796400000003\n}\n"
+              "rollback.json": "{\n  \"from\": \"0.41.0\",\n  \"to\": \"1.0.9\",\n  \"error\": \"Cannot read properties of undefined\",\n  \"at\": 1796400000004\n}\n",
+              "last-error.json": null
             }
           }
         }

@@ -39,7 +39,9 @@ TypeScript 版の gasho-daemon（`tests/parity/ts-daemon/VERSION` の版）が�
 
 `current`・`update.json`・`trial.json`・`rollback.json`・`last-error.json`（#31 の「同じにするもの」の 6）は、daemon が service として動くとき（systemd・launchd が起動したとき）にだけ読み書きします。この試験ではそうできないので、別の形で確かめます。
 
-- `update/record.ts` が、TypeScript 版の `self-update.js` の関数を、両方の版が入った layout（TypeScript 版は npm が入れた形、Rust 版は install.sh が置く形）で順に動かし、手順ごとのファイルを `fixtures/update/steps.json` に書きます。TypeScript 版 → Rust 版（試用で失敗して戻る）と、Rust 版 → TypeScript 版（Gasho の「前の版に戻す」）の 2 通りです
+- `update/record.ts` が、TypeScript 版の `self-update.js` の関数を、両方の版が入った layout で順に動かし、手順ごとのファイルを `fixtures/update/steps.json` に書きます。TypeScript 版 → Rust 版（試用で失敗して戻る）と、Rust 版 → TypeScript 版（Gasho の「前の版に戻す」）の 2 通りです
+- layout の TypeScript 版は npm が入れた形です。Rust 版のリリース（`versions/<版>`）には、TypeScript 版のためのリンクを 2 つ置きます（`RELEASE_LINKS`、`steps.json` の `release`）。TypeScript 版のスキルが呼ぶ `node_modules/@4rtofl/gasho-daemon/bin/gasho-daemon` と、TypeScript 版が「入っている版」を見る `node_modules/@4rtofl/gasho-daemon/native/<platform>-<arch>/gasho-daemon` です。2 つめが無いと、Rust 版から戻った TypeScript 版は Rust 版を入っている版と見ず、試用に失敗しても Rust 版に戻りません
+- installer がこの 2 つを置くことは、`a_release_the_installer_puts_has_the_links_the_typescript_one_sees_it_by` が確かめます。`native/` のリンクを置く直しが入るまでは、`#[ignore]` で止めています
 - Rust の単体試験（`daemon/src/self_update/tests.rs` の `the_files_of_an_update_are_the_typescript_ones_step_by_step`）が、Rust 版が受け持つ手順を、TypeScript 版が残した状態から動かし、同じファイルを残し、同じことを Gasho サーバーに伝えることを確かめます。TypeScript 版の受け持つ手順は、Rust 版が書いたものが TypeScript 版の書くものと同じなので、そのまま読めます
 
 ## 動かし方

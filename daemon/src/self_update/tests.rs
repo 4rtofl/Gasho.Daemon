@@ -879,19 +879,56 @@ fn put_state(l: &Layout, state: &Value) {
     }
 }
 
+fn update_steps() -> Value {
+    serde_json::from_str(
+        &std::fs::read_to_string(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/compat/fixtures/update/steps.json"),
+        )
+        .unwrap(),
+    )
+    .unwrap()
+}
+
+/// The links of a Rust release for the TypeScript gasho-daemon, as the steps were recorded with (record.ts,
+/// RELEASE_LINKS): from the release's folder, for this machine.
+fn release_links(fixture: &Value) -> Vec<(String, String)> {
+    fixture["release"]
+        .as_object()
+        .unwrap()
+        .iter()
+        .map(|(link, to)| {
+            (
+                link.replace("<machine>", &crate::install::machine()),
+                to.as_str().unwrap().to_string(),
+            )
+        })
+        .collect()
+}
+
+/// A release the installer puts has the links the steps of an update were recorded with: without the one at native/,
+/// the TypeScript gasho-daemon gone back to from the Rust one does not see the Rust one installed (its programIn looks
+/// only there and at lib/cli.js), and neither goes back to it nor shows it.
+#[test]
+#[ignore = "waits for the installer to link native/<machine>/gasho-daemon (#37)"]
+fn a_release_the_installer_puts_has_the_links_the_typescript_one_sees_it_by() {
+    let dir = tempfile::tempdir().unwrap();
+    crate::installer::link_for_ts_skills(dir.path()).unwrap();
+    for (link, to) in release_links(&update_steps()) {
+        assert_eq!(
+            std::fs::read_link(dir.path().join(&link)).ok(),
+            Some(PathBuf::from(&to)),
+            "{link}"
+        );
+    }
+}
+
 /// The steps of an update between the TypeScript gasho-daemon and the Rust one, recorded with the TypeScript one's own
 /// functions (tests/compat/update/record.ts, which says how): each step the Rust gasho-daemon takes on a working server,
 /// taken from the state the TypeScript one left before it, leaves the same files, and tells the same (Gasho.Daemon#31's
 /// "同じにするもの" 6). The steps the TypeScript one takes are as recorded: it reads the same files the Rust one wrote.
 #[test]
 fn the_files_of_an_update_are_the_typescript_ones_step_by_step() {
-    let fixture: Value = serde_json::from_str(
-        &std::fs::read_to_string(
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/compat/fixtures/update/steps.json"),
-        )
-        .unwrap(),
-    )
-    .unwrap();
+    let fixture = update_steps();
     let (ts, rust) = (fixture["ts"].as_str().unwrap(), fixture["rust"].as_str().unwrap());
     let now = fixture["now"].as_i64().unwrap();
     let quiet = |_: &str| {};
@@ -905,9 +942,11 @@ fn the_files_of_an_update_are_the_typescript_ones_step_by_step() {
         std::fs::write(package.join("lib/cli.js"), format!("console.log(\"{ts}\");\n")).unwrap();
         installed(l, rust);
         write_exec(&version_dir(l, rust).join("gasho-terminal-host"), "#!/bin/sh\n");
-        let link = version_dir(l, rust).join(crate::installer::TS_SKILLS_LINK);
-        std::fs::create_dir_all(link.parent().unwrap()).unwrap();
-        std::os::unix::fs::symlink("../../../../gasho-daemon", &link).unwrap();
+        for (link, to) in release_links(&fixture) {
+            let link = version_dir(l, rust).join(link);
+            std::fs::create_dir_all(link.parent().unwrap()).unwrap();
+            std::os::unix::fs::symlink(to, &link).unwrap();
+        }
         switch_to(l, run["start"].as_str().unwrap()).unwrap();
         let mut before = layout_state(l, now);
         for (i, step) in run["steps"].as_array().unwrap().iter().enumerate() {
