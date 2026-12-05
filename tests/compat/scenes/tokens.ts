@@ -16,11 +16,14 @@ const forks = (d: Daemon) => path.join(d.stateDir, "token-forks.json");
 
 
 compat("tokens.test.ts:175", "the days stay after a restart into the other gasho-daemon, also those of a session that is gone", {
-  // A hibernated session that goes on, with its transcript (two replies, minutes ago: on the same day).
+  // A hibernated session that goes on, with its transcript (two replies, a minute ago: on the same day). Both at the
+  // same time, so that they are in the same hour (tokenHours) whenever the scene runs; a minute apart, they were in
+  // two hours when it ran in the first minutes of an hour.
   setup: ({ d }) => {
     knownModels(d);
     keep(d, [asleep(d, KEPT, "残るセッション")]);
-    append(d, KEPT, reply("k1", 2 * 60_000, { input_tokens: 3, output_tokens: 7 }), reply("k2", 60_000, { output_tokens: 11 }));
+    const k1 = reply("k1", 60_000, { input_tokens: 3, output_tokens: 7 });
+    append(d, KEPT, k1, { ...reply("k2", 60_000, { output_tokens: 11 }), timestamp: k1.timestamp });
   },
   write: async (st) => {
     const { s, d } = st;

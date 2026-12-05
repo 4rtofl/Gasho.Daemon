@@ -1,7 +1,7 @@
 {
-  "at": 1796456424218,
+  "at": 1796469081872,
   "vars": {
-    "removed": "d9636fb2-9b34-43cc-ad43-6187297cc4fd"
+    "removed": "ebbe3979-db05-49eb-8e2a-f18b199ff413"
   },
   "files": {
     "<dir>/state/token-days.json": {
@@ -10,7 +10,7 @@
         "11111111-2222-3333-4444-555555555555": {
           "2026-12-05": 21
         },
-        "d9636fb2-9b34-43cc-ad43-6187297cc4fd": {
+        "ebbe3979-db05-49eb-8e2a-f18b199ff413": {
           "2026-12-05": 45
         }
       }
@@ -27,9 +27,9 @@
           "pid": 4194000,
           "cwd": "<dir>/work",
           "name": "残るセッション",
-          "launchedAt": 1796438415989,
+          "launchedAt": 1796451070766,
           "hibernated": {
-            "at": 1796452815989,
+            "at": 1796465470766,
             "model": "Haiku 5.5",
             "effort": "low",
             "permissionMode": "auto"
@@ -40,7 +40,7 @@
     },
     "<dir>/home/.claude/projects/<dashed-dir>-work/11111111-2222-3333-4444-555555555555.jsonl": {
       "mode": "664",
-      "text": "{\"sessionId\":\"11111111-2222-3333-4444-555555555555\",\"cwd\":\"<dir>/work\",\"type\":\"assistant\",\"uuid\":\"k1\",\"timestamp\":\"2026-12-05T07:38:15.989Z\",\"effort\":\"low\",\"message\":{\"id\":\"msg_k1\",\"role\":\"assistant\",\"model\":\"claude-haiku-5-5\",\"usage\":{\"input_tokens\":3,\"output_tokens\":7},\"content\":[{\"type\":\"text\",\"text\":\"はい\"}]}}\n{\"sessionId\":\"11111111-2222-3333-4444-555555555555\",\"cwd\":\"<dir>/work\",\"type\":\"assistant\",\"uuid\":\"k2\",\"timestamp\":\"2026-12-05T07:39:15.990Z\",\"effort\":\"low\",\"message\":{\"id\":\"msg_k2\",\"role\":\"assistant\",\"model\":\"claude-haiku-5-5\",\"usage\":{\"output_tokens\":11},\"content\":[{\"type\":\"text\",\"text\":\"はい\"}]}}\n"
+      "text": "{\"sessionId\":\"11111111-2222-3333-4444-555555555555\",\"cwd\":\"<dir>/work\",\"type\":\"assistant\",\"uuid\":\"k1\",\"timestamp\":\"2026-12-05T11:10:10.769Z\",\"effort\":\"low\",\"message\":{\"id\":\"msg_k1\",\"role\":\"assistant\",\"model\":\"claude-haiku-5-5\",\"usage\":{\"input_tokens\":3,\"output_tokens\":7},\"content\":[{\"type\":\"text\",\"text\":\"はい\"}]}}\n{\"sessionId\":\"11111111-2222-3333-4444-555555555555\",\"cwd\":\"<dir>/work\",\"type\":\"assistant\",\"uuid\":\"k2\",\"timestamp\":\"2026-12-05T11:10:10.769Z\",\"effort\":\"low\",\"message\":{\"id\":\"msg_k2\",\"role\":\"assistant\",\"model\":\"claude-haiku-5-5\",\"usage\":{\"output_tokens\":11},\"content\":[{\"type\":\"text\",\"text\":\"はい\"}]}}\n"
     }
   }
 }
