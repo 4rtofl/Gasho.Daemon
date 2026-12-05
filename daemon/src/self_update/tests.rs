@@ -361,6 +361,36 @@ fn a_gasho_daemon_probation_ms_that_is_no_length_of_time_or_over_an_hour_leaves_
     assert_eq!(trial_ms_of(Some(" 30000 ")), 30_000);
 }
 
+#[tokio::test]
+async fn a_version_on_trial_is_confirmed_even_when_the_versions_no_longer_used_cannot_be_removed() {
+    let e = setup();
+    let l = &e.layout;
+    for v in ["0.13.0", "0.14.0", "0.15.0"] {
+        installed(l, v);
+    }
+    switch_to(l, "0.14.0").unwrap();
+    begin_trial(l, "0.14.0", "0.15.0", 5).unwrap();
+    start_on_trial(l, "0.15.0", &|_| {}, 6);
+    let r = updater(
+        l,
+        Opts {
+            version: "0.15.0",
+            ..Opts::default()
+        },
+    );
+    r.updater.load();
+    assert!(r.updater.on_trial());
+    // 0.13.0 cannot be removed (EACCES): the process must not end for it, as its trial is over.
+    std::fs::set_permissions(&l.versions, std::fs::Permissions::from_mode(0o555)).unwrap();
+    r.updater.confirm().await;
+    std::fs::set_permissions(&l.versions, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(!r.updater.on_trial());
+    assert!(!l.trial_file.exists());
+    assert_eq!(r.updater.info().progress, None);
+    assert_eq!(*r.exited.lock().unwrap(), None);
+    assert!(version_dir(l, "0.13.0").exists());
+}
+
 #[test]
 fn a_version_on_trial_that_ended_before_it_was_confirmed_goes_back_at_its_next_start_and_the_version_before_says_why_for_a_week()
  {
