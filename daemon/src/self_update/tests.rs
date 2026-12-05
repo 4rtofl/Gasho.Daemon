@@ -836,3 +836,140 @@ fn versions_compare_by_their_numbers() {
     assert_eq!(base36(0), "0");
     assert_eq!(base36(1_764_547_200_000), "mimdudc0");
 }
+
+/// The files of the layout the steps of tests/compat/fixtures/update/steps.json compare: where `current` links, and
+/// each file as it is (None when there is none). update.json's time is Date.now(), not given: it is made the steps'.
+fn layout_state(l: &Layout, now: i64) -> Value {
+    let current = std::fs::read_link(&l.current)
+        .ok()
+        .map(|p| p.to_string_lossy().into_owned());
+    let file = |p: &Path| std::fs::read_to_string(p).ok();
+    let update = file(&l.update_file).map(|t| {
+        let at = regex::Regex::new(r#""at": \d+"#).unwrap();
+        at.replace(&t, format!("\"at\": {now}").as_str()).into_owned()
+    });
+    json!({
+        "current": current,
+        "files": {
+            "update.json": update,
+            "trial.json": file(&l.trial_file),
+            "rollback.json": file(&l.rollback_file),
+            "last-error.json": file(&l.last_error_file),
+        }
+    })
+}
+
+/// Puts `state` (layout_state's) in the layout.
+fn put_state(l: &Layout, state: &Value) {
+    let target = state["current"].as_str().unwrap();
+    let _ = std::fs::remove_file(&l.current);
+    std::os::unix::fs::symlink(target, &l.current).unwrap();
+    for (name, file) in [
+        ("update.json", &l.update_file),
+        ("trial.json", &l.trial_file),
+        ("rollback.json", &l.rollback_file),
+        ("last-error.json", &l.last_error_file),
+    ] {
+        match state["files"][name].as_str() {
+            Some(text) => std::fs::write(file, text).unwrap(),
+            None => {
+                let _ = std::fs::remove_file(file);
+            }
+        }
+    }
+}
+
+/// The steps of an update between the TypeScript gasho-daemon and the Rust one, recorded with the TypeScript one's own
+/// functions (tests/compat/update/record.ts, which says how): each step the Rust gasho-daemon takes on a working server,
+/// taken from the state the TypeScript one left before it, leaves the same files, and tells the same (Gasho.Daemon#31's
+/// "同じにするもの" 6). The steps the TypeScript one takes are as recorded: it reads the same files the Rust one wrote.
+#[test]
+fn the_files_of_an_update_are_the_typescript_ones_step_by_step() {
+    let fixture: Value = serde_json::from_str(
+        &std::fs::read_to_string(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/compat/fixtures/update/steps.json"),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let (ts, rust) = (fixture["ts"].as_str().unwrap(), fixture["rust"].as_str().unwrap());
+    let now = fixture["now"].as_i64().unwrap();
+    let quiet = |_: &str| {};
+    for run in fixture["runs"].as_array().unwrap() {
+        let what = run["what"].as_str().unwrap();
+        let e = setup();
+        let l = &e.layout;
+        // The TypeScript one as npm put it, and a Rust release as install.sh puts it.
+        let package = version_dir(l, ts).join("node_modules/@4rtofl/gasho-daemon");
+        std::fs::create_dir_all(package.join("lib")).unwrap();
+        std::fs::write(package.join("lib/cli.js"), format!("console.log(\"{ts}\");\n")).unwrap();
+        installed(l, rust);
+        write_exec(&version_dir(l, rust).join("gasho-terminal-host"), "#!/bin/sh\n");
+        let link = version_dir(l, rust).join(crate::installer::TS_SKILLS_LINK);
+        std::fs::create_dir_all(link.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink("../../../../gasho-daemon", &link).unwrap();
+        switch_to(l, run["start"].as_str().unwrap()).unwrap();
+        let mut before = layout_state(l, now);
+        for (i, step) in run["steps"].as_array().unwrap().iter().enumerate() {
+            let said = step["what"].as_str().unwrap();
+            let after = &step["after"];
+            if step["by"] != "rust" {
+                before = after.clone();
+                continue;
+            }
+            put_state(l, &before);
+            // The version on trial, which most steps are of.
+            let to = read_trial(&l.trial_file).map(|t| t.to).unwrap_or_default();
+            let info_of = |version: &str| {
+                let r = updater(
+                    l,
+                    Opts {
+                        version,
+                        now: Some(now + 10_000),
+                        ..Opts::default()
+                    },
+                );
+                r.updater.load();
+                let info = serde_json::to_value(r.updater.info()).unwrap();
+                // What the TypeScript one recorded of it.
+                json!({
+                    "previous": info["previous"],
+                    "rolledBack": info["rolledBack"],
+                    "progress": info["progress"],
+                    "installed": info["installed"],
+                })
+            };
+            let result: Value = match i {
+                0 => {
+                    let (from, to) = if run["start"] == ts { (ts, rust) } else { (rust, ts) };
+                    begin_trial(l, from, to, now).unwrap();
+                    record_update(l, from, to).unwrap();
+                    Value::Null
+                }
+                1 => json!(start_on_trial(l, &to, &quiet, now + 1)),
+                2 => info_of(&to),
+                3 => {
+                    stopped_on_trial(l, &to);
+                    Value::Null
+                }
+                4 => json!(start_on_trial(l, &to, &quiet, now + 2)),
+                5 => {
+                    record_failure(l, &to, "Cannot read properties of undefined", now + 3);
+                    Value::Null
+                }
+                6 => json!(start_on_trial(l, &to, &quiet, now + 4)),
+                7 => info_of(current_version(l).as_deref().unwrap()),
+                _ => panic!("{what}: no step {i}"),
+            };
+            // What JSON.stringify leaves out.
+            let recorded = step.get("result").cloned().unwrap_or(Value::Null);
+            let result = match result {
+                Value::Object(o) => Value::Object(o.into_iter().filter(|(_, v)| !v.is_null()).collect()),
+                v => v,
+            };
+            assert_eq!(result, recorded, "{what}: {said}: what it tells");
+            assert_eq!(layout_state(l, now), *after, "{what}: {said}: the files after it");
+            before = after.clone();
+        }
+    }
+}

@@ -381,6 +381,12 @@ impl Daemon {
         managed.all().map(|m| (m.session_id.clone(), m.forked_at())).collect()
     }
 
+    /// The tokens per day and the forks it keeps, for the tests of other modules.
+    #[cfg(test)]
+    pub(crate) fn token_days_for_tests(&self) -> std::sync::MutexGuard<'_, TokenDays> {
+        self.reading.token_days.lock().unwrap()
+    }
+
     /// The session is a fork made at `at` (TokenDays::remember_fork): what its transcript has from before then is not
     /// its own.
     pub(crate) fn remember_fork(&self, session_id: &str, at: i64) {

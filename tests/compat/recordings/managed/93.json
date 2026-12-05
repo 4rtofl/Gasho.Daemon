@@ -1,0 +1,343 @@
+{
+  "parties": {
+    "claude": [
+      {
+        "args": [
+          "--version"
+        ],
+        "cwd": "<dir-1>",
+        "env": {
+          "CODEX_HOME": "<dir-1>/codex",
+          "GASHO_CLAUDE_BIN": "<parity>/fakes/claude.ts",
+          "GASHO_CLAUDE_DIR": "<dir-1>/home/.claude",
+          "GASHO_CLAUDE_TMPDIR": "<dir-1>/claude-tmp",
+          "GASHO_CODEX_BIN": "/bin/false",
+          "GASHO_DAEMON_CONFIG": "<dir-1>/state/daemon.json",
+          "GASHO_DAEMON_HOME": "<dir-1>/layout",
+          "GASHO_GH_BIN": "<parity>/.cache/harness-8720befbcea276e21d87a549b419d53c0620f165/e2e/harness/bin/gh.ts",
+          "GASHO_HOOK_PORT": "<hook-port-1>",
+          "GASHO_MACHINE": "ubuntu",
+          "GASHO_NPM_BIN": "<parity>/.cache/harness-8720befbcea276e21d87a549b419d53c0620f165/e2e/harness/bin/npm.ts",
+          "GASHO_POLL_MS": "1000",
+          "GH_PROMPT_DISABLED": "1",
+          "GIT_TERMINAL_PROMPT": "0",
+          "HOME": "<dir-1>/home",
+          "LANG": "C.UTF-8",
+          "NO_COLOR": "1",
+          "PATH": "<node-bin>:/usr/local/bin:/usr/bin:/bin",
+          "SHELL": "/bin/sh",
+          "TZ": "UTC",
+          "USER": "parity",
+          "XDG_CACHE_HOME": "<dir-1>/cache",
+          "XDG_CONFIG_HOME": "<dir-1>/config",
+          "XDG_DATA_HOME": "<dir-1>/data"
+        },
+        "pid": "<pid:claude-1>",
+        "tty": false
+      },
+      {
+        "keys": "\u001b[200~one\u001b[201~\r\u001b[200~two\u001b[201~\r",
+        "pid": "<pid:writer-claude-3>"
+      }
+    ],
+    "files": [
+      {
+        "content": [
+          {
+            "cwd": "<dir-1>/work",
+            "launchedAt": "<epoch-ms>",
+            "name": "y",
+            "pid": "<pid:writer-claude-3>",
+            "sessionId": "<session-2>",
+            "terminal": "gasho-y-<terminal-1>"
+          }
+        ],
+        "dirMode": "700",
+        "mode": "600",
+        "path": "<dir-1>/state/managed.json"
+      }
+    ],
+    "gasho:ws-1": [
+      {
+        "out": {
+          "requestId": "r1",
+          "sessionId": "<session-2>",
+          "text": "one",
+          "type": "session.input"
+        }
+      },
+      {
+        "in": {
+          "requestId": "r1",
+          "result": {
+            "ok": true,
+            "queued": false
+          },
+          "type": "command.result"
+        }
+      },
+      {
+        "out": {
+          "requestId": "r2",
+          "sessionId": "<session-2>",
+          "text": "two",
+          "type": "session.input"
+        }
+      },
+      {
+        "in": {
+          "requestId": "r2",
+          "result": {
+            "ok": true,
+            "queued": false
+          },
+          "type": "command.result"
+        }
+      },
+      {
+        "closed": 1006,
+        "reason": ""
+      }
+    ],
+    "gasho:ws-1:capabilities": [
+      {
+        "in": {
+          "agents": {
+            "claude": {
+              "canLaunch": true,
+              "operations": [
+                "model",
+                "effort",
+                "ultracode",
+                "files",
+                "fork",
+                "background",
+                "skills",
+                "shell"
+              ],
+              "status": "unknown"
+            },
+            "codex": {
+              "canLaunch": true,
+              "operations": [],
+              "status": "unknown"
+            }
+          },
+          "canEnd": true,
+          "canLaunch": true,
+          "canListSkills": true,
+          "canReadUsage": true,
+          "canRemoveWorktree": true,
+          "canResume": true,
+          "features": [
+            "model",
+            "effort",
+            "ultracode",
+            "files"
+          ],
+          "folderRepos": [],
+          "folders": [],
+          "models": [
+            {
+              "id": "default",
+              "name": "Sonnet 5.5"
+            },
+            {
+              "id": "opus",
+              "name": "Opus 5.5"
+            },
+            {
+              "id": "haiku",
+              "name": "Haiku 5.5"
+            }
+          ],
+          "modelsAt": "<epoch-ms>",
+          "type": "capabilities",
+          "update": {
+            "canUpdate": false,
+            "command": "npx @4rtofl/gasho-daemon@latest service install",
+            "reason": "常駐させずに動かしているので、Gasho からは更新できません。working server でこのコマンドを実行すると、常駐させて Gasho から更新できるようになります。"
+          }
+        }
+      }
+    ],
+    "gasho:ws-1:plugin.status": [
+      {
+        "in": {
+          "api": "1.21",
+          "plugins": [],
+          "type": "plugin.status"
+        }
+      }
+    ],
+    "gasho:ws-1:sessions": [
+      {
+        "in": {
+          "sessions": [
+            {
+              "cwd": "<dir-1>/work",
+              "kind": "interactive",
+              "managed": true,
+              "name": "y",
+              "pid": "<pid:writer-claude-3>",
+              "prLinks": [],
+              "rcMode": "none",
+              "sessionId": "<session-2>",
+              "startedAt": "<time>",
+              "status": "idle",
+              "ultracode": false
+            }
+          ],
+          "type": "sessions"
+        }
+      },
+      {
+        "in": {
+          "sessions": [
+            {
+              "cwd": "<dir-1>/work",
+              "kind": "interactive",
+              "lastActivityAt": "<epoch-ms>",
+              "managed": true,
+              "model": "Opus 5.5",
+              "name": "y",
+              "pid": "<pid:writer-claude-3>",
+              "prLinks": [],
+              "rcMode": "none",
+              "sessionId": "<session-2>",
+              "startedAt": "<time>",
+              "status": "idle",
+              "tokenHours": [],
+              "tokens": {
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "input": 0,
+                "output": 0
+              },
+              "ultracode": false
+            }
+          ],
+          "type": "sessions"
+        }
+      }
+    ],
+    "gasho:ws-1:setup": [
+      {
+        "in": {
+          "daemonVersion": "<daemon-version>",
+          "machineId": "m1",
+          "token": "<machine-token>",
+          "type": "hello"
+        }
+      },
+      {
+        "in": {
+          "days": [],
+          "type": "token.days"
+        }
+      },
+      {
+        "in": {
+          "memory": {
+            "total": "<varies>",
+            "used": "<varies>"
+          },
+          "type": "memory"
+        }
+      },
+      {
+        "in": {
+          "repos": [],
+          "type": "repos"
+        }
+      },
+      {
+        "out": {
+          "type": "welcome"
+        }
+      }
+    ],
+    "gasho:ws-1:transcripts": [
+      {
+        "entries": [
+          {
+            "blocks": [
+              {
+                "text": "one",
+                "type": "text"
+              }
+            ],
+            "isSidechain": false,
+            "role": "user",
+            "ts": "<time>",
+            "uuid": "<uuid-1>"
+          },
+          {
+            "blocks": [
+              {
+                "text": "fake claude: one",
+                "type": "text"
+              }
+            ],
+            "isSidechain": false,
+            "role": "assistant",
+            "ts": "<time>",
+            "uuid": "<uuid-2>"
+          },
+          {
+            "blocks": [
+              {
+                "text": "two",
+                "type": "text"
+              }
+            ],
+            "isSidechain": false,
+            "role": "user",
+            "ts": "<time>",
+            "uuid": "<uuid-3>"
+          },
+          {
+            "blocks": [
+              {
+                "text": "fake claude: two",
+                "type": "text"
+              }
+            ],
+            "isSidechain": false,
+            "role": "assistant",
+            "ts": "<time>",
+            "uuid": "<uuid-4>"
+          }
+        ],
+        "sessionId": "<session-2>"
+      }
+    ],
+    "written": [
+      {
+        "content": [
+          {
+            "cwd": "<dir-1>/work",
+            "launchedAt": "<epoch-ms>",
+            "name": "x",
+            "pid": "<pid>",
+            "sessionId": "<session-1>",
+            "terminal": "gasho-x-<terminal-2>"
+          },
+          {
+            "cwd": "<dir-1>/work",
+            "launchedAt": "<epoch-ms>",
+            "name": "y",
+            "pid": "<pid>",
+            "sessionId": "<session-2>",
+            "terminal": "gasho-y-<terminal-1>"
+          }
+        ],
+        "dirMode": "700",
+        "mode": "600",
+        "path": "<dir-1>/state/managed.json"
+      }
+    ]
+  },
+  "source": "managed.test.ts:93",
+  "title": "the sessions the other gasho-daemon started are taken over, but one whose Claude Code has ended; the file stays private"
+}

@@ -4,3 +4,4 @@ node_modules
 /dist
 /tests/parity/.cache/
 /tests/parity/.out/
+/tests/compat/.out/

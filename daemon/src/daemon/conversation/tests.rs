@@ -135,3 +135,51 @@ async fn a_page_asked_for_while_the_daemon_first_reads_the_transcript_waits_for_
     );
     following.await.unwrap();
 }
+
+// tokens.test.ts:217
+#[tokio::test]
+async fn a_fork_removed_and_opened_again_from_the_history_still_leaves_out_the_conversation_it_was_forked_from() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let projects = dir.join("claude").join("projects").join("p");
+    std::fs::create_dir_all(&projects).unwrap();
+    let reply = |id: &str, at: &str| {
+        json!({ "type": "assistant", "timestamp": at, "message": { "id": id, "model": "claude-opus-5-5", "usage": { "input_tokens": 1100 }, "content": [{ "type": "text", "text": "はい" }] } })
+            .to_string()
+    };
+    std::fs::write(
+        projects.join("fork.jsonl"),
+        format!(
+            "{}\n{}\n",
+            reply("m1", "2026-11-18T01:00:00Z"),
+            reply("m2", "2026-11-18T02:30:00Z")
+        ),
+    )
+    .unwrap();
+    let forked_at = crate::js::date_parse("2026-11-18T02:00:00Z").unwrap();
+    let mut earlier = crate::token_days::TokenDays::new(dir.join("token-days.json"));
+    earlier.remember_fork("fork", forked_at);
+    earlier.save(crate::util::now_ms());
+
+    let (d, _sent) = daemon(dir);
+    // As resume records it: nothing in the session's own record says that it is a fork.
+    d.managed().add(crate::managed::ManagedSession::new(
+        "fork",
+        "t",
+        1,
+        &dir.to_string_lossy(),
+        "fork",
+    ));
+    let mut info = new_session_for_tests("fork", &dir.to_string_lossy());
+    info.status = gasho_protocol::SessionStatus::Busy;
+    d.state.lock().unwrap().tracked.insert("fork".into(), info);
+    d.follow("fork", ClaudeState::default()).await;
+    d.count_tokens().await;
+    let all: Vec<(String, i64)> = d
+        .token_days_for_tests()
+        .all(crate::util::now_ms())
+        .into_iter()
+        .map(|t| (t.0.0, t.0.1.0))
+        .collect();
+    assert_eq!(all, [("2026-11-18".to_string(), 1100)]);
+}
