@@ -51,7 +51,7 @@ use conversation::{Reading, claude_state};
 /// The version of this gasho-daemon, which the Gasho server is told: 1.y.z (the TypeScript one is 0.y.z; this one does
 /// what 4rtofl/Gasho 91a86d8's does). It is also the version of the release (scripts/pack.ts reads it here, and the
 /// release writes it here): an update checks that the installed gasho-daemon says the version it asked for.
-pub const DAEMON_VERSION: &str = "1.0.8";
+pub const DAEMON_VERSION: &str = "1.0.9";
 
 const GITHUB_CACHE: Duration = Duration::from_secs(5 * 60);
 const REPOS_CACHE: Duration = Duration::from_secs(60);
