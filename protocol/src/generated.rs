@@ -1097,6 +1097,10 @@ impl ::std::convert::TryFrom<::std::string::String> for DaemonPluginStatusState 
 ///          "description": "Answers session.end.",
 ///          "type": "boolean"
 ///        },
+///        "canFollowHub": {
+///          "description": "Finds the Gasho server again at /.well-known/gasho-hub when the URL it registered with opens no WebSocket, and keeps the new URL (4rtofl/Gasho.Epic#4).",
+///          "type": "boolean"
+///        },
 ///        "canLaunch": {
 ///          "type": "boolean"
 ///        },
@@ -1531,6 +1535,13 @@ pub enum DaemonToHub {
         ///Answers session.end.
         #[serde(rename = "canEnd", default, skip_serializing_if = "::std::option::Option::is_none")]
         can_end: ::std::option::Option<bool>,
+        ///Finds the Gasho server again at /.well-known/gasho-hub when the URL it registered with opens no WebSocket, and keeps the new URL (4rtofl/Gasho.Epic#4).
+        #[serde(
+            rename = "canFollowHub",
+            default,
+            skip_serializing_if = "::std::option::Option::is_none"
+        )]
+        can_follow_hub: ::std::option::Option<bool>,
         #[serde(rename = "canLaunch")]
         can_launch: bool,
         ///Answers session.skills.

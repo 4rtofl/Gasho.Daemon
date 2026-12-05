@@ -284,6 +284,19 @@ impl Daemon {
         // It connects below, once the folders and the repositories have been read (as daemon.ts does).
         let (hub, connector) = hub_client::new();
         let url = cfg.hub_url.clone();
+        let follow = cfg.server.clone().map(|server| {
+            let machine_id = cfg.machine_id.clone();
+            hub_client::Follow {
+                server,
+                moved: Box::new(move |server: &str| {
+                    let file = crate::config::credentials_path();
+                    match crate::config::move_server(&file, &machine_id, server) {
+                        Ok(()) => log!("{}: the Gasho server is now {server}", file.display()),
+                        Err(e) => log!("could not write the Gasho server's new URL: {e}"),
+                    }
+                }),
+            }
+        });
         let d = Daemon::new(cfg, launched, hub);
         let _ = RUNNING.set(Arc::downgrade(&d));
         d.start_updates(update);
@@ -316,7 +329,7 @@ impl Daemon {
         });
         d.start_codex().await;
 
-        hub_client::connect(connector, url, hello, events_tx);
+        hub_client::connect(connector, url, hello, events_tx, follow);
         every(&d, MEMORY_REFRESH, |d| async move { d.emit_memory().await });
 
         let on = {
@@ -943,6 +956,7 @@ impl Daemon {
         let m = DaemonToHub::Capabilities {
             agents: Some(agents),
             can_end: Some(true),
+            can_follow_hub: Some(self.cfg.server.is_some()),
             can_launch: s.can_launch,
             can_list_skills: Some(true),
             can_read_usage: Some(true),
