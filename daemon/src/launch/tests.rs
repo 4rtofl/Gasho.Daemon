@@ -1003,6 +1003,196 @@ fn temporary_folders_are_given_removed_with_the_session_once_it_has_ended_and_ke
     });
 }
 
+/// The ids of a list of sessions sent, with whether Gasho started each and the ids each had before /clear.
+fn ids_of(list: &[Value]) -> Vec<(String, Value, Value)> {
+    list.iter()
+        .map(|s| {
+            let get = |k: &str| s.get(k).cloned().unwrap_or(Value::Null);
+            (
+                s["sessionId"].as_str().unwrap().to_string(),
+                get("managed"),
+                get("previousSessionIds"),
+            )
+        })
+        .collect()
+}
+
+// launch.test.ts:598
+#[test]
+fn while_clear_gives_a_session_started_from_gasho_its_new_id_every_list_of_sessions_sent_has_it() {
+    rt().block_on(async {
+        let f = fixture();
+        let (claude, claude_c) = child(false);
+        let (d, mut sent) = f.daemon(Arc::new(FakeStart::new(&f)));
+        const OLD: &str = "aaaaaaaa-0000-4000-8000-000000000011";
+        const NEW: &str = "aaaaaaaa-0000-4000-8000-000000000012";
+        let launched_at = now_ms();
+        let agents = |id: &str| {
+            f.write_agents(json!([{ "pid": claude, "sessionId": id, "cwd": folder_of(&f), "status": "idle", "startedAt": launched_at - 1000 }]))
+        };
+        let mut m = ManagedSession::new(OLD, "t-old", claude, &folder_of(&f), "-wip");
+        m.launched_at = Int(launched_at);
+        d.managed().add(m);
+        agents(OLD);
+        d.refresh_wait().await;
+        // The sessions are sent for something else (a hook, a permission request) while the new id is saved.
+        let saving = d.l().save_lock.lock().await;
+        agents(NEW);
+        let d2 = d.clone();
+        let refresh = tokio::spawn(async move { d2.refresh_wait().await });
+        until("the new id", || d.managed().has(NEW)).await;
+        d.emit_sessions();
+        drop(saving);
+        refresh.await.unwrap();
+        let lists: Vec<Vec<(String, Value, Value)>> = sessions_sent(&mut sent).iter().map(|l| ids_of(l)).collect();
+        assert_eq!(
+            lists,
+            [
+                vec![(OLD.to_string(), json!(true), Value::Null)],
+                vec![(NEW.to_string(), json!(true), json!([OLD]))]
+            ]
+        );
+        kill_child(&claude_c);
+    });
+}
+
+// launch.test.ts:733
+#[test]
+fn the_conversation_from_before_clear_opened_again_while_a_refresh_runs_is_no_longer_sent_among_the_sessions_earlier_ids()
+ {
+    rt().block_on(async {
+        let f = fixture();
+        // The conversation opened again is the one the fake terminal's Claude Code says it has (in its file).
+        const OLD: &str = SID;
+        const NEW: &str = "aaaaaaaa-0000-4000-8000-000000000022";
+        let mut fake = FakeStart::new(&f);
+        fake.trusted = true;
+        fake.registry = Some(f.claude_dir.join("sessions").join(format!("{}.json", own_pid())));
+        let (claude, claude_c) = child(false);
+        let (d, mut sent) = f.daemon(Arc::new(fake));
+        let launched_at = now_ms();
+        f.write_agents(json!([{ "pid": claude, "sessionId": NEW, "cwd": folder_of(&f), "status": "idle", "startedAt": launched_at - 1000 }]));
+        let mut m = ManagedSession::new(OLD, "t-old", claude, &folder_of(&f), "-wip");
+        m.launched_at = Int(launched_at);
+        d.managed().add(m);
+        d.refresh_wait().await;
+        assert_eq!(
+            ids_of(&sessions_sent(&mut sent).pop().unwrap()),
+            [(NEW.to_string(), json!(true), json!([OLD]))]
+        );
+
+        let project = f.claude_dir.join("projects").join("p");
+        std::fs::create_dir_all(&project).unwrap();
+        std::fs::write(
+            project.join(format!("{OLD}.jsonl")),
+            format!(
+                "{}\n",
+                json!({ "type": "user", "cwd": folder_of(&f), "message": { "role": "user", "content": "前の会話" } })
+            ),
+        )
+        .unwrap();
+        // `claude agents` takes a while, as on a busy machine: a refresh reads it before the conversation is opened.
+        std::fs::write(
+            &f.claude,
+            format!("#!/bin/sh\nsleep 0.6\ncat '{}'\n", f.agents.display()),
+        )
+        .unwrap();
+        d.schedule_refresh(Duration::ZERO);
+        sleep(Duration::from_millis(100)).await;
+        let r = d.resume(OLD).await;
+        assert!(r.ok, "{r:?}");
+        let last = sessions_sent(&mut sent).pop().unwrap();
+        assert_eq!(ids_of(&last), [(NEW.to_string(), json!(true), Value::Null)]);
+        kill_child(&claude_c);
+    });
+}
+
+/// A session's temporary folder as Claude Code leaves it, last changed long ago.
+fn old_tmp_folder(f: &Fixture, id: &str) -> PathBuf {
+    let dir = f
+        .dir
+        .join("claude-tmp")
+        .join(format!("claude-{}", uid()))
+        .join("-home-rg-repo")
+        .join(id);
+    std::fs::create_dir_all(dir.join("scratchpad")).unwrap();
+    let long = std::time::SystemTime::now() - Duration::from_secs(30 * 24 * 3600);
+    for p in [dir.join("scratchpad"), dir.clone()] {
+        std::fs::File::open(&p).unwrap().set_modified(long).unwrap();
+    }
+    dir
+}
+
+fn tmp_id(n: u32) -> String {
+    format!("11111111-2222-3333-4444-{n:012}")
+}
+
+// launch.test.ts:889
+#[test]
+fn the_clean_up_keeps_the_folders_of_the_ids_a_running_session_had_before_clear_until_that_session_is_gone() {
+    rt().block_on(async {
+        let f = fixture();
+        let (d, _) = f.daemon(Arc::new(FakeStart::new(&f)));
+        let [first, cleared, _, another] = [1, 2, 3, 4].map(|n| old_tmp_folder(&f, &tmp_id(n)));
+        d.managed()
+            .add(ManagedSession::new(&tmp_id(1), "t", own_pid(), &folder_of(&f), "s"));
+        // No clean-up of its own after the first refresh: this test runs them.
+        d.l().sessions_read.store(true, Ordering::SeqCst);
+
+        // Started as 1, then /clear made it 2 and 3. Another Claude Code's id is not this session's.
+        let row =
+            |pid: i64, n: u32| json!({ "pid": pid, "sessionId": tmp_id(n), "cwd": folder_of(&f), "status": "idle" });
+        f.write_agents(json!([row(own_pid(), 2), row(0x7fff_fff0, 4)]));
+        d.refresh_wait().await;
+        f.write_agents(json!([row(own_pid(), 3)]));
+        d.refresh_wait().await;
+        assert_eq!(
+            d.managed().get(&tmp_id(3)).unwrap().previous_ids,
+            Some(vec![tmp_id(1), tmp_id(2)])
+        );
+
+        d.sweep_claude_tmp().await;
+        assert!(first.exists());
+        assert!(cleared.exists());
+        assert!(!another.exists());
+
+        d.managed().remove(&tmp_id(3));
+        d.sweep_claude_tmp().await;
+        assert!(!first.exists());
+        assert!(!cleared.exists());
+    });
+}
+
+// launch.test.ts:948
+#[test]
+fn a_session_that_opens_an_earlier_id_of_a_running_one_again_does_not_take_that_ids_folder_with_it_when_removed() {
+    rt().block_on(async {
+        let f = fixture();
+        let (d, _) = f.daemon(Arc::new(FakeStart::new(&f)));
+        d.l().sessions_read.store(true, Ordering::SeqCst);
+        let ended = 0x7fff_fff0;
+        let dir = old_tmp_folder(&f, &tmp_id(1));
+        let mut a = ManagedSession::new(&tmp_id(2), "a", ended, &folder_of(&f), "a");
+        a.previous_ids = Some(vec![tmp_id(1)]);
+        d.managed().add(a);
+        d.managed()
+            .add(ManagedSession::new(&tmp_id(1), "b", ended - 1, &folder_of(&f), "b"));
+        assert_eq!(d.managed().get(&tmp_id(2)).unwrap().previous_ids, None);
+
+        d.managed().remove(&tmp_id(1));
+        d.save_managed().await;
+        let saved: Value = serde_json::from_str(&std::fs::read_to_string(f.dir.join("managed.json")).unwrap()).unwrap();
+        assert_eq!(saved[0]["releasedIds"], json!([tmp_id(1)]));
+        d.remove_claude_tmp(&tmp_id(1), ended).await;
+        d.sweep_claude_tmp().await;
+        assert!(dir.exists());
+
+        d.managed().remove(&tmp_id(2));
+        d.sweep_claude_tmp().await;
+        assert!(!dir.exists());
+    });
+}
+
 // ---- typing (typing.test.ts) ----
 
 #[derive(Clone)]

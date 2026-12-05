@@ -348,6 +348,20 @@ mod tests {
         assert_eq!(resolve(Path::new("/a/./b/../c")), PathBuf::from("/a/c"));
     }
 
+    // statusline.test.ts:110
+    #[test]
+    fn is_inside_tells_a_plugins_own_folder_from_the_rest() {
+        let root = "/home/u/.local/share/gasho/plugin-data";
+        let inside = |dir: &str, root: &str| is_inside(Path::new(dir), Path::new(root));
+        assert!(inside(root, root));
+        assert!(inside(&format!("{root}/usage"), root));
+        assert!(inside(&format!("{root}/usage/"), &format!("{root}/")));
+        assert!(!inside("/home/u/.local/share/gasho", root));
+        assert!(!inside("/home/u/.local/share/gasho/plugin-data-old", root));
+        assert!(!inside("/home/u/repo", root));
+        assert!(inside(&format!("{root}/..data"), root));
+    }
+
     #[tokio::test]
     async fn run_tells_why_it_failed() {
         let o = Run::default();

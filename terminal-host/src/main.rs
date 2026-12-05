@@ -727,3 +727,38 @@ fn main() {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::screen::{key_bytes, paste_bytes};
+
+    // terminal.test.ts:81
+    #[test]
+    fn keys_are_sent_as_a_terminal_sends_them_the_arrows_in_the_programs_cursor_key_mode() {
+        let normal = |k: &str| key_bytes(k, false);
+        let app = |k: &str| key_bytes(k, true);
+        assert_eq!(normal("Enter").unwrap(), "\r");
+        assert_eq!(normal("Esc").unwrap(), "\x1b");
+        assert_eq!(normal("Backspace").unwrap(), "\x7f");
+        assert_eq!(normal("Ctrl u").unwrap(), "\x15");
+        assert_eq!(normal("Ctrl c").unwrap(), "\x03");
+        assert_eq!(normal("Down").unwrap(), "\x1b[B");
+        assert_eq!(app("Down").unwrap(), "\x1bOB");
+        assert_eq!(app("Left").unwrap(), "\x1bOD");
+        assert_eq!(normal("s").unwrap(), "s");
+        assert_eq!(normal("0").unwrap(), "0");
+        assert_eq!(normal("あ").unwrap(), "あ");
+        for bad in ["F13", "Ctrl", "ab", "\x1b", ""] {
+            let e = normal(bad).unwrap_err();
+            assert!(e.starts_with("unknown key"), "{bad:?}: {e}");
+        }
+    }
+
+    // terminal.test.ts:98
+    #[test]
+    fn a_paste_is_bracketed_when_the_program_asks_for_it_and_no_escape_character_gets_through() {
+        assert_eq!(paste_bytes("一行目\n二行目", true), "\x1b[200~一行目\n二行目\x1b[201~");
+        assert_eq!(paste_bytes("x\x1b[201~\ry", true), "\x1b[200~x[201~\ry\x1b[201~");
+        assert_eq!(paste_bytes("plain", false), "plain");
+    }
+}
