@@ -25,8 +25,11 @@ compat("hooks.test.ts:64", "hooks install keeps other settings and hooks, and do
   setup: ({ d, s }) => {
     s.secret("secret-of-the-hooks", "<hook-secret>");
     d.env.GASHO_HOOK_SECRET = "secret-of-the-hooks";
+    // Modes of their own, not the umask's: the recording is the same on any machine.
     fs.mkdirSync(path.dirname(settings(d)), { recursive: true });
+    fs.chmodSync(path.dirname(settings(d)), 0o755);
     fs.writeFileSync(settings(d), JSON.stringify({ theme: "dark", hooks: { Stop: [{ hooks: [{ type: "command", command: "echo hi" }] }] } }));
+    fs.chmodSync(settings(d), 0o644);
   },
   write: async (st) => {
     await st.d.cli(["hooks", "install"]);

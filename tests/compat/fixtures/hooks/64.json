@@ -1,9 +1,9 @@
 {
-  "at": 1796456413466,
+  "at": 1796458158279,
   "vars": {},
   "files": {
     "<dir>/home/.claude/settings.json": {
-      "mode": "664",
+      "mode": "644",
       "json": {
         "theme": "dark",
         "hooks": {
