@@ -124,6 +124,19 @@
           "rust": "（gasho-daemon service install）"
         }
       ]
+    },
+    {
+      "title": "見つけ直した Gasho サーバーの URL を覚え直せること（capabilities の canFollowHub）",
+      "scenes": "*",
+      "at": [
+        "gasho*",
+        "*",
+        "in",
+        "canFollowHub"
+      ],
+      "value": {
+        "rust": true
+      }
     }
   ]
 }

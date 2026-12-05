@@ -1164,6 +1164,11 @@ export type DaemonToHub =
       canListSkills?: boolean;
       /** Answers usage.get. */
       canReadUsage?: boolean;
+      /**
+       * Finds the Gasho server again at /.well-known/gasho-hub when the URL it registered with opens no WebSocket, and
+       * keeps the new URL (4rtofl/Gasho.Epic#4).
+       */
+      canFollowHub?: boolean;
       /** The agents found on the working server (sent again when they change). */
       agents?: MachineAgents;
       /** Whether Gasho can update it, and the update under way (sent again at each step). */

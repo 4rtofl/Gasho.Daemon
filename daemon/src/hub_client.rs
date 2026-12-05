@@ -91,19 +91,42 @@ pub fn connected() -> (Hub, mpsc::UnboundedReceiver<String>) {
     (hub, c.out)
 }
 
+/// Where to look when the Gasho server's URL does not open a WebSocket: once the screen (gasho-web) has taken over the
+/// port the daemon registered with, that port answers `/.well-known/gasho-hub` with where the Gasho server went
+/// (4rtofl/Gasho.Epic#4).
+pub struct Follow {
+    /// The Gasho server's URL in daemon.json (http(s)://host:port).
+    pub server: String,
+    /// Told the Gasho server's new URL once the Gasho server there has welcomed the daemon: daemon.json is rewritten.
+    pub moved: Box<dyn Fn(&str) + Send + Sync>,
+}
+
 /// Connects to `url` and keeps connecting; `hello` is the first message of each connection. Events go to `events`;
-/// on `Ready`, the daemon sends what it rebuilds, then `flush_queued`.
-pub fn connect(c: Connector, url: String, hello: DaemonToHub, events: mpsc::UnboundedSender<HubEvent>) {
+/// on `Ready`, the daemon sends what it rebuilds, then `flush_queued`. With `follow`, a URL that opens no WebSocket
+/// is looked up again (`Follow`); without it, or when there is no answer, it keeps connecting to the same URL.
+pub fn connect(
+    c: Connector,
+    url: String,
+    hello: DaemonToHub,
+    events: mpsc::UnboundedSender<HubEvent>,
+    mut follow: Option<Follow>,
+) {
     let Connector {
         hub: h,
         out: mut out_rx,
     } = c;
     let hello = serde_json::to_string(&hello).expect("hello is JSON");
     tokio::spawn(async move {
+        let mut url = url;
         let mut backoff = Duration::from_secs(1);
+        // The Gasho server that `/.well-known/gasho-hub` named, being tried: its URL and its WebSocket's.
+        let mut trying: Option<(String, String)> = None;
         loop {
-            let close = match tokio_tungstenite::connect_async(url.as_str()).await {
+            let target = trying.as_ref().map_or_else(|| url.clone(), |(_, ws)| ws.clone());
+            let mut opened = false;
+            let close = match tokio_tungstenite::connect_async(target.as_str()).await {
                 Ok((ws, _)) => {
+                    opened = true;
                     let (mut write, mut read) = ws.split();
                     let mut close: Option<(u16, String)> = None;
                     if write.send(Message::text(hello.clone())).await.is_ok() {
@@ -118,7 +141,13 @@ pub fn connect(c: Connector, url: String, hello: DaemonToHub, events: mpsc::Unbo
                                             while out_rx.try_recv().is_ok() {}
                                             h.ready.store(true, Ordering::SeqCst);
                                             backoff = Duration::from_secs(1);
-                                            log!("hub: connected to {url}");
+                                            log!("hub: connected to {target}");
+                                            if let (Some((server, ws)), Some(f)) = (trying.take(), follow.as_mut()) {
+                                                log!("hub: the Gasho server moved from {} to {server}", f.server);
+                                                (f.moved)(&server);
+                                                f.server = server;
+                                                url = ws;
+                                            }
                                             let _ = events.send(HubEvent::Ready);
                                         } else {
                                             let _ = events.send(HubEvent::Message(Box::new(msg)));
@@ -149,7 +178,26 @@ pub fn connect(c: Connector, url: String, hello: DaemonToHub, events: mpsc::Unbo
             if was_ready {
                 log!("hub: disconnected ({code} {reason})");
             }
-            if code == CLOSE_INVALID_CREDENTIALS {
+            // The Gasho server that was named did not take the daemon: back to the URL in daemon.json, which is
+            // left as it is.
+            let named_failed = !was_ready && trying.is_some();
+            if let Some((server, _)) = trying.take().filter(|_| named_failed) {
+                log!("hub: {server} did not take this machine ({code} {reason}); trying {url} again");
+            } else if !opened && let Some(f) = follow.as_ref() {
+                let server = f.server.clone();
+                let found = tokio::task::spawn_blocking(move || crate::config::discover_hub(&server))
+                    .await
+                    .unwrap_or_else(|e| Err(e.to_string()));
+                if let Ok(found) = found
+                    && let Ok(ws) = crate::config::daemon_url(&found)
+                    && ws != url
+                {
+                    log!("hub: {} says the Gasho server is at {found}", f.server);
+                    trying = Some((found, ws));
+                    continue;
+                }
+            }
+            if code == CLOSE_INVALID_CREDENTIALS && !named_failed {
                 let _ = events.send(HubEvent::Rejected(if reason.is_empty() {
                     "invalid credentials".into()
                 } else {
@@ -161,4 +209,227 @@ pub fn connect(c: Connector, url: String, hello: DaemonToHub, events: mpsc::Unbo
             backoff = (backoff * 2).min(Duration::from_secs(30));
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    type Log = Arc<Mutex<Vec<String>>>;
+
+    /// A fake gasho-web: `/.well-known/gasho-hub` answers `well_known` (404 when None), and every other path, the
+    /// WebSocket of the Gasho server included, 404 with JSON (as 4rtofl/Gasho.Web#8 answers). Records the paths asked.
+    async fn fake_web(well_known: Option<String>) -> (String, Log) {
+        let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", l.local_addr().unwrap());
+        let paths: Log = Arc::default();
+        let seen = paths.clone();
+        tokio::spawn(async move {
+            while let Ok((mut s, _)) = l.accept().await {
+                let mut req = Vec::new();
+                let mut buf = [0u8; 1024];
+                while !req.windows(4).any(|w| w == b"\r\n\r\n") {
+                    match s.read(&mut buf).await {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => req.extend_from_slice(&buf[..n]),
+                    }
+                }
+                let line = String::from_utf8_lossy(&req).lines().next().unwrap_or("").to_string();
+                let path = line.split(' ').nth(1).unwrap_or("").to_string();
+                seen.lock().unwrap().push(path.clone());
+                let (status, body) = match (&path[..], &well_known) {
+                    ("/.well-known/gasho-hub", Some(b)) => ("200 OK", b.clone()),
+                    _ => (
+                        "404 Not Found",
+                        r#"{"error":"this is gasho-web","hub":"x"}"#.to_string(),
+                    ),
+                };
+                let res = format!(
+                    "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = s.write_all(res.as_bytes()).await;
+            }
+        });
+        (base, paths)
+    }
+
+    /// A fake Gasho server: each connection's first message (hello) is recorded, then it is answered by `answer`, one
+    /// per connection in turn (the last one again): welcome and keep it open, welcome and close it, or close it with
+    /// a code.
+    #[derive(Clone, Copy)]
+    enum Answer {
+        Welcome,
+        WelcomeThenClose,
+        Close(u16),
+    }
+
+    async fn fake_hub(answers: Vec<Answer>) -> (String, Log) {
+        let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", l.local_addr().unwrap());
+        let hellos: Log = Arc::default();
+        let seen = hellos.clone();
+        tokio::spawn(async move {
+            let mut n = 0;
+            while let Ok((s, _)) = l.accept().await {
+                let answer = answers[n.min(answers.len() - 1)];
+                n += 1;
+                let seen = seen.clone();
+                tokio::spawn(async move {
+                    let Ok(mut ws) = tokio_tungstenite::accept_async(s).await else {
+                        return;
+                    };
+                    if let Some(Ok(Message::Text(t))) = ws.next().await {
+                        seen.lock().unwrap().push(t.to_string());
+                    }
+                    let close = |code: u16| {
+                        Message::Close(Some(tokio_tungstenite::tungstenite::protocol::CloseFrame {
+                            code: CloseCode::from(code),
+                            reason: "".into(),
+                        }))
+                    };
+                    match answer {
+                        Answer::Close(code) => {
+                            let _ = ws.send(close(code)).await;
+                        }
+                        Answer::Welcome | Answer::WelcomeThenClose => {
+                            let _ = ws.send(Message::text(r#"{"type":"welcome"}"#)).await;
+                            if matches!(answer, Answer::WelcomeThenClose) {
+                                let _ = ws.send(close(1001)).await;
+                            }
+                        }
+                    }
+                    while let Some(Ok(_)) = ws.next().await {}
+                });
+            }
+        });
+        (base, hellos)
+    }
+
+    fn hello() -> DaemonToHub {
+        DaemonToHub::Hello {
+            machine_id: "m1".into(),
+            token: "secret".into(),
+            daemon_version: "1.0.12".into(),
+        }
+    }
+
+    /// Connects to `server` as the daemon does with daemon.json; returns its events and the URLs it was told it moved to.
+    fn start(server: &str) -> (Hub, mpsc::UnboundedReceiver<HubEvent>, Log) {
+        let (hub, connector) = new();
+        let (tx, rx) = mpsc::unbounded_channel();
+        let moved: Log = Arc::default();
+        let m = moved.clone();
+        let follow = Follow {
+            server: server.to_string(),
+            moved: Box::new(move |s: &str| m.lock().unwrap().push(s.to_string())),
+        };
+        connect(
+            connector,
+            crate::config::daemon_url(server).unwrap(),
+            hello(),
+            tx,
+            Some(follow),
+        );
+        (hub, rx, moved)
+    }
+
+    async fn next_event(rx: &mut mpsc::UnboundedReceiver<HubEvent>) -> HubEvent {
+        tokio::time::timeout(Duration::from_secs(15), rx.recv())
+            .await
+            .expect("an event")
+            .expect("the connection goes on")
+    }
+
+    async fn until(what: &str, f: impl Fn() -> bool) {
+        for _ in 0..300 {
+            if f() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("timed out waiting for {what}");
+    }
+
+    #[tokio::test]
+    async fn where_gasho_web_answers_it_finds_the_gasho_server_at_well_known_keeps_its_url_and_stays_with_it() {
+        let (hub_url, hellos) = fake_hub(vec![Answer::WelcomeThenClose, Answer::Welcome]).await;
+        let (web, paths) = fake_web(Some(format!(r#"{{"hub":"{hub_url}"}}"#))).await;
+        let (hub, mut rx, moved) = start(&web);
+
+        assert!(matches!(next_event(&mut rx).await, HubEvent::Ready));
+        assert!(hub.connected());
+        assert_eq!(*moved.lock().unwrap(), vec![hub_url.clone()]);
+        // The token and the machine are the same on the new port: no registration again.
+        let h: serde_json::Value = serde_json::from_str(&hellos.lock().unwrap()[0]).unwrap();
+        assert_eq!(h["token"], "secret");
+        assert_eq!(h["machineId"], "m1");
+
+        // Disconnected, it connects to the Gasho server's new URL, without asking gasho-web again.
+        assert!(matches!(next_event(&mut rx).await, HubEvent::Ready));
+        assert_eq!(hellos.lock().unwrap().len(), 2);
+        assert_eq!(*paths.lock().unwrap(), vec!["/ws/daemon", "/.well-known/gasho-hub"]);
+        assert_eq!(moved.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn without_an_answer_at_well_known_it_keeps_connecting_to_the_same_url() {
+        let (web, paths) = fake_web(None).await;
+        let (hub, mut rx, moved) = start(&web);
+        let asked = |p: &str| paths.lock().unwrap().iter().filter(|x| *x == p).count();
+        until("two attempts", || asked("/ws/daemon") >= 2).await;
+        assert!(asked("/.well-known/gasho-hub") >= 1);
+        assert!(!hub.connected());
+        assert!(rx.try_recv().is_err());
+        assert!(moved.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_gasho_server_that_was_named_and_refuses_the_machine_is_not_kept_nor_does_it_stop_the_connecting() {
+        let (hub_url, hellos) = fake_hub(vec![Answer::Close(CLOSE_INVALID_CREDENTIALS)]).await;
+        let (web, paths) = fake_web(Some(format!(r#"{{"hub":"{hub_url}"}}"#))).await;
+        let (_hub, mut rx, moved) = start(&web);
+        let asked = |p: &str| paths.lock().unwrap().iter().filter(|x| *x == p).count();
+        until("the URL in daemon.json again", || asked("/ws/daemon") >= 2).await;
+        assert!(!hellos.lock().unwrap().is_empty());
+        // No Rejected: the registration is not the named server's to refuse.
+        assert!(rx.try_recv().is_err());
+        assert!(moved.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn the_answer_at_well_known_is_the_origin_of_an_http_url_or_nothing() {
+        let ask = |body: &'static str| async move {
+            let (web, _) = fake_web(Some(body.to_string())).await;
+            tokio::task::spawn_blocking(move || crate::config::discover_hub(&web))
+                .await
+                .unwrap()
+        };
+        assert_eq!(
+            ask(r#"{"hub":"http://Box.local:7742/"}"#).await.unwrap(),
+            "http://box.local:7742"
+        );
+        assert_eq!(
+            ask(r#"{"hub":"https://gasho.example:443"}"#).await.unwrap(),
+            "https://gasho.example"
+        );
+        for bad in [
+            "<!doctype html>",
+            "{}",
+            r#"{"hub":7742}"#,
+            r#"{"hub":"nonsense"}"#,
+            r#"{"hub":"ftp://box:7742"}"#,
+        ] {
+            assert!(ask(bad).await.is_err(), "{bad}");
+        }
+        let (web, _) = fake_web(None).await;
+        assert!(
+            tokio::task::spawn_blocking(move || crate::config::discover_hub(&web))
+                .await
+                .unwrap()
+                .is_err()
+        );
+    }
 }

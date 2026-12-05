@@ -140,10 +140,59 @@ pub fn register(server: &str, code: &str, name: &str) -> Result<Credentials, Str
     }
 }
 
+/// Where `server` says the Gasho server now is: its `/.well-known/gasho-hub` answers `{"hub":"http://<host>:7742"}` once
+/// the screen (gasho-web) has taken over its port (4rtofl/Gasho.Epic#4). The origin of that URL, or why there is none.
+pub fn discover_hub(server: &str) -> Result<String, String> {
+    let base = origin(server)?;
+    let agent = ureq::Agent::config_builder()
+        .http_status_as_error(false)
+        .timeout_global(Some(std::time::Duration::from_secs(5)))
+        .build()
+        .new_agent();
+    let mut res = agent
+        .get(&format!("{base}/.well-known/gasho-hub"))
+        .header("accept", "application/json")
+        .call()
+        .map_err(|e| format!("fetch failed: {e}"))?;
+    if !res.status().is_success() {
+        return Err(format!("{base}/.well-known/gasho-hub: {}", res.status().as_u16()));
+    }
+    let text = res
+        .body_mut()
+        .with_config()
+        .limit(64 * 1024)
+        .read_to_string()
+        .map_err(|e| e.to_string())?;
+    let v: serde_json::Value = serde_json::from_str(&text).map_err(|e| format!("not JSON: {e}"))?;
+    let hub = v
+        .get("hub")
+        .and_then(|h| h.as_str())
+        .ok_or_else(|| "no hub in the answer".to_string())?;
+    let found = origin(hub)?;
+    if !found.starts_with("http://") && !found.starts_with("https://") {
+        return Err(format!("not an http(s) URL: {hub}"));
+    }
+    Ok(found)
+}
+
+/// Writes `server` into the registration in `file`, keeping the rest (the token and the machine id are the same on
+/// the server's new port). Only when the registration there is still the one for `machine_id`.
+pub fn move_server(file: &Path, machine_id: &str, server: &str) -> Result<(), String> {
+    let mut c = load_credentials(file)?;
+    if c.machine_id != machine_id {
+        return Err(format!("{} now holds another registration", file.display()));
+    }
+    c.server = server.to_string();
+    save_credentials(file, &c).map_err(|e| format!("{}: {e}", file.display()))
+}
+
 /// What the daemon needs from the environment (config.ts), for the parts this version has.
 #[derive(Clone, Debug)]
 pub struct DaemonConfig {
     pub hub_url: String,
+    /// The Gasho server in daemon.json, where the daemon asks where it went when `hub_url` does not answer as one
+    /// (hub_client.rs); None when GASHO_HUB_URL names the connection.
+    pub server: Option<String>,
     pub machine_id: String,
     pub token: String,
     pub hook_port: u16,
@@ -196,9 +245,9 @@ fn xdg(name: &str, fallback: &[&str]) -> PathBuf {
 
 pub fn load_config(creds: &Credentials) -> Result<DaemonConfig, String> {
     let state_dir = credentials_path().parent().map(Path::to_path_buf).unwrap_or_default();
-    let hub_url = match std::env::var("GASHO_HUB_URL") {
-        Ok(u) => u,
-        Err(_) => daemon_url(&creds.server)?,
+    let (hub_url, server) = match std::env::var("GASHO_HUB_URL") {
+        Ok(u) => (u, None),
+        Err(_) => (daemon_url(&creds.server)?, Some(creds.server.clone())),
     };
     let poll = std::env::var("GASHO_POLL_MS")
         .ok()
@@ -206,6 +255,7 @@ pub fn load_config(creds: &Credentials) -> Result<DaemonConfig, String> {
         .filter(|v| *v > 0);
     Ok(DaemonConfig {
         hub_url,
+        server,
         machine_id: creds.machine_id.clone(),
         token: creds.token.clone(),
         hook_port: hook_port()?,
@@ -299,6 +349,34 @@ mod tests {
         );
         fs::write(&file, r#"{"server":"http://hub:7740","machineId":"m1","token":"t"}"#).unwrap();
         assert_eq!(load_credentials(&file).unwrap().name, "");
+    }
+
+    // 4rtofl/Gasho.Daemon#50: the Gasho server moved from 7740 to 7742; started again, the daemon goes to 7742.
+    #[test]
+    fn the_gasho_servers_new_url_is_kept_with_the_same_token_and_machine() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("gasho").join("daemon.json");
+        let c = Credentials {
+            server: "http://box:7740".into(),
+            machine_id: "m1".into(),
+            token: "secret".into(),
+            name: "ubuntu".into(),
+        };
+        save_credentials(&file, &c).unwrap();
+        move_server(&file, "m1", "http://box:7742").unwrap();
+        let moved = load_credentials(&file).unwrap();
+        assert_eq!(
+            moved,
+            Credentials {
+                server: "http://box:7742".into(),
+                ..c.clone()
+            }
+        );
+        assert_eq!(fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
+        assert_eq!(daemon_url(&moved.server).unwrap(), "ws://box:7742/ws/daemon");
+        // Registered again meanwhile (another machine id): that registration is left alone.
+        assert!(move_server(&file, "m0", "http://elsewhere:7742").is_err());
+        assert_eq!(load_credentials(&file).unwrap().server, "http://box:7742");
     }
 
     #[test]

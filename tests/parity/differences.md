@@ -65,6 +65,15 @@
 - 理由：入れ方の違い（「違ってよいもの」の npm に関わる入れ方）。Rust 版は `~/.local/bin/gasho-daemon` を置くので、そのまま呼べる
 - 認めた PR：#33
 
+### 見つけ直した Gasho サーバーの URL を覚え直せること（`canFollowHub`）
+
+- 場面：gasho-daemon が Gasho サーバーにつながる場面すべて
+- 場所：`$.<Gasho サーバー>:ws-<n>:capabilities[…].in.canFollowHub`
+- TypeScript 版：無い
+- Rust 版：`true`（`daemon.json` の `server` につなぐとき。`GASHO_HUB_URL` でつなぐ先を決めたときは `false`）
+- 理由：Rust 版だけが、登録した URL が WebSocket にならないとき `/.well-known/gasho-hub` で Gasho サーバーを見つけ直し、`daemon.json` の `server` を書き換える（4rtofl/Gasho.Epic#4）。Gasho サーバーは、これが `true` でない gasho-daemon がつながっていれば、ポートを移す更新を止める（4rtofl/Gasho.Hub#29）
+- 認めた PR：#PR
+
 ## 単体試験で見つかったもの
 
 Rust の単体試験を足したとき（#37 の 1）に見つかった違いのうち、違ってよいと認めたものです。突き合わせの場面には出ないので、`differences.json` には書きません。1 件ごとに、見つけた試験、コードの場所、TypeScript 版の振る舞い、Rust 版の振る舞い、理由、認めた PR を書きます。

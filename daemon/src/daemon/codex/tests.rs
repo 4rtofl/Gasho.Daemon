@@ -75,6 +75,7 @@ impl Fixture {
         let dir = self.tmp.path();
         let cfg = DaemonConfig {
             hub_url: "ws://127.0.0.1:1".into(),
+            server: None,
             machine_id: "m".into(),
             token: "t".into(),
             hook_port: 0,
