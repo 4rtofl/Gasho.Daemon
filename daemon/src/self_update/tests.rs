@@ -912,7 +912,6 @@ fn release_links(fixture: &Value) -> Vec<(String, String)> {
 /// the TypeScript gasho-daemon gone back to from the Rust one does not see the Rust one installed (its programIn looks
 /// only there and at lib/cli.js), and neither goes back to it nor shows it.
 #[test]
-#[ignore = "waits for the installer to link native/<machine>/gasho-daemon (#37)"]
 fn a_release_the_installer_puts_has_the_links_the_typescript_one_sees_it_by() {
     let dir = tempfile::tempdir().unwrap();
     crate::installer::link_for_ts_skills(dir.path()).unwrap();
