@@ -336,10 +336,7 @@ impl Daemon {
         };
         if let Err(e) = start_hook_server(d.cfg.hook_port, d.cfg.hook_secret.clone(), on).await {
             log!("cannot listen on 127.0.0.1:{}: {e}", d.cfg.hook_port);
-            if let Some(u) = d.updater.get() {
-                u.record_failure(&format!("listen 127.0.0.1:{}: {e}", d.cfg.hook_port));
-            }
-            return 1;
+            return d.failed_to_start(&format!("listen 127.0.0.1:{}: {e}", d.cfg.hook_port));
         }
         d.start_control().await;
         d.start_refreshing();

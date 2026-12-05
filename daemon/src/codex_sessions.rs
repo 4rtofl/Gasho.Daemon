@@ -238,6 +238,19 @@ impl CodexSessions {
         self.lock().threads.values().map(|t| t.queue.len()).sum()
     }
 
+    /// An input waiting to be typed into the thread `id` (made in `cwd` when there is none), as `input` leaves it
+    /// while the thread is busy.
+    #[cfg(test)]
+    pub(crate) fn wait_for_tests(&self, id: &str, cwd: &str, text: &str) {
+        let mut inner = self.lock();
+        if !inner.threads.contains_key(id) {
+            add(&mut inner, id, cwd, None, None);
+        }
+        if let Some(t) = inner.threads.get_mut(id) {
+            t.queue.push_back(text.into());
+        }
+    }
+
     fn changed(&self) {
         (self.o.changed)();
     }

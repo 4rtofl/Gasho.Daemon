@@ -1,5 +1,6 @@
-// `gasho-daemon install`: putting a release in place, the links, the line for PATH and how a trial is seen to end, in a
-// layout in a temporary folder. The service manager is not run.
+// `gasho-daemon install`: putting a release in place, the links, the line for PATH, taking over from the version before
+// and how a trial is seen to end, in a layout in a temporary folder. The service manager is a stand-in: this machine's
+// launchd and systemd are not touched.
 use std::os::unix::fs::PermissionsExt;
 
 use super::*;
@@ -294,4 +295,129 @@ fn a_trial_is_seen_to_end_confirmed_or_gone_back_by_the_files_the_versions_write
         None
     );
     assert_eq!(trial_wait(60_000), Duration::from_secs(180));
+}
+
+#[test]
+fn the_service_managers_commands_run_in_turn_and_one_that_fails_stops_them_with_why() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("ran");
+    let step = |script: &str, may_fail: bool| setup::ServiceStep {
+        argv: vec![
+            "/bin/sh".into(),
+            "-c".into(),
+            script.into(),
+            "sh".into(),
+            out.to_string_lossy().into_owned(),
+        ],
+        may_fail,
+    };
+    run_steps(
+        &[
+            step("echo one >> \"$1\"; exit 3", true),
+            step("echo two >> \"$1\"", false),
+        ],
+        None,
+    )
+    .unwrap();
+    assert_eq!(std::fs::read_to_string(&out).unwrap(), "one\ntwo\n");
+    // A step that fails and may not stops them, with which and why.
+    let error = run_steps(&[step("exit 1", false), step("echo three >> \"$1\"", false)], None).unwrap_err();
+    assert!(error.starts_with("/bin/sh -c exit 1 sh "), "{error}");
+    assert!(error.contains("exit status: 1"), "{error}");
+    assert_eq!(std::fs::read_to_string(&out).unwrap(), "one\ntwo\n");
+}
+
+/// A stand-in for launchctl (self-update.test.ts): the agent it has loaded is the file `loaded` beside it (a copy of the
+/// plist bootstrapped; none when it is not there). `bootout-fails`: bootout fails and the agent stays; `refuse`:
+/// bootstrap fails for a plist with the text in it.
+const FAKE_LAUNCHCTL: &str = r#"#!/bin/sh
+dir=$(dirname "$0")
+case "$1" in
+  print) [ -f "$dir/loaded" ] ;;
+  bootout) [ -f "$dir/bootout-fails" ] && exit 5; rm -f "$dir/loaded" ;;
+  bootstrap)
+    if [ -f "$dir/loaded" ] || { [ -f "$dir/refuse" ] && grep -qF -- "$(cat "$dir/refuse")" "$3"; }; then
+      echo "Bootstrap failed: 5: Input/output error" >&2
+      exit 5
+    fi
+    cp "$3" "$dir/loaded" ;;
+esac
+"#;
+
+#[test]
+fn when_launchd_cannot_load_the_agent_of_the_version_taken_over_to_all_goes_back_and_launchd_loads_the_one_before() {
+    let dir = tempfile::tempdir().unwrap();
+    let bin = dir.path().join("bin");
+    write_exec(&bin.join("launchctl"), FAKE_LAUNCHCTL);
+    write_exec(&bin.join("sleep"), "#!/bin/sh\n");
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default());
+    let activate = |file: &Path| {
+        run_steps(
+            &setup::activate_commands_on("macos", &file.to_string_lossy(), 501),
+            Some(std::ffi::OsStr::new(&path)),
+        )
+    };
+    let l = layout_in(&dir.path().join("daemon"));
+    let home = dir.path().to_string_lossy().into_owned();
+    let file = dir.path().join("local.gasho.daemon.plist");
+    let plist = |argv: &[String]| {
+        setup::launchd_plist(&setup::ServiceInput {
+            argv,
+            cwd: &home,
+            path: "/usr/bin:/bin",
+            home: &home,
+        })
+    };
+    // The TypeScript gasho-daemon's agent before (Node.js on its lib/cli.js), and the one `gasho-daemon install` writes.
+    let before = plist(&["/n/node".into(), cli_in(&l.current).to_string_lossy().into_owned()]);
+    let now = plist(&crate::install::managed_argv("/n/node", &l));
+    let loaded = bin.join("loaded");
+
+    // The TypeScript one installed and run by launchd, then taken over by 1.0.0.
+    let take = |fake: Option<(&str, &str)>| {
+        let _ = std::fs::remove_dir_all(&l.root);
+        for f in ["refuse", "bootout-fails"] {
+            let _ = std::fs::remove_file(bin.join(f));
+        }
+        typescript(&l, "0.41.0");
+        unpacked(&version_dir(&l, "1.0.0"), "1.0.0");
+        switch_to(&l, "0.41.0").unwrap();
+        std::fs::write(&file, &before).unwrap();
+        std::fs::write(&loaded, &before).unwrap();
+        if let Some((name, text)) = fake {
+            std::fs::write(bin.join(name), text).unwrap();
+        }
+        take_over(&l, &file, &now, "0.41.0", "1.0.0", 1_000, &activate)
+    };
+    let read = |f: &Path| std::fs::read_to_string(f).ok();
+
+    take(None).unwrap();
+    assert_eq!(read(&file), Some(now.clone()));
+    assert_eq!(read(&loaded), Some(now.clone()));
+    assert_eq!(current_version(&l).as_deref(), Some("1.0.0"));
+    assert!(l.trial_file.exists() && l.update_file.exists());
+
+    // bootstrap fails for the agent of 1.0.0, after bootout: its file goes back, and launchd loads that (gasho-daemon
+    // is not left stopped), with the version before.
+    let error = take(Some(("refuse", "<string>/bin/sh</string>"))).unwrap_err();
+    assert!(
+        error.starts_with("could not restart the service, so gasho-daemon 0.41.0 stays: "),
+        "{error}"
+    );
+    assert_eq!(read(&file), Some(before.clone()));
+    assert_eq!(read(&loaded), Some(before.clone()));
+    assert_eq!(
+        read(&dir.path().join("local.gasho.daemon.plist.bak")),
+        Some(before.clone())
+    );
+    assert_eq!(current_version(&l).as_deref(), Some("0.41.0"));
+    assert!(!l.trial_file.exists() && !l.update_file.exists());
+
+    // bootout fails quietly and the agent before stays loaded: its file goes back to it too, with the version before,
+    // so that neither runs against the other's file.
+    take(Some(("bootout-fails", "1"))).unwrap_err();
+    assert_eq!(read(&file), Some(before.clone()));
+    assert_eq!(read(&loaded), Some(before));
+    assert_eq!(current_version(&l).as_deref(), Some("0.41.0"));
+    assert!(!l.trial_file.exists() && !l.update_file.exists());
 }

@@ -1596,3 +1596,25 @@ fn a_session_whose_hibernation_cannot_be_saved_goes_on_running_and_takes_what_is
         .await;
     });
 }
+
+// hibernate.test.ts:530
+#[test]
+fn an_update_waits_for_the_inputs_about_to_be_typed_not_for_those_a_hibernated_session_keeps() {
+    rt().block_on(async {
+        let s = setup().await;
+        s.d.managed().enqueue(SID, queued("r1", "預けた発言"));
+        assert_eq!(s.d.inputs_to_type(), 1);
+        // Hibernated, the session keeps it (saved with it): not lost with a restart.
+        s.d.managed().get_mut(SID).unwrap().hibernated = Some(hibernated_now());
+        assert_eq!(s.d.inputs_to_type(), 0);
+        // Coming back, it is about to be typed.
+        let back: BoxFuture<'static, CommandResult> = Box::pin(std::future::pending());
+        s.d.asleep().waking.lock().unwrap().insert(SID.into(), back.shared());
+        assert_eq!(s.d.inputs_to_type(), 1);
+        s.d.asleep().waking.lock().unwrap().remove(SID);
+        // Those waiting for Codex's threads count too.
+        s.d.codex.wait_for_tests("thread-1", &s.folder, "一つ目");
+        s.d.codex.wait_for_tests("thread-1", &s.folder, "二つ目");
+        assert_eq!(s.d.inputs_to_type(), 2);
+    });
+}

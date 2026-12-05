@@ -344,25 +344,8 @@ async fn install_release(args: &[String], layout: &Layout) -> Result<ExitCode, S
             }
         }
         installer::Found::Other(before) if registered => {
-            let old = std::fs::read_to_string(&file).ok();
-            installer::write_service_file(&file, &text)?;
             let since = util::now_ms();
-            self_update::begin_trial(layout, &before, version, since).map_err(|e| e.to_string())?;
-            self_update::record_update(layout, &before, version).map_err(|e| e.to_string())?;
-            println!("switching from gasho-daemon {before} to {version}");
-            if let Err(e) = installer::activate(&file) {
-                // Back as it was: the version before, and its service's file.
-                let _ = self_update::switch_to(layout, &before);
-                let _ = std::fs::remove_file(&layout.trial_file);
-                let _ = std::fs::remove_file(&layout.update_file);
-                if let Some(old) = old {
-                    let _ = std::fs::write(&file, old);
-                }
-                let _ = installer::activate(&file);
-                return Err(format!(
-                    "could not restart the service, so gasho-daemon {before} stays: {e}"
-                ));
-            }
+            installer::take_over(layout, &file, &text, &before, version, since, &installer::activate)?;
             let trial_ms = self_update::trial_ms_of(std::env::var("GASHO_DAEMON_PROBATION_MS").ok().as_deref());
             let wait = installer::trial_wait(trial_ms);
             println!(

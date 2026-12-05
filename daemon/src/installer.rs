@@ -261,9 +261,18 @@ pub fn write_service_file(file: &Path, text: &str) -> Result<bool, String> {
 pub fn activate(file: &Path) -> Result<(), String> {
     // SAFETY: getuid(2) cannot fail.
     let uid = unsafe { libc::getuid() };
-    for step in setup::activate_commands(&file.to_string_lossy(), uid) {
+    run_steps(&setup::activate_commands(&file.to_string_lossy(), uid), None)
+}
+
+/// Runs the service manager's commands in turn, with `path` as their PATH when given. One that may fail does so
+/// quietly; another that fails stops them, with why (what it said goes to stderr as it is).
+pub fn run_steps(steps: &[setup::ServiceStep], path: Option<&std::ffi::OsStr>) -> Result<(), String> {
+    for step in steps {
         let mut c = std::process::Command::new(&step.argv[0]);
         c.args(&step.argv[1..]).stdin(std::process::Stdio::null());
+        if let Some(path) = path {
+            c.env("PATH", path);
+        }
         if step.may_fail {
             c.stdout(std::process::Stdio::null())
                 .stderr(std::process::Stdio::null());
@@ -277,6 +286,41 @@ pub fn activate(file: &Path) -> Result<(), String> {
             };
             return Err(format!("{} failed: {why}", step.argv.join(" ")));
         }
+    }
+    Ok(())
+}
+
+/// Takes over from `before` as an update does: writes the service's file `text` for this version, the trial and the
+/// update (from `before` to `version`, at `since`), switches `current` and has the service manager start it
+/// (`activate`). When the service manager cannot, all goes back as it was (the version before, its service's file) and
+/// the service manager is given that again, so that gasho-daemon is not left stopped, nor run against a file of
+/// another version.
+pub fn take_over(
+    layout: &Layout,
+    file: &Path,
+    text: &str,
+    before: &str,
+    version: &str,
+    since: i64,
+    activate: &dyn Fn(&Path) -> Result<(), String>,
+) -> Result<(), String> {
+    let old = std::fs::read_to_string(file).ok();
+    write_service_file(file, text)?;
+    self_update::begin_trial(layout, before, version, since).map_err(|e| e.to_string())?;
+    self_update::record_update(layout, before, version).map_err(|e| e.to_string())?;
+    println!("switching from gasho-daemon {before} to {version}");
+    if let Err(e) = activate(file) {
+        // Back as it was: the version before, and its service's file.
+        let _ = self_update::switch_to(layout, before);
+        let _ = std::fs::remove_file(&layout.trial_file);
+        let _ = std::fs::remove_file(&layout.update_file);
+        if let Some(old) = old {
+            let _ = std::fs::write(file, old);
+        }
+        let _ = activate(file);
+        return Err(format!(
+            "could not restart the service, so gasho-daemon {before} stays: {e}"
+        ));
     }
     Ok(())
 }

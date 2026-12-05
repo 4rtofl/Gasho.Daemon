@@ -379,3 +379,151 @@ fn launchd_replaces_the_agent_as_the_typescript_one_does() {
         ]
     );
 }
+
+#[test]
+fn service_install_writes_the_unit_where_systemd_or_launchd_reads_it_and_restarts_the_daemon_with_it() {
+    let unit = |home: &str, xdg: Option<&str>| service_file_on(Path::new(home), "linux", xdg);
+    assert_eq!(
+        unit("/home/u", None),
+        Some(PathBuf::from("/home/u/.config/systemd/user/gasho-daemon.service"))
+    );
+    assert_eq!(unit("/home/u", Some("")), unit("/home/u", None));
+    assert_eq!(
+        unit("/home/u", Some("/cfg")),
+        Some(PathBuf::from("/cfg/systemd/user/gasho-daemon.service"))
+    );
+    assert_eq!(
+        service_file_on(Path::new("/Users/u"), "macos", Some("/cfg")),
+        Some(PathBuf::from("/Users/u/Library/LaunchAgents/local.gasho.daemon.plist"))
+    );
+    assert_eq!(service_file_on(Path::new("C:/u"), "windows", None), None);
+    let argv = |steps: Vec<ServiceStep>| steps.into_iter().map(|s| s.argv.join(" ")).collect::<Vec<_>>();
+    assert_eq!(
+        argv(activate_commands_on("linux", "/x", 1000)),
+        [
+            "systemctl --user daemon-reload",
+            "systemctl --user enable gasho-daemon",
+            "systemctl --user restart gasho-daemon"
+        ]
+    );
+    assert!(activate_commands_on("linux", "/x", 1000).iter().all(|s| !s.may_fail));
+    // launchd: bootout, wait until the agent is gone, bootstrap (tried again on failure); run below.
+    let plist = "/Users/u/Library/LaunchAgents/local.gasho.daemon.plist";
+    assert_eq!(
+        activate_commands_on("macos", plist, 501),
+        launchd_replace_commands(LAUNCHD_LABEL, plist, 501)
+    );
+}
+
+// launchd.test.ts: the commands that replace the agent, run against a fake launchctl that behaves as the one in
+// 4rtofl/Gasho#87: bootout returns while the old agent is still registered, and bootstrap fails with 5 (Input/output
+// error) until launchd has let it go. This machine's launchd and systemd are not touched.
+
+const FAKE_LAUNCHCTL: &str = r#"#!/bin/sh
+dir=$(dirname "$0")
+echo "$*" >> "$dir/calls"
+left=$(cat "$dir/left" 2>/dev/null || echo 0)
+fails=$(cat "$dir/fails" 2>/dev/null || echo 0)
+case "$1" in
+  bootout) exit 0 ;;
+  print)
+    if [ "$left" -gt 0 ]; then echo $((left - 1)) > "$dir/left"; exit 0; fi
+    echo "Could not find service" >&2; exit 113 ;;
+  bootstrap)
+    if [ "$left" -gt 0 ] || [ "$fails" -gt 0 ]; then
+      [ "$fails" -gt 0 ] && echo $((fails - 1)) > "$dir/fails"
+      echo "Bootstrap failed: 5: Input/output error" >&2; exit 5
+    fi
+    exit 0 ;;
+esac
+"#;
+
+/// A sleep that only notes how long it was asked to wait.
+const FAKE_SLEEP: &str = "#!/bin/sh\necho \"$*\" >> \"$(dirname \"$0\")/slept\"\n";
+
+const PLIST: &str = "/Users/u/Library/LaunchAgents/local.gasho.daemon.plist";
+const BOOTSTRAP: &str = "bootstrap gui/501 /Users/u/Library/LaunchAgents/local.gasho.daemon.plist";
+const PRINT: &str = "print gui/501/local.gasho.daemon";
+
+struct Replaced {
+    calls: Vec<String>,
+    slept: Vec<String>,
+    error: Option<String>,
+}
+
+/// Runs the commands as `gasho-daemon install` does on macOS (installer::activate), with the fakes first on PATH.
+/// `left`: how many more `launchctl print` find the old agent; `fails`: how many bootstraps fail anyway.
+fn replace_agent(left: u32, fails: u32) -> Replaced {
+    let dir = tempfile::tempdir().unwrap();
+    for (name, text) in [("launchctl", FAKE_LAUNCHCTL), ("sleep", FAKE_SLEEP)] {
+        let file = dir.path().join(name);
+        std::fs::write(&file, text).unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    std::fs::write(dir.path().join("left"), left.to_string()).unwrap();
+    std::fs::write(dir.path().join("fails"), fails.to_string()).unwrap();
+    let path = format!("{}:{}", dir.path().display(), std::env::var("PATH").unwrap_or_default());
+    let error = crate::installer::run_steps(
+        &activate_commands_on("macos", PLIST, 501),
+        Some(std::ffi::OsStr::new(&path)),
+    )
+    .err();
+    let lines = |name: &str| {
+        std::fs::read_to_string(dir.path().join(name))
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_string)
+            .collect()
+    };
+    Replaced {
+        calls: lines("calls"),
+        slept: lines("slept"),
+        error,
+    }
+}
+
+#[test]
+fn bootstrap_waits_until_launchd_has_let_the_old_agent_go_after_bootout() {
+    let r = replace_agent(3, 0);
+    assert_eq!(r.error, None);
+    assert_eq!(
+        r.calls,
+        [
+            "bootout gui/501/local.gasho.daemon",
+            PRINT,
+            PRINT,
+            PRINT,
+            PRINT,
+            BOOTSTRAP
+        ]
+    );
+    assert_eq!(r.slept, ["0.2", "0.2", "0.2"]);
+}
+
+#[test]
+fn an_agent_that_was_not_loaded_is_bootstrapped_at_once() {
+    let r = replace_agent(0, 0);
+    assert_eq!(r.error, None);
+    assert_eq!(r.calls, ["bootout gui/501/local.gasho.daemon", PRINT, BOOTSTRAP]);
+    assert!(r.slept.is_empty());
+}
+
+#[test]
+fn a_bootstrap_that_fails_anyway_is_tried_again_a_second_later() {
+    let r = replace_agent(0, 2);
+    assert_eq!(r.error, None);
+    assert_eq!(r.calls[2..], [BOOTSTRAP, BOOTSTRAP, BOOTSTRAP]);
+    assert_eq!(r.slept, ["1", "1"]);
+}
+
+#[test]
+fn bootstrap_gives_up_after_its_tries_with_launchctls_error_of_the_last_one() {
+    let r = replace_agent(0, 100);
+    assert_eq!(
+        r.calls.iter().filter(|c| *c == BOOTSTRAP).count(),
+        LAUNCHD_BOOTSTRAP_RETRIES as usize + 1
+    );
+    // The last try is not quiet: launchctl's error goes to stderr as it is, and the step fails with its status.
+    let error = r.error.unwrap();
+    assert!(error.contains("exit status: 5"), "{error}");
+}

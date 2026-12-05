@@ -142,14 +142,16 @@ impl Daemon {
             });
             return None;
         }
-        let failing = Arc::new(Failing {
-            done: AtomicBool::new(false),
-            armed: AtomicBool::new(true),
-            why: Mutex::new(None),
-            notify: Notify::new(),
+        let d = self.clone();
+        let trial = watch_trial(u.clone(), TRIAL_START_LIMIT, move |why| {
+            eprintln!(
+                "{} [gasho-daemon] stopped on trial: {why}",
+                crate::util::iso_time(crate::util::now_ms())
+            );
+            tokio::spawn(async move { d.quit(1).await });
         });
         let previous = std::panic::take_hook();
-        let on_panic = failing.clone();
+        let on_panic = trial.failing.clone();
         let records = u.clone();
         std::panic::set_hook(Box::new(move |info| {
             previous(info);
@@ -160,43 +162,62 @@ impl Daemon {
             }
             on_panic.fail(why);
         }));
-        let d = self.clone();
-        let f = failing.clone();
-        tokio::spawn(async move {
-            f.notify.notified().await;
-            let why = f.why.lock().unwrap().clone().unwrap_or_default();
-            u.record_failure(&why);
-            eprintln!(
-                "{} [gasho-daemon] stopped on trial: {why}",
-                crate::util::iso_time(crate::util::now_ms())
-            );
-            d.quit(1).await;
-        });
-        let f = failing.clone();
-        let limit = tokio::spawn(async move {
-            tokio::time::sleep(TRIAL_START_LIMIT).await;
-            f.fail(format!(
-                "起動が{}分のうちに終わりませんでした。",
-                TRIAL_START_LIMIT.as_secs() / 60
-            ));
-        })
-        .abort_handle();
-        let ms = self.updater.get().map_or(0, |u| u.trial_ms());
         log!(
             "on trial: confirmed {} s after it has started, if all is well",
-            (ms as f64 / 1000.0).round()
+            (u.trial_ms() as f64 / 1000.0).round()
         );
-        Some(OnTrial { failing, limit })
+        Some(trial)
     }
 
     /// The daemon has started: on trial, it is confirmed once it has been up for a while and its hook server answers.
     pub(super) fn trial_started(self: &Arc<Self>, trial: Option<OnTrial>) {
-        let Some(OnTrial { failing, limit }) = trial else {
-            return;
-        };
+        if let (Some(trial), Some(u)) = (trial, self.updater.get().cloned()) {
+            trial.started(u, self.cfg.hook_port);
+        }
+    }
+
+    /// The daemon could not start: on trial, why goes to last-error.json, for the version before to show once this one
+    /// has gone back. Returns how gasho-daemon ends.
+    pub(super) fn failed_to_start(&self, why: &str) -> i32 {
+        if let Some(u) = self.updater.get() {
+            u.record_failure(why);
+        }
+        1
+    }
+}
+
+/// Watches the start of a version on trial: the first reason it fails for (a panic, a hook server that does not answer
+/// after the trial, a start that does not end in `limit`) goes to last-error.json, and `end` is given it (gasho-daemon
+/// ends).
+pub(crate) fn watch_trial(u: Arc<Updater>, limit: Duration, end: impl FnOnce(String) + Send + 'static) -> OnTrial {
+    let failing = Arc::new(Failing {
+        done: AtomicBool::new(false),
+        armed: AtomicBool::new(true),
+        why: Mutex::new(None),
+        notify: Notify::new(),
+    });
+    let f = failing.clone();
+    tokio::spawn(async move {
+        f.notify.notified().await;
+        let why = f.why.lock().unwrap().clone().unwrap_or_default();
+        u.record_failure(&why);
+        end(why);
+    });
+    let f = failing.clone();
+    let limit = tokio::spawn(async move {
+        tokio::time::sleep(limit).await;
+        f.fail(format!("起動が{}分のうちに終わりませんでした。", limit.as_secs() / 60));
+    })
+    .abort_handle();
+    OnTrial { failing, limit }
+}
+
+impl OnTrial {
+    /// The start has ended: the version is confirmed once it has been up for the trial and its hook server on `port`
+    /// answers, else it fails for that.
+    pub(crate) fn started(self, u: Arc<Updater>, port: u16) {
+        let OnTrial { failing, limit } = self;
         limit.abort();
-        let Some(u) = self.updater.get().cloned() else { return };
-        let port = self.cfg.hook_port;
         tokio::spawn(async move {
             tokio::time::sleep(Duration::from_millis(u.trial_ms().max(0) as u64)).await;
             if let Some(problem) = trial_problem(port).await {
@@ -228,13 +249,19 @@ async fn trial_problem(port: u16) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::Path;
+
     use gasho_protocol::HubToDaemon;
     use serde_json::Value;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 
     use super::*;
     use crate::config::DaemonConfig;
-    use crate::install::{Install, layout_in};
+    use crate::install::{Install, Layout, binary_in, layout_in, version_dir};
     use crate::launch::Launched;
+    use crate::self_update::{TRIAL_MS, begin_trial, current_version, start_on_trial, switch_to};
     use crate::terminal::{SessionTerminals, Terminals, Zellij};
 
     fn make(dir: &std::path::Path) -> (Arc<Daemon>, tokio::sync::mpsc::UnboundedReceiver<String>) {
@@ -333,5 +360,192 @@ mod tests {
             .await;
         assert_eq!(started["ok"], false);
         assert_eq!(started["error"], format!("すでに {DAEMON_VERSION} で動いています。"));
+    }
+
+    // ---- the trial of a version an update started (self-update.test.ts) ----
+
+    /// The version an update went from.
+    const FROM: &str = "0.41.0";
+
+    fn installed(layout: &Layout, version: &str) {
+        let bin = binary_in(&version_dir(layout, version));
+        std::fs::create_dir_all(bin.parent().unwrap()).unwrap();
+        std::fs::write(&bin, format!("#!/bin/sh\necho {version}\n")).unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    /// `to`, just started as the service by an update from FROM: its start is counted (start_on_trial).
+    fn on_trial(dir: &Path, to: &str) -> Layout {
+        let layout = layout_in(&dir.join("daemon"));
+        for v in [FROM, to] {
+            installed(&layout, v);
+        }
+        switch_to(&layout, FROM).unwrap();
+        begin_trial(&layout, FROM, to, 5).unwrap();
+        assert_eq!(start_on_trial(&layout, to, &|_| {}, 6), None);
+        layout
+    }
+
+    fn setup_of(layout: &Layout, version: &str) -> UpdateSetup {
+        UpdateSetup {
+            install: Install::Managed {
+                version: version.into(),
+            },
+            layout: layout.clone(),
+            service: true,
+            service_file: None,
+        }
+    }
+
+    fn updater_of(layout: &Layout, version: &str, trial_ms: i64) -> Arc<Updater> {
+        let u = Updater::new(UpdaterOptions {
+            setup: setup_of(layout, version),
+            version: version.into(),
+            node: "node".into(),
+            releases: "http://127.0.0.1:9/not-used".into(),
+            waiting: Box::new(|| 0),
+            changed: Box::new(|| {}),
+            exit: Box::new(|_| {}),
+            trial_ms,
+            wait: Duration::from_secs(5),
+            poll: Duration::from_millis(10),
+            now: Box::new(crate::util::now_ms),
+        });
+        u.load();
+        u
+    }
+
+    /// How the watch of a trial ends gasho-daemon: here, why is only passed on.
+    fn ending() -> (impl FnOnce(String) + Send + 'static, UnboundedReceiver<String>) {
+        let (tx, rx) = unbounded_channel();
+        (
+            move |why| {
+                let _ = tx.send(why);
+            },
+            rx,
+        )
+    }
+
+    /// Why FROM, gone back to at the next start of `to`, says `to` did not start well.
+    fn went_back_for(layout: &Layout, to: &str) -> Option<String> {
+        assert_eq!(
+            start_on_trial(layout, to, &|_| {}, crate::util::now_ms()).as_deref(),
+            Some(FROM)
+        );
+        assert_eq!(current_version(layout).as_deref(), Some(FROM));
+        updater_of(layout, FROM, TRIAL_MS).info().rolled_back?.error
+    }
+
+    /// A hook server on 127.0.0.1 that answers anything with 404 (any answer counts).
+    async fn answering() -> u16 {
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = l.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            while let Ok((mut s, _)) = l.accept().await {
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 1024];
+                    let _ = s.read(&mut buf).await;
+                    let _ = s
+                        .write_all(b"HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\nconnection: close\r\n\r\n")
+                        .await;
+                });
+            }
+        });
+        port
+    }
+
+    /// A port on 127.0.0.1 that nothing listens on.
+    fn closed_port() -> u16 {
+        std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port()
+    }
+
+    #[tokio::test]
+    async fn a_version_on_trial_that_fails_to_start_ends_at_once_and_the_version_before_says_why() {
+        // Its hook server cannot listen (Daemon::run): gasho-daemon ends with 1.
+        let dir = tempfile::tempdir().unwrap();
+        let layout = on_trial(dir.path(), DAEMON_VERSION);
+        let (d, _sent) = make(dir.path());
+        d.start_updates(setup_of(&layout, DAEMON_VERSION));
+        assert!(d.updater.get().unwrap().on_trial());
+        let why = "listen 127.0.0.1:7741: Address already in use (os error 98)";
+        assert_eq!(d.failed_to_start(why), 1);
+        assert_eq!(went_back_for(&layout, DAEMON_VERSION).as_deref(), Some(why));
+
+        // A failure while it starts (a panic, which begin_trial's hook gives to the watch): it ends at once, with why.
+        let dir = tempfile::tempdir().unwrap();
+        let layout = on_trial(dir.path(), "1.0.1");
+        let (end, mut ended) = ending();
+        let trial = watch_trial(updater_of(&layout, "1.0.1", TRIAL_MS), TRIAL_START_LIMIT, end);
+        trial.failing.fail("repos.json を読めませんでした".into());
+        // Only the first reason counts.
+        trial.failing.fail("another".into());
+        assert_eq!(ended.recv().await.as_deref(), Some("repos.json を読めませんでした"));
+        assert_eq!(
+            went_back_for(&layout, "1.0.1").as_deref(),
+            Some("repos.json を読めませんでした")
+        );
+    }
+
+    #[tokio::test]
+    async fn a_version_on_trial_whose_start_takes_longer_than_the_trial_is_confirmed_once_it_has_been_up_for_the_trial()
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let layout = on_trial(dir.path(), "1.0.1");
+        let u = updater_of(&layout, "1.0.1", 200);
+        let (end, mut ended) = ending();
+        let trial = watch_trial(u.clone(), TRIAL_START_LIMIT, end);
+        // Past the trial, still starting (as a start that waits for terminals that do not answer): nothing ends it.
+        tokio::time::sleep(Duration::from_millis(600)).await;
+        assert!(ended.try_recv().is_err());
+        assert!(u.on_trial());
+        // Started, with its hook server answering: confirmed once it has been up for the trial.
+        trial.started(u.clone(), answering().await);
+        for _ in 0..1000 {
+            if !u.on_trial() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(!u.on_trial());
+        assert!(ended.try_recv().is_err());
+        assert!(!layout.trial_file.exists());
+        assert!(!layout.last_error_file.exists());
+        assert_eq!(current_version(&layout).as_deref(), Some("1.0.1"));
+    }
+
+    #[tokio::test]
+    async fn a_version_on_trial_whose_hook_server_does_not_answer_after_the_trial_ends_and_the_version_before_says_why()
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let layout = on_trial(dir.path(), "1.0.1");
+        let u = updater_of(&layout, "1.0.1", 50);
+        let (end, mut ended) = ending();
+        let port = closed_port();
+        watch_trial(u.clone(), TRIAL_START_LIMIT, end).started(u.clone(), port);
+        let why = tokio::time::timeout(Duration::from_secs(10), ended.recv())
+            .await
+            .expect("the trial did not end")
+            .unwrap();
+        let said = format!("hooks の待ち受け（127.0.0.1:{port}）が答えませんでした：");
+        assert!(why.starts_with(&said), "{why}");
+        assert!(layout.trial_file.exists());
+        assert_eq!(went_back_for(&layout, "1.0.1").as_deref(), Some(why.as_str()));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_version_on_trial_whose_start_does_not_end_in_the_limit_ends_and_the_version_before_says_why() {
+        let dir = tempfile::tempdir().unwrap();
+        let layout = on_trial(dir.path(), "1.0.1");
+        let (end, mut ended) = ending();
+        let _trial = watch_trial(updater_of(&layout, "1.0.1", TRIAL_MS), TRIAL_START_LIMIT, end);
+        tokio::time::sleep(TRIAL_START_LIMIT - Duration::from_secs(1)).await;
+        assert!(ended.try_recv().is_err());
+        let why = "起動が5分のうちに終わりませんでした。";
+        assert_eq!(ended.recv().await.as_deref(), Some(why));
+        assert_eq!(went_back_for(&layout, "1.0.1").as_deref(), Some(why));
     }
 }

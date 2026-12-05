@@ -574,21 +574,27 @@ pub const SYSTEMD_UNIT: &str = "gasho-daemon.service";
 
 /// Where `service install` writes the service's file: None on a system without systemd or launchd.
 pub fn service_file(home: &Path) -> Option<PathBuf> {
-    if cfg!(target_os = "linux") {
-        let config = match std::env::var("XDG_CONFIG_HOME") {
-            Ok(x) if !x.is_empty() => PathBuf::from(x),
-            _ => home.join(".config"),
-        };
-        return Some(config.join("systemd").join("user").join(SYSTEMD_UNIT));
-    }
-    if cfg!(target_os = "macos") {
-        return Some(
+    let xdg = std::env::var("XDG_CONFIG_HOME").ok();
+    service_file_on(home, std::env::consts::OS, xdg.as_deref())
+}
+
+/// service_file on the system `os` names (std::env::consts::OS), with XDG_CONFIG_HOME at `xdg_config`.
+pub fn service_file_on(home: &Path, os: &str, xdg_config: Option<&str>) -> Option<PathBuf> {
+    match os {
+        "linux" => {
+            let config = match xdg_config {
+                Some(x) if !x.is_empty() => PathBuf::from(x),
+                _ => home.join(".config"),
+            };
+            Some(config.join("systemd").join("user").join(SYSTEMD_UNIT))
+        }
+        "macos" => Some(
             home.join("Library")
                 .join("LaunchAgents")
                 .join(format!("{LAUNCHD_LABEL}.plist")),
-        );
+        ),
+        _ => None,
     }
-    None
 }
 
 /// How long launchd's agent may take to go after `launchctl bootout`, in steps of LAUNCHD_POLL_S seconds (10 s).
@@ -667,7 +673,12 @@ pub fn launchd_replace_commands(label: &str, file: &str, uid: u32) -> Vec<Servic
 /// The commands that make the service manager read the service's file again and start the daemon with it (stopping
 /// the one it runs now).
 pub fn activate_commands(file: &str, uid: u32) -> Vec<ServiceStep> {
-    if cfg!(target_os = "macos") {
+    activate_commands_on(std::env::consts::OS, file, uid)
+}
+
+/// activate_commands on the system `os` names (std::env::consts::OS): launchd on macOS, systemd elsewhere.
+pub fn activate_commands_on(os: &str, file: &str, uid: u32) -> Vec<ServiceStep> {
+    if os == "macos" {
         return launchd_replace_commands(LAUNCHD_LABEL, file, uid);
     }
     let unit = SYSTEMD_UNIT.trim_end_matches(".service");
