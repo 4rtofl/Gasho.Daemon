@@ -326,7 +326,7 @@ impl HostProcess {
     /// One line from the process.
     fn receive(self: &Arc<Self>, line: &[u8], github: &Arc<GitHubProxy>, events: &mpsc::UnboundedSender<HostEvent>) {
         self.state.lock().unwrap().heard = true;
-        let Ok(m) = serde_json::from_slice::<FromHost>(line) else {
+        let Some(m) = from_host(line) else {
             return;
         };
         match m {
@@ -525,6 +525,34 @@ fn with_id(mut m: ToHost, call: Int) -> ToHost {
         *id = call;
     }
     m
+}
+
+/// The limits of a `github` ask: what a plugin gave ctx.github, unchecked (plugin-host does not check them).
+const GITHUB_LIMITS: [&str; 3] = ["maxAgeSeconds", "timeoutMs", "maxBuffer"];
+
+/// One message of the process. A limit of a `github` ask that the protocol's Int does not read is read as github.ts's
+/// clamp takes it, rather than the ask dropped (its call would wait for an answer until aborted): a number past the
+/// range of i64 as the nearest end of it (the limit's bound), anything else that is no number as not given.
+pub(crate) fn from_host(line: &[u8]) -> Option<FromHost> {
+    if let Ok(m) = serde_json::from_slice(line) {
+        return Some(m);
+    }
+    let mut v: Value = serde_json::from_slice(line).ok()?;
+    let o = v
+        .as_object_mut()
+        .filter(|o| o.get("t").and_then(Value::as_str) == Some("github"))?;
+    for k in GITHUB_LIMITS {
+        let Some(f) = o.get(k) else { continue };
+        if f.is_null() || Int::from_json(f).is_some() {
+            continue;
+        }
+        match f.as_f64() {
+            // `as` saturates: 1e20 is i64::MAX.
+            Some(n) => o.insert(k.into(), Value::from(n as i64)),
+            None => o.remove(k),
+        };
+    }
+    serde_json::from_value(v).ok()
 }
 
 /// What the tests of the daemon parts share: the probe plugin built with the SDK (tests/fixtures/probe).
@@ -857,6 +885,59 @@ mod tests {
         }
         let _ = child.kill();
         panic!("still running after {within:?}");
+    }
+
+    // plugins.test.ts:537. A call that is aborted (past its time) stops what it runs with ctx.exec: the SDK's exec, in
+    // the daemon part, stops on the call's signal, which gasho-daemon's `abort` gives. gh of ctx.github, run here, is
+    // not stopped by it, as github.ts does not stop it either (its answer is shared and kept).
+    #[tokio::test]
+    async fn an_aborted_call_stops_its_command() {
+        if !have_node() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        // Past sleep's 60 s, so that only the abort can stop it.
+        let code = sdk_with(
+            "\t\twait: (_params, ctx) => new Promise((resolve) => {\n",
+            r#"		wait: async (_params, ctx) => {
+			const pid = path.join(dataDir$1, "pid");
+			try {
+				await ctx.exec("/bin/sh", ["-c", `sleep 60 & echo $! > "${pid}"; wait`], { timeoutMs: 120000 });
+			} catch (e) {
+				fs.writeFileSync(path.join(dataDir$1, "failed"), JSON.stringify({ killed: e.killed, message: e.message }));
+			}
+		},
+		waitForAbort: (_params, ctx) => new Promise((resolve) => {
+"#,
+        );
+        let file = dir.path().join("daemon.mjs");
+        std::fs::write(&file, code).unwrap();
+        let (p, _events) = start(file.to_str().unwrap(), dir.path(), json!({}));
+        p.ready().await.unwrap();
+        // Long enough for sh to write the pid on a busy machine.
+        let a = p
+            .call("wait", None, None, Map::new(), Duration::from_secs(2), false, false)
+            .await;
+        assert_eq!(a, Answer::user(NO_ANSWER));
+        let failed = dir.path().join("data/failed");
+        until(|| failed.exists()).await;
+        let e: Value = serde_json::from_str(&std::fs::read_to_string(&failed).unwrap()).unwrap();
+        assert_eq!(e["killed"], json!(true));
+        assert!(
+            e["message"]
+                .as_str()
+                .unwrap()
+                .contains("(stopped (took too long or was aborted))"),
+            "{e}"
+        );
+        let pid: i32 = std::fs::read_to_string(dir.path().join("data/pid"))
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        // SAFETY: kill(2) with no signal only asks whether the process is there.
+        until(|| unsafe { libc::kill(pid, 0) } != 0).await;
+        p.stop().await;
     }
 
     // plugins.test.ts:431

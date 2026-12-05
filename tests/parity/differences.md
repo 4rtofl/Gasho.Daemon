@@ -65,6 +65,19 @@
 - 理由：入れ方の違い（「違ってよいもの」の npm に関わる入れ方）。Rust 版は `~/.local/bin/gasho-daemon` を置くので、そのまま呼べる
 - 認めた PR：#33
 
+## 単体試験で見つかったもの
+
+Rust の単体試験を足したとき（#37 の 1）に見つかった違いのうち、違ってよいと認めたものです。突き合わせの場面には出ないので、`differences.json` には書きません。1 件ごとに、見つけた試験、コードの場所、TypeScript 版の振る舞い、Rust 版の振る舞い、理由、認めた PR を書きます。
+
+### Claude の質問（AskUserQuestion）の input が配列のとき
+
+- 見つけた試験：`transcript.test.ts` の試験を足したとき（#41）
+- 場所：Rust 版は `daemon/src/transcript.rs` の `parse_record`、TypeScript 版は `apps/daemon/src/transcript.ts:509`（`8720bef`）
+- TypeScript 版：input を `typeof === "object"` で見るので、配列も質問として覚える。答え待ちになり、休止を止める
+- Rust 版：input が JSON のオブジェクトのときだけ質問として覚える。配列のときは覚えない
+- 理由：Claude Code は AskUserQuestion の input をオブジェクトで書くので、実際の記録では起きない
+- 認めた PR：#41
+
 ## まだ認めていないもの
 
 まだありません。

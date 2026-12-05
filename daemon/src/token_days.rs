@@ -251,6 +251,7 @@ mod tests {
         assert_eq!(pairs(d.take_changed()), [("2026-11-18".into(), 17)]);
     }
 
+    // tokens.test.ts:175
     #[test]
     fn days_stay_after_a_restart() {
         let dir = tempfile::tempdir().unwrap();
@@ -292,6 +293,7 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "{}");
     }
 
+    // tokens.test.ts:201
     #[test]
     fn forks_stay_until_too_old() {
         let dir = tempfile::tempdir().unwrap();

@@ -12,7 +12,7 @@ import fs from "node:fs";
 import path from "node:path";
 
 type Pair<T> = { ts: T; rust: T };
-type Approval = {
+export type Approval = {
   title: string;
   scenes: "*" | string[];
   at: string[];
@@ -23,12 +23,13 @@ type Approval = {
 
 const FILE = path.resolve(import.meta.dirname, "..", "differences.json");
 
-function load(): Approval[] {
-  const all = (JSON.parse(fs.readFileSync(FILE, "utf8")) as { approved: Approval[] }).approved;
+/** The approvals in `file` (differences.json; tests/compat/ has one of its own). */
+export function load(file = FILE): Approval[] {
+  const all = (JSON.parse(fs.readFileSync(file, "utf8")) as { approved: Approval[] }).approved;
   for (const a of all) {
     const kinds = [a.value, a.text, a.order].filter((k) => k !== undefined).length;
     if (!a.title || !Array.isArray(a.at) || (a.scenes !== "*" && !Array.isArray(a.scenes)) || kinds !== 1) {
-      throw new Error(`differences.json: an approval needs title, scenes, at and one of value, text and order: ${JSON.stringify(a)}`);
+      throw new Error(`${path.basename(file)}: an approval needs title, scenes, at and one of value, text and order: ${JSON.stringify(a)}`);
     }
   }
   return all;
@@ -57,7 +58,7 @@ function matches(value: unknown, pattern: unknown): boolean {
   return Object.entries(pattern).every(([k, p]) => matches((value as Record<string, unknown>)[k], p));
 }
 
-function apply(a: Approval, parties: Record<string, unknown>): void {
+export function apply(a: Approval, parties: Record<string, unknown>): void {
   visit(parties, a.at, (holder, key) => {
     const h = holder as Record<string | number, unknown>;
     if (a.value && JSON.stringify(h[key]) === JSON.stringify(a.value.rust)) h[key] = structuredClone(a.value.ts);

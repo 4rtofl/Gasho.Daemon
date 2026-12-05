@@ -536,6 +536,7 @@ async fn when_the_retry_comes_during_a_reconnection_that_then_fails_another_retr
     until("usable", 5000, || t.info().status == SessionStatus::Idle).await;
 }
 
+// codex-sessions.test.ts:429
 #[tokio::test]
 async fn after_a_restart_of_gasho_daemon_the_sessions_are_loaded_again_from_the_file() {
     let t = Setup::new();

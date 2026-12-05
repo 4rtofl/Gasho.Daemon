@@ -8,7 +8,10 @@
   "scripts": {
     "parity:prepare": "node tests/parity/ts-daemon/prepare.ts",
     "parity:record": "PARITY_MODE=record node --test --test-concurrency=4 tests/parity/scenarios/*.ts",
-    "parity:check": "PARITY_MODE=check node --test --test-concurrency=4 tests/parity/scenarios/*.ts"
+    "parity:check": "PARITY_MODE=check node --test --test-concurrency=4 tests/parity/scenarios/*.ts",
+    "compat:record": "PARITY_MODE=record node --test --test-concurrency=4 tests/compat/scenes/*.ts && node tests/compat/update/record.ts",
+    "compat:check": "PARITY_MODE=check node --test --test-concurrency=4 tests/compat/scenes/*.ts",
+    "compat:ci": "PARITY_MODE=check COMPAT_PAIRS='rust>rust,fixture>rust' node --test --test-concurrency=4 tests/compat/scenes/*.ts"
   },
   "devDependencies": {
     "ws": "8.22.2"

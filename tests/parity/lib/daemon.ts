@@ -21,9 +21,9 @@ export const FAKE_CLAUDE = path.resolve(import.meta.dirname, "..", "fakes", "cla
 export type Impl = "ts" | "rust";
 export const IMPL: Impl = process.env.PARITY_IMPL === "rust" ? "rust" : "ts";
 
-/** The version under test, in .cache/versions/. */
-function version(): string {
-  if (IMPL === "rust") {
+/** The version of `impl` (the one under test by default), in .cache/versions/. */
+export function versionOf(impl: Impl = IMPL): string {
+  if (impl === "rust") {
     const bin = process.env.PARITY_DAEMON_BIN;
     if (!bin) throw new Error("PARITY_IMPL=rust needs PARITY_DAEMON_BIN, the Rust gasho-daemon to run (gasho-terminal-host beside it)");
     return prepareRust(path.resolve(bin));
@@ -35,9 +35,9 @@ function version(): string {
  * The files of the installed version that gasho-daemon hands to Claude Code (in its hooks and settings), where each
  * implementation has them: recorded as the same names, since where a version keeps its files is the install's (D).
  */
-export function installFiles(): Record<string, string> {
-  const dir = path.join(VERSIONS_DIR, version());
-  if (IMPL === "rust") {
+export function installFiles(impl: Impl = IMPL): Record<string, string> {
+  const dir = path.join(VERSIONS_DIR, versionOf(impl));
+  if (impl === "rust") {
     return { [path.join(dir, "gasho-terminal-host")]: "<terminal-host>", [path.join(dir, "claude-plugin")]: "<claude-plugin>" };
   }
   const pkg = path.join(dir, "node_modules", "@4rtofl", "gasho-daemon");
@@ -49,9 +49,9 @@ export function installFiles(): Record<string, string> {
 }
 
 /** The command that runs gasho-daemon through the layout's `current`. */
-function command(layout: string): string[] {
+function command(layout: string, impl: Impl): string[] {
   const current = path.join(layout, "current");
-  if (IMPL === "rust") return [path.join(current, "gasho-daemon")];
+  if (impl === "rust") return [path.join(current, "gasho-daemon")];
   return [process.execPath, "--disable-warning=ExperimentalWarning", path.join(current, "node_modules", "@4rtofl", "gasho-daemon", "lib", "cli.js")];
 }
 
@@ -72,6 +72,8 @@ export interface CliResult {
 export interface DaemonOptions {
   /** More environment over the defaults below. */
   env?: Record<string, string>;
+  /** The implementation to run first (PARITY_IMPL by default); `use` switches to the other (tests/compat/). */
+  impl?: Impl;
 }
 
 export class Daemon {
@@ -80,12 +82,15 @@ export class Daemon {
   readonly home: string;
   readonly hookPort: number;
   readonly env: Record<string, string>;
+  /** The implementation `current` links to, which its command line and `run` are. */
+  impl: Impl;
   private proc?: ChildProcess;
   private exited?: Promise<number | null>;
   /** What gasho-daemon printed, for reading when a scenario fails; never compared. */
   log = "";
 
-  private constructor(dir: string, hookPort: number, env: Record<string, string>) {
+  private constructor(dir: string, hookPort: number, env: Record<string, string>, impl: Impl) {
+    this.impl = impl;
     this.dir = dir;
     this.home = env.HOME ?? "";
     this.hookPort = hookPort;
@@ -94,7 +99,8 @@ export class Daemon {
 
   static async create(opts: DaemonOptions = {}): Promise<Daemon> {
     // The Rust gasho-daemon is compared with the recordings alone: it needs no TypeScript one.
-    if (IMPL === "ts") prepareDaemon();
+    const impl = opts.impl ?? IMPL;
+    if (impl === "ts") prepareDaemon();
     prepareHarness();
     const dir = fs.mkdtempSync("/tmp/gdp-");
     const hookPort = await freePort();
@@ -103,7 +109,7 @@ export class Daemon {
       fs.mkdirSync(path.join(dir, d), { recursive: true });
     }
     fs.symlinkSync(VERSIONS_DIR, path.join(dir, "layout", "versions"));
-    fs.symlinkSync(path.join("versions", version()), path.join(dir, "layout", "current"));
+    fs.symlinkSync(path.join("versions", versionOf(impl)), path.join(dir, "layout", "current"));
     const env: Record<string, string> = {
       // Node.js runs the fakes and the TypeScript gasho-daemon.
       PATH: [path.dirname(process.execPath), "/usr/local/bin", "/usr/bin", "/bin"].join(":"),
@@ -130,7 +136,22 @@ export class Daemon {
       GASHO_POLL_MS: "1000",
       ...opts.env,
     };
-    return new Daemon(dir, hookPort, env);
+    return new Daemon(dir, hookPort, env, impl);
+  }
+
+  /**
+   * Switches `current` to the version of `impl`, as an update or going back does: what runs next (its command line,
+   * `run`) is that one, on the same files. It must not be running.
+   */
+  use(impl: Impl): void {
+    if (this.proc) throw new Error("switched while gasho-daemon runs");
+    if (impl === "ts") prepareDaemon();
+    const current = path.join(this.layout, "current");
+    const tmp = `${current}.switch`;
+    fs.rmSync(tmp, { force: true });
+    fs.symlinkSync(path.join("versions", versionOf(impl)), tmp);
+    fs.renameSync(tmp, current);
+    this.impl = impl;
   }
 
   /** The layout (GASHO_DAEMON_HOME): `versions` (a link to .cache/versions/) and `current`. */
@@ -145,7 +166,7 @@ export class Daemon {
 
   /** Runs a command of its command line (register, doctor, session, version, …) and waits for it to end. */
   cli(args: string[], env: Record<string, string> = {}, stdin?: string, cwd = this.dir): Promise<CliResult> {
-    const [bin = "", ...pre] = command(this.layout);
+    const [bin = "", ...pre] = command(this.layout, this.impl);
     const p = spawn(bin, [...pre, ...args], { cwd, env: { ...this.env, ...env }, stdio: ["pipe", "pipe", "pipe"] });
     let stdout = "";
     let stderr = "";
@@ -275,7 +296,7 @@ export class Daemon {
 
   /** Starts `run` (it connects to the Gasho server it is registered with). */
   start(): void {
-    const [bin = "", ...pre] = command(this.layout);
+    const [bin = "", ...pre] = command(this.layout, this.impl);
     const proc = spawn(bin, [...pre, "run"], { cwd: this.dir, env: this.env, stdio: ["ignore", "pipe", "pipe"] });
     this.proc = proc;
     proc.stdout?.on("data", (d) => (this.log += String(d)));

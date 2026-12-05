@@ -1,0 +1,19 @@
+{
+  "at": 1796456413350,
+  "vars": {},
+  "files": {
+    "<dir>/state/daemon.json": {
+      "mode": "600",
+      "json": {
+        "server": "http://127.0.0.1:<gasho-port>",
+        "machineId": "m1",
+        "token": "machine-token-of-the-parity-tests",
+        "name": "ubuntu"
+      }
+    },
+    "<dir>/state/daemon.env": {
+      "mode": "600",
+      "text": "# the hooks' secret\nGASHO_HOOK_SECRET=secret-of-the-hooks\n"
+    }
+  }
+}

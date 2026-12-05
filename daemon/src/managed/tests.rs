@@ -285,6 +285,55 @@ fn a_rename_still_waiting_is_replaced_but_not_one_whose_enter_was_pressed_names_
     );
 }
 
+// hibernate.test.ts:140
+#[test]
+fn what_waits_for_a_hibernated_session_is_saved_with_it_and_nothing_else_that_waits_is() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("managed.json");
+    let mut a = ManagedSessions::new(file.clone());
+    let mut asleep = session("asleep", "t1", 1, "/a", "a", 1);
+    asleep.hibernated = Some(Hibernated {
+        at: Int(2),
+        effort: Some("low".into()),
+        ..Hibernated::default()
+    });
+    a.add(asleep);
+    a.add(session("awake", "t2", 2, "/b", "b", 1));
+    a.enqueue(
+        "asleep",
+        QueuedInput {
+            id: Some("r1".into()),
+            ..input("続きを")
+        },
+    );
+    a.enqueue(
+        "asleep",
+        QueuedInput {
+            auto: true,
+            ..input("/rename a")
+        },
+    );
+    a.enqueue("awake", input("消える"));
+    save(&a);
+
+    let b = load(&file, |_| true);
+    assert_eq!(
+        b.get("asleep").unwrap().hibernated,
+        Some(Hibernated {
+            at: Int(2),
+            effort: Some("low".into()),
+            ..Hibernated::default()
+        })
+    );
+    let waiting: Vec<(Option<String>, String)> = b
+        .waiting("asleep")
+        .iter()
+        .map(|i| (i.id.clone(), i.text.clone()))
+        .collect();
+    assert_eq!(waiting, [(Some("r1".to_string()), "続きを".to_string())]);
+    assert_eq!(b.pending("awake"), 0);
+}
+
 #[test]
 fn a_hibernated_sessions_inputs_are_kept_with_it_and_what_this_version_does_not_read_stays() {
     let dir = tempfile::tempdir().unwrap();
@@ -317,6 +366,7 @@ fn a_hibernated_sessions_inputs_are_kept_with_it_and_what_this_version_does_not_
     assert_eq!(again, expected);
 }
 
+// hibernate.test.ts:586
 #[test]
 fn an_input_kept_for_a_session_stays_saved_while_it_is_typed_and_no_longer() {
     let dir = tempfile::tempdir().unwrap();
