@@ -1,0 +1,36 @@
+# 4rtofl/Gasho.Epic に、このリポジトリの Issue を閉じた・開き直したことを知らせる（4rtofl/Gasho.Epic#13）。PR が main に
+# 入って sub-issue が閉じたときも、Issue の closed で知らせる。Gasho.Epic の bot は、知らせを受けると、submodule の更新の PR と、
+# ステータス epic-acceptance を作り直す。Gasho.Epic に親の無い Issue なら、bot の作り直しは何も変えない。
+#
+# pull_request_target は使わない（public なリポジトリでは GitHub が止める）。
+#
+# 鍵は Gasho Triage の App のもの（secret の TRIAGE_APP_PRIVATE_KEY）。トークンは、Gasho.Epic への repository_dispatch に
+# 要る権限（Gasho.Epic の Contents の書き込み）だけに絞る。
+name: Epic notify
+
+on:
+  issues:
+    types: [closed, reopened]
+
+permissions: {}
+
+jobs:
+  notify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - id: app
+        uses: actions/create-github-app-token@v3
+        with:
+          client-id: Iv23liebq2CEJz3AseW8 # Gasho Triage（4rtofl/Gasho.Epic#11）。秘密ではない
+          private-key: ${{ secrets.TRIAGE_APP_PRIVATE_KEY }}
+          owner: 4rtofl
+          repositories: Gasho.Epic
+          permission-contents: write
+      - env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          REPO: ${{ github.event.repository.name }}
+          NUMBER: ${{ github.event.issue.number }}
+        run: |
+          gh api repos/4rtofl/Gasho.Epic/dispatches -f event_type=sub-issue-changed \
+            -f "client_payload[repo]=$REPO" -F "client_payload[number]=$NUMBER"
