@@ -29,6 +29,8 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
 ```
 
+CI の test は `-- --test-threads=16` を付けて、ランナーのコアの数より多くを同時に流します。試験の多くは計算ではなく待つ（偽の Claude Code の返事や時間切れ）ので、コアの数のままだと待つ時間が積み重なります。
+
 protocol の型（`protocol/src/generated.rs`）は、CI の `protocol` の job が、`protocol/generate.sh` で作り直したものと同じかを確かめます（Node.js が要ります）。
 
 スクリプトのテスト（install.sh と、リリースが install.sh に版と SHA-256 を書き込む処理、更新を確かめる道具）は Node.js 24 で流します。

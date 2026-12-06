@@ -870,7 +870,7 @@ fn versions_compare_by_their_numbers() {
     assert_eq!(base36(1_764_547_200_000), "mimdudc0");
 }
 
-/// The files of the layout the steps of tests/compat/fixtures/update/steps.json compare: where `current` links, and
+/// The files of the layout the steps of tests/fixtures/update/steps.json compare: where `current` links, and
 /// each file as it is (None when there is none). update.json's time is Date.now(), not given: it is made the steps'.
 fn layout_state(l: &Layout, now: i64) -> Value {
     let current = std::fs::read_link(&l.current)
@@ -914,16 +914,14 @@ fn put_state(l: &Layout, state: &Value) {
 
 fn update_steps() -> Value {
     serde_json::from_str(
-        &std::fs::read_to_string(
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/compat/fixtures/update/steps.json"),
-        )
-        .unwrap(),
+        &std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/update/steps.json"))
+            .unwrap(),
     )
     .unwrap()
 }
 
-/// The links of a Rust release for the TypeScript gasho-daemon, as the steps were recorded with (record.ts,
-/// RELEASE_LINKS): from the release's folder, for this machine.
+/// The links of a Rust release for the TypeScript gasho-daemon, as the steps were recorded with (the `release` of
+/// steps.json): from the release's folder, for this machine.
 fn release_links(fixture: &Value) -> Vec<(String, String)> {
     fixture["release"]
         .as_object()
@@ -955,7 +953,9 @@ fn a_release_the_installer_puts_has_the_links_the_typescript_one_sees_it_by() {
 }
 
 /// The steps of an update between the TypeScript gasho-daemon and the Rust one, recorded with the TypeScript one's own
-/// functions (tests/compat/update/record.ts, which says how): each step the Rust gasho-daemon takes on a working server,
+/// functions (self-update.js of 0.41.0, on a layout holding both) by tests/compat/update/record.ts, which was removed
+/// with the parity tests (#56): recording them again needs the TypeScript gasho-daemon, so steps.json is kept as it was
+/// recorded, and is not recorded again. Each step the Rust gasho-daemon takes on a working server,
 /// taken from the state the TypeScript one left before it, leaves the same files, and tells the same (Gasho.Daemon#31's
 /// "同じにするもの" 6). The steps the TypeScript one takes are as recorded: it reads the same files the Rust one wrote.
 #[test]

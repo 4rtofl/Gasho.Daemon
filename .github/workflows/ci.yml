@@ -3,6 +3,10 @@
 # a tarball for (darwin-arm64 and linux-x64), since the terminal code differs between them. On macOS they run in one job
 # with the build of the release's files (darwin-arm64): GitHub runs few macOS runners at once, and a job that waits too
 # long for one is cancelled.
+#
+# The Rust jobs keep their target/ (the crates they depend on, not the workspace's own) with Swatinem/rust-cache, under
+# a key of each job: only a run on main saves it, and a pull request reads main's. A key is made again when Cargo.lock
+# or the toolchain changes, from the one before it.
 name: CI
 
 on:
@@ -49,83 +53,11 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
-      - uses: actions/cache@v4
+      - uses: Swatinem/rust-cache@v2
         with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: protocol-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: protocol/generate.sh
       - run: git diff --exit-code -- protocol
-
-  # The parity tests (tests/parity/README.md): the Rust gasho-daemon built here, run through the scenarios and compared
-  # with the TypeScript gasho-daemon's recordings, but for the differences differences.json approved. It needs only the
-  # fakes of 4rtofl/Gasho (public), not the TypeScript gasho-daemon, which only recording runs.
-  parity:
-    name: parity
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 24
-      - uses: actions/cache@v4
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: parity-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
-      - run: cargo build --locked -p gasho-daemon -p gasho-terminal-host
-      - run: npm ci
-      - run: node tests/parity/ts-daemon/prepare.ts harness
-      - run: npm run parity:check
-        env:
-          PARITY_IMPL: rust
-          PARITY_DAEMON_BIN: target/debug/gasho-daemon
-      # What the Rust gasho-daemon recorded where it differs, to read beside the recordings.
-      - if: failure()
-        uses: actions/upload-artifact@v4
-        with:
-          name: parity-out
-          path: tests/parity/.out/
-          if-no-files-found: ignore
-          retention-days: 7
-
-  # The file compatibility tests (tests/compat/README.md): the Rust gasho-daemon built here reads the files the
-  # TypeScript gasho-daemon wrote when the recordings were made (fixtures/), and writes the same files itself, but for
-  # the differences differences.json approved. Like parity, it needs no TypeScript gasho-daemon (a private package):
-  # the TypeScript one reading what the Rust one wrote is run by hand (npm run compat:check). The files of an update are
-  # compared in the Rust unit tests (self_update/tests.rs), which test runs.
-  compat:
-    name: compat
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 24
-      - uses: actions/cache@v4
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: compat-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
-      - run: cargo build --locked -p gasho-daemon -p gasho-terminal-host
-      - run: npm ci
-      - run: node tests/parity/ts-daemon/prepare.ts harness
-      - run: npm run compat:ci
-        env:
-          PARITY_DAEMON_BIN: target/debug/gasho-daemon
-      - if: failure()
-        uses: actions/upload-artifact@v4
-        with:
-          name: compat-out
-          path: tests/compat/.out/
-          if-no-files-found: ignore
-          retention-days: 7
 
   check:
     name: ${{ matrix.command }} (linux-x64)
@@ -138,46 +70,59 @@ jobs:
           - command: clippy
             run: cargo clippy --workspace --all-targets --locked -- -D warnings
           - command: test
-            run: cargo test --workspace --locked
+            run: cargo test --workspace --locked -- --test-threads=16
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/cache@v4
+      - uses: Swatinem/rust-cache@v2
         with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: ${{ matrix.command }}-linux-x64-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
+          key: ${{ matrix.command }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: ${{ matrix.run }}
 
   # macOS in one job (see the top): the lints, the tests, then the release's files for darwin-arm64, as native builds
-  # them for Linux. A step that fails shows in the job's steps.
+  # them for Linux, and beside them the next version the job update updates to (scripts/next-release.ts). A step that
+  # fails shows in the job's steps.
   darwin:
     name: darwin-arm64
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/cache@v4
+      - uses: Swatinem/rust-cache@v2
         with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: darwin-arm64-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: clippy
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      # The tests mostly wait (for a fake Claude Code, a timeout), not compute: more of them at once than the runner has
+      # cores.
       - name: test
-        run: cargo test --workspace --locked
-      # Node.js only for scripts/native.ts.
+        run: cargo test --workspace --locked -- --test-threads=16
+      # Node.js only for scripts/native.ts and next-release.ts.
       - uses: actions/setup-node@v4
         with:
           node-version: 24
-      - name: native
-        run: node scripts/native.ts darwin-arm64
+      # Both builds spend most of their time on gasho-daemon alone (lto, codegen-units = 1), on one core: side by side,
+      # the next version takes no longer than the release. It builds into a target/ of its own, since cargo builds one
+      # thing at a time in each.
+      - name: native and the next version
+        run: |
+          node scripts/native.ts darwin-arm64 &
+          native=$!
+          CARGO_TARGET_DIR="$PWD/target/next" node scripts/next-release.ts --platform darwin-arm64 --out dist/next &
+          next=$!
+          failed=0
+          wait "$native" || failed=1
+          wait "$next" || failed=1
+          exit "$failed"
       - uses: actions/upload-artifact@v4
         with:
           name: native-darwin-arm64
           path: native/
+          if-no-files-found: error
+          retention-days: 3
+      - uses: actions/upload-artifact@v4
+        with:
+          name: next-release-darwin-arm64
+          path: dist/next/
           if-no-files-found: error
           retention-days: 3
 
@@ -192,13 +137,9 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
-      - uses: actions/cache@v4
+      - uses: Swatinem/rust-cache@v2
         with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: native-linux-x64-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       # The static build for Linux links with musl.
       - run: sudo apt-get update && sudo apt-get install -y musl-tools
       - run: node scripts/native.ts linux-x64
@@ -298,7 +239,7 @@ jobs:
           tail -n 50 ~/Library/Logs/gasho-daemon.log || true
 
   # gasho-daemon update on macOS, as a working server runs it (scripts/check-update.sh): the release and the next
-  # version (scripts/next-release.ts: this source with z + 1) are served as gasho.4rtofl.org/daemon/ serves them, with
+  # version (scripts/next-release.ts: this source with z + 1, built in the job darwin) are served as gasho.4rtofl.org/daemon/ serves them, with
   # its two redirects (scripts/serve-releases.ts). The release is installed with its install.sh, registered with a Gasho
   # server that is not there, and launchd's gasho-daemon updates itself: a release that does not match changes nothing,
   # the latest is confirmed after its trial, and going back downloads nothing. Linux is checked by hand in a container
@@ -312,24 +253,20 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
-      - uses: actions/cache@v4
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: next-release-darwin-arm64-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
       - uses: actions/download-artifact@v4
         with:
           name: release
           path: dist/release
+      - uses: actions/download-artifact@v4
+        with:
+          name: next-release-darwin-arm64
+          path: dist/releases
       - name: the release and the next version
         run: |
           from=$(node -p 'JSON.parse(require("fs").readFileSync("dist/release/manifest.json", "utf8")).version')
           to=$(node --input-type=module -e 'import { nextVersion } from "./scripts/next-release.ts"; console.log(nextVersion(process.argv[1]))' "$from")
-          mkdir -p dist/releases
+          test -f "dist/releases/$to/manifest.json"
           cp -R dist/release "dist/releases/$from"
-          node scripts/next-release.ts "$to" --platform darwin-arm64
           printf 'FROM=%s\nTO=%s\n' "$from" "$to" >>"$GITHUB_ENV"
       - name: register with a Gasho server that is not there
         run: |

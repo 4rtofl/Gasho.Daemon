@@ -2,6 +2,3 @@
 node_modules
 /native
 /dist
-/tests/parity/.cache/
-/tests/parity/.out/
-/tests/compat/.out/
