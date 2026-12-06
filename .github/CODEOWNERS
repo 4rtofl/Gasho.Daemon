@@ -1,2 +1,2 @@
-# すべての変更に 4rna-y の Approve を必須にする（main のルールセットと合わせて働く）
+# PR のレビューの依頼を、4rna-y に付ける。Approve は必須にしない（2026-12-06 に決めた。4rtofl/Gasho.Epic#6）
 * @4rna-y

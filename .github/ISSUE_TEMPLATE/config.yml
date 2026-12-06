@@ -1,0 +1,7 @@
+# Issue は、このリポジトリには立てず、4rtofl/Gasho.Epic に立てる（4rtofl/Gasho.Epic#6）。そこでトリアージの bot が、
+# 変更が要るリポジトリに sub-issue を立てる。
+blank_issues_enabled: false
+contact_links:
+  - name: 4rtofl/Gasho.Epic に Issue を立てる
+    url: https://github.com/4rtofl/Gasho.Epic/issues/new/choose
+    about: Gasho の変更の提案や不具合は、どのリポジトリのものでも、Gasho.Epic の Issue から始めます。このリポジトリには Issue を立てません。
