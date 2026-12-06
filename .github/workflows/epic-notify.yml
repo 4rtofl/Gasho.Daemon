@@ -1,16 +1,14 @@
-# 4rtofl/Gasho.Epic に、このリポジトリの PR が main に入ったことと、Issue を閉じた・開き直したことを知らせる
-# （4rtofl/Gasho.Epic#13）。Gasho.Epic の bot は、知らせを受けると、その sub-issue の親の Issue について、submodule の
-# 更新の PR と、ステータス epic-acceptance を作り直す。親が Gasho.Epic に無い Issue や PR なら、bot は何もしない。
+# 4rtofl/Gasho.Epic に、このリポジトリの Issue を閉じた・開き直したことを知らせる（4rtofl/Gasho.Epic#13）。PR が main に
+# 入って sub-issue が閉じたときも、Issue の closed で知らせる。Gasho.Epic の bot は、知らせを受けると、submodule の更新の PR と、
+# ステータス epic-acceptance を作り直す。Gasho.Epic に親の無い Issue なら、bot の作り直しは何も変えない。
+#
+# pull_request_target は使わない（public なリポジトリでは GitHub が止める）。
 #
 # 鍵は Gasho Triage の App のもの（secret の TRIAGE_APP_PRIVATE_KEY）。トークンは、Gasho.Epic への repository_dispatch に
 # 要る権限（Gasho.Epic の Contents の書き込み）だけに絞る。
 name: Epic notify
 
 on:
-  # fork からの PR でも、マージしたら知らせるため。PR のコードは取ってこない
-  pull_request_target:
-    types: [closed]
-    branches: [main]
   issues:
     types: [closed, reopened]
 
@@ -18,7 +16,6 @@ permissions: {}
 
 jobs:
   notify:
-    if: github.event_name == 'issues' || github.event.pull_request.merged
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -33,8 +30,7 @@ jobs:
       - env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
           REPO: ${{ github.event.repository.name }}
-          KIND: ${{ github.event_name == 'issues' && 'issue' || 'pull_request' }}
-          NUMBER: ${{ github.event_name == 'issues' && github.event.issue.number || github.event.pull_request.number }}
+          NUMBER: ${{ github.event.issue.number }}
         run: |
           gh api repos/4rtofl/Gasho.Epic/dispatches -f event_type=sub-issue-changed \
-            -f "client_payload[repo]=$REPO" -f "client_payload[kind]=$KIND" -F "client_payload[number]=$NUMBER"
+            -f "client_payload[repo]=$REPO" -F "client_payload[number]=$NUMBER"
