@@ -1,0 +1,34 @@
+# 閉じる Issue がすべて bump:patch の PR を、Claude（sigw 経由）がレビューし、合格なら Gasho Triage の App が、レビューした
+# コミットのまま自動マージを有効にする（4rtofl/Gasho.Epic#6 の作業 7）。中身は 4rtofl/Gasho.Epic の
+# .github/workflows/patch-review.yml と scripts/review/。対象の決まりも、そちらに書いてある。
+#
+# Approve は必須にしない。ルールセットは 1 つ（PR と必須のチェック）のままで、bot はバイパスしない。
+#
+# sigw は、ワークフローを動かしたのが Org のメンバーのときだけ鍵を出す。bot が push したとき（Chusai など）はレビューできない
+# ので、メンバーがこのワークフローを PR の番号を入れて手で動かす。
+#
+# secret：TRIAGE_APP_PRIVATE_KEY（Gasho Triage の秘密鍵）と PATCH_REVIEW_SIGW_KEY（「Org ユーザーを識別する」にした
+# sigw キー）。リポジトリの設定で「Allow auto-merge」を有効にしておく。
+name: Patch review
+
+on:
+  pull_request:
+    types: [opened, reopened, synchronize, ready_for_review, edited]
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: レビューし直す PR の番号
+        required: true
+        type: number
+
+permissions: {}
+
+jobs:
+  review:
+    uses: 4rtofl/Gasho.Epic/.github/workflows/patch-review.yml@main
+    permissions:
+      contents: read
+      id-token: write # sigw のトークンに取り替える OIDC トークンを取るため
+    secrets:
+      app-private-key: ${{ secrets.TRIAGE_APP_PRIVATE_KEY }}
+      sigw-key: ${{ secrets.PATCH_REVIEW_SIGW_KEY }}
