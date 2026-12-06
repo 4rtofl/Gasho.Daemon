@@ -1,6 +1,8 @@
-# 4rtofl/Gasho.Epic に、このリポジトリの Issue を閉じた・開き直したことを知らせる（4rtofl/Gasho.Epic#13）。PR が main に
-# 入って sub-issue が閉じたときも、Issue の closed で知らせる。Gasho.Epic の bot は、知らせを受けると、submodule の更新の PR と、
-# ステータス epic-acceptance を作り直す。Gasho.Epic に親の無い Issue なら、bot の作り直しは何も変えない。
+# 4rtofl/Gasho.Epic に、このリポジトリの Issue が立った・閉じた・開き直したことを知らせる（4rtofl/Gasho.Epic#13・#26）。
+# PR が main に入って sub-issue が閉じたときも、Issue の closed で知らせる。GitHub には、sub-issue を親につないだときに
+# 動くきっかけが無いので、bot が sub-issue を立てたときは、立ったこと（opened）で知らせる。Gasho.Epic の bot は、知らせを
+# 受けると、submodule の更新の PR と、ステータス epic-acceptance を作り直す。Gasho.Epic に親の無い Issue なら、bot の
+# 作り直しは何も変えない。
 #
 # pull_request_target は使わない（public なリポジトリでは GitHub が止める）。
 #
@@ -10,7 +12,7 @@ name: Epic notify
 
 on:
   issues:
-    types: [closed, reopened]
+    types: [opened, closed, reopened]
 
 permissions: {}
 
