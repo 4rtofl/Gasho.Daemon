@@ -1960,7 +1960,6 @@ fn a_plugin_is_told_a_session_gasho_started_is_managed_with_the_name_it_was_give
         let launched = Launched::new(fake, f.dir.join("managed.json"), HOST.into(), None);
         let (hub, _sent) = crate::hub_client::connected();
         let d = Daemon::new(f.config(), launched, hub);
-        d.refreshed_for_tests();
         let folder = folder_of(&f);
         for (id, name) in [("mine", "claude-name"), ("outside", "outside-name")] {
             let mut info = crate::daemon::new_session_for_tests(id, &folder);
@@ -1977,7 +1976,10 @@ fn a_plugin_is_told_a_session_gasho_started_is_managed_with_the_name_it_was_give
         let outside = d.plugin_session("outside").await.unwrap();
         assert!(!outside.managed);
         assert_eq!(outside.name.as_deref(), Some("outside-name"));
+        // Before the first refresh too: a plugin's call and the notification of a Stop hook do not wait for it.
+        let at = std::time::Instant::now();
         assert!(d.plugin_session("unknown").await.is_none());
+        assert!(at.elapsed() < crate::daemon::FIRST_REFRESH_WAIT);
     });
 }
 

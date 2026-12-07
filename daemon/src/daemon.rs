@@ -440,7 +440,7 @@ impl Daemon {
         if self.codex.has(session_id) {
             return self.codex_plugin_session(session_id).await;
         }
-        let info = self.tracked_session(session_id).await?;
+        let info = self.state.lock().unwrap().tracked.get(session_id).cloned()?;
         let managed = self
             .launched
             .managed
@@ -742,12 +742,6 @@ impl Daemon {
             rx
         };
         let _ = tokio::time::timeout(FIRST_REFRESH_WAIT, ended).await;
-    }
-
-    /// The first refresh has ended, for the tests of other modules.
-    #[cfg(test)]
-    pub(crate) fn refreshed_for_tests(&self) {
-        self.state.lock().unwrap().refreshed = true;
     }
 
     /// A session this daemon tracks; one it does not is looked for again after the first refresh.
@@ -1059,7 +1053,13 @@ impl Daemon {
             } => {
                 let d = self.clone();
                 tokio::spawn(async move {
-                    let cwd = d.plugin_session(&session_id).await.map(|s| s.cwd);
+                    // plugin_session itself does not wait: a plugin's call and the notification of a Stop hook use it.
+                    let mut session = d.plugin_session(&session_id).await;
+                    if session.is_none() {
+                        d.first_refresh().await;
+                        session = d.plugin_session(&session_id).await;
+                    }
+                    let cwd = session.map(|s| s.cwd);
                     d.shells.open(terminal, cwd, cols.0, rows.0).await;
                 });
                 return;
