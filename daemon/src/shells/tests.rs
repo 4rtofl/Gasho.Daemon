@@ -194,13 +194,15 @@ fn a_terminal_opens_a_login_shell_in_the_folder_with_only_the_terminals_environm
         assert!(screen.contains("SHELL=/bin/sh"), "{screen}");
 
         // Ctrl+C stops what runs.
-        f.shells.input("t1", "sleep 30; echo slept\r".into());
+        // (Within the wait of 10 s, not after the 30 s of sleep. Only the command: what a shell runs after one that
+        // Ctrl+C stopped, in a list, differs between shells.)
+        f.shells.input("t1", "sleep 30\r".into());
         tokio::time::sleep(Duration::from_millis(300)).await;
-        f.shells.input("t1", "\u{3}echo after-$((1+1))\r".into());
+        f.shells.input("t1", "\u{3}".into());
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        f.shells.input("t1", "echo after-$((1+1))\r".into());
         f.until("the shell again", |f| f.screen_of("t1").contains("after-2"))
             .await;
-        // Within the wait (10 s), not after the 30 s of sleep; and the echo after it never ran.
-        assert!(!f.screen_of("t1").contains("\nslept"));
 
         // `exit` ends it, with its code.
         f.shells.input("t1", "exit 3\r".into());
@@ -217,11 +219,15 @@ fn two_terminals_of_one_folder_share_its_shell_and_end_ends_both_and_a_daemon_st
         let state = temp();
         let work = temp();
         let f = Fixture::new(host.clone(), state.path().join("shells"), work.path());
+        // One size, and a short prompt: a login shell's profile may set a long one (macOS's has the machine's name),
+        // and the shell draws it again when the size changes, over the lines the test looks for.
         f.shells.open("a".into(), folder(&work), 80, 24).await;
-        f.shells.open("b".into(), folder(&work), 60, 20).await;
+        f.shells.open("b".into(), folder(&work), 80, 24).await;
         assert_eq!(f.opened("a"), Some(None));
         assert_eq!(f.opened("b"), Some(None));
         assert_eq!(f.sockets(), 1);
+        f.shells.input("a", "PS1='$ '\r".into());
+        tokio::time::sleep(Duration::from_millis(300)).await;
         f.shells.input("a", "echo from-$((2*21))\r".into());
         f.until("both see it", |f| {
             f.screen_of("a").contains("from-42") && f.screen_of("b").contains("from-42")
