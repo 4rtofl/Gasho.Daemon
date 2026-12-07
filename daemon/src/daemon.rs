@@ -62,6 +62,9 @@ const MEMORY_REFRESH: Duration = Duration::from_secs(15);
 const REGISTERED_REFRESH: Duration = Duration::from_secs(10);
 /// Status line reports come in bursts: the sessions are sent once for those that come within this time.
 const EMIT_DELAY: Duration = Duration::from_millis(500);
+/// While Claude works, its tokens are counted again at every refresh and change nearly every time: a list in which only
+/// they changed waits until this long after the last one sent (with the 3 s refresh, the screen has them within 45 s).
+const TOKENS_EVERY: Duration = Duration::from_secs(40);
 /// After a hook or a change in Claude Code's sessions folder, the states are read again this soon.
 const STATUS_READ_DELAY: Duration = Duration::from_millis(100);
 
@@ -95,6 +98,9 @@ type Cache<T> = HashMap<String, (Instant, T)>;
 pub struct State {
     pub tracked: IndexMap<String, SessionInfo>,
     last_sent: String,
+    /// last_sent without the tokens, and when it was sent (see TOKENS_EVERY).
+    last_sent_untokened: String,
+    last_sent_at: Option<Instant>,
     /// Whether a refresh has ended since the start. Until then no sessions are sent: the list would be empty, and the
     /// Gasho server would drop the sessions it kept from before the restart.
     refreshed: bool,
@@ -154,6 +160,20 @@ fn fresh<T: Clone>(cache: &Cache<T>, key: &str, max: Duration) -> Option<T> {
         .get(key)
         .filter(|(at, _)| at.elapsed() < max)
         .map(|(_, v)| v.clone())
+}
+
+/// The list as sent, without the tokens.
+fn without_tokens(sessions: &[SessionInfo]) -> String {
+    let bare: Vec<SessionInfo> = sessions
+        .iter()
+        .cloned()
+        .map(|mut i| {
+            i.tokens = None;
+            i.token_hours = None;
+            i
+        })
+        .collect();
+    serde_json::to_string(&bare).unwrap_or_default()
 }
 
 /// A session's state from its file, else from the list's `row`; returns whether it changed.
@@ -495,6 +515,7 @@ impl Daemon {
         {
             let mut s = self.state.lock().unwrap();
             s.last_sent.clear();
+            s.last_sent_at = None;
             s.repos_sent.clear();
         }
         self.emit_sessions();
@@ -826,7 +847,13 @@ impl Daemon {
         if json == s.last_sent || !self.hub.connected() {
             return;
         }
+        let untokened = without_tokens(&sessions);
+        if untokened == s.last_sent_untokened && s.last_sent_at.is_some_and(|at| at.elapsed() < TOKENS_EVERY) {
+            return;
+        }
         s.last_sent = json;
+        s.last_sent_untokened = untokened;
+        s.last_sent_at = Some(Instant::now());
         drop(s);
         self.hub.send(DaemonToHub::Sessions { sessions });
     }
