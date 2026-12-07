@@ -144,6 +144,8 @@ pub struct Daemon {
     pub(crate) updater: std::sync::OnceLock<Arc<Updater>>,
     /// gasho-daemon has begun to end (`quit`).
     exiting: AtomicBool,
+    /// The login shells of the sessions' folders, in the browsers' terminals (shells.rs, #100).
+    pub(crate) shells: Arc<crate::shells::Shells>,
 }
 
 /// A value of a field that `tracked` keeps as found in the folder (see `Daemon::cached`).
@@ -241,6 +243,20 @@ impl Daemon {
         let me = Arc::new(std::sync::OnceLock::new());
         let (plugins, hook_relay) = plugin_parts(&cfg, &hub, &me);
         let codex = codex::codex_parts(&cfg, &hub, launched.terminals.clone(), &me);
+        let shells = crate::shells::Shells::new(
+            cfg.state_dir.join("shells"),
+            crate::managed::own_clean_env(),
+            crate::terminal::native_host(),
+            !cfg!(test),
+            {
+                let hub = hub.clone();
+                Arc::new(move |m| hub.send(m))
+            },
+            {
+                let hub = hub.clone();
+                Arc::new(move || hub.pending())
+            },
+        );
         let d = Arc::new(Daemon {
             codex,
             plugins,
@@ -259,6 +275,7 @@ impl Daemon {
             repos_read: AtomicU64::new(0),
             updater: std::sync::OnceLock::new(),
             exiting: AtomicBool::new(false),
+            shells,
         });
         let _ = me.set(Arc::downgrade(&d));
         d
@@ -472,6 +489,8 @@ impl Daemon {
     }
 
     fn on_ready(self: &Arc<Self>) {
+        // The terminals belonged to the connection before: the browsers open them again.
+        self.shells.close_all();
         self.launch_on_ready();
         {
             let mut s = self.state.lock().unwrap();
@@ -960,6 +979,7 @@ impl Daemon {
             can_launch: s.can_launch,
             can_list_skills: Some(true),
             can_read_usage: Some(true),
+            can_terminal: Some(s.can_launch),
             can_remove_worktree: Some(true),
             can_resume: Some(true),
             claude_subscription_type: s.claude.as_ref().and_then(|c| c.subscription_type.clone()),
@@ -989,6 +1009,28 @@ impl Daemon {
             return;
         };
         let reply = match m {
+            H::TerminalOpen {
+                cols,
+                rows,
+                session_id,
+                terminal,
+            } => {
+                let d = self.clone();
+                tokio::spawn(async move {
+                    let cwd = d.plugin_session(&session_id).await.map(|s| s.cwd);
+                    d.shells.open(terminal, cwd, cols.0, rows.0).await;
+                });
+                return;
+            }
+            H::TerminalInput { data, terminal } => return self.shells.input(&terminal, data),
+            H::TerminalResize { cols, rows, terminal } => return self.shells.resize(&terminal, cols.0, rows.0),
+            H::TerminalClose { terminal } => return self.shells.close(&terminal),
+            H::TerminalRedraw { terminal } => return self.shells.redraw(&terminal),
+            H::TerminalEnd { terminal } => {
+                let shells = self.shells.clone();
+                tokio::spawn(async move { shells.end(&terminal).await });
+                return;
+            }
             H::Plugins { plugins } => return self.plugins.update(plugins),
             H::PluginCode {
                 code,

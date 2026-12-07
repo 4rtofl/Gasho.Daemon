@@ -52,6 +52,7 @@ mod self_update;
 mod session_args;
 mod sessions;
 mod setup;
+mod shells;
 mod skills;
 mod statusline;
 mod terminal;

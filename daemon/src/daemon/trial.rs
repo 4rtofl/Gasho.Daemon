@@ -307,6 +307,35 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn gasho_daemon_tells_it_opens_terminals_where_it_has_pseudo_terminals_and_refuses_one_of_no_session() {
+        let dir = tempfile::tempdir().unwrap();
+        let (d, mut sent) = make(dir.path());
+        d.state.lock().unwrap().can_launch = true;
+        d.emit_capabilities();
+        assert_eq!(last_of(&mut sent, "capabilities")["canTerminal"], true);
+        d.state.lock().unwrap().can_launch = false;
+        d.emit_capabilities();
+        assert_eq!(last_of(&mut sent, "capabilities")["canTerminal"], false);
+
+        d.on_hub_message(HubToDaemon::TerminalOpen {
+            terminal: "t1".into(),
+            session_id: "no-such-session".into(),
+            cols: gasho_protocol::Int(80),
+            rows: gasho_protocol::Int(24),
+        });
+        let mut opened = Value::Null;
+        for _ in 0..100 {
+            opened = last_of(&mut sent, "terminal.opened");
+            if !opened.is_null() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        assert_eq!(opened["terminal"], "t1");
+        assert_eq!(opened["error"], "セッションが見つかりません。");
+    }
+
+    #[tokio::test]
     async fn gasho_daemon_answers_daemon_update_and_tells_the_gasho_server_whether_it_can_be_updated() {
         let dir = tempfile::tempdir().unwrap();
         // Built from a clone (as in these tests): not updatable from Gasho.

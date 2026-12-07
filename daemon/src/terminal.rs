@@ -183,12 +183,17 @@ pub struct Terminals {
 impl Terminals {
     /// `env` is what the hosts run with; `scopes: false` never puts them in a systemd scope (for tests).
     pub fn new(state_dir: &Path, env: IndexMap<String, String>, host: PathBuf, scopes: bool) -> Terminals {
+        Terminals::in_dir(terminals_dir(state_dir), env, host, scopes)
+    }
+
+    /// Terminals whose sockets are in `dir`: the shells of the folders (shells.rs) are kept apart from the sessions'.
+    pub fn in_dir(dir: PathBuf, env: IndexMap<String, String>, host: PathBuf, scopes: bool) -> Terminals {
         let cell = OnceCell::new();
         if !scopes {
             let _ = cell.set(None);
         }
         Terminals {
-            dir: terminals_dir(state_dir),
+            dir,
             env,
             host,
             scopes: cell,
@@ -204,6 +209,11 @@ impl Terminals {
     /// systemd runs. Resolves with the program's PID once the terminal answers; fails (with the end of its log) if it
     /// does not.
     pub async fn start_terminal(&self, o: TerminalStart) -> Result<i64, String> {
+        self.start_sized(o, TERMINAL_COLS, TERMINAL_ROWS).await
+    }
+
+    /// `start_terminal` with the size the terminal has while nobody is attached.
+    pub async fn start_sized(&self, o: TerminalStart, cols: u16, rows: u16) -> Result<i64, String> {
         use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
         std::fs::DirBuilder::new()
             .recursive(true)
@@ -225,8 +235,8 @@ impl Terminals {
             "args": o.args,
             "env": o.env,
             "socket": socket,
-            "cols": TERMINAL_COLS,
-            "rows": TERMINAL_ROWS,
+            "cols": cols,
+            "rows": rows,
         });
         let config_file = self.dir.join(format!("{}.json", o.name));
         write_private(&config_file, &format!("{config}\n")).map_err(|e| e.to_string())?;

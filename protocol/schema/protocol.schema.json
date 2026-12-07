@@ -482,6 +482,10 @@
               "description": "Answers session.history and session.resume.",
               "type": "boolean"
             },
+            "canTerminal": {
+              "description": "Answers terminal.open (a login shell in a session's folder).",
+              "type": "boolean"
+            },
             "claudeSubscriptionType": {
               "type": "string"
             },
@@ -854,6 +858,74 @@
             "type",
             "requestId",
             "path"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "error": {
+              "type": "string"
+            },
+            "terminal": {
+              "type": "string"
+            },
+            "type": {
+              "const": "terminal.opened",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "terminal"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "data": {
+              "type": "string"
+            },
+            "reset": {
+              "const": true,
+              "type": "boolean"
+            },
+            "terminal": {
+              "type": "string"
+            },
+            "type": {
+              "const": "terminal.output",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "terminal",
+            "data"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "code": {
+              "$ref": "#/definitions/Int"
+            },
+            "error": {
+              "type": "string"
+            },
+            "terminal": {
+              "type": "string"
+            },
+            "type": {
+              "const": "terminal.exit",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "terminal"
           ],
           "type": "object"
         }
@@ -2349,6 +2421,132 @@
           },
           "required": [
             "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "cols": {
+              "$ref": "#/definitions/Int"
+            },
+            "rows": {
+              "$ref": "#/definitions/Int"
+            },
+            "sessionId": {
+              "type": "string"
+            },
+            "terminal": {
+              "type": "string"
+            },
+            "type": {
+              "const": "terminal.open",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "terminal",
+            "sessionId",
+            "cols",
+            "rows"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "data": {
+              "type": "string"
+            },
+            "terminal": {
+              "type": "string"
+            },
+            "type": {
+              "const": "terminal.input",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "terminal",
+            "data"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "cols": {
+              "$ref": "#/definitions/Int"
+            },
+            "rows": {
+              "$ref": "#/definitions/Int"
+            },
+            "terminal": {
+              "type": "string"
+            },
+            "type": {
+              "const": "terminal.resize",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "terminal",
+            "cols",
+            "rows"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "terminal": {
+              "type": "string"
+            },
+            "type": {
+              "const": "terminal.close",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "terminal"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "terminal": {
+              "type": "string"
+            },
+            "type": {
+              "const": "terminal.end",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "terminal"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "terminal": {
+              "type": "string"
+            },
+            "type": {
+              "const": "terminal.redraw",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "terminal"
           ],
           "type": "object"
         }

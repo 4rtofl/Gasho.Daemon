@@ -247,3 +247,33 @@ fn rust_a_viewer_gets_the_screen_as_it_is_and_what_follows_types_into_it_and_the
     // Then the host closes the connection.
     assert_eq!(w.next(), None);
 }
+
+#[test]
+fn a_viewer_that_asks_to_redraw_gets_the_screen_again_marked_reset_and_keeps_its_place_among_the_viewers() {
+    let host = Host::start("gasho-view-redraw", "printf 'first\\nsecond\\n'; exec cat");
+    until("the output", || host.screen().contains("second").then_some(()));
+
+    // The one that opened last sets the size; the one that redraws is the one before it, and does not take its place.
+    let mut slow = Viewer::attach(&host.socket, 60, 20);
+    slow.next();
+    slow.next();
+    let fast = Viewer::attach(&host.socket, 3, 1);
+    fast.next();
+    fast.next();
+    until("the size of the last one", || {
+        (lines_of(&host.screen()) == 1).then_some(())
+    });
+
+    slow.send(&json!({ "redraw": true }));
+    let m = slow.next().unwrap();
+    assert_eq!(m["reset"], true);
+    let r = replica(3, 1, m["out"].as_str().unwrap());
+    assert_eq!(screen::dump_screen(&r), host.screen());
+    // Only the one that asked gets it, and the size stays the last one's.
+    assert_eq!(lines_of(&host.screen()), 1);
+    assert!(fast.got.recv_timeout(Duration::from_millis(300)).is_err());
+    fast.close();
+    until("the size of the one before", || {
+        (lines_of(&host.screen()) == 20).then_some(())
+    });
+}

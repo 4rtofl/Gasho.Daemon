@@ -1,6 +1,6 @@
 // Keeps a WebSocket connection to the Gasho server, reconnecting with backoff (hub-client.ts).
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -32,9 +32,17 @@ pub struct Hub {
     ready: Arc<AtomicBool>,
     out: mpsc::UnboundedSender<String>,
     queue: Arc<Mutex<VecDeque<DaemonToHub>>>,
+    /// The bytes sent and not yet written to the connection: the terminals' output waits while it is much
+    /// (shells.rs).
+    pending: Arc<AtomicUsize>,
 }
 
 impl Hub {
+    /// The bytes waiting to be written to the Gasho server.
+    pub fn pending(&self) -> usize {
+        self.pending.load(Ordering::SeqCst)
+    }
+
     pub fn connected(&self) -> bool {
         self.ready.load(Ordering::SeqCst)
     }
@@ -43,7 +51,10 @@ impl Hub {
         if self.connected() {
             match serde_json::to_string(&m) {
                 Ok(text) => {
-                    let _ = self.out.send(text);
+                    let len = text.len();
+                    if self.out.send(text).is_ok() {
+                        self.pending.fetch_add(len, Ordering::SeqCst);
+                    }
                 }
                 Err(e) => log!("could not write a message to the Gasho server: {e}"),
             }
@@ -79,6 +90,7 @@ pub fn new() -> (Hub, Connector) {
         ready: Arc::new(AtomicBool::new(false)),
         out: out_tx,
         queue: Arc::new(Mutex::new(VecDeque::new())),
+        pending: Arc::new(AtomicUsize::new(0)),
     };
     (hub.clone(), Connector { hub, out })
 }
@@ -139,6 +151,7 @@ pub fn connect(
                                         if matches!(msg, HubToDaemon::Welcome) {
                                             // Anything still in the channel belongs to the connection before.
                                             while out_rx.try_recv().is_ok() {}
+                                            h.pending.store(0, Ordering::SeqCst);
                                             h.ready.store(true, Ordering::SeqCst);
                                             backoff = Duration::from_secs(1);
                                             log!("hub: connected to {target}");
@@ -162,7 +175,11 @@ pub fn connect(
                                 },
                                 text = out_rx.recv(), if h.connected() => {
                                     let Some(text) = text else { return };
-                                    if write.send(Message::text(text)).await.is_err() {
+                                    let len = text.len();
+                                    let sent = write.send(Message::text(text)).await;
+                                    // Not below 0: what the welcome above dropped was counted out already.
+                                    let _ = h.pending.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |p| Some(p.saturating_sub(len)));
+                                    if sent.is_err() {
                                         break;
                                     }
                                 }
