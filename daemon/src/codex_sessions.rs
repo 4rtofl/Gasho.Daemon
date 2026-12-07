@@ -25,6 +25,7 @@ use crate::codex_map::{
 use crate::codex_rpc::{CodexRpc, Handler, Incoming, RpcError};
 use crate::launch::{error, result};
 use crate::log;
+use crate::managed::QueuedInput;
 use crate::terminal::BoxFuture;
 use crate::util::now_ms;
 
@@ -80,8 +81,11 @@ struct Thread {
     serial: u64,
     info: SessionInfo,
     launched_at: i64,
-    /// Inputs waiting for the thread to become idle, the next one first.
-    queue: VecDeque<String>,
+    /// Inputs waiting for the thread to become idle, the next one first. Saved with it as managed.json saves those of
+    /// Claude Code's sessions: the text, and when sending it began (`typing_at`). One that Codex may have taken without
+    /// Gasho knowing (gasho-daemon stopped, or the connection ended, before turn/start was answered) is marked
+    /// `recheck`, and is looked for in the thread's turns before anything is sent (recheck_sent).
+    queue: VecDeque<QueuedInput>,
     sending: bool,
     /// The turn going on, and the last one that ended (its turn/start may be answered after it ended).
     turn_id: Option<String>,
@@ -247,7 +251,7 @@ impl CodexSessions {
             add(&mut inner, id, cwd, None, None);
         }
         if let Some(t) = inner.threads.get_mut(id) {
-            t.queue.push_back(text.into());
+            t.queue.push_back(queued(text));
         }
     }
 
@@ -291,7 +295,17 @@ impl CodexSessions {
             for s in &list {
                 if let (Some(id), Some(cwd)) = (str_at(s, "threadId"), str_at(s, "cwd")) {
                     let at = s.get("launchedAt").and_then(Int::from_json).map(|i| i.0);
-                    add(&mut inner, id, cwd, str_at(s, "name").map(String::from), at);
+                    let serial = add(&mut inner, id, cwd, str_at(s, "name").map(String::from), at);
+                    if let Some(t) = inner.thread(id, serial) {
+                        t.queue = s
+                            .get("inputs")
+                            .and_then(|i| serde_json::from_value::<Vec<QueuedInput>>(i.clone()).ok())
+                            .unwrap_or_default()
+                            .into();
+                        for q in &mut t.queue {
+                            q.recheck |= q.typing_at.is_some();
+                        }
+                    }
                 }
             }
             !inner.threads.is_empty()
@@ -362,9 +376,11 @@ impl CodexSessions {
             let Some(t) = inner.threads.get_mut(session_id) else {
                 return error(NO_SESSION);
             };
-            t.queue.push_back(text.into());
+            t.queue.push_back(queued(text));
             (t.serial, t.queue.len() == 1)
         };
+        // Sending it can wait long, for the turn going on.
+        self.save().await;
         if first {
             if let Some(e) = self.flush(session_id.into(), serial).await {
                 return error(e);
@@ -729,6 +745,7 @@ impl CodexSessions {
         if read {
             self.catch_up(rpc, id, serial).await?;
         }
+        self.recheck_sent(rpc, id, serial).await?;
         let stopped = self.lock().thread(id, serial).and_then(|t| {
             let stopped = t.was_active && t.info.status == SessionStatus::Idle;
             t.was_active = false;
@@ -739,6 +756,48 @@ impl CodexSessions {
             self.event(id, serial, "Stop", summary, None);
         }
         self.flush_in_background(id.into(), serial);
+        Ok(())
+    }
+
+    /// An input marked `recheck`: taken off the queue if a turn started with it once sending it began, so that it is not
+    /// sent twice; sent as any other otherwise.
+    async fn recheck_sent(&self, rpc: &Arc<CodexRpc>, id: &str, serial: u64) -> Result<(), RpcError> {
+        let Some((text, at)) = self.lock().thread(id, serial).and_then(|t| {
+            let q = t.queue.front().filter(|q| q.recheck)?;
+            Some((q.text.clone(), q.typing_at.map_or(0, |a| a.0)))
+        }) else {
+            return Ok(());
+        };
+        let taken = match rpc
+            .request(
+                "thread/turns/list",
+                json!({ "threadId": id, "limit": 5, "sortDirection": "desc", "itemsView": "summary" }),
+            )
+            .await
+        {
+            Ok(r) => sent_since(&r, &text, at),
+            Err(e) if is_rpc_failure(&e, "not materialized") => false,
+            Err(e) => return Err(e),
+        };
+        {
+            let mut inner = self.lock();
+            let Some(t) = inner.thread(id, serial) else {
+                return Ok(());
+            };
+            if !t.queue.front().is_some_and(|q| q.recheck) {
+                return Ok(());
+            }
+            if taken {
+                t.queue.pop_front();
+            } else if let Some(q) = t.queue.front_mut() {
+                q.recheck = false;
+                q.typing_at = None;
+            }
+        }
+        if taken {
+            log!("Codex took the input for {id} before gasho-daemon knew it; it is not sent again");
+        }
+        self.save().await;
         Ok(())
     }
 
@@ -917,16 +976,24 @@ impl CodexSessions {
                 let mut inner = me.lock();
                 let rpc = inner.rpc.clone();
                 let t = inner.thread(&id, serial)?;
-                let (Some(rpc), Some(text)) = (rpc, t.queue.front().cloned()) else {
+                let (Some(rpc), Some(text)) = (rpc, t.queue.front().map(|q| q.text.clone())) else {
                     return None;
                 };
                 if t.sending || t.info.status != SessionStatus::Idle {
                     return None;
                 }
+                // Not until it is known whether Codex took it already.
+                if t.queue.front().is_some_and(|q| q.recheck) {
+                    return None;
+                }
                 t.sending = true;
                 t.sent_text = Some(text.clone());
+                if let Some(q) = t.queue.front_mut() {
+                    q.typing_at = Some(Int(now_ms()));
+                }
                 (rpc, text)
             };
+            me.save().await;
             let r = rpc
                 .request("turn/start", json!({ "threadId": id, "input": text_input(&text) }))
                 .await;
@@ -951,8 +1018,12 @@ impl CodexSessions {
                             }
                         }
                     }
-                    // Sent again once connected: the thread did not take it, or nothing says that it did.
-                    Err(RpcError::Closed(_)) => t.sent_text = None,
+                    Err(RpcError::Closed(_)) => {
+                        t.sent_text = None;
+                        if let Some(q) = t.queue.front_mut() {
+                            q.recheck = true;
+                        }
+                    }
                     Ok(None) => {
                         t.sent_text = None;
                         t.queue.pop_front();
@@ -969,6 +1040,7 @@ impl CodexSessions {
                 // meanwhile.
                 !t.queue.is_empty() && t.info.status == SessionStatus::Idle && same
             };
+            me.save().await;
             if again {
                 me.flush_in_background(id.clone(), serial);
             }
@@ -1173,6 +1245,9 @@ impl CodexSessions {
                     o.insert("name".into(), json!(name));
                 }
                 o.insert("launchedAt".into(), json!(t.launched_at));
+                if !t.queue.is_empty() {
+                    o.insert("inputs".into(), json!(t.queue));
+                }
                 Value::Object(o)
             })
             .collect();
@@ -1212,6 +1287,26 @@ async fn active_turn(rpc: &CodexRpc, id: &str) -> Result<Option<String>, RpcErro
         .filter(|t| str_at(t, "status") == Some("inProgress"))
         .and_then(|t| str_at(t, "id"))
         .map(String::from))
+}
+
+fn queued(text: &str) -> QueuedInput {
+    QueuedInput {
+        text: text.into(),
+        ..QueuedInput::default()
+    }
+}
+
+/// Whether a turn of `turns` (thread/turns/list) started with `text`, sent at `at` (ms) or after.
+fn sent_since(turns: &Value, text: &str, at: i64) -> bool {
+    let turns = turns.get("data").and_then(Value::as_array).into_iter().flatten();
+    turns
+        .flat_map(|t| t.get("items").and_then(Value::as_array).into_iter().flatten())
+        .filter(|i| str_at(i, "type") == Some("userMessage"))
+        .filter(|i| i.get("startedAtMs").and_then(Value::as_i64).is_some_and(|s| s >= at))
+        .any(|i| {
+            let content = i.get("content").and_then(Value::as_array).into_iter().flatten();
+            content.filter_map(|c| str_at(c, "text")).collect::<String>() == text
+        })
 }
 
 fn next_cursor(r: &Value) -> Option<String> {

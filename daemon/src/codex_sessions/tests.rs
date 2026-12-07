@@ -10,6 +10,7 @@ use tokio::sync::Notify;
 
 use super::{CodexOptions, CodexSessions, Folder};
 use crate::codex_rpc::tests::{FakeAppServer, THREAD, until};
+use crate::util::now_ms;
 
 /// What the folder reads as; held while `hold` is set (see drop_while_reading_the_folder).
 #[derive(Default)]
@@ -659,4 +660,91 @@ async fn removing_a_session_stops_its_turn_and_leaves_the_thread_the_conversatio
     let again = t.make();
     again.load().await;
     assert!(again.sessions().is_empty());
+}
+
+fn kept(t: &Setup) -> Value {
+    serde_json::from_str(&std::fs::read_to_string(&t.file).unwrap()).unwrap()
+}
+
+#[tokio::test]
+async fn inputs_waiting_when_gasho_daemon_stops_are_kept_and_sent_after_a_restart_once_the_thread_is_idle() {
+    let t = Setup::new();
+    t.launch().await;
+    t.sessions.input(THREAD, "1つ目").await;
+    assert_eq!(t.sessions.input(THREAD, "2つ目").await.queued, Some(true));
+    assert_eq!(kept(&t)[0]["inputs"], json!([{ "text": "2つ目" }]));
+    t.server.drop_clients();
+
+    t.server.set_status(json!({ "type": "active", "activeFlags": [] }));
+    let again = t.make();
+    again.load().await;
+    until("loaded", 5000, || Setup::info_of(&again).status == SessionStatus::Busy).await;
+    assert_eq!(Setup::info_of(&again).pending_inputs.map(|p| p.0), Some(1));
+    assert_eq!(t.server.called("turn/start").len(), 1);
+    t.server
+        .notify("thread/status/changed", json!({ "status": { "type": "idle" } }));
+    until("the input sent", 5000, || t.server.called("turn/start").len() == 2).await;
+    assert_eq!(text_of_input(&t.server.called("turn/start")[1]), "2つ目");
+    until("nothing kept", 5000, || kept(&t)[0].get("inputs").is_none()).await;
+}
+
+#[tokio::test]
+async fn an_input_codex_took_before_gasho_daemon_stopped_is_not_sent_again_one_it_did_not_take_is() {
+    let t = Setup::new();
+    let at = 1_796_000_000_000_i64;
+    std::fs::write(
+        &t.file,
+        json!([{ "threadId": THREAD, "cwd": "/work", "launchedAt": 1,
+                 "inputs": [{ "text": "送った", "typingAt": at }, { "text": "まだ" }] }])
+        .to_string(),
+    )
+    .unwrap();
+    t.server.handle("thread/turns/list", move |_, _| {
+        Ok(json!({ "data": [
+            { "id": "turn-9", "status": "completed", "startedAt": at / 1000, "items": [
+                { "type": "userMessage", "id": "u9", "startedAtMs": at + 20,
+                  "content": [{ "type": "text", "text": "送った", "text_elements": [] }] },
+            ] },
+            { "id": "turn-8", "status": "completed", "items": [
+                { "type": "userMessage", "id": "u8", "startedAtMs": at - 60_000,
+                  "content": [{ "type": "text", "text": "まだ", "text_elements": [] }] },
+            ] },
+        ], "nextCursor": null }))
+    });
+    let again = t.make();
+    again.load().await;
+    until("the input sent", 5000, || t.server.called("turn/start").len() == 1).await;
+    assert_eq!(text_of_input(&t.server.called("turn/start")[0]), "まだ");
+    pause(100).await;
+    assert_eq!(t.server.called("turn/start").len(), 1);
+}
+
+#[tokio::test]
+async fn an_input_whose_turn_start_the_connection_ended_before_answering_is_not_sent_again_if_codex_took_it() {
+    let t = Setup::new();
+    t.launch().await;
+    t.server.handle("turn/start", |p, f| {
+        let text = p["input"][0]["text"].clone();
+        f.handle("thread/turns/list", move |_, _| {
+            Ok(json!({ "data": [{ "id": "turn-1", "status": "completed", "items": [
+                { "type": "userMessage", "id": "u1", "startedAtMs": now_ms(), "content": [{ "type": "text", "text": text }] },
+            ] }], "nextCursor": null }))
+        });
+        // Said idle before thread/resume is answered: nothing is sent before what Codex took is known.
+        f.handle("thread/resume", |p, f| {
+            f.notify("thread/status/changed", json!({ "status": { "type": "idle" } }));
+            Ok(json!({
+                "thread": { "id": p["threadId"], "cwd": "/work", "status": { "type": "idle" }, "name": null,
+                            "createdAt": 100, "updatedAt": 200 },
+                "model": "gpt-test",
+            }))
+        });
+        f.drop_clients();
+        Ok(json!({ "turn": { "id": "turn-1", "status": "inProgress" } }))
+    });
+    t.sessions.input(THREAD, "一度だけ").await;
+    until("loaded again", 8000, || t.server.called("thread/resume").len() == 1).await;
+    until("nothing waits", 5000, || t.info().pending_inputs.is_none()).await;
+    pause(200).await;
+    assert_eq!(t.server.called("turn/start").len(), 1);
 }
