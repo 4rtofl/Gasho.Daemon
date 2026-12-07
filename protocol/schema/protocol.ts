@@ -137,13 +137,18 @@ export interface SessionInfo {
   /** Sessions started from Gasho: the effort level and ultracode as Claude Code shows them above the prompt. */
   effort?: EffortLevel;
   ultracode?: boolean;
-  /** Sessions started from Gasho: the tokens used so far, by the session's replies and its subagents'. */
+  /**
+   * Sessions started from Gasho: the tokens used so far. Claude Code: by the session's replies and its subagents'.
+   * Codex: what the thread's total gained at each thread/tokenUsage/updated of its app-server (the total starts again
+   * when a context overflows), without its subagents; absent until Codex reports it.
+   */
   tokens?: TokenUsage;
   /** …and per hour over the last 48 hours, oldest first: [start of the hour (ms), use]. Hours without use are left out. */
   tokenHours?: [Int, TokenUsage][];
   /**
-   * Sessions started from Gasho by a gasho-daemon of plugin API 1.4 or later: the context window, as Claude Code's
-   * status line last reported it. Absent until the session's first reply.
+   * Sessions started from Gasho by a gasho-daemon of plugin API 1.4 or later: the context window, as the session's agent
+   * last reported it (Claude Code's status line, Codex's thread/tokenUsage/updated). Absent until it does, and for
+   * Codex when it does not tell the size of the model's window.
    */
   context?: ContextWindow;
   /**
@@ -255,9 +260,15 @@ export type PlanMode = "auto" | "default";
 /** allow: this once. always: this time and from now on, as Claude Code suggests. deny: Claude stops and waits. */
 export type PermissionDecision = "allow" | "always" | "deny";
 
-/** A session's context window, from Claude Code's status line (its `context_window`). */
+/**
+ * A session's context window, from Claude Code's status line (its `context_window`) or Codex's
+ * thread/tokenUsage/updated (its `last` and `modelContextWindow`).
+ */
 export interface ContextWindow {
-  /** Input tokens in the context now: the latest reply's input, cache writes and cache reads. */
+  /**
+   * Tokens in the context now. Claude Code: the latest reply's input, cache writes and cache reads. Codex: the latest
+   * reply's tokens (`last.totalTokens`), an estimate after a compaction.
+   */
   used: Int;
   /** The size of the model's context window (200000, 1000000). */
   size: Int;
@@ -266,7 +277,7 @@ export interface ContextWindow {
    * Claude Code's `used_percentage`, which is of the auto-compact window when there is one.
    */
   percent: number;
-  /** When Claude Code reported it (ms since the epoch, the working server's clock). */
+  /** When the agent reported it (ms since the epoch, the working server's clock). */
   at: Int;
 }
 
@@ -333,7 +344,10 @@ export interface MachineUsage {
   reading?: boolean;
 }
 
-/** Tokens as Claude Code records them for each reply. */
+/**
+ * Tokens of the kinds Claude Code records for each reply, which do not overlap. Codex's input tokens hold its cached
+ * ones and those written to the cache: they are taken out of `input`.
+ */
 export interface TokenUsage {
   input: Int;
   output: Int;
