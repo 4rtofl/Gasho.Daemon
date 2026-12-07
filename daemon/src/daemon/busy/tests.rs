@@ -106,11 +106,40 @@ impl Fixture {
         let dir = std::fs::canonicalize(tmp.path()).unwrap();
         let claude_dir = dir.join("claude");
         std::fs::create_dir_all(claude_dir.join("sessions")).unwrap();
+        // A `claude` that keeps how often it ran and lists nothing.
+        let claude = dir.join("claude-bin");
+        std::fs::write(
+            &claude,
+            format!(
+                "#!/bin/sh\necho \"$*\" >> '{}'\nexit 1\n",
+                dir.join("claude-runs").display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&claude, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
         Fixture {
             _tmp: tmp,
             dir,
             claude_dir,
         }
+    }
+
+    /// How often `claude agents --json` ran.
+    fn agents_runs(&self) -> usize {
+        std::fs::read_to_string(self.dir.join("claude-runs"))
+            .unwrap_or_default()
+            .lines()
+            .filter(|l| *l == "agents --json")
+            .count()
+    }
+
+    /// Claude Code's file of the session.
+    fn registry(&self, v: Value) {
+        std::fs::write(
+            self.claude_dir.join("sessions").join(format!("{}.json", own_pid())),
+            v.to_string(),
+        )
+        .unwrap();
     }
 
     /// Claude Code's state of the session, as its file has it.
@@ -132,7 +161,7 @@ impl Fixture {
             hook_port: 0,
             hook_secret: None,
             claude_dir: self.claude_dir.clone(),
-            claude_bin: "/bin/false".into(),
+            claude_bin: self.dir.join("claude-bin").to_string_lossy().into_owned(),
             codex_bin: "codex".into(),
             poll_interval_ms: 60_000,
             state_dir: self.dir.clone(),
@@ -1647,6 +1676,61 @@ fn a_permission_request_held_through_the_hook_is_answered_with_claude_codes_deci
         d.saw_status(SID, SessionStatus::Waiting);
         assert!(d.saw_status(SID, SessionStatus::Busy));
         assert_eq!(hold.reply.await.unwrap(), None);
+    });
+}
+
+async fn until(what: &str, f: impl Fn() -> bool) {
+    let end = Instant::now() + Duration::from_secs(10);
+    while !f() {
+        assert!(Instant::now() < end, "timed out waiting for {what}");
+        sleep(20).await;
+    }
+}
+
+// 4rtofl/Gasho.Epic#36
+#[test]
+fn hooks_have_the_states_and_the_screens_read_again_and_claude_agents_only_when_a_session_starts_or_ends() {
+    rt().block_on(async {
+        let f = Fixture::new();
+        let (d, c) = dialog_setup(&f, 0);
+        c.0.lock().unwrap().command = SECOND;
+        d.state.lock().unwrap().tracked.get_mut(SID).unwrap().pid = Some(Int(own_pid()));
+        d.start_refreshing();
+        let status = || info(&d).status;
+        // A working session sends hooks for every tool call.
+        f.registry(json!({ "pid": own_pid(), "sessionId": SID, "status": "busy" }));
+        for i in 0..20 {
+            let call = json!({ "tool_name": "Bash", "tool_use_id": format!("toolu_{i}") });
+            d.on_hook(&hook("PreToolUse", call.clone()));
+            d.on_hook(&hook("PostToolUse", call));
+            sleep(20).await;
+        }
+        until("the state in the file", || status() == SessionStatus::Busy).await;
+        // The permission dialog it opens is read from the screen.
+        f.registry(
+            json!({ "pid": own_pid(), "sessionId": SID, "status": "waiting", "waitingFor": "permission prompt" }),
+        );
+        d.on_hook(&hook(
+            "Notification",
+            json!({ "message": "Claude needs your permission to use Bash" }),
+        ));
+        until("the dialog on the screen", || {
+            requests(&d).is_some_and(|r| r[0].id == "dialog:toolu_4")
+        })
+        .await;
+        assert_eq!(f.agents_runs(), 0);
+
+        d.on_hook(&hook("SessionEnd", json!({ "reason": "other" })));
+        until("the list after SessionEnd", || f.agents_runs() == 1).await;
+        // /clear: the session's file names another conversation. The list is read once for it.
+        f.registry(json!({ "pid": own_pid(), "sessionId": "after-clear", "status": "idle" }));
+        d.on_hook(&hook("UserPromptSubmit", json!({})));
+        until("the list after /clear", || f.agents_runs() == 2).await;
+        for _ in 0..5 {
+            d.on_hook(&hook("PreToolUse", json!({ "tool_name": "Bash" })));
+            sleep(150).await;
+        }
+        assert_eq!(f.agents_runs(), 2);
     });
 }
 

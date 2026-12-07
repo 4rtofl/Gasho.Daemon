@@ -446,23 +446,6 @@ impl Daemon {
         c.status = Some(status);
     }
 
-    /// The tokens of the last reply go in the same list as the end of the work (readStatuses).
-    pub(super) async fn count_due_tokens(self: &Arc<Self>) {
-        let mut due = false;
-        for (id, _) in self.counted_sessions() {
-            let Some(shared) = self.reading.get(&id) else { continue };
-            let status = self.state.lock().unwrap().tracked.get(&id).map(|i| i.status);
-            let mut c = shared.lock().await;
-            if let Some(status) = status {
-                self.note_stops(&mut c, status);
-            }
-            due |= c.tokens_due;
-        }
-        if due {
-            self.count_tokens().await;
-        }
-    }
-
     /// Sessions started from Gasho: the tokens they have used, read from their transcripts and their subagents'.
     pub(super) async fn count_tokens(self: &Arc<Self>) {
         let now = now_ms();
