@@ -261,7 +261,10 @@ export interface ContextWindow {
   used: Int;
   /** The size of the model's context window (200000, 1000000). */
   size: Int;
-  /** The share used, 0-100, as Claude Code works it out (a whole number). */
+  /**
+   * The share of the window used: `used` over `size`, times 100, rounded to a whole number and kept to 0-100. Not
+   * Claude Code's `used_percentage`, which is of the auto-compact window when there is one.
+   */
   percent: number;
   /** When Claude Code reported it (ms since the epoch, the working server's clock). */
   at: Int;

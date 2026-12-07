@@ -725,7 +725,7 @@ impl ::std::convert::From<&CommandResult> for CommandResult {
 ///      "$ref": "#/definitions/Int"
 ///    },
 ///    "percent": {
-///      "description": "The share used, 0-100, as Claude Code works it out (a whole number).",
+///      "description": "The share of the window used: `used` over `size`, times 100, rounded to a whole number and kept to 0-100. Not Claude Code's `used_percentage`, which is of the auto-compact window when there is one.",
 ///      "type": "number"
 ///    },
 ///    "size": {

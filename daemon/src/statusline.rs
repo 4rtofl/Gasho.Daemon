@@ -37,9 +37,10 @@ fn window_of(v: Option<&Value>, now: i64) -> Option<UsageWindow> {
 
 /// The context window and the plan's limits in what the relay sent (`session_id`, `context_window` and
 /// `rate_limits`). The context window counts once the session has replied (`current_usage`); before that, Claude Code
-/// knows only its size. The tokens in it are the latest reply's input, cache writes and cache reads (`current_usage`),
-/// what `used_percentage` is worked out from; `total_input_tokens` drifts from them as the session goes on. Its token
-/// counts are integers in the protocol: a fraction is rounded.
+/// knows only its size. The tokens in it are the latest reply's input, cache writes and cache reads (`current_usage`).
+/// Its share is those tokens over `context_window_size`, rounded to a whole number as Claude Code rounds; not
+/// `used_percentage`, which is of the auto-compact window when there is one. Its token counts are integers in the
+/// protocol: a fraction is rounded.
 pub fn status_line_of(body: &Value, now: i64) -> Option<StatusLineReport> {
     object(Some(body))?;
     let session_id = str_of(body.get("session_id")).filter(|s| !s.is_empty() && js_len(s) <= 200)?;
@@ -57,11 +58,12 @@ pub fn status_line_of(body: &Value, now: i64) -> Option<StatusLineReport> {
             .sum::<Option<f64>>()
             .filter(|n| *n <= 1e9);
         let size = count(c.get("context_window_size"), 1e9);
-        let percent = count(c.get("used_percentage"), 100.0);
-        if let (Some(used), Some(size), Some(percent)) = (used, size, percent)
-            && size > 0.0
+        if let (Some(used), Some(size)) = (used, size)
             && let (Some(used), Some(size)) = (Int::from_f64(used), Int::from_f64(size))
+            && size.0 > 0
         {
+            // Math.round(used / size * 100), kept to 0-100.
+            let percent = (used.0 as f64 / size.0 as f64 * 100.0).round().min(100.0);
             report.context = Some(ContextWindow {
                 used,
                 size,
@@ -98,7 +100,7 @@ mod tests {
         let r = status_line_of(&body, NOW).unwrap();
         assert_eq!(
             serde_json::to_value(r.context).unwrap(),
-            json!({"used":1000,"size":200000,"percent":0.5,"at":NOW})
+            json!({"used":1000,"size":200000,"percent":1.0,"at":NOW})
         );
         let before = json!({"session_id":"s","context_window":{"total_input_tokens":0,"context_window_size":200000,"used_percentage":0}});
         assert_eq!(status_line_of(&before, NOW).unwrap().context, None);
@@ -106,7 +108,7 @@ mod tests {
         assert_eq!(status_line_of(&null, NOW).unwrap().context, None);
     }
 
-    // After a few replies, total_input_tokens no longer matches the context; used_percentage follows current_usage.
+    // The tokens of the latest reply, over the window's size (300,287 / 1,000,000).
     #[test]
     fn counts_the_tokens_of_the_latest_reply() {
         let body = json!({"session_id":"s","context_window":{
@@ -118,9 +120,58 @@ mod tests {
             "remaining_percentage": 70
         }});
         let c = status_line_of(&body, NOW).unwrap().context.unwrap();
-        assert_eq!((c.used, c.size), (Int(300_287), Int(1_000_000)));
-        let share = 300_287.0 / 1_000_000.0 * 100.0;
-        assert!((share - c.percent).abs() < 1.0, "{share} against {}", c.percent);
+        assert_eq!((c.used, c.size, c.percent), (Int(300_287), Int(1_000_000), 30.0));
+    }
+
+    // used_percentage is of the auto-compact window (about 400,000 here), not of context_window_size (#102).
+    #[test]
+    fn works_the_share_out_of_the_size_not_used_percentage() {
+        let window = json!({
+            "total_input_tokens": 183862,
+            "context_window_size": 1000000,
+            "current_usage": {"input_tokens": 6, "output_tokens": 377, "cache_creation_input_tokens": 2104, "cache_read_input_tokens": 181752},
+            "used_percentage": 46,
+            "remaining_percentage": 54
+        });
+        let c = status_line_of(&json!({"session_id":"s","context_window":window}), NOW)
+            .unwrap()
+            .context
+            .unwrap();
+        assert_eq!((c.used, c.size, c.percent), (Int(183_862), Int(1_000_000), 18.0));
+        // It needs no used_percentage, and leaves out one that does not look right.
+        for v in [Value::Null, json!(140), json!("46")] {
+            let mut w = window.clone();
+            w["used_percentage"] = v.clone();
+            let c = status_line_of(&json!({"session_id":"s","context_window":w}), NOW)
+                .unwrap()
+                .context;
+            assert_eq!(c.map(|c| c.percent), Some(18.0), "{v}");
+        }
+        let mut w = window.clone();
+        w.as_object_mut().unwrap().remove("used_percentage");
+        let c = status_line_of(&json!({"session_id":"s","context_window":w}), NOW)
+            .unwrap()
+            .context;
+        assert_eq!(c.map(|c| c.percent), Some(18.0));
+    }
+
+    // Rounded as Math.round, and no more than 100 when the context is over the size.
+    #[test]
+    fn rounds_the_share_to_a_whole_number_from_0_to_100() {
+        let share = |used: f64, size: f64| {
+            let body = json!({"session_id":"s","context_window":{"context_window_size":size,
+                "current_usage":{"input_tokens":used,"cache_creation_input_tokens":0,"cache_read_input_tokens":0}}});
+            status_line_of(&body, NOW).unwrap().context.map(|c| c.percent)
+        };
+        assert_eq!(share(0.0, 200_000.0), Some(0.0));
+        assert_eq!(share(999.0, 200_000.0), Some(0.0));
+        assert_eq!(share(1000.0, 200_000.0), Some(1.0));
+        assert_eq!(share(184_999.0, 1_000_000.0), Some(18.0));
+        assert_eq!(share(185_000.0, 1_000_000.0), Some(19.0));
+        assert_eq!(share(200_000.0, 200_000.0), Some(100.0));
+        assert_eq!(share(250_000.0, 200_000.0), Some(100.0));
+        assert_eq!(share(1000.0, 0.0), None);
+        assert_eq!(share(1000.0, 0.4), None);
     }
 
     #[test]
@@ -194,7 +245,7 @@ mod tests {
         assert_eq!(status_line_of(&json!({"context_window": window}), NOW), None);
         assert_eq!(status_line_of(&json!({"session_id": "x".repeat(201)}), NOW), None);
         let mut odd_window = window.clone();
-        odd_window["used_percentage"] = json!(140);
+        odd_window["context_window_size"] = json!(0);
         let odd = json!({
             "session_id": "s1",
             "context_window": odd_window,
