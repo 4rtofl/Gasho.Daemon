@@ -262,11 +262,25 @@ impl Host {
     }
 }
 
-/// A size from a viewer: a whole number from 10 to 1000, or `fallback`.
-fn size(v: &Value, fallback: u16) -> u16 {
+/// A size from a viewer: a whole number from `min` to 1000, or `fallback`. The least that Alacritty takes: 2 columns,
+/// 1 row (a terminal of a browser's panel may be that small; gasho-daemon attach and the TypeScript host took 10).
+fn size(v: &Value, min: u16, fallback: u16) -> u16 {
     match v.as_f64() {
-        Some(n) if n.fract() == 0.0 && (10.0..=1000.0).contains(&n) => n as u16,
+        Some(n) if n.fract() == 0.0 && (f64::from(min)..=1000.0).contains(&n) => n as u16,
         _ => fallback,
+    }
+}
+
+const MIN_COLS: u16 = 2;
+const MIN_ROWS: u16 = 1;
+
+/// What is on the screen now, with the lines above it and the modes the program set, drawn from a cleared screen.
+fn screen_line(st: &State, reset: bool) -> Arc<str> {
+    let screen = format!("\x1b[H\x1b[2J{}", screen::serialize(&st.term, ATTACH_SCROLLBACK));
+    if reset {
+        line(&json!({ "out": screen, "reset": true }))
+    } else {
+        line(&json!({ "out": screen }))
     }
 }
 
@@ -304,7 +318,10 @@ fn attach(host: &Host, c: &UnixStream, m: &Value) -> Option<(u64, Sender<ToViewe
     let mut st = host.lock();
     let id = st.next_viewer;
     st.next_viewer += 1;
-    let size = (size(&m["cols"], host.cfg.cols), size(&m["rows"], host.cfg.rows));
+    let size = (
+        size(&m["cols"], MIN_COLS, host.cfg.cols),
+        size(&m["rows"], MIN_ROWS, host.cfg.rows),
+    );
     st.viewers.push(Viewer {
         id,
         size,
@@ -312,10 +329,8 @@ fn attach(host: &Host, c: &UnixStream, m: &Value) -> Option<(u64, Sender<ToViewe
     });
     host.resize_to_viewers(&mut st);
     _ = tx.send(ToViewer::Line(line(&json!({ "ok": true }))));
-    // What is on the screen now, with the lines above it and the modes the program set; the program redraws its part
-    // on the resize too.
-    let screen = format!("\x1b[H\x1b[2J{}", screen::serialize(&st.term, ATTACH_SCROLLBACK));
-    _ = tx.send(ToViewer::Line(line(&json!({ "out": screen }))));
+    // The screen now; the program redraws its part on the resize too.
+    _ = tx.send(ToViewer::Line(screen_line(&st, false)));
     if let Some(e) = st.exited {
         _ = tx.send(ToViewer::End(line(&json!({ "exit": e.json() }))));
     }
@@ -323,14 +338,22 @@ fn attach(host: &Host, c: &UnixStream, m: &Value) -> Option<(u64, Sender<ToViewe
 }
 
 fn viewer_input(host: &Host, id: u64, m: &Value) {
+    // The viewer dropped output it could not pass on (gasho-daemon, for a slow browser): the screen again, marked
+    // `reset`, after what was sent before it. Its size stays where it is among the viewers, unlike attaching again.
+    if m["redraw"] == true {
+        let st = host.lock();
+        if let Some(v) = st.viewers.iter().find(|v| v.id == id) {
+            _ = v.tx.send(ToViewer::Line(screen_line(&st, true)));
+        }
+    }
     if let Some(text) = m["in"].as_str() {
         host.type_in(text);
     }
     if let Some(r) = m["resize"].as_array() {
         let mut st = host.lock();
         let size = (
-            size(r.first().unwrap_or(&Value::Null), host.cfg.cols),
-            size(r.get(1).unwrap_or(&Value::Null), host.cfg.rows),
+            size(r.first().unwrap_or(&Value::Null), MIN_COLS, host.cfg.cols),
+            size(r.get(1).unwrap_or(&Value::Null), MIN_ROWS, host.cfg.rows),
         );
         if let Some(v) = st.viewers.iter_mut().find(|v| v.id == id) {
             v.size = size;

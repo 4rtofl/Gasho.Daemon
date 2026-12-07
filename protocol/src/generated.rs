@@ -1120,6 +1120,10 @@ impl ::std::convert::TryFrom<::std::string::String> for DaemonPluginStatusState 
 ///          "description": "Answers session.history and session.resume.",
 ///          "type": "boolean"
 ///        },
+///        "canTerminal": {
+///          "description": "Answers terminal.open (a login shell in a session's folder).",
+///          "type": "boolean"
+///        },
 ///        "claudeSubscriptionType": {
 ///          "type": "string"
 ///        },
@@ -1489,6 +1493,74 @@ impl ::std::convert::TryFrom<::std::string::String> for DaemonPluginStatusState 
 ///        }
 ///      },
 ///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "terminal",
+///        "type"
+///      ],
+///      "properties": {
+///        "error": {
+///          "type": "string"
+///        },
+///        "terminal": {
+///          "type": "string"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "terminal.opened"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "data",
+///        "terminal",
+///        "type"
+///      ],
+///      "properties": {
+///        "data": {
+///          "type": "string"
+///        },
+///        "reset": {
+///          "type": "boolean",
+///          "const": true
+///        },
+///        "terminal": {
+///          "type": "string"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "terminal.output"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "terminal",
+///        "type"
+///      ],
+///      "properties": {
+///        "code": {
+///          "$ref": "#/definitions/Int"
+///        },
+///        "error": {
+///          "type": "string"
+///        },
+///        "terminal": {
+///          "type": "string"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "terminal.exit"
+///        }
+///      },
+///      "additionalProperties": false
 ///    }
 ///  ]
 ///}
@@ -1572,6 +1644,13 @@ pub enum DaemonToHub {
             skip_serializing_if = "::std::option::Option::is_none"
         )]
         can_resume: ::std::option::Option<bool>,
+        ///Answers terminal.open (a login shell in a session's folder).
+        #[serde(
+            rename = "canTerminal",
+            default,
+            skip_serializing_if = "::std::option::Option::is_none"
+        )]
+        can_terminal: ::std::option::Option<bool>,
         #[serde(
             rename = "claudeSubscriptionType",
             default,
@@ -1708,6 +1787,27 @@ pub enum DaemonToHub {
         path: ::std::string::String,
         #[serde(rename = "requestId")]
         request_id: ::std::string::String,
+    },
+    #[serde(rename = "terminal.opened")]
+    TerminalOpened {
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        error: ::std::option::Option<::std::string::String>,
+        terminal: ::std::string::String,
+    },
+    #[serde(rename = "terminal.output")]
+    TerminalOutput {
+        data: ::std::string::String,
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        reset: ::std::option::Option<bool>,
+        terminal: ::std::string::String,
+    },
+    #[serde(rename = "terminal.exit")]
+    TerminalExit {
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        code: ::std::option::Option<crate::int::Int>,
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        error: ::std::option::Option<::std::string::String>,
+        terminal: ::std::string::String,
     },
     /// A value this version does not know (sent by a newer peer): read, never written.
     #[serde(other, skip_serializing)]
@@ -4137,6 +4237,132 @@ impl ::std::convert::From<&HookEvent> for HookEvent {
 ///        }
 ///      },
 ///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "cols",
+///        "rows",
+///        "sessionId",
+///        "terminal",
+///        "type"
+///      ],
+///      "properties": {
+///        "cols": {
+///          "$ref": "#/definitions/Int"
+///        },
+///        "rows": {
+///          "$ref": "#/definitions/Int"
+///        },
+///        "sessionId": {
+///          "type": "string"
+///        },
+///        "terminal": {
+///          "type": "string"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "terminal.open"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "data",
+///        "terminal",
+///        "type"
+///      ],
+///      "properties": {
+///        "data": {
+///          "type": "string"
+///        },
+///        "terminal": {
+///          "type": "string"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "terminal.input"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "cols",
+///        "rows",
+///        "terminal",
+///        "type"
+///      ],
+///      "properties": {
+///        "cols": {
+///          "$ref": "#/definitions/Int"
+///        },
+///        "rows": {
+///          "$ref": "#/definitions/Int"
+///        },
+///        "terminal": {
+///          "type": "string"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "terminal.resize"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "terminal",
+///        "type"
+///      ],
+///      "properties": {
+///        "terminal": {
+///          "type": "string"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "terminal.close"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "terminal",
+///        "type"
+///      ],
+///      "properties": {
+///        "terminal": {
+///          "type": "string"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "terminal.end"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "terminal",
+///        "type"
+///      ],
+///      "properties": {
+///        "terminal": {
+///          "type": "string"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "terminal.redraw"
+///        }
+///      },
+///      "additionalProperties": false
 ///    }
 ///  ]
 ///}
@@ -4433,6 +4659,31 @@ pub enum HubToDaemon {
     },
     #[serde(rename = "usage.get")]
     UsageGet,
+    #[serde(rename = "terminal.open")]
+    TerminalOpen {
+        cols: crate::int::Int,
+        rows: crate::int::Int,
+        #[serde(rename = "sessionId")]
+        session_id: ::std::string::String,
+        terminal: ::std::string::String,
+    },
+    #[serde(rename = "terminal.input")]
+    TerminalInput {
+        data: ::std::string::String,
+        terminal: ::std::string::String,
+    },
+    #[serde(rename = "terminal.resize")]
+    TerminalResize {
+        cols: crate::int::Int,
+        rows: crate::int::Int,
+        terminal: ::std::string::String,
+    },
+    #[serde(rename = "terminal.close")]
+    TerminalClose { terminal: ::std::string::String },
+    #[serde(rename = "terminal.end")]
+    TerminalEnd { terminal: ::std::string::String },
+    #[serde(rename = "terminal.redraw")]
+    TerminalRedraw { terminal: ::std::string::String },
     /// A value this version does not know (sent by a newer peer): read, never written.
     #[serde(other, skip_serializing)]
     Unrecognized,
