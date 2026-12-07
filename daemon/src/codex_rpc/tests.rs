@@ -159,6 +159,14 @@ impl Fake {
         });
         match method {
             "thread/start" | "thread/resume" => json!({ "thread": thread, "model": "gpt-test" }),
+            // As Codex 0.162.0 answers: a new thread, with no name, that names the one it copies.
+            "thread/fork" => {
+                let mut copy = thread;
+                copy["id"] = json!(format!("fork-{}", self.called("thread/fork").len()));
+                copy["forkedFromId"] = params["threadId"].clone();
+                json!({ "thread": copy, "model": "gpt-test" })
+            }
+            "thread/list" => json!({ "data": [], "nextCursor": null }),
             "turn/start" => {
                 json!({ "turn": { "id": format!("turn-{}", self.called("turn/start").len()), "status": "inProgress" } })
             }

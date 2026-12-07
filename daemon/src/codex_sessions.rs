@@ -33,9 +33,14 @@ const RETRY_MIN: u64 = 1000;
 const RETRY_MAX: u64 = 30_000;
 const TURNS_PAGE: i64 = 100;
 const ITEMS_PAGE: i64 = 200;
+/// A listing of the threads: how many one page asks for, and how many it reads at most (as history.rs's MAX_READ).
+const THREADS_PAGE: usize = 50;
+const MAX_THREADS_READ: usize = 200;
 /// JSON-RPC's "method not found", for a request of the app-server that Gasho cannot answer.
 const NOT_SUPPORTED: i64 = -32601;
 const NO_SESSION: &str = "このセッションは見つかりません。";
+/// Why a session with no message yet cannot be forked: Claude Code has no transcript for it, Codex no rollout.
+pub const NOTHING_SAID: &str = "このセッションには、まだ会話がありません。最初の発言のあとでフォークしてください。";
 
 /// What is known of a folder: its repository, the repositories inside it, its worktree and branch.
 #[derive(Clone, Debug, Default)]
@@ -331,19 +336,127 @@ impl CodexSessions {
             .request("thread/start", json!({ "cwd": cwd }))
             .await
             .map_err(|e| e.to_string())?;
+        self.adopt(&rpc, "thread/start", &r, cwd, name, true).await
+    }
+
+    /// Copies the session `source` (thread/fork): a new session in its folder, with its conversation so far, named
+    /// `name` here and in Codex. The session itself goes on as it was.
+    pub async fn fork(self: &Arc<Self>, source: &str, name: &str) -> Result<String, String> {
+        let Some(cwd) = self.cwd_of(source) else {
+            return Err(NO_SESSION.into());
+        };
+        let rpc = self.ensure().await?;
+        let r = match rpc
+            .request("thread/fork", json!({ "threadId": source, "excludeTurns": true }))
+            .await
+        {
+            Ok(r) => r,
+            Err(e) if is_rpc_failure(&e, "no rollout found") => return Err(NOTHING_SAID.into()),
+            Err(e) => return Err(e.to_string()),
+        };
+        let cwd = r.get("thread").and_then(|t| str_at(t, "cwd")).map_or(cwd, String::from);
+        self.adopt(&rpc, "thread/fork", &r, &cwd, Some(name), true).await
+    }
+
+    /// Opens a thread that no session of Gasho has open again (thread/resume), as a session of Gasho in the folder it
+    /// ran in. It may be one started outside Gasho. Its name is the thread's, else the start of its first message (in
+    /// Gasho only, as a conversation of Claude Code opened again is named).
+    pub async fn reopen(self: &Arc<Self>, thread_id: &str) -> Result<String, String> {
+        if self.has(thread_id) {
+            return Ok(thread_id.into());
+        }
+        let rpc = self.ensure().await?;
+        let r = match rpc
+            .request("thread/resume", json!({ "threadId": thread_id, "excludeTurns": true }))
+            .await
+        {
+            Ok(r) => r,
+            Err(e) if is_rpc_failure(&e, "no rollout found") => return Err(crate::history::NO_RECORD.into()),
+            Err(e) => return Err(e.to_string()),
+        };
         let thread = r.get("thread").cloned().unwrap_or(Value::Null);
+        let cwd = str_at(&thread, "cwd").unwrap_or_default().to_string();
+        if !tokio::fs::metadata(&cwd).await.is_ok_and(|m| m.is_dir()) {
+            if let Err(e) = rpc
+                .request("thread/unsubscribe", json!({ "threadId": thread_id }))
+                .await
+            {
+                log!("could not leave the thread {thread_id} {e}");
+            }
+            return Err(format!("会話のフォルダーがありません：{cwd}"));
+        }
+        let name = crate::history::codex_conversation(&thread)
+            .and_then(|c| c.title)
+            .and_then(|t| crate::dialogs::title_name(&t));
+        self.adopt(&rpc, "thread/resume", &r, &cwd, name.as_deref(), false)
+            .await
+    }
+
+    /// The threads Codex keeps in `folder` (with `subfolders`, also in the folders inside it) that no session of Gasho
+    /// has open, the last used first: at most `limit`, out of the latest that thread/list gives. Those of the folder
+    /// alone are asked for by it; with the folders inside it, all are read and picked out here.
+    pub async fn past_threads(
+        self: &Arc<Self>,
+        folder: &str,
+        subfolders: bool,
+        limit: usize,
+    ) -> Result<Vec<Value>, String> {
+        let rpc = self.ensure().await?;
+        let mut out = Vec::new();
+        let mut read = 0;
+        let mut cursor: Option<String> = None;
+        while out.len() < limit && read < MAX_THREADS_READ {
+            let mut params = json!({ "sortKey": "updated_at", "limit": THREADS_PAGE });
+            if !subfolders {
+                params["cwd"] = json!(folder);
+            }
+            if let Some(c) = &cursor {
+                params["cursor"] = json!(c);
+            }
+            let r = rpc.request("thread/list", params).await.map_err(|e| e.to_string())?;
+            let page = r.get("data").and_then(Value::as_array).cloned().unwrap_or_default();
+            read += page.len();
+            for thread in page {
+                let open = str_at(&thread, "id").is_none_or(|id| self.has(id));
+                let inside =
+                    str_at(&thread, "cwd").is_some_and(|cwd| crate::history::in_folder(cwd, folder, subfolders));
+                if !open && inside && out.len() < limit {
+                    out.push(thread);
+                }
+            }
+            cursor = next_cursor(&r);
+            if cursor.is_none() {
+                break;
+            }
+        }
+        Ok(out)
+    }
+
+    /// Adds the thread that `answer` (of `method`) gives to Gasho's sessions, in `cwd`, named `name` (in Codex too
+    /// when `tell_codex`).
+    async fn adopt(
+        self: &Arc<Self>,
+        rpc: &Arc<CodexRpc>,
+        method: &str,
+        answer: &Value,
+        cwd: &str,
+        name: Option<&str>,
+        tell_codex: bool,
+    ) -> Result<String, String> {
+        let thread = answer.get("thread").cloned().unwrap_or(Value::Null);
         let Some(thread_id) = str_at(&thread, "id").map(String::from) else {
-            return Err("Codex が thread/start に正しく答えませんでした。".into());
+            return Err(format!("Codex が {method} に正しく答えませんでした。"));
         };
         let serial = {
             let mut inner = self.lock();
             let serial = add(&mut inner, &thread_id, cwd, name.map(String::from), Some(now_ms()));
             if let Some(t) = inner.thread(&thread_id, serial) {
-                t.apply_thread(&thread, str_at(&r, "model"));
+                t.apply_thread(&thread, str_at(answer, "model"));
             }
             serial
         };
-        if let Some(name) = name.filter(|n| !n.is_empty())
+        if tell_codex
+            && let Some(name) = name.filter(|n| !n.is_empty())
             && let Err(e) = rpc
                 .request("thread/name/set", json!({ "threadId": thread_id, "name": name }))
                 .await

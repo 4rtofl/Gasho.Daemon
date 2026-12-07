@@ -17,12 +17,13 @@ use gasho_protocol::{
 use indexmap::IndexMap;
 use tokio::time::Instant;
 
+use crate::codex_sessions::NOTHING_SAID;
 use crate::daemon::Daemon;
 use crate::daemon::busy::SwitchError;
 use crate::dialogs::title_name;
 use crate::folders::{CLONE_TIMEOUT, clone_repo, create_folder};
 use crate::hibernate::{HibernateFacts, ResumeState, may_hibernate, resume_args, resume_model};
-use crate::history::{HISTORY_LIMIT, conversation_facts, past_conversations};
+use crate::history::{HISTORY_LIMIT, NO_RECORD, conversation_facts, merged, past_conversations};
 use crate::launch::{ClaudeStart, InputOutcome, MCP_DECLINED, NO_TERMINAL, TypeResult, error, result};
 use crate::log;
 use crate::managed::{
@@ -923,7 +924,8 @@ impl Daemon {
     // ---- forks and conversations opened again ----
 
     /// Forks a session started from Gasho: `claude --remote-control=<name> --resume <id> --fork-session` in its
-    /// folder, in a new terminal. The copy starts with the conversation so far; the session itself goes on as it was.
+    /// folder, in a new terminal (a session of Codex: fork_codex). The copy starts with the conversation so far; the
+    /// session itself goes on as it was.
     /// Claude Code writes a fork's transcript only once something is recorded, so the copy is named with /rename right
     /// away: that names it in Claude Code too (the Remote Control name is set already), and its conversation can be
     /// read at once. The copy has Claude in Chrome when the session has it, or when `chrome` asks for it (a session
@@ -935,7 +937,7 @@ impl Daemon {
         chrome: Option<bool>,
     ) -> CommandResult {
         if self.codex.has(session_id) {
-            return error(crate::daemon::codex::CODEX_NO_FORK);
+            return self.fork_codex(session_id, name, chrome).await;
         }
         let Some(source) = self.managed().get(session_id).cloned() else {
             return error(
@@ -955,7 +957,7 @@ impl Daemon {
         };
         let followed = self.conversation_state(session_id).await.and_then(|c| c.transcript);
         if followed.is_none() && find_transcript(&self.cfg.claude_dir, session_id).await.is_none() {
-            return error("このセッションには、まだ会話がありません。最初の発言のあとでフォークしてください。");
+            return error(NOTHING_SAID);
         }
         let forked_at = now_ms();
         let with_chrome = chrome.unwrap_or(source.chrome);
@@ -1062,38 +1064,51 @@ impl Daemon {
         with_warnings(asleep_result(&fork_id), &warnings)
     }
 
-    /// The conversations of a folder that no Claude Code has open now (see past_conversations).
-    async fn history(&self, cwd: &str, subfolders: bool) -> CommandResult {
+    /// The conversations of a folder that no session has open now: Claude Code's (see past_conversations) and Codex's
+    /// (see codex_history).
+    async fn history(self: &Arc<Self>, cwd: &str, subfolders: bool) -> CommandResult {
         let open = self.state.lock().unwrap().tracked.keys().cloned().collect();
         let folder = resolve(Path::new(cwd)).to_string_lossy().into_owned();
-        let history = past_conversations(&self.cfg.claude_dir, &folder, subfolders, &open, HISTORY_LIMIT).await;
+        let (claude, codex) = tokio::join!(
+            past_conversations(&self.cfg.claude_dir, &folder, subfolders, &open, HISTORY_LIMIT),
+            self.codex_history(&folder, subfolders)
+        );
         CommandResult {
-            history: Some(history),
+            history: Some(merged(claude, codex, HISTORY_LIMIT)),
             ..result(true)
         }
     }
 
     /// Opens a conversation that no Claude Code has open again, in its folder, as a session started from Gasho:
     /// `claude --remote-control=<name> --resume <id>` in a new terminal. Its name is the conversation's (see
-    /// conversation_facts); without one, it is named after its next message, as a new session is.
+    /// conversation_facts); without one, it is named after its next message, as a new session is. One Claude Code has
+    /// no transcript for is looked for among Codex's threads (resume_codex): nothing in the request tells them apart.
     pub(crate) async fn resume(self: &Arc<Self>, session_id: &str) -> CommandResult {
         // Not by an id it had before /clear: that is another conversation, which is opened here.
         if self.managed().get(session_id).is_some_and(|m| m.hibernated.is_some()) {
             return self.wake_asked(session_id);
         }
+        if self.codex.has(session_id) {
+            return asleep_result(session_id);
+        }
+        let open = self.state.lock().unwrap().tracked.contains_key(session_id);
+        let file = find_transcript(&self.cfg.claude_dir, session_id).await;
+        if file.is_none() && !open {
+            return self.resume_codex(session_id).await;
+        }
         if !self.state.lock().unwrap().can_launch {
             return error(NO_TERMINAL);
         }
         // Open in two processes, the conversation would be written by both.
-        if self.state.lock().unwrap().tracked.contains_key(session_id) {
+        if open {
             return error("この会話は、いま別の Claude Code が開いています。");
         }
-        let facts = match find_transcript(&self.cfg.claude_dir, session_id).await {
+        let facts = match file {
             Some(file) => conversation_facts(&file).await.ok().flatten(),
             None => None,
         };
         let Some(facts) = facts else {
-            return error("この会話の記録が見つかりません。");
+            return error(NO_RECORD);
         };
         if !tokio::fs::metadata(&facts.cwd).await.is_ok_and(|m| m.is_dir()) {
             return error(format!("会話のフォルダーがありません：{}", facts.cwd));

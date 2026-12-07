@@ -1,31 +1,33 @@
 // Codex's sessions in the daemon (the parts of daemon.ts that 4rtofl/Gasho.Daemon#6 moves): starting one as a thread
-// of Codex's app-server, and what the Gasho server asks of one (its conversation, inputs, approvals, stopping it).
-// The threads themselves are codex_sessions.rs's; what only Claude Code's sessions do is refused here as daemon.ts
-// refuses it.
+// of Codex's app-server, forking one, listing a folder's threads and opening one again, and what the Gasho server asks
+// of one (its conversation, inputs, approvals, stopping it). The threads themselves are codex_sessions.rs's; what only
+// Claude Code's sessions do is refused here as daemon.ts refuses it.
 use std::path::Path;
 use std::sync::{Arc, OnceLock, Weak};
 use std::time::Duration;
 
 use gasho_protocol::{
-    AgentInfo, AgentKind, AgentStatus, CommandResult, DaemonToHub, HubToDaemon, Int, SessionWire, SessionWireReposItem,
-    SwitchField,
+    AgentInfo, AgentKind, AgentStatus, CommandResult, DaemonToHub, HubToDaemon, Int, PastConversation, SessionWire,
+    SessionWireReposItem, SwitchField,
 };
 
 use super::{Daemon, every, spawn};
 use crate::codex::start_codex_server;
-use crate::codex_sessions::{CodexOptions, CodexSessions, Folder};
+use crate::codex_sessions::{CodexOptions, CodexSessions, Folder, NOTHING_SAID};
 use crate::config::DaemonConfig;
+use crate::history::{HISTORY_LIMIT, NO_RECORD, codex_conversation};
 use crate::hub_client::Hub;
 use crate::launch::{Switches, error, result};
 use crate::log;
-use crate::managed::{own_clean_env, random_uuid, session_name};
+use crate::managed::{fork_name, own_clean_env, random_uuid, session_name};
 use crate::terminal::SessionTerminal;
 use crate::util::js_len;
 
 /// How often the repository, branch and worktree of Codex's sessions are read again.
 const CODEX_DETAILS: Duration = Duration::from_secs(15);
 const MAX_INPUT: usize = 20_000;
-pub(crate) const CODEX_NO_FORK: &str = "Codex のセッションは、Gasho からはフォークできません。";
+/// How long a folder's past conversations wait for Codex's threads: without them by then, they are Claude Code's alone.
+const CODEX_HISTORY_WAIT: Duration = Duration::from_secs(10);
 const CODEX_NO_TASKS: &str = "Codex のセッションには、バックグラウンドの作業の一覧がありません。";
 
 /// Codex's sessions, which reach the daemon (its folders, the Gasho server) through `me`.
@@ -144,9 +146,6 @@ impl Daemon {
             H::SessionStopTask {
                 request_id, session_id, ..
             } if self.codex.has(&session_id) => reply(self, request_id, error(CODEX_NO_TASKS)),
-            H::SessionFork {
-                request_id, session_id, ..
-            } if self.codex.has(&session_id) => reply(self, request_id, error(CODEX_NO_FORK)),
             H::PermissionAnswer {
                 request_id,
                 session_id,
@@ -214,6 +213,99 @@ impl Daemon {
 
     fn codex_info(&self) -> Option<AgentInfo> {
         self.state.lock().unwrap().codex.clone()
+    }
+
+    /// Whether Codex was last found installed and logged in. Not looked for again here: a listing or an opening that
+    /// is not Codex's would start it otherwise.
+    fn codex_available(&self) -> bool {
+        self.codex_info().map(|c| c.status) == Some(AgentStatus::Available)
+    }
+
+    /// Forks a session of Codex (see CodexSessions::fork), under `name` or the session's name with "のフォーク". Claude in
+    /// Chrome is Claude Code's: a copy cannot be asked to have it.
+    pub(crate) async fn fork_codex(
+        self: &Arc<Self>,
+        session_id: &str,
+        name: Option<&str>,
+        chrome: Option<bool>,
+    ) -> CommandResult {
+        if chrome == Some(true) {
+            return error("Codex のセッションは、Claude in Chrome つきではフォークできません。");
+        }
+        let Some(source) = self.codex.sessions().into_iter().find(|s| s.session_id == session_id) else {
+            return error("このセッションは見つかりません。");
+        };
+        let asked = match name.filter(|n| !crate::js::trim(n).is_empty()) {
+            Some(n) => n.to_string(),
+            None => fork_name(&source.name.clone().filter(|n| !n.is_empty()).unwrap_or_else(|| {
+                Path::new(&source.cwd)
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default()
+            })),
+        };
+        let checked = match session_name(&asked) {
+            Ok(n) => n,
+            Err(e) => return error(e),
+        };
+        match self.codex.fork(session_id, &checked).await {
+            Ok(fork_id) => {
+                log!("forked Codex's thread {session_id} as \"{checked}\" ({fork_id})");
+                CommandResult {
+                    session_id: Some(fork_id),
+                    ..result(true)
+                }
+            }
+            Err(e) if e == NOTHING_SAID => error(e),
+            Err(e) => {
+                log!("could not fork Codex's thread {session_id} {e}");
+                error(format!("Codex のセッションをフォークできませんでした：{e}"))
+            }
+        }
+    }
+
+    /// Codex's threads among a folder's past conversations; none where Codex cannot be used, or does not list them in
+    /// time.
+    pub(crate) async fn codex_history(self: &Arc<Self>, folder: &str, subfolders: bool) -> Vec<PastConversation> {
+        if !self.codex_available() {
+            return Vec::new();
+        }
+        match tokio::time::timeout(
+            CODEX_HISTORY_WAIT,
+            self.codex.past_threads(folder, subfolders, HISTORY_LIMIT),
+        )
+        .await
+        {
+            Ok(Ok(threads)) => threads.iter().filter_map(codex_conversation).collect(),
+            Ok(Err(e)) => {
+                log!("could not list Codex's threads in {folder} {e}");
+                Vec::new()
+            }
+            Err(_) => {
+                log!("Codex did not list its threads in {folder} in time");
+                Vec::new()
+            }
+        }
+    }
+
+    /// Opens a thread of Codex among a folder's past conversations again (see CodexSessions::reopen).
+    pub(crate) async fn resume_codex(self: &Arc<Self>, thread_id: &str) -> CommandResult {
+        if !self.codex_available() {
+            return error(NO_RECORD);
+        }
+        match self.codex.reopen(thread_id).await {
+            Ok(id) => {
+                log!("opened Codex's thread {id} again");
+                CommandResult {
+                    session_id: Some(id),
+                    ..result(true)
+                }
+            }
+            Err(e) => {
+                log!("could not open Codex's thread {thread_id} again {e}");
+                error(e)
+            }
+        }
     }
 
     /// An input to a session of Codex: its text only, for now. What only Claude Code can switch stays as it is.

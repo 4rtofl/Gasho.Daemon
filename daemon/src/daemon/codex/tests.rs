@@ -239,25 +239,8 @@ async fn a_session_of_codex_is_started_listed_read_typed_into_and_removed_as_fro
     assert_eq!(stop["event"]["summary"], "こんにちは！");
     assert_eq!(stop["event"]["sessionId"], THREAD);
 
-    // What only Claude Code's sessions do.
-    let r = ask(
-        &d,
-        &mut sent,
-        &mut seen,
-        HubToDaemon::SessionFork {
-            request_id: "fork".into(),
-            session_id: THREAD.into(),
-            name: None,
-        },
-    )
-    .await;
-    assert_eq!(r["error"], "Codex のセッションは、Gasho からはフォークできません。");
-    // Nor through the control socket; and Codex's sessions are no sessions to hibernate, bring back or open again
-    // (#5): they are not among those Gasho keeps in managed.json.
-    assert_eq!(
-        d.fork(THREAD, None, None).await.error.as_deref(),
-        Some("Codex のセッションは、Gasho からはフォークできません。")
-    );
+    // What only Claude Code's sessions do: Codex's sessions are no sessions to hibernate or bring back (#5), they are
+    // not among those Gasho keeps in managed.json.
     assert!(!d.wake_asked(THREAD).ok);
     assert!(!d.managed().has(THREAD));
     assert!(d.hibernated_ids().is_empty());
@@ -338,4 +321,199 @@ async fn the_sessions_kept_are_loaded_again_when_gasho_daemon_starts() {
             .await
             .is_some_and(|w| w.managed && w.agent == Some(AgentKind::Codex))
     );
+}
+
+/// Starts a session of Codex named "調査" in the folder, as from Gasho's screen.
+async fn launched(f: &Fixture, d: &Arc<Daemon>, sent: &mut UnboundedReceiver<String>, seen: &mut Vec<Value>) {
+    let r = ask(
+        d,
+        sent,
+        seen,
+        HubToDaemon::SessionLaunch {
+            request_id: "launch".into(),
+            cwd: f.folder.to_string_lossy().into_owned(),
+            name: Some("調査".into()),
+            trust: None,
+            agent: Some(AgentKind::Codex),
+            effort: None,
+            model: None,
+        },
+    )
+    .await;
+    assert_eq!(r["sessionId"], THREAD);
+}
+
+#[tokio::test]
+async fn a_session_of_codex_is_forked_from_gashos_screen_and_through_the_control_socket() {
+    let f = Fixture::new();
+    let (d, mut sent) = f.daemon();
+    let mut seen = Vec::new();
+    launched(&f, &d, &mut sent, &mut seen).await;
+    let capabilities = seen.iter().rev().find(|m| m["type"] == "capabilities").unwrap();
+    assert_eq!(capabilities["agents"]["codex"]["operations"], json!(["fork"]));
+
+    let r = ask(
+        &d,
+        &mut sent,
+        &mut seen,
+        HubToDaemon::SessionFork {
+            request_id: "fork".into(),
+            session_id: THREAD.into(),
+            name: None,
+        },
+    )
+    .await;
+    assert_eq!(r, json!({ "ok": true, "sessionId": "fork-1" }));
+    assert_eq!(
+        f.server.called("thread/name/set").last(),
+        Some(&json!({ "threadId": "fork-1", "name": "調査 のフォーク" }))
+    );
+    let r = d
+        .on_control(json!({ "op": "session.fork", "sessionId": THREAD, "name": "別の調べ" }))
+        .await;
+    assert_eq!(r, json!({ "ok": true, "sessionId": "fork-2" }));
+    let list = d.on_control(json!({ "op": "session.list" })).await;
+    let names: Vec<&str> = list["sessions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["調査", "調査 のフォーク", "別の調べ"]);
+    // Claude in Chrome is Claude Code's.
+    let r = d
+        .on_control(json!({ "op": "session.fork", "sessionId": THREAD, "chrome": true }))
+        .await;
+    assert_eq!(
+        r["error"],
+        "Codex のセッションは、Claude in Chrome つきではフォークできません。"
+    );
+    assert_eq!(f.server.called("thread/fork").len(), 2);
+}
+
+#[tokio::test]
+async fn a_folders_past_conversations_have_codexs_threads_marked_among_claude_codes_and_one_is_opened_again() {
+    let f = Fixture::new();
+    let (d, mut sent) = f.daemon();
+    let mut seen = Vec::new();
+    let folder = f.folder.to_string_lossy().into_owned();
+    // A conversation of Claude Code, last written at 200 s.
+    let claude_dir = f.tmp.path().join("claude-dir");
+    let project = claude_dir
+        .join("projects")
+        .join(crate::history::project_dir_name(&folder));
+    std::fs::create_dir_all(&project).unwrap();
+    let transcript = project.join("11111111-2222-3333-4444-555555555555.jsonl");
+    std::fs::write(
+        &transcript,
+        format!(
+            "{}\n",
+            json!({ "type": "user", "cwd": folder, "message": { "role": "user", "content": "Claude Code の会話" } })
+        ),
+    )
+    .unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(&transcript)
+        .unwrap()
+        .set_modified(std::time::UNIX_EPOCH + Duration::from_secs(200))
+        .unwrap();
+    launched(&f, &d, &mut sent, &mut seen).await;
+    let listed = {
+        let folder = folder.clone();
+        move |_: &Value, _: &crate::codex_rpc::tests::Fake| {
+            Ok(json!({
+                "data": [
+                    { "id": THREAD, "cwd": folder, "updatedAt": 400, "preview": "開いている" },
+                    { "id": "named", "cwd": folder, "updatedAt": 300, "name": "名前のある会話", "preview": "x" },
+                    { "id": "old", "cwd": folder, "updatedAt": 100, "preview": "Codex の\n会話" },
+                ],
+                "nextCursor": null,
+            }))
+        }
+    };
+    f.server.handle("thread/list", listed);
+    let history = |r: Value| -> Vec<(String, Value, String)> {
+        r["history"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| {
+                (
+                    c["sessionId"].as_str().unwrap().into(),
+                    c["agent"].clone(),
+                    c["title"].as_str().unwrap().into(),
+                )
+            })
+            .collect()
+    };
+    let r = ask(
+        &d,
+        &mut sent,
+        &mut seen,
+        HubToDaemon::SessionHistory {
+            request_id: "history".into(),
+            cwd: folder.clone(),
+            subfolders: None,
+        },
+    )
+    .await;
+    assert_eq!(
+        history(r.clone()),
+        [
+            ("named".to_string(), json!("codex"), "名前のある会話".to_string()),
+            (
+                "11111111-2222-3333-4444-555555555555".into(),
+                Value::Null,
+                "Claude Code の会話".into()
+            ),
+            ("old".into(), json!("codex"), "Codex の 会話".into()),
+        ]
+    );
+    assert_eq!(r["history"][0]["lastActivityAt"], 300_000);
+    assert_eq!(f.server.called("thread/list")[0]["cwd"], json!(folder));
+
+    // Opened again as a session of Codex: nothing tells Claude Code's from Codex's but where it is found.
+    let resumed = {
+        let folder = folder.clone();
+        move |p: &Value, _: &crate::codex_rpc::tests::Fake| {
+            let id = p["threadId"].as_str().unwrap();
+            if id != "old" {
+                return Err(format!("no rollout found for thread id {id}"));
+            }
+            Ok(
+                json!({ "thread": { "id": id, "cwd": folder, "status": { "type": "idle" }, "preview": "Codex の\n会話" } }),
+            )
+        }
+    };
+    f.server.handle("thread/resume", resumed);
+    let resume = |id: &str| HubToDaemon::SessionResume {
+        request_id: format!("resume-{id}"),
+        session_id: id.into(),
+    };
+    let r = ask(&d, &mut sent, &mut seen, resume("old")).await;
+    assert_eq!(r, json!({ "ok": true, "sessionId": "old" }));
+    let s = d.codex.sessions().into_iter().find(|s| s.session_id == "old").unwrap();
+    assert_eq!(s.name.as_deref(), Some("Codex の 会話"));
+    let r = ask(&d, &mut sent, &mut seen, resume("99999999-2222-3333-4444-555555555555")).await;
+    assert_eq!(r["error"], "この会話の記録が見つかりません。");
+    // One open in Gasho is gone to.
+    let r = ask(&d, &mut sent, &mut seen, resume(THREAD)).await;
+    assert_eq!(r, json!({ "ok": true, "sessionId": THREAD }));
+
+    // A Codex that does not list its threads leaves Claude Code's.
+    f.server
+        .handle("thread/list", |_, _| Err("Method not found: thread/list".into()));
+    let r = ask(
+        &d,
+        &mut sent,
+        &mut seen,
+        HubToDaemon::SessionHistory {
+            request_id: "history-again".into(),
+            cwd: folder.clone(),
+            subfolders: None,
+        },
+    )
+    .await;
+    assert_eq!(history(r).len(), 1);
 }

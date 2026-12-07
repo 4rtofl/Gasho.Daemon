@@ -8,7 +8,7 @@ use gasho_protocol::{HookEvent, PermissionDecision, SessionInfo, SessionStatus, 
 use serde_json::{Value, json};
 use tokio::sync::Notify;
 
-use super::{CodexOptions, CodexSessions, Folder};
+use super::{CodexOptions, CodexSessions, Folder, NOTHING_SAID};
 use crate::codex_rpc::tests::{FakeAppServer, THREAD, until};
 
 /// What the folder reads as; held while `hold` is set (see drop_while_reading_the_folder).
@@ -659,4 +659,158 @@ async fn removing_a_session_stops_its_turn_and_leaves_the_thread_the_conversatio
     let again = t.make();
     again.load().await;
     assert!(again.sessions().is_empty());
+}
+
+#[tokio::test]
+async fn a_fork_is_a_new_session_named_here_and_in_codex_and_the_session_forked_goes_on() {
+    let t = Setup::new();
+    t.launch().await;
+    assert_eq!(
+        t.sessions.fork(THREAD, "調査 のフォーク").await.as_deref(),
+        Ok("fork-1")
+    );
+    assert_eq!(
+        t.server.called("thread/fork")[0],
+        json!({ "threadId": THREAD, "excludeTurns": true })
+    );
+    assert_eq!(
+        t.server.called("thread/name/set").last(),
+        Some(&json!({ "threadId": "fork-1", "name": "調査 のフォーク" }))
+    );
+    let listed: Vec<(String, Option<String>)> = t
+        .sessions
+        .sessions()
+        .into_iter()
+        .map(|s| (s.session_id, s.name))
+        .collect();
+    assert_eq!(
+        listed,
+        [
+            (THREAD.to_string(), None),
+            ("fork-1".to_string(), Some("調査 のフォーク".to_string()))
+        ]
+    );
+    let kept: Value = serde_json::from_str(&std::fs::read_to_string(&t.file).unwrap()).unwrap();
+    assert_eq!(
+        (&kept[1]["threadId"], &kept[1]["name"]),
+        (&json!("fork-1"), &json!("調査 のフォーク"))
+    );
+
+    // A thread with no message yet has nothing to copy.
+    t.server.handle("thread/fork", |p, _| {
+        Err(format!(
+            "no rollout found for thread id {}",
+            p["threadId"].as_str().unwrap()
+        ))
+    });
+    assert_eq!(t.sessions.fork(THREAD, "x").await, Err(NOTHING_SAID.into()));
+    assert!(t.sessions.fork("another", "x").await.is_err());
+    assert_eq!(t.server.called("thread/fork").len(), 2);
+}
+
+#[tokio::test]
+async fn a_thread_gasho_does_not_have_open_is_opened_again_in_its_folder_named_after_its_first_message_in_gasho_alone()
+{
+    let t = Setup::new();
+    let folder = tempfile::tempdir().unwrap();
+    let cwd = folder.path().to_string_lossy().into_owned();
+    let answer = {
+        let cwd = cwd.clone();
+        move |p: &Value, _: &crate::codex_rpc::tests::Fake| {
+            let id = p["threadId"].as_str().unwrap();
+            match id {
+                "gone" => Err(format!("no rollout found for thread id {id}")),
+                "moved" => {
+                    Ok(json!({ "thread": { "id": id, "cwd": "/no/such/folder", "status": { "type": "idle" } } }))
+                }
+                _ => Ok(json!({
+                    "thread": {
+                        "id": id, "cwd": cwd, "status": { "type": "idle" }, "name": null, "preview": " 前の\n作業 ",
+                        "createdAt": 100, "updatedAt": 200,
+                    },
+                    "model": "gpt-test",
+                })),
+            }
+        }
+    };
+    t.server.handle("thread/resume", answer);
+    assert_eq!(t.sessions.reopen("old").await.as_deref(), Ok("old"));
+    assert_eq!(
+        t.server.called("thread/resume")[0],
+        json!({ "threadId": "old", "excludeTurns": true })
+    );
+    let s = t.info();
+    assert_eq!((s.cwd.as_str(), s.name.as_deref()), (cwd.as_str(), Some("前の 作業")));
+    assert_eq!(s.status, SessionStatus::Idle);
+    assert!(t.server.called("thread/name/set").is_empty());
+    let kept: Value = serde_json::from_str(&std::fs::read_to_string(&t.file).unwrap()).unwrap();
+    assert_eq!(kept[0]["threadId"], "old");
+
+    // Open already: nothing is asked of Codex.
+    assert_eq!(t.sessions.reopen("old").await.as_deref(), Ok("old"));
+    assert_eq!(t.server.called("thread/resume").len(), 1);
+
+    assert_eq!(t.sessions.reopen("gone").await, Err(crate::history::NO_RECORD.into()));
+    // Its folder is gone: the thread is left again, and is no session.
+    assert_eq!(
+        t.sessions.reopen("moved").await,
+        Err("会話のフォルダーがありません：/no/such/folder".into())
+    );
+    assert_eq!(t.server.called("thread/unsubscribe"), [json!({ "threadId": "moved" })]);
+    assert_eq!(t.sessions.sessions().len(), 1);
+}
+
+fn ids_of(threads: &[Value]) -> Vec<&str> {
+    threads.iter().map(|t| t["id"].as_str().unwrap()).collect()
+}
+
+#[tokio::test]
+async fn a_folders_past_threads_are_asked_for_by_it_page_by_page_the_last_used_first_without_those_open() {
+    let t = Setup::new();
+    t.launch().await;
+    let thread = |id: &str, at: i64| json!({ "id": id, "cwd": "/work", "updatedAt": at, "preview": id });
+    t.server.handle("thread/list", move |p, _| {
+        Ok(match p.get("cursor") {
+            None => json!({ "data": [thread(THREAD, 300), thread("a", 200)], "nextCursor": "next" }),
+            Some(_) => json!({ "data": [thread("b", 100)], "nextCursor": null }),
+        })
+    });
+    let past = t.sessions.past_threads("/work", false, 30).await.unwrap();
+    assert_eq!(ids_of(&past), ["a", "b"]);
+    let asked = t.server.called("thread/list");
+    assert_eq!(
+        asked[0],
+        json!({ "sortKey": "updated_at", "limit": 50, "cwd": "/work" })
+    );
+    assert_eq!(asked[1]["cursor"], "next");
+    // Once there are enough, the next page is not asked for.
+    let past = t.sessions.past_threads("/work", false, 1).await.unwrap();
+    assert_eq!(ids_of(&past), ["a"]);
+    assert_eq!(t.server.called("thread/list").len(), 3);
+
+    t.server
+        .handle("thread/list", |_, _| Err("Method not found: thread/list".into()));
+    assert!(t.sessions.past_threads("/work", false, 30).await.is_err());
+}
+
+#[tokio::test]
+async fn with_the_folders_inside_it_all_threads_are_read_and_those_of_the_folder_and_inside_it_kept() {
+    let t = Setup::new();
+    t.server.handle("thread/list", |_, _| {
+        Ok(json!({
+            "data": [
+                { "id": "inside", "cwd": "/w/app/web", "updatedAt": 4 },
+                { "id": "beside", "cwd": "/w/app-x", "updatedAt": 3 },
+                { "id": "top", "cwd": "/w/app", "updatedAt": 2 },
+                { "id": "elsewhere", "cwd": "/v", "updatedAt": 1 },
+            ],
+            "nextCursor": null,
+        }))
+    });
+    let past = t.sessions.past_threads("/w/app", true, 30).await.unwrap();
+    assert_eq!(ids_of(&past), ["inside", "top"]);
+    assert_eq!(
+        t.server.called("thread/list")[0],
+        json!({ "sortKey": "updated_at", "limit": 50 })
+    );
 }
