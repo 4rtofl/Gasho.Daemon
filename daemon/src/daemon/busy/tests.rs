@@ -1,7 +1,7 @@
 // typing.test.ts, question.test.ts, permission-dialog.test.ts and background.test.ts (4rtofl/Gasho 91a86d8), for what
 // #15 moves: the daemon against fake Claude Code terminals (no claude), whose session is this process (its state is
 // what the test writes in Claude Code's file of it).
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -123,7 +123,7 @@ impl Fixture {
     }
 
     /// A daemon whose session (started from Gasho, tracked as `status`) runs in the fake terminal.
-    fn daemon<F: Fake>(&self, fake: Arc<Term<F>>, status: &str) -> Arc<Daemon> {
+    fn daemon(&self, fake: Arc<dyn SessionTerminal>, status: &str) -> Arc<Daemon> {
         let cfg = DaemonConfig {
             hub_url: "ws://127.0.0.1:1".into(),
             server: None,
@@ -1647,6 +1647,101 @@ fn a_permission_request_held_through_the_hook_is_answered_with_claude_codes_deci
         d.saw_status(SID, SessionStatus::Waiting);
         assert!(d.saw_status(SID, SessionStatus::Busy));
         assert_eq!(hold.reply.await.unwrap(), None);
+    });
+}
+
+// ---- the screens read by a refresh ----
+
+/// Terminals by name, each with its own screen. A stopped one (its host stopped with SIGSTOP) never answers.
+#[derive(Default)]
+struct Screens {
+    shown: Mutex<HashMap<String, String>>,
+    stopped: Mutex<HashSet<String>>,
+}
+
+impl Screens {
+    fn show(&self, terminal: &str, screen: &str) {
+        self.shown.lock().unwrap().insert(terminal.into(), screen.into());
+    }
+}
+
+impl SessionTerminal for Screens {
+    fn start(&self, _: TerminalStart) -> BoxFuture<'_, Result<i64, String>> {
+        Box::pin(async { Err("no".to_string()) })
+    }
+
+    fn screen<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Result<Screen, String>> {
+        if self.stopped.lock().unwrap().contains(name) {
+            return Box::pin(std::future::pending());
+        }
+        let s = read_screen(&self.shown.lock().unwrap()[name]);
+        Box::pin(async move { Ok(s) })
+    }
+
+    fn keys<'a>(&'a self, _: &'a str, _: &'a [&'a str]) -> BoxFuture<'a, Result<(), String>> {
+        Box::pin(async { Ok(()) })
+    }
+
+    fn paste<'a>(&'a self, _: &'a str, _: &'a str) -> BoxFuture<'a, Result<(), String>> {
+        Box::pin(async { Ok(()) })
+    }
+
+    fn kill<'a>(&'a self, _: &'a str) -> BoxFuture<'a, ()> {
+        Box::pin(async {})
+    }
+
+    fn live(&self) -> BoxFuture<'_, indexmap::IndexMap<String, HostHello>> {
+        Box::pin(async { indexmap::IndexMap::new() })
+    }
+
+    fn zellij_sessions(&self) -> BoxFuture<'_, HashSet<String>> {
+        Box::pin(async { HashSet::new() })
+    }
+
+    fn use_zellij(&self, _: &str) {}
+}
+
+fn dialog_of(d: &Arc<Daemon>, id: &str) -> Option<crate::dialogs::DialogText> {
+    d.busy.asked.lock().unwrap().get(id).and_then(|a| a.dialog.clone())
+}
+
+#[test]
+fn a_terminal_that_does_not_answer_keeps_the_dialog_it_showed_last_and_holds_up_no_other_sessions_screen() {
+    rt().block_on(async {
+        let f = Fixture::new();
+        let folder = f.dir.to_string_lossy().into_owned();
+        let other = "11111111-2222-3333-4444-666666666666";
+        let idle = format!("{}\n❯ \n{}\n", rule(), rule());
+        let screens = Arc::new(Screens::default());
+        screens.show("z", &dialog(0, FIRST));
+        screens.show("y", &idle);
+        let d = f.daemon(screens.clone(), "waiting");
+        d.managed()
+            .add(ManagedSession::new(other, "y", own_pid(), &folder, "other"));
+        d.state
+            .lock()
+            .unwrap()
+            .tracked
+            .insert(other.into(), super::super::new_session_for_tests(other, &folder));
+        d.read_managed_screens().await;
+        let shown = dialog_of(&d, SID);
+        assert!(shown.is_some());
+        assert_eq!(dialog_of(&d, other), None);
+
+        // The first session's terminal stops; meanwhile its dialog closes, and the other session opens one.
+        screens.stopped.lock().unwrap().insert("z".into());
+        screens.show("z", &idle);
+        screens.show("y", &dialog(0, SECOND));
+        tokio::time::timeout(Duration::from_secs(5), d.read_managed_screens())
+            .await
+            .expect("the screens are read without waiting for the stopped terminal");
+        assert_eq!(dialog_of(&d, SID), shown);
+        assert!(dialog_of(&d, other).is_some());
+
+        // Once it answers again, its screen is read.
+        screens.stopped.lock().unwrap().clear();
+        d.read_managed_screens().await;
+        assert_eq!(dialog_of(&d, SID), None);
     });
 }
 
