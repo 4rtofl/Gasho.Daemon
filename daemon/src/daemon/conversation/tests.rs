@@ -237,6 +237,68 @@ async fn after_the_first_refresh_a_session_not_known_is_told_not_found_at_once()
     assert_eq!(at.elapsed(), Duration::ZERO);
 }
 
+/// The uuids of the entries sent in transcript.append since the last look.
+fn appended(sent: &mut UnboundedReceiver<String>) -> Vec<String> {
+    let mut uuids = Vec::new();
+    while let Ok(m) = sent.try_recv() {
+        let m: Value = serde_json::from_str(&m).unwrap();
+        if m["type"] == "transcript.append" {
+            for e in m["entries"].as_array().unwrap() {
+                uuids.push(e["uuid"].as_str().unwrap().to_string());
+            }
+        }
+    }
+    uuids
+}
+
+// 4rtofl/Gasho.Epic#49
+#[tokio::test(start_paused = true)]
+async fn the_hooks_before_a_write_have_the_transcript_read_200_ms_after_the_first_once() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let projects = dir.join("claude").join("projects").join("p");
+    std::fs::create_dir_all(&projects).unwrap();
+    let file = projects.join("s1.jsonl");
+    write_messages(&file, 1);
+    let (d, mut sent) = daemon(dir);
+    d.state
+        .lock()
+        .unwrap()
+        .tracked
+        .insert("s1".into(), new_session_for_tests("s1", &dir.to_string_lossy()));
+    d.follow("s1", ClaudeState::default()).await;
+    appended(&mut sent);
+    let write = |uuid: &str| {
+        use std::io::Write;
+        let line = json!({"type": "user", "uuid": uuid, "message": {"content": uuid}});
+        let mut f = std::fs::OpenOptions::new().append(true).open(&file).unwrap();
+        writeln!(f, "{line}").unwrap();
+    };
+    let hook = |event: &str| d.on_hook(&json!({"hook_event_name": event, "session_id": "s1", "cwd": "/w"}));
+
+    // No poll every second here: only the hooks have the transcript read.
+    hook("Notification");
+    write("a");
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(appended(&mut sent), Vec::<String>::new());
+
+    hook("UserPromptSubmit");
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    hook("PostToolUse");
+    hook("Stop");
+    tokio::time::sleep(Duration::from_millis(99)).await;
+    assert_eq!(appended(&mut sent), Vec::<String>::new());
+    tokio::time::sleep(Duration::from_millis(2)).await;
+    assert_eq!(appended(&mut sent), ["a"]);
+    // The hooks that came meanwhile were read with the first: no more reads follow them.
+    write("b");
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(appended(&mut sent), Vec::<String>::new());
+    hook("PostToolUseFailure");
+    tokio::time::sleep(Duration::from_millis(201)).await;
+    assert_eq!(appended(&mut sent), ["b"]);
+}
+
 // tokens.test.ts:217
 #[tokio::test]
 async fn a_fork_removed_and_opened_again_from_the_history_still_leaves_out_the_conversation_it_was_forked_from() {

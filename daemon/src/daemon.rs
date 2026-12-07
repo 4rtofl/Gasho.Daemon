@@ -532,6 +532,7 @@ impl Daemon {
         let Some(ev) = summarize_hook(payload, now_ms()) else {
             return;
         };
+        self.read_after_hook(&ev.event, &ev.session_id);
         self.hook_relay.pass(ev);
         // Hooks often mean the status changed; refresh soon instead of waiting for the next poll.
         self.schedule_statuses();

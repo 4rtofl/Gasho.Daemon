@@ -6,6 +6,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use gasho_protocol::{DaemonToHub, EffortLevel, Int, SessionInfo, SessionStatus};
 
@@ -22,6 +23,9 @@ use crate::transcript::{
 };
 use crate::util::now_ms;
 
+/// How long after a hook its session's transcript is read: Claude Code writes the prompt about 120 ms after the
+/// UserPromptSubmit, and the answer about 80 ms after the Stop, so a read sooner finds nothing new.
+const READ_AFTER_HOOK: Duration = Duration::from_millis(200);
 /// An idle session's tokens are counted again after this long (a working one at every refresh, and once it stops).
 const TOKENS_IDLE_MS: i64 = 30_000;
 /// The tokens per day are told to the Gasho server and saved at most this often.
@@ -74,6 +78,8 @@ pub(super) struct Reading {
     /// Reads the Claude.ai plan's usage limits with Claude Code's get_usage (usage.get).
     pub(super) plan_usage: PlanUsageReader,
     polling: AtomicBool,
+    /// The sessions whose transcript is to be read soon after a hook (see read_after_hook).
+    read_due: Mutex<HashSet<String>>,
 }
 
 impl Reading {
@@ -86,6 +92,7 @@ impl Reading {
             // plugin's own.
             plan_usage: PlanUsageReader::new(cfg.claude_bin.clone(), cfg.plugin_data_dir.join("_usage")),
             polling: AtomicBool::new(false),
+            read_due: Mutex::new(HashSet::new()),
         }
     }
 
@@ -227,7 +234,29 @@ impl Daemon {
         }
     }
 
-    /// Sends what was appended to the transcripts (every second), and what that says of the sessions.
+    /// After a hook that Claude Code follows with a write to the session's transcript (the prompt sent, a tool's result,
+    /// the answer), what was appended is sent READ_AFTER_HOOK later instead of at the next second. The session's hooks
+    /// that come meanwhile are read with it.
+    pub(super) fn read_after_hook(self: &Arc<Self>, event: &str, session_id: &str) {
+        if !matches!(
+            event,
+            "UserPromptSubmit" | "PostToolUse" | "PostToolUseFailure" | "Stop"
+        ) {
+            return;
+        }
+        if !self.reading.read_due.lock().unwrap().insert(session_id.into()) {
+            return;
+        }
+        let id = session_id.to_string();
+        super::spawn(self, move |d| async move {
+            tokio::time::sleep(READ_AFTER_HOOK).await;
+            d.reading.read_due.lock().unwrap().remove(&id);
+            d.poll_tails().await;
+        });
+    }
+
+    /// Sends what was appended to the transcripts (every second, and after some hooks: read_after_hook), and what that
+    /// says of the sessions.
     pub(crate) async fn poll_tails(self: &Arc<Self>) {
         if self.reading.polling.swap(true, Ordering::SeqCst) {
             return;
