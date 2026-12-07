@@ -92,9 +92,13 @@ CI の `native`・`package`・`tarball` の job が、Mac と Linux の分を作
 
 `.github/workflows/release.yml`（`scripts/release.ts`）は `workflow_dispatch` だけで動きます。4rtofl/Gasho の `infra/release-trigger`（Cloudflare Worker）が 15 分ごとに起動します。
 
-- 版は `1.y.z`。前の tag（`daemon-v<版>`）から gasho-daemon に入るもの（`release.ts` の `SOURCES`）が変わっていれば公開する。`enhancement` のラベルの PR があれば y を、無ければ z を上げる。tag が無いとき（最初）は `DAEMON_VERSION` の版（1.0.0）のまま
+- 版は `x.y.z`。x.y は Gasho のアプリで揃える系列で、4rtofl/Gasho.Epic の [`versions.json`](https://raw.githubusercontent.com/4rtofl/Gasho.Epic/main/versions.json)（`{"series": "x.y", "issue": <系列にした Gasho.Epic の Issue>}`）から読む（環境変数 `GASHO_VERSIONS_URL` で、ほかの http(s) か `file:` の URL を読ませられる）。前の tag（`daemon-v<版>`）の x.y と比べて
+  - 系列のほうが新しければ、`<系列>.0` を公開する。gasho-daemon に入るものが変わっていなくても出す（x が上がるときも同じ）
+  - 同じなら、前の tag から gasho-daemon に入るもの（`release.ts` の `SOURCES`）が変わっていれば z を上げて公開する。PR のラベルで y は上がらない
+  - 系列のほうが古いとき、系列が読めないときは、何も公開せずに止まる
+- tag が無いとき（最初）は `DAEMON_VERSION` の版（1.0.0）のまま
 - 公開済みかは Releases で見る（下書きでないリリースがあれば公開済み）。版を書いた commit と tag を main に push してから、リリースを下書きで作り、tarball と `manifest.json` を全部置いてから下書きを外す。tag を push したのに公開できなかった版は、次の実行がそれだけを公開する（残った下書きは消して作り直す）
-- リリースの説明は、版の上げ方と、前の tag からマージした PR の一覧（`node scripts/release.ts notes <tag>` で見られる）
+- リリースの説明は、版の上げ方（系列が上がったときは、上げた 4rtofl/Gasho.Epic の Issue）と、前の tag からマージした PR の一覧（`node scripts/release.ts notes <tag>` で見られる）
 - tarball の出どころを `actions/attest-build-provenance` で残す
 - Actions の変数 `DAEMON_PRERELEASE` が `true` のあいだは pre-release にする（Rust 版への切り替え、#9 で外す）
 
