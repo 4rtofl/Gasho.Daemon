@@ -562,7 +562,8 @@ fn ultracode_is_turned_on_with_the_input_for_this_session_only() {
 }
 
 #[test]
-fn while_claude_works_a_plain_text_is_typed_at_once_a_switch_a_file_or_a_command_and_the_texts_behind_it_wait() {
+fn while_claude_works_a_text_with_or_without_files_is_typed_at_once_a_switch_or_a_command_and_the_texts_behind_it_wait()
+{
     rt().block_on(async {
         let f = Fixture::new();
         let c = fake(Typing::new());
@@ -587,33 +588,53 @@ fn while_claude_works_a_plain_text_is_typed_at_once_a_switch_a_file_or_a_command
         );
         assert_eq!(d.managed().waiting(SID).len(), 1);
         assert!(d.managed().waiting(SID)[0].auto);
-        d.managed().next(SID, false);
+        // A text with files, too (#96): Claude gets it as typed, @path and all, and opens the files itself.
         let file = gasho_protocol::InputFile {
-            name: "a.txt".into(),
+            name: "a.png".into(),
             data: "eA==".into(),
         };
+        let r = d
+            .input(
+                "with-file",
+                SID,
+                "この画像を見て",
+                Switches::default(),
+                vec![file.clone()],
+            )
+            .await;
+        assert_eq!(r.queued, Some(false));
+        assert_eq!(r.warning, None);
+        let typed = submitted(&c);
+        assert_eq!(typed.len(), 2);
+        let (text, mention) = typed[1].split_once("\n\n").unwrap();
+        assert_eq!(text, "この画像を見て");
+        assert!(mention.starts_with('@') && mention.ends_with("-1-a.png "), "{mention}");
+        assert_eq!(d.managed().waiting(SID).len(), 1);
+        d.managed().next(SID, false);
         for (text, files, model) in [
             ("/compact", false, false),
             ("!git status", false, false),
-            ("この画像を見て", true, false),
+            ("/compact", true, false),
             ("Opus で続けて", false, true),
+            ("Opus でこの画像を見て", true, true),
         ] {
             let switches = Switches {
                 model: model.then_some(SessionModel::Opus),
                 ..Switches::default()
             };
-            let files = if files { vec![file.clone()] } else { Vec::new() };
-            assert_eq!(
-                d.input(text, SID, text, switches, files).await.queued,
-                Some(true),
-                "{text}"
-            );
+            let file = gasho_protocol::InputFile {
+                name: format!("{}.png", text.len()),
+                ..file.clone()
+            };
+            let files = if files { vec![file] } else { Vec::new() };
+            let r = d.input(text, SID, text, switches, files).await;
+            assert_eq!(r.queued, Some(true), "{text} {:?}", r.error);
             assert_eq!(
                 send(&d, "後ろの指示", Switches::default()).await.queued,
                 Some(true),
                 "behind {text}"
             );
-            assert_eq!(submitted(&c), ["ついでに README も直して"], "{text}");
+            assert_eq!(submitted(&c), typed, "{text}");
             d.managed().next(SID, false);
             d.managed().next(SID, false);
         }
@@ -630,7 +651,7 @@ fn while_claude_works_a_plain_text_is_typed_at_once_a_switch_a_file_or_a_command
         f.status("idle");
         c.0.lock().unwrap().above.clear();
         d.flush_input(SID).await.unwrap();
-        assert_eq!(submitted(&c), ["ついでに README も直して", "もう一つ"]);
+        assert_eq!(submitted(&c)[2..], ["もう一つ"]);
     });
 }
 
@@ -942,6 +963,81 @@ fn after_a_restart_of_gasho_daemon_a_rename_lost_with_the_queue_is_sent_again_a_
         assert!(!d.managed().get(SID).unwrap().auto_name);
         assert_eq!(d.managed().pending(SID), 0);
         assert_eq!(submitted(&c), ["/rename セッション名の自動設定"]);
+    });
+}
+
+/// A message typed while Claude works, as Claude Code 2.1.337 records it: queued, then taken mid-turn, as typed (the
+/// @path stays, without the space after it, and the file is not read in).
+fn queued_command(uuid: &str, prompt: &str) -> [Value; 3] {
+    [
+        json!({ "type": "queue-operation", "operation": "enqueue", "timestamp": "2026-12-07T04:59:25.638Z", "content": prompt }),
+        json!({ "type": "queue-operation", "operation": "remove", "timestamp": "2026-12-07T04:59:50.841Z", "content": prompt, "reason": "absorbed_mid_turn" }),
+        json!({
+            "type": "attachment",
+            "uuid": uuid,
+            "timestamp": "2026-12-07T04:59:25.606Z",
+            "attachment": { "type": "queued_command", "prompt": prompt, "commandMode": "prompt", "origin": { "kind": "human" }, "humanTurn": true },
+        }),
+    ]
+}
+
+#[test]
+fn a_text_with_files_whose_enter_pressed_while_claude_works_was_taken_late_is_found_in_the_transcript() {
+    rt().block_on(async {
+        let f = Fixture::new();
+        let c = fake(Typing::new());
+        let d = typing(&f, c.clone(), "busy");
+        let file = started_without_name(&f, &d).await;
+        d.managed().get_mut(SID).unwrap().auto_name = false;
+        let mut typed_again = Vec::new();
+        for (uuid, typed, recorded) in [
+            (
+                "q1",
+                "この画像を見て\n\n@/home/u/.local/share/gasho/attachments/s/20261207T045925-1-a.png ",
+                true,
+            ),
+            (
+                "q2",
+                "@/home/u/.local/share/gasho/attachments/s/20261207T045926-1-b.png ",
+                true,
+            ),
+            (
+                "q3",
+                "まだ届いていない文\n\n@/home/u/.local/share/gasho/attachments/s/20261207T045927-1-c.png ",
+                false,
+            ),
+        ] {
+            d.busy
+                .tool_hold
+                .lock()
+                .unwrap()
+                .observe(&hook("UserPromptSubmit", json!({})), d.busy_now());
+            let since = crate::util::now_ms();
+            d.managed().enqueue(
+                SID,
+                QueuedInput {
+                    text: typed.into(),
+                    while_busy: true,
+                    entered: true,
+                    entered_at: Some(Int(since)),
+                    entered_while_busy: true,
+                    ..QueuedInput::default()
+                },
+            );
+            // The box still shows the text: had the transcript not told that it was taken, Enter would be pressed.
+            c.0.lock().unwrap().box_text = typed.into();
+            if recorded {
+                write(&file, &queued_command(uuid, typed.trim_end()));
+            } else {
+                typed_again.push(typed.to_string());
+            }
+            d.l().settle_until.lock().unwrap().clear();
+            d.flush_input(SID).await.unwrap();
+            sleep(100).await;
+            assert_eq!(d.managed().pending(SID), 0, "{typed}");
+            assert_eq!(submitted(&c), typed_again, "{typed}");
+            c.0.lock().unwrap().box_text.clear();
+        }
     });
 }
 
