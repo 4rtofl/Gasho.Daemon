@@ -37,9 +37,11 @@ pub fn session_status_of(status: Option<&Value>) -> SessionStatus {
     }
 }
 
-/// What turn/start takes as the text of an input.
-pub fn text_input(text: &str) -> Value {
-    json!([{ "type": "text", "text": text, "text_elements": [] }])
+/// What turn/start takes as an input: its text (none when it is empty), then the images Codex is to see.
+pub fn user_input(text: &str, images: &[String]) -> Value {
+    let text = (!text.is_empty()).then(|| json!({ "type": "text", "text": text, "text_elements": [] }));
+    let images = images.iter().map(|path| json!({ "type": "localImage", "path": path }));
+    Value::Array(text.into_iter().chain(images).collect())
 }
 
 /// `new Date(ms).toISOString()` of a number; none for anything else (and for a time Date cannot hold).
@@ -181,21 +183,30 @@ pub fn entries_of_item(item: &Value, started: bool) -> Vec<TranscriptEntry> {
                 .and_then(Value::as_array)
                 .cloned()
                 .unwrap_or_default();
-            let text = content
-                .iter()
-                .filter(|c| c.get("type").and_then(Value::as_str) == Some("text"))
+            let of_type = |t: &'static str| {
+                content
+                    .iter()
+                    .filter(move |c| c.get("type").and_then(Value::as_str) == Some(t))
+            };
+            let text = of_type("text")
                 .filter_map(|c| c.get("text").and_then(Value::as_str))
                 .collect::<Vec<_>>()
                 .join("\n");
-            if text.is_empty() {
+            // An image sent from Gasho is also mentioned in the text, which shows it as Claude Code's attachments show;
+            // one sent otherwise (from Codex's own screen) shows as an image.
+            let images = of_type("localImage")
+                .filter_map(|c| c.get("path").and_then(Value::as_str))
+                .filter(|path| !text.lines().any(|l| l.trim() == format!("@{path}")))
+                .map(|_| TranscriptBlock::Image);
+            let blocks: Vec<TranscriptBlock> = (!text.is_empty())
+                .then(|| text_block(clip(&text, MAX_TEXT)))
+                .into_iter()
+                .chain(images)
+                .collect();
+            if blocks.is_empty() {
                 return Vec::new();
             }
-            vec![entry(
-                item_id(item),
-                ts,
-                TranscriptEntryRole::User,
-                vec![text_block(clip(&text, MAX_TEXT))],
-            )]
+            vec![entry(item_id(item), ts, TranscriptEntryRole::User, blocks)]
         }
         Some("agentMessage") => match item.get("text").and_then(Value::as_str) {
             Some(text) if !started && !text.is_empty() => vec![entry(

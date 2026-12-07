@@ -20,7 +20,7 @@ use tokio::task::AbortHandle;
 
 use crate::codex_map::{
     CodexRequest, entries_of_item, entries_of_turn_end, error_message, event_summary, last_agent_text, reply_of,
-    request_of, session_status_of, stringify_pretty, text_input, text_of, transcript_of,
+    request_of, session_status_of, stringify_pretty, text_of, transcript_of, user_input,
 };
 use crate::codex_rpc::{CodexRpc, Handler, Incoming, RpcError};
 use crate::launch::{error, result};
@@ -59,6 +59,13 @@ pub struct CodexOptions {
     pub append: Arc<dyn Fn(String, Vec<TranscriptEntry>) + Send + Sync>,
 }
 
+/// An input for a thread: its text, and the images Codex is to see with it (their paths on this machine).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct CodexInput {
+    pub text: String,
+    pub images: Vec<String>,
+}
+
 type Opening = Shared<BoxFuture<'static, Result<Arc<CodexRpc>, String>>>;
 type Loading = Shared<BoxFuture<'static, Result<(), String>>>;
 
@@ -81,7 +88,7 @@ struct Thread {
     info: SessionInfo,
     launched_at: i64,
     /// Inputs waiting for the thread to become idle, the next one first.
-    queue: VecDeque<String>,
+    queue: VecDeque<CodexInput>,
     sending: bool,
     /// The turn going on, and the last one that ended (its turn/start may be answered after it ended).
     turn_id: Option<String>,
@@ -247,7 +254,10 @@ impl CodexSessions {
             add(&mut inner, id, cwd, None, None);
         }
         if let Some(t) = inner.threads.get_mut(id) {
-            t.queue.push_back(text.into());
+            t.queue.push_back(CodexInput {
+                text: text.into(),
+                images: Vec::new(),
+            });
         }
     }
 
@@ -356,13 +366,13 @@ impl CodexSessions {
         Ok(thread_id)
     }
 
-    pub async fn input(self: &Arc<Self>, session_id: &str, text: &str) -> CommandResult {
+    pub async fn input(self: &Arc<Self>, session_id: &str, input: CodexInput) -> CommandResult {
         let (serial, first) = {
             let mut inner = self.lock();
             let Some(t) = inner.threads.get_mut(session_id) else {
                 return error(NO_SESSION);
             };
-            t.queue.push_back(text.into());
+            t.queue.push_back(input);
             (t.serial, t.queue.len() == 1)
         };
         if first {
@@ -913,22 +923,25 @@ impl CodexSessions {
     fn flush(self: &Arc<Self>, id: String, serial: u64) -> BoxFuture<'static, Option<String>> {
         let me = self.clone();
         Box::pin(async move {
-            let (rpc, text) = {
+            let (rpc, input) = {
                 let mut inner = me.lock();
                 let rpc = inner.rpc.clone();
                 let t = inner.thread(&id, serial)?;
-                let (Some(rpc), Some(text)) = (rpc, t.queue.front().cloned()) else {
+                let (Some(rpc), Some(input)) = (rpc, t.queue.front().cloned()) else {
                     return None;
                 };
                 if t.sending || t.info.status != SessionStatus::Idle {
                     return None;
                 }
                 t.sending = true;
-                t.sent_text = Some(text.clone());
-                (rpc, text)
+                t.sent_text = Some(input.text.clone());
+                (rpc, input)
             };
             let r = rpc
-                .request("turn/start", json!({ "threadId": id, "input": text_input(&text) }))
+                .request(
+                    "turn/start",
+                    json!({ "threadId": id, "input": user_input(&input.text, &input.images) }),
+                )
                 .await;
             let mut refused = None;
             let again = {

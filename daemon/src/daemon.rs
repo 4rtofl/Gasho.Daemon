@@ -332,7 +332,6 @@ impl Daemon {
             s.models = models;
         }
         d.load_managed().await;
-        d.prune_attachments();
         // The first clean-up follows the first refresh that succeeds.
         every(&d, crate::claude_tmp::CLAUDE_TMP_SWEEP, |d| async move {
             if d.launched.sessions_read.load(Ordering::SeqCst) {
@@ -352,6 +351,8 @@ impl Daemon {
             tokio::join!(d.refresh_claude(), d.refresh_codex());
         });
         d.start_codex().await;
+        // After the sessions of Codex kept are loaded: their attachments stay.
+        d.prune_attachments();
 
         hub_client::connect(connector, url, hello, events_tx, follow);
         every(&d, MEMORY_REFRESH, |d| async move { d.emit_memory().await });
@@ -1004,7 +1005,7 @@ impl Daemon {
             }),
             codex: s.codex.as_ref().map(|c| AgentInfo {
                 can_launch: Some(true),
-                operations: Some(Vec::new()),
+                operations: Some(vec![AgentOperation::Files]),
                 ..c.clone()
             }),
         };
