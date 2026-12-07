@@ -1221,6 +1221,8 @@ struct ClaudeState {
     screen_fails_after: Option<usize>,
     /// Lines drawn right above the prompt box, such as a notice.
     above: Vec<String>,
+    /// How many times the screen was read.
+    reads: usize,
 }
 
 impl ClaudeState {
@@ -1321,6 +1323,7 @@ impl SessionTerminal for FakeClaude {
 
     fn screen<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Result<Screen, String>> {
         let mut s = self.s();
+        s.reads += 1;
         let failed = match s.screen_fails_after.as_mut() {
             Some(0) => true,
             Some(n) => {
@@ -1402,6 +1405,24 @@ fn the_dim_suggestion_in_an_empty_box_is_not_typed_text_the_input_goes_in_once_a
             Ok(TypeResult::Sent)
         );
         assert_eq!(c.submitted(), ["テストを直して"]);
+    });
+}
+
+#[test]
+fn an_input_into_a_box_that_can_take_it_reads_the_screen_three_times_without_waiting_before_the_first() {
+    rt().block_on(async {
+        let f = fixture();
+        let c = FakeClaude::new();
+        let d = typing(&f, c.clone());
+        let start = Instant::now();
+        assert_eq!(
+            d.type_input("z", "すぐ送って", false, false, None).await,
+            Ok(TypeResult::Sent)
+        );
+        // At once, then 50 ms after the paste and after the Enter; waiting 150 ms before each read took 450 ms.
+        assert!(start.elapsed() < Duration::from_millis(300), "{:?}", start.elapsed());
+        assert_eq!(c.s().reads, 3);
+        assert_eq!(c.submitted(), ["すぐ送って"]);
     });
 }
 
