@@ -97,7 +97,7 @@ impl Fixture {
             Arc::new(NoTerminals),
             dir.join("managed.json"),
             "/x/gasho-terminal-host".into(),
-            None,
+            Some(dir.join("claude-plugin")),
         );
         let (hub, sent) = crate::hub_client::connected();
         let d = Daemon::new(cfg, launched, hub);
@@ -163,7 +163,12 @@ async fn a_session_of_codex_is_started_listed_read_typed_into_and_removed_as_fro
     )
     .await;
     assert_eq!(r, json!({ "ok": true, "sessionId": THREAD }));
-    assert_eq!(f.server.called("thread/start")[0], json!({ "cwd": folder }));
+    // With the rule, which points to the skill of the plugin the daemon starts Claude Code with.
+    let rule = crate::session_args::codex_instructions(Some(&f.tmp.path().join("claude-plugin")));
+    assert_eq!(
+        f.server.called("thread/start")[0],
+        json!({ "cwd": folder, "developerInstructions": rule })
+    );
     assert_eq!(
         f.server.called("thread/name/set")[0],
         json!({ "threadId": THREAD, "name": "調査" })

@@ -249,7 +249,13 @@ impl Daemon {
         // The plugins reach the daemon (its sessions and folders) once it is made.
         let me = Arc::new(std::sync::OnceLock::new());
         let (plugins, hook_relay) = plugin_parts(&cfg, &hub, &me);
-        let codex = codex::codex_parts(&cfg, &hub, launched.terminals.clone(), &me);
+        let codex = codex::codex_parts(
+            &cfg,
+            &hub,
+            launched.terminals.clone(),
+            launched.plugin_dir.as_deref(),
+            &me,
+        );
         let shells = crate::shells::Shells::new(
             cfg.state_dir.join("shells"),
             crate::managed::own_clean_env(),

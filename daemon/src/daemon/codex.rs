@@ -19,6 +19,7 @@ use crate::hub_client::Hub;
 use crate::launch::{Switches, error, result};
 use crate::log;
 use crate::managed::{own_clean_env, random_uuid, session_name};
+use crate::session_args::codex_instructions;
 use crate::terminal::SessionTerminal;
 use crate::util::js_len;
 
@@ -28,11 +29,13 @@ const MAX_INPUT: usize = 20_000;
 pub(crate) const CODEX_NO_FORK: &str = "Codex のセッションは、Gasho からはフォークできません。";
 const CODEX_NO_TASKS: &str = "Codex のセッションには、バックグラウンドの作業の一覧がありません。";
 
-/// Codex's sessions, which reach the daemon (its folders, the Gasho server) through `me`.
+/// Codex's sessions, which reach the daemon (its folders, the Gasho server) through `me`. Their threads are started
+/// with the rule that points to the skill in `plugin_dir`.
 pub(super) fn codex_parts(
     cfg: &DaemonConfig,
     hub: &Hub,
     terminals: Arc<dyn SessionTerminal>,
+    plugin_dir: Option<&Path>,
     me: &Arc<OnceLock<Weak<Daemon>>>,
 ) -> Arc<CodexSessions> {
     let daemon = {
@@ -43,6 +46,7 @@ pub(super) fn codex_parts(
     CodexSessions::new(CodexOptions {
         file: cfg.state_dir.join("codex-threads.json"),
         version: super::DAEMON_VERSION.into(),
+        instructions: codex_instructions(plugin_dir),
         // Started outside gasho-daemon's service, if it does not run: a restart here must not stop its turns.
         start_server: Arc::new(move || {
             let (terminals, codex_bin) = (terminals.clone(), codex_bin.clone());

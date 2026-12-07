@@ -51,6 +51,8 @@ pub struct CodexOptions {
     pub file: PathBuf,
     /// gasho-daemon's version, told to the app-server.
     pub version: String,
+    /// The rule a thread is started with (session_args::codex_instructions), after the person's own.
+    pub instructions: String,
     /// Starts the app-server if it does not run; gives its socket.
     pub start_server: Arc<dyn Fn() -> BoxFuture<'static, Result<String, String>> + Send + Sync>,
     pub describe: Arc<dyn Fn(String) -> BoxFuture<'static, Option<Folder>> + Send + Sync>,
@@ -326,11 +328,12 @@ impl CodexSessions {
 
     pub async fn launch(self: &Arc<Self>, cwd: &str, name: Option<&str>) -> Result<String, String> {
         let rpc = self.ensure().await?;
-        // Only the folder: approvals and the sandbox are as the person set them up for Codex (~/.codex/config.toml).
-        let r = rpc
-            .request("thread/start", json!({ "cwd": cwd }))
-            .await
-            .map_err(|e| e.to_string())?;
+        // Approvals and the sandbox are as the person set them up for Codex (~/.codex/config.toml).
+        let mut params = json!({ "cwd": cwd });
+        if let Some(d) = self.developer_instructions(&rpc, cwd).await {
+            params["developerInstructions"] = json!(d);
+        }
+        let r = rpc.request("thread/start", params).await.map_err(|e| e.to_string())?;
         let thread = r.get("thread").cloned().unwrap_or(Value::Null);
         let Some(thread_id) = str_at(&thread, "id").map(String::from) else {
             return Err("Codex が thread/start に正しく答えませんでした。".into());
@@ -354,6 +357,23 @@ impl CodexSessions {
         self.save().await;
         self.changed();
         Ok(thread_id)
+    }
+
+    /// The developer instructions a thread in `cwd` starts with: the person's own (`developer_instructions` of their
+    /// config, which the thread's would replace) and then the rule. None when their config cannot be read: the thread
+    /// then starts without the rule rather than without theirs.
+    async fn developer_instructions(&self, rpc: &CodexRpc, cwd: &str) -> Option<String> {
+        let rule = &self.o.instructions;
+        match rpc.request("config/read", json!({ "cwd": cwd })).await {
+            Ok(r) => match r.pointer("/config/developer_instructions").and_then(Value::as_str) {
+                Some(own) if !own.trim().is_empty() => Some(format!("{own}\n\n{rule}")),
+                _ => Some(rule.clone()),
+            },
+            Err(e) => {
+                log!("could not read Codex's config for {cwd}, so its thread starts without Gasho's rule {e}");
+                None
+            }
+        }
     }
 
     pub async fn input(self: &Arc<Self>, session_id: &str, text: &str) -> CommandResult {

@@ -88,6 +88,7 @@ fn options(file: &Path, socket: &Path, folder: &Arc<FolderRead>) -> CodexOptions
     CodexOptions {
         file: file.to_path_buf(),
         version: "0.0.0".into(),
+        instructions: "RULE".into(),
         start_server: Arc::new(move || {
             let socket = socket.clone();
             Box::pin(async move { Ok(socket) })
@@ -122,10 +123,14 @@ async fn pause(ms: u64) {
 }
 
 #[tokio::test]
-async fn a_session_starts_with_its_folder_alone_and_shows_as_a_session_of_codex() {
+async fn a_session_starts_with_its_folder_and_the_rule_and_shows_as_a_session_of_codex() {
     let t = Setup::new();
     assert_eq!(t.sessions.launch("/work", Some("調査")).await.as_deref(), Ok(THREAD));
-    assert_eq!(t.server.called("thread/start")[0], json!({ "cwd": "/work" }));
+    assert_eq!(t.server.called("config/read")[0], json!({ "cwd": "/work" }));
+    assert_eq!(
+        t.server.called("thread/start")[0],
+        json!({ "cwd": "/work", "developerInstructions": "RULE" })
+    );
     assert_eq!(
         t.server.called("thread/name/set")[0],
         json!({ "threadId": THREAD, "name": "調査" })
@@ -142,6 +147,27 @@ async fn a_session_starts_with_its_folder_alone_and_shows_as_a_session_of_codex(
     assert_eq!(s.git_branch.as_deref(), Some("main"));
     assert_eq!(s.pid, None);
     assert_eq!(s.started_at.map(|a| a.0), Some(100_000));
+}
+
+#[tokio::test]
+async fn the_rule_follows_the_persons_own_developer_instructions_which_the_threads_would_replace() {
+    let t = Setup::new();
+    t.server.handle("config/read", |_, _| {
+        Ok(json!({ "config": { "developer_instructions": "日本語で答える。" }, "origins": {} }))
+    });
+    t.launch().await;
+    assert_eq!(
+        t.server.called("thread/start")[0]["developerInstructions"],
+        "日本語で答える。\n\nRULE"
+    );
+}
+
+#[tokio::test]
+async fn a_thread_starts_without_the_rule_when_the_persons_config_cannot_be_read() {
+    let t = Setup::new();
+    t.server.handle("config/read", |_, _| Err("no config".into()));
+    t.launch().await;
+    assert_eq!(t.server.called("thread/start")[0], json!({ "cwd": "/work" }));
 }
 
 #[tokio::test]
