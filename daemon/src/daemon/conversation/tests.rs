@@ -279,3 +279,49 @@ async fn any_file_claude_sent_is_read_whole_and_no_other() {
         (Value::Null, json!("この会話で Claude が送ったファイルではありません。"))
     );
 }
+
+#[tokio::test]
+async fn a_fifo_claude_sent_is_not_waited_for() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let projects = dir.join("claude").join("projects").join("p");
+    std::fs::create_dir_all(&projects).unwrap();
+    let work = dir.join("work");
+    std::fs::create_dir_all(&work).unwrap();
+    // FIFOs with the name of an image and with none: opening one would wait for a writer.
+    for name in ["x.png", "noext"] {
+        let c = std::ffi::CString::new(work.join(name).to_str().unwrap()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0, "{name}");
+    }
+    std::fs::write(work.join("shot.png"), b"\x89PNG\r\n\x1a\n").unwrap();
+    let work_s = work.to_string_lossy().into_owned();
+    let call = json!({ "type": "assistant", "cwd": work_s, "message": { "content": [{
+        "type": "tool_use", "id": "f1", "name": "SendUserFile",
+        "input": { "files": ["x.png", "noext", "shot.png"] }
+    }] } });
+    std::fs::write(projects.join("s1.jsonl"), format!("{call}\n")).unwrap();
+
+    let (d, mut sent) = daemon(dir);
+    d.state
+        .lock()
+        .unwrap()
+        .tracked
+        .insert("s1".into(), new_session_for_tests("s1", &work_s));
+    d.follow("s1", ClaudeState::default()).await;
+
+    for name in ["x.png", "noext"] {
+        // media_of gives up when no answer comes.
+        let m = media_of(&d, &mut sent, &format!("{work_s}/{name}"), 0).await;
+        assert_eq!(
+            (m["media"].clone(), m["error"].clone()),
+            (Value::Null, json!("ふつうのファイルではありません。")),
+            "{name}"
+        );
+    }
+    // A plain file is read as before.
+    let (mime, got) = whole_of(&d, &mut sent, &format!("{work_s}/shot.png")).await;
+    assert_eq!(
+        (mime.as_str(), got.as_slice()),
+        ("image/png", &b"\x89PNG\r\n\x1a\n"[..])
+    );
+}
