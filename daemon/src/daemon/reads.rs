@@ -1,6 +1,6 @@
 // What the Gasho screen reads of a session (the parts of daemon.ts that #3 moves): a page of its conversation, the
-// git graph of its repository, the folders and files of its folder (and a text file written back), the images and
-// videos Claude sent in it, the skills its Claude Code takes, and the plan's usage limits.
+// git graph of its repository, the folders and files of its folder (and a text file written back), the files Claude
+// sent in it, the skills its Claude Code takes, and the plan's usage limits.
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
@@ -107,7 +107,7 @@ impl Daemon {
                     Some(false) => DaemonToHub::Media {
                         request_id,
                         media: None,
-                        error: Some("この会話で Claude が送った画像や動画ではありません。".into()),
+                        error: Some("この会話で Claude が送ったファイルではありません。".into()),
                         not_found: None,
                     },
                     Some(true) => match read_media_part(&path, offset, length).await {
