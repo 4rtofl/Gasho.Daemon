@@ -75,6 +75,10 @@ const COMMAND_PANEL_LATE: Duration = Duration::from_secs(30);
 /// What Claude Code's file says the session waits for while a command's panel (or another dialog of Claude Code's
 /// own) has the keys. A permission request or a question says otherwise.
 const DIALOG_OPEN: &str = "dialog open";
+/// How long a refresh waits for a session's screen (the reads before typing wait the terminal's own timeout, 15 s).
+/// A terminal host answers in milliseconds. Refreshes run every 3 s and `claude agents` takes up to 1.5 s of that, so
+/// a longer wait for a terminal that is stopped or swapped out would make the next one late for every session.
+const REFRESH_SCREEN_WAIT: Duration = Duration::from_secs(1);
 
 /// Why a session that had come back is hibernated again (see back_to_hibernation).
 pub(crate) const ENDED_WITH_INPUTS: &str = "再開したあと、発言を入力する前に Claude Code が終了しました。";
@@ -2222,8 +2226,11 @@ impl Daemon {
     /// box, and, before the first message, the model in the welcome banner (readManagedScreens), with the permission
     /// dialogs it shows (#15). When the model names are unknown or old, one idle session's /model picker is opened and
     /// closed again (Esc) to read them (models.rs).
+    ///
+    /// The screens are read all at once, each for REFRESH_SCREEN_WAIT at most. A session whose terminal does not answer
+    /// in time (its host stopped or swapped out) keeps what its screen showed last, until it answers again.
     pub async fn read_managed_screens(self: &Arc<Self>) {
-        let sessions: Vec<(String, String)> = {
+        let mut sessions: Vec<(String, String)> = {
             let flushing = self.l().flushing.lock().unwrap().clone();
             self.managed()
                 .all()
@@ -2231,17 +2238,24 @@ impl Daemon {
                 .map(|m| (m.session_id.clone(), m.terminal.clone()))
                 .collect()
         };
-        for (id, terminal) in sessions {
-            if !self.state.lock().unwrap().tracked.contains_key(&id) {
-                continue;
-            }
-            let screen = self
-                .l()
-                .terminals
-                .screen(&terminal)
+        {
+            let s = self.state.lock().unwrap();
+            sessions.retain(|(id, _)| s.tracked.contains_key(id));
+        }
+        let terminals = &self.l().terminals;
+        let screens = futures_util::future::join_all(sessions.iter().map(|(_, terminal)| async move {
+            tokio::time::timeout(REFRESH_SCREEN_WAIT, terminals.screen(terminal))
                 .await
-                .map(|s| s.plain)
-                .unwrap_or_default();
+                .ok()
+                .and_then(Result::ok)
+        }))
+        .await;
+        let mut unanswered = HashSet::new();
+        for ((id, terminal), screen) in sessions.into_iter().zip(screens) {
+            let Some(screen) = screen.map(|s| s.plain) else {
+                unanswered.insert(terminal);
+                continue;
+            };
             self.note_dialog(&id, crate::dialogs::permission_dialog_text(&screen));
             let state = status_line(&screen);
             self.screen_shows(&id, state, prompt_rule_ultracode(&screen), banner_model(&screen))
@@ -2251,7 +2265,7 @@ impl Daemon {
             }
             self.close_probe_picker(&id, &terminal, &screen).await;
         }
-        self.probe_models_when_stale().await;
+        self.probe_models_when_stale(&unanswered).await;
     }
 
     /// Managed sessions whose Claude Code has exited: drop them and close their terminal.
