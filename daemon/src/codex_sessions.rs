@@ -11,8 +11,8 @@ use std::time::Duration;
 use futures_util::FutureExt;
 use futures_util::future::{Shared, join_all};
 use gasho_protocol::{
-    CommandResult, GitHubRepo, HookEvent, Int, PermissionDecision, QuestionAnswer, SessionInfo, SessionRepo,
-    SessionStatus, SessionWorktree, TranscriptBlock, TranscriptEntry, TranscriptEntryRole,
+    CommandResult, GitHubRepo, HookEvent, Int, PermissionDecision, QuestionAnswer, SessionInfo, SessionInfoHibernation,
+    SessionRepo, SessionStatus, SessionWorktree, TranscriptBlock, TranscriptEntry, TranscriptEntryRole,
 };
 use indexmap::IndexMap;
 use serde_json::{Map, Value, json};
@@ -38,6 +38,7 @@ const ITEMS_PAGE: i64 = 200;
 /// JSON-RPC's "method not found", for a request of the app-server that Gasho cannot answer.
 const NOT_SUPPORTED: i64 = -32601;
 const NO_SESSION: &str = "このセッションは見つかりません。";
+const NOT_WORKING: &str = "作業中ではありません。";
 
 /// What is known of a folder: its repository, the repositories inside it, its worktree and branch.
 #[derive(Clone, Debug, Default)]
@@ -90,6 +91,17 @@ struct Thread {
     sending: bool,
     /// Started without a name: it is named after its first message, as Codex names no thread itself.
     auto_name: bool,
+    /// Codex keeps a conversation for it (it has had a message): only such a thread can be loaded again once the
+    /// app-server has unloaded it.
+    materialized: bool,
+    /// Hibernated (when, in ms): Gasho has left the thread, so that the app-server unloads it; an input loads it again.
+    hibernated: Option<i64>,
+    /// Leaving the thread to hibernate it, not answered yet: it is loaded again only after that.
+    leaving: bool,
+    /// Being loaded again after it hibernated.
+    waking: bool,
+    /// Why it could not be loaded again after it hibernated.
+    resume_error: Option<String>,
     /// The turn going on, and the last one that ended (its turn/start may be answered after it ended).
     turn_id: Option<String>,
     last_turn_ended: Option<String>,
@@ -126,6 +138,27 @@ impl Thread {
 
     fn active(&self) -> bool {
         matches!(self.info.status, SessionStatus::Busy | SessionStatus::Waiting)
+    }
+
+    /// Whether the connection has anything to do for it: a hibernated thread needs one only to come back.
+    fn needs_connection(&self) -> bool {
+        self.hibernated.is_none() || self.waking || !self.queue.is_empty()
+    }
+
+    /// Whether it has been left alone long enough, with nothing under way, to be hibernated (as may_hibernate of
+    /// hibernate.rs decides for Claude Code's sessions).
+    fn may_hibernate(&self, now: i64, after_ms: i64) -> bool {
+        if self.hibernated.is_some() || !self.materialized || self.info.status != SessionStatus::Idle {
+            return false;
+        }
+        if !self.queue.is_empty() || self.sending || self.turn_id.is_some() {
+            return false;
+        }
+        if !self.pending.is_empty() || !self.items.is_empty() {
+            return false;
+        }
+        let last = self.info.last_activity_at.map_or(0, |a| a.0).max(self.launched_at);
+        now - last >= after_ms
     }
 
     /// Names a thread started without a name after its first message; returns the name to tell Codex.
@@ -170,6 +203,13 @@ impl Thread {
         }
         if let Some(name) = thread.get("name").and_then(Value::as_str).filter(|n| !n.is_empty()) {
             self.set_name(Some(name.into()));
+        }
+        if thread
+            .get("preview")
+            .and_then(Value::as_str)
+            .is_some_and(|p| !p.is_empty())
+        {
+            self.materialized = true;
         }
         if let Some(at) = thread.get("createdAt").and_then(Value::as_f64) {
             self.info.started_at = Int::from_f64(at * 1000.0);
@@ -255,9 +295,15 @@ impl CodexSessions {
         self.inner.lock().unwrap()
     }
 
-    /// The inputs still to be typed into the threads (waitingInputs): an update waits for them.
+    /// The inputs still to be typed into the threads (waitingInputs): an update waits for them. A hibernated thread's
+    /// are saved with it, unless it is coming back and they are about to be sent.
     pub fn waiting_inputs(&self) -> usize {
-        self.lock().threads.values().map(|t| t.queue.len()).sum()
+        self.lock()
+            .threads
+            .values()
+            .filter(|t| t.hibernated.is_none() || t.waking)
+            .map(|t| t.queue.len())
+            .sum()
     }
 
     /// An input waiting to be typed into the thread `id` (made in `cwd` when there is none), as `input` leaves it
@@ -316,6 +362,13 @@ impl CodexSessions {
                     let serial = add(&mut inner, id, cwd, str_at(s, "name").map(String::from), at);
                     if let Some(t) = inner.thread(id, serial) {
                         t.auto_name = s.get("autoName").and_then(Value::as_bool) == Some(true);
+                        t.hibernated = s
+                            .get("hibernated")
+                            .and_then(|h| h.get("at"))
+                            .and_then(Int::from_json)
+                            .map(|i| i.0);
+                        // Only a thread with a conversation is hibernated.
+                        t.materialized = t.hibernated.is_some();
                         t.queue = s
                             .get("inputs")
                             .and_then(|i| serde_json::from_value::<Vec<QueuedInput>>(i.clone()).ok())
@@ -327,7 +380,7 @@ impl CodexSessions {
                     }
                 }
             }
-            !inner.threads.is_empty()
+            inner.threads.values().any(Thread::needs_connection)
         };
         if any {
             self.connect_in_background();
@@ -352,6 +405,15 @@ impl CodexSessions {
                 info.pending_inputs = (!t.queue.is_empty()).then_some(Int(t.queue.len() as i64));
                 info.permission_requests =
                     (!t.pending.is_empty()).then(|| t.pending.values().map(|r| r.info.clone()).collect());
+                if t.hibernated.is_some() {
+                    info.status = SessionStatus::Idle;
+                    info.hibernation = Some(if t.waking {
+                        SessionInfoHibernation::Resuming
+                    } else {
+                        SessionInfoHibernation::Hibernated
+                    });
+                    info.resume_error.clone_from(&t.resume_error);
+                }
                 info
             })
             .collect()
@@ -391,16 +453,23 @@ impl CodexSessions {
     }
 
     pub async fn input(self: &Arc<Self>, session_id: &str, text: &str) -> CommandResult {
-        let (serial, first) = {
+        let (serial, first, asleep) = {
             let mut inner = self.lock();
             let Some(t) = inner.threads.get_mut(session_id) else {
                 return error(NO_SESSION);
             };
             t.queue.push_back(queued(text));
-            (t.serial, t.queue.len() == 1)
+            (t.serial, t.queue.len() == 1, t.hibernated.is_some())
         };
-        // Sending it can wait long, for the turn going on.
+        // Sending it can wait long (for the turn going on, or for the thread to be loaded again).
         self.save().await;
+        if asleep {
+            self.wake(session_id);
+            return CommandResult {
+                queued: Some(true),
+                ..result(true)
+            };
+        }
         if first {
             if let Some(e) = self.flush(session_id.into(), serial).await {
                 return error(e);
@@ -425,6 +494,9 @@ impl CodexSessions {
             let Some(t) = inner.threads.get(session_id) else {
                 return error(NO_SESSION);
             };
+            if t.hibernated.is_some() {
+                return error(NOT_WORKING);
+            }
             (t.serial, inner.rpc.clone(), t.turn_id.clone())
         };
         let Some(rpc) = rpc else {
@@ -446,7 +518,7 @@ impl CodexSessions {
             },
         };
         let Some(turn) = turn else {
-            return error("作業中ではありません。");
+            return error(NOT_WORKING);
         };
         if let Err(e) = rpc
             .request("turn/interrupt", json!({ "threadId": session_id, "turnId": turn }))
@@ -594,6 +666,109 @@ impl CodexSessions {
         }
     }
 
+    // ---- hibernating ----
+
+    /// Leaves the threads that nobody has used for `after_ms`, so that the app-server unloads them (it does once no
+    /// client follows a thread, after `thread_unload_delay_secs`). Their conversations stay with Codex and can be read;
+    /// an input loads them again (wake).
+    pub async fn hibernate_idle(self: &Arc<Self>, after_ms: i64) {
+        let now = now_ms();
+        let (rpc, ready) = {
+            let mut inner = self.lock();
+            let Some(rpc) = inner.rpc.clone().filter(|r| r.open()) else {
+                return;
+            };
+            let ready: Vec<(String, u64)> = inner
+                .threads
+                .values_mut()
+                .filter(|t| t.may_hibernate(now, after_ms))
+                .map(|t| {
+                    t.hibernated = Some(now);
+                    t.leaving = true;
+                    (t.info.session_id.clone(), t.serial)
+                })
+                .collect();
+            (rpc, ready)
+        };
+        if ready.is_empty() {
+            return;
+        }
+        self.changed();
+        for (id, serial) in ready {
+            if let Err(e) = rpc.request("thread/unsubscribe", json!({ "threadId": id })).await {
+                log!("could not leave the thread {id} {e}");
+            }
+            log!("hibernated Codex's thread {id}");
+            // An input that came meanwhile waited for this.
+            let wake = self.lock().thread(&id, serial).is_some_and(|t| {
+                t.leaving = false;
+                t.waking || !t.queue.is_empty()
+            });
+            if wake {
+                self.wake_now(id, serial);
+            }
+        }
+        self.save().await;
+        self.changed();
+    }
+
+    /// `session.wake`, or an input to a hibernated thread: loads it again, once however often it is asked for.
+    pub fn wake(self: &Arc<Self>, session_id: &str) {
+        let serial = {
+            let mut inner = self.lock();
+            let Some(t) = inner.threads.get_mut(session_id) else {
+                return;
+            };
+            if t.hibernated.is_none() || t.waking {
+                return;
+            }
+            t.waking = true;
+            t.resume_error = None;
+            // Once it has been left (hibernate_idle).
+            if t.leaving {
+                return;
+            }
+            t.serial
+        };
+        self.changed();
+        self.wake_now(session_id.into(), serial);
+    }
+
+    fn wake_now(self: &Arc<Self>, id: String, serial: u64) {
+        if let Some(t) = self.lock().thread(&id, serial) {
+            t.waking = true;
+        }
+        self.changed();
+        let me = self.clone();
+        tokio::spawn(async move {
+            let rpc = match me.ensure().await {
+                Ok(rpc) => rpc,
+                Err(e) => {
+                    log!("could not load the thread {id} {e}");
+                    me.wake_failed(&id, serial, &e);
+                    return;
+                }
+            };
+            // The connection opened just now may have loaded it already.
+            let still = me
+                .lock()
+                .thread(&id, serial)
+                .is_some_and(|t| t.hibernated.is_some() && t.waking);
+            if still {
+                me.resume(rpc, id, serial).await;
+            }
+        });
+    }
+
+    /// The thread stays hibernated and keeps the inputs sent to it; the screen says why, and can try again.
+    fn wake_failed(&self, id: &str, serial: u64, e: &str) {
+        if let Some(t) = self.lock().thread(id, serial) {
+            t.waking = false;
+            t.resume_error = Some(format!("Codex のスレッドを読み込み直せませんでした：{e}"));
+        }
+        self.changed();
+    }
+
     // ---- the connection ----
 
     async fn ensure(self: &Arc<Self>) -> Result<Arc<CodexRpc>, String> {
@@ -654,14 +829,21 @@ impl CodexSessions {
             if !rpc.open() {
                 return Err("Codex との接続が切れました。".into());
             }
+            // A hibernated thread stays unloaded, unless an input waits for it.
             let threads: Vec<(String, u64)> = {
                 let mut inner = me.lock();
                 inner.rpc = Some(rpc.clone());
                 inner.retry_ms = RETRY_MIN;
                 inner
                     .threads
-                    .values()
-                    .map(|t| (t.info.session_id.clone(), t.serial))
+                    .values_mut()
+                    .filter(|t| t.needs_connection())
+                    .map(|t| {
+                        if t.hibernated.is_some() {
+                            t.waking = true;
+                        }
+                        (t.info.session_id.clone(), t.serial)
+                    })
                     .collect()
             };
             join_all(
@@ -691,7 +873,7 @@ impl CodexSessions {
 
     fn retry_later(self: &Arc<Self>) {
         let mut inner = self.lock();
-        if inner.retry_timer.is_some() || inner.threads.is_empty() {
+        if inner.retry_timer.is_some() || !inner.threads.values().any(Thread::needs_connection) {
             return;
         }
         let ms = inner.retry_ms;
@@ -713,6 +895,11 @@ impl CodexSessions {
             }
             inner.rpc = None;
             for t in inner.threads.values_mut() {
+                // Loaded again with the connection when an input waits for it.
+                if t.hibernated.is_some() {
+                    t.waking = false;
+                    continue;
+                }
                 t.was_active = t.active();
                 t.info.status = SessionStatus::Unknown;
                 t.pending.clear();
@@ -740,7 +927,12 @@ impl CodexSessions {
                 }
                 Err(e) => {
                     log!("could not load the thread {id} {e}");
-                    me.retry_resume(rpc, id, serial);
+                    let asleep = me.lock().thread(&id, serial).is_some_and(|t| t.hibernated.is_some());
+                    if asleep {
+                        me.wake_failed(&id, serial, &e.to_string());
+                    } else {
+                        me.retry_resume(rpc, id, serial);
+                    }
                 }
             }
         })
@@ -774,12 +966,19 @@ impl CodexSessions {
             self.catch_up(rpc, id, serial).await?;
         }
         self.recheck_sent(rpc, id, serial).await?;
-        let stopped = self.lock().thread(id, serial).and_then(|t| {
+        let (stopped, woke) = self.lock().thread(id, serial).map_or((None, false), |t| {
             let stopped = t.was_active && t.info.status == SessionStatus::Idle;
             t.was_active = false;
             t.resume_retry_ms = RETRY_MIN;
-            stopped.then(|| event_summary(t.said.as_deref()))
+            let woke = t.hibernated.take().is_some();
+            t.waking = false;
+            t.resume_error = None;
+            (stopped.then(|| event_summary(t.said.as_deref())), woke)
         });
+        if woke {
+            log!("Codex's thread {id} is loaded again");
+            self.save().await;
+        }
         if let Some(summary) = stopped {
             self.event(id, serial, "Stop", summary, None);
         }
@@ -907,6 +1106,8 @@ impl CodexSessions {
                     t.set_name(name);
                     save = true;
                 }
+                // Unloaded because Gasho left it to hibernate it: an input loads it again.
+                "thread/closed" if t.hibernated.is_some() => return,
                 "thread/closed" => match rpc {
                     Some(rpc) => resume = Some(rpc),
                     None => return,
@@ -1028,7 +1229,7 @@ impl CodexSessions {
                 let (Some(rpc), Some(text)) = (rpc, t.queue.front().map(|q| q.text.clone())) else {
                     return None;
                 };
-                if t.sending || t.info.status != SessionStatus::Idle {
+                if t.sending || t.info.status != SessionStatus::Idle || t.hibernated.is_some() {
                     return None;
                 }
                 // Not until it is known whether Codex took it already.
@@ -1061,6 +1262,7 @@ impl CodexSessions {
                 match turn {
                     Ok(Some(turn)) => {
                         t.queue.pop_front();
+                        t.materialized = true;
                         named = t.name_after(&text);
                         if t.last_turn_ended.as_deref() != Some(turn.as_str()) {
                             t.turn_id = Some(turn);
@@ -1302,6 +1504,9 @@ impl CodexSessions {
                 if t.auto_name {
                     o.insert("autoName".into(), json!(true));
                 }
+                if let Some(at) = t.hibernated {
+                    o.insert("hibernated".into(), json!({ "at": at }));
+                }
                 if !t.queue.is_empty() {
                     o.insert("inputs".into(), json!(t.queue));
                 }
@@ -1384,6 +1589,11 @@ fn add(inner: &mut Inner, id: &str, cwd: &str, name: Option<String>, launched_at
         queue: VecDeque::new(),
         sending: false,
         auto_name: false,
+        materialized: false,
+        hibernated: None,
+        leaving: false,
+        waking: false,
+        resume_error: None,
         turn_id: None,
         last_turn_ended: None,
         sent_text: None,

@@ -4,7 +4,9 @@ use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use gasho_protocol::{HookEvent, PermissionDecision, SessionInfo, SessionStatus, TranscriptEntry};
+use gasho_protocol::{
+    HookEvent, PermissionDecision, SessionInfo, SessionInfoHibernation, SessionStatus, TranscriptEntry,
+};
 use serde_json::{Value, json};
 use tokio::sync::Notify;
 
@@ -737,6 +739,91 @@ async fn a_first_message_sent_while_gasho_daemon_was_away_names_the_session_once
 }
 
 #[tokio::test]
+async fn an_idle_session_left_alone_is_hibernated_and_an_input_loads_it_again_and_goes() {
+    let t = Setup::new();
+    t.launch().await;
+    // A thread with no message yet would be gone once unloaded.
+    t.sessions.hibernate_idle(0).await;
+    assert!(t.server.called("thread/unsubscribe").is_empty());
+    t.sessions.input(THREAD, "最初の発言").await;
+    finish_turn(&t, "turn-1").await;
+    // Used just now.
+    t.sessions.hibernate_idle(60_000).await;
+    assert!(t.server.called("thread/unsubscribe").is_empty());
+
+    t.sessions.hibernate_idle(0).await;
+    assert_eq!(
+        t.server.called("thread/unsubscribe"),
+        vec![json!({ "threadId": THREAD })]
+    );
+    let s = t.info();
+    assert_eq!(s.hibernation, Some(SessionInfoHibernation::Hibernated));
+    assert_eq!(s.status, SessionStatus::Idle);
+    assert!(kept(&t)[0]["hibernated"]["at"].is_i64());
+    // The app-server unloads it: it stays so.
+    t.server.notify("thread/closed", json!({}));
+    pause(200).await;
+    assert!(t.server.called("thread/resume").is_empty());
+    // Its conversation is read without loading it.
+    assert_eq!(t.sessions.page(THREAD, None, 80).await.3, None);
+    assert!(t.server.called("thread/resume").is_empty());
+
+    assert_eq!(t.sessions.input(THREAD, "続き").await.queued, Some(true));
+    until("loaded again", 5000, || t.server.called("thread/resume").len() == 1).await;
+    until("the input sent", 5000, || t.server.called("turn/start").len() == 2).await;
+    assert_eq!(text_of_input(&t.server.called("turn/start")[1]), "続き");
+    assert_eq!(t.info().hibernation, None);
+    until("saved awake", 5000, || kept(&t)[0].get("hibernated").is_none()).await;
+}
+
+#[tokio::test]
+async fn a_hibernated_session_stays_unloaded_after_a_restart_until_it_is_woken_and_says_why_it_could_not_come_back() {
+    let t = Setup::new();
+    t.launch().await;
+    t.sessions.input(THREAD, "最初の発言").await;
+    finish_turn(&t, "turn-1").await;
+    t.sessions.hibernate_idle(0).await;
+    t.server.drop_clients();
+
+    let again = t.make();
+    again.load().await;
+    pause(300).await;
+    assert_eq!(t.server.clients(), 0);
+    assert!(t.server.called("thread/resume").is_empty());
+    assert_eq!(
+        Setup::info_of(&again).hibernation,
+        Some(SessionInfoHibernation::Hibernated)
+    );
+    assert_eq!(again.waiting_inputs(), 0);
+
+    t.server
+        .handle("thread/resume", |_, _| Err("the thread is busy loading".into()));
+    assert_eq!(again.input(THREAD, "戻ってから送る").await.queued, Some(true));
+    until("the failed load", 5000, || {
+        Setup::info_of(&again).resume_error.is_some()
+    })
+    .await;
+    let s = Setup::info_of(&again);
+    assert_eq!(s.hibernation, Some(SessionInfoHibernation::Hibernated));
+    assert_eq!(s.pending_inputs.map(|p| p.0), Some(1));
+    assert_eq!(again.waiting_inputs(), 0);
+    assert_eq!(kept(&t)[0]["inputs"], json!([{ "text": "戻ってから送る" }]));
+
+    t.server.handle("thread/resume", |p, _| {
+        Ok(json!({
+            "thread": { "id": p["threadId"], "cwd": "/work", "status": { "type": "idle" }, "name": null,
+                        "createdAt": 100, "updatedAt": 200 },
+            "model": "gpt-test",
+        }))
+    });
+    again.wake(THREAD);
+    until("the input sent", 5000, || t.server.called("turn/start").len() == 2).await;
+    assert_eq!(text_of_input(&t.server.called("turn/start")[1]), "戻ってから送る");
+    let s = Setup::info_of(&again);
+    assert_eq!((s.hibernation, s.resume_error), (None, None));
+}
+
+#[tokio::test]
 async fn inputs_waiting_when_gasho_daemon_stops_are_kept_and_sent_after_a_restart_once_the_thread_is_idle() {
     let t = Setup::new();
     t.launch().await;
@@ -787,6 +874,23 @@ async fn an_input_codex_took_before_gasho_daemon_stopped_is_not_sent_again_one_i
     assert_eq!(text_of_input(&t.server.called("turn/start")[0]), "まだ");
     pause(100).await;
     assert_eq!(t.server.called("turn/start").len(), 1);
+}
+
+#[tokio::test]
+async fn session_wake_and_an_input_while_the_thread_is_being_left_load_it_once_it_has_been_left() {
+    let t = Setup::new();
+    t.launch().await;
+    t.sessions.input(THREAD, "最初の発言").await;
+    finish_turn(&t, "turn-1").await;
+    let sessions = t.sessions.clone();
+    t.server.handle("thread/unsubscribe", move |_, _| {
+        // Comes in before Codex has answered.
+        sessions.wake(THREAD);
+        Ok(json!({ "status": "unsubscribed" }))
+    });
+    t.sessions.hibernate_idle(0).await;
+    until("loaded again", 5000, || t.server.called("thread/resume").len() == 1).await;
+    until("awake", 5000, || t.info().hibernation.is_none()).await;
 }
 
 #[tokio::test]
