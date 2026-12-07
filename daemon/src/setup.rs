@@ -243,29 +243,7 @@ pub async fn doctor(o: &DoctorInput<'_>) -> Vec<Check> {
     }
 
     let settings = std::fs::read_to_string(o.settings_file).unwrap_or_default();
-    let events = crate::hooks::installed_hook_events(&settings, o.hook_port);
-    checks.push(if !settings.contains(&crate::hooks::hook_url(o.hook_port)) {
-        check(
-            Level::Warn,
-            "hooks",
-            "入っていません",
-            Some("通知（応答の完了、確認待ち）と、Gasho からの権限の確認への回答に使います。docs/daemon-setup.md の「通知を使う」を見てください".into()),
-        )
-    } else if !events.iter().any(|e| e == "PermissionRequest") {
-        check(
-            Level::Warn,
-            "hooks",
-            "PermissionRequest が入っていません",
-            Some("Gasho から権限の確認に答えるのに使います。hooks install をもう一度実行してください".into()),
-        )
-    } else {
-        check(
-            Level::Ok,
-            "hooks",
-            format!("{} に入っています", o.settings_file.display()),
-            None,
-        )
-    });
+    checks.push(hooks_check(&settings, o.settings_file, o.hook_port));
 
     checks.push(if listening(o.hook_port).await {
         check(
@@ -290,6 +268,37 @@ pub async fn doctor(o: &DoctorInput<'_>) -> Vec<Check> {
         checks.push(c);
     }
     checks
+}
+
+/// Whether Claude Code's settings (the text of `file`) send its hooks to the hook server on `port`, and in the form that
+/// reaches it from a session with Claude Code's sandbox on.
+pub fn hooks_check(settings: &str, file: &Path, port: u16) -> Check {
+    use crate::hooks::{HookForm, installed_hook_events};
+    let relayed = installed_hook_events(settings, port, HookForm::Command);
+    if relayed.is_empty() && !installed_hook_events(settings, port, HookForm::Http).is_empty() {
+        check(
+            Level::Warn,
+            "hooks",
+            "古い形（HTTP）です",
+            Some("Claude Code のサンドボックスが有効なセッションからは届きません。hooks install をもう一度実行してください".into()),
+        )
+    } else if relayed.is_empty() {
+        check(
+            Level::Warn,
+            "hooks",
+            "入っていません",
+            Some("通知（応答の完了、確認待ち）と、Gasho からの権限の確認への回答に使います。docs/daemon-setup.md の「通知を使う」を見てください".into()),
+        )
+    } else if !relayed.iter().any(|e| e == "PermissionRequest") {
+        check(
+            Level::Warn,
+            "hooks",
+            "PermissionRequest が入っていません",
+            Some("Gasho から権限の確認に答えるのに使います。hooks install をもう一度実行してください".into()),
+        )
+    } else {
+        check(Level::Ok, "hooks", format!("{} に入っています", file.display()), None)
+    }
 }
 
 fn dotted(v: Option<[u64; 3]>) -> String {

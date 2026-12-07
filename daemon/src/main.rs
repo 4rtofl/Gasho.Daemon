@@ -64,6 +64,7 @@ mod update_cli;
 mod util;
 mod worktrees;
 
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -75,7 +76,7 @@ use crate::control::{
 };
 use crate::daemon::{DAEMON_VERSION, Daemon};
 use crate::hooks::SECRET_ENV;
-use crate::install::{Install, Layout, command_of, layout_of, this_install, this_program};
+use crate::install::{Install, Layout, command_of, lasting_program, layout_of, this_install, this_program};
 use crate::launch::Launched;
 use crate::self_update::{UPDATE_EXIT_CODE, UpdateSetup};
 use crate::terminal::{SessionTerminals, Terminals, Zellij, native_host};
@@ -97,6 +98,8 @@ fn usage(command: &str) -> String {
   service print                                    print the file that keeps the daemon running
   hooks print                                      print the hooks to add to Claude Code settings
   hooks install [--settings FILE]                  merge the hooks into FILE (default ~/.claude/settings.json)
+  hooks relay URL                                  pass a hook (JSON on stdin) to the daemon at URL and print its
+                                                   answer; the hooks' command
   attach [NAME]                                    show the terminal of a session Gasho started, and type into it
                                                    (Ctrl+] leaves it running); without NAME, list the terminals
 {SESSION_USAGE}
@@ -106,7 +109,7 @@ fn usage(command: &str) -> String {
 
 The registration is stored in {} (GASHO_DAEMON_CONFIG to change).
 Settings such as {SECRET_ENV} can go in daemon.env beside it (NAME=value per line); every command reads it.
-The hooks carry {SECRET_ENV} (if set) as a header; the daemon checks it.",
+The hooks send {SECRET_ENV} (if set) as daemon.env has it when they run; the daemon checks it.",
         credentials_path().display()
     )
 }
@@ -474,14 +477,17 @@ async fn doctor_checks(command: &str) -> Result<Vec<setup::Check>, String> {
     Ok(setup::doctor(&input).await)
 }
 
+/// daemon.env, next to the registration.
+fn env_file_path() -> Option<PathBuf> {
+    credentials_path().parent().map(|d| d.join("daemon.env"))
+}
+
 fn main() -> ExitCode {
-    // The daemon's own settings in daemon.env next to the registration, read by every command; a value set in the
-    // shell wins.
-    if let Some(dir) = credentials_path().parent() {
-        let file = dir.join("daemon.env");
-        if let Err(e) = env_file::load(&file) {
-            eprintln!("could not read {}: {e}", file.display());
-        }
+    // The daemon's own settings, read by every command; a value set in the shell wins.
+    if let Some(file) = env_file_path()
+        && let Err(e) = env_file::load(&file)
+    {
+        eprintln!("could not read {}: {e}", file.display());
     }
     let args: Vec<String> = std::env::args().skip(1).collect();
     // How this copy was installed (built from a clone, or by `gasho-daemon install`): the command to suggest and what a
@@ -531,11 +537,26 @@ fn main() -> ExitCode {
             Ok(ExitCode::SUCCESS)
         })(),
         "hooks" => (|| {
-            let port = config::hook_port()?;
             let secret = std::env::var(SECRET_ENV).ok().filter(|s| !s.is_empty());
+            // Claude Code runs this at each hook and reads what it prints as the hook's answer.
+            if args.get(1).map(String::as_str) == Some("relay") {
+                let Some(url) = args.get(2) else {
+                    return Err(usage());
+                };
+                let mut input = Vec::new();
+                let _ = std::io::stdin().read_to_end(&mut input);
+                if let Some(reply) = hooks::relay(url, &input, secret.as_deref()) {
+                    let mut out = std::io::stdout();
+                    let _ = out.write_all(&reply);
+                    let _ = out.flush();
+                }
+                return Ok(ExitCode::SUCCESS);
+            }
+            let port = config::hook_port()?;
+            let program = lasting_program(&install, &layout);
             match args.get(1).map(String::as_str) {
                 Some("print") => {
-                    let hooks = serde_json::json!({ "hooks": hooks::hooks_config(port, secret.as_deref()) });
+                    let hooks = serde_json::json!({ "hooks": hooks::hooks_config(&program, port) });
                     println!("{}", js::stringify_pretty(&hooks));
                 }
                 Some("install") => {
@@ -543,15 +564,24 @@ fn main() -> ExitCode {
                         Some(f) => util::resolve(Path::new(&f)),
                         None => home_dir().join(".claude").join("settings.json"),
                     };
-                    let backup = hooks::install_hooks(&file, port, secret.as_deref())?;
+                    let backup = hooks::install_hooks(&file, &program, port)?;
                     let backup = if backup.is_empty() {
                         String::new()
                     } else {
                         format!(" (backup: {backup})")
                     };
                     println!("installed Gasho hooks into {}{backup}", file.display());
-                    if secret.is_none() {
-                        println!("note: {SECRET_ENV} is not set, so the hooks carry no secret header");
+                    // The hooks send the secret they find when they run, as a rule in daemon.env: Claude Code's environment
+                    // seldom has it.
+                    match (&secret, env_file_path()) {
+                        (None, _) => println!("note: {SECRET_ENV} is not set, so the hooks send no secret"),
+                        (Some(s), Some(env)) if env_file::value_in(&env, SECRET_ENV).as_deref() != Some(s.as_str()) => {
+                            println!(
+                                "note: the hooks send the {SECRET_ENV} of {} when they run, and it is not there; write it there",
+                                env.display()
+                            )
+                        }
+                        _ => {}
                     }
                 }
                 _ => return Err(usage()),

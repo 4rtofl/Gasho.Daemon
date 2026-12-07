@@ -1,7 +1,10 @@
-// Receives Claude Code's hooks (type: "http") and the status line relay's reports on 127.0.0.1 (hooks.ts). Every hook
-// is answered with an empty 200 at once, except the ones the daemon holds (a PermissionRequest until it is answered, a
-// PreToolUse while a message is typed; see permissions.rs and tool_hold.rs).
+// Receives Claude Code's hooks and the status line relay's reports on 127.0.0.1 (hooks.ts). Every hook is answered with
+// an empty 200 at once, except the ones the daemon holds (a PermissionRequest until it is answered, a PreToolUse while
+// a message is typed; see permissions.rs and tool_hold.rs). The hooks "hooks install" writes are commands, `hooks
+// relay`, that post to it: with Claude Code's sandbox on, its HTTP hooks to 127.0.0.1 are answered 403 and never reach
+// the daemon (2.1.337), and the commands of hooks run outside the sandbox.
 use std::net::SocketAddr;
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -27,9 +30,8 @@ pub fn hook_url(port: u16) -> String {
     format!("http://127.0.0.1:{port}/hooks")
 }
 
-/// Events Gasho registers (HOOK_EVENTS in hooks.ts). SessionStart is left out because the docs say it does not
-/// support http hooks; new sessions are found through `claude agents --json`. PermissionRequest is held until it is
-/// answered (see permissions.rs), with a timeout of its own.
+/// Events Gasho registers (HOOK_EVENTS in hooks.ts). SessionStart is left out: new sessions are found through `claude
+/// agents --json`. PermissionRequest is held until it is answered (see permissions.rs), with a timeout of its own.
 pub const HOOK_EVENTS: [&str; 9] = [
     "SessionEnd",
     "UserPromptSubmit",
@@ -42,16 +44,22 @@ pub const HOOK_EVENTS: [&str; 9] = [
     "PermissionRequest",
 ];
 
-/// The `hooks` object to merge into ~/.claude/settings.json. The secret is written as a literal header value.
-/// Interpolating it from an environment variable would only work once every Claude Code process (including running
-/// `claude rc` servers) was restarted with that variable.
-pub fn hooks_config(port: u16, secret: Option<&str>) -> Value {
-    let mut handler = serde_json::json!({ "type": "http", "url": hook_url(port), "timeout": 5 });
-    if let Some(s) = secret {
-        let mut headers = serde_json::Map::new();
-        headers.insert(SECRET_HEADER.into(), s.into());
-        handler["headers"] = Value::Object(headers);
-    }
+/// The words that end the hooks' command, after the program: `hooks relay <url>`.
+fn relay_words(url: &str) -> [String; 3] {
+    ["hooks".into(), "relay".into(), url.into()]
+}
+
+/// The command of the hooks: `program` (a path an update keeps, see install.rs) relaying to the hook server.
+pub fn relay_command(program: &Path, port: u16) -> String {
+    let mut words = vec![program.to_string_lossy().into_owned()];
+    words.extend(relay_words(&hook_url(port)));
+    crate::session_args::command_of(&words)
+}
+
+/// The `hooks` object to merge into ~/.claude/settings.json. It holds no secret: the command sends the one it finds
+/// when it runs (GASHO_HOOK_SECRET, in Claude Code's environment or daemon.env).
+pub fn hooks_config(program: &Path, port: u16) -> Value {
+    let handler = serde_json::json!({ "type": "command", "command": relay_command(program, port), "timeout": 5 });
     let mut hooks = serde_json::Map::new();
     for e in HOOK_EVENTS {
         let mut h = handler.clone();
@@ -63,8 +71,33 @@ pub fn hooks_config(port: u16, secret: Option<&str>) -> Value {
     Value::Object(hooks)
 }
 
-/// The events a Claude Code settings file (its text) sends to Gasho's hook URL.
-pub fn installed_hook_events(settings_text: &str, port: u16) -> Vec<String> {
+/// How a hook "hooks install" wrote reaches the hook server.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum HookForm {
+    /// The command `hooks relay`, as it writes now.
+    Command,
+    /// An HTTP hook, as it wrote before: Claude Code's sandbox answers it 403.
+    Http,
+}
+
+/// Whether a hook of a settings file (one of a group's `hooks`) is one "hooks install" wrote for the hook server at
+/// `url`, and of which form. A command of any program is one: the path changes when it is installed otherwise.
+fn gasho_hook(h: &Value, url: &str) -> Option<HookForm> {
+    match h.get("type").and_then(Value::as_str) {
+        Some("http") => (h.get("url").and_then(Value::as_str) == Some(url)).then_some(HookForm::Http),
+        Some("command") => {
+            let tail = format!(" {}", crate::session_args::command_of(&relay_words(url)));
+            h.get("command")
+                .and_then(Value::as_str)
+                .is_some_and(|c| c.ends_with(&tail))
+                .then_some(HookForm::Command)
+        }
+        _ => None,
+    }
+}
+
+/// The events a Claude Code settings file (its text) sends to Gasho's hook server, through hooks of `form`.
+pub fn installed_hook_events(settings_text: &str, port: u16, form: HookForm) -> Vec<String> {
     let Ok(settings) = serde_json::from_str::<Value>(settings_text) else {
         return Vec::new();
     };
@@ -79,7 +112,7 @@ pub fn installed_hook_events(settings_text: &str, port: u16) -> Vec<String> {
                 gs.iter().any(|g| {
                     g.get("hooks")
                         .and_then(Value::as_array)
-                        .is_some_and(|hs| hs.iter().any(|h| h.get("url").and_then(Value::as_str) == Some(&url)))
+                        .is_some_and(|hs| hs.iter().any(|h| gasho_hook(h, &url) == Some(form)))
                 })
             })
         })
@@ -87,9 +120,9 @@ pub fn installed_hook_events(settings_text: &str, port: u16) -> Vec<String> {
         .collect()
 }
 
-/// Merges Gasho's hooks into a Claude Code settings file, replacing earlier Gasho entries (same URL). Writes a backup
-/// next to the file first; returns its path ("" when there was no file).
-pub fn install_hooks(settings_file: &std::path::Path, port: u16, secret: Option<&str>) -> Result<String, String> {
+/// Merges Gasho's hooks into a Claude Code settings file, replacing the groups with earlier Gasho hooks for the same
+/// hook server (HTTP ones too). Writes a backup next to the file first; returns its path ("" when there was no file).
+pub fn install_hooks(settings_file: &Path, program: &Path, port: u16) -> Result<String, String> {
     let shown = settings_file.display();
     let original = match std::fs::read_to_string(settings_file) {
         Ok(t) => Some(t),
@@ -109,7 +142,7 @@ pub fn install_hooks(settings_file: &std::path::Path, port: u16, secret: Option<
         Some(Value::Object(h)) => h.clone(),
         _ => serde_json::Map::new(),
     };
-    let ours = hooks_config(port, secret);
+    let ours = hooks_config(program, port);
     for event in HOOK_EVENTS {
         let groups = hooks.get(event).and_then(Value::as_array).cloned().unwrap_or_default();
         let mut kept: Vec<Value> = groups
@@ -117,7 +150,7 @@ pub fn install_hooks(settings_file: &std::path::Path, port: u16, secret: Option<
             .filter(|g| {
                 !g.get("hooks")
                     .and_then(Value::as_array)
-                    .is_some_and(|hs| hs.iter().any(|h| h.get("url").and_then(Value::as_str) == Some(&url)))
+                    .is_some_and(|hs| hs.iter().any(|h| gasho_hook(h, &url).is_some()))
             })
             .collect();
         kept.extend(ours[event].as_array().cloned().unwrap_or_default());
@@ -132,6 +165,24 @@ pub fn install_hooks(settings_file: &std::path::Path, port: u16, secret: Option<
     std::fs::write(settings_file, format!("{}\n", crate::js::stringify_pretty(&settings)))
         .map_err(|e| format!("{shown}: {e}"))?;
     Ok(backup)
+}
+
+/// `hooks relay <url>`, the hooks' command: passes a hook (its JSON, read from stdin) to the hook server at `url` with
+/// `secret`, and returns the body of the answer, for Claude Code to read on stdout. None when the server is away or
+/// refuses it: Claude Code then goes on as without the hook. No time limit: Claude Code ends the command at the hook's
+/// timeout, and the server sees the connection close.
+pub fn relay(url: &str, input: &[u8], secret: Option<&str>) -> Option<Vec<u8>> {
+    // A proxy of the environment would get what is meant for 127.0.0.1.
+    let agent = ureq::Agent::config_builder().proxy(None).build().new_agent();
+    let mut req = agent.post(url).header("content-type", "application/json");
+    if let Some(s) = secret {
+        req = req.header(SECRET_HEADER, s);
+    }
+    let mut res = req.send(input).ok()?;
+    if res.status() != 200 {
+        return None;
+    }
+    res.body_mut().with_config().limit(MAX_BODY as u64).read_to_vec().ok()
 }
 
 /// Whether a prompt is one Claude Code submitted by itself: a background task or subagent ended, or another agent or
@@ -298,7 +349,9 @@ async fn handle(
     {
         return Ok(rejections.reject(
             StatusCode::UNAUTHORIZED,
-            format!("without a valid {SECRET_HEADER} header (run \"hooks install\" again with the same {SECRET_ENV})"),
+            format!(
+                "without a valid {SECRET_HEADER} header (the hooks send the {SECRET_ENV} of daemon.env; run \"hooks install\" again if they are HTTP hooks)"
+            ),
         ));
     }
     // Too large: the error closes the connection without an answer, as hooks.ts's req.destroy() does.
@@ -491,19 +544,28 @@ mod tests {
     #[test]
     fn installed_hook_events_lists_the_events_sent_to_gasho_so_an_install_without_permission_request_can_be_told_apart()
     {
-        let ours = json!({ "type": "http", "url": "http://127.0.0.1:7741/hooks" });
+        let program = Path::new("/h/d/current/gasho-daemon");
+        let http = json!({ "type": "http", "url": "http://127.0.0.1:7741/hooks" });
+        let relay = json!({ "type": "command", "command": relay_command(program, 7741) });
         let text = json!({
             "hooks": {
-                "Stop": [{ "hooks": [ours] }],
+                "Stop": [{ "hooks": [relay] }],
                 "PreToolUse": [{ "hooks": [{ "type": "command", "command": "x" }] }],
-                "Notification": [{ "hooks": [ours] }],
+                "Notification": [{ "hooks": [relay] }],
+                "PostToolUse": [{ "hooks": [http] }],
+                // Another port's: another daemon.
+                "SessionEnd": [{ "hooks": [{ "type": "command", "command": relay_command(program, 7811) }] }],
             }
         })
         .to_string();
-        assert_eq!(installed_hook_events(&text, 7741), ["Stop", "Notification"]);
-        let all = json!({ "hooks": hooks_config(7741, None) }).to_string();
-        assert!(installed_hook_events(&all, 7741).contains(&"PermissionRequest".to_string()));
-        assert!(installed_hook_events("not json", 7741).is_empty());
+        assert_eq!(
+            installed_hook_events(&text, 7741, HookForm::Command),
+            ["Stop", "Notification"]
+        );
+        assert_eq!(installed_hook_events(&text, 7741, HookForm::Http), ["PostToolUse"]);
+        let all = json!({ "hooks": hooks_config(program, 7741) }).to_string();
+        assert!(installed_hook_events(&all, 7741, HookForm::Command).contains(&"PermissionRequest".to_string()));
+        assert!(installed_hook_events("not json", 7741, HookForm::Command).is_empty());
     }
 
     fn ev(p: Value) -> Value {
@@ -552,52 +614,124 @@ mod tests {
     }
 
     #[test]
-    fn hooks_config_is_hooks_ts_s() {
-        let c = hooks_config(7741, Some("s3"));
+    fn hooks_config_runs_the_relay_with_no_secret_in_it() {
+        let c = hooks_config(Path::new("/h/it's/gasho-daemon"), 7741);
         assert_eq!(
             crate::js::stringify(&c["Stop"]),
-            r#"[{"hooks":[{"type":"http","url":"http://127.0.0.1:7741/hooks","timeout":5,"headers":{"x-gasho-secret":"s3"}}]}]"#
+            r#"[{"hooks":[{"type":"command","command":"'/h/it'\\''s/gasho-daemon' 'hooks' 'relay' 'http://127.0.0.1:7741/hooks'","timeout":5}]}]"#
         );
-        assert_eq!(
-            crate::js::stringify(&c["PermissionRequest"]),
-            r#"[{"hooks":[{"type":"http","url":"http://127.0.0.1:7741/hooks","timeout":3600,"headers":{"x-gasho-secret":"s3"}}]}]"#
-        );
+        assert_eq!(c["PermissionRequest"][0]["hooks"][0]["timeout"], 3600);
         let keys: Vec<&str> = c.as_object().unwrap().keys().map(String::as_str).collect();
         assert_eq!(keys, HOOK_EVENTS.to_vec());
-        assert!(hooks_config(7741, None)["Stop"][0]["hooks"][0].get("headers").is_none());
     }
 
     #[test]
-    fn install_hooks_replaces_gashos_own_and_keeps_the_rest() {
+    fn install_hooks_replaces_gashos_own_http_ones_too_and_keeps_the_rest() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("settings.json");
+        let built = Path::new("/src/Gasho.Daemon/target/release/gasho-daemon");
+        let installed = Path::new("/h/d/current/gasho-daemon");
         // No file yet: written without a backup.
-        assert_eq!(install_hooks(&file, 7741, None).unwrap(), "");
+        assert_eq!(install_hooks(&file, built, 7741).unwrap(), "");
         let first = std::fs::read_to_string(&file).unwrap();
         assert!(first.starts_with("{\n  \"hooks\": {\n    \"SessionEnd\": ["));
         assert!(first.ends_with("}\n"));
-        assert_eq!(installed_hook_events(&first, 7741).len(), 9);
-        assert!(installed_hook_events(&first, 7742).is_empty());
-        // Someone else's hook and setting stay; Gasho's are replaced, not added again.
+        assert_eq!(installed_hook_events(&first, 7741, HookForm::Command).len(), 9);
+        assert!(installed_hook_events(&first, 7742, HookForm::Command).is_empty());
+        // Someone else's hooks and setting stay; Gasho's earlier ones (an HTTP one with its secret, a command of another
+        // path) are replaced, not added to.
         let mut v: Value = serde_json::from_str(&first).unwrap();
         v["model"] = json!("opus");
         v["hooks"]["Stop"]
             .as_array_mut()
             .unwrap()
             .insert(0, json!({"hooks": [{"type": "command", "command": "say done"}]}));
+        v["hooks"]["PermissionRequest"] = json!([{ "hooks": [{
+            "type": "http", "url": "http://127.0.0.1:7741/hooks", "timeout": 3600, "headers": { "x-gasho-secret": "s3" }
+        }] }]);
+        v["hooks"]["PreToolUse"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({ "hooks": [{ "type": "http", "url": "http://127.0.0.1:7741/hooks" }] }));
         std::fs::write(&file, crate::js::stringify_pretty(&v)).unwrap();
-        let backup = install_hooks(&file, 7741, Some("x")).unwrap();
+        let backup = install_hooks(&file, installed, 7741).unwrap();
         assert!(backup.contains("settings.json.gasho-backup-"));
         assert_eq!(
             std::fs::read_to_string(&backup).unwrap(),
             crate::js::stringify_pretty(&v)
         );
-        let after: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        let text = std::fs::read_to_string(&file).unwrap();
+        let after: Value = serde_json::from_str(&text).unwrap();
         assert_eq!(after["model"], "opus");
         let stop = after["hooks"]["Stop"].as_array().unwrap();
         assert_eq!(stop.len(), 2);
         assert_eq!(stop[0]["hooks"][0]["command"], "say done");
-        assert_eq!(stop[1]["hooks"][0]["headers"]["x-gasho-secret"], "x");
-        assert_eq!(installed_hook_events("not json", 7741), Vec::<String>::new());
+        assert_eq!(stop[1]["hooks"][0]["command"], relay_command(installed, 7741));
+        for event in HOOK_EVENTS {
+            let groups = after["hooks"][event].as_array().unwrap();
+            let ours = if event == "Stop" { &groups[1..] } else { &groups[..] };
+            assert_eq!(
+                ours,
+                hooks_config(installed, 7741)[event].as_array().unwrap(),
+                "{event}"
+            );
+        }
+        assert!(installed_hook_events(&text, 7741, HookForm::Http).is_empty());
+        assert!(!text.contains("s3"));
+    }
+
+    /// The hooks' command: what the hook server answers it is what Claude Code reads; it sends the secret, and gives
+    /// nothing back when the server refuses it or is away.
+    #[tokio::test]
+    async fn the_relay_passes_a_hook_and_its_answer_with_the_secret() {
+        let answer = json!({ "hookSpecificOutput": { "hookEventName": "PermissionRequest", "decision": { "behavior": "allow" } } });
+        let got = Arc::new(Mutex::new(Vec::<Value>::new()));
+        let on: OnReceived = {
+            let (got, answer) = (got.clone(), answer.clone());
+            Arc::new(move |r| {
+                let Received::Hook(p) = r else { return None };
+                got.lock().unwrap().push(p.clone());
+                if p["hook_event_name"] != "PermissionRequest" {
+                    return None;
+                }
+                let (tx, rx) = oneshot::channel();
+                tx.send(Some(answer.clone())).unwrap();
+                Some(Hold {
+                    reply: rx,
+                    dropped: None,
+                })
+            })
+        };
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = hook_url(listener.local_addr().unwrap().port());
+        serve(listener, Some("s3".into()), on);
+        let send = |input: &'static str, secret: Option<&'static str>| {
+            let url = url.clone();
+            tokio::task::spawn_blocking(move || relay(&url, input.as_bytes(), secret))
+        };
+        let reply = send(
+            r#"{"hook_event_name":"PermissionRequest","session_id":"s1"}"#,
+            Some("s3"),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(serde_json::from_slice::<Value>(&reply).unwrap(), answer);
+        let reply = send(r#"{"hook_event_name":"Stop","session_id":"s1"}"#, Some("s3"))
+            .await
+            .unwrap();
+        assert_eq!(reply, Some(Vec::new()));
+        assert_eq!(got.lock().unwrap().len(), 2);
+        assert_eq!(got.lock().unwrap()[1]["hook_event_name"], "Stop");
+        // Without the secret: refused (401), and not passed on.
+        assert_eq!(send("{}", None).await.unwrap(), None);
+        assert_eq!(got.lock().unwrap().len(), 2);
+        let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let away = hook_url(free.local_addr().unwrap().port());
+        drop(free);
+        let none = tokio::task::spawn_blocking(move || relay(&away, b"{}", None))
+            .await
+            .unwrap();
+        assert_eq!(none, None);
     }
 }
