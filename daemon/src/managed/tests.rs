@@ -281,13 +281,16 @@ fn a_rename_still_waiting_is_replaced_but_not_one_whose_enter_was_pressed_names_
     let saved: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
     assert_eq!(
         saved,
-        serde_json::json!([{ "sessionId": "s1", "terminal": "z1", "pid": 1, "cwd": "/x", "name": "新しい名前", "launchedAt": 1, "forkOf": "s0", "forkedAt": 1 }])
+        serde_json::json!([{
+            "sessionId": "s1", "terminal": "z1", "pid": 1, "cwd": "/x", "name": "新しい名前", "launchedAt": 1, "forkOf": "s0", "forkedAt": 1,
+            "inputs": [{ "text": "最初の指示" }, { "text": "/rename b", "entered": true, "enteredAt": 5 }]
+        }])
     );
 }
 
 // hibernate.test.ts:140
 #[test]
-fn what_waits_for_a_hibernated_session_is_saved_with_it_and_nothing_else_that_waits_is() {
+fn what_waits_for_a_session_is_saved_with_it_but_not_what_gasho_daemon_sends_on_its_own() {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("managed.json");
     let mut a = ManagedSessions::new(file.clone());
@@ -313,8 +316,18 @@ fn what_waits_for_a_hibernated_session_is_saved_with_it_and_nothing_else_that_wa
             ..input("/rename a")
         },
     );
-    a.enqueue("awake", input("消える"));
+    a.enqueue("awake", input("残る"));
+    a.enqueue(
+        "awake",
+        QueuedInput {
+            auto: true,
+            ..input("/rename b")
+        },
+    );
     save(&a);
+    let saved: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    assert_eq!(saved[1]["inputs"], serde_json::json!([{ "text": "残る" }]));
+    assert_eq!(saved[0].get("inputs"), None);
 
     let b = load(&file, |_| true);
     assert_eq!(
@@ -331,7 +344,8 @@ fn what_waits_for_a_hibernated_session_is_saved_with_it_and_nothing_else_that_wa
         .map(|i| (i.id.clone(), i.text.clone()))
         .collect();
     assert_eq!(waiting, [(Some("r1".to_string()), "続きを".to_string())]);
-    assert_eq!(b.pending("awake"), 0);
+    assert_eq!(b.waiting("awake"), [input("残る")]);
+    assert_eq!(b.get("awake").unwrap().rest.get("inputs"), None);
 }
 
 #[test]
@@ -412,6 +426,81 @@ fn an_input_kept_for_a_session_stays_saved_while_it_is_typed_and_no_longer() {
     let c = load(&file, |_| true);
     assert_eq!(c.pending("s"), 0);
     assert_eq!(c.get("s").unwrap().woken_from, None);
+}
+
+#[test]
+fn an_input_stays_saved_while_it_is_typed_and_one_begun_is_looked_for_after_a_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("managed.json");
+    let mut a = ManagedSessions::new(file.clone());
+    a.add(session("s", "t", 1, "/a", "a", 1));
+    a.enqueue(
+        "s",
+        QueuedInput {
+            id: Some("r1".into()),
+            ..input("/compact")
+        },
+    );
+    a.enqueue("s", input("次の発言"));
+    let mut first = a.next("s", false).unwrap();
+    first.typing_at = Some(Int(now_ms()));
+    a.typing_as("s", &first);
+    save(&a);
+
+    assert_eq!(read_saved(&file).unwrap()[0].inputs_read(), 2);
+    let b = load(&file, |_| true);
+    assert_eq!(
+        b.waiting("s")
+            .iter()
+            .map(|i| (i.text.as_str(), i.recheck))
+            .collect::<Vec<_>>(),
+        [("/compact", true), ("次の発言", false)]
+    );
+
+    assert!(a.typed("s"));
+    save(&a);
+    assert_eq!(load(&file, |_| true).waiting("s"), [input("次の発言")]);
+    // gasho-daemon's own input is not saved while it is typed either.
+    a.unshift(
+        "s",
+        QueuedInput {
+            auto: true,
+            ..input("/rename a")
+        },
+    );
+    assert!(a.next("s", false).unwrap().auto);
+    save(&a);
+    assert_eq!(load(&file, |_| true).waiting("s"), [input("次の発言")]);
+    assert!(!a.typed("s"));
+}
+
+#[test]
+fn inputs_sent_after_a_session_came_back_are_saved_with_the_one_kept_for_it_and_alone_once_that_is_typed() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("managed.json");
+    let mut a = ManagedSessions::new(file.clone());
+    let mut m = session("s", "t", 1, "/a", "a", 1);
+    m.woken_from = Some(Hibernated {
+        at: Int(2),
+        ..Hibernated::default()
+    });
+    a.add(m);
+    a.enqueue("s", input("預けた発言"));
+    assert!(a.keep_waiting("s"));
+    a.enqueue("s", input("戻ってからの発言"));
+    save(&a);
+    let saved: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    assert_eq!(saved[0]["wokenFrom"]["inputs"].as_array().map(Vec::len), Some(2));
+    assert_eq!(saved[0].get("inputs"), None);
+    assert_eq!(load(&file, |_| true).pending("s"), 2);
+
+    assert_eq!(a.next("s", false).unwrap().text, "預けた発言");
+    assert!(a.typed("s"));
+    assert!(!a.has_kept("s"));
+    save(&a);
+    let saved: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    assert_eq!(saved[0].get("wokenFrom"), None);
+    assert_eq!(saved[0]["inputs"], serde_json::json!([{ "text": "戻ってからの発言" }]));
 }
 
 #[test]

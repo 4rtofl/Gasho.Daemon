@@ -59,10 +59,11 @@ pub struct QueuedInput {
     /// does not count as an input waiting.
     #[serde(default, skip_serializing_if = "is_false")]
     pub auto: bool,
-    /// Sent to a hibernated session, which has come back since (when, in ms): it stays saved until it has been typed.
+    /// Sent to a hibernated session, which has come back since (when, in ms): if its Claude Code ends before this is
+    /// typed, the session is hibernated again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kept_at: Option<Int>,
-    /// When typing this kept input began (ms), saved before the first key: only such an input may have been typed.
+    /// When typing this input began (ms), saved before the first key: only such an input may have been typed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub typing_at: Option<Int>,
     /// It may have been typed without Gasho knowing (see `typing_at`): the transcript tells (#15).
@@ -111,8 +112,9 @@ pub struct ManagedSession {
     /// `claude --resume` brings it back when it is used (hibernate.rs).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hibernated: Option<Hibernated>,
-    /// What it has just come back from, saved with the inputs kept for it until they are typed. After a restart of
-    /// gasho-daemon they are typed then; if its Claude Code has ended meanwhile, it is hibernated again.
+    /// What it has just come back from, saved with the inputs waiting for it while one kept for it is still to be
+    /// typed. After a restart of gasho-daemon they are typed then; if its Claude Code has ended meanwhile, it is
+    /// hibernated again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub woken_from: Option<Hibernated>,
     /// What this version does not read (forkedAt, effort, scheduledAt, …), kept as it was.
@@ -206,26 +208,48 @@ impl ManagedSession {
     }
 
     /// The record as it is saved: `terminal` (or `zellijSession`) after the rest, as managed.ts writes it.
-    fn saved(&self, inputs: Option<(&str, Vec<QueuedInput>)>) -> Value {
+    fn saved(&self, inputs: Option<(InputsIn, Vec<QueuedInput>)>) -> Value {
         let mut v = serde_json::to_value(self).unwrap_or(Value::Null);
-        // What it came back from is saved only with the inputs kept for it: once they are typed, a restart must not take
-        // it for a session that has just come back (one whose Claude Code has ended is then gone, not hibernated again).
-        if !matches!(inputs, Some(("wokenFrom", _)))
-            && let Some(o) = v.as_object_mut()
-        {
-            o.remove("wokenFrom");
-        }
-        if let (Some((field, inputs)), Some(o)) = (inputs, v.as_object_mut())
-            && let Some(Value::Object(h)) = o.get_mut(field)
-        {
-            h.insert("inputs".into(), serde_json::to_value(inputs).unwrap_or_default());
-        }
         if let Some(o) = v.as_object_mut() {
+            // What it came back from is saved only with the inputs kept for it: once they are typed, a restart must not
+            // take it for a session that has just come back (one whose Claude Code has ended is then gone, not
+            // hibernated again).
+            if !matches!(inputs, Some((InputsIn::WokenFrom, _))) {
+                o.remove("wokenFrom");
+            }
+            if let Some((within, inputs)) = inputs {
+                let part = match within {
+                    InputsIn::Hibernated => o.get_mut("hibernated").and_then(Value::as_object_mut),
+                    InputsIn::WokenFrom => o.get_mut("wokenFrom").and_then(Value::as_object_mut),
+                    InputsIn::Record => Some(&mut *o),
+                };
+                if let Some(part) = part {
+                    part.insert(INPUTS.into(), serde_json::to_value(inputs).unwrap_or_default());
+                }
+            }
             let key = if self.zellij { "zellijSession" } else { "terminal" };
             o.insert(key.into(), Value::String(self.terminal.clone()));
         }
         v
     }
+
+    /// How many inputs were saved with the record as it was read (`inputs`; see ManagedSessions::saved_text).
+    pub fn inputs_read(&self) -> usize {
+        self.rest.get(INPUTS).and_then(Value::as_array).map_or(0, Vec::len)
+    }
+}
+
+/// The field the inputs waiting for a session are saved in.
+const INPUTS: &str = "inputs";
+
+/// Where the inputs waiting for a session are saved in its record.
+enum InputsIn {
+    /// `hibernated.inputs`: typed once it is back.
+    Hibernated,
+    /// `wokenFrom.inputs`: it has come back, and an input kept for it is still to be typed.
+    WokenFrom,
+    /// `inputs`: it runs.
+    Record,
 }
 
 /// A saved record: `terminal`, or `zellijSession` for a session in zellij (saved by gasho-daemon 0.10 or before).
@@ -244,10 +268,9 @@ fn session_of(v: Value) -> Result<ManagedSession, String> {
     Ok(m)
 }
 
-/// The inputs saved with a record (`hibernated.inputs`, `wokenFrom.inputs`), taken out of it.
-fn take_inputs(h: &mut Option<Hibernated>) -> Vec<QueuedInput> {
-    let Some(h) = h.as_mut() else { return Vec::new() };
-    match h.rest.shift_remove("inputs") {
+/// The inputs saved in a part of a record (`inputs` of the record, of `hibernated` or of `wokenFrom`), taken out of it.
+fn take_inputs(rest: Option<&mut Map<String, Value>>) -> Vec<QueuedInput> {
+    match rest.and_then(|r| r.shift_remove(INPUTS)) {
         Some(v) => serde_json::from_value(v).unwrap_or_default(),
         None => Vec::new(),
     }
@@ -285,7 +308,7 @@ pub struct ManagedSessions {
     pub file: PathBuf,
     sessions: IndexMap<String, ManagedSession>,
     queues: HashMap<String, Vec<QueuedInput>>,
-    /// The kept input being typed into each session: off the queue, and still saved.
+    /// The input being typed into each session, if someone asked for it: off the queue, and still saved.
     typing: HashMap<String, QueuedInput>,
 }
 
@@ -301,12 +324,12 @@ impl ManagedSessions {
 
     /// A session read from the file and kept: its saved inputs wait again.
     pub fn add_loaded(&mut self, mut m: ManagedSession) {
-        let mut inputs = take_inputs(&mut m.hibernated);
-        if inputs.is_empty() {
-            inputs = take_inputs(&mut m.woken_from);
-        } else {
-            take_inputs(&mut m.woken_from);
-        }
+        let saved = [
+            take_inputs(m.hibernated.as_mut().map(|h| &mut h.rest)),
+            take_inputs(m.woken_from.as_mut().map(|h| &mut h.rest)),
+            take_inputs(Some(&mut m.rest)),
+        ];
+        let inputs = saved.into_iter().find(|i| !i.is_empty()).unwrap_or_default();
         let id = m.session_id.clone();
         self.sessions.insert(id.clone(), m);
         if !inputs.is_empty() {
@@ -315,29 +338,24 @@ impl ManagedSessions {
         self.recheck_typed(&id);
     }
 
-    /// The file's text: the sessions as they are now. Other sessions' inputs are not kept (they are typed within
-    /// moments); a hibernated one's wait for it to come back, and those kept for one that came back until typed.
+    /// The file's text: the sessions as they are now, with the inputs waiting for each until they are typed, so that
+    /// a restart of gasho-daemon keeps them. gasho-daemon's own are not kept: it sends them again if they are still
+    /// needed. A hibernated session's wait for it to come back; those of one that has come back are saved with what it
+    /// came back from while one kept for it is still to be typed.
     pub fn saved_text(&self) -> String {
         let list: Vec<Value> = self
             .sessions
             .values()
             .map(|m| {
-                let waiting: Vec<QueuedInput> = self
-                    .queues
-                    .get(&m.session_id)
-                    .map(|q| q.iter().filter(|i| !i.auto).cloned().collect())
-                    .unwrap_or_default();
-                let kept = if m.woken_from.is_some() {
-                    self.kept_inputs(&m.session_id)
-                } else {
-                    Vec::new()
-                };
-                if m.hibernated.is_some() && !waiting.is_empty() {
-                    m.saved(Some(("hibernated", waiting)))
-                } else if !kept.is_empty() {
-                    m.saved(Some(("wokenFrom", kept)))
-                } else {
+                let inputs: Vec<QueuedInput> = self.inputs_to_save(&m.session_id).cloned().collect();
+                if inputs.is_empty() {
                     m.saved(None)
+                } else if m.hibernated.is_some() {
+                    m.saved(Some((InputsIn::Hibernated, inputs)))
+                } else if m.woken_from.is_some() && inputs.iter().any(|i| i.kept_at.is_some()) {
+                    m.saved(Some((InputsIn::WokenFrom, inputs)))
+                } else {
+                    m.saved(Some((InputsIn::Record, inputs)))
                 }
             })
             .collect();
@@ -347,20 +365,18 @@ impl ManagedSessions {
         )
     }
 
-    /// The inputs kept for a session that has come back, the one being typed first, as they are saved.
-    fn kept_inputs(&self, session_id: &str) -> Vec<QueuedInput> {
+    /// The inputs waiting for a session that someone asked for, the one being typed first: those saved.
+    fn inputs_to_save(&self, session_id: &str) -> impl Iterator<Item = &QueuedInput> {
         self.typing
             .get(session_id)
             .into_iter()
             .chain(self.queues.get(session_id).into_iter().flatten())
-            .filter(|i| i.kept_at.is_some())
-            .cloned()
-            .collect()
+            .filter(|i| !i.auto)
     }
 
     /// Whether inputs kept for a session that has come back are still to be typed.
     pub fn has_kept(&self, session_id: &str) -> bool {
-        !self.kept_inputs(session_id).is_empty()
+        self.inputs_to_save(session_id).any(|i| i.kept_at.is_some())
     }
 
     /// Gasho lost sight of the session: the inputs it had begun to type are looked for in the transcript first.
@@ -389,7 +405,7 @@ impl ManagedSessions {
         any
     }
 
-    /// The input taken with `next` is dealt with. Whether it was one kept, so that the file changes.
+    /// The input taken with `next` is dealt with. Whether it was one saved, so that the file changes.
     pub fn typed(&mut self, session_id: &str) -> bool {
         self.typing.remove(session_id).is_some()
     }
@@ -562,13 +578,13 @@ impl ManagedSessions {
     pub fn next(&mut self, session_id: &str, busy: bool) -> Option<QueuedInput> {
         let at = self.next_at(session_id, busy)?;
         let item = self.queues.get_mut(session_id)?.remove(at);
-        if item.kept_at.is_some() {
+        if !item.auto {
             self.typing.insert(session_id.to_string(), item.clone());
         }
         Some(item)
     }
 
-    /// The kept input being typed has changed (marked as begun, or to be typed from the start): it is saved so.
+    /// The input being typed has changed (marked as begun, or to be typed from the start): it is saved so.
     /// `next` gave a copy of it.
     pub fn typing_as(&mut self, session_id: &str, input: &QueuedInput) {
         if let Some(t) = self.typing.get_mut(session_id) {

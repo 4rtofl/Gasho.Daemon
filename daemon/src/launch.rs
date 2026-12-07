@@ -329,6 +329,14 @@ impl Daemon {
             };
             if keep {
                 self.managed().add_loaded(m);
+            } else if m.inputs_read() > 0 {
+                // As when a session ends while gasho-daemon runs: what waited for it goes with it.
+                log!(
+                    "{} ({}) no longer runs; dropping the {} input(s) that waited for it",
+                    m.name,
+                    m.session_id,
+                    m.inputs_read()
+                );
             }
         }
         for id in self.hibernated_ids() {
@@ -1061,9 +1069,10 @@ impl Daemon {
                 ..QueuedInput::default()
             },
         );
+        // Saved before it is typed, which can wait long: gasho-daemon may be restarted meanwhile.
+        self.save_managed().await;
         if hibernated {
-            // Saved with the session, and typed once it is back; the screen shows that it is coming back.
-            self.save_managed().await;
+            // Typed once it is back; the screen shows that it is coming back.
             drop(self.wake(&id));
             self.emit_sessions();
             return CommandResult {
@@ -1346,7 +1355,7 @@ impl Daemon {
             item.entered_while_busy = false;
             self.managed().typing_as(id, &item);
         }
-        if item.kept_at.is_some() && !item.entered {
+        if !item.auto && !item.entered {
             // Saved first: after a restart, only an input marked so can have been typed.
             item.typing_at = Some(Int(now_ms()));
             self.managed().typing_as(id, &item);
@@ -1688,14 +1697,11 @@ impl Daemon {
             };
         }
         // Also a name from the first message still waiting: the one asked for now wins.
-        let changed = {
+        {
             let mut m = self.managed();
             m.drop_where(&id, |i| is_rename(&i.text));
-            let named = m.named(&id);
-            m.set_name(&id, &checked) || named
-        };
-        if changed {
-            self.save_managed().await;
+            m.named(&id);
+            m.set_name(&id, &checked);
         }
         // /clear may have given the session its new id meanwhile: the /rename waits under that one.
         let id = self.managed().find(&id).map_or(id, |m| m.session_id.clone());
@@ -1709,6 +1715,8 @@ impl Daemon {
                 ..QueuedInput::default()
             },
         );
+        // Saved with the name, before the /rename is typed (see `input`).
+        self.save_managed().await;
         log!("renaming {id} to \"{checked}\"");
         self.emit_sessions();
         if ahead {

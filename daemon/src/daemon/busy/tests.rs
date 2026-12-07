@@ -19,7 +19,7 @@ use crate::config::DaemonConfig;
 use crate::dialogs::permission_dialog_text;
 use crate::dialogs::tests::{FIRST, SECOND, dialog};
 use crate::launch::{InputOutcome, Launched, Switches};
-use crate::managed::{ManagedSession, QueuedInput};
+use crate::managed::{ManagedSession, QueuedInput, read_saved};
 use crate::screen::{Screen, read_screen};
 use crate::terminal::{BoxFuture, HostHello, SessionTerminal, TerminalStart};
 use crate::tool_hold::{DIALOG_DRAWN, DIALOG_MAY_OPEN};
@@ -1126,6 +1126,47 @@ fn an_input_kept_for_a_session_that_has_come_back_is_marked_in_the_file_before_i
         let then = c.0.lock().unwrap().read_then.clone();
         assert!(then[0][0]["wokenFrom"]["inputs"][0]["typingAt"].is_i64());
         assert_eq!(submitted(&c), ["預けた発言"]);
+    });
+}
+
+#[test]
+fn an_input_that_waits_is_saved_at_once_and_one_begun_before_a_restart_is_not_typed_twice() {
+    rt().block_on(async {
+        let f = Fixture::new();
+        let c = fake(Typing::new());
+        let d = typing(&f, c.clone(), "busy");
+        let file = f.dir.join("managed.json");
+        let read = || -> Value { serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap() };
+        // A command waits for Claude's turn to end, saved at once.
+        assert_eq!(send(&d, "!git status", Switches::default()).await.queued, Some(true));
+        assert_eq!(read()[0]["inputs"], json!([{ "id": "!git status", "text": "!git status" }]));
+        // Typed once the turn has ended: marked in the file before its first key, and gone from it once typed.
+        f.status("idle");
+        c.0.lock().unwrap().read_at_paste = Some(file.clone());
+        d.flush_input(SID).await.unwrap();
+        assert_eq!(submitted(&c), ["!git status"]);
+        assert_eq!(read()[0].get("inputs"), None);
+        let then = c.0.lock().unwrap().read_then[0].clone();
+        assert!(then[0]["inputs"][0]["typingAt"].is_i64());
+        // gasho-daemon stopped as it typed it: started again, it reads the file as it was then, and finds the message
+        // in the transcript.
+        std::fs::write(&file, then.to_string()).unwrap();
+        let restarted = read_saved(&file).unwrap().remove(0);
+        d.managed().remove(SID);
+        d.managed().add_loaded(restarted);
+        assert!(d.managed().waiting(SID)[0].recheck);
+        let dir = f.claude_dir.join("projects").join("p");
+        std::fs::create_dir_all(&dir).unwrap();
+        let transcript = dir.join(format!("{SID}.jsonl"));
+        std::fs::write(&transcript, "").unwrap();
+        write(
+            &transcript,
+            &[json!({ "type": "user", "uuid": "u1", "timestamp": "2099-01-01T00:00:00.000Z", "message": { "role": "user", "content": "<bash-input>git status</bash-input>" } })],
+        );
+        d.flush_input(SID).await.unwrap();
+        assert_eq!(d.managed().pending(SID), 0);
+        assert_eq!(submitted(&c), ["!git status"]);
+        assert_eq!(read()[0].get("inputs"), None);
     });
 }
 
