@@ -836,11 +836,11 @@ fn when_the_model_names_are_unknown_an_idle_sessions_picker_is_opened_and_closed
     rt().block_on(async {
         let s = setup().await;
         s.d.state.lock().unwrap().models = None;
-        s.d.probe_models_when_stale().await;
+        s.d.probe_models_when_stale(&HashSet::new()).await;
         // The fake does not open a picker: it was typed, nothing was read, and the next look waits a day.
         assert_eq!(s.term.entered(), ["/model"]);
         assert!(*s.d.asleep().next_models_probe.lock().unwrap() > now_ms() + HOUR);
-        s.d.probe_models_when_stale().await;
+        s.d.probe_models_when_stale(&HashSet::new()).await;
         assert_eq!(s.term.entered(), ["/model"]);
     });
 }
