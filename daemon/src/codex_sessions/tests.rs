@@ -666,6 +666,76 @@ fn kept(t: &Setup) -> Value {
     serde_json::from_str(&std::fs::read_to_string(&t.file).unwrap()).unwrap()
 }
 
+/// A turn of the thread ended, and it is idle: it has a conversation that Codex keeps.
+async fn finish_turn(t: &Setup, turn: &str) {
+    t.server.notify(
+        "turn/completed",
+        json!({ "turn": { "id": turn, "status": "completed", "items": [] } }),
+    );
+    t.server
+        .notify("thread/status/changed", json!({ "status": { "type": "idle" } }));
+    until("idle", 5000, || t.info().status == SessionStatus::Idle).await;
+}
+
+#[tokio::test]
+async fn a_session_started_without_a_name_is_named_after_its_first_message_in_gasho_and_in_codex() {
+    let t = Setup::new();
+    t.launch().await;
+    assert_eq!(kept(&t)[0]["autoName"], true);
+    let first = format!("{}\n2 行目", "あ".repeat(70));
+    t.sessions.input(THREAD, &first).await;
+    let name = "あ".repeat(60);
+    until("named", 5000, || t.info().name.as_deref() == Some(name.as_str())).await;
+    until("told to Codex", 5000, || !t.server.called("thread/name/set").is_empty()).await;
+    assert_eq!(
+        t.server.called("thread/name/set"),
+        vec![json!({ "threadId": THREAD, "name": name })]
+    );
+    until("saved", 5000, || kept(&t)[0]["name"] == json!(name)).await;
+    assert_eq!(kept(&t)[0].get("autoName"), None);
+
+    // Only after the first message.
+    finish_turn(&t, "turn-1").await;
+    t.sessions.input(THREAD, "2つ目").await;
+    until("the second turn", 5000, || t.server.called("turn/start").len() == 2).await;
+    pause(100).await;
+    assert_eq!(t.server.called("thread/name/set").len(), 1);
+}
+
+#[tokio::test]
+async fn a_session_named_before_its_first_message_keeps_that_name() {
+    let t = Setup::new();
+    t.launch().await;
+    t.server
+        .notify("thread/name/updated", json!({ "threadName": "Codex で付けた名前" }));
+    until("named", 5000, || t.info().name.as_deref() == Some("Codex で付けた名前")).await;
+    t.sessions.input(THREAD, "最初の発言").await;
+    pause(100).await;
+    assert!(t.server.called("thread/name/set").is_empty());
+    assert_eq!(t.info().name.as_deref(), Some("Codex で付けた名前"));
+}
+
+#[tokio::test]
+async fn a_first_message_sent_while_gasho_daemon_was_away_names_the_session_once_it_is_loaded_again() {
+    let t = Setup::new();
+    t.launch().await;
+    t.server.drop_clients();
+    t.server.handle("thread/resume", |p, _| {
+        Ok(json!({
+            "thread": { "id": p["threadId"], "cwd": "/work", "status": { "type": "idle" }, "name": null,
+                        "preview": "ターミナルから送った発言", "createdAt": 100, "updatedAt": 200 },
+            "model": "gpt-test",
+        }))
+    });
+    let again = t.make();
+    again.load().await;
+    until("named", 5000, || {
+        again.sessions().first().and_then(|s| s.name.clone()).as_deref() == Some("ターミナルから送った発言")
+    })
+    .await;
+    until("told to Codex", 5000, || !t.server.called("thread/name/set").is_empty()).await;
+}
+
 #[tokio::test]
 async fn inputs_waiting_when_gasho_daemon_stops_are_kept_and_sent_after_a_restart_once_the_thread_is_idle() {
     let t = Setup::new();
@@ -717,6 +787,28 @@ async fn an_input_codex_took_before_gasho_daemon_stopped_is_not_sent_again_one_i
     assert_eq!(text_of_input(&t.server.called("turn/start")[0]), "まだ");
     pause(100).await;
     assert_eq!(t.server.called("turn/start").len(), 1);
+}
+
+#[tokio::test]
+async fn a_session_loaded_again_before_its_first_message_is_still_named_after_it() {
+    let t = Setup::new();
+    t.launch().await;
+    t.server.drop_clients();
+    t.server.handle("thread/resume", |p, _| {
+        Ok(json!({
+            "thread": { "id": p["threadId"], "cwd": "/work", "status": { "type": "idle" }, "name": null,
+                        "preview": "", "createdAt": 100, "updatedAt": 200 },
+            "model": "gpt-test",
+        }))
+    });
+    let again = t.make();
+    again.load().await;
+    until("loaded", 5000, || Setup::info_of(&again).status == SessionStatus::Idle).await;
+    again.input(THREAD, "最初の発言").await;
+    until("named", 5000, || {
+        Setup::info_of(&again).name.as_deref() == Some("最初の発言")
+    })
+    .await;
 }
 
 #[tokio::test]

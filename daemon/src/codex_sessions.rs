@@ -23,6 +23,7 @@ use crate::codex_map::{
     request_of, session_status_of, stringify_pretty, text_input, text_of, transcript_of,
 };
 use crate::codex_rpc::{CodexRpc, Handler, Incoming, RpcError};
+use crate::dialogs::title_name;
 use crate::launch::{error, result};
 use crate::log;
 use crate::managed::QueuedInput;
@@ -87,6 +88,8 @@ struct Thread {
     /// `recheck`, and is looked for in the thread's turns before anything is sent (recheck_sent).
     queue: VecDeque<QueuedInput>,
     sending: bool,
+    /// Started without a name: it is named after its first message, as Codex names no thread itself.
+    auto_name: bool,
     /// The turn going on, and the last one that ended (its turn/start may be answered after it ended).
     turn_id: Option<String>,
     last_turn_ended: Option<String>,
@@ -123,6 +126,21 @@ impl Thread {
 
     fn active(&self) -> bool {
         matches!(self.info.status, SessionStatus::Busy | SessionStatus::Waiting)
+    }
+
+    /// Names a thread started without a name after its first message; returns the name to tell Codex.
+    fn name_after(&mut self, text: &str) -> Option<String> {
+        if !self.auto_name {
+            return None;
+        }
+        if self.info.name.as_deref().is_some_and(|n| !n.is_empty()) {
+            self.auto_name = false;
+            return None;
+        }
+        let name = title_name(text)?;
+        self.auto_name = false;
+        self.set_name(Some(name.clone()));
+        Some(name)
     }
 
     /// Adds entries to the conversation read; returns those new to it, for the browsers.
@@ -297,6 +315,7 @@ impl CodexSessions {
                     let at = s.get("launchedAt").and_then(Int::from_json).map(|i| i.0);
                     let serial = add(&mut inner, id, cwd, str_at(s, "name").map(String::from), at);
                     if let Some(t) = inner.thread(id, serial) {
+                        t.auto_name = s.get("autoName").and_then(Value::as_bool) == Some(true);
                         t.queue = s
                             .get("inputs")
                             .and_then(|i| serde_json::from_value::<Vec<QueuedInput>>(i.clone()).ok())
@@ -353,6 +372,7 @@ impl CodexSessions {
             let mut inner = self.lock();
             let serial = add(&mut inner, &thread_id, cwd, name.map(String::from), Some(now_ms()));
             if let Some(t) = inner.thread(&thread_id, serial) {
+                t.auto_name = name.is_none_or(str::is_empty);
                 t.apply_thread(&thread, str_at(&r, "model"));
             }
             serial
@@ -454,6 +474,7 @@ impl CodexSessions {
         }
         if let Some(t) = self.lock().thread(session_id, serial) {
             t.set_name(Some(name.into()));
+            t.auto_name = false;
         }
         self.save().await;
         self.changed();
@@ -730,10 +751,17 @@ impl CodexSessions {
             .request("thread/resume", json!({ "threadId": id, "excludeTurns": true }))
             .await?;
         let thread = r.get("thread").cloned().unwrap_or(Value::Null);
-        let active = self.lock().thread(id, serial).is_some_and(|t| {
+        let (active, named) = self.lock().thread(id, serial).map_or((false, None), |t| {
             t.apply_thread(&thread, str_at(&r, "model"));
-            t.active()
+            // Its first message went while gasho-daemon was away, or from another of Codex's clients.
+            let named = str_at(&thread, "preview")
+                .filter(|p| !p.is_empty())
+                .and_then(|p| t.name_after(p));
+            (t.active(), named)
         });
+        if let Some(name) = named {
+            self.tell_name(rpc, id, &name);
+        }
         if active {
             let turn = active_turn(rpc, id).await?;
             if let Some(t) = self.lock().thread(id, serial) {
@@ -801,6 +829,23 @@ impl CodexSessions {
         Ok(())
     }
 
+    /// Tells Codex the name a thread took from its first message, so that its own lists show it too.
+    fn tell_name(self: &Arc<Self>, rpc: &Arc<CodexRpc>, id: &str, name: &str) {
+        log!("Codex's thread {id} is named \"{name}\" after its first message");
+        let (rpc, id, name) = (rpc.clone(), id.to_string(), name.to_string());
+        let me = self.clone();
+        tokio::spawn(async move {
+            if let Err(e) = rpc
+                .request("thread/name/set", json!({ "threadId": id, "name": name }))
+                .await
+            {
+                log!("could not name the thread {id} {e}");
+            }
+            me.save().await;
+            me.changed();
+        });
+    }
+
     /// Loads a thread again after a while: the others on the connection work, so the connection stays.
     fn retry_resume(self: &Arc<Self>, rpc: Arc<CodexRpc>, id: String, serial: u64) {
         let ms = {
@@ -855,7 +900,11 @@ impl CodexSessions {
                     flush = true;
                 }
                 "thread/name/updated" => {
-                    t.set_name(params.get("threadName").and_then(Value::as_str).map(String::from));
+                    let name = params.get("threadName").and_then(Value::as_str).map(String::from);
+                    if name.as_deref().is_some_and(|n| !n.is_empty()) {
+                        t.auto_name = false;
+                    }
+                    t.set_name(name);
                     save = true;
                 }
                 "thread/closed" => match rpc {
@@ -998,6 +1047,7 @@ impl CodexSessions {
                 .request("turn/start", json!({ "threadId": id, "input": text_input(&text) }))
                 .await;
             let mut refused = None;
+            let mut named = None;
             let again = {
                 let mut inner = me.lock();
                 let same = inner.rpc_is(&rpc);
@@ -1011,6 +1061,7 @@ impl CodexSessions {
                 match turn {
                     Ok(Some(turn)) => {
                         t.queue.pop_front();
+                        named = t.name_after(&text);
                         if t.last_turn_ended.as_deref() != Some(turn.as_str()) {
                             t.turn_id = Some(turn);
                             if t.info.status == SessionStatus::Idle {
@@ -1041,6 +1092,9 @@ impl CodexSessions {
                 !t.queue.is_empty() && t.info.status == SessionStatus::Idle && same
             };
             me.save().await;
+            if let Some(name) = named {
+                me.tell_name(&rpc, &id, &name);
+            }
             if again {
                 me.flush_in_background(id.clone(), serial);
             }
@@ -1245,6 +1299,9 @@ impl CodexSessions {
                     o.insert("name".into(), json!(name));
                 }
                 o.insert("launchedAt".into(), json!(t.launched_at));
+                if t.auto_name {
+                    o.insert("autoName".into(), json!(true));
+                }
                 if !t.queue.is_empty() {
                     o.insert("inputs".into(), json!(t.queue));
                 }
@@ -1326,6 +1383,7 @@ fn add(inner: &mut Inner, id: &str, cwd: &str, name: Option<String>, launched_at
         launched_at: at,
         queue: VecDeque::new(),
         sending: false,
+        auto_name: false,
         turn_id: None,
         last_turn_ended: None,
         sent_text: None,
