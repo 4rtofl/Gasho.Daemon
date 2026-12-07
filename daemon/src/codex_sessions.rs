@@ -324,13 +324,21 @@ impl CodexSessions {
             .collect()
     }
 
-    pub async fn launch(self: &Arc<Self>, cwd: &str, name: Option<&str>) -> Result<String, String> {
+    pub async fn launch(
+        self: &Arc<Self>,
+        cwd: &str,
+        name: Option<&str>,
+        effort: Option<&str>,
+    ) -> Result<String, String> {
         let rpc = self.ensure().await?;
-        // Only the folder: approvals and the sandbox are as the person set them up for Codex (~/.codex/config.toml).
-        let r = rpc
-            .request("thread/start", json!({ "cwd": cwd }))
-            .await
-            .map_err(|e| e.to_string())?;
+        // Only the folder (and the effort level asked for): approvals and the sandbox are as the person set them up for
+        // Codex (~/.codex/config.toml).
+        let mut params = json!({ "cwd": cwd });
+        if let Some(e) = effort {
+            check_effort(&rpc, cwd, e).await?;
+            params["config"] = json!({ "model_reasoning_effort": e });
+        }
+        let r = rpc.request("thread/start", params).await.map_err(|e| e.to_string())?;
         let thread = r.get("thread").cloned().unwrap_or(Value::Null);
         let Some(thread_id) = str_at(&thread, "id").map(String::from) else {
             return Err("Codex が thread/start に正しく答えませんでした。".into());
@@ -1212,6 +1220,66 @@ async fn active_turn(rpc: &CodexRpc, id: &str) -> Result<Option<String>, RpcErro
         .filter(|t| str_at(t, "status") == Some("inProgress"))
         .and_then(|t| str_at(t, "id"))
         .map(String::from))
+}
+
+/// Fails unless the model Codex starts a thread in `cwd` with (its configuration's, or its default) offers `effort`:
+/// Codex takes any word and gives it to the model. For a model model/list does not have, any level a listed model
+/// offers will do.
+async fn check_effort(rpc: &CodexRpc, cwd: &str, effort: &str) -> Result<(), String> {
+    let config = rpc
+        .request("config/read", json!({ "cwd": cwd }))
+        .await
+        .map_err(|e| e.to_string())?;
+    let model = config.pointer("/config/model").and_then(Value::as_str);
+    let mut models = Vec::new();
+    let mut cursor: Option<String> = None;
+    loop {
+        let mut params = json!({ "includeHidden": true });
+        if let Some(c) = &cursor {
+            params["cursor"] = json!(c);
+        }
+        let r = rpc.request("model/list", params).await.map_err(|e| e.to_string())?;
+        models.extend(r.get("data").and_then(Value::as_array).cloned().unwrap_or_default());
+        cursor = next_cursor(&r);
+        if cursor.is_none() {
+            break;
+        }
+    }
+    let efforts_of = |m: &Value| -> Vec<String> {
+        m.get("supportedReasoningEfforts")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|o| str_at(o, "reasoningEffort").map(String::from))
+            .collect()
+    };
+    let chosen = models.iter().find(|m| match model {
+        Some(id) => str_at(m, "model") == Some(id) || str_at(m, "id") == Some(id),
+        None => m.get("isDefault") == Some(&Value::Bool(true)),
+    });
+    let offered = match chosen {
+        Some(m) => efforts_of(m),
+        None => models.iter().flat_map(efforts_of).fold(Vec::new(), |mut all, e| {
+            if !all.contains(&e) {
+                all.push(e);
+            }
+            all
+        }),
+    };
+    if offered.iter().any(|o| o == effort) {
+        return Ok(());
+    }
+    let shown = model
+        .or_else(|| chosen.and_then(|m| str_at(m, "model")))
+        .unwrap_or("既定のモデル");
+    Err(if offered.is_empty() {
+        format!("Codex がモデルの一覧を返さなかったので、Effort「{effort}」を使えるか分かりません。")
+    } else {
+        format!(
+            "Codex（{shown}）は Effort「{effort}」を受け付けません。受け付けるのは {} です。",
+            offered.join("・")
+        )
+    })
 }
 
 fn next_cursor(r: &Value) -> Option<String> {
