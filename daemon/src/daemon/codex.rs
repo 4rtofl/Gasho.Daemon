@@ -18,7 +18,7 @@ use crate::config::DaemonConfig;
 use crate::hub_client::Hub;
 use crate::launch::{Switches, error, result};
 use crate::log;
-use crate::managed::{own_clean_env, random_uuid, session_name};
+use crate::managed::{own_clean_env, random_uuid, session_name, shell_input_problem};
 use crate::terminal::SessionTerminal;
 use crate::util::js_len;
 
@@ -127,14 +127,12 @@ impl Daemon {
                     error,
                 });
             }),
-            H::SessionSkills { request_id, session_id } if self.codex.has(&session_id) => reply(
-                self,
-                request_id,
-                CommandResult {
-                    skills: Some(Vec::new()),
-                    ..result(true)
-                },
-            ),
+            H::SessionSkills { request_id, session_id } if self.codex.has(&session_id) => {
+                spawn(self, move |d| async move {
+                    let r = d.codex.skills(&session_id).await;
+                    reply(&d, request_id, r);
+                })
+            }
             H::SessionInterrupt { request_id, session_id } if self.codex.has(&session_id) => {
                 spawn(self, move |d| async move {
                     let r = d.codex.interrupt(&session_id).await;
@@ -216,7 +214,8 @@ impl Daemon {
         self.state.lock().unwrap().codex.clone()
     }
 
-    /// An input to a session of Codex: its text only, for now. What only Claude Code can switch stays as it is.
+    /// An input to a session of Codex: its text only, for now (a message, a command for the shell after "!", or
+    /// "/compact"). What only Claude Code can switch stays as it is.
     pub(crate) async fn input_to_codex(
         &self,
         session_id: &str,
@@ -233,6 +232,9 @@ impl Daemon {
         }
         if js_len(body) > MAX_INPUT {
             return error(format!("入力が長すぎます（{MAX_INPUT} 文字まで）。"));
+        }
+        if let Some(refused) = shell_input_problem(body, files) {
+            return error(refused);
         }
         let unapplied: Vec<SwitchField> = [
             (switches.model.is_some(), SwitchField::Model),

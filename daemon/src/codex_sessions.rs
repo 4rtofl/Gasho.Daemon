@@ -19,8 +19,9 @@ use serde_json::{Map, Value, json};
 use tokio::task::AbortHandle;
 
 use crate::codex_map::{
-    CodexRequest, entries_of_item, entries_of_turn_end, error_message, event_summary, last_agent_text, reply_of,
-    request_of, session_status_of, stringify_pretty, text_input, text_of, transcript_of,
+    CodexRequest, InputKind, entries_of_item, entries_of_turn_end, error_message, event_summary, input_kind,
+    last_agent_text, reply_of, request_of, session_status_of, skill_input, skill_path, skills_of, slash_name,
+    stringify_pretty, text_input, text_of, transcript_of,
 };
 use crate::codex_rpc::{CodexRpc, Handler, Incoming, RpcError};
 use crate::launch::{error, result};
@@ -86,6 +87,8 @@ struct Thread {
     /// The turn going on, and the last one that ended (its turn/start may be answered after it ended).
     turn_id: Option<String>,
     last_turn_ended: Option<String>,
+    /// How many turns have started: a command for the shell and a compaction start one that their answer does not name.
+    turns_started: u64,
     /// The input that started the turn going on.
     sent_text: Option<String>,
     said: Option<String>,
@@ -380,6 +383,29 @@ impl CodexSessions {
         CommandResult {
             queued: Some(queued),
             ..result(true)
+        }
+    }
+
+    /// What "/" offers in a session (session.skills): compacting it, and Codex's skills for its folder.
+    pub async fn skills(self: &Arc<Self>, session_id: &str) -> CommandResult {
+        let Some(cwd) = self.cwd_of(session_id) else {
+            return error(NO_SESSION);
+        };
+        let listed = async {
+            let rpc = self.ensure().await?;
+            rpc.request("skills/list", json!({ "cwds": [cwd] }))
+                .await
+                .map_err(|e| e.to_string())
+        };
+        match listed.await {
+            Ok(listed) => CommandResult {
+                skills: Some(skills_of(&listed)),
+                ..result(true)
+            },
+            Err(e) => {
+                log!("could not list Codex's skills for {session_id} {e}");
+                error(e)
+            }
         }
     }
 
@@ -804,6 +830,7 @@ impl CodexSessions {
                     None => return,
                 },
                 "turn/started" => {
+                    t.turns_started += 1;
                     t.turn_id = params
                         .get("turn")
                         .and_then(|turn| turn.get("id"))
@@ -913,7 +940,7 @@ impl CodexSessions {
     fn flush(self: &Arc<Self>, id: String, serial: u64) -> BoxFuture<'static, Option<String>> {
         let me = self.clone();
         Box::pin(async move {
-            let (rpc, text) = {
+            let (rpc, text, cwd, started) = {
                 let mut inner = me.lock();
                 let rpc = inner.rpc.clone();
                 let t = inner.thread(&id, serial)?;
@@ -925,24 +952,38 @@ impl CodexSessions {
                 }
                 t.sending = true;
                 t.sent_text = Some(text.clone());
-                (rpc, text)
+                (rpc, text, t.info.cwd.clone(), t.turns_started)
             };
-            let r = rpc
-                .request("turn/start", json!({ "threadId": id, "input": text_input(&text) }))
-                .await;
+            let r = match input_kind(&text) {
+                InputKind::Shell(command) => rpc
+                    .request("thread/shellCommand", json!({ "threadId": id, "command": command }))
+                    .await
+                    .map(|_| Started::Untold),
+                InputKind::Compact => rpc
+                    .request("thread/compact/start", json!({ "threadId": id }))
+                    .await
+                    .map(|_| Started::Untold),
+                InputKind::Message => {
+                    let input = message_input(&rpc, &cwd, &text).await;
+                    rpc.request("turn/start", json!({ "threadId": id, "input": input }))
+                        .await
+                        .map(|v| {
+                            Started::Turn(
+                                v.get("turn")
+                                    .and_then(|t| t.get("id"))
+                                    .and_then(Value::as_str)
+                                    .map(String::from),
+                            )
+                        })
+                }
+            };
             let mut refused = None;
             let again = {
                 let mut inner = me.lock();
                 let same = inner.rpc_is(&rpc);
                 let t = inner.thread(&id, serial)?;
-                let turn = r.as_ref().map(|v| {
-                    v.get("turn")
-                        .and_then(|t| t.get("id"))
-                        .and_then(Value::as_str)
-                        .map(String::from)
-                });
-                match turn {
-                    Ok(Some(turn)) => {
+                match r {
+                    Ok(Started::Turn(Some(turn))) => {
                         t.queue.pop_front();
                         if t.last_turn_ended.as_deref() != Some(turn.as_str()) {
                             t.turn_id = Some(turn);
@@ -951,9 +992,16 @@ impl CodexSessions {
                             }
                         }
                     }
+                    Ok(Started::Untold) => {
+                        t.queue.pop_front();
+                        // Its turn may have started, and even ended, before the answer came.
+                        if t.turns_started == started && t.info.status == SessionStatus::Idle {
+                            t.info.status = SessionStatus::Busy;
+                        }
+                    }
                     // Sent again once connected: the thread did not take it, or nothing says that it did.
                     Err(RpcError::Closed(_)) => t.sent_text = None,
-                    Ok(None) => {
+                    Ok(Started::Turn(None)) => {
                         t.sent_text = None;
                         t.queue.pop_front();
                         refused = Some("Codex が turn/start に正しく答えませんでした。".to_string());
@@ -1199,6 +1247,29 @@ impl CodexSessions {
     }
 }
 
+/// What the app-server answered to an input: turn/start, with the turn it started (if it said one), or a command for
+/// the shell or a compaction, whose turn only turn/started tells.
+enum Started {
+    Turn(Option<String>),
+    Untold,
+}
+
+/// What turn/start takes for a message: with the skill it names after "/", when Codex has one by that name for the
+/// folder. Without one, the text goes as it is (as Claude Code's own commands that "/" does not list go).
+async fn message_input(rpc: &CodexRpc, cwd: &str, text: &str) -> Value {
+    if let Some(name) = slash_name(text) {
+        match rpc.request("skills/list", json!({ "cwds": [cwd] })).await {
+            Ok(listed) => {
+                if let Some(path) = skill_path(&listed, name) {
+                    return skill_input(text, name, path);
+                }
+            }
+            Err(e) => log!("could not list Codex's skills for {cwd} {e}"),
+        }
+    }
+    text_input(text)
+}
+
 /// The turn going on in a thread, if one is.
 async fn active_turn(rpc: &CodexRpc, id: &str) -> Result<Option<String>, RpcError> {
     let r = rpc
@@ -1233,6 +1304,7 @@ fn add(inner: &mut Inner, id: &str, cwd: &str, name: Option<String>, launched_at
         sending: false,
         turn_id: None,
         last_turn_ended: None,
+        turns_started: 0,
         sent_text: None,
         said: None,
         pending: IndexMap::new(),

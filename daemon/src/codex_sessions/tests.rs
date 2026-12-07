@@ -247,6 +247,114 @@ async fn when_a_turn_ends_before_turn_start_is_answered_the_input_waiting_behind
 }
 
 #[tokio::test]
+async fn a_command_for_the_shell_and_compact_are_asked_of_codex_and_what_waits_behind_them_goes_once_their_turn_ends() {
+    let t = Setup::new();
+    t.launch().await;
+    let r = t.sessions.input(THREAD, "!ls -la").await;
+    assert_eq!((r.ok, r.queued), (true, Some(false)));
+    assert_eq!(
+        t.server.called("thread/shellCommand"),
+        [json!({ "threadId": THREAD, "command": "ls -la" })]
+    );
+    // Its turn is told only by turn/started, which has not come yet: what is sent next waits for it.
+    assert_eq!(t.info().status, SessionStatus::Busy);
+    assert_eq!(t.sessions.input(THREAD, "/compact").await.queued, Some(true));
+    assert_eq!(t.sessions.input(THREAD, "次").await.queued, Some(true));
+
+    let turn = |id: &str| {
+        t.server.notify(
+            "thread/status/changed",
+            json!({ "status": { "type": "active", "activeFlags": [] } }),
+        );
+        t.server
+            .notify("turn/started", json!({ "turn": { "id": id, "status": "inProgress" } }));
+        t.server
+            .notify("turn/completed", json!({ "turn": { "id": id, "status": "completed" } }));
+        t.server
+            .notify("thread/status/changed", json!({ "status": { "type": "idle" } }));
+    };
+    turn("shell");
+    until("the compaction", 5000, || {
+        t.server.called("thread/compact/start").len() == 1
+    })
+    .await;
+    assert_eq!(
+        t.server.called("thread/compact/start")[0],
+        json!({ "threadId": THREAD })
+    );
+    assert!(t.server.called("turn/start").is_empty());
+    turn("compaction");
+    until("the message", 5000, || t.server.called("turn/start").len() == 1).await;
+    assert_eq!(text_of_input(&t.server.called("turn/start")[0]), "次");
+    assert_eq!(t.server.called("thread/shellCommand").len(), 1);
+}
+
+#[tokio::test]
+async fn when_the_turn_of_a_command_for_the_shell_ends_before_codex_answers_the_input_behind_it_is_sent() {
+    let t = Setup::new();
+    t.launch().await;
+    t.server.handle("thread/shellCommand", |_, f| {
+        f.notify(
+            "thread/status/changed",
+            json!({ "status": { "type": "active", "activeFlags": [] } }),
+        );
+        f.notify(
+            "turn/started",
+            json!({ "turn": { "id": "fast", "status": "inProgress" } }),
+        );
+        f.notify(
+            "turn/completed",
+            json!({ "turn": { "id": "fast", "status": "completed" } }),
+        );
+        f.notify("thread/status/changed", json!({ "status": { "type": "idle" } }));
+        Ok(json!({}))
+    });
+    let (a, b) = tokio::join!(t.sessions.input(THREAD, "!pwd"), t.sessions.input(THREAD, "次"));
+    assert!(a.ok && b.ok);
+    until("the message", 5000, || t.server.called("turn/start").len() == 1).await;
+    until("nothing waits", 5000, || t.info().pending_inputs.is_none()).await;
+}
+
+#[tokio::test]
+async fn a_message_naming_one_of_codexs_skills_after_a_slash_takes_the_skill_and_the_rest_go_as_typed() {
+    let t = Setup::new();
+    t.launch().await;
+    t.server.handle("skills/list", |p, _| {
+        assert_eq!(p["cwds"], json!(["/work"]));
+        Ok(json!({ "data": [{ "cwd": "/work", "errors": [], "skills": [
+            { "name": "review-agent", "description": "Review", "path": "/s/review/SKILL.md", "enabled": true, "scope": "system" },
+        ] }] }))
+    });
+    // Each turn ends before turn/start is answered, so that the next message goes.
+    t.server.handle("turn/start", |_, f| {
+        let id = format!("turn-{}", f.called("turn/start").len());
+        f.notify("turn/completed", json!({ "turn": { "id": id, "status": "completed" } }));
+        f.notify("thread/status/changed", json!({ "status": { "type": "idle" } }));
+        Ok(json!({ "turn": { "id": id, "status": "completed" } }))
+    });
+    t.sessions.input(THREAD, "/review-agent 直前の commit").await;
+    assert_eq!(
+        t.server.called("turn/start")[0]["input"],
+        json!([
+            { "type": "text", "text": "/review-agent 直前の commit", "text_elements": [] },
+            { "type": "skill", "name": "review-agent", "path": "/s/review/SKILL.md" },
+        ])
+    );
+    for text in ["/plan 明日の作業", "review-agent を使って"] {
+        t.sessions.input(THREAD, text).await;
+    }
+    until("the messages", 5000, || t.server.called("turn/start").len() == 3).await;
+    let sent = t.server.called("turn/start");
+    assert_eq!(
+        sent[1]["input"],
+        json!([{ "type": "text", "text": "/plan 明日の作業", "text_elements": [] }])
+    );
+    assert_eq!(sent[2]["input"].as_array().unwrap().len(), 1);
+    // Asked only for a message that names something after "/".
+    assert_eq!(t.server.called("skills/list").len(), 2);
+}
+
+#[tokio::test]
 async fn the_events_of_a_turn_are_those_the_gasho_server_makes_notifications_from() {
     let t = Setup::new();
     t.launch().await;

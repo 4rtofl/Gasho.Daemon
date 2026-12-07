@@ -1,19 +1,25 @@
 // What Codex's app-server says, in Gasho's terms (codex-map.ts): a thread's status, the items of its conversation, and
 // the approvals it asks for. The app-server's messages are read as JSON, field by field, as the TypeScript version
 // reads only the fields it uses.
+use std::collections::HashSet;
+
 use gasho_protocol::{
     AskedOption, AskedQuestion, Int, PermissionDecision, PermissionRequestInfo, QuestionAnswer, SessionStatus,
-    TranscriptBlock, TranscriptEntry, TranscriptEntryRole,
+    SkillInfo, TranscriptBlock, TranscriptEntry, TranscriptEntryCompaction, TranscriptEntryRole,
 };
 use serde_json::{Map, Value, json};
 
-use crate::js::{string_of, stringify};
+use crate::js::{self, string_of, stringify};
+use crate::skills::one_line;
 use crate::util::{clip, iso_time};
 
 /// As for Claude Code's transcripts (transcript.rs).
 const MAX_TEXT: usize = 40000;
 const MAX_TOOL: usize = 2000;
 const MAX_SUMMARY: usize = 300;
+/// The command that compacts a thread (thread/compact/start), offered with Codex's skills after "/".
+const COMPACT: &str = "compact";
+const COMPACT_DESCRIPTION: &str = "これまでの会話を要約して、コンテキストを空けます";
 
 /// idle, busy, or waiting for an answer. After a system error the thread takes the next input, as an idle one does.
 pub fn session_status_of(status: Option<&Value>) -> SessionStatus {
@@ -40,6 +46,92 @@ pub fn session_status_of(status: Option<&Value>) -> SessionStatus {
 /// What turn/start takes as the text of an input.
 pub fn text_input(text: &str) -> Value {
     json!([{ "type": "text", "text": text, "text_elements": [] }])
+}
+
+/// What an input to a session of Codex asks for. As in Claude Code, a text that starts with "!" is a command for the
+/// shell (thread/shellCommand), and "/compact" compacts the thread; the rest is a message, which starts a turn.
+#[derive(Debug, PartialEq)]
+pub enum InputKind<'a> {
+    Shell(&'a str),
+    Compact,
+    Message,
+}
+
+pub fn input_kind(text: &str) -> InputKind<'_> {
+    if let Some(command) = text.strip_prefix('!') {
+        return InputKind::Shell(js::trim(command));
+    }
+    if js::trim(text) == format!("/{COMPACT}") {
+        return InputKind::Compact;
+    }
+    InputKind::Message
+}
+
+/// The name a message gives after "/" ("/review-agent the last commit" → "review-agent").
+pub fn slash_name(text: &str) -> Option<&str> {
+    text.strip_prefix('/')?
+        .split(js::is_space)
+        .next()
+        .filter(|n| !n.is_empty())
+}
+
+/// The skills of skills/list that are on, in its order.
+fn listed_skills(listed: &Value) -> impl Iterator<Item = &Value> {
+    listed
+        .get("data")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|d| d.get("skills").and_then(Value::as_array))
+        .flatten()
+        .filter(|s| s.get("enabled").and_then(Value::as_bool) != Some(false))
+}
+
+/// The file of the skill of this name that skills/list gives, for turn/start to use it.
+pub fn skill_path<'a>(listed: &'a Value, name: &str) -> Option<&'a str> {
+    listed_skills(listed)
+        .find(|s| s.get("name").and_then(Value::as_str) == Some(name))
+        .and_then(|s| s.get("path").and_then(Value::as_str))
+}
+
+/// What "/" offers in a session of Codex: compacting the thread, then the skills of skills/list by name. A skill
+/// named "compact" is left out, as "/compact" compacts.
+pub fn skills_of(listed: &Value) -> Vec<SkillInfo> {
+    let mut taken = HashSet::from([COMPACT.to_string()]);
+    let mut skills: Vec<SkillInfo> = listed_skills(listed)
+        .filter_map(|s| {
+            let name = s.get("name").and_then(Value::as_str).filter(|n| !n.is_empty())?;
+            if !taken.insert(name.to_string()) {
+                return None;
+            }
+            fn short(v: Option<&Value>) -> Option<&str> {
+                v.and_then(Value::as_str).filter(|d| !js::trim(d).is_empty())
+            }
+            let description = short(s.get("interface").and_then(|i| i.get("shortDescription")))
+                .or_else(|| short(s.get("shortDescription")))
+                .or_else(|| short(s.get("description")));
+            Some(SkillInfo {
+                name: name.into(),
+                description: one_line(description),
+            })
+        })
+        .collect();
+    // JavaScript compares the names by their UTF-16 code units (as skills.rs).
+    skills.sort_by(|a, b| a.name.encode_utf16().cmp(b.name.encode_utf16()));
+    let mut out = vec![SkillInfo {
+        name: COMPACT.into(),
+        description: Some(COMPACT_DESCRIPTION.into()),
+    }];
+    out.extend(skills);
+    out
+}
+
+/// What turn/start takes for a message that names a skill after "/": its text as typed, and the skill.
+pub fn skill_input(text: &str, name: &str, path: &str) -> Value {
+    json!([
+        { "type": "text", "text": text, "text_elements": [] },
+        { "type": "skill", "name": name, "path": path },
+    ])
 }
 
 /// `new Date(ms).toISOString()` of a number; none for anything else (and for a time Date cannot hold).
@@ -144,12 +236,78 @@ fn refused(status: Option<&Value>) -> bool {
     matches!(status.and_then(Value::as_str), Some("failed" | "declined"))
 }
 
+/// A command run with "!" (thread/shellCommand), as Claude Code records one of its shell mode, which the browsers show
+/// as such: the command as typed, then what it printed. Codex gives stdout and stderr together; a command that failed
+/// has all of it as stderr, as Claude Code records a failed one.
+fn user_shell(item: &Value) -> Vec<TranscriptEntry> {
+    // Codex runs it wrapped ("/bin/zsh -lc '…'"); its one action holds it as typed.
+    let actions = item.get("commandActions").and_then(Value::as_array);
+    let command = match actions.map(Vec::as_slice) {
+        Some([only]) => only.get("command"),
+        _ => item.get("command"),
+    }
+    .and_then(Value::as_str)
+    .unwrap_or("");
+    let output = clip(
+        item.get("aggregatedOutput").and_then(Value::as_str).unwrap_or(""),
+        MAX_TEXT,
+    );
+    let failed = refused(item.get("status")) || item.get("exitCode").and_then(Value::as_f64).is_some_and(|c| c != 0.0);
+    let (stdout, stderr) = if failed {
+        ("", output.as_str())
+    } else {
+        (output.as_str(), "")
+    };
+    let id = item_id(item);
+    let ended = match item.get("completedAtMs") {
+        None | Some(Value::Null) => item.get("startedAtMs"),
+        at => at,
+    };
+    vec![
+        entry(
+            format!("{id}:use"),
+            ts_of(item.get("startedAtMs")),
+            TranscriptEntryRole::User,
+            vec![text_block(format!("<bash-input>{command}</bash-input>"))],
+        ),
+        entry(
+            format!("{id}:result"),
+            ts_of(ended),
+            TranscriptEntryRole::User,
+            vec![text_block(format!(
+                "<bash-stdout>{stdout}</bash-stdout><bash-stderr>{stderr}</bash-stderr>"
+            ))],
+        ),
+    ]
+}
+
 /// The entries of an item. A command and a file change show as a call when they start, and their result when they
 /// end; the rest shows once it is complete. Reasoning is not shown.
 pub fn entries_of_item(item: &Value, started: bool) -> Vec<TranscriptEntry> {
     let ts = ts_of(item.get("startedAtMs"));
     let in_progress = started || item.get("status").and_then(Value::as_str) == Some("inProgress");
     match item.get("type").and_then(Value::as_str) {
+        // Recorded once it has ended, as Claude Code records one.
+        Some("commandExecution") if item.get("source").and_then(Value::as_str) == Some("userShell") => {
+            if in_progress {
+                return Vec::new();
+            }
+            user_shell(item)
+        }
+        Some("contextCompaction") => {
+            if started {
+                return Vec::new();
+            }
+            vec![TranscriptEntry {
+                compaction: Some(TranscriptEntryCompaction::Mark),
+                ..entry(
+                    item_id(item),
+                    ts,
+                    TranscriptEntryRole::System,
+                    vec![text_block("Conversation compacted".into())],
+                )
+            }]
+        }
         Some("commandExecution") => {
             let mut input = Map::new();
             put(&mut input, "command", item.get("command"));

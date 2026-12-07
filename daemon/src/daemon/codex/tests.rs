@@ -261,6 +261,12 @@ async fn a_session_of_codex_is_started_listed_read_typed_into_and_removed_as_fro
     assert!(!d.wake_asked(THREAD).ok);
     assert!(!d.managed().has(THREAD));
     assert!(d.hibernated_ids().is_empty());
+    // "/" offers compacting it and Codex's skills for its folder.
+    f.server.handle("skills/list", |_, _| {
+        Ok(json!({ "data": [{ "cwd": "/work", "errors": [], "skills": [
+            { "name": "review-agent", "description": "Review", "path": "/s/review/SKILL.md", "enabled": true, "scope": "system" },
+        ] }] }))
+    });
     let r = ask(
         &d,
         &mut sent,
@@ -271,7 +277,14 @@ async fn a_session_of_codex_is_started_listed_read_typed_into_and_removed_as_fro
         },
     )
     .await;
-    assert_eq!(r, json!({ "ok": true, "skills": [] }));
+    assert_eq!(
+        r,
+        json!({ "ok": true, "skills": [
+            { "name": "compact", "description": "これまでの会話を要約して、コンテキストを空けます" },
+            { "name": "review-agent", "description": "Review" },
+        ] })
+    );
+    assert_eq!(f.server.called("skills/list")[0]["cwds"], json!([folder]));
     let r = ask(
         &d,
         &mut sent,
