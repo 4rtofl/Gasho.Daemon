@@ -646,19 +646,22 @@ impl Daemon {
         }
     }
 
-    /// The session `id` names (one Gasho started, also by an id it had before /clear, or another this daemon tracks),
-    /// as a parent remembers it: its id and folder now. None when it is not known: its folder cannot be told then.
+    /// The session `id` names (one Gasho started, also by an id it had before /clear, a thread of Codex's, or another
+    /// this daemon tracks), as a parent remembers it: its id and folder now. None when it is not known: its folder
+    /// cannot be told then.
     pub fn parent_at(&self, id: &str) -> Option<SessionParent> {
         let found = self.managed().find(id).map(|m| (m.session_id.clone(), m.cwd.clone()));
-        let (session_id, cwd) = match found {
-            Some(f) => f,
-            None => match self.tracked_info(id) {
-                Some(info) if !info.cwd.is_empty() => (id.to_string(), info.cwd),
-                _ => {
-                    log!("a session was launched from {id}, which gasho-daemon does not know; it has no parent");
-                    return None;
-                }
-            },
+        let found = found.or_else(|| {
+            let cwd = self
+                .tracked_info(id)
+                .map(|info| info.cwd)
+                .filter(|cwd| !cwd.is_empty())
+                .or_else(|| self.codex.cwd_of(id))?;
+            Some((id.to_string(), cwd))
+        });
+        let Some((session_id, cwd)) = found else {
+            log!("a session was launched from {id}, which gasho-daemon does not know; it has no parent");
+            return None;
         };
         Some(SessionParent { session_id, cwd })
     }

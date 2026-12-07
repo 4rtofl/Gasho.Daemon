@@ -70,8 +70,8 @@ use std::sync::Arc;
 
 use crate::config::{credentials_path, load_config, load_credentials, register, save_credentials};
 use crate::control::{
-    REQUEST_WAIT, SESSION_USAGE, SessionCliIo, WORKTREE_USAGE, WorktreeCliIo, boxed, control_request,
-    control_socket_of, session_command, worktree_command,
+    REQUEST_WAIT, SESSION_USAGE, SessionCliIo, WORKTREE_USAGE, WorktreeCliIo, boxed, caller_session_id,
+    control_request, control_socket_of, session_command, worktree_command,
 };
 use crate::daemon::{DAEMON_VERSION, Daemon};
 use crate::hooks::SECRET_ENV;
@@ -596,7 +596,7 @@ fn main() -> ExitCode {
                 out: Box::new(|s| println!("{s}")),
                 note: Box::new(|s| eprintln!("{s}")),
                 sleep: Box::new(|d| boxed(tokio::time::sleep(d))),
-                caller_session_id: std::env::var("CLAUDE_CODE_SESSION_ID").ok().filter(|s| !s.is_empty()),
+                caller_session_id: caller_session_id(|k| std::env::var(k).ok()),
                 rename_wait: std::time::Duration::from_secs(60),
                 poll: std::time::Duration::from_secs(1),
             };

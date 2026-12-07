@@ -383,6 +383,30 @@ fn a_rename_claude_code_does_not_show_in_time_leaves_a_warning_and_the_name_it_s
 }
 
 #[test]
+fn the_caller_is_claude_codes_session_or_else_the_thread_of_codex_that_runs_the_command() {
+    let env = |vars: &'static [(&'static str, &'static str)]| {
+        move |k: &str| vars.iter().find(|(n, _)| *n == k).map(|(_, v)| v.to_string())
+    };
+    assert_eq!(
+        caller_session_id(env(&[("CODEX_THREAD_ID", "thread-1")])).as_deref(),
+        Some("thread-1")
+    );
+    assert_eq!(
+        caller_session_id(env(&[
+            ("CLAUDE_CODE_SESSION_ID", "claude-1"),
+            ("CODEX_THREAD_ID", "thread-1")
+        ]))
+        .as_deref(),
+        Some("claude-1")
+    );
+    assert_eq!(
+        caller_session_id(env(&[("CLAUDE_CODE_SESSION_ID", ""), ("CODEX_THREAD_ID", "thread-1")])).as_deref(),
+        Some("thread-1")
+    );
+    assert_eq!(caller_session_id(env(&[])), None);
+}
+
+#[test]
 fn launch_from_a_sessions_claude_code_passes_that_session_on_as_the_parent() {
     rt().block_on(async {
         let f = FakeDaemon::new("wt-9f", true);

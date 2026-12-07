@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use gasho_protocol::{AgentKind, HubToDaemon, Int, PermissionDecision, SessionModel};
+use gasho_protocol::{AgentKind, HubToDaemon, Int, PermissionDecision, SessionModel, SessionParent};
 use indexmap::IndexMap;
 use serde_json::{Value, json};
 use tokio::sync::mpsc::UnboundedReceiver;
@@ -178,6 +178,14 @@ async fn a_session_of_codex_is_started_listed_read_typed_into_and_removed_as_fro
     assert_eq!(s["agent"], "codex");
     assert_eq!(s["managed"], true);
     assert_eq!(s["name"], "調査");
+    // A session launched from a command of the thread (CODEX_THREAD_ID) has it as its parent.
+    assert_eq!(
+        d.parent_at(THREAD),
+        Some(SessionParent {
+            session_id: THREAD.into(),
+            cwd: folder.clone()
+        })
+    );
     // As the TypeScript version keeps it.
     let kept: Value =
         serde_json::from_str(&std::fs::read_to_string(f.tmp.path().join("codex-threads.json")).unwrap()).unwrap();
