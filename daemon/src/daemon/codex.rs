@@ -95,6 +95,11 @@ pub(super) fn codex_parts(
             let hub = hub.clone();
             Arc::new(move |session_id, entries| hub.send(DaemonToHub::TranscriptAppend { session_id, entries }))
         },
+        models_changed: Arc::new(move || {
+            if let Some(d) = daemon() {
+                d.emit_capabilities();
+            }
+        }),
     })
 }
 
@@ -216,7 +221,8 @@ impl Daemon {
         self.state.lock().unwrap().codex.clone()
     }
 
-    /// An input to a session of Codex: its text only, for now. What only Claude Code can switch stays as it is.
+    /// An input to a session of Codex: its text, with one of Codex's models and effort levels to switch to. What only
+    /// Claude Code can switch stays as it is.
     pub(crate) async fn input_to_codex(
         &self,
         session_id: &str,
@@ -242,7 +248,15 @@ impl Daemon {
         .into_iter()
         .filter_map(|(asked, f)| asked.then_some(f))
         .collect();
-        let r = self.codex.input(session_id, body).await;
+        let r = self
+            .codex
+            .input(
+                session_id,
+                body,
+                switches.agent_model.as_deref(),
+                switches.agent_effort.as_deref(),
+            )
+            .await;
         if r.ok && !unapplied.is_empty() {
             return CommandResult {
                 unapplied: Some(unapplied),

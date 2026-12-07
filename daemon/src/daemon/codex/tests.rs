@@ -192,6 +192,8 @@ async fn a_session_of_codex_is_started_listed_read_typed_into_and_removed_as_fro
             model: Some(SessionModel::Opus),
             effort: None,
             ultracode: None,
+            agent_model: None,
+            agent_effort: None,
             files: None,
             via: None,
         },
@@ -315,6 +317,102 @@ async fn a_session_of_codex_is_started_listed_read_typed_into_and_removed_as_fro
     assert_eq!(r, json!({ "ok": true }));
     assert_eq!(f.server.called("thread/unsubscribe").len(), 1);
     assert!(!d.codex.has(THREAD));
+}
+
+/// The agents of the last capabilities that told Codex, once one did.
+fn codex_told(seen: &[Value]) -> Option<Value> {
+    seen.iter()
+        .rev()
+        .find(|m| m["type"] == "capabilities" && m["agents"]["codex"].is_object())
+        .map(|m| m["agents"]["codex"].clone())
+}
+
+#[tokio::test]
+async fn once_codex_lists_its_models_its_sessions_switch_the_model_and_effort_level_and_claude_codes_stay_as_they_were()
+{
+    let f = Fixture::new();
+    f.server.handle("model/list", |_, _| {
+        Ok(
+            json!({ "data": [{ "id": "gpt-a", "model": "gpt-a", "displayName": "GPT-A",
+            "supportedReasoningEfforts": [{ "reasoningEffort": "low" }, { "reasoningEffort": "high" }],
+            "defaultReasoningEffort": "low" }], "nextCursor": null }),
+        )
+    });
+    let (d, mut sent) = f.daemon();
+    let mut seen = Vec::new();
+    let folder = f.folder.to_string_lossy().into_owned();
+    let launch = HubToDaemon::SessionLaunch {
+        request_id: "launch".into(),
+        cwd: folder,
+        name: None,
+        trust: None,
+        agent: Some(AgentKind::Codex),
+        effort: None,
+        model: None,
+    };
+    assert_eq!(ask(&d, &mut sent, &mut seen, launch).await["ok"], true);
+    // Before the models are read, Codex's sessions switch nothing.
+    let first = seen
+        .iter()
+        .find(|m| m["type"] == "capabilities" && m["agents"]["codex"].is_object())
+        .unwrap();
+    assert_eq!(
+        (
+            first["agents"]["codex"]["operations"].clone(),
+            first["agents"]["codex"].get("models")
+        ),
+        (json!([]), None)
+    );
+
+    until("the models", 5000, || {
+        sent_now(&mut sent, &mut seen);
+        codex_told(&seen).is_some_and(|c| c.get("models").is_some())
+    })
+    .await;
+    let codex = codex_told(&seen).unwrap();
+    assert_eq!(codex["operations"], json!(["model", "effort"]));
+    assert_eq!(
+        codex["models"],
+        json!([{ "id": "gpt-a", "name": "GPT-A", "efforts": ["low", "high"], "defaultEffort": "low" }])
+    );
+    let claude = seen.iter().rev().find(|m| m["type"] == "capabilities").unwrap()["agents"]["claude"].clone();
+    assert_eq!(claude.get("models"), None);
+
+    let input = |id: &str, agent_model: Option<&str>, model: Option<SessionModel>| HubToDaemon::SessionInput {
+        request_id: id.into(),
+        session_id: THREAD.into(),
+        text: "続けて".into(),
+        model,
+        effort: None,
+        ultracode: None,
+        agent_model: agent_model.map(String::from),
+        agent_effort: Some("high".into()),
+        files: None,
+        via: None,
+    };
+    let r = ask(&d, &mut sent, &mut seen, input("unknown", Some("gpt-z"), None)).await;
+    assert_eq!(r["error"], "このモデルは、この working server の Codex にありません。");
+    // What only Claude Code switches is still left as it is.
+    let r = ask(
+        &d,
+        &mut sent,
+        &mut seen,
+        input("switch", Some("gpt-a"), Some(SessionModel::Opus)),
+    )
+    .await;
+    assert_eq!(r, json!({ "ok": true, "queued": false, "unapplied": ["model"] }));
+    let call = &f.server.called("turn/start")[0];
+    assert_eq!(
+        (call["model"].clone(), call["effort"].clone()),
+        (json!("gpt-a"), json!("high"))
+    );
+    until("the session", 5000, || {
+        sent_now(&mut sent, &mut seen);
+        last_sessions(&seen)
+            .iter()
+            .any(|s| s["sessionId"] == THREAD && s["model"] == "gpt-a" && s["agentEffort"] == "high")
+    })
+    .await;
 }
 
 #[tokio::test]

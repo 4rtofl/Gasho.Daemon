@@ -2,8 +2,8 @@
 // the approvals it asks for. The app-server's messages are read as JSON, field by field, as the TypeScript version
 // reads only the fields it uses.
 use gasho_protocol::{
-    AskedOption, AskedQuestion, Int, PermissionDecision, PermissionRequestInfo, QuestionAnswer, SessionStatus,
-    TranscriptBlock, TranscriptEntry, TranscriptEntryRole,
+    AgentModel, AskedOption, AskedQuestion, Int, PermissionDecision, PermissionRequestInfo, QuestionAnswer,
+    SessionStatus, TranscriptBlock, TranscriptEntry, TranscriptEntryRole,
 };
 use serde_json::{Map, Value, json};
 
@@ -40,6 +40,38 @@ pub fn session_status_of(status: Option<&Value>) -> SessionStatus {
 /// What turn/start takes as the text of an input.
 pub fn text_input(text: &str) -> Value {
     json!([{ "type": "text", "text": text, "text_elements": [] }])
+}
+
+/// The models of a page of model/list: each with what turn/start takes for it, its name, and its effort levels. One
+/// that is hidden is left out, as Codex's own picker leaves it out.
+pub fn models_of(page: &Value) -> Vec<AgentModel> {
+    let text = |v: &Value, key: &str| {
+        v.get(key)
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(String::from)
+    };
+    page.get("data")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|m| m.get("hidden").and_then(Value::as_bool) != Some(true))
+        .filter_map(|m| {
+            let id = text(m, "model").or_else(|| text(m, "id"))?;
+            Some(AgentModel {
+                name: text(m, "displayName").unwrap_or_else(|| id.clone()),
+                efforts: m
+                    .get("supportedReasoningEfforts")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|e| text(e, "reasoningEffort"))
+                    .collect(),
+                default_effort: text(m, "defaultReasoningEffort"),
+                id,
+            })
+        })
+        .collect()
 }
 
 /// `new Date(ms).toISOString()` of a number; none for anything else (and for a time Date cannot hold).

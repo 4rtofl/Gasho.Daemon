@@ -22,9 +22,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use gasho_protocol::{
-    AgentInfo, AgentOperation, CommandResult, DaemonToHub, FolderRepo, GitHubRepo, HubToDaemon, InputFeature, Int,
-    MachineAgents, MachineWire, RegisteredRepo, SessionInfo, SessionModel, SessionRepo, SessionStatus, SessionWire,
-    SessionWireReposItem, SessionWorktree,
+    AgentInfo, AgentModel, AgentOperation, CommandResult, DaemonToHub, FolderRepo, GitHubRepo, HubToDaemon,
+    InputFeature, Int, MachineAgents, MachineWire, RegisteredRepo, SessionInfo, SessionModel, SessionRepo,
+    SessionStatus, SessionWire, SessionWireReposItem, SessionWorktree,
 };
 use indexmap::IndexMap;
 use serde_json::Value;
@@ -86,6 +86,19 @@ const CLAUDE_OPERATIONS: [AgentOperation; 8] = [
     AgentOperation::Skills,
     AgentOperation::Shell,
 ];
+
+/// What a session of Codex can do: switch the model and the effort level, once Codex has listed its models.
+fn codex_operations(models: Option<&[AgentModel]>) -> Vec<AgentOperation> {
+    let models = models.unwrap_or_default();
+    let mut ops = Vec::new();
+    if !models.is_empty() {
+        ops.push(AgentOperation::Model);
+    }
+    if models.iter().any(|m| !m.efforts.is_empty()) {
+        ops.push(AgentOperation::Effort);
+    }
+    ops
+}
 
 /// The answer to what this version cannot do yet.
 pub const NOT_YET: &str = "Rust 版の gasho-daemon では、まだできません。";
@@ -184,6 +197,7 @@ pub(crate) fn new_session_for_tests(session_id: &str, cwd: &str) -> SessionInfo 
 pub(crate) fn new_session(row: &AgentRow) -> SessionInfo {
     SessionInfo {
         agent: None,
+        agent_effort: None,
         background: None,
         bridge_session_id: None,
         context: None,
@@ -985,6 +999,7 @@ impl Daemon {
         if !self.hub.connected() {
             return;
         }
+        let codex_models = self.codex.models();
         let s = self.state.lock().unwrap();
         let pro = s.claude.as_ref().and_then(|c| c.subscription_type.as_deref()) == Some("pro");
         let models = s.models.as_ref().map(|m| {
@@ -1001,10 +1016,12 @@ impl Daemon {
                 version: c.version.clone(),
                 can_launch: Some(true),
                 operations: Some(CLAUDE_OPERATIONS.to_vec()),
+                models: None,
             }),
             codex: s.codex.as_ref().map(|c| AgentInfo {
                 can_launch: Some(true),
-                operations: Some(Vec::new()),
+                operations: Some(codex_operations(codex_models.as_deref())),
+                models: codex_models,
                 ..c.clone()
             }),
         };

@@ -478,6 +478,8 @@ impl Daemon {
                 model,
                 effort,
                 ultracode,
+                agent_model,
+                agent_effort,
                 files,
                 ..
             } => {
@@ -487,6 +489,8 @@ impl Daemon {
                     model,
                     effort,
                     ultracode,
+                    agent_model,
+                    agent_effort,
                 };
                 (
                     request_id,
@@ -1021,6 +1025,9 @@ impl Daemon {
                 "このセッションには Gasho から入力できません。入力できるのは、Gasho が起動したセッションだけです。",
             );
         };
+        if switches.agent_model.is_some() || switches.agent_effort.is_some() {
+            return error("Claude Code のセッションでは、Codex のモデルと Effort を選べません。");
+        }
         let body = text.trim();
         if body.is_empty() && files.is_empty() {
             return error("入力が空です。");
@@ -2611,12 +2618,15 @@ impl Daemon {
     }
 }
 
-/// What an input asks to switch first (session.input's `model`, `effort` and `ultracode`).
+/// What an input asks to switch first (session.input's `model`, `effort` and `ultracode`), and a model of Codex's and
+/// its effort level (`agentModel`, `agentEffort`).
 #[derive(Debug, Default)]
 pub struct Switches {
     pub model: Option<SessionModel>,
     pub effort: Option<EffortLevel>,
     pub ultracode: Option<bool>,
+    pub agent_model: Option<String>,
+    pub agent_effort: Option<String>,
 }
 
 impl Switches {

@@ -132,11 +132,16 @@ export interface SessionInfo {
   repos?: SessionRepo[];
   /** Absent when the folder is not in a repository. */
   worktree?: SessionWorktree;
-  /** The model the session uses, as Claude Code names it ("Opus 5.5"); from the transcript. */
+  /**
+   * The model the session uses, as Claude Code names it ("Opus 5.5"); from the transcript. A session of an agent that
+   * lists its models (AgentInfo.models): the model's id.
+   */
   model?: string;
   /** Sessions started from Gasho: the effort level and ultracode as Claude Code shows them above the prompt. */
   effort?: EffortLevel;
   ultracode?: boolean;
+  /** A session of an agent that lists its models (AgentInfo.models): the effort level it uses, as the agent names it. */
+  agentEffort?: string;
   /** Sessions started from Gasho: the tokens used so far, by the session's replies and its subagents'. */
   tokens?: TokenUsage;
   /** …and per hour over the last 48 hours, oldest first: [start of the hour (ms), use]. Hours without use are left out. */
@@ -530,6 +535,23 @@ export interface AgentInfo {
   canLaunch?: boolean;
   /** What its sessions can do. Absent from a gasho-daemon that does not tell: there, only Claude Code runs, and it can do all of it. */
   operations?: AgentOperation[];
+  /**
+   * The models its sessions can switch to (session.input's `agentModel`), as the agent lists them. Absent from an agent
+   * whose sessions switch among Claude Code's models (SessionModel), and while gasho-daemon has not read them.
+   */
+  models?: AgentModel[];
+}
+
+/** A model of an agent's list (AgentInfo.models). */
+export interface AgentModel {
+  /** What the agent is given to switch to it. */
+  id: string;
+  /** Its name for people ("GPT-6-Luna"). */
+  name: string;
+  /** The effort levels it can be switched to, as the agent names them, lowest first. */
+  efforts: string[];
+  /** The one it takes when none is given. */
+  defaultEffort?: string;
 }
 
 /** The agents gasho-daemon looked for and found on its working server: one that is not installed is not listed. */
@@ -1517,6 +1539,8 @@ export type SessionCommand =
   /**
    * `model`, `effort`, `ultracode`: switch the session (for this session only) before the text is sent.
    * `files`: saved on the working server and mentioned at the end of the text (`@path`), so Claude reads them.
+   * `agentModel`, `agentEffort`: for a session of an agent that lists its models (AgentInfo.models), one of them (its
+   * `id`) and one of that model's `efforts`, for this reply and the next ones. One the list does not have is refused.
    */
   | {
       type: "session.input";
@@ -1525,6 +1549,8 @@ export type SessionCommand =
       model?: SessionModel;
       effort?: EffortLevel;
       ultracode?: boolean;
+      agentModel?: string;
+      agentEffort?: string;
       files?: InputFile[];
       /** Sent by a plugin (its id), for the operations log. */
       via?: string;

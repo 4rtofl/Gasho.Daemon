@@ -110,6 +110,7 @@ fn options(file: &Path, socket: &Path, folder: &Arc<FolderRead>) -> CodexOptions
         changed: Arc::new(|| {}),
         event: Arc::new(|_| {}),
         append: Arc::new(|_, _| {}),
+        models_changed: Arc::new(|| {}),
     }
 }
 
@@ -163,7 +164,7 @@ async fn a_threads_status_follows_what_codex_says_and_the_name_codex_gives_it_is
 async fn an_input_to_an_idle_session_starts_a_turn_while_it_works_inputs_wait_and_go_one_at_a_time() {
     let t = Setup::new();
     t.launch().await;
-    let r = t.sessions.input(THREAD, "1つ目").await;
+    let r = t.sessions.input(THREAD, "1つ目", None, None).await;
     assert_eq!((r.ok, r.queued), (true, Some(false)));
     assert_eq!(
         t.server.called("turn/start")[0]["input"],
@@ -171,8 +172,8 @@ async fn an_input_to_an_idle_session_starts_a_turn_while_it_works_inputs_wait_an
     );
     assert_eq!(t.info().status, SessionStatus::Busy);
 
-    assert_eq!(t.sessions.input(THREAD, "2つ目").await.queued, Some(true));
-    assert_eq!(t.sessions.input(THREAD, "3つ目").await.queued, Some(true));
+    assert_eq!(t.sessions.input(THREAD, "2つ目", None, None).await.queued, Some(true));
+    assert_eq!(t.sessions.input(THREAD, "3つ目", None, None).await.queued, Some(true));
     assert_eq!(t.info().pending_inputs.map(|p| p.0), Some(2));
     assert_eq!(t.server.called("turn/start").len(), 1);
 
@@ -184,12 +185,103 @@ async fn an_input_to_an_idle_session_starts_a_turn_while_it_works_inputs_wait_an
     assert_eq!(t.server.called("turn/start").len(), 2);
 }
 
+/// Codex's list of models: two pages, as model/list gives them.
+fn list_models(t: &Setup) {
+    t.server.handle("model/list", |p, _| {
+        Ok(if p["cursor"].is_null() {
+            json!({ "data": [{ "id": "gpt-a", "model": "gpt-a", "displayName": "GPT-A",
+                "supportedReasoningEfforts": [{ "reasoningEffort": "low" }, { "reasoningEffort": "high" }] }],
+                "nextCursor": "2" })
+        } else {
+            json!({ "data": [{ "id": "gpt-b", "model": "gpt-b", "displayName": "GPT-B",
+                "supportedReasoningEfforts": [{ "reasoningEffort": "ultra" }], "defaultReasoningEffort": "ultra" }],
+                "nextCursor": null })
+        })
+    });
+}
+
+#[tokio::test]
+async fn an_input_switches_the_thread_to_a_model_and_effort_level_codex_lists_for_its_turn_and_the_next_ones() {
+    let t = Setup::new();
+    list_models(&t);
+    t.server.handle("thread/start", |p, _| {
+        let thread = json!({ "id": THREAD, "cwd": p["cwd"], "status": { "type": "idle" }, "name": null });
+        Ok(json!({ "thread": thread, "model": "gpt-a", "reasoningEffort": "high" }))
+    });
+    t.launch().await;
+    until("the models", 5000, || t.sessions.models().is_some_and(|m| m.len() == 2)).await;
+    let s = t.info();
+    assert_eq!(
+        (s.model.as_deref(), s.agent_effort.as_deref()),
+        (Some("gpt-a"), Some("high"))
+    );
+
+    // Not in the list, or not the model's: refused, and nothing is sent.
+    let r = t.sessions.input(THREAD, "x", Some("gpt-z"), None).await;
+    assert_eq!(
+        r.error.as_deref(),
+        Some("このモデルは、この working server の Codex にありません。")
+    );
+    let r = t.sessions.input(THREAD, "x", None, Some("ultra")).await;
+    assert_eq!(r.error.as_deref(), Some("この Effort は、このモデルでは選べません。"));
+    assert!(t.server.called("turn/start").is_empty());
+
+    let r = t
+        .sessions
+        .input(THREAD, "切り替えて", Some("gpt-b"), Some("ultra"))
+        .await;
+    assert_eq!((r.ok, r.queued), (true, Some(false)));
+    let call = &t.server.called("turn/start")[0];
+    assert_eq!(
+        (call["model"].clone(), call["effort"].clone()),
+        (json!("gpt-b"), json!("ultra"))
+    );
+    let s = t.info();
+    assert_eq!(
+        (s.model.as_deref(), s.agent_effort.as_deref()),
+        (Some("gpt-b"), Some("ultra"))
+    );
+
+    // While it works: the effort level is checked against the model of the input waiting before it.
+    assert_eq!(
+        t.sessions.input(THREAD, "戻して", Some("gpt-a"), None).await.queued,
+        Some(true)
+    );
+    assert_eq!(
+        t.sessions.input(THREAD, "低く", None, Some("low")).await.queued,
+        Some(true)
+    );
+    t.server
+        .notify("thread/status/changed", json!({ "status": { "type": "idle" } }));
+    until("the second input", 5000, || t.server.called("turn/start").len() == 2).await;
+    let call = &t.server.called("turn/start")[1];
+    assert_eq!((call["model"].clone(), call.get("effort")), (json!("gpt-a"), None));
+}
+
+#[tokio::test]
+async fn a_codex_that_lists_no_models_switches_none() {
+    let t = Setup::new();
+    t.server.handle("model/list", |_, _| Err("method not found".into()));
+    t.launch().await;
+    until("model/list", 5000, || !t.server.called("model/list").is_empty()).await;
+    pause(50).await;
+    assert_eq!(t.sessions.models(), None);
+    let r = t.sessions.input(THREAD, "x", Some("gpt-a"), None).await;
+    assert_eq!(
+        r.error.as_deref(),
+        Some("Codex のモデルの一覧を読めていないため、モデルと Effort を切り替えられません。")
+    );
+    let r = t.sessions.input(THREAD, "x", None, None).await;
+    assert!(r.ok);
+    assert_eq!(t.server.called("turn/start")[0].get("model"), None);
+}
+
 #[tokio::test]
 async fn an_input_that_codex_refuses_is_said_to_be_refused_and_does_not_wait() {
     let t = Setup::new();
     t.launch().await;
     t.server.handle("turn/start", |_, _| Err("thread is archived".into()));
-    let r = t.sessions.input(THREAD, "x").await;
+    let r = t.sessions.input(THREAD, "x", None, None).await;
     assert!(!r.ok);
     assert!(r.error.unwrap().contains("thread is archived"));
     assert_eq!(t.info().pending_inputs, None);
@@ -200,7 +292,7 @@ async fn when_codex_refuses_a_waiting_input_the_inputs_after_it_are_still_sent()
     let t = Setup::new();
     t.launch().await;
     for text in ["1つ目", "2つ目", "3つ目"] {
-        t.sessions.input(THREAD, text).await;
+        t.sessions.input(THREAD, text, None, None).await;
     }
     let refused = AtomicBool::new(false);
     t.server.handle("turn/start", move |_, _| {
@@ -239,7 +331,10 @@ async fn when_a_turn_ends_before_turn_start_is_answered_the_input_waiting_behind
         f.notify("thread/status/changed", json!({ "status": { "type": "idle" } }));
         Ok(json!({ "turn": { "id": id, "status": "completed" } }))
     });
-    let (a, b) = tokio::join!(t.sessions.input(THREAD, "1つ目"), t.sessions.input(THREAD, "2つ目"));
+    let (a, b) = tokio::join!(
+        t.sessions.input(THREAD, "1つ目", None, None),
+        t.sessions.input(THREAD, "2つ目", None, None)
+    );
     assert!(a.ok && b.ok);
     until("the second input", 5000, || t.server.called("turn/start").len() == 2).await;
     until("nothing waits", 5000, || t.info().pending_inputs.is_none()).await;
@@ -250,7 +345,7 @@ async fn when_a_turn_ends_before_turn_start_is_answered_the_input_waiting_behind
 async fn the_events_of_a_turn_are_those_the_gasho_server_makes_notifications_from() {
     let t = Setup::new();
     t.launch().await;
-    t.sessions.input(THREAD, "お願いします").await;
+    t.sessions.input(THREAD, "お願いします", None, None).await;
     t.server.notify(
         "turn/started",
         json!({ "turn": { "id": "turn-1", "status": "inProgress" } }),
@@ -283,7 +378,7 @@ async fn the_events_of_a_turn_are_those_the_gasho_server_makes_notifications_fro
 async fn an_interrupted_turn_stops_by_its_id_leaves_its_mark_and_is_no_stop() {
     let t = Setup::new();
     t.launch().await;
-    t.sessions.input(THREAD, "x").await;
+    t.sessions.input(THREAD, "x", None, None).await;
     assert!(t.sessions.interrupt(THREAD).await.ok);
     assert_eq!(
         t.server.called("turn/interrupt")[0],
@@ -449,7 +544,10 @@ async fn after_the_connection_ends_it_connects_again_the_thread_is_loaded_waitin
     })
     .await;
     assert_eq!(t.info().permission_requests, None);
-    assert_eq!(t.sessions.input(THREAD, "待っている発言").await.queued, Some(true));
+    assert_eq!(
+        t.sessions.input(THREAD, "待っている発言", None, None).await.queued,
+        Some(true)
+    );
 
     until("the thread loaded again", 8000, || {
         t.server.called("thread/resume").len() == 1
@@ -476,7 +574,7 @@ async fn a_turn_that_ended_while_the_connection_was_gone_is_told_and_its_message
     let t = Setup::new();
     t.launch().await;
     t.sessions.page(THREAD, None, 80).await;
-    t.sessions.input(THREAD, "長い作業").await;
+    t.sessions.input(THREAD, "長い作業", None, None).await;
     assert_eq!(t.info().status, SessionStatus::Busy);
 
     t.server.handle("thread/turns/list", |_, _| {
@@ -606,7 +704,10 @@ async fn a_thread_that_could_not_be_loaded_is_loaded_again_and_the_input_waiting
     t.server.drop_clients();
     until("the failed load", 8000, || t.server.called("thread/resume").len() == 1).await;
     until("not usable yet", 5000, || t.info().status == SessionStatus::Unknown).await;
-    assert_eq!(t.sessions.input(THREAD, "待っている発言").await.queued, Some(true));
+    assert_eq!(
+        t.sessions.input(THREAD, "待っている発言", None, None).await.queued,
+        Some(true)
+    );
     until("loaded again", 8000, || t.server.called("thread/resume").len() == 2).await;
     until("usable", 5000, || t.server.called("turn/start").len() == 1).await;
     until("nothing waits", 5000, || t.info().pending_inputs.is_none()).await;
@@ -644,7 +745,7 @@ async fn a_thread_codex_no_longer_has_is_taken_off_the_list() {
 async fn removing_a_session_stops_its_turn_and_leaves_the_thread_the_conversation_stays_with_codex() {
     let t = Setup::new();
     t.launch().await;
-    t.sessions.input(THREAD, "x").await;
+    t.sessions.input(THREAD, "x", None, None).await;
     assert!(t.sessions.remove(THREAD).await.ok);
     assert_eq!(
         t.server.called("turn/interrupt")[0],

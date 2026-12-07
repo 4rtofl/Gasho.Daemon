@@ -219,6 +219,7 @@ pub async fn detect_codex(bin: &str) -> Option<AgentInfo> {
                 version: None,
                 can_launch: None,
                 operations: None,
+                models: None,
             });
         }
     };
@@ -231,6 +232,7 @@ pub async fn detect_codex(bin: &str) -> Option<AgentInfo> {
         version,
         can_launch: None,
         operations: None,
+        models: None,
     })
 }
 
