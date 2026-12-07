@@ -110,3 +110,5 @@ Gasho の main（91a86d8、2026-11-30）の `packages/protocol/src/index.ts` で
 ## 印を付けなかった `percent` について
 
 `ContextWindow.percent`・`UsageWindow.percent`・`PlanUsageWindow.percent` は、Claude Code の status line と get_usage の値をそのまま入れていて、整数の保証はない（`ContextWindow.percent` のコメントは「a whole number」だが、確かめていない）。f64 のままにしたのは正しい。
+
+その後、`ContextWindow.percent` は Claude Code の `used_percentage`（自動 compact の窓に対する割合）ではなく、gasho-daemon が `used / size × 100` を整数に四捨五入して 0〜100 に収めた値になった（Gasho.Daemon#102）。値は整数だが、型は `UsageWindow.percent` などと揃えて f64 のままにしている。
