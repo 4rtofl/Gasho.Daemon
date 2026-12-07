@@ -1960,6 +1960,7 @@ fn a_plugin_is_told_a_session_gasho_started_is_managed_with_the_name_it_was_give
         let launched = Launched::new(fake, f.dir.join("managed.json"), HOST.into(), None);
         let (hub, _sent) = crate::hub_client::connected();
         let d = Daemon::new(f.config(), launched, hub);
+        d.refreshed_for_tests();
         let folder = folder_of(&f);
         for (id, name) in [("mine", "claude-name"), ("outside", "outside-name")] {
             let mut info = crate::daemon::new_session_for_tests(id, &folder);
