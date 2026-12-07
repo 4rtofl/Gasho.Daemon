@@ -8,12 +8,13 @@ use gasho_protocol::{
 use serde_json::{Map, Value, json};
 
 use crate::js::{string_of, stringify};
-use crate::util::{clip, iso_time};
+use crate::util::{clip, input_summary, iso_time};
 
-/// As for Claude Code's transcripts (transcript.rs).
+/// As for Claude Code's transcripts (transcript.rs) and hooks (hooks.rs).
 const MAX_TEXT: usize = 40000;
 const MAX_TOOL: usize = 2000;
 const MAX_SUMMARY: usize = 300;
+const MAX_HOOK_SUMMARY: usize = 200;
 
 /// idle, busy, or waiting for an answer. After a system error the thread takes the next input, as an idle one does.
 pub fn session_status_of(status: Option<&Value>) -> SessionStatus {
@@ -73,7 +74,7 @@ fn text_block(text: String) -> TranscriptBlock {
     TranscriptBlock::Text { text }
 }
 
-fn tool_use(item: &Value, name: String, input: &Value) -> TranscriptEntry {
+fn tool_use(item: &Value, name: String, input: &Value, summary: Option<String>) -> TranscriptEntry {
     entry(
         format!("{}:use", item_id(item)),
         ts_of(item.get("startedAtMs")),
@@ -83,7 +84,7 @@ fn tool_use(item: &Value, name: String, input: &Value) -> TranscriptEntry {
             input: clip(&stringify(input), MAX_TOOL),
             name,
             sent: None,
-            summary: None,
+            summary,
         }],
     )
 }
@@ -144,34 +145,219 @@ fn refused(status: Option<&Value>) -> bool {
     matches!(status.and_then(Value::as_str), Some("failed" | "declined"))
 }
 
-/// The entries of an item. A command and a file change show as a call when they start, and their result when they
-/// end; the rest shows once it is complete. Reasoning is not shown.
-pub fn entries_of_item(item: &Value, started: bool) -> Vec<TranscriptEntry> {
-    let ts = ts_of(item.get("startedAtMs"));
-    let in_progress = started || item.get("status").and_then(Value::as_str) == Some("inProgress");
+/// A call of a tool, in the terms of Claude Code's conversation: the name Claude Code shows for such a tool, its input,
+/// and what it worked on (the summary of the call, and of the hooks of its start and end).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ToolCall {
+    pub name: String,
+    pub input: Value,
+    summary: String,
+    /// Shown as soon as it starts: what it works on is known then.
+    shown_at_start: bool,
+}
+
+impl ToolCall {
+    /// What the hooks of its start and end say it worked on, as those of Claude Code's tools do (hooks.rs).
+    pub fn hook_summary(&self) -> String {
+        clip(&self.summary, MAX_HOOK_SUMMARY)
+    }
+}
+
+/// The command as the agent wrote it. Codex runs it with a shell, quoted as one word (`/bin/zsh -lc 'ls -la'`,
+/// `/bin/zsh -lc "sed -n '1p' a"`); none for a command quoted otherwise.
+fn unwrapped(command: &str) -> Option<String> {
+    let (shell, rest) = command.split_once(' ')?;
+    if !shell.ends_with("sh") {
+        return None;
+    }
+    let word = rest.strip_prefix("-lc ").or_else(|| rest.strip_prefix("-c "))?;
+    if let Some(inner) = word.strip_prefix('\'').and_then(|w| w.strip_suffix('\'')) {
+        return (!inner.contains('\'')).then(|| inner.to_string());
+    }
+    let inner = word.strip_prefix('"')?.strip_suffix('"')?;
+    let mut out = String::new();
+    let mut chars = inner.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' => match chars.next() {
+                Some(e @ ('"' | '\\' | '$' | '`')) => out.push(e),
+                _ => return None,
+            },
+            '"' | '$' | '`' => return None,
+            c => out.push(c),
+        }
+    }
+    Some(out)
+}
+
+/// The subagents a call about subagents is about: the ids of their threads.
+pub fn agents_of(item: &Value) -> Vec<String> {
+    item.get("receiverThreadIds")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(String::from)
+        .collect()
+}
+
+/// The tool call an item is; none for the rest (messages, reasoning). A command is Claude Code's Bash, as the agent
+/// wrote it; a file change is Codex's apply_patch, about the files it changes; an MCP tool is named as Claude Code
+/// names one; starting a subagent is Agent (the other calls about subagents keep Codex's names); a web search is
+/// WebSearch, and looking at an image is Read.
+pub fn tool_of(item: &Value) -> Option<ToolCall> {
+    let s = |k: &str| item.get(k).and_then(Value::as_str).filter(|v| !v.is_empty());
+    let call = |name: String, input: Map<String, Value>, summary: Option<String>, shown_at_start: bool| {
+        let input = Value::Object(input);
+        let summary = summary.unwrap_or_else(|| input_summary(Some(&input), usize::MAX));
+        Some(ToolCall {
+            name,
+            input,
+            summary,
+            shown_at_start,
+        })
+    };
+    let mut input = Map::new();
+    match s("type")? {
+        "commandExecution" => {
+            if let Some(c) = item.get("command") {
+                let typed = c.as_str().and_then(unwrapped).map(Value::String);
+                input.insert("command".into(), typed.unwrap_or_else(|| c.clone()));
+            }
+            call("Bash".into(), input, None, true)
+        }
+        "fileChange" => call(
+            "apply_patch".into(),
+            file_change_input(item),
+            Some(paths_of(item).join(", ")),
+            true,
+        ),
+        "mcpToolCall" => {
+            let name = format!("mcp__{}__{}", text_of(item.get("server")), text_of(item.get("tool")));
+            let input = match item.get("arguments") {
+                Some(Value::Object(a)) => a.clone(),
+                _ => input,
+            };
+            call(name, input, None, true)
+        }
+        // The model and effort of a subagent are not known until it has started: only what it is asked is shown, so
+        // that the call reads the same when it starts and once it has.
+        "collabAgentToolCall" if s("tool") == Some("spawnAgent") => {
+            put(&mut input, "prompt", s("prompt").map(Value::from).as_ref());
+            call("Agent".into(), input, None, true)
+        }
+        "collabAgentToolCall" => {
+            let agents = agents_of(item);
+            let summary = s("prompt").map_or_else(|| agents.join(", "), String::from);
+            input.insert("agents".into(), json!(agents));
+            put(&mut input, "prompt", s("prompt").map(Value::from).as_ref());
+            call(text_of(item.get("tool")), input, Some(summary), true)
+        }
+        // What it searches for is known once it has.
+        "webSearch" => {
+            put(&mut input, "query", s("query").map(Value::from).as_ref());
+            if let Some(Value::Object(action)) = item.get("action") {
+                for (k, v) in action.iter().filter(|(k, v)| *k != "type" && !v.is_null()) {
+                    input.entry(k.clone()).or_insert_with(|| v.clone());
+                }
+            }
+            call("WebSearch".into(), input, None, false)
+        }
+        "imageView" => {
+            put(&mut input, "file_path", item.get("path"));
+            call("Read".into(), input, None, true)
+        }
+        _ => None,
+    }
+}
+
+/// An MCP tool's result: the text it gave, else its structured content, or its error.
+fn mcp_result(item: &Value) -> (String, bool) {
+    if let Some(message) = item.get("error").and_then(|e| e.get("message")).and_then(Value::as_str) {
+        return (message.into(), true);
+    }
+    let result = item.get("result");
+    let texts: Vec<&str> = result
+        .and_then(|r| r.get("content"))
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|c| c.get("type").and_then(Value::as_str) == Some("text"))
+        .filter_map(|c| c.get("text").and_then(Value::as_str))
+        .collect();
+    let text = if texts.is_empty() {
+        result
+            .and_then(|r| r.get("structuredContent"))
+            .filter(|v| !v.is_null())
+            .map(stringify)
+            .unwrap_or_default()
+    } else {
+        texts.join("\n")
+    };
+    (text, refused(item.get("status")))
+}
+
+/// What the subagents a call is about did: each one's state, and what it said last.
+fn agents_said(item: &Value) -> String {
+    item.get("agentsStates")
+        .and_then(Value::as_object)
+        .into_iter()
+        .flatten()
+        .map(|(id, state)| {
+            let status = text_of(state.get("status"));
+            match state.get("message").and_then(Value::as_str).filter(|m| !m.is_empty()) {
+                Some(m) => format!("{id}: {status}\n{m}"),
+                None => format!("{id}: {status}"),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n\n")
+}
+
+/// What a tool call gave once it ended, and whether it failed.
+fn result_of(item: &Value) -> (String, bool) {
+    let status = item.get("status");
     match item.get("type").and_then(Value::as_str) {
         Some("commandExecution") => {
-            let mut input = Map::new();
-            put(&mut input, "command", item.get("command"));
-            let use_ = tool_use(item, "Bash".into(), &Value::Object(input));
-            if in_progress {
-                return vec![use_];
-            }
             let exit = item.get("exitCode").and_then(Value::as_f64);
-            let failed = refused(item.get("status")) || exit.is_some_and(|c| c != 0.0);
             let output = item.get("aggregatedOutput").and_then(Value::as_str).unwrap_or("");
-            vec![use_, tool_result(item, output, failed)]
+            (output.into(), refused(status) || exit.is_some_and(|c| c != 0.0))
         }
-        Some("fileChange") => {
-            let use_ = tool_use(item, "apply_patch".into(), &Value::Object(file_change_input(item)));
-            if in_progress {
-                return vec![use_];
-            }
-            vec![
-                use_,
-                tool_result(item, &paths_of(item).join("\n"), refused(item.get("status"))),
-            ]
+        Some("fileChange") => (paths_of(item).join("\n"), refused(status)),
+        Some("mcpToolCall") => mcp_result(item),
+        Some("collabAgentToolCall") => (agents_said(item), refused(status)),
+        Some("webSearch") => (
+            item.get("results")
+                .filter(|r| !r.is_null())
+                .map(stringify)
+                .unwrap_or_default(),
+            false,
+        ),
+        _ => (String::new(), false),
+    }
+}
+
+/// Whether a tool call failed (or was declined).
+pub fn tool_failed(item: &Value) -> bool {
+    result_of(item).1
+}
+
+/// The entries of an item. A tool call shows as a call when it starts (or once it has, see tool_of), and with its
+/// result when it ends; the rest shows once it is complete. Reasoning is not shown.
+pub fn entries_of_item(item: &Value, started: bool) -> Vec<TranscriptEntry> {
+    let ts = ts_of(item.get("startedAtMs"));
+    if let Some(call) = tool_of(item) {
+        if started && !call.shown_at_start {
+            return Vec::new();
         }
+        let use_ = tool_use(item, call.name, &call.input, Some(clip(&call.summary, MAX_SUMMARY)));
+        if started || item.get("status").and_then(Value::as_str) == Some("inProgress") {
+            return vec![use_];
+        }
+        let (content, is_error) = result_of(item);
+        return vec![use_, tool_result(item, &content, is_error)];
+    }
+    match item.get("type").and_then(Value::as_str) {
         Some("userMessage") => {
             if started {
                 return Vec::new();
@@ -218,7 +404,7 @@ pub fn entries_of_item(item: &Value, started: bool) -> Vec<TranscriptEntry> {
                 .filter(|(k, _)| !matches!(k.as_str(), "type" | "id" | "startedAtMs" | "completedAtMs"))
                 .map(|(k, v)| (k.clone(), v.clone()))
                 .collect();
-            let mut e = tool_use(item, text_of(item.get("type")), &Value::Object(input));
+            let mut e = tool_use(item, text_of(item.get("type")), &Value::Object(input), None);
             e.uuid = item_id(item);
             vec![e]
         }

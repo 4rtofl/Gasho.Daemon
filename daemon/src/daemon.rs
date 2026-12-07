@@ -1004,7 +1004,7 @@ impl Daemon {
             }),
             codex: s.codex.as_ref().map(|c| AgentInfo {
                 can_launch: Some(true),
-                operations: Some(Vec::new()),
+                operations: Some(vec![AgentOperation::Background]),
                 ..c.clone()
             }),
         };

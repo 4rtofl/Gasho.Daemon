@@ -26,7 +26,6 @@ use crate::util::js_len;
 const CODEX_DETAILS: Duration = Duration::from_secs(15);
 const MAX_INPUT: usize = 20_000;
 pub(crate) const CODEX_NO_FORK: &str = "Codex のセッションは、Gasho からはフォークできません。";
-const CODEX_NO_TASKS: &str = "Codex のセッションには、バックグラウンドの作業の一覧がありません。";
 
 /// Codex's sessions, which reach the daemon (its folders, the Gasho server) through `me`.
 pub(super) fn codex_parts(
@@ -142,8 +141,13 @@ impl Daemon {
                 })
             }
             H::SessionStopTask {
-                request_id, session_id, ..
-            } if self.codex.has(&session_id) => reply(self, request_id, error(CODEX_NO_TASKS)),
+                request_id,
+                session_id,
+                task_id,
+            } if self.codex.has(&session_id) => spawn(self, move |d| async move {
+                let r = d.codex.stop_task(&session_id, task_id.as_deref()).await;
+                reply(&d, request_id, r);
+            }),
             H::SessionFork {
                 request_id, session_id, ..
             } if self.codex.has(&session_id) => reply(self, request_id, error(CODEX_NO_FORK)),

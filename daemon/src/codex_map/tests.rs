@@ -75,7 +75,7 @@ fn a_command_shows_as_a_call_when_it_starts_and_with_its_result_when_it_ends() {
     assert_eq!(started.len(), 1);
     assert_eq!(
         as_json(&started[0])["blocks"],
-        json!([{ "type": "tool_use", "id": "exec-1", "name": "Bash", "input": "{\"command\":\"touch a.txt\"}" }])
+        json!([{ "type": "tool_use", "id": "exec-1", "name": "Bash", "input": "{\"command\":\"touch a.txt\"}", "summary": "touch a.txt" }])
     );
     let done = entries_of_item(&command(json!({})), false);
     assert_eq!(done[0].uuid, started[0].uuid);
@@ -85,6 +85,44 @@ fn a_command_shows_as_a_call_when_it_starts_and_with_its_result_when_it_ends() {
         as_json(&done[1])["blocks"],
         json!([{ "type": "tool_result", "toolUseId": "exec-1", "content": "done", "isError": false }])
     );
+}
+
+#[test]
+fn a_command_shows_as_the_agent_wrote_it_without_the_shell_codex_runs_it_in() {
+    let shown = |command: &str| {
+        let call = tool_of(&command_item(command)).unwrap();
+        assert_eq!(call.name, "Bash");
+        (call.input["command"].as_str().unwrap().to_string(), call.hook_summary())
+    };
+    assert_eq!(shown("/bin/zsh -lc 'ls -la'"), ("ls -la".into(), "ls -la".into()));
+    // As app-server 0.162.0 wrote a command with single quotes in it.
+    assert_eq!(
+        shown("/bin/zsh -lc \"pwd && sed -n '1,200p' hello.txt\"").0,
+        "pwd && sed -n '1,200p' hello.txt"
+    );
+    assert_eq!(
+        shown(r#"/bin/bash -c "echo \"\$HOME\" \\\` ""#).0,
+        r#"echo "$HOME" \` "#
+    );
+    // Quoted otherwise, or not run in a shell: as Codex says it.
+    for command in [
+        r"/bin/zsh -lc 'it'\''s'",
+        r#"/bin/zsh -lc "a $b""#,
+        "rg -n foo src",
+        "/bin/zsh -lc ls",
+    ] {
+        assert_eq!(shown(command).0, command);
+    }
+    let long = format!("/bin/zsh -lc 'echo {}'", "x".repeat(400));
+    let call = tool_of(&command_item(&long)).unwrap();
+    assert!(
+        call.hook_summary()
+            .starts_with(&format!("echo {}… (+", "x".repeat(195)))
+    );
+}
+
+fn command_item(line: &str) -> Value {
+    command(json!({ "command": line }))
 }
 
 #[test]
@@ -116,25 +154,154 @@ fn a_file_change_is_an_apply_patch_call_with_the_files_it_changes() {
         input,
         "{\"changes\":[{\"path\":\"a.txt\",\"kind\":\"update\",\"diff\":\"+1\"}]}"
     );
+    let two = json!({
+        "type": "fileChange", "id": "p2", "status": "inProgress",
+        "changes": [
+            { "path": "/w/a.txt", "kind": { "type": "update" }, "diff": "+1" },
+            { "path": "/w/b.txt", "kind": { "type": "add" }, "diff": "b" },
+        ],
+    });
+    assert_eq!(
+        as_json(&entries_of_item(&two, true)[0])["blocks"][0]["summary"],
+        "/w/a.txt, /w/b.txt"
+    );
     assert_eq!(
         as_json(&e[1])["blocks"],
         json!([{ "type": "tool_result", "toolUseId": "p1", "content": "a.txt", "isError": false }])
     );
 }
 
+fn blocks(item: &Value, started: bool) -> Vec<Value> {
+    entries_of_item(item, started)
+        .iter()
+        .map(|e| as_json(e)["blocks"][0].clone())
+        .collect()
+}
+
+#[test]
+fn an_mcp_tool_is_named_as_claude_code_names_one_with_its_arguments_and_the_text_it_gave() {
+    let call = json!({
+        "type": "mcpToolCall", "id": "c1", "server": "github", "tool": "get_issue", "status": "inProgress",
+        "arguments": { "owner": "4rtofl", "number": 60 }, "result": null, "error": null,
+    });
+    assert_eq!(
+        blocks(&call, true),
+        vec![json!({
+            "type": "tool_use", "id": "c1", "name": "mcp__github__get_issue",
+            "input": "{\"owner\":\"4rtofl\",\"number\":60}", "summary": "{\"owner\":\"4rtofl\",\"number\":60}",
+        })]
+    );
+    let mut done = call.clone();
+    done["status"] = json!("completed");
+    done["result"] =
+        json!({ "content": [{ "type": "text", "text": "a" }, { "type": "image" }, { "type": "text", "text": "b" }] });
+    assert_eq!(
+        blocks(&done, false)[1],
+        json!({ "type": "tool_result", "toolUseId": "c1", "content": "a\nb", "isError": false })
+    );
+    done["result"] = json!({ "content": [], "structuredContent": { "n": 1 } });
+    assert_eq!(blocks(&done, false)[1]["content"], "{\"n\":1}");
+    done["status"] = json!("failed");
+    done["result"] = json!(null);
+    done["error"] = json!({ "message": "not found" });
+    assert_eq!(
+        blocks(&done, false)[1],
+        json!({ "type": "tool_result", "toolUseId": "c1", "content": "not found", "isError": true })
+    );
+}
+
+#[test]
+fn starting_a_subagent_is_an_agent_call_and_the_other_calls_about_subagents_say_what_they_did() {
+    // As app-server 0.162.0 sent them.
+    let spawn = json!({
+        "type": "collabAgentToolCall", "id": "s1", "tool": "spawnAgent", "status": "inProgress",
+        "senderThreadId": "t", "receiverThreadIds": [], "prompt": "Read hello.txt and report its content.",
+        "model": "", "reasoningEffort": "medium", "agentsStates": {},
+    });
+    let started = blocks(&spawn, true);
+    assert_eq!(
+        started,
+        vec![json!({
+            "type": "tool_use", "id": "s1", "name": "Agent",
+            "input": "{\"prompt\":\"Read hello.txt and report its content.\"}",
+            "summary": "Read hello.txt and report its content.",
+        })]
+    );
+    let mut spawned = spawn.clone();
+    spawned["status"] = json!("completed");
+    spawned["receiverThreadIds"] = json!(["a1"]);
+    spawned["model"] = json!("gpt-5.6-luna");
+    spawned["agentsStates"] = json!({ "a1": { "status": "pendingInit", "message": null } });
+    let done = blocks(&spawned, false);
+    assert_eq!(done[0], started[0]);
+    assert_eq!(
+        done[1],
+        json!({ "type": "tool_result", "toolUseId": "s1", "content": "a1: pendingInit", "isError": false })
+    );
+    assert_eq!(agents_of(&spawned), ["a1"]);
+
+    let wait = json!({
+        "type": "collabAgentToolCall", "id": "w1", "tool": "wait", "status": "completed",
+        "senderThreadId": "t", "receiverThreadIds": ["a1", "a2"], "prompt": null,
+        "agentsStates": {
+            "a1": { "status": "completed", "message": "hi" },
+            "a2": { "status": "errored", "message": null },
+        },
+    });
+    let done = blocks(&wait, false);
+    assert_eq!(
+        (&done[0]["name"], &done[0]["input"], &done[0]["summary"]),
+        (&json!("wait"), &json!("{\"agents\":[\"a1\",\"a2\"]}"), &json!("a1, a2"))
+    );
+    assert_eq!(done[1]["content"], "a1: completed\nhi\n\na2: errored");
+}
+
+#[test]
+fn a_web_search_shows_once_it_is_done_and_looking_at_an_image_is_a_read() {
+    let search = json!({ "type": "webSearch", "id": "w1", "query": "", "action": null, "results": null });
+    assert!(blocks(&search, true).is_empty());
+    let done = json!({
+        "type": "webSearch", "id": "w1", "query": "gasho",
+        "action": { "type": "search", "query": "gasho", "queries": ["gasho", "gasho daemon"] }, "results": null,
+    });
+    assert_eq!(
+        blocks(&done, false),
+        vec![
+            json!({
+                "type": "tool_use", "id": "w1", "name": "WebSearch",
+                "input": "{\"query\":\"gasho\",\"queries\":[\"gasho\",\"gasho daemon\"]}", "summary": "gasho",
+            }),
+            json!({ "type": "tool_result", "toolUseId": "w1", "content": "", "isError": false }),
+        ]
+    );
+    let page = json!({
+        "type": "webSearch", "id": "w2", "query": "", "action": { "type": "open_page", "url": "https://example.com" },
+    });
+    assert_eq!(blocks(&page, false)[0]["summary"], "https://example.com");
+    let image = json!({ "type": "imageView", "id": "v1", "path": "/w/shot.png" });
+    assert_eq!(
+        blocks(&image, true),
+        vec![json!({
+            "type": "tool_use", "id": "v1", "name": "Read", "input": "{\"file_path\":\"/w/shot.png\"}",
+            "summary": "/w/shot.png",
+        })]
+    );
+}
+
 #[test]
 fn any_other_item_is_a_call_named_after_its_kind() {
     let e = entries_of_item(
-        &json!({ "type": "webSearch", "id": "w1", "query": "gasho", "startedAtMs": 5 }),
+        &json!({ "type": "plan", "id": "p1", "text": "1. 読む", "startedAtMs": 5 }),
         false,
     );
-    assert_eq!(e[0].uuid, "w1");
+    assert_eq!(e[0].uuid, "p1");
     let TranscriptBlock::ToolUse { name, input, .. } = &e[0].blocks[0] else {
         panic!("not a call")
     };
-    assert_eq!(name, "webSearch");
-    assert_eq!(input, "{\"query\":\"gasho\"}");
-    assert!(entries_of_item(&json!({ "type": "webSearch", "id": "w1" }), true).is_empty());
+    assert_eq!(name, "plan");
+    assert_eq!(input, "{\"text\":\"1. 読む\"}");
+    assert!(entries_of_item(&json!({ "type": "plan", "id": "p1" }), true).is_empty());
+    assert_eq!(tool_of(&json!({ "type": "plan", "id": "p1" })), None);
 }
 
 #[test]

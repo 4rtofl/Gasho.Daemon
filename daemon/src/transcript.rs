@@ -554,11 +554,11 @@ fn task_ended(notice: &str) -> bool {
 
 /// The ids of ended work that are remembered: a notice can be recorded before the result that started the work.
 const MAX_ENDED: usize = 1000;
-const MAX_TASK_TITLE: usize = 200;
+pub(crate) const MAX_TASK_TITLE: usize = 200;
 const MAX_TASK_COMMAND: usize = 1000;
 
 /// The first line of a text, clipped; None when it has none.
-fn first_line(v: Option<&Value>, max: usize) -> Option<String> {
+pub(crate) fn first_line(v: Option<&Value>, max: usize) -> Option<String> {
     let s = v?.as_str()?;
     let t = js::trim(s);
     let line = js::trim(t.split('\n').next().unwrap_or(""));
@@ -731,7 +731,7 @@ impl BackgroundTasks {
 }
 
 /// The command a shell or a monitor runs (a monitor can watch a WebSocket instead).
-fn first_command(input: &Map<String, Value>) -> Option<String> {
+pub(crate) fn first_command(input: &Map<String, Value>) -> Option<String> {
     if let Some(c) = input.get("command").and_then(Value::as_str)
         && !js::trim(c).is_empty()
     {

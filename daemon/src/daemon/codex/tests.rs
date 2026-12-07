@@ -239,6 +239,26 @@ async fn a_session_of_codex_is_started_listed_read_typed_into_and_removed_as_fro
     assert_eq!(stop["event"]["summary"], "こんにちは！");
     assert_eq!(stop["event"]["sessionId"], THREAD);
 
+    // Its work in the background is listed, and stopped from the list: none runs now.
+    let capabilities = seen
+        .iter()
+        .rev()
+        .find(|m| m["type"] == "capabilities" && m["agents"]["codex"].is_object())
+        .expect("the agents told");
+    assert_eq!(capabilities["agents"]["codex"]["operations"], json!(["background"]));
+    let r = ask(
+        &d,
+        &mut sent,
+        &mut seen,
+        HubToDaemon::SessionStopTask {
+            request_id: "stop".into(),
+            session_id: THREAD.into(),
+            task_id: None,
+        },
+    )
+    .await;
+    assert_eq!(r, json!({ "ok": true }));
+
     // What only Claude Code's sessions do.
     let r = ask(
         &d,
