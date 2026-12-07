@@ -357,8 +357,8 @@ pub struct TranscriptMeta {
     pub open_calls: Option<Vec<OpenCall>>,
     /// Work Claude started in the background (see BackgroundTasks).
     pub background: BackgroundTasks,
-    /// The images and videos Claude sent to the person (SendUserFile), by their absolute paths, the latest last: the
-    /// only files the Gasho screen may read to show them (media.get).
+    /// The files Claude sent to the person (SendUserFile), by their absolute paths, the latest last: the only files
+    /// the Gasho screen may read to show or download them (media.get).
     pub sent_files: Option<IndexSet<String>>,
 }
 
@@ -369,13 +369,14 @@ const MAX_SENT_FILES: usize = 2000;
 const MAX_CAPTION: usize = 2000;
 
 /// The files a call of SendUserFile sent to the person (a relative path is from the folder Claude worked in, `cwd`),
-/// to show them as they are, or None for a call of another shape. Its images and videos are remembered as the latest
-/// the conversation sent (see TranscriptMeta::sent_files).
+/// to show them as they are, or None for a call of another shape. Its files are remembered as the latest the
+/// conversation sent (see TranscriptMeta::sent_files), but for a path that could not be made absolute.
 fn sent_of(input: Option<&Value>, cwd: Option<&str>, meta: &mut TranscriptMeta) -> Option<SentFiles> {
     let files = sent_files(input, cwd)?;
     let remembered = meta.sent_files.get_or_insert_with(IndexSet::new);
     for f in &files {
-        if f.kind == gasho_protocol::SentFileKind::File {
+        // A path kept as the call gave it (not absolute) cannot be found, so is never read.
+        if !f.path.starts_with('/') {
             continue;
         }
         remembered.shift_remove(&f.path);
@@ -1690,9 +1691,10 @@ mod tests {
             panic!()
         };
         assert_eq!((sent.caption.as_deref(), sent.attach), (Some("look"), Some(true)));
+        // Any file, not only an image or a video: the screen may download it.
         assert_eq!(
             meta.sent_files.unwrap().into_iter().collect::<Vec<_>>(),
-            ["/work/shot.png"]
+            ["/work/shot.png", "/tmp/a.pdf"]
         );
         assert_eq!(meta.question.map(|q| q.tool_use_id), Some("q1".into()));
         assert_eq!(meta.open_calls.map(|c| c.len()), Some(2));

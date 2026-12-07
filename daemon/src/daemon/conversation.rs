@@ -133,7 +133,7 @@ fn apply_tasks(info: &mut SessionInfo, c: &Conversation) -> bool {
 }
 
 impl Daemon {
-    /// The sessions whose temporary folder holds an image or video that the conversation of a session this daemon
+    /// The sessions whose temporary folder holds a file that the conversation of a session this daemon
     /// follows shows (a fork's conversation still names the files of the one it was forked from), but `except`'s own.
     pub(crate) async fn tmp_shown_by_others(&self, except: Option<&str>) -> HashSet<String> {
         let tracked: Vec<String> = self.state.lock().unwrap().tracked.keys().cloned().collect();

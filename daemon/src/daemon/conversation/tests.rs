@@ -184,3 +184,98 @@ async fn a_fork_removed_and_opened_again_from_the_history_still_leaves_out_the_c
         .collect();
     assert_eq!(all, [("2026-11-18".to_string(), 1100)]);
 }
+
+/// The `media` reply to a media.get of `path` from `offset`, as the Gasho server asks for it.
+async fn media_of(d: &Arc<Daemon>, sent: &mut UnboundedReceiver<String>, path: &str, offset: i64) -> Value {
+    d.on_hub_message(HubToDaemon::MediaGet {
+        request_id: format!("r{offset}"),
+        session_id: "s1".into(),
+        path: path.into(),
+        offset: Int(offset),
+        length: Int(crate::media::MAX_MEDIA_PART),
+    });
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let m: Value = serde_json::from_str(&sent.recv().await.unwrap()).unwrap();
+            if m["type"] == "media" {
+                return m;
+            }
+        }
+    })
+    .await
+    .expect("a media reply")
+}
+
+/// The whole of a file, part by part as the Gasho server reads it, and the type it was told.
+async fn whole_of(d: &Arc<Daemon>, sent: &mut UnboundedReceiver<String>, path: &str) -> (String, Vec<u8>) {
+    use base64::Engine;
+    let mut bytes = Vec::new();
+    loop {
+        let m = media_of(d, sent, path, bytes.len() as i64).await;
+        let media = &m["media"];
+        assert!(media.is_object(), "{path}: {m}");
+        let part = base64::engine::general_purpose::STANDARD
+            .decode(media["data"].as_str().unwrap())
+            .unwrap();
+        bytes.extend_from_slice(&part);
+        if part.is_empty() || bytes.len() as i64 >= media["size"].as_i64().unwrap() {
+            return (media["mime"].as_str().unwrap().to_string(), bytes);
+        }
+    }
+}
+
+#[tokio::test]
+async fn any_file_claude_sent_is_read_whole_and_no_other() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let projects = dir.join("claude").join("projects").join("p");
+    std::fs::create_dir_all(&projects).unwrap();
+    let work = dir.join("work");
+    std::fs::create_dir_all(&work).unwrap();
+    // A zip of more than one part, and a few smaller files.
+    let zip: Vec<u8> = (0..(crate::media::MAX_MEDIA_PART as usize * 2 + 123))
+        .map(|i| (i * 7 % 251) as u8)
+        .collect();
+    let files: [(&str, Vec<u8>); 4] = [
+        ("a.zip", zip),
+        ("b.pdf", b"%PDF-1.7\n%\xe2\xe3\xcf\xd3\n".to_vec()),
+        ("c.csv", "名前,数\nあ,1\n".as_bytes().to_vec()),
+        ("shot.png", b"\x89PNG\r\n\x1a\n".to_vec()),
+    ];
+    for (name, bytes) in &files {
+        std::fs::write(work.join(name), bytes).unwrap();
+    }
+    std::fs::write(work.join("secret.txt"), b"x").unwrap();
+    let work_s = work.to_string_lossy().into_owned();
+    let call = json!({ "type": "assistant", "cwd": work_s, "message": { "content": [{
+        "type": "tool_use", "id": "f1", "name": "SendUserFile",
+        "input": { "files": ["a.zip", "b.pdf", format!("{work_s}/c.csv"), "shot.png"] }
+    }] } });
+    std::fs::write(projects.join("s1.jsonl"), format!("{call}\n")).unwrap();
+
+    let (d, mut sent) = daemon(dir);
+    d.state
+        .lock()
+        .unwrap()
+        .tracked
+        .insert("s1".into(), new_session_for_tests("s1", &work_s));
+    d.follow("s1", ClaudeState::default()).await;
+
+    for (name, bytes) in &files {
+        let path = format!("{work_s}/{name}");
+        let (mime, got) = whole_of(&d, &mut sent, &path).await;
+        let want = if *name == "shot.png" {
+            "image/png"
+        } else {
+            "application/octet-stream"
+        };
+        assert_eq!(mime, want, "{name}");
+        assert!(got == *bytes, "{name}: the bytes differ");
+    }
+    // A file the conversation did not send is not read, though it is next to them.
+    let m = media_of(&d, &mut sent, &format!("{work_s}/secret.txt"), 0).await;
+    assert_eq!(
+        (m["media"].clone(), m["error"].clone()),
+        (Value::Null, json!("この会話で Claude が送ったファイルではありません。"))
+    );
+}

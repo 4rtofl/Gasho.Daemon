@@ -2456,13 +2456,13 @@
     },
     "MediaPart": {
       "additionalProperties": false,
-      "description": "Part of an image or a video Claude sent to the person in a session (media.get).",
+      "description": "Part of a file Claude sent to the person in a session (media.get).",
       "properties": {
         "data": {
           "type": "string"
         },
         "mime": {
-          "description": "Its type, by the extension of its name (\"image/png\", \"video/mp4\").",
+          "description": "Its type, by the extension of its name (\"image/png\", \"video/mp4\"); \"application/octet-stream\" for a file that is neither an image nor a video.",
           "type": "string"
         },
         "mtime": {
@@ -2897,7 +2897,7 @@
       "type": "object"
     },
     "SentFileKind": {
-      "description": "What a file Claude sent to the person is shown as, by the extension of its name: an image or a video in the conversation, any other file by its name only.",
+      "description": "What a file Claude sent to the person is shown as, by the extension of its name: an image or a video in the conversation, any other file by its name, to download.",
       "enum": [
         "image",
         "video",

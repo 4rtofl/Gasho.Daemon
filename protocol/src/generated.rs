@@ -4707,13 +4707,13 @@ impl ::std::convert::From<&MachineWire> for MachineWire {
         value.clone()
     }
 }
-///Part of an image or a video Claude sent to the person in a session (media.get).
+///Part of a file Claude sent to the person in a session (media.get).
 ///
 /// <details><summary>JSON schema</summary>
 ///
 /// ```json
 ///{
-///  "description": "Part of an image or a video Claude sent to the person in a session (media.get).",
+///  "description": "Part of a file Claude sent to the person in a session (media.get).",
 ///  "type": "object",
 ///  "required": [
 ///    "data",
@@ -4727,7 +4727,7 @@ impl ::std::convert::From<&MachineWire> for MachineWire {
 ///      "type": "string"
 ///    },
 ///    "mime": {
-///      "description": "Its type, by the extension of its name (\"image/png\", \"video/mp4\").",
+///      "description": "Its type, by the extension of its name (\"image/png\", \"video/mp4\"); \"application/octet-stream\" for a file that is neither an image nor a video.",
 ///      "type": "string"
 ///    },
 ///    "mtime": {
@@ -4750,7 +4750,7 @@ impl ::std::convert::From<&MachineWire> for MachineWire {
 #[serde(deny_unknown_fields)]
 pub struct MediaPart {
     pub data: ::std::string::String,
-    ///Its type, by the extension of its name ("image/png", "video/mp4").
+    ///Its type, by the extension of its name ("image/png", "video/mp4"); "application/octet-stream" for a file that is neither an image nor a video.
     pub mime: ::std::string::String,
     pub mtime: crate::int::Int,
     ///Where the part starts in the file, and its bytes, base64-encoded: fewer than asked for at the end of the file.
@@ -5756,13 +5756,13 @@ impl ::std::convert::From<&SentFile> for SentFile {
         value.clone()
     }
 }
-///What a file Claude sent to the person is shown as, by the extension of its name: an image or a video in the conversation, any other file by its name only.
+///What a file Claude sent to the person is shown as, by the extension of its name: an image or a video in the conversation, any other file by its name, to download.
 ///
 /// <details><summary>JSON schema</summary>
 ///
 /// ```json
 ///{
-///  "description": "What a file Claude sent to the person is shown as, by the extension of its name: an image or a video in the conversation, any other file by its name only.",
+///  "description": "What a file Claude sent to the person is shown as, by the extension of its name: an image or a video in the conversation, any other file by its name, to download.",
 ///  "type": "string",
 ///  "enum": [
 ///    "image",

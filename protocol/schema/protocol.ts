@@ -342,7 +342,7 @@ export interface TokenUsage {
 
 /**
  * What a file Claude sent to the person is shown as, by the extension of its name: an image or a video in the
- * conversation, any other file by its name only.
+ * conversation, any other file by its name, to download.
  */
 export type SentFileKind = "image" | "video" | "file";
 
@@ -368,16 +368,19 @@ export type TranscriptBlock =
   | { type: "text"; text: string }
   /**
    * `sent`: the call sent files to the person (SendUserFile), which the screen shows instead of the call's fold (an
-   * older screen shows the fold, as for any call; an older gasho-daemon does not say). The images and videos among them
-   * are read from the working server when they are shown (media.get), so they show what the files hold then.
+   * older screen shows the fold, as for any call; an older gasho-daemon does not say). The files are read from the working
+   * server when they are shown or downloaded (media.get), so they give what the files hold then.
    */
   | { type: "tool_use"; id?: string; name: string; input: string; summary?: string; sent?: SentFiles }
   | { type: "tool_result"; toolUseId?: string; content: string; isError: boolean }
   | { type: "image" };
 
-/** Part of an image or a video Claude sent to the person in a session (media.get). */
+/** Part of a file Claude sent to the person in a session (media.get). */
 export interface MediaPart {
-  /** Its type, by the extension of its name ("image/png", "video/mp4"). */
+  /**
+   * Its type, by the extension of its name ("image/png", "video/mp4"); "application/octet-stream" for a file that is
+   * neither an image nor a video.
+   */
   mime: string;
   /** The whole file: its size in bytes, and when it was last changed (ms since the epoch). */
   size: Int;
@@ -1225,9 +1228,9 @@ export type HubToDaemon =
   | { type: "dir.get"; requestId: string; sessionId: string; path: string }
   | { type: "file.get"; requestId: string; sessionId: string; path: string }
   /**
-   * Part of an image or a video that Claude sent to the person in a session (a "files" block's `path`): `length` bytes
-   * from `offset`, at most 1 MB; 0 asks only what the file is. gasho-daemon reads only the images and videos that the
-   * session's conversation sent. The Gasho server asks for them part by part as a browser reads them (GET /media/…).
+   * Part of a file that Claude sent to the person in a session (a "files" block's `path`): `length` bytes from
+   * `offset`, at most 1 MB; 0 asks only what the file is. gasho-daemon reads only the files that the session's
+   * conversation sent. The Gasho server asks for them part by part as a browser reads them (GET /media/…).
    */
   | { type: "media.get"; requestId: string; sessionId: string; path: string; offset: Int; length: Int }
   | ({ requestId: string } & SessionCommand)

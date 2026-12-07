@@ -1,7 +1,7 @@
 // The files Claude sends to the person with Claude Code's SendUserFile tool, for the conversation on the Gasho screen
-// (media.ts): what each is shown as, and the parts of the images and videos that the Gasho server asks for as a
-// browser reads them. The files are read where they are on the working server, when they are shown. Only the images
-// and videos a session's conversation sent are read (TranscriptMeta::sent_files); the daemon checks that before reading.
+// (media.ts): what each is shown as, and the parts of them that the Gasho server asks for as a browser shows or
+// downloads them. The files are read where they are on the working server, when they are asked for. Only the files a
+// session's conversation sent are read (TranscriptMeta::sent_files); the daemon checks that before reading.
 use std::path::Path;
 
 use base64::Engine;
@@ -21,8 +21,11 @@ const MAX_PATH: usize = 4096;
 /// The most a part of a file can hold: about 1.4 MB as base64, well within a WebSocket message (16 MB).
 pub const MAX_MEDIA_PART: i64 = 1024 * 1024;
 
+/// The type a browser is told for a file that is neither an image nor a video.
+const OTHER_MIME: &str = "application/octet-stream";
+
 /// Images and videos, by the extension of their names, and the type a browser is told. SVG is shown as an image too
-/// (it runs no script there).
+/// (it runs no script there). Any other file is told as bytes only (OTHER_MIME), for a browser to download.
 fn media_type(file: &str) -> Option<(SentFileKind, &'static str)> {
     use SentFileKind::{Image, Video};
     Some(match extname(file).to_lowercase().as_str() {
@@ -131,8 +134,8 @@ fn failed_by(e: &std::io::Error) -> MediaFailed {
     }
 }
 
-/// `length` bytes (at most MAX_MEDIA_PART; 0 for only what the file is) from `offset` of the image or video `file`, an
-/// absolute path. Fewer at the end of the file; none from beyond it.
+/// `length` bytes (at most MAX_MEDIA_PART; 0 for only what the file is) from `offset` of the file `file`, an absolute
+/// path. Fewer at the end of the file; none from beyond it.
 pub async fn read_media_part(file: &str, offset: Int, length: Int) -> Result<MediaPart, MediaFailed> {
     if !file.starts_with('/') {
         return Err(failed("パスの指定が正しくありません。"));
@@ -142,9 +145,7 @@ pub async fn read_media_part(file: &str, offset: Int, length: Int) -> Result<Med
     if !(0..=SAFE).contains(&offset) || !(0..=MAX_MEDIA_PART).contains(&length) {
         return Err(failed("読む範囲の指定が正しくありません。"));
     }
-    let Some((_, mime)) = media_type(file) else {
-        return Err(failed("画像か動画のファイルではありません。"));
-    };
+    let mime = media_type(file).map_or(OTHER_MIME, |(_, mime)| mime);
     let mut fh = tokio::fs::File::open(file).await.map_err(|e| failed_by(&e))?;
     let st = fh.metadata().await.map_err(|e| failed_by(&e))?;
     // A FIFO or a device would block, or never end.
@@ -244,14 +245,26 @@ mod tests {
             .await
             .unwrap_err();
         assert!(e.not_found);
-        let txt = dir.path().join("a.txt");
-        std::fs::write(&txt, b"x").unwrap();
+        // Any other file is read too, as bytes only.
+        for name in ["a.txt", "b.zip", "c.pdf", "d.csv", "noext"] {
+            let other = dir.path().join(name);
+            std::fs::write(&other, b"xyz").unwrap();
+            let p = read_media_part(other.to_str().unwrap(), Int(1), Int(5)).await.unwrap();
+            assert_eq!(
+                (p.data.as_str(), p.size.0, p.mime.as_str()),
+                ("eXo=", 3, "application/octet-stream"),
+                "{name}"
+            );
+        }
+        // Still only a plain file: a folder is not read.
+        let sub = dir.path().join("sub.zip");
+        std::fs::create_dir(&sub).unwrap();
         assert_eq!(
-            read_media_part(txt.to_str().unwrap(), Int(0), Int(1))
+            read_media_part(sub.to_str().unwrap(), Int(0), Int(1))
                 .await
                 .unwrap_err()
                 .error,
-            "画像か動画のファイルではありません。"
+            "ふつうのファイルではありません。"
         );
     }
 }
