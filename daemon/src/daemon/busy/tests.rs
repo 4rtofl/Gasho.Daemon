@@ -1170,6 +1170,38 @@ fn an_input_that_waits_is_saved_at_once_and_one_begun_before_a_restart_is_not_ty
     });
 }
 
+#[test]
+fn a_slash_command_begun_before_a_restart_is_found_in_the_transcript_and_not_typed_twice() {
+    rt().block_on(async {
+        let f = Fixture::new();
+        let c = fake(Typing::new());
+        let d = typing(&f, c.clone(), "busy");
+        let file = f.dir.join("managed.json");
+        assert_eq!(send(&d, "/compact", Switches::default()).await.queued, Some(true));
+        f.status("idle");
+        c.0.lock().unwrap().read_at_paste = Some(file.clone());
+        d.flush_input(SID).await.unwrap();
+        let then = c.0.lock().unwrap().read_then[0].clone();
+        std::fs::write(&file, then.to_string()).unwrap();
+        let restarted = read_saved(&file).unwrap().remove(0);
+        d.managed().remove(SID);
+        d.managed().add_loaded(restarted);
+        assert!(d.managed().waiting(SID)[0].recheck);
+        // Claude Code records a slash command as the command, not as a message.
+        let dir = f.claude_dir.join("projects").join("p");
+        std::fs::create_dir_all(&dir).unwrap();
+        let transcript = dir.join(format!("{SID}.jsonl"));
+        std::fs::write(&transcript, "").unwrap();
+        write(
+            &transcript,
+            &[json!({ "type": "user", "uuid": "u1", "timestamp": "2099-01-01T00:00:00.000Z", "message": { "role": "user", "content": "<command-message>compact</command-message>\n<command-name>/compact</command-name>\n<command-args></command-args>" } })],
+        );
+        d.flush_input(SID).await.unwrap();
+        assert_eq!(d.managed().pending(SID), 0);
+        assert_eq!(submitted(&c), ["/compact"]);
+    });
+}
+
 // ---- Claude's question without a hook (question.test.ts) ----
 
 const QUESTION: &str = "daemon の版をどちらに使いますか？";
