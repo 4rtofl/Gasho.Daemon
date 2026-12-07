@@ -28,7 +28,7 @@ use crate::log;
 use crate::managed::{
     Hibernated, ManagedSession, QueuedInput, fork_name, is_alive, rename_command, session_name, terminal_name,
 };
-use crate::screen::{permission_mode_shown, resume_question_open, typed_in_box};
+use crate::screen::{permission_mode_shown, resume_question_shown, typed_in_box};
 use crate::sessions::{AgentRow, list_agents};
 use crate::terminal::HostHello;
 use crate::transcript::{ClaudeState, find_transcript};
@@ -902,7 +902,7 @@ impl Daemon {
             let Ok(s) = self.launched.terminals.screen(terminal).await else {
                 continue;
             };
-            if resume_question_open(&s.plain) {
+            if resume_question_shown(&s.plain) {
                 if let Err(e) = self.answer_resume_question(terminal).await {
                     log!("{terminal}: could not answer the question about resuming {e}");
                 }
@@ -913,11 +913,6 @@ impl Daemon {
             }
         }
         false
-    }
-
-    /// Esc to the question about resuming an old, long session; fails if it stays open.
-    async fn answer_resume_question(&self, terminal: &str) -> Result<(), String> {
-        self.close_with(terminal, "Esc", |s| !resume_question_open(s)).await
     }
 
     // ---- forks and conversations opened again ----
@@ -1003,11 +998,11 @@ impl Daemon {
             let Ok(s) = self.launched.terminals.screen(&terminal).await else {
                 continue;
             };
-            if resume_question_open(&s.plain) {
-                if let Err(e) = self.answer_resume_question(&terminal).await {
-                    log!("{checked}: could not answer the question about resuming {e}");
+            if resume_question_shown(&s.plain) {
+                match self.answer_resume_question(&terminal).await {
+                    Ok(answered) => resume_asked |= answered,
+                    Err(e) => log!("{checked}: could not answer the question about resuming {e}"),
                 }
-                resume_asked = true;
                 continue;
             }
             ready = typed_in_box(&s).is_some();

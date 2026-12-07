@@ -34,9 +34,9 @@ use crate::managed::{
 };
 use crate::screen::{
     Screen, at_bottom, banner_model, bottom_lines, chrome_onboarding_open, clear_prompt_keys, dialog_open,
-    mcp_question_open, model_picker_options, notice_key, prompt_box_lines, prompt_holds, prompt_rule_ultracode,
-    resume_question_open, status_line, switch_question, tasks_dialog_open, trust_prompt_re, trust_question,
-    typed_in_box,
+    idle_resume_question, mcp_question_open, model_picker_options, notice_key, prompt_box_lines, prompt_holds,
+    prompt_rule_ultracode, resume_question_open, resume_question_shown, status_line, switch_question,
+    tasks_dialog_open, trust_prompt_re, trust_question, typed_in_box,
 };
 use crate::session_args::{
     SessionCommands, agent_worktree_args, guard_hooks, question_hooks, session_commands, status_line_launch,
@@ -67,6 +67,17 @@ const RETRY: Duration = Duration::from_secs(5);
 const AUTO_RETRY: Duration = Duration::from_secs(30);
 /// How long the Gasho server may take to answer worktree.name.
 const NAMING_WAIT: Duration = Duration::from_secs(10);
+
+/// Said with an input typed after Claude Code's question about resuming the conversation was answered (see flush_in).
+const RESUMED_FOR_INPUT: &str = "前の発言から時間がたっていて会話も長いため、Claude Code が会話を再開するか尋ねました。会話はそのまま再開しています。次の返答では、会話をすべて読み直します（時間とトークンが多くかかります）。";
+
+/// Said when Claude Code's question about resuming the conversation keeps an input waiting, and gasho-daemon could not
+/// answer it.
+fn resume_unanswered(terminal: &str) -> String {
+    format!(
+        "Claude Code が端末で会話を再開するか尋ねていて、Gasho からは答えられませんでした。gasho-daemon attach {terminal} で端末につなぎ、Resume を選んで Enter を押してください（Ctrl+] で抜けます）。入力は待たせてあり、答えたあとに送ります。"
+    )
+}
 
 /// Why a session that had come back is hibernated again (see back_to_hibernation).
 pub(crate) const ENDED_WITH_INPUTS: &str = "再開したあと、発言を入力する前に Claude Code が終了しました。";
@@ -834,19 +845,20 @@ impl Daemon {
                 log!("\"{rc_name}\": closed the explanation of Claude in Chrome");
                 continue;
             }
-            if o.resuming && resume_question_open(&screen) {
-                resume_asked = true;
-                if self
-                    .close_with(terminal, "Esc", |s| !resume_question_open(s))
-                    .await
-                    .is_err()
-                {
-                    terminals.kill(terminal).await;
-                    return Err(fail(
-                        "Claude Code が会話の再開のしかたを尋ねたまま、答えを受け付けませんでした。",
-                    ));
+            if o.resuming && resume_question_shown(&screen) {
+                match self.answer_resume_question(terminal).await {
+                    Ok(true) => {
+                        resume_asked = true;
+                        continue;
+                    }
+                    Ok(false) => {}
+                    Err(_) => {
+                        terminals.kill(terminal).await;
+                        return Err(fail(
+                            "Claude Code が会話の再開のしかたを尋ねたまま、答えを受け付けませんでした。",
+                        ));
+                    }
                 }
-                continue;
             }
             let reg = read_registry(&self.cfg.claude_dir, Int(pid)).await;
             let from_file = reg.and_then(|r| r.session_id).filter(|s| !s.is_empty() && accept(s));
@@ -964,8 +976,52 @@ impl Daemon {
         Err("the cursor did not reach \"Yes, I trust this folder\"".into())
     }
 
+    /// Answers Claude Code's question about resuming an old, long conversation so that the conversation goes on as it
+    /// was. Asked as it is resumed, Esc does that ("Esc to resume"). Asked of a running session that has sat idle, the
+    /// answer is "Resume", with Enter: the cursor is moved there first, reading the screen after each key, and Enter is
+    /// pressed only with the cursor seen on it, as on "Start a new conversation" it would start a new conversation.
+    /// Ok(false) when no question it can answer is open; fails when the question does not take the answer.
+    pub(crate) async fn answer_resume_question(&self, terminal: &str) -> Result<bool, String> {
+        let t = &self.l().terminals;
+        let step = Duration::from_millis(200);
+        for _ in 0..4 {
+            let screen = t.screen(terminal).await?.plain;
+            if resume_question_open(&screen) {
+                self.close_with(terminal, "Esc", |s| !resume_question_open(s)).await?;
+                return Ok(true);
+            }
+            let Some(q) = idle_resume_question(&screen) else {
+                return Ok(false);
+            };
+            if q.on_resume {
+                t.keys(terminal, &["Enter"]).await?;
+                return match self
+                    .wait_screen(
+                        terminal,
+                        |s| !resume_question_shown(&s.plain),
+                        Duration::from_secs(5),
+                        step,
+                    )
+                    .await
+                {
+                    Some(_) => Ok(true),
+                    None => Err("the question about resuming did not close".into()),
+                };
+            }
+            t.keys(terminal, &["Up"]).await?;
+            self.wait_screen(
+                terminal,
+                |s| idle_resume_question(&s.plain).is_none_or(|q| q.on_resume),
+                Duration::from_millis(1500),
+                step,
+            )
+            .await;
+        }
+        Err("the cursor did not reach \"Resume\"".into())
+    }
+
     /// `key` to what Claude Code shows while it starts (the question about a folder's new MCP servers: Esc; the
-    /// explanation of Claude in Chrome: Enter; the question about resuming an old, long session: Esc) until `closed`.
+    /// explanation of Claude in Chrome: Enter) until `closed`.
     pub(crate) async fn close_with(
         &self,
         terminal: &str,
@@ -1243,7 +1299,57 @@ impl Daemon {
             self.l().settle_until.lock().unwrap().remove(&id);
         }
         let terminals = &self.l().terminals;
-        let status = self.current_status(pid).await;
+        let mut status = self.current_status(pid).await;
+        // Claude Code's question about resuming an old, long conversation has the keys, and the session waits on it:
+        // Claude Code asks it on its own of a session that has sat idle since its prompt cache expired, and a session
+        // being resumed can still be asking once it has its id. Its file then says that a dialog of its own is open;
+        // a permission request says otherwise, and Esc would refuse it.
+        let mut resumed = false;
+        if status == Some(SessionStatus::Waiting)
+            && read_registry(&self.cfg.claude_dir, Int(pid))
+                .await
+                .is_some_and(|r| r.waiting_for.as_deref() == Some("dialog open"))
+            && terminals
+                .screen(terminal)
+                .await
+                .is_ok_and(|s| resume_question_shown(&s.plain))
+        {
+            match self.answer_resume_question(terminal).await {
+                Ok(true) => {
+                    log!(
+                        "{name}: answered Claude Code's question about resuming the conversation, to type the waiting input"
+                    );
+                    resumed = true;
+                    // Claude Code writes its file once it has drawn the prompt box again.
+                    for _ in 0..10 {
+                        status = self.current_status(pid).await;
+                        if status != Some(SessionStatus::Waiting) {
+                            break;
+                        }
+                        sleep(Duration::from_millis(100)).await;
+                    }
+                }
+                answered => {
+                    match answered {
+                        Err(e) => log!("{name}: could not answer Claude Code's question about resuming {e}"),
+                        _ => log!("{name}: Claude Code asks about resuming in a form gasho-daemon does not answer"),
+                    }
+                    // Tried again later, not at every look: each try presses keys.
+                    self.l()
+                        .settle_until
+                        .lock()
+                        .unwrap()
+                        .insert(id.clone(), Instant::now() + AUTO_RETRY);
+                    self.schedule_refresh(AUTO_RETRY + Duration::from_millis(100));
+                    let waiting = self.managed().waiting(&id).first().and_then(|i| i.id.clone());
+                    return Ok(Some(InputOutcome {
+                        id: waiting,
+                        warnings: vec![resume_unanswered(terminal)],
+                        ..InputOutcome::default()
+                    }));
+                }
+            }
+        }
         let busy = status == Some(SessionStatus::Busy);
         let mut held = None;
         if status != Some(SessionStatus::Idle) {
@@ -1275,7 +1381,10 @@ impl Daemon {
                 return Ok(None);
             }
         }
-        let r = self.flush_item(terminal, &id, &name, busy, held).await;
+        let mut r = self.flush_item(terminal, &id, &name, busy, held).await;
+        if resumed && let Ok(Some(o)) = &mut r {
+            o.warnings.insert(0, RESUMED_FOR_INPUT.into());
+        }
         if let Some(h) = held {
             let waited = self.release_tools(&id, h);
             if waited > 0 {
@@ -1477,10 +1586,12 @@ impl Daemon {
     /// - the box is emptied first (Claude Code may have put a stopped prompt back, or a key may have gone into it);
     /// - the text must be in the box before Enter, and the box must let go of it after Enter.
     ///
-    /// Enter is never pressed twice for one paste. With `entered` (an earlier call returned Unsure), nothing is typed:
-    /// Enter is pressed again only if the box still holds the text. With `keep_typed`, a box that holds text is left as
-    /// it is (someone may be typing in the terminal). With `hold_until` (#15: Claude works, and its tool calls are held
-    /// until then), the offer to set up auto mode is left open, as Esc would stop Claude, and no key is pressed late.
+    /// Enter is never pressed twice for one paste. Unsure when, after Enter, the box has let go of the text only for
+    /// Claude Code's question about resuming the conversation. With `entered` (an earlier call returned Unsure),
+    /// nothing is typed: Enter is pressed again only if the box still holds the text. With `keep_typed`, a box that
+    /// holds text is left as it is (someone may be typing in the terminal). With `hold_until` (#15: Claude works, and
+    /// its tool calls are held until then), the offer to set up auto mode is left open, as Esc would stop Claude, and
+    /// no key is pressed late.
     pub async fn type_input(
         &self,
         terminal: &str,
@@ -1507,6 +1618,9 @@ impl Daemon {
                 .wait_screen(terminal, |s: &Screen| !prompt_holds(s, text), ms, step)
                 .await
             {
+                // Claude Code's question about resuming the conversation took the place of the box, and maybe the
+                // Enter: the text stays in the box behind it (flush_in answers it, and looks at the box again).
+                Some(s) if resume_question_shown(&s.plain) => TypeResult::Unsure,
                 Some(_) => TypeResult::Sent,
                 None => TypeResult::Unsure,
             }
