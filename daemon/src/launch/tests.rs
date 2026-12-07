@@ -1976,7 +1976,10 @@ fn a_plugin_is_told_a_session_gasho_started_is_managed_with_the_name_it_was_give
         let outside = d.plugin_session("outside").await.unwrap();
         assert!(!outside.managed);
         assert_eq!(outside.name.as_deref(), Some("outside-name"));
+        // Before the first refresh too: a plugin's call and the notification of a Stop hook do not wait for it.
+        let at = std::time::Instant::now();
         assert!(d.plugin_session("unknown").await.is_none());
+        assert!(at.elapsed() < crate::daemon::FIRST_REFRESH_WAIT);
     });
 }
 

@@ -64,6 +64,11 @@ const REGISTERED_REFRESH: Duration = Duration::from_secs(10);
 const EMIT_DELAY: Duration = Duration::from_millis(500);
 /// After a hook or a change in Claude Code's sessions folder, the states are read again this soon.
 const STATUS_READ_DELAY: Duration = Duration::from_millis(100);
+/// How long what is read of a session not known yet waits for the first refresh (see first_refresh). The Gasho server
+/// gives up on an answer after 15 s (requestTimeout in 4rtofl/Gasho.Hub's relay.go); the rest is for reading the
+/// answer. A first refresh that takes longer (`claude agents` alone took 21 to 27 s on a busy Mac) still ends in
+/// "not found".
+pub(crate) const FIRST_REFRESH_WAIT: Duration = Duration::from_secs(10);
 
 const INPUT_FEATURES: [InputFeature; 4] = [
     InputFeature::Model,
@@ -114,6 +119,8 @@ pub struct State {
     statuses_pending: bool,
     /// The callers waiting for the refresh that runs next (see refresh_wait).
     refresh_waiters: Vec<oneshot::Sender<()>>,
+    /// The callers waiting for the first refresh to end (see first_refresh).
+    first_refresh_waiters: Vec<oneshot::Sender<()>>,
 }
 
 pub struct Daemon {
@@ -715,7 +722,36 @@ impl Daemon {
         let first = !std::mem::replace(&mut self.state.lock().unwrap().refreshed, true);
         if first {
             self.emit_sessions();
+            for w in std::mem::take(&mut self.state.lock().unwrap().first_refresh_waiters) {
+                let _ = w.send(());
+            }
         }
+    }
+
+    /// Returns once the first refresh has ended, or after FIRST_REFRESH_WAIT. Until then a session may be one not read
+    /// yet: gasho-daemon connects to the Gasho server before it first reads the sessions, and the browsers read the
+    /// sessions they show again as soon as it connects.
+    pub(crate) async fn first_refresh(&self) {
+        let ended = {
+            let mut s = self.state.lock().unwrap();
+            if s.refreshed {
+                return;
+            }
+            let (tx, rx) = oneshot::channel();
+            s.first_refresh_waiters.push(tx);
+            rx
+        };
+        let _ = tokio::time::timeout(FIRST_REFRESH_WAIT, ended).await;
+    }
+
+    /// A session this daemon tracks; one it does not is looked for again after the first refresh.
+    pub(crate) async fn tracked_session(&self, session_id: &str) -> Option<SessionInfo> {
+        let find = || self.state.lock().unwrap().tracked.get(session_id).cloned();
+        if let Some(info) = find() {
+            return Some(info);
+        }
+        self.first_refresh().await;
+        find()
     }
 
     async fn update(self: &Arc<Self>, id: &str, row: &AgentRow) {
@@ -1017,7 +1053,13 @@ impl Daemon {
             } => {
                 let d = self.clone();
                 tokio::spawn(async move {
-                    let cwd = d.plugin_session(&session_id).await.map(|s| s.cwd);
+                    // plugin_session itself does not wait: a plugin's call and the notification of a Stop hook use it.
+                    let mut session = d.plugin_session(&session_id).await;
+                    if session.is_none() {
+                        d.first_refresh().await;
+                        session = d.plugin_session(&session_id).await;
+                    }
+                    let cwd = session.map(|s| s.cwd);
                     d.shells.open(terminal, cwd, cols.0, rows.0).await;
                 });
                 return;
