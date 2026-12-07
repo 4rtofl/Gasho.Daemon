@@ -2,7 +2,7 @@
 // apart from gasho-daemon: gasho-daemon connects to it, keeps the ids of its threads in codex-threads.json (in the
 // same form as the TypeScript version), and loads them again each time it connects, so a turn goes on while
 // gasho-daemon restarts. Claude Code's sessions do not come through here. What a thread uses is counted by
-// codex_tokens.rs and kept in the same file.
+// codex_tokens.rs and kept in the same file; the plan's usage limits (codex_limits.rs) are read on each connection.
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -12,13 +12,14 @@ use std::time::Duration;
 use futures_util::FutureExt;
 use futures_util::future::{Shared, join_all};
 use gasho_protocol::{
-    CommandResult, GitHubRepo, HookEvent, Int, PermissionDecision, QuestionAnswer, SessionInfo, SessionRepo,
-    SessionStatus, SessionWorktree, TranscriptBlock, TranscriptEntry, TranscriptEntryRole,
+    CodexLimits, CommandResult, GitHubRepo, HookEvent, Int, PermissionDecision, QuestionAnswer, SessionInfo,
+    SessionRepo, SessionStatus, SessionWorktree, TranscriptBlock, TranscriptEntry, TranscriptEntryRole,
 };
 use indexmap::IndexMap;
 use serde_json::{Map, Value, json};
 use tokio::task::AbortHandle;
 
+use crate::codex_limits::{limits_of, snapshot_of_read};
 use crate::codex_map::{
     CodexRequest, entries_of_item, entries_of_turn_end, error_message, event_summary, last_agent_text, reply_of,
     request_of, session_status_of, stringify_pretty, text_input, text_of, transcript_of,
@@ -181,6 +182,8 @@ struct Inner {
     retry_timer: Option<AbortHandle>,
     retry_ms: u64,
     serial: u64,
+    /// The plan's usage limits as Codex last told them: the account's, shown in every thread.
+    limits: Option<CodexLimits>,
 }
 
 impl Inner {
@@ -328,11 +331,13 @@ impl CodexSessions {
 
     pub fn sessions(&self) -> Vec<SessionInfo> {
         let now = now_ms();
-        self.lock()
+        let inner = self.lock();
+        inner
             .threads
             .values()
             .map(|t| {
                 let mut info = t.info.clone();
+                info.codex_limits = inner.limits.clone();
                 info.tokens = t.usage.as_ref().and_then(ThreadUsage::tokens);
                 info.token_hours = t.usage.as_ref().and_then(|u| u.hours(now));
                 info.pending_inputs = (!t.queue.is_empty()).then_some(Int(t.queue.len() as i64));
@@ -637,6 +642,8 @@ impl CodexSessions {
             if !rpc.open() {
                 return Err("Codex との接続が切れました。".into());
             }
+            // Codex reads them from OpenAI's servers: the threads load meanwhile.
+            tokio::spawn(me.clone().read_limits(rpc.clone()));
             let threads: Vec<(String, u64)> = {
                 let mut inner = me.lock();
                 inner.rpc = Some(rpc.clone());
@@ -801,6 +808,10 @@ impl CodexSessions {
     // ---- what the app-server says ----
 
     fn on_notification(self: &Arc<Self>, method: &str, params: &Map<String, Value>) {
+        if method == "account/rateLimits/updated" {
+            self.take_limits(params.get("rateLimits"));
+            return;
+        }
         let Some(id) = params.get("threadId").and_then(Value::as_str) else {
             return;
         };
@@ -892,6 +903,26 @@ impl CodexSessions {
         if save {
             let me = self.clone();
             tokio::spawn(async move { me.save().await });
+        }
+        self.changed();
+    }
+
+    /// Reads the plan's usage limits. Codex may tell none (a login with an API key) or fail to read them: the sessions
+    /// then go on without them.
+    async fn read_limits(self: Arc<Self>, rpc: Arc<CodexRpc>) {
+        match rpc.request("account/rateLimits/read", Value::Null).await {
+            Ok(r) => self.take_limits(snapshot_of_read(&r)),
+            Err(e) => log!("Codex did not tell the usage limits of its plan {e}"),
+        }
+    }
+
+    fn take_limits(&self, snapshot: Option<&Value>) {
+        {
+            let mut inner = self.lock();
+            let Some(limits) = limits_of(snapshot, inner.limits.as_ref(), now_ms()) else {
+                return;
+            };
+            inner.limits = Some(limits);
         }
         self.changed();
     }
