@@ -122,6 +122,10 @@ fn failed(error: &str) -> MediaFailed {
     }
 }
 
+fn not_a_file() -> MediaFailed {
+    failed("ふつうのファイルではありません。")
+}
+
 fn failed_by(e: &std::io::Error) -> MediaFailed {
     match code_of(e) {
         Some(libc::ENOENT | libc::ENOTDIR) => MediaFailed {
@@ -132,6 +136,23 @@ fn failed_by(e: &std::io::Error) -> MediaFailed {
         Some(libc::EISDIR) => failed("フォルダーです。"),
         _ => failed(&format!("ファイルを読めませんでした：{e}")),
     }
+}
+
+/// The file `file` opened to read, and what it is, when it is a plain file. One may be put in its place after it was
+/// known to be one: O_NONBLOCK keeps the open of a FIFO from waiting for a writer, and what was opened is known again.
+/// On a plain file the flag changes nothing (Linux and macOS alike).
+async fn open_plain(file: &str) -> Result<(tokio::fs::File, std::fs::Metadata), MediaFailed> {
+    let fh = tokio::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(file)
+        .await
+        .map_err(|e| failed_by(&e))?;
+    let st = fh.metadata().await.map_err(|e| failed_by(&e))?;
+    if !st.is_file() {
+        return Err(not_a_file());
+    }
+    Ok((fh, st))
 }
 
 /// `length` bytes (at most MAX_MEDIA_PART; 0 for only what the file is) from `offset` of the file `file`, an absolute
@@ -146,12 +167,13 @@ pub async fn read_media_part(file: &str, offset: Int, length: Int) -> Result<Med
         return Err(failed("読む範囲の指定が正しくありません。"));
     }
     let mime = media_type(file).map_or(OTHER_MIME, |(_, mime)| mime);
-    let mut fh = tokio::fs::File::open(file).await.map_err(|e| failed_by(&e))?;
-    let st = fh.metadata().await.map_err(|e| failed_by(&e))?;
-    // A FIFO or a device would block, or never end.
+    // A FIFO or a device would block, or never end: it is not opened. The open of a FIFO waits for a writer, so this is
+    // known before it (from what a symbolic link points to, as the open follows it).
+    let st = tokio::fs::metadata(file).await.map_err(|e| failed_by(&e))?;
     if !st.is_file() {
-        return Err(failed("ふつうのファイルではありません。"));
+        return Err(not_a_file());
     }
+    let (mut fh, st) = open_plain(file).await?;
     let size = st.len() as i64;
     let want = length.min(size - offset).max(0) as usize;
     let mut buf = vec![0u8; want];
@@ -266,5 +288,43 @@ mod tests {
                 .error,
             "ふつうのファイルではありません。"
         );
+    }
+
+    /// A FIFO at `file`, for the tests.
+    fn mkfifo(file: &Path) {
+        let c = std::ffi::CString::new(file.to_str().unwrap()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0, "{}", file.display());
+    }
+
+    #[tokio::test]
+    async fn a_fifo_is_not_waited_for() {
+        let dir = tempfile::tempdir().unwrap();
+        for name in ["x.png", "noext"] {
+            let fifo = dir.path().join(name);
+            mkfifo(&fifo);
+            let fifo = fifo.to_str().unwrap();
+            let e = tokio::time::timeout(std::time::Duration::from_secs(5), read_media_part(fifo, Int(0), Int(1)))
+                .await
+                .expect("not waiting for a writer")
+                .unwrap_err();
+            assert_eq!(e.error, "ふつうのファイルではありません。", "{name}");
+            // As when one is put in the place of a plain file after it was known to be one: still not waited for.
+            let e = tokio::time::timeout(std::time::Duration::from_secs(5), open_plain(fifo))
+                .await
+                .expect("not waiting for a writer")
+                .unwrap_err();
+            assert_eq!(e.error, "ふつうのファイルではありません。", "{name}");
+        }
+        // A link to a FIFO is not waited for either.
+        let link = dir.path().join("link.png");
+        std::os::unix::fs::symlink(dir.path().join("x.png"), &link).unwrap();
+        let e = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            read_media_part(link.to_str().unwrap(), Int(0), Int(1)),
+        )
+        .await
+        .expect("not waiting for a writer")
+        .unwrap_err();
+        assert_eq!(e.error, "ふつうのファイルではありません。");
     }
 }
