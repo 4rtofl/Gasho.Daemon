@@ -1,5 +1,5 @@
 // transcript.test.ts (4rtofl/Gasho 8720bef), for what the daemon does with a session's transcript.
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
@@ -9,7 +9,7 @@ use indexmap::IndexMap;
 use serde_json::{Value, json};
 use tokio::sync::mpsc::UnboundedReceiver;
 
-use super::super::{Daemon, new_session_for_tests};
+use super::super::{Daemon, FIRST_REFRESH_WAIT, new_session_for_tests};
 use crate::config::DaemonConfig;
 use crate::launch::Launched;
 use crate::screen::Screen;
@@ -46,6 +46,11 @@ impl SessionTerminal for NoTerminals {
 
 /// A daemon whose Claude Code folder is `dir/claude`, and what it sends to the Gasho server.
 fn daemon(dir: &Path) -> (Arc<Daemon>, UnboundedReceiver<String>) {
+    daemon_listing(dir, "/bin/false")
+}
+
+/// A daemon as `daemon`, that lists the sessions with `claude_bin agents --json`.
+fn daemon_listing(dir: &Path, claude_bin: &str) -> (Arc<Daemon>, UnboundedReceiver<String>) {
     let cfg = DaemonConfig {
         hub_url: "ws://127.0.0.1:1".into(),
         server: None,
@@ -54,7 +59,7 @@ fn daemon(dir: &Path) -> (Arc<Daemon>, UnboundedReceiver<String>) {
         hook_port: 0,
         hook_secret: None,
         claude_dir: dir.join("claude"),
-        claude_bin: "/bin/false".into(),
+        claude_bin: claude_bin.into(),
         codex_bin: dir.join("no-codex").to_string_lossy().into_owned(),
         poll_interval_ms: 60_000,
         state_dir: dir.to_path_buf(),
@@ -135,6 +140,101 @@ async fn a_page_asked_for_while_the_daemon_first_reads_the_transcript_waits_for_
         (json!(920), json!(1000))
     );
     following.await.unwrap();
+}
+
+/// The first message of each type in `kinds` sent to the Gasho server, by type.
+async fn first_of(sent: &mut UnboundedReceiver<String>, kinds: &[&str]) -> HashMap<String, Value> {
+    let mut found = HashMap::new();
+    while found.len() < kinds.len() {
+        let m: Value = serde_json::from_str(&sent.recv().await.unwrap()).unwrap();
+        let kind = m["type"].as_str().unwrap_or_default().to_string();
+        if kinds.contains(&kind.as_str()) {
+            found.entry(kind).or_insert(m);
+        }
+    }
+    found
+}
+
+// gasho-daemon connects to the Gasho server before it first reads its sessions, and the browsers read the open
+// sessions again as soon as it connects (4rtofl/Gasho.Daemon#68).
+#[tokio::test]
+async fn what_is_read_of_a_session_before_the_first_refresh_is_answered_after_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let projects = dir.join("claude").join("projects").join("p");
+    std::fs::create_dir_all(&projects).unwrap();
+    write_messages(&projects.join("s1.jsonl"), 10);
+    let agents = dir.join("agents.json");
+    std::fs::write(&agents, json!([{"sessionId": "s1", "cwd": dir}]).to_string()).unwrap();
+    // `claude agents` takes a while, as on a busy machine.
+    let claude = dir.join("claude-bin");
+    std::fs::write(&claude, format!("#!/bin/sh\nsleep 0.5\ncat '{}'\n", agents.display())).unwrap();
+    std::fs::set_permissions(&claude, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let (d, mut sent) = daemon_listing(dir, &claude.to_string_lossy());
+    d.start_refreshing();
+    d.refresh_now.notify_one();
+
+    d.on_hub_message(HubToDaemon::TranscriptGet {
+        request_id: "r1".into(),
+        session_id: "s1".into(),
+        before: None,
+        limit: Int(80),
+    });
+    d.on_hub_message(HubToDaemon::DirGet {
+        request_id: "r2".into(),
+        session_id: "s1".into(),
+        path: String::new(),
+    });
+    let answers = tokio::time::timeout(
+        Duration::from_secs(10),
+        first_of(&mut sent, &["transcript.page", "dir"]),
+    )
+    .await
+    .expect("the answers");
+    let page = &answers["transcript.page"];
+    assert_eq!((page["error"].clone(), page["total"].clone()), (Value::Null, json!(10)));
+    assert_eq!(answers["dir"]["error"], Value::Null);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_session_not_known_is_told_not_found_before_the_gasho_server_gives_up_on_a_first_refresh_that_does_not_end() {
+    let tmp = tempfile::tempdir().unwrap();
+    // No refresh runs.
+    let (d, mut sent) = daemon(tmp.path());
+    let at = tokio::time::Instant::now();
+    d.on_hub_message(HubToDaemon::TranscriptGet {
+        request_id: "r1".into(),
+        session_id: "s1".into(),
+        before: None,
+        limit: Int(80),
+    });
+    let page = first_of(&mut sent, &["transcript.page"])
+        .await
+        .remove("transcript.page")
+        .unwrap();
+    assert_eq!(page["error"], "session not found");
+    // The Gasho server waits 15 s for an answer.
+    assert!((FIRST_REFRESH_WAIT..Duration::from_secs(15)).contains(&at.elapsed()));
+}
+
+#[tokio::test(start_paused = true)]
+async fn after_the_first_refresh_a_session_not_known_is_told_not_found_at_once() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (d, mut sent) = daemon(tmp.path());
+    d.state.lock().unwrap().refreshed = true;
+    let at = tokio::time::Instant::now();
+    d.on_hub_message(HubToDaemon::TranscriptGet {
+        request_id: "r1".into(),
+        session_id: "s1".into(),
+        before: None,
+        limit: Int(80),
+    });
+    let page = first_of(&mut sent, &["transcript.page"])
+        .await
+        .remove("transcript.page")
+        .unwrap();
+    assert_eq!(page["error"], "session not found");
+    assert_eq!(at.elapsed(), Duration::ZERO);
 }
 
 // tokens.test.ts:217
