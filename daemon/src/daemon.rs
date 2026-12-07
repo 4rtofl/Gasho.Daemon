@@ -48,7 +48,7 @@ use crate::sessions::{
 };
 use crate::statusline::status_line_of;
 use crate::util::{home_dir, is_inside, now_ms};
-use conversation::{Reading, claude_state};
+use conversation::{Reading, claude_state, registry_state};
 
 /// The version of this gasho-daemon, which the Gasho server is told: 1.y.z (the TypeScript one is 0.y.z; this one does
 /// what 4rtofl/Gasho 91a86d8's does). It is also the version of the release (scripts/pack.ts reads it here, and the
@@ -706,19 +706,28 @@ impl Daemon {
             .iter()
             .filter_map(|(id, reg)| reg.as_ref()?.session_id.clone().filter(|s| !s.is_empty() && s != id))
             .collect();
-        let mut s = self.state.lock().unwrap();
-        let relist = !moved.is_subset(&s.moved);
-        s.moved = moved;
-        for (id, reg) in read {
-            let Some(reg) = reg.filter(|r| r.status.as_deref().is_some_and(|st| !st.is_empty())) else {
-                continue;
-            };
-            if let Some(info) = s.tracked.get_mut(&id) {
-                apply_status(info, None, Some(&reg));
-                self.saw_status(&id, info.status);
+        let mut states = Vec::new();
+        let relist = {
+            let mut s = self.state.lock().unwrap();
+            let relist = !moved.is_subset(&s.moved);
+            s.moved = moved;
+            for (id, reg) in read {
+                let Some((reg, claude)) = reg.and_then(|r| registry_state(&r).map(|c| (r, c))) else {
+                    continue;
+                };
+                if let Some(info) = s.tracked.get_mut(&id) {
+                    apply_status(info, None, Some(&reg));
+                    self.saw_status(&id, info.status);
+                    states.push((id, claude));
+                }
             }
+            relist
+        };
+        // As a refresh does with it: the background work that this state says has ended is let go of, and a transcript
+        // written since the session was first seen (on its first message) is followed.
+        for (id, claude) in states {
+            self.follow(&id, claude).await;
         }
-        drop(s);
         if relist {
             self.schedule_refresh(Duration::ZERO);
         }

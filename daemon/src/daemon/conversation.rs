@@ -96,18 +96,21 @@ impl Reading {
 
 /// Claude Code's own state of a session: its registry's, else its list's.
 pub(super) fn claude_state(row: &AgentRow, reg: Option<&RegistryInfo>) -> ClaudeState {
-    match reg.and_then(|r| r.status.clone()).filter(|s| !s.is_empty()) {
-        Some(status) => ClaudeState {
-            status: Some(status),
-            at: reg.and_then(|r| r.status_at),
-        },
-        None => ClaudeState {
-            status: serde_json::to_value(map_status(row))
-                .ok()
-                .and_then(|v| v.as_str().map(str::to_string)),
-            at: None,
-        },
-    }
+    reg.and_then(registry_state).unwrap_or_else(|| ClaudeState {
+        status: serde_json::to_value(map_status(row))
+            .ok()
+            .and_then(|v| v.as_str().map(str::to_string)),
+        at: None,
+    })
+}
+
+/// Claude Code's own state of a session as its registry has it, if it has one.
+pub(super) fn registry_state(reg: &RegistryInfo) -> Option<ClaudeState> {
+    let status = reg.status.clone().filter(|s| !s.is_empty())?;
+    Some(ClaudeState {
+        status: Some(status),
+        at: reg.status_at,
+    })
 }
 
 /// What the transcript says of the session (applyMeta), with what the screen of a session started from Gasho showed

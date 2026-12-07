@@ -1695,6 +1695,14 @@ fn hooks_have_the_states_and_the_screens_read_again_and_claude_agents_only_when_
         let (d, c) = dialog_setup(&f, 0);
         c.0.lock().unwrap().command = SECOND;
         d.state.lock().unwrap().tracked.get_mut(SID).unwrap().pid = Some(Int(own_pid()));
+        // The calls dialog_setup has open, as the transcript that the states read again follow has them.
+        let dir = f.claude_dir.join("projects").join("p");
+        std::fs::create_dir_all(&dir).unwrap();
+        let calls = [("toolu_3", FIRST), ("toolu_4", SECOND)].map(|(id, command)| {
+            let call = json!({ "type": "tool_use", "id": id, "name": "Bash", "input": { "command": command } });
+            format!("{}\n", json!({ "type": "assistant", "message": { "content": [call] } }))
+        });
+        std::fs::write(dir.join(format!("{SID}.jsonl")), calls.concat()).unwrap();
         d.start_refreshing();
         let status = || info(&d).status;
         // A working session sends hooks for every tool call.
