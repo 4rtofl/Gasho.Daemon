@@ -1609,15 +1609,32 @@ fn inputs_are_checked_before_anything_is_typed_and_files_are_mentioned_after_the
             name: "../画面 1.png".into(),
             data: base64::engine::general_purpose::STANDARD.encode("png"),
         };
-        let r = input("見て", vec![file]).await;
+        let r = input("見て", vec![file.clone()]).await;
         assert!(r.ok, "{:?}", r.error);
         let sent = c.submitted();
         let (text, mention) = sent[0].split_once("\n\n").unwrap();
         assert_eq!(text, "見て");
-        let path = mention.strip_prefix('@').unwrap();
+        // A space after the last @path, or Enter would take Claude Code's offer to complete it (#96).
+        let path = mention.strip_prefix('@').unwrap().strip_suffix(' ').unwrap();
         assert!(path.starts_with(&*f.dir.join("attachments").join(SID).to_string_lossy()));
         assert!(path.ends_with("-1-画面_1.png"), "{path}");
         assert_eq!(std::fs::read_to_string(path).unwrap(), "png");
+        // Files alone are mentioned alone, with the space; a text without files is typed as it is.
+        let file = InputFile {
+            name: "b.png".into(),
+            ..file
+        };
+        let r = input("", vec![file]).await;
+        assert!(r.ok, "{:?} {:?}", r.error, r.warning);
+        assert!(input("  ただの文  ", vec![]).await.ok);
+        let sent = c.submitted();
+        assert!(
+            sent[1].starts_with('@') && sent[1].ends_with("-1-b.png "),
+            "{}",
+            sent[1]
+        );
+        assert!(!sent[1].contains('\n'), "{}", sent[1]);
+        assert_eq!(sent[2], "ただの文");
     });
 }
 

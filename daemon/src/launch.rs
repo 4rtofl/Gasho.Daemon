@@ -993,7 +993,8 @@ impl Daemon {
     // ---- typing into a session ----
 
     /// Types an input into a session started from Gasho (session.input), with the model, the effort level and
-    /// ultracode to switch to first (for this session only). A plain text may be typed while Claude works.
+    /// ultracode to switch to first (for this session only). A text, with files or not, may be typed while Claude
+    /// works.
     pub async fn input(
         self: &Arc<Self>,
         request_id: &str,
@@ -1028,7 +1029,9 @@ impl Daemon {
         }
         let mut message = body.to_string();
         if !files.is_empty() {
-            // Claude Code reads the files mentioned as @path when the message is sent.
+            // Claude Code reads the files mentioned as @path when the message is sent while Claude does not work.
+            // Typed while it works, the message reaches Claude as it was typed, @path and all, and Claude opens the
+            // files itself (#96).
             let paths = match self.save_attachments(&id, &files) {
                 Ok(p) => p,
                 Err(e) => return error(e),
@@ -1039,8 +1042,13 @@ impl Daemon {
                 .filter(|s| !s.is_empty())
                 .collect::<Vec<_>>()
                 .join("\n\n");
+            // With the cursor right after an @path, Claude Code offers to complete it, and Enter takes the offer instead
+            // of sending the message. A space after the path closes the offer; Claude Code records the message without
+            // it.
+            message.push(' ');
         }
-        let plain = switches.fields().is_empty() && files.is_empty() && !body.starts_with(['/', '!']);
+        // A text, with files or not, may be typed while Claude works; a switch or a command waits for the turn to end.
+        let plain = switches.fields().is_empty() && !body.starts_with(['/', '!']);
         self.managed().enqueue(
             &id,
             QueuedInput {

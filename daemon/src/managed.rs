@@ -40,7 +40,7 @@ pub struct QueuedInput {
     pub effort: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ultracode: Option<bool>,
-    /// Typed while Claude works, too (#15): only a plain text.
+    /// Typed while Claude works, too (#15): a text, with files or not (#96), but no switch and no command.
     #[serde(default, skip_serializing_if = "is_false")]
     pub while_busy: bool,
     /// Enter was pressed while Claude worked: the session being busy since says nothing about it.
