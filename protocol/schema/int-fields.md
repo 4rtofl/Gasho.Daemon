@@ -107,6 +107,12 @@ Gasho の main（91a86d8、2026-11-30）の `packages/protocol/src/index.ts` で
 | 1551 | WorktreeChanges.unpushed | `git rev-list --count` | daemon/src/worktrees.ts:48 |
 | 1609 | PastConversation.lastActivityAt | `Math.round(mtime)` | daemon/src/transcript.ts:818 |
 
+## その後に足したもの
+
+| 行 | 型.フィールド | 根拠 | 箇所 |
+|---|---|---|---|
+| 1636 | ClientToHub heading.move.delta | `-1` か `1`。gasho-hub がそれ以外を断る（4rtofl/Gasho.Hub#99） | Gasho.Hub go/internal/relay/headings.go |
+
 ## 印を付けなかった `percent` について
 
 `ContextWindow.percent`・`UsageWindow.percent`・`PlanUsageWindow.percent` は、Claude Code の status line と get_usage の値をそのまま入れていて、整数の保証はない（`ContextWindow.percent` のコメントは「a whole number」だが、確かめていない）。f64 のままにしたのは正しい。
