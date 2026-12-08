@@ -34,9 +34,9 @@ use crate::managed::{
 };
 use crate::screen::{
     Screen, at_bottom, banner_model, bottom_lines, chrome_onboarding_open, clear_prompt_keys, dialog_open,
-    mcp_question_open, model_picker_options, notice_key, prompt_box_at_bottom, prompt_box_lines, prompt_holds,
-    prompt_rule_ultracode, resume_question_open, screen_lines, status_line, switch_question, tasks_dialog_open,
-    trust_prompt_re, trust_question, typed_in_box,
+    mcp_question_open, model_picker_options, notice_key, permission_prompt_re, prompt_box_at_bottom, prompt_box_lines,
+    prompt_holds, prompt_rule_ultracode, resume_question_open, screen_lines, status_line, switch_question,
+    tasks_dialog_open, trust_prompt_re, trust_question, typed_in_box,
 };
 use crate::session_args::{
     SessionCommands, agent_worktree_args, guard_hooks, question_hooks, session_commands, status_line_launch,
@@ -104,6 +104,9 @@ pub struct Launched {
     pub(crate) settle_until: Mutex<HashMap<String, Instant>>,
     /// The terminals whose last input typed from Gasho was a slash command, and when (see close_command_panel).
     pub(crate) command_typed: Mutex<HashMap<String, Instant>>,
+    /// When Claude was last seen working in each session (busy, or a tool call), by session id: a panel that opens
+    /// after that is no command's (see flush_in).
+    pub(crate) worked_at: Mutex<HashMap<String, Instant>>,
     /// The answers to worktree.name that the Gasho server is to give, by request id.
     namings: Mutex<HashMap<String, oneshot::Sender<CommandResult>>>,
     /// The Gasho server's default effort level and model, for the launches that do not pass through it (the control
@@ -146,6 +149,7 @@ impl Launched {
             flushing: Mutex::new(HashSet::new()),
             settle_until: Mutex::new(HashMap::new()),
             command_typed: Mutex::new(HashMap::new()),
+            worked_at: Mutex::new(HashMap::new()),
             namings: Mutex::new(HashMap::new()),
             launch_defaults: Mutex::new((None, None)),
             claude_tmp_opening: Mutex::new(HashMap::new()),
@@ -188,6 +192,21 @@ pub fn error(e: impl Into<String>) -> CommandResult {
         error: Some(e.into()),
         ..result(false)
     }
+}
+
+/// "Resume this conversation?", the title of the question in any of its forms.
+static RESUME_QUESTION: std::sync::LazyLock<regex::Regex> =
+    std::sync::LazyLock::new(|| regex::Regex::new(r"Resume this conversation\?").expect("a pattern"));
+
+/// Questions that Claude Code asks of its own while its file says `dialog open`, which no command typed from Gasho
+/// opened and Esc would answer: the question about resuming an old, long conversation (Esc dismisses or answers it,
+/// before gasho-daemon can answer it as it should), the question about a folder's MCP servers, a permission dialog.
+fn other_question_open(screen: &str) -> bool {
+    resume_question_open(screen)
+        || at_bottom(screen, &RESUME_QUESTION, 20)
+        || mcp_question_open(screen)
+        || crate::dialogs::permission_dialog(screen).is_some()
+        || at_bottom(screen, permission_prompt_re(), 15)
 }
 
 /// The word a protocol enum is written as ("high", "opus").
@@ -1259,14 +1278,15 @@ impl Daemon {
         }
         let terminals = &self.l().terminals;
         let mut status = self.current_status(pid).await;
-        // A panel that a slash command typed from Gasho opened after flush_item stopped waiting for it.
-        let lately = self
-            .l()
-            .command_typed
-            .lock()
-            .unwrap()
-            .get(terminal)
-            .is_some_and(|at| at.elapsed() < COMMAND_PANEL_LATE);
+        if status == Some(SessionStatus::Busy) {
+            self.saw_work(&id);
+        }
+        // A panel that a slash command typed from Gasho opened after flush_item stopped waiting for it. Once Claude has
+        // worked since the command (a skill, /review, a text that starts with "/"), a dialog is no command's panel but
+        // one that Claude Code opens as Claude works, such as an MCP server's question, where Esc would decline.
+        let typed_at = self.l().command_typed.lock().unwrap().get(terminal).copied();
+        let worked_at = self.l().worked_at.lock().unwrap().get(&id).copied();
+        let lately = typed_at.is_some_and(|at| at.elapsed() < COMMAND_PANEL_LATE && worked_at.is_none_or(|w| w < at));
         if status == Some(SessionStatus::Waiting) && lately {
             match self.close_command_panel(terminal, pid).await {
                 Some(true) => {
@@ -1547,7 +1567,11 @@ impl Daemon {
         loop {
             let reg = read_registry(&self.cfg.claude_dir, Int(pid)).await;
             match reg.as_ref().and_then(|r| r.status.as_deref()) {
-                Some("busy") => return None,
+                // Claude works on the command: what opens from now on is not its panel.
+                Some("busy") => {
+                    self.l().command_typed.lock().unwrap().remove(terminal);
+                    return None;
+                }
                 Some("waiting") if reg.as_ref().and_then(|r| r.waiting_for.as_deref()) != Some(DIALOG_OPEN) => {
                     return None;
                 }
@@ -1574,8 +1598,8 @@ impl Daemon {
             })
     }
 
-    /// Whether a panel of Claude Code's own has the keys: its file says so, and the prompt box is not at the bottom of
-    /// the screen.
+    /// Whether a panel of Claude Code's own has the keys: its file says so, the prompt box is not at the bottom of the
+    /// screen, and what has the keys is no question that Claude Code asks of its own (see other_question_open).
     async fn command_panel_open(&self, terminal: &str, pid: i64) -> bool {
         self.waits_for_dialog(pid).await
             && self
@@ -1583,7 +1607,16 @@ impl Daemon {
                 .terminals
                 .screen(terminal)
                 .await
-                .is_ok_and(|s| !prompt_box_at_bottom(&screen_lines(&s.plain)))
+                .is_ok_and(|s| !prompt_box_at_bottom(&screen_lines(&s.plain)) && !other_question_open(&s.plain))
+    }
+
+    /// Claude was seen working in the session (busy, or a tool call).
+    pub(crate) fn saw_work(&self, session_id: &str) {
+        self.l()
+            .worked_at
+            .lock()
+            .unwrap()
+            .insert(session_id.to_string(), Instant::now());
     }
 
     /// Closes with Esc a panel that a slash command typed from Gasho opened in Claude Code (`/tasks`, `/add-dir <path>`

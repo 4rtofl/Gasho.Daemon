@@ -1242,6 +1242,8 @@ enum Opens {
     Permission,
     /// Nothing: Claude works on the command.
     Work,
+    /// Claude Code's question "Resume this conversation?", which it opens on its own.
+    Resume,
 }
 
 impl ClaudeState {
@@ -1354,6 +1356,16 @@ impl ClaudeState {
                 lines.push(format!("  The panel of {command}"));
                 lines.push("  ❯ First".into());
                 lines.push("  ↑/↓ to navigate · Esc to close".into());
+                lines.push(String::new());
+                return lines.join("\n");
+            }
+            Some((Opens::Resume, _, _)) => {
+                lines.push("▔".repeat(50));
+                lines.push("  Resume this conversation?".into());
+                lines.push("  This conversation has been inactive for 8h 32m and is 585.7k tokens long.".into());
+                lines.push("  ❯ Resume".into());
+                lines.push("    Start a new conversation".into());
+                lines.push("  Enter to confirm · Esc to dismiss".into());
                 lines.push(String::new());
                 return lines.join("\n");
             }
@@ -1831,6 +1843,51 @@ fn a_panel_that_opens_late_is_closed_before_the_next_input_and_one_opened_in_the
         assert_eq!(input("あとで").await.queued, Some(true));
         assert_eq!(escs(&c), 1);
         assert_eq!(c.submitted(), ["/slow", "hello"]);
+    });
+}
+
+#[test]
+fn a_dialog_that_opens_after_claude_worked_on_a_command_is_not_closed() {
+    rt().block_on(async {
+        let f = fixture();
+        let (c, d) = with_panels(&f, &[("/review", Opens::Work)]);
+        let input = |text: &'static str| {
+            let d = d.clone();
+            async move { d.input(text, SID, text, Switches::default(), Vec::new()).await }
+        };
+        // Claude works on the command, and an MCP server's question opens as it does: Esc would decline it.
+        assert_eq!(input("/review").await.warning, None);
+        c.s().open(Opens::Panel(1), "an MCP server's question");
+        assert_eq!(input("hello").await.queued, Some(true));
+        assert_eq!(escs(&c), 0);
+        // The same when Claude is seen working only through its hooks, after the command was answered.
+        c.s().key("Esc");
+        assert_eq!(c.s().open, None);
+        status(&f, "idle");
+        d.flush_input(SID).await.unwrap();
+        assert_eq!(input("/skill").await.warning, None);
+        d.hook_seen(&json!({ "hook_event_name": "PreToolUse", "session_id": SID, "tool_use_id": "t1" }));
+        c.s().open(Opens::Panel(1), "an MCP server's question");
+        assert_eq!(input("あとで").await.queued, Some(true));
+        assert_eq!(escs(&c), 1);
+        assert_eq!(c.submitted(), ["/review", "hello", "/skill"]);
+    });
+}
+
+#[test]
+fn the_question_about_resuming_the_conversation_is_not_closed_as_a_commands_panel() {
+    rt().block_on(async {
+        let f = fixture();
+        let (c, d) = with_panels(&f, &[]);
+        let input = |text: &'static str| {
+            let d = d.clone();
+            async move { d.input(text, SID, text, Switches::default(), Vec::new()).await }
+        };
+        assert_eq!(input("/slow").await.warning, None);
+        c.s().open(Opens::Resume, "");
+        assert_eq!(input("hello").await.queued, Some(true));
+        assert_eq!(escs(&c), 0);
+        assert_eq!(c.submitted(), ["/slow"]);
     });
 }
 
