@@ -67,6 +67,10 @@ const RETRY: Duration = Duration::from_secs(5);
 const AUTO_RETRY: Duration = Duration::from_secs(30);
 /// How long the Gasho server may take to answer worktree.name.
 const NAMING_WAIT: Duration = Duration::from_secs(10);
+/// How long a refresh waits for a session's screen (the reads before typing wait the terminal's own timeout, 15 s).
+/// A terminal host answers in milliseconds. Refreshes run every 3 s and `claude agents` takes up to 1.5 s of that, so
+/// a longer wait for a terminal that is stopped or swapped out would make the next one late for every session.
+const REFRESH_SCREEN_WAIT: Duration = Duration::from_secs(1);
 
 /// Said with an input typed after Claude Code's question about resuming the conversation was answered (see flush_in).
 const RESUMED_FOR_INPUT: &str = "前の発言から時間がたっていて会話も長いため、Claude Code が会話を再開するか尋ねました。会話はそのまま再開しています。次の返答では、会話をすべて読み直します（時間とトークンが多くかかります）。";
@@ -1602,6 +1606,8 @@ impl Daemon {
     ) -> Result<TypeResult, String> {
         let t = &self.l().terminals;
         let step = Duration::from_millis(150);
+        // A paste shows in the box, and an Enter lets go of it, some 10-20 ms after the key (Claude Code 2.1.328).
+        let key_step = Duration::from_millis(50);
         let in_time = || hold_until.is_none_or(|h| Instant::now() + TOOL_HOLD_MARGIN < h);
         let enter = || async {
             if let Err(e) = t.keys(terminal, &["Enter"]).await {
@@ -1615,7 +1621,7 @@ impl Daemon {
                 None => self.l().enter_wait,
             };
             match self
-                .wait_screen(terminal, |s: &Screen| !prompt_holds(s, text), ms, step)
+                .wait_screen(terminal, |s: &Screen| !prompt_holds(s, text), ms, key_step)
                 .await
             {
                 // Claude Code's question about resuming the conversation took the place of the box, and maybe the
@@ -1629,16 +1635,21 @@ impl Daemon {
             let lines = prompt_box_lines(&s.plain).map_or(1, |l| l.len());
             t.keys(terminal, &clear_prompt_keys(lines)).await
         };
-        // Right after a picker or a command, Claude Code is still redrawing; wait for the prompt box.
-        let Some(mut ready) = self
-            .wait_screen(
-                terminal,
-                |s: &Screen| typed_in_box(s).is_some(),
-                Duration::from_secs(3),
-                step,
-            )
-            .await
-        else {
+        // The prompt box is mostly there already. Right after a picker or a command, Claude Code is still redrawing;
+        // wait for the box then.
+        let ready = match t.screen(terminal).await {
+            Ok(s) if typed_in_box(&s).is_some() => Some(s),
+            _ => {
+                self.wait_screen(
+                    terminal,
+                    |s: &Screen| typed_in_box(s).is_some(),
+                    Duration::from_secs(3),
+                    step,
+                )
+                .await
+            }
+        };
+        let Some(mut ready) = ready else {
             return Ok(TypeResult::NotTyped);
         };
         if entered {
@@ -1699,7 +1710,7 @@ impl Daemon {
                 terminal,
                 |s: &Screen| prompt_holds(s, text),
                 Duration::from_secs(2),
-                step,
+                key_step,
             )
             .await
             .is_none()
@@ -2191,8 +2202,11 @@ impl Daemon {
     /// box, and, before the first message, the model in the welcome banner (readManagedScreens), with the permission
     /// dialogs it shows (#15). When the model names are unknown or old, one idle session's /model picker is opened and
     /// closed again (Esc) to read them (models.rs).
+    ///
+    /// The screens are read all at once, each for REFRESH_SCREEN_WAIT at most. A session whose terminal does not answer
+    /// in time (its host stopped or swapped out) keeps what its screen showed last, until it answers again.
     pub async fn read_managed_screens(self: &Arc<Self>) {
-        let sessions: Vec<(String, String)> = {
+        let mut sessions: Vec<(String, String)> = {
             let flushing = self.l().flushing.lock().unwrap().clone();
             self.managed()
                 .all()
@@ -2200,17 +2214,24 @@ impl Daemon {
                 .map(|m| (m.session_id.clone(), m.terminal.clone()))
                 .collect()
         };
-        for (id, terminal) in sessions {
-            if !self.state.lock().unwrap().tracked.contains_key(&id) {
-                continue;
-            }
-            let screen = self
-                .l()
-                .terminals
-                .screen(&terminal)
+        {
+            let s = self.state.lock().unwrap();
+            sessions.retain(|(id, _)| s.tracked.contains_key(id));
+        }
+        let terminals = &self.l().terminals;
+        let screens = futures_util::future::join_all(sessions.iter().map(|(_, terminal)| async move {
+            tokio::time::timeout(REFRESH_SCREEN_WAIT, terminals.screen(terminal))
                 .await
-                .map(|s| s.plain)
-                .unwrap_or_default();
+                .ok()
+                .and_then(Result::ok)
+        }))
+        .await;
+        let mut unanswered = HashSet::new();
+        for ((id, terminal), screen) in sessions.into_iter().zip(screens) {
+            let Some(screen) = screen.map(|s| s.plain) else {
+                unanswered.insert(terminal);
+                continue;
+            };
             self.note_dialog(&id, crate::dialogs::permission_dialog_text(&screen));
             let state = status_line(&screen);
             self.screen_shows(&id, state, prompt_rule_ultracode(&screen), banner_model(&screen))
@@ -2220,7 +2241,7 @@ impl Daemon {
             }
             self.close_probe_picker(&id, &terminal, &screen).await;
         }
-        self.probe_models_when_stale().await;
+        self.probe_models_when_stale(&unanswered).await;
     }
 
     /// Managed sessions whose Claude Code has exited: drop them and close their terminal.
