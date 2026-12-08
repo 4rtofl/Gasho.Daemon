@@ -182,8 +182,14 @@ struct Inner {
     retry_timer: Option<AbortHandle>,
     retry_ms: u64,
     serial: u64,
-    /// The plan's usage limits as Codex last told them: the account's, shown in every thread.
+    /// The plan's usage limits as Codex last told them on this connection: the account's, shown in every thread. A
+    /// new connection starts without them, since the app-server may have started again with another login.
     limits: Option<CodexLimits>,
+    /// Counts the connections opened, so that what an older one tells about the limits is left out.
+    connection: u64,
+    /// account/rateLimits/updated told the limits on this connection: the answer to its read, which may have been
+    /// made before, gives only the plan then.
+    limits_updated: bool,
 }
 
 impl Inner {
@@ -612,6 +618,15 @@ impl CodexSessions {
     fn open(self: &Arc<Self>) -> BoxFuture<'static, Result<Arc<CodexRpc>, String>> {
         let me = self.clone();
         Box::pin(async move {
+            let (connection, had_limits) = {
+                let mut inner = me.lock();
+                inner.connection += 1;
+                inner.limits_updated = false;
+                (inner.connection, inner.limits.take().is_some())
+            };
+            if had_limits {
+                me.changed();
+            }
             let socket = (me.o.start_server)().await?;
             // Until it is connected there are no threads loaded in it for it to say anything about.
             let connected = Arc::new(AtomicBool::new(false));
@@ -621,6 +636,9 @@ impl CodexSessions {
                 Arc::new(move |rpc: &Arc<CodexRpc>, incoming| {
                     let Some(me) = weak.upgrade() else { return };
                     match incoming {
+                        Incoming::Notification { method, params } if method == "account/rateLimits/updated" => {
+                            me.take_updated_limits(connection, params.get("rateLimits"))
+                        }
                         Incoming::Notification { method, params } => me.on_notification(&method, &params),
                         Incoming::Request { id, method, params } => {
                             if connected.load(Ordering::SeqCst) {
@@ -643,7 +661,7 @@ impl CodexSessions {
                 return Err("Codex との接続が切れました。".into());
             }
             // Codex reads them from OpenAI's servers: the threads load meanwhile.
-            tokio::spawn(me.clone().read_limits(rpc.clone()));
+            tokio::spawn(me.clone().read_limits(rpc.clone(), connection));
             let threads: Vec<(String, u64)> = {
                 let mut inner = me.lock();
                 inner.rpc = Some(rpc.clone());
@@ -808,10 +826,6 @@ impl CodexSessions {
     // ---- what the app-server says ----
 
     fn on_notification(self: &Arc<Self>, method: &str, params: &Map<String, Value>) {
-        if method == "account/rateLimits/updated" {
-            self.take_limits(params.get("rateLimits"));
-            return;
-        }
         let Some(id) = params.get("threadId").and_then(Value::as_str) else {
             return;
         };
@@ -907,22 +921,54 @@ impl CodexSessions {
         self.changed();
     }
 
-    /// Reads the plan's usage limits. Codex may tell none (a login with an API key) or fail to read them: the sessions
-    /// then go on without them.
-    async fn read_limits(self: Arc<Self>, rpc: Arc<CodexRpc>) {
-        match rpc.request("account/rateLimits/read", Value::Null).await {
-            Ok(r) => self.take_limits(snapshot_of_read(&r)),
-            Err(e) => log!("Codex did not tell the usage limits of its plan {e}"),
+    /// Reads the plan's usage limits on the connection numbered `connection`. Codex may tell none (a login with an API
+    /// key) or fail to read them: the sessions then go on without them.
+    async fn read_limits(self: Arc<Self>, rpc: Arc<CodexRpc>, connection: u64) {
+        let answer = rpc.request("account/rateLimits/read", Value::Null).await;
+        if let Err(e) = &answer {
+            log!("Codex did not tell the usage limits of its plan {e}");
         }
+        self.take_read_limits(connection, answer.ok());
     }
 
-    fn take_limits(&self, snapshot: Option<&Value>) {
+    /// The answer to account/rateLimits/read on the connection numbered `connection` (None when it failed). It is
+    /// left out when it comes from an older connection, and gives only the plan once account/rateLimits/updated told
+    /// the limits after it was sent; otherwise the limits are what it tells, none when it tells none.
+    fn take_read_limits(&self, connection: u64, answer: Option<Value>) {
         {
             let mut inner = self.lock();
+            if inner.connection != connection {
+                return;
+            }
+            let read = answer.and_then(|r| limits_of(snapshot_of_read(&r), None, now_ms()));
+            let limits = match inner.limits.clone() {
+                Some(mut updated) if inner.limits_updated => {
+                    updated.plan = updated.plan.or_else(|| read.and_then(|r| r.plan));
+                    Some(updated)
+                }
+                _ => read,
+            };
+            if inner.limits == limits {
+                return;
+            }
+            inner.limits = limits;
+        }
+        self.changed();
+    }
+
+    /// account/rateLimits/updated on the connection numbered `connection`: a snapshot of another limit, or one
+    /// without windows, keeps the limits known before.
+    fn take_updated_limits(&self, connection: u64, snapshot: Option<&Value>) {
+        {
+            let mut inner = self.lock();
+            if inner.connection != connection {
+                return;
+            }
             let Some(limits) = limits_of(snapshot, inner.limits.as_ref(), now_ms()) else {
                 return;
             };
             inner.limits = Some(limits);
+            inner.limits_updated = true;
         }
         self.changed();
     }

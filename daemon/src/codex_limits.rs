@@ -22,9 +22,10 @@ fn window_of(w: Option<&Value>) -> Option<CodexLimitWindow> {
     })
 }
 
-/// The limits a snapshot (RateLimitSnapshot) tells at `now`, or None when it tells nothing to go by and those known
-/// `before` stay: one of another limit, and one without windows (the app-server also tells the credits alone). A
-/// snapshot without the plan keeps the plan known before.
+/// The limits a snapshot (RateLimitSnapshot) tells at `now`, or None when it tells nothing to go by: one of another
+/// limit, and one without windows (the app-server also tells the credits alone). An update keeps the limits known
+/// before then; an answer to a read leaves none (codex_sessions.rs). A snapshot without the plan keeps the plan known
+/// `before`.
 pub fn limits_of(snapshot: Option<&Value>, before: Option<&CodexLimits>, now: i64) -> Option<CodexLimits> {
     let s = snapshot.filter(|s| s.is_object())?;
     if s.get("limitId")
