@@ -1432,8 +1432,12 @@ impl Daemon {
             | H::AccountLoginCancel { .. }
             | H::AccountLogout { .. }
             | H::AccountDefaultSet { .. } => return,
-            // launch.defaults and worktree.name.result are launch.rs's.
-            H::Welcome | H::LaunchDefaults { .. } | H::WorktreeNameResult { .. } | H::Unrecognized => return,
+            // launch.defaults, agent.defaults and worktree.name.result are launch.rs's.
+            H::Welcome
+            | H::LaunchDefaults { .. }
+            | H::AgentDefaults { .. }
+            | H::WorktreeNameResult { .. }
+            | H::Unrecognized => return,
         };
         self.hub.send(reply);
     }

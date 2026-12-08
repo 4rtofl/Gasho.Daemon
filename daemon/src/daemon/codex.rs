@@ -7,13 +7,13 @@ use std::sync::{Arc, OnceLock, Weak};
 use std::time::Duration;
 
 use gasho_protocol::{
-    AgentInfo, AgentKind, AgentStatus, CommandResult, DaemonToHub, HubToDaemon, InputFile, Int, PastConversation,
-    SessionWire, SessionWireReposItem, SwitchField,
+    AgentDefault, AgentInfo, AgentKind, AgentStatus, CommandResult, DaemonToHub, HubToDaemon, InputFile, Int,
+    PastConversation, SessionWire, SessionWireReposItem, SwitchField,
 };
 
 use super::{Daemon, every, spawn};
 use crate::codex::{start_codex_server, stop_codex_server};
-use crate::codex_sessions::{CodexInput, CodexOptions, CodexSessions, Folder, NOTHING_SAID};
+use crate::codex_sessions::{CodexInput, CodexOptions, CodexSessions, Folder, NOTHING_SAID, ThreadStarted};
 use crate::config::DaemonConfig;
 use crate::history::{HISTORY_LIMIT, NO_RECORD, codex_conversation};
 use crate::hub_client::Hub;
@@ -241,14 +241,15 @@ impl Daemon {
         None
     }
 
-    /// Starts a session of Codex in `cwd`: a new thread of its app-server, at `effort` if given (else Codex's default).
-    /// `launched_by` is the session that runs the command (control.rs: caller_session_id), remembered as its parent as
-    /// a session of Claude Code's is.
+    /// Starts a session of Codex in `cwd`: a new thread of its app-server, at `effort` if given, with the `defaults` of
+    /// agent.defaults that Codex offers (else Codex's own). `launched_by` is the session that runs the command
+    /// (control.rs: caller_session_id), remembered as its parent as a session of Claude Code's is.
     pub(crate) async fn launch_codex(
         self: &Arc<Self>,
         cwd: &str,
         name: Option<&str>,
         effort: Option<&str>,
+        defaults: Option<&AgentDefault>,
         launched_by: Option<&str>,
         chat: bool,
     ) -> CommandResult {
@@ -281,10 +282,14 @@ impl Daemon {
         }
         let dir = dir.to_string_lossy().into_owned();
         let parent = launched_by.and_then(|id| self.parent_at(id));
-        match self.codex.launch(&dir, checked.as_deref(), effort, parent, chat).await {
-            Ok(session_id) => {
+        match self
+            .codex
+            .launch(&dir, checked.as_deref(), effort, defaults, parent, chat)
+            .await
+        {
+            Ok(ThreadStarted { thread_id, warning }) => {
                 log!(
-                    "started Codex's thread {session_id} in {dir}{}",
+                    "started Codex's thread {thread_id} in {dir}{}",
                     if chat { " as a chat" } else { "" }
                 );
                 if chat {
@@ -292,7 +297,8 @@ impl Daemon {
                 }
                 spawn(self, |d| async move { d.refresh_folders().await });
                 CommandResult {
-                    session_id: Some(session_id),
+                    session_id: Some(thread_id),
+                    warning,
                     ..result(true)
                 }
             }

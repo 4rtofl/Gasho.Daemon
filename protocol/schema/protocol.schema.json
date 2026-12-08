@@ -88,6 +88,35 @@
       ],
       "type": "object"
     },
+    "AgentDefault": {
+      "additionalProperties": false,
+      "description": "What a new session of an agent that lists its models (AgentInfo.models) starts with: one of its models (AgentModel.id) and an effort level, as the agent names them. Absent: the agent's own default. gasho-daemon leaves out one the agent on its working server does not offer, and says why (CommandResult.warning).",
+      "properties": {
+        "effort": {
+          "type": "string"
+        },
+        "model": {
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "AgentDefaults": {
+      "additionalProperties": false,
+      "description": "The defaults of the agents that list their models. Claude Code's are ServerInfo.defaultModel and defaultEffort.",
+      "properties": {
+        "antigravity": {
+          "$ref": "#/definitions/AgentDefault"
+        },
+        "claude": {
+          "$ref": "#/definitions/AgentDefault"
+        },
+        "codex": {
+          "$ref": "#/definitions/AgentDefault"
+        }
+      },
+      "type": "object"
+    },
     "AgentInfo": {
       "additionalProperties": false,
       "description": "An agent installed on a working server.",
@@ -396,7 +425,7 @@
           "type": "array"
         },
         "warning": {
-          "description": "Sent, but something asked for did not happen (e.g. the model could not be switched).",
+          "description": "Sent, but something asked for did not happen (e.g. the model could not be switched). session.launch: a default of the agent's (AgentDefault) was left out.",
           "type": "string"
         },
         "written": {
@@ -1833,6 +1862,23 @@
         {
           "additionalProperties": false,
           "properties": {
+            "defaults": {
+              "$ref": "#/definitions/AgentDefaults"
+            },
+            "type": {
+              "const": "agent.defaults",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "defaults"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
             "before": {
               "$ref": "#/definitions/Int"
             },
@@ -2931,6 +2977,9 @@
       "additionalProperties": false,
       "description": "The accounts saved on a working server, by agent (one that is not installed is not listed).",
       "properties": {
+        "antigravity": {
+          "$ref": "#/definitions/AgentAccounts"
+        },
         "claude": {
           "$ref": "#/definitions/AgentAccounts"
         },

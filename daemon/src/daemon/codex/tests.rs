@@ -6,7 +6,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use gasho_protocol::{
-    AgentKind, EffortLevel, HubToDaemon, InputFile, Int, PermissionDecision, SessionModel, SessionParent,
+    AgentDefault, AgentDefaults, AgentKind, EffortLevel, HubToDaemon, InputFile, Int, PermissionDecision, SessionModel,
+    SessionParent,
 };
 use indexmap::IndexMap;
 use serde_json::{Value, json};
@@ -625,6 +626,86 @@ async fn codex_starts_at_the_effort_level_session_launch_names_and_otherwise_at_
 }
 
 #[tokio::test]
+async fn codex_starts_with_the_defaults_of_agent_defaults_from_the_screen_and_the_control_socket_alike() {
+    let f = Fixture::new();
+    let (d, mut sent) = f.daemon();
+    let mut seen = Vec::new();
+    let folder = f.folder.to_string_lossy().into_owned();
+    f.server
+        .handle("config/read", |_, _| Ok(json!({ "config": { "model": null } })));
+    f.server.handle("model/list", |_, _| {
+        Ok(json!({ "data": [
+            { "id": "gpt-a", "model": "gpt-a", "isDefault": true, "supportedReasoningEfforts": [
+                { "reasoningEffort": "low", "description": "" }, { "reasoningEffort": "high", "description": "" },
+            ] },
+            { "id": "gpt-b", "model": "gpt-b", "isDefault": false, "supportedReasoningEfforts": [
+                { "reasoningEffort": "low", "description": "" }, { "reasoningEffort": "max", "description": "" },
+            ] },
+        ] }))
+    });
+    let defaults = |model: &str, effort: &str| HubToDaemon::AgentDefaults {
+        defaults: AgentDefaults {
+            antigravity: None,
+            claude: None,
+            codex: Some(AgentDefault {
+                model: Some(model.into()),
+                effort: Some(effort.into()),
+            }),
+        },
+    };
+    let launch = |effort: Option<&str>| {
+        let mut req = json!({ "op": "session.launch", "cwd": folder, "agent": "codex" });
+        if let Some(e) = effort {
+            req["effort"] = json!(e);
+        }
+        d.on_control(req)
+    };
+    d.on_hub_message(defaults("gpt-b", "max"));
+    let r = ask(
+        &d,
+        &mut sent,
+        &mut seen,
+        HubToDaemon::SessionLaunch {
+            request_id: "launch".into(),
+            cwd: folder.clone(),
+            name: None,
+            trust: Some(true),
+            agent: Some(AgentKind::Codex),
+            effort: None,
+            model: None,
+            profile: None,
+        },
+    )
+    .await;
+    assert_eq!(r, json!({ "ok": true, "sessionId": THREAD }));
+    assert_eq!(launch(None).await, json!({ "ok": true, "sessionId": THREAD }));
+    // --effort goes before the default effort level.
+    assert_eq!(launch(Some("low")).await, json!({ "ok": true, "sessionId": THREAD }));
+
+    // Ones the working server's Codex does not offer are left out, and the launch says why.
+    d.on_hub_message(defaults("gpt-gone", "max"));
+    assert_eq!(
+        launch(None).await,
+        json!({ "ok": true, "sessionId": THREAD, "warning": "既定のモデル「gpt-gone」は、この working server の Codex にないため、使わずに起動しました。既定の Effort「max」は、Codex（gpt-a）では選べないため、使わずに起動しました。" })
+    );
+    // Forgotten when the Gasho server connects again, until it tells them.
+    d.launch_on_ready();
+    assert_eq!(launch(None).await, json!({ "ok": true, "sessionId": THREAD }));
+    let rule = crate::session_args::codex_instructions(Some(&f.tmp.path().join("claude-plugin")));
+    let b = json!({ "cwd": folder, "model": "gpt-b", "config": { "model_reasoning_effort": "max" }, "developerInstructions": rule });
+    assert_eq!(
+        f.server.called("thread/start"),
+        [
+            b.clone(),
+            b,
+            json!({ "cwd": folder, "model": "gpt-b", "config": { "model_reasoning_effort": "low" }, "developerInstructions": rule }),
+            json!({ "cwd": folder, "developerInstructions": rule }),
+            json!({ "cwd": folder, "developerInstructions": rule }),
+        ]
+    );
+}
+
+#[tokio::test]
 async fn the_sessions_kept_are_loaded_again_when_gasho_daemon_starts() {
     let f = Fixture::new();
     std::fs::write(
@@ -770,7 +851,7 @@ async fn files_sent_to_a_session_of_codex_are_kept_mentioned_and_its_images_show
     let (d, mut sent) = f.daemon();
     let mut seen = Vec::new();
     let launched = d
-        .launch_codex(&f.folder.to_string_lossy(), None, None, None, false)
+        .launch_codex(&f.folder.to_string_lossy(), None, None, None, None, false)
         .await;
     assert!(launched.ok);
     let file = |name: &str, data: &[u8]| InputFile {

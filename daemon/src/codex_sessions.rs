@@ -12,8 +12,8 @@ use std::time::Duration;
 use futures_util::FutureExt;
 use futures_util::future::{Shared, join_all};
 use gasho_protocol::{
-    AgentModel, BackgroundTask, BackgroundTaskKind, CodexLimits, CommandResult, GitHubRepo, HookEvent, Int,
-    PermissionDecision, QuestionAnswer, SessionInfo, SessionInfoHibernation, SessionParent, SessionProfile,
+    AgentDefault, AgentModel, BackgroundTask, BackgroundTaskKind, CodexLimits, CommandResult, GitHubRepo, HookEvent,
+    Int, PermissionDecision, QuestionAnswer, SessionInfo, SessionInfoHibernation, SessionParent, SessionProfile,
     SessionRepo, SessionStatus, SessionWorktree, TranscriptBlock, TranscriptEntry, TranscriptEntryRole,
 };
 use indexmap::IndexMap;
@@ -77,6 +77,12 @@ pub struct Folder {
     pub repos: Option<Vec<SessionRepo>>,
     pub worktree: Option<SessionWorktree>,
     pub git_branch: Option<String>,
+}
+
+/// A thread just started, and why it does not start with a default of agent.defaults it was given.
+pub struct ThreadStarted {
+    pub thread_id: String,
+    pub warning: Option<String>,
 }
 
 pub struct CodexOptions {
@@ -679,26 +685,56 @@ impl CodexSessions {
         Hold(self.clone())
     }
 
-    /// Starts a thread in `cwd`; `launched_by` is the session that started it, as its parent is remembered. A `chat`
-    /// (chat.rs) has neither Gasho's rule (it has no tool to start a session with) nor the person's sandbox and approvals.
+    /// Starts a thread in `cwd`: at `effort` if given (refused when the thread's model does not offer it), and with the
+    /// defaults of agent.defaults that Codex offers there. The others are left out, and the warning says why.
+    /// `launched_by` is the session that started it, as its parent is remembered. A `chat` (chat.rs) has neither Gasho's
+    /// rule (it has no tool to start a session with) nor the person's sandbox and approvals.
     pub async fn launch(
         self: &Arc<Self>,
         cwd: &str,
         name: Option<&str>,
         effort: Option<&str>,
+        defaults: Option<&AgentDefault>,
         launched_by: Option<SessionParent>,
         chat: bool,
-    ) -> Result<String, String> {
+    ) -> Result<ThreadStarted, String> {
         let _hold = self.hold();
         let rpc = self.ensure().await?;
-        // The rule and the effort level asked for: approvals and the sandbox are as the person set them up for Codex
-        // (~/.codex/config.toml).
-        let mut params = json!({ "cwd": cwd });
+        let mut model = defaults.and_then(|d| d.model.as_deref());
+        // An effort level asked for goes before the default one.
+        let mut default_effort = defaults.and_then(|d| d.effort.as_deref()).filter(|_| effort.is_none());
+        let mut warning = None;
         // config/read is read once here; what else the thread starts with from the person's config takes this too.
         let config = read_config(&rpc, cwd).await;
-        if let Some(e) = effort {
-            let config = config.as_ref().map_err(Clone::clone)?;
-            check_effort(&rpc, config, e).await?;
+        if effort.is_some() || model.is_some() || default_effort.is_some() {
+            // Codex takes any word and fails the turn on one its model does not have: what it offers is read first.
+            let offer = match &config {
+                Ok(config) => list_models(&rpc)
+                    .await
+                    .map(|models| (config, models))
+                    .map_err(|e| e.to_string()),
+                Err(e) => Err(e.clone()),
+            };
+            match offer {
+                Ok((config, models)) => {
+                    let configured = config.pointer("/config/model").and_then(Value::as_str);
+                    (model, default_effort, warning) = usable(&models, configured, model, default_effort);
+                    if let Some(problem) = effort.and_then(|e| effort_problem(&models, model.or(configured), e)) {
+                        return Err(problem);
+                    }
+                }
+                Err(e) if effort.is_some() => return Err(e),
+                // The defaults go as they are, rather than a launch failing on them.
+                Err(e) => log!("could not check the defaults of Codex {e}"),
+            }
+        }
+        // The rule, and the model and effort level: approvals and the sandbox are as the person set them up for Codex
+        // (~/.codex/config.toml).
+        let mut params = json!({ "cwd": cwd });
+        if let Some(m) = model {
+            params["model"] = json!(m);
+        }
+        if let Some(e) = effort.or(default_effort) {
             params["config"] = json!({ "model_reasoning_effort": e });
         }
         if chat {
@@ -707,18 +743,20 @@ impl CodexSessions {
             params["developerInstructions"] = json!(d);
         }
         let r = rpc.request("thread/start", params).await.map_err(|e| e.to_string())?;
-        self.adopt(
-            &rpc,
-            "thread/start",
-            &r,
-            cwd,
-            name,
-            true,
-            ThreadUsage::started(),
-            launched_by,
-            chat,
-        )
-        .await
+        let thread_id = self
+            .adopt(
+                &rpc,
+                "thread/start",
+                &r,
+                cwd,
+                name,
+                true,
+                ThreadUsage::started(),
+                launched_by,
+                chat,
+            )
+            .await?;
+        Ok(ThreadStarted { thread_id, warning })
     }
 
     /// Copies the session `source` (thread/fork): a new session in its folder, with its conversation so far, named
@@ -2681,17 +2719,9 @@ pub(crate) async fn list_models(rpc: &CodexRpc) -> Result<Vec<CodexModel>, RpcEr
     Ok(models)
 }
 
-/// Fails unless the model Codex starts a thread with (`config`'s, or its default) offers `effort`: Codex takes any word
-/// and gives it to the model.
-async fn check_effort(rpc: &CodexRpc, config: &Value, effort: &str) -> Result<(), String> {
-    let models = list_models(rpc).await.map_err(|e| e.to_string())?;
-    let model = config.pointer("/config/model").and_then(Value::as_str);
-    effort_problem(&models, model, effort).map_or(Ok(()), Err)
-}
-
-/// Why a thread of `model` (None: Codex's default) cannot start at `effort`, given the `models` Codex offers. For a
-/// model they do not have, any level one of them offers will do.
-fn effort_problem(models: &[CodexModel], model: Option<&str>, effort: &str) -> Option<String> {
+/// The model a thread of `model` (None: Codex's default) runs on, for people, and the effort levels it offers, given the
+/// `models` Codex offers. For a model they do not have, any level one of them offers will do.
+fn efforts_on<'a>(models: &'a [CodexModel], model: Option<&'a str>) -> (&'a str, Vec<String>) {
     let chosen = models.iter().find(|m| match model {
         Some(id) => m.id == id,
         None => m.is_default,
@@ -2705,12 +2735,18 @@ fn effort_problem(models: &[CodexModel], model: Option<&str>, effort: &str) -> O
             all
         }),
     };
-    if offered.iter().any(|o| o == effort) {
-        return None;
-    }
     let shown = model
         .or_else(|| chosen.map(|m| m.id.as_str()))
         .unwrap_or("既定のモデル");
+    (shown, offered)
+}
+
+/// Why a thread of `model` (None: Codex's default) cannot start at `effort`, given the `models` Codex offers.
+fn effort_problem(models: &[CodexModel], model: Option<&str>, effort: &str) -> Option<String> {
+    let (shown, offered) = efforts_on(models, model);
+    if offered.iter().any(|o| o == effort) {
+        return None;
+    }
     Some(if offered.is_empty() {
         format!("Codex がモデルの一覧を返さなかったので、Effort「{effort}」を使えるか分かりません。")
     } else {
@@ -2719,6 +2755,40 @@ fn effort_problem(models: &[CodexModel], model: Option<&str>, effort: &str) -> O
             offered.join("・")
         )
     })
+}
+
+/// The `model` and `effort` of agent.defaults that Codex offers a thread in a folder whose config names `configured`,
+/// and why the others are left out. With no models listed nothing can be told, and they go as they are.
+fn usable<'a>(
+    models: &[CodexModel],
+    configured: Option<&str>,
+    model: Option<&'a str>,
+    effort: Option<&'a str>,
+) -> (Option<&'a str>, Option<&'a str>, Option<String>) {
+    if models.is_empty() {
+        return (model, effort, None);
+    }
+    let mut why = Vec::new();
+    let model = model.filter(|m| {
+        let listed = models.iter().any(|x| x.id == *m);
+        if !listed {
+            why.push(format!(
+                "既定のモデル「{m}」は、この working server の Codex にないため、使わずに起動しました。"
+            ));
+        }
+        listed
+    });
+    let (shown, offered) = efforts_on(models, model.or(configured));
+    let effort = effort.filter(|e| {
+        let offers = offered.iter().any(|o| o == e);
+        if !offers {
+            why.push(format!(
+                "既定の Effort「{e}」は、Codex（{shown}）では選べないため、使わずに起動しました。"
+            ));
+        }
+        offers
+    });
+    (model, effort, (!why.is_empty()).then(|| why.concat()))
 }
 
 /// The line of a message a thread is named after: its first one that says something, not a command (`/…`, `!…`) nor

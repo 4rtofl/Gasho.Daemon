@@ -13,8 +13,8 @@ use std::time::Duration;
 
 use base64::Engine;
 use gasho_protocol::{
-    AgentKind, CommandResult, DaemonToHub, EffortLevel, HubToDaemon, InputFile, Int, SessionInfo, SessionModel,
-    SessionParent, SessionProfile, SessionStatus, SwitchField,
+    AgentDefaults, AgentKind, CommandResult, DaemonToHub, EffortLevel, HubToDaemon, InputFile, Int, SessionInfo,
+    SessionModel, SessionParent, SessionProfile, SessionStatus, SwitchField,
 };
 use serde_json::{Map, Value, json};
 use tokio::sync::{OnceCell, oneshot};
@@ -136,6 +136,9 @@ pub struct Launched {
     /// The Gasho server's default effort level and model, for the launches that do not pass through it (the control
     /// socket). Empty from each connection on until it tells them.
     launch_defaults: Mutex<(Option<EffortLevel>, Option<SessionModel>)>,
+    /// What every launch of Codex starts with (agent.defaults), from the Gasho server or the control socket. Empty from
+    /// each connection on until it tells them.
+    agent_defaults: Mutex<AgentDefaults>,
     /// The conversations being opened again, and until when that may take (see opening_claude_tmp).
     claude_tmp_opening: Mutex<HashMap<String, Instant>>,
     sweeping_claude_tmp: AtomicBool,
@@ -181,6 +184,7 @@ impl Launched {
             resume_blocked: Mutex::new(HashSet::new()),
             namings: Mutex::new(HashMap::new()),
             launch_defaults: Mutex::new((None, None)),
+            agent_defaults: Mutex::default(),
             claude_tmp_opening: Mutex::new(HashMap::new()),
             sweeping_claude_tmp: AtomicBool::new(false),
             sessions_read: AtomicBool::new(false),
@@ -514,6 +518,10 @@ impl Daemon {
                 );
                 return None;
             }
+            H::AgentDefaults { defaults } => {
+                *self.l().agent_defaults.lock().unwrap() = defaults;
+                return None;
+            }
             H::WorktreeNameResult { request_id, result } => {
                 if let Some(tx) = self.l().namings.lock().unwrap().remove(&request_id) {
                     let _ = tx.send(result);
@@ -644,6 +652,7 @@ impl Daemon {
     /// The Gasho server connected again: it tells its defaults again, if it has them.
     pub fn launch_on_ready(&self) {
         *self.l().launch_defaults.lock().unwrap() = (None, None);
+        *self.l().agent_defaults.lock().unwrap() = AgentDefaults::default();
     }
 
     // ---- starting a session ----
@@ -696,7 +705,9 @@ impl Daemon {
             return if chrome {
                 error(CODEX_NO_CHROME)
             } else {
-                self.launch_codex(cwd, name, effort, launched_by, chat).await
+                let defaults = self.l().agent_defaults.lock().unwrap().codex.clone();
+                self.launch_codex(cwd, name, effort, defaults.as_ref(), launched_by, chat)
+                    .await
             };
         }
         if chat && agent == Some(AgentKind::Antigravity) {

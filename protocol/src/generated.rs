@@ -191,6 +191,94 @@ impl ::std::convert::From<&AgentAccounts> for AgentAccounts {
         value.clone()
     }
 }
+///What a new session of an agent that lists its models (AgentInfo.models) starts with: one of its models (AgentModel.id) and an effort level, as the agent names them. Absent: the agent's own default. gasho-daemon leaves out one the agent on its working server does not offer, and says why (CommandResult.warning).
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "What a new session of an agent that lists its models (AgentInfo.models) starts with: one of its models (AgentModel.id) and an effort level, as the agent names them. Absent: the agent's own default. gasho-daemon leaves out one the agent on its working server does not offer, and says why (CommandResult.warning).",
+///  "type": "object",
+///  "properties": {
+///    "effort": {
+///      "type": "string"
+///    },
+///    "model": {
+///      "type": "string"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct AgentDefault {
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub effort: ::std::option::Option<::std::string::String>,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub model: ::std::option::Option<::std::string::String>,
+}
+impl ::std::convert::From<&AgentDefault> for AgentDefault {
+    fn from(value: &AgentDefault) -> Self {
+        value.clone()
+    }
+}
+impl ::std::default::Default for AgentDefault {
+    fn default() -> Self {
+        Self {
+            effort: Default::default(),
+            model: Default::default(),
+        }
+    }
+}
+///The defaults of the agents that list their models. Claude Code's are ServerInfo.defaultModel and defaultEffort.
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "The defaults of the agents that list their models. Claude Code's are ServerInfo.defaultModel and defaultEffort.",
+///  "type": "object",
+///  "properties": {
+///    "antigravity": {
+///      "$ref": "#/definitions/AgentDefault"
+///    },
+///    "claude": {
+///      "$ref": "#/definitions/AgentDefault"
+///    },
+///    "codex": {
+///      "$ref": "#/definitions/AgentDefault"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct AgentDefaults {
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub antigravity: ::std::option::Option<AgentDefault>,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub claude: ::std::option::Option<AgentDefault>,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub codex: ::std::option::Option<AgentDefault>,
+}
+impl ::std::convert::From<&AgentDefaults> for AgentDefaults {
+    fn from(value: &AgentDefaults) -> Self {
+        value.clone()
+    }
+}
+impl ::std::default::Default for AgentDefaults {
+    fn default() -> Self {
+        Self {
+            antigravity: Default::default(),
+            claude: Default::default(),
+            codex: Default::default(),
+        }
+    }
+}
 ///An agent installed on a working server.
 ///
 /// <details><summary>JSON schema</summary>
@@ -975,7 +1063,7 @@ impl ::std::convert::From<&CodexLimits> for CodexLimits {
 ///      }
 ///    },
 ///    "warning": {
-///      "description": "Sent, but something asked for did not happen (e.g. the model could not be switched).",
+///      "description": "Sent, but something asked for did not happen (e.g. the model could not be switched). session.launch: a default of the agent's (AgentDefault) was left out.",
 ///      "type": "string"
 ///    },
 ///    "written": {
@@ -1046,7 +1134,7 @@ pub struct CommandResult {
     ///session.input: what was asked to switch but was not switched (the session keeps what it had).
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub unapplied: ::std::option::Option<::std::vec::Vec<SwitchField>>,
-    ///Sent, but something asked for did not happen (e.g. the model could not be switched).
+    ///Sent, but something asked for did not happen (e.g. the model could not be switched). session.launch: a default of the agent's (AgentDefault) was left out.
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub warning: ::std::option::Option<::std::string::String>,
     ///file.write: the file as written.
@@ -3833,6 +3921,23 @@ impl ::std::convert::From<&HookEvent> for HookEvent {
 ///    {
 ///      "type": "object",
 ///      "required": [
+///        "defaults",
+///        "type"
+///      ],
+///      "properties": {
+///        "defaults": {
+///          "$ref": "#/definitions/AgentDefaults"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "agent.defaults"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
 ///        "limit",
 ///        "requestId",
 ///        "sessionId",
@@ -4887,6 +4992,8 @@ pub enum HubToDaemon {
         #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
         model: ::std::option::Option<SessionModel>,
     },
+    #[serde(rename = "agent.defaults")]
+    AgentDefaults { defaults: AgentDefaults },
     #[serde(rename = "transcript.get")]
     TranscriptGet {
         #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
@@ -5413,6 +5520,9 @@ impl ::std::convert::From<&LocalWire> for LocalWire {
 ///  "description": "The accounts saved on a working server, by agent (one that is not installed is not listed).",
 ///  "type": "object",
 ///  "properties": {
+///    "antigravity": {
+///      "$ref": "#/definitions/AgentAccounts"
+///    },
 ///    "claude": {
 ///      "$ref": "#/definitions/AgentAccounts"
 ///    },
@@ -5428,6 +5538,8 @@ impl ::std::convert::From<&LocalWire> for LocalWire {
 #[serde(deny_unknown_fields)]
 pub struct MachineAccounts {
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub antigravity: ::std::option::Option<AgentAccounts>,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub claude: ::std::option::Option<AgentAccounts>,
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub codex: ::std::option::Option<AgentAccounts>,
@@ -5440,6 +5552,7 @@ impl ::std::convert::From<&MachineAccounts> for MachineAccounts {
 impl ::std::default::Default for MachineAccounts {
     fn default() -> Self {
         Self {
+            antigravity: Default::default(),
             claude: Default::default(),
             codex: Default::default(),
         }
