@@ -663,24 +663,79 @@ impl ManagedSessions {
     }
 }
 
-/// Commands that would change Claude Code's defaults for every new session, not only this one: `/model …` and
-/// `/effort …` (except `/effort ultracode on|off`, which is for this session only). Returns the reason, or None when
-/// the text can be sent.
+/// Claude Code's commands that open a panel in its terminal and wait there for the person, whatever follows them
+/// (Claude Code 2.1.337, aliases included). /resume and /usage, refused too, have reasons of their own.
+pub const PANEL_COMMANDS: [&str; 19] = [
+    "help",
+    "status",
+    "permissions",
+    "allowed-tools",
+    "theme",
+    "memory",
+    "hooks",
+    "rewind",
+    "checkpoint",
+    "undo",
+    "skills",
+    "release-notes",
+    "privacy-settings",
+    "feedback",
+    "ide",
+    "mobile",
+    "ios",
+    "android",
+    "workflows",
+];
+
+/// …and those that open one only when nothing follows them: with arguments they act at once (`/export <file>`, `/mcp
+/// disable <server>`, `/plugin install …`, `/add-dir <path>`).
+pub const BARE_PANEL_COMMANDS: [&str; 8] = [
+    "config",
+    "settings",
+    "mcp",
+    "plugin",
+    "plugins",
+    "marketplace",
+    "export",
+    "add-dir",
+];
+
+const PANEL_REFUSED: &str = "このコマンドは、Claude Code の端末に画面を開いて操作を待つので、Gasho からは送れません。working server で gasho-daemon attach を使い、端末で送ってください。";
+const BARE_PANEL_REFUSED: &str = "引数の無いこのコマンドは、Claude Code の端末に画面を開いて操作を待つので、Gasho からは送れません。引数を付けて送るか、working server で gasho-daemon attach を使い、端末で送ってください。";
+
+/// Why Gasho does not type a command, or None when the text can be sent:
+/// - `/model …` and `/effort …` (except `/effort ultracode on|off`, for this session only) would change Claude Code's
+///   defaults for every new session, not only this one;
+/// - a command that opens a panel in Claude Code's terminal and does nothing until the person answers it there
+///   (PANEL_COMMANDS, /resume and /usage, and BARE_PANEL_COMMANDS with nothing after them). Gasho cannot show the
+///   panel, and closing it would do nothing either: the reason says what to do instead.
+///
+/// Other commands are typed. When one opens a panel all the same (a plugin's, a newer Claude Code's, `/add-dir <path>`
+/// asking whether to trust the folder), the panel is closed with Esc once typed (see close_command_panel): such a
+/// command does what it does without its panel, or nothing.
 pub fn refused_command(text: &str) -> Option<&'static str> {
-    let model = regex::Regex::new(r"(?i)^\s*/model(?:\s|$)").expect("a pattern");
-    let effort = regex::Regex::new(r"(?i)^\s*/effort(?:\s|$)").expect("a pattern");
-    let ultracode = regex::Regex::new(r"(?i)^\s*/effort\s+ultracode\s+(?:on|off)\s*$").expect("a pattern");
-    if model.is_match(text) {
-        return Some(
+    let rest = text.trim_start().strip_prefix('/')?;
+    let (name, args) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
+    let name = name.to_lowercase();
+    let args: Vec<String> = args.split_whitespace().map(str::to_lowercase).collect();
+    match name.as_str() {
+        "model" => Some(
             "モデルは、入力欄のモデルの選択で切り替えてください。/model で切り替えると、これから始めるすべてのセッションの既定のモデルも変わります。",
-        );
-    }
-    if effort.is_match(text) && !ultracode.is_match(text) {
-        return Some(
+        ),
+        "effort" if !matches!(args.as_slice(), [u, on] if u == "ultracode" && (on == "on" || on == "off")) => Some(
             "Effort は、入力欄の Effort のボタンで切り替えてください。/effort で切り替えると、これから始めるすべてのセッションの既定の Effort も変わります（/effort ultracode on と off は、このセッションだけなので送れます）。",
-        );
+        ),
+        // With an id, too: Gasho has not been checked to follow the session through a conversation opened in it.
+        "resume" | "continue" => Some(
+            "会話を開き直すときは、Gasho の過去の会話から開いてください。/resume は、Claude Code の端末に会話を選ぶ画面を開いて操作を待つので、Gasho からは送れません。",
+        ),
+        "usage" | "cost" | "stats" => Some(
+            "使用量は、セッションの画面のいちばん下の行に出ます（押すと詳細が開きます）。/usage は、Claude Code の端末に画面を開いて操作を待つので、Gasho からは送れません。",
+        ),
+        n if PANEL_COMMANDS.contains(&n) => Some(PANEL_REFUSED),
+        n if args.is_empty() && BARE_PANEL_COMMANDS.contains(&n) => Some(BARE_PANEL_REFUSED),
+        _ => None,
     }
-    None
 }
 
 /// Why an input in Claude Code's shell mode ("!" and a command, `body` trimmed) cannot be typed, or None: one with
