@@ -856,8 +856,8 @@ export interface ServerInfo {
    */
   defaultModel?: SessionModel;
   /**
-   * What a new session of Codex starts with (from the screen, a plugin, or gasho-daemon session launch), the same for
-   * every browser. Absent from an older Gasho server, which keeps none.
+   * What a new session of Codex or Antigravity starts with (from the screen, a plugin, or gasho-daemon session launch),
+   * the same for every browser. Absent from an older Gasho server, which keeps none.
    */
   agentDefaults?: AgentDefaults;
 }
@@ -1426,7 +1426,7 @@ export type HubToDaemon =
    */
   | { type: "launch.defaults"; effort?: EffortLevel; model?: SessionModel }
   /**
-   * What every new session of Codex starts with, from the Gasho server and from the control socket alike
+   * What every new session of Codex and Antigravity starts with, from the Gasho server and from the control socket alike
    * (ServerInfo.agentDefaults). Sent after welcome when one is set, and whenever one changes; gasho-daemon forgets them
    * at each welcome. A message of its own: an older gasho-daemon drops a launch.defaults or a session.launch with a
    * field it does not know, and ignores a type it does not know.
@@ -1696,7 +1696,8 @@ export type SessionCommand =
    * Code starts with it (`--effort`, for this session only); the Gasho server gives its default effort level
    * (ServerInfo.defaultEffort) to a launch of Claude Code without one. A model that does not have it starts with one it
    * has, or none. `model`: likewise (`--model`, ServerInfo.defaultModel); "default" passes nothing. A launch from the
-   * control socket gets them from launch.defaults. Codex starts with its defaults of agent.defaults.
+   * control socket gets them from launch.defaults. Codex and Antigravity start with their defaults of agent.defaults
+   * (Antigravity: `effort` is one of Claude Code's levels, set as the nearest thinking level its model has).
    */
   /**
    * `profile`: start it as such a session (SessionProfile); an ordinary session when absent. Only to a gasho-daemon

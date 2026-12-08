@@ -5,7 +5,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use gasho_protocol::{AgentInfo, AgentKind, AgentStatus, HubToDaemon, PermissionDecision};
+use gasho_protocol::{AgentDefault, AgentDefaults, AgentInfo, AgentKind, AgentStatus, HubToDaemon, PermissionDecision};
 use indexmap::IndexMap;
 use serde_json::{Value, json};
 use tokio::sync::mpsc::UnboundedReceiver;
@@ -217,8 +217,8 @@ async fn a_session_of_antigravity_is_started_answered_and_removed_as_from_gashos
     )
     .await;
     assert_eq!(r["ok"], json!(true), "{r}");
-    // A model of Claude Code's is not Antigravity's: said to be left.
-    assert!(r["warning"].as_str().is_some_and(|w| w.contains("モデル")), "{r}");
+    // A model of Claude Code's is not Antigravity's: left, as Codex leaves it.
+    assert_eq!(r.get("warning"), None, "{r}");
     let id = r["sessionId"].as_str().unwrap().to_string();
     let listed = last_sessions(&seen);
     let s = listed.iter().find(|s| s["sessionId"] == json!(id)).expect("listed");
@@ -452,4 +452,89 @@ async fn agy_is_found_by_its_version_and_its_login_by_the_exit_code_of_agy_model
             .is_none()
     );
     assert!(!Path::new(&tmp.path().join("none")).exists());
+}
+
+/// The agents of the last capabilities that told Antigravity, once one did.
+fn antigravity_told(seen: &[Value]) -> Option<Value> {
+    seen.iter()
+        .rev()
+        .find(|m| m["type"] == "capabilities" && m["agents"]["antigravity"].is_object())
+        .map(|m| m["agents"]["antigravity"].clone())
+}
+
+#[tokio::test]
+async fn once_a_session_of_agy_has_run_its_models_are_listed_its_defaults_taken_and_its_sessions_switch_the_model() {
+    let f = Fixture::new();
+    let (d, mut sent) = f.daemon(Some(AgentStatus::Available));
+    let mut seen = Vec::new();
+    // The defaults of the Gasho server, for the screen's launches and the control socket's alike.
+    d.on_hub_message(HubToDaemon::AgentDefaults {
+        defaults: AgentDefaults {
+            antigravity: Some(AgentDefault {
+                model: Some("claude-sonnet-5-5".into()),
+                effort: Some("medium".into()),
+            }),
+            claude: None,
+            codex: None,
+        },
+    });
+    let r = d
+        .on_control(json!({ "op": "session.launch", "cwd": f.folder, "agent": "antigravity" }))
+        .await;
+    assert_eq!(r, json!({ "ok": true, "sessionId": r["sessionId"] }));
+    let id = r["sessionId"].as_str().unwrap().to_string();
+    let c = f.agy.conversation(&id).unwrap();
+    assert_eq!((c.model.as_str(), c.level.as_str()), ("claude-sonnet-5-5", "medium"));
+
+    until(|| {
+        sent_now(&mut sent, &mut seen);
+        antigravity_told(&seen).is_some_and(|a| a.get("models").is_some())
+    })
+    .await;
+    let agy = antigravity_told(&seen).unwrap();
+    assert_eq!(agy["operations"], json!(["model", "effort", "files", "skills"]));
+    let models = agy["models"].as_array().unwrap();
+    assert_eq!(models.len(), 8);
+    assert_eq!(
+        models[0],
+        json!({ "id": "gemini-4-neon", "name": "Gemini 4 Neon", "efforts": ["low", "medium", "high", "xhigh"], "defaultEffort": "high" })
+    );
+    assert!(models.contains(
+        &json!({ "id": "claude-sonnet-5-5", "name": "Claude Sonnet 5.5", "efforts": ["low", "medium", "high"] })
+    ));
+
+    let input = |rid: &str, model: Option<&str>, effort: Option<&str>| HubToDaemon::SessionInput {
+        request_id: rid.into(),
+        session_id: id.clone(),
+        text: "続けて".into(),
+        model: None,
+        effort: None,
+        ultracode: None,
+        agent_model: model.map(String::from),
+        agent_effort: effort.map(String::from),
+        files: None,
+        via: None,
+    };
+    let r = ask(&d, &mut sent, &mut seen, input("unknown", Some("gpt-z"), None)).await;
+    assert_eq!(
+        r["error"],
+        "このモデルは、この working server の Antigravity にありません。"
+    );
+    let r = ask(
+        &d,
+        &mut sent,
+        &mut seen,
+        input("switch", Some("gemini-4-neon"), Some("xhigh")),
+    )
+    .await;
+    assert_eq!(r, json!({ "ok": true }));
+    let c = f.agy.conversation(&id).unwrap();
+    assert_eq!((c.model.as_str(), c.level.as_str()), ("gemini-4-neon", "xhigh"));
+    until(|| {
+        sent_now(&mut sent, &mut seen);
+        last_sessions(&seen)
+            .iter()
+            .any(|s| s["sessionId"] == json!(id) && s["model"] == "gemini-4-neon" && s["agentEffort"] == "xhigh")
+    })
+    .await;
 }

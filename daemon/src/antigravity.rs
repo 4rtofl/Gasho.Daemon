@@ -15,9 +15,10 @@ use std::time::Duration;
 use futures_util::FutureExt;
 use futures_util::future::Shared;
 use gasho_protocol::{
-    AgentKind, AskedOption, AskedQuestion, CommandResult, ContextWindow, EffortLevel, HookEvent, Int, PastConversation,
-    PermissionDecision, PermissionRequestInfo, QuestionAnswer, SessionInfo, SessionInfoHibernation, SessionParent,
-    SessionStatus, SkillInfo, TranscriptBlock, TranscriptEntry, TranscriptEntryRole,
+    AgentDefault, AgentKind, AgentModel, AskedOption, AskedQuestion, CommandResult, ContextWindow, EffortLevel,
+    HookEvent, Int, PastConversation, PermissionDecision, PermissionRequestInfo, QuestionAnswer, SessionInfo,
+    SessionInfoHibernation, SessionParent, SessionStatus, SkillInfo, TranscriptBlock, TranscriptEntry,
+    TranscriptEntryRole,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -66,6 +67,21 @@ pub struct AgyInput {
     pub files: Vec<String>,
 }
 
+/// What an input switches the session to first: one of agy's models (its id), and a thinking level, either one of agy's
+/// (`agent_effort`: one the model has) or an effort level of Claude Code's (`effort`: the nearest level the model has).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct AgySwitch {
+    pub model: Option<String>,
+    pub agent_effort: Option<String>,
+    pub effort: Option<String>,
+}
+
+impl AgySwitch {
+    fn any(&self) -> bool {
+        self.model.is_some() || self.agent_effort.is_some() || self.effort.is_some()
+    }
+}
+
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AgyImage {
@@ -95,6 +111,117 @@ pub struct AgyOptions {
     pub append: Arc<dyn Fn(String, Vec<TranscriptEntry>) + Send + Sync>,
     /// agy said it is not logged in.
     pub logged_out: Arc<dyn Fn() + Send + Sync>,
+    /// The models agy offers changed (see models).
+    pub models_changed: Arc<dyn Fn() + Send + Sync>,
+}
+
+/// A model of agy's, as Gasho learnt it from configOptions: its id and name, and its thinking levels and default one
+/// once a session has run on it.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct KnownModel {
+    id: String,
+    name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    levels: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    default_level: Option<String>,
+}
+
+impl KnownModel {
+    /// The model as Gasho lists it to switch to: the thinking levels of a model no session has run on yet are all of
+    /// agy's, and what is asked of it goes to the nearest it has (level_for); one known to have none has none.
+    fn agent_model(&self) -> AgentModel {
+        let mut efforts = self.levels.clone().unwrap_or_else(|| LEVELS.map(String::from).to_vec());
+        // Lowest first; a level Gasho does not know after those it does.
+        efforts.sort_by_key(|e| LEVELS.iter().position(|l| l == e).unwrap_or(LEVELS.len()));
+        AgentModel {
+            id: self.id.clone(),
+            name: if self.name.is_empty() {
+                self.id.clone()
+            } else {
+                self.name.clone()
+            },
+            efforts,
+            default_effort: self.default_level.clone(),
+        }
+    }
+}
+
+/// Learns agy's models from configOptions: the list as it gives it, and the thinking levels of its current model (none
+/// for a model without thought_level, as agy's Orchestrator models are). `fresh`: the level is the model's default (a
+/// conversation just started, or switched from a model without levels: agy 1.5.26 then takes the model's default).
+/// Says whether what is known changed.
+fn learn(known: &mut Vec<KnownModel>, options: &Value, fresh: bool) -> bool {
+    let Some(list) = options.as_array() else { return false };
+    let before = known.clone();
+    let model = select_of(list, "model");
+    if let Some((_, choices)) = &model
+        && !choices.is_empty()
+    {
+        *known = choices
+            .iter()
+            .map(|(id, name)| {
+                let was = before.iter().find(|m| m.id == *id);
+                KnownModel {
+                    id: id.clone(),
+                    name: name.clone(),
+                    levels: was.and_then(|m| m.levels.clone()),
+                    default_level: was.and_then(|m| m.default_level.clone()),
+                }
+            })
+            .collect();
+    }
+    if let Some((current, _)) = &model
+        && let Some(m) = known.iter_mut().find(|m| m.id == *current)
+    {
+        match select_of(list, "thought_level") {
+            Some((level, levels)) => {
+                if !levels.is_empty() {
+                    m.levels = Some(levels.into_iter().map(|(v, _)| v).collect());
+                }
+                if fresh {
+                    m.default_level = Some(level);
+                }
+            }
+            None => {
+                m.levels = Some(Vec::new());
+                m.default_level = None;
+            }
+        }
+    }
+    *known != before
+}
+
+/// configOptions with a model and no thought_level: the model has no thinking levels.
+fn without_levels(config: &[Value]) -> bool {
+    select_of(config, "model").is_some() && select_of(config, "thought_level").is_none()
+}
+
+/// A select of configOptions by its category: its current value, and its choices (value, name).
+fn select_of(config: &[Value], category: &str) -> Option<(String, Vec<(String, String)>)> {
+    let o = config.iter().find(|o| str_at(o, "category") == Some(category))?;
+    let current = str_at(o, "currentValue")?.to_string();
+    let choices = o
+        .get("options")
+        .and_then(Value::as_array)
+        .map(|a| {
+            a.iter()
+                // A group of options holds its own.
+                .flat_map(|c| match c.get("options").and_then(Value::as_array) {
+                    Some(inner) => inner.clone(),
+                    None => vec![c.clone()],
+                })
+                .filter_map(|c| {
+                    Some((
+                        str_at(&c, "value")?.to_string(),
+                        str_at(&c, "name").unwrap_or("").to_string(),
+                    ))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    Some((current, choices))
 }
 
 /// A request of agy waiting for the person's answer.
@@ -138,6 +265,9 @@ struct Saved {
     /// The thinking level Gasho chose, set again after agy forgets it (session/resume and session/load).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     level: Option<String>,
+    /// The model agy last said the session runs on (its id), set again after agy forgets it as the level is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    model: Option<String>,
     #[serde(default)]
     entries: Vec<TranscriptEntry>,
     /// Inputs not sent yet.
@@ -223,7 +353,9 @@ impl Session {
         s.info.name = s.saved.name.clone();
         s.info.title = s.saved.title.clone().or_else(|| s.saved.name.clone());
         s.info.launched_by = s.saved.launched_by.clone();
-        // Until agy says its configOptions (when the session starts again), the level Gasho chose stands for it.
+        // Until agy says its configOptions (when the session starts again), the model and level kept stand for them.
+        s.info.model = s.saved.model.clone();
+        s.info.agent_effort = s.saved.level.clone();
         s.info.effort = s.saved.level.as_deref().and_then(|l| l.parse::<EffortLevel>().ok());
         s.tools = s.saved.entries.iter().flat_map(tool_ids).collect();
         s
@@ -292,46 +424,23 @@ impl Session {
         self.record(role, vec![TranscriptBlock::Text { text }], false)
     }
 
-    /// Takes configOptions: the model's name, and the thinking level as Gasho's effort level.
-    fn apply_config(&mut self, options: &Value) {
+    /// Takes configOptions: the model (its id), and the thinking level, also as Gasho's effort level. `remember`: the
+    /// model is kept as the session's, to be set again; not what agy goes back to on session/resume and session/load.
+    fn apply_config(&mut self, options: &Value, remember: bool) {
         let Some(list) = options.as_array() else { return };
         self.config = list.clone();
-        self.info.model = self.select("model").and_then(|(current, choices)| {
-            choices
-                .iter()
-                .find(|(v, _)| *v == current)
-                .map(|(_, n)| n.clone())
-                .or(Some(current))
-        });
-        self.info.effort = self
-            .select("thought_level")
-            .and_then(|(current, _)| current.parse::<EffortLevel>().ok());
+        self.info.model = self.select("model").map(|(current, _)| current);
+        if remember {
+            self.saved.model.clone_from(&self.info.model);
+        }
+        let level = self.select("thought_level").map(|(current, _)| current);
+        self.info.effort = level.as_deref().and_then(|l| l.parse::<EffortLevel>().ok());
+        self.info.agent_effort = level;
     }
 
     /// A select of configOptions by its category: its current value, and its choices (value, name).
     fn select(&self, category: &str) -> Option<(String, Vec<(String, String)>)> {
-        let o = self.config.iter().find(|o| str_at(o, "category") == Some(category))?;
-        let current = str_at(o, "currentValue")?.to_string();
-        let choices = o
-            .get("options")
-            .and_then(Value::as_array)
-            .map(|a| {
-                a.iter()
-                    // A group of options holds its own.
-                    .flat_map(|c| match c.get("options").and_then(Value::as_array) {
-                        Some(inner) => inner.clone(),
-                        None => vec![c.clone()],
-                    })
-                    .filter_map(|c| {
-                        Some((
-                            str_at(&c, "value")?.to_string(),
-                            str_at(&c, "name").unwrap_or("").to_string(),
-                        ))
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-        Some((current, choices))
+        select_of(&self.config, category)
     }
 
     fn config_id(&self, category: &str) -> Option<String> {
@@ -350,6 +459,8 @@ struct Inner {
     early: Vec<Early>,
     /// The past conversations as agy last listed them for a folder (agy started there), and when.
     listed: std::collections::HashMap<String, (i64, Vec<Value>)>,
+    /// agy's models as its sessions told them (antigravity-models.json): none until one has run.
+    models: Vec<KnownModel>,
 }
 
 impl Inner {
@@ -407,6 +518,41 @@ pub fn level_for(effort: &str, choices: &[String]) -> Option<String> {
         .find(has)
         .or_else(|| LEVELS.iter().find(has))
         .map(|l| l.to_string())
+}
+
+/// Why an input cannot switch session `s` as `switch` asks: a model agy does not offer (as the session's configOptions
+/// list them, else as Gasho learnt them), or a level of agy's that the model does not have (any, for a model without
+/// thinking levels). A model whose levels are not known yet takes any of agy's, set as the nearest it has.
+fn switch_problem(s: &Session, known: &[KnownModel], switch: &AgySwitch) -> Option<&'static str> {
+    if switch.model.is_none() && switch.agent_effort.is_none() {
+        return None;
+    }
+    let listed: Vec<String> = match s.select("model") {
+        Some((_, choices)) if !choices.is_empty() => choices.into_iter().map(|(v, _)| v).collect(),
+        _ => known.iter().map(|m| m.id.clone()).collect(),
+    };
+    if listed.is_empty() {
+        return Some("Antigravity のモデルの一覧を読めていないため、モデルと Effort を切り替えられません。");
+    }
+    if switch.model.as_ref().is_some_and(|m| !listed.contains(m)) {
+        return Some("このモデルは、この working server の Antigravity にありません。");
+    }
+    let effort = switch.agent_effort.as_deref()?;
+    // The model the level is for: the one asked for, or the session's.
+    let on = switch.model.clone().or_else(|| s.info.model.clone());
+    let current = s.select("model").map(|(m, _)| m);
+    let levels: Vec<String> = match on {
+        // The session's own, as agy said them: none for a model without thought_level.
+        Some(m) if current.as_deref() == Some(m.as_str()) => Some(
+            s.select("thought_level")
+                .map(|(_, c)| c.into_iter().map(|(v, _)| v).collect())
+                .unwrap_or_default(),
+        ),
+        Some(m) => known.iter().find(|k| k.id == m).and_then(|k| k.levels.clone()),
+        None => None,
+    }
+    .unwrap_or_else(|| LEVELS.map(String::from).to_vec());
+    (!levels.iter().any(|l| l == effort)).then_some("この Effort は、このモデルでは選べません。")
 }
 
 /// "2026-12-08T02:32:55Z" (or with a fraction, or an offset) as ms since the epoch.
@@ -550,8 +696,29 @@ impl AgySessions {
         })
     }
 
+    /// Where agy's models are kept, beside the sessions.
+    fn models_file(&self) -> PathBuf {
+        self.o.file.with_file_name("antigravity-models.json")
+    }
+
+    /// The models agy offers to switch to, as its sessions told them; None until one has run on this working server.
+    pub fn models(&self) -> Option<Vec<AgentModel>> {
+        let inner = self.lock();
+        (!inner.models.is_empty()).then(|| inner.models.iter().map(KnownModel::agent_model).collect())
+    }
+
     /// Loads the sessions kept: none of them runs agy until it is used.
     pub async fn load(self: &Arc<Self>) {
+        if let Ok(text) = tokio::fs::read_to_string(self.models_file()).await {
+            match serde_json::from_str::<Vec<KnownModel>>(&text) {
+                Ok(models) if !models.is_empty() => {
+                    self.lock().models = models;
+                    (self.o.models_changed)();
+                }
+                Ok(_) => {}
+                Err(e) => log!("could not read {} {e}", self.models_file().display()),
+            }
+        }
         let saved: Vec<Saved> = match tokio::fs::read_to_string(&self.o.file).await {
             Ok(text) => serde_json::from_str(&text).unwrap_or_else(|e| {
                 log!("could not read {} {e}", self.o.file.display());
@@ -571,7 +738,18 @@ impl AgySessions {
                     inner.serial += 1;
                     let serial = inner.serial;
                     let id = s.session_id.clone();
-                    inner.sessions.insert(id.clone(), Session::new(serial, s));
+                    let mut session = Session::new(serial, s);
+                    // A model without thinking levels shows none (the level is kept for when it switches back).
+                    let model = session.saved.model.as_deref();
+                    if inner
+                        .models
+                        .iter()
+                        .any(|m| Some(m.id.as_str()) == model && m.levels == Some(Vec::new()))
+                    {
+                        session.info.agent_effort = None;
+                        session.info.effort = None;
+                    }
+                    inner.sessions.insert(id.clone(), session);
                     (id, serial)
                 })
                 .collect()
@@ -637,17 +815,19 @@ impl AgySessions {
         effort: Option<&str>,
         parent: Option<SessionParent>,
     ) -> Result<String, String> {
-        self.start(cwd, name, effort, parent).await.map(|(id, _)| id)
+        self.start(cwd, name, effort, None, parent).await.map(|(id, _)| id)
     }
 
     /// Starts a session in `cwd`: a process of agy, and a new conversation of it, with the rule of the sessions Gasho
-    /// starts. `effort` is set as its thinking level (the nearest it has); a model is not chosen here. Returns the
-    /// session's id, and a warning when the thinking level could not be set.
+    /// starts. It runs on the model of `defaults` (agent.defaults) when agy offers it, at the thinking level nearest to
+    /// `effort` (one of Claude Code's), else to the default one. Returns the session's id, and a warning when a default
+    /// was left out or the model or the thinking level could not be set.
     pub async fn start(
         self: &Arc<Self>,
         cwd: &str,
         name: Option<&str>,
         effort: Option<&str>,
+        defaults: Option<&AgentDefault>,
         parent: Option<SessionParent>,
     ) -> Result<(String, Option<String>), String> {
         if let Some(e) = effort
@@ -705,49 +885,92 @@ impl AgySessions {
             launched_by: parent,
             ..Saved::default()
         };
+        let config = opened.get("configOptions").unwrap_or(&Value::Null);
         // Under one lock: what agy says meanwhile is either kept in `early` or heard by the session.
-        let (serial, heard) = {
+        let (serial, heard, learnt, offered) = {
             let mut inner = self.lock();
             let heard = inner.forget_early(&rpc);
             inner.serial += 1;
             let serial = inner.serial;
             let mut s = Session::new(serial, saved);
-            s.apply_config(opened.get("configOptions").unwrap_or(&Value::Null));
+            s.apply_config(config, true);
+            let offered: Vec<String> = s
+                .select("model")
+                .map(|(_, c)| c.into_iter().map(|(v, _)| v).collect())
+                .unwrap_or_default();
             // agy may have ended already: then the session is kept as hibernated, to start again when used.
             if rpc.open() {
                 s.rpc = Some(rpc.clone());
                 s.hibernated = false;
             }
             inner.sessions.insert(id.clone(), s);
-            (serial, heard)
+            let learnt = learn(&mut inner.models, config, true);
+            (serial, heard, learnt, offered)
         };
         closing.keep();
+        if learnt {
+            self.models_learnt();
+        }
         for m in heard {
             self.on_incoming(&rpc, m);
         }
-        let mut warning = None;
-        if let Some(effort) = effort
-            && let Err(e) = self.set_level(&id, serial, effort).await
-        {
+        // The defaults agy does not offer are left out, and the warning says why.
+        let mut why = Vec::new();
+        let model = defaults.and_then(|d| d.model.as_deref()).filter(|m| {
+            let listed = offered.iter().any(|o| o == m);
+            if !listed {
+                why.push(format!(
+                    "既定のモデル「{m}」は、この working server の Antigravity にないため、使わずに起動しました。"
+                ));
+            }
+            listed
+        });
+        // An effort level asked for goes before the default one.
+        let level = effort.or_else(|| {
+            defaults.and_then(|d| d.effort.as_deref()).filter(|e| {
+                let known = level_for(e, &LEVELS.map(String::from)).is_some();
+                if !known {
+                    why.push(format!(
+                        "既定の Effort「{e}」は、Antigravity の思考レベルにないため、使わずに起動しました。"
+                    ));
+                }
+                known
+            })
+        });
+        let (model_set, level_set) = self.switch(&id, serial, model, level, effort.is_some()).await;
+        if let Err(e) = model_set {
+            log!("could not set the model of Antigravity's session {id} {e}");
+            why.push(format!(
+                "モデルを設定できず、Antigravity の既定のモデルで起動しました：{e}"
+            ));
+        }
+        if let Err(e) = level_set {
             log!("could not set the thinking level of Antigravity's session {id} {e}");
-            warning = Some(format!(
+            why.push(format!(
                 "思考レベルを設定できず、Antigravity の既定のまま起動しました：{e}"
             ));
         }
+        let warning = (!why.is_empty()).then(|| why.join("\n"));
         self.describe(&id, serial).await;
         self.save().await;
         self.changed();
         Ok((id, warning))
     }
 
-    /// Sets the thinking level nearest to `effort`, and remembers it to set it again.
-    async fn set_level(&self, id: &str, serial: u64, effort: &str) -> Result<(), String> {
+    /// Sets the thinking level nearest to `effort`, and remembers it to set it again. A model without thinking levels
+    /// is left as it is: refused when the level is `asked` for, else (one set again) without a word, the level kept for
+    /// a model that has them.
+    async fn set_level(&self, id: &str, serial: u64, effort: &str, asked: bool) -> Result<(), String> {
         let (rpc, config_id, level) = {
             let mut inner = self.lock();
             let s = inner.session(id, serial).ok_or(NO_SESSION)?;
-            let (current, choices) = s
-                .select("thought_level")
-                .ok_or("Antigravity に思考レベルの設定がありません。")?;
+            let Some((current, choices)) = s.select("thought_level") else {
+                return if asked {
+                    Err("このモデルには、思考レベルがありません。".into())
+                } else {
+                    Ok(())
+                };
+            };
             let values: Vec<String> = choices.into_iter().map(|(v, _)| v).collect();
             let level = level_for(effort, &values).ok_or(format!("この思考レベルは選べません：{effort}"))?;
             s.saved.level = Some(level.clone());
@@ -769,11 +992,92 @@ impl AgySessions {
             )
             .await
             .map_err(|e| message_of(&e))?;
-        if let Some(s) = self.lock().session(id, serial) {
-            s.apply_config(answer.get("configOptions").unwrap_or(&Value::Null));
+        self.take_config(id, serial, answer.get("configOptions").unwrap_or(&Value::Null), true);
+        self.changed();
+        Ok(())
+    }
+
+    /// Switches the session to agy's `model`, and remembers it to set it again.
+    async fn set_model(&self, id: &str, serial: u64, model: &str) -> Result<(), String> {
+        let (rpc, config_id) = {
+            let mut inner = self.lock();
+            let s = inner.session(id, serial).ok_or(NO_SESSION)?;
+            let (current, choices) = s.select("model").ok_or("Antigravity にモデルの設定がありません。")?;
+            if !choices.iter().any(|(v, _)| v == model) {
+                return Err(format!("このモデルは、この Antigravity にありません：{model}"));
+            }
+            s.saved.model = Some(model.into());
+            if current == model {
+                return Ok(());
+            }
+            let rpc = s.rpc.clone().filter(|r| r.open()).ok_or(DISCONNECTED)?;
+            (rpc, s.config_id("model").unwrap_or("model".into()))
+        };
+        let answer = rpc
+            .request(
+                "session/set_config_option",
+                json!({ "sessionId": id, "configId": config_id, "value": model }),
+                Some(REQUEST_TIMEOUT),
+            )
+            .await
+            .map_err(|e| message_of(&e))?;
+        let config = answer.get("configOptions").unwrap_or(&Value::Null);
+        self.take_config(id, serial, config, true);
+        // agy keeps the level, or takes the nearest below that the new model has: what it says stands.
+        if let Some(s) = self.lock().session(id, serial)
+            && let Some((level, _)) = s.select("thought_level")
+        {
+            s.saved.level = Some(level);
         }
         self.changed();
         Ok(())
+    }
+
+    /// Switches the session to `model`, then to the thinking level nearest to `level`; without a level, agy's (it keeps
+    /// the one it had, or takes the nearest below). `asked`: the level was asked for (not one set again). Says how each
+    /// went.
+    async fn switch(
+        &self,
+        id: &str,
+        serial: u64,
+        model: Option<&str>,
+        level: Option<&str>,
+        asked: bool,
+    ) -> (Result<(), String>, Result<(), String>) {
+        let model_set = match model {
+            Some(m) => self.set_model(id, serial, m).await,
+            None => Ok(()),
+        };
+        let level_set = match level {
+            Some(l) => self.set_level(id, serial, l, asked).await,
+            None => Ok(()),
+        };
+        (model_set, level_set)
+    }
+
+    /// Takes configOptions agy gave a session (see apply_config), and learns its models from them.
+    fn take_config(&self, id: &str, serial: u64, options: &Value, remember: bool) {
+        let learnt = {
+            let mut inner = self.lock();
+            let Inner { sessions, models, .. } = &mut *inner;
+            let mut fresh = false;
+            if let Some(s) = sessions.get_mut(id).filter(|s| s.serial == serial) {
+                fresh = without_levels(&s.config);
+                s.apply_config(options, remember);
+            }
+            learn(models, options, fresh)
+        };
+        if learnt {
+            self.models_learnt();
+        }
+    }
+
+    /// What is known of agy's models changed: it is kept, and told.
+    fn models_learnt(&self) {
+        (self.o.models_changed)();
+        if let Some(me) = self.me.upgrade() {
+            tokio::spawn(async move { me.save_models().await });
+        }
     }
 
     /// Makes sure the session's agy runs: starts it and goes on with the conversation (session/resume, else
@@ -863,23 +1167,31 @@ impl AgySessions {
             })
         }
         .await;
-        let (appended, level) = {
+        let (appended, model, level, learnt) = {
             let mut inner = self.lock();
-            let Some(s) = inner.session(id, serial) else {
+            let Inner { sessions, models, .. } = &mut *inner;
+            let Some(s) = sessions.get_mut(id).filter(|s| s.serial == serial) else {
                 rpc.close();
                 return Err(NO_SESSION.into());
             };
             let appended: Vec<TranscriptEntry> = s.flush().into_iter().collect();
             s.replay = None;
+            let mut learnt = false;
             if let Ok(o) = &opened {
-                s.apply_config(o.get("configOptions").unwrap_or(&Value::Null));
+                let config = o.get("configOptions").unwrap_or(&Value::Null);
+                // What agy goes back to is not the session's model: the one kept is set again below.
+                s.apply_config(config, false);
+                learnt = learn(models, config, false);
                 s.hibernated = false;
                 s.resume_error = None;
                 // Woken: idle from now on, not since it was last used.
                 s.touch();
             }
-            (appended, s.saved.level.clone())
+            (appended, s.saved.model.clone(), s.saved.level.clone(), learnt)
         };
+        if learnt {
+            self.models_learnt();
+        }
         if let Err(e) = opened {
             rpc.close();
             return self.failed_to_open(id, serial, e);
@@ -887,11 +1199,14 @@ impl AgySessions {
         if !appended.is_empty() {
             (self.o.append)(id.into(), appended);
         }
-        // agy goes back to its default model and thinking level after session/resume as after session/load: the level
-        // Gasho chose is set again (also when the session comes back from hibernating, or after a restart).
-        if let Some(level) = level
-            && let Err(e) = self.set_level(id, serial, &level).await
-        {
+        // agy goes back to its default model and thinking level after session/resume as after session/load: the model
+        // the session ran on and the level Gasho chose are set again, the model first (also when the session comes back
+        // from hibernating, or after a restart).
+        let (model_set, level_set) = self.switch(id, serial, model.as_deref(), level.as_deref(), false).await;
+        if let Err(e) = model_set {
+            log!("could not set the model of Antigravity's session {id} again {e}");
+        }
+        if let Err(e) = level_set {
             log!("could not set the thinking level of Antigravity's session {id} again {e}");
         }
         log!("Antigravity's session {id} runs again");
@@ -923,33 +1238,51 @@ impl AgySessions {
     // ---- what is said ----
 
     /// An input: sent at once while agy runs (also while it works: it reads it at its next step), else when it runs
-    /// again. `effort`: the thinking level to switch to first, only while it does not work.
-    pub async fn input(self: &Arc<Self>, id: &str, input: AgyInput, effort: Option<&str>) -> CommandResult {
-        let (connected, switch, serial) = {
+    /// again. `switch`: the model and the thinking level to switch to first, only while it does not work. A model agy
+    /// does not offer, or a level of agy's the model does not have, is refused, and nothing is sent.
+    pub async fn input(self: &Arc<Self>, id: &str, input: AgyInput, switch: &AgySwitch) -> CommandResult {
+        let (connected, busy, serial) = {
             let mut inner = self.lock();
-            let Some(s) = inner.sessions.get_mut(id) else {
+            let Inner { sessions, models, .. } = &mut *inner;
+            let Some(s) = sessions.get_mut(id) else {
                 return error(NO_SESSION);
             };
+            if let Some(e) = switch_problem(s, models, switch) {
+                return error(e);
+            }
             let busy = s.turn.is_some();
             s.saved.queue.push_back(input);
-            // What waits (this input too) is sent once the level is switched.
-            let switch = effort.filter(|_| !busy);
-            if switch.is_some() {
+            // What waits (this input too) is sent once the session is switched.
+            if switch.any() && !busy {
                 s.holding += 1;
             }
-            (s.connected(), effort.map(|_| busy), s.serial)
+            (s.connected(), busy, s.serial)
         };
         let mut warning = None;
-        if let (Some(effort), Some(busy)) = (effort, switch) {
+        if switch.any() {
             if busy {
-                warning = Some("作業中は思考レベルを切り替えられません。今の思考レベルのまま送りました。".to_string());
+                warning = Some(
+                    "作業中はモデルと思考レベルを切り替えられません。今のモデルと思考レベルのまま送りました。"
+                        .to_string(),
+                );
             } else {
                 if !connected {
                     let _ = self.ensure(id).await;
                 }
-                if let Err(e) = self.set_level(id, serial, effort).await {
-                    warning = Some(format!("思考レベルを切り替えられませんでした：{e}"));
-                }
+                let level = switch.agent_effort.as_deref().or(switch.effort.as_deref());
+                let (model_set, level_set) = self.switch(id, serial, switch.model.as_deref(), level, true).await;
+                let why: Vec<String> = [
+                    model_set
+                        .err()
+                        .map(|e| format!("モデルを切り替えられませんでした：{e}")),
+                    level_set
+                        .err()
+                        .map(|e| format!("思考レベルを切り替えられませんでした：{e}")),
+                ]
+                .into_iter()
+                .flatten()
+                .collect();
+                warning = (!why.is_empty()).then(|| why.join("\n"));
                 // The same session only: one removed and opened again under its id meanwhile was not held.
                 if let Some(s) = self.lock().session(id, serial) {
                     s.holding = s.holding.saturating_sub(1);
@@ -1224,9 +1557,13 @@ impl AgySessions {
     fn on_update(&self, id: &str, serial: u64, update: &Value) {
         let mut appended = Vec::new();
         let mut changed = false;
+        let mut learnt = false;
         {
             let mut inner = self.lock();
-            let Some(s) = inner.session(id, serial) else { return };
+            let Inner { sessions, models, .. } = &mut *inner;
+            let Some(s) = sessions.get_mut(id).filter(|s| s.serial == serial) else {
+                return;
+            };
             let text = || update.get("content").and_then(|c| str_at(c, "text")).map(String::from);
             match str_at(update, "sessionUpdate").unwrap_or("") {
                 kind @ ("agent_message_chunk" | "user_message_chunk") => {
@@ -1315,7 +1652,10 @@ impl AgySessions {
                         .unwrap_or_default();
                 }
                 "config_option_update" => {
-                    s.apply_config(update.get("configOptions").unwrap_or(&Value::Null));
+                    let config = update.get("configOptions").unwrap_or(&Value::Null);
+                    let fresh = without_levels(&s.config);
+                    s.apply_config(config, true);
+                    learnt = learn(models, config, fresh);
                     changed = true;
                 }
                 _ => {}
@@ -1323,6 +1663,9 @@ impl AgySessions {
         }
         if !appended.is_empty() {
             (self.o.append)(id.into(), appended);
+        }
+        if learnt {
+            self.models_learnt();
         }
         if changed {
             self.changed();
@@ -1769,19 +2112,34 @@ impl AgySessions {
         let _one = self.saving.lock().await;
         let list: Vec<Saved> = self.lock().sessions.values().map(|s| s.saved.clone()).collect();
         let Ok(text) = serde_json::to_string(&list) else { return };
-        let tmp = self.o.file.with_extension("json.tmp");
-        let write = async {
-            tokio::fs::write(&tmp, text).await?;
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                tokio::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600)).await?;
-            }
-            tokio::fs::rename(&tmp, &self.o.file).await
+        write_over(&self.o.file, text).await;
+    }
+
+    /// Keeps what is known of agy's models (antigravity-models.json).
+    async fn save_models(&self) {
+        let _one = self.saving.lock().await;
+        let Ok(text) = serde_json::to_string(&self.lock().models) else {
+            return;
         };
-        if let Err(e) = write.await {
-            log!("could not save {} {e}", self.o.file.display());
+        write_over(&self.models_file(), text).await;
+    }
+}
+
+/// Writes a file of gasho-daemon's (only its user reads it): renamed over the file, so that an exit while writing
+/// leaves the last one.
+async fn write_over(file: &std::path::Path, text: String) {
+    let tmp = file.with_extension("json.tmp");
+    let write = async {
+        tokio::fs::write(&tmp, text).await?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            tokio::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600)).await?;
         }
+        tokio::fs::rename(&tmp, file).await
+    };
+    if let Err(e) = write.await {
+        log!("could not save {} {e}", file.display());
     }
 }
 
