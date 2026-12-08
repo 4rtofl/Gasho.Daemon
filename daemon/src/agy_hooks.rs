@@ -143,48 +143,34 @@ fn write_target(input: &Value) -> Option<(PathBuf, Vec<PathBuf>)> {
     Some((real_path(&path), workspace))
 }
 
-/// `path` (absolute) as the file system will take it: the deepest part of it that is there with its links followed,
-/// then the rest, which is not there yet, with `.` and `..` worked out. A file to be written may not be there yet, and
-/// a link inside the workspace may lead out of it.
+/// `path` (absolute) as the file system will take it, part by part from the root: each part that is there with its
+/// links followed (so that `..` goes up from where a link led), the parts not there yet as they are, `.` left out. A
+/// file to be written may not be there yet, a link inside the workspace may lead out of it, and the folder of the
+/// workspace itself may be reached through a link (macOS's temporary folders are under /var, a link to /private/var).
 pub fn real_path(path: &Path) -> PathBuf {
-    let mut there = path.to_path_buf();
-    let mut rest: Vec<std::ffi::OsString> = Vec::new();
-    loop {
-        if let Ok(real) = std::fs::canonicalize(&there) {
-            let mut out = real;
-            for part in rest.iter().rev() {
-                push_part(&mut out, Path::new(part));
-            }
-            return out;
-        }
-        match (there.file_name().map(|n| n.to_os_string()), there.parent()) {
-            (Some(name), Some(parent)) => {
-                rest.push(name);
-                there = parent.to_path_buf();
-            }
-            // `..` at the end, or nothing of it is there (the root always is).
-            _ => return lexical(path),
-        }
-    }
-}
-
-/// `path` with `.` and `..` worked out without the file system.
-fn lexical(path: &Path) -> PathBuf {
     let mut out = PathBuf::new();
-    push_part(&mut out, path);
-    out
-}
-
-fn push_part(out: &mut PathBuf, part: &Path) {
-    for c in part.components() {
+    // Whether `out` is there (and so already its real path).
+    let mut there = true;
+    for c in path.components() {
         match c {
             Component::CurDir => {}
             Component::ParentDir => {
                 out.pop();
+                there = there || out.exists();
+            }
+            Component::Normal(part) => {
+                out.push(part);
+                if there {
+                    match std::fs::canonicalize(&out) {
+                        Ok(real) => out = real,
+                        Err(_) => there = false,
+                    }
+                }
             }
             other => out.push(other.as_os_str()),
         }
     }
+    out
 }
 
 // ---- the hooks file ----

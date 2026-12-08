@@ -93,6 +93,26 @@ fn relative_paths_dots_and_links_are_taken_as_the_file_system_takes_them() {
             "allow"
         );
     }
+    // A workspace reached through a link (macOS's temporary folders are under a link): what is written inside it,
+    // also by a relative path, by `..` through a folder not there, and as the link names it, is inside.
+    #[cfg(unix)]
+    {
+        let alias = dir.path().join("alias-of-work");
+        std::os::unix::fs::symlink(&work, &alias).unwrap();
+        for p in ["src/x.rs", "./a/../b.txt", "none/../c.txt"] {
+            assert_eq!(decision(&call("write_file", p, &alias)), "allow", "{p}");
+        }
+        let named = alias.join("none/../d.txt");
+        assert_eq!(decision(&call("write_file", &named.to_string_lossy(), &alias)), "allow");
+        assert_eq!(decision(&call("write_file", &named.to_string_lossy(), &work)), "allow");
+        assert_eq!(decision(&call("write_file", "../out/x.txt", &alias)), "force_ask");
+        // `..` goes up from where a link led, not from the link.
+        let back = work.join("link/../x.txt");
+        assert_eq!(
+            decision(&call("write_file", &back.to_string_lossy(), &work)),
+            "force_ask"
+        );
+    }
     // A file URI is a path.
     let uri = format!("file://{}/z.txt", work.display());
     assert_eq!(decision(&call("write_file", &uri, &work)), "allow");
