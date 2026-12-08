@@ -589,6 +589,7 @@ impl Daemon {
         let Some(ev) = summarize_hook(payload, now_ms()) else {
             return;
         };
+        self.read_after_hook(&ev.event, &ev.session_id);
         self.hook_relay.pass(ev);
         // Hooks often mean the status changed: the states are read again soon. A working session sends hooks for every
         // tool call, and `claude agents --json` is as heavy as Claude Code: it is read again only when a session starts
