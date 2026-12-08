@@ -330,8 +330,11 @@ impl Daemon {
 
     /// Whether Claude Code recorded `text` as a user message since `since` (ms).
     pub(crate) fn prompt_taken(&self, session_id: &str, text: &str, since: i64) -> bool {
-        let body = text.trim_start_matches(crate::js::is_space);
-        let body = body.strip_prefix('!').unwrap_or(body);
+        // Claude Code records a command for the shell without its "!". After a space (a chat's, see
+        // chat::claude_chat_text), the "!" is part of the message.
+        let body = text
+            .strip_prefix('!')
+            .unwrap_or_else(|| text.trim_start_matches(crate::js::is_space));
         // The first 24 UTF-16 units, as JavaScript slices.
         let mut head = String::new();
         let mut units = 0;

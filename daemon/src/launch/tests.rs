@@ -1405,6 +1405,11 @@ enum TypedKey {
 #[derive(Default)]
 struct ClaudeState {
     box_text: String,
+    /// The box is in shell mode: a paste into the empty box that starts with "!" puts it there, without the "!" (Claude
+    /// Code 2.1.339), and it stays there, empty or not, until Enter runs what it holds or Backspace leaves it empty.
+    shell: bool,
+    /// What Enter ran in the shell, from the box in shell mode.
+    ran: Vec<String>,
     conversation: Vec<String>,
     /// How long Claude Code takes to act on an Enter in the prompt box.
     enter_delay: Duration,
@@ -1476,7 +1481,13 @@ impl ClaudeState {
             let Some(k) = self.queue.pop_front() else { return };
             match k {
                 // Behind the question, Claude Code 2.1.337 puts what is typed into the prompt box.
-                TypedKey::Paste(t) => self.box_text.push_str(&t),
+                TypedKey::Paste(t) => match t.strip_prefix('!') {
+                    Some(rest) if self.box_text.is_empty() && !self.shell && self.question.is_none() => {
+                        self.shell = true;
+                        self.box_text.push_str(rest);
+                    }
+                    _ => self.box_text.push_str(&t),
+                },
                 TypedKey::Key(k) if self.question.is_some() => self.question_key(&k),
                 TypedKey::Key(k) => self.key(&k),
             }
@@ -1537,10 +1548,17 @@ impl ClaudeState {
                 self.box_text.truncate(keep);
             }
             "Backspace" => {
-                self.box_text.pop();
+                if self.box_text.pop().is_none() {
+                    self.shell = false;
+                }
             }
             "Enter" => {
                 if self.box_text.is_empty() {
+                    return;
+                }
+                if std::mem::take(&mut self.shell) {
+                    self.conversation.push(format!("! {}", self.box_text));
+                    self.ran.push(std::mem::take(&mut self.box_text));
                     return;
                 }
                 if std::mem::take(&mut self.lose_enter) {
@@ -1640,11 +1658,18 @@ impl ClaudeState {
         }
         lines.extend(self.above.iter().cloned());
         lines.push("─".repeat(50));
-        if self.box_text.is_empty() {
+        let mark = if self.shell { "!" } else { "❯" };
+        if self.box_text.is_empty() && self.shell {
+            lines.push("! ".into());
+        } else if self.box_text.is_empty() {
             lines.push("❯ \x1b[2m前の指示をもう一度\x1b[22m".into());
         } else {
             for (i, l) in self.box_text.split('\n').enumerate() {
-                lines.push(if i == 0 { format!("❯ {l}") } else { format!("  {l}") });
+                lines.push(if i == 0 {
+                    format!("{mark} {l}")
+                } else {
+                    format!("  {l}")
+                });
             }
         }
         lines.push("─".repeat(50));
@@ -1669,6 +1694,12 @@ impl FakeClaude {
         let mut s = self.s();
         s.pump();
         s.submitted.clone()
+    }
+
+    fn ran(&self) -> Vec<String> {
+        let mut s = self.s();
+        s.pump();
+        s.ran.clone()
     }
 }
 
@@ -2206,6 +2237,58 @@ fn inputs_are_checked_before_anything_is_typed_and_files_are_mentioned_after_the
         );
         assert!(!sent[1].contains('\n'), "{}", sent[1]);
         assert_eq!(sent[2], "ただの文");
+    });
+}
+
+#[test]
+fn in_a_chat_a_text_starting_with_an_exclamation_mark_goes_to_the_model_as_a_message_and_runs_nothing() {
+    rt().block_on(async {
+        let f = fixture();
+        let c = FakeClaude::new();
+        let d = typing(&f, c.clone());
+        d.managed().get_mut(SID).unwrap().profile = Some("chat".into());
+        let input = |text: &'static str| {
+            let d = d.clone();
+            async move { d.input("r", SID, text, Switches::default(), Vec::new()).await }
+        };
+        for text in ["!touch x", "  !ls -a\n!rm y", "!"] {
+            let r = input(text).await;
+            assert!(r.ok, "{text:?} {:?}", r.error);
+        }
+        assert_eq!(c.ran(), Vec::<String>::new());
+        assert_eq!(c.submitted(), [" !touch x", " !ls -a\n!rm y", " !"]);
+        assert!(!c.s().shell);
+        // With files, too: mentioned after the message, as for any other.
+        let file = InputFile {
+            name: "a.png".into(),
+            data: base64::engine::general_purpose::STANDARD.encode("png"),
+        };
+        let r = d.input("r", SID, "!見て", Switches::default(), vec![file]).await;
+        assert!(r.ok, "{:?}", r.error);
+        let sent = c.submitted();
+        assert!(
+            sent[3].starts_with(" !見て\n\n@") && sent[3].ends_with("-1-a.png "),
+            "{}",
+            sent[3]
+        );
+        assert_eq!(c.ran(), Vec::<String>::new());
+    });
+}
+
+#[test]
+fn in_an_ordinary_session_a_text_starting_with_an_exclamation_mark_still_runs_in_the_shell() {
+    rt().block_on(async {
+        let f = fixture();
+        let c = FakeClaude::new();
+        let d = typing(&f, c.clone());
+        let r = d
+            .input("r", SID, "  !git status", Switches::default(), Vec::new())
+            .await;
+        assert!(r.ok, "{:?}", r.error);
+        assert_eq!(c.ran(), ["git status"]);
+        assert_eq!(c.submitted(), Vec::<String>::new());
+        let r = d.input("r", SID, "!", Switches::default(), Vec::new()).await;
+        assert!(r.error.unwrap().contains("実行するコマンド"));
     });
 }
 

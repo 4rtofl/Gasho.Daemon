@@ -29,6 +29,19 @@ pub fn claude_chat_args() -> Vec<String> {
     ]
 }
 
+/// The text typed into a chat of Claude Code for a message (`body`, trimmed): one that starts with "!" is pasted after a
+/// space. A paste that starts with "!" puts Claude Code's prompt box in shell mode, and Enter runs the rest in the
+/// chat's folder; "!" alone leaves the box in shell mode, and the next input runs. After a space, Claude Code 2.1.339
+/// sends it as a message, as it does while Claude works, and records it with the space (" !ls"). Other texts are typed
+/// as they are.
+pub fn claude_chat_text(body: &str) -> String {
+    if body.starts_with('!') {
+        format!(" {body}")
+    } else {
+        body.to_string()
+    }
+}
+
 /// What a thread of Codex that is a chat is started, opened again or forked with (thread/start, thread/resume,
 /// thread/fork): the sandbox read-only, approvals never (a command that the sandbox stops fails, and nothing asks to
 /// run outside it), and live web search (`web_search` of Codex's config, as `codex --search` sets it).
@@ -152,6 +165,15 @@ mod tests {
                 "--strict-mcp-config"
             ]
         );
+    }
+
+    #[test]
+    fn a_text_for_the_shell_is_typed_into_a_chat_of_claude_code_after_a_space_and_the_rest_as_it_is() {
+        assert_eq!(claude_chat_text("!ls -a"), " !ls -a");
+        assert_eq!(claude_chat_text("!"), " !");
+        assert_eq!(claude_chat_text("!a\nb"), " !a\nb");
+        assert_eq!(claude_chat_text("天気は？ !"), "天気は？ !");
+        assert_eq!(claude_chat_text("/compact"), "/compact");
     }
 
     #[test]

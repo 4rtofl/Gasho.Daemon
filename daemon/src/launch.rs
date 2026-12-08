@@ -1249,11 +1249,14 @@ impl Daemon {
         }
         // By the session's id from here on: `session_id` can be one the session had before /clear, and /clear can give
         // it a new id while the files are written.
-        let Some((id, terminal, hibernated)) = self
-            .managed()
-            .find(session_id)
-            .map(|m| (m.session_id.clone(), m.terminal.clone(), m.hibernated.is_some()))
-        else {
+        let Some((id, terminal, hibernated, chat)) = self.managed().find(session_id).map(|m| {
+            (
+                m.session_id.clone(),
+                m.terminal.clone(),
+                m.hibernated.is_some(),
+                m.is_chat(),
+            )
+        }) else {
             return error(
                 "このセッションには Gasho から入力できません。入力できるのは、Gasho が起動したセッションだけです。",
             );
@@ -1268,9 +1271,17 @@ impl Daemon {
         if js_len(body) > MAX_INPUT {
             return error(format!("入力が長すぎます（{MAX_INPUT} 文字まで）。"));
         }
-        if let Some(refused) = refused_command(body).or_else(|| shell_input_problem(body, files.len())) {
+        // A chat has no shell (4rtofl/Gasho.Epic#208): a text that starts with "!" goes to the model as a message.
+        let shell = (!chat).then(|| shell_input_problem(body, files.len())).flatten();
+        if let Some(refused) = refused_command(body).or(shell) {
             return error(refused);
         }
+        let body = if chat {
+            crate::chat::claude_chat_text(body)
+        } else {
+            body.to_string()
+        };
+        let body = body.as_str();
         let mut message = body.to_string();
         if !files.is_empty() {
             // Claude Code reads the files mentioned as @path when the message is sent while Claude does not work.
@@ -1292,7 +1303,7 @@ impl Daemon {
             message.push(' ');
         }
         // A text, with files or not, may be typed while Claude works; a switch or a command waits for the turn to end.
-        let plain = switches.fields().is_empty() && !body.starts_with(['/', '!']);
+        let plain = switches.fields().is_empty() && !message.starts_with(['/', '!']);
         self.managed().enqueue(
             &id,
             QueuedInput {
