@@ -97,18 +97,21 @@ impl Reading {
 
 /// Claude Code's own state of a session: its registry's, else its list's.
 pub(super) fn claude_state(row: &AgentRow, reg: Option<&RegistryInfo>) -> ClaudeState {
-    match reg.and_then(|r| r.status.clone()).filter(|s| !s.is_empty()) {
-        Some(status) => ClaudeState {
-            status: Some(status),
-            at: reg.and_then(|r| r.status_at),
-        },
-        None => ClaudeState {
-            status: serde_json::to_value(map_status(row))
-                .ok()
-                .and_then(|v| v.as_str().map(str::to_string)),
-            at: None,
-        },
-    }
+    reg.and_then(registry_state).unwrap_or_else(|| ClaudeState {
+        status: serde_json::to_value(map_status(row))
+            .ok()
+            .and_then(|v| v.as_str().map(str::to_string)),
+        at: None,
+    })
+}
+
+/// Claude Code's own state of a session as its registry has it, if it has one.
+pub(super) fn registry_state(reg: &RegistryInfo) -> Option<ClaudeState> {
+    let status = reg.status.clone().filter(|s| !s.is_empty())?;
+    Some(ClaudeState {
+        status: Some(status),
+        at: reg.status_at,
+    })
 }
 
 /// What the transcript says of the session (applyMeta), with what the screen of a session started from Gasho showed
@@ -459,23 +462,6 @@ impl Daemon {
             c.tokens_due = true;
         }
         c.status = Some(status);
-    }
-
-    /// The tokens of the last reply go in the same list as the end of the work (readStatuses).
-    pub(super) async fn count_due_tokens(self: &Arc<Self>) {
-        let mut due = false;
-        for (id, _) in self.counted_sessions() {
-            let Some(shared) = self.reading.get(&id) else { continue };
-            let status = self.state.lock().unwrap().tracked.get(&id).map(|i| i.status);
-            let mut c = shared.lock().await;
-            if let Some(status) = status {
-                self.note_stops(&mut c, status);
-            }
-            due |= c.tokens_due;
-        }
-        if due {
-            self.count_tokens().await;
-        }
     }
 
     /// Sessions started from Gasho: the tokens they have used, read from their transcripts and their subagents'.

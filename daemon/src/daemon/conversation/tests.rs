@@ -426,6 +426,59 @@ async fn a_fifo_claude_sent_is_not_waited_for() {
     );
 }
 
+// 4rtofl/Gasho.Epic#36
+#[tokio::test]
+async fn the_states_read_again_without_the_list_follow_a_transcript_written_since_and_let_ended_background_work_go() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let projects = dir.join("claude").join("projects").join("p");
+    std::fs::create_dir_all(&projects).unwrap();
+    std::fs::create_dir_all(dir.join("claude").join("sessions")).unwrap();
+    let (d, _sent) = daemon(dir);
+    let pid = i64::from(std::process::id());
+    let mut info = new_session_for_tests("s1", &dir.to_string_lossy());
+    info.pid = Some(Int(pid));
+    d.state.lock().unwrap().tracked.insert("s1".into(), info);
+    let state = |status: &str, at: i64| {
+        let reg = json!({ "pid": pid, "sessionId": "s1", "status": status, "statusUpdatedAt": at });
+        std::fs::write(
+            dir.join("claude").join("sessions").join(format!("{pid}.json")),
+            reg.to_string(),
+        )
+        .unwrap();
+    };
+    let background = || {
+        let s = d.state.lock().unwrap();
+        s.tracked["s1"].background.as_ref().map_or(0, Vec::len)
+    };
+    // 2026-11-14T16:13:41Z: Claude starts a shell in the background on the first message.
+    let called = 1_794_672_821_000;
+    state("idle", called - 60_000);
+    d.read_statuses().await;
+    let lines = [
+        json!({ "type": "assistant", "uuid": "a-t1", "timestamp": "2026-11-14T16:13:41.000Z", "message": { "content": [{
+            "type": "tool_use", "id": "t1", "name": "Bash",
+            "input": { "command": "sleep 300", "description": "sleep", "run_in_background": true }
+        }] } }),
+        json!({ "type": "user", "uuid": "u-t1", "timestamp": "2026-11-14T16:13:42.000Z", "message": { "role": "user", "content": [{
+            "type": "tool_result", "tool_use_id": "t1", "content": "Command running in background with ID: b1."
+        }] }, "toolUseResult": { "backgroundTaskId": "b1" } }),
+    ];
+    std::fs::write(projects.join("s1.jsonl"), lines.map(|l| format!("{l}\n")).concat()).unwrap();
+    state("busy", called + 1_000);
+    d.read_statuses().await;
+    d.poll_tails().await;
+    assert_eq!(background(), 1);
+    // Claude Code says nothing runs any more; the transcript has no notice of the end.
+    state("idle", called + 60_000);
+    d.read_statuses().await;
+    assert_eq!(background(), 0);
+    state("busy", called + 120_000);
+    d.read_statuses().await;
+    d.poll_tails().await;
+    assert_eq!(background(), 0);
+}
+
 #[tokio::test]
 async fn a_list_in_which_only_the_tokens_changed_waits_and_a_state_goes_at_once_with_them() {
     use gasho_protocol::{SessionStatus, TokenUsage};

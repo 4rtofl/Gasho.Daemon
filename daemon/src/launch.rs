@@ -67,9 +67,10 @@ const RETRY: Duration = Duration::from_secs(5);
 const AUTO_RETRY: Duration = Duration::from_secs(30);
 /// How long the Gasho server may take to answer worktree.name.
 const NAMING_WAIT: Duration = Duration::from_secs(10);
-/// How long a refresh waits for a session's screen (the reads before typing wait the terminal's own timeout, 15 s).
-/// A terminal host answers in milliseconds. Refreshes run every 3 s and `claude agents` takes up to 1.5 s of that, so
-/// a longer wait for a terminal that is stopped or swapped out would make the next one late for every session.
+/// How long the screens read again (by a refresh, or after the states: see `read_states`) wait for a session's screen
+/// (the reads before typing wait the terminal's own timeout, 15 s). A terminal host answers in milliseconds. The
+/// screens are read every 3 s and after hooks, so a longer wait for a terminal that is stopped or swapped out would make
+/// the next read late for every session.
 const REFRESH_SCREEN_WAIT: Duration = Duration::from_secs(1);
 
 /// Why a session that had come back is hibernated again (see back_to_hibernation).
