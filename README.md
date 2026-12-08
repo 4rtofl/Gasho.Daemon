@@ -9,7 +9,7 @@ Gasho の gasho-daemon（Claude Code のセッションを起動し、Gasho サ�
 
 | フォルダー | 中身 |
 |---|---|
-| `daemon/` | Rust の `gasho-daemon`。TS 版から段階ごとに移している途中（#11）。今は Gasho サーバーへの登録とつなぎ方、セッションの一覧、hooks と status line の報告の受け口（#2）、会話・トークン・ファイル・git・スキル（#3）、セッションの起動・文字の入力・名前の変更・終了・削除、worktree の削除、`gasho-daemon session`・`worktree`・`attach`（#4）、Codex のセッション（#6）、Antigravity のセッション（`agy acp`、#97）、休止と再開・フォーク・過去の会話からの再開・モデルの一覧・フォルダーとリポジトリの操作（#5）、プラグインの daemon の部分（#7）、`service`・`doctor`・`hooks` と Gasho からの更新（#8）、install.sh から流す `install`（#25）、GitHub Releases からの更新と `update`（#26）、ブラウザーのターミナルで開くセッションのフォルダーのログインシェル（`shells.rs`、#100） |
+| `daemon/` | Rust の `gasho-daemon`。TS 版から段階ごとに移している途中（#11）。今は Gasho サーバーへの登録とつなぎ方、セッションの一覧、hooks と status line の報告の受け口（#2）、会話・トークン・ファイル・git・スキル（#3）、セッションの起動・文字の入力・名前の変更・終了・削除、worktree の削除、`gasho-daemon session`・`worktree`・`attach`（#4）、Codex のセッション（#6）、Antigravity のセッション（`agy acp`、#97）と worktree の外への書き込みの hook（`antigravity-hooks`、#129）、休止と再開・フォーク・過去の会話からの再開・モデルの一覧・フォルダーとリポジトリの操作（#5）、プラグインの daemon の部分（#7）、`service`・`doctor`・`hooks` と Gasho からの更新（#8）、install.sh から流す `install`（#25）、GitHub Releases からの更新と `update`（#26）、ブラウザーのターミナルで開くセッションのフォルダーのログインシェル（`shells.rs`、#100） |
 | `terminal-host/` | `gasho-terminal-host`。セッションの端末、status line の中継（`statusline-relay`）、worktree の hook（`worktree-guard-hook`） |
 | `protocol/` | Gasho の protocol の Rust の型（`gasho-protocol`）。TypeScript の protocol から作る。4rtofl/Gasho.Hub#2 のあとで Gasho.Hub に移す（`protocol/README.md`） |
 | `protogen/` | protocol の JSON Schema から Rust の型を作る道具。`protocol/` と一緒に Gasho.Hub に移す |
@@ -87,6 +87,16 @@ CI の `native`・`package`・`tarball` の job が、Mac と Linux の分を作
 - 確定するまでに落ちたときは、理由を `last-error.json` に書く（設定が読めない、hooks の待ち受けを開けない、panic、5 分のうちに起動が終わらない、確定の確かめで hooks の待ち受けが答えない）。前の版は、戻ったあと画面にその理由を出す
 
 `current` を `hooks relay` の無い版（Rust 版の 1.11 まで、TS 版）に切り替えたとき（自動の戻し、Gasho からの前の版への更新）は、切り替えた版が `~/.claude/settings.json`（`GASHO_CLAUDE_DIR`）の relay の hook を、前の形（HTTP の hook、秘密はヘッダー）に書き戻します（`hooks.rs` の `fit_hooks_to_current`）。relay の hook のままでは、その版で hook がすべて失敗し、権限の確認が Gasho に出ないためです。`relay` の有無は、その版の `gasho-daemon help` の usage に `hooks relay` があるかで見ます。`hooks install --settings` で入れた別のファイルは書き戻しません。
+
+### Antigravity の hook（#129）
+
+`agy` は、作業のフォルダーの外へのファイルの書き込みに確認を出しますが、`/tmp` だけは確認なしで通します（`agy` 1.5.25・1.5.26）。そこで Gasho は、`agy` の全体の hook のファイル `~/.gemini/config/hooks.json`（`GASHO_AGY_HOOKS_FILE`）に `gasho` の項目を入れ、`write_file`・`edit_file` の PreToolUse で `gasho-daemon antigravity-hook` を動かします（`agy_hooks.rs`）。
+
+- 判定：書き込むファイル（`toolCall.args.Path`。相対なら `cwd` から、リンクは実体）が `workspacePaths`（空なら `cwd`）のどれの下にもなければ `force_ask` を返し、Gasho の画面に確認を出す。中なら `allow`（`agy` の決まりに任せる）
+- Gasho の外の `agy`：Gasho が起動する `agy acp` にだけ `GASHO_AGY_SESSION=1` を付ける（hook はこれを受け継ぐ）。付いていなければ、いつも `allow` を返すので、動きは変わらない
+- `agy` は、hook が失敗すると（終了コードが 0 でない、JSON でない、時間切れ、コマンドが無い）書き込みを通す。そのため hook は daemon につながず、何を読んでも Gasho のセッションなら答えを出して 0 で終わる。gasho-daemon を消したり、`antigravity-hook` の無い版に戻したりすると、コマンドが失敗して前の動き（`/tmp` は確認なし）に戻るだけ
+- 入れ方：daemon が Antigravity のセッションを起動するとき、項目が無ければ入れ（元のファイルは `hooks.json.bak`）、その起動の `warning` で一度知らせる。ほかの名前の項目は変えない
+- 外し方：`gasho-daemon antigravity-hooks uninstall`。state のフォルダーに `antigravity-hooks-off` を置き、daemon は入れ直さない（起動のたびに `warning` で知らせる）。`agy` の `/hooks` で切った項目（`"enabled": false`）も上書きしない。`antigravity-hooks install` で、どちらも入れ直す。`antigravity-hooks print` で中身を見られ、`doctor` が状態を示す
 
 `version` は通るのに `run` で試しのファイルを読む前に落ちる版は、service に起動され続けて（systemd は StartLimit で止まる）、前の版に戻りません。`run` の最初の部分を変えるときは、この前提を崩さないでください。
 

@@ -83,6 +83,7 @@ impl Fixture {
             claude_bin: dir.join("no-claude").to_string_lossy().into_owned(),
             codex_bin: dir.join("no-codex").to_string_lossy().into_owned(),
             agy_bin: bin.into(),
+            agy_hooks_file: dir.join("agy-hooks.json"),
             poll_interval_ms: 60_000,
             state_dir: dir.to_path_buf(),
             plugin_data_dir: dir.join("plugin-data"),
@@ -93,6 +94,8 @@ impl Fixture {
             claude_tmp_dir: dir.join("claude-tmp"),
             hibernate_after_ms: None,
         };
+        // Gasho's hook is in agy's hooks file already, as after the first launch (see a_launch_puts_gashos_hook_…).
+        crate::agy_hooks::install(&cfg.agy_hooks_file, &super::agy_hook_program(), false).unwrap();
         let launched = Launched::new(
             Arc::new(NoTerminals),
             dir.join("managed.json"),
@@ -183,6 +186,32 @@ async fn gasho_daemon_session_launch_agent_antigravity_starts_a_session_that_is_
     assert_eq!(r["ok"], json!(true), "{r}");
     until(|| f.agy.conversation(&id).unwrap().said.len() == 2).await;
     assert_eq!(d.parent_at(&id).map(|p| p.cwd), Some(f.folder.clone()));
+}
+
+#[tokio::test]
+async fn a_launch_puts_gashos_hook_into_agys_hooks_file_once_unless_it_was_taken_out() {
+    let f = Fixture::new();
+    let (d, _sent) = f.daemon(Some(AgentStatus::Available));
+    let file = f.tmp.path().join("agy-hooks.json");
+    let launch = || d.on_control(json!({ "op": "session.launch", "cwd": f.folder, "agent": "antigravity" }));
+    // Not there: put in, keeping the person's own hooks, and said once.
+    std::fs::write(&file, r#"{"mine": {"PreToolUse": []}}"#).unwrap();
+    let r = launch().await;
+    assert_eq!(r["ok"], json!(true), "{r}");
+    assert!(r["warning"].as_str().unwrap().contains("Antigravity の hook を"), "{r}");
+    let hooks: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    assert_eq!(hooks["gasho"], crate::agy_hooks::hook_entry(&super::agy_hook_program()));
+    assert_eq!(hooks["mine"], json!({ "PreToolUse": [] }));
+    let r = launch().await;
+    assert_eq!(r.get("warning"), None, "{r}");
+    // Taken out with `antigravity-hooks uninstall`: not put back, and each launch says so.
+    crate::agy_hooks::uninstall(&file).unwrap();
+    std::fs::write(f.tmp.path().join(crate::agy_hooks::OFF_FILE), "").unwrap();
+    let r = launch().await;
+    assert_eq!(r["ok"], json!(true), "{r}");
+    assert!(r["warning"].as_str().unwrap().contains("hook を外している"), "{r}");
+    let hooks: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    assert_eq!(hooks.get("gasho"), None);
 }
 
 #[tokio::test]

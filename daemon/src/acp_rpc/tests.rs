@@ -531,9 +531,15 @@ async fn turn(conn: Arc<Conn>, id: Value, session: String, text: String, params:
         "call_{}",
         conn.next_ask.load(Ordering::SeqCst) * 1000 + text.len() as u64
     );
-    let reply = if text.contains("権限") {
-        let call = json!({ "sessionUpdate": "tool_call", "toolCallId": call_id, "name": "run_command", "args": { "CommandLine": "touch x.txt" },
-            "status": "in_progress", "kind": "execute", "title": "touch x.txt", "rawInput": { "CommandLine": "touch x.txt", "WaitMsBeforeAsync": 5000 } });
+    let reply = if text.contains("権限") || text.contains("/tmp") {
+        // A command, or (Gasho's hook answering force_ask, agy 1.5.26) a file written into /tmp: asked about alike.
+        let call = if text.contains("/tmp") {
+            json!({ "sessionUpdate": "tool_call", "toolCallId": call_id, "name": "write_file", "args": { "Path": "/tmp/agy-check.txt", "Content": "x" },
+                "status": "in_progress", "kind": "edit", "title": "File ../../../tmp/agy-check.txt", "locations": [{ "path": "/tmp/agy-check.txt" }] })
+        } else {
+            json!({ "sessionUpdate": "tool_call", "toolCallId": call_id, "name": "run_command", "args": { "CommandLine": "touch x.txt" },
+                "status": "in_progress", "kind": "execute", "title": "touch x.txt", "rawInput": { "CommandLine": "touch x.txt", "WaitMsBeforeAsync": 5000 } })
+        };
         conn.update(&session, call.clone());
         let mut pending = call.clone();
         pending["sessionUpdate"] = json!("tool_call_update");

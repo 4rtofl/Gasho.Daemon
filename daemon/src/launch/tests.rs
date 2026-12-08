@@ -68,6 +68,7 @@ impl Fixture {
             // No Codex here (daemon/codex/tests.rs starts sessions of Codex).
             codex_bin: self.dir.join("no-codex").to_string_lossy().into_owned(),
             agy_bin: "/nonexistent/gasho-test-agy".into(),
+            agy_hooks_file: self.dir.join("agy-hooks.json"),
             poll_interval_ms: 60_000,
             state_dir: self.dir.clone(),
             plugin_data_dir: self.dir.join("plugin-data"),
