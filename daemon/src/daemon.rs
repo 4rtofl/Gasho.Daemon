@@ -100,6 +100,7 @@ const CLAUDE_OPERATIONS: [AgentOperation; 8] = [
     AgentOperation::Skills,
     AgentOperation::Shell,
 ];
+const CODEX_OPERATIONS: [AgentOperation; 1] = [AgentOperation::Fork];
 
 /// The answer to what this version cannot do yet.
 pub const NOT_YET: &str = "Rust 版の gasho-daemon では、まだできません。";
@@ -1172,7 +1173,7 @@ impl Daemon {
             }),
             codex: s.codex.as_ref().map(|c| AgentInfo {
                 can_launch: Some(true),
-                operations: Some(Vec::new()),
+                operations: Some(CODEX_OPERATIONS.to_vec()),
                 ..c.clone()
             }),
         };

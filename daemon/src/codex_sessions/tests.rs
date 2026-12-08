@@ -11,7 +11,7 @@ use indexmap::IndexMap;
 use serde_json::{Value, json};
 use tokio::sync::Notify;
 
-use super::{CodexInput, CodexOptions, CodexSessions, Folder, name_line};
+use super::{CodexInput, CodexOptions, CodexSessions, Folder, NOTHING_SAID, name_line};
 use crate::codex_rpc::tests::{FakeAppServer, THREAD, until};
 use crate::util::now_ms;
 
@@ -63,6 +63,8 @@ impl Setup {
         o.tokens = Arc::new(move |id, d| {
             days.lock().unwrap().insert(id, d);
         });
+        let days = self.days.clone();
+        o.counted_days = Arc::new(move |id| days.lock().unwrap().get(id).cloned().unwrap_or_default());
         CodexSessions::new(o)
     }
 
@@ -106,8 +108,9 @@ fn options(file: &Path, socket: &Path, folder: &Arc<FolderRead>) -> CodexOptions
         version: "0.0.0".into(),
         start_server: Arc::new(move || {
             let socket = socket.clone();
-            Box::pin(async move { Ok(socket) })
+            Box::pin(async move { Ok(crate::codex::CodexServer { socket, started: false }) })
         }),
+        stop_server: Arc::new(|| Box::pin(async {})),
         describe: Arc::new(move |_| {
             let folder = folder.clone();
             Box::pin(async move {
@@ -127,6 +130,7 @@ fn options(file: &Path, socket: &Path, folder: &Arc<FolderRead>) -> CodexOptions
         event: Arc::new(|_| {}),
         append: Arc::new(|_, _| {}),
         tokens: Arc::new(|_, _| {}),
+        counted_days: Arc::new(|_| IndexMap::new()),
     }
 }
 
@@ -780,6 +784,160 @@ async fn removing_a_session_stops_its_turn_and_leaves_the_thread_the_conversatio
     assert!(again.sessions().is_empty());
 }
 
+#[tokio::test]
+async fn a_fork_is_a_new_session_named_here_and_in_codex_and_the_session_forked_goes_on() {
+    let t = Setup::new();
+    t.launch().await;
+    assert_eq!(
+        t.sessions.fork(THREAD, "調査 のフォーク").await.as_deref(),
+        Ok("fork-1")
+    );
+    assert_eq!(
+        t.server.called("thread/fork")[0],
+        json!({ "threadId": THREAD, "excludeTurns": true })
+    );
+    assert_eq!(
+        t.server.called("thread/name/set").last(),
+        Some(&json!({ "threadId": "fork-1", "name": "調査 のフォーク" }))
+    );
+    let listed: Vec<(String, Option<String>)> = t
+        .sessions
+        .sessions()
+        .into_iter()
+        .map(|s| (s.session_id, s.name))
+        .collect();
+    assert_eq!(
+        listed,
+        [
+            (THREAD.to_string(), None),
+            ("fork-1".to_string(), Some("調査 のフォーク".to_string()))
+        ]
+    );
+    let kept: Value = serde_json::from_str(&std::fs::read_to_string(&t.file).unwrap()).unwrap();
+    assert_eq!(
+        (&kept[1]["threadId"], &kept[1]["name"]),
+        (&json!("fork-1"), &json!("調査 のフォーク"))
+    );
+
+    // A thread with no message yet has nothing to copy.
+    t.server.handle("thread/fork", |p, _| {
+        Err(format!(
+            "no rollout found for thread id {}",
+            p["threadId"].as_str().unwrap()
+        ))
+    });
+    assert_eq!(t.sessions.fork(THREAD, "x").await, Err(NOTHING_SAID.into()));
+    assert!(t.sessions.fork("another", "x").await.is_err());
+    assert_eq!(t.server.called("thread/fork").len(), 2);
+}
+
+#[tokio::test]
+async fn a_thread_gasho_does_not_have_open_is_opened_again_in_its_folder_named_after_its_first_message_in_gasho_alone()
+{
+    let t = Setup::new();
+    let folder = tempfile::tempdir().unwrap();
+    let cwd = folder.path().to_string_lossy().into_owned();
+    let answer = {
+        let cwd = cwd.clone();
+        move |p: &Value, _: &crate::codex_rpc::tests::Fake| {
+            let id = p["threadId"].as_str().unwrap();
+            match id {
+                "gone" => Err(format!("no rollout found for thread id {id}")),
+                "moved" => {
+                    Ok(json!({ "thread": { "id": id, "cwd": "/no/such/folder", "status": { "type": "idle" } } }))
+                }
+                _ => Ok(json!({
+                    "thread": {
+                        "id": id, "cwd": cwd, "status": { "type": "idle" }, "name": null, "preview": " 前の\n作業 ",
+                        "createdAt": 100, "updatedAt": 200,
+                    },
+                    "model": "gpt-test",
+                })),
+            }
+        }
+    };
+    t.server.handle("thread/resume", answer);
+    assert_eq!(t.sessions.reopen("old").await.as_deref(), Ok("old"));
+    assert_eq!(
+        t.server.called("thread/resume")[0],
+        json!({ "threadId": "old", "excludeTurns": true })
+    );
+    let s = t.info();
+    assert_eq!((s.cwd.as_str(), s.name.as_deref()), (cwd.as_str(), Some("前の 作業")));
+    assert_eq!(s.status, SessionStatus::Idle);
+    assert!(t.server.called("thread/name/set").is_empty());
+    let kept: Value = serde_json::from_str(&std::fs::read_to_string(&t.file).unwrap()).unwrap();
+    assert_eq!(kept[0]["threadId"], "old");
+
+    // Open already: nothing is asked of Codex.
+    assert_eq!(t.sessions.reopen("old").await.as_deref(), Ok("old"));
+    assert_eq!(t.server.called("thread/resume").len(), 1);
+
+    assert_eq!(t.sessions.reopen("gone").await, Err(crate::history::NO_RECORD.into()));
+    // Its folder is gone: the thread is left again, and is no session.
+    assert_eq!(
+        t.sessions.reopen("moved").await,
+        Err("会話のフォルダーがありません：/no/such/folder".into())
+    );
+    assert_eq!(t.server.called("thread/unsubscribe"), [json!({ "threadId": "moved" })]);
+    assert_eq!(t.sessions.sessions().len(), 1);
+}
+
+fn ids_of(threads: &[Value]) -> Vec<&str> {
+    threads.iter().map(|t| t["id"].as_str().unwrap()).collect()
+}
+
+#[tokio::test]
+async fn a_folders_past_threads_are_asked_for_by_it_page_by_page_the_last_used_first_without_those_open() {
+    let t = Setup::new();
+    t.launch().await;
+    let thread = |id: &str, at: i64| json!({ "id": id, "cwd": "/work", "updatedAt": at, "preview": id });
+    t.server.handle("thread/list", move |p, _| {
+        Ok(match p.get("cursor") {
+            None => json!({ "data": [thread(THREAD, 300), thread("a", 200)], "nextCursor": "next" }),
+            Some(_) => json!({ "data": [thread("b", 100)], "nextCursor": null }),
+        })
+    });
+    let past = t.sessions.past_threads("/work", false, 30).await.unwrap();
+    assert_eq!(ids_of(&past), ["a", "b"]);
+    let asked = t.server.called("thread/list");
+    assert_eq!(
+        asked[0],
+        json!({ "sortKey": "updated_at", "limit": 50, "cwd": "/work" })
+    );
+    assert_eq!(asked[1]["cursor"], "next");
+    // Once there are enough, the next page is not asked for.
+    let past = t.sessions.past_threads("/work", false, 1).await.unwrap();
+    assert_eq!(ids_of(&past), ["a"]);
+    assert_eq!(t.server.called("thread/list").len(), 3);
+
+    t.server
+        .handle("thread/list", |_, _| Err("Method not found: thread/list".into()));
+    assert!(t.sessions.past_threads("/work", false, 30).await.is_err());
+}
+
+#[tokio::test]
+async fn with_the_folders_inside_it_all_threads_are_read_and_those_of_the_folder_and_inside_it_kept() {
+    let t = Setup::new();
+    t.server.handle("thread/list", |_, _| {
+        Ok(json!({
+            "data": [
+                { "id": "inside", "cwd": "/w/app/web", "updatedAt": 4 },
+                { "id": "beside", "cwd": "/w/app-x", "updatedAt": 3 },
+                { "id": "top", "cwd": "/w/app", "updatedAt": 2 },
+                { "id": "elsewhere", "cwd": "/v", "updatedAt": 1 },
+            ],
+            "nextCursor": null,
+        }))
+    });
+    let past = t.sessions.past_threads("/w/app", true, 30).await.unwrap();
+    assert_eq!(ids_of(&past), ["inside", "top"]);
+    assert_eq!(
+        t.server.called("thread/list")[0],
+        json!({ "sortKey": "updated_at", "limit": 50 })
+    );
+}
+
 fn kept(t: &Setup) -> Value {
     serde_json::from_str(&std::fs::read_to_string(&t.file).unwrap()).unwrap()
 }
@@ -1229,6 +1387,70 @@ async fn codexs_token_usage_gives_the_context_window_and_the_tokens_which_a_rest
     assert_eq!(sum(&Setup::info_of(&again)), 4200);
 }
 
+fn info_of_id(s: &CodexSessions, id: &str) -> SessionInfo {
+    s.sessions()
+        .into_iter()
+        .find(|s| s.session_id == id)
+        .expect("the session")
+}
+
+#[tokio::test]
+async fn a_fork_counts_only_what_it_adds_to_the_tokens_it_carries_over_from_the_session_forked() {
+    let t = Setup::new();
+    t.launch().await;
+    t.server.notify(
+        "thread/tokenUsage/updated",
+        token_usage(9000, 0, 100, 9100, json!(200_000)),
+    );
+    until("the source's report", 5000, || t.counted() == Some(9100)).await;
+    assert_eq!(t.sessions.fork(THREAD, "フォーク").await.as_deref(), Ok("fork-1"));
+    let counted = |id: &str| t.days.lock().unwrap().get(id).map(|d| d.values().sum::<i64>());
+    // The fork's first report holds the conversation copied from the source: only the reply after it is the fork's.
+    let mut report = token_usage(9200, 0, 130, 9330, json!(200_000));
+    report["threadId"] = json!("fork-1");
+    t.server.notify("thread/tokenUsage/updated", report);
+    until("the fork's report", 5000, || counted("fork-1") == Some(230)).await;
+    assert_eq!(sum(&info_of_id(&t.sessions, "fork-1")), 230);
+    // The source counts as it did.
+    assert_eq!(counted(THREAD), Some(9100));
+    assert_eq!(sum(&info_of_id(&t.sessions, THREAD)), 9100);
+}
+
+#[tokio::test]
+async fn a_thread_opened_again_adds_to_the_days_counted_for_it_before_without_counting_them_again() {
+    let t = Setup::new();
+    let folder = tempfile::tempdir().unwrap();
+    let cwd = folder.path().to_string_lossy().into_owned();
+    t.server.handle("thread/resume", move |p, _| {
+        Ok(json!({ "thread": { "id": p["threadId"], "cwd": cwd, "status": { "type": "idle" } } }))
+    });
+    let today = crate::token_days::token_day_of(crate::util::now_ms());
+    // What TokenDays counted for it while Gasho had it open before.
+    t.days.lock().unwrap().insert(
+        "old".into(),
+        [("2026-01-01".to_string(), 500), (today.clone(), 300)].into(),
+    );
+    assert_eq!(t.sessions.reopen("old").await.as_deref(), Ok("old"));
+    let report = |input: i64, output: i64| -> Value {
+        let mut p = token_usage(input, 0, output, input + output, json!(200_000));
+        p["threadId"] = json!("old");
+        p
+    };
+    let today_of = |t: &Setup| t.days.lock().unwrap()["old"].get(&today).copied();
+    // Its first report is what the whole conversation has used: today's tokens stay as they were.
+    t.server.notify("thread/tokenUsage/updated", report(9000, 100));
+    until("the first report", 5000, || {
+        info_of_id(&t.sessions, "old").tokens.is_some()
+    })
+    .await;
+    assert_eq!(today_of(&t), Some(300));
+    assert_eq!(t.days.lock().unwrap()["old"]["2026-01-01"], 500);
+    // What it uses from then on adds to them.
+    t.server.notify("thread/tokenUsage/updated", report(9200, 130));
+    until("the next reply", 5000, || today_of(&t) == Some(530)).await;
+    assert_eq!(sum(&info_of_id(&t.sessions, "old")), 9330);
+}
+
 #[tokio::test]
 async fn a_thread_kept_without_its_tokens_counts_only_what_it_uses_from_then_on() {
     let t = Setup::new();
@@ -1257,6 +1479,106 @@ async fn a_thread_kept_without_its_tokens_counts_only_what_it_uses_from_then_on(
     until("the next reply", 5000, || t.counted() == Some(230)).await;
     // What it had used before is in the session's total, though not in any day.
     assert_eq!(sum(&Setup::info_of(&sessions)), 9330);
+}
+
+/// Sessions whose app-server `starts` (as `codex app-server daemon start` answers: it was started then, or it ran
+/// already; or an error), counting how often it is started and stopped.
+fn sessions_starting(t: &Setup, starts: Result<bool, String>) -> (Arc<CodexSessions>, Arc<AtomicI32>, Arc<AtomicI32>) {
+    let (started, stopped) = (Arc::new(AtomicI32::new(0)), Arc::new(AtomicI32::new(0)));
+    let mut o = options(&t.file, &t.server.socket, &t.folder);
+    let socket = t.server.socket.to_string_lossy().into_owned();
+    let counted = started.clone();
+    o.start_server = Arc::new(move || {
+        counted.fetch_add(1, Ordering::SeqCst);
+        let r = starts.clone().map(|started| crate::codex::CodexServer {
+            socket: socket.clone(),
+            started,
+        });
+        Box::pin(async move { r })
+    });
+    let counted = stopped.clone();
+    o.stop_server = Arc::new(move || {
+        counted.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async {})
+    });
+    (CodexSessions::new(o), started, stopped)
+}
+
+fn list_threads(t: &Setup, ids: &'static [&'static str]) {
+    t.server.handle("thread/list", move |_, _| {
+        let data: Vec<Value> = ids
+            .iter()
+            .map(|id| json!({ "id": id, "cwd": "/w/app", "updatedAt": 1, "preview": id }))
+            .collect();
+        Ok(json!({ "data": data, "nextCursor": null }))
+    });
+}
+
+const WAIT: Duration = Duration::from_secs(2);
+
+#[tokio::test]
+async fn without_a_connection_the_history_does_not_wait_for_codex_lists_its_threads_for_the_next_time_and_stops_the_app_server_started_for_it()
+ {
+    let t = Setup::new();
+    list_threads(&t, &["a", "b"]);
+    let (sessions, started, stopped) = sessions_starting(&t, Ok(true));
+    // Nothing listed yet: none of Codex's, at once.
+    assert!(sessions.history("/w/app", false, 30, WAIT).await.is_empty());
+    until("listed and stopped", 5000, || stopped.load(Ordering::SeqCst) == 1).await;
+    assert_eq!(started.load(Ordering::SeqCst), 1);
+    assert_eq!(t.server.called("thread/list").len(), 1);
+    until("left", 5000, || t.server.clients() == 0).await;
+    // The next time, those listed then, while they are listed again.
+    let past = sessions.history("/w/app", false, 30, WAIT).await;
+    assert_eq!(ids_of(&past), ["a", "b"]);
+    until("listed again", 5000, || stopped.load(Ordering::SeqCst) == 2).await;
+    assert_eq!(started.load(Ordering::SeqCst), 2);
+    // Another folder's are not those.
+    assert!(sessions.history("/w/other", false, 30, WAIT).await.is_empty());
+}
+
+#[tokio::test]
+async fn an_app_server_that_ran_already_is_left_but_not_stopped_after_the_history() {
+    let t = Setup::new();
+    list_threads(&t, &["a"]);
+    let (sessions, _, stopped) = sessions_starting(&t, Ok(false));
+    sessions.history("/w/app", false, 30, WAIT).await;
+    until("listed", 5000, || t.server.called("thread/list").len() == 1).await;
+    until("left", 5000, || t.server.clients() == 0).await;
+    pause(100).await;
+    assert_eq!(stopped.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn when_the_app_server_cannot_be_started_for_the_history_it_is_not_tried_again_for_a_while() {
+    let t = Setup::new();
+    let (sessions, started, _) = sessions_starting(&t, Err("no codex".into()));
+    assert!(sessions.history("/w/app", false, 30, WAIT).await.is_empty());
+    until("tried", 5000, || started.load(Ordering::SeqCst) == 1).await;
+    pause(100).await;
+    assert!(sessions.history("/w/app", true, 30, WAIT).await.is_empty());
+    pause(200).await;
+    assert_eq!(started.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn with_a_session_of_codex_connected_the_history_waits_a_little_for_its_threads_and_keeps_the_connection() {
+    let t = Setup::new();
+    list_threads(&t, &["a", THREAD]);
+    let (sessions, _, stopped) = sessions_starting(&t, Ok(true));
+    assert_eq!(sessions.launch("/work", None, None).await.as_deref(), Ok(THREAD));
+    // The session open is not among them.
+    let past = sessions.history("/w/app", false, 30, WAIT).await;
+    assert_eq!(ids_of(&past), ["a"]);
+    // Not listed in time: those of the last time.
+    assert_eq!(
+        ids_of(&sessions.history("/w/app", false, 30, Duration::ZERO).await),
+        ["a"]
+    );
+    until("listed again", 5000, || t.server.called("thread/list").len() == 2).await;
+    pause(100).await;
+    assert_eq!(stopped.load(Ordering::SeqCst), 0);
+    assert_eq!(t.server.clients(), 1);
 }
 
 /// The share of each window of the plan's limits a session shows, and its plan.
