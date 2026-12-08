@@ -13,8 +13,8 @@ use futures_util::FutureExt;
 use futures_util::future::{Shared, join_all};
 use gasho_protocol::{
     BackgroundTask, BackgroundTaskKind, CodexLimits, CommandResult, GitHubRepo, HookEvent, Int, PermissionDecision,
-    QuestionAnswer, SessionInfo, SessionInfoHibernation, SessionRepo, SessionStatus, SessionWorktree, TranscriptBlock,
-    TranscriptEntry, TranscriptEntryRole,
+    QuestionAnswer, SessionInfo, SessionInfoHibernation, SessionParent, SessionRepo, SessionStatus, SessionWorktree,
+    TranscriptBlock, TranscriptEntry, TranscriptEntryRole,
 };
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
@@ -81,6 +81,8 @@ pub struct CodexOptions {
     pub file: PathBuf,
     /// gasho-daemon's version, told to the app-server.
     pub version: String,
+    /// The rule a thread is started with (session_args::codex_instructions), after the person's own.
+    pub instructions: String,
     /// Starts the app-server if it does not run; gives its socket, and whether it was started then.
     pub start_server: Arc<dyn Fn() -> BoxFuture<'static, Result<CodexServer, String>> + Send + Sync>,
     /// Stops the app-server that start_server started.
@@ -566,7 +568,12 @@ impl CodexSessions {
                 if let (Some(id), Some(cwd)) = (str_at(s, "threadId"), str_at(s, "cwd")) {
                     let at = s.get("launchedAt").and_then(Int::from_json).map(|i| i.0);
                     let serial = add(&mut inner, id, cwd, str_at(s, "name").map(String::from), at);
+                    let parent = s
+                        .get("launchedBy")
+                        .cloned()
+                        .and_then(|p| serde_json::from_value(p).ok());
                     if let Some(t) = inner.thread(id, serial) {
+                        t.info.launched_by = parent;
                         t.auto_name = s.get("autoName").and_then(Value::as_bool) == Some(true);
                         t.hibernated = s
                             .get("hibernated")
@@ -649,26 +656,41 @@ impl CodexSessions {
         Hold(self.clone())
     }
 
+    /// Starts a thread in `cwd`; `launched_by` is the session that started it, as its parent is remembered.
     pub async fn launch(
         self: &Arc<Self>,
         cwd: &str,
         name: Option<&str>,
         effort: Option<&str>,
+        launched_by: Option<SessionParent>,
     ) -> Result<String, String> {
         let _hold = self.hold();
         let rpc = self.ensure().await?;
-        // Only the folder (and the effort level asked for): approvals and the sandbox are as the person set them up for
-        // Codex (~/.codex/config.toml).
+        // The rule and the effort level asked for: approvals and the sandbox are as the person set them up for Codex
+        // (~/.codex/config.toml).
         let mut params = json!({ "cwd": cwd });
+        // config/read is read once here; what else the thread starts with from the person's config takes this too.
+        let config = read_config(&rpc, cwd).await;
         if let Some(e) = effort {
-            // config/read is read once here; what else the thread starts with from the person's config takes this too.
-            let config = read_config(&rpc, cwd).await?;
-            check_effort(&rpc, &config, e).await?;
+            let config = config.as_ref().map_err(Clone::clone)?;
+            check_effort(&rpc, config, e).await?;
             params["config"] = json!({ "model_reasoning_effort": e });
         }
+        if let Some(d) = self.developer_instructions(cwd, &config) {
+            params["developerInstructions"] = json!(d);
+        }
         let r = rpc.request("thread/start", params).await.map_err(|e| e.to_string())?;
-        self.adopt(&rpc, "thread/start", &r, cwd, name, true, ThreadUsage::started())
-            .await
+        self.adopt(
+            &rpc,
+            "thread/start",
+            &r,
+            cwd,
+            name,
+            true,
+            ThreadUsage::started(),
+            launched_by,
+        )
+        .await
     }
 
     /// Copies the session `source` (thread/fork): a new session in its folder, with its conversation so far, named
@@ -693,7 +715,8 @@ impl CodexSessions {
             Err(e) => return Err(e.to_string()),
         };
         let cwd = r.get("thread").and_then(|t| str_at(t, "cwd")).map_or(cwd, String::from);
-        self.adopt(&rpc, "thread/fork", &r, &cwd, Some(name), true, usage).await
+        self.adopt(&rpc, "thread/fork", &r, &cwd, Some(name), true, usage, None)
+            .await
     }
 
     /// Opens a thread that no session of Gasho has open again (thread/resume), as a session of Gasho in the folder it
@@ -729,7 +752,7 @@ impl CodexSessions {
             .and_then(|t| crate::dialogs::title_name(&t));
         // What it used before it was opened again is in the days counted for it already, and in what it reports first.
         let usage = ThreadUsage::awaiting((self.o.counted_days)(thread_id));
-        self.adopt(&rpc, "thread/resume", &r, &cwd, name.as_deref(), false, usage)
+        self.adopt(&rpc, "thread/resume", &r, &cwd, name.as_deref(), false, usage, None)
             .await
     }
 
@@ -888,7 +911,7 @@ impl CodexSessions {
     }
 
     /// Adds the thread that `answer` (of `method`) gives to Gasho's sessions, in `cwd`, named `name` (in Codex too
-    /// when `tell_codex`), counting its tokens from `usage`.
+    /// when `tell_codex`), counting its tokens from `usage`, with `launched_by` as its parent.
     #[allow(clippy::too_many_arguments)]
     async fn adopt(
         self: &Arc<Self>,
@@ -899,6 +922,7 @@ impl CodexSessions {
         name: Option<&str>,
         tell_codex: bool,
         usage: ThreadUsage,
+        launched_by: Option<SessionParent>,
     ) -> Result<String, String> {
         let thread = answer.get("thread").cloned().unwrap_or(Value::Null);
         let Some(thread_id) = str_at(&thread, "id").map(String::from) else {
@@ -912,6 +936,7 @@ impl CodexSessions {
                 // again has had its first message already.
                 t.auto_name = method == "thread/start" && name.is_none_or(str::is_empty);
                 t.apply_thread(&thread, str_at(answer, "model"));
+                t.info.launched_by = launched_by;
                 t.usage = Some(usage);
             }
             serial
@@ -928,6 +953,23 @@ impl CodexSessions {
         self.save().await;
         self.changed();
         Ok(thread_id)
+    }
+
+    /// The developer instructions a thread in `cwd` starts with: the person's own (`developer_instructions` of their
+    /// config, which the thread's would replace) and then the rule. None when their config cannot be read: the thread
+    /// then starts without the rule rather than without theirs.
+    fn developer_instructions(&self, cwd: &str, config: &Result<Value, String>) -> Option<String> {
+        let rule = &self.o.instructions;
+        match config {
+            Ok(r) => match r.pointer("/config/developer_instructions").and_then(Value::as_str) {
+                Some(own) if !own.trim().is_empty() => Some(format!("{own}\n\n{rule}")),
+                _ => Some(rule.clone()),
+            },
+            Err(e) => {
+                log!("could not read Codex's config for {cwd}, so its thread starts without Gasho's rule {e}");
+                None
+            }
+        }
     }
 
     /// An input, with its images. A text that starts with "!" is a command for the shell only when `input.shell` says
@@ -2329,6 +2371,9 @@ impl CodexSessions {
                     o.insert("name".into(), json!(name));
                 }
                 o.insert("launchedAt".into(), json!(t.launched_at));
+                if let Some(p) = &t.info.launched_by {
+                    o.insert("launchedBy".into(), json!(p));
+                }
                 if t.auto_name {
                     o.insert("autoName".into(), json!(true));
                 }
