@@ -372,3 +372,35 @@ fn a_decision_this_version_does_not_know_is_answered_as_typescript_does() {
         reply_of(&more, PermissionDecision::Allow, None)
     );
 }
+
+#[test]
+fn the_models_codex_offers_leave_out_the_hidden_ones_and_tell_its_default() {
+    let page = json!({ "data": [
+        { "id": "gpt-a", "model": "gpt-a", "displayName": "GPT A", "isDefault": true,
+          "defaultReasoningEffort": "medium", "supportedReasoningEfforts": [
+            { "reasoningEffort": "low", "description": "" }, { "reasoningEffort": "medium", "description": "" },
+        ] },
+        { "id": "gpt-old", "model": "gpt-old", "hidden": true, "supportedReasoningEfforts": [] },
+        { "id": "gpt-b", "supportedReasoningEfforts": [] },
+        { "displayName": "名前だけ" },
+    ] });
+    assert_eq!(
+        models_of(&page),
+        [
+            CodexModel {
+                id: "gpt-a".into(),
+                name: "GPT A".into(),
+                efforts: vec!["low".into(), "medium".into()],
+                default_effort: Some("medium".into()),
+                is_default: true,
+            },
+            CodexModel {
+                id: "gpt-b".into(),
+                name: "gpt-b".into(),
+                efforts: vec![],
+                default_effort: None,
+                is_default: false,
+            },
+        ]
+    );
+}

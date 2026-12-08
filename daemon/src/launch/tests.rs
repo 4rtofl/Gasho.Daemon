@@ -567,7 +567,7 @@ fn with_a_model_and_an_effort_level_claude_code_starts_with_model_before_effort(
                 true,
                 None,
                 false,
-                Some(EffortLevel::High),
+                Some("high"),
                 None,
                 None,
             )
@@ -586,7 +586,7 @@ fn with_a_model_and_an_effort_level_claude_code_starts_with_model_before_effort(
                 true,
                 None,
                 false,
-                Some(EffortLevel::High),
+                Some("high"),
                 Some(SessionModel::Opus),
                 None,
             )
@@ -701,15 +701,21 @@ fn a_launch_from_the_control_socket_starts_with_the_gasho_servers_default_model_
         let f = fixture();
         let fake = Arc::new(FakeStart::new(&f));
         let (d, _) = f.daemon(fake.clone());
-        let launch = || async {
-            d.managed().remove(SID);
-            *fake.shown.lock().unwrap() = Shown::Trust;
-            let r = d
-                .on_control(json!({ "op": "session.launch", "cwd": folder_of(&f), "name": "defaults", "trust": true }))
-                .await;
-            assert_eq!(r["ok"], json!(true), "{r}");
-            fake.started.lock().unwrap().last().unwrap().args.clone()
+        let launch_at = |effort: Option<&'static str>| {
+            let (d, fake, f) = (&d, &fake, &f);
+            async move {
+                d.managed().remove(SID);
+                *fake.shown.lock().unwrap() = Shown::Trust;
+                let mut req = json!({ "op": "session.launch", "cwd": folder_of(f), "name": "defaults", "trust": true });
+                if let Some(e) = effort {
+                    req["effort"] = json!(e);
+                }
+                let r = d.on_control(req).await;
+                assert_eq!(r["ok"], json!(true), "{r}");
+                fake.started.lock().unwrap().last().unwrap().args.clone()
+            }
         };
+        let launch = || launch_at(None);
         // The Gasho server has told nothing (an older one never does): the arguments are those of before.
         let plain = launch().await;
         assert!(!plain.iter().any(|a| a == "--model" || a == "--effort"));
@@ -719,6 +725,11 @@ fn a_launch_from_the_control_socket_starts_with_the_gasho_servers_default_model_
         });
         let args = launch().await;
         assert_eq!(args[1..5], ["--model", "opus", "--effort", "high"]);
+        // session launch --effort goes before the default effort level; the default model stays.
+        assert_eq!(
+            launch_at(Some("low")).await[1..5],
+            ["--model", "opus", "--effort", "low"]
+        );
         // Set back to Claude Code's own defaults.
         d.on_launch_message(HubToDaemon::LaunchDefaults {
             effort: None,
@@ -947,7 +958,11 @@ fn after_clear_a_session_started_from_gasho_goes_on_under_its_new_id_with_its_wa
         assert_eq!(s["name"], "-wip");
         assert_eq!(s["previousSessionIds"], json!([OLD]));
         let saved: Value = serde_json::from_str(&std::fs::read_to_string(f.dir.join("managed.json")).unwrap()).unwrap();
-        assert_eq!(saved, json!([{ "sessionId": NEW, "pid": claude, "cwd": folder_of(&f), "name": "-wip", "launchedAt": launched_at, "previousIds": [OLD], "terminal": "t-old" }]));
+        assert!(saved[0]["inputs"][0]["savedAt"].is_i64());
+        assert_eq!(
+            saved,
+            json!([{ "sessionId": NEW, "pid": claude, "cwd": folder_of(&f), "name": "-wip", "launchedAt": launched_at, "previousIds": [OLD], "inputs": [{ "text": "次の指示", "savedAt": saved[0]["inputs"][0]["savedAt"] }], "terminal": "t-old" }])
+        );
         // gasho-daemon session send|remove <the id from before> finds it.
         let listed = d.control_sessions();
         assert_eq!(listed[0]["sessionId"], NEW);

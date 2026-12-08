@@ -15,6 +15,7 @@ mod asleep;
 mod attach;
 mod claude_tmp;
 mod codex;
+mod codex_limits;
 mod codex_map;
 mod codex_rpc;
 mod codex_sessions;
@@ -65,6 +66,7 @@ mod update_cli;
 mod util;
 mod worktrees;
 
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -76,7 +78,7 @@ use crate::control::{
 };
 use crate::daemon::{DAEMON_VERSION, Daemon};
 use crate::hooks::SECRET_ENV;
-use crate::install::{Install, Layout, command_of, layout_of, this_install, this_program};
+use crate::install::{Install, Layout, command_of, lasting_program, layout_of, this_install, this_program};
 use crate::launch::Launched;
 use crate::self_update::{UPDATE_EXIT_CODE, UpdateSetup};
 use crate::terminal::{SessionTerminals, Terminals, Zellij, native_host};
@@ -98,6 +100,8 @@ fn usage(command: &str) -> String {
   service print                                    print the file that keeps the daemon running
   hooks print                                      print the hooks to add to Claude Code settings
   hooks install [--settings FILE]                  merge the hooks into FILE (default ~/.claude/settings.json)
+  hooks relay URL                                  pass a hook (JSON on stdin) to the daemon at URL and print its
+                                                   answer; the hooks' command
   attach [NAME]                                    show the terminal of a session Gasho started, and type into it
                                                    (Ctrl+] leaves it running); without NAME, list the terminals
 {SESSION_USAGE}
@@ -107,7 +111,7 @@ fn usage(command: &str) -> String {
 
 The registration is stored in {} (GASHO_DAEMON_CONFIG to change).
 Settings such as {SECRET_ENV} can go in daemon.env beside it (NAME=value per line); every command reads it.
-The hooks carry {SECRET_ENV} (if set) as a header; the daemon checks it.",
+The hooks send {SECRET_ENV} (if set) as daemon.env has it when they run; the daemon checks it.",
         credentials_path().display()
     )
 }
@@ -392,7 +396,14 @@ async fn install_release(args: &[String], layout: &Layout) -> Result<ExitCode, S
     }
     linger_hint();
     println!();
-    let checks = doctor_checks(command).await?;
+    // What hooks install writes from now on: `current`'s gasho-daemon.
+    let hooks_program = lasting_program(
+        &Install::Managed {
+            version: version.into(),
+        },
+        layout,
+    );
+    let checks = doctor_checks(command, &hooks_program).await?;
     println!("{}", setup::format_checks(&checks, version));
     Ok(code)
 }
@@ -424,6 +435,8 @@ fn run_daemon(install: &Install, layout: &Layout) -> Result<ExitCode, String> {
         });
         // After an update, a version on trial that ended before it was confirmed goes back first.
         if counted && self_update::start_on_trial(layout, DAEMON_VERSION, &|s| log!("{s}"), util::now_ms()).is_some() {
+            // The version before may have no `hooks relay`: the hooks must not fail at each of its hooks.
+            hooks::fit_hooks_to_current(layout, &|s| log!("{s}"));
             return Ok(ExitCode::from(UPDATE_EXIT_CODE as u8));
         }
         // Why it could not start, for the version before to show once it has gone back.
@@ -452,7 +465,7 @@ fn run_daemon(install: &Install, layout: &Layout) -> Result<ExitCode, String> {
 const PROGRAM_NAME: &str = install::PROGRAM;
 
 /// `doctor`'s checks, with `command` in its hints.
-async fn doctor_checks(command: &str) -> Result<Vec<setup::Check>, String> {
+async fn doctor_checks(command: &str, hooks_program: &Path) -> Result<Vec<setup::Check>, String> {
     let claude_bin = std::env::var("GASHO_CLAUDE_BIN").unwrap_or_else(|_| "claude".into());
     let gh_bin = std::env::var("GASHO_GH_BIN").unwrap_or_else(|_| "gh".into());
     let claude_dir = std::env::var_os("GASHO_CLAUDE_DIR")
@@ -471,18 +484,22 @@ async fn doctor_checks(command: &str) -> Result<Vec<setup::Check>, String> {
         command,
         node: &node,
         terminal_host: &host,
+        hooks_program,
     };
     Ok(setup::doctor(&input).await)
 }
 
+/// daemon.env, next to the registration.
+fn env_file_path() -> Option<PathBuf> {
+    credentials_path().parent().map(|d| d.join("daemon.env"))
+}
+
 fn main() -> ExitCode {
-    // The daemon's own settings in daemon.env next to the registration, read by every command; a value set in the
-    // shell wins.
-    if let Some(dir) = credentials_path().parent() {
-        let file = dir.join("daemon.env");
-        if let Err(e) = env_file::load(&file) {
-            eprintln!("could not read {}: {e}", file.display());
-        }
+    // The daemon's own settings, read by every command; a value set in the shell wins.
+    if let Some(file) = env_file_path()
+        && let Err(e) = env_file::load(&file)
+    {
+        eprintln!("could not read {}: {e}", file.display());
     }
     let args: Vec<String> = std::env::args().skip(1).collect();
     // How this copy was installed (built from a clone, or by `gasho-daemon install`): the command to suggest and what a
@@ -515,7 +532,7 @@ fn main() -> ExitCode {
         "install" => runtime().and_then(|rt| rt.block_on(install_release(&args[1..], &layout))),
         "run" => run_daemon(&install, &layout),
         "doctor" => (|| {
-            let checks = runtime()?.block_on(doctor_checks(&command))?;
+            let checks = runtime()?.block_on(doctor_checks(&command, &lasting_program(&install, &layout)))?;
             println!("{}", setup::format_checks(&checks, DAEMON_VERSION));
             Ok(if checks.iter().any(|c| c.level == setup::Level::Fail) {
                 ExitCode::FAILURE
@@ -532,11 +549,30 @@ fn main() -> ExitCode {
             Ok(ExitCode::SUCCESS)
         })(),
         "hooks" => (|| {
-            let port = config::hook_port()?;
             let secret = std::env::var(SECRET_ENV).ok().filter(|s| !s.is_empty());
+            // Claude Code runs this at each hook and reads what it prints as the hook's answer.
+            if args.get(1).map(String::as_str) == Some("relay") {
+                let Some(url) = args.get(2) else {
+                    return Err(usage());
+                };
+                let mut input = Vec::new();
+                let _ = std::io::stdin().read_to_end(&mut input);
+                if let Some(reply) = hooks::relay(url, &input, secret.as_deref()) {
+                    let mut out = std::io::stdout();
+                    let _ = out.write_all(&reply);
+                    let _ = out.flush();
+                }
+                return Ok(ExitCode::SUCCESS);
+            }
+            let port = config::hook_port()?;
+            let program = lasting_program(&install, &layout);
+            // A command of no program would fail at every hook.
+            if program.as_os_str().is_empty() {
+                return Err("could not tell where this gasho-daemon is, to write it into the hooks".into());
+            }
             match args.get(1).map(String::as_str) {
                 Some("print") => {
-                    let hooks = serde_json::json!({ "hooks": hooks::hooks_config(port, secret.as_deref()) });
+                    let hooks = serde_json::json!({ "hooks": hooks::hooks_config(&program, port) });
                     println!("{}", js::stringify_pretty(&hooks));
                 }
                 Some("install") => {
@@ -544,15 +580,24 @@ fn main() -> ExitCode {
                         Some(f) => util::resolve(Path::new(&f)),
                         None => home_dir().join(".claude").join("settings.json"),
                     };
-                    let backup = hooks::install_hooks(&file, port, secret.as_deref())?;
+                    let backup = hooks::install_hooks(&file, &program, port)?;
                     let backup = if backup.is_empty() {
                         String::new()
                     } else {
                         format!(" (backup: {backup})")
                     };
                     println!("installed Gasho hooks into {}{backup}", file.display());
-                    if secret.is_none() {
-                        println!("note: {SECRET_ENV} is not set, so the hooks carry no secret header");
+                    // The hooks send the secret they find when they run, as a rule in daemon.env: Claude Code's environment
+                    // seldom has it.
+                    match (&secret, env_file_path()) {
+                        (None, _) => println!("note: {SECRET_ENV} is not set, so the hooks send no secret"),
+                        (Some(s), Some(env)) if env_file::value_in(&env, SECRET_ENV).as_deref() != Some(s.as_str()) => {
+                            println!(
+                                "note: the hooks send the {SECRET_ENV} of {} when they run, and it is not there; write it there",
+                                env.display()
+                            )
+                        }
+                        _ => {}
                     }
                 }
                 _ => return Err(usage()),

@@ -102,7 +102,7 @@ impl Setup {
     }
 
     async fn launch(&self) {
-        assert_eq!(self.sessions.launch("/work", None).await.as_deref(), Ok(THREAD));
+        assert_eq!(self.sessions.launch("/work", None, None).await.as_deref(), Ok(THREAD));
     }
 }
 
@@ -149,7 +149,10 @@ async fn pause(ms: u64) {
 #[tokio::test]
 async fn a_session_starts_with_its_folder_alone_and_shows_as_a_session_of_codex() {
     let t = Setup::new();
-    assert_eq!(t.sessions.launch("/work", Some("調査")).await.as_deref(), Ok(THREAD));
+    assert_eq!(
+        t.sessions.launch("/work", Some("調査"), None).await.as_deref(),
+        Ok(THREAD)
+    );
     assert_eq!(t.server.called("thread/start")[0], json!({ "cwd": "/work" }));
     assert_eq!(
         t.server.called("thread/name/set")[0],
@@ -167,6 +170,104 @@ async fn a_session_starts_with_its_folder_alone_and_shows_as_a_session_of_codex(
     assert_eq!(s.git_branch.as_deref(), Some("main"));
     assert_eq!(s.pid, None);
     assert_eq!(s.started_at.map(|a| a.0), Some(100_000));
+}
+
+#[tokio::test]
+async fn an_effort_level_the_model_codex_would_use_does_not_offer_starts_no_thread() {
+    let t = Setup::new();
+    // Two pages of models: Codex's default one, and another that offers more.
+    t.server.handle("model/list", |p, _| {
+        Ok(match p.get("cursor").and_then(Value::as_str) {
+            None => json!({ "data": [
+                { "id": "a", "model": "a", "isDefault": true, "supportedReasoningEfforts": [
+                    { "reasoningEffort": "low", "description": "" }, { "reasoningEffort": "medium", "description": "" },
+                ] },
+            ], "nextCursor": "2" }),
+            Some(_) => json!({ "data": [
+                { "id": "b", "model": "b", "isDefault": false, "supportedReasoningEfforts": [
+                    { "reasoningEffort": "low", "description": "" }, { "reasoningEffort": "ultra", "description": "" },
+                ] },
+                // Hidden: Gasho does not list it, so its levels are not taken either.
+                { "id": "h", "model": "h", "hidden": true, "supportedReasoningEfforts": [
+                    { "reasoningEffort": "xhigh", "description": "" },
+                ] },
+            ], "nextCursor": null }),
+        })
+    });
+    // No model in the configuration: Codex's default one.
+    t.server
+        .handle("config/read", |_, _| Ok(json!({ "config": { "model": null } })));
+    assert_eq!(
+        t.sessions.launch("/work", None, Some("ultra")).await,
+        Err("Codex（a）は Effort「ultra」を受け付けません。受け付けるのは low・medium です。".into())
+    );
+    assert_eq!(t.server.called("config/read")[0], json!({ "cwd": "/work" }));
+    // Read as the models Gasho lists are read (codex_map::models_of): without the hidden ones.
+    assert_eq!(
+        t.server.called("model/list")[..2],
+        [json!({ "cursor": null }), json!({ "cursor": "2" })]
+    );
+    t.server
+        .handle("config/read", |_, _| Ok(json!({ "config": { "model": "b" } })));
+    assert_eq!(
+        t.sessions.launch("/work", None, Some("ultra")).await.as_deref(),
+        Ok(THREAD)
+    );
+    // A model model/list does not have: a level that some listed model offers.
+    t.server
+        .handle("config/read", |_, _| Ok(json!({ "config": { "model": "private" } })));
+    assert_eq!(
+        t.sessions.launch("/work", None, Some("xhigh")).await,
+        Err("Codex（private）は Effort「xhigh」を受け付けません。受け付けるのは low・medium・ultra です。".into())
+    );
+    // A hidden model is as one model/list does not have.
+    t.server
+        .handle("config/read", |_, _| Ok(json!({ "config": { "model": "h" } })));
+    assert_eq!(
+        t.sessions.launch("/work", None, Some("xhigh")).await,
+        Err("Codex（h）は Effort「xhigh」を受け付けません。受け付けるのは low・medium・ultra です。".into())
+    );
+    assert_eq!(
+        t.sessions.launch("/work", None, Some("medium")).await.as_deref(),
+        Ok(THREAD)
+    );
+    // config/read once a launch.
+    assert_eq!(t.server.called("config/read").len(), 5);
+    assert_eq!(
+        t.server.called("thread/start"),
+        [
+            json!({ "cwd": "/work", "config": { "model_reasoning_effort": "ultra" } }),
+            json!({ "cwd": "/work", "config": { "model_reasoning_effort": "medium" } }),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn an_effort_level_starts_no_thread_when_codex_cannot_tell_its_config_or_models() {
+    let t = Setup::new();
+    t.server.handle("config/read", |_, _| Err("method not found".into()));
+    assert!(t.sessions.launch("/work", None, Some("low")).await.is_err());
+    t.server
+        .handle("config/read", |_, _| Ok(json!({ "config": { "model": null } })));
+    t.server.handle("model/list", |_, _| Err("method not found".into()));
+    assert!(t.sessions.launch("/work", None, Some("low")).await.is_err());
+    // Pages without end: read up to MODEL_PAGES, as the models Gasho lists are.
+    t.server.handle("model/list", |_, _| {
+        Ok(
+            json!({ "data": [{ "id": "a", "model": "a", "isDefault": true, "supportedReasoningEfforts": [
+            { "reasoningEffort": "low", "description": "" },
+        ] }], "nextCursor": "more" }),
+        )
+    });
+    assert_eq!(
+        t.sessions.launch("/work", None, Some("low")).await.as_deref(),
+        Ok(THREAD)
+    );
+    assert_eq!(t.server.called("model/list").len(), 1 + super::MODEL_PAGES);
+    assert_eq!(
+        t.server.called("thread/start"),
+        [json!({ "cwd": "/work", "config": { "model_reasoning_effort": "low" } })]
+    );
 }
 
 #[tokio::test]
@@ -611,7 +712,7 @@ async fn when_the_retry_comes_during_a_reconnection_that_then_fails_another_retr
 #[tokio::test]
 async fn after_a_restart_of_gasho_daemon_the_sessions_are_loaded_again_from_the_file() {
     let t = Setup::new();
-    assert!(t.sessions.launch("/work", Some("続きの作業")).await.is_ok());
+    assert!(t.sessions.launch("/work", Some("続きの作業"), None).await.is_ok());
     use std::os::unix::fs::PermissionsExt;
     assert_eq!(std::fs::metadata(&t.file).unwrap().permissions().mode() & 0o777, 0o600);
     let kept: Value = serde_json::from_str(&std::fs::read_to_string(&t.file).unwrap()).unwrap();
@@ -1282,4 +1383,144 @@ async fn a_thread_kept_without_its_tokens_counts_only_what_it_uses_from_then_on(
     until("the next reply", 5000, || t.counted() == Some(230)).await;
     // What it had used before is in the session's total, though not in any day.
     assert_eq!(sum(&Setup::info_of(&sessions)), 9330);
+}
+
+/// The share of each window of the plan's limits a session shows, and its plan.
+type Seen = Option<(Option<f64>, Option<f64>, Option<String>)>;
+
+fn limits_seen(s: &SessionInfo) -> Seen {
+    s.codex_limits.as_ref().map(|l| {
+        (
+            l.primary.as_ref().map(|w| w.percent),
+            l.secondary.as_ref().map(|w| w.percent),
+            l.plan.clone(),
+        )
+    })
+}
+
+#[tokio::test]
+async fn the_limits_of_the_plan_codex_tells_are_in_every_session_and_follow_its_updates() {
+    let t = Setup::new();
+    t.server.handle("account/rateLimits/read", |_, _| {
+        let window = |percent, mins, at| json!({ "usedPercent": percent, "windowDurationMins": mins, "resetsAt": at });
+        Ok(json!({
+            "rateLimits": {
+                "limitId": "codex",
+                "primary": window(12, 300, 1_800_000_000),
+                "secondary": window(40, 10080, 1_800_400_000),
+                "planType": "plus",
+            },
+        }))
+    });
+    std::fs::write(
+        &t.file,
+        format!(
+            "[{{ \"threadId\": \"{THREAD}\", \"cwd\": \"/work\" }}, {{ \"threadId\": \"thread-2\", \"cwd\": \"/x\" }}]"
+        ),
+    )
+    .unwrap();
+    let sessions = t.make();
+    sessions.load().await;
+    let seen = || sessions.sessions().iter().map(limits_seen).collect::<Vec<_>>();
+    let told = Some((Some(12.0), Some(40.0), Some("plus".to_string())));
+    until("read", 5000, || seen() == [told.clone(), told.clone()]).await;
+    let first = sessions.sessions()[0].codex_limits.clone().unwrap();
+    let primary = first.primary.unwrap();
+    assert_eq!(primary.minutes.map(|m| m.0), Some(300));
+    assert_eq!(primary.resets_at.map(|r| r.0), Some(1_800_000_000_000));
+
+    t.server.notify_account(
+        "account/rateLimits/updated",
+        json!({ "rateLimits": { "limitId": "codex", "primary": { "usedPercent": 15 }, "secondary": { "usedPercent": 41 } } }),
+    );
+    let updated = Some((Some(15.0), Some(41.0), Some("plus".to_string())));
+    until("updated", 5000, || seen() == [updated.clone(), updated.clone()]).await;
+}
+
+#[tokio::test]
+async fn when_codex_tells_no_limits_a_session_goes_on_without_them() {
+    for answer in [Ok(json!({})), Err("chatgpt authentication required".to_string())] {
+        let t = Setup::new();
+        t.server.handle("account/rateLimits/read", move |_, _| answer.clone());
+        t.launch().await;
+        until("asked", 5000, || t.server.called("account/rateLimits/read").len() == 1).await;
+        let r = t.sessions.input(THREAD, said("続けて")).await;
+        assert_eq!((r.ok, r.queued), (true, Some(false)));
+        assert_eq!(t.server.called("turn/start").len(), 1);
+        pause(50).await;
+        assert_eq!(t.info().codex_limits, None);
+    }
+}
+
+/// What account/rateLimits/read answers with the plan's limits: `percent` used of the five hours, on the plan `plan`.
+fn read_answer(percent: i64, plan: &str) -> Value {
+    json!({ "rateLimits": { "limitId": "codex", "primary": { "usedPercent": percent }, "planType": plan } })
+}
+
+#[tokio::test]
+async fn a_new_connection_reads_the_limits_again_and_shows_none_when_it_tells_none() {
+    let t = Setup::new();
+    t.server
+        .handle("account/rateLimits/read", |_, _| Ok(read_answer(12, "plus")));
+    t.launch().await;
+    let plus = Some((Some(12.0), None, Some("plus".to_string())));
+    until("read", 5000, || limits_seen(&t.info()) == plus).await;
+
+    // The app-server started again with another login: the limits are read again, and what the first told goes.
+    let next: [(Result<Value, String>, Seen); 3] = [
+        (
+            Ok(read_answer(30, "pro")),
+            Some((Some(30.0), None, Some("pro".to_string()))),
+        ),
+        (
+            Ok(json!({ "rateLimits": { "primary": null, "secondary": null } })),
+            None,
+        ),
+        (Err("chatgpt authentication required".to_string()), None),
+    ];
+    for (round, (answer, seen)) in next.into_iter().enumerate() {
+        t.server.handle("account/rateLimits/read", move |_, _| answer.clone());
+        t.server.drop_clients();
+        until("read again", 8000, || {
+            t.server.called("account/rateLimits/read").len() == round + 2
+        })
+        .await;
+        until("loaded again", 5000, || t.info().status == SessionStatus::Idle).await;
+        pause(50).await;
+        assert_eq!(limits_seen(&t.info()), seen, "round {round}");
+    }
+}
+
+#[tokio::test]
+async fn an_update_told_before_the_answer_to_the_read_stays_and_the_read_gives_its_plan() {
+    let t = Setup::new();
+    t.server.handle("account/rateLimits/read", |_, fake| {
+        fake.notify_account(
+            "account/rateLimits/updated",
+            json!({ "rateLimits": { "limitId": "codex", "primary": { "usedPercent": 15 } } }),
+        );
+        Ok(read_answer(12, "plus"))
+    });
+    t.launch().await;
+    let updated = Some((Some(15.0), None, Some("plus".to_string())));
+    until("read", 5000, || limits_seen(&t.info()) == updated).await;
+    pause(50).await;
+    assert_eq!(limits_seen(&t.info()), updated);
+}
+
+#[tokio::test]
+async fn what_an_older_connection_tells_of_the_limits_is_left_out() {
+    let t = Setup::new();
+    t.server
+        .handle("account/rateLimits/read", |_, _| Ok(read_answer(12, "plus")));
+    t.launch().await;
+    let plus = Some((Some(12.0), None, Some("plus".to_string())));
+    until("read", 5000, || limits_seen(&t.info()) == plus).await;
+
+    let older = t.sessions.lock().connection - 1;
+    t.sessions.take_read_limits(older, Some(read_answer(90, "pro")));
+    t.sessions.take_read_limits(older, None);
+    t.sessions
+        .take_updated_limits(older, Some(&read_answer(90, "pro")["rateLimits"]));
+    assert_eq!(limits_seen(&t.info()), plus);
 }
