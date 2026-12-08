@@ -315,6 +315,11 @@ impl Daemon {
             total: Int(total),
             error,
         };
+        // A session whose conversation is not followed yet may be one the first refresh has not reached: answered now,
+        // it would be not found, or empty.
+        if self.reading.get(&session_id).is_none() {
+            self.first_refresh().await;
+        }
         // Codex's sessions are read in codex.rs.
         if !self.state.lock().unwrap().tracked.contains_key(&session_id) {
             self.hub.send(reply(Vec::new(), 0, 0, Some("session not found".into())));
@@ -560,6 +565,10 @@ impl Daemon {
     /// The files Claude sent in a session's conversation that the screen may read (media.get), or None for a session
     /// this daemon does not follow.
     pub(super) async fn sent_file(&self, session_id: &str, path: &str) -> Option<bool> {
+        // As send_transcript_page: what the conversation sent is known once it is followed.
+        if self.reading.get(session_id).is_none() {
+            self.first_refresh().await;
+        }
         if !self.state.lock().unwrap().tracked.contains_key(session_id) {
             return None;
         }

@@ -592,6 +592,11 @@ export interface MachineInfo {
   /** The plugin API gasho-daemon serves (plugin.status). Absent until it says it, while offline, and from one that knows no plugins. */
   pluginApi?: string;
   sessions: SessionInfo[];
+  /**
+   * Counts the lists of `sessions` the Gasho server took: one more with each machine.sessions. Absent from an older Gasho
+   * server, which sends no machine.sessions.
+   */
+  sessionsSeq?: Int;
   /** Whether Gasho can start sessions on this machine (gasho-daemon can make their terminals). */
   canLaunch?: boolean;
   /** Folders a session can be started in (already trusted by Claude Code). */
@@ -1375,6 +1380,12 @@ export type HubToClient =
       usage?: Record<string, MachineUsage>;
     }
   | { type: "machine"; machine: MachineInfo }
+  /**
+   * What changed in a working server's sessions, to a page that said it takes it (features), instead of machine: `ids`
+   * is every session's id in the list's order (those not in it are gone), `sessions` those added or changed. `seq` is
+   * the machine's sessionsSeq after it; a page that finds one missing asks for the machine again (machine.get).
+   */
+  | { type: "machine.sessions"; machine: string; seq: Int; ids: string[]; sessions: SessionInfo[] }
   /** What the Gasho server knows of a working server's plan usage, whenever it changed; absent once the server is removed. */
   | { type: "machine.usage"; machine: string; usage?: MachineUsage }
   /** A working server's latest memory; `memory` is absent once it is no longer known (the server went offline, or cannot read it). */
@@ -1484,6 +1495,13 @@ export type ClientToHub =
    * is not sent to a browser while one of its pages is on screen.
    */
   | { type: "presence"; visible: boolean }
+  /**
+   * What this page takes beyond what every page does, said when it connects: "machine.sessions" (only the sessions that
+   * changed, rather than the whole machine). An older Gasho server ignores it.
+   */
+  | { type: "features"; features: "machine.sessions"[] }
+  /** Sends the working server again with machine (a page that missed a machine.sessions). */
+  | { type: "machine.get"; machine: string }
   /** Sends Web Push to this browser's subscription, for `kinds` (answered with push); again to change the kinds. */
   | { type: "push.subscribe"; subscription: PushSubscriptionInfo; kinds: NotificationKind[] }
   /** Stops sending Web Push to this subscription (answered with push). */
