@@ -15,6 +15,7 @@ use gasho_protocol::{
     SessionRepo, SessionStatus, SessionWorktree, TranscriptBlock, TranscriptEntry, TranscriptEntryRole,
 };
 use indexmap::IndexMap;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use tokio::task::AbortHandle;
 
@@ -26,7 +27,6 @@ use crate::codex_rpc::{CodexRpc, Handler, Incoming, RpcError};
 use crate::dialogs::title_name;
 use crate::launch::{error, result};
 use crate::log;
-use crate::managed::QueuedInput;
 use crate::terminal::BoxFuture;
 use crate::util::now_ms;
 
@@ -62,6 +62,28 @@ pub struct CodexOptions {
     pub append: Arc<dyn Fn(String, Vec<TranscriptEntry>) + Send + Sync>,
 }
 
+/// An input waiting for a thread, as codex-threads.json saves it. The one type of Codex's queue: its text, the images
+/// Codex is to see with it (their paths on this machine), and the model and effort level to switch to first. This
+/// version sends the text only; images, model and effort are kept for the inputs that come with them. A saved input
+/// without some of these fields (an older version's) is read with them empty.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CodexInput {
+    pub text: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+    /// When sending it began (ms), saved before turn/start: only such an input may have been taken by Codex.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub typing_at: Option<Int>,
+    /// Codex may have taken it without Gasho knowing (see `typing_at`): the thread's turns tell (recheck_sent).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub recheck: bool,
+}
+
 type Opening = Shared<BoxFuture<'static, Result<Arc<CodexRpc>, String>>>;
 type Loading = Shared<BoxFuture<'static, Result<(), String>>>;
 
@@ -87,7 +109,7 @@ struct Thread {
     /// Claude Code's sessions: the text, and when sending it began (`typing_at`). One that Codex may have taken without
     /// Gasho knowing (gasho-daemon stopped, or the connection ended, before turn/start was answered) is marked
     /// `recheck`, and is looked for in the thread's turns before anything is sent (recheck_sent).
-    queue: VecDeque<QueuedInput>,
+    queue: VecDeque<CodexInput>,
     sending: bool,
     /// Started without a name: it is named after its first message, as Codex names no thread itself.
     auto_name: bool,
@@ -161,7 +183,8 @@ impl Thread {
         now - last >= after_ms
     }
 
-    /// Names a thread started without a name after its first message; returns the name to tell Codex.
+    /// Names a thread started without a name after its first message that says something (name_line); returns the name
+    /// to tell Codex.
     fn name_after(&mut self, text: &str) -> Option<String> {
         if !self.auto_name {
             return None;
@@ -170,7 +193,7 @@ impl Thread {
             self.auto_name = false;
             return None;
         }
-        let name = title_name(text)?;
+        let name = name_line(text).and_then(title_name)?;
         self.auto_name = false;
         self.set_name(Some(name.clone()));
         Some(name)
@@ -371,7 +394,7 @@ impl CodexSessions {
                         t.materialized = t.hibernated.is_some();
                         t.queue = s
                             .get("inputs")
-                            .and_then(|i| serde_json::from_value::<Vec<QueuedInput>>(i.clone()).ok())
+                            .and_then(|i| serde_json::from_value::<Vec<CodexInput>>(i.clone()).ok())
                             .unwrap_or_default()
                             .into();
                         for q in &mut t.queue {
@@ -971,6 +994,11 @@ impl CodexSessions {
             t.was_active = false;
             t.resume_retry_ms = RETRY_MIN;
             let woke = t.hibernated.take().is_some();
+            if woke {
+                // Counted as launched now, as Claude Code's sessions are once woken: one woken without an input is not
+                // hibernated again at the next check, its last activity being long past.
+                t.launched_at = now_ms();
+            }
             t.waking = false;
             t.resume_error = None;
             (stopped.then(|| event_summary(t.said.as_deref())), woke)
@@ -1551,10 +1579,18 @@ async fn active_turn(rpc: &CodexRpc, id: &str) -> Result<Option<String>, RpcErro
         .map(String::from))
 }
 
-fn queued(text: &str) -> QueuedInput {
-    QueuedInput {
+/// The line of a message a thread is named after: its first one that says something, not a command (`/…`, `!…`) nor
+/// only files attached (`@path`).
+fn name_line(text: &str) -> Option<&str> {
+    text.lines().map(str::trim).find(|l| {
+        !l.is_empty() && !l.starts_with('/') && !l.starts_with('!') && !l.split_whitespace().all(|w| w.starts_with('@'))
+    })
+}
+
+fn queued(text: &str) -> CodexInput {
+    CodexInput {
         text: text.into(),
-        ..QueuedInput::default()
+        ..CodexInput::default()
     }
 }
 

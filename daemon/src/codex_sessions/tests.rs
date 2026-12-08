@@ -5,12 +5,12 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use gasho_protocol::{
-    HookEvent, PermissionDecision, SessionInfo, SessionInfoHibernation, SessionStatus, TranscriptEntry,
+    HookEvent, Int, PermissionDecision, SessionInfo, SessionInfoHibernation, SessionStatus, TranscriptEntry,
 };
 use serde_json::{Value, json};
 use tokio::sync::Notify;
 
-use super::{CodexOptions, CodexSessions, Folder};
+use super::{CodexInput, CodexOptions, CodexSessions, Folder, name_line};
 use crate::codex_rpc::tests::{FakeAppServer, THREAD, until};
 use crate::util::now_ms;
 
@@ -891,6 +891,68 @@ async fn session_wake_and_an_input_while_the_thread_is_being_left_load_it_once_i
     t.sessions.hibernate_idle(0).await;
     until("loaded again", 5000, || t.server.called("thread/resume").len() == 1).await;
     until("awake", 5000, || t.info().hibernation.is_none()).await;
+}
+
+#[test]
+fn a_session_is_named_after_the_first_line_of_its_message_that_says_something() {
+    assert_eq!(name_line("最初の行\n2 行め"), Some("最初の行"));
+    assert_eq!(
+        name_line("\n  @/a/attachments/1-x.png @/a/2-y.png\n画像を見て"),
+        Some("画像を見て")
+    );
+    assert_eq!(name_line("/review\n!ls\n本文"), Some("本文"));
+    assert_eq!(name_line("@/a/attachments/1-x.png"), None);
+    assert_eq!(name_line("/compact"), None);
+}
+
+#[test]
+fn a_saved_input_is_read_without_the_fields_an_older_version_did_not_save_and_keeps_them_when_it_has_them() {
+    let old: CodexInput = serde_json::from_value(json!({ "text": "古い形", "typingAt": 5 })).unwrap();
+    assert_eq!(
+        old,
+        CodexInput {
+            text: "古い形".into(),
+            typing_at: Some(Int(5)),
+            ..CodexInput::default()
+        }
+    );
+    assert_eq!(json!(old), json!({ "text": "古い形", "typingAt": 5 }));
+    let full = json!({ "text": "添付つき", "images": ["/a/1-x.png"], "model": "gpt-test", "effort": "high",
+                       "typingAt": 5, "recheck": true });
+    let read: CodexInput = serde_json::from_value(full.clone()).unwrap();
+    assert_eq!(read.images, vec!["/a/1-x.png".to_string()]);
+    assert_eq!(
+        (read.model.as_deref(), read.effort.as_deref()),
+        (Some("gpt-test"), Some("high"))
+    );
+    assert_eq!(json!(read), full);
+}
+
+#[tokio::test]
+async fn a_session_woken_without_an_input_is_not_hibernated_again_at_the_next_check() {
+    let t = Setup::new();
+    std::fs::write(
+        &t.file,
+        json!([{ "threadId": THREAD, "cwd": "/work", "launchedAt": 1, "hibernated": { "at": 2 } }]).to_string(),
+    )
+    .unwrap();
+    // Its last activity is long past.
+    t.server.handle("thread/resume", |p, _| {
+        Ok(json!({
+            "thread": { "id": p["threadId"], "cwd": "/work", "status": { "type": "idle" }, "name": null,
+                        "preview": "最初の発言", "createdAt": 1, "updatedAt": 1 },
+            "model": "gpt-test",
+        }))
+    });
+    let again = t.make();
+    again.load().await;
+    again.wake(THREAD);
+    until("awake", 5000, || Setup::info_of(&again).hibernation.is_none()).await;
+    again.hibernate_idle(60_000).await;
+    assert!(t.server.called("thread/unsubscribe").is_empty());
+    assert_eq!(Setup::info_of(&again).hibernation, None);
+    until("saved awake", 5000, || kept(&t)[0].get("hibernated").is_none()).await;
+    assert!(kept(&t)[0]["launchedAt"].as_i64().unwrap() > 1);
 }
 
 #[tokio::test]
