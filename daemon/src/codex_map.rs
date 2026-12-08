@@ -126,6 +126,7 @@ fn file_change_input(item: &Value) -> Map<String, Value> {
             let mut o = Map::new();
             put(&mut o, "path", c.get("path"));
             put(&mut o, "kind", c.get("kind").and_then(|k| k.get("type")));
+            put(&mut o, "move_path", move_path_of(c));
             put(&mut o, "diff", c.get("diff"));
             Value::Object(o)
         })
@@ -138,6 +139,28 @@ fn file_change_input(item: &Value) -> Map<String, Value> {
 /// The paths of the files a change changes, as `String(path)`.
 fn paths_of(item: &Value) -> Vec<String> {
     changes_of(item).iter().map(|c| text_of(c.get("path"))).collect()
+}
+
+/// Where an update moves its file to (`kind.move_path`), when it renames it.
+fn move_path_of(change: &Value) -> Option<&Value> {
+    change
+        .get("kind")
+        .and_then(|k| k.get("move_path").or_else(|| k.get("movePath")))
+        .filter(|m| !m.is_null())
+}
+
+/// The files a change changes as a card names them: `a.txt`, or `a.txt → b.txt` for one it moves.
+fn shown_paths_of(item: &Value) -> Vec<String> {
+    changes_of(item)
+        .iter()
+        .map(|c| {
+            let path = text_of(c.get("path"));
+            match move_path_of(c) {
+                Some(to) => format!("{path} → {}", text_of(Some(to))),
+                None => path,
+            }
+        })
+        .collect()
 }
 
 fn refused(status: Option<&Value>) -> bool {
@@ -402,16 +425,20 @@ pub fn request_of(
             )
         }
         "item/fileChange/requestApproval" => {
-            let summary = item.map(paths_of).unwrap_or_default().join(", ");
+            let summary = item.map(shown_paths_of).unwrap_or_default().join(", ");
             let input = item.map(file_change_input).unwrap_or_default();
-            // The request lists no decisions: Codex takes acceptForSession for any file change (its own prompt always
-            // offers it), and asks no more about the files it changes. A root to grant (grantRoot) would allow more
-            // than those files.
+            // Only what Codex offers (availableDecisions): Codex 0.162.0 lists none for a file change, so it has no
+            // "always". Then only when the card names every file it allows; a root to grant (grantRoot) would allow
+            // more than those files.
+            let offered = params
+                .get("availableDecisions")
+                .and_then(Value::as_array)
+                .is_some_and(|a| a.iter().any(|d| d.as_str() == Some("acceptForSession")));
             let files_known = item.is_some_and(|i| {
                 let changes = changes_of(i);
                 !changes.is_empty() && changes.iter().all(|c| str_field(c, "path").is_some())
             });
-            let always = (files_known && params.get("grantRoot").is_none_or(Value::is_null))
+            let always = (offered && files_known && params.get("grantRoot").is_none_or(Value::is_null))
                 .then(|| format!("このセッションの間、{summary}"));
             let decision = always.is_some().then(|| json!({ "decision": "acceptForSession" }));
             (
@@ -516,12 +543,14 @@ pub fn request_of(
 /// The allow from now on that Codex offers for a command, as the card names it, and the decision that answers it:
 /// the rule Codex proposes for such commands, else not asking again for this command (or this host) in the session.
 /// A Codex that does not list what it offers (availableDecisions) offers the rule it proposes, if any.
+/// A rule stays in Codex's rules (`~/.codex/rules`) and allows every command that starts so, in every Codex session,
+/// Gasho's or not: its name says so, so that it is not taken for one that lasts the session.
 fn command_always(params: &Map<String, Value>) -> Option<(String, Value)> {
     let rule = |amendment: Option<&Value>| {
         amendment
             .and_then(Value::as_array)
             .filter(|a| !a.is_empty())
-            .map(|a| join(a, " "))
+            .map(|a| format!("ずっと・すべての Codex で、「{}」で始まるコマンド", join(a, " ")))
     };
     let Some(offered) = params.get("availableDecisions").and_then(Value::as_array) else {
         let amendment = params.get("proposedExecpolicyAmendment");
