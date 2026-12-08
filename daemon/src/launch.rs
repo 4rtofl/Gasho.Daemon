@@ -1640,6 +1640,8 @@ impl Daemon {
     ) -> Result<TypeResult, String> {
         let t = &self.l().terminals;
         let step = Duration::from_millis(150);
+        // A paste shows in the box, and an Enter lets go of it, some 10-20 ms after the key (Claude Code 2.1.328).
+        let key_step = Duration::from_millis(50);
         let in_time = || hold_until.is_none_or(|h| Instant::now() + TOOL_HOLD_MARGIN < h);
         let enter = || async {
             if let Err(e) = t.keys(terminal, &["Enter"]).await {
@@ -1653,7 +1655,7 @@ impl Daemon {
                 None => self.l().enter_wait,
             };
             match self
-                .wait_screen(terminal, |s: &Screen| !prompt_holds(s, text), ms, step)
+                .wait_screen(terminal, |s: &Screen| !prompt_holds(s, text), ms, key_step)
                 .await
             {
                 Some(_) => TypeResult::Sent,
@@ -1664,16 +1666,21 @@ impl Daemon {
             let lines = prompt_box_lines(&s.plain).map_or(1, |l| l.len());
             t.keys(terminal, &clear_prompt_keys(lines)).await
         };
-        // Right after a picker or a command, Claude Code is still redrawing; wait for the prompt box.
-        let Some(mut ready) = self
-            .wait_screen(
-                terminal,
-                |s: &Screen| typed_in_box(s).is_some(),
-                Duration::from_secs(3),
-                step,
-            )
-            .await
-        else {
+        // The prompt box is mostly there already. Right after a picker or a command, Claude Code is still redrawing;
+        // wait for the box then.
+        let ready = match t.screen(terminal).await {
+            Ok(s) if typed_in_box(&s).is_some() => Some(s),
+            _ => {
+                self.wait_screen(
+                    terminal,
+                    |s: &Screen| typed_in_box(s).is_some(),
+                    Duration::from_secs(3),
+                    step,
+                )
+                .await
+            }
+        };
+        let Some(mut ready) = ready else {
             return Ok(TypeResult::NotTyped);
         };
         if entered {
@@ -1734,7 +1741,7 @@ impl Daemon {
                 terminal,
                 |s: &Screen| prompt_holds(s, text),
                 Duration::from_secs(2),
-                step,
+                key_step,
             )
             .await
             .is_none()

@@ -1229,6 +1229,8 @@ struct ClaudeState {
     file: Option<PathBuf>,
     /// The keys pressed, in order.
     pressed: Vec<String>,
+    /// How many times the screen was read.
+    reads: usize,
 }
 
 /// What a command opens in the fake Claude Code.
@@ -1408,6 +1410,7 @@ impl SessionTerminal for FakeClaude {
 
     fn screen<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Result<Screen, String>> {
         let mut s = self.s();
+        s.reads += 1;
         let failed = match s.screen_fails_after.as_mut() {
             Some(0) => true,
             Some(n) => {
@@ -1489,6 +1492,24 @@ fn the_dim_suggestion_in_an_empty_box_is_not_typed_text_the_input_goes_in_once_a
             Ok(TypeResult::Sent)
         );
         assert_eq!(c.submitted(), ["テストを直して"]);
+    });
+}
+
+#[test]
+fn an_input_into_a_box_that_can_take_it_reads_the_screen_three_times_without_waiting_before_the_first() {
+    rt().block_on(async {
+        let f = fixture();
+        let c = FakeClaude::new();
+        let d = typing(&f, c.clone());
+        let start = Instant::now();
+        assert_eq!(
+            d.type_input("z", "すぐ送って", false, false, None).await,
+            Ok(TypeResult::Sent)
+        );
+        // At once, then 50 ms after the paste and after the Enter; waiting 150 ms before each read took 450 ms.
+        assert!(start.elapsed() < Duration::from_millis(300), "{:?}", start.elapsed());
+        assert_eq!(c.s().reads, 3);
+        assert_eq!(c.submitted(), ["すぐ送って"]);
     });
 }
 
@@ -2151,7 +2172,10 @@ fn a_plugin_is_told_a_session_gasho_started_is_managed_with_the_name_it_was_give
         let outside = d.plugin_session("outside").await.unwrap();
         assert!(!outside.managed);
         assert_eq!(outside.name.as_deref(), Some("outside-name"));
+        // Before the first refresh too: a plugin's call and the notification of a Stop hook do not wait for it.
+        let at = std::time::Instant::now();
         assert!(d.plugin_session("unknown").await.is_none());
+        assert!(at.elapsed() < crate::daemon::FIRST_REFRESH_WAIT);
     });
 }
 
