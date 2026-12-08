@@ -192,9 +192,10 @@ pub fn switch_question(screen: &str) -> Option<SwitchQuestion> {
 
 /// Claude Code's question when it resumes a session whose last message is old and whose conversation is long, in
 /// either of its two forms ("This session is 3h 5m old and 120k tokens." with "Resume full session as-is"; "This
-/// conversation has been inactive for 1h 37m and is 583.9k tokens long." with "Esc to resume"). The second form is
-/// matched only with "Esc to resume": Claude Code asks a running session the same, where Esc only dismisses it. With
-/// the prompt box at the bottom, the words are only quoted in the conversation.
+/// conversation has been inactive for 1h 37m and is 583.9k tokens long." with "Esc to resume"). Esc answers both so
+/// that the conversation goes on as it was. The second form is matched only with "Esc to resume": the same question
+/// asked of a running session says "Esc to dismiss" (see idle_resume_question). With the prompt box at the bottom, the
+/// words are only quoted in the conversation.
 pub fn resume_question_open(screen: &str) -> bool {
     if prompt_box_at_bottom(&screen_lines(screen)) {
         return false;
@@ -206,6 +207,53 @@ pub fn resume_question_open(screen: &str) -> bool {
         ),
         20,
     )
+}
+
+/// Claude Code's question "Resume this conversation?" as it asks a running session that has sat idle since its prompt
+/// cache expired ("This conversation has been inactive for 8h 32m and is 585.7k tokens long. …", "Resume" and "Start a
+/// new conversation", "Enter to confirm · Esc to dismiss"). Claude Code 2.1.337 opens it on its own while nothing is
+/// typed, and leaves the numbers off its choices then; keys typed meanwhile go into the prompt box behind it. None
+/// unless both choices are at the bottom of the screen. `on_resume`: the cursor is on "Resume", the upper choice; on
+/// "Start a new conversation", Enter would start a new conversation.
+#[derive(Debug, PartialEq)]
+pub struct IdleResumeQuestion {
+    pub on_resume: bool,
+}
+
+pub fn idle_resume_question(screen: &str) -> Option<IdleResumeQuestion> {
+    let lines = screen_lines(screen);
+    if prompt_box_at_bottom(&lines)
+        || !at_bottom(
+            screen,
+            regex!(r"This conversation has been inactive for .+? tokens long\..*Esc to dismiss"),
+            20,
+        )
+    {
+        return None;
+    }
+    let all: Vec<&str> = lines.into_iter().filter(|l| !l.is_empty()).collect();
+    let resume = all
+        .iter()
+        .rposition(|l| regex!(r"^\s*(?:❯\s*)?(?:\d+\.\s+)?Resume\s*$").is_match(l))?;
+    let new = all
+        .iter()
+        .rposition(|l| regex!(r"^\s*(?:❯\s*)?(?:\d+\.\s+)?Start a new conversation\b").is_match(l))?;
+    // The choices, then the description of the second, folded into a few lines in a narrow pane, and the key help.
+    if new != resume + 1 || all.len() - new > 8 {
+        return None;
+    }
+    Some(IdleResumeQuestion {
+        on_resume: regex!(r"^\s*❯").is_match(all[resume]),
+    })
+}
+
+/// Whether Claude Code's question about resuming an old, long conversation has the keys, in any form: also one that
+/// gasho-daemon cannot tell how to answer.
+pub fn resume_question_shown(screen: &str) -> bool {
+    resume_question_open(screen)
+        || idle_resume_question(screen).is_some()
+        || (!prompt_box_at_bottom(&screen_lines(screen))
+            && at_bottom(screen, regex!(r"Resume this conversation\?"), 20))
 }
 
 /// Claude Code's question whether to trust a folder it does not trust yet ("Quick safety check: …", then "No, exit"
@@ -499,7 +547,7 @@ pub fn model_picker_options(screen: &str) -> Vec<PickerOption> {
 
 /// Whether something at the bottom of the screen has the keys instead of the prompt box: the /model picker, the
 /// question before a switch, a permission dialog, the trust dialog, the question about a folder's MCP servers, the
-/// question when resuming an old session or the explanation of Claude in Chrome.
+/// question about resuming an old, long conversation or the explanation of Claude in Chrome.
 pub fn dialog_open(screen: &str) -> bool {
     if prompt_box_at_bottom(&screen_lines(screen)) {
         return false;
@@ -510,7 +558,7 @@ pub fn dialog_open(screen: &str) -> bool {
         || crate::dialogs::permission_dialog(screen).is_some()
         || at_bottom(screen, trust_prompt_re(), 15)
         || mcp_question_open(screen)
-        || resume_question_open(screen)
+        || resume_question_shown(screen)
         || chrome_onboarding_open(screen)
 }
 

@@ -95,17 +95,18 @@ impl ::std::convert::From<&AgentInfo> for AgentInfo {
         value.clone()
     }
 }
-///The coding agents Gasho knows.
+///The coding agents Gasho knows. antigravity: Antigravity CLI (`agy acp`, the Agent Client Protocol).
 ///
 /// <details><summary>JSON schema</summary>
 ///
 /// ```json
 ///{
-///  "description": "The coding agents Gasho knows.",
+///  "description": "The coding agents Gasho knows. antigravity: Antigravity CLI (`agy acp`, the Agent Client Protocol).",
 ///  "type": "string",
 ///  "enum": [
 ///    "claude",
-///    "codex"
+///    "codex",
+///    "antigravity"
 ///  ]
 ///}
 /// ```
@@ -116,6 +117,8 @@ pub enum AgentKind {
     Claude,
     #[serde(rename = "codex")]
     Codex,
+    #[serde(rename = "antigravity")]
+    Antigravity,
     /// A value this version does not know (sent by a newer peer): read, never written.
     #[serde(other, skip_serializing)]
     Unrecognized,
@@ -130,6 +133,7 @@ impl ::std::fmt::Display for AgentKind {
         match *self {
             Self::Claude => f.write_str("claude"),
             Self::Codex => f.write_str("codex"),
+            Self::Antigravity => f.write_str("antigravity"),
             Self::Unrecognized => "<unrecognized>".fmt(f),
         }
     }
@@ -140,6 +144,7 @@ impl ::std::str::FromStr for AgentKind {
         match value {
             "claude" => Ok(Self::Claude),
             "codex" => Ok(Self::Codex),
+            "antigravity" => Ok(Self::Antigravity),
             _ => Err("invalid value".into()),
         }
     }
@@ -5041,6 +5046,9 @@ impl ::std::convert::From<&LocalWire> for LocalWire {
 ///  "description": "The agents gasho-daemon looked for and found on its working server: one that is not installed is not listed.",
 ///  "type": "object",
 ///  "properties": {
+///    "antigravity": {
+///      "$ref": "#/definitions/AgentInfo"
+///    },
 ///    "claude": {
 ///      "$ref": "#/definitions/AgentInfo"
 ///    },
@@ -5056,6 +5064,8 @@ impl ::std::convert::From<&LocalWire> for LocalWire {
 #[serde(deny_unknown_fields)]
 pub struct MachineAgents {
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub antigravity: ::std::option::Option<AgentInfo>,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub claude: ::std::option::Option<AgentInfo>,
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub codex: ::std::option::Option<AgentInfo>,
@@ -5068,6 +5078,7 @@ impl ::std::convert::From<&MachineAgents> for MachineAgents {
 impl ::std::default::Default for MachineAgents {
     fn default() -> Self {
         Self {
+            antigravity: Default::default(),
             claude: Default::default(),
             codex: Default::default(),
         }
@@ -6450,7 +6461,7 @@ impl ::std::convert::From<&SentFiles> for SentFiles {
 ///      "type": "string"
 ///    },
 ///    "sessionId": {
-///      "description": "Local session id (UUID); for Codex, the id of its thread.",
+///      "description": "Local session id (UUID); for Codex, the id of its thread; for Antigravity, the sessionId agy gives its conversation.",
 ///      "type": "string"
 ///    },
 ///    "startedAt": {
@@ -6612,7 +6623,7 @@ pub struct SessionInfo {
         skip_serializing_if = "::std::option::Option::is_none"
     )]
     pub resume_error: ::std::option::Option<::std::string::String>,
-    ///Local session id (UUID); for Codex, the id of its thread.
+    ///Local session id (UUID); for Codex, the id of its thread; for Antigravity, the sessionId agy gives its conversation.
     #[serde(rename = "sessionId")]
     pub session_id: ::std::string::String,
     #[serde(
