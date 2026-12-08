@@ -95,9 +95,17 @@ pub(super) fn codex_parts(
             let hub = hub.clone();
             Arc::new(move |session_id, entries| hub.send(DaemonToHub::TranscriptAppend { session_id, entries }))
         },
-        models_changed: Arc::new(move || {
+        models_changed: {
+            let daemon = daemon.clone();
+            Arc::new(move || {
+                if let Some(d) = daemon() {
+                    d.emit_capabilities();
+                }
+            })
+        },
+        tokens: Arc::new(move |session_id, days| {
             if let Some(d) = daemon() {
-                d.emit_capabilities();
+                d.record_token_days(&session_id, &days);
             }
         }),
     })

@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use gasho_protocol::{DaemonToHub, EffortLevel, Int, SessionInfo, SessionStatus};
+use indexmap::IndexMap;
 
 use super::Daemon;
 use crate::claude_tmp::{session_of_tmp_file, uid};
@@ -396,6 +397,15 @@ impl Daemon {
     /// its own.
     pub(crate) fn remember_fork(&self, session_id: &str, at: i64) {
         self.reading.token_days.lock().unwrap().remember_fork(session_id, at);
+    }
+
+    /// What a session of Codex has used per day (codex_tokens.rs): kept and told as Claude Code's sessions' days are.
+    pub(crate) fn record_token_days(&self, session_id: &str, days: &IndexMap<String, i64>) {
+        self.reading
+            .token_days
+            .lock()
+            .unwrap()
+            .record(session_id, days, now_ms());
     }
 
     /// What the screen of a session started from Gasho shows (readManagedScreens): the effort level and ultracode on the

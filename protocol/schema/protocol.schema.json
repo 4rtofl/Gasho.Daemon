@@ -269,11 +269,11 @@
     },
     "ContextWindow": {
       "additionalProperties": false,
-      "description": "A session's context window, from Claude Code's status line (its `context_window`).",
+      "description": "A session's context window, from Claude Code's status line (its `context_window`) or Codex's thread/tokenUsage/updated (its `last` and `modelContextWindow`).",
       "properties": {
         "at": {
           "$ref": "#/definitions/Int",
-          "description": "When Claude Code reported it (ms since the epoch, the working server's clock)."
+          "description": "When the agent reported it (ms since the epoch, the working server's clock)."
         },
         "percent": {
           "description": "The share of the window used: `used` over `size`, times 100, rounded to a whole number and kept to 0-100. Not Claude Code's `used_percentage`, which is of the auto-compact window when there is one.",
@@ -285,7 +285,7 @@
         },
         "used": {
           "$ref": "#/definitions/Int",
-          "description": "Input tokens in the context now: the latest reply's input, cache writes and cache reads."
+          "description": "Tokens in the context now. Claude Code: the latest reply's input, cache writes and cache reads. Codex: the latest reply's tokens (`last.totalTokens`), an estimate after a compaction."
         }
       },
       "required": [
@@ -3194,7 +3194,7 @@
         },
         "context": {
           "$ref": "#/definitions/ContextWindow",
-          "description": "Sessions started from Gasho by a gasho-daemon of plugin API 1.4 or later: the context window, as Claude Code's status line last reported it. Absent until the session's first reply."
+          "description": "Sessions started from Gasho by a gasho-daemon of plugin API 1.4 or later: the context window, as the session's agent last reported it (Claude Code's status line, Codex's thread/tokenUsage/updated). Absent until it does, and for Codex when it does not tell the size of the model's window."
         },
         "costUSD": {
           "type": "number"
@@ -3319,7 +3319,7 @@
         },
         "tokens": {
           "$ref": "#/definitions/TokenUsage",
-          "description": "Sessions started from Gasho: the tokens used so far, by the session's replies and its subagents'."
+          "description": "Sessions started from Gasho: the tokens used so far. Claude Code: by the session's replies and its subagents'. Codex: what the thread's total gained at each thread/tokenUsage/updated of its app-server (the total starts again when a context overflows), without its subagents; absent until Codex reports it."
         },
         "ultracode": {
           "type": "boolean"
@@ -3743,7 +3743,7 @@
     },
     "TokenUsage": {
       "additionalProperties": false,
-      "description": "Tokens as Claude Code records them for each reply.",
+      "description": "Tokens of the kinds Claude Code records for each reply, which do not overlap. Codex's input tokens hold its cached ones and those written to the cache: they are taken out of `input`.",
       "properties": {
         "cacheRead": {
           "$ref": "#/definitions/Int",

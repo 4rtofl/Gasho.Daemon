@@ -775,13 +775,13 @@ impl ::std::convert::From<&CommandResult> for CommandResult {
         value.clone()
     }
 }
-///A session's context window, from Claude Code's status line (its `context_window`).
+///A session's context window, from Claude Code's status line (its `context_window`) or Codex's thread/tokenUsage/updated (its `last` and `modelContextWindow`).
 ///
 /// <details><summary>JSON schema</summary>
 ///
 /// ```json
 ///{
-///  "description": "A session's context window, from Claude Code's status line (its `context_window`).",
+///  "description": "A session's context window, from Claude Code's status line (its `context_window`) or Codex's thread/tokenUsage/updated (its `last` and `modelContextWindow`).",
 ///  "type": "object",
 ///  "required": [
 ///    "at",
@@ -791,7 +791,7 @@ impl ::std::convert::From<&CommandResult> for CommandResult {
 ///  ],
 ///  "properties": {
 ///    "at": {
-///      "description": "When Claude Code reported it (ms since the epoch, the working server's clock).",
+///      "description": "When the agent reported it (ms since the epoch, the working server's clock).",
 ///      "$ref": "#/definitions/Int"
 ///    },
 ///    "percent": {
@@ -803,7 +803,7 @@ impl ::std::convert::From<&CommandResult> for CommandResult {
 ///      "$ref": "#/definitions/Int"
 ///    },
 ///    "used": {
-///      "description": "Input tokens in the context now: the latest reply's input, cache writes and cache reads.",
+///      "description": "Tokens in the context now. Claude Code: the latest reply's input, cache writes and cache reads. Codex: the latest reply's tokens (`last.totalTokens`), an estimate after a compaction.",
 ///      "$ref": "#/definitions/Int"
 ///    }
 ///  },
@@ -814,12 +814,12 @@ impl ::std::convert::From<&CommandResult> for CommandResult {
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct ContextWindow {
-    ///When Claude Code reported it (ms since the epoch, the working server's clock).
+    ///When the agent reported it (ms since the epoch, the working server's clock).
     pub at: crate::int::Int,
     pub percent: f64,
     ///The size of the model's context window (200000, 1000000).
     pub size: crate::int::Int,
-    ///Input tokens in the context now: the latest reply's input, cache writes and cache reads.
+    ///Tokens in the context now. Claude Code: the latest reply's input, cache writes and cache reads. Codex: the latest reply's tokens (`last.totalTokens`), an estimate after a compaction.
     pub used: crate::int::Int,
 }
 impl ::std::convert::From<&ContextWindow> for ContextWindow {
@@ -6247,7 +6247,7 @@ impl ::std::convert::From<&SentFiles> for SentFiles {
 ///      "type": "string"
 ///    },
 ///    "context": {
-///      "description": "Sessions started from Gasho by a gasho-daemon of plugin API 1.4 or later: the context window, as Claude Code's status line last reported it. Absent until the session's first reply.",
+///      "description": "Sessions started from Gasho by a gasho-daemon of plugin API 1.4 or later: the context window, as the session's agent last reported it (Claude Code's status line, Codex's thread/tokenUsage/updated). Absent until it does, and for Codex when it does not tell the size of the model's window.",
 ///      "$ref": "#/definitions/ContextWindow"
 ///    },
 ///    "costUSD": {
@@ -6372,7 +6372,7 @@ impl ::std::convert::From<&SentFiles> for SentFiles {
 ///      }
 ///    },
 ///    "tokens": {
-///      "description": "Sessions started from Gasho: the tokens used so far, by the session's replies and its subagents'.",
+///      "description": "Sessions started from Gasho: the tokens used so far. Claude Code: by the session's replies and its subagents'. Codex: what the thread's total gained at each thread/tokenUsage/updated of its app-server (the total starts again when a context overflows), without its subagents; absent until Codex reports it.",
 ///      "$ref": "#/definitions/TokenUsage"
 ///    },
 ///    "ultracode": {
@@ -6413,7 +6413,7 @@ pub struct SessionInfo {
         skip_serializing_if = "::std::option::Option::is_none"
     )]
     pub bridge_session_id: ::std::option::Option<::std::string::String>,
-    ///Sessions started from Gasho by a gasho-daemon of plugin API 1.4 or later: the context window, as Claude Code's status line last reported it. Absent until the session's first reply.
+    ///Sessions started from Gasho by a gasho-daemon of plugin API 1.4 or later: the context window, as the session's agent last reported it (Claude Code's status line, Codex's thread/tokenUsage/updated). Absent until it does, and for Codex when it does not tell the size of the model's window.
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub context: ::std::option::Option<ContextWindow>,
     #[serde(rename = "costUSD", default, skip_serializing_if = "::std::option::Option::is_none")]
@@ -6516,7 +6516,7 @@ pub struct SessionInfo {
         skip_serializing_if = "::std::option::Option::is_none"
     )]
     pub token_hours: ::std::option::Option<::std::vec::Vec<(crate::int::Int, TokenUsage)>>,
-    ///Sessions started from Gasho: the tokens used so far, by the session's replies and its subagents'.
+    ///Sessions started from Gasho: the tokens used so far. Claude Code: by the session's replies and its subagents'. Codex: what the thread's total gained at each thread/tokenUsage/updated of its app-server (the total starts again when a context overflows), without its subagents; absent until Codex reports it.
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub tokens: ::std::option::Option<TokenUsage>,
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
@@ -7460,13 +7460,13 @@ impl ::std::convert::From<(::std::string::String, crate::int::Int)> for TokenDay
         Self(value)
     }
 }
-///Tokens as Claude Code records them for each reply.
+///Tokens of the kinds Claude Code records for each reply, which do not overlap. Codex's input tokens hold its cached ones and those written to the cache: they are taken out of `input`.
 ///
 /// <details><summary>JSON schema</summary>
 ///
 /// ```json
 ///{
-///  "description": "Tokens as Claude Code records them for each reply.",
+///  "description": "Tokens of the kinds Claude Code records for each reply, which do not overlap. Codex's input tokens hold its cached ones and those written to the cache: they are taken out of `input`.",
 ///  "type": "object",
 ///  "required": [
 ///    "cacheRead",
