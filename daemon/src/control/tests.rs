@@ -220,6 +220,24 @@ fn parse_request_keeps_only_the_fields_of_each_op() {
         parse_request(&json!({ "op": "session.launch", "cwd": "/a", "chrome": "yes" })),
         Ok(json!({ "op": "session.launch", "cwd": "/a" }))
     );
+    // Claude Code's effort levels are known here; Codex's depend on its model, which the daemon checks against.
+    assert_eq!(
+        parse_request(&json!({ "op": "session.launch", "cwd": "/a", "effort": "xhigh" })),
+        Ok(json!({ "op": "session.launch", "cwd": "/a", "effort": "xhigh" }))
+    );
+    assert_eq!(
+        parse_request(&json!({ "op": "session.launch", "cwd": "/a", "agent": "codex", "effort": "ultra" })),
+        Ok(json!({ "op": "session.launch", "cwd": "/a", "agent": "codex", "effort": "ultra" }))
+    );
+    for (agent, effort, error) in [
+        ("claude", json!("ultra"), "unknown effort level for Claude Code: ultra"),
+        ("claude", json!("High"), "unknown effort level for Claude Code: High"),
+        ("codex", json!(""), "effort must not be empty"),
+        ("codex", json!(3), "effort must be a string"),
+    ] {
+        let req = json!({ "op": "session.launch", "cwd": "/a", "agent": agent, "effort": effort });
+        assert!(parse_request(&req).unwrap_err().contains(error), "{req}");
+    }
     assert_eq!(
         parse_request(&json!({ "op": "session.fork", "sessionId": "s", "chrome": true, "name": "n" })),
         Ok(json!({ "op": "session.fork", "sessionId": "s", "name": "n", "chrome": true }))
@@ -281,6 +299,7 @@ impl FakeDaemon {
             "session.list" => {
                 json!({ "ok": true, "sessions": self.session.borrow().iter().cloned().collect::<Vec<_>>() })
             }
+            "daemon.status" => json!({ "ok": true, "version": "1.12.0", "launchOptions": ["effort"] }),
             op => json!({ "ok": false, "error": format!("unexpected {op}") }),
         }
     }
@@ -397,6 +416,66 @@ fn launch_from_a_sessions_claude_code_passes_that_session_on_as_the_parent() {
             json!({ "op": "session.launch", "cwd": "/repo/wt", "chrome": true, "launchedBy": "parent-id" })
         );
         assert_eq!(out_json(p, 0)["launchedBy"], json!("parent-id"));
+    });
+}
+
+#[test]
+fn launch_with_an_effort_level_asks_first_whether_the_daemon_knows_it_and_passes_it_on() {
+    rt().block_on(async {
+        let f = FakeDaemon::new("wt-9f", true);
+        let p = printed();
+        let mut io = against(f, p);
+        io.caller_session_id = None;
+        session_command(
+            &args(&["launch", "--cwd", "/repo/wt", "--agent", "codex", "--effort", "high"]),
+            &io,
+        )
+        .await
+        .unwrap();
+        assert_eq!(f.ops(), ["daemon.status", "session.launch", "session.list"]);
+        assert_eq!(
+            f.calls.borrow()[1],
+            json!({ "op": "session.launch", "cwd": "/repo/wt", "agent": "codex", "effort": "high" })
+        );
+        assert!(
+            session_command(&args(&["launch", "--cwd", "/repo/wt", "--effort"]), &io)
+                .await
+                .unwrap_err()
+                .contains("--effort needs a value")
+        );
+    });
+}
+
+#[test]
+fn a_daemon_that_does_not_say_it_knows_effort_is_not_asked_to_launch() {
+    rt().block_on(async {
+        // As gasho-daemon 1.11.0 answers daemon.status, and as one without daemon.status answers.
+        for (status, said) in [
+            (
+                json!({ "ok": true, "version": "1.11.0", "home": "/h", "update": { "canUpdate": true } }),
+                "gasho-daemon 1.11.0 does not know --effort and would start the session without it, so nothing was started",
+            ),
+            (
+                json!({ "ok": false, "error": "unknown op: daemon.status" }),
+                "cannot tell whether gasho-daemon knows --effort, so nothing was started: unknown op: daemon.status",
+            ),
+        ] {
+            let calls: &'static RefCell<Vec<String>> = Box::leak(Box::new(RefCell::new(Vec::new())));
+            let status: &'static Value = Box::leak(Box::new(status));
+            let p = printed();
+            let io = cli(
+                move |req| {
+                    calls.borrow_mut().push(req["op"].as_str().unwrap().to_string());
+                    boxed(std::future::ready(Ok(status.clone())))
+                },
+                p,
+            );
+            let e = session_command(&args(&["launch", "--cwd", "/x", "--effort", "low", "--prompt", "hi"]), &io)
+                .await
+                .unwrap_err();
+            assert!(e.contains(said), "{e}");
+            assert_eq!(*calls.borrow(), ["daemon.status"]);
+        }
     });
 }
 

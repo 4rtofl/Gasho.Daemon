@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use gasho_protocol::{AgentKind, HubToDaemon, Int, PermissionDecision, SessionModel};
+use gasho_protocol::{AgentKind, EffortLevel, HubToDaemon, Int, PermissionDecision, SessionModel};
 use indexmap::IndexMap;
 use serde_json::{Value, json};
 use tokio::sync::mpsc::UnboundedReceiver;
@@ -310,6 +310,69 @@ async fn a_session_of_codex_is_started_listed_read_typed_into_and_removed_as_fro
     assert_eq!(r, json!({ "ok": true }));
     assert_eq!(f.server.called("thread/unsubscribe").len(), 1);
     assert!(!d.codex.has(THREAD));
+}
+
+#[tokio::test]
+async fn codex_starts_at_the_effort_level_session_launch_names_and_otherwise_at_its_own_default() {
+    let f = Fixture::new();
+    let (d, mut sent) = f.daemon();
+    let mut seen = Vec::new();
+    let folder = f.folder.to_string_lossy().into_owned();
+    f.server
+        .handle("config/read", |_, _| Ok(json!({ "config": { "model": "gpt-test" } })));
+    f.server.handle("model/list", |_, _| {
+        Ok(
+            json!({ "data": [{ "id": "gpt-test", "model": "gpt-test", "isDefault": true, "supportedReasoningEfforts": [
+            { "reasoningEffort": "low", "description": "" }, { "reasoningEffort": "high", "description": "" },
+        ] }] }),
+        )
+    });
+    // The Gasho server's default is Claude Code's, and Codex does not get it.
+    d.on_hub_message(HubToDaemon::LaunchDefaults {
+        effort: Some(EffortLevel::Low),
+        model: None,
+    });
+    let launch = |effort: Option<&str>| {
+        let mut req = json!({ "op": "session.launch", "cwd": folder, "agent": "codex" });
+        if let Some(e) = effort {
+            req["effort"] = json!(e);
+        }
+        d.on_control(req)
+    };
+    assert_eq!(launch(None).await, json!({ "ok": true, "sessionId": THREAD }));
+    assert_eq!(launch(Some("high")).await, json!({ "ok": true, "sessionId": THREAD }));
+    let r = launch(Some("xhigh")).await;
+    assert_eq!(r["ok"], false);
+    assert_eq!(
+        r["error"],
+        "Codex のセッションを起動できませんでした：Codex（gpt-test）は Effort「xhigh」を受け付けません。受け付けるのは low・high です。"
+    );
+    // From Gasho's screen, as before: its effort level is not given to Codex.
+    let r = ask(
+        &d,
+        &mut sent,
+        &mut seen,
+        HubToDaemon::SessionLaunch {
+            request_id: "launch".into(),
+            cwd: folder.clone(),
+            name: None,
+            trust: Some(true),
+            agent: Some(AgentKind::Codex),
+            effort: Some(EffortLevel::High),
+            model: None,
+        },
+    )
+    .await;
+    assert_eq!(r, json!({ "ok": true, "sessionId": THREAD }));
+    assert_eq!(
+        f.server.called("thread/start"),
+        [
+            json!({ "cwd": folder }),
+            json!({ "cwd": folder, "config": { "model_reasoning_effort": "high" } }),
+            json!({ "cwd": folder }),
+        ]
+    );
+    assert_eq!(f.server.called("config/read").len(), 2);
 }
 
 #[tokio::test]

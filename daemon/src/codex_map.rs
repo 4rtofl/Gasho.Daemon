@@ -42,6 +42,52 @@ pub fn text_input(text: &str) -> Value {
     json!([{ "type": "text", "text": text, "text_elements": [] }])
 }
 
+/// One of the models Codex offers (model/list).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CodexModel {
+    /// What turn/start and config's `model` take for it.
+    pub id: String,
+    pub name: String,
+    pub efforts: Vec<String>,
+    pub default_effort: Option<String>,
+    /// The one Codex uses when the person's config names none.
+    pub is_default: bool,
+}
+
+/// The models of a page of model/list: each with what turn/start takes for it, its name, and its effort levels. One
+/// that is hidden is left out, as Codex's own picker leaves it out. What Gasho lists and what it takes come both from
+/// here, so that they agree.
+pub fn models_of(page: &Value) -> Vec<CodexModel> {
+    let text = |v: &Value, key: &str| {
+        v.get(key)
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(String::from)
+    };
+    page.get("data")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|m| m.get("hidden").and_then(Value::as_bool) != Some(true))
+        .filter_map(|m| {
+            let id = text(m, "model").or_else(|| text(m, "id"))?;
+            Some(CodexModel {
+                name: text(m, "displayName").unwrap_or_else(|| id.clone()),
+                efforts: m
+                    .get("supportedReasoningEfforts")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|e| text(e, "reasoningEffort"))
+                    .collect(),
+                default_effort: text(m, "defaultReasoningEffort"),
+                is_default: m.get("isDefault").and_then(Value::as_bool) == Some(true),
+                id,
+            })
+        })
+        .collect()
+}
+
 /// `new Date(ms).toISOString()` of a number; none for anything else (and for a time Date cannot hold).
 fn ts_of(ms: Option<&Value>) -> Option<String> {
     let ms = ms?.as_f64()?;

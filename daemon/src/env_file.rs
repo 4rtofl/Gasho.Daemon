@@ -72,6 +72,12 @@ pub fn load(file: &std::path::Path) -> std::io::Result<()> {
     Ok(())
 }
 
+/// The value the env file gives `name`, if it is there and gives one.
+pub fn value_in(file: &std::path::Path, name: &str) -> Option<String> {
+    let text = std::fs::read_to_string(file).ok()?;
+    parse(&text).into_iter().find(|(k, _)| k == name).map(|(_, v)| v)
+}
+
 #[cfg(test)]
 mod tests {
     use super::parse;
