@@ -1,6 +1,6 @@
 # protocol の整数の印（`Int`）を付けた 84 か所の確かめ
 
-Gasho の main（91a86d8、2026-11-30）の `packages/protocol/src/index.ts` で、`number` のフィールドのうち、小数になりうるもの（`percent`・`costUSD`・設定の `min`/`max`/`step`/`default`）を除いた 84 か所（#2 で 83 か所、#3 で `SessionInfo.tokenHours` の時刻を足した）。それぞれ、値を作っている TS のコードを追って確かめた。行番号は protocol のもの。パスは `apps/` か `packages/` から。
+Gasho の main（91a86d8、2026-11-30）の `packages/protocol/src/index.ts` で、`number` のフィールドのうち、小数になりうるもの（`percent`・`costUSD`・設定の `min`/`max`/`step`/`default`）を除いた 84 か所（#2 で 83 か所、#3 で `SessionInfo.tokenHours` の時刻を足した）。#149 で、gasho-hub が付ける `SessionWork` の 2 か所を足した（末尾の節）。それぞれ、値を作っている TS のコードを追って確かめた。行番号は protocol のもの。パスは `apps/` か `packages/` から。
 
 判定:
 - **整数**: Gasho のコードが整数を作る（`Date.now()`、`Math.round`、`length`、`fs.Stats.size`、数え上げ、`Number.isInteger` で確かめた値など）
@@ -111,7 +111,16 @@ Gasho の main（91a86d8、2026-11-30）の `packages/protocol/src/index.ts` で
 
 | 行 | 型.フィールド | 根拠 | 箇所 |
 |---|---|---|---|
-| 1636 | ClientToHub heading.move.delta | `-1` か `1`。gasho-hub がそれ以外を断る（4rtofl/Gasho.Hub#99） | Gasho.Hub go/internal/relay/headings.go |
+| 1652 | ClientToHub heading.move.delta | `-1` か `1`。gasho-hub がそれ以外を断る（4rtofl/Gasho.Hub#99） | Gasho.Hub go/internal/relay/headings.go |
+
+## gasho-hub が付ける（2 か所、#149）
+
+gasho-daemon は送らない。gasho-hub（Go、4rtofl/Gasho.Hub#103）が作る値。行番号は Gasho.Daemon の `protocol/schema/protocol.ts` のもの。
+
+| 行 | 型.フィールド | 根拠 | 箇所 |
+|---|---|---|---|
+| 212 | SessionWork.startedAt | `now()`（int64 の ms） | Gasho.Hub go/internal/relay/sessions.go の withWork |
+| 217 | SessionWork.outputTokens | そのときの `tokens.output` を `safeInteger` で確かめた値。Codex で tokens が無ければ 0 | 同上 |
 
 ## 印を付けなかった `percent` について
 

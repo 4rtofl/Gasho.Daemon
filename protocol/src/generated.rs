@@ -7031,6 +7031,10 @@ impl ::std::convert::From<&SentFiles> for SentFiles {
 ///    "waitingFor": {
 ///      "type": "string"
 ///    },
+///    "work": {
+///      "description": "While the session is at work (busy, or waiting for an answer: the same work goes on), when that work started and the tokens the session had written then; absent out of work. Added by gasho-hub (1.28 and later), not sent by gasho-daemon. Gasho.Hub docs/sessions.md.",
+///      "$ref": "#/definitions/SessionWork"
+///    },
 ///    "worktree": {
 ///      "description": "Absent when the folder is not in a repository.",
 ///      "$ref": "#/definitions/SessionWorktree"
@@ -7187,6 +7191,9 @@ pub struct SessionInfo {
         skip_serializing_if = "::std::option::Option::is_none"
     )]
     pub waiting_for: ::std::option::Option<::std::string::String>,
+    ///While the session is at work (busy, or waiting for an answer: the same work goes on), when that work started and the tokens the session had written then; absent out of work. Added by gasho-hub (1.28 and later), not sent by gasho-daemon. Gasho.Hub docs/sessions.md.
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub work: ::std::option::Option<SessionWork>,
     ///Absent when the folder is not in a repository.
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub worktree: ::std::option::Option<SessionWorktree>,
@@ -7692,6 +7699,49 @@ pub struct SessionWireReposItem {
 }
 impl ::std::convert::From<&SessionWireReposItem> for SessionWireReposItem {
     fn from(value: &SessionWireReposItem) -> Self {
+        value.clone()
+    }
+}
+///`SessionWork`
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "type": "object",
+///  "required": [
+///    "startedAt"
+///  ],
+///  "properties": {
+///    "outputTokens": {
+///      "description": "The session's tokens.output then. Absent when the session had no tokens then (Claude Code's not counted yet, an agent without them); for Codex, which has none until it reports some, 0.",
+///      "$ref": "#/definitions/Int"
+///    },
+///    "startedAt": {
+///      "description": "When the work started (ms, gasho-hub's clock): when gasho-hub first saw the session at work.",
+///      "$ref": "#/definitions/Int"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct SessionWork {
+    ///The session's tokens.output then. Absent when the session had no tokens then (Claude Code's not counted yet, an agent without them); for Codex, which has none until it reports some, 0.
+    #[serde(
+        rename = "outputTokens",
+        default,
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub output_tokens: ::std::option::Option<crate::int::Int>,
+    ///When the work started (ms, gasho-hub's clock): when gasho-hub first saw the session at work.
+    #[serde(rename = "startedAt")]
+    pub started_at: crate::int::Int,
+}
+impl ::std::convert::From<&SessionWork> for SessionWork {
+    fn from(value: &SessionWork) -> Self {
         value.clone()
     }
 }

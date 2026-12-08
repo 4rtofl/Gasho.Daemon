@@ -3683,6 +3683,10 @@
         "waitingFor": {
           "type": "string"
         },
+        "work": {
+          "$ref": "#/definitions/SessionWork",
+          "description": "While the session is at work (busy, or waiting for an answer: the same work goes on), when that work started and the tokens the session had written then; absent out of work. Added by gasho-hub (1.28 and later), not sent by gasho-daemon. Gasho.Hub docs/sessions.md."
+        },
         "worktree": {
           "$ref": "#/definitions/SessionWorktree",
           "description": "Absent when the folder is not in a repository."
@@ -3815,6 +3819,23 @@
         "cwd",
         "managed",
         "repos"
+      ],
+      "type": "object"
+    },
+    "SessionWork": {
+      "additionalProperties": false,
+      "properties": {
+        "outputTokens": {
+          "$ref": "#/definitions/Int",
+          "description": "The session's tokens.output then. Absent when the session had no tokens then (Claude Code's not counted yet, an agent without them); for Codex, which has none until it reports some, 0."
+        },
+        "startedAt": {
+          "$ref": "#/definitions/Int",
+          "description": "When the work started (ms, gasho-hub's clock): when gasho-hub first saw the session at work."
+        }
+      },
+      "required": [
+        "startedAt"
       ],
       "type": "object"
     },
