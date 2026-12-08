@@ -557,6 +557,102 @@ impl ::std::convert::TryFrom<::std::string::String> for BackgroundTaskKind {
         value.parse()
     }
 }
+///A usage limit of the plan Codex uses: the share of it used, how long its window is, and when it starts again.
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "A usage limit of the plan Codex uses: the share of it used, how long its window is, and when it starts again.",
+///  "type": "object",
+///  "required": [
+///    "percent"
+///  ],
+///  "properties": {
+///    "minutes": {
+///      "description": "The window's length in minutes (300: 5 hours, 10080: a week), when Codex tells it.",
+///      "$ref": "#/definitions/Int"
+///    },
+///    "percent": {
+///      "description": "0-100",
+///      "type": "number"
+///    },
+///    "resetsAt": {
+///      "description": "When it starts again (ms since the epoch), when Codex tells it.",
+///      "$ref": "#/definitions/Int"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct CodexLimitWindow {
+    ///The window's length in minutes (300: 5 hours, 10080: a week), when Codex tells it.
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub minutes: ::std::option::Option<crate::int::Int>,
+    pub percent: f64,
+    ///When it starts again (ms since the epoch), when Codex tells it.
+    #[serde(rename = "resetsAt", default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub resets_at: ::std::option::Option<crate::int::Int>,
+}
+impl ::std::convert::From<&CodexLimitWindow> for CodexLimitWindow {
+    fn from(value: &CodexLimitWindow) -> Self {
+        value.clone()
+    }
+}
+///The usage limits of the ChatGPT plan Codex uses, as its app-server tells them (the `rateLimits` of its limit `codex`). The windows depend on the plan: the free plan has a single one of 30 days.
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "The usage limits of the ChatGPT plan Codex uses, as its app-server tells them (the `rateLimits` of its limit `codex`). The windows depend on the plan: the free plan has a single one of 30 days.",
+///  "type": "object",
+///  "required": [
+///    "at"
+///  ],
+///  "properties": {
+///    "at": {
+///      "description": "When gasho-daemon was told them (ms since the epoch, the working server's clock).",
+///      "$ref": "#/definitions/Int"
+///    },
+///    "plan": {
+///      "description": "The plan as Codex names it (\"free\", \"plus\", \"pro\", …).",
+///      "type": "string"
+///    },
+///    "primary": {
+///      "description": "Codex's primary limit, and its secondary one; Codex tells either or both.",
+///      "$ref": "#/definitions/CodexLimitWindow"
+///    },
+///    "secondary": {
+///      "$ref": "#/definitions/CodexLimitWindow"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct CodexLimits {
+    ///When gasho-daemon was told them (ms since the epoch, the working server's clock).
+    pub at: crate::int::Int,
+    ///The plan as Codex names it ("free", "plus", "pro", …).
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub plan: ::std::option::Option<::std::string::String>,
+    ///Codex's primary limit, and its secondary one; Codex tells either or both.
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub primary: ::std::option::Option<CodexLimitWindow>,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub secondary: ::std::option::Option<CodexLimitWindow>,
+}
+impl ::std::convert::From<&CodexLimits> for CodexLimits {
+    fn from(value: &CodexLimits) -> Self {
+        value.clone()
+    }
+}
 ///`CommandResult`
 ///
 /// <details><summary>JSON schema</summary>
@@ -6163,6 +6259,10 @@ impl ::std::convert::From<&SentFiles> for SentFiles {
 ///      "description": "`session_…` id used in https://claude.ai/code/<id>.",
 ///      "type": "string"
 ///    },
+///    "codexLimits": {
+///      "description": "Sessions of Codex: the usage limits of the ChatGPT plan Codex uses, as its app-server last told them (account/rateLimits/read each time gasho-daemon connects to it, then account/rateLimits/updated). They are the account's, the same for every session of Codex on the working server. Absent until Codex tells them, and when it tells none (an API key and the like).",
+///      "$ref": "#/definitions/CodexLimits"
+///    },
 ///    "context": {
 ///      "description": "Sessions started from Gasho by a gasho-daemon of plugin API 1.4 or later: the context window, as the session's agent last reported it (Claude Code's status line, Codex's thread/tokenUsage/updated). Absent until it does, and for Codex when it does not tell the size of the model's window.",
 ///      "$ref": "#/definitions/ContextWindow"
@@ -6323,6 +6423,13 @@ pub struct SessionInfo {
         skip_serializing_if = "::std::option::Option::is_none"
     )]
     pub bridge_session_id: ::std::option::Option<::std::string::String>,
+    ///Sessions of Codex: the usage limits of the ChatGPT plan Codex uses, as its app-server last told them (account/rateLimits/read each time gasho-daemon connects to it, then account/rateLimits/updated). They are the account's, the same for every session of Codex on the working server. Absent until Codex tells them, and when it tells none (an API key and the like).
+    #[serde(
+        rename = "codexLimits",
+        default,
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub codex_limits: ::std::option::Option<CodexLimits>,
     ///Sessions started from Gasho by a gasho-daemon of plugin API 1.4 or later: the context window, as the session's agent last reported it (Claude Code's status line, Codex's thread/tokenUsage/updated). Absent until it does, and for Codex when it does not tell the size of the model's window.
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub context: ::std::option::Option<ContextWindow>,

@@ -1479,3 +1479,143 @@ async fn with_a_session_of_codex_connected_the_history_waits_a_little_for_its_th
     assert_eq!(stopped.load(Ordering::SeqCst), 0);
     assert_eq!(t.server.clients(), 1);
 }
+
+/// The share of each window of the plan's limits a session shows, and its plan.
+type Seen = Option<(Option<f64>, Option<f64>, Option<String>)>;
+
+fn limits_seen(s: &SessionInfo) -> Seen {
+    s.codex_limits.as_ref().map(|l| {
+        (
+            l.primary.as_ref().map(|w| w.percent),
+            l.secondary.as_ref().map(|w| w.percent),
+            l.plan.clone(),
+        )
+    })
+}
+
+#[tokio::test]
+async fn the_limits_of_the_plan_codex_tells_are_in_every_session_and_follow_its_updates() {
+    let t = Setup::new();
+    t.server.handle("account/rateLimits/read", |_, _| {
+        let window = |percent, mins, at| json!({ "usedPercent": percent, "windowDurationMins": mins, "resetsAt": at });
+        Ok(json!({
+            "rateLimits": {
+                "limitId": "codex",
+                "primary": window(12, 300, 1_800_000_000),
+                "secondary": window(40, 10080, 1_800_400_000),
+                "planType": "plus",
+            },
+        }))
+    });
+    std::fs::write(
+        &t.file,
+        format!(
+            "[{{ \"threadId\": \"{THREAD}\", \"cwd\": \"/work\" }}, {{ \"threadId\": \"thread-2\", \"cwd\": \"/x\" }}]"
+        ),
+    )
+    .unwrap();
+    let sessions = t.make();
+    sessions.load().await;
+    let seen = || sessions.sessions().iter().map(limits_seen).collect::<Vec<_>>();
+    let told = Some((Some(12.0), Some(40.0), Some("plus".to_string())));
+    until("read", 5000, || seen() == [told.clone(), told.clone()]).await;
+    let first = sessions.sessions()[0].codex_limits.clone().unwrap();
+    let primary = first.primary.unwrap();
+    assert_eq!(primary.minutes.map(|m| m.0), Some(300));
+    assert_eq!(primary.resets_at.map(|r| r.0), Some(1_800_000_000_000));
+
+    t.server.notify_account(
+        "account/rateLimits/updated",
+        json!({ "rateLimits": { "limitId": "codex", "primary": { "usedPercent": 15 }, "secondary": { "usedPercent": 41 } } }),
+    );
+    let updated = Some((Some(15.0), Some(41.0), Some("plus".to_string())));
+    until("updated", 5000, || seen() == [updated.clone(), updated.clone()]).await;
+}
+
+#[tokio::test]
+async fn when_codex_tells_no_limits_a_session_goes_on_without_them() {
+    for answer in [Ok(json!({})), Err("chatgpt authentication required".to_string())] {
+        let t = Setup::new();
+        t.server.handle("account/rateLimits/read", move |_, _| answer.clone());
+        t.launch().await;
+        until("asked", 5000, || t.server.called("account/rateLimits/read").len() == 1).await;
+        let r = t.sessions.input(THREAD, "続けて").await;
+        assert_eq!((r.ok, r.queued), (true, Some(false)));
+        assert_eq!(t.server.called("turn/start").len(), 1);
+        pause(50).await;
+        assert_eq!(t.info().codex_limits, None);
+    }
+}
+
+/// What account/rateLimits/read answers with the plan's limits: `percent` used of the five hours, on the plan `plan`.
+fn read_answer(percent: i64, plan: &str) -> Value {
+    json!({ "rateLimits": { "limitId": "codex", "primary": { "usedPercent": percent }, "planType": plan } })
+}
+
+#[tokio::test]
+async fn a_new_connection_reads_the_limits_again_and_shows_none_when_it_tells_none() {
+    let t = Setup::new();
+    t.server
+        .handle("account/rateLimits/read", |_, _| Ok(read_answer(12, "plus")));
+    t.launch().await;
+    let plus = Some((Some(12.0), None, Some("plus".to_string())));
+    until("read", 5000, || limits_seen(&t.info()) == plus).await;
+
+    // The app-server started again with another login: the limits are read again, and what the first told goes.
+    let next: [(Result<Value, String>, Seen); 3] = [
+        (
+            Ok(read_answer(30, "pro")),
+            Some((Some(30.0), None, Some("pro".to_string()))),
+        ),
+        (
+            Ok(json!({ "rateLimits": { "primary": null, "secondary": null } })),
+            None,
+        ),
+        (Err("chatgpt authentication required".to_string()), None),
+    ];
+    for (round, (answer, seen)) in next.into_iter().enumerate() {
+        t.server.handle("account/rateLimits/read", move |_, _| answer.clone());
+        t.server.drop_clients();
+        until("read again", 8000, || {
+            t.server.called("account/rateLimits/read").len() == round + 2
+        })
+        .await;
+        until("loaded again", 5000, || t.info().status == SessionStatus::Idle).await;
+        pause(50).await;
+        assert_eq!(limits_seen(&t.info()), seen, "round {round}");
+    }
+}
+
+#[tokio::test]
+async fn an_update_told_before_the_answer_to_the_read_stays_and_the_read_gives_its_plan() {
+    let t = Setup::new();
+    t.server.handle("account/rateLimits/read", |_, fake| {
+        fake.notify_account(
+            "account/rateLimits/updated",
+            json!({ "rateLimits": { "limitId": "codex", "primary": { "usedPercent": 15 } } }),
+        );
+        Ok(read_answer(12, "plus"))
+    });
+    t.launch().await;
+    let updated = Some((Some(15.0), None, Some("plus".to_string())));
+    until("read", 5000, || limits_seen(&t.info()) == updated).await;
+    pause(50).await;
+    assert_eq!(limits_seen(&t.info()), updated);
+}
+
+#[tokio::test]
+async fn what_an_older_connection_tells_of_the_limits_is_left_out() {
+    let t = Setup::new();
+    t.server
+        .handle("account/rateLimits/read", |_, _| Ok(read_answer(12, "plus")));
+    t.launch().await;
+    let plus = Some((Some(12.0), None, Some("plus".to_string())));
+    until("read", 5000, || limits_seen(&t.info()) == plus).await;
+
+    let older = t.sessions.lock().connection - 1;
+    t.sessions.take_read_limits(older, Some(read_answer(90, "pro")));
+    t.sessions.take_read_limits(older, None);
+    t.sessions
+        .take_updated_limits(older, Some(&read_answer(90, "pro")["rateLimits"]));
+    assert_eq!(limits_seen(&t.info()), plus);
+}

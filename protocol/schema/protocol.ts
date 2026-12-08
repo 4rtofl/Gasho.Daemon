@@ -157,6 +157,13 @@ export interface SessionInfo {
    */
   limits?: PlanLimits;
   /**
+   * Sessions of Codex: the usage limits of the ChatGPT plan Codex uses, as its app-server last told them
+   * (account/rateLimits/read each time gasho-daemon connects to it, then account/rateLimits/updated). They are the
+   * account's, the same for every session of Codex on the working server. Absent until Codex tells them, and when it
+   * tells none (an API key and the like).
+   */
+  codexLimits?: CodexLimits;
+  /**
    * Permission requests waiting for an answer, oldest first (Claude Code's PermissionRequest hook). They can be
    * answered from Gasho (`permission.answer`), or in the terminal or the official apps, which removes them here.
    */
@@ -299,6 +306,30 @@ export interface PlanLimits {
   /** The weekly limit, all models together. */
   sevenDay?: UsageWindow;
   /** When Claude Code reported them (ms since the epoch, the working server's clock). */
+  at: Int;
+}
+
+/** A usage limit of the plan Codex uses: the share of it used, how long its window is, and when it starts again. */
+export interface CodexLimitWindow {
+  /** 0-100 */
+  percent: number;
+  /** The window's length in minutes (300: 5 hours, 10080: a week), when Codex tells it. */
+  minutes?: Int;
+  /** When it starts again (ms since the epoch), when Codex tells it. */
+  resetsAt?: Int;
+}
+
+/**
+ * The usage limits of the ChatGPT plan Codex uses, as its app-server tells them (the `rateLimits` of its limit
+ * `codex`). The windows depend on the plan: the free plan has a single one of 30 days.
+ */
+export interface CodexLimits {
+  /** Codex's primary limit, and its secondary one; Codex tells either or both. */
+  primary?: CodexLimitWindow;
+  secondary?: CodexLimitWindow;
+  /** The plan as Codex names it ("free", "plus", "pro", …). */
+  plan?: string;
+  /** When gasho-daemon was told them (ms since the epoch, the working server's clock). */
   at: Int;
 }
 
