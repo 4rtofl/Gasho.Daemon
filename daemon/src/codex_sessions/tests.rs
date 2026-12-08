@@ -440,7 +440,10 @@ async fn an_approval_shows_until_it_is_answered_and_the_answer_goes_back_to_code
         t.info().permission_requests.is_some_and(|r| r.len() == 1)
     })
     .await;
-    assert_eq!(t.info().permission_requests.unwrap()[0].always.as_deref(), Some("rm a"));
+    assert_eq!(
+        t.info().permission_requests.unwrap()[0].always.as_deref(),
+        Some("ずっと・すべての Codex で、「rm a」で始まるコマンド")
+    );
     let n = &t.named("Notification")[0];
     assert_eq!(n.notification_type.as_deref(), Some("permission_prompt"));
     assert_eq!(n.tool_name.as_deref(), Some("Bash"));

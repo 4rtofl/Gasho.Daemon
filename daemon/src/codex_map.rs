@@ -8,7 +8,7 @@ use gasho_protocol::{
 use serde_json::{Map, Value, json};
 
 use crate::js::{string_of, stringify};
-use crate::util::{clip, iso_time};
+use crate::util::{clip, iso_time, js_len};
 
 /// As for Claude Code's transcripts (transcript.rs).
 const MAX_TEXT: usize = 40000;
@@ -172,6 +172,7 @@ fn file_change_input(item: &Value) -> Map<String, Value> {
             let mut o = Map::new();
             put(&mut o, "path", c.get("path"));
             put(&mut o, "kind", c.get("kind").and_then(|k| k.get("type")));
+            put(&mut o, "move_path", move_path_of(c));
             put(&mut o, "diff", c.get("diff"));
             Value::Object(o)
         })
@@ -184,6 +185,28 @@ fn file_change_input(item: &Value) -> Map<String, Value> {
 /// The paths of the files a change changes, as `String(path)`.
 fn paths_of(item: &Value) -> Vec<String> {
     changes_of(item).iter().map(|c| text_of(c.get("path"))).collect()
+}
+
+/// Where an update moves its file to (`kind.move_path`), when it renames it.
+fn move_path_of(change: &Value) -> Option<&Value> {
+    change
+        .get("kind")
+        .and_then(|k| k.get("move_path").or_else(|| k.get("movePath")))
+        .filter(|m| !m.is_null())
+}
+
+/// The files a change changes as a card names them: `a.txt`, or `a.txt → b.txt` for one it moves.
+fn shown_paths_of(item: &Value) -> Vec<String> {
+    changes_of(item)
+        .iter()
+        .map(|c| {
+            let path = text_of(c.get("path"));
+            match move_path_of(c) {
+                Some(to) => format!("{path} → {}", text_of(Some(to))),
+                None => path,
+            }
+        })
+        .collect()
 }
 
 fn refused(status: Option<&Value>) -> bool {
@@ -347,6 +370,9 @@ pub struct CodexRequest {
     pub method: String,
     pub params: Map<String, Value>,
     pub info: PermissionRequestInfo,
+    /// What "always" is answered with: the allow from now on that Codex offers for this request, when the card can
+    /// show what it allows (`info.always` names it). None: "always" cannot be answered.
+    pub always_reply: Option<Value>,
 }
 
 /// `JSON.stringify(v, null, 2)`.
@@ -429,29 +455,48 @@ pub fn request_of(
         summary,
         tool_name: tool_name.into(),
     };
-    let info = match method {
+    let (info, always) = match method {
         "item/commandExecution/requestApproval" => {
             let command = params.get("command").and_then(Value::as_str).unwrap_or("");
             let mut o = Map::new();
             o.insert("command".into(), json!(command));
             put(&mut o, "cwd", params.get("cwd"));
-            let always = params
-                .get("proposedExecpolicyAmendment")
-                .and_then(Value::as_array)
-                .filter(|a| !a.is_empty())
-                .map(|a| join(a, " "));
-            PermissionRequestInfo {
-                always,
-                ..info("Bash", with_reason(o), Some(clip(command, MAX_SUMMARY)))
-            }
+            let (always, decision) = command_always(params).unzip();
+            (
+                PermissionRequestInfo {
+                    always,
+                    ..info("Bash", with_reason(o), Some(clip(command, MAX_SUMMARY)))
+                },
+                decision.map(|d| json!({ "decision": d })),
+            )
         }
         "item/fileChange/requestApproval" => {
-            let summary = item.map(paths_of).unwrap_or_default().join(", ");
+            let summary = item.map(shown_paths_of).unwrap_or_default().join(", ");
             let input = item.map(file_change_input).unwrap_or_default();
-            info(
-                "apply_patch",
-                with_reason(input),
-                (!summary.is_empty()).then(|| clip(&summary, MAX_SUMMARY)),
+            // Only what Codex offers (availableDecisions): Codex 0.162.0 lists none for a file change, so it has no
+            // "always". Then only when the card names every file it allows; a root to grant (grantRoot) would allow
+            // more than those files.
+            let offered = params
+                .get("availableDecisions")
+                .and_then(Value::as_array)
+                .is_some_and(|a| a.iter().any(|d| d.as_str() == Some("acceptForSession")));
+            let files_known = item.is_some_and(|i| {
+                let changes = changes_of(i);
+                !changes.is_empty() && changes.iter().all(|c| str_field(c, "path").is_some())
+            });
+            let always = (offered && files_known && params.get("grantRoot").is_none_or(Value::is_null))
+                .then(|| format!("このセッションの間、{summary}"));
+            let decision = always.is_some().then(|| json!({ "decision": "acceptForSession" }));
+            (
+                PermissionRequestInfo {
+                    always,
+                    ..info(
+                        "apply_patch",
+                        with_reason(input),
+                        (!summary.is_empty()).then(|| clip(&summary, MAX_SUMMARY)),
+                    )
+                },
+                decision,
             )
         }
         "item/permissions/requestApproval" => {
@@ -459,10 +504,24 @@ pub fn request_of(
             let mut o = Map::new();
             put(&mut o, "permissions", params.get("permissions"));
             put(&mut o, "cwd", params.get("cwd"));
-            info(
-                "Permissions",
-                with_reason(o),
-                (!summary.is_empty()).then(|| clip(summary, MAX_SUMMARY)),
+            let input = with_reason(o);
+            // "Always" grants what is asked for the rest of the session: only when the card shows all of it.
+            let granted = granted(params);
+            let shown_whole = js_len(&stringify_pretty(&input)) <= MAX_TOOL;
+            let always = (shown_whole && !granted.is_empty()).then(|| "このセッションの間、要求された権限".to_string());
+            let decision = always
+                .is_some()
+                .then(|| json!({ "permissions": granted, "scope": "session" }));
+            (
+                PermissionRequestInfo {
+                    always,
+                    ..info(
+                        "Permissions",
+                        input,
+                        (!summary.is_empty()).then(|| clip(summary, MAX_SUMMARY)),
+                    )
+                },
+                decision,
             )
         }
         "item/tool/requestUserInput" => {
@@ -508,10 +567,13 @@ pub fn request_of(
                 })
                 .collect();
             let summary = clip(questions.first().map_or("", |q| q.question.as_str()), MAX_SUMMARY);
-            PermissionRequestInfo {
-                questions: Some(questions),
-                ..info("AskUserQuestion", json!({ "questions": shown }), Some(summary))
-            }
+            (
+                PermissionRequestInfo {
+                    questions: Some(questions),
+                    ..info("AskUserQuestion", json!({ "questions": shown }), Some(summary))
+                },
+                None,
+            )
         }
         _ => return None,
     };
@@ -520,7 +582,60 @@ pub fn request_of(
         method: method.into(),
         params: params.clone(),
         info,
+        always_reply: always,
     })
+}
+
+/// The allow from now on that Codex offers for a command, as the card names it, and the decision that answers it:
+/// the rule Codex proposes for such commands, else not asking again for this command (or this host) in the session.
+/// A Codex that does not list what it offers (availableDecisions) offers the rule it proposes, if any.
+/// A rule stays in Codex's rules (`~/.codex/rules`) and allows every command that starts so, in every Codex session,
+/// Gasho's or not: its name says so, so that it is not taken for one that lasts the session.
+fn command_always(params: &Map<String, Value>) -> Option<(String, Value)> {
+    let rule = |amendment: Option<&Value>| {
+        amendment
+            .and_then(Value::as_array)
+            .filter(|a| !a.is_empty())
+            .map(|a| format!("ずっと・すべての Codex で、「{}」で始まるコマンド", join(a, " ")))
+    };
+    let Some(offered) = params.get("availableDecisions").and_then(Value::as_array) else {
+        let amendment = params.get("proposedExecpolicyAmendment");
+        return rule(amendment).map(|r| {
+            (
+                r,
+                json!({ "acceptWithExecpolicyAmendment": { "execpolicy_amendment": amendment } }),
+            )
+        });
+    };
+    let by_rule = offered.iter().find_map(|d| {
+        rule(
+            d.get("acceptWithExecpolicyAmendment")
+                .and_then(|a| a.get("execpolicy_amendment")),
+        )
+        .map(|r| (r, d.clone()))
+    });
+    by_rule.or_else(|| {
+        offered
+            .iter()
+            .find(|d| d.as_str() == Some("acceptForSession"))
+            .map(|d| {
+                let host = params.get("networkApprovalContext").and_then(|n| str_field(n, "host"));
+                let what = host.map_or_else(|| "同じコマンド".to_string(), |h| format!("{h} への接続"));
+                (format!("このセッションの間、{what}"), d.clone())
+            })
+    })
+}
+
+/// The permissions a request asks for, as they are granted: those it names.
+fn granted(params: &Map<String, Value>) -> Map<String, Value> {
+    params
+        .get("permissions")
+        .and_then(Value::as_object)
+        .into_iter()
+        .flatten()
+        .filter(|(_, v)| !v.is_null())
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect()
 }
 
 /// `a.join(sep)`.
@@ -544,43 +659,24 @@ pub fn reply_of(
     answers: Option<&[QuestionAnswer]>,
 ) -> Result<Value, String> {
     use PermissionDecision as D;
+    let always = || r.always_reply.clone().ok_or_else(|| NO_ALWAYS.to_string());
     // A decision this version does not know takes the way replyOf of codex-map.ts gives it (as "always" for a
     // command, "decline" for a file change, as "allow" for the rest), as the answers to Claude Code's sessions do.
     match r.method.as_str() {
         "item/commandExecution/requestApproval" => match decision {
             D::Allow => Ok(json!({ "decision": "accept" })),
             D::Deny => Ok(json!({ "decision": "decline" })),
-            _ => match r
-                .params
-                .get("proposedExecpolicyAmendment")
-                .filter(|a| a.as_array().is_some_and(|a| !a.is_empty()))
-            {
-                Some(amendment) => Ok(json!({
-                    "decision": { "acceptWithExecpolicyAmendment": { "execpolicy_amendment": amendment } }
-                })),
-                None => Err(NO_ALWAYS.into()),
-            },
+            _ => always(),
         },
         "item/fileChange/requestApproval" => match decision {
-            D::Always => Err(NO_ALWAYS.into()),
+            D::Always => always(),
             D::Allow => Ok(json!({ "decision": "accept" })),
             _ => Ok(json!({ "decision": "decline" })),
         },
         "item/permissions/requestApproval" => match decision {
-            D::Always => Err(NO_ALWAYS.into()),
+            D::Always => always(),
             D::Deny => Ok(json!({ "permissions": {}, "scope": "turn" })),
-            _ => {
-                let granted: Map<String, Value> = r
-                    .params
-                    .get("permissions")
-                    .and_then(Value::as_object)
-                    .into_iter()
-                    .flatten()
-                    .filter(|(_, v)| !v.is_null())
-                    .map(|(k, v)| (k.clone(), v.clone()))
-                    .collect();
-                Ok(json!({ "permissions": granted, "scope": "turn" }))
-            }
+            _ => Ok(json!({ "permissions": granted(&r.params), "scope": "turn" })),
         },
         "item/tool/requestUserInput" => {
             if decision == D::Deny {
