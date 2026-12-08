@@ -352,3 +352,119 @@ async fn the_sessions_kept_are_loaded_again_when_gasho_daemon_starts() {
             .is_some_and(|w| w.managed && w.agent == Some(AgentKind::Codex))
     );
 }
+
+// A session of Codex launched from another session (`session launch --agent codex` run in it) remembers it as its
+// parent, as one of Claude Code's does: by the id the parent has now, kept over a restart of gasho-daemon.
+#[tokio::test]
+async fn a_session_of_codex_launched_from_another_session_remembers_it_as_the_parent() {
+    let f = Fixture::new();
+    let (d, _sent) = f.daemon();
+    let folder = f.folder.to_string_lossy().into_owned();
+    let parent_cwd = f.tmp.path().to_string_lossy().into_owned();
+    let mut parent = crate::managed::ManagedSession::new("parent-now", "t-p", 1, &parent_cwd, "parent");
+    parent.previous_ids = Some(vec!["parent-before".into()]);
+    d.managed().add(parent);
+
+    let r = d
+        .launch(
+            &folder,
+            Some("子"),
+            false,
+            Some(AgentKind::Codex),
+            false,
+            None,
+            None,
+            Some("parent-before"),
+        )
+        .await;
+    assert!(r.ok, "{r:?}");
+    let expected = SessionParent {
+        session_id: "parent-now".into(),
+        cwd: parent_cwd.clone(),
+    };
+    assert_eq!(d.codex.sessions()[0].launched_by.as_ref(), Some(&expected));
+    let kept: Value =
+        serde_json::from_str(&std::fs::read_to_string(f.tmp.path().join("codex-threads.json")).unwrap()).unwrap();
+    assert_eq!(
+        kept[0]["launchedBy"],
+        json!({ "sessionId": "parent-now", "cwd": parent_cwd })
+    );
+
+    // The parent goes on under a new id (/clear): the child names it by that one, on the screen and in `session list`.
+    d.managed().rekey("parent-now", "parent-later");
+    let child = d
+        .control_sessions()
+        .into_iter()
+        .find(|s| s["sessionId"] == THREAD)
+        .unwrap();
+    assert_eq!(child["launchedBy"], "parent-later");
+    let shown = d.codex_view();
+    assert_eq!(shown[0].launched_by.as_ref().unwrap().session_id, "parent-later");
+
+    // A thread of Codex is a parent too (CODEX_THREAD_ID): a session of Codex launched from it has it as its parent.
+    f.server.handle("thread/start", |p, _| {
+        Ok(json!({
+            "thread": { "id": "thread-2", "cwd": p["cwd"], "status": { "type": "idle" }, "name": null, "createdAt": 100, "updatedAt": 200 },
+            "model": "gpt-test",
+        }))
+    });
+    let r = d
+        .launch(
+            &folder,
+            None,
+            false,
+            Some(AgentKind::Codex),
+            false,
+            None,
+            None,
+            Some(THREAD),
+        )
+        .await;
+    assert_eq!(r.session_id.as_deref(), Some("thread-2"), "{r:?}");
+    let child = d
+        .codex
+        .sessions()
+        .into_iter()
+        .find(|s| s.session_id == "thread-2")
+        .unwrap();
+    assert_eq!(
+        child.launched_by,
+        Some(SessionParent {
+            session_id: THREAD.into(),
+            cwd: folder.clone()
+        })
+    );
+    // One launched from no session, or from one gasho-daemon does not know, has none.
+    f.server.handle("thread/start", |p, _| {
+        Ok(json!({
+            "thread": { "id": "thread-3", "cwd": p["cwd"], "status": { "type": "idle" }, "name": null, "createdAt": 100, "updatedAt": 200 },
+            "model": "gpt-test",
+        }))
+    });
+    let r = d
+        .launch(
+            &folder,
+            None,
+            false,
+            Some(AgentKind::Codex),
+            false,
+            None,
+            None,
+            Some("stranger"),
+        )
+        .await;
+    assert!(r.ok);
+    let child = d
+        .codex
+        .sessions()
+        .into_iter()
+        .find(|s| s.session_id == "thread-3")
+        .unwrap();
+    assert_eq!(child.launched_by, None);
+    let listed = d
+        .control_sessions()
+        .into_iter()
+        .find(|s| s["sessionId"] == "thread-3")
+        .unwrap();
+    assert_eq!(listed.get("launchedBy"), None);
+}

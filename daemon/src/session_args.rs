@@ -46,22 +46,28 @@ pub fn system_prompt() -> String {
 
 /// The same rule for the threads of Codex that Gasho starts, as their developer instructions. Codex has neither the
 /// plugin nor the hook, so the rule names the skill's file. Codex's sandbox stops connections to the control socket
-/// (EPERM under read-only, and workspace-write without network), hence the approval to run outside it.
+/// (EPERM under read-only, and workspace-write without network), hence the approval to run outside it: asked for
+/// `session launch` alone, written out whole, and without a rule to allow it from then on. An approval "from now on"
+/// is a prefix rule kept for every thread of Codex, and `session send` (whose "!" runs a shell), `session remove` and
+/// `worktree remove` outside the sandbox would let a thread get round its sandbox and its approvals.
 pub fn codex_instructions(plugin_dir: Option<&Path>) -> String {
     let skill = match plugin_dir {
         Some(dir) => {
             let file = dir.join("skills").join("launch-gasho-session").join("SKILL.md");
             format!(
-                "詳しい手順は {} にある（Claude Code 向けに書いてある。SendMessage の代わりに `gasho-daemon session send` を使う）。",
+                "詳しい手順は {} にある（Claude Code 向けに書いてある。Codex では、worktree を作って起動するところまでを使い、`$GD` の変数は使わない）。",
                 file.display()
             )
         }
         None => String::new(),
     };
     format!(
-        "{STARTED_BY_GASHO}worktree で作業するとき、また作業を worktree に分けて任せるときは、subagent にその worktree で作業させず、{LAUNCH_INSTEAD}手順は、{LAUNCH_STEPS}。{skill}Codex のサンドボックスの中からは gasho-daemon につながらないので、`gasho-daemon session` と `gasho-daemon worktree` のコマンドは、サンドボックスの外で実行する承認を求めて実行する。「subagent でやって」と頼まれても、worktree を使う作業はこの形にする。worktree を使わない subagent はそのまま使ってよい。"
+        "{STARTED_BY_GASHO}worktree で作業するとき、また作業を worktree に分けて任せるときは、subagent にその worktree で作業させず、{LAUNCH_INSTEAD}手順は、{LAUNCH_STEPS}。{skill}{CODEX_LAUNCH_ONLY}「subagent でやって」と頼まれても、worktree を使う作業はこの形にする。worktree を使わない subagent はそのまま使ってよい。"
     )
 }
+
+/// What Codex may run outside its sandbox, and how (codex_instructions).
+const CODEX_LAUNCH_ONLY: &str = "Codex のサンドボックスの中からは gasho-daemon につながらない。サンドボックスの外で実行する承認を求めてよいのは、セッションを起動する `gasho-daemon session launch --cwd <worktree> --name <名前> --trust --prompt-file <指示文>` だけ。このコマンドは、引数を省かずに書き、ほかのコマンドと `&&`・`;`・`|` などでつながず、シェルの変数や展開を使わずに、それだけを 1 つのコマンドとして実行する（`gasho-daemon` が PATH に無ければ、その絶対パスで書く）。承認を求めるときに、今後も同じ形のコマンドを許可する規則（prefix_rule）は付けない。`gasho-daemon session send`・`gasho-daemon session remove`・`gasho-daemon worktree remove` など、ほかの gasho-daemon のコマンドは、サンドボックスの外で実行する承認を求めない。起動したセッションに指示を足すときや、worktree とセッションを片付けるときは、利用者に頼む。";
 
 /// The commands, as words, that Claude Code runs in the sessions Gasho starts: the status line's (the relay), the
 /// PreToolUse hook's, and the question hook's (which takes the hook server's URL after these words). Claude Code starts
@@ -384,7 +390,34 @@ mod tests {
         let codex = codex_instructions(Some(Path::new("/pkg/claude-plugin")));
         assert!(codex.contains("/pkg/claude-plugin/skills/launch-gasho-session/SKILL.md"));
         assert!(codex.contains("gasho-daemon session launch"));
-        assert!(codex.contains("サンドボックスの外で実行する承認"));
+        assert!(codex.contains("サンドボックスの外で実行する承認を求めてよいのは、セッションを起動する `gasho-daemon session launch --cwd <worktree> --name <名前> --trust --prompt-file <指示文>` だけ"));
         assert!(!codex_instructions(None).contains("SKILL.md"));
+    }
+
+    // Outside the sandbox, a thread of Codex runs `session launch` alone, written out whole, with no rule to allow
+    // commands like it from then on: `session send` ("!" runs a shell), `session remove` and `worktree remove` would let
+    // it get round its sandbox and approvals (4rtofl/Gasho.Daemon#117's review).
+    #[test]
+    fn codex_asks_to_run_outside_its_sandbox_only_the_launch_of_a_session_written_out_whole() {
+        let codex = codex_instructions(Some(Path::new("/pkg/claude-plugin")));
+        // No longer: the whole of `gasho-daemon session` and `gasho-daemon worktree`, and `session send` for SendMessage.
+        assert!(!codex.contains("`gasho-daemon session` と `gasho-daemon worktree` のコマンドは"));
+        assert!(!codex.contains("SendMessage の代わりに"));
+        let only = codex.find("承認を求めてよいのは").unwrap();
+        for (i, other) in [
+            "`gasho-daemon session send`",
+            "`gasho-daemon session remove`",
+            "`gasho-daemon worktree remove`",
+        ]
+        .iter()
+        .enumerate()
+        {
+            let at = codex.find(other).unwrap_or_else(|| panic!("{other} is named"));
+            assert!(at > only, "{i}: {other} comes among the commands not to run outside");
+        }
+        assert!(codex.contains("ほかの gasho-daemon のコマンドは、サンドボックスの外で実行する承認を求めない"));
+        assert!(codex.contains("引数を省かずに書き"));
+        assert!(codex.contains("シェルの変数や展開を使わず"));
+        assert!(codex.contains("規則（prefix_rule）は付けない"));
     }
 }

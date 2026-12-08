@@ -859,7 +859,7 @@ impl Daemon {
         }
         let mut sessions = self.launched_view(tracked);
         self.with_permission_requests(&mut sessions);
-        sessions.extend(self.codex.sessions());
+        sessions.extend(self.codex_view());
         let mut s = self.state.lock().unwrap();
         sessions.sort_by_key(|i| std::cmp::Reverse(i.last_activity_at.map_or(0, |a| a.0)));
         let Ok(json) = serde_json::to_string(&sessions) else {

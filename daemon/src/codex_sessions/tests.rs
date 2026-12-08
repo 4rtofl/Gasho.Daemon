@@ -78,7 +78,7 @@ impl Setup {
     }
 
     async fn launch(&self) {
-        assert_eq!(self.sessions.launch("/work", None).await.as_deref(), Ok(THREAD));
+        assert_eq!(self.sessions.launch("/work", None, None).await.as_deref(), Ok(THREAD));
     }
 }
 
@@ -125,7 +125,10 @@ async fn pause(ms: u64) {
 #[tokio::test]
 async fn a_session_starts_with_its_folder_and_the_rule_and_shows_as_a_session_of_codex() {
     let t = Setup::new();
-    assert_eq!(t.sessions.launch("/work", Some("調査")).await.as_deref(), Ok(THREAD));
+    assert_eq!(
+        t.sessions.launch("/work", Some("調査"), None).await.as_deref(),
+        Ok(THREAD)
+    );
     assert_eq!(t.server.called("config/read")[0], json!({ "cwd": "/work" }));
     assert_eq!(
         t.server.called("thread/start")[0],
@@ -566,7 +569,7 @@ async fn when_the_retry_comes_during_a_reconnection_that_then_fails_another_retr
 #[tokio::test]
 async fn after_a_restart_of_gasho_daemon_the_sessions_are_loaded_again_from_the_file() {
     let t = Setup::new();
-    assert!(t.sessions.launch("/work", Some("続きの作業")).await.is_ok());
+    assert!(t.sessions.launch("/work", Some("続きの作業"), None).await.is_ok());
     use std::os::unix::fs::PermissionsExt;
     assert_eq!(std::fs::metadata(&t.file).unwrap().permissions().mode() & 0o777, 0o600);
     let kept: Value = serde_json::from_str(&std::fs::read_to_string(&t.file).unwrap()).unwrap();
@@ -596,6 +599,28 @@ async fn after_a_restart_of_gasho_daemon_the_sessions_are_loaded_again_from_the_
     assert_eq!(Setup::info_of(&again).name.as_deref(), Some("続きの作業"));
     assert!(again.interrupt(THREAD).await.ok);
     assert_eq!(t.server.called("turn/interrupt").last().unwrap()["turnId"], "turn-7");
+}
+
+// The session that launched a thread is kept with it, and read again after a restart of gasho-daemon.
+#[tokio::test]
+async fn the_parent_of_a_session_is_kept_in_the_file_and_loaded_again() {
+    let t = Setup::new();
+    let parent = gasho_protocol::SessionParent {
+        session_id: "parent-1".into(),
+        cwd: "/repo".into(),
+    };
+    assert!(t.sessions.launch("/work", None, Some(parent.clone())).await.is_ok());
+    assert_eq!(t.info().launched_by.as_ref(), Some(&parent));
+    let kept: Value = serde_json::from_str(&std::fs::read_to_string(&t.file).unwrap()).unwrap();
+    assert_eq!(
+        kept[0]["launchedBy"],
+        json!({ "sessionId": "parent-1", "cwd": "/repo" })
+    );
+    t.server.drop_clients();
+
+    let again = t.make();
+    again.load().await;
+    assert_eq!(Setup::info_of(&again).launched_by, Some(parent));
 }
 
 #[tokio::test]

@@ -11,8 +11,8 @@ use std::time::Duration;
 use futures_util::FutureExt;
 use futures_util::future::{Shared, join_all};
 use gasho_protocol::{
-    CommandResult, GitHubRepo, HookEvent, Int, PermissionDecision, QuestionAnswer, SessionInfo, SessionRepo,
-    SessionStatus, SessionWorktree, TranscriptBlock, TranscriptEntry, TranscriptEntryRole,
+    CommandResult, GitHubRepo, HookEvent, Int, PermissionDecision, QuestionAnswer, SessionInfo, SessionParent,
+    SessionRepo, SessionStatus, SessionWorktree, TranscriptBlock, TranscriptEntry, TranscriptEntryRole,
 };
 use indexmap::IndexMap;
 use serde_json::{Map, Value, json};
@@ -293,7 +293,14 @@ impl CodexSessions {
             for s in &list {
                 if let (Some(id), Some(cwd)) = (str_at(s, "threadId"), str_at(s, "cwd")) {
                     let at = s.get("launchedAt").and_then(Int::from_json).map(|i| i.0);
-                    add(&mut inner, id, cwd, str_at(s, "name").map(String::from), at);
+                    let serial = add(&mut inner, id, cwd, str_at(s, "name").map(String::from), at);
+                    let parent = s
+                        .get("launchedBy")
+                        .cloned()
+                        .and_then(|p| serde_json::from_value(p).ok());
+                    if let Some(t) = inner.thread(id, serial) {
+                        t.info.launched_by = parent;
+                    }
                 }
             }
             !inner.threads.is_empty()
@@ -326,7 +333,13 @@ impl CodexSessions {
             .collect()
     }
 
-    pub async fn launch(self: &Arc<Self>, cwd: &str, name: Option<&str>) -> Result<String, String> {
+    /// Starts a thread in `cwd`; `launched_by` is the session that started it, as its parent is remembered.
+    pub async fn launch(
+        self: &Arc<Self>,
+        cwd: &str,
+        name: Option<&str>,
+        launched_by: Option<SessionParent>,
+    ) -> Result<String, String> {
         let rpc = self.ensure().await?;
         // Approvals and the sandbox are as the person set them up for Codex (~/.codex/config.toml).
         let mut params = json!({ "cwd": cwd });
@@ -343,6 +356,7 @@ impl CodexSessions {
             let serial = add(&mut inner, &thread_id, cwd, name.map(String::from), Some(now_ms()));
             if let Some(t) = inner.thread(&thread_id, serial) {
                 t.apply_thread(&thread, str_at(&r, "model"));
+                t.info.launched_by = launched_by;
             }
             serial
         };
@@ -1193,6 +1207,9 @@ impl CodexSessions {
                     o.insert("name".into(), json!(name));
                 }
                 o.insert("launchedAt".into(), json!(t.launched_at));
+                if let Some(p) = &t.info.launched_by {
+                    o.insert("launchedBy".into(), json!(p));
+                }
                 Value::Object(o)
             })
             .collect();

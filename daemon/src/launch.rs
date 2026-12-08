@@ -179,6 +179,16 @@ pub fn error(e: impl Into<String>) -> CommandResult {
     }
 }
 
+/// The parent a session remembers, by the id it has now (a parent Gasho started gets a new one at /clear).
+pub fn parent_now(mg: &ManagedSessions, lb: &SessionParent) -> SessionParent {
+    SessionParent {
+        session_id: mg
+            .find(&lb.session_id)
+            .map_or_else(|| lb.session_id.clone(), |p| p.session_id.clone()),
+        cwd: lb.cwd.clone(),
+    }
+}
+
 /// The word a protocol enum is written as ("high", "opus").
 fn word<T: serde::Serialize>(v: &T) -> Option<String> {
     serde_json::to_value(v).ok()?.as_str().map(String::from)
@@ -576,7 +586,7 @@ impl Daemon {
             return if chrome {
                 error(CODEX_NO_CHROME)
             } else {
-                self.launch_codex(cwd, name).await
+                self.launch_codex(cwd, name, launched_by).await
             };
         }
         if !self.state.lock().unwrap().can_launch {
@@ -2200,12 +2210,7 @@ impl Daemon {
                 let pending = mg.pending_inputs(&i.session_id);
                 i.pending_inputs = (pending > 0).then_some(Int(pending as i64));
                 i.previous_session_ids = m.previous_ids.clone();
-                i.launched_by = m.launched_by.as_ref().map(|lb| SessionParent {
-                    session_id: mg
-                        .find(&lb.session_id)
-                        .map_or_else(|| lb.session_id.clone(), |p| p.session_id.clone()),
-                    cwd: lb.cwd.clone(),
-                });
+                i.launched_by = m.launched_by.as_ref().map(|lb| parent_now(&mg, lb));
                 if let Some(h) = &m.hibernated {
                     self.hibernated_info(&i.session_id.clone(), h, &mut i);
                 }
@@ -2541,6 +2546,19 @@ impl Daemon {
         v
     }
 
+    /// The sessions of Codex as the Gasho server is told them: a parent by the id it has now (parent_now).
+    pub fn codex_view(&self) -> Vec<SessionInfo> {
+        let sessions = self.codex.sessions();
+        let mg = self.managed();
+        sessions
+            .into_iter()
+            .map(|mut i| {
+                i.launched_by = i.launched_by.map(|lb| parent_now(&mg, &lb));
+                i
+            })
+            .collect()
+    }
+
     /// The sessions Gasho started, under the names `claude agents` (and so ListAgents) shows.
     pub fn control_sessions(&self) -> Vec<Value> {
         // Read first: the state is never locked while the sessions are.
@@ -2579,10 +2597,7 @@ impl Daemon {
                     o.insert("cwdMissing".into(), json!(true));
                 }
                 if let Some(lb) = &m.launched_by {
-                    let now = mg
-                        .find(&lb.session_id)
-                        .map_or_else(|| lb.session_id.clone(), |p| p.session_id.clone());
-                    o.insert("launchedBy".into(), json!(now));
+                    o.insert("launchedBy".into(), json!(parent_now(&mg, lb).session_id));
                 }
                 Value::Object(o)
             })
@@ -2607,6 +2622,9 @@ impl Daemon {
                 }
                 if !Path::new(&s.cwd).exists() {
                     o.insert("cwdMissing".into(), json!(true));
+                }
+                if let Some(lb) = &s.launched_by {
+                    o.insert("launchedBy".into(), json!(parent_now(&mg, lb).session_id));
                 }
                 Value::Object(o)
             }))
