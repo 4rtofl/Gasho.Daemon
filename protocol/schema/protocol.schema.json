@@ -2,6 +2,92 @@
   "$ref": "#/definitions/Root",
   "$schema": "http://json-schema.org/draft-07/schema#",
   "definitions": {
+    "AccountLogin": {
+      "additionalProperties": false,
+      "description": "A login under way on a working server (account.login.start): the person opens `url` in their own browser. Claude Code then shows a code, typed into Gasho and sent with account.login.code; Codex (a device code) shows `userCode` to type on that page, and the login ends by itself.",
+      "properties": {
+        "error": {
+          "description": "Why it did not log in. After a code Claude Code did not take, the login goes on: another code can be sent. Otherwise it has ended, and stays listed with why until it is given up (account.login.cancel) or another one starts.",
+          "type": "string"
+        },
+        "loginId": {
+          "type": "string"
+        },
+        "needsCode": {
+          "description": "Claude Code: the code its page shows is to be sent with account.login.code.",
+          "type": "boolean"
+        },
+        "startedAt": {
+          "$ref": "#/definitions/Int",
+          "description": "When it started (ms since the epoch, the working server's clock); it is given up after 10 minutes."
+        },
+        "url": {
+          "type": "string"
+        },
+        "userCode": {
+          "description": "Codex: the code to type on the page of `url`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "loginId",
+        "url",
+        "needsCode",
+        "startedAt"
+      ],
+      "type": "object"
+    },
+    "AgentAccount": {
+      "additionalProperties": false,
+      "description": "An account of an agent saved on a working server (canManageAccounts). Only what can be shown is told: never a token nor what the agent's login files hold.",
+      "properties": {
+        "default": {
+          "description": "The working server's default: the sessions started from now on use it. Sessions already running keep theirs.",
+          "type": "boolean"
+        },
+        "email": {
+          "description": "The account's email address, when the agent tells it.",
+          "type": "string"
+        },
+        "id": {
+          "description": "\"home\" for the login the agent had before Gasho saved accounts (~/.claude, ~/.codex), which is always listed; another for each account added from Gasho.",
+          "type": "string"
+        },
+        "plan": {
+          "description": "Its plan as the agent names it (Claude Code's subscriptionType \"pro\", \"max\"; Codex's planType \"plus\", \"pro\").",
+          "type": "string"
+        },
+        "status": {
+          "$ref": "#/definitions/AgentStatus",
+          "description": "available: logged in. loginRequired: logged out (only \"home\" stays listed so). unknown: it could not be told."
+        }
+      },
+      "required": [
+        "id",
+        "status",
+        "default"
+      ],
+      "type": "object"
+    },
+    "AgentAccounts": {
+      "additionalProperties": false,
+      "description": "The accounts of an agent on a working server, and the login under way (at most one per agent).",
+      "properties": {
+        "accounts": {
+          "items": {
+            "$ref": "#/definitions/AgentAccount"
+          },
+          "type": "array"
+        },
+        "login": {
+          "$ref": "#/definitions/AccountLogin"
+        }
+      },
+      "required": [
+        "accounts"
+      ],
+      "type": "object"
+    },
     "AgentInfo": {
       "additionalProperties": false,
       "description": "An agent installed on a working server.",
@@ -263,6 +349,10 @@
           },
           "type": "array"
         },
+        "login": {
+          "$ref": "#/definitions/AccountLogin",
+          "description": "account.login.start: the login, with the URL to open."
+        },
         "needsTrust": {
           "description": "session.launch without `trust`: Claude Code asked whether to trust the folder, so nothing was started. `trustWarnings`: what Claude Code pointed out about the folder's own settings while asking (as it wrote it, in English), such as permissions the folder allows in advance.",
           "type": "boolean"
@@ -287,6 +377,10 @@
             "$ref": "#/definitions/SkillInfo"
           },
           "type": "array"
+        },
+        "stoppedTurns": {
+          "$ref": "#/definitions/Int",
+          "description": "account.default.set of Codex: how many turns of Codex's sessions under way stopped as its app-server started again."
         },
         "trustWarnings": {
           "items": {
@@ -537,6 +631,10 @@
         {
           "additionalProperties": false,
           "properties": {
+            "accounts": {
+              "$ref": "#/definitions/MachineAccounts",
+              "description": "The accounts saved on the working server, and the logins under way (sent again when they change)."
+            },
             "agents": {
               "$ref": "#/definitions/MachineAgents",
               "description": "The agents found on the working server (sent again when they change)."
@@ -554,6 +652,10 @@
             },
             "canListSkills": {
               "description": "Answers session.skills.",
+              "type": "boolean"
+            },
+            "canManageAccounts": {
+              "description": "Answers account.login.start, account.login.code, account.login.cancel, account.logout, account.default.set.",
               "type": "boolean"
             },
             "canReadUsage": {
@@ -2412,6 +2514,123 @@
         {
           "additionalProperties": false,
           "properties": {
+            "agent": {
+              "$ref": "#/definitions/AgentKind"
+            },
+            "requestId": {
+              "type": "string"
+            },
+            "type": {
+              "const": "account.login.start",
+              "type": "string"
+            }
+          },
+          "required": [
+            "agent",
+            "requestId",
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "code": {
+              "type": "string"
+            },
+            "loginId": {
+              "type": "string"
+            },
+            "requestId": {
+              "type": "string"
+            },
+            "type": {
+              "const": "account.login.code",
+              "type": "string"
+            }
+          },
+          "required": [
+            "code",
+            "loginId",
+            "requestId",
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "loginId": {
+              "type": "string"
+            },
+            "requestId": {
+              "type": "string"
+            },
+            "type": {
+              "const": "account.login.cancel",
+              "type": "string"
+            }
+          },
+          "required": [
+            "loginId",
+            "requestId",
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "account": {
+              "type": "string"
+            },
+            "agent": {
+              "$ref": "#/definitions/AgentKind"
+            },
+            "requestId": {
+              "type": "string"
+            },
+            "type": {
+              "const": "account.logout",
+              "type": "string"
+            }
+          },
+          "required": [
+            "account",
+            "agent",
+            "requestId",
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "account": {
+              "type": "string"
+            },
+            "agent": {
+              "$ref": "#/definitions/AgentKind"
+            },
+            "requestId": {
+              "type": "string"
+            },
+            "type": {
+              "const": "account.default.set",
+              "type": "string"
+            }
+          },
+          "required": [
+            "account",
+            "agent",
+            "requestId",
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
             "plugins": {
               "items": {
                 "$ref": "#/definitions/DaemonPluginEntry"
@@ -2706,6 +2925,19 @@
         "folders",
         "dataDir"
       ],
+      "type": "object"
+    },
+    "MachineAccounts": {
+      "additionalProperties": false,
+      "description": "The accounts saved on a working server, by agent (one that is not installed is not listed).",
+      "properties": {
+        "claude": {
+          "$ref": "#/definitions/AgentAccounts"
+        },
+        "codex": {
+          "$ref": "#/definitions/AgentAccounts"
+        }
+      },
       "type": "object"
     },
     "MachineAgents": {

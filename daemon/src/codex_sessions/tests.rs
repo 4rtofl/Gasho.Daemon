@@ -2506,6 +2506,31 @@ async fn what_an_older_connection_tells_of_the_limits_is_left_out() {
     assert_eq!(limits_seen(&t.info()), plus);
 }
 
+#[tokio::test]
+async fn starting_the_app_server_again_with_another_account_stops_the_turn_says_so_and_the_session_goes_on() {
+    let t = Setup::new();
+    t.launch().await;
+    t.sessions.input(THREAD, said("長い作業")).await;
+    assert_eq!(t.info().status, SessionStatus::Busy);
+
+    assert_eq!(t.sessions.restart_server().await, 1);
+    until("the thread loaded again", 8000, || {
+        t.server.called("thread/resume").len() == 1
+    })
+    .await;
+    until("the turn told stopped", 8000, || t.named("StopFailure").len() == 1).await;
+    let summary = t.named("StopFailure")[0].summary.clone().unwrap_or_default();
+    assert!(summary.contains("アカウントを切り替えた"), "{summary}");
+    assert!(t.named("Stop").is_empty());
+    assert_eq!(t.info().status, SessionStatus::Idle);
+
+    // Nothing under way: nothing stops, and the session is still there.
+    assert_eq!(t.sessions.restart_server().await, 0);
+    until("loaded again", 8000, || t.server.called("thread/resume").len() == 2).await;
+    assert_eq!(t.named("StopFailure").len(), 1);
+    assert!(t.sessions.has(THREAD));
+}
+
 // ---- chats (chat.rs) ----
 
 /// What a chat's thread/start, thread/resume and thread/fork carry besides their own parameters.

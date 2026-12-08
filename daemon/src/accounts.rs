@@ -1,0 +1,1046 @@
+// The accounts of Claude Code and Codex saved on this working server (4rtofl/Gasho.Daemon#132): several of each, one of
+// them the default, which the sessions started from now on use. Logging in and out goes through the agents' own CLIs;
+// Gasho never handles a token, and tells the Gasho server only an account's email address, plan, whether it is logged in
+// and whether it is the default.
+//
+// The account "home" is the login each agent had before (~/.claude, ~/.codex), used as it is: its sessions start without
+// CLAUDE_CONFIG_DIR (giving it ~/.claude would move .claude.json and, on macOS, the Keychain's item) and with the CODEX_HOME
+// gasho-daemon has, if any. Each account added from Gasho has a folder of its own in the state folder
+// (accounts/<agent>/<id>/), given to its sessions as CLAUDE_CONFIG_DIR or CODEX_HOME. Only its login is its own
+// (Claude Code's .credentials.json and .claude.json, Codex's auth.json and the app-server's socket): every other entry is
+// a symbolic link to the one of "home", so that its sessions keep the person's settings, skills and plugins, and write
+// their conversations where gasho-daemon reads them. A link is added for an entry "home" gains each time a session starts.
+// The list and the default are kept in accounts.json; an account's email address and plan are read from the CLI each
+// time.
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use gasho_protocol::{AccountLogin, AgentAccount, AgentAccounts, AgentKind, AgentStatus, Int, MachineAccounts};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use tokio::sync::oneshot;
+
+use crate::log;
+use crate::managed::{own_clean_env, random_uuid};
+use crate::util::{Run, now_ms, run};
+
+mod pty;
+mod stdio_rpc;
+#[cfg(test)]
+mod tests;
+
+use pty::PtyChild;
+use stdio_rpc::StdioRpc;
+
+/// The account each agent had before Gasho saved accounts.
+pub const HOME: &str = "home";
+/// The most accounts of an agent, "home" among them.
+pub const MAX_ACCOUNTS: usize = 20;
+/// How long a login may wait for the person, from its start.
+#[cfg(not(test))]
+const LOGIN_TIMEOUT: Duration = Duration::from_secs(10 * 60);
+#[cfg(test)]
+const LOGIN_TIMEOUT: Duration = Duration::from_secs(20);
+/// How long account.login.start waits for the CLI to give the URL (the Gasho server gives up on an answer after 15 s).
+const URL_WAIT: Duration = Duration::from_secs(10);
+/// How long account.login.code waits for the login to end once the code is typed.
+const CODE_WAIT: Duration = Duration::from_secs(30);
+/// How long a command that reads or ends a login may take.
+const COMMAND_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// What Claude Code's sessions of an account keep apart from "home": its login.
+const CLAUDE_OWN: [&str; 2] = [".credentials.json", ".claude.json"];
+/// What Codex's sessions of an account keep apart from "home": its login, and the socket of its app-server.
+const CODEX_OWN: [&str; 2] = ["auth.json", "app-server-control"];
+
+const NO_LOGIN: &str = "このログインは終わっています。もう一度ログインを始めてください。";
+const NO_ACCOUNT: &str = "このアカウントは保存されていません。";
+
+/// The agents whose accounts are saved.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Agent {
+    Claude,
+    Codex,
+}
+
+impl Agent {
+    pub fn of(kind: AgentKind) -> Option<Agent> {
+        match kind {
+            AgentKind::Claude => Some(Agent::Claude),
+            AgentKind::Codex => Some(Agent::Codex),
+            _ => None,
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Agent::Claude => "claude",
+            Agent::Codex => "codex",
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Agent::Claude => "Claude Code",
+            Agent::Codex => "Codex",
+        }
+    }
+
+    fn own(self) -> &'static [&'static str] {
+        match self {
+            Agent::Claude => &CLAUDE_OWN,
+            Agent::Codex => &CODEX_OWN,
+        }
+    }
+
+    fn variable(self) -> &'static str {
+        match self {
+            Agent::Claude => "CLAUDE_CONFIG_DIR",
+            Agent::Codex => "CODEX_HOME",
+        }
+    }
+}
+
+/// accounts.json: for each agent, the accounts added from Gasho (in the order they were added) and the default.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+pub struct Saved {
+    #[serde(default)]
+    pub claude: SavedAgent,
+    #[serde(default)]
+    pub codex: SavedAgent,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+pub struct SavedAgent {
+    pub default: String,
+    #[serde(default)]
+    pub accounts: Vec<String>,
+}
+
+impl Default for SavedAgent {
+    fn default() -> Self {
+        SavedAgent {
+            default: HOME.into(),
+            accounts: Vec::new(),
+        }
+    }
+}
+
+impl Saved {
+    fn of(&self, agent: Agent) -> &SavedAgent {
+        match agent {
+            Agent::Claude => &self.claude,
+            Agent::Codex => &self.codex,
+        }
+    }
+
+    fn of_mut(&mut self, agent: Agent) -> &mut SavedAgent {
+        match agent {
+            Agent::Claude => &mut self.claude,
+            Agent::Codex => &mut self.codex,
+        }
+    }
+
+    /// What can be trusted of a file read: ids that name a folder of their own, each once, at most MAX_ACCOUNTS with
+    /// "home", and a default among them.
+    fn cleaned(mut self) -> Saved {
+        for agent in [Agent::Claude, Agent::Codex] {
+            let a = self.of_mut(agent);
+            let mut seen = Vec::new();
+            for id in std::mem::take(&mut a.accounts) {
+                if is_account_id(&id) && !seen.contains(&id) && seen.len() + 1 < MAX_ACCOUNTS {
+                    seen.push(id);
+                }
+            }
+            a.accounts = seen;
+            if a.default != HOME && !a.accounts.contains(&a.default) {
+                a.default = HOME.into();
+            }
+        }
+        self
+    }
+}
+
+/// An id of an account added from Gasho: a UUID, which names its folder.
+pub fn is_account_id(id: &str) -> bool {
+    id.len() == 36 && id.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-')
+}
+
+/// What the CLI said of an account.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AccountState {
+    pub status: AgentStatus,
+    pub email: Option<String>,
+    pub plan: Option<String>,
+}
+
+impl AccountState {
+    const UNKNOWN: AccountState = AccountState {
+        status: AgentStatus::Unknown,
+        email: None,
+        plan: None,
+    };
+}
+
+/// A plan as the Gasho server takes it: a short name in lowercase letters (`^[a-z][a-z0-9_-]{0,31}$`).
+pub fn plan_of(plan: Option<&str>) -> Option<String> {
+    let p = plan?;
+    let ok = p.len() <= 32
+        && p.bytes().next().is_some_and(|b| b.is_ascii_lowercase())
+        && p.bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-');
+    ok.then(|| p.to_string())
+}
+
+/// An email address as the Gasho server takes it: at most 320 bytes, with an "@".
+pub fn email_of(email: Option<&str>) -> Option<String> {
+    let e = email?.trim();
+    (!e.is_empty() && e.len() <= 320 && e.contains('@') && !e.chars().any(char::is_control)).then(|| e.to_string())
+}
+
+/// What `claude auth status --json` says of an account; it exits with 1 when not logged in, and says so all the same.
+pub fn claude_state_of(stdout: &str) -> AccountState {
+    let Ok(v) = serde_json::from_str::<Value>(stdout) else {
+        return AccountState::UNKNOWN;
+    };
+    match v.get("loggedIn") {
+        Some(Value::Bool(true)) => AccountState {
+            status: AgentStatus::Available,
+            email: email_of(v.get("email").and_then(Value::as_str)),
+            plan: plan_of(v.get("subscriptionType").and_then(Value::as_str)),
+        },
+        Some(Value::Bool(false)) => AccountState {
+            status: AgentStatus::LoginRequired,
+            email: None,
+            plan: None,
+        },
+        _ => AccountState::UNKNOWN,
+    }
+}
+
+/// What Codex's account/read answers: a ChatGPT account with its email address and plan, a login with an API key, or none.
+pub fn codex_state_of(answer: &Value) -> AccountState {
+    match answer.get("account") {
+        Some(Value::Null) => AccountState {
+            status: AgentStatus::LoginRequired,
+            email: None,
+            plan: None,
+        },
+        Some(account @ Value::Object(_)) => AccountState {
+            status: AgentStatus::Available,
+            email: email_of(account.get("email").and_then(Value::as_str)),
+            plan: plan_of(account.get("planType").and_then(Value::as_str)),
+        },
+        _ => AccountState::UNKNOWN,
+    }
+}
+
+/// Picks the URL out of what a CLI wrote to its terminal: the first "https://…" of the text it shows, without its
+/// escape sequences (Claude Code writes the URL as a hyperlink, OSC 8, and in colour).
+pub fn url_in(output: &str) -> Option<String> {
+    let text = without_escapes(output);
+    let at = text.find("https://")?;
+    let url: String = text[at..]
+        .chars()
+        .take_while(|c| !c.is_whitespace() && !c.is_control())
+        .collect();
+    (url.len() > "https://".len() && url.len() <= 2048).then_some(url)
+}
+
+/// `text` without the terminal's escape sequences (CSI, OSC) and carriage returns.
+pub fn without_escapes(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\u{1b}' => match chars.next() {
+                Some('[') => {
+                    for c in chars.by_ref() {
+                        if ('@'..='~').contains(&c) {
+                            break;
+                        }
+                    }
+                }
+                Some(']') => {
+                    while let Some(c) = chars.next() {
+                        if c == '\u{7}' {
+                            break;
+                        }
+                        if c == '\u{1b}' && chars.peek() == Some(&'\\') {
+                            chars.next();
+                            break;
+                        }
+                    }
+                }
+                _ => {}
+            },
+            '\r' => {}
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// Makes `dir` hold a link to each entry of `home` but those of `own`, for those it does not have yet, and takes away
+/// its links to entries of `home` that are gone.
+pub fn link_shared(home: &Path, dir: &Path, own: &[&str]) -> std::io::Result<()> {
+    let entries = match std::fs::read_dir(home) {
+        Ok(e) => e,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e),
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        if own.iter().any(|o| name == *o) {
+            continue;
+        }
+        let link = dir.join(&name);
+        if std::fs::symlink_metadata(&link).is_ok() {
+            continue;
+        }
+        std::os::unix::fs::symlink(entry.path(), &link)?;
+    }
+    for entry in std::fs::read_dir(dir)?.flatten() {
+        let path = entry.path();
+        let Ok(target) = std::fs::read_link(&path) else {
+            continue;
+        };
+        if target.starts_with(home) && std::fs::metadata(&path).is_err() {
+            let _ = std::fs::remove_file(&path);
+        }
+    }
+    Ok(())
+}
+
+/// Takes from `dir` all but the entries of `own`: what the CLI wrote there besides its login while logging in, which
+/// would hide the entries of "home".
+pub fn keep_only(dir: &Path, own: &[&str]) -> std::io::Result<()> {
+    for entry in std::fs::read_dir(dir)?.flatten() {
+        let name = entry.file_name();
+        if own.iter().any(|o| name == *o) {
+            continue;
+        }
+        let path = entry.path();
+        match std::fs::symlink_metadata(&path) {
+            Ok(m) if m.is_dir() => std::fs::remove_dir_all(&path)?,
+            Ok(_) => std::fs::remove_file(&path)?,
+            Err(_) => {}
+        }
+    }
+    Ok(())
+}
+
+/// A login whose CLI has given the URL: Claude Code's CLI waiting for the code, or Codex's app-server and its login.
+enum Started {
+    Claude(AccountLogin, Arc<PtyChild>),
+    Codex(AccountLogin, Box<StdioRpc>, String),
+}
+
+/// A login under way.
+struct Login {
+    agent: Agent,
+    shown: AccountLogin,
+    /// The account's folder, to be saved once the login is over.
+    id: String,
+    dir: PathBuf,
+    /// Claude Code: its CLI, waiting for the code.
+    claude: Option<Arc<PtyChild>>,
+    /// Codex: what ends the wait for its app-server.
+    cancel: Option<oneshot::Sender<()>>,
+    /// The login ended (logged in, failed, given up): nothing more is sent to it.
+    ended: bool,
+}
+
+pub struct AccountsOptions {
+    pub state_dir: PathBuf,
+    /// "home" of Claude Code (~/.claude, GASHO_CLAUDE_DIR).
+    pub claude_home: PathBuf,
+    /// "home" of Codex: the CODEX_HOME gasho-daemon was given, if any (else ~/.codex, which Codex takes by itself).
+    pub codex_home: Option<PathBuf>,
+    pub claude_bin: String,
+    pub codex_bin: String,
+    /// Called whenever what is told of the accounts changes.
+    pub changed: Arc<dyn Fn() + Send + Sync>,
+}
+
+pub struct Accounts {
+    o: AccountsOptions,
+    saved: Mutex<Saved>,
+    states: Mutex<HashMap<(Agent, String), AccountState>>,
+    logins: Mutex<HashMap<Agent, Login>>,
+    /// One change of accounts.json at a time.
+    saving: tokio::sync::Mutex<()>,
+}
+
+impl Accounts {
+    /// The accounts kept in accounts.json, without the folders of accounts it does not list (a login gasho-daemon
+    /// stopped during).
+    pub fn load(o: AccountsOptions) -> Arc<Accounts> {
+        let file = o.state_dir.join("accounts.json");
+        let saved = match std::fs::read_to_string(&file) {
+            Ok(text) => match serde_json::from_str::<Saved>(&text) {
+                Ok(s) => s.cleaned(),
+                Err(e) => {
+                    log!("cannot read {}; only the accounts of home are used {e}", file.display());
+                    Saved::default()
+                }
+            },
+            Err(_) => Saved::default(),
+        };
+        let me = Arc::new(Accounts {
+            o,
+            saved: Mutex::new(saved),
+            states: Mutex::new(HashMap::new()),
+            logins: Mutex::new(HashMap::new()),
+            saving: tokio::sync::Mutex::new(()),
+        });
+        for agent in [Agent::Claude, Agent::Codex] {
+            let listed = me.saved.lock().unwrap().of(agent).accounts.clone();
+            let Ok(entries) = std::fs::read_dir(me.root(agent)) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                if is_account_id(&name) && !listed.contains(&name) {
+                    let _ = std::fs::remove_dir_all(entry.path());
+                }
+            }
+        }
+        me
+    }
+
+    fn root(&self, agent: Agent) -> PathBuf {
+        self.o.state_dir.join("accounts").join(agent.name())
+    }
+
+    /// The folder of an account: that of "home", or its own.
+    fn home_dir(&self, agent: Agent) -> PathBuf {
+        match agent {
+            Agent::Claude => self.o.claude_home.clone(),
+            Agent::Codex => self
+                .o
+                .codex_home
+                .clone()
+                .unwrap_or_else(|| crate::util::home_dir().join(".codex")),
+        }
+    }
+
+    fn dir(&self, agent: Agent, id: &str) -> PathBuf {
+        if id == HOME {
+            self.home_dir(agent)
+        } else {
+            self.root(agent).join(id)
+        }
+    }
+
+    /// What the agent's processes for an account run with besides gasho-daemon's own environment, cleaned.
+    pub fn env(&self, agent: Agent, id: &str) -> Vec<(String, String)> {
+        if id != HOME {
+            let dir = self.dir(agent, id).to_string_lossy().into_owned();
+            return vec![(agent.variable().into(), dir)];
+        }
+        match (agent, &self.o.codex_home) {
+            (Agent::Codex, Some(home)) => vec![("CODEX_HOME".into(), home.to_string_lossy().into_owned())],
+            _ => Vec::new(),
+        }
+    }
+
+    pub fn default_id(&self, agent: Agent) -> String {
+        self.saved.lock().unwrap().of(agent).default.clone()
+    }
+
+    /// `env` of the default account.
+    pub fn default_env(&self, agent: Agent) -> Vec<(String, String)> {
+        self.env(agent, &self.default_id(agent))
+    }
+
+    /// The default account, ready for a session to start with: with a link for each entry "home" has.
+    pub fn prepare_default(&self, agent: Agent) -> Vec<(String, String)> {
+        let id = self.default_id(agent);
+        if id != HOME {
+            let dir = self.dir(agent, &id);
+            if let Err(e) = link_shared(&self.home_dir(agent), &dir, agent.own()) {
+                log!(
+                    "cannot link {} into {} {e}",
+                    self.home_dir(agent).display(),
+                    dir.display()
+                );
+            }
+        }
+        self.env(agent, &id)
+    }
+
+    fn ids(&self, agent: Agent) -> Vec<String> {
+        let s = self.saved.lock().unwrap();
+        std::iter::once(HOME.to_string())
+            .chain(s.of(agent).accounts.iter().cloned())
+            .collect()
+    }
+
+    /// The accounts of `claude` and `codex` (those installed), as told to the Gasho server.
+    pub fn machine(&self, claude: bool, codex: bool) -> MachineAccounts {
+        let of = |agent: Agent| {
+            let default = self.default_id(agent);
+            let states = self.states.lock().unwrap();
+            let accounts = self
+                .ids(agent)
+                .into_iter()
+                .map(|id| {
+                    let st = states
+                        .get(&(agent, id.clone()))
+                        .cloned()
+                        .unwrap_or(AccountState::UNKNOWN);
+                    AgentAccount {
+                        default: id == default,
+                        email: st.email,
+                        id,
+                        plan: st.plan,
+                        status: st.status,
+                    }
+                })
+                .collect();
+            let login = self.logins.lock().unwrap().get(&agent).map(|l| l.shown.clone());
+            AgentAccounts { accounts, login }
+        };
+        MachineAccounts {
+            claude: claude.then(|| of(Agent::Claude)),
+            codex: codex.then(|| of(Agent::Codex)),
+        }
+    }
+
+    /// What the CLI says of an account.
+    async fn read_state(&self, agent: Agent, id: &str) -> AccountState {
+        let env = self.env(agent, id);
+        match agent {
+            Agent::Claude => {
+                match command(&self.o.claude_bin, &["auth", "status", "--json"], &env, COMMAND_TIMEOUT).await {
+                    Ok(out) => claude_state_of(&out),
+                    Err(e) => claude_state_of(&e.stdout),
+                }
+            }
+            Agent::Codex => match codex_read(&self.o.codex_bin, &env).await {
+                Ok(answer) => codex_state_of(&answer),
+                Err(e) => {
+                    log!("could not read Codex's account {id} {e}");
+                    AccountState::UNKNOWN
+                }
+            },
+        }
+    }
+
+    /// Reads every account of `agent` again; tells whether what is told of them changed.
+    pub async fn refresh(&self, agent: Agent) -> bool {
+        let ids = self.ids(agent);
+        let mut read = Vec::new();
+        for id in ids {
+            let st = self.read_state(agent, &id).await;
+            read.push((id, st));
+        }
+        let mut states = self.states.lock().unwrap();
+        let before = states.clone();
+        states.retain(|(a, _), _| *a != agent);
+        for (id, st) in read {
+            states.insert((agent, id), st);
+        }
+        *states != before
+    }
+
+    /// Forgets what was read of `agent`'s accounts (it is not installed).
+    pub fn forget_states(&self, agent: Agent) {
+        self.states.lock().unwrap().retain(|(a, _), _| *a != agent);
+    }
+
+    async fn save(&self, change: impl FnOnce(&mut Saved)) -> Result<(), String> {
+        let _one = self.saving.lock().await;
+        let text = {
+            let mut s = self.saved.lock().unwrap();
+            change(&mut s);
+            serde_json::to_string_pretty(&*s).map_err(|e| e.to_string())?
+        };
+        let file = self.o.state_dir.join("accounts.json");
+        let tmp = self.o.state_dir.join("accounts.json.tmp");
+        tokio::fs::write(&tmp, format!("{text}\n"))
+            .await
+            .map_err(|e| format!("cannot write {} {e}", tmp.display()))?;
+        tokio::fs::rename(&tmp, &file)
+            .await
+            .map_err(|e| format!("cannot write {} {e}", file.display()))
+    }
+
+    fn changed(&self) {
+        (self.o.changed)();
+    }
+
+    /// Makes `id` the default of `agent`. Gives whether it changed.
+    pub async fn set_default(&self, agent: Agent, id: &str) -> Result<bool, String> {
+        if !self.ids(agent).iter().any(|i| i == id) {
+            return Err(NO_ACCOUNT.into());
+        }
+        if self.default_id(agent) == id {
+            return Ok(false);
+        }
+        self.save(|s| s.of_mut(agent).default = id.to_string())
+            .await
+            .map_err(|e| {
+                log!("{e}");
+                "アカウントの設定を保存できませんでした。".to_string()
+            })?;
+        log!("the default account of {} is now {id}", agent.label());
+        self.changed();
+        Ok(true)
+    }
+
+    /// Logs an account out with the agent's CLI. One added from Gasho is then forgotten, with its folder. Gives whether
+    /// the default changed (to "home").
+    pub async fn logout(&self, agent: Agent, id: &str) -> Result<bool, String> {
+        if !self.ids(agent).iter().any(|i| i == id) {
+            return Err(NO_ACCOUNT.into());
+        }
+        let env = self.env(agent, id);
+        let (bin, args): (&str, &[&str]) = match agent {
+            Agent::Claude => (&self.o.claude_bin, &["auth", "logout"]),
+            Agent::Codex => (&self.o.codex_bin, &["logout"]),
+        };
+        if let Err(e) = command(bin, args, &env, COMMAND_TIMEOUT).await {
+            // A folder of Gasho's is taken away all the same: its login goes with it.
+            if id == HOME {
+                log!("could not log {} out {}", agent.label(), e.message);
+                return Err(format!("{} からログアウトできませんでした。", agent.label()));
+            }
+            log!(
+                "{} did not log {id} out; its folder is taken away {}",
+                agent.label(),
+                e.message
+            );
+        }
+        let was_default = self.default_id(agent) == id;
+        if id == HOME {
+            self.states.lock().unwrap().insert(
+                (agent, id.into()),
+                AccountState {
+                    status: AgentStatus::LoginRequired,
+                    email: None,
+                    plan: None,
+                },
+            );
+        } else {
+            self.save(|s| {
+                let a = s.of_mut(agent);
+                a.accounts.retain(|i| i != id);
+                if a.default == id {
+                    a.default = HOME.into();
+                }
+            })
+            .await
+            .map_err(|e| {
+                log!("{e}");
+                "アカウントの設定を保存できませんでした。".to_string()
+            })?;
+            self.states.lock().unwrap().remove(&(agent, id.to_string()));
+            let dir = self.dir(agent, id);
+            if let Err(e) = tokio::fs::remove_dir_all(&dir).await {
+                log!("cannot remove {} {e}", dir.display());
+            }
+        }
+        log!("logged {} out of {id}", agent.label());
+        self.changed();
+        Ok(was_default && id != HOME)
+    }
+
+    /// Starts logging a new account in: gives the login once the CLI has given the URL to open.
+    pub async fn login_start(self: &Arc<Self>, agent: Agent) -> Result<AccountLogin, String> {
+        if self.ids(agent).len() >= MAX_ACCOUNTS {
+            return Err(format!("保存できるアカウントは {MAX_ACCOUNTS} 個までです。"));
+        }
+        // One login per agent: the one under way is given up.
+        if let Some(old) = self.logins.lock().unwrap().remove(&agent) {
+            self.end_login(old);
+        }
+        let id = random_uuid();
+        let dir = self.dir(agent, &id);
+        std::fs::create_dir_all(&dir).map_err(|e| {
+            log!("cannot make {} {e}", dir.display());
+            "アカウントのフォルダーを作れませんでした。".to_string()
+        })?;
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
+        let env = self.env(agent, &id);
+        let login_id = random_uuid();
+        let started = match agent {
+            Agent::Claude => self.start_claude_login(&login_id, &env).await,
+            Agent::Codex => self.start_codex_login(&login_id, &env).await,
+        };
+        let (shown, claude, codex) = match started {
+            Ok(Started::Claude(shown, child)) => (shown, Some(child), None),
+            Ok(Started::Codex(shown, rpc, codex_login)) => (shown, None, Some((rpc, codex_login))),
+            Err(e) => {
+                let _ = std::fs::remove_dir_all(&dir);
+                return Err(e);
+            }
+        };
+        let (cancel, cancelled) = oneshot::channel();
+        log!("logging a new account of {} in", agent.label());
+        self.logins.lock().unwrap().insert(
+            agent,
+            Login {
+                agent,
+                shown: shown.clone(),
+                id,
+                dir,
+                claude,
+                cancel: Some(cancel),
+                ended: false,
+            },
+        );
+        // Codex's login ends by itself: waited for once it is listed, for its end to find it.
+        if let Some((rpc, codex_login)) = codex {
+            let me = self.clone();
+            let ours = login_id.clone();
+            tokio::spawn(async move { me.wait_codex_login(rpc, codex_login, ours, cancelled).await });
+        }
+        self.changed();
+        // Given up when the person does not finish it.
+        let me = self.clone();
+        let login = login_id.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(LOGIN_TIMEOUT).await;
+            if me.take_login(&login).is_some_and(|l| {
+                me.end_login(l);
+                true
+            }) {
+                log!("a login of {} was given up: it took too long", agent.label());
+                me.changed();
+            }
+        });
+        Ok(shown)
+    }
+
+    /// Takes the login `login_id` off the list.
+    fn take_login(&self, login_id: &str) -> Option<Login> {
+        let mut logins = self.logins.lock().unwrap();
+        let agent = logins
+            .iter()
+            .find(|(_, l)| l.shown.login_id == login_id)
+            .map(|(a, _)| *a)?;
+        logins.remove(&agent)
+    }
+
+    /// Stops a login's CLI, and takes its folder away.
+    fn end_login(&self, mut l: Login) {
+        if let Some(c) = l.claude.take() {
+            c.kill();
+        }
+        if let Some(c) = l.cancel.take() {
+            let _ = c.send(());
+        }
+        let _ = std::fs::remove_dir_all(&l.dir);
+    }
+
+    pub fn login_cancel(&self, login_id: &str) -> Result<(), String> {
+        let l = self.take_login(login_id).ok_or_else(|| NO_LOGIN.to_string())?;
+        log!("a login of {} was given up", l.agent.label());
+        self.end_login(l);
+        self.changed();
+        Ok(())
+    }
+
+    /// Saves the account a login logged in, with a link for each entry of "home".
+    async fn keep_login(&self, agent: Agent, login_id: &str) -> Result<(), String> {
+        let (id, dir) = {
+            let mut logins = self.logins.lock().unwrap();
+            let l = logins
+                .get_mut(&agent)
+                .filter(|l| l.shown.login_id == login_id)
+                .ok_or_else(|| NO_LOGIN.to_string())?;
+            l.ended = true;
+            (l.id.clone(), l.dir.clone())
+        };
+        let st = self.read_state(agent, &id).await;
+        if st.status != AgentStatus::Available {
+            return Err(format!("{} にログインできませんでした。", agent.label()));
+        }
+        let home = self.home_dir(agent);
+        keep_only(&dir, agent.own())
+            .and_then(|()| link_shared(&home, &dir, agent.own()))
+            .map_err(|e| {
+                log!("cannot make the folder {} of the account {e}", dir.display());
+                "アカウントのフォルダーを用意できませんでした。".to_string()
+            })?;
+        let full = self.ids(agent).len() >= MAX_ACCOUNTS;
+        if full {
+            return Err(format!("保存できるアカウントは {MAX_ACCOUNTS} 個までです。"));
+        }
+        self.save(|s| s.of_mut(agent).accounts.push(id.clone()))
+            .await
+            .map_err(|e| {
+                log!("{e}");
+                "アカウントの設定を保存できませんでした。".to_string()
+            })?;
+        self.states.lock().unwrap().insert((agent, id.clone()), st);
+        self.logins.lock().unwrap().remove(&agent);
+        log!("saved a new account of {} ({id})", agent.label());
+        self.changed();
+        Ok(())
+    }
+
+    /// Marks a login failed: it stays listed with why, until it is given up or another starts.
+    fn login_failed(&self, agent: Agent, login_id: &str, error: &str, ended: bool) {
+        let mut logins = self.logins.lock().unwrap();
+        if let Some(l) = logins.get_mut(&agent).filter(|l| l.shown.login_id == login_id) {
+            l.shown.error = Some(error.to_string());
+            if ended {
+                l.ended = true;
+                if let Some(c) = l.claude.take() {
+                    c.kill();
+                }
+            }
+        }
+        drop(logins);
+        self.changed();
+    }
+
+    async fn start_claude_login(&self, login_id: &str, env: &[(String, String)]) -> Result<Started, String> {
+        let mut all: Vec<(String, String)> = own_clean_env().into_iter().collect();
+        all.extend(env.iter().cloned());
+        // The person opens the URL in their own browser, wherever that is.
+        all.push(("BROWSER".into(), "true".into()));
+        let child = PtyChild::spawn(
+            &self.o.claude_bin,
+            &["auth".into(), "login".into(), "--claudeai".into()],
+            &all,
+        )
+        .map_err(|e| {
+            log!("cannot start {} auth login {e}", self.o.claude_bin);
+            "Claude Code のログインを始められませんでした。".to_string()
+        })?;
+        let child = Arc::new(child);
+        let url = tokio::time::timeout(URL_WAIT, async {
+            loop {
+                let seen = child.output();
+                if let Some(url) = url_in(&seen)
+                    && seen.contains("Paste code")
+                {
+                    return Some(url);
+                }
+                if child.exited().is_some() {
+                    return url_in(&child.output());
+                }
+                child.wait_output().await;
+            }
+        })
+        .await
+        .ok()
+        .flatten();
+        let Some(url) = url else {
+            child.kill();
+            log!(
+                "claude auth login gave no URL: {}",
+                last_line(&without_escapes(&child.output()))
+            );
+            return Err("Claude Code がログインの URL を出しませんでした。".into());
+        };
+        Ok(Started::Claude(
+            AccountLogin {
+                error: None,
+                login_id: login_id.into(),
+                needs_code: true,
+                started_at: Int(now_ms()),
+                url,
+                user_code: None,
+            },
+            child,
+        ))
+    }
+
+    /// Types the code Claude Code's page showed into its CLI, and waits until the login ends, or the CLI asks again.
+    pub async fn login_code(&self, login_id: &str, code: &str) -> Result<(), String> {
+        let code = code.trim();
+        if code.is_empty() || code.len() > 1000 || code.chars().any(char::is_control) {
+            return Err("コードが正しくありません。".into());
+        }
+        let child = {
+            let logins = self.logins.lock().unwrap();
+            let l = logins
+                .values()
+                .find(|l| l.shown.login_id == login_id && !l.ended)
+                .ok_or_else(|| NO_LOGIN.to_string())?;
+            if l.agent != Agent::Claude {
+                return Err("Codex のログインには、コードを送りません。".into());
+            }
+            l.claude.clone().ok_or_else(|| NO_LOGIN.to_string())?
+        };
+        let asked = child.output().matches("Paste code").count();
+        child
+            .write(format!("{code}\r").as_bytes())
+            .map_err(|_| NO_LOGIN.to_string())?;
+        let outcome = tokio::time::timeout(CODE_WAIT, async {
+            loop {
+                if let Some(code) = child.exited() {
+                    return Some(code);
+                }
+                if child.output().matches("Paste code").count() > asked {
+                    return None;
+                }
+                child.wait_output().await;
+            }
+        })
+        .await;
+        match outcome {
+            Ok(Some(0)) => match self.keep_login(Agent::Claude, login_id).await {
+                Ok(()) => Ok(()),
+                Err(e) => {
+                    self.login_failed(Agent::Claude, login_id, &e, true);
+                    Err(e)
+                }
+            },
+            Ok(Some(_)) => {
+                let said = last_line(&without_escapes(&child.output()));
+                log!("claude auth login ended without logging in: {said}");
+                let e = "ログインできませんでした。もう一度ログインを始めてください。";
+                self.login_failed(Agent::Claude, login_id, e, true);
+                Err(e.into())
+            }
+            Ok(None) => {
+                let e = "コードが通りませんでした。ページのコードをもう一度送ってください。";
+                self.login_failed(Agent::Claude, login_id, e, false);
+                Err(e.into())
+            }
+            Err(_) => {
+                let e = "時間内にログインが終わりませんでした。";
+                self.login_failed(Agent::Claude, login_id, e, false);
+                Err(e.into())
+            }
+        }
+    }
+
+    async fn start_codex_login(&self, login_id: &str, env: &[(String, String)]) -> Result<Started, String> {
+        let rpc = StdioRpc::spawn(&self.o.codex_bin, &codex_env(env)).await.map_err(|e| {
+            log!("cannot start Codex's app-server to log in {e}");
+            "Codex のログインを始められませんでした。".to_string()
+        })?;
+        let answer = rpc
+            .request("account/login/start", json!({ "type": "chatgptDeviceCode" }), URL_WAIT)
+            .await
+            .map_err(|e| {
+                log!("Codex did not start the login {e}");
+                "Codex がログインを始めませんでした。".to_string()
+            })?;
+        let s = |k: &str| answer.get(k).and_then(Value::as_str).map(str::to_string);
+        let (Some(codex_login), Some(url), Some(user_code)) = (s("loginId"), s("verificationUrl"), s("userCode"))
+        else {
+            log!("Codex's account/login/start gave no device code: {answer}");
+            return Err("Codex がログインの URL を出しませんでした。".into());
+        };
+        Ok(Started::Codex(
+            AccountLogin {
+                error: None,
+                login_id: login_id.into(),
+                needs_code: false,
+                started_at: Int(now_ms()),
+                url,
+                user_code: Some(user_code),
+            },
+            Box::new(rpc),
+            codex_login,
+        ))
+    }
+
+    /// Waits for Codex to say that the device code was used (account/login/completed), then saves the account.
+    async fn wait_codex_login(
+        self: Arc<Self>,
+        rpc: Box<StdioRpc>,
+        codex_login: String,
+        login_id: String,
+        cancelled: oneshot::Receiver<()>,
+    ) {
+        let done = async {
+            loop {
+                let Some((method, params)) = rpc.notification().await else {
+                    return Err("Codex のログインが途中で終わりました。".to_string());
+                };
+                if method != "account/login/completed" {
+                    continue;
+                }
+                let theirs = params.get("loginId").and_then(Value::as_str);
+                if theirs.is_some_and(|l| l != codex_login) {
+                    continue;
+                }
+                if params.get("success").and_then(Value::as_bool) == Some(true) {
+                    return Ok(());
+                }
+                let why = params.get("error").and_then(Value::as_str).unwrap_or("");
+                log!("Codex's login failed {why}");
+                return Err("Codex にログインできませんでした。".to_string());
+            }
+        };
+        let r = tokio::select! {
+            r = done => r,
+            _ = cancelled => {
+                let _ = rpc
+                    .request("account/login/cancel", json!({ "loginId": codex_login }), COMMAND_TIMEOUT)
+                    .await;
+                rpc.close().await;
+                return;
+            }
+        };
+        rpc.close().await;
+        let r = match r {
+            Ok(()) => self.keep_login(Agent::Codex, &login_id).await,
+            Err(e) => Err(e),
+        };
+        if let Err(e) = r {
+            self.login_failed(Agent::Codex, &login_id, &e, true);
+        }
+    }
+}
+
+/// The last line with something on it.
+fn last_line(text: &str) -> String {
+    text.lines()
+        .rev()
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .unwrap_or("")
+        .chars()
+        .take(200)
+        .collect()
+}
+
+/// gasho-daemon's own environment, cleaned, with `env`, as the agents' commands for accounts run with: the same as
+/// the sessions', not gasho-daemon's own (which may hold another CLAUDE_CONFIG_DIR).
+fn codex_env(env: &[(String, String)]) -> Vec<(String, String)> {
+    let mut all: Vec<(String, String)> = own_clean_env().into_iter().collect();
+    all.extend(env.iter().cloned());
+    all
+}
+
+/// Runs a command of an agent's CLI with `codex_env(env)` alone, in a group of its own.
+pub async fn command(
+    bin: &str,
+    args: &[&str],
+    env: &[(String, String)],
+    timeout: Duration,
+) -> Result<String, crate::util::RunError> {
+    let mut all = codex_env(env);
+    all.push(("NO_COLOR".into(), "1".into()));
+    let env: Vec<(&str, &str)> = all.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+    let o = Run {
+        timeout,
+        max_buffer: 8 * 1024 * 1024,
+        env: &env,
+        own_group: true,
+        clear_env: true,
+        ..Run::default()
+    };
+    run(bin, args, &o).await
+}
+
+/// Codex's account/read, from an app-server of its own on stdio for the account's CODEX_HOME.
+async fn codex_read(bin: &str, env: &[(String, String)]) -> Result<Value, String> {
+    let rpc = StdioRpc::spawn(bin, &codex_env(env)).await?;
+    let r = rpc.request("account/read", json!({}), COMMAND_TIMEOUT).await;
+    rpc.close().await;
+    r
+}

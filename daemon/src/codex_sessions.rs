@@ -66,6 +66,9 @@ const UNTOLD_CHECK_MS: u64 = 300;
 /// What is told of a command for the shell or a compaction that Codex may have taken without Gasho knowing.
 const MAY_HAVE_RUN: &str =
     "Codex との接続が切れたため、実行されたかどうか分かりません。もう一度送るかは、会話を見て決めてください。";
+/// What a thread whose turn stopped as the app-server started again with another account is told.
+pub const STOPPED_BY_SWITCH: &str =
+    "Codex のアカウントを切り替えたため、作業中のターンが止まりました。続けるには、もう一度送ってください。";
 
 /// What is known of a folder: its repository, the repositories inside it, its worktree and branch.
 #[derive(Clone, Debug, Default)]
@@ -439,6 +442,9 @@ struct Inner {
     /// account/rateLimits/updated told the limits on this connection: the answer to its read, which may have been
     /// made before, gives only the plan then.
     limits_updated: bool,
+    /// The threads whose turn was under way when the app-server was started again with another account (see
+    /// restart_server): told so once loaded again, rather than only that they stopped.
+    switched: HashSet<String>,
 }
 
 /// Keeps the connection while a thread is being taken in (see CodexSessions::leave_if_unused).
@@ -1567,6 +1573,60 @@ impl CodexSessions {
         })
     }
 
+    /// Starts the app-server again (with the account that is the default now, which start_server reads): the
+    /// connection is left, the app-server gasho-daemon started is stopped, and the threads are loaded again into a new
+    /// one. Turns under way stop there; their threads are told so. Gives how many turns were under way (a hibernated
+    /// thread has none). Nothing is started when no session of Codex needs the app-server: the next one that does
+    /// starts it.
+    pub async fn restart_server(self: &Arc<Self>) -> usize {
+        let opening = self.lock().opening.clone();
+        if let Some(o) = opening {
+            let _ = o.await;
+        }
+        let (rpc, stopping, active) = {
+            let mut inner = self.lock();
+            let active: Vec<String> = inner
+                .threads
+                .values()
+                .filter(|t| t.hibernated.is_none() && t.active())
+                .map(|t| t.info.session_id.clone())
+                .collect();
+            inner.switched.extend(active.iter().cloned());
+            let rpc = inner.rpc.take();
+            for t in inner.threads.values_mut() {
+                if t.hibernated.is_some() {
+                    t.waking = false;
+                    continue;
+                }
+                t.was_active = t.active();
+                t.info.status = SessionStatus::Unknown;
+                t.pending.clear();
+                t.turn_id = None;
+                t.stop_resume_retry();
+            }
+            let stopping = std::mem::take(&mut inner.started_here).then(|| {
+                let stop = (self.o.stop_server)().shared();
+                inner.stopping = Some(stop.clone());
+                stop
+            });
+            (rpc, stopping, active.len())
+        };
+        if let Some(rpc) = rpc {
+            rpc.close();
+        }
+        if let Some(stop) = stopping {
+            log!("stopping Codex's app-server, to start it again with another account");
+            stop.await;
+            self.lock().stopping = None;
+        }
+        self.changed();
+        let needed = self.lock().threads.values().any(Thread::needs_connection);
+        if needed {
+            self.connect_in_background();
+        }
+        active
+    }
+
     /// Reads the models Codex offers (model/list, as its own picker lists them), and tells when they changed. A
     /// Codex without model/list offers none.
     async fn read_models(&self, rpc: &CodexRpc) {
@@ -1722,8 +1782,11 @@ impl CodexSessions {
             log!("Codex's thread {id} is loaded again");
             self.save().await;
         }
-        if let Some(summary) = stopped {
-            self.event(id, serial, "Stop", summary, None);
+        let switched = self.lock().switched.remove(id);
+        match stopped {
+            Some(_) if switched => self.event(id, serial, "StopFailure", event_summary(Some(STOPPED_BY_SWITCH)), None),
+            Some(summary) => self.event(id, serial, "Stop", summary, None),
+            None => {}
         }
         self.flush_in_background(id.into(), serial);
         Ok(())
