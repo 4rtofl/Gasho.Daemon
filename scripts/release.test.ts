@@ -149,6 +149,8 @@ function fixture(name: string) {
     git("commit", "--quiet", "-m", `${file}: ${text}`);
     return git("rev-parse", "HEAD");
   };
+  // release.ts of a commit that releases from the gitlink: it reads $GASHO_GITLINK_URL.
+  commit("scripts/release.ts", "process.env.GASHO_GITLINK_URL\n");
   const tagged = commit("daemon/src/daemon.rs", 'pub const DAEMON_VERSION: &str = "1.3.0";\n');
   git("tag", "daemon-v1.3.0");
   const gitlink = path.join(dir, `${name}.gitlink`);
@@ -224,6 +226,23 @@ test("a last tag that is not in the history of the gitlink releases nothing, and
   const deps = { ...f.deps, published: () => ["1.3.0", "1.3.1"] };
   assert.deepEqual(await withEnv(f.env, () => makePlan(deps)), { base: before, ref: before });
   assert.deepEqual(f.ranges, []);
+});
+
+test("a gitlink older than releasing from the gitlink releases nothing, and ends well", async () => {
+  const f = fixture("old-release-ts");
+  f.commit("daemon/src/lib.rs", "fix");
+  const old = f.commit("scripts/release.ts", "// pushes the version commit to main\n");
+  f.point(old);
+  assert.deepEqual(await withEnv(f.env, () => makePlan(f.deps)), { base: old, ref: old });
+  assert.deepEqual(f.ranges, []);
+  f.git("rm", "--quiet", "scripts/release.ts");
+  f.git("commit", "--quiet", "-m", "no release.ts");
+  const none = f.git("rev-parse", "HEAD");
+  f.point(none);
+  assert.deepEqual(await withEnv(f.env, () => makePlan(f.deps)), { base: none, ref: none });
+  f.commit("scripts/release.ts", "process.env.GASHO_GITLINK_URL\n");
+  f.point(f.git("rev-parse", "HEAD"));
+  assert.equal((await withEnv(f.env, () => makePlan(f.deps))).release?.version, "1.3.1");
 });
 
 test("a tag left unpublished is published first, from the tag", async () => {

@@ -105,7 +105,7 @@ CI の `native`・`package`・`tarball` の job が、Mac と Linux の分を作
 `.github/workflows/release.yml`（`scripts/release.ts`）は `workflow_dispatch` だけで動きます。4rtofl/Gasho の `infra/release-trigger`（Cloudflare Worker）が 15 分ごとに起動します。
 
 - 公開は、main の先頭ではなく、4rtofl/Gasho.Epic の main の submodule `Gasho.Daemon` が指すコミット（gitlink）から出す（4rtofl/Gasho.Epic#232）。sub PR が main に入っても、gitlink を進める Gasho.Epic の PR がマージされるまでは出ない。gitlink は Gasho.Epic の contents API（`https://api.github.com/repos/4rtofl/Gasho.Epic/contents/Gasho.Daemon` の `.sha`）から読む（環境変数 `GASHO_GITLINK_URL` で、ほかの http(s) の URL か、40 桁の sha か `{"sha": "..."}` を書いた `file:` の URL を読ませられる）。読めなければ何も公開せずに止まる
-- 変わったか、リリースに入れる PR は、前の tag から gitlink のコミットまでで見る。前の tag が gitlink のコミットの祖先でないとき（今の決まりに移るときなど）は、何も公開せずに成功で終わり、gitlink が進むのを待つ
+- 変わったか、リリースに入れる PR は、前の tag から gitlink のコミットまでで見る。前の tag が gitlink のコミットの祖先でないとき（今の決まりに移るときなど）は、何も公開せずに成功で終わり、gitlink が進むのを待つ。gitlink のコミットの `scripts/release.ts` が `GASHO_GITLINK_URL` を読まない（この決まりより前の）ときも同じ（plan のあとの job はそのコミットの `release.ts` を動かすので、古いものだと版の commit を main に push してしまう）
 
 - 版は `x.y.z`。x.y は Gasho のアプリで揃える系列で、4rtofl/Gasho.Epic の [`versions.json`](https://raw.githubusercontent.com/4rtofl/Gasho.Epic/main/versions.json)（`{"series": "x.y", "issue": <系列にした Gasho.Epic の Issue>}`）から読む（環境変数 `GASHO_VERSIONS_URL` で、ほかの http(s) か `file:` の URL を読ませられる）。前の tag（`daemon-v<版>`）の x.y と比べて
   - 系列のほうが新しければ、`<系列>.0` を公開する。gasho-daemon に入るものが変わっていなくても出す（x が上がるときも同じ）

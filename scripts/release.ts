@@ -9,7 +9,9 @@
 // gasho-daemon is released when what goes into it changed from its last tag (daemon-v<version>) to the gitlink, or when
 // the series went up (below). The last tag must be in the history of the gitlink: when it is not (while moving to this
 // way of releasing, the version commits of the old one are newer than the gitlink), nothing is released and the plan
-// ends well, to wait for the gitlink to move on. Without any tag yet, it is released at the version in its source (its
+// ends well, to wait for the gitlink to move on; so too when the gitlink's own scripts/release.ts does not read
+// $GASHO_GITLINK_URL (a commit from before releasing from the gitlink: the jobs after the plan run the release.ts of the
+// commit they build, and that one would push a version commit to main). Without any tag yet, it is released at the version in its source (its
 // first release, 1.0.0: a version with a release already, or older than the newest release, stops the plan).
 //
 // Versions are x.y.z. x.y is the series the apps of Gasho share (4rtofl/Gasho.Epic#6): it is read from versions.json
@@ -51,6 +53,9 @@ export const EPIC_REPO = "4rtofl/Gasho.Epic";
 /** The submodule of Gasho.Epic that points at the commit of this repository to release. */
 export const SUBMODULE = "Gasho.Daemon";
 /** Where the gitlink is read from (main, the default branch of Gasho.Epic), unless $GASHO_GITLINK_URL says another. */
+export const GITLINK_ENV = "GASHO_GITLINK_URL";
+/** This file, as the commits to release have it. */
+const RELEASE_TS = "scripts/release.ts";
 export const GITLINK_URL = `https://api.github.com/repos/${EPIC_REPO}/contents/${SUBMODULE}`;
 /** What goes into a release: a change under these paths releases it. */
 export const SOURCES = [
@@ -282,6 +287,12 @@ export async function makePlan(deps: PlanDeps = defaultDeps): Promise<Plan> {
   if (!hasCommit(cwd, base)) spawnSync("git", ["fetch", "--quiet", "origin", base], { cwd, stdio: "ignore" });
   if (!hasCommit(cwd, base)) fail(`gasho-daemon: the gitlink ${base} is not a commit of this repository, so nothing is released`);
   console.log(`gasho-daemon: the gitlink of ${EPIC_REPO} is ${base}`);
+  // The jobs after the plan run the release.ts of the commit they build: one from before releasing from the gitlink
+  // would push its version commit to main. Wait for the gitlink to move past this change.
+  if (!releasesFromGitlink(cwd, base)) {
+    console.log(`gasho-daemon: the gitlink ${base.slice(0, 7)} is older than releasing from the gitlink (its ${RELEASE_TS} does not read ${GITLINK_ENV}); nothing is released until it moves on`);
+    return { base, ref: base };
+  }
   const tags = g("tag", "--list", `${TAG_PREFIX}*`).split("\n").filter(Boolean);
   const tag = latestTag(tags, TAG_PREFIX);
   const published = deps.published();
@@ -343,6 +354,12 @@ export async function makePlan(deps: PlanDeps = defaultDeps): Promise<Plan> {
       ...(epic ? { epic } : {}),
     },
   };
+}
+
+/** Whether the release.ts of `commit` releases from the gitlink (it reads $GASHO_GITLINK_URL), as this one does. */
+export function releasesFromGitlink(cwd: string, commit: string): boolean {
+  const r = spawnSync("git", ["show", `${commit}:${RELEASE_TS}`], { cwd, encoding: "utf8", maxBuffer: 64 << 20 });
+  return r.status === 0 && r.stdout.includes(GITLINK_ENV);
 }
 
 function hasCommit(cwd: string, sha: string): boolean {
