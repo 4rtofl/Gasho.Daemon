@@ -176,6 +176,7 @@ impl Fixture {
             claude_bin: self.dir.join("claude-bin").to_string_lossy().into_owned(),
             codex_bin: "codex".into(),
             agy_bin: "/nonexistent/gasho-test-agy".into(),
+            agy_hooks_file: self.dir.join("agy-hooks.json"),
             poll_interval_ms: 60_000,
             state_dir: self.dir.clone(),
             plugin_data_dir: self.dir.join("plugin-data"),

@@ -237,7 +237,7 @@ fn merge_hooks(settings_file: &Path, ours: &Value, port: u16) -> Result<String, 
 /// Writes a settings file at once (written aside and renamed over it), so that a Claude Code that reads it again as it
 /// changes never reads half of it. Through a link (settings kept with dotfiles), the file it links to is written, with
 /// the mode it had.
-fn write_whole(file: &Path, text: &str) -> std::io::Result<()> {
+pub(crate) fn write_whole(file: &Path, text: &str) -> std::io::Result<()> {
     // A link to a file not there yet is written through too.
     let real = std::fs::canonicalize(file).unwrap_or_else(|_| match std::fs::read_link(file) {
         Ok(to) => file.parent().map_or(to.clone(), |d| d.join(&to)),

@@ -194,6 +194,34 @@ async fn a_session_starts_as_gasho_with_the_rule_and_its_answer_is_recorded_with
     assert_eq!(s.appended.lock().unwrap().len(), 2);
 }
 
+/// Gasho's hook answers force_ask to a file written into /tmp (agy_hooks.rs): agy asks as for a command, with the same
+/// two options (agy 1.5.26), and a write denied fails.
+#[tokio::test]
+async fn a_write_outside_the_folder_that_the_hook_asks_about_is_allowed_or_denied_in_gasho() {
+    let s = Setup::new();
+    let id = s.launch().await;
+    s.sessions
+        .input(&id, said("/tmp に書いて"), &AgySwitch::default())
+        .await;
+    let p = s.waiting(&id).await;
+    let req = &s.info(&id).permission_requests.unwrap()[0];
+    assert_eq!(req.tool_name, "write_file");
+    assert!(req.input.contains("/tmp/agy-check.txt"), "{}", req.input);
+    assert_eq!(s.sessions.answer(&id, &p, PermissionDecision::Deny, None), None);
+    s.idle(&id).await;
+    let answered = s
+        .agy
+        .world
+        .lock()
+        .unwrap()
+        .received
+        .iter()
+        .rev()
+        .find(|m| m.get("result").is_some())
+        .cloned();
+    assert_eq!(answered.unwrap()["result"]["outcome"]["optionId"], json!("deny"));
+}
+
 #[tokio::test]
 async fn a_permission_is_allowed_once_or_denied_once_and_always_is_refused() {
     let s = Setup::new();

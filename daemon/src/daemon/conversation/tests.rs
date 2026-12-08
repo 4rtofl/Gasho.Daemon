@@ -62,6 +62,7 @@ fn daemon_listing(dir: &Path, claude_bin: &str) -> (Arc<Daemon>, UnboundedReceiv
         claude_bin: claude_bin.into(),
         codex_bin: dir.join("no-codex").to_string_lossy().into_owned(),
         agy_bin: "/nonexistent/gasho-test-agy".into(),
+        agy_hooks_file: dir.join("agy-hooks.json"),
         poll_interval_ms: 60_000,
         state_dir: dir.to_path_buf(),
         plugin_data_dir: dir.join("plugin-data"),

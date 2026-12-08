@@ -13,6 +13,7 @@
 // because both do this (4rtofl/Gasho.Daemon#8).
 mod accounts;
 mod acp_rpc;
+mod agy_hooks;
 mod antigravity;
 mod asleep;
 mod attach;
@@ -106,6 +107,13 @@ fn usage(command: &str) -> String {
   hooks install [--settings FILE]                  merge the hooks into FILE (default ~/.claude/settings.json)
   hooks relay URL                                  pass a hook (JSON on stdin) to the daemon at URL and print its
                                                    answer; the hooks' command
+  antigravity-hooks print                          print the entry Gasho puts into agy's hooks file
+  antigravity-hooks install                        put it into ~/.gemini/config/hooks.json (GASHO_AGY_HOOKS_FILE to
+                                                   change), also after uninstall or when it was turned off; the daemon
+                                                   puts it in by itself when it starts a session of Antigravity
+  antigravity-hooks uninstall                      take it out, and keep the daemon from putting it back
+  antigravity-hook                                 answer agy's PreToolUse (JSON on stdin): asks about a file written
+                                                   outside the session's folder; the hook's command
   attach [NAME]                                    show the terminal of a session Gasho started, and type into it
                                                    (Ctrl+] leaves it running); without NAME, list the terminals
 {SESSION_USAGE}
@@ -490,7 +498,16 @@ async fn doctor_checks(command: &str, hooks_program: &Path) -> Result<Vec<setup:
         terminal_host: &host,
         hooks_program,
     };
-    Ok(setup::doctor(&input).await)
+    let mut checks = setup::doctor(&input).await;
+    let agy_bin = std::env::var("GASHO_AGY_BIN")
+        .ok()
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "agy".into());
+    let agy = Path::new(&agy_bin).is_file() || self_update::which(&agy_bin).is_some();
+    if let Some(c) = agy_hooks::check(&agy_hooks::default_file(), &state_dir(), hooks_program, agy) {
+        checks.push(c);
+    }
+    Ok(checks)
 }
 
 /// daemon.env, next to the registration.
@@ -499,6 +516,11 @@ fn env_file_path() -> Option<PathBuf> {
 }
 
 fn main() -> ExitCode {
+    // agy runs it at each write of a file, and lets the write through if it fails: before anything that could.
+    if std::env::args().nth(1).as_deref() == Some(agy_hooks::HOOK_WORDS[0]) {
+        agy_hooks::hook_main();
+        return ExitCode::SUCCESS;
+    }
     // The daemon's own settings, read by every command; a value set in the shell wins.
     if let Some(file) = env_file_path()
         && let Err(e) = env_file::load(&file)
@@ -603,6 +625,57 @@ fn main() -> ExitCode {
                         }
                         _ => {}
                     }
+                }
+                _ => return Err(usage()),
+            }
+            Ok(ExitCode::SUCCESS)
+        })(),
+        "antigravity-hooks" => (|| {
+            let file = agy_hooks::default_file();
+            let off = state_dir().join(agy_hooks::OFF_FILE);
+            let program = lasting_program(&install, &layout);
+            let said = |changed: agy_hooks::Changed, done: &str, already: &str| match changed {
+                agy_hooks::Changed::Written { backup: Some(b) } => {
+                    println!("{done} {} (backup: {})", file.display(), b.display())
+                }
+                agy_hooks::Changed::Written { backup: None } => println!("{done} {}", file.display()),
+                _ => println!("{already} {}", file.display()),
+            };
+            match args.get(1).map(String::as_str) {
+                Some("print") => {
+                    let entry = serde_json::json!({ agy_hooks::HOOK_NAME: agy_hooks::hook_entry(&program) });
+                    println!("{}", js::stringify_pretty(&entry));
+                }
+                Some("install") => {
+                    // A command of no program would let every write through.
+                    if program.as_os_str().is_empty() {
+                        return Err("could not tell where this gasho-daemon is, to write it into the hook".into());
+                    }
+                    let changed = agy_hooks::install(&file, &program, true)?;
+                    match std::fs::remove_file(&off) {
+                        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                            return Err(format!("{}: {e}", off.display()));
+                        }
+                        _ => {}
+                    }
+                    said(
+                        changed,
+                        "installed Gasho's hook of Antigravity into",
+                        "Gasho's hook of Antigravity is in",
+                    );
+                }
+                Some("uninstall") => {
+                    let changed = agy_hooks::uninstall(&file)?;
+                    if let Some(dir) = off.parent() {
+                        std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+                    }
+                    std::fs::write(&off, "").map_err(|e| format!("{}: {e}", off.display()))?;
+                    said(
+                        changed,
+                        "took Gasho's hook of Antigravity out of",
+                        "Gasho's hook of Antigravity is not in",
+                    );
+                    println!("the daemon will not put it back; antigravity-hooks install does");
                 }
                 _ => return Err(usage()),
             }

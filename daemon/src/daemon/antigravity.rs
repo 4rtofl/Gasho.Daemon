@@ -47,6 +47,12 @@ const NOT_INSTALLED: &str = "この working server には Antigravity CLI（agy�
 const UNKNOWN: &str =
     "Antigravity の状態を確かめられませんでした。working server の端末で agy models を実行して確かめてください。";
 
+/// The gasho-daemon the hook in agy's hooks file runs: one an update keeps (as `hooks install` writes).
+pub(crate) fn agy_hook_program() -> std::path::PathBuf {
+    let layout = crate::install::layout_of();
+    crate::install::lasting_program(&crate::install::this_install(&layout), &layout)
+}
+
 /// The tests' stand-ins for `agy acp`, by the `agy_bin` that names them: the real agy is never run by a test.
 #[cfg(test)]
 pub(crate) static TEST_AGY: std::sync::Mutex<Vec<(String, crate::acp_rpc::tests::FakeAgy)>> =
@@ -81,7 +87,9 @@ pub(super) fn antigravity_parts(
             {
                 return Ok(fake.connect(handler));
             }
-            let env: Vec<(String, String)> = own_clean_env().into_iter().collect();
+            // Its hooks inherit it: Gasho's hook asks about writes outside the session's folder only in its sessions.
+            let mut env: Vec<(String, String)> = own_clean_env().into_iter().collect();
+            env.push((crate::agy_hooks::SESSION_ENV.into(), "1".into()));
             AcpRpc::spawn(&bin, &["acp"], cwd, &env, handler)
         }),
         describe: {
@@ -267,6 +275,17 @@ impl Daemon {
         None
     }
 
+    /// Puts Gasho's hook into agy's hooks file unless the person took it out (agy_hooks::ensure); what to tell them.
+    async fn ensure_agy_hook(&self) -> Option<String> {
+        let file = self.cfg.agy_hooks_file.clone();
+        let state_dir = self.cfg.state_dir.clone();
+        let program = agy_hook_program();
+        tokio::task::spawn_blocking(move || crate::agy_hooks::ensure(&file, &state_dir, &program))
+            .await
+            .ok()
+            .flatten()
+    }
+
     /// Starts a session of Antigravity in `cwd`, on the model of `defaults` (agent.defaults) that agy offers, at the
     /// thinking level nearest to `effort` if given, else to the default one (else agy's own). Says why it cannot when
     /// agy is not installed or not logged in, and how to mend it.
@@ -301,6 +320,8 @@ impl Daemon {
         }
         let dir = dir.to_string_lossy().into_owned();
         let parent = launched_by.and_then(|id| self.parent_at(id));
+        // Gasho's hook in agy's hooks file, before agy reads it for the new conversation.
+        let hooked = self.ensure_agy_hook().await;
         match self
             .antigravity
             .start(&dir, checked.as_deref(), effort, defaults, parent)
@@ -308,6 +329,10 @@ impl Daemon {
         {
             Ok((session_id, warning)) => {
                 log!("started Antigravity's session {session_id} in {dir}");
+                let warning = match (hooked, warning) {
+                    (Some(h), Some(w)) => Some(format!("{w}\n{h}")),
+                    (h, w) => w.or(h),
+                };
                 spawn(self, |d| async move { d.refresh_folders().await });
                 CommandResult {
                     session_id: Some(session_id),
