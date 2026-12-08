@@ -251,11 +251,8 @@ fn appended(sent: &mut UnboundedReceiver<String>) -> Vec<String> {
     uuids
 }
 
-// 4rtofl/Gasho.Epic#49
-#[tokio::test(start_paused = true)]
-async fn the_hooks_before_a_write_have_the_transcript_read_200_ms_after_the_first_once() {
-    let tmp = tempfile::tempdir().unwrap();
-    let dir = tmp.path();
+/// A daemon following s1, whose transcript has one entry already sent, and a way to append an entry to it.
+async fn following_s1(dir: &Path) -> (Arc<Daemon>, UnboundedReceiver<String>, impl Fn(&str)) {
     let projects = dir.join("claude").join("projects").join("p");
     std::fs::create_dir_all(&projects).unwrap();
     let file = projects.join("s1.jsonl");
@@ -268,12 +265,20 @@ async fn the_hooks_before_a_write_have_the_transcript_read_200_ms_after_the_firs
         .insert("s1".into(), new_session_for_tests("s1", &dir.to_string_lossy()));
     d.follow("s1", ClaudeState::default()).await;
     appended(&mut sent);
-    let write = |uuid: &str| {
+    let write = move |uuid: &str| {
         use std::io::Write;
         let line = json!({"type": "user", "uuid": uuid, "message": {"content": uuid}});
         let mut f = std::fs::OpenOptions::new().append(true).open(&file).unwrap();
         writeln!(f, "{line}").unwrap();
     };
+    (d, sent, write)
+}
+
+// 4rtofl/Gasho.Epic#49
+#[tokio::test(start_paused = true)]
+async fn the_hooks_before_a_write_have_the_transcript_read_200_ms_after_the_first_and_after_the_last() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (d, mut sent, write) = following_s1(tmp.path()).await;
     let hook = |event: &str| d.on_hook(&json!({"hook_event_name": event, "session_id": "s1", "cwd": "/w"}));
 
     // No poll every second here: only the hooks have the transcript read.
@@ -290,13 +295,40 @@ async fn the_hooks_before_a_write_have_the_transcript_read_200_ms_after_the_firs
     assert_eq!(appended(&mut sent), Vec::<String>::new());
     tokio::time::sleep(Duration::from_millis(2)).await;
     assert_eq!(appended(&mut sent), ["a"]);
-    // The hooks that came meanwhile were read with the first: no more reads follow them.
+    // The hooks that came meanwhile have one more read, 200 ms after the last of them.
     write("b");
+    tokio::time::sleep(Duration::from_millis(98)).await;
+    assert_eq!(appended(&mut sent), Vec::<String>::new());
+    tokio::time::sleep(Duration::from_millis(2)).await;
+    assert_eq!(appended(&mut sent), ["b"]);
+    // And no more than that.
+    write("c");
     tokio::time::sleep(Duration::from_secs(1)).await;
     assert_eq!(appended(&mut sent), Vec::<String>::new());
     hook("PostToolUseFailure");
     tokio::time::sleep(Duration::from_millis(201)).await;
-    assert_eq!(appended(&mut sent), ["b"]);
+    assert_eq!(appended(&mut sent), ["c"]);
+}
+
+// 4rtofl/Gasho.Epic#49
+#[tokio::test(start_paused = true)]
+async fn the_answer_written_after_the_read_for_an_earlier_hook_is_sent_200_ms_after_its_stop() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (d, mut sent, write) = following_s1(tmp.path()).await;
+    let hook = |event: &str| d.on_hook(&json!({"hook_event_name": event, "session_id": "s1", "cwd": "/w"}));
+
+    hook("PostToolUse");
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    hook("Stop");
+    tokio::time::sleep(Duration::from_millis(51)).await;
+    assert_eq!(appended(&mut sent), Vec::<String>::new());
+    // The answer is written at 230 ms, after the read for the PostToolUse.
+    tokio::time::sleep(Duration::from_millis(29)).await;
+    write("answer");
+    tokio::time::sleep(Duration::from_millis(119)).await;
+    assert_eq!(appended(&mut sent), Vec::<String>::new());
+    tokio::time::sleep(Duration::from_millis(2)).await;
+    assert_eq!(appended(&mut sent), ["answer"]);
 }
 
 // tokens.test.ts:217
