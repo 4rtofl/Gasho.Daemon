@@ -54,7 +54,7 @@ use conversation::{Reading, claude_state, registry_state};
 /// The version of this gasho-daemon, which the Gasho server is told: 1.y.z (the TypeScript one is 0.y.z; this one does
 /// what 4rtofl/Gasho 91a86d8's does). It is also the version of the release (scripts/pack.ts reads it here, and the
 /// release writes it here): an update checks that the installed gasho-daemon says the version it asked for.
-pub const DAEMON_VERSION: &str = "1.12.0";
+pub const DAEMON_VERSION: &str = "1.15.0";
 
 const GITHUB_CACHE: Duration = Duration::from_secs(5 * 60);
 const REPOS_CACHE: Duration = Duration::from_secs(60);
@@ -100,11 +100,13 @@ const CLAUDE_OPERATIONS: [AgentOperation; 8] = [
     AgentOperation::Skills,
     AgentOperation::Shell,
 ];
+const CODEX_OPERATIONS: [AgentOperation; 1] = [AgentOperation::Fork];
 
-/// What a session of Codex can do: switch the model and the effort level, once Codex has listed its models.
+/// What a session of Codex can do: CODEX_OPERATIONS, and switch the model and the effort level, once Codex has listed
+/// its models.
 fn codex_operations(models: Option<&[AgentModel]>) -> Vec<AgentOperation> {
     let models = models.unwrap_or_default();
-    let mut ops = Vec::new();
+    let mut ops = CODEX_OPERATIONS.to_vec();
     if !models.is_empty() {
         ops.push(AgentOperation::Model);
     }

@@ -1635,7 +1635,7 @@ export type SessionCommand =
   | { type: "session.rename"; sessionId: string; name: string }
   /**
    * Starts a copy of a session started from Gasho, with its conversation so far, in the same folder
-   * (`claude --resume <id> --fork-session`). The session itself goes on as it was.
+   * (`claude --resume <id> --fork-session`, or Codex's thread/fork). The session itself goes on as it was.
    */
   | { type: "session.fork"; sessionId: string; name?: string }
   /**
@@ -1645,8 +1645,8 @@ export type SessionCommand =
    */
   | { type: "session.remove"; sessionId: string; via?: string }
   /**
-   * The conversations Claude Code keeps for the folder `cwd` (with `subfolders`, also for the folders inside it) that
-   * no Claude Code has open now, the latest first (`history`). Only reads; the operations log does not record it.
+   * The conversations Claude Code and Codex keep for the folder `cwd` (with `subfolders`, also for the folders inside
+   * it) that no session has open now, the latest first (`history`). Only reads; the operations log does not record it.
    */
   | { type: "session.history"; cwd: string; subfolders?: boolean }
   /**
@@ -1657,7 +1657,8 @@ export type SessionCommand =
   | { type: "session.skills"; sessionId: string }
   /**
    * Opens a conversation of session.history again in its folder, as a session started from Gasho
-   * (`claude --remote-control=<name> --resume <id>`). Its name is the conversation's.
+   * (`claude --remote-control=<name> --resume <id>`, or Codex's thread/resume for a thread of Codex). Its name is the
+   * conversation's.
    */
   | { type: "session.resume"; sessionId: string }
   /** Brings a hibernated session back (`SessionInfo.hibernation`) without sending it anything. */
@@ -1763,13 +1764,16 @@ export interface SkillInfo {
   description?: string;
 }
 
-/** A conversation Claude Code keeps on a working server, which no Claude Code has open now. */
+/** A conversation Claude Code or Codex keeps on a working server, which no session has open now. */
 export interface PastConversation {
+  /** Claude Code's session id, or Codex's thread id. */
   sessionId: string;
-  /** Its name (/rename), or the title Claude Code gave it, or the start of its first message. */
+  /** Whose conversation it is. Absent from a gasho-daemon that lists only Claude Code's: it is Claude Code's. */
+  agent?: AgentKind;
+  /** Its name (/rename, or Codex's thread name), or the title Claude Code gave it, or the start of its first message. */
   title?: string;
   /** The folder it ran in. */
   cwd: string;
-  /** When its transcript was last written (ms since the epoch). */
+  /** When its transcript or thread was last written (ms since the epoch). */
   lastActivityAt: Int;
 }
