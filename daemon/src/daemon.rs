@@ -100,7 +100,7 @@ const CLAUDE_OPERATIONS: [AgentOperation; 8] = [
     AgentOperation::Skills,
     AgentOperation::Shell,
 ];
-const CODEX_OPERATIONS: [AgentOperation; 2] = [AgentOperation::Fork, AgentOperation::Background];
+const CODEX_OPERATIONS: [AgentOperation; 3] = [AgentOperation::Files, AgentOperation::Fork, AgentOperation::Background];
 
 /// The answer to what this version cannot do yet.
 pub const NOT_YET: &str = "Rust 版の gasho-daemon では、まだできません。";
@@ -379,7 +379,6 @@ impl Daemon {
             s.models = models;
         }
         d.load_managed().await;
-        d.prune_attachments();
         // The first clean-up follows the first refresh that succeeds.
         every(&d, crate::claude_tmp::CLAUDE_TMP_SWEEP, |d| async move {
             if d.launched.sessions_read.load(Ordering::SeqCst) {
@@ -399,6 +398,8 @@ impl Daemon {
             tokio::join!(d.refresh_claude(), d.refresh_codex());
         });
         d.start_codex().await;
+        // After the sessions of Codex kept are loaded: their attachments stay.
+        d.prune_attachments();
 
         hub_client::connect(connector, url, hello, events_tx, follow);
         every(&d, MEMORY_REFRESH, |d| async move { d.emit_memory().await });

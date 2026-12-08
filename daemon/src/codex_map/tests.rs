@@ -56,10 +56,29 @@ fn what_the_person_and_the_agent_say_are_the_conversations_text_reasoning_is_not
         entries_of_item(&user, false).iter().map(as_json).collect::<Vec<_>>(),
         vec![json!({
             "uuid": "u1", "ts": "1970-01-01T00:00:01.000Z", "role": "user",
-            "blocks": [{ "type": "text", "text": "こんにちは" }],
+            "blocks": [{ "type": "text", "text": "こんにちは" }, { "type": "image" }],
         })]
     );
     assert!(entries_of_item(&user, true).is_empty());
+    // An image sent from Gasho shows by the line that mentions it.
+    let from_gasho = json!({
+        "type": "userMessage",
+        "id": "u2",
+        "content": [
+            { "type": "text", "text": "見て\n\n@/att/1-x.png" },
+            { "type": "localImage", "path": "/att/1-x.png" },
+        ],
+    });
+    assert_eq!(
+        as_json(&entries_of_item(&from_gasho, false)[0])["blocks"],
+        json!([{ "type": "text", "text": "見て\n\n@/att/1-x.png" }])
+    );
+    let image_alone =
+        json!({ "type": "userMessage", "id": "u3", "content": [{ "type": "localImage", "path": "/tmp/p.png" }] });
+    assert_eq!(
+        as_json(&entries_of_item(&image_alone, false)[0])["blocks"],
+        json!([{ "type": "image" }])
+    );
     let said = entries_of_item(&json!({ "type": "agentMessage", "id": "m1", "text": "はい" }), false);
     assert_eq!(
         said.iter().map(as_json).collect::<Vec<_>>(),
