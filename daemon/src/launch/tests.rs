@@ -556,6 +556,114 @@ fn without_chrome_claude_code_starts_as_before_and_an_explanation_of_claude_in_c
 }
 
 #[test]
+fn a_chat_of_claude_code_starts_with_web_tools_only_and_is_marked_saved_and_its_folder_remembered() {
+    rt().block_on(async {
+        let f = fixture();
+        let fake = Arc::new(FakeStart::new(&f));
+        let (d, _) = f.daemon(fake.clone());
+        let r = d
+            .launch_with_profile(
+                &folder_of(&f),
+                Some("天気"),
+                true,
+                Some(AgentKind::Claude),
+                false,
+                None,
+                None,
+                None,
+                Some(SessionProfile::Chat),
+            )
+            .await;
+        assert_eq!(r.session_id.as_deref(), Some(SID), "{r:?}");
+        let args = fake.started.lock().unwrap()[0].args.clone();
+        assert_eq!(args[0], "--remote-control=天気");
+        for a in crate::chat::claude_chat_args() {
+            assert!(args.contains(&a), "{a} in {args:?}");
+        }
+        // No plugin with the skill to start sessions, no rule about worktrees.
+        assert!(
+            !args
+                .iter()
+                .any(|a| a == "--plugin-dir" || a == "--append-system-prompt")
+        );
+        assert!(d.managed().get(SID).unwrap().is_chat());
+        assert_eq!(d.control_sessions()[0]["profile"], "chat");
+        let saved: Value = serde_json::from_str(&std::fs::read_to_string(f.dir.join("managed.json")).unwrap()).unwrap();
+        assert_eq!(saved[0]["profile"], "chat");
+        let folders: Value =
+            serde_json::from_str(&std::fs::read_to_string(f.dir.join("chat-folders.json")).unwrap()).unwrap();
+        assert_eq!(folders, json!([folder_of(&f)]));
+    });
+}
+
+#[test]
+fn an_ordinary_session_starts_as_before() {
+    rt().block_on(async {
+        let f = fixture();
+        let fake = Arc::new(FakeStart::new(&f));
+        let (d, _) = f.daemon(fake.clone());
+        assert!(
+            d.launch(&folder_of(&f), Some("plain"), true, None, false, None, None, None)
+                .await
+                .ok
+        );
+        let args = fake.started.lock().unwrap()[0].args.clone();
+        assert!(
+            !args
+                .iter()
+                .any(|a| a.starts_with("--tools") || a.starts_with("--allowedTools") || a == "--strict-mcp-config")
+        );
+        assert!(args.iter().any(|a| a == "--append-system-prompt"));
+        assert!(!d.managed().get(SID).unwrap().is_chat());
+        assert!(d.control_sessions()[0].get("profile").is_none());
+        assert!(!f.dir.join("chat-folders.json").exists());
+    });
+}
+
+#[test]
+fn a_session_started_in_a_folder_a_chat_was_started_in_before_a_restart_is_a_chat_too() {
+    rt().block_on(async {
+        let f = fixture();
+        std::fs::write(f.dir.join("chat-folders.json"), json!([folder_of(&f)]).to_string()).unwrap();
+        let fake = Arc::new(FakeStart::new(&f));
+        let (d, _) = f.daemon(fake.clone());
+        assert!(
+            d.launch(&folder_of(&f), Some("plain"), true, None, false, None, None, None)
+                .await
+                .ok
+        );
+        let args = fake.started.lock().unwrap()[0].args.clone();
+        assert!(args.contains(&"--strict-mcp-config".to_string()), "{args:?}");
+        assert!(d.managed().get(SID).unwrap().is_chat());
+    });
+}
+
+#[test]
+fn a_chat_is_never_started_with_claude_in_chrome_with_antigravity_or_with_a_profile_this_version_does_not_know() {
+    rt().block_on(async {
+        let f = fixture();
+        let fake = Arc::new(FakeStart::new(&f));
+        let (d, _) = f.daemon(fake.clone());
+        let launch = |agent, chrome, profile| {
+            let d = d.clone();
+            let folder = folder_of(&f);
+            async move {
+                d.launch_with_profile(&folder, None, true, agent, chrome, None, None, None, Some(profile))
+                    .await
+            }
+        };
+        let r = launch(None, true, SessionProfile::Chat).await;
+        assert!(r.error.unwrap().contains("Claude in Chrome"));
+        let r = launch(Some(AgentKind::Antigravity), false, SessionProfile::Chat).await;
+        assert!(r.error.unwrap().contains("チャットとしては起動できません"));
+        let r = launch(None, false, SessionProfile::Unrecognized).await;
+        assert!(r.error.unwrap().contains("gasho-daemon を更新してください"));
+        assert!(fake.started.lock().unwrap().is_empty());
+        assert!(!f.dir.join("chat-folders.json").exists());
+    });
+}
+
+#[test]
 fn with_a_model_and_an_effort_level_claude_code_starts_with_model_before_effort() {
     rt().block_on(async {
         let f = fixture();

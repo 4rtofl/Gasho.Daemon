@@ -193,6 +193,12 @@ export interface SessionInfo {
    * the rest, and from a gasho-daemon before it was added.
    */
   launchedBy?: SessionParent;
+  /**
+   * The profile the session was started with (session.launch's `profile`); absent for an ordinary session. It stays
+   * with the session when it hibernates and comes back, is opened again (session.resume), forked, and when
+   * gasho-daemon restarts.
+   */
+  profile?: SessionProfile;
 }
 
 /**
@@ -560,6 +566,14 @@ export interface MachineMemory {
 export type AgentKind = "claude" | "codex" | "antigravity";
 
 /**
+ * How a session is started, besides the agent. chat: a conversation that belongs to no folder (the plugin Just Chat,
+ * 4rtofl/Gasho.Epic#176), in an empty folder of its own, whose agent can search the web and fetch from it but neither
+ * read nor write files nor run commands: Claude Code with the tools WebSearch and WebFetch only and no MCP servers;
+ * Codex with the sandbox read-only, approvals never and live web search.
+ */
+export type SessionProfile = "chat";
+
+/**
  * Whether an agent can be used on a working server. available: it is logged in. loginRequired: it is installed but not
  * logged in. unknown: it is installed, but it could not tell (its settings cannot be read, or it did not answer).
  */
@@ -655,6 +669,8 @@ export interface MachineInfo {
   agents?: MachineAgents;
   /** Whether Gasho can update this gasho-daemon, and how an update goes (absent from one older than updates from Gasho). */
   update?: DaemonUpdateInfo;
+  /** The profiles gasho-daemon starts sessions with (session.launch's `profile`); absent from one that starts none. */
+  profiles?: SessionProfile[];
   /**
    * The repositories registered with this working server, in the order they were registered. Absent for a gasho-daemon
    * that cannot register them, and until gasho-daemon has sent them since the Gasho server started.
@@ -1262,6 +1278,8 @@ export type DaemonToHub =
       agents?: MachineAgents;
       /** Whether Gasho can update it, and the update under way (sent again at each step). */
       update?: DaemonUpdateInfo;
+      /** The profiles it starts sessions with (session.launch's `profile`), with every agent it can start. */
+      profiles?: SessionProfile[];
     }
   | { type: "command.result"; requestId: string; result: CommandResult }
   /** The registered repositories and their worktrees: sent once connected, and whenever they change. */
@@ -1582,7 +1600,20 @@ export type SessionCommand =
    * has, or none. `model`: likewise (`--model`, ServerInfo.defaultModel); "default" passes nothing. A launch from the
    * control socket gets them from launch.defaults.
    */
-  | { type: "session.launch"; cwd: string; name?: string; trust?: boolean; agent?: AgentKind; effort?: EffortLevel; model?: SessionModel }
+  /**
+   * `profile`: start it as such a session (SessionProfile); an ordinary session when absent. Only to a gasho-daemon
+   * whose `profiles` has it: an older one would start an ordinary session.
+   */
+  | {
+      type: "session.launch";
+      cwd: string;
+      name?: string;
+      trust?: boolean;
+      agent?: AgentKind;
+      effort?: EffortLevel;
+      model?: SessionModel;
+      profile?: SessionProfile;
+    }
   /** Makes the folder `name` inside the folder `parent` (gasho-daemon 0.10.0 and later). */
   | { type: "folder.create"; parent: string; name: string }
   /**

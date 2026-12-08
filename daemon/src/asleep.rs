@@ -743,6 +743,7 @@ impl Daemon {
             claude_args,
             resuming: true,
             chrome: m.chrome,
+            chat: m.is_chat(),
             accept: Some({
                 let id = id.clone();
                 Arc::new(move |s: &str| s == id)
@@ -967,6 +968,11 @@ impl Daemon {
         }
         let forked_at = now_ms();
         let with_chrome = chrome.unwrap_or(source.chrome);
+        // A copy of a chat is a chat too.
+        let chat = source.is_chat();
+        if chat && with_chrome {
+            return error("チャットのセッションは、Claude in Chrome つきではフォークできません。");
+        }
         let source_id = session_id.to_string();
         let started = self
             .start_claude(
@@ -975,6 +981,7 @@ impl Daemon {
                 ClaudeStart {
                     claude_args: vec!["--resume".into(), session_id.into(), "--fork-session".into()],
                     chrome: with_chrome,
+                    chat,
                     // The copy gets its own id; never take the session it was forked from for it.
                     accept: Some(Arc::new(move |s: &str| s != source_id)),
                     resuming: true,
@@ -1044,6 +1051,7 @@ impl Daemon {
             copy.fork_of = Some(session_id.into());
             copy.rest.insert("forkedAt".into(), forked_at.into());
             copy.chrome = with_chrome;
+            copy.profile.clone_from(&source.profile);
             let mut mg = self.managed();
             mg.add(copy);
             if typed != TypeResult::Sent {
@@ -1141,6 +1149,8 @@ impl Daemon {
                     .unwrap_or_default()
             )
         });
+        // A chat's conversation is opened again as a chat, also once its record is gone.
+        let chat = self.launched.chat_folders.contains(&facts.cwd);
         let started = self
             .start_claude(
                 &facts.cwd,
@@ -1148,6 +1158,7 @@ impl Daemon {
                 ClaudeStart {
                     claude_args: vec!["--resume".into(), session_id.into()],
                     resuming: true,
+                    chat,
                     ..ClaudeStart::default()
                 },
                 None,
@@ -1166,6 +1177,9 @@ impl Daemon {
         let id = started.session_id.clone();
         let mut m = ManagedSession::new(&id, &started.terminal, started.pid, &facts.cwd, &name);
         m.auto_name = titled.is_none();
+        if chat {
+            m.profile = Some("chat".into());
+        }
         self.managed().add(m);
         self.save_managed().await;
         log!("resumed {session_id} as \"{name}\" ({id})");
