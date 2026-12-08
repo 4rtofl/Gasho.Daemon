@@ -5511,18 +5511,15 @@ impl ::std::convert::From<&LocalWire> for LocalWire {
         value.clone()
     }
 }
-///The accounts saved on a working server, by agent (one that is not installed is not listed).
+///The accounts saved on a working server, by agent (one that is not installed is not listed). Only Claude Code and Codex have accounts here: Antigravity's are not managed.
 ///
 /// <details><summary>JSON schema</summary>
 ///
 /// ```json
 ///{
-///  "description": "The accounts saved on a working server, by agent (one that is not installed is not listed).",
+///  "description": "The accounts saved on a working server, by agent (one that is not installed is not listed). Only Claude Code and Codex have accounts here: Antigravity's are not managed.",
 ///  "type": "object",
 ///  "properties": {
-///    "antigravity": {
-///      "$ref": "#/definitions/AgentAccounts"
-///    },
 ///    "claude": {
 ///      "$ref": "#/definitions/AgentAccounts"
 ///    },
@@ -5538,8 +5535,6 @@ impl ::std::convert::From<&LocalWire> for LocalWire {
 #[serde(deny_unknown_fields)]
 pub struct MachineAccounts {
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
-    pub antigravity: ::std::option::Option<AgentAccounts>,
-    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub claude: ::std::option::Option<AgentAccounts>,
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub codex: ::std::option::Option<AgentAccounts>,
@@ -5552,7 +5547,6 @@ impl ::std::convert::From<&MachineAccounts> for MachineAccounts {
 impl ::std::default::Default for MachineAccounts {
     fn default() -> Self {
         Self {
-            antigravity: Default::default(),
             claude: Default::default(),
             codex: Default::default(),
         }

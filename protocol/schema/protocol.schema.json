@@ -2975,11 +2975,8 @@
     },
     "MachineAccounts": {
       "additionalProperties": false,
-      "description": "The accounts saved on a working server, by agent (one that is not installed is not listed).",
+      "description": "The accounts saved on a working server, by agent (one that is not installed is not listed). Only Claude Code and Codex have accounts here: Antigravity's are not managed.",
       "properties": {
-        "antigravity": {
-          "$ref": "#/definitions/AgentAccounts"
-        },
         "claude": {
           "$ref": "#/definitions/AgentAccounts"
         },

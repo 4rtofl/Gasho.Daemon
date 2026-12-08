@@ -676,8 +676,14 @@ export interface AgentAccounts {
   login?: AccountLogin;
 }
 
-/** The accounts saved on a working server, by agent (one that is not installed is not listed). */
-export type MachineAccounts = Partial<Record<AgentKind, AgentAccounts>>;
+/**
+ * The accounts saved on a working server, by agent (one that is not installed is not listed). Only Claude Code and Codex
+ * have accounts here: Antigravity's are not managed.
+ */
+export interface MachineAccounts {
+  claude?: AgentAccounts;
+  codex?: AgentAccounts;
+}
 
 /** A working server: a machine that runs Claude Code and gasho-daemon. */
 export interface MachineInfo {
