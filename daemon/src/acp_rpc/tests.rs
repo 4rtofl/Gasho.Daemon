@@ -24,19 +24,25 @@ pub(crate) async fn until(mut f: impl FnMut() -> bool) {
     panic!("timed out");
 }
 
-/// The models agy 1.5.25 offers, and the thinking levels of each: Carbon and the Claude models have no "xhigh".
-const MODELS: [(&str, &str); 4] = [
+/// The models agy 1.5.25 offers (configOptions' model), its default first.
+pub(crate) const MODELS: [(&str, &str); 8] = [
     ("gemini-4-neon", "Gemini 4 Neon"),
     ("gemini-4-carbon", "Gemini 4 Carbon"),
+    ("gemini-4-hydrogen", "Gemini 4 Hydrogen"),
+    ("gemini-pro-orchestrator-neon", "Gemini Pro Orchestrator Neon"),
+    ("gemini-pro-orchestrator", "Gemini Pro Orchestrator"),
+    ("gemini-pro-orchestrator-argon", "Gemini Pro Orchestrator Argon"),
     ("claude-opus-5-5", "Claude Opus 5.5"),
     ("claude-sonnet-5-5", "Claude Sonnet 5.5"),
 ];
 
-fn levels_of(model: &str) -> Vec<&'static str> {
-    if model == "gemini-4-neon" {
-        vec!["low", "medium", "high", "xhigh"]
-    } else {
+/// The thinking levels of a model, its default "high": Carbon and the Claude models have no "xhigh" (as agy 1.5.25's
+/// `models` showed). Those of the others are not known: the stand-in gives them all four.
+pub(crate) fn levels_of(model: &str) -> Vec<&'static str> {
+    if model == "gemini-4-carbon" || model.starts_with("claude-") {
         vec!["low", "medium", "high"]
+    } else {
+        vec!["low", "medium", "high", "xhigh"]
     }
 }
 
@@ -406,8 +412,10 @@ fn on_message(conn: &Arc<Conn>, m: Value) {
                 match config.as_str() {
                     "model" if MODELS.iter().any(|(v, _)| *v == value) => {
                         c.model = value;
+                        // A level the new model has not: what the real agy takes then is not known; the stand-in
+                        // takes the lowest, so that Gasho's own choice shows.
                         if !levels_of(&c.model).contains(&c.level.as_str()) {
-                            c.level = "high".into();
+                            c.level = "low".into();
                         }
                     }
                     "thought_level" if levels_of(&c.model).contains(&value.as_str()) => c.level = value,

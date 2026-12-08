@@ -5,15 +5,15 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use gasho_protocol::{
-    EffortLevel, HookEvent, Int, PermissionDecision, QuestionAnswer, SessionInfo, SessionInfoHibernation,
+    AgentDefault, EffortLevel, HookEvent, Int, PermissionDecision, QuestionAnswer, SessionInfo, SessionInfoHibernation,
     SessionStatus, TranscriptBlock, TranscriptEntry, TranscriptEntryRole,
 };
 use serde_json::{Value, json};
 use tokio::sync::Notify;
 
 use super::{
-    AgyImage, AgyInput, AgyOptions, AgySessions, Ask, LOGIN, NOT_WORKING, Opening, Session, agy_version_of, level_for,
-    ms_of_iso, question_of, reply_of,
+    AgyImage, AgyInput, AgyOptions, AgySessions, AgySwitch, Ask, LOGIN, NOT_WORKING, Opening, Session, agy_version_of,
+    level_for, ms_of_iso, question_of, reply_of,
 };
 use crate::acp_rpc::tests::{FakeAgy, until};
 use crate::codex_sessions::Folder;
@@ -64,6 +64,7 @@ impl Setup {
             logged_out: Arc::new(move || {
                 logged_out.fetch_add(1, Ordering::SeqCst);
             }),
+            models_changed: Arc::new(|| {}),
         })
     }
 
@@ -124,6 +125,15 @@ fn blank() -> AgyOptions {
         event: Arc::new(|_| {}),
         append: Arc::new(|_, _| {}),
         logged_out: Arc::new(|| {}),
+        models_changed: Arc::new(|| {}),
+    }
+}
+
+/// Switches to the thinking level nearest to an effort level of Claude Code's.
+fn effort(level: &str) -> AgySwitch {
+    AgySwitch {
+        effort: Some(level.into()),
+        ..AgySwitch::default()
     }
 }
 
@@ -151,7 +161,9 @@ async fn a_session_starts_as_gasho_with_the_rule_and_its_answer_is_recorded_with
     let info = s.info(&id);
     assert_eq!(info.agent, Some(gasho_protocol::AgentKind::Antigravity));
     assert_eq!(info.status, SessionStatus::Idle);
-    assert_eq!(info.model.as_deref(), Some("Gemini 4 Neon"));
+    // The model by its id, as agy lists it (AgentInfo.models), and its thinking level as agy names it.
+    assert_eq!(info.model.as_deref(), Some("gemini-4-neon"));
+    assert_eq!(info.agent_effort.as_deref(), Some("high"));
     assert_eq!(info.effort, Some(EffortLevel::High));
     assert_eq!(info.context.as_ref().map(|c| c.size.0), Some(1_048_576));
     let skills = s.sessions.skills(&id).skills.unwrap();
@@ -160,7 +172,7 @@ async fn a_session_starts_as_gasho_with_the_rule_and_its_answer_is_recorded_with
         ["goal", "compact"]
     );
 
-    let r = s.sessions.input(&id, said("こんにちは"), None).await;
+    let r = s.sessions.input(&id, said("こんにちは"), &AgySwitch::default()).await;
     assert!(r.ok && r.queued.is_none());
     s.idle(&id).await;
     until(|| s.events().contains(&"Stop".to_string())).await;
@@ -186,7 +198,7 @@ async fn a_session_starts_as_gasho_with_the_rule_and_its_answer_is_recorded_with
 async fn a_permission_is_allowed_once_or_denied_once_and_always_is_refused() {
     let s = Setup::new();
     let id = s.launch().await;
-    s.sessions.input(&id, said("権限を試す"), None).await;
+    s.sessions.input(&id, said("権限を試す"), &AgySwitch::default()).await;
     let p = s.waiting(&id).await;
     let info = s.info(&id);
     assert_eq!(info.status, SessionStatus::Waiting);
@@ -225,7 +237,9 @@ async fn a_permission_is_allowed_once_or_denied_once_and_always_is_refused() {
             .contains(&(User, "tool_result false Command exited with code 0.".into()))
     );
 
-    s.sessions.input(&id, said("もう一度権限を"), None).await;
+    s.sessions
+        .input(&id, said("もう一度権限を"), &AgySwitch::default())
+        .await;
     let p = s.waiting(&id).await;
     assert_eq!(s.sessions.answer(&id, &p, PermissionDecision::Deny, None), None);
     s.idle(&id).await;
@@ -248,7 +262,7 @@ async fn a_permission_is_allowed_once_or_denied_once_and_always_is_refused() {
 async fn a_question_comes_as_a_form_and_is_answered_by_the_value_of_the_option_picked() {
     let s = Setup::new();
     let id = s.launch().await;
-    s.sessions.input(&id, said("質問して"), None).await;
+    s.sessions.input(&id, said("質問して"), &AgySwitch::default()).await;
     let p = s.waiting(&id).await;
     let req = s.info(&id).permission_requests.unwrap()[0].clone();
     assert_eq!(req.tool_name, "AskUserQuestion");
@@ -280,7 +294,9 @@ async fn a_question_comes_as_a_form_and_is_answered_by_the_value_of_the_option_p
 async fn a_question_without_the_id_of_its_tool_call_is_recorded_on_the_ask_question_running_and_one_declined_says_so() {
     let s = Setup::new();
     let id = s.launch().await;
-    s.sessions.input(&id, said("質問して（番号なし）"), None).await;
+    s.sessions
+        .input(&id, said("質問して（番号なし）"), &AgySwitch::default())
+        .await;
     let p = s.waiting(&id).await;
     let answers = [QuestionAnswer {
         picked: vec![Int(0)],
@@ -296,7 +312,7 @@ async fn a_question_without_the_id_of_its_tool_call_is_recorded_on_the_ask_quest
             .contains(&(User, "tool_result false 「A と B のどちらで進めますか？」→「A」".into()))
     );
 
-    s.sessions.input(&id, said("また質問して"), None).await;
+    s.sessions.input(&id, said("また質問して"), &AgySwitch::default()).await;
     let p = s.waiting(&id).await;
     assert_eq!(s.sessions.answer(&id, &p, PermissionDecision::Deny, None), None);
     s.idle(&id).await;
@@ -313,7 +329,7 @@ async fn an_interrupted_turn_ends_as_cancelled_and_what_agy_asked_is_answered_as
     let s = Setup::new();
     let id = s.launch().await;
     assert_eq!(s.sessions.interrupt(&id).await.error.as_deref(), Some(NOT_WORKING));
-    s.sessions.input(&id, said("長く書いて"), None).await;
+    s.sessions.input(&id, said("長く書いて"), &AgySwitch::default()).await;
     until(|| s.info(&id).status == SessionStatus::Busy).await;
     until(|| s.agy.received("session/prompt").len() == 1).await;
     assert!(s.sessions.interrupt(&id).await.ok);
@@ -327,7 +343,7 @@ async fn an_interrupted_turn_ends_as_cancelled_and_what_agy_asked_is_answered_as
     assert!(s.sessions.page(&id, None, 100).0.last().unwrap().interrupted == Some(true));
 
     // A permission open when it is interrupted.
-    s.sessions.input(&id, said("権限を"), None).await;
+    s.sessions.input(&id, said("権限を"), &AgySwitch::default()).await;
     s.waiting(&id).await;
     assert!(s.sessions.interrupt(&id).await.ok);
     s.idle(&id).await;
@@ -352,9 +368,12 @@ async fn an_interrupted_turn_ends_as_cancelled_and_what_agy_asked_is_answered_as
 async fn a_message_sent_while_agy_works_joins_the_turn_which_goes_on_until_its_answer() {
     let s = Setup::new();
     let id = s.launch().await;
-    s.sessions.input(&id, said("長く書いて"), None).await;
+    s.sessions.input(&id, said("長く書いて"), &AgySwitch::default()).await;
     until(|| s.agy.received("session/prompt").len() == 1).await;
-    let r = s.sessions.input(&id, said("ついでにこれも"), None).await;
+    let r = s
+        .sessions
+        .input(&id, said("ついでにこれも"), &AgySwitch::default())
+        .await;
     assert!(r.ok && r.queued.is_none());
     // The first prompt is answered at once without its usage, and the text goes on: the turn is not over.
     until(|| s.agy.received("session/prompt").len() == 2).await;
@@ -378,7 +397,7 @@ async fn renaming_is_kept_by_gasho_and_removing_closes_the_conversation_which_st
     assert!(s.sessions.rename(&id, "調べもの").await.ok);
     assert_eq!(s.info(&id).name.as_deref(), Some("調べもの"));
     // Not named again after its first message.
-    s.sessions.input(&id, said("最初の発言"), None).await;
+    s.sessions.input(&id, said("最初の発言"), &AgySwitch::default()).await;
     s.idle(&id).await;
     assert_eq!(s.info(&id).name.as_deref(), Some("調べもの"));
     let saved: Value = serde_json::from_str(&std::fs::read_to_string(&s.file).unwrap()).unwrap();
@@ -404,7 +423,7 @@ async fn after_gasho_daemon_restarts_a_session_goes_on_with_session_resume_and_i
         .await
         .unwrap();
     assert_eq!(s.info(&id).effort, Some(EffortLevel::Low));
-    s.sessions.input(&id, said("覚えて"), None).await;
+    s.sessions.input(&id, said("覚えて"), &AgySwitch::default()).await;
     s.idle(&id).await;
     until(|| std::fs::read_to_string(&s.file).is_ok_and(|t| t.contains("応答：覚えて"))).await;
 
@@ -421,7 +440,7 @@ async fn after_gasho_daemon_restarts_a_session_goes_on_with_session_resume_and_i
     let started = s.agy.world.lock().unwrap().started;
 
     // agy goes back to its default level ("high") on session/resume; the one Gasho chose is set again.
-    let r = again.input(&id, said("続けて"), None).await;
+    let r = again.input(&id, said("続けて"), &AgySwitch::default()).await;
     assert!(r.ok && r.queued == Some(true));
     until(|| again.sessions()[0].status == SessionStatus::Idle && again.sessions()[0].hibernation.is_none()).await;
     until(|| again.page(&id, None, 10).2 == 4).await;
@@ -437,12 +456,12 @@ async fn an_idle_session_hibernates_its_agy_ends_and_an_input_brings_it_back_at_
     let s = Setup::new();
     let id = s.sessions.launch(&s.cwd, None, Some("medium"), None).await.unwrap();
     // Something said, so that it goes on with session/resume.
-    s.sessions.input(&id, said("最初"), None).await;
+    s.sessions.input(&id, said("最初"), &AgySwitch::default()).await;
     s.idle(&id).await;
     s.sessions.hibernate_idle(0).await;
     until(|| s.agy.world.lock().unwrap().running == 0).await;
     assert_eq!(s.info(&id).hibernation, Some(SessionInfoHibernation::Hibernated));
-    s.sessions.input(&id, said("起きて"), None).await;
+    s.sessions.input(&id, said("起きて"), &AgySwitch::default()).await;
     until(|| s.texts(&id).len() == 4).await;
     assert_eq!(s.agy.received("session/resume").len(), 1);
     assert!(s.info(&id).hibernation.is_none());
@@ -455,7 +474,7 @@ async fn an_idle_session_hibernates_its_agy_ends_and_an_input_brings_it_back_at_
 async fn when_agy_ends_during_a_turn_the_turn_fails_and_the_next_input_starts_it_again() {
     let s = Setup::new();
     let id = s.launch().await;
-    s.sessions.input(&id, said("長く書いて"), None).await;
+    s.sessions.input(&id, said("長く書いて"), &AgySwitch::default()).await;
     until(|| s.agy.received("session/prompt").len() == 1).await;
     // The process ends (killed, crashed).
     let rpc = s.sessions.lock().sessions.get(&id).unwrap().rpc.clone().unwrap();
@@ -466,7 +485,7 @@ async fn when_agy_ends_during_a_turn_the_turn_fails_and_the_next_input_starts_it
         &(System, "Antigravity との接続が切れました。".into())
     );
     assert_eq!(s.info(&id).hibernation, Some(SessionInfoHibernation::Hibernated));
-    s.sessions.input(&id, said("もう一度"), None).await;
+    s.sessions.input(&id, said("もう一度"), &AgySwitch::default()).await;
     until(|| s.texts(&id).last().unwrap().1 == "応答：もう一度（text）").await;
 }
 
@@ -487,7 +506,7 @@ async fn a_closed_conversation_says_so_when_it_is_sent_to() {
     let s = Setup::new();
     let id = s.launch().await;
     s.agy.world.lock().unwrap().closed.insert(id.clone());
-    s.sessions.input(&id, said("まだいる？"), None).await;
+    s.sessions.input(&id, said("まだいる？"), &AgySwitch::default()).await;
     until(|| s.events().contains(&"StopFailure".to_string())).await;
     assert!(
         s.texts(&id)
@@ -512,7 +531,7 @@ async fn files_go_as_images_and_links_and_the_conversation_shows_them_as_paths()
         }],
         files: vec!["/a/notes.txt".into(), "/a/my notes #2 100%.txt".into()],
     };
-    s.sessions.input(&id, input, None).await;
+    s.sessions.input(&id, input, &AgySwitch::default()).await;
     s.idle(&id).await;
     let prompt = &s.agy.received("session/prompt")[0]["params"]["prompt"];
     assert_eq!(
@@ -540,7 +559,7 @@ async fn files_go_as_images_and_links_and_the_conversation_shows_them_as_paths()
 async fn switching_the_effort_level_sets_the_nearest_thinking_level_the_model_has() {
     let s = Setup::new();
     let id = s.launch().await;
-    s.sessions.input(&id, said("上げて"), Some("max")).await;
+    s.sessions.input(&id, said("上げて"), &effort("max")).await;
     s.idle(&id).await;
     assert_eq!(s.agy.conversation(&id).unwrap().level, "xhigh");
     assert_eq!(s.info(&id).effort, Some(EffortLevel::Xhigh));
@@ -611,7 +630,7 @@ fn hold(s: &Setup, method: &'static str) -> Arc<Notify> {
 
 async fn hibernated(s: &Setup) -> String {
     let id = s.launch().await;
-    s.sessions.input(&id, said("最初"), None).await;
+    s.sessions.input(&id, said("最初"), &AgySwitch::default()).await;
     s.idle(&id).await;
     s.sessions.hibernate_idle(0).await;
     until(|| s.agy.world.lock().unwrap().running == 0).await;
@@ -634,7 +653,7 @@ async fn an_input_sent_while_a_session_comes_back_is_sent_once_it_goes_on_with_i
     let gate = hold(&s, "session/resume");
     s.sessions.wake(&id);
     until(|| s.agy.received("session/resume").len() == 1).await;
-    let r = s.sessions.input(&id, said("戻る途中"), None).await;
+    let r = s.sessions.input(&id, said("戻る途中"), &AgySwitch::default()).await;
     assert_eq!(r.queued, Some(true));
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert_eq!(s.agy.received("session/prompt").len(), 1);
@@ -690,7 +709,7 @@ async fn an_input_taken_from_the_queue_as_agy_ends_goes_back_to_it_and_leaves_th
 async fn a_page_of_a_negative_size_is_empty() {
     let s = Setup::new();
     let id = s.launch().await;
-    s.sessions.input(&id, said("最初"), None).await;
+    s.sessions.input(&id, said("最初"), &AgySwitch::default()).await;
     s.idle(&id).await;
     let (entries, _, total, error) = s.sessions.page(&id, None, -1);
     assert!(entries.is_empty() && error.is_none());
@@ -741,7 +760,7 @@ async fn an_image_that_cannot_be_read_any_more_is_not_sent_and_the_conversation_
         }],
         files: vec![],
     };
-    assert!(s.sessions.input(&id, input, None).await.ok);
+    assert!(s.sessions.input(&id, input, &AgySwitch::default()).await.ok);
     until(|| {
         s.texts(&id)
             .iter()
@@ -804,9 +823,9 @@ async fn an_input_that_switches_the_thinking_level_is_sent_after_the_switch_and_
     let id = s.launch().await;
     let gate = hold(&s, "session/set_config_option");
     let (me, i) = (s.sessions.clone(), id.clone());
-    let first = tokio::spawn(async move { me.input(&i, said("下げて"), Some("low")).await });
+    let first = tokio::spawn(async move { me.input(&i, said("下げて"), &effort("low")).await });
     until(|| s.agy.received("session/set_config_option").len() == 1).await;
-    s.sessions.input(&id, said("次"), None).await;
+    s.sessions.input(&id, said("次"), &AgySwitch::default()).await;
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert!(s.agy.received("session/prompt").is_empty());
     gate.notify_one();
@@ -833,7 +852,7 @@ async fn a_session_removed_and_opened_again_while_an_input_switches_its_level_st
     let id = s.launch().await;
     let gate = hold(&s, "session/set_config_option");
     let (me, i) = (s.sessions.clone(), id.clone());
-    let first = tokio::spawn(async move { me.input(&i, said("下げて"), Some("low")).await });
+    let first = tokio::spawn(async move { me.input(&i, said("下げて"), &effort("low")).await });
     until(|| s.agy.received("session/set_config_option").len() == 1).await;
     {
         // Removed, and opened again under the same id (a past conversation), meanwhile.
@@ -847,7 +866,7 @@ async fn a_session_removed_and_opened_again_while_an_input_switches_its_level_st
     }
     gate.notify_one();
     first.await.expect("the input ends without a panic");
-    s.sessions.input(&id, said("入れ直した後"), None).await;
+    s.sessions.input(&id, said("入れ直した後"), &AgySwitch::default()).await;
     until(|| {
         s.agy
             .received("session/prompt")
@@ -855,4 +874,291 @@ async fn a_session_removed_and_opened_again_while_an_input_switches_its_level_st
             .any(|p| p["params"]["prompt"][0]["text"] == json!("入れ直した後"))
     })
     .await;
+}
+
+// ---- models ----
+
+/// Switches to one of agy's models, and to one of its thinking levels.
+fn to(model: Option<&str>, level: Option<&str>) -> AgySwitch {
+    AgySwitch {
+        model: model.map(String::from),
+        agent_effort: level.map(String::from),
+        ..AgySwitch::default()
+    }
+}
+
+/// The models Gasho lists: (id, its levels, its default level).
+fn listed(sessions: &AgySessions) -> Vec<(String, Vec<String>, Option<String>)> {
+    sessions
+        .models()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|m| (m.id, m.efforts, m.default_effort))
+        .collect()
+}
+
+/// The set_config_option sent to agy: (configId, value).
+fn set(s: &Setup) -> Vec<(String, String)> {
+    s.agy
+        .received("session/set_config_option")
+        .iter()
+        .map(|m| {
+            let p = &m["params"];
+            (
+                p["configId"].as_str().unwrap().into(),
+                p["value"].as_str().unwrap().into(),
+            )
+        })
+        .collect()
+}
+
+fn pair(a: &str, b: &str) -> (String, String) {
+    (a.into(), b.into())
+}
+
+#[tokio::test]
+async fn the_models_are_learnt_from_the_sessions_of_agy_kept_and_listed_before_agy_runs_again() {
+    let s = Setup::new();
+    // Nothing is known before a session of agy has run.
+    assert_eq!(s.sessions.models(), None);
+    let id = s.launch().await;
+    let models = listed(&s.sessions);
+    assert_eq!(models.len(), 8);
+    let all: Vec<String> = ["low", "medium", "high", "xhigh"].map(String::from).to_vec();
+    // The model a conversation starts on: its levels, and its default (session/new is at agy's defaults).
+    assert_eq!(models[0], ("gemini-4-neon".into(), all.clone(), Some("high".into())));
+    // One no session has run on yet: all of agy's levels, no default.
+    let sonnet = models.iter().find(|m| m.0 == "claude-sonnet-5-5").unwrap().clone();
+    assert_eq!(sonnet, ("claude-sonnet-5-5".into(), all.clone(), None));
+    assert_eq!(s.sessions.models().unwrap()[7].name, "Claude Sonnet 5.5");
+
+    // Switched to it, its levels are known (config_option_update).
+    let r = s
+        .sessions
+        .input(&id, said("切り替えて"), &to(Some("claude-sonnet-5-5"), None))
+        .await;
+    assert!(r.ok && r.warning.is_none(), "{r:?}");
+    s.idle(&id).await;
+    let sonnet = listed(&s.sessions)
+        .into_iter()
+        .find(|m| m.0 == "claude-sonnet-5-5")
+        .unwrap();
+    assert_eq!(sonnet.1, ["low", "medium", "high"]);
+    let info = s.info(&id);
+    assert_eq!(
+        (info.model.as_deref(), info.agent_effort.as_deref()),
+        (Some("claude-sonnet-5-5"), Some("high"))
+    );
+
+    // Kept: gasho-daemon started again lists them before agy runs, and the session's model with them.
+    let file = s.file.with_file_name("antigravity-models.json");
+    until(|| std::fs::read_to_string(&file).is_ok_and(|t| t.contains("\"levels\":[\"low\",\"medium\",\"high\"]")))
+        .await;
+    until(|| std::fs::read_to_string(&s.file).is_ok_and(|t| t.contains("claude-sonnet-5-5"))).await;
+    let again = s.make();
+    again.load().await;
+    assert_eq!(listed(&again), listed(&s.sessions));
+    let info = again.sessions().into_iter().find(|i| i.session_id == id).unwrap();
+    assert_eq!(info.hibernation, Some(SessionInfoHibernation::Hibernated));
+    assert_eq!(
+        (info.model.as_deref(), info.agent_effort.as_deref()),
+        (Some("claude-sonnet-5-5"), Some("high"))
+    );
+}
+
+#[tokio::test]
+async fn switching_the_model_keeps_the_thinking_level_or_the_nearest_below_the_new_model_has() {
+    let s = Setup::new();
+    let id = s.launch().await;
+    s.sessions.input(&id, said("最も高く"), &to(None, Some("xhigh"))).await;
+    s.idle(&id).await;
+    assert_eq!(s.agy.conversation(&id).unwrap().level, "xhigh");
+    // Sonnet has no "xhigh": the stand-in goes to "low"; Gasho sets the nearest below, "high".
+    s.sessions
+        .input(&id, said("Sonnet で"), &to(Some("claude-sonnet-5-5"), None))
+        .await;
+    s.idle(&id).await;
+    assert_eq!(
+        set(&s),
+        [
+            pair("thought_level", "xhigh"),
+            pair("model", "claude-sonnet-5-5"),
+            pair("thought_level", "high")
+        ]
+    );
+    let c = s.agy.conversation(&id).unwrap();
+    assert_eq!((c.model.as_str(), c.level.as_str()), ("claude-sonnet-5-5", "high"));
+    // A model and a level together: the model first, then the level asked for.
+    s.sessions
+        .input(&id, said("Neon で低く"), &to(Some("gemini-4-neon"), Some("low")))
+        .await;
+    s.idle(&id).await;
+    assert_eq!(
+        set(&s)[3..],
+        [pair("model", "gemini-4-neon"), pair("thought_level", "low")]
+    );
+    let info = s.info(&id);
+    assert_eq!(
+        (info.model.as_deref(), info.agent_effort.as_deref()),
+        (Some("gemini-4-neon"), Some("low"))
+    );
+}
+
+#[tokio::test]
+async fn a_model_agy_does_not_offer_or_a_level_the_model_has_not_is_refused_and_nothing_is_sent() {
+    let s = Setup::new();
+    let id = s.launch().await;
+    let r = s.sessions.input(&id, said("x"), &to(Some("gpt-z"), None)).await;
+    assert_eq!(
+        r.error.as_deref(),
+        Some("このモデルは、この working server の Antigravity にありません。")
+    );
+    // Gasho does not know "ultra".
+    let r = s.sessions.input(&id, said("x"), &to(None, Some("ultra"))).await;
+    assert_eq!(r.error.as_deref(), Some("この Effort は、このモデルでは選べません。"));
+    assert!(set(&s).is_empty());
+    assert!(s.agy.received("session/prompt").is_empty());
+    assert_eq!(s.sessions.waiting_inputs(), 0);
+
+    // Once a session has run on Sonnet, it is known to have no "xhigh": asked for it, with it or on it, it is refused.
+    s.sessions
+        .input(&id, said("Sonnet で"), &to(Some("claude-sonnet-5-5"), None))
+        .await;
+    s.idle(&id).await;
+    let before = set(&s).len();
+    for switch in [to(Some("claude-sonnet-5-5"), Some("xhigh")), to(None, Some("xhigh"))] {
+        let r = s.sessions.input(&id, said("x"), &switch).await;
+        assert_eq!(r.error.as_deref(), Some("この Effort は、このモデルでは選べません。"));
+    }
+    // Neon has it.
+    let r = s
+        .sessions
+        .input(&id, said("Neon で"), &to(Some("gemini-4-neon"), Some("xhigh")))
+        .await;
+    assert!(r.ok, "{r:?}");
+    s.idle(&id).await;
+    assert_eq!(
+        set(&s)[before..],
+        [pair("model", "gemini-4-neon"), pair("thought_level", "xhigh")]
+    );
+}
+
+#[tokio::test]
+async fn while_agy_works_the_model_is_not_switched_and_the_input_goes_as_it_is() {
+    let s = Setup::new();
+    let id = s.launch().await;
+    s.sessions.input(&id, said("長く書いて"), &AgySwitch::default()).await;
+    until(|| s.info(&id).status == SessionStatus::Busy).await;
+    let r = s
+        .sessions
+        .input(&id, said("足して"), &to(Some("claude-opus-5-5"), None))
+        .await;
+    assert!(r.ok);
+    assert!(r.warning.as_deref().is_some_and(|w| w.contains("作業中")), "{r:?}");
+    s.idle(&id).await;
+    assert!(set(&s).is_empty());
+    assert_eq!(s.agy.conversation(&id).unwrap().model, "gemini-4-neon");
+}
+
+#[tokio::test]
+async fn after_session_resume_and_session_load_the_model_is_set_again_before_the_thinking_level() {
+    let s = Setup::new();
+    // Started on its defaults and never used: it comes back with session/load.
+    let defaults = AgentDefault {
+        model: Some("claude-opus-5-5".into()),
+        effort: Some("medium".into()),
+    };
+    let (loaded, warning) = s
+        .sessions
+        .start(&s.cwd, None, None, Some(&defaults), None)
+        .await
+        .unwrap();
+    assert_eq!(warning, None);
+    // Used: it comes back with session/resume.
+    let resumed = s.launch().await;
+    s.sessions
+        .input(
+            &resumed,
+            said("切り替えて"),
+            &to(Some("claude-sonnet-5-5"), Some("low")),
+        )
+        .await;
+    s.idle(&resumed).await;
+    let before = set(&s).len();
+
+    s.sessions.hibernate_idle(0).await;
+    until(|| s.agy.world.lock().unwrap().running == 0).await;
+    s.sessions.wake(&loaded);
+    until(|| s.info(&loaded).hibernation.is_none()).await;
+    s.sessions.input(&resumed, said("続けて"), &AgySwitch::default()).await;
+    until(|| s.texts(&resumed).len() == 4).await;
+    assert_eq!(s.agy.received("session/load").len(), 1);
+    assert_eq!(s.agy.received("session/resume").len(), 1);
+    let mut again = set(&s)[before..].to_vec();
+    again.sort();
+    assert_eq!(
+        again,
+        [
+            pair("model", "claude-opus-5-5"),
+            pair("model", "claude-sonnet-5-5"),
+            pair("thought_level", "low"),
+            pair("thought_level", "medium")
+        ]
+    );
+    // Each session: its model first, then its level.
+    for (id, model, level) in [
+        (&loaded, "claude-opus-5-5", "medium"),
+        (&resumed, "claude-sonnet-5-5", "low"),
+    ] {
+        let sent: Vec<String> = s
+            .agy
+            .received("session/set_config_option")
+            .iter()
+            .filter(|m| m["params"]["sessionId"] == json!(id))
+            .map(|m| m["params"]["value"].as_str().unwrap().to_string())
+            .collect();
+        assert_eq!(sent[sent.len() - 2..], [model.to_string(), level.to_string()]);
+        let c = s.agy.conversation(id).unwrap();
+        assert_eq!((c.model.as_str(), c.level.as_str()), (model, level));
+        let info = s.info(id);
+        assert_eq!(
+            (info.model.as_deref(), info.agent_effort.as_deref()),
+            (Some(model), Some(level))
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_session_starts_on_the_defaults_agy_offers_and_says_why_it_leaves_out_the_others() {
+    let s = Setup::new();
+    let start = |model: &str, effort: &str, asked: Option<&'static str>| {
+        let defaults = AgentDefault {
+            model: Some(model.into()),
+            effort: Some(effort.into()),
+        };
+        let sessions = s.sessions.clone();
+        let cwd = s.cwd.clone();
+        async move { sessions.start(&cwd, None, asked, Some(&defaults), None).await.unwrap() }
+    };
+    let (id, warning) = start("claude-sonnet-5-5", "medium", None).await;
+    assert_eq!(warning, None);
+    let c = s.agy.conversation(&id).unwrap();
+    assert_eq!((c.model.as_str(), c.level.as_str()), ("claude-sonnet-5-5", "medium"));
+    // --effort goes before the default level; "max" is the highest the model has.
+    let (id, _) = start("claude-sonnet-5-5", "low", Some("max")).await;
+    assert_eq!(s.agy.conversation(&id).unwrap().level, "high");
+    // A default level the model has not: the nearest below.
+    let (id, warning) = start("gemini-4-carbon", "xhigh", None).await;
+    assert_eq!(warning, None);
+    assert_eq!(s.agy.conversation(&id).unwrap().level, "high");
+
+    let (id, warning) = start("gpt-gone", "ultra", None).await;
+    assert_eq!(
+        warning.as_deref(),
+        Some(
+            "既定のモデル「gpt-gone」は、この working server の Antigravity にないため、使わずに起動しました。\n既定の Effort「ultra」は、Antigravity の思考レベルにないため、使わずに起動しました。"
+        )
+    );
+    let c = s.agy.conversation(&id).unwrap();
+    assert_eq!((c.model.as_str(), c.level.as_str()), ("gemini-4-neon", "high"));
 }

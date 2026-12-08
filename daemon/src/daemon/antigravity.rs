@@ -7,13 +7,13 @@ use std::time::Duration;
 
 use base64::Engine;
 use gasho_protocol::{
-    AgentKind, AgentOperation, AgentStatus, CommandResult, DaemonToHub, HubToDaemon, InputFile, Int, PastConversation,
-    SessionWire, SessionWireReposItem, SwitchField,
+    AgentDefault, AgentKind, AgentModel, AgentOperation, AgentStatus, CommandResult, DaemonToHub, HubToDaemon,
+    InputFile, Int, PastConversation, SessionWire, SessionWireReposItem, SwitchField,
 };
 
 use super::{Daemon, every, spawn};
 use crate::acp_rpc::AcpRpc;
-use crate::antigravity::{AgyImage, AgyInput, AgyOptions, AgySessions, LOGIN};
+use crate::antigravity::{AgyImage, AgyInput, AgyOptions, AgySessions, AgySwitch, LOGIN};
 use crate::codex_sessions::Folder;
 use crate::config::DaemonConfig;
 use crate::history::NO_RECORD;
@@ -30,8 +30,17 @@ const MAX_INPUT: usize = 20_000;
 /// What a session of Antigravity can do from Gasho: switch its thinking level, carry files, and offer agy's commands
 /// after "/". It has no "!" (agy asks before every command), no work in the background, and is not forked: ACP's
 /// session/fork has not been tried with the real agy.
-pub(super) const AGY_OPERATIONS: [AgentOperation; 3] =
-    [AgentOperation::Effort, AgentOperation::Files, AgentOperation::Skills];
+const AGY_OPERATIONS: [AgentOperation; 3] = [AgentOperation::Effort, AgentOperation::Files, AgentOperation::Skills];
+
+/// What a session of Antigravity can do: AGY_OPERATIONS, and switch the model once agy's models are known (a session
+/// of it has run on this working server).
+pub(super) fn agy_operations(models: Option<&[AgentModel]>) -> Vec<AgentOperation> {
+    let mut ops = AGY_OPERATIONS.to_vec();
+    if models.is_some_and(|m| !m.is_empty()) {
+        ops.insert(0, AgentOperation::Model);
+    }
+    ops
+}
 const AGY_NO_TASKS: &str = "Antigravity のセッションには、バックグラウンドの作業の一覧がありません。";
 const AGY_NO_FORK: &str = "Antigravity のセッションは、フォークできません。";
 const NOT_INSTALLED: &str = "この working server には Antigravity CLI（agy）が入っていません。https://antigravity.google/ の手順で入れてください。";
@@ -107,9 +116,17 @@ pub(super) fn antigravity_parts(
             let hub = hub.clone();
             Arc::new(move |session_id, entries| hub.send(DaemonToHub::TranscriptAppend { session_id, entries }))
         },
-        logged_out: Arc::new(move || {
+        logged_out: {
+            let daemon = daemon.clone();
+            Arc::new(move || {
+                if let Some(d) = daemon() {
+                    d.antigravity_logged_out();
+                }
+            })
+        },
+        models_changed: Arc::new(move || {
             if let Some(d) = daemon() {
-                d.antigravity_logged_out();
+                d.emit_capabilities();
             }
         }),
     })
@@ -250,13 +267,15 @@ impl Daemon {
         None
     }
 
-    /// Starts a session of Antigravity in `cwd`, at the thinking level nearest to `effort` if given (else agy's
-    /// default). Says why it cannot when agy is not installed or not logged in, and how to mend it.
+    /// Starts a session of Antigravity in `cwd`, on the model of `defaults` (agent.defaults) that agy offers, at the
+    /// thinking level nearest to `effort` if given, else to the default one (else agy's own). Says why it cannot when
+    /// agy is not installed or not logged in, and how to mend it.
     pub(crate) async fn launch_antigravity(
         self: &Arc<Self>,
         cwd: &str,
         name: Option<&str>,
         effort: Option<&str>,
+        defaults: Option<&AgentDefault>,
         launched_by: Option<&str>,
     ) -> CommandResult {
         let dir = crate::util::resolve(Path::new(cwd));
@@ -282,7 +301,11 @@ impl Daemon {
         }
         let dir = dir.to_string_lossy().into_owned();
         let parent = launched_by.and_then(|id| self.parent_at(id));
-        match self.antigravity.start(&dir, checked.as_deref(), effort, parent).await {
+        match self
+            .antigravity
+            .start(&dir, checked.as_deref(), effort, defaults, parent)
+            .await
+        {
             Ok((session_id, warning)) => {
                 log!("started Antigravity's session {session_id} in {dir}");
                 spawn(self, |d| async move { d.refresh_folders().await });
@@ -338,8 +361,9 @@ impl Daemon {
         }
     }
 
-    /// An input to a session of Antigravity, with its files: images go as images, other files as links to them. Only
-    /// the effort level can be switched (as agy's thinking level); a model of Claude Code's has no counterpart.
+    /// An input to a session of Antigravity, with its files: images go as images, other files as links to them. It
+    /// switches to one of agy's models and its thinking levels (`agentModel`, `agentEffort`), or to the thinking level
+    /// nearest to an effort level of Claude Code's; a model of Claude Code's has no counterpart.
     pub(crate) async fn input_to_antigravity(
         &self,
         session_id: &str,
@@ -391,11 +415,15 @@ impl Daemon {
         if switches.effort == Some(gasho_protocol::EffortLevel::Unrecognized) {
             unapplied.push(SwitchField::Effort);
         }
-        let effort = switches
-            .effort
-            .filter(|e| *e != gasho_protocol::EffortLevel::Unrecognized)
-            .map(|e| e.to_string());
-        let r = self.antigravity.input(session_id, input, effort.as_deref()).await;
+        let switch = AgySwitch {
+            model: switches.agent_model.clone(),
+            agent_effort: switches.agent_effort.clone(),
+            effort: switches
+                .effort
+                .filter(|e| *e != gasho_protocol::EffortLevel::Unrecognized)
+                .map(|e| e.to_string()),
+        };
+        let r = self.antigravity.input(session_id, input, &switch).await;
         if r.ok && !unapplied.is_empty() {
             return CommandResult {
                 unapplied: Some(unapplied),
