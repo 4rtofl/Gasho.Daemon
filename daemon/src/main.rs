@@ -18,6 +18,7 @@ mod codex;
 mod codex_map;
 mod codex_rpc;
 mod codex_sessions;
+mod codex_tokens;
 mod config;
 mod control;
 mod daemon;
