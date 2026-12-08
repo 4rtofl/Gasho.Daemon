@@ -1071,12 +1071,14 @@ impl Daemon {
         );
         // Saved before it is typed, which can wait long: gasho-daemon may be restarted meanwhile.
         self.save_managed().await;
+        let expired = self.expired_warning(&id);
         if hibernated {
             // Typed once it is back; the screen shows that it is coming back.
             drop(self.wake(&id));
             self.emit_sessions();
             return CommandResult {
                 queued: Some(true),
+                warning: expired,
                 ..result(true)
             };
         }
@@ -1107,6 +1109,7 @@ impl Daemon {
         self.emit_sessions();
         let (mut warnings, switched) = outcome.map(|o| (o.warnings, o.unapplied)).unwrap_or_default();
         warnings.extend(failed);
+        warnings.extend(expired);
         // Each once, in the order first met.
         let mut unapplied: Vec<SwitchField> = Vec::new();
         for f in switched {
@@ -1120,6 +1123,23 @@ impl Daemon {
             unapplied: (!unapplied.is_empty()).then_some(unapplied),
             ..result(true)
         }
+    }
+
+    /// What the screen is told, once, of the inputs dropped as too old when gasho-daemon started (see
+    /// `QueuedInput::saved_at`).
+    fn expired_warning(&self, session_id: &str) -> Option<String> {
+        let dropped = self.managed().take_expired(session_id);
+        let first = dropped.first()?;
+        let head: String = first.text.trim().chars().take(40).collect();
+        let more = if first.text.trim().chars().count() > 40 {
+            "…"
+        } else {
+            ""
+        };
+        Some(format!(
+            "保存してから 24 時間を過ぎた入力 {} 件（「{head}{more}」など）は、送らずに捨てました。必要なら送り直してください。",
+            dropped.len()
+        ))
     }
 
     /// Saves files sent with an input into the session's attachment folder; returns their paths.
@@ -1398,7 +1418,9 @@ impl Daemon {
         let typed = match typed {
             Ok(t) => t,
             Err(e) => {
-                if item.kept_at.is_some() {
+                // Its Enter may have been pressed: it is looked for in the transcript before it is typed again (as one
+                // begun before a restart).
+                if !item.auto {
                     item.recheck = true;
                 }
                 self.managed().unshift(id, item);
@@ -1426,6 +1448,7 @@ impl Daemon {
             auto: item.auto,
             while_busy: item.while_busy,
             kept_at: item.kept_at,
+            saved_at: item.saved_at,
             typing_at: item.typing_at,
             ..QueuedInput::default()
         };
@@ -1719,16 +1742,18 @@ impl Daemon {
         self.save_managed().await;
         log!("renaming {id} to \"{checked}\"");
         self.emit_sessions();
+        let expired = self.expired_warning(&id);
         if ahead {
             return CommandResult {
                 queued: Some(true),
+                warning: expired,
                 ..result(true)
             };
         }
-        let mut warnings = Vec::new();
+        let mut warnings: Vec<String> = expired.into_iter().collect();
         match self.flush_input(&id).await {
             // The queue may have held earlier inputs: what happened to those is not this request's to report.
-            Ok(Some(o)) if o.id.as_deref() == Some(request_id) => warnings = o.warnings,
+            Ok(Some(o)) if o.id.as_deref() == Some(request_id) => warnings.extend(o.warnings),
             Ok(_) => {}
             Err(e) => {
                 log!("could not send /rename to {id} yet {e}");

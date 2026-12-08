@@ -63,10 +63,18 @@ pub struct QueuedInput {
     /// typed, the session is hibernated again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kept_at: Option<Int>,
+    /// When it was put on the queue (ms), and so first saved: one that a session that runs had waiting (`inputs` of its
+    /// record) is dropped, not typed, when it is read back after INPUT_EXPIRY_MS. A version that does not know that
+    /// field (1.9 or before) keeps it without reading it, so going back to one and up again would otherwise type
+    /// inputs left days before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub saved_at: Option<Int>,
     /// When typing this input began (ms), saved before the first key: only such an input may have been typed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub typing_at: Option<Int>,
-    /// It may have been typed without Gasho knowing (see `typing_at`): the transcript tells (#15).
+    /// It may have been typed without Gasho knowing (see `typing_at`): the transcript tells (#15), once Claude is not
+    /// working. An Enter pressed while Claude works puts the text in Claude Code's own queue, and the transcript has it
+    /// only once Claude takes it.
     #[serde(default, skip_serializing_if = "is_false")]
     pub recheck: bool,
 }
@@ -242,6 +250,10 @@ impl ManagedSession {
 /// The field the inputs waiting for a session are saved in.
 const INPUTS: &str = "inputs";
 
+/// How long after it was saved an input that a session that runs had waiting may still be typed after a restart
+/// (see `QueuedInput::saved_at`).
+pub const INPUT_EXPIRY_MS: i64 = 24 * 60 * 60 * 1000;
+
 /// Where the inputs waiting for a session are saved in its record.
 enum InputsIn {
     /// `hibernated.inputs`: typed once it is back.
@@ -310,6 +322,8 @@ pub struct ManagedSessions {
     queues: HashMap<String, Vec<QueuedInput>>,
     /// The input being typed into each session, if someone asked for it: off the queue, and still saved.
     typing: HashMap<String, QueuedInput>,
+    /// Inputs read from the file and dropped as too old (see `QueuedInput::saved_at`), until the screen is told.
+    expired: HashMap<String, Vec<QueuedInput>>,
 }
 
 impl ManagedSessions {
@@ -319,18 +333,36 @@ impl ManagedSessions {
             sessions: IndexMap::new(),
             queues: HashMap::new(),
             typing: HashMap::new(),
+            expired: HashMap::new(),
         }
     }
 
     /// A session read from the file and kept: its saved inputs wait again.
     pub fn add_loaded(&mut self, mut m: ManagedSession) {
+        let id = m.session_id.clone();
+        // A hibernated session's inputs wait for it however long; so do those kept for one that has come back. Both are
+        // read by older versions too.
         let saved = [
             take_inputs(m.hibernated.as_mut().map(|h| &mut h.rest)),
             take_inputs(m.woken_from.as_mut().map(|h| &mut h.rest)),
-            take_inputs(Some(&mut m.rest)),
         ];
-        let inputs = saved.into_iter().find(|i| !i.is_empty()).unwrap_or_default();
-        let id = m.session_id.clone();
+        let mut inputs = saved.into_iter().find(|i| !i.is_empty()).unwrap_or_default();
+        let running = take_inputs(Some(&mut m.rest));
+        if inputs.is_empty() {
+            let now = now_ms();
+            let (old, fresh): (Vec<_>, Vec<_>) = running
+                .into_iter()
+                .partition(|i| i.saved_at.is_some_and(|at| now - at.0 > INPUT_EXPIRY_MS));
+            if !old.is_empty() {
+                log!(
+                    "{} ({id}): dropping {} input(s) saved more than a day ago, not typed",
+                    m.name,
+                    old.len()
+                );
+                self.expired.insert(id.clone(), old);
+            }
+            inputs = fresh;
+        }
         self.sessions.insert(id.clone(), m);
         if !inputs.is_empty() {
             self.queues.insert(id.clone(), inputs);
@@ -523,6 +555,7 @@ impl ManagedSessions {
         self.sessions.shift_remove(session_id);
         self.queues.remove(session_id);
         self.typing.remove(session_id);
+        self.expired.remove(session_id);
     }
 
     /// The session goes on under the id `to` (see `ManagedSession::previous_ids`), with its waiting inputs.
@@ -554,24 +587,36 @@ impl ManagedSessions {
         if let Some(t) = self.typing.remove(from) {
             self.typing.insert(to.to_string(), t);
         }
+        if let Some(e) = self.expired.remove(from) {
+            self.expired.insert(to.to_string(), e);
+        }
         true
     }
 
-    pub fn enqueue(&mut self, session_id: &str, input: QueuedInput) -> usize {
+    /// The inputs dropped as too old when the session was read from the file, taken to tell the screen once.
+    pub fn take_expired(&mut self, session_id: &str) -> Vec<QueuedInput> {
+        self.expired.remove(session_id).unwrap_or_default()
+    }
+
+    pub fn enqueue(&mut self, session_id: &str, mut input: QueuedInput) -> usize {
+        if !input.auto {
+            input.saved_at.get_or_insert(Int(now_ms()));
+        }
         let q = self.queues.entry(session_id.to_string()).or_default();
         q.push(input);
         q.len()
     }
 
     /// Where the input to type next waits (None: none). While Claude works (`busy`), it is the first one not
-    /// gasho-daemon's own, and only if it may be typed then (see `QueuedInput::while_busy`).
+    /// gasho-daemon's own, and only if it may be typed then (see `QueuedInput::while_busy`) and is not to be looked
+    /// for in the transcript first (see `QueuedInput::recheck`).
     pub fn next_at(&self, session_id: &str, busy: bool) -> Option<usize> {
         let q = self.queues.get(session_id)?;
         if !busy {
             return (!q.is_empty()).then_some(0);
         }
         let at = q.iter().position(|i| !i.auto)?;
-        q[at].while_busy.then_some(at)
+        (q[at].while_busy && !q[at].recheck).then_some(at)
     }
 
     /// Takes the input to type next off the queue (see `next_at`).
