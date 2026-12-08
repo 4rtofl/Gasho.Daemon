@@ -480,6 +480,15 @@ impl Daemon {
             return std::future::pending().await;
         }
         self.exit().await;
+        // An update switched `current`: to a version without `hooks relay` (back to one before it), the hooks must be
+        // of the form it has.
+        if code == crate::self_update::UPDATE_EXIT_CODE
+            && let Some(u) = self.updater.get()
+        {
+            let layout = u.layout().clone();
+            let _ = tokio::task::spawn_blocking(move || crate::hooks::fit_hooks_to_current(&layout, &|s| log!("{s}")))
+                .await;
+        }
         std::process::exit(code);
     }
 

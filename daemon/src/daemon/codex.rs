@@ -185,12 +185,14 @@ impl Daemon {
         None
     }
 
-    /// Starts a session of Codex in `cwd`: a new thread of its app-server. `launched_by` is the session that runs the
-    /// command (control.rs: caller_session_id), remembered as its parent as a session of Claude Code's is.
+    /// Starts a session of Codex in `cwd`: a new thread of its app-server, at `effort` if given (else Codex's default).
+    /// `launched_by` is the session that runs the command (control.rs: caller_session_id), remembered as its parent as
+    /// a session of Claude Code's is.
     pub(crate) async fn launch_codex(
         self: &Arc<Self>,
         cwd: &str,
         name: Option<&str>,
+        effort: Option<&str>,
         launched_by: Option<&str>,
     ) -> CommandResult {
         let dir = crate::util::resolve(Path::new(cwd));
@@ -222,7 +224,7 @@ impl Daemon {
         }
         let dir = dir.to_string_lossy().into_owned();
         let parent = launched_by.and_then(|id| self.parent_at(id));
-        match self.codex.launch(&dir, checked.as_deref(), parent).await {
+        match self.codex.launch(&dir, checked.as_deref(), effort, parent).await {
             Ok(session_id) => {
                 log!("started Codex's thread {session_id} in {dir}");
                 spawn(self, |d| async move { d.refresh_folders().await });

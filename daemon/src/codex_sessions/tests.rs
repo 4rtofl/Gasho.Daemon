@@ -94,7 +94,10 @@ impl Setup {
     }
 
     async fn launch(&self) {
-        assert_eq!(self.sessions.launch("/work", None, None).await.as_deref(), Ok(THREAD));
+        assert_eq!(
+            self.sessions.launch("/work", None, None, None).await.as_deref(),
+            Ok(THREAD)
+        );
     }
 }
 
@@ -143,7 +146,7 @@ async fn pause(ms: u64) {
 async fn a_session_starts_with_its_folder_and_the_rule_and_shows_as_a_session_of_codex() {
     let t = Setup::new();
     assert_eq!(
-        t.sessions.launch("/work", Some("調査"), None).await.as_deref(),
+        t.sessions.launch("/work", Some("調査"), None, None).await.as_deref(),
         Ok(THREAD)
     );
     assert_eq!(t.server.called("config/read")[0], json!({ "cwd": "/work" }));
@@ -188,6 +191,104 @@ async fn a_thread_starts_without_the_rule_when_the_persons_config_cannot_be_read
     t.server.handle("config/read", |_, _| Err("no config".into()));
     t.launch().await;
     assert_eq!(t.server.called("thread/start")[0], json!({ "cwd": "/work" }));
+}
+
+#[tokio::test]
+async fn an_effort_level_the_model_codex_would_use_does_not_offer_starts_no_thread() {
+    let t = Setup::new();
+    // Two pages of models: Codex's default one, and another that offers more.
+    t.server.handle("model/list", |p, _| {
+        Ok(match p.get("cursor").and_then(Value::as_str) {
+            None => json!({ "data": [
+                { "id": "a", "model": "a", "isDefault": true, "supportedReasoningEfforts": [
+                    { "reasoningEffort": "low", "description": "" }, { "reasoningEffort": "medium", "description": "" },
+                ] },
+            ], "nextCursor": "2" }),
+            Some(_) => json!({ "data": [
+                { "id": "b", "model": "b", "isDefault": false, "supportedReasoningEfforts": [
+                    { "reasoningEffort": "low", "description": "" }, { "reasoningEffort": "ultra", "description": "" },
+                ] },
+                // Hidden: Gasho does not list it, so its levels are not taken either.
+                { "id": "h", "model": "h", "hidden": true, "supportedReasoningEfforts": [
+                    { "reasoningEffort": "xhigh", "description": "" },
+                ] },
+            ], "nextCursor": null }),
+        })
+    });
+    // No model in the configuration: Codex's default one.
+    t.server
+        .handle("config/read", |_, _| Ok(json!({ "config": { "model": null } })));
+    assert_eq!(
+        t.sessions.launch("/work", None, Some("ultra"), None).await,
+        Err("Codex（a）は Effort「ultra」を受け付けません。受け付けるのは low・medium です。".into())
+    );
+    assert_eq!(t.server.called("config/read")[0], json!({ "cwd": "/work" }));
+    // Read as the models Gasho lists are read (codex_map::models_of): without the hidden ones.
+    assert_eq!(
+        t.server.called("model/list")[..2],
+        [json!({ "cursor": null }), json!({ "cursor": "2" })]
+    );
+    t.server
+        .handle("config/read", |_, _| Ok(json!({ "config": { "model": "b" } })));
+    assert_eq!(
+        t.sessions.launch("/work", None, Some("ultra"), None).await.as_deref(),
+        Ok(THREAD)
+    );
+    // A model model/list does not have: a level that some listed model offers.
+    t.server
+        .handle("config/read", |_, _| Ok(json!({ "config": { "model": "private" } })));
+    assert_eq!(
+        t.sessions.launch("/work", None, Some("xhigh"), None).await,
+        Err("Codex（private）は Effort「xhigh」を受け付けません。受け付けるのは low・medium・ultra です。".into())
+    );
+    // A hidden model is as one model/list does not have.
+    t.server
+        .handle("config/read", |_, _| Ok(json!({ "config": { "model": "h" } })));
+    assert_eq!(
+        t.sessions.launch("/work", None, Some("xhigh"), None).await,
+        Err("Codex（h）は Effort「xhigh」を受け付けません。受け付けるのは low・medium・ultra です。".into())
+    );
+    assert_eq!(
+        t.sessions.launch("/work", None, Some("medium"), None).await.as_deref(),
+        Ok(THREAD)
+    );
+    // config/read once a launch.
+    assert_eq!(t.server.called("config/read").len(), 5);
+    assert_eq!(
+        t.server.called("thread/start"),
+        [
+            json!({ "cwd": "/work", "config": { "model_reasoning_effort": "ultra" }, "developerInstructions": "RULE" }),
+            json!({ "cwd": "/work", "config": { "model_reasoning_effort": "medium" }, "developerInstructions": "RULE" }),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn an_effort_level_starts_no_thread_when_codex_cannot_tell_its_config_or_models() {
+    let t = Setup::new();
+    t.server.handle("config/read", |_, _| Err("method not found".into()));
+    assert!(t.sessions.launch("/work", None, Some("low"), None).await.is_err());
+    t.server
+        .handle("config/read", |_, _| Ok(json!({ "config": { "model": null } })));
+    t.server.handle("model/list", |_, _| Err("method not found".into()));
+    assert!(t.sessions.launch("/work", None, Some("low"), None).await.is_err());
+    // Pages without end: read up to MODEL_PAGES, as the models Gasho lists are.
+    t.server.handle("model/list", |_, _| {
+        Ok(
+            json!({ "data": [{ "id": "a", "model": "a", "isDefault": true, "supportedReasoningEfforts": [
+            { "reasoningEffort": "low", "description": "" },
+        ] }], "nextCursor": "more" }),
+        )
+    });
+    assert_eq!(
+        t.sessions.launch("/work", None, Some("low"), None).await.as_deref(),
+        Ok(THREAD)
+    );
+    assert_eq!(t.server.called("model/list").len(), 1 + super::MODEL_PAGES);
+    assert_eq!(
+        t.server.called("thread/start"),
+        [json!({ "cwd": "/work", "config": { "model_reasoning_effort": "low" }, "developerInstructions": "RULE" })]
+    );
 }
 
 #[tokio::test]
@@ -586,7 +687,7 @@ async fn when_the_retry_comes_during_a_reconnection_that_then_fails_another_retr
 #[tokio::test]
 async fn after_a_restart_of_gasho_daemon_the_sessions_are_loaded_again_from_the_file() {
     let t = Setup::new();
-    assert!(t.sessions.launch("/work", Some("続きの作業"), None).await.is_ok());
+    assert!(t.sessions.launch("/work", Some("続きの作業"), None, None).await.is_ok());
     use std::os::unix::fs::PermissionsExt;
     assert_eq!(std::fs::metadata(&t.file).unwrap().permissions().mode() & 0o777, 0o600);
     let kept: Value = serde_json::from_str(&std::fs::read_to_string(&t.file).unwrap()).unwrap();
@@ -627,7 +728,12 @@ async fn the_parent_of_a_session_is_kept_in_the_file_and_loaded_again() {
         session_id: "parent-1".into(),
         cwd: "/repo".into(),
     };
-    assert!(t.sessions.launch("/work", None, Some(parent.clone())).await.is_ok());
+    assert!(
+        t.sessions
+            .launch("/work", None, None, Some(parent.clone()))
+            .await
+            .is_ok()
+    );
     assert_eq!(t.info().launched_by.as_ref(), Some(&parent));
     let kept: Value = serde_json::from_str(&std::fs::read_to_string(&t.file).unwrap()).unwrap();
     assert_eq!(
