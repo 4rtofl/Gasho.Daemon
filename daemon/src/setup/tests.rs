@@ -185,6 +185,87 @@ fn the_checks_are_listed_with_their_marks_the_names_lined_up_and_a_summary() {
 }
 
 #[test]
+fn doctor_takes_the_relays_hooks_for_installed_and_asks_for_them_again_in_place_of_http_ones() {
+    let file = Path::new("/h/.claude/settings.json");
+    let dir = tempfile::tempdir().unwrap();
+    let program = &dir.path().join("gasho-daemon");
+    std::fs::write(program, "#!/bin/sh\n").unwrap();
+    std::fs::set_permissions(program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let of = |hooks: serde_json::Value| {
+        let c = hooks_check(&serde_json::json!({ "hooks": hooks }).to_string(), file, 7741, program);
+        (c.level, c.detail)
+    };
+    let all = crate::hooks::hooks_config(program, 7741);
+    assert_eq!(
+        of(all.clone()),
+        (Level::Ok, "/h/.claude/settings.json に入っています".into())
+    );
+    let mut without = all.clone();
+    without.as_object_mut().unwrap().remove("PermissionRequest");
+    assert_eq!(of(without), (Level::Warn, "PermissionRequest が入っていません".into()));
+    let http = serde_json::json!({ "Stop": [{ "hooks": [{ "type": "http", "url": "http://127.0.0.1:7741/hooks" }] }] });
+    assert_eq!(of(http), (Level::Warn, "古い形（HTTP）です".into()));
+    // Another daemon's port.
+    assert_eq!(
+        of(crate::hooks::hooks_config(program, 7811)),
+        (Level::Warn, "入っていません".into())
+    );
+}
+
+#[test]
+fn doctor_fails_the_relays_hooks_whose_program_is_gone_and_warns_of_one_other_than_this() {
+    let file = Path::new("/h/.claude/settings.json");
+    let dir = tempfile::tempdir().unwrap();
+    let make = |name: &str, mode: u32| {
+        let p = dir.path().join(name);
+        std::fs::write(&p, "#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(mode)).unwrap();
+        p
+    };
+    let current = make("current-gasho-daemon", 0o755);
+    let built = make("it's built", 0o755);
+    let not_runnable = make("not-runnable", 0o644);
+    let of = |hooks_program: &Path| {
+        let hooks = crate::hooks::hooks_config(hooks_program, 7741);
+        let c = hooks_check(&serde_json::json!({ "hooks": hooks }).to_string(), file, 7741, &current);
+        (c.level, c.detail)
+    };
+    // Built from a clone, then removed (cargo clean) or moved: every hook would fail.
+    let gone = dir.path().join("target/release/gasho-daemon");
+    assert_eq!(
+        of(&gone),
+        (
+            Level::Fail,
+            format!("動かすプログラムがありません（{}）", gone.display())
+        )
+    );
+    assert_eq!(
+        of(&not_runnable),
+        (
+            Level::Fail,
+            format!("動かすプログラムがありません（{}）", not_runnable.display())
+        )
+    );
+    assert_eq!(
+        of(Path::new("")),
+        (Level::Fail, "動かすプログラムがありません（（空））".into())
+    );
+    // There and runnable, but not the gasho-daemon hooks install would write now.
+    assert_eq!(
+        of(&built),
+        (
+            Level::Warn,
+            format!(
+                "{} を動かします（今の gasho-daemon は {}）",
+                built.display(),
+                current.display()
+            )
+        )
+    );
+    assert_eq!(of(&current).0, Level::Ok);
+}
+
+#[test]
 fn claude_in_chrome_the_native_messaging_host_is_looked_for_in_each_browsers_folder_and_the_program_it_names_must_run()
 {
     let dir = tempfile::tempdir().unwrap();
