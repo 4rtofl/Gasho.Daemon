@@ -160,6 +160,17 @@ impl Daemon {
             H::SessionFork {
                 request_id, session_id, ..
             } if self.codex.has(&session_id) => reply(self, request_id, error(CODEX_NO_FORK)),
+            H::SessionWake { request_id, session_id } if self.codex.has(&session_id) => {
+                self.codex.wake(&session_id);
+                reply(
+                    self,
+                    request_id,
+                    CommandResult {
+                        session_id: Some(session_id),
+                        ..result(true)
+                    },
+                );
+            }
             H::PermissionAnswer {
                 request_id,
                 session_id,

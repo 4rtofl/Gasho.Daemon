@@ -254,13 +254,25 @@ async fn a_session_of_codex_is_started_listed_read_typed_into_and_removed_as_fro
     )
     .await;
     assert_eq!(r["error"], "Codex のセッションは、Gasho からはフォークできません。");
-    // Nor through the control socket; and Codex's sessions are no sessions to hibernate, bring back or open again
-    // (#5): they are not among those Gasho keeps in managed.json.
+    // Nor through the control socket. Codex's sessions hibernate and come back as threads of the app-server
+    // (codex_sessions.rs), not as those Gasho keeps in managed.json.
     assert_eq!(
         d.fork(THREAD, None, None).await.error.as_deref(),
         Some("Codex のセッションは、Gasho からはフォークできません。")
     );
-    assert!(!d.wake_asked(THREAD).ok);
+    let r = ask(
+        &d,
+        &mut sent,
+        &mut seen,
+        HubToDaemon::SessionWake {
+            request_id: "wake".into(),
+            session_id: THREAD.into(),
+        },
+    )
+    .await;
+    assert_eq!(r, json!({ "ok": true, "sessionId": THREAD }));
+    // It is not hibernated: nothing to load again.
+    assert!(f.server.called("thread/resume").is_empty());
     assert!(!d.managed().has(THREAD));
     assert!(d.hibernated_ids().is_empty());
     let r = ask(
