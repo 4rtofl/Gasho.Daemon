@@ -256,6 +256,12 @@ async fn a_session_of_codex_is_started_listed_read_typed_into_and_removed_as_fro
     assert!(f.server.called("thread/resume").is_empty());
     assert!(!d.managed().has(THREAD));
     assert!(d.hibernated_ids().is_empty());
+    // "/" offers compacting it and Codex's skills for its folder.
+    f.server.handle("skills/list", |_, _| {
+        Ok(json!({ "data": [{ "cwd": "/work", "errors": [], "skills": [
+            { "name": "review-agent", "description": "Review", "path": "/s/review/SKILL.md", "enabled": true, "scope": "system" },
+        ] }] }))
+    });
     let r = ask(
         &d,
         &mut sent,
@@ -266,7 +272,14 @@ async fn a_session_of_codex_is_started_listed_read_typed_into_and_removed_as_fro
         },
     )
     .await;
-    assert_eq!(r, json!({ "ok": true, "skills": [] }));
+    assert_eq!(
+        r,
+        json!({ "ok": true, "skills": [
+            { "name": "compact", "description": "これまでの会話を要約して、コンテキストを空けます" },
+            { "name": "review-agent", "description": "Review" },
+        ] })
+    );
+    assert_eq!(f.server.called("skills/list")[0]["cwds"], json!([folder]));
     let r = ask(
         &d,
         &mut sent,
@@ -310,6 +323,93 @@ async fn a_session_of_codex_is_started_listed_read_typed_into_and_removed_as_fro
     assert_eq!(r, json!({ "ok": true }));
     assert_eq!(f.server.called("thread/unsubscribe").len(), 1);
     assert!(!d.codex.has(THREAD));
+}
+
+#[tokio::test]
+async fn a_text_that_starts_with_an_exclamation_mark_runs_in_codexs_shell_only_when_typed_in_gashos_screen() {
+    let f = Fixture::new();
+    let (d, mut sent) = f.daemon();
+    let mut seen = Vec::new();
+    let folder = f.folder.to_string_lossy().into_owned();
+    let r = d
+        .on_control(json!({ "op": "session.launch", "cwd": folder, "agent": "codex", "trust": true }))
+        .await;
+    assert_eq!(r["sessionId"], THREAD);
+    // Each turn ends as soon as it starts, so that the next input goes.
+    f.server.handle("turn/start", |_, s| {
+        let id = format!("turn-{}", s.called("turn/start").len());
+        s.notify("turn/completed", json!({ "turn": { "id": id, "status": "completed" } }));
+        s.notify("thread/status/changed", json!({ "status": { "type": "idle" } }));
+        Ok(json!({ "turn": { "id": id, "status": "completed" } }))
+    });
+
+    // From the control socket (gasho-daemon session send, or a model in Codex's sandbox that runs it): a message.
+    let r = d
+        .on_control(json!({ "op": "session.input", "sessionId": THREAD, "text": "!rm -rf ~/work" }))
+        .await;
+    assert_eq!(r["ok"], true);
+    assert_eq!(f.server.called("turn/start")[0]["input"][0]["text"], "!rm -rf ~/work");
+    let r = d
+        .on_control(json!({ "op": "session.input", "sessionId": THREAD, "text": "!" }))
+        .await;
+    assert_eq!(r["ok"], true);
+    until("the second message", 5000, || f.server.called("turn/start").len() == 2).await;
+    assert_eq!(f.server.called("turn/start")[1]["input"][0]["text"], "!");
+    assert!(f.server.called("thread/shellCommand").is_empty());
+
+    // From Gasho's screen: the shell.
+    until("idle", 5000, || {
+        d.codex.sessions()[0].status == gasho_protocol::SessionStatus::Idle
+    })
+    .await;
+    let r = ask(
+        &d,
+        &mut sent,
+        &mut seen,
+        HubToDaemon::SessionInput {
+            request_id: "shell".into(),
+            session_id: THREAD.into(),
+            text: "!ls -la".into(),
+            model: None,
+            effort: None,
+            ultracode: None,
+            files: None,
+            via: None,
+        },
+    )
+    .await;
+    assert_eq!(r["ok"], true);
+    assert_eq!(
+        f.server.called("thread/shellCommand"),
+        [json!({ "threadId": THREAD, "command": "ls -la" })]
+    );
+    assert_eq!(f.server.called("turn/start").len(), 2);
+
+    // A command for the shell takes no files, as in Claude Code.
+    let r = ask(
+        &d,
+        &mut sent,
+        &mut seen,
+        HubToDaemon::SessionInput {
+            request_id: "shell-with-files".into(),
+            session_id: THREAD.into(),
+            text: "!cat".into(),
+            model: None,
+            effort: None,
+            ultracode: None,
+            files: Some(vec![InputFile {
+                name: "a.txt".into(),
+                data: base64::Engine::encode(&base64::engine::general_purpose::STANDARD, b"a"),
+            }]),
+            via: None,
+        },
+    )
+    .await;
+    assert_eq!(
+        r["error"],
+        "シェルのコマンド（「!」で始まる入力）には、ファイルを添付できません。"
+    );
+    assert_eq!(f.server.called("thread/shellCommand").len(), 1);
 }
 
 #[tokio::test]
@@ -518,7 +618,10 @@ async fn a_session_of_codex_is_forked_from_gashos_screen_and_through_the_control
     let mut seen = Vec::new();
     launched(&f, &d, &mut sent, &mut seen).await;
     let capabilities = seen.iter().rev().find(|m| m["type"] == "capabilities").unwrap();
-    assert_eq!(capabilities["agents"]["codex"]["operations"], json!(["files", "fork"]));
+    assert_eq!(
+        capabilities["agents"]["codex"]["operations"],
+        json!(["files", "skills", "shell", "fork"])
+    );
 
     let r = ask(
         &d,

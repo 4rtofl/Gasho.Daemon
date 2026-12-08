@@ -24,8 +24,9 @@ use tokio::task::AbortHandle;
 use crate::codex::CodexServer;
 use crate::codex_limits::{limits_of, snapshot_of_read};
 use crate::codex_map::{
-    CodexModel, CodexRequest, entries_of_item, entries_of_turn_end, error_message, event_summary, last_agent_text,
-    models_of, reply_of, request_of, session_status_of, stringify_pretty, text_of, transcript_of, user_input,
+    CodexModel, CodexRequest, InputKind, entries_of_item, entries_of_turn_end, error_message, event_summary,
+    input_kind, last_agent_text, models_of, reply_of, request_of, session_status_of, skill_input, skill_path,
+    skills_of, slash_name, stringify_pretty, text_of, transcript_of, user_input,
 };
 use crate::codex_rpc::{CodexRpc, Handler, Incoming, RpcError};
 use crate::codex_tokens::{ThreadUsage, context_of, usage_of_breakdown};
@@ -53,6 +54,15 @@ pub const NOTHING_SAID: &str = "このセッションには、まだ会話があ
 /// model/list: the most pages read.
 const MODEL_PAGES: usize = 10;
 const NOT_WORKING: &str = "作業中ではありません。";
+/// How long a command for the shell or a compaction that Codex took may go without its turn starting before the thread's
+/// status is read again: Codex answers some that it then refuses without a turn, or without a change of status.
+#[cfg(not(test))]
+const UNTOLD_CHECK_MS: u64 = 10_000;
+#[cfg(test)]
+const UNTOLD_CHECK_MS: u64 = 300;
+/// What is told of a command for the shell or a compaction that Codex may have taken without Gasho knowing.
+const MAY_HAVE_RUN: &str =
+    "Codex との接続が切れたため、実行されたかどうか分かりません。もう一度送るかは、会話を見て決めてください。";
 
 /// What is known of a folder: its repository, the repositories inside it, its worktree and branch.
 #[derive(Clone, Debug, Default)]
@@ -102,6 +112,10 @@ pub struct CodexInput {
     /// Codex may have taken it without Gasho knowing (see `typing_at`): the thread's turns tell (recheck_sent).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub recheck: bool,
+    /// Typed in Gasho's screen: a text that starts with "!" runs in the shell. From the control socket (and in a saved
+    /// input of a version without the shell) it goes to the model as a message.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub shell: bool,
 }
 
 type Opening = Shared<BoxFuture<'static, Result<Arc<CodexRpc>, String>>>;
@@ -154,6 +168,8 @@ struct Thread {
     /// The turn going on, and the last one that ended (its turn/start may be answered after it ended).
     turn_id: Option<String>,
     last_turn_ended: Option<String>,
+    /// How many turns have started: a command for the shell and a compaction start one that their answer does not name.
+    turns_started: u64,
     /// The input that started the turn going on.
     sent_text: Option<String>,
     said: Option<String>,
@@ -395,6 +411,7 @@ impl CodexSessions {
         if let Some(t) = inner.threads.get_mut(id) {
             t.queue.push_back(CodexInput {
                 text: text.into(),
+                shell: true,
                 ..CodexInput::default()
             });
         }
@@ -800,6 +817,10 @@ impl CodexSessions {
         Ok(thread_id)
     }
 
+    /// An input, with its images. A text that starts with "!" is a command for the shell only when `input.shell` says
+    /// it was typed in Gasho's screen; from elsewhere (`gasho-daemon session send`, `session launch --prompt`) it goes to
+    /// the model as it is. The shell runs outside Codex's sandbox and approvals, so only the person at the screen may
+    /// ask for it; a model inside the sandbox can reach the control socket.
     pub async fn input(self: &Arc<Self>, session_id: &str, input: CodexInput) -> CommandResult {
         let (serial, first, asleep) = {
             let mut inner = self.lock();
@@ -836,6 +857,29 @@ impl CodexSessions {
         }
     }
 
+    /// What "/" offers in a session (session.skills): compacting it, and Codex's skills for its folder.
+    pub async fn skills(self: &Arc<Self>, session_id: &str) -> CommandResult {
+        let Some(cwd) = self.cwd_of(session_id) else {
+            return error(NO_SESSION);
+        };
+        let listed = async {
+            let rpc = self.ensure().await?;
+            rpc.request("skills/list", json!({ "cwds": [cwd] }))
+                .await
+                .map_err(|e| e.to_string())
+        };
+        match listed.await {
+            Ok(listed) => CommandResult {
+                skills: Some(skills_of(&listed)),
+                ..result(true)
+            },
+            Err(e) => {
+                log!("could not list Codex's skills for {session_id} {e}");
+                error(e)
+            }
+        }
+    }
+
     pub async fn interrupt(self: &Arc<Self>, session_id: &str) -> CommandResult {
         let (serial, rpc, turn) = {
             let inner = self.lock();
@@ -866,6 +910,8 @@ impl CodexSessions {
             },
         };
         let Some(turn) = turn else {
+            // Busy with no turn: a command for the shell or a compaction that Codex took without starting one.
+            self.read_status(&rpc, session_id, serial).await;
             return error(NOT_WORKING);
         };
         if let Err(e) = rpc
@@ -1365,12 +1411,29 @@ impl CodexSessions {
     /// An input marked `recheck`: taken off the queue if a turn started with it once sending it began, so that it is not
     /// sent twice; sent as any other otherwise.
     async fn recheck_sent(&self, rpc: &Arc<CodexRpc>, id: &str, serial: u64) -> Result<(), RpcError> {
-        let Some((q, at)) = self.lock().thread(id, serial).and_then(|t| {
+        let Some((q, at, once)) = self.lock().thread(id, serial).and_then(|t| {
             let q = t.queue.front().filter(|q| q.recheck)?;
-            Some((q.clone(), q.typing_at.map_or(0, |a| a.0)))
+            let once = !matches!(kind_of(&q.text, q.shell), InputKind::Message);
+            Some((q.clone(), q.typing_at.map_or(0, |a| a.0), once))
         }) else {
             return Ok(());
         };
+        // A command for the shell or a compaction leaves no message to look for, and may have run: not sent again.
+        if once {
+            let popped = self.lock().thread(id, serial).is_some_and(|t| {
+                let recheck = t.queue.front().is_some_and(|q| q.recheck);
+                if recheck {
+                    t.queue.pop_front();
+                }
+                recheck
+            });
+            if popped {
+                log!("the input to {id} may have run before gasho-daemon knew it; it is not sent again");
+                self.event(id, serial, "StopFailure", event_summary(Some(MAY_HAVE_RUN)), None);
+                self.save().await;
+            }
+            return Ok(());
+        }
         let taken = match rpc
             .request(
                 "thread/turns/list",
@@ -1502,6 +1565,7 @@ impl CodexSessions {
                     None => return,
                 },
                 "turn/started" => {
+                    t.turns_started += 1;
                     t.turn_id = params
                         .get("turn")
                         .and_then(|turn| turn.get("id"))
@@ -1666,7 +1730,7 @@ impl CodexSessions {
     fn flush(self: &Arc<Self>, id: String, serial: u64) -> BoxFuture<'static, Option<String>> {
         let me = self.clone();
         Box::pin(async move {
-            let (rpc, input) = {
+            let (rpc, input, cwd, started) = {
                 let mut inner = me.lock();
                 let rpc = inner.rpc.clone();
                 let t = inner.thread(&id, serial)?;
@@ -1685,29 +1749,43 @@ impl CodexSessions {
                 if let Some(q) = t.queue.front_mut() {
                     q.typing_at = Some(Int(now_ms()));
                 }
-                (rpc, input)
+                (rpc, input, t.info.cwd.clone(), t.turns_started)
             };
             me.save().await;
-            let r = rpc
-                .request(
-                    "turn/start",
-                    json!({ "threadId": id, "input": user_input(&input.text, &input.images) }),
-                )
-                .await;
+            let kind = kind_of(&input.text, input.shell);
+            let once = !matches!(kind, InputKind::Message);
+            let r = match kind {
+                InputKind::Shell(command) => rpc
+                    .request("thread/shellCommand", json!({ "threadId": id, "command": command }))
+                    .await
+                    .map(|_| Started::Untold),
+                InputKind::Compact => rpc
+                    .request("thread/compact/start", json!({ "threadId": id }))
+                    .await
+                    .map(|_| Started::Untold),
+                InputKind::Message => {
+                    let sent = message_input(&rpc, &cwd, &input).await;
+                    rpc.request("turn/start", json!({ "threadId": id, "input": sent }))
+                        .await
+                        .map(|v| {
+                            Started::Turn(
+                                v.get("turn")
+                                    .and_then(|t| t.get("id"))
+                                    .and_then(Value::as_str)
+                                    .map(String::from),
+                            )
+                        })
+                }
+            };
             let mut refused = None;
+            let mut untold = false;
             let mut named = None;
             let again = {
                 let mut inner = me.lock();
                 let same = inner.rpc_is(&rpc);
                 let t = inner.thread(&id, serial)?;
-                let turn = r.as_ref().map(|v| {
-                    v.get("turn")
-                        .and_then(|t| t.get("id"))
-                        .and_then(Value::as_str)
-                        .map(String::from)
-                });
-                match turn {
-                    Ok(Some(turn)) => {
+                match r {
+                    Ok(Started::Turn(Some(turn))) => {
                         t.queue.pop_front();
                         t.materialized = true;
                         named = t.name_after(&input.text);
@@ -1718,13 +1796,29 @@ impl CodexSessions {
                             }
                         }
                     }
+                    Ok(Started::Untold) => {
+                        t.queue.pop_front();
+                        // Its turn may have started, and even ended, before the answer came.
+                        if t.turns_started == started && t.info.status == SessionStatus::Idle {
+                            t.info.status = SessionStatus::Busy;
+                            untold = true;
+                        }
+                    }
+                    // A command for the shell or a compaction may have run: it is not run a second time. Its turn has
+                    // no message of the input to look for (recheck_sent).
+                    Err(RpcError::Closed(_)) if once => {
+                        t.sent_text = None;
+                        t.queue.pop_front();
+                        refused = Some(MAY_HAVE_RUN.to_string());
+                    }
+                    // Looked for in the thread's turns once connected: sent again if the thread did not take it.
                     Err(RpcError::Closed(_)) => {
                         t.sent_text = None;
                         if let Some(q) = t.queue.front_mut() {
                             q.recheck = true;
                         }
                     }
-                    Ok(None) => {
+                    Ok(Started::Turn(None)) => {
                         t.sent_text = None;
                         t.queue.pop_front();
                         refused = Some("Codex が turn/start に正しく答えませんでした。".to_string());
@@ -1747,11 +1841,60 @@ impl CodexSessions {
             if again {
                 me.flush_in_background(id.clone(), serial);
             }
+            if untold {
+                me.check_untold(rpc, id.clone(), serial, started);
+            }
             refused.map(|e| {
                 log!("Codex did not take the input for {id} {e}");
                 format!("Codex が発言を受け付けませんでした：{e}")
             })
         })
+    }
+
+    /// Reads the thread's status again when the turn of a command for the shell or a compaction has not started a while
+    /// after Codex took it: the thread is not left busy, and its inputs waiting, for a turn that never comes.
+    fn check_untold(self: &Arc<Self>, rpc: Arc<CodexRpc>, id: String, serial: u64, started: u64) {
+        let me = self.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(UNTOLD_CHECK_MS)).await;
+            let stuck = me.lock().thread(&id, serial).is_some_and(|t| {
+                t.turns_started == started && t.turn_id.is_none() && t.info.status == SessionStatus::Busy
+            });
+            if stuck && me.lock().rpc_is(&rpc) {
+                log!("no turn started for the input to {id}: reading its status again");
+                me.read_status(&rpc, &id, serial).await;
+            }
+        });
+    }
+
+    /// Takes the status Codex gives the thread now in place of a busy one with no turn going on, and sends what waits
+    /// if it is idle.
+    async fn read_status(self: &Arc<Self>, rpc: &Arc<CodexRpc>, id: &str, serial: u64) {
+        let read = match rpc.request("thread/read", json!({ "threadId": id })).await {
+            Ok(r) => r,
+            Err(e) => {
+                log!("could not read the status of {id} {e}");
+                return;
+            }
+        };
+        let status = session_status_of(read.get("thread").and_then(|t| t.get("status")));
+        if status == SessionStatus::Unknown {
+            return;
+        }
+        let flush = {
+            let mut inner = self.lock();
+            let same = inner.rpc_is(rpc);
+            let Some(t) = inner.thread(id, serial) else { return };
+            if !same || t.turn_id.is_some() || t.info.status != SessionStatus::Busy || status == t.info.status {
+                return;
+            }
+            t.info.status = status;
+            status == SessionStatus::Idle
+        };
+        if flush {
+            self.flush_in_background(id.into(), serial);
+        }
+        self.changed();
     }
 
     fn flush_in_background(self: &Arc<Self>, id: String, serial: u64) {
@@ -1986,6 +2129,29 @@ impl CodexSessions {
     }
 }
 
+/// What the app-server answered to an input: turn/start, with the turn it started (if it said one), or a command for
+/// the shell or a compaction, whose turn only turn/started tells.
+enum Started {
+    Turn(Option<String>),
+    Untold,
+}
+
+/// What turn/start takes for a message: with the skill it names after "/", when Codex has one by that name for the
+/// folder. Without one, the text goes as it is (as Claude Code's own commands that "/" does not list go).
+async fn message_input(rpc: &CodexRpc, cwd: &str, input: &CodexInput) -> Value {
+    if let Some(name) = slash_name(&input.text) {
+        match rpc.request("skills/list", json!({ "cwds": [cwd] })).await {
+            Ok(listed) => {
+                if let Some(path) = skill_path(&listed, name) {
+                    return skill_input(&input.text, &input.images, name, path);
+                }
+            }
+            Err(e) => log!("could not list Codex's skills for {cwd} {e}"),
+        }
+    }
+    user_input(&input.text, &input.images)
+}
+
 /// The turn going on in a thread, if one is.
 async fn active_turn(rpc: &CodexRpc, id: &str) -> Result<Option<String>, RpcError> {
     let r = rpc
@@ -2072,6 +2238,14 @@ fn name_line(text: &str) -> Option<&str> {
     })
 }
 
+/// What an input waiting asks for: a text that starts with "!" is a command for the shell only from Gasho's screen.
+fn kind_of(text: &str, shell: bool) -> InputKind<'_> {
+    match input_kind(text) {
+        InputKind::Shell(_) if !shell => InputKind::Message,
+        kind => kind,
+    }
+}
+
 /// Whether a turn of `turns` (thread/turns/list) started with `input` (its text and its images), sent at `at` (ms) or
 /// after. The images tell apart inputs of the same text, and those of no text at all (an image alone).
 fn sent_since(turns: &Value, input: &CodexInput, at: i64) -> bool {
@@ -2116,6 +2290,7 @@ fn add(inner: &mut Inner, id: &str, cwd: &str, name: Option<String>, launched_at
         resume_error: None,
         turn_id: None,
         last_turn_ended: None,
+        turns_started: 0,
         sent_text: None,
         said: None,
         pending: IndexMap::new(),
