@@ -5,8 +5,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use gasho_protocol::{
-    AgentDefault, HookEvent, Int, PermissionDecision, SessionInfo, SessionInfoHibernation, SessionStatus,
-    TranscriptEntry,
+    AgentDefault, BackgroundTaskKind, HookEvent, Int, PermissionDecision, SessionInfo, SessionInfoHibernation,
+    SessionStatus, TranscriptEntry,
 };
 use indexmap::IndexMap;
 use serde_json::{Value, json};
@@ -894,6 +894,221 @@ async fn an_interrupted_turn_stops_by_its_id_leaves_its_mark_and_is_no_stop() {
         (again.ok, again.error.as_deref()),
         (false, Some("作業中ではありません。"))
     );
+}
+
+/// A command as app-server 0.162.0 sends one the agent runs.
+fn exec(id: &str, command: &str, status: &str) -> Value {
+    json!({
+        "type": "commandExecution", "id": id, "command": format!("/bin/zsh -lc '{command}'"),
+        "source": "unifiedExecStartup", "status": status, "aggregatedOutput": null, "exitCode": null,
+        "commandActions": [{ "type": "unknown", "command": command }],
+    })
+}
+
+/// The hooks of the tools told so far: the hook, the tool, the summary.
+fn told(t: &Setup) -> Vec<(String, Option<String>, Option<String>)> {
+    t.events
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|e| e.event.contains("ToolUse"))
+        .map(|e| (e.event.clone(), e.tool_name.clone(), e.summary.clone()))
+        .collect()
+}
+
+fn hook(event: &str, tool: &str, summary: &str) -> (String, Option<String>, Option<String>) {
+    (event.into(), Some(tool.into()), Some(summary.into()))
+}
+
+async fn turn_started(t: &Setup) {
+    t.sessions.input(THREAD, said("お願いします")).await;
+    t.server.notify(
+        "turn/started",
+        json!({ "turn": { "id": "turn-1", "status": "inProgress" } }),
+    );
+    until("the start", 5000, || t.named("UserPromptSubmit").len() == 1).await;
+}
+
+#[tokio::test]
+async fn the_start_and_end_of_a_tool_are_told_as_claude_codes_hooks_tell_them() {
+    let t = Setup::new();
+    t.launch().await;
+    turn_started(&t).await;
+    t.server
+        .notify("item/started", json!({ "item": exec("e1", "ls -la", "inProgress") }));
+    let mut listed = exec("e1", "ls -la", "completed");
+    listed["exitCode"] = json!(0);
+    t.server.notify("item/completed", json!({ "item": listed }));
+    let patch = json!({
+        "type": "fileChange", "id": "p1", "status": "inProgress",
+        "changes": [{ "path": "/work/a.txt", "kind": { "type": "update" }, "diff": "" }],
+    });
+    t.server.notify("item/started", json!({ "item": patch }));
+    let mut declined = patch.clone();
+    declined["status"] = json!("declined");
+    t.server.notify("item/completed", json!({ "item": declined }));
+    // A command typed after "!" is the person's: Claude Code runs no hook for its shell mode either.
+    let mut typed = exec("e2", "pwd", "completed");
+    typed["source"] = json!("userShell");
+    t.server.notify("item/started", json!({ "item": typed }));
+    t.server.notify("item/completed", json!({ "item": typed }));
+    t.server.notify(
+        "item/completed",
+        json!({ "item": { "type": "agentMessage", "id": "m1", "text": "済み" } }),
+    );
+    until("the message", 5000, || t.appended().contains(&"m1".to_string())).await;
+    assert_eq!(
+        told(&t),
+        [
+            hook("PreToolUse", "Bash", "ls -la"),
+            hook("PostToolUse", "Bash", "ls -la"),
+            hook("PreToolUse", "apply_patch", "/work/a.txt"),
+            hook("PostToolUseFailure", "apply_patch", "/work/a.txt"),
+        ]
+    );
+    let pre = &t.named("PreToolUse")[0];
+    assert_eq!(
+        (
+            pre.session_id.as_str(),
+            pre.cwd.as_deref(),
+            pre.notification_type.as_deref()
+        ),
+        (THREAD, Some("/work"), None)
+    );
+}
+
+#[tokio::test]
+async fn a_command_still_running_when_its_turn_ends_is_listed_in_the_background_until_it_ends() {
+    let t = Setup::new();
+    t.launch().await;
+    turn_started(&t).await;
+    t.server.notify(
+        "item/started",
+        json!({ "item": exec("e1", "sleep 60 && echo done", "inProgress") }),
+    );
+    until("its start", 5000, || t.named("PreToolUse").len() == 1).await;
+    // While the turn goes on, the agent may be waiting for it.
+    assert_eq!(t.info().background, None);
+    t.server.notify(
+        "turn/completed",
+        json!({ "turn": { "id": "turn-1", "status": "completed", "items": [] } }),
+    );
+    until("the Stop", 5000, || t.named("Stop").len() == 1).await;
+    let listed = t.info().background.expect("listed");
+    assert_eq!(listed.len(), 1);
+    assert_eq!(
+        (listed[0].id.as_str(), listed[0].kind, listed[0].title.as_str()),
+        ("e1", BackgroundTaskKind::Shell, "sleep 60 && echo done")
+    );
+    assert_eq!(listed[0].command.as_deref(), Some("sleep 60 && echo done"));
+    assert!(listed[0].started_at.is_some());
+    assert_eq!(
+        t.sessions.stop_task(THREAD, Some("e1")).await.error.as_deref(),
+        Some("Codex のバックグラウンドのシェルは、Gasho からは止められません。")
+    );
+
+    let mut ended = exec("e1", "sleep 60 && echo done", "completed");
+    ended["exitCode"] = json!(0);
+    ended["aggregatedOutput"] = json!("done\n");
+    t.server.notify("item/completed", json!({ "item": ended }));
+    until("no longer listed", 5000, || t.info().background.is_none()).await;
+    assert!(t.appended().contains(&"e1:result".to_string()));
+    // Its turn has ended: what it works on is no longer the session's.
+    assert!(t.named("PostToolUse").is_empty());
+    assert_eq!(
+        t.sessions.stop_task(THREAD, Some("e1")).await.error.as_deref(),
+        Some("このタスクは、もう終わっています。")
+    );
+}
+
+#[tokio::test]
+async fn a_subagent_is_listed_while_it_works_its_tools_are_the_threads_and_stopping_it_interrupts_its_turn() {
+    let t = Setup::new();
+    t.launch().await;
+    turn_started(&t).await;
+    // As app-server 0.162.0 sent them.
+    let spawn = json!({
+        "type": "collabAgentToolCall", "id": "s1", "tool": "spawnAgent", "status": "inProgress",
+        "senderThreadId": THREAD, "receiverThreadIds": [], "prompt": "hello.txt を読んで\n中身を報告して",
+        "model": "", "reasoningEffort": "medium", "agentsStates": {},
+    });
+    t.server.notify("item/started", json!({ "item": spawn }));
+    let mut spawned = spawn.clone();
+    spawned["status"] = json!("completed");
+    spawned["receiverThreadIds"] = json!(["agent-1"]);
+    spawned["agentsStates"] = json!({ "agent-1": { "status": "pendingInit", "message": null } });
+    t.server.notify("item/completed", json!({ "item": spawned }));
+    t.server
+        .notify("item/started", json!({ "item": exec("e1", "sleep 60", "inProgress") }));
+    t.server.notify(
+        "turn/completed",
+        json!({ "turn": { "id": "turn-1", "status": "completed", "items": [] } }),
+    );
+    until("the Stop", 5000, || t.named("Stop").len() == 1).await;
+    let listed = t.info().background.expect("listed");
+    assert_eq!(
+        listed
+            .iter()
+            .map(|x| (x.id.as_str(), x.kind, x.title.as_str()))
+            .collect::<Vec<_>>(),
+        [
+            ("agent-1", BackgroundTaskKind::Agent, "hello.txt を読んで"),
+            ("e1", BackgroundTaskKind::Shell, "sleep 60"),
+        ]
+    );
+
+    // Its own thread: its tools are told as the session's, as Claude Code tells a subagent's; what it says is its own.
+    let of_agent = |item: Value| json!({ "threadId": "agent-1", "item": item });
+    t.server.notify(
+        "turn/started",
+        json!({ "threadId": "agent-1", "turn": { "id": "turn-a", "status": "inProgress" } }),
+    );
+    t.server.notify(
+        "item/completed",
+        of_agent(json!({ "type": "agentMessage", "id": "said", "text": "読みます" })),
+    );
+    t.server
+        .notify("item/started", of_agent(exec("e9", "cat hello.txt", "inProgress")));
+    until("its tool", 5000, || told(&t).len() == 4).await;
+    let agent_prompt = "hello.txt を読んで\n中身を報告して";
+    assert_eq!(
+        told(&t),
+        [
+            hook("PreToolUse", "Agent", agent_prompt),
+            hook("PostToolUse", "Agent", agent_prompt),
+            hook("PreToolUse", "Bash", "sleep 60"),
+            hook("PreToolUse", "Bash", "cat hello.txt"),
+        ]
+    );
+    assert_eq!(t.named("PreToolUse")[2].session_id, THREAD);
+    assert!(!t.appended().contains(&"said".to_string()));
+
+    // The subagent stops; the command is said to be left running.
+    let r = t.sessions.stop_task(THREAD, None).await;
+    assert_eq!(
+        (r.ok, r.warning.as_deref()),
+        (
+            true,
+            Some("Codex のバックグラウンドのシェルは、Gasho からは止められません。")
+        )
+    );
+    assert_eq!(
+        t.server.called("turn/interrupt"),
+        [json!({ "threadId": "agent-1", "turnId": "turn-a" })]
+    );
+    t.server.notify(
+        "turn/completed",
+        json!({ "threadId": "agent-1", "turn": { "id": "turn-a", "status": "interrupted" } }),
+    );
+    until("no longer listed", 5000, || {
+        t.info().background.is_some_and(|b| b.len() == 1)
+    })
+    .await;
+    // Its command ends with its turn, as app-server 0.174.0 told none of its end.
+    assert_eq!(told(&t)[4..], [hook("PostToolUseFailure", "Bash", "cat hello.txt")]);
+    // Its turn is not the session's.
+    assert_eq!(t.named("Stop").len(), 1);
+    assert!(t.appended().iter().all(|u| !u.contains("interrupted")));
 }
 
 #[tokio::test]

@@ -12,9 +12,9 @@ use std::time::Duration;
 use futures_util::FutureExt;
 use futures_util::future::{Shared, join_all};
 use gasho_protocol::{
-    AgentDefault, AgentModel, CodexLimits, CommandResult, GitHubRepo, HookEvent, Int, PermissionDecision,
-    QuestionAnswer, SessionInfo, SessionInfoHibernation, SessionParent, SessionRepo, SessionStatus, SessionWorktree,
-    TranscriptBlock, TranscriptEntry, TranscriptEntryRole,
+    AgentDefault, AgentModel, BackgroundTask, BackgroundTaskKind, CodexLimits, CommandResult, GitHubRepo, HookEvent,
+    Int, PermissionDecision, QuestionAnswer, SessionInfo, SessionInfoHibernation, SessionParent, SessionRepo,
+    SessionStatus, SessionWorktree, TranscriptBlock, TranscriptEntry, TranscriptEntryRole,
 };
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
@@ -24,9 +24,9 @@ use tokio::task::AbortHandle;
 use crate::codex::CodexServer;
 use crate::codex_limits::{limits_of, snapshot_of_read};
 use crate::codex_map::{
-    CodexModel, CodexRequest, InputKind, entries_of_item, entries_of_turn_end, error_message, event_summary,
-    input_kind, last_agent_text, models_of, reply_of, request_of, session_status_of, skill_input, skill_path,
-    skills_of, slash_name, stringify_pretty, text_of, transcript_of, user_input,
+    CodexModel, CodexRequest, InputKind, ToolCall, agents_of, entries_of_item, entries_of_turn_end, error_message,
+    event_summary, input_kind, last_agent_text, models_of, reply_of, request_of, session_status_of, skill_input,
+    skill_path, skills_of, slash_name, stringify_pretty, text_of, tool_failed, tool_of, transcript_of, user_input,
 };
 use crate::codex_rpc::{CodexRpc, Handler, Incoming, RpcError};
 use crate::codex_tokens::{ThreadUsage, context_of, usage_of_breakdown};
@@ -34,6 +34,7 @@ use crate::dialogs::title_name;
 use crate::launch::{error, result};
 use crate::log;
 use crate::terminal::BoxFuture;
+use crate::transcript::{MAX_TASK_TITLE, first_command, first_line};
 use crate::util::now_ms;
 
 /// Reconnecting: the first wait, and the longest (ms).
@@ -49,6 +50,8 @@ const LIST_RETRY_AFTER: i64 = 5 * 60_000;
 /// JSON-RPC's "method not found", for a request of the app-server that Gasho cannot answer.
 const NOT_SUPPORTED: i64 = -32601;
 const NO_SESSION: &str = "このセッションは見つかりません。";
+const TASK_ENDED: &str = "このタスクは、もう終わっています。";
+const NO_STOP_SHELL: &str = "Codex のバックグラウンドのシェルは、Gasho からは止められません。";
 /// Why a session with no message yet cannot be forked: Claude Code has no transcript for it, Codex no rollout.
 pub const NOTHING_SAID: &str = "このセッションには、まだ会話がありません。最初の発言のあとでフォークしてください。";
 /// model/list: the most pages read.
@@ -188,6 +191,11 @@ struct Thread {
     notified: HashSet<String>,
     /// Commands and file changes under way.
     items: HashMap<String, Value>,
+    /// The tools of this turn under way, by their item's id, in the order they started.
+    calls: IndexMap<String, Called>,
+    /// What runs in the background: commands still running when their turn ended (by their item's id), and subagents
+    /// while they work (by their thread's id).
+    background: IndexMap<String, BackgroundTask>,
     /// It was working when the connection ended.
     was_active: bool,
     /// Loading it failed: when it is tried again, and how long the next wait is.
@@ -309,9 +317,108 @@ impl Thread {
     }
 }
 
+/// A tool under way, as its start was told (see tool_started); a command's input, to list it once it runs in the
+/// background.
+struct Called {
+    tool: String,
+    summary: String,
+    command: Option<String>,
+    at: i64,
+}
+
+/// A subagent that a thread started: Codex runs it as a thread of its own.
+struct Agent {
+    parent: String,
+    title: String,
+    at: i64,
+    /// The turn it works in.
+    turn: Option<String>,
+    calls: IndexMap<String, Called>,
+}
+
+impl Agent {
+    fn task(&self, id: &str) -> BackgroundTask {
+        BackgroundTask {
+            command: None,
+            id: id.into(),
+            kind: BackgroundTaskKind::Agent,
+            started_at: Some(Int(self.at)),
+            title: self.title.clone(),
+        }
+    }
+}
+
+/// What the hooks of a tool's start or end say: the hook, its summary, the tool.
+type Told = (&'static str, Option<String>, Option<String>);
+
+/// A tool of the agent's: a command typed after "!" is none (Claude Code runs no hook for its shell mode either).
+fn agent_tool(item: &Value) -> Option<ToolCall> {
+    tool_of(item).filter(|_| str_at(item, "source") != Some("userShell"))
+}
+
+/// A tool's start, told as Claude Code's PreToolUse; the tool is kept for its end.
+fn tool_started(calls: &mut IndexMap<String, Called>, item: &Value) -> Option<Told> {
+    let call = agent_tool(item)?;
+    let summary = call.hook_summary();
+    let command = match &call.input {
+        Value::Object(input) if str_at(item, "type") == Some("commandExecution") => first_command(input),
+        _ => None,
+    };
+    calls.insert(
+        text_of(item.get("id")),
+        Called {
+            tool: call.name.clone(),
+            summary: summary.clone(),
+            command,
+            at: now_ms(),
+        },
+    );
+    Some(("PreToolUse", Some(summary), Some(call.name)))
+}
+
+/// A tool's end, told as its start was: PostToolUse, or PostToolUseFailure when it failed. One whose start was not
+/// seen is told while the turn goes on; once the turn has ended (a command that ran on in the background), no more.
+fn tool_ended(calls: &mut IndexMap<String, Called>, item: &Value, in_turn: bool) -> Option<Told> {
+    let call = agent_tool(item)?;
+    let (tool, summary) = match calls.shift_remove(&text_of(item.get("id"))) {
+        Some(c) => (c.tool, c.summary),
+        None if in_turn => (call.name.clone(), call.hook_summary()),
+        None => return None,
+    };
+    let event = if tool_failed(item) {
+        "PostToolUseFailure"
+    } else {
+        "PostToolUse"
+    };
+    Some((event, Some(summary), Some(tool)))
+}
+
+/// The subagents a call started, each listed as work in the background of the thread that started it.
+fn spawned(item: &Value, parent: &str) -> Vec<(String, Agent)> {
+    if str_at(item, "type") != Some("collabAgentToolCall") || str_at(item, "tool") != Some("spawnAgent") {
+        return Vec::new();
+    }
+    let title = first_line(item.get("prompt"), MAX_TASK_TITLE).unwrap_or_else(|| "Agent".into());
+    agents_of(item)
+        .into_iter()
+        .map(|id| {
+            let agent = Agent {
+                parent: parent.into(),
+                title: title.clone(),
+                at: now_ms(),
+                turn: None,
+                calls: IndexMap::new(),
+            };
+            (id, agent)
+        })
+        .collect()
+}
+
 #[derive(Default)]
 struct Inner {
     threads: IndexMap<String, Thread>,
+    /// The subagents of the threads, by their own thread's id.
+    agents: HashMap<String, Agent>,
     rpc: Option<Arc<CodexRpc>>,
     opening: Option<Opening>,
     retry_timer: Option<AbortHandle>,
@@ -363,7 +470,7 @@ impl Inner {
 #[derive(Default)]
 struct Said {
     appended: Vec<TranscriptEntry>,
-    events: Vec<(&'static str, Option<String>)>,
+    events: Vec<Told>,
 }
 
 pub struct CodexSessions {
@@ -538,6 +645,12 @@ impl CodexSessions {
                 info.pending_inputs = (!t.queue.is_empty()).then_some(Int(t.queue.len() as i64));
                 info.permission_requests =
                     (!t.pending.is_empty()).then(|| t.pending.values().map(|r| r.info.clone()).collect());
+                // Oldest first: a command is listed once its turn has ended, a subagent once it has started.
+                info.background = (!t.background.is_empty()).then(|| {
+                    let mut tasks: Vec<BackgroundTask> = t.background.values().cloned().collect();
+                    tasks.sort_by_key(|x| x.started_at.map(|at| at.0));
+                    tasks
+                });
                 if t.hibernated.is_some() {
                     info.status = SessionStatus::Idle;
                     info.hibernation = Some(if t.waking {
@@ -1022,6 +1135,66 @@ impl CodexSessions {
         result(true)
     }
 
+    /// Stops work running in the background (session.stopTask): the task `task_id`, or else all of it. A subagent's
+    /// turn is interrupted. Codex's app-server stops a command running in the background only by its experimental
+    /// API, which Gasho does not use: those are left running, and said to be.
+    pub async fn stop_task(self: &Arc<Self>, session_id: &str, task_id: Option<&str>) -> CommandResult {
+        let (rpc, tasks) = {
+            let inner = self.lock();
+            let Some(t) = inner.threads.get(session_id) else {
+                return error(NO_SESSION);
+            };
+            let tasks: Vec<BackgroundTask> = match task_id {
+                Some(id) => match t.background.get(id) {
+                    Some(task) => vec![task.clone()],
+                    None => return error(TASK_ENDED),
+                },
+                None => t.background.values().cloned().collect(),
+            };
+            (inner.rpc.clone(), tasks)
+        };
+        let (agents, shells): (Vec<_>, Vec<_>) = tasks.into_iter().partition(|x| x.kind == BackgroundTaskKind::Agent);
+        if agents.is_empty() {
+            return if shells.is_empty() {
+                result(true)
+            } else {
+                error(NO_STOP_SHELL)
+            };
+        }
+        let Some(rpc) = rpc else {
+            return error("Codex とつながっていません。");
+        };
+        for agent in &agents {
+            let known = self.lock().agents.get(&agent.id).and_then(|a| a.turn.clone());
+            let turn = match known {
+                Some(turn) => Some(turn),
+                None => match active_turn(&rpc, &agent.id).await {
+                    Ok(turn) => turn,
+                    Err(e) => return error(e.to_string()),
+                },
+            };
+            let Some(turn) = turn else {
+                // It does not work: it ended while it was not heard.
+                if let Some(t) = self.lock().threads.get_mut(session_id) {
+                    t.background.shift_remove(&agent.id);
+                }
+                self.changed();
+                continue;
+            };
+            if let Err(e) = rpc
+                .request("turn/interrupt", json!({ "threadId": agent.id, "turnId": turn }))
+                .await
+            {
+                log!("session.stopTask failed {e}");
+                return error(e.to_string());
+            }
+        }
+        CommandResult {
+            warning: (!shells.is_empty()).then(|| NO_STOP_SHELL.to_string()),
+            ..result(true)
+        }
+    }
+
     pub async fn rename(self: &Arc<Self>, session_id: &str, name: &str) -> CommandResult {
         let Some(serial) = self.lock().threads.get(session_id).map(|t| t.serial) else {
             return error(NO_SESSION);
@@ -1484,14 +1657,21 @@ impl CodexSessions {
             .request("thread/resume", json!({ "threadId": id, "excludeTurns": true }))
             .await?;
         let thread = r.get("thread").cloned().unwrap_or(Value::Null);
-        let (active, named) = self.lock().thread(id, serial).map_or((false, None), |t| {
-            t.apply_thread(&thread, &r);
-            // Its first message went while gasho-daemon was away, or from another of Codex's clients.
-            let named = str_at(&thread, "preview")
-                .filter(|p| !p.is_empty())
-                .and_then(|p| t.name_after(p));
-            (t.active(), named)
-        });
+        let (active, named) = {
+            let mut inner = self.lock();
+            // What ran in the background is no longer known: the app-server may have started again without it.
+            inner.agents.retain(|_, a| a.parent != id);
+            inner.thread(id, serial).map_or((false, None), |t| {
+                t.calls.clear();
+                t.background.clear();
+                t.apply_thread(&thread, &r);
+                // Its first message went while gasho-daemon was away, or from another of Codex's clients.
+                let named = str_at(&thread, "preview")
+                    .filter(|p| !p.is_empty())
+                    .and_then(|p| t.name_after(p));
+                (t.active(), named)
+            })
+        };
         if let Some(name) = named {
             self.tell_name(rpc, id, &name);
         }
@@ -1650,12 +1830,17 @@ impl CodexSessions {
         let Some(id) = params.get("threadId").and_then(Value::as_str) else {
             return;
         };
+        if self.lock().agents.contains_key(id) {
+            self.on_agent(id, method, params);
+            return;
+        }
         let mut said = Said::default();
         let (mut flush, mut save, mut resume, mut days) = (false, false, None, None);
         let serial = {
             let mut inner = self.lock();
             let rpc = inner.rpc.clone();
             let Some(t) = inner.threads.get_mut(id) else { return };
+            let mut agents = Vec::new();
             match method {
                 "thread/status/changed" => {
                     t.info.status = session_status_of(params.get("status"));
@@ -1698,7 +1883,7 @@ impl CodexSessions {
                     t.said = None;
                     t.info.last_activity_at = Some(Int(now_ms()));
                     let summary = event_summary(t.sent_text.take().as_deref());
-                    said.events.push(("UserPromptSubmit", summary));
+                    said.events.push(("UserPromptSubmit", summary, None));
                 }
                 "turn/completed" => said = on_turn_end(t, params.get("turn").unwrap_or(&Value::Null)),
                 "item/started" => {
@@ -1707,10 +1892,17 @@ impl CodexSessions {
                         t.items.insert(text_of(item.get("id")), item.clone());
                     }
                     said.appended = t.add_entries(entries_of_item(&item, true));
+                    said.events.extend(tool_started(&mut t.calls, &item));
                 }
                 "item/completed" => {
                     let item = params.get("item").cloned().unwrap_or(Value::Null);
-                    t.items.remove(&text_of(item.get("id")));
+                    let item_id = text_of(item.get("id"));
+                    t.items.remove(&item_id);
+                    t.background.shift_remove(&item_id);
+                    agents = spawned(&item, id);
+                    for (agent_id, a) in &agents {
+                        t.background.insert(agent_id.clone(), a.task(agent_id));
+                    }
                     if str_at(&item, "type") == Some("agentMessage")
                         && let Some(text) = str_at(&item, "text").filter(|t| !t.is_empty())
                     {
@@ -1718,6 +1910,7 @@ impl CodexSessions {
                     }
                     t.info.last_activity_at = Some(Int(now_ms()));
                     said.appended = t.add_entries(entries_of_item(&item, false));
+                    said.events.extend(tool_ended(&mut t.calls, &item, t.turn_id.is_some()));
                 }
                 // Answered here, in a terminal, or by another client.
                 "serverRequest/resolved" => {
@@ -1728,7 +1921,9 @@ impl CodexSessions {
                 }
                 _ => return,
             }
-            t.serial
+            let serial = t.serial;
+            inner.agents.extend(agents);
+            serial
         };
         if let Some(rpc) = resume {
             tokio::spawn(self.resume(rpc, id.into(), serial));
@@ -1805,9 +2000,51 @@ impl CodexSessions {
         if !said.appended.is_empty() {
             (self.o.append)(id.into(), said.appended);
         }
-        for (event, summary) in said.events {
-            self.event(id, serial, event, summary, None);
+        for (event, summary, tool) in said.events {
+            self.event(id, serial, event, summary, tool);
         }
+    }
+
+    /// What a subagent says: its tools are told as those of the thread that started it, as Claude Code tells a
+    /// subagent's; while it works, it is listed among that thread's work in the background.
+    fn on_agent(&self, id: &str, method: &str, params: &Map<String, Value>) {
+        let (parent, serial, events) = {
+            let mut inner = self.lock();
+            let Inner { agents, threads, .. } = &mut *inner;
+            let Some(a) = agents.get_mut(id) else { return };
+            let Some(t) = threads.get_mut(&a.parent) else { return };
+            let mut events = Vec::new();
+            let item = params.get("item").unwrap_or(&Value::Null);
+            match method {
+                "turn/started" => {
+                    a.turn = params
+                        .get("turn")
+                        .and_then(|turn| turn.get("id"))
+                        .and_then(Value::as_str)
+                        .map(String::from);
+                    t.background.entry(id.into()).or_insert_with(|| a.task(id));
+                }
+                "turn/completed" => {
+                    a.turn = None;
+                    // The thread that started it may still be working: its tools end with its turn, or they would
+                    // show as under way until that thread's turn ends. An interrupted turn completes none of them.
+                    let ended = match params.get("turn").and_then(|turn| str_at(turn, "status")) {
+                        Some("completed") => "PostToolUse",
+                        _ => "PostToolUseFailure",
+                    };
+                    events.extend(a.calls.drain(..).map(|(_, c)| (ended, Some(c.summary), Some(c.tool))));
+                    t.background.shift_remove(id);
+                }
+                "item/started" => events.extend(tool_started(&mut a.calls, item)),
+                "item/completed" => events.extend(tool_ended(&mut a.calls, item, a.turn.is_some())),
+                _ => return,
+            }
+            (a.parent.clone(), t.serial, events)
+        };
+        for (event, summary, tool) in events {
+            self.event(&parent, serial, event, summary, tool);
+        }
+        self.changed();
     }
 
     fn on_request(self: &Arc<Self>, rpc: &Arc<CodexRpc>, id: &Value, method: &str, params: &Map<String, Value>) {
@@ -2198,6 +2435,7 @@ impl CodexSessions {
             t.stop_resume_retry();
             let cwd = t.info.cwd.clone();
             inner.threads.shift_remove(id);
+            inner.agents.retain(|_, a| a.parent != id);
             cwd
         };
         self.save().await;
@@ -2498,6 +2736,8 @@ fn add(inner: &mut Inner, id: &str, cwd: &str, name: Option<String>, launched_at
         pending: IndexMap::new(),
         notified: HashSet::new(),
         items: HashMap::new(),
+        calls: IndexMap::new(),
+        background: IndexMap::new(),
         was_active: false,
         resume_timer: None,
         resume_retry_ms: RETRY_MIN,
@@ -2524,15 +2764,28 @@ fn on_turn_end(t: &mut Thread, turn: &Value) -> Said {
     t.last_turn_ended = id;
     t.items.clear();
     t.notified.clear();
+    for (item_id, c) in t.calls.drain(..) {
+        if let Some(command) = c.command {
+            let title = first_line(Some(&Value::String(command.clone())), MAX_TASK_TITLE).unwrap_or_default();
+            let task = BackgroundTask {
+                command: Some(command),
+                id: item_id.clone(),
+                kind: BackgroundTaskKind::Shell,
+                started_at: Some(Int(c.at)),
+                title,
+            };
+            t.background.insert(item_id, task);
+        }
+    }
     t.info.last_activity_at = Some(Int(now_ms()));
     let appended = t.add_entries(entries_of_turn_end(turn));
     let mut events = Vec::new();
     match str_at(turn, "status") {
         Some("completed") => {
             let said = t.said.clone().or_else(|| last_agent_text(turn.get("items")));
-            events.push(("Stop", event_summary(said.as_deref())));
+            events.push(("Stop", event_summary(said.as_deref()), None));
         }
-        Some("failed") => events.push(("StopFailure", event_summary(error_message(turn)))),
+        Some("failed") => events.push(("StopFailure", event_summary(error_message(turn)), None)),
         _ => {}
     }
     Said { appended, events }
@@ -2545,7 +2798,7 @@ fn hook_event(id: &str, cwd: &str, event: &str, summary: Option<String>, tool: O
         cwd: Some(cwd.into()),
         event: event.into(),
         notification: None,
-        notification_type: tool.is_some().then(|| "permission_prompt".to_string()),
+        notification_type: (event == "Notification").then(|| "permission_prompt".to_string()),
         session_id: id.into(),
         summary,
         tool_name: tool,
