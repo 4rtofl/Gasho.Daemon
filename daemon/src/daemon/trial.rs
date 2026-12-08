@@ -129,7 +129,7 @@ impl Daemon {
             n += managed.pending_inputs(&m.session_id);
         }
         drop(managed);
-        n + self.codex.waiting_inputs()
+        n + self.codex.waiting_inputs() + self.antigravity.waiting_inputs()
     }
 
     /// Before the daemon starts: on trial, a panic or a start that takes too long ends it with why. Not on trial, the
@@ -276,6 +276,7 @@ mod tests {
             claude_dir: dir.join("claude-dir"),
             claude_bin: "claude".into(),
             codex_bin: "codex".into(),
+            agy_bin: "/nonexistent/gasho-test-agy".into(),
             poll_interval_ms: 60_000,
             state_dir: dir.to_path_buf(),
             plugin_data_dir: dir.join("plugin-data"),
@@ -389,7 +390,7 @@ mod tests {
         assert_eq!(status["home"], dir.path().join("daemon").to_string_lossy().as_ref());
         assert_eq!(status["update"]["canUpdate"], true);
         // gasho-daemon session launch --effort asks it whether session.launch takes an effort level.
-        assert_eq!(status["launchOptions"], serde_json::json!(["effort"]));
+        assert_eq!(status["launchOptions"], serde_json::json!(["effort", "antigravity"]));
         let started = d
             .on_control(serde_json::json!({ "op": "daemon.update", "version": DAEMON_VERSION }))
             .await;

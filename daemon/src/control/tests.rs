@@ -504,6 +504,54 @@ fn a_daemon_that_does_not_say_it_knows_effort_is_not_asked_to_launch() {
 }
 
 #[test]
+fn a_daemon_that_does_not_say_it_knows_antigravity_is_not_asked_to_launch_it_and_one_that_does_is() {
+    rt().block_on(async {
+        // gasho-daemon 1.22.0 knows --effort but not Antigravity: it would start Claude Code.
+        for (options, said) in [
+            (
+                json!(["effort"]),
+                Some(
+                    "gasho-daemon 1.22.0 does not know --agent antigravity and would start the session without it, so nothing was started",
+                ),
+            ),
+            (json!(["effort", "antigravity"]), None),
+        ] {
+            let calls: &'static RefCell<Vec<Value>> = Box::leak(Box::new(RefCell::new(Vec::new())));
+            let status: &'static Value =
+                Box::leak(Box::new(json!({ "ok": true, "version": "1.22.0", "launchOptions": options })));
+            let p = printed();
+            let io = cli(
+                move |req| {
+                    calls.borrow_mut().push(req.clone());
+                    let answer = match req["op"].as_str().unwrap() {
+                        "daemon.status" => status.clone(),
+                        "session.launch" => json!({ "ok": true, "sessionId": SID }),
+                        _ => json!({ "ok": true, "sessions": [{ "sessionId": SID, "name": "w", "cwd": "/x", "agent": "antigravity" }] }),
+                    };
+                    boxed(std::future::ready(Ok(answer)))
+                },
+                p,
+            );
+            let r = session_command(&args(&["launch", "--cwd", "/x", "--agent", "antigravity"]), &io).await;
+            match said {
+                Some(said) => {
+                    let e = r.unwrap_err();
+                    assert!(e.contains(said), "{e}");
+                    assert_eq!(calls.borrow().len(), 1);
+                }
+                None => {
+                    r.unwrap();
+                    assert_eq!(
+                        calls.borrow()[1],
+                        json!({ "op": "session.launch", "cwd": "/x", "agent": "antigravity" })
+                    );
+                }
+            }
+        }
+    });
+}
+
+#[test]
 fn a_launch_that_fails_says_why_and_nothing_is_typed() {
     rt().block_on(async {
         let calls: &'static RefCell<Vec<String>> = Box::leak(Box::new(RefCell::new(Vec::new())));

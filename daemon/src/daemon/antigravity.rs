@@ -1,0 +1,439 @@
+// Antigravity's sessions in the daemon (4rtofl/Gasho.Daemon#97): finding agy, starting a session, opening a past
+// conversation again, and what the Gasho server asks of a session (its conversation, inputs, answers, stopping it).
+// The sessions themselves are antigravity.rs's; what agy cannot do is refused here.
+use std::path::Path;
+use std::sync::{Arc, OnceLock, Weak};
+use std::time::Duration;
+
+use base64::Engine;
+use gasho_protocol::{
+    AgentKind, AgentOperation, AgentStatus, CommandResult, DaemonToHub, HubToDaemon, InputFile, Int, PastConversation,
+    SessionWire, SessionWireReposItem, SwitchField,
+};
+
+use super::{Daemon, every, spawn};
+use crate::acp_rpc::AcpRpc;
+use crate::antigravity::{AgyImage, AgyInput, AgyOptions, AgySessions, LOGIN};
+use crate::codex_sessions::Folder;
+use crate::config::DaemonConfig;
+use crate::history::NO_RECORD;
+use crate::hub_client::Hub;
+use crate::launch::{InputFrom, Switches, error, result};
+use crate::log;
+use crate::managed::{own_clean_env, session_name};
+use crate::session_args::antigravity_instructions;
+use crate::util::js_len;
+
+/// How often the repository, branch and worktree of Antigravity's sessions are read again.
+const AGY_DETAILS: Duration = Duration::from_secs(15);
+const MAX_INPUT: usize = 20_000;
+/// What a session of Antigravity can do from Gasho: switch its thinking level, carry files, and offer agy's commands
+/// after "/". It has no "!" (agy asks before every command), no work in the background, and is not forked: ACP's
+/// session/fork has not been tried with the real agy.
+pub(super) const AGY_OPERATIONS: [AgentOperation; 3] =
+    [AgentOperation::Effort, AgentOperation::Files, AgentOperation::Skills];
+const AGY_NO_TASKS: &str = "Antigravity のセッションには、バックグラウンドの作業の一覧がありません。";
+const AGY_NO_FORK: &str = "Antigravity のセッションは、フォークできません。";
+const NOT_INSTALLED: &str = "この working server には Antigravity CLI（agy）が入っていません。https://antigravity.google/ の手順で入れてください。";
+const UNKNOWN: &str =
+    "Antigravity の状態を確かめられませんでした。working server の端末で agy models を実行して確かめてください。";
+
+/// The tests' stand-ins for `agy acp`, by the `agy_bin` that names them: the real agy is never run by a test.
+#[cfg(test)]
+pub(crate) static TEST_AGY: std::sync::Mutex<Vec<(String, crate::acp_rpc::tests::FakeAgy)>> =
+    std::sync::Mutex::new(Vec::new());
+
+/// Antigravity's sessions, which reach the daemon (its folders, the Gasho server) through `me`. Their conversations
+/// are started with the rule that points to the skill in `plugin_dir`.
+pub(super) fn antigravity_parts(
+    cfg: &DaemonConfig,
+    hub: &Hub,
+    plugin_dir: Option<&Path>,
+    me: &Arc<OnceLock<Weak<Daemon>>>,
+) -> Arc<AgySessions> {
+    let daemon = {
+        let me = me.clone();
+        move || me.get().and_then(Weak::upgrade)
+    };
+    let bin = cfg.agy_bin.clone();
+    AgySessions::new(AgyOptions {
+        file: cfg.state_dir.join("antigravity-sessions.json"),
+        version: super::DAEMON_VERSION.into(),
+        instructions: antigravity_instructions(plugin_dir),
+        // `agy acp`, as the person installed it: nothing else is passed to it.
+        start: Arc::new(move |cwd, handler| {
+            #[cfg(test)]
+            if let Some(fake) = TEST_AGY
+                .lock()
+                .unwrap()
+                .iter()
+                .find(|(b, _)| *b == bin)
+                .map(|(_, f)| f.clone())
+            {
+                return Ok(fake.connect(handler));
+            }
+            let env: Vec<(String, String)> = own_clean_env().into_iter().collect();
+            AcpRpc::spawn(&bin, &["acp"], cwd, &env, handler)
+        }),
+        describe: {
+            let daemon = daemon.clone();
+            Arc::new(move |cwd: String| {
+                let d = daemon();
+                Box::pin(async move {
+                    let (github, repos, worktree) = d?.folder_details(&cwd).await;
+                    let git_branch = worktree.as_ref().and_then(|w| w.branch.clone());
+                    Some(Folder {
+                        github,
+                        repos,
+                        worktree,
+                        git_branch,
+                    })
+                })
+            })
+        },
+        changed: {
+            let daemon = daemon.clone();
+            Arc::new(move || {
+                if let Some(d) = daemon() {
+                    d.emit_sessions();
+                }
+            })
+        },
+        event: {
+            let hub = hub.clone();
+            Arc::new(move |event| hub.send(DaemonToHub::Hook { event }))
+        },
+        append: {
+            let hub = hub.clone();
+            Arc::new(move |session_id, entries| hub.send(DaemonToHub::TranscriptAppend { session_id, entries }))
+        },
+        logged_out: Arc::new(move || {
+            if let Some(d) = daemon() {
+                d.antigravity_logged_out();
+            }
+        }),
+    })
+}
+
+/// The type of an image agy can see (PNG, JPEG, GIF or WebP), by its first bytes: its name may say otherwise.
+fn image_type(file: &Path) -> Option<&'static str> {
+    use std::io::Read;
+    let mut head = Vec::new();
+    std::fs::File::open(file)
+        .and_then(|f| f.take(12).read_to_end(&mut head))
+        .ok()?;
+    if head.starts_with(b"\x89PNG\r\n\x1a\n") {
+        Some("image/png")
+    } else if head.starts_with(b"\xff\xd8\xff") {
+        Some("image/jpeg")
+    } else if head.starts_with(b"GIF87a") || head.starts_with(b"GIF89a") {
+        Some("image/gif")
+    } else if head.starts_with(b"RIFF") && head.get(8..12) == Some(b"WEBP") {
+        Some("image/webp")
+    } else {
+        None
+    }
+}
+
+impl Daemon {
+    /// Loads the sessions of Antigravity kept from before, and reads their folders again now and then.
+    pub(super) async fn start_antigravity(self: &Arc<Self>) {
+        self.antigravity.load().await;
+        every(
+            self,
+            AGY_DETAILS,
+            |d| async move { d.antigravity.refresh_details().await },
+        );
+    }
+
+    /// Looks for agy, and tells the Gasho server when what it found changed. `check_login`: asks agy whether it is
+    /// logged in even when it was before (see detect_antigravity).
+    pub(super) async fn refresh_antigravity(self: &Arc<Self>, check_login: bool) {
+        let read = self.agy_read.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+        let before = self.state.lock().unwrap().antigravity.clone();
+        let agy = crate::machine::detect_antigravity(&self.cfg.agy_bin, before.as_ref(), check_login).await;
+        {
+            let mut s = self.state.lock().unwrap();
+            if read != self.agy_read.load(std::sync::atomic::Ordering::SeqCst) || s.antigravity == agy {
+                return;
+            }
+            s.antigravity = agy.clone();
+        }
+        match agy {
+            Some(a) => log!(
+                "Antigravity CLI {}: {}",
+                a.version.as_deref().unwrap_or("(version unknown)"),
+                a.status
+            ),
+            None => log!("Antigravity CLI is not installed"),
+        }
+        self.emit_capabilities();
+    }
+
+    /// agy said it is not logged in (-32000): told at once, without asking agy again.
+    fn antigravity_logged_out(&self) {
+        {
+            let mut s = self.state.lock().unwrap();
+            match s.antigravity.as_mut() {
+                Some(a) if a.status != AgentStatus::LoginRequired => a.status = AgentStatus::LoginRequired,
+                _ => return,
+            }
+        }
+        log!("Antigravity CLI is not logged in");
+        self.emit_capabilities();
+    }
+
+    fn antigravity_available(&self) -> bool {
+        self.state.lock().unwrap().antigravity.as_ref().map(|a| a.status) == Some(AgentStatus::Available)
+    }
+
+    /// Answers what the Gasho server asks of a session of Antigravity; gives back the rest.
+    pub(super) fn on_antigravity_message(self: &Arc<Self>, m: HubToDaemon) -> Option<HubToDaemon> {
+        use HubToDaemon as H;
+        let reply = |d: &Daemon, request_id, result| d.hub.send(DaemonToHub::CommandResult { request_id, result });
+        match m {
+            H::TranscriptGet {
+                request_id,
+                session_id,
+                before,
+                limit,
+            } if self.antigravity.has(&session_id) => {
+                let (entries, start, total, error) = self.antigravity.page(&session_id, before.map(|b| b.0), limit.0);
+                self.hub.send(DaemonToHub::TranscriptPage {
+                    request_id,
+                    session_id,
+                    entries,
+                    start: Int(start),
+                    total: Int(total),
+                    error,
+                });
+            }
+            H::SessionSkills { request_id, session_id } if self.antigravity.has(&session_id) => {
+                let r = self.antigravity.skills(&session_id);
+                reply(self, request_id, r);
+            }
+            H::SessionInterrupt { request_id, session_id } if self.antigravity.has(&session_id) => {
+                spawn(self, move |d| async move {
+                    let r = d.antigravity.interrupt(&session_id).await;
+                    reply(&d, request_id, r);
+                })
+            }
+            H::SessionStopTask {
+                request_id, session_id, ..
+            } if self.antigravity.has(&session_id) => reply(self, request_id, error(AGY_NO_TASKS)),
+            H::SessionWake { request_id, session_id } if self.antigravity.has(&session_id) => {
+                self.antigravity.wake(&session_id);
+                reply(
+                    self,
+                    request_id,
+                    CommandResult {
+                        session_id: Some(session_id),
+                        ..result(true)
+                    },
+                );
+            }
+            H::PermissionAnswer {
+                request_id,
+                session_id,
+                permission_id,
+                decision,
+                answers,
+                ..
+            } if self.antigravity.has(&session_id) => {
+                let failed = self
+                    .antigravity
+                    .answer(&session_id, &permission_id, decision, answers.as_deref());
+                reply(self, request_id, failed.map_or_else(|| result(true), error));
+            }
+            m => return Some(m),
+        }
+        None
+    }
+
+    /// Starts a session of Antigravity in `cwd`, at the thinking level nearest to `effort` if given (else agy's
+    /// default). Says why it cannot when agy is not installed or not logged in, and how to mend it.
+    pub(crate) async fn launch_antigravity(
+        self: &Arc<Self>,
+        cwd: &str,
+        name: Option<&str>,
+        effort: Option<&str>,
+        launched_by: Option<&str>,
+    ) -> CommandResult {
+        let dir = crate::util::resolve(Path::new(cwd));
+        if !tokio::fs::metadata(&dir).await.is_ok_and(|m| m.is_dir()) {
+            return error(format!("フォルダーがありません：{}", dir.display()));
+        }
+        let checked = match name.filter(|n| !crate::js::trim(n).is_empty()) {
+            Some(n) => match session_name(n) {
+                Ok(n) => Some(n),
+                Err(e) => return error(e),
+            },
+            None => None,
+        };
+        // It may have been installed or logged in to since it was last looked for.
+        if !self.antigravity_available() {
+            self.refresh_antigravity(true).await;
+        }
+        match self.state.lock().unwrap().antigravity.as_ref().map(|a| a.status) {
+            None => return error(NOT_INSTALLED),
+            Some(AgentStatus::LoginRequired) => return error(LOGIN),
+            Some(AgentStatus::Available) => {}
+            Some(_) => return error(UNKNOWN),
+        }
+        let dir = dir.to_string_lossy().into_owned();
+        let parent = launched_by.and_then(|id| self.parent_at(id));
+        match self.antigravity.launch(&dir, checked.as_deref(), effort, parent).await {
+            Ok(session_id) => {
+                log!("started Antigravity's session {session_id} in {dir}");
+                spawn(self, |d| async move { d.refresh_folders().await });
+                CommandResult {
+                    session_id: Some(session_id),
+                    ..result(true)
+                }
+            }
+            Err(e) => {
+                log!("could not start a session of Antigravity {e}");
+                if e == LOGIN {
+                    return error(e);
+                }
+                error(format!("Antigravity のセッションを起動できませんでした：{e}"))
+            }
+        }
+    }
+
+    pub(crate) fn fork_antigravity(&self) -> CommandResult {
+        error(AGY_NO_FORK)
+    }
+
+    /// Antigravity's conversations among a folder's past conversations; none where agy cannot be used.
+    pub(crate) async fn antigravity_history(&self, folder: &str, subfolders: bool) -> Vec<PastConversation> {
+        if !self.antigravity_available() {
+            return Vec::new();
+        }
+        // agy is started to list them: a listing that takes long leaves them out.
+        tokio::time::timeout(Duration::from_secs(8), self.antigravity.history(folder, subfolders))
+            .await
+            .unwrap_or_default()
+    }
+
+    /// Opens a past conversation of Antigravity again; None when it is not one of agy's last listing.
+    pub(crate) async fn resume_antigravity(self: &Arc<Self>, session_id: &str) -> Option<CommandResult> {
+        if !self.antigravity_available() {
+            return None;
+        }
+        match self.antigravity.reopen(session_id).await {
+            Ok(id) => {
+                log!("opened Antigravity's conversation {id} again");
+                Some(CommandResult {
+                    session_id: Some(id),
+                    ..result(true)
+                })
+            }
+            Err(e) if e == NO_RECORD => None,
+            Err(e) => {
+                log!("could not open Antigravity's conversation {session_id} again {e}");
+                Some(error(e))
+            }
+        }
+    }
+
+    /// An input to a session of Antigravity, with its files: images go as images, other files as links to them. Only
+    /// the effort level can be switched (as agy's thinking level); a model of Claude Code's has no counterpart.
+    pub(crate) async fn input_to_antigravity(
+        &self,
+        session_id: &str,
+        text: &str,
+        switches: &Switches,
+        files: &[InputFile],
+        _from: InputFrom,
+    ) -> CommandResult {
+        let body = crate::js::trim(text);
+        if body.is_empty() && files.is_empty() {
+            return error("入力が空です。");
+        }
+        if js_len(body) > MAX_INPUT {
+            return error(format!("入力が長すぎます（{MAX_INPUT} 文字まで）。"));
+        }
+        let unapplied: Vec<SwitchField> = [
+            (switches.model.is_some(), SwitchField::Model),
+            (switches.ultracode.is_some(), SwitchField::Ultracode),
+        ]
+        .into_iter()
+        .filter_map(|(asked, f)| asked.then_some(f))
+        .collect();
+        let mut input = AgyInput {
+            text: body.to_string(),
+            ..AgyInput::default()
+        };
+        if !files.is_empty() {
+            let paths = match self.save_attachments(session_id, files) {
+                Ok(p) => p,
+                Err(e) => return error(e),
+            };
+            for p in paths {
+                let path = p.to_string_lossy().into_owned();
+                match image_type(&p) {
+                    Some(mime) => match std::fs::read(&p) {
+                        Ok(bytes) => input.images.push(AgyImage {
+                            mime_type: mime.into(),
+                            path,
+                            data: base64::engine::general_purpose::STANDARD.encode(bytes),
+                        }),
+                        Err(e) => return error(e.to_string()),
+                    },
+                    None => input.files.push(path),
+                }
+            }
+        }
+        let effort = switches
+            .effort
+            .filter(|e| *e != gasho_protocol::EffortLevel::Unrecognized)
+            .map(|e| e.to_string());
+        let r = self.antigravity.input(session_id, input, effort.as_deref()).await;
+        if r.ok && !unapplied.is_empty() {
+            return CommandResult {
+                unapplied: Some(unapplied),
+                ..r
+            };
+        }
+        r
+    }
+
+    pub(crate) async fn rename_antigravity(&self, session_id: &str, name: &str) -> CommandResult {
+        match session_name(name) {
+            Ok(name) => self.antigravity.rename(session_id, &name).await,
+            Err(e) => error(e),
+        }
+    }
+
+    /// A session of Antigravity as a plugin's call gets it (see plugin_session).
+    pub(super) async fn antigravity_plugin_session(&self, session_id: &str) -> Option<SessionWire> {
+        let info = self
+            .antigravity
+            .sessions()
+            .into_iter()
+            .find(|s| s.session_id == session_id)?;
+        let (_, repos, _) = self.folder_details(&info.cwd).await;
+        Some(SessionWire {
+            agent: Some(AgentKind::Antigravity),
+            cwd: info.cwd,
+            git_branch: info.git_branch,
+            github: info.github,
+            managed: true,
+            name: info.name.filter(|n| !n.is_empty()),
+            repos: repos
+                .unwrap_or_default()
+                .into_iter()
+                .map(|r| SessionWireReposItem {
+                    branch: r.branch,
+                    github: r.github,
+                    path: r.path,
+                })
+                .collect(),
+            session_id: session_id.into(),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests;

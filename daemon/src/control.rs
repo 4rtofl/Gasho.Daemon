@@ -88,13 +88,13 @@ async fn serve(c: UnixStream, handle: Handler) {
 
 /// What session.launch takes that a daemon before it would leave out, starting the session without it. daemon.status
 /// names them, and `session launch` asks for it before it sends one.
-pub const LAUNCH_OPTIONS: [&str; 1] = ["effort"];
+pub const LAUNCH_OPTIONS: [&str; 2] = ["effort", "antigravity"];
 
 /// The agent an option names.
 fn agent_of(value: Option<&str>) -> Result<Option<&str>, String> {
     match value {
-        None | Some("claude") | Some("codex") => Ok(value),
-        Some(v) => Err(format!("unknown agent: {v} (claude or codex)")),
+        None | Some("claude") | Some("codex") | Some("antigravity") => Ok(value),
+        Some(v) => Err(format!("unknown agent: {v} (claude, codex or antigravity)")),
     }
 }
 
@@ -260,17 +260,19 @@ pub async fn control_request(file: &Path, req: &Value, timeout: Duration) -> Res
         .map_err(|_| format!("gasho-daemon did not answer on {} in time", file.display()))?
 }
 
-pub const SESSION_USAGE: &str = "  session launch --cwd DIR [--name NAME] [--agent claude|codex] [--effort LEVEL] [--trust] [--chrome] [--prompt TEXT | --prompt-file FILE | --prompt -]
+pub const SESSION_USAGE: &str = "  session launch --cwd DIR [--name NAME] [--agent claude|codex|antigravity] [--effort LEVEL] [--trust] [--chrome] [--prompt TEXT | --prompt-file FILE | --prompt -]
                                                    start a session in DIR (as Gasho does) and wait for it; with a
                                                    prompt, type it in. Prints {sessionId, name, cwd, terminal} as JSON:
                                                    \"name\" is the name Claude Code lists it under (ListAgents). With
                                                    --name, the session is renamed to NAME first; without it, Gasho names
                                                    it after its first message later, so its name changes then.
                                                    --trust answers Claude Code's \"trust this folder?\" with yes.
-                                                   --agent codex starts Codex instead of Claude Code (it has no terminal).
+                                                   --agent codex starts Codex instead of Claude Code (it has no terminal),
+                                                   --agent antigravity Antigravity CLI (agy acp; no terminal either).
                                                    --effort starts it with that effort level, in place of the default
                                                    chosen in Gasho: Claude Code takes low, medium, high, xhigh or max,
-                                                   Codex those its model offers. Any other level is an error, and
+                                                   Codex those its model offers, Antigravity the same as Claude Code (the
+                                                   nearest thinking level its model has). Any other level is an error, and
                                                    nothing starts (nor with a gasho-daemon too old to know --effort).
                                                    --chrome starts it with Claude in Chrome (claude --chrome): it can
                                                    drive the person's Chrome (on this machine, or on another computer
@@ -435,18 +437,28 @@ pub async fn session_command(args: &[String], io: &SessionCliIo<'_>) -> Result<(
                 "--prompt",
                 false,
             )?;
-            if effort.is_some() {
-                // A daemon that does not know an option leaves it out of the request and starts the session anyway.
+            // A daemon that does not know an option leaves it out of the request and starts the session anyway: one
+            // that does not know Antigravity would start Claude Code.
+            let needed: Vec<(&str, &str)> = [
+                (effort.is_some(), "effort", "--effort"),
+                (agent == Some("antigravity"), "antigravity", "--agent antigravity"),
+            ]
+            .into_iter()
+            .filter_map(|(asked, option, flag)| asked.then_some((option, flag)))
+            .collect();
+            if let Some((_, first)) = needed.first() {
                 let status = call(json!({ "op": "daemon.status" })).await.map_err(|e| {
-                    format!("cannot tell whether gasho-daemon knows --effort, so nothing was started: {e}")
+                    format!("cannot tell whether gasho-daemon knows {first}, so nothing was started: {e}")
                 })?;
-                let knows = status
-                    .get("launchOptions")
-                    .and_then(Value::as_array)
-                    .is_some_and(|o| o.iter().any(|x| x == "effort"));
-                if !knows {
+                let known = |option: &str| {
+                    status
+                        .get("launchOptions")
+                        .and_then(Value::as_array)
+                        .is_some_and(|o| o.iter().any(|x| x == option))
+                };
+                if let Some((_, flag)) = needed.iter().find(|(option, _)| !known(option)) {
                     return Err(format!(
-                        "gasho-daemon {} does not know --effort and would start the session without it, so nothing was started. Update it (gasho-daemon update), then launch again.",
+                        "gasho-daemon {} does not know {flag} and would start the session without it, so nothing was started. Update it (gasho-daemon update), then launch again.",
                         text_field(&status, "version").unwrap_or("(an older version)")
                     ));
                 }
