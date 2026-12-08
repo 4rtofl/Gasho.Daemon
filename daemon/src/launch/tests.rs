@@ -1827,6 +1827,70 @@ fn a_question_about_resuming_that_gasho_cannot_answer_gets_no_key_and_the_input_
 }
 
 #[test]
+fn a_waiting_input_held_back_by_a_question_gasho_cannot_answer_shows_the_session_waiting_on_it_until_it_is_answered() {
+    rt().block_on(async {
+        let f = fixture();
+        let c = FakeClaude::new();
+        let d = typing(&f, c.clone());
+        asking(
+            &f,
+            &c,
+            Question {
+                esc: "go back",
+                on_resume: true,
+            },
+        );
+        // Queued earlier, and tried by a refresh: no warning reaches Gasho from there.
+        d.managed().enqueue(
+            SID,
+            QueuedInput {
+                text: "続けて".into(),
+                ..QueuedInput::default()
+            },
+        );
+        d.flush_input(SID).await.unwrap();
+        let view = || {
+            d.launched_view(vec![crate::daemon::new_session_for_tests(SID, &folder_of(&f))])
+                .remove(0)
+        };
+        let shown = view();
+        assert_eq!(shown.status, SessionStatus::Waiting);
+        assert!(shown.waiting_for.unwrap().contains("gasho-daemon attach z"));
+        assert!(c.submitted().is_empty());
+        // Answered in the terminal: the next look sends the input at once (not after the wait between tries), and the
+        // session is no longer shown waiting on the question.
+        c.s().question_key("Enter");
+        d.flush_input(SID).await.unwrap();
+        assert_eq!(c.submitted(), ["続けて"]);
+        let shown = view();
+        assert_ne!(shown.status, SessionStatus::Waiting);
+        assert_eq!(shown.waiting_for, None);
+    });
+}
+
+#[test]
+fn asked_about_resuming_while_claude_codes_file_still_says_idle_gasho_answers_and_types_the_input() {
+    rt().block_on(async {
+        let f = fixture();
+        let c = FakeClaude::new();
+        let d = typing(&f, c.clone());
+        asking(
+            &f,
+            &c,
+            Question {
+                esc: "dismiss",
+                on_resume: true,
+            },
+        );
+        status(&f, "idle");
+        let r = d.input("r", SID, "続けて", Switches::default(), Vec::new()).await;
+        assert_eq!(c.s().question_keys, ["Enter"]);
+        assert_eq!(c.submitted(), ["続けて"]);
+        assert!(r.warning.unwrap().contains("会話はそのまま再開しています"));
+    });
+}
+
+#[test]
 fn while_the_session_waits_for_a_permission_request_a_question_about_resuming_on_the_screen_gets_no_key() {
     rt().block_on(async {
         let f = fixture();

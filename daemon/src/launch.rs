@@ -93,6 +93,14 @@ fn resume_unanswered(terminal: &str) -> String {
     )
 }
 
+/// What a session waits for while Claude Code's question about resuming the conversation holds back its waiting input,
+/// in a form gasho-daemon cannot answer (see launched_view).
+fn resume_waiting_for(terminal: &str) -> String {
+    format!(
+        "会話の再開の確認で止まっています。gasho-daemon attach {terminal} で端末につなぎ、Resume を選んでください。待っている入力は、答えたあとに送ります。"
+    )
+}
+
 /// Why a session that had come back is hibernated again (see back_to_hibernation).
 pub(crate) const ENDED_WITH_INPUTS: &str = "再開したあと、発言を入力する前に Claude Code が終了しました。";
 pub(crate) const NO_TERMINAL: &str = "この working server では、セッションの端末を用意できないので、セッションを起動できません。gasho-daemon の doctor で確かめてください。";
@@ -120,6 +128,9 @@ pub struct Launched {
     /// When Claude was last seen working in each session (busy, or a tool call), by session id: a panel that opens
     /// after that is no command's (see flush_in).
     pub(crate) worked_at: Mutex<HashMap<String, Instant>>,
+    /// The terminals whose waiting input is held back by Claude Code's question about resuming the conversation, in a
+    /// form gasho-daemon cannot answer: their sessions are shown waiting on it until it is gone (see flush_in).
+    pub(crate) resume_blocked: Mutex<HashSet<String>>,
     /// The answers to worktree.name that the Gasho server is to give, by request id.
     namings: Mutex<HashMap<String, oneshot::Sender<CommandResult>>>,
     /// The Gasho server's default effort level and model, for the launches that do not pass through it (the control
@@ -163,6 +174,7 @@ impl Launched {
             settle_until: Mutex::new(HashMap::new()),
             command_typed: Mutex::new(HashMap::new()),
             worked_at: Mutex::new(HashMap::new()),
+            resume_blocked: Mutex::new(HashSet::new()),
             namings: Mutex::new(HashMap::new()),
             launch_defaults: Mutex::new((None, None)),
             claude_tmp_opening: Mutex::new(HashMap::new()),
@@ -217,16 +229,11 @@ pub fn parent_now(mg: &ManagedSessions, lb: &SessionParent) -> SessionParent {
     }
 }
 
-/// "Resume this conversation?", the title of the question in any of its forms.
-static RESUME_QUESTION: std::sync::LazyLock<regex::Regex> =
-    std::sync::LazyLock::new(|| regex::Regex::new(r"Resume this conversation\?").expect("a pattern"));
-
 /// Questions that Claude Code asks of its own while its file says `dialog open`, which no command typed from Gasho
 /// opened and Esc would answer: the question about resuming an old, long conversation (Esc dismisses or answers it,
 /// before gasho-daemon can answer it as it should), the question about a folder's MCP servers, a permission dialog.
 fn other_question_open(screen: &str) -> bool {
-    resume_question_open(screen)
-        || at_bottom(screen, &RESUME_QUESTION, 20)
+    resume_question_shown(screen)
         || mcp_question_open(screen)
         || crate::dialogs::permission_dialog(screen).is_some()
         || at_bottom(screen, permission_prompt_re(), 15)
@@ -1385,7 +1392,24 @@ impl Daemon {
         let Some((id, pid, name, hibernated)) = self.session_in(terminal) else {
             return Ok(None);
         };
-        if hibernated || self.managed().pending(&id) == 0 {
+        let pending = self.managed().pending(&id);
+        // A session shown waiting on the question about resuming: shown so no longer once the question is gone (answered
+        // in the terminal) or nothing waits for it, even while the next try waits.
+        if self.l().resume_blocked.lock().unwrap().contains(terminal) {
+            let gone = hibernated
+                || pending == 0
+                || !self
+                    .l()
+                    .terminals
+                    .screen(terminal)
+                    .await
+                    .is_ok_and(|s| resume_question_shown(&s.plain));
+            if gone {
+                self.unblock_resume(terminal);
+                self.l().settle_until.lock().unwrap().remove(&id);
+            }
+        }
+        if hibernated || pending == 0 {
             return Ok(None);
         }
         let until = self.l().settle_until.lock().unwrap().get(&id).copied();
@@ -1421,13 +1445,18 @@ impl Daemon {
         }
         // Claude Code's question about resuming an old, long conversation has the keys, and the session waits on it:
         // Claude Code asks it on its own of a session that has sat idle since its prompt cache expired, and a session
-        // being resumed can still be asking once it has its id. Its file then says that a dialog of its own is open;
-        // a permission request says otherwise, and Esc would refuse it.
+        // being resumed can still be asking once it has its id. Its file then says that a dialog of its own is open, or
+        // still says idle (its file is not read as proof of either); a permission request says otherwise, and Esc would
+        // refuse it.
         let mut resumed = false;
-        if status == Some(SessionStatus::Waiting)
-            && read_registry(&self.cfg.claude_dir, Int(pid))
+        let may_ask = match status {
+            Some(SessionStatus::Idle) => true,
+            Some(SessionStatus::Waiting) => read_registry(&self.cfg.claude_dir, Int(pid))
                 .await
-                .is_some_and(|r| r.waiting_for.as_deref() == Some("dialog open"))
+                .is_some_and(|r| r.waiting_for.as_deref() == Some(DIALOG_OPEN)),
+            _ => false,
+        };
+        if may_ask
             && terminals
                 .screen(terminal)
                 .await
@@ -1439,6 +1468,7 @@ impl Daemon {
                         "{name}: answered Claude Code's question about resuming the conversation, to type the waiting input"
                     );
                     resumed = true;
+                    self.unblock_resume(terminal);
                     // Claude Code writes its file once it has drawn the prompt box again.
                     for _ in 0..10 {
                         status = self.current_status(pid).await;
@@ -1460,6 +1490,11 @@ impl Daemon {
                         .unwrap()
                         .insert(id.clone(), Instant::now() + AUTO_RETRY);
                     self.schedule_refresh(AUTO_RETRY + Duration::from_millis(100));
+                    // Shown in Gasho as what the session waits for, also when the input was queued earlier (Gasho
+                    // hears the warning below only from an input typed right away).
+                    if self.l().resume_blocked.lock().unwrap().insert(terminal.to_string()) {
+                        self.emit_sessions();
+                    }
                     let waiting = self.managed().waiting(&id).first().and_then(|i| i.id.clone());
                     return Ok(Some(InputOutcome {
                         id: waiting,
@@ -1511,6 +1546,13 @@ impl Daemon {
             }
         }
         r
+    }
+
+    /// The session in `terminal` is no longer shown waiting on the question about resuming (see flush_in).
+    fn unblock_resume(&self, terminal: &str) {
+        if self.l().resume_blocked.lock().unwrap().remove(terminal) {
+            self.emit_sessions();
+        }
     }
 
     /// The rest of flush_in, once the session can take an input: while Claude works (`busy`), with its tool calls
@@ -2570,6 +2612,10 @@ impl Daemon {
                 i.launched_by = m.launched_by.as_ref().map(|lb| parent_now(&mg, lb));
                 if let Some(h) = &m.hibernated {
                     self.hibernated_info(&i.session_id.clone(), h, &mut i);
+                } else if pending > 0 && self.l().resume_blocked.lock().unwrap().contains(&m.terminal) {
+                    // Claude Code's file may say idle meanwhile (see flush_in).
+                    i.status = SessionStatus::Waiting;
+                    i.waiting_for = Some(resume_waiting_for(&m.terminal));
                 }
                 i
             })
