@@ -520,23 +520,26 @@ async fn turn(conn: Arc<Conn>, id: Value, session: String, text: String, params:
             String::new()
         }
     } else if text.contains("質問") {
-        let call = json!({ "sessionUpdate": "tool_call", "toolCallId": "call_q", "name": "ask_question", "status": "pending", "kind": "other", "title": "ask_question" });
+        let asked = json!({ "questions": [{ "is_multi_select": false, "options": ["A", "B"], "question": "A と B のどちらで進めますか？" }] });
+        let call_id = format!("call_q{}", text.len());
+        let call = json!({ "sessionUpdate": "tool_call", "toolCallId": call_id, "name": "ask_question", "status": "in_progress", "kind": "other", "title": "Run ask_question", "rawInput": asked, "args": asked });
         conn.update(&session, call.clone());
         let forms = *conn.forms.lock().unwrap();
         if !forms {
             *conn.active.lock().unwrap() = None;
             return finish("質問\n- [1] A\n- [2] B".into(), "end_turn");
         }
-        let answer = conn
-            .ask(
-                "elicitation/create",
-                json!({ "sessionId": session, "toolCallId": "call_q", "mode": "form", "message": "The agent has a question.",
-                    "requestedSchema": { "type": "object", "properties": {
-                        "q1": { "type": "string", "title": "A と B のどちらで進めますか？", "oneOf": [{ "const": "1", "title": "A" }, { "const": "2", "title": "B" }] },
-                        "q1_other": { "type": "string", "title": "Other", "description": "Optional free-form answer to: A と B のどちらで進めますか？" },
-                    } } }),
-            )
-            .await;
+        let mut params = json!({ "sessionId": session, "toolCallId": call_id, "mode": "form", "message": "The agent has a question.",
+            "requestedSchema": { "type": "object", "properties": {
+                "q1": { "type": "string", "title": "A と B のどちらで進めますか？", "oneOf": [{ "const": "1", "title": "A" }, { "const": "2", "title": "B" }] },
+                "q1_other": { "type": "string", "title": "Other", "description": "Optional free-form answer to: A と B のどちらで進めますか？" },
+            } } });
+        // agy 1.5.25 names the tool call; one that does not is asked for as well.
+        if text.contains("番号なし") {
+            params.as_object_mut().unwrap().remove("toolCallId");
+        }
+        let answer = conn.ask("elicitation/create", params).await;
+        // agy ends ask_question with nothing in its result.
         let mut done = call;
         done["sessionUpdate"] = json!("tool_call_update");
         done["status"] = json!("completed");

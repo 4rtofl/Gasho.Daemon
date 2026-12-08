@@ -262,8 +262,45 @@ async fn a_question_comes_as_a_form_and_is_answered_by_the_value_of_the_option_p
         None
     );
     s.idle(&id).await;
-    let last = s.texts(&id).last().cloned().unwrap();
-    assert_eq!(last.1, r#"答え：{"q1":"2","q1_other":"急ぎで"}"#);
+    let texts = s.texts(&id);
+    assert_eq!(texts.last().unwrap().1, r#"答え：{"q1":"2","q1_other":"急ぎで"}"#);
+    // agy ends ask_question with nothing in its result: the question and the answer are recorded in it.
+    assert!(texts.contains(&(
+        User,
+        "tool_result false 「A と B のどちらで進めますか？」→「B、急ぎで」".into()
+    )));
+}
+
+#[tokio::test]
+async fn a_question_without_the_id_of_its_tool_call_is_recorded_on_the_ask_question_running_and_one_declined_says_so() {
+    let s = Setup::new();
+    let id = s.launch().await;
+    s.sessions.input(&id, said("質問して（番号なし）"), None).await;
+    let p = s.waiting(&id).await;
+    let answers = [QuestionAnswer {
+        picked: vec![Int(0)],
+        text: None,
+    }];
+    assert_eq!(
+        s.sessions.answer(&id, &p, PermissionDecision::Allow, Some(&answers)),
+        None
+    );
+    s.idle(&id).await;
+    assert!(
+        s.texts(&id)
+            .contains(&(User, "tool_result false 「A と B のどちらで進めますか？」→「A」".into()))
+    );
+
+    s.sessions.input(&id, said("また質問して"), None).await;
+    let p = s.waiting(&id).await;
+    assert_eq!(s.sessions.answer(&id, &p, PermissionDecision::Deny, None), None);
+    s.idle(&id).await;
+    let results: Vec<_> = s
+        .texts(&id)
+        .into_iter()
+        .filter(|(_, t)| t.starts_with("tool_result"))
+        .collect();
+    assert_eq!(results.last().unwrap().1, "tool_result false 答えませんでした");
 }
 
 #[tokio::test]

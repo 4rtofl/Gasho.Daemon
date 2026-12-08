@@ -7,7 +7,7 @@
 //
 // What ACP has not, Gasho keeps by itself: a session's name (agy gives a title, kept as `title`), and removing a
 // session, which leaves its conversation with agy (as Codex's does). agy offers no "allow from now on".
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
@@ -103,6 +103,8 @@ struct Pending {
     id: Value,
     info: PermissionRequestInfo,
     ask: Ask,
+    /// The tool call it asks for (ask_question), whose result is to say the answer.
+    tool: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -169,6 +171,10 @@ struct Session {
     /// What the turn said last, for its Stop.
     last_said: Option<String>,
     pending: indexmap::IndexMap<String, Pending>,
+    /// ask_question's calls not ended yet, and the answers given to them: agy ends the call with nothing in its
+    /// result, so the result recorded says the question and its answer (as Claude Code's AskUserQuestion does).
+    asking: Vec<String>,
+    answers: HashMap<String, String>,
     /// The tools already recorded as used, and those whose result is recorded.
     tools: HashSet<String>,
     results: HashSet<String>,
@@ -201,6 +207,8 @@ impl Session {
             turn: None,
             last_said: None,
             pending: Default::default(),
+            asking: Vec::new(),
+            answers: HashMap::new(),
             tools: HashSet::new(),
             results: HashSet::new(),
             config: Vec::new(),
@@ -1153,10 +1161,21 @@ impl AgySessions {
                         appended.extend(s.record(TranscriptEntryRole::Assistant, vec![block], false));
                     }
                     let status = str_at(update, "status");
-                    if matches!(status, Some("completed" | "failed")) && s.results.insert(tool.clone()) {
+                    let ended = matches!(status, Some("completed" | "failed"));
+                    if !ended && str_at(update, "name") == Some("ask_question") && !s.asking.contains(&tool) {
+                        s.asking.push(tool.clone());
+                    }
+                    if ended && s.results.insert(tool.clone()) {
                         appended.extend(s.flush());
+                        s.asking.retain(|c| *c != tool);
+                        let mut content = result_text(update);
+                        if let Some(said) = s.answers.remove(&tool)
+                            && content.is_empty()
+                        {
+                            content = said;
+                        }
                         let block = TranscriptBlock::ToolResult {
-                            content: result_text(update),
+                            content,
                             is_error: status == Some("failed"),
                             tool_use_id: Some(tool),
                         };
@@ -1240,7 +1259,31 @@ impl AgySessions {
             let Some(s) = inner.session(id, serial) else { return };
             let appended: Vec<TranscriptEntry> = s.flush().into_iter().collect();
             let tool = info.tool_name.clone();
-            s.pending.insert(info.id.clone(), Pending { id: rid, info, ask });
+            // The call it asks for: by its id, or else the one ask_question running not asked for yet.
+            let call = match &ask {
+                Ask::Permission { .. } => None,
+                Ask::Question(_) => str_at(&Value::Object(params.clone()), "toolCallId")
+                    .map(String::from)
+                    .or_else(|| {
+                        s.asking
+                            .iter()
+                            .rev()
+                            .find(|c| {
+                                !s.answers.contains_key(*c)
+                                    && !s.pending.values().any(|p| p.tool.as_deref() == Some(c.as_str()))
+                            })
+                            .cloned()
+                    }),
+            };
+            s.pending.insert(
+                info.id.clone(),
+                Pending {
+                    id: rid,
+                    info,
+                    ask,
+                    tool: call,
+                },
+            );
             s.touch();
             s.status();
             (appended, s.info.cwd.clone(), tool)
@@ -1325,6 +1368,10 @@ impl AgySessions {
                 Err(e) => return Some(e),
             };
             rpc.respond(&p.id, reply);
+            if let Some(call) = p.tool.clone() {
+                let said = answer_text(&p.info, decision, answers);
+                s.answers.insert(call, said);
+            }
             s.pending.shift_remove(permission_id);
             s.touch();
             s.status();
@@ -1346,6 +1393,9 @@ impl AgySessions {
             rpc.notify("session/cancel", json!({ "sessionId": id }));
             for (_, p) in s.pending.drain(..) {
                 rpc.respond(&p.id, cancelled(&p.ask));
+                if let Some(call) = p.tool {
+                    s.answers.insert(call, NOT_ANSWERED.into());
+                }
             }
             s.status();
         }
@@ -1792,6 +1842,55 @@ fn reply_of(ask: &Ask, decision: PermissionDecision, answers: Option<&[QuestionA
             }
             _ => Err(NO_ALWAYS.into()),
         },
+    }
+}
+
+const NOT_ANSWERED: &str = "答えませんでした";
+
+/// What the result of ask_question says: each question and its answer (the option picked, and what was written).
+fn answer_text(
+    info: &PermissionRequestInfo,
+    decision: PermissionDecision,
+    answers: Option<&[QuestionAnswer]>,
+) -> String {
+    if decision != PermissionDecision::Allow {
+        return NOT_ANSWERED.into();
+    }
+    let questions = info.questions.as_deref().unwrap_or_default();
+    let lines: Vec<String> = questions
+        .iter()
+        .enumerate()
+        .map(|(i, q)| {
+            let a = answers.and_then(|a| a.get(i));
+            let mut said: Vec<String> = a
+                .map(|a| {
+                    a.picked
+                        .iter()
+                        .filter_map(|k| usize::try_from(k.0).ok())
+                        .filter_map(|k| q.options.get(k))
+                        .map(|o| o.label.clone())
+                        .collect()
+                })
+                .unwrap_or_default();
+            if let Some(t) = a
+                .and_then(|a| a.text.as_deref())
+                .map(str::trim)
+                .filter(|t| !t.is_empty())
+            {
+                said.push(t.to_string());
+            }
+            let said = if said.is_empty() {
+                NOT_ANSWERED.to_string()
+            } else {
+                said.join("、")
+            };
+            format!("「{}」→「{said}」", q.question)
+        })
+        .collect();
+    if lines.is_empty() {
+        NOT_ANSWERED.into()
+    } else {
+        lines.join("\n")
     }
 }
 
