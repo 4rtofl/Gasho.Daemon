@@ -11,6 +11,7 @@
 // reaches the network, it counts its start in trial.json, or goes back to the version before and ends with 75 when it
 // started before without being confirmed. The TypeScript gasho-daemon goes back to a Rust one, and the other way, only
 // because both do this (4rtofl/Gasho.Daemon#8).
+mod accounts;
 mod acp_rpc;
 mod antigravity;
 mod asleep;

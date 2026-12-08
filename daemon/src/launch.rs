@@ -207,6 +207,8 @@ pub fn result(ok: bool) -> CommandResult {
         ended: None,
         error: None,
         history: None,
+        login: None,
+        stopped_turns: None,
         needs_trust: None,
         ok,
         path: None,
@@ -853,6 +855,9 @@ impl Daemon {
         }
         // Claude Code does not start with a folder it cannot use: it then uses its default one.
         let mut env = crate::managed::own_clean_env();
+        // The default account (its CLAUDE_CONFIG_DIR, none for "home"): a switch changes only the sessions started
+        // from now on.
+        env.extend(self.accounts.prepare_default(crate::accounts::Agent::Claude));
         match prepare_claude_tmp(&self.cfg.claude_tmp_dir, uid()) {
             Ok(()) => {
                 env.insert(
