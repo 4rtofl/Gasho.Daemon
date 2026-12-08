@@ -13,18 +13,20 @@ use futures_util::FutureExt;
 use futures_util::future::{Shared, join_all};
 use gasho_protocol::{
     CodexLimits, CommandResult, GitHubRepo, HookEvent, Int, PermissionDecision, QuestionAnswer, SessionInfo,
-    SessionInfoHibernation, SessionRepo, SessionStatus, SessionWorktree, TranscriptBlock, TranscriptEntry,
-    TranscriptEntryRole,
+    SessionInfoHibernation, SessionParent, SessionRepo, SessionStatus, SessionWorktree, TranscriptBlock,
+    TranscriptEntry, TranscriptEntryRole,
 };
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use tokio::task::AbortHandle;
 
+use crate::codex::CodexServer;
 use crate::codex_limits::{limits_of, snapshot_of_read};
 use crate::codex_map::{
-    CodexModel, CodexRequest, entries_of_item, entries_of_turn_end, error_message, event_summary, last_agent_text,
-    models_of, reply_of, request_of, session_status_of, stringify_pretty, text_input, text_of, transcript_of,
+    CodexModel, CodexRequest, InputKind, entries_of_item, entries_of_turn_end, error_message, event_summary,
+    input_kind, last_agent_text, models_of, reply_of, request_of, session_status_of, skill_input, skill_path,
+    skills_of, slash_name, stringify_pretty, text_of, transcript_of, user_input,
 };
 use crate::codex_rpc::{CodexRpc, Handler, Incoming, RpcError};
 use crate::codex_tokens::{ThreadUsage, context_of, usage_of_breakdown};
@@ -39,12 +41,28 @@ const RETRY_MIN: u64 = 1000;
 const RETRY_MAX: u64 = 30_000;
 const TURNS_PAGE: i64 = 100;
 const ITEMS_PAGE: i64 = 200;
+/// A listing of the threads: how many one page asks for, and how many it reads at most (as history.rs's MAX_READ).
+const THREADS_PAGE: usize = 50;
+const MAX_THREADS_READ: usize = 200;
+/// How long a failure to start or reach the app-server for a folder's past threads keeps them from trying it again.
+const LIST_RETRY_AFTER: i64 = 5 * 60_000;
 /// JSON-RPC's "method not found", for a request of the app-server that Gasho cannot answer.
 const NOT_SUPPORTED: i64 = -32601;
 const NO_SESSION: &str = "このセッションは見つかりません。";
+/// Why a session with no message yet cannot be forked: Claude Code has no transcript for it, Codex no rollout.
+pub const NOTHING_SAID: &str = "このセッションには、まだ会話がありません。最初の発言のあとでフォークしてください。";
 /// model/list: the most pages read.
 const MODEL_PAGES: usize = 10;
 const NOT_WORKING: &str = "作業中ではありません。";
+/// How long a command for the shell or a compaction that Codex took may go without its turn starting before the thread's
+/// status is read again: Codex answers some that it then refuses without a turn, or without a change of status.
+#[cfg(not(test))]
+const UNTOLD_CHECK_MS: u64 = 10_000;
+#[cfg(test)]
+const UNTOLD_CHECK_MS: u64 = 300;
+/// What is told of a command for the shell or a compaction that Codex may have taken without Gasho knowing.
+const MAY_HAVE_RUN: &str =
+    "Codex との接続が切れたため、実行されたかどうか分かりません。もう一度送るかは、会話を見て決めてください。";
 
 /// What is known of a folder: its repository, the repositories inside it, its worktree and branch.
 #[derive(Clone, Debug, Default)]
@@ -60,20 +78,26 @@ pub struct CodexOptions {
     pub file: PathBuf,
     /// gasho-daemon's version, told to the app-server.
     pub version: String,
-    /// Starts the app-server if it does not run; gives its socket.
-    pub start_server: Arc<dyn Fn() -> BoxFuture<'static, Result<String, String>> + Send + Sync>,
+    /// The rule a thread is started with (session_args::codex_instructions), after the person's own.
+    pub instructions: String,
+    /// Starts the app-server if it does not run; gives its socket, and whether it was started then.
+    pub start_server: Arc<dyn Fn() -> BoxFuture<'static, Result<CodexServer, String>> + Send + Sync>,
+    /// Stops the app-server that start_server started.
+    pub stop_server: Arc<dyn Fn() -> BoxFuture<'static, ()> + Send + Sync>,
     pub describe: Arc<dyn Fn(String) -> BoxFuture<'static, Option<Folder>> + Send + Sync>,
     pub changed: Arc<dyn Fn() + Send + Sync>,
     pub event: Arc<dyn Fn(HookEvent) + Send + Sync>,
     pub append: Arc<dyn Fn(String, Vec<TranscriptEntry>) + Send + Sync>,
     /// What a thread has used per day, for the home screen's heatmap (TokenDays).
     pub tokens: Arc<dyn Fn(String, IndexMap<String, i64>) + Send + Sync>,
+    /// What TokenDays has counted for a thread per day: a thread opened again adds to it.
+    pub counted_days: Arc<dyn Fn(&str) -> Days + Send + Sync>,
 }
 
 /// An input waiting for a thread, as codex-threads.json saves it. The one type of Codex's queue: its text, the images
-/// Codex is to see with it (their paths on this machine), and the model and effort level to switch to first. This
-/// version sends the text only; images, model and effort are kept for the inputs that come with them. A saved input
-/// without some of these fields (an older version's) is read with them empty.
+/// Codex is to see with it (their paths on this machine, sent as localImage), and the model and effort level to switch
+/// to first. This version sends the text and the images; model and effort are kept for the inputs that come with them.
+/// A saved input without some of these fields (an older version's) is read with them empty.
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CodexInput {
@@ -90,10 +114,19 @@ pub struct CodexInput {
     /// Codex may have taken it without Gasho knowing (see `typing_at`): the thread's turns tell (recheck_sent).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub recheck: bool,
+    /// Typed in Gasho's screen: a text that starts with "!" runs in the shell. From the control socket (and in a saved
+    /// input of a version without the shell) it goes to the model as a message.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub shell: bool,
 }
 
 type Opening = Shared<BoxFuture<'static, Result<Arc<CodexRpc>, String>>>;
+/// Tokens per day (Japan Standard Time).
+type Days = IndexMap<String, i64>;
 type Loading = Shared<BoxFuture<'static, Result<(), String>>>;
+type Listing = Shared<BoxFuture<'static, Option<Vec<Value>>>>;
+/// A folder, and whether the folders inside it are in too.
+type ListKey = (String, bool);
 
 /// A conversation read, and the ids of its entries.
 struct Known {
@@ -137,6 +170,8 @@ struct Thread {
     /// The turn going on, and the last one that ended (its turn/start may be answered after it ended).
     turn_id: Option<String>,
     last_turn_ended: Option<String>,
+    /// How many turns have started: a command for the shell and a compaction start one that their answer does not name.
+    turns_started: u64,
     /// The input that started the turn going on.
     sent_text: Option<String>,
     said: Option<String>,
@@ -270,6 +305,17 @@ struct Inner {
     retry_timer: Option<AbortHandle>,
     retry_ms: u64,
     serial: u64,
+    /// The app-server was started by gasho-daemon (not running already when it was asked for).
+    started_here: bool,
+    /// Stopping the app-server: it is started again only after that.
+    stopping: Option<Shared<BoxFuture<'static, ()>>>,
+    /// Launches, forks and openings again under way, which need the connection.
+    holds: usize,
+    /// The past threads of a folder as they were last read, and those being read.
+    listed: HashMap<ListKey, Vec<Value>>,
+    listing: HashMap<ListKey, Listing>,
+    /// When starting or reaching the app-server for a folder's past threads last failed.
+    list_failed_at: Option<i64>,
     /// The plan's usage limits as Codex last told them on this connection: the account's, shown in every thread. A
     /// new connection starts without them, since the app-server may have started again with another login.
     limits: Option<CodexLimits>,
@@ -278,6 +324,15 @@ struct Inner {
     /// account/rateLimits/updated told the limits on this connection: the answer to its read, which may have been
     /// made before, gives only the plan then.
     limits_updated: bool,
+}
+
+/// Keeps the connection while a thread is being taken in (see CodexSessions::leave_if_unused).
+struct Hold(Arc<CodexSessions>);
+
+impl Drop for Hold {
+    fn drop(&mut self) {
+        self.0.lock().holds -= 1;
+    }
 }
 
 impl Inner {
@@ -356,7 +411,11 @@ impl CodexSessions {
             add(&mut inner, id, cwd, None, None);
         }
         if let Some(t) = inner.threads.get_mut(id) {
-            t.queue.push_back(queued(text));
+            t.queue.push_back(CodexInput {
+                text: text.into(),
+                shell: true,
+                ..CodexInput::default()
+            });
         }
     }
 
@@ -402,7 +461,12 @@ impl CodexSessions {
                 if let (Some(id), Some(cwd)) = (str_at(s, "threadId"), str_at(s, "cwd")) {
                     let at = s.get("launchedAt").and_then(Int::from_json).map(|i| i.0);
                     let serial = add(&mut inner, id, cwd, str_at(s, "name").map(String::from), at);
+                    let parent = s
+                        .get("launchedBy")
+                        .cloned()
+                        .and_then(|p| serde_json::from_value(p).ok());
                     if let Some(t) = inner.thread(id, serial) {
+                        t.info.launched_by = parent;
                         t.auto_name = s.get("autoName").and_then(Value::as_bool) == Some(true);
                         t.hibernated = s
                             .get("hibernated")
@@ -474,38 +538,298 @@ impl CodexSessions {
             .collect()
     }
 
+    fn hold(self: &Arc<Self>) -> Hold {
+        self.lock().holds += 1;
+        Hold(self.clone())
+    }
+
+    /// Starts a thread in `cwd`; `launched_by` is the session that started it, as its parent is remembered.
     pub async fn launch(
         self: &Arc<Self>,
         cwd: &str,
         name: Option<&str>,
         effort: Option<&str>,
+        launched_by: Option<SessionParent>,
     ) -> Result<String, String> {
+        let _hold = self.hold();
         let rpc = self.ensure().await?;
-        // Only the folder (and the effort level asked for): approvals and the sandbox are as the person set them up for
-        // Codex (~/.codex/config.toml).
+        // The rule and the effort level asked for: approvals and the sandbox are as the person set them up for Codex
+        // (~/.codex/config.toml).
         let mut params = json!({ "cwd": cwd });
+        // config/read is read once here; what else the thread starts with from the person's config takes this too.
+        let config = read_config(&rpc, cwd).await;
         if let Some(e) = effort {
-            // config/read is read once here; what else the thread starts with from the person's config takes this too.
-            let config = read_config(&rpc, cwd).await?;
-            check_effort(&rpc, &config, e).await?;
+            let config = config.as_ref().map_err(Clone::clone)?;
+            check_effort(&rpc, config, e).await?;
             params["config"] = json!({ "model_reasoning_effort": e });
         }
+        if let Some(d) = self.developer_instructions(cwd, &config) {
+            params["developerInstructions"] = json!(d);
+        }
         let r = rpc.request("thread/start", params).await.map_err(|e| e.to_string())?;
+        self.adopt(
+            &rpc,
+            "thread/start",
+            &r,
+            cwd,
+            name,
+            true,
+            ThreadUsage::started(),
+            launched_by,
+        )
+        .await
+    }
+
+    /// Copies the session `source` (thread/fork): a new session in its folder, with its conversation so far, named
+    /// `name` here and in Codex. The session itself goes on as it was.
+    pub async fn fork(self: &Arc<Self>, source: &str, name: &str) -> Result<String, String> {
+        let Some(cwd) = self.cwd_of(source) else {
+            return Err(NO_SESSION.into());
+        };
+        let _hold = self.hold();
+        let rpc = self.ensure().await?;
+        // What the source had used when it was forked is carried over in the fork's total, and is not the fork's own.
+        let usage = match self.lock().threads.get(source).and_then(|t| t.usage.as_ref()?.seen()) {
+            Some(base) => ThreadUsage::from_base(base),
+            None => ThreadUsage::awaiting(IndexMap::new()),
+        };
+        let r = match rpc
+            .request("thread/fork", json!({ "threadId": source, "excludeTurns": true }))
+            .await
+        {
+            Ok(r) => r,
+            Err(e) if is_rpc_failure(&e, "no rollout found") => return Err(NOTHING_SAID.into()),
+            Err(e) => return Err(e.to_string()),
+        };
+        let cwd = r.get("thread").and_then(|t| str_at(t, "cwd")).map_or(cwd, String::from);
+        self.adopt(&rpc, "thread/fork", &r, &cwd, Some(name), true, usage, None)
+            .await
+    }
+
+    /// Opens a thread that no session of Gasho has open again (thread/resume), as a session of Gasho in the folder it
+    /// ran in. It may be one started outside Gasho. Its name is the thread's, else the start of its first message (in
+    /// Gasho only, as a conversation of Claude Code opened again is named).
+    pub async fn reopen(self: &Arc<Self>, thread_id: &str) -> Result<String, String> {
+        if self.has(thread_id) {
+            return Ok(thread_id.into());
+        }
+        let _hold = self.hold();
+        let rpc = self.ensure().await?;
+        let r = match rpc
+            .request("thread/resume", json!({ "threadId": thread_id, "excludeTurns": true }))
+            .await
+        {
+            Ok(r) => r,
+            Err(e) if is_rpc_failure(&e, "no rollout found") => return Err(crate::history::NO_RECORD.into()),
+            Err(e) => return Err(e.to_string()),
+        };
         let thread = r.get("thread").cloned().unwrap_or(Value::Null);
+        let cwd = str_at(&thread, "cwd").unwrap_or_default().to_string();
+        if !tokio::fs::metadata(&cwd).await.is_ok_and(|m| m.is_dir()) {
+            if let Err(e) = rpc
+                .request("thread/unsubscribe", json!({ "threadId": thread_id }))
+                .await
+            {
+                log!("could not leave the thread {thread_id} {e}");
+            }
+            return Err(format!("会話のフォルダーがありません：{cwd}"));
+        }
+        let name = crate::history::codex_conversation(&thread)
+            .and_then(|c| c.title)
+            .and_then(|t| crate::dialogs::title_name(&t));
+        // What it used before it was opened again is in the days counted for it already, and in what it reports first.
+        let usage = ThreadUsage::awaiting((self.o.counted_days)(thread_id));
+        self.adopt(&rpc, "thread/resume", &r, &cwd, name.as_deref(), false, usage, None)
+            .await
+    }
+
+    /// A folder's past threads (see threads_listed), connecting to the app-server first.
+    #[cfg(test)]
+    pub async fn past_threads(
+        self: &Arc<Self>,
+        folder: &str,
+        subfolders: bool,
+        limit: usize,
+    ) -> Result<Vec<Value>, String> {
+        let rpc = self.ensure().await?;
+        self.threads_listed(&rpc, folder, subfolders, limit).await
+    }
+
+    /// A folder's past threads (see threads_listed) for its past conversations, which do not wait on Codex for them:
+    /// with the app-server connected, those it lists within `wait`; else (or later), those listed the last time, while
+    /// they are listed again in the background. That starts the app-server, unless starting or reaching it failed in
+    /// the last LIST_RETRY_AFTER, and leaves it after when no session of Codex uses it (see leave_if_unused).
+    pub async fn history(self: &Arc<Self>, folder: &str, subfolders: bool, limit: usize, wait: Duration) -> Vec<Value> {
+        let key: ListKey = (folder.into(), subfolders);
+        let connected = self.lock().rpc.as_ref().is_some_and(|r| r.open());
+        let listing = self.list_in_background(key.clone(), limit);
+        if connected && let Ok(Some(threads)) = tokio::time::timeout(wait, listing).await {
+            return self.not_open(&threads, limit);
+        }
+        let listed = self.lock().listed.get(&key).cloned().unwrap_or_default();
+        self.not_open(&listed, limit)
+    }
+
+    fn not_open(&self, threads: &[Value], limit: usize) -> Vec<Value> {
+        threads
+            .iter()
+            .filter(|t| str_at(t, "id").is_some_and(|id| !self.has(id)))
+            .take(limit)
+            .cloned()
+            .collect()
+    }
+
+    /// Lists a folder's past threads in a task of its own, unless that is under way: what it lists is kept for the
+    /// next time.
+    fn list_in_background(self: &Arc<Self>, key: ListKey, limit: usize) -> Listing {
+        let mut inner = self.lock();
+        if let Some(l) = inner.listing.get(&key) {
+            return l.clone();
+        }
+        let me = self.clone();
+        let k = key.clone();
+        let task = tokio::spawn(async move {
+            let listed = me.list_now(&k.0, k.1, limit).await;
+            {
+                let mut inner = me.lock();
+                inner.listing.remove(&k);
+                if let Some(l) = &listed {
+                    inner.listed.insert(k, l.clone());
+                }
+            }
+            me.leave_if_unused().await;
+            listed
+        });
+        let listing: Listing = async move { task.await.ok().flatten() }.boxed().shared();
+        inner.listing.insert(key, listing.clone());
+        listing
+    }
+
+    async fn list_now(self: &Arc<Self>, folder: &str, subfolders: bool, limit: usize) -> Option<Vec<Value>> {
+        let connected = self.lock().rpc.clone().filter(|r| r.open());
+        let rpc = match connected {
+            Some(rpc) => rpc,
+            None => {
+                let failed = self.lock().list_failed_at;
+                if failed.is_some_and(|at| now_ms() - at < LIST_RETRY_AFTER) {
+                    return None;
+                }
+                match self.ensure().await {
+                    Ok(rpc) => rpc,
+                    Err(e) => {
+                        log!("cannot reach Codex's app-server to list its threads {e}");
+                        self.lock().list_failed_at = Some(now_ms());
+                        return None;
+                    }
+                }
+            }
+        };
+        match self.threads_listed(&rpc, folder, subfolders, limit).await {
+            Ok(threads) => Some(threads),
+            Err(e) => {
+                log!("could not list Codex's threads in {folder} {e}");
+                None
+            }
+        }
+    }
+
+    /// Leaves the app-server when no session of Codex uses it, and nothing else is under way that needs it; stops it
+    /// too when gasho-daemon started it, as only Gasho would have.
+    async fn leave_if_unused(self: &Arc<Self>) {
+        let (rpc, stopping) = {
+            let mut inner = self.lock();
+            if !inner.threads.is_empty() || !inner.listing.is_empty() || inner.holds > 0 || inner.opening.is_some() {
+                return;
+            }
+            let Some(rpc) = inner.rpc.take() else { return };
+            let stopping = std::mem::take(&mut inner.started_here).then(|| {
+                let stop = (self.o.stop_server)().shared();
+                inner.stopping = Some(stop.clone());
+                stop
+            });
+            (rpc, stopping)
+        };
+        rpc.close();
+        if let Some(stop) = stopping {
+            log!("stopping Codex's app-server, which no session of Codex uses");
+            stop.await;
+            self.lock().stopping = None;
+        }
+    }
+
+    /// The threads Codex keeps in `folder` (with `subfolders`, also in the folders inside it) that no session of Gasho
+    /// has open, the last used first: at most `limit`, out of the latest that thread/list gives. Those of the folder
+    /// alone are asked for by it; with the folders inside it, all are read and picked out here.
+    async fn threads_listed(
+        self: &Arc<Self>,
+        rpc: &Arc<CodexRpc>,
+        folder: &str,
+        subfolders: bool,
+        limit: usize,
+    ) -> Result<Vec<Value>, String> {
+        let mut out = Vec::new();
+        let mut read = 0;
+        let mut cursor: Option<String> = None;
+        while out.len() < limit && read < MAX_THREADS_READ {
+            let mut params = json!({ "sortKey": "updated_at", "limit": THREADS_PAGE });
+            if !subfolders {
+                params["cwd"] = json!(folder);
+            }
+            if let Some(c) = &cursor {
+                params["cursor"] = json!(c);
+            }
+            let r = rpc.request("thread/list", params).await.map_err(|e| e.to_string())?;
+            let page = r.get("data").and_then(Value::as_array).cloned().unwrap_or_default();
+            read += page.len();
+            for thread in page {
+                let open = str_at(&thread, "id").is_none_or(|id| self.has(id));
+                let inside =
+                    str_at(&thread, "cwd").is_some_and(|cwd| crate::history::in_folder(cwd, folder, subfolders));
+                if !open && inside && out.len() < limit {
+                    out.push(thread);
+                }
+            }
+            cursor = next_cursor(&r);
+            if cursor.is_none() {
+                break;
+            }
+        }
+        Ok(out)
+    }
+
+    /// Adds the thread that `answer` (of `method`) gives to Gasho's sessions, in `cwd`, named `name` (in Codex too
+    /// when `tell_codex`), counting its tokens from `usage`, with `launched_by` as its parent.
+    #[allow(clippy::too_many_arguments)]
+    async fn adopt(
+        self: &Arc<Self>,
+        rpc: &Arc<CodexRpc>,
+        method: &str,
+        answer: &Value,
+        cwd: &str,
+        name: Option<&str>,
+        tell_codex: bool,
+        usage: ThreadUsage,
+        launched_by: Option<SessionParent>,
+    ) -> Result<String, String> {
+        let thread = answer.get("thread").cloned().unwrap_or(Value::Null);
         let Some(thread_id) = str_at(&thread, "id").map(String::from) else {
-            return Err("Codex が thread/start に正しく答えませんでした。".into());
+            return Err(format!("Codex が {method} に正しく答えませんでした。"));
         };
         let serial = {
             let mut inner = self.lock();
             let serial = add(&mut inner, &thread_id, cwd, name.map(String::from), Some(now_ms()));
             if let Some(t) = inner.thread(&thread_id, serial) {
-                t.auto_name = name.is_none_or(str::is_empty);
-                t.apply_thread(&thread, str_at(&r, "model"));
-                t.usage = Some(ThreadUsage::default());
+                // Only a thread started here without a name is named after its first message; one forked or opened
+                // again has had its first message already.
+                t.auto_name = method == "thread/start" && name.is_none_or(str::is_empty);
+                t.apply_thread(&thread, str_at(answer, "model"));
+                t.info.launched_by = launched_by;
+                t.usage = Some(usage);
             }
             serial
         };
-        if let Some(name) = name.filter(|n| !n.is_empty())
+        if tell_codex
+            && let Some(name) = name.filter(|n| !n.is_empty())
             && let Err(e) = rpc
                 .request("thread/name/set", json!({ "threadId": thread_id, "name": name }))
                 .await
@@ -518,13 +842,34 @@ impl CodexSessions {
         Ok(thread_id)
     }
 
-    pub async fn input(self: &Arc<Self>, session_id: &str, text: &str) -> CommandResult {
+    /// The developer instructions a thread in `cwd` starts with: the person's own (`developer_instructions` of their
+    /// config, which the thread's would replace) and then the rule. None when their config cannot be read: the thread
+    /// then starts without the rule rather than without theirs.
+    fn developer_instructions(&self, cwd: &str, config: &Result<Value, String>) -> Option<String> {
+        let rule = &self.o.instructions;
+        match config {
+            Ok(r) => match r.pointer("/config/developer_instructions").and_then(Value::as_str) {
+                Some(own) if !own.trim().is_empty() => Some(format!("{own}\n\n{rule}")),
+                _ => Some(rule.clone()),
+            },
+            Err(e) => {
+                log!("could not read Codex's config for {cwd}, so its thread starts without Gasho's rule {e}");
+                None
+            }
+        }
+    }
+
+    /// An input, with its images. A text that starts with "!" is a command for the shell only when `input.shell` says
+    /// it was typed in Gasho's screen; from elsewhere (`gasho-daemon session send`, `session launch --prompt`) it goes to
+    /// the model as it is. The shell runs outside Codex's sandbox and approvals, so only the person at the screen may
+    /// ask for it; a model inside the sandbox can reach the control socket.
+    pub async fn input(self: &Arc<Self>, session_id: &str, input: CodexInput) -> CommandResult {
         let (serial, first, asleep) = {
             let mut inner = self.lock();
             let Some(t) = inner.threads.get_mut(session_id) else {
                 return error(NO_SESSION);
             };
-            t.queue.push_back(queued(text));
+            t.queue.push_back(input);
             (t.serial, t.queue.len() == 1, t.hibernated.is_some())
         };
         // Sending it can wait long (for the turn going on, or for the thread to be loaded again).
@@ -551,6 +896,29 @@ impl CodexSessions {
         CommandResult {
             queued: Some(queued),
             ..result(true)
+        }
+    }
+
+    /// What "/" offers in a session (session.skills): compacting it, and Codex's skills for its folder.
+    pub async fn skills(self: &Arc<Self>, session_id: &str) -> CommandResult {
+        let Some(cwd) = self.cwd_of(session_id) else {
+            return error(NO_SESSION);
+        };
+        let listed = async {
+            let rpc = self.ensure().await?;
+            rpc.request("skills/list", json!({ "cwds": [cwd] }))
+                .await
+                .map_err(|e| e.to_string())
+        };
+        match listed.await {
+            Ok(listed) => CommandResult {
+                skills: Some(skills_of(&listed)),
+                ..result(true)
+            },
+            Err(e) => {
+                log!("could not list Codex's skills for {session_id} {e}");
+                error(e)
+            }
         }
     }
 
@@ -584,6 +952,8 @@ impl CodexSessions {
             },
         };
         let Some(turn) = turn else {
+            // Busy with no turn: a command for the shell or a compaction that Codex took without starting one.
+            self.read_status(&rpc, session_id, serial).await;
             return error(NOT_WORKING);
         };
         if let Err(e) = rpc
@@ -865,6 +1235,10 @@ impl CodexSessions {
     fn open(self: &Arc<Self>) -> BoxFuture<'static, Result<Arc<CodexRpc>, String>> {
         let me = self.clone();
         Box::pin(async move {
+            let stopping = me.lock().stopping.clone();
+            if let Some(stopping) = stopping {
+                stopping.await;
+            }
             let (connection, had_limits) = {
                 let mut inner = me.lock();
                 inner.connection += 1;
@@ -874,7 +1248,11 @@ impl CodexSessions {
             if had_limits {
                 me.changed();
             }
-            let socket = (me.o.start_server)().await?;
+            let server = (me.o.start_server)().await?;
+            if server.started {
+                me.lock().started_here = true;
+            }
+            let socket = server.socket;
             // Until it is connected there are no threads loaded in it for it to say anything about.
             let connected = Arc::new(AtomicBool::new(false));
             let handler: Handler = {
@@ -914,6 +1292,7 @@ impl CodexSessions {
                 let mut inner = me.lock();
                 inner.rpc = Some(rpc.clone());
                 inner.retry_ms = RETRY_MIN;
+                inner.list_failed_at = None;
                 inner
                     .threads
                     .values_mut()
@@ -1074,12 +1453,29 @@ impl CodexSessions {
     /// An input marked `recheck`: taken off the queue if a turn started with it once sending it began, so that it is not
     /// sent twice; sent as any other otherwise.
     async fn recheck_sent(&self, rpc: &Arc<CodexRpc>, id: &str, serial: u64) -> Result<(), RpcError> {
-        let Some((text, at)) = self.lock().thread(id, serial).and_then(|t| {
+        let Some((q, at, once)) = self.lock().thread(id, serial).and_then(|t| {
             let q = t.queue.front().filter(|q| q.recheck)?;
-            Some((q.text.clone(), q.typing_at.map_or(0, |a| a.0)))
+            let once = !matches!(kind_of(&q.text, q.shell), InputKind::Message);
+            Some((q.clone(), q.typing_at.map_or(0, |a| a.0), once))
         }) else {
             return Ok(());
         };
+        // A command for the shell or a compaction leaves no message to look for, and may have run: not sent again.
+        if once {
+            let popped = self.lock().thread(id, serial).is_some_and(|t| {
+                let recheck = t.queue.front().is_some_and(|q| q.recheck);
+                if recheck {
+                    t.queue.pop_front();
+                }
+                recheck
+            });
+            if popped {
+                log!("the input to {id} may have run before gasho-daemon knew it; it is not sent again");
+                self.event(id, serial, "StopFailure", event_summary(Some(MAY_HAVE_RUN)), None);
+                self.save().await;
+            }
+            return Ok(());
+        }
         let taken = match rpc
             .request(
                 "thread/turns/list",
@@ -1087,7 +1483,7 @@ impl CodexSessions {
             )
             .await
         {
-            Ok(r) => sent_since(&r, &text, at),
+            Ok(r) => sent_since(&r, &q, at),
             Err(e) if is_rpc_failure(&e, "not materialized") => false,
             Err(e) => return Err(e),
         };
@@ -1198,9 +1594,8 @@ impl CodexSessions {
                         t.info.context = Some(c);
                     }
                     let seen = usage_of_breakdown(usage.get("total").unwrap_or(&Value::Null));
-                    let first = t.usage.is_none();
-                    let counted = t.usage.get_or_insert_with(|| ThreadUsage::from_first_report(seen));
-                    if counted.report(seen, now) || first {
+                    let counted = t.usage.get_or_insert_with(|| ThreadUsage::awaiting(IndexMap::new()));
+                    if counted.report(seen, now) {
                         days = Some(counted.days().clone());
                         save = true;
                     }
@@ -1212,6 +1607,7 @@ impl CodexSessions {
                     None => return,
                 },
                 "turn/started" => {
+                    t.turns_started += 1;
                     t.turn_id = params
                         .get("turn")
                         .and_then(|turn| turn.get("id"))
@@ -1376,11 +1772,11 @@ impl CodexSessions {
     fn flush(self: &Arc<Self>, id: String, serial: u64) -> BoxFuture<'static, Option<String>> {
         let me = self.clone();
         Box::pin(async move {
-            let (rpc, text) = {
+            let (rpc, input, cwd, started) = {
                 let mut inner = me.lock();
                 let rpc = inner.rpc.clone();
                 let t = inner.thread(&id, serial)?;
-                let (Some(rpc), Some(text)) = (rpc, t.queue.front().map(|q| q.text.clone())) else {
+                let (Some(rpc), Some(input)) = (rpc, t.queue.front().cloned()) else {
                     return None;
                 };
                 if t.sending || t.info.status != SessionStatus::Idle || t.hibernated.is_some() {
@@ -1391,33 +1787,50 @@ impl CodexSessions {
                     return None;
                 }
                 t.sending = true;
-                t.sent_text = Some(text.clone());
+                t.sent_text = Some(input.text.clone());
                 if let Some(q) = t.queue.front_mut() {
                     q.typing_at = Some(Int(now_ms()));
                 }
-                (rpc, text)
+                (rpc, input, t.info.cwd.clone(), t.turns_started)
             };
             me.save().await;
-            let r = rpc
-                .request("turn/start", json!({ "threadId": id, "input": text_input(&text) }))
-                .await;
+            let kind = kind_of(&input.text, input.shell);
+            let once = !matches!(kind, InputKind::Message);
+            let r = match kind {
+                InputKind::Shell(command) => rpc
+                    .request("thread/shellCommand", json!({ "threadId": id, "command": command }))
+                    .await
+                    .map(|_| Started::Untold),
+                InputKind::Compact => rpc
+                    .request("thread/compact/start", json!({ "threadId": id }))
+                    .await
+                    .map(|_| Started::Untold),
+                InputKind::Message => {
+                    let sent = message_input(&rpc, &cwd, &input).await;
+                    rpc.request("turn/start", json!({ "threadId": id, "input": sent }))
+                        .await
+                        .map(|v| {
+                            Started::Turn(
+                                v.get("turn")
+                                    .and_then(|t| t.get("id"))
+                                    .and_then(Value::as_str)
+                                    .map(String::from),
+                            )
+                        })
+                }
+            };
             let mut refused = None;
+            let mut untold = false;
             let mut named = None;
             let again = {
                 let mut inner = me.lock();
                 let same = inner.rpc_is(&rpc);
                 let t = inner.thread(&id, serial)?;
-                let turn = r.as_ref().map(|v| {
-                    v.get("turn")
-                        .and_then(|t| t.get("id"))
-                        .and_then(Value::as_str)
-                        .map(String::from)
-                });
-                match turn {
-                    Ok(Some(turn)) => {
+                match r {
+                    Ok(Started::Turn(Some(turn))) => {
                         t.queue.pop_front();
                         t.materialized = true;
-                        named = t.name_after(&text);
+                        named = t.name_after(&input.text);
                         if t.last_turn_ended.as_deref() != Some(turn.as_str()) {
                             t.turn_id = Some(turn);
                             if t.info.status == SessionStatus::Idle {
@@ -1425,13 +1838,29 @@ impl CodexSessions {
                             }
                         }
                     }
+                    Ok(Started::Untold) => {
+                        t.queue.pop_front();
+                        // Its turn may have started, and even ended, before the answer came.
+                        if t.turns_started == started && t.info.status == SessionStatus::Idle {
+                            t.info.status = SessionStatus::Busy;
+                            untold = true;
+                        }
+                    }
+                    // A command for the shell or a compaction may have run: it is not run a second time. Its turn has
+                    // no message of the input to look for (recheck_sent).
+                    Err(RpcError::Closed(_)) if once => {
+                        t.sent_text = None;
+                        t.queue.pop_front();
+                        refused = Some(MAY_HAVE_RUN.to_string());
+                    }
+                    // Looked for in the thread's turns once connected: sent again if the thread did not take it.
                     Err(RpcError::Closed(_)) => {
                         t.sent_text = None;
                         if let Some(q) = t.queue.front_mut() {
                             q.recheck = true;
                         }
                     }
-                    Ok(None) => {
+                    Ok(Started::Turn(None)) => {
                         t.sent_text = None;
                         t.queue.pop_front();
                         refused = Some("Codex が turn/start に正しく答えませんでした。".to_string());
@@ -1454,11 +1883,60 @@ impl CodexSessions {
             if again {
                 me.flush_in_background(id.clone(), serial);
             }
+            if untold {
+                me.check_untold(rpc, id.clone(), serial, started);
+            }
             refused.map(|e| {
                 log!("Codex did not take the input for {id} {e}");
                 format!("Codex が発言を受け付けませんでした：{e}")
             })
         })
+    }
+
+    /// Reads the thread's status again when the turn of a command for the shell or a compaction has not started a while
+    /// after Codex took it: the thread is not left busy, and its inputs waiting, for a turn that never comes.
+    fn check_untold(self: &Arc<Self>, rpc: Arc<CodexRpc>, id: String, serial: u64, started: u64) {
+        let me = self.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(UNTOLD_CHECK_MS)).await;
+            let stuck = me.lock().thread(&id, serial).is_some_and(|t| {
+                t.turns_started == started && t.turn_id.is_none() && t.info.status == SessionStatus::Busy
+            });
+            if stuck && me.lock().rpc_is(&rpc) {
+                log!("no turn started for the input to {id}: reading its status again");
+                me.read_status(&rpc, &id, serial).await;
+            }
+        });
+    }
+
+    /// Takes the status Codex gives the thread now in place of a busy one with no turn going on, and sends what waits
+    /// if it is idle.
+    async fn read_status(self: &Arc<Self>, rpc: &Arc<CodexRpc>, id: &str, serial: u64) {
+        let read = match rpc.request("thread/read", json!({ "threadId": id })).await {
+            Ok(r) => r,
+            Err(e) => {
+                log!("could not read the status of {id} {e}");
+                return;
+            }
+        };
+        let status = session_status_of(read.get("thread").and_then(|t| t.get("status")));
+        if status == SessionStatus::Unknown {
+            return;
+        }
+        let flush = {
+            let mut inner = self.lock();
+            let same = inner.rpc_is(rpc);
+            let Some(t) = inner.thread(id, serial) else { return };
+            if !same || t.turn_id.is_some() || t.info.status != SessionStatus::Busy || status == t.info.status {
+                return;
+            }
+            t.info.status = status;
+            status == SessionStatus::Idle
+        };
+        if flush {
+            self.flush_in_background(id.into(), serial);
+        }
+        self.changed();
     }
 
     fn flush_in_background(self: &Arc<Self>, id: String, serial: u64) {
@@ -1655,6 +2133,9 @@ impl CodexSessions {
                     o.insert("name".into(), json!(name));
                 }
                 o.insert("launchedAt".into(), json!(t.launched_at));
+                if let Some(p) = &t.info.launched_by {
+                    o.insert("launchedBy".into(), json!(p));
+                }
                 if t.auto_name {
                     o.insert("autoName".into(), json!(true));
                 }
@@ -1691,6 +2172,29 @@ impl CodexSessions {
             log!("could not save {} {e}", file.display());
         }
     }
+}
+
+/// What the app-server answered to an input: turn/start, with the turn it started (if it said one), or a command for
+/// the shell or a compaction, whose turn only turn/started tells.
+enum Started {
+    Turn(Option<String>),
+    Untold,
+}
+
+/// What turn/start takes for a message: with the skill it names after "/", when Codex has one by that name for the
+/// folder. Without one, the text goes as it is (as Claude Code's own commands that "/" does not list go).
+async fn message_input(rpc: &CodexRpc, cwd: &str, input: &CodexInput) -> Value {
+    if let Some(name) = slash_name(&input.text) {
+        match rpc.request("skills/list", json!({ "cwds": [cwd] })).await {
+            Ok(listed) => {
+                if let Some(path) = skill_path(&listed, name) {
+                    return skill_input(&input.text, &input.images, name, path);
+                }
+            }
+            Err(e) => log!("could not list Codex's skills for {cwd} {e}"),
+        }
+    }
+    user_input(&input.text, &input.images)
 }
 
 /// The turn going on in a thread, if one is.
@@ -1779,23 +2283,29 @@ fn name_line(text: &str) -> Option<&str> {
     })
 }
 
-fn queued(text: &str) -> CodexInput {
-    CodexInput {
-        text: text.into(),
-        ..CodexInput::default()
+/// What an input waiting asks for: a text that starts with "!" is a command for the shell only from Gasho's screen.
+fn kind_of(text: &str, shell: bool) -> InputKind<'_> {
+    match input_kind(text) {
+        InputKind::Shell(_) if !shell => InputKind::Message,
+        kind => kind,
     }
 }
 
-/// Whether a turn of `turns` (thread/turns/list) started with `text`, sent at `at` (ms) or after.
-fn sent_since(turns: &Value, text: &str, at: i64) -> bool {
+/// Whether a turn of `turns` (thread/turns/list) started with `input` (its text and its images), sent at `at` (ms) or
+/// after. The images tell apart inputs of the same text, and those of no text at all (an image alone).
+fn sent_since(turns: &Value, input: &CodexInput, at: i64) -> bool {
     let turns = turns.get("data").and_then(Value::as_array).into_iter().flatten();
     turns
         .flat_map(|t| t.get("items").and_then(Value::as_array).into_iter().flatten())
         .filter(|i| str_at(i, "type") == Some("userMessage"))
         .filter(|i| i.get("startedAtMs").and_then(Value::as_i64).is_some_and(|s| s >= at))
         .any(|i| {
-            let content = i.get("content").and_then(Value::as_array).into_iter().flatten();
-            content.filter_map(|c| str_at(c, "text")).collect::<String>() == text
+            let content = || i.get("content").and_then(Value::as_array).into_iter().flatten();
+            let images = content()
+                .filter(|c| str_at(c, "type") == Some("localImage"))
+                .filter_map(|c| str_at(c, "path"));
+            content().filter_map(|c| str_at(c, "text")).collect::<String>() == input.text
+                && images.eq(input.images.iter().map(String::as_str))
         })
 }
 
@@ -1825,6 +2335,7 @@ fn add(inner: &mut Inner, id: &str, cwd: &str, name: Option<String>, launched_at
         resume_error: None,
         turn_id: None,
         last_turn_ended: None,
+        turns_started: 0,
         sent_text: None,
         said: None,
         pending: IndexMap::new(),

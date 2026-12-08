@@ -315,11 +315,19 @@ pub struct SessionCliIo<'a> {
     /// Says what happens meanwhile (stderr).
     pub note: Box<dyn Fn(&str) + 'a>,
     pub sleep: Box<dyn Fn(Duration) -> BoxFuture<'a, ()> + 'a>,
-    /// The session whose Claude Code runs the command (CLAUDE_CODE_SESSION_ID): a launch remembers it as the parent.
+    /// The session that runs the command (caller_session_id): a launch remembers it as the parent.
     pub caller_session_id: Option<String>,
     /// How long a launch with a name waits for Claude Code to list the session under it.
     pub rename_wait: Duration,
     pub poll: Duration,
+}
+
+/// The session that runs a command, from its environment (`var`): Claude Code's (CLAUDE_CODE_SESSION_ID), or the
+/// thread of Codex's (CODEX_THREAD_ID, which Codex gives the commands it runs).
+pub fn caller_session_id(var: impl Fn(&str) -> Option<String>) -> Option<String> {
+    ["CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID"]
+        .into_iter()
+        .find_map(|k| var(k).filter(|v| !v.is_empty()))
 }
 
 fn text_field<'v>(v: &'v Value, k: &str) -> Option<&'v str> {

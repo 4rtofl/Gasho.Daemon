@@ -5,7 +5,9 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use gasho_protocol::{AgentKind, EffortLevel, HubToDaemon, Int, PermissionDecision, SessionModel};
+use gasho_protocol::{
+    AgentKind, EffortLevel, HubToDaemon, InputFile, Int, PermissionDecision, SessionModel, SessionParent,
+};
 use indexmap::IndexMap;
 use serde_json::{Value, json};
 use tokio::sync::mpsc::UnboundedReceiver;
@@ -97,7 +99,7 @@ impl Fixture {
             Arc::new(NoTerminals),
             dir.join("managed.json"),
             "/x/gasho-terminal-host".into(),
-            None,
+            Some(dir.join("claude-plugin")),
         );
         let (hub, sent) = crate::hub_client::connected();
         let d = Daemon::new(cfg, launched, hub);
@@ -163,7 +165,12 @@ async fn a_session_of_codex_is_started_listed_read_typed_into_and_removed_as_fro
     )
     .await;
     assert_eq!(r, json!({ "ok": true, "sessionId": THREAD }));
-    assert_eq!(f.server.called("thread/start")[0], json!({ "cwd": folder }));
+    // With the rule, which points to the skill of the plugin the daemon starts Claude Code with.
+    let rule = crate::session_args::codex_instructions(Some(&f.tmp.path().join("claude-plugin")));
+    assert_eq!(
+        f.server.called("thread/start")[0],
+        json!({ "cwd": folder, "developerInstructions": rule })
+    );
     assert_eq!(
         f.server.called("thread/name/set")[0],
         json!({ "threadId": THREAD, "name": "調査" })
@@ -173,6 +180,14 @@ async fn a_session_of_codex_is_started_listed_read_typed_into_and_removed_as_fro
     assert_eq!(s["agent"], "codex");
     assert_eq!(s["managed"], true);
     assert_eq!(s["name"], "調査");
+    // A session launched from a command of the thread (CODEX_THREAD_ID) has it as its parent.
+    assert_eq!(
+        d.parent_at(THREAD),
+        Some(SessionParent {
+            session_id: THREAD.into(),
+            cwd: folder.clone()
+        })
+    );
     // As the TypeScript version keeps it.
     let kept: Value =
         serde_json::from_str(&std::fs::read_to_string(f.tmp.path().join("codex-threads.json")).unwrap()).unwrap();
@@ -239,25 +254,8 @@ async fn a_session_of_codex_is_started_listed_read_typed_into_and_removed_as_fro
     assert_eq!(stop["event"]["summary"], "こんにちは！");
     assert_eq!(stop["event"]["sessionId"], THREAD);
 
-    // What only Claude Code's sessions do.
-    let r = ask(
-        &d,
-        &mut sent,
-        &mut seen,
-        HubToDaemon::SessionFork {
-            request_id: "fork".into(),
-            session_id: THREAD.into(),
-            name: None,
-        },
-    )
-    .await;
-    assert_eq!(r["error"], "Codex のセッションは、Gasho からはフォークできません。");
-    // Nor through the control socket. Codex's sessions hibernate and come back as threads of the app-server
-    // (codex_sessions.rs), not as those Gasho keeps in managed.json.
-    assert_eq!(
-        d.fork(THREAD, None, None).await.error.as_deref(),
-        Some("Codex のセッションは、Gasho からはフォークできません。")
-    );
+    // Codex's sessions hibernate and come back as threads of the app-server (codex_sessions.rs), not as those Gasho
+    // keeps in managed.json.
     let r = ask(
         &d,
         &mut sent,
@@ -273,6 +271,12 @@ async fn a_session_of_codex_is_started_listed_read_typed_into_and_removed_as_fro
     assert!(f.server.called("thread/resume").is_empty());
     assert!(!d.managed().has(THREAD));
     assert!(d.hibernated_ids().is_empty());
+    // "/" offers compacting it and Codex's skills for its folder.
+    f.server.handle("skills/list", |_, _| {
+        Ok(json!({ "data": [{ "cwd": "/work", "errors": [], "skills": [
+            { "name": "review-agent", "description": "Review", "path": "/s/review/SKILL.md", "enabled": true, "scope": "system" },
+        ] }] }))
+    });
     let r = ask(
         &d,
         &mut sent,
@@ -283,7 +287,14 @@ async fn a_session_of_codex_is_started_listed_read_typed_into_and_removed_as_fro
         },
     )
     .await;
-    assert_eq!(r, json!({ "ok": true, "skills": [] }));
+    assert_eq!(
+        r,
+        json!({ "ok": true, "skills": [
+            { "name": "compact", "description": "これまでの会話を要約して、コンテキストを空けます" },
+            { "name": "review-agent", "description": "Review" },
+        ] })
+    );
+    assert_eq!(f.server.called("skills/list")[0]["cwds"], json!([folder]));
     let r = ask(
         &d,
         &mut sent,
@@ -327,6 +338,93 @@ async fn a_session_of_codex_is_started_listed_read_typed_into_and_removed_as_fro
     assert_eq!(r, json!({ "ok": true }));
     assert_eq!(f.server.called("thread/unsubscribe").len(), 1);
     assert!(!d.codex.has(THREAD));
+}
+
+#[tokio::test]
+async fn a_text_that_starts_with_an_exclamation_mark_runs_in_codexs_shell_only_when_typed_in_gashos_screen() {
+    let f = Fixture::new();
+    let (d, mut sent) = f.daemon();
+    let mut seen = Vec::new();
+    let folder = f.folder.to_string_lossy().into_owned();
+    let r = d
+        .on_control(json!({ "op": "session.launch", "cwd": folder, "agent": "codex", "trust": true }))
+        .await;
+    assert_eq!(r["sessionId"], THREAD);
+    // Each turn ends as soon as it starts, so that the next input goes.
+    f.server.handle("turn/start", |_, s| {
+        let id = format!("turn-{}", s.called("turn/start").len());
+        s.notify("turn/completed", json!({ "turn": { "id": id, "status": "completed" } }));
+        s.notify("thread/status/changed", json!({ "status": { "type": "idle" } }));
+        Ok(json!({ "turn": { "id": id, "status": "completed" } }))
+    });
+
+    // From the control socket (gasho-daemon session send, or a model in Codex's sandbox that runs it): a message.
+    let r = d
+        .on_control(json!({ "op": "session.input", "sessionId": THREAD, "text": "!rm -rf ~/work" }))
+        .await;
+    assert_eq!(r["ok"], true);
+    assert_eq!(f.server.called("turn/start")[0]["input"][0]["text"], "!rm -rf ~/work");
+    let r = d
+        .on_control(json!({ "op": "session.input", "sessionId": THREAD, "text": "!" }))
+        .await;
+    assert_eq!(r["ok"], true);
+    until("the second message", 5000, || f.server.called("turn/start").len() == 2).await;
+    assert_eq!(f.server.called("turn/start")[1]["input"][0]["text"], "!");
+    assert!(f.server.called("thread/shellCommand").is_empty());
+
+    // From Gasho's screen: the shell.
+    until("idle", 5000, || {
+        d.codex.sessions()[0].status == gasho_protocol::SessionStatus::Idle
+    })
+    .await;
+    let r = ask(
+        &d,
+        &mut sent,
+        &mut seen,
+        HubToDaemon::SessionInput {
+            request_id: "shell".into(),
+            session_id: THREAD.into(),
+            text: "!ls -la".into(),
+            model: None,
+            effort: None,
+            ultracode: None,
+            files: None,
+            via: None,
+        },
+    )
+    .await;
+    assert_eq!(r["ok"], true);
+    assert_eq!(
+        f.server.called("thread/shellCommand"),
+        [json!({ "threadId": THREAD, "command": "ls -la" })]
+    );
+    assert_eq!(f.server.called("turn/start").len(), 2);
+
+    // A command for the shell takes no files, as in Claude Code.
+    let r = ask(
+        &d,
+        &mut sent,
+        &mut seen,
+        HubToDaemon::SessionInput {
+            request_id: "shell-with-files".into(),
+            session_id: THREAD.into(),
+            text: "!cat".into(),
+            model: None,
+            effort: None,
+            ultracode: None,
+            files: Some(vec![InputFile {
+                name: "a.txt".into(),
+                data: base64::Engine::encode(&base64::engine::general_purpose::STANDARD, b"a"),
+            }]),
+            via: None,
+        },
+    )
+    .await;
+    assert_eq!(
+        r["error"],
+        "シェルのコマンド（「!」で始まる入力）には、ファイルを添付できません。"
+    );
+    assert_eq!(f.server.called("thread/shellCommand").len(), 1);
 }
 
 #[tokio::test]
@@ -381,15 +479,17 @@ async fn codex_starts_at_the_effort_level_session_launch_names_and_otherwise_at_
     )
     .await;
     assert_eq!(r, json!({ "ok": true, "sessionId": THREAD }));
+    let rule = crate::session_args::codex_instructions(Some(&f.tmp.path().join("claude-plugin")));
     assert_eq!(
         f.server.called("thread/start"),
         [
-            json!({ "cwd": folder }),
-            json!({ "cwd": folder, "config": { "model_reasoning_effort": "high" } }),
-            json!({ "cwd": folder }),
+            json!({ "cwd": folder, "developerInstructions": rule }),
+            json!({ "cwd": folder, "config": { "model_reasoning_effort": "high" }, "developerInstructions": rule }),
+            json!({ "cwd": folder, "developerInstructions": rule }),
         ]
     );
-    assert_eq!(f.server.called("config/read").len(), 2);
+    // config/read once a launch: the rule and the effort level are taken from one reading.
+    assert_eq!(f.server.called("config/read").len(), 4);
 }
 
 #[tokio::test]
@@ -413,4 +513,412 @@ async fn the_sessions_kept_are_loaded_again_when_gasho_daemon_starts() {
             .await
             .is_some_and(|w| w.managed && w.agent == Some(AgentKind::Codex))
     );
+}
+
+// A session of Codex launched from another session (`session launch --agent codex` run in it) remembers it as its
+// parent, as one of Claude Code's does: by the id the parent has now, kept over a restart of gasho-daemon.
+#[tokio::test]
+async fn a_session_of_codex_launched_from_another_session_remembers_it_as_the_parent() {
+    let f = Fixture::new();
+    let (d, _sent) = f.daemon();
+    let folder = f.folder.to_string_lossy().into_owned();
+    let parent_cwd = f.tmp.path().to_string_lossy().into_owned();
+    let mut parent = crate::managed::ManagedSession::new("parent-now", "t-p", 1, &parent_cwd, "parent");
+    parent.previous_ids = Some(vec!["parent-before".into()]);
+    d.managed().add(parent);
+
+    let r = d
+        .launch(
+            &folder,
+            Some("子"),
+            false,
+            Some(AgentKind::Codex),
+            false,
+            None,
+            None,
+            Some("parent-before"),
+        )
+        .await;
+    assert!(r.ok, "{r:?}");
+    let expected = SessionParent {
+        session_id: "parent-now".into(),
+        cwd: parent_cwd.clone(),
+    };
+    assert_eq!(d.codex.sessions()[0].launched_by.as_ref(), Some(&expected));
+    let kept: Value =
+        serde_json::from_str(&std::fs::read_to_string(f.tmp.path().join("codex-threads.json")).unwrap()).unwrap();
+    assert_eq!(
+        kept[0]["launchedBy"],
+        json!({ "sessionId": "parent-now", "cwd": parent_cwd })
+    );
+
+    // The parent goes on under a new id (/clear): the child names it by that one, on the screen and in `session list`.
+    d.managed().rekey("parent-now", "parent-later");
+    let child = d
+        .control_sessions()
+        .into_iter()
+        .find(|s| s["sessionId"] == THREAD)
+        .unwrap();
+    assert_eq!(child["launchedBy"], "parent-later");
+    let shown = d.codex_view();
+    assert_eq!(shown[0].launched_by.as_ref().unwrap().session_id, "parent-later");
+
+    // A thread of Codex is a parent too (CODEX_THREAD_ID): a session of Codex launched from it has it as its parent.
+    f.server.handle("thread/start", |p, _| {
+        Ok(json!({
+            "thread": { "id": "thread-2", "cwd": p["cwd"], "status": { "type": "idle" }, "name": null, "createdAt": 100, "updatedAt": 200 },
+            "model": "gpt-test",
+        }))
+    });
+    let r = d
+        .launch(
+            &folder,
+            None,
+            false,
+            Some(AgentKind::Codex),
+            false,
+            None,
+            None,
+            Some(THREAD),
+        )
+        .await;
+    assert_eq!(r.session_id.as_deref(), Some("thread-2"), "{r:?}");
+    let child = d
+        .codex
+        .sessions()
+        .into_iter()
+        .find(|s| s.session_id == "thread-2")
+        .unwrap();
+    assert_eq!(
+        child.launched_by,
+        Some(SessionParent {
+            session_id: THREAD.into(),
+            cwd: folder.clone()
+        })
+    );
+    // One launched from no session, or from one gasho-daemon does not know, has none.
+    f.server.handle("thread/start", |p, _| {
+        Ok(json!({
+            "thread": { "id": "thread-3", "cwd": p["cwd"], "status": { "type": "idle" }, "name": null, "createdAt": 100, "updatedAt": 200 },
+            "model": "gpt-test",
+        }))
+    });
+    let r = d
+        .launch(
+            &folder,
+            None,
+            false,
+            Some(AgentKind::Codex),
+            false,
+            None,
+            None,
+            Some("stranger"),
+        )
+        .await;
+    assert!(r.ok);
+    let child = d
+        .codex
+        .sessions()
+        .into_iter()
+        .find(|s| s.session_id == "thread-3")
+        .unwrap();
+    assert_eq!(child.launched_by, None);
+    let listed = d
+        .control_sessions()
+        .into_iter()
+        .find(|s| s["sessionId"] == "thread-3")
+        .unwrap();
+    assert_eq!(listed.get("launchedBy"), None);
+}
+
+#[tokio::test]
+async fn files_sent_to_a_session_of_codex_are_kept_mentioned_and_its_images_shown_to_codex() {
+    use base64::Engine;
+    let f = Fixture::new();
+    let (d, mut sent) = f.daemon();
+    let mut seen = Vec::new();
+    let launched = d.launch_codex(&f.folder.to_string_lossy(), None, None, None).await;
+    assert!(launched.ok);
+    let file = |name: &str, data: &[u8]| InputFile {
+        name: name.into(),
+        data: base64::engine::general_purpose::STANDARD.encode(data),
+    };
+    let input = |id: &str, text: &str, files: Vec<InputFile>| HubToDaemon::SessionInput {
+        request_id: id.into(),
+        session_id: THREAD.into(),
+        text: text.into(),
+        model: None,
+        effort: None,
+        ultracode: None,
+        files: Some(files),
+        via: None,
+    };
+
+    // An image by its bytes, whatever its name says; any other file by its path only.
+    let png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR";
+    let files = vec![
+        file("画面.png", png),
+        file("notes.txt", "メモ".as_bytes()),
+        file("fake.png", b"not an image"),
+    ];
+    let r = ask(&d, &mut sent, &mut seen, input("with-files", " 見て ", files)).await;
+    assert_eq!(r, json!({ "ok": true, "queued": false }));
+    let mut saved: Vec<PathBuf> = std::fs::read_dir(f.tmp.path().join("attachments").join(THREAD))
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .collect();
+    saved.sort();
+    assert_eq!(saved.len(), 3);
+    assert_eq!(std::fs::read(&saved[0]).unwrap(), png);
+    let (image, notes, fake) = (&saved[0], &saved[1], &saved[2]);
+    assert!(image.to_string_lossy().ends_with("-1-画面.png"));
+    assert_eq!(
+        f.server.called("turn/start")[0]["input"],
+        json!([
+            {
+                "type": "text",
+                "text": format!("見て\n\n@{}\n@{}\n@{}", image.display(), notes.display(), fake.display()),
+                "text_elements": [],
+            },
+            { "type": "localImage", "path": image },
+        ])
+    );
+
+    // Files alone are an input; nothing at all is not.
+    let r = ask(&d, &mut sent, &mut seen, input("empty", "  ", Vec::new())).await;
+    assert_eq!(r["error"], "入力が空です。");
+    let r = ask(
+        &d,
+        &mut sent,
+        &mut seen,
+        input("image-alone", "", vec![file("b.png", png)]),
+    )
+    .await;
+    assert_eq!(r, json!({ "ok": true, "queued": true }));
+
+    // The attachments stay with the session while gasho-daemon starts again, and go with it.
+    d.prune_attachments();
+    assert!(f.tmp.path().join("attachments").join(THREAD).is_dir());
+    assert!(d.remove(THREAD).await.ok);
+    assert!(!f.tmp.path().join("attachments").join(THREAD).exists());
+}
+
+#[test]
+fn an_image_codex_can_see_is_told_by_its_bytes() {
+    let dir = tempfile::tempdir().unwrap();
+    let cases: [(&str, &[u8], bool); 8] = [
+        ("a.png", b"\x89PNG\r\n\x1a\n\0\0\0\r", true),
+        ("a.jpg", b"\xff\xd8\xff\xe0\0\x10JFIF", true),
+        ("a.gif", b"GIF87a\x01\0\x01\0", true),
+        ("b.gif", b"GIF89a\x01\0\x01\0", true),
+        ("a.webp", b"RIFF\x24\0\0\0WEBPVP8 ", true),
+        ("a.wav", b"RIFF\x24\0\0\0WAVEfmt ", false),
+        ("fake.gif", b"GIF90a", false),
+        ("empty.png", b"", false),
+    ];
+    for (name, bytes, viewable) in cases {
+        let path = dir.path().join(name);
+        std::fs::write(&path, bytes).unwrap();
+        assert_eq!(super::viewable_image(&path), viewable, "{name}");
+    }
+    assert!(!super::viewable_image(&dir.path().join("missing.png")));
+}
+
+/// Starts a session of Codex named "調査" in the folder, as from Gasho's screen.
+async fn launched(f: &Fixture, d: &Arc<Daemon>, sent: &mut UnboundedReceiver<String>, seen: &mut Vec<Value>) {
+    let r = ask(
+        d,
+        sent,
+        seen,
+        HubToDaemon::SessionLaunch {
+            request_id: "launch".into(),
+            cwd: f.folder.to_string_lossy().into_owned(),
+            name: Some("調査".into()),
+            trust: None,
+            agent: Some(AgentKind::Codex),
+            effort: None,
+            model: None,
+        },
+    )
+    .await;
+    assert_eq!(r["sessionId"], THREAD);
+}
+
+#[tokio::test]
+async fn a_session_of_codex_is_forked_from_gashos_screen_and_through_the_control_socket() {
+    let f = Fixture::new();
+    let (d, mut sent) = f.daemon();
+    let mut seen = Vec::new();
+    launched(&f, &d, &mut sent, &mut seen).await;
+    let capabilities = seen.iter().rev().find(|m| m["type"] == "capabilities").unwrap();
+    assert_eq!(
+        capabilities["agents"]["codex"]["operations"],
+        json!(["files", "skills", "shell", "fork"])
+    );
+
+    let r = ask(
+        &d,
+        &mut sent,
+        &mut seen,
+        HubToDaemon::SessionFork {
+            request_id: "fork".into(),
+            session_id: THREAD.into(),
+            name: None,
+        },
+    )
+    .await;
+    assert_eq!(r, json!({ "ok": true, "sessionId": "fork-1" }));
+    assert_eq!(
+        f.server.called("thread/name/set").last(),
+        Some(&json!({ "threadId": "fork-1", "name": "調査 のフォーク" }))
+    );
+    let r = d
+        .on_control(json!({ "op": "session.fork", "sessionId": THREAD, "name": "別の調べ" }))
+        .await;
+    assert_eq!(r, json!({ "ok": true, "sessionId": "fork-2" }));
+    let list = d.on_control(json!({ "op": "session.list" })).await;
+    let names: Vec<&str> = list["sessions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["調査", "調査 のフォーク", "別の調べ"]);
+    // Claude in Chrome is Claude Code's.
+    let r = d
+        .on_control(json!({ "op": "session.fork", "sessionId": THREAD, "chrome": true }))
+        .await;
+    assert_eq!(
+        r["error"],
+        "Codex のセッションは、Claude in Chrome つきではフォークできません。"
+    );
+    assert_eq!(f.server.called("thread/fork").len(), 2);
+}
+
+#[tokio::test]
+async fn a_folders_past_conversations_have_codexs_threads_marked_among_claude_codes_and_one_is_opened_again() {
+    let f = Fixture::new();
+    let (d, mut sent) = f.daemon();
+    let mut seen = Vec::new();
+    let folder = f.folder.to_string_lossy().into_owned();
+    // A conversation of Claude Code, last written at 200 s.
+    let claude_dir = f.tmp.path().join("claude-dir");
+    let project = claude_dir
+        .join("projects")
+        .join(crate::history::project_dir_name(&folder));
+    std::fs::create_dir_all(&project).unwrap();
+    let transcript = project.join("11111111-2222-3333-4444-555555555555.jsonl");
+    std::fs::write(
+        &transcript,
+        format!(
+            "{}\n",
+            json!({ "type": "user", "cwd": folder, "message": { "role": "user", "content": "Claude Code の会話" } })
+        ),
+    )
+    .unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(&transcript)
+        .unwrap()
+        .set_modified(std::time::UNIX_EPOCH + Duration::from_secs(200))
+        .unwrap();
+    launched(&f, &d, &mut sent, &mut seen).await;
+    let listed = {
+        let folder = folder.clone();
+        move |_: &Value, _: &crate::codex_rpc::tests::Fake| {
+            Ok(json!({
+                "data": [
+                    { "id": THREAD, "cwd": folder, "updatedAt": 400, "preview": "開いている" },
+                    { "id": "named", "cwd": folder, "updatedAt": 300, "name": "名前のある会話", "preview": "x" },
+                    { "id": "old", "cwd": folder, "updatedAt": 100, "preview": "Codex の\n会話" },
+                ],
+                "nextCursor": null,
+            }))
+        }
+    };
+    f.server.handle("thread/list", listed);
+    let history = |r: Value| -> Vec<(String, Value, String)> {
+        r["history"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| {
+                (
+                    c["sessionId"].as_str().unwrap().into(),
+                    c["agent"].clone(),
+                    c["title"].as_str().unwrap().into(),
+                )
+            })
+            .collect()
+    };
+    let r = ask(
+        &d,
+        &mut sent,
+        &mut seen,
+        HubToDaemon::SessionHistory {
+            request_id: "history".into(),
+            cwd: folder.clone(),
+            subfolders: None,
+        },
+    )
+    .await;
+    assert_eq!(
+        history(r.clone()),
+        [
+            ("named".to_string(), json!("codex"), "名前のある会話".to_string()),
+            (
+                "11111111-2222-3333-4444-555555555555".into(),
+                Value::Null,
+                "Claude Code の会話".into()
+            ),
+            ("old".into(), json!("codex"), "Codex の 会話".into()),
+        ]
+    );
+    assert_eq!(r["history"][0]["lastActivityAt"], 300_000);
+    assert_eq!(f.server.called("thread/list")[0]["cwd"], json!(folder));
+
+    // Opened again as a session of Codex: nothing tells Claude Code's from Codex's but where it is found.
+    let resumed = {
+        let folder = folder.clone();
+        move |p: &Value, _: &crate::codex_rpc::tests::Fake| {
+            let id = p["threadId"].as_str().unwrap();
+            if id != "old" {
+                return Err(format!("no rollout found for thread id {id}"));
+            }
+            Ok(
+                json!({ "thread": { "id": id, "cwd": folder, "status": { "type": "idle" }, "preview": "Codex の\n会話" } }),
+            )
+        }
+    };
+    f.server.handle("thread/resume", resumed);
+    let resume = |id: &str| HubToDaemon::SessionResume {
+        request_id: format!("resume-{id}"),
+        session_id: id.into(),
+    };
+    let r = ask(&d, &mut sent, &mut seen, resume("old")).await;
+    assert_eq!(r, json!({ "ok": true, "sessionId": "old" }));
+    let s = d.codex.sessions().into_iter().find(|s| s.session_id == "old").unwrap();
+    assert_eq!(s.name.as_deref(), Some("Codex の 会話"));
+    let r = ask(&d, &mut sent, &mut seen, resume("99999999-2222-3333-4444-555555555555")).await;
+    assert_eq!(r["error"], "この会話の記録が見つかりません。");
+    // One open in Gasho is gone to.
+    let r = ask(&d, &mut sent, &mut seen, resume(THREAD)).await;
+    assert_eq!(r, json!({ "ok": true, "sessionId": THREAD }));
+
+    // A Codex that does not list its threads leaves those it listed the last time (but the one open now), and Claude
+    // Code's alone where it listed none.
+    f.server
+        .handle("thread/list", |_, _| Err("Method not found: thread/list".into()));
+    let again = |request_id: &str, subfolders: Option<bool>| HubToDaemon::SessionHistory {
+        request_id: request_id.into(),
+        cwd: folder.clone(),
+        subfolders,
+    };
+    let r = ask(&d, &mut sent, &mut seen, again("history-again", None)).await;
+    assert_eq!(
+        history(r).into_iter().map(|(id, ..)| id).collect::<Vec<_>>(),
+        ["named", "11111111-2222-3333-4444-555555555555"]
+    );
+    let r = ask(&d, &mut sent, &mut seen, again("history-inside", Some(true))).await;
+    assert_eq!(history(r).len(), 1);
 }

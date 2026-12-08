@@ -207,6 +207,16 @@ pub fn error(e: impl Into<String>) -> CommandResult {
     }
 }
 
+/// The parent a session remembers, by the id it has now (a parent Gasho started gets a new one at /clear).
+pub fn parent_now(mg: &ManagedSessions, lb: &SessionParent) -> SessionParent {
+    SessionParent {
+        session_id: mg
+            .find(&lb.session_id)
+            .map_or_else(|| lb.session_id.clone(), |p| p.session_id.clone()),
+        cwd: lb.cwd.clone(),
+    }
+}
+
 /// "Resume this conversation?", the title of the question in any of its forms.
 static RESUME_QUESTION: std::sync::LazyLock<regex::Regex> =
     std::sync::LazyLock::new(|| regex::Regex::new(r"Resume this conversation\?").expect("a pattern"));
@@ -444,7 +454,7 @@ impl Daemon {
             .collect()
     }
 
-    /// Removes attachment folders of sessions that are no longer running from Gasho.
+    /// Removes attachment folders of sessions that are no longer running from Gasho (Codex's sessions among them).
     pub fn prune_attachments(&self) {
         let Ok(entries) = std::fs::read_dir(&self.cfg.attachments_dir) else {
             return;
@@ -453,6 +463,7 @@ impl Daemon {
             .managed()
             .all()
             .flat_map(|m| std::iter::once(m.session_id.clone()).chain(m.previous_ids.iter().flatten().cloned()))
+            .chain(self.codex.sessions().into_iter().map(|s| s.session_id))
             .collect();
         for e in entries.flatten() {
             let name = e.file_name().to_string_lossy().into_owned();
@@ -633,7 +644,7 @@ impl Daemon {
             return if chrome {
                 error(CODEX_NO_CHROME)
             } else {
-                self.launch_codex(cwd, name, effort).await
+                self.launch_codex(cwd, name, effort, launched_by).await
             };
         }
         if !self.state.lock().unwrap().can_launch {
@@ -703,19 +714,22 @@ impl Daemon {
         }
     }
 
-    /// The session `id` names (one Gasho started, also by an id it had before /clear, or another this daemon tracks),
-    /// as a parent remembers it: its id and folder now. None when it is not known: its folder cannot be told then.
+    /// The session `id` names (one Gasho started, also by an id it had before /clear, a thread of Codex's, or another
+    /// this daemon tracks), as a parent remembers it: its id and folder now. None when it is not known: its folder
+    /// cannot be told then.
     pub fn parent_at(&self, id: &str) -> Option<SessionParent> {
         let found = self.managed().find(id).map(|m| (m.session_id.clone(), m.cwd.clone()));
-        let (session_id, cwd) = match found {
-            Some(f) => f,
-            None => match self.tracked_info(id) {
-                Some(info) if !info.cwd.is_empty() => (id.to_string(), info.cwd),
-                _ => {
-                    log!("a session was launched from {id}, which gasho-daemon does not know; it has no parent");
-                    return None;
-                }
-            },
+        let found = found.or_else(|| {
+            let cwd = self
+                .tracked_info(id)
+                .map(|info| info.cwd)
+                .filter(|cwd| !cwd.is_empty())
+                .or_else(|| self.codex.cwd_of(id))?;
+            Some((id.to_string(), cwd))
+        });
+        let Some((session_id, cwd)) = found else {
+            log!("a session was launched from {id}, which gasho-daemon does not know; it has no parent");
+            return None;
         };
         Some(SessionParent { session_id, cwd })
     }
@@ -1109,8 +1123,22 @@ impl Daemon {
         switches: Switches,
         files: Vec<InputFile>,
     ) -> CommandResult {
+        self.input_from(request_id, session_id, text, switches, files, InputFrom::Screen)
+            .await
+    }
+
+    /// `input`, saying where the input came from: a command for Codex's shell is taken from Gasho's screen alone.
+    pub async fn input_from(
+        self: &Arc<Self>,
+        request_id: &str,
+        session_id: &str,
+        text: &str,
+        switches: Switches,
+        files: Vec<InputFile>,
+        from: InputFrom,
+    ) -> CommandResult {
         if self.codex.has(session_id) {
-            return self.input_to_codex(session_id, text, &switches, files.len()).await;
+            return self.input_to_codex(session_id, text, &switches, &files, from).await;
         }
         // By the session's id from here on: `session_id` can be one the session had before /clear, and /clear can give
         // it a new id while the files are written.
@@ -1241,7 +1269,7 @@ impl Daemon {
     }
 
     /// Saves files sent with an input into the session's attachment folder; returns their paths.
-    fn save_attachments(&self, session_id: &str, files: &[InputFile]) -> Result<Vec<PathBuf>, String> {
+    pub(crate) fn save_attachments(&self, session_id: &str, files: &[InputFile]) -> Result<Vec<PathBuf>, String> {
         use std::io::Write;
         use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
         let dir = self.attachments_of(session_id);
@@ -2195,7 +2223,9 @@ impl Daemon {
     pub async fn remove(self: &Arc<Self>, session_id: &str) -> CommandResult {
         if self.codex.has(session_id) {
             log!("removing Codex's session {session_id}; its conversation stays with Codex");
-            return self.codex.remove(session_id).await;
+            let r = self.codex.remove(session_id).await;
+            let _ = std::fs::remove_dir_all(self.attachments_of(session_id));
+            return r;
         }
         if !self.managed().has(session_id) {
             return error("このセッションは削除できません。削除できるのは、Gasho が起動したセッションだけです。");
@@ -2537,12 +2567,7 @@ impl Daemon {
                 let pending = mg.pending_inputs(&i.session_id);
                 i.pending_inputs = (pending > 0).then_some(Int(pending as i64));
                 i.previous_session_ids = m.previous_ids.clone();
-                i.launched_by = m.launched_by.as_ref().map(|lb| SessionParent {
-                    session_id: mg
-                        .find(&lb.session_id)
-                        .map_or_else(|| lb.session_id.clone(), |p| p.session_id.clone()),
-                    cwd: lb.cwd.clone(),
-                });
+                i.launched_by = m.launched_by.as_ref().map(|lb| parent_now(&mg, lb));
                 if let Some(h) = &m.hibernated {
                     self.hibernated_info(&i.session_id.clone(), h, &mut i);
                 }
@@ -2765,12 +2790,13 @@ impl Daemon {
                 answer(self.fork(&id, s("name").as_deref(), chrome.then_some(true)).await)
             }
             "session.input" => answer(
-                self.input(
+                self.input_from(
                     &request_id,
                     &s("sessionId").unwrap_or_default(),
                     &s("text").unwrap_or_default(),
                     Switches::default(),
                     Vec::new(),
+                    InputFrom::Control,
                 )
                 .await,
             ),
@@ -2885,6 +2911,19 @@ impl Daemon {
         v
     }
 
+    /// The sessions of Codex as the Gasho server is told them: a parent by the id it has now (parent_now).
+    pub fn codex_view(&self) -> Vec<SessionInfo> {
+        let sessions = self.codex.sessions();
+        let mg = self.managed();
+        sessions
+            .into_iter()
+            .map(|mut i| {
+                i.launched_by = i.launched_by.map(|lb| parent_now(&mg, &lb));
+                i
+            })
+            .collect()
+    }
+
     /// The sessions Gasho started, under the names `claude agents` (and so ListAgents) shows.
     pub fn control_sessions(&self) -> Vec<Value> {
         // Read first: the state is never locked while the sessions are.
@@ -2923,10 +2962,7 @@ impl Daemon {
                     o.insert("cwdMissing".into(), json!(true));
                 }
                 if let Some(lb) = &m.launched_by {
-                    let now = mg
-                        .find(&lb.session_id)
-                        .map_or_else(|| lb.session_id.clone(), |p| p.session_id.clone());
-                    o.insert("launchedBy".into(), json!(now));
+                    o.insert("launchedBy".into(), json!(parent_now(&mg, lb).session_id));
                 }
                 Value::Object(o)
             })
@@ -2952,10 +2988,21 @@ impl Daemon {
                 if !Path::new(&s.cwd).exists() {
                     o.insert("cwdMissing".into(), json!(true));
                 }
+                if let Some(lb) = &s.launched_by {
+                    o.insert("launchedBy".into(), json!(parent_now(&mg, lb).session_id));
+                }
                 Value::Object(o)
             }))
             .collect()
     }
+}
+
+/// Where an input came from: Gasho's screen (through the Gasho server), or the control socket (`gasho-daemon session
+/// send`, `session launch --prompt`), which a model working in a session can reach too.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InputFrom {
+    Screen,
+    Control,
 }
 
 /// What an input asks to switch first (session.input's `model`, `effort` and `ultracode`).

@@ -54,7 +54,7 @@ use conversation::{Reading, claude_state, registry_state};
 /// The version of this gasho-daemon, which the Gasho server is told: 1.y.z (the TypeScript one is 0.y.z; this one does
 /// what 4rtofl/Gasho 91a86d8's does). It is also the version of the release (scripts/pack.ts reads it here, and the
 /// release writes it here): an update checks that the installed gasho-daemon says the version it asked for.
-pub const DAEMON_VERSION: &str = "1.12.0";
+pub const DAEMON_VERSION: &str = "1.17.0";
 
 const GITHUB_CACHE: Duration = Duration::from_secs(5 * 60);
 const REPOS_CACHE: Duration = Duration::from_secs(60);
@@ -99,6 +99,14 @@ const CLAUDE_OPERATIONS: [AgentOperation; 8] = [
     AgentOperation::Background,
     AgentOperation::Skills,
     AgentOperation::Shell,
+];
+/// What a session of Codex can do from Gasho: files sent with an input, "/" offers its skills (and compacting it), "!"
+/// runs a command, and it can be forked.
+const CODEX_OPERATIONS: [AgentOperation; 4] = [
+    AgentOperation::Files,
+    AgentOperation::Skills,
+    AgentOperation::Shell,
+    AgentOperation::Fork,
 ];
 
 /// The answer to what this version cannot do yet.
@@ -292,7 +300,13 @@ impl Daemon {
         // The plugins reach the daemon (its sessions and folders) once it is made.
         let me = Arc::new(std::sync::OnceLock::new());
         let (plugins, hook_relay) = plugin_parts(&cfg, &hub, &me);
-        let codex = codex::codex_parts(&cfg, &hub, launched.terminals.clone(), &me);
+        let codex = codex::codex_parts(
+            &cfg,
+            &hub,
+            launched.terminals.clone(),
+            launched.plugin_dir.as_deref(),
+            &me,
+        );
         let shells = crate::shells::Shells::new(
             cfg.state_dir.join("shells"),
             crate::managed::own_clean_env(),
@@ -378,7 +392,6 @@ impl Daemon {
             s.models = models;
         }
         d.load_managed().await;
-        d.prune_attachments();
         // The first clean-up follows the first refresh that succeeds.
         every(&d, crate::claude_tmp::CLAUDE_TMP_SWEEP, |d| async move {
             if d.launched.sessions_read.load(Ordering::SeqCst) {
@@ -398,6 +411,8 @@ impl Daemon {
             tokio::join!(d.refresh_claude(), d.refresh_codex());
         });
         d.start_codex().await;
+        // After the sessions of Codex kept are loaded: their attachments stay.
+        d.prune_attachments();
 
         hub_client::connect(connector, url, hello, events_tx, follow);
         every(&d, MEMORY_REFRESH, |d| async move { d.emit_memory().await });
@@ -1015,7 +1030,7 @@ impl Daemon {
         }
         let mut sessions = self.launched_view(tracked);
         self.with_permission_requests(&mut sessions);
-        sessions.extend(self.codex.sessions());
+        sessions.extend(self.codex_view());
         let mut s = self.state.lock().unwrap();
         sessions.sort_by_key(|i| std::cmp::Reverse(i.last_activity_at.map_or(0, |a| a.0)));
         let Ok(json) = serde_json::to_string(&sessions) else {
@@ -1172,7 +1187,7 @@ impl Daemon {
             }),
             codex: s.codex.as_ref().map(|c| AgentInfo {
                 can_launch: Some(true),
-                operations: Some(Vec::new()),
+                operations: Some(CODEX_OPERATIONS.to_vec()),
                 ..c.clone()
             }),
         };
