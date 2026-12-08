@@ -801,6 +801,79 @@ fn after_a_restart_no_sessions_are_sent_before_the_first_refresh_has_ended_also_
 }
 
 #[test]
+fn a_session_claude_agents_leaves_out_is_kept_with_its_permission_requests_while_its_claude_code_runs_it_for_three_refreshes_and_ten_seconds()
+ {
+    use tokio::sync::oneshot::error::TryRecvError;
+    rt().block_on(async {
+        let f = fixture();
+        let (d, _) = f.daemon(Arc::new(FakeStart::new(&f)));
+        // No clean-up of its own after the first refresh: this test runs one.
+        d.l().sessions_read.store(true, Ordering::SeqCst);
+        let (runs, runs_c) = child(false);
+        let (ends, ends_c) = child(false);
+        let [kept, ended, reused] = [1, 2, 3].map(tmp_id);
+        f.registry(runs, json!({ "sessionId": kept }));
+        f.registry(ends, json!({ "sessionId": ended }));
+        // This test's process stands for a PID that another Claude Code has taken since: its file names another session.
+        f.registry(own_pid(), json!({ "sessionId": tmp_id(4) }));
+        let row = |pid: i64, id: &str| json!({ "pid": pid, "sessionId": id, "cwd": folder_of(&f), "status": "idle" });
+        let listed = json!([row(runs, &kept), row(ends, &ended), row(own_pid(), &reused)]);
+        f.write_agents(listed.clone());
+        d.refresh_wait().await;
+        let ask = |id: &str| {
+            let hook = json!({
+                "hook_event_name": "PermissionRequest",
+                "session_id": id,
+                "tool_name": "Bash",
+                "tool_input": { "command": "ls" },
+            });
+            d.hold_hook(&hook).unwrap().reply
+        };
+        let (mut asked, mut asked_ended) = (ask(&kept), ask(&ended));
+        let tracked = || d.state.lock().unwrap().tracked.keys().cloned().collect::<Vec<_>>();
+        let [tmp, tmp_reused] = [&kept, &reused].map(|id| old_tmp_folder(&f, id));
+        let back_date = || {
+            d.state.lock().unwrap().unlisted.get_mut(&kept).unwrap().1 -= Duration::from_secs(11);
+        };
+
+        kill_child(&ends_c);
+        until("the child to end", || !is_alive(ends)).await;
+        f.write_agents(json!([]));
+        d.refresh_wait().await;
+        assert_eq!(tracked(), [kept.as_str()]);
+        assert_eq!(asked.try_recv(), Err(TryRecvError::Empty));
+        assert_eq!(asked_ended.try_recv(), Ok(None));
+        d.sweep_claude_tmp().await;
+        assert!(tmp.exists());
+        assert!(!tmp_reused.exists());
+
+        // Output in another form fails, and changes nothing.
+        f.write_agents(json!({ "agents": [] }));
+        d.refresh_wait().await;
+        assert_eq!(tracked(), [kept.as_str()]);
+
+        // Left out three times in a row, it stays until ten seconds have passed since the first.
+        f.write_agents(json!([]));
+        d.refresh_wait().await;
+        d.refresh_wait().await;
+        assert_eq!(tracked(), [kept.as_str()]);
+        // Listed again, it starts over: ten seconds on, the second time it is left out is not yet the third.
+        f.write_agents(listed);
+        d.refresh_wait().await;
+        f.write_agents(json!([]));
+        d.refresh_wait().await;
+        back_date();
+        d.refresh_wait().await;
+        assert_eq!(tracked(), [kept.as_str()]);
+        assert_eq!(asked.try_recv(), Err(TryRecvError::Empty));
+        d.refresh_wait().await;
+        assert!(tracked().is_empty());
+        assert_eq!(asked.try_recv(), Ok(None));
+        kill_child(&runs_c);
+    });
+}
+
+#[test]
 fn a_claude_code_that_gasho_is_starting_or_removing_is_neither_sent_nor_ended_as_one_opened_outside_gasho() {
     rt().block_on(async {
         let f = fixture();
@@ -885,7 +958,11 @@ fn after_clear_a_session_started_from_gasho_goes_on_under_its_new_id_with_its_wa
         assert_eq!(s["name"], "-wip");
         assert_eq!(s["previousSessionIds"], json!([OLD]));
         let saved: Value = serde_json::from_str(&std::fs::read_to_string(f.dir.join("managed.json")).unwrap()).unwrap();
-        assert_eq!(saved, json!([{ "sessionId": NEW, "pid": claude, "cwd": folder_of(&f), "name": "-wip", "launchedAt": launched_at, "previousIds": [OLD], "terminal": "t-old" }]));
+        assert!(saved[0]["inputs"][0]["savedAt"].is_i64());
+        assert_eq!(
+            saved,
+            json!([{ "sessionId": NEW, "pid": claude, "cwd": folder_of(&f), "name": "-wip", "launchedAt": launched_at, "previousIds": [OLD], "inputs": [{ "text": "次の指示", "savedAt": saved[0]["inputs"][0]["savedAt"] }], "terminal": "t-old" }])
+        );
         // gasho-daemon session send|remove <the id from before> finds it.
         let listed = d.control_sessions();
         assert_eq!(listed[0]["sessionId"], NEW);
