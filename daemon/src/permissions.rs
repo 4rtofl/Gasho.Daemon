@@ -11,7 +11,8 @@ use std::path::Path;
 use std::sync::LazyLock;
 
 use gasho_protocol::{
-    AskedOption, AskedQuestion, Int, PermissionDecision, PermissionRequestInfo, PlanMode, QuestionAnswer, SessionStatus,
+    AskedOption, AskedQuestion, Int, PermissionDecision, PermissionRequestInfo, PlanMode, QuestionAnswer,
+    QuestionUnanswerable, SessionStatus,
 };
 use indexmap::IndexMap;
 use regex::Regex;
@@ -49,6 +50,20 @@ struct Held {
     /// A question comes twice where the person's own hooks reach Gasho as well as the one its sessions bring: one
     /// card, and its answer goes to both.
     replies: Vec<HookReply>,
+    /// Its hooks ended before an answer (Claude Code's timeout): Claude Code asks the question in its own dialog in the
+    /// terminal now. Kept for Gasho to answer it there (see expired_question).
+    expired: bool,
+    /// An answer from Gasho cannot reach the dialog (no question on the screen, or no terminal of Gasho's).
+    terminal_only: bool,
+}
+
+/// A request whose hook connection closed before an answer (see `dropped`).
+pub struct Dropped {
+    pub session_id: String,
+    pub tool_name: String,
+    pub summary: String,
+    /// A question kept as expired; else the request is gone.
+    pub expired: bool,
 }
 
 /// What an answer from Gasho may carry besides the decision (see `answer`).
@@ -223,6 +238,7 @@ pub fn open_question_request(q: &Question) -> Option<PermissionRequestInfo> {
         plan: None,
         questions: Some(questions),
         answer_as_message: Some(true),
+        unanswerable: None,
     })
 }
 
@@ -495,6 +511,7 @@ pub fn open_permission_request(c: &OpenCall) -> PermissionRequestInfo {
         plan: None,
         questions: None,
         answer_as_message: None,
+        unanswerable: None,
     }
 }
 
@@ -592,6 +609,7 @@ impl PermissionRequests {
             questions,
             plan: plan.map(|p| clip(p, MAX_PLAN)),
             answer_as_message: None,
+            unanswerable: None,
         };
         self.held.insert(
             id.clone(),
@@ -604,6 +622,8 @@ impl PermissionRequests {
                 suggestions,
                 saw_waiting: false,
                 replies: vec![reply],
+                expired: false,
+                terminal_only: false,
             },
         );
         (Some(id), true)
@@ -615,9 +635,53 @@ impl PermissionRequests {
             .held
             .values()
             .filter(|h| h.session_id == session_id)
-            .map(|h| h.info.clone())
+            .map(|h| {
+                let mut info = h.info.clone();
+                if h.expired {
+                    if h.terminal_only {
+                        info.unanswerable = Some(QuestionUnanswerable::Expired);
+                    } else {
+                        info.answer_as_message = Some(true);
+                    }
+                }
+                info
+            })
             .collect();
         (!list.is_empty()).then_some(list)
+    }
+
+    /// Whether the request `id` of the session is a question whose hook expired, and Gasho can no longer answer it.
+    pub fn terminal_only(&self, session_id: &str, id: &str) -> bool {
+        self.held
+            .get(id)
+            .is_some_and(|h| h.session_id == session_id && h.expired && h.terminal_only)
+    }
+
+    /// A question of the session whose hook expired (see Held::expired): its tool input, which the answers are read
+    /// against. None for any other request.
+    pub fn expired_question(&self, session_id: &str, id: &str) -> Option<Map<String, Value>> {
+        self.held
+            .get(id)
+            .filter(|h| h.session_id == session_id && h.expired)
+            .map(|h| h.input.clone())
+    }
+
+    /// An expired question that Gasho cannot answer: Claude Code's dialog is not where Gasho can reach it. Returns
+    /// whether that changed.
+    pub fn mark_terminal_only(&mut self, id: &str) -> bool {
+        match self.held.get_mut(id) {
+            Some(h) if h.expired && !h.terminal_only => {
+                h.terminal_only = true;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Lets go of a request answered here by other means (an expired question answered on its dialog). Returns whether
+    /// the requests changed.
+    pub fn forget(&mut self, id: &str) -> bool {
+        self.settle(id, None)
     }
 
     /// Answers a request from Gasho. `answers`: a question's, which "allow" needs; `mode`: the permission mode a plan
@@ -631,7 +695,7 @@ impl PermissionRequests {
         decision: PermissionDecision,
         details: AnswerDetails,
     ) -> Result<(), String> {
-        let Some(h) = self.held.get(id).filter(|h| h.session_id == session_id) else {
+        let Some(h) = self.held.get(id).filter(|h| h.session_id == session_id && !h.expired) else {
             return Err("この確認には、すでに答えられています。".into());
         };
         if decision == PermissionDecision::Always && h.suggestions.is_empty() {
@@ -733,10 +797,33 @@ impl PermissionRequests {
         changed
     }
 
-    /// The hook's connection closed before an answer: Claude Code gave up on it (timeout, or the session ended).
-    /// Returns whether the requests changed.
-    pub fn dropped(&mut self, id: &str) -> bool {
-        self.held.shift_remove(id).is_some()
+    /// A hook's connection closed before an answer: Claude Code gave up on it (its timeout, or the session ended). While
+    /// another hook of the same request still waits (see Held::replies), nothing changes. A question is kept, as expired:
+    /// Claude Code goes on asking it in its own dialog, where Gasho can still answer it (see expired_question), until a
+    /// hook or the session's status says it was answered or the session ended. Any other request is let go of. Returns
+    /// what became of it; None when nothing changed.
+    pub fn dropped(&mut self, id: &str) -> Option<Dropped> {
+        let h = self.held.get_mut(id)?;
+        if h.expired {
+            return None;
+        }
+        h.replies.retain(|r| !r.is_closed());
+        if !h.replies.is_empty() {
+            return None;
+        }
+        let expired = h.tool_name == "AskUserQuestion" && h.info.questions.is_some();
+        let out = Dropped {
+            session_id: h.session_id.clone(),
+            tool_name: h.tool_name.clone(),
+            summary: h.info.summary.clone().unwrap_or_default(),
+            expired,
+        };
+        if expired {
+            h.expired = true;
+        } else {
+            self.held.shift_remove(id);
+        }
+        Some(out)
     }
 
     fn settle(&mut self, id: &str, body: Option<Value>) -> bool {

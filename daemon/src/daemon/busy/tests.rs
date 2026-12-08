@@ -18,6 +18,7 @@ use super::super::Daemon;
 use crate::config::DaemonConfig;
 use crate::dialogs::permission_dialog_text;
 use crate::dialogs::tests::{FIRST, SECOND, dialog};
+use crate::hooks::Hold;
 use crate::launch::{InputOutcome, Launched, Switches};
 use crate::managed::{ManagedSession, QueuedInput, read_saved};
 use crate::screen::{Screen, read_screen};
@@ -1427,6 +1428,8 @@ struct Asking {
     keys: Vec<String>,
     submitted: Vec<String>,
     no_question_on_screen: bool,
+    /// Claude Code 2.1.339's dialog, without "Chat about this".
+    v339: bool,
 }
 
 impl Fake for Asking {
@@ -1458,6 +1461,37 @@ impl Fake for Asking {
             "❯ 版の番号を決めて".into(),
             "● どちらの版にしますか？".into(),
         ];
+        if self.question && self.v339 {
+            // As Claude Code 2.1.339 draws it: no "Chat about this" (4rtofl/Gasho.Daemon#148).
+            lines.extend([
+                rule(),
+                "  Ask · 版の番号".into(),
+                format!("  {QUESTION}"),
+                "  ❯ 1. PR #9 を 0.11.0 で出す (Recommended)".into(),
+                "    2. PR #8 を先に待つ".into(),
+                "    3. Type something else".into(),
+                "  Enter to select · Esc to cancel".into(),
+                rule(),
+            ]);
+            return lines.join("\n");
+        }
+        if self.question && self.no_question_on_screen {
+            // A permission dialog.
+            lines.extend([
+                rule(),
+                " Bash command".into(),
+                String::new(),
+                "   npm test".into(),
+                String::new(),
+                " Do you want to proceed?".into(),
+                " ❯ 1. Yes".into(),
+                "   2. No, and tell Claude what to do differently".into(),
+                String::new(),
+                " Esc to cancel · Tab to amend".into(),
+                String::new(),
+            ]);
+            return lines.join("\n");
+        }
         if self.question {
             lines.extend([
                 rule(),
@@ -1469,11 +1503,7 @@ impl Fake for Asking {
                 "  2. PR #8 を先に待つ".into(),
                 "  3. Type something.".into(),
                 rule(),
-                if self.no_question_on_screen {
-                    "  4. No, and tell Claude what to do differently".into()
-                } else {
-                    "  4. Chat about this".into()
-                },
+                "  4. Chat about this".into(),
                 String::new(),
                 "Enter to select · ↑/↓ to navigate · Esc to cancel".into(),
                 String::new(),
@@ -1503,6 +1533,7 @@ fn asking(f: &Fixture) -> (Arc<Daemon>, Arc<Term<Asking>>) {
         keys: Vec::new(),
         submitted: Vec::new(),
         no_question_on_screen: false,
+        v339: false,
     })));
     let d = f.daemon(c.clone(), "waiting");
     d.busy.asked.lock().unwrap().entry(SID.into()).or_default().question = Some(Question {
@@ -1620,11 +1651,102 @@ fn declining_only_closes_the_dialog_a_wrong_answer_another_question_or_a_screen_
         );
         assert!(c.0.lock().unwrap().keys.is_empty());
         c.0.lock().unwrap().no_question_on_screen = false;
+        // 2.1.339 draws the question without "Chat about this".
+        c.0.lock().unwrap().v339 = true;
         let r = answer(&d, "question:toolu_1", PermissionDecision::Deny, None, None).await;
         assert!(r.ok);
         assert_eq!(r.queued, None);
         assert_eq!(c.0.lock().unwrap().keys, ["Esc"]);
         assert_eq!(d.managed().pending(SID), 0);
+    });
+}
+
+/// Claude Code ended the question's hook at its timeout and asks the question in its own dialog in the terminal; the
+/// transcript does not have it yet (2.1.339). Gasho still answers it there: Esc closes the dialog, and the answers go
+/// as the next message (4rtofl/Gasho.Daemon#148).
+#[test]
+fn a_question_whose_hook_expired_is_answered_on_its_dialog_in_the_terminal() {
+    rt().block_on(async {
+        let f = Fixture::new();
+        let err = |r: gasho_protocol::CommandResult| r.error.unwrap_or_default();
+        let (d, c) = asking(&f);
+        d.busy.asked.lock().unwrap().get_mut(SID).unwrap().question = None;
+        c.0.lock().unwrap().v339 = true;
+        let payload = hook(
+            "PermissionRequest",
+            json!({ "tool_name": "AskUserQuestion", "tool_input": question_input() }),
+        );
+        let Hold { reply, dropped } = d.hold_hook(&payload).unwrap();
+        let id = requests(&d).unwrap().remove(0).id;
+        drop(reply);
+        (dropped.unwrap())();
+        let r = requests(&d).unwrap().remove(0);
+        assert_eq!(r.id, id);
+        assert_eq!(r.answer_as_message, Some(true));
+        assert_eq!(r.questions.as_ref().map(Vec::len), Some(1));
+
+        // Its dialog is not on the screen: it is the terminal's only from then on.
+        c.0.lock().unwrap().no_question_on_screen = true;
+        c.0.lock().unwrap().v339 = false;
+        let r = answer(&d, &id, PermissionDecision::Allow, picked(&[1]), None).await;
+        assert!(err(r).contains("端末で答えてください"));
+        assert!(c.0.lock().unwrap().keys.is_empty());
+        let r = requests(&d).unwrap().remove(0);
+        assert_eq!(r.answer_as_message, None);
+        assert_eq!(r.unanswerable, Some(gasho_protocol::QuestionUnanswerable::Expired));
+        assert!(
+            err(answer(&d, &id, PermissionDecision::Deny, None, None).await)
+                .contains("Gasho から答えられなくなりました")
+        );
+
+        // Again, with the dialog on the screen.
+        d.busy.permissions.lock().unwrap().settle_session(SID);
+        c.0.lock().unwrap().no_question_on_screen = false;
+        c.0.lock().unwrap().v339 = true;
+        let Hold { reply, dropped } = d.hold_hook(&payload).unwrap();
+        let id = requests(&d).unwrap().remove(0).id;
+        drop(reply);
+        (dropped.unwrap())();
+        let r = answer(&d, &id, PermissionDecision::Allow, picked(&[1]), None).await;
+        assert!(r.ok);
+        assert_eq!(r.queued, Some(true));
+        assert_eq!(c.0.lock().unwrap().keys, ["Esc"]);
+        assert_eq!(d.managed().pending(SID), 1);
+        assert!(d.busy.permissions.lock().unwrap().of(SID).is_none());
+    });
+}
+
+/// Claude's question on the screen that no hook brought (gasho-daemon was away when it was asked) and the transcript
+/// does not have yet: shown as one to answer in the terminal, and an answer to it from Gasho is refused.
+#[test]
+fn a_question_on_the_screen_that_no_hook_brought_is_shown_as_undelivered() {
+    rt().block_on(async {
+        let f = Fixture::new();
+        let (d, c) = asking(&f);
+        let err = |r: gasho_protocol::CommandResult| r.error.unwrap_or_default();
+        d.busy.asked.lock().unwrap().get_mut(SID).unwrap().question = None;
+        assert_eq!(requests(&d), None);
+        let screen = c.0.lock().unwrap().ansi();
+        d.note_dialog(SID, None, crate::screen::question_dialog(&screen));
+        let r = requests(&d).unwrap().remove(0);
+        assert_eq!(r.unanswerable, Some(gasho_protocol::QuestionUnanswerable::Undelivered));
+        assert_eq!(r.summary.as_deref(), Some(QUESTION));
+        assert_eq!(r.answer_as_message, None);
+        assert!(
+            err(answer(&d, &r.id, PermissionDecision::Allow, picked(&[1]), None).await)
+                .contains("Gasho から答えられなくなりました")
+        );
+        assert!(c.0.lock().unwrap().keys.is_empty());
+        // The session stops waiting: it was answered in the terminal.
+        d.state.lock().unwrap().tracked.get_mut(SID).unwrap().status = SessionStatus::Busy;
+        assert_eq!(requests(&d), None);
+        // The terminal's name goes with the session, for `gasho-daemon attach`.
+        assert_eq!(info(&d).terminal, None);
+        let sent = d.launched_view(vec![info(&d)]);
+        assert_eq!(
+            sent[0].terminal.as_deref(),
+            Some(d.managed().get(SID).unwrap().terminal.as_str())
+        );
     });
 }
 
@@ -1792,7 +1914,7 @@ fn the_open_call_is_shown_while_the_session_waits_on_a_permission_prompt_only_fo
         assert_eq!(r.tool_name, "Bash");
         assert_eq!(r.always, None);
         // Once the screen has been read, the call its dialog is about.
-        d.note_dialog(SID, permission_dialog_text(&dialog(0, SECOND)));
+        d.note_dialog(SID, permission_dialog_text(&dialog(0, SECOND)), None);
         assert_eq!(requests(&d).unwrap()[0].id, "dialog:toolu_4");
         d.state.lock().unwrap().tracked.get_mut(SID).unwrap().waiting_for = Some("input needed".into());
         assert_eq!(requests(&d), None);
@@ -1870,7 +1992,7 @@ fn nothing_is_pressed_while_the_dialog_is_about_another_call_than_the_cards() {
         let (d, c) = dialog_setup(&f, 2);
         // The card shows the second call (the screen was read while its dialog was open); the terminal asks about the
         // first.
-        d.note_dialog(SID, permission_dialog_text(&dialog(0, SECOND)));
+        d.note_dialog(SID, permission_dialog_text(&dialog(0, SECOND)), None);
         for decision in [PermissionDecision::Allow, PermissionDecision::Deny] {
             let r = answer(&d, "dialog:toolu_4", decision, None, None).await;
             assert!(r.error.unwrap().contains("確かめられない"));
@@ -1878,7 +2000,7 @@ fn nothing_is_pressed_while_the_dialog_is_about_another_call_than_the_cards() {
         assert!(c.0.lock().unwrap().keys.is_empty());
         // While the cursor moves, the first is answered in the terminal and the second's dialog opens: Enter is not
         // pressed.
-        d.note_dialog(SID, None);
+        d.note_dialog(SID, None, None);
         c.0.lock().unwrap().after_key = Some(SECOND);
         let r = answer(&d, "dialog:toolu_3", PermissionDecision::Allow, None, None).await;
         assert!(r.error.unwrap().contains("確かめられない"));
@@ -1916,9 +2038,10 @@ fn a_permission_request_held_through_the_hook_is_answered_with_claude_codes_deci
         ));
         assert_eq!(hold.reply.await.unwrap(), None);
         // Claude Code gave up on it (the connection closed): it is dropped.
-        let hold = d.hold_hook(&payload).unwrap();
+        let Hold { reply, dropped } = d.hold_hook(&payload).unwrap();
         assert!(d.busy.permissions.lock().unwrap().of(SID).is_some());
-        (hold.dropped.unwrap())();
+        drop(reply);
+        (dropped.unwrap())();
         assert!(d.busy.permissions.lock().unwrap().of(SID).is_none());
         // The session's state: a request seen waiting and then not is let go of.
         let hold = d.hold_hook(&payload).unwrap();

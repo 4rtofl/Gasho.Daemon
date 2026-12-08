@@ -6,7 +6,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use gasho_protocol::{
-    CommandResult, PermissionDecision, PermissionRequestInfo, PlanMode, QuestionAnswer, SessionInfo, SessionStatus,
+    CommandResult, PermissionDecision, PermissionRequestInfo, PlanMode, QuestionAnswer, QuestionUnanswerable,
+    SessionInfo, SessionStatus,
 };
 use tokio::time::Instant;
 
@@ -21,17 +22,16 @@ use crate::permissions::{
     AnswerDetails, OPEN_DIALOG, OPEN_QUESTION, answers_message, dialog_call, open_permission_request,
     open_question_request, question_answers, shown_call,
 };
-use crate::screen::at_bottom;
+use crate::screen::{bottom_lines, question_dialog, squeeze};
+use crate::util::clip;
 
 const GONE: &str = "この確認には、すでに答えられています。";
 const QUESTION_GONE: &str = "この質問には、すでに答えられています。";
-
-/// Claude Code's question dialog: its last choice ("Chat about this").
-fn question_dialog_re() -> &'static regex::Regex {
-    static RE: std::sync::LazyLock<regex::Regex> =
-        std::sync::LazyLock::new(|| regex::Regex::new("Chat about this").expect("a valid pattern"));
-    &RE
-}
+/// Why an answer to a question that Claude Code asks in the terminal only is refused (as gasho-hub refuses it).
+pub(crate) const TERMINAL_ONLY: &str = "この質問は Gasho から答えられなくなりました。端末で答えてください。";
+/// How the id of a question shown from the screen only starts (see undelivered_question).
+const UNDELIVERED: &str = "undelivered:";
+const NO_DIALOG: &str = "端末に質問の画面が見当たらないため、答えられませんでした。端末か公式アプリで答えてください。";
 
 impl Daemon {
     /// The requests each session waits on, as they are sent: those held through the hook, else (for a session started
@@ -41,8 +41,45 @@ impl Daemon {
             let held = self.busy.permissions.lock().unwrap().of(&i.session_id);
             i.permission_requests = held
                 .or_else(|| self.open_question(i))
+                .or_else(|| self.undelivered_question(i))
                 .or_else(|| self.open_permission(i));
         }
+    }
+
+    /// Claude's question in Claude Code's dialog on the screen of a session started from Gasho, while it waits, that
+    /// gasho-daemon knows nothing more of: no hook brought it (gasho-daemon was away or restarted while it was asked)
+    /// and the transcript does not have it yet. Shown for the person to answer it in the terminal.
+    fn undelivered_question(&self, info: &SessionInfo) -> Option<Vec<PermissionRequestInfo>> {
+        if info.status != SessionStatus::Waiting {
+            return None;
+        }
+        {
+            let mg = self.managed();
+            let m = mg.get(&info.session_id)?;
+            if m.hibernated.is_some() {
+                return None;
+            }
+        }
+        let (question, at) = self
+            .busy
+            .asked
+            .lock()
+            .unwrap()
+            .get(&info.session_id)?
+            .question_shown
+            .clone()?;
+        Some(vec![PermissionRequestInfo {
+            id: format!("{UNDELIVERED}{}", info.session_id),
+            tool_name: "AskUserQuestion".into(),
+            input: String::new(),
+            summary: question,
+            at: gasho_protocol::Int(at),
+            always: None,
+            plan: None,
+            questions: None,
+            answer_as_message: None,
+            unanswerable: Some(QuestionUnanswerable::Undelivered),
+        }])
     }
 
     /// Claude's question that gasho-daemon holds no hook for (see PermissionRequestInfo::answer_as_message): shown from
@@ -103,6 +140,38 @@ impl Daemon {
         if permission_id.starts_with(OPEN_QUESTION) {
             return self
                 .answer_question(request_id, session_id, permission_id, decision, answers.as_deref())
+                .await;
+        }
+        if permission_id.starts_with(UNDELIVERED)
+            || self
+                .busy
+                .permissions
+                .lock()
+                .unwrap()
+                .terminal_only(session_id, permission_id)
+        {
+            log!(
+                "{}: refused an answer to Claude's question from Gasho: it is asked in the terminal only",
+                self.session_label(session_id)
+            );
+            return failed(TERMINAL_ONLY);
+        }
+        let expired = self
+            .busy
+            .permissions
+            .lock()
+            .unwrap()
+            .expired_question(session_id, permission_id);
+        if let Some(input) = expired {
+            return self
+                .answer_expired(
+                    request_id,
+                    session_id,
+                    permission_id,
+                    decision,
+                    answers.as_deref(),
+                    &input,
+                )
                 .await;
         }
         if permission_id.starts_with(OPEN_DIALOG) {
@@ -166,32 +235,96 @@ impl Daemon {
                 .answer_asleep(session_id, &name, &q.tool_use_id, request_id, message)
                 .await;
         }
-        if self.current_status(pid).await != Some(SessionStatus::Waiting) {
-            return failed(QUESTION_GONE);
-        }
-        let t = &self.l().terminals;
-        let screen = t.screen(&terminal).await.map(|s| s.plain).unwrap_or_default();
-        if !at_bottom(&screen, question_dialog_re(), 12) {
-            return failed(
-                "端末に質問の画面が見当たらないため、答えられませんでした。端末か公式アプリで答えてください。",
-            );
-        }
-        if t.keys(&terminal, &["Esc"]).await.is_err() {
-            return failed("端末を操作できなかったため、答えられませんでした。端末か公式アプリで答えてください。");
+        if let Err(e) = self.close_question(&terminal, pid, &name).await {
+            return failed(e);
         }
         self.settle_after_answer(session_id, request_id, message.clone()).await;
-        log!(
-            "{name}: closed Claude's question{}",
-            if message.is_some() {
-                "; the answers go as the next message"
-            } else {
-                ""
-            }
-        );
+        answered_log(&name, message.is_some());
         CommandResult {
             queued: message.map(|_| true),
             ..result(true)
         }
+    }
+
+    /// Answers a question whose hook expired (Claude Code's timeout): Claude Code asks it in its own dialog in the
+    /// terminal now, which is closed and answered as for a question shown from the transcript (see answer_question).
+    /// Where its dialog cannot be reached from Gasho, the question is the terminal's only from then on.
+    async fn answer_expired(
+        self: &Arc<Self>,
+        request_id: &str,
+        session_id: &str,
+        permission_id: &str,
+        decision: PermissionDecision,
+        answers: Option<&[QuestionAnswer]>,
+        input: &serde_json::Map<String, serde_json::Value>,
+    ) -> CommandResult {
+        let mut message = None;
+        if decision != PermissionDecision::Deny {
+            match question_answers(input, answers) {
+                Ok(a) => message = Some(answers_message(&a, false)),
+                Err(e) => return failed(&e),
+            }
+        }
+        let s = self
+            .managed()
+            .get(session_id)
+            .filter(|m| m.hibernated.is_none())
+            .map(|m| (m.terminal.clone(), m.pid.0, m.name.clone()));
+        let Some((terminal, pid, name)) = s else {
+            self.terminal_only(session_id, permission_id, "the session has no terminal of Gasho's");
+            return failed(TERMINAL_ONLY);
+        };
+        match self.close_question(&terminal, pid, &name).await {
+            Ok(()) => {}
+            Err(QUESTION_GONE) => return failed(QUESTION_GONE),
+            Err(_) => {
+                self.terminal_only(session_id, permission_id, "its dialog could not be closed");
+                return failed(TERMINAL_ONLY);
+            }
+        }
+        self.busy.permissions.lock().unwrap().forget(permission_id);
+        self.settle_after_answer(session_id, request_id, message.clone()).await;
+        answered_log(&name, message.is_some());
+        CommandResult {
+            queued: message.map(|_| true),
+            ..result(true)
+        }
+    }
+
+    /// An expired question that Gasho cannot answer: shown as the terminal's only.
+    fn terminal_only(&self, session_id: &str, permission_id: &str, why: &str) {
+        let changed = self.busy.permissions.lock().unwrap().mark_terminal_only(permission_id);
+        if changed {
+            log!(
+                "{}: Claude's question can no longer be answered from Gasho ({why}); it is answered in the terminal",
+                self.session_label(session_id)
+            );
+            self.emit_sessions();
+        }
+    }
+
+    /// Closes Claude's question in Claude Code's dialog with Esc, as in the terminal: only while the session waits and
+    /// its screen shows the question (see question_dialog). Err is why not, as Gasho shows it; logged.
+    async fn close_question(&self, terminal: &str, pid: i64, name: &str) -> Result<(), &'static str> {
+        if self.current_status(pid).await != Some(SessionStatus::Waiting) {
+            log!("{name}: did not answer Claude's question from Gasho: the session no longer waits for it");
+            return Err(QUESTION_GONE);
+        }
+        let t = &self.l().terminals;
+        let screen = t.screen(terminal).await.map(|s| s.plain).unwrap_or_default();
+        if question_dialog(&screen).is_none() {
+            log!(
+                "{name}: did not answer Claude's question from Gasho: its dialog is not at the bottom of the screen \
+                 ({})",
+                clip(&squeeze(&bottom_lines(&screen, 3).join(" ")), 200)
+            );
+            return Err(NO_DIALOG);
+        }
+        if let Err(e) = t.keys(terminal, &["Esc"]).await {
+            log!("{name}: did not answer Claude's question from Gasho: Esc could not be pressed {e}");
+            return Err("端末を操作できなかったため、答えられませんでした。端末か公式アプリで答えてください。");
+        }
+        Ok(())
     }
 
     /// Answers the question a session was hibernated with. Its Claude Code has ended, and `claude --resume` does not
@@ -370,4 +503,15 @@ impl Daemon {
         self.schedule_refresh(Duration::from_millis(500));
         self.emit_sessions();
     }
+}
+
+fn answered_log(name: &str, with_message: bool) {
+    log!(
+        "{name}: closed Claude's question{}",
+        if with_message {
+            "; the answers go as the next message"
+        } else {
+            ""
+        }
+    );
 }

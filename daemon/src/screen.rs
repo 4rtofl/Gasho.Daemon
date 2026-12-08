@@ -152,6 +152,47 @@ pub fn at_bottom(screen: &str, re: &Regex, n: usize) -> bool {
     re.is_match(&squeeze(&bottom_lines(screen, n).join(" ")))
 }
 
+/// Claude's question (AskUserQuestion) in Claude Code's own dialog at the bottom of the screen, found by its key help
+/// ("Enter to select · … · Esc to cancel") under a question's heading ("☐ 版の番号" in 2.1.325, "Ask · 好きな色" in
+/// 2.1.339), or by its last choice "Chat about this" (2.1.325). `question`: the first line of its question, as far as
+/// the screen shows it.
+#[derive(Debug, PartialEq)]
+pub struct QuestionDialog {
+    pub question: Option<String>,
+}
+
+/// How far up from the bottom of the screen a question's dialog is looked for: a question with its options and their
+/// descriptions.
+const QUESTION_LINES: usize = 30;
+
+pub fn question_dialog(screen: &str) -> Option<QuestionDialog> {
+    let lines = bottom_lines(screen, QUESTION_LINES);
+    let chat = at_bottom(screen, regex!(r"Chat about this"), 12);
+    let keys = at_bottom(screen, regex!(r"Enter to select\b.*\bEsc to cancel"), 3);
+    let heading = lines
+        .iter()
+        .rposition(|l| regex!(r"^\s*(?:[☐☒✔]\s|Ask · )").is_match(l));
+    if !(chat || (keys && heading.is_some())) {
+        return None;
+    }
+    // 2.1.325 draws the question after a bar ("│ どちらの版にしますか？"); 2.1.339 on the line under the heading.
+    let barred = lines
+        .iter()
+        .rev()
+        .find_map(|l| regex!(r"^\s*│\s+(\S.*)$").captures(l).map(|c| c[1].to_string()));
+    let under = heading.and_then(|at| {
+        lines[at + 1..]
+            .iter()
+            .map(|l| l.trim())
+            .find(|l| !l.is_empty())
+            .filter(|l| !regex!(r"^(?:❯\s*)?\d+\.\s").is_match(l))
+            .map(str::to_string)
+    });
+    Some(QuestionDialog {
+        question: barred.or(under),
+    })
+}
+
 /// Claude Code's question before a switch that makes it read the whole conversation again ("… Switching to Haiku 5.5
 /// means the full history gets re-read. ❯ 1. Yes, switch to Haiku 5.5 / 2. No, go back"). None unless its two choices
 /// are at the bottom of the screen. `about_cache` is false for other questions with the same choices, such as a

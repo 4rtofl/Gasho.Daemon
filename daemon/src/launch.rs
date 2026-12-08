@@ -2640,7 +2640,11 @@ impl Daemon {
                 unanswered.insert(terminal);
                 continue;
             };
-            self.note_dialog(&id, crate::dialogs::permission_dialog_text(&screen));
+            self.note_dialog(
+                &id,
+                crate::dialogs::permission_dialog_text(&screen),
+                crate::screen::question_dialog(&screen),
+            );
             let state = status_line(&screen);
             self.screen_shows(&id, state, prompt_rule_ultracode(&screen), banner_model(&screen))
                 .await;
@@ -2723,6 +2727,8 @@ impl Daemon {
                 // A session started from Gasho keeps the name it was given (also its Remote Control name).
                 i.name = Some(m.name.clone());
                 i.managed = Some(true);
+                // For `gasho-daemon attach`: a hibernated session has no terminal until it is back.
+                i.terminal = m.hibernated.is_none().then(|| m.terminal.clone());
                 let pending = mg.pending_inputs(&i.session_id);
                 i.pending_inputs = (pending > 0).then_some(Int(pending as i64));
                 i.previous_session_ids = m.previous_ids.clone();

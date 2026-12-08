@@ -289,6 +289,7 @@ pub(crate) fn new_session(row: &AgentRow) -> SessionInfo {
         status: SessionStatus::Unknown,
         title: None,
         token_hours: None,
+        terminal: None,
         tokens: None,
         ultracode: None,
         waiting_for: None,
