@@ -214,6 +214,11 @@ impl Fake {
         self.broadcast(json!({ "method": method, "params": p }));
     }
 
+    /// A notification about the account, which names no thread.
+    pub fn notify_account(&self, method: &str, params: Value) {
+        self.broadcast(json!({ "method": method, "params": params }));
+    }
+
     pub fn ask(&self, id: Value, method: &str, params: Value) {
         let mut p = json!({ "threadId": THREAD });
         p.as_object_mut().unwrap().extend(params.as_object().unwrap().clone());
