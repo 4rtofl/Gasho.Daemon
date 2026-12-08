@@ -252,13 +252,25 @@ async fn a_session_of_codex_is_started_listed_read_typed_into_and_removed_as_fro
     )
     .await;
     assert_eq!(r["error"], "Codex のセッションは、Gasho からはフォークできません。");
-    // Nor through the control socket; and Codex's sessions are no sessions to hibernate, bring back or open again
-    // (#5): they are not among those Gasho keeps in managed.json.
+    // Nor through the control socket. Codex's sessions hibernate and come back as threads of the app-server
+    // (codex_sessions.rs), not as those Gasho keeps in managed.json.
     assert_eq!(
         d.fork(THREAD, None, None).await.error.as_deref(),
         Some("Codex のセッションは、Gasho からはフォークできません。")
     );
-    assert!(!d.wake_asked(THREAD).ok);
+    let r = ask(
+        &d,
+        &mut sent,
+        &mut seen,
+        HubToDaemon::SessionWake {
+            request_id: "wake".into(),
+            session_id: THREAD.into(),
+        },
+    )
+    .await;
+    assert_eq!(r, json!({ "ok": true, "sessionId": THREAD }));
+    // It is not hibernated: nothing to load again.
+    assert!(f.server.called("thread/resume").is_empty());
     assert!(!d.managed().has(THREAD));
     assert!(d.hibernated_ids().is_empty());
     let r = ask(
@@ -410,4 +422,25 @@ async fn files_sent_to_a_session_of_codex_are_kept_mentioned_and_its_images_show
     assert!(f.tmp.path().join("attachments").join(THREAD).is_dir());
     assert!(d.remove(THREAD).await.ok);
     assert!(!f.tmp.path().join("attachments").join(THREAD).exists());
+}
+
+#[test]
+fn an_image_codex_can_see_is_told_by_its_bytes() {
+    let dir = tempfile::tempdir().unwrap();
+    let cases: [(&str, &[u8], bool); 8] = [
+        ("a.png", b"\x89PNG\r\n\x1a\n\0\0\0\r", true),
+        ("a.jpg", b"\xff\xd8\xff\xe0\0\x10JFIF", true),
+        ("a.gif", b"GIF87a\x01\0\x01\0", true),
+        ("b.gif", b"GIF89a\x01\0\x01\0", true),
+        ("a.webp", b"RIFF\x24\0\0\0WEBPVP8 ", true),
+        ("a.wav", b"RIFF\x24\0\0\0WAVEfmt ", false),
+        ("fake.gif", b"GIF90a", false),
+        ("empty.png", b"", false),
+    ];
+    for (name, bytes, viewable) in cases {
+        let path = dir.path().join(name);
+        std::fs::write(&path, bytes).unwrap();
+        assert_eq!(super::viewable_image(&path), viewable, "{name}");
+    }
+    assert!(!super::viewable_image(&dir.path().join("missing.png")));
 }
