@@ -372,6 +372,8 @@ async fn after_gasho_daemon_restarts_a_session_goes_on_with_session_resume_and_i
     let info = again.sessions().into_iter().find(|i| i.session_id == id).unwrap();
     assert_eq!(info.hibernation, Some(SessionInfoHibernation::Hibernated));
     assert_eq!(info.name.as_deref(), Some("続き"));
+    // Its thinking level is the one Gasho chose, before agy is started again.
+    assert_eq!(info.effort, Some(EffortLevel::Low));
     assert_eq!(again.page(&id, None, 10).1, 0);
     assert_eq!(again.page(&id, None, 10).2, 2);
     let started = s.agy.world.lock().unwrap().started;
@@ -520,12 +522,16 @@ async fn past_conversations_are_listed_by_agy_and_one_is_opened_again_with_what_
     assert_eq!(past[0].agent, Some(gasho_protocol::AgentKind::Antigravity));
     assert!(past.iter().all(|p| p.session_id != open));
 
+    s.appended.lock().unwrap().clear();
     let id = s.sessions.reopen("11111111-1111-4111-8111-111111111111").await.unwrap();
     assert_eq!(s.agy.received("session/load").len(), 1);
     assert_eq!(
         s.texts(&id),
         [(User, "前の質問".into()), (Assistant, "前の答え".into())]
     );
+    // What agy gives back goes to the browsers once each, as it comes.
+    let appended: Vec<_> = s.appended.lock().unwrap().iter().map(|e| e.role).collect();
+    assert_eq!(appended, [User, Assistant]);
     assert_eq!(s.info(&id).name.as_deref(), Some("前の会話"));
     assert!(s.sessions.reopen("33333333-3333-4333-8333-333333333333").await.is_err());
 }

@@ -212,6 +212,8 @@ impl Session {
         s.info.name = s.saved.name.clone();
         s.info.title = s.saved.title.clone().or_else(|| s.saved.name.clone());
         s.info.launched_by = s.saved.launched_by.clone();
+        // Until agy says its configOptions (when the session starts again), the level Gasho chose stands for it.
+        s.info.effort = s.saved.level.as_deref().and_then(|l| l.parse::<EffortLevel>().ok());
         s.tools = s.saved.entries.iter().flat_map(tool_ids).collect();
         s
     }
@@ -810,13 +812,12 @@ impl AgySessions {
                 return Err(NO_SESSION.into());
             };
             let appended: Vec<TranscriptEntry> = s.flush().into_iter().collect();
-            let replayed = s.replay.take() == Some(true);
+            s.replay = None;
             if let Ok(o) = &opened {
                 s.apply_config(o.get("configOptions").unwrap_or(&Value::Null));
                 s.hibernated = false;
                 s.resume_error = None;
             }
-            let appended = if replayed { s.saved.entries.clone() } else { appended };
             (appended, s.saved.level.clone())
         };
         if let Err(e) = opened {

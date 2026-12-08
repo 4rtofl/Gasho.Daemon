@@ -252,13 +252,21 @@ pub async fn detect_antigravity(bin: &str, before: Option<&AgentInfo>, check_log
         }
     };
     let known = before.filter(|b| !check_login && b.status == AgentStatus::Available && b.version == version);
-    let status = match known {
-        Some(b) => b.status,
-        None => match agent_command(bin, &["models"]).await {
-            Ok(_) => AgentStatus::Available,
-            Err(e) if e.code == Some(1) => AgentStatus::LoginRequired,
-            Err(_) => AgentStatus::Unknown,
-        },
+    let (status, version) = match known {
+        Some(b) => (b.status, version),
+        None => {
+            let status = match agent_command(bin, &["models"]).await {
+                Ok(_) => AgentStatus::Available,
+                Err(e) if e.code == Some(1) => AgentStatus::LoginRequired,
+                Err(_) => AgentStatus::Unknown,
+            };
+            // agy may update itself while it runs agy models: its version is read again (--version asks no server).
+            let again = agent_command(bin, &["--version"])
+                .await
+                .ok()
+                .and_then(|out| crate::antigravity::agy_version_of(&out));
+            (status, again.or(version))
+        }
     };
     Some(AgentInfo {
         status,

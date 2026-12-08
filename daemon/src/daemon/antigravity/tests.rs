@@ -400,12 +400,16 @@ async fn agy_is_found_by_its_version_and_its_login_by_the_exit_code_of_agy_model
     let bin = tmp.path().join("agy");
     let logged_in = tmp.path().join("logged-in");
     let models = tmp.path().join("models-runs");
+    let version = tmp.path().join("version");
+    std::fs::write(&version, "1.5.25\n").unwrap();
+    // agy updates itself while it runs agy models.
     std::fs::write(
         &bin,
         format!(
-            "#!/bin/sh\ncase \"$1\" in\n--version) echo 1.5.25;;\nmodels) echo run >> '{}'; [ -e '{}' ] || {{ echo 'Error: Please sign in to view available models.' >&2; exit 1; }}; printf 'gemini-4-hydrogen\\tGemini 4 Hydrogen\\n';;\n*) exit 2;;\nesac\n",
+            "#!/bin/sh\ncase \"$1\" in\n--version) cat '{v}';;\nmodels) echo 1.5.26 > '{v}'; echo run >> '{}'; [ -e '{}' ] || {{ echo 'Error: Please sign in to view available models.' >&2; exit 1; }}; printf 'gemini-4-hydrogen\\tGemini 4 Hydrogen\\n';;\n*) exit 2;;\nesac\n",
             models.display(),
-            logged_in.display()
+            logged_in.display(),
+            v = version.display()
         ),
     )
     .unwrap();
@@ -416,7 +420,7 @@ async fn agy_is_found_by_its_version_and_its_login_by_the_exit_code_of_agy_model
     let found = crate::machine::detect_antigravity(&bin, None, false).await.unwrap();
     assert_eq!(
         (found.status, found.version.as_deref()),
-        (AgentStatus::LoginRequired, Some("1.5.25"))
+        (AgentStatus::LoginRequired, Some("1.5.26"))
     );
     std::fs::write(&logged_in, "").unwrap();
     let found = crate::machine::detect_antigravity(&bin, Some(&found), false)
