@@ -41,13 +41,12 @@ impl AgentRow {
     }
 }
 
-/// The rows of `claude agents --json` (none when it prints no array).
+/// The rows of `claude agents --json`. Output in another form fails as unreadable output does: taken as no rows, it
+/// would end every session (4rtofl/Gasho.Epic#34).
 pub fn agents_of(stdout: &str) -> Result<Vec<AgentRow>, String> {
     let data: Value = serde_json::from_str(stdout).map_err(|e| format!("claude agents --json: {e}"))?;
-    Ok(data
-        .as_array()
-        .map(|rows| rows.iter().map(AgentRow::of).collect())
-        .unwrap_or_default())
+    let rows = data.as_array().ok_or("claude agents --json printed no array")?;
+    Ok(rows.iter().map(AgentRow::of).collect())
 }
 
 pub async fn list_agents(claude_bin: &str) -> Result<Vec<AgentRow>, String> {
@@ -162,7 +161,7 @@ mod tests {
         assert_eq!(rows[0].cwd.as_deref(), Some("/w"));
         assert_eq!(rows[1].pid, Some(Int(-3)));
         assert_eq!(rows[2], AgentRow::default());
-        assert!(agents_of("{}").unwrap().is_empty());
+        assert!(agents_of(r#"{"agents":[]}"#).is_err());
         assert!(agents_of("").is_err());
     }
 

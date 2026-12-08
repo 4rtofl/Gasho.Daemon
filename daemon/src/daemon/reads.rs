@@ -51,7 +51,7 @@ impl Daemon {
                 session_id,
                 path,
             } => spawn(self, move |d| async move {
-                let r = match d.folder_of(&session_id) {
+                let r = match d.folder_of(&session_id).await {
                     Some(root) => list_dir(&root, &path).await.map_err(|e| e.error),
                     None => Err(NO_SESSION.into()),
                 };
@@ -72,7 +72,7 @@ impl Daemon {
                 session_id,
                 path,
             } => spawn(self, move |d| async move {
-                let r = match d.folder_of(&session_id) {
+                let r = match d.folder_of(&session_id).await {
                     Some(root) => read_file_at(&root, &path).await.map_err(|e| e.error),
                     None => Err(NO_SESSION.into()),
                 };
@@ -156,7 +156,7 @@ impl Daemon {
                 create,
             } => spawn(self, move |d| async move {
                 let create = create == Some(true);
-                let result = match d.folder_of(&session_id) {
+                let result = match d.folder_of(&session_id).await {
                     None => failed(NO_SESSION),
                     Some(root) => match write_file_at(&root, &path, &content, base_hash.as_deref(), create).await {
                         Ok(written) => {
@@ -181,15 +181,12 @@ impl Daemon {
     }
 
     /// The folder of a session this daemon knows, of either agent.
-    fn folder_of(&self, session_id: &str) -> Option<PathBuf> {
-        let tracked = self
-            .state
-            .lock()
-            .unwrap()
-            .tracked
-            .get(session_id)
-            .map(|i| PathBuf::from(&i.cwd));
-        tracked.or_else(|| self.codex.cwd_of(session_id).map(PathBuf::from))
+    async fn folder_of(&self, session_id: &str) -> Option<PathBuf> {
+        // Codex's sessions are known before the Gasho server is connected to.
+        if let Some(cwd) = self.codex.cwd_of(session_id) {
+            return Some(PathBuf::from(cwd));
+        }
+        self.tracked_session(session_id).await.map(|i| PathBuf::from(i.cwd))
     }
 
     async fn github_of(&self, cwd: &Path) -> Option<GitHubRepo> {
@@ -223,7 +220,7 @@ impl Daemon {
     /// The folder of a session's repository: its own folder, or `repo` inside it. Only sessions this daemon tracks,
     /// and only a repository it found inside the folder, never a path the browser made up.
     async fn repo_dir(&self, session_id: &str, repo: Option<&str>) -> Result<PathBuf, String> {
-        let Some(cwd) = self.folder_of(session_id) else {
+        let Some(cwd) = self.folder_of(session_id).await else {
             return Err(NO_SESSION.into());
         };
         let Some(repo) = repo else { return Ok(cwd) };
@@ -271,16 +268,10 @@ impl Daemon {
     /// The skills and commands a session's Claude Code takes after "/".
     async fn skills(&self, session_id: &str) -> CommandResult {
         // Codex's sessions have none (answered in codex.rs).
-        let Some((cwd, worktree)) = self
-            .state
-            .lock()
-            .unwrap()
-            .tracked
-            .get(session_id)
-            .map(|i| (PathBuf::from(&i.cwd), i.worktree.clone()))
-        else {
+        let Some(info) = self.tracked_session(session_id).await else {
             return failed(NO_SESSION);
         };
+        let (cwd, worktree) = (PathBuf::from(info.cwd), info.worktree);
         let skills = list_skills(&SkillPlaces {
             claude_dir: self.cfg.claude_dir.clone(),
             claude_json: home_dir().join(".claude.json"),
