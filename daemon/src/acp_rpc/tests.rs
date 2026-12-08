@@ -356,11 +356,10 @@ fn on_message(conn: &Arc<Conn>, m: Value) {
                 }
                 w.closed.remove(&session);
                 let c = w.conversations.get_mut(&session).unwrap();
-                if method == "session/load" {
-                    // The model and its level go back to the defaults.
-                    c.model = "gemini-4-neon".into();
-                    c.level = "high".into();
-                }
+                // The model and its level go back to the defaults, after session/resume as after session/load (as
+                // agy 1.5.25 did).
+                c.model = "gemini-4-neon".into();
+                c.level = "high".into();
                 c.said.clone()
             };
             if method == "session/load" {

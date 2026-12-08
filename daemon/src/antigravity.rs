@@ -133,7 +133,7 @@ struct Saved {
     last_activity_at: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     launched_by: Option<SessionParent>,
-    /// The thinking level Gasho chose, set again after agy forgets it (session/load).
+    /// The thinking level Gasho chose, set again after agy forgets it (session/resume and session/load).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     level: Option<String>,
     #[serde(default)]
@@ -826,7 +826,8 @@ impl AgySessions {
         if !appended.is_empty() {
             (self.o.append)(id.into(), appended);
         }
-        // agy forgets the thinking level when it loads a conversation: the one Gasho chose is set again.
+        // agy goes back to its default model and thinking level after session/resume as after session/load: the level
+        // Gasho chose is set again (also when the session comes back from hibernating, or after a restart).
         if let Some(level) = level
             && let Err(e) = self.set_level(id, serial, &level).await
         {

@@ -376,8 +376,7 @@ async fn after_gasho_daemon_restarts_a_session_goes_on_with_session_resume_and_i
     assert_eq!(again.page(&id, None, 10).2, 2);
     let started = s.agy.world.lock().unwrap().started;
 
-    // The real agy forgets the level when a conversation is loaded; it is set again either way.
-    s.agy.world.lock().unwrap().conversations.get_mut(&id).unwrap().level = "high".into();
+    // agy goes back to its default level ("high") on session/resume; the one Gasho chose is set again.
     let r = again.input(&id, said("続けて"), None).await;
     assert!(r.ok && r.queued == Some(true));
     until(|| again.sessions()[0].status == SessionStatus::Idle && again.sessions()[0].hibernation.is_none()).await;
@@ -390,10 +389,10 @@ async fn after_gasho_daemon_restarts_a_session_goes_on_with_session_resume_and_i
 }
 
 #[tokio::test]
-async fn an_idle_session_hibernates_its_agy_ends_and_an_input_brings_it_back() {
+async fn an_idle_session_hibernates_its_agy_ends_and_an_input_brings_it_back_at_its_thinking_level() {
     let s = Setup::new();
-    let id = s.launch().await;
-    // Nothing said yet: nothing to end.
+    let id = s.sessions.launch(&s.cwd, None, Some("medium"), None).await.unwrap();
+    // Something said, so that it goes on with session/resume.
     s.sessions.input(&id, said("最初"), None).await;
     s.idle(&id).await;
     s.sessions.hibernate_idle(0).await;
@@ -403,6 +402,9 @@ async fn an_idle_session_hibernates_its_agy_ends_and_an_input_brings_it_back() {
     until(|| s.texts(&id).len() == 4).await;
     assert_eq!(s.agy.received("session/resume").len(), 1);
     assert!(s.info(&id).hibernation.is_none());
+    // agy went back to "high" on session/resume: "medium" is set again.
+    assert_eq!(s.agy.conversation(&id).unwrap().level, "medium");
+    assert_eq!(s.info(&id).effort, Some(EffortLevel::Medium));
 }
 
 #[tokio::test]
