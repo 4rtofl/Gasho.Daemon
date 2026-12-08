@@ -17,9 +17,9 @@ use crate::codex_sessions::{CodexInput, CodexOptions, CodexSessions, Folder, NOT
 use crate::config::DaemonConfig;
 use crate::history::{HISTORY_LIMIT, NO_RECORD, codex_conversation};
 use crate::hub_client::Hub;
-use crate::launch::{Switches, error, result};
+use crate::launch::{InputFrom, Switches, error, result};
 use crate::log;
-use crate::managed::{fork_name, own_clean_env, random_uuid, session_name};
+use crate::managed::{fork_name, own_clean_env, random_uuid, session_name, shell_input_problem};
 use crate::terminal::SessionTerminal;
 use crate::util::js_len;
 
@@ -175,14 +175,12 @@ impl Daemon {
                     error,
                 });
             }),
-            H::SessionSkills { request_id, session_id } if self.codex.has(&session_id) => reply(
-                self,
-                request_id,
-                CommandResult {
-                    skills: Some(Vec::new()),
-                    ..result(true)
-                },
-            ),
+            H::SessionSkills { request_id, session_id } if self.codex.has(&session_id) => {
+                spawn(self, move |d| async move {
+                    let r = d.codex.skills(&session_id).await;
+                    reply(&d, request_id, r);
+                })
+            }
             H::SessionInterrupt { request_id, session_id } if self.codex.has(&session_id) => {
                 spawn(self, move |d| async move {
                     let r = d.codex.interrupt(&session_id).await;
@@ -365,13 +363,17 @@ impl Daemon {
         }
     }
 
-    /// An input to a session of Codex, with its files. What only Claude Code can switch stays as it is.
+    /// An input to a session of Codex, with its files (a message, a command for the shell after "!", or "/compact").
+    /// What only Claude Code can switch stays as it is. A text that starts with "!" runs in the shell only when typed in
+    /// Gasho's screen: from the control socket it goes to the model as a message, as it did before Codex's sessions had
+    /// the shell, so that a model in Codex's sandbox cannot run commands outside it through `gasho-daemon session send`.
     pub(crate) async fn input_to_codex(
         &self,
         session_id: &str,
         text: &str,
         switches: &Switches,
         files: &[InputFile],
+        from: InputFrom,
     ) -> CommandResult {
         let body = crate::js::trim(text);
         if body.is_empty() && files.is_empty() {
@@ -379,6 +381,10 @@ impl Daemon {
         }
         if js_len(body) > MAX_INPUT {
             return error(format!("入力が長すぎます（{MAX_INPUT} 文字まで）。"));
+        }
+        let shell = from == InputFrom::Screen;
+        if let Some(refused) = shell.then(|| shell_input_problem(body, files.len())).flatten() {
+            return error(refused);
         }
         let unapplied: Vec<SwitchField> = [
             (switches.model.is_some(), SwitchField::Model),
@@ -390,6 +396,7 @@ impl Daemon {
         .collect();
         let mut input = CodexInput {
             text: body.to_string(),
+            shell,
             ..CodexInput::default()
         };
         if !files.is_empty() {

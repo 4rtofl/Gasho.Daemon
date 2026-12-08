@@ -24,6 +24,14 @@ fn said(text: &str) -> CodexInput {
     }
 }
 
+/// An input typed in Gasho's screen: a text that starts with "!" runs in the shell.
+fn typed(text: &str) -> CodexInput {
+    CodexInput {
+        shell: true,
+        ..said(text)
+    }
+}
+
 /// What the folder reads as; held while `hold` is set (see drop_while_reading_the_folder).
 #[derive(Default)]
 struct FolderRead {
@@ -418,6 +426,212 @@ async fn when_a_turn_ends_before_turn_start_is_answered_the_input_waiting_behind
     until("the second input", 5000, || t.server.called("turn/start").len() == 2).await;
     until("nothing waits", 5000, || t.info().pending_inputs.is_none()).await;
     until("idle", 5000, || t.info().status == SessionStatus::Idle).await;
+}
+
+#[tokio::test]
+async fn a_command_for_the_shell_and_compact_are_asked_of_codex_and_what_waits_behind_them_goes_once_their_turn_ends() {
+    let t = Setup::new();
+    t.launch().await;
+    let r = t.sessions.input(THREAD, typed("!ls -la")).await;
+    assert_eq!((r.ok, r.queued), (true, Some(false)));
+    assert_eq!(
+        t.server.called("thread/shellCommand"),
+        [json!({ "threadId": THREAD, "command": "ls -la" })]
+    );
+    // Its turn is told only by turn/started, which has not come yet: what is sent next waits for it.
+    assert_eq!(t.info().status, SessionStatus::Busy);
+    assert_eq!(t.sessions.input(THREAD, typed("/compact")).await.queued, Some(true));
+    assert_eq!(t.sessions.input(THREAD, typed("次")).await.queued, Some(true));
+
+    let turn = |id: &str| {
+        t.server.notify(
+            "thread/status/changed",
+            json!({ "status": { "type": "active", "activeFlags": [] } }),
+        );
+        t.server
+            .notify("turn/started", json!({ "turn": { "id": id, "status": "inProgress" } }));
+        t.server
+            .notify("turn/completed", json!({ "turn": { "id": id, "status": "completed" } }));
+        t.server
+            .notify("thread/status/changed", json!({ "status": { "type": "idle" } }));
+    };
+    turn("shell");
+    until("the compaction", 5000, || {
+        t.server.called("thread/compact/start").len() == 1
+    })
+    .await;
+    assert_eq!(
+        t.server.called("thread/compact/start")[0],
+        json!({ "threadId": THREAD })
+    );
+    assert!(t.server.called("turn/start").is_empty());
+    turn("compaction");
+    until("the message", 5000, || t.server.called("turn/start").len() == 1).await;
+    assert_eq!(text_of_input(&t.server.called("turn/start")[0]), "次");
+    assert_eq!(t.server.called("thread/shellCommand").len(), 1);
+}
+
+#[tokio::test]
+async fn when_the_turn_of_a_command_for_the_shell_ends_before_codex_answers_the_input_behind_it_is_sent() {
+    let t = Setup::new();
+    t.launch().await;
+    t.server.handle("thread/shellCommand", |_, f| {
+        f.notify(
+            "thread/status/changed",
+            json!({ "status": { "type": "active", "activeFlags": [] } }),
+        );
+        f.notify(
+            "turn/started",
+            json!({ "turn": { "id": "fast", "status": "inProgress" } }),
+        );
+        f.notify(
+            "turn/completed",
+            json!({ "turn": { "id": "fast", "status": "completed" } }),
+        );
+        f.notify("thread/status/changed", json!({ "status": { "type": "idle" } }));
+        Ok(json!({}))
+    });
+    let (a, b) = tokio::join!(
+        t.sessions.input(THREAD, typed("!pwd")),
+        t.sessions.input(THREAD, typed("次"))
+    );
+    assert!(a.ok && b.ok);
+    until("the message", 5000, || t.server.called("turn/start").len() == 1).await;
+    until("nothing waits", 5000, || t.info().pending_inputs.is_none()).await;
+}
+
+#[tokio::test]
+async fn a_command_for_the_shell_or_a_compaction_whose_answer_is_lost_with_the_connection_is_not_sent_again() {
+    for text in ["!git push", "/compact"] {
+        let t = Setup::new();
+        t.launch().await;
+        let method = if text == "/compact" {
+            "thread/compact/start"
+        } else {
+            "thread/shellCommand"
+        };
+        // Codex may have taken it: the connection ends before the answer.
+        t.server.handle(method, |_, f| {
+            f.drop_clients();
+            Ok(json!({}))
+        });
+        let r = t.sessions.input(THREAD, typed(text)).await;
+        assert!(!r.ok, "{text}");
+        assert!(r.error.unwrap().contains("実行されたかどうか分かりません"), "{text}");
+        assert_eq!(t.info().pending_inputs, None, "{text}");
+
+        // What waits behind it goes once connected again; it does not.
+        assert_eq!(t.sessions.input(THREAD, typed("次")).await.queued, Some(true));
+        until("the message", 8000, || t.server.called("turn/start").len() == 1).await;
+        assert_eq!(text_of_input(&t.server.called("turn/start")[0]), "次");
+        assert_eq!(t.server.called(method).len(), 1, "{text}");
+    }
+}
+
+#[tokio::test]
+async fn when_codex_takes_a_command_for_the_shell_or_a_compaction_but_starts_no_turn_the_thread_does_not_stay_busy() {
+    let t = Setup::new();
+    t.launch().await;
+    // Codex answers, then refuses it with an error, and the thread was in a system error already: no turn, and no
+    // change of status.
+    t.server.handle("thread/read", |_, _| {
+        Ok(json!({ "thread": { "id": THREAD, "status": { "type": "systemError" } } }))
+    });
+    assert!(t.sessions.input(THREAD, typed("/compact")).await.ok);
+    assert_eq!(t.info().status, SessionStatus::Busy);
+    assert_eq!(t.sessions.input(THREAD, typed("次")).await.queued, Some(true));
+    until("the status read again", 5000, || {
+        !t.server.called("thread/read").is_empty()
+    })
+    .await;
+    until("the message", 5000, || t.server.called("turn/start").len() == 1).await;
+    assert_eq!(text_of_input(&t.server.called("turn/start")[0]), "次");
+}
+
+#[tokio::test]
+async fn a_turn_that_starts_after_the_answer_is_not_mistaken_for_one_that_never_came() {
+    let t = Setup::new();
+    t.launch().await;
+    t.server.handle("thread/read", |_, _| {
+        Ok(json!({ "thread": { "id": THREAD, "status": { "type": "idle" } } }))
+    });
+    assert!(t.sessions.input(THREAD, typed("!sleep 60")).await.ok);
+    t.server.notify(
+        "thread/status/changed",
+        json!({ "status": { "type": "active", "activeFlags": [] } }),
+    );
+    t.server.notify(
+        "turn/started",
+        json!({ "turn": { "id": "shell", "status": "inProgress" } }),
+    );
+    assert_eq!(t.sessions.input(THREAD, typed("次")).await.queued, Some(true));
+    pause(800).await;
+    assert!(t.server.called("thread/read").is_empty());
+    assert!(t.server.called("turn/start").is_empty());
+    assert_eq!(t.info().status, SessionStatus::Busy);
+}
+
+#[tokio::test]
+async fn interrupting_a_session_busy_with_no_turn_reads_its_status_again() {
+    let t = Setup::new();
+    t.launch().await;
+    // Not read again on its own before the interruption: Codex says it is still at work.
+    t.server.handle("thread/read", |_, f| {
+        let status = if f.called("turn/interrupt").is_empty() && f.called("thread/read").len() <= 1 {
+            "active"
+        } else {
+            "idle"
+        };
+        Ok(json!({ "thread": { "id": THREAD, "status": { "type": status, "activeFlags": [] } } }))
+    });
+    assert!(t.sessions.input(THREAD, typed("!true")).await.ok);
+    assert_eq!(t.info().status, SessionStatus::Busy);
+    until("read once", 5000, || t.server.called("thread/read").len() == 1).await;
+    pause(50).await;
+    assert_eq!(t.info().status, SessionStatus::Busy);
+    let r = t.sessions.interrupt(THREAD).await;
+    assert_eq!(r.error.as_deref(), Some("作業中ではありません。"));
+    assert_eq!(t.server.called("thread/read").len(), 2);
+    assert_eq!(t.info().status, SessionStatus::Idle);
+}
+
+#[tokio::test]
+async fn a_message_naming_one_of_codexs_skills_after_a_slash_takes_the_skill_and_the_rest_go_as_typed() {
+    let t = Setup::new();
+    t.launch().await;
+    t.server.handle("skills/list", |p, _| {
+        assert_eq!(p["cwds"], json!(["/work"]));
+        Ok(json!({ "data": [{ "cwd": "/work", "errors": [], "skills": [
+            { "name": "review-agent", "description": "Review", "path": "/s/review/SKILL.md", "enabled": true, "scope": "system" },
+        ] }] }))
+    });
+    // Each turn ends before turn/start is answered, so that the next message goes.
+    t.server.handle("turn/start", |_, f| {
+        let id = format!("turn-{}", f.called("turn/start").len());
+        f.notify("turn/completed", json!({ "turn": { "id": id, "status": "completed" } }));
+        f.notify("thread/status/changed", json!({ "status": { "type": "idle" } }));
+        Ok(json!({ "turn": { "id": id, "status": "completed" } }))
+    });
+    t.sessions.input(THREAD, typed("/review-agent 直前の commit")).await;
+    assert_eq!(
+        t.server.called("turn/start")[0]["input"],
+        json!([
+            { "type": "text", "text": "/review-agent 直前の commit", "text_elements": [] },
+            { "type": "skill", "name": "review-agent", "path": "/s/review/SKILL.md" },
+        ])
+    );
+    for text in ["/plan 明日の作業", "review-agent を使って"] {
+        t.sessions.input(THREAD, typed(text)).await;
+    }
+    until("the messages", 5000, || t.server.called("turn/start").len() == 3).await;
+    let sent = t.server.called("turn/start");
+    assert_eq!(
+        sent[1]["input"],
+        json!([{ "type": "text", "text": "/plan 明日の作業", "text_elements": [] }])
+    );
+    assert_eq!(sent[2]["input"].as_array().unwrap().len(), 1);
+    // Asked only for a message that names something after "/".
+    assert_eq!(t.server.called("skills/list").len(), 2);
 }
 
 #[tokio::test]
@@ -1424,6 +1638,34 @@ async fn an_input_codex_took_before_gasho_daemon_stopped_is_not_sent_again_one_i
     assert_eq!(text_of_input(&t.server.called("turn/start")[0]), "まだ");
     pause(100).await;
     assert_eq!(t.server.called("turn/start").len(), 1);
+}
+
+#[tokio::test]
+async fn a_command_for_the_shell_that_may_have_run_before_gasho_daemon_stopped_is_not_sent_again() {
+    let t = Setup::new();
+    let at = 1_796_000_000_000_i64;
+    // Saved with the mark of Gasho's screen; a "!" from the control socket is saved without it, and goes as a message.
+    std::fs::write(
+        &t.file,
+        json!([{ "threadId": THREAD, "cwd": "/work", "launchedAt": 1,
+                 "inputs": [{ "text": "!git push", "typingAt": at, "shell": true },
+                            { "text": "!echo 発言として", "shell": false }] }])
+        .to_string(),
+    )
+    .unwrap();
+    let again = t.make();
+    again.load().await;
+    until("the message sent", 5000, || t.server.called("turn/start").len() == 1).await;
+    assert_eq!(text_of_input(&t.server.called("turn/start")[0]), "!echo 発言として");
+    assert!(t.server.called("thread/shellCommand").is_empty());
+    until("the failure", 5000, || !t.named("StopFailure").is_empty()).await;
+    assert!(
+        t.named("StopFailure")[0]
+            .summary
+            .as_deref()
+            .unwrap()
+            .contains("実行されたかどうか分かりません")
+    );
 }
 
 #[tokio::test]

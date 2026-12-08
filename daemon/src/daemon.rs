@@ -100,7 +100,15 @@ const CLAUDE_OPERATIONS: [AgentOperation; 8] = [
     AgentOperation::Skills,
     AgentOperation::Shell,
 ];
-const CODEX_OPERATIONS: [AgentOperation; 3] = [AgentOperation::Files, AgentOperation::Fork, AgentOperation::Background];
+/// What a session of Codex can do from Gasho: files sent with an input, "/" offers its skills (and compacting it), "!"
+/// runs a command, it can be forked, and the work it runs in the background is shown.
+const CODEX_OPERATIONS: [AgentOperation; 5] = [
+    AgentOperation::Files,
+    AgentOperation::Skills,
+    AgentOperation::Shell,
+    AgentOperation::Fork,
+    AgentOperation::Background,
+];
 
 /// The answer to what this version cannot do yet.
 pub const NOT_YET: &str = "Rust 版の gasho-daemon では、まだできません。";

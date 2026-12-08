@@ -308,6 +308,98 @@ fn a_web_search_shows_once_it_is_done_and_looking_at_an_image_is_a_read() {
 }
 
 #[test]
+fn a_command_run_with_an_exclamation_mark_is_recorded_once_ended_as_claude_codes_shell_mode_records_one() {
+    // As Codex 0.162.0 gave it: wrapped in its shell, with the command as typed as its one action.
+    let shell = |extra: Value| {
+        let mut c = command(json!({
+            "source": "userShell",
+            "command": "/bin/zsh -lc \"echo \\\"it's\\\" | tr a-z A-Z\"",
+            "commandActions": [{ "type": "unknown", "command": "echo \"it's\" | tr a-z A-Z" }],
+            "aggregatedOutput": "IT'S\n",
+        }));
+        for (k, v) in extra.as_object().unwrap() {
+            c[k] = v.clone();
+        }
+        c
+    };
+    let text = |e: &TranscriptEntry| as_json(e)["blocks"][0]["text"].clone();
+    let e = entries_of_item(&shell(json!({})), false);
+    assert_eq!(uuids(&e), ["exec-1:use", "exec-1:result"]);
+    assert!(e.iter().all(|e| e.role == TranscriptEntryRole::User));
+    assert_eq!(text(&e[0]), "<bash-input>echo \"it's\" | tr a-z A-Z</bash-input>");
+    assert_eq!(
+        text(&e[1]),
+        "<bash-stdout>IT'S\n</bash-stdout><bash-stderr></bash-stderr>"
+    );
+    assert_eq!(e[1].ts.as_deref(), Some("1970-01-01T00:00:02.000Z"));
+
+    let failed = entries_of_item(&shell(json!({ "status": "failed", "exitCode": 3 })), false);
+    assert_eq!(
+        text(&failed[1]),
+        "<bash-stdout></bash-stdout><bash-stderr>IT'S\n</bash-stderr>"
+    );
+    assert!(entries_of_item(&shell(json!({})), true).is_empty());
+    assert!(entries_of_item(&shell(json!({ "status": "inProgress" })), false).is_empty());
+    // Without one action, the command is shown as Codex ran it.
+    let wrapped = entries_of_item(&shell(json!({ "commandActions": [] })), false);
+    assert_eq!(
+        text(&wrapped[0]),
+        "<bash-input>/bin/zsh -lc \"echo \\\"it's\\\" | tr a-z A-Z\"</bash-input>"
+    );
+}
+
+#[test]
+fn a_compaction_is_its_mark_once_it_has_ended() {
+    let item = json!({ "type": "contextCompaction", "id": "c1", "startedAtMs": 3_000 });
+    assert!(entries_of_item(&item, true).is_empty());
+    assert_eq!(
+        entries_of_item(&item, false).iter().map(as_json).collect::<Vec<_>>(),
+        vec![json!({
+            "uuid": "c1", "ts": "1970-01-01T00:00:03.000Z", "role": "system", "compaction": "mark",
+            "blocks": [{ "type": "text", "text": "Conversation compacted" }],
+        })]
+    );
+}
+
+#[test]
+fn slash_offers_compacting_then_the_skills_that_are_on_and_a_message_naming_one_takes_its_file() {
+    let listed = json!({ "data": [{ "cwd": "/work", "errors": [], "skills": [
+        { "name": "review-agent", "description": "Review code.\nRead-only.", "path": "/s/review/SKILL.md", "enabled": true, "scope": "system" },
+        { "name": "browser:control", "description": "long", "shortDescription": "legacy", "interface": { "shortDescription": "Browser" }, "path": "/s/browser/SKILL.md", "enabled": true, "scope": "user" },
+        { "name": "imagegen", "description": "Images", "shortDescription": "", "path": "/s/imagegen/SKILL.md", "enabled": true, "scope": "system" },
+        { "name": "off", "description": "Off", "path": "/s/off/SKILL.md", "enabled": false, "scope": "user" },
+        { "name": "compact", "description": "A skill of the same name", "path": "/s/compact/SKILL.md", "enabled": true, "scope": "repo" },
+    ] }] });
+    let offered: Vec<(String, Option<String>)> = skills_of(&listed)
+        .into_iter()
+        .map(|s| (s.name, s.description))
+        .collect();
+    let some = |s: &str| Some(s.to_string());
+    assert_eq!(
+        offered,
+        [
+            (
+                "compact".into(),
+                some("これまでの会話を要約して、コンテキストを空けます")
+            ),
+            ("browser:control".into(), some("Browser")),
+            ("imagegen".into(), some("Images")),
+            ("review-agent".into(), some("Review code. Read-only.")),
+        ]
+    );
+    assert_eq!(skills_of(&json!({})).len(), 1);
+
+    assert_eq!(slash_name("/review-agent 直前の commit"), Some("review-agent"));
+    assert_eq!(slash_name("/"), None);
+    assert_eq!(slash_name("review-agent"), None);
+    assert_eq!(skill_path(&listed, "review-agent"), Some("/s/review/SKILL.md"));
+    assert_eq!(skill_path(&listed, "off"), None);
+    assert_eq!(input_kind("!ls -la "), InputKind::Shell("ls -la"));
+    assert_eq!(input_kind("/compact "), InputKind::Compact);
+    assert_eq!(input_kind("/compact では何をするか"), InputKind::Message);
+}
+
+#[test]
 fn any_other_item_is_a_call_named_after_its_kind() {
     let e = entries_of_item(
         &json!({ "type": "plan", "id": "p1", "text": "1. 読む", "startedAtMs": 5 }),
@@ -733,5 +825,17 @@ fn the_models_codex_offers_leave_out_the_hidden_ones_and_tell_its_default() {
                 is_default: false,
             },
         ]
+    );
+}
+
+#[test]
+fn a_message_naming_a_skill_takes_its_images_and_the_skill() {
+    assert_eq!(
+        skill_input("/review 見て", &["/a/1-x.png".into()], "review", "/s/review/SKILL.md"),
+        json!([
+            { "type": "text", "text": "/review 見て", "text_elements": [] },
+            { "type": "localImage", "path": "/a/1-x.png" },
+            { "type": "skill", "name": "review", "path": "/s/review/SKILL.md" },
+        ])
     );
 }
