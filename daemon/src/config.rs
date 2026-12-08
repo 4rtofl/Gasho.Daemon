@@ -201,6 +201,8 @@ pub struct DaemonConfig {
     pub claude_bin: String,
     /// Codex: GASHO_CODEX_BIN, or `codex` on PATH.
     pub codex_bin: String,
+    /// Antigravity CLI: GASHO_AGY_BIN, or `agy` on PATH.
+    pub agy_bin: String,
     pub poll_interval_ms: u64,
     /// Where the daemon keeps its own files; next to the registration.
     pub state_dir: PathBuf,
@@ -268,6 +270,10 @@ pub fn load_config(creds: &Credentials) -> Result<DaemonConfig, String> {
             .ok()
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| "codex".into()),
+        agy_bin: std::env::var("GASHO_AGY_BIN")
+            .ok()
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "agy".into()),
         poll_interval_ms: poll.unwrap_or(3000),
         plugin_data_dir: xdg("XDG_DATA_HOME", &[".local", "share"])
             .join("gasho")

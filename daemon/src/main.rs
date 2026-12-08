@@ -12,6 +12,8 @@
 // started before without being confirmed. The TypeScript gasho-daemon goes back to a Rust one, and the other way, only
 // because both do this (4rtofl/Gasho.Daemon#8).
 mod accounts;
+mod acp_rpc;
+mod antigravity;
 mod asleep;
 mod attach;
 mod claude_tmp;

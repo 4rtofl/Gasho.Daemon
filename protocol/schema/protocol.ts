@@ -98,7 +98,7 @@ export interface FolderRepo {
 }
 
 export interface SessionInfo {
-  /** Local session id (UUID); for Codex, the id of its thread. */
+  /** Local session id (UUID); for Codex, the id of its thread; for Antigravity, the sessionId agy gives its conversation. */
   sessionId: string;
   /** The agent that runs the session. Absent means Claude Code. */
   agent?: AgentKind;
@@ -551,8 +551,8 @@ export interface MachineMemory {
   used: Int;
 }
 
-/** The coding agents Gasho knows. */
-export type AgentKind = "claude" | "codex";
+/** The coding agents Gasho knows. antigravity: Antigravity CLI (`agy acp`, the Agent Client Protocol). */
+export type AgentKind = "claude" | "codex" | "antigravity";
 
 /**
  * Whether an agent can be used on a working server. available: it is logged in. loginRequired: it is installed but not

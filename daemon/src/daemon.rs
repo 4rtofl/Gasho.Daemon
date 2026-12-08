@@ -9,6 +9,7 @@
 // (#8).
 mod accounts;
 mod answering;
+pub(crate) mod antigravity;
 pub(crate) mod busy;
 pub(crate) mod codex;
 mod conversation;
@@ -135,6 +136,7 @@ pub struct State {
     pub can_launch: bool,
     claude: Option<ClaudeInfo>,
     codex: Option<AgentInfo>,
+    antigravity: Option<AgentInfo>,
     folders: Vec<String>,
     folder_repos: Vec<FolderRepo>,
     registered_repos: Vec<RegisteredRepo>,
@@ -173,6 +175,7 @@ pub struct Daemon {
     /// Count the reads that may overtake each other: a read that a later one overtook is not sent.
     claude_read: AtomicU64,
     codex_read: AtomicU64,
+    agy_read: AtomicU64,
     folder_repos_read: AtomicU64,
     repos_read: AtomicU64,
     /// The daemon parts of plugins (plugins.rs).
@@ -185,6 +188,8 @@ pub struct Daemon {
     pub(crate) busy: busy::Busy,
     /// The sessions of Codex that Gasho started (#6).
     pub codex: Arc<CodexSessions>,
+    /// The sessions of Antigravity that Gasho started (#97).
+    pub antigravity: Arc<crate::antigravity::AgySessions>,
     /// Updates of gasho-daemon from Gasho (#8): set by `run`, as it was installed. Without it, as from a clone: Gasho
     /// cannot update it.
     pub(crate) updater: std::sync::OnceLock<Arc<Updater>>,
@@ -333,6 +338,7 @@ impl Daemon {
             launched.plugin_dir.as_deref(),
             &me,
         );
+        let antigravity = antigravity::antigravity_parts(&cfg, &hub, launched.plugin_dir.as_deref(), &me);
         let shells = crate::shells::Shells::new(
             cfg.state_dir.join("shells"),
             crate::managed::own_clean_env(),
@@ -349,6 +355,7 @@ impl Daemon {
         );
         let d = Arc::new(Daemon {
             codex,
+            antigravity,
             plugins,
             hook_relay,
             hub,
@@ -364,6 +371,7 @@ impl Daemon {
             screens: tokio::sync::Mutex::new(()),
             claude_read: AtomicU64::new(0),
             codex_read: AtomicU64::new(0),
+            agy_read: AtomicU64::new(0),
             folder_repos_read: AtomicU64::new(0),
             repos_read: AtomicU64::new(0),
             updater: std::sync::OnceLock::new(),
@@ -434,10 +442,12 @@ impl Daemon {
         // Not waited for: the capabilities are sent again once it is known.
         spawn(&d, |d| async move { d.refresh_claude().await });
         spawn(&d, |d| async move { d.refresh_codex().await });
+        spawn(&d, |d| async move { d.refresh_antigravity(false).await });
         every(&d, AGENTS_REFRESH, |d| async move {
-            tokio::join!(d.refresh_claude(), d.refresh_codex());
+            tokio::join!(d.refresh_claude(), d.refresh_codex(), d.refresh_antigravity(false));
         });
         d.start_codex().await;
+        d.start_antigravity().await;
         // After the sessions of Codex kept are loaded: their attachments stay.
         d.prune_attachments();
 
@@ -543,6 +553,9 @@ impl Daemon {
     pub(crate) async fn plugin_session(&self, session_id: &str) -> Option<SessionWire> {
         if self.codex.has(session_id) {
             return self.codex_plugin_session(session_id).await;
+        }
+        if self.antigravity.has(session_id) {
+            return self.antigravity_plugin_session(session_id).await;
         }
         let info = self.state.lock().unwrap().tracked.get(session_id).cloned()?;
         let managed = self
@@ -1058,6 +1071,7 @@ impl Daemon {
         let mut sessions = self.launched_view(tracked);
         self.with_permission_requests(&mut sessions);
         sessions.extend(self.codex_view());
+        sessions.extend(self.antigravity_view());
         let mut s = self.state.lock().unwrap();
         sessions.sort_by_key(|i| std::cmp::Reverse(i.last_activity_at.map_or(0, |a| a.0)));
         let Ok(json) = serde_json::to_string(&sessions) else {
@@ -1086,6 +1100,7 @@ impl Daemon {
             .values()
             .map(|i| i.cwd.clone())
             .chain(self.codex.sessions().into_iter().map(|s| s.cwd))
+            .chain(self.antigravity.sessions().into_iter().map(|s| s.cwd))
             .collect();
         let folders = launchable_folders(&home_dir(), &cwds).await;
         // Not waited for (git runs in every folder), and read again also when the folders are the same: their
@@ -1241,6 +1256,11 @@ impl Daemon {
                 can_launch: Some(true),
                 operations: Some(CLAUDE_OPERATIONS.to_vec()),
             }),
+            antigravity: s.antigravity.as_ref().map(|a| AgentInfo {
+                can_launch: Some(true),
+                operations: Some(antigravity::AGY_OPERATIONS.to_vec()),
+                ..a.clone()
+            }),
             codex: s.codex.as_ref().map(|c| AgentInfo {
                 can_launch: Some(true),
                 operations: Some(CODEX_OPERATIONS.to_vec()),
@@ -1278,6 +1298,9 @@ impl Daemon {
         // sessions Gasho starts (launch.rs).
         let Some(m) = self.on_account_message(m) else { return };
         let Some(m) = self.on_codex_message(m) else { return };
+        let Some(m) = self.on_antigravity_message(m) else {
+            return;
+        };
         let Some(m) = self.on_read_message(m) else { return };
         let Some(m) = self.on_launch_message(m) else {
             return;
