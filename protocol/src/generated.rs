@@ -77,6 +77,9 @@ impl ::std::default::Default for AgentDefault {
 ///  "description": "The defaults of the agents that list their models. Claude Code's are ServerInfo.defaultModel and defaultEffort.",
 ///  "type": "object",
 ///  "properties": {
+///    "antigravity": {
+///      "$ref": "#/definitions/AgentDefault"
+///    },
 ///    "claude": {
 ///      "$ref": "#/definitions/AgentDefault"
 ///    },
@@ -92,6 +95,8 @@ impl ::std::default::Default for AgentDefault {
 #[serde(deny_unknown_fields)]
 pub struct AgentDefaults {
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub antigravity: ::std::option::Option<AgentDefault>,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub claude: ::std::option::Option<AgentDefault>,
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub codex: ::std::option::Option<AgentDefault>,
@@ -104,6 +109,7 @@ impl ::std::convert::From<&AgentDefaults> for AgentDefaults {
 impl ::std::default::Default for AgentDefaults {
     fn default() -> Self {
         Self {
+            antigravity: Default::default(),
             claude: Default::default(),
             codex: Default::default(),
         }

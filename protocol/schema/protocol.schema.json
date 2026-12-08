@@ -19,6 +19,9 @@
       "additionalProperties": false,
       "description": "The defaults of the agents that list their models. Claude Code's are ServerInfo.defaultModel and defaultEffort.",
       "properties": {
+        "antigravity": {
+          "$ref": "#/definitions/AgentDefault"
+        },
         "claude": {
           "$ref": "#/definitions/AgentDefault"
         },

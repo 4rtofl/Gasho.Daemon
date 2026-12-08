@@ -645,6 +645,7 @@ async fn codex_starts_with_the_defaults_of_agent_defaults_from_the_screen_and_th
     });
     let defaults = |model: &str, effort: &str| HubToDaemon::AgentDefaults {
         defaults: AgentDefaults {
+            antigravity: None,
             claude: None,
             codex: Some(AgentDefault {
                 model: Some(model.into()),
