@@ -577,7 +577,7 @@ fn double_quoted(s: &str) -> String {
     s.strip_suffix('"').unwrap_or(s).to_string()
 }
 
-fn one_line(s: Option<&str>) -> Option<String> {
+pub(crate) fn one_line(s: Option<&str>) -> Option<String> {
     let t = js::trim(&collapse(s?)).to_string();
     if t.is_empty() {
         return None;
