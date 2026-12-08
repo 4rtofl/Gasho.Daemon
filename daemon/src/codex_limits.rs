@@ -1,0 +1,119 @@
+// The usage limits of the plan Codex uses, from its app-server's account/rateLimits/read and account/rateLimits/updated
+// (4rtofl/Gasho.Epic#56). They are the account's: codex_sessions.rs keeps one copy and puts it in every session of
+// Codex. The app-server tells an update only to the clients of the thread that replied, so what Codex is used for
+// outside Gasho shows at the next reply of a session of Gasho's, or the next connection.
+use gasho_protocol::{CodexLimitWindow, CodexLimits, Int};
+use serde_json::Value;
+
+/// The limit Codex's own use counts against. The app-server may tell others (`limitId`), which Gasho leaves out.
+const CODEX_LIMIT: &str = "codex";
+
+/// A window of a snapshot (RateLimitWindow): None without its share. Codex gives times in seconds.
+fn window_of(w: Option<&Value>) -> Option<CodexLimitWindow> {
+    let w = w?;
+    let percent = w.get("usedPercent").and_then(Value::as_f64)?;
+    Some(CodexLimitWindow {
+        percent,
+        minutes: w.get("windowDurationMins").and_then(Int::from_json).filter(|m| m.0 > 0),
+        resets_at: w
+            .get("resetsAt")
+            .and_then(Value::as_f64)
+            .and_then(|s| Int::from_f64(s * 1000.0)),
+    })
+}
+
+/// The limits a snapshot (RateLimitSnapshot) tells at `now`, or None when it tells nothing to go by: one of another
+/// limit, and one without windows (the app-server also tells the credits alone). An update keeps the limits known
+/// before then; an answer to a read leaves none (codex_sessions.rs). A snapshot without the plan keeps the plan known
+/// `before`.
+pub fn limits_of(snapshot: Option<&Value>, before: Option<&CodexLimits>, now: i64) -> Option<CodexLimits> {
+    let s = snapshot.filter(|s| s.is_object())?;
+    if s.get("limitId")
+        .and_then(Value::as_str)
+        .is_some_and(|id| id != CODEX_LIMIT)
+    {
+        return None;
+    }
+    let (primary, secondary) = (window_of(s.get("primary")), window_of(s.get("secondary")));
+    if primary.is_none() && secondary.is_none() {
+        return None;
+    }
+    let plan = s
+        .get("planType")
+        .and_then(Value::as_str)
+        .filter(|p| !p.is_empty())
+        .map(String::from)
+        .or_else(|| before.and_then(|b| b.plan.clone()));
+    Some(CodexLimits {
+        primary,
+        secondary,
+        plan,
+        at: Int(now),
+    })
+}
+
+/// The snapshot of the limit `codex` in an answer to account/rateLimits/read.
+pub fn snapshot_of_read(r: &Value) -> Option<&Value> {
+    r.get("rateLimitsByLimitId")
+        .and_then(|by| by.get(CODEX_LIMIT))
+        .or_else(|| r.get("rateLimits"))
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn a_snapshot_gives_its_windows_in_ms_and_its_plan() {
+        let s = json!({
+            "limitId": "codex",
+            "primary": { "usedPercent": 3, "windowDurationMins": 43200, "resetsAt": 1_799_249_850 },
+            "secondary": null,
+            "planType": "free",
+        });
+        let l = limits_of(Some(&s), None, 7).unwrap();
+        assert_eq!(
+            l.primary,
+            Some(CodexLimitWindow {
+                percent: 3.0,
+                minutes: Some(Int(43200)),
+                resets_at: Some(Int(1_799_249_850_000)),
+            })
+        );
+        assert_eq!(l.secondary, None);
+        assert_eq!(l.plan.as_deref(), Some("free"));
+        assert_eq!(l.at, Int(7));
+    }
+
+    #[test]
+    fn another_limit_and_a_snapshot_without_windows_tell_nothing_and_a_missing_plan_stays() {
+        let before = limits_of(
+            Some(&json!({ "primary": { "usedPercent": 10 }, "planType": "plus" })),
+            None,
+            1,
+        );
+        let other = json!({ "limitId": "codex_other", "primary": { "usedPercent": 50 } });
+        assert_eq!(limits_of(Some(&other), before.as_ref(), 2), None);
+        let credits =
+            json!({ "primary": null, "secondary": null, "credits": { "hasCredits": true, "unlimited": false } });
+        assert_eq!(limits_of(Some(&credits), before.as_ref(), 2), None);
+        assert_eq!(limits_of(Some(&Value::Null), before.as_ref(), 2), None);
+        let later = limits_of(Some(&json!({ "secondary": { "usedPercent": 20 } })), before.as_ref(), 3).unwrap();
+        assert_eq!(later.primary, None);
+        assert_eq!(later.secondary.map(|w| w.percent), Some(20.0));
+        assert_eq!(later.plan.as_deref(), Some("plus"));
+    }
+
+    #[test]
+    fn a_read_gives_the_snapshot_of_the_limit_codex() {
+        let r = json!({
+            "rateLimits": { "limitId": "codex_other", "primary": { "usedPercent": 50 } },
+            "rateLimitsByLimitId": { "codex": { "limitId": "codex", "primary": { "usedPercent": 5 } } },
+        });
+        assert_eq!(snapshot_of_read(&r).unwrap()["primary"]["usedPercent"], 5);
+        let old = json!({ "rateLimits": { "primary": { "usedPercent": 6 } } });
+        assert_eq!(snapshot_of_read(&old).unwrap()["primary"]["usedPercent"], 6);
+    }
+}
