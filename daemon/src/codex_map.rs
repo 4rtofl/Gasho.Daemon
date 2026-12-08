@@ -818,6 +818,7 @@ pub fn request_of(
     let info = |tool_name: &str, input: Value, summary: Option<String>| PermissionRequestInfo {
         always: None,
         answer_as_message: None,
+        unanswerable: None,
         at: Int(now),
         id: format!("codex-{}", string_of(id)),
         input: clip(&stringify_pretty(&input), MAX_TOOL),

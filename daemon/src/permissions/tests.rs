@@ -181,9 +181,66 @@ fn answered_elsewhere_the_calls_post_tool_use_the_end_of_the_turn_or_the_dialog_
 fn a_request_whose_connection_closed_is_dropped() {
     let mut s = Setup::new();
     let id = s.add(request(json!({})));
-    assert!(s.p.dropped(&id));
+    // Its hook's connection is still open: nothing changes.
+    assert!(s.p.dropped(&id).is_none());
+    s.replies.clear();
+    let d = s.p.dropped(&id).unwrap();
+    assert_eq!(
+        (d.session_id.as_str(), d.tool_name.as_str(), d.expired),
+        ("s1", "Bash", false)
+    );
     assert_eq!(s.p.of("s1"), None);
-    assert!(!s.p.dropped(&id));
+    assert!(s.p.dropped(&id).is_none());
+}
+
+/// Claude Code ends the question's hook at its timeout and asks the question in its own dialog in the terminal
+/// (4rtofl/Gasho.Daemon#148): the question stays, to be answered there from Gasho, until the session says it was
+/// answered. With two hooks for it (the person's own and the session's), it expires once both have ended.
+#[test]
+fn a_question_whose_hooks_ended_stays_as_expired_and_is_answered_on_its_dialog() {
+    let mut s = Setup::new();
+    let id = s.add(ask());
+    assert_eq!(s.add(ask()), id);
+    s.replies.remove(0);
+    assert!(s.p.dropped(&id).is_none());
+    assert_eq!(s.p.of("s1").unwrap()[0].answer_as_message, None);
+    s.replies.clear();
+    let d = s.p.dropped(&id).unwrap();
+    assert!(d.expired);
+    assert_eq!(d.summary, "Which color do you like?");
+    assert!(s.p.dropped(&id).is_none());
+    let info = &s.p.of("s1").unwrap()[0];
+    assert_eq!(info.id, id);
+    assert_eq!(info.answer_as_message, Some(true));
+    // Its hook is gone: it is not answered through it.
+    assert!(
+        s.p.answer("s1", &id, PermissionDecision::Allow, answers(&[&[0], &[1]]))
+            .is_err()
+    );
+    assert_eq!(
+        s.p.expired_question("s1", &id).unwrap().get("questions"),
+        Some(&questions())
+    );
+    assert_eq!(s.p.expired_question("s2", &id), None);
+
+    // Where Gasho cannot reach the dialog, it is the terminal's only.
+    assert!(!s.p.terminal_only("s1", &id));
+    assert!(s.p.mark_terminal_only(&id));
+    assert!(!s.p.mark_terminal_only(&id));
+    assert!(s.p.terminal_only("s1", &id));
+    assert_eq!(s.p.of("s1").unwrap()[0].answer_as_message, None);
+
+    // Answered in the terminal: the session goes on.
+    s.p.status("s1", SessionStatus::Waiting);
+    assert!(s.p.status("s1", SessionStatus::Busy));
+    assert_eq!(s.p.of("s1"), None);
+
+    // Answered from Gasho on its dialog.
+    let id = s.add(ask());
+    s.replies.clear();
+    s.p.dropped(&id);
+    assert!(s.p.forget(&id));
+    assert_eq!(s.p.of("s1"), None);
 }
 
 #[test]

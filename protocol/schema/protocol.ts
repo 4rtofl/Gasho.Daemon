@@ -121,6 +121,11 @@ export interface SessionInfo {
   lastActivityAt?: Int;
   /** Started by Gasho (in a terminal of gasho-daemon's), so Gasho can send input to it. */
   managed?: boolean;
+  /**
+   * The name of the session's terminal, as `gasho-daemon attach` takes it: sessions started from Gasho only. Absent
+   * for the rest, and from a gasho-daemon that does not send it.
+   */
+  terminal?: string;
   /** Inputs waiting until the session is idle. */
   pendingInputs?: Int;
   /**
@@ -260,7 +265,16 @@ export interface PermissionRequestInfo {
    * dialog (Claude is told the person declined it) and sends the answers as the next message.
    */
   answerAsMessage?: boolean;
+  /**
+   * The question can no longer be answered from Gasho, and why: "expired", its hook timed out and Claude Code
+   * switched to its own dialog in the terminal; "undelivered", the hook could not pass it to gasho-daemon. Answer it
+   * in the terminal. Absent while Gasho can answer it.
+   */
+  unanswerable?: QuestionUnanswerable;
 }
+
+/** Why a question can no longer be answered from Gasho: Claude Code asks it in the terminal. */
+export type QuestionUnanswerable = "expired" | "undelivered";
 
 /** One question of an AskUserQuestion. */
 export interface AskedQuestion {

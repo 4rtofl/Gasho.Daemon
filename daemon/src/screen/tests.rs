@@ -943,3 +943,69 @@ fn the_model_is_read_from_the_banner_that_a_50_column_terminal_splits_from_the_p
         None
     );
 }
+
+/// Claude's question in Claude Code's own dialog: the screen of 2.1.325 (with "Chat about this") and the one of 2.1.339
+/// (without it), as a 50-column terminal of gasho-daemon's shows them (4rtofl/Gasho.Daemon#148).
+const QUESTION_2_1_325: &str = " ▐▛███▛█   Claude Code v2.1.325
+❯ 版の番号を決めて
+● どちらの版にしますか？
+──────────────────────────────────────────────────
+ ☐ 版の番号
+
+│ どちらの版にしますか？
+
+❯ 1. PR #9 を 0.11.0 で出す (Recommended)
+  2. PR #8 を先に待つ
+  3. Type something.
+──────────────────────────────────────────────────
+  4. Chat about this
+
+Enter to select · ↑/↓ to navigate · Esc to cancel
+";
+
+const QUESTION_2_1_339: &str = " ▐▛███▛█   Claude Code v2.1.339
+▝▜██████▀  Opus 5.5 · Claude Ultra
+ ▝▝   ▝▝   ~/.cache/g148/proj
+❯ AskUserQuestion ツールで、「好きな色は？」と 1
+  問だけ聞いてください（選択肢は 赤 と
+  青）。ほかのことはしないでください。
+──────────────────────────────────────────────────
+  Ask · 好きな色
+  好きな色は？
+  ❯ 1. 赤
+       赤が好き
+    2. 青
+       青が好き
+    3. Type something else
+  Enter to select · Esc to cancel
+───────────────────────────────────────── exp148 ─
+";
+
+#[test]
+fn question_dialog_finds_claudes_question_on_the_screens_of_2_1_325_and_2_1_339() {
+    assert_eq!(
+        question_dialog(QUESTION_2_1_325),
+        Some(QuestionDialog {
+            question: Some("どちらの版にしますか？".into())
+        })
+    );
+    assert_eq!(
+        question_dialog(QUESTION_2_1_339),
+        Some(QuestionDialog {
+            question: Some("好きな色は？".into())
+        })
+    );
+    // Without "Chat about this", the key help alone is not a question: a picker has it too.
+    let picker = "❯ /model\n  Select model\n  ❯ 1. Opus 5.5\n    2. Sonnet 5.5\n  Enter to select · Esc to cancel\n";
+    assert_eq!(question_dialog(picker), None);
+    // Closed (Esc), it is no longer there.
+    let closed = " ▐▛███▛█   Claude Code v2.1.339
+● Declined to answer Claude's questions:
+  ⎿  · 好きな色は？ (赤 / 青)
+───────────────────────────────────────── exp148 ─
+❯
+──────────────────────────────────────────────────
+  ⏵⏵ auto mode on (shift+tab to cycle)
+";
+    assert_eq!(question_dialog(closed), None);
+}

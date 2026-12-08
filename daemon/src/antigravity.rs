@@ -2166,6 +2166,7 @@ fn permission_of(params: &Map<String, Value>) -> Option<(PermissionRequestInfo, 
     let info = PermissionRequestInfo {
         always: None,
         answer_as_message: None,
+        unanswerable: None,
         at: Int(now_ms()),
         id: format!("agy-{}", random_uuid()),
         input: clip(&stringify_pretty(&input), MAX_TOOL),
@@ -2245,6 +2246,7 @@ fn question_of(params: &Map<String, Value>) -> Option<(PermissionRequestInfo, As
     let info = PermissionRequestInfo {
         always: None,
         answer_as_message: None,
+        unanswerable: None,
         at: Int(now_ms()),
         id: format!("agy-{}", random_uuid()),
         input: clip(&stringify_pretty(&json!({ "questions": shown })), MAX_TOOL),

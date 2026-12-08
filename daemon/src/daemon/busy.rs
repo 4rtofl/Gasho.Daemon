@@ -27,12 +27,12 @@ use crate::managed::{QueuedInput, is_rename, rename_command, session_name};
 use crate::models::{model_name, same_model};
 use crate::permissions::PermissionRequests;
 use crate::screen::{
-    Screen, dialog_open, model_picker_options, prompt_box_lines, prompt_rule_ultracode, switch_question,
+    QuestionDialog, Screen, dialog_open, model_picker_options, prompt_box_lines, prompt_rule_ultracode, switch_question,
 };
 use crate::terminal::BoxFuture;
 use crate::tool_hold::{HeldTools, ToolHold};
 use crate::transcript::{OpenCall, Question, TranscriptMeta, TranscriptTail, find_transcript};
-use crate::util::now_ms;
+use crate::util::{clip, now_ms};
 
 /// How long a message typed while Claude works holds its next tool call at most, under the 5 s Claude Code waits for a
 /// hook.
@@ -48,6 +48,9 @@ pub(super) struct Asked {
     pub(super) question: Option<Question>,
     pub(super) open_calls: Option<Vec<OpenCall>>,
     pub(super) dialog: Option<DialogText>,
+    /// Claude's question in Claude Code's dialog on the screen (sessions started from Gasho), as last read: its question
+    /// line, and since when it is shown (ms).
+    pub(super) question_shown: Option<(Option<String>, i64)>,
 }
 
 /// What the daemon keeps for #15.
@@ -196,17 +199,73 @@ impl Daemon {
         let (tx, reply) = oneshot::channel();
         let (id, changed) = self.busy.permissions.lock().unwrap().add(payload, tx, now_ms());
         if changed {
+            let tool = payload.get("tool_name").and_then(Value::as_str).unwrap_or("");
+            let sid = payload.get("session_id").and_then(Value::as_str).unwrap_or("");
+            let what = if tool == "AskUserQuestion" {
+                "Claude's question"
+            } else {
+                "a permission request"
+            };
+            log!(
+                "{}: holds the hook of {what} ({tool}) until it is answered",
+                self.session_label(sid)
+            );
             self.emit_sessions();
         }
         let d = self.clone();
         let dropped = id.map(|id| -> Box<dyn FnOnce() + Send> {
             Box::new(move || {
-                if d.busy.permissions.lock().unwrap().dropped(&id) {
-                    d.emit_sessions();
+                let Some(gone) = d.busy.permissions.lock().unwrap().dropped(&id) else {
+                    return;
+                };
+                let name = d.session_label(&gone.session_id);
+                if gone.expired {
+                    // Answered from Gasho on its dialog (see answer_expired): only in a terminal of Gasho's.
+                    let reachable = d.managed().has(&gone.session_id);
+                    if !reachable {
+                        d.busy.permissions.lock().unwrap().mark_terminal_only(&id);
+                    }
+                    log!(
+                        "{name}: the hook of Claude's question «{}» ended before an answer (Claude Code's timeout); \
+                         Claude Code asks it in the terminal now{}",
+                        clip(&gone.summary, 80),
+                        if reachable {
+                            ", where Gasho answers it"
+                        } else {
+                            "; it is answered there only"
+                        }
+                    );
+                } else {
+                    log!(
+                        "{name}: the hook of {} ended before an answer; let go of the request",
+                        gone.tool_name
+                    );
                 }
+                d.emit_sessions();
             })
         });
         Some(Hold { reply, dropped })
+    }
+
+    /// A session's name for the log, with its id; its id alone when it has none.
+    pub(crate) fn session_label(&self, session_id: &str) -> String {
+        let name = self
+            .managed()
+            .get(session_id)
+            .map(|m| m.name.clone())
+            .filter(|n| !n.is_empty())
+            .or_else(|| {
+                self.state
+                    .lock()
+                    .unwrap()
+                    .tracked
+                    .get(session_id)
+                    .and_then(|i| i.name.clone())
+            });
+        match name {
+            Some(n) => format!("{n} ({session_id})"),
+            None => session_id.to_string(),
+        }
     }
 
     /// Another hook of a session (not a plugin's): what it says of the tool calls that may open a dialog, and of the
@@ -304,15 +363,28 @@ impl Daemon {
         a.open_calls = meta.open_calls.clone();
     }
 
-    /// Keeps the permission dialog on the screen of a session started from Gasho, as last read.
-    pub(crate) fn note_dialog(&self, session_id: &str, dialog: Option<DialogText>) {
-        self.busy
-            .asked
-            .lock()
-            .unwrap()
-            .entry(session_id.into())
-            .or_default()
-            .dialog = dialog;
+    /// Keeps the permission dialog and Claude's question on the screen of a session started from Gasho, as last read.
+    pub(crate) fn note_dialog(&self, session_id: &str, dialog: Option<DialogText>, question: Option<QuestionDialog>) {
+        let newly = {
+            let mut asked = self.busy.asked.lock().unwrap();
+            let a = asked.entry(session_id.into()).or_default();
+            a.dialog = dialog;
+            let newly = question.is_some() && a.question_shown.is_none() && a.question.is_none();
+            a.question_shown = question.map(|q| {
+                let since = match &a.question_shown {
+                    Some((_, at)) => *at,
+                    None => now_ms(),
+                };
+                (q.question, since)
+            });
+            newly
+        };
+        if newly && self.busy.permissions.lock().unwrap().of(session_id).is_none() {
+            log!(
+                "{}: Claude's question is on the screen, but no hook brought it; it is answered in the terminal",
+                self.session_label(session_id)
+            );
+        }
     }
 
     /// Keeps the last user messages of a session.

@@ -545,9 +545,11 @@ async fn handle(
     let Some(hold) = hold else {
         return Ok(empty(StatusCode::OK, true));
     };
-    // Dropped with this future when the connection closes first (hyper drops it then).
+    // Dropped with this future when the connection closes first (hyper drops it then). The reply is declared after it,
+    // so that it is dropped first: `dropped` can tell whether another hook still waits for the same request.
     let mut guard = DropGuard(hold.dropped);
-    let body = hold.reply.await.ok().flatten();
+    let mut reply = hold.reply;
+    let body = (&mut reply).await.ok().flatten();
     guard.0 = None;
     Ok(json_reply(body))
 }
