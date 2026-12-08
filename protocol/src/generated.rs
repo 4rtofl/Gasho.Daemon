@@ -709,6 +709,102 @@ impl ::std::convert::TryFrom<::std::string::String> for BackgroundTaskKind {
         value.parse()
     }
 }
+///A usage limit of the plan Codex uses: the share of it used, how long its window is, and when it starts again.
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "A usage limit of the plan Codex uses: the share of it used, how long its window is, and when it starts again.",
+///  "type": "object",
+///  "required": [
+///    "percent"
+///  ],
+///  "properties": {
+///    "minutes": {
+///      "description": "The window's length in minutes (300: 5 hours, 10080: a week), when Codex tells it.",
+///      "$ref": "#/definitions/Int"
+///    },
+///    "percent": {
+///      "description": "0-100",
+///      "type": "number"
+///    },
+///    "resetsAt": {
+///      "description": "When it starts again (ms since the epoch), when Codex tells it.",
+///      "$ref": "#/definitions/Int"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct CodexLimitWindow {
+    ///The window's length in minutes (300: 5 hours, 10080: a week), when Codex tells it.
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub minutes: ::std::option::Option<crate::int::Int>,
+    pub percent: f64,
+    ///When it starts again (ms since the epoch), when Codex tells it.
+    #[serde(rename = "resetsAt", default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub resets_at: ::std::option::Option<crate::int::Int>,
+}
+impl ::std::convert::From<&CodexLimitWindow> for CodexLimitWindow {
+    fn from(value: &CodexLimitWindow) -> Self {
+        value.clone()
+    }
+}
+///The usage limits of the ChatGPT plan Codex uses, as its app-server tells them (the `rateLimits` of its limit `codex`). The windows depend on the plan: the free plan has a single one of 30 days.
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "The usage limits of the ChatGPT plan Codex uses, as its app-server tells them (the `rateLimits` of its limit `codex`). The windows depend on the plan: the free plan has a single one of 30 days.",
+///  "type": "object",
+///  "required": [
+///    "at"
+///  ],
+///  "properties": {
+///    "at": {
+///      "description": "When gasho-daemon was told them (ms since the epoch, the working server's clock).",
+///      "$ref": "#/definitions/Int"
+///    },
+///    "plan": {
+///      "description": "The plan as Codex names it (\"free\", \"plus\", \"pro\", …).",
+///      "type": "string"
+///    },
+///    "primary": {
+///      "description": "Codex's primary limit, and its secondary one; Codex tells either or both.",
+///      "$ref": "#/definitions/CodexLimitWindow"
+///    },
+///    "secondary": {
+///      "$ref": "#/definitions/CodexLimitWindow"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct CodexLimits {
+    ///When gasho-daemon was told them (ms since the epoch, the working server's clock).
+    pub at: crate::int::Int,
+    ///The plan as Codex names it ("free", "plus", "pro", …).
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub plan: ::std::option::Option<::std::string::String>,
+    ///Codex's primary limit, and its secondary one; Codex tells either or both.
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub primary: ::std::option::Option<CodexLimitWindow>,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub secondary: ::std::option::Option<CodexLimitWindow>,
+}
+impl ::std::convert::From<&CodexLimits> for CodexLimits {
+    fn from(value: &CodexLimits) -> Self {
+        value.clone()
+    }
+}
 ///`CommandResult`
 ///
 /// <details><summary>JSON schema</summary>
@@ -857,13 +953,13 @@ impl ::std::convert::From<&CommandResult> for CommandResult {
         value.clone()
     }
 }
-///A session's context window, from Claude Code's status line (its `context_window`).
+///A session's context window, from Claude Code's status line (its `context_window`) or Codex's thread/tokenUsage/updated (its `last` and `modelContextWindow`).
 ///
 /// <details><summary>JSON schema</summary>
 ///
 /// ```json
 ///{
-///  "description": "A session's context window, from Claude Code's status line (its `context_window`).",
+///  "description": "A session's context window, from Claude Code's status line (its `context_window`) or Codex's thread/tokenUsage/updated (its `last` and `modelContextWindow`).",
 ///  "type": "object",
 ///  "required": [
 ///    "at",
@@ -873,7 +969,7 @@ impl ::std::convert::From<&CommandResult> for CommandResult {
 ///  ],
 ///  "properties": {
 ///    "at": {
-///      "description": "When Claude Code reported it (ms since the epoch, the working server's clock).",
+///      "description": "When the agent reported it (ms since the epoch, the working server's clock).",
 ///      "$ref": "#/definitions/Int"
 ///    },
 ///    "percent": {
@@ -885,7 +981,7 @@ impl ::std::convert::From<&CommandResult> for CommandResult {
 ///      "$ref": "#/definitions/Int"
 ///    },
 ///    "used": {
-///      "description": "Input tokens in the context now: the latest reply's input, cache writes and cache reads.",
+///      "description": "Tokens in the context now. Claude Code: the latest reply's input, cache writes and cache reads. Codex: the latest reply's tokens (`last.totalTokens`), an estimate after a compaction.",
 ///      "$ref": "#/definitions/Int"
 ///    }
 ///  },
@@ -896,12 +992,12 @@ impl ::std::convert::From<&CommandResult> for CommandResult {
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct ContextWindow {
-    ///When Claude Code reported it (ms since the epoch, the working server's clock).
+    ///When the agent reported it (ms since the epoch, the working server's clock).
     pub at: crate::int::Int,
     pub percent: f64,
     ///The size of the model's context window (200000, 1000000).
     pub size: crate::int::Int,
-    ///Input tokens in the context now: the latest reply's input, cache writes and cache reads.
+    ///Tokens in the context now. Claude Code: the latest reply's input, cache writes and cache reads. Codex: the latest reply's tokens (`last.totalTokens`), an estimate after a compaction.
     pub used: crate::int::Int,
 }
 impl ::std::convert::From<&ContextWindow> for ContextWindow {
@@ -5319,13 +5415,13 @@ impl ::std::convert::From<&PairResponse> for PairResponse {
         value.clone()
     }
 }
-///A conversation Claude Code keeps on a working server, which no Claude Code has open now.
+///A conversation Claude Code or Codex keeps on a working server, which no session has open now.
 ///
 /// <details><summary>JSON schema</summary>
 ///
 /// ```json
 ///{
-///  "description": "A conversation Claude Code keeps on a working server, which no Claude Code has open now.",
+///  "description": "A conversation Claude Code or Codex keeps on a working server, which no session has open now.",
 ///  "type": "object",
 ///  "required": [
 ///    "cwd",
@@ -5333,19 +5429,24 @@ impl ::std::convert::From<&PairResponse> for PairResponse {
 ///    "sessionId"
 ///  ],
 ///  "properties": {
+///    "agent": {
+///      "description": "Whose conversation it is. Absent from a gasho-daemon that lists only Claude Code's: it is Claude Code's.",
+///      "$ref": "#/definitions/AgentKind"
+///    },
 ///    "cwd": {
 ///      "description": "The folder it ran in.",
 ///      "type": "string"
 ///    },
 ///    "lastActivityAt": {
-///      "description": "When its transcript was last written (ms since the epoch).",
+///      "description": "When its transcript or thread was last written (ms since the epoch).",
 ///      "$ref": "#/definitions/Int"
 ///    },
 ///    "sessionId": {
+///      "description": "Claude Code's session id, or Codex's thread id.",
 ///      "type": "string"
 ///    },
 ///    "title": {
-///      "description": "Its name (/rename), or the title Claude Code gave it, or the start of its first message.",
+///      "description": "Its name (/rename, or Codex's thread name), or the title Claude Code gave it, or the start of its first message.",
 ///      "type": "string"
 ///    }
 ///  },
@@ -5356,14 +5457,18 @@ impl ::std::convert::From<&PairResponse> for PairResponse {
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct PastConversation {
+    ///Whose conversation it is. Absent from a gasho-daemon that lists only Claude Code's: it is Claude Code's.
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub agent: ::std::option::Option<AgentKind>,
     ///The folder it ran in.
     pub cwd: ::std::string::String,
-    ///When its transcript was last written (ms since the epoch).
+    ///When its transcript or thread was last written (ms since the epoch).
     #[serde(rename = "lastActivityAt")]
     pub last_activity_at: crate::int::Int,
+    ///Claude Code's session id, or Codex's thread id.
     #[serde(rename = "sessionId")]
     pub session_id: ::std::string::String,
-    ///Its name (/rename), or the title Claude Code gave it, or the start of its first message.
+    ///Its name (/rename, or Codex's thread name), or the title Claude Code gave it, or the start of its first message.
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub title: ::std::option::Option<::std::string::String>,
 }
@@ -6347,8 +6452,12 @@ impl ::std::convert::From<&SentFiles> for SentFiles {
 ///      "description": "`session_…` id used in https://claude.ai/code/<id>.",
 ///      "type": "string"
 ///    },
+///    "codexLimits": {
+///      "description": "Sessions of Codex: the usage limits of the ChatGPT plan Codex uses, as its app-server last told them (account/rateLimits/read each time gasho-daemon connects to it, then account/rateLimits/updated). They are the account's, the same for every session of Codex on the working server. Absent until Codex tells them, and when it tells none (an API key and the like).",
+///      "$ref": "#/definitions/CodexLimits"
+///    },
 ///    "context": {
-///      "description": "Sessions started from Gasho by a gasho-daemon of plugin API 1.4 or later: the context window, as Claude Code's status line last reported it. Absent until the session's first reply.",
+///      "description": "Sessions started from Gasho by a gasho-daemon of plugin API 1.4 or later: the context window, as the session's agent last reported it (Claude Code's status line, Codex's thread/tokenUsage/updated). Absent until it does, and for Codex when it does not tell the size of the model's window.",
 ///      "$ref": "#/definitions/ContextWindow"
 ///    },
 ///    "costUSD": {
@@ -6473,7 +6582,7 @@ impl ::std::convert::From<&SentFiles> for SentFiles {
 ///      }
 ///    },
 ///    "tokens": {
-///      "description": "Sessions started from Gasho: the tokens used so far, by the session's replies and its subagents'.",
+///      "description": "Sessions started from Gasho: the tokens used so far. Claude Code: by the session's replies and its subagents'. Codex: what the thread's total gained at each thread/tokenUsage/updated of its app-server (the total starts again when a context overflows), without its subagents; absent until Codex reports it.",
 ///      "$ref": "#/definitions/TokenUsage"
 ///    },
 ///    "ultracode": {
@@ -6514,7 +6623,14 @@ pub struct SessionInfo {
         skip_serializing_if = "::std::option::Option::is_none"
     )]
     pub bridge_session_id: ::std::option::Option<::std::string::String>,
-    ///Sessions started from Gasho by a gasho-daemon of plugin API 1.4 or later: the context window, as Claude Code's status line last reported it. Absent until the session's first reply.
+    ///Sessions of Codex: the usage limits of the ChatGPT plan Codex uses, as its app-server last told them (account/rateLimits/read each time gasho-daemon connects to it, then account/rateLimits/updated). They are the account's, the same for every session of Codex on the working server. Absent until Codex tells them, and when it tells none (an API key and the like).
+    #[serde(
+        rename = "codexLimits",
+        default,
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub codex_limits: ::std::option::Option<CodexLimits>,
+    ///Sessions started from Gasho by a gasho-daemon of plugin API 1.4 or later: the context window, as the session's agent last reported it (Claude Code's status line, Codex's thread/tokenUsage/updated). Absent until it does, and for Codex when it does not tell the size of the model's window.
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub context: ::std::option::Option<ContextWindow>,
     #[serde(rename = "costUSD", default, skip_serializing_if = "::std::option::Option::is_none")]
@@ -6617,7 +6733,7 @@ pub struct SessionInfo {
         skip_serializing_if = "::std::option::Option::is_none"
     )]
     pub token_hours: ::std::option::Option<::std::vec::Vec<(crate::int::Int, TokenUsage)>>,
-    ///Sessions started from Gasho: the tokens used so far, by the session's replies and its subagents'.
+    ///Sessions started from Gasho: the tokens used so far. Claude Code: by the session's replies and its subagents'. Codex: what the thread's total gained at each thread/tokenUsage/updated of its app-server (the total starts again when a context overflows), without its subagents; absent until Codex reports it.
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub tokens: ::std::option::Option<TokenUsage>,
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
@@ -7561,13 +7677,13 @@ impl ::std::convert::From<(::std::string::String, crate::int::Int)> for TokenDay
         Self(value)
     }
 }
-///Tokens as Claude Code records them for each reply.
+///Tokens of the kinds Claude Code records for each reply, which do not overlap. Codex's input tokens hold its cached ones and those written to the cache: they are taken out of `input`.
 ///
 /// <details><summary>JSON schema</summary>
 ///
 /// ```json
 ///{
-///  "description": "Tokens as Claude Code records them for each reply.",
+///  "description": "Tokens of the kinds Claude Code records for each reply, which do not overlap. Codex's input tokens hold its cached ones and those written to the cache: they are taken out of `input`.",
 ///  "type": "object",
 ///  "required": [
 ///    "cacheRead",

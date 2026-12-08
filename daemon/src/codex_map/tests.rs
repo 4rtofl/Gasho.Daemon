@@ -56,10 +56,29 @@ fn what_the_person_and_the_agent_say_are_the_conversations_text_reasoning_is_not
         entries_of_item(&user, false).iter().map(as_json).collect::<Vec<_>>(),
         vec![json!({
             "uuid": "u1", "ts": "1970-01-01T00:00:01.000Z", "role": "user",
-            "blocks": [{ "type": "text", "text": "こんにちは" }],
+            "blocks": [{ "type": "text", "text": "こんにちは" }, { "type": "image" }],
         })]
     );
     assert!(entries_of_item(&user, true).is_empty());
+    // An image sent from Gasho shows by the line that mentions it.
+    let from_gasho = json!({
+        "type": "userMessage",
+        "id": "u2",
+        "content": [
+            { "type": "text", "text": "見て\n\n@/att/1-x.png" },
+            { "type": "localImage", "path": "/att/1-x.png" },
+        ],
+    });
+    assert_eq!(
+        as_json(&entries_of_item(&from_gasho, false)[0])["blocks"],
+        json!([{ "type": "text", "text": "見て\n\n@/att/1-x.png" }])
+    );
+    let image_alone =
+        json!({ "type": "userMessage", "id": "u3", "content": [{ "type": "localImage", "path": "/tmp/p.png" }] });
+    assert_eq!(
+        as_json(&entries_of_item(&image_alone, false)[0])["blocks"],
+        json!([{ "type": "image" }])
+    );
     let said = entries_of_item(&json!({ "type": "agentMessage", "id": "m1", "text": "はい" }), false);
     assert_eq!(
         said.iter().map(as_json).collect::<Vec<_>>(),
@@ -120,6 +139,98 @@ fn a_file_change_is_an_apply_patch_call_with_the_files_it_changes() {
         as_json(&e[1])["blocks"],
         json!([{ "type": "tool_result", "toolUseId": "p1", "content": "a.txt", "isError": false }])
     );
+}
+
+#[test]
+fn a_command_run_with_an_exclamation_mark_is_recorded_once_ended_as_claude_codes_shell_mode_records_one() {
+    // As Codex 0.162.0 gave it: wrapped in its shell, with the command as typed as its one action.
+    let shell = |extra: Value| {
+        let mut c = command(json!({
+            "source": "userShell",
+            "command": "/bin/zsh -lc \"echo \\\"it's\\\" | tr a-z A-Z\"",
+            "commandActions": [{ "type": "unknown", "command": "echo \"it's\" | tr a-z A-Z" }],
+            "aggregatedOutput": "IT'S\n",
+        }));
+        for (k, v) in extra.as_object().unwrap() {
+            c[k] = v.clone();
+        }
+        c
+    };
+    let text = |e: &TranscriptEntry| as_json(e)["blocks"][0]["text"].clone();
+    let e = entries_of_item(&shell(json!({})), false);
+    assert_eq!(uuids(&e), ["exec-1:use", "exec-1:result"]);
+    assert!(e.iter().all(|e| e.role == TranscriptEntryRole::User));
+    assert_eq!(text(&e[0]), "<bash-input>echo \"it's\" | tr a-z A-Z</bash-input>");
+    assert_eq!(
+        text(&e[1]),
+        "<bash-stdout>IT'S\n</bash-stdout><bash-stderr></bash-stderr>"
+    );
+    assert_eq!(e[1].ts.as_deref(), Some("1970-01-01T00:00:02.000Z"));
+
+    let failed = entries_of_item(&shell(json!({ "status": "failed", "exitCode": 3 })), false);
+    assert_eq!(
+        text(&failed[1]),
+        "<bash-stdout></bash-stdout><bash-stderr>IT'S\n</bash-stderr>"
+    );
+    assert!(entries_of_item(&shell(json!({})), true).is_empty());
+    assert!(entries_of_item(&shell(json!({ "status": "inProgress" })), false).is_empty());
+    // Without one action, the command is shown as Codex ran it.
+    let wrapped = entries_of_item(&shell(json!({ "commandActions": [] })), false);
+    assert_eq!(
+        text(&wrapped[0]),
+        "<bash-input>/bin/zsh -lc \"echo \\\"it's\\\" | tr a-z A-Z\"</bash-input>"
+    );
+}
+
+#[test]
+fn a_compaction_is_its_mark_once_it_has_ended() {
+    let item = json!({ "type": "contextCompaction", "id": "c1", "startedAtMs": 3_000 });
+    assert!(entries_of_item(&item, true).is_empty());
+    assert_eq!(
+        entries_of_item(&item, false).iter().map(as_json).collect::<Vec<_>>(),
+        vec![json!({
+            "uuid": "c1", "ts": "1970-01-01T00:00:03.000Z", "role": "system", "compaction": "mark",
+            "blocks": [{ "type": "text", "text": "Conversation compacted" }],
+        })]
+    );
+}
+
+#[test]
+fn slash_offers_compacting_then_the_skills_that_are_on_and_a_message_naming_one_takes_its_file() {
+    let listed = json!({ "data": [{ "cwd": "/work", "errors": [], "skills": [
+        { "name": "review-agent", "description": "Review code.\nRead-only.", "path": "/s/review/SKILL.md", "enabled": true, "scope": "system" },
+        { "name": "browser:control", "description": "long", "shortDescription": "legacy", "interface": { "shortDescription": "Browser" }, "path": "/s/browser/SKILL.md", "enabled": true, "scope": "user" },
+        { "name": "imagegen", "description": "Images", "shortDescription": "", "path": "/s/imagegen/SKILL.md", "enabled": true, "scope": "system" },
+        { "name": "off", "description": "Off", "path": "/s/off/SKILL.md", "enabled": false, "scope": "user" },
+        { "name": "compact", "description": "A skill of the same name", "path": "/s/compact/SKILL.md", "enabled": true, "scope": "repo" },
+    ] }] });
+    let offered: Vec<(String, Option<String>)> = skills_of(&listed)
+        .into_iter()
+        .map(|s| (s.name, s.description))
+        .collect();
+    let some = |s: &str| Some(s.to_string());
+    assert_eq!(
+        offered,
+        [
+            (
+                "compact".into(),
+                some("これまでの会話を要約して、コンテキストを空けます")
+            ),
+            ("browser:control".into(), some("Browser")),
+            ("imagegen".into(), some("Images")),
+            ("review-agent".into(), some("Review code. Read-only.")),
+        ]
+    );
+    assert_eq!(skills_of(&json!({})).len(), 1);
+
+    assert_eq!(slash_name("/review-agent 直前の commit"), Some("review-agent"));
+    assert_eq!(slash_name("/"), None);
+    assert_eq!(slash_name("review-agent"), None);
+    assert_eq!(skill_path(&listed, "review-agent"), Some("/s/review/SKILL.md"));
+    assert_eq!(skill_path(&listed, "off"), None);
+    assert_eq!(input_kind("!ls -la "), InputKind::Shell("ls -la"));
+    assert_eq!(input_kind("/compact "), InputKind::Compact);
+    assert_eq!(input_kind("/compact では何をするか"), InputKind::Message);
 }
 
 #[test]
@@ -198,13 +309,24 @@ fn command_request(extra: Value) -> CodexRequest {
     request_of(&json!(7), "item/commandExecution/requestApproval", &p, None, 100).unwrap()
 }
 
+/// The decisions Codex 0.162.0 lists for a command it proposes a rule for.
+fn offered_with_rule() -> Value {
+    json!(["accept", { "acceptWithExecpolicyAmendment": { "execpolicy_amendment": ["touch", "a.txt"] } }, "cancel"])
+}
+
 #[test]
-fn a_commands_approval_allow_deny_and_always_with_what_codex_proposes() {
-    let r = command_request(json!({ "proposedExecpolicyAmendment": ["touch", "a.txt"] }));
+fn a_commands_approval_allow_deny_and_always_with_the_rule_codex_offers() {
+    let r = command_request(json!({
+        "proposedExecpolicyAmendment": ["touch", "a.txt"],
+        "availableDecisions": offered_with_rule(),
+    }));
     assert_eq!(r.info.id, "codex-7");
     assert_eq!(r.info.tool_name, "Bash");
     assert_eq!(r.info.summary.as_deref(), Some("touch a.txt"));
-    assert_eq!(r.info.always.as_deref(), Some("touch a.txt"));
+    assert_eq!(
+        r.info.always.as_deref(),
+        Some("ずっと・すべての Codex で、「touch a.txt」で始まるコマンド")
+    );
     assert_eq!(r.info.input, "{\n  \"command\": \"touch a.txt\",\n  \"cwd\": \"/w\"\n}");
     assert_eq!(
         reply_of(&r, PermissionDecision::Allow, None),
@@ -221,24 +343,94 @@ fn a_commands_approval_allow_deny_and_always_with_what_codex_proposes() {
 }
 
 #[test]
-fn without_a_proposal_always_is_not_offered_and_cannot_be_answered() {
+fn a_codex_that_lists_no_decisions_offers_the_rule_it_proposes() {
+    let r = command_request(json!({ "proposedExecpolicyAmendment": ["touch", "a.txt"] }));
+    assert_eq!(
+        r.info.always.as_deref(),
+        Some("ずっと・すべての Codex で、「touch a.txt」で始まるコマンド")
+    );
+    assert_eq!(
+        reply_of(&r, PermissionDecision::Always, None),
+        Ok(json!({ "decision": { "acceptWithExecpolicyAmendment": { "execpolicy_amendment": ["touch", "a.txt"] } } }))
+    );
+}
+
+#[test]
+fn without_a_rule_offered_always_allows_the_command_or_the_host_for_the_session() {
+    let r = command_request(json!({ "availableDecisions": ["accept", "acceptForSession", "cancel"] }));
+    assert_eq!(r.info.always.as_deref(), Some("このセッションの間、同じコマンド"));
+    assert_eq!(
+        reply_of(&r, PermissionDecision::Always, None),
+        Ok(json!({ "decision": "acceptForSession" }))
+    );
+    let network = command_request(json!({
+        "networkApprovalContext": { "host": "example.com", "protocol": "https" },
+        "availableDecisions": [
+            "accept", "acceptForSession",
+            { "applyNetworkPolicyAmendment": { "network_policy_amendment": { "host": "example.com", "action": "allow" } } },
+            "cancel",
+        ],
+    }));
+    assert_eq!(
+        network.info.always.as_deref(),
+        Some("このセッションの間、example.com への接続")
+    );
+    assert_eq!(
+        reply_of(&network, PermissionDecision::Always, None),
+        Ok(json!({ "decision": "acceptForSession" }))
+    );
+    // Only the rule for the host (a network policy amendment): not offered as "always".
+    let host_rule_only = command_request(json!({
+        "networkApprovalContext": { "host": "example.com", "protocol": "https" },
+        "availableDecisions": [
+            "accept",
+            { "applyNetworkPolicyAmendment": { "network_policy_amendment": { "host": "example.com", "action": "allow" } } },
+            "cancel",
+        ],
+    }));
+    assert_eq!(host_rule_only.info.always, None);
+    assert!(reply_of(&host_rule_only, PermissionDecision::Always, None).is_err());
+    // Both offered: the rule, as before Codex listed its decisions.
+    let mut both = offered_with_rule();
+    both.as_array_mut().unwrap().insert(1, json!("acceptForSession"));
+    let r = command_request(json!({ "availableDecisions": both }));
+    assert_eq!(
+        r.info.always.as_deref(),
+        Some("ずっと・すべての Codex で、「touch a.txt」で始まるコマンド")
+    );
+}
+
+#[test]
+fn always_that_codex_does_not_offer_is_not_shown_and_cannot_be_answered() {
+    // A command with more permissions: Codex proposes a rule but does not offer it.
+    let r = command_request(json!({
+        "proposedExecpolicyAmendment": ["touch", "a.txt"],
+        "availableDecisions": ["accept", "cancel"],
+    }));
+    assert_eq!(r.info.always, None);
+    assert!(reply_of(&r, PermissionDecision::Always, None).is_err());
     let r = command_request(json!({}));
     assert_eq!(r.info.always, None);
     assert!(reply_of(&r, PermissionDecision::Always, None).is_err());
 }
 
+fn file_change_request(changes: Value, extra: Value) -> CodexRequest {
+    let item = json!({ "type": "fileChange", "id": "p1", "status": "inProgress", "changes": changes });
+    let mut p = params(json!({ "threadId": "t", "itemId": "p1", "reason": "write", "grantRoot": null }));
+    p.extend(params(extra));
+    request_of(&json!("f"), "item/fileChange/requestApproval", &p, Some(&item), 100).unwrap()
+}
+
 #[test]
 fn a_file_changes_approval_says_what_the_change_is_from_the_item_as_it_started() {
-    let item = json!({
-        "type": "fileChange", "id": "p1", "status": "inProgress",
-        "changes": [{ "path": "a.txt", "kind": { "type": "add" }, "diff": "+x" }],
-    });
-    let p = params(json!({ "threadId": "t", "itemId": "p1", "reason": "write" }));
-    let r = request_of(&json!("f"), "item/fileChange/requestApproval", &p, Some(&item), 100).unwrap();
+    let r = file_change_request(
+        json!([{ "path": "a.txt", "kind": { "type": "add" }, "diff": "+x" }]),
+        json!({ "availableDecisions": ["accept", "acceptForSession", "decline", "cancel"] }),
+    );
     assert_eq!(r.info.tool_name, "apply_patch");
     assert_eq!(r.info.summary.as_deref(), Some("a.txt"));
     assert!(r.info.input.contains("\"reason\": \"write\""));
-    assert_eq!(r.info.always, None);
+    assert_eq!(r.info.always.as_deref(), Some("このセッションの間、a.txt"));
     assert_eq!(
         reply_of(&r, PermissionDecision::Allow, None),
         Ok(json!({ "decision": "accept" }))
@@ -247,24 +439,107 @@ fn a_file_changes_approval_says_what_the_change_is_from_the_item_as_it_started()
         reply_of(&r, PermissionDecision::Deny, None),
         Ok(json!({ "decision": "decline" }))
     );
-    assert!(reply_of(&r, PermissionDecision::Always, None).is_err());
+    assert_eq!(
+        reply_of(&r, PermissionDecision::Always, None),
+        Ok(json!({ "decision": "acceptForSession" }))
+    );
 }
 
 #[test]
-fn a_request_for_more_permissions_grants_what_it_asks_for_this_turn_or_nothing() {
+fn a_file_change_is_allowed_from_now_on_only_when_codex_offers_it() {
+    // Codex 0.162.0 lists no decisions for a file change.
+    let unlisted = file_change_request(json!([{ "path": "a.txt" }]), json!({}));
+    let not_offered = file_change_request(
+        json!([{ "path": "a.txt" }]),
+        json!({ "availableDecisions": ["accept", "decline", "cancel"] }),
+    );
+    for r in [unlisted, not_offered] {
+        assert_eq!(r.info.always, None);
+        assert!(reply_of(&r, PermissionDecision::Always, None).is_err());
+        assert_eq!(
+            reply_of(&r, PermissionDecision::Allow, None),
+            Ok(json!({ "decision": "accept" }))
+        );
+    }
+}
+
+#[test]
+fn a_file_change_that_moves_a_file_shows_where_it_moves_it_to() {
+    let r = file_change_request(
+        json!([{ "path": "a.txt", "kind": { "type": "update", "move_path": "b.txt" }, "diff": "" }]),
+        json!({ "availableDecisions": ["accept", "acceptForSession", "cancel"] }),
+    );
+    assert_eq!(r.info.summary.as_deref(), Some("a.txt → b.txt"));
+    assert!(r.info.input.contains("\"move_path\": \"b.txt\""));
+    assert_eq!(r.info.always.as_deref(), Some("このセッションの間、a.txt → b.txt"));
+    let kept = file_change_request(
+        json!([{ "path": "a.txt", "kind": { "type": "update", "move_path": null }, "diff": "" }]),
+        json!({}),
+    );
+    assert_eq!(kept.info.summary.as_deref(), Some("a.txt"));
+    assert!(!kept.info.input.contains("move_path"));
+}
+
+#[test]
+fn a_file_change_whose_files_are_not_all_known_or_that_grants_a_root_is_allowed_once_only() {
+    let offered = json!(["accept", "acceptForSession", "cancel"]);
+    let p = params(json!({ "threadId": "t", "itemId": "p1", "availableDecisions": offered }));
+    let unknown = request_of(&json!("f"), "item/fileChange/requestApproval", &p, None, 100).unwrap();
+    let pathless = file_change_request(
+        json!([{ "path": "a.txt" }, { "kind": { "type": "add" } }]),
+        json!({ "availableDecisions": offered }),
+    );
+    let root = file_change_request(
+        json!([{ "path": "a.txt" }]),
+        json!({ "grantRoot": "/w", "availableDecisions": offered }),
+    );
+    for r in [unknown, pathless, root] {
+        assert_eq!(r.info.always, None);
+        assert!(reply_of(&r, PermissionDecision::Always, None).is_err());
+        assert_eq!(
+            reply_of(&r, PermissionDecision::Allow, None),
+            Ok(json!({ "decision": "accept" }))
+        );
+    }
+}
+
+#[test]
+fn a_request_for_more_permissions_grants_what_it_asks_for_this_turn_the_session_or_nothing() {
     let p = params(json!({
         "threadId": "t", "cwd": "/w", "reason": "needs network",
         "permissions": { "network": { "enabled": true }, "fileSystem": null },
     }));
     let r = request_of(&json!(1), "item/permissions/requestApproval", &p, None, 100).unwrap();
     assert_eq!(r.info.summary.as_deref(), Some("needs network"));
+    assert_eq!(r.info.always.as_deref(), Some("このセッションの間、要求された権限"));
     assert_eq!(
         reply_of(&r, PermissionDecision::Allow, None),
         Ok(json!({ "permissions": { "network": { "enabled": true } }, "scope": "turn" }))
     );
     assert_eq!(
+        reply_of(&r, PermissionDecision::Always, None),
+        Ok(json!({ "permissions": { "network": { "enabled": true } }, "scope": "session" }))
+    );
+    assert_eq!(
         reply_of(&r, PermissionDecision::Deny, None),
         Ok(json!({ "permissions": {}, "scope": "turn" }))
+    );
+}
+
+#[test]
+fn more_permissions_than_the_card_shows_are_granted_for_this_turn_only() {
+    let paths: Vec<String> = (0..100).map(|i| format!("/w/dir-{i}")).collect();
+    let p = params(json!({
+        "threadId": "t", "cwd": "/w",
+        "permissions": { "network": null, "fileSystem": { "read": null, "write": paths } },
+    }));
+    let r = request_of(&json!(1), "item/permissions/requestApproval", &p, None, 100).unwrap();
+    assert!(r.info.input.contains("… (+"));
+    assert_eq!(r.info.always, None);
+    assert!(reply_of(&r, PermissionDecision::Always, None).is_err());
+    assert_eq!(
+        reply_of(&r, PermissionDecision::Allow, None),
+        Ok(json!({ "permissions": { "fileSystem": { "read": null, "write": paths } }, "scope": "turn" }))
     );
 }
 
@@ -367,11 +642,55 @@ fn the_models_are_those_codexs_picker_lists_with_what_turn_start_takes_and_their
         { "displayName": "No id" },
     ] });
     assert_eq!(
-        serde_json::to_value(models_of(&page)).unwrap(),
+        serde_json::to_value(models_of(&page).iter().map(CodexModel::agent_model).collect::<Vec<_>>()).unwrap(),
         json!([
             { "id": "gpt-a", "name": "GPT-A", "efforts": ["low", "high"], "defaultEffort": "low" },
             { "id": "gpt-b", "name": "gpt-b", "efforts": [] },
         ])
     );
     assert!(models_of(&json!({})).is_empty());
+}
+
+#[test]
+fn the_models_codex_offers_leave_out_the_hidden_ones_and_tell_its_default() {
+    let page = json!({ "data": [
+        { "id": "gpt-a", "model": "gpt-a", "displayName": "GPT A", "isDefault": true,
+          "defaultReasoningEffort": "medium", "supportedReasoningEfforts": [
+            { "reasoningEffort": "low", "description": "" }, { "reasoningEffort": "medium", "description": "" },
+        ] },
+        { "id": "gpt-old", "model": "gpt-old", "hidden": true, "supportedReasoningEfforts": [] },
+        { "id": "gpt-b", "supportedReasoningEfforts": [] },
+        { "displayName": "名前だけ" },
+    ] });
+    assert_eq!(
+        models_of(&page),
+        [
+            CodexModel {
+                id: "gpt-a".into(),
+                name: "GPT A".into(),
+                efforts: vec!["low".into(), "medium".into()],
+                default_effort: Some("medium".into()),
+                is_default: true,
+            },
+            CodexModel {
+                id: "gpt-b".into(),
+                name: "gpt-b".into(),
+                efforts: vec![],
+                default_effort: None,
+                is_default: false,
+            },
+        ]
+    );
+}
+
+#[test]
+fn a_message_naming_a_skill_takes_its_images_and_the_skill() {
+    assert_eq!(
+        skill_input("/review 見て", &["/a/1-x.png".into()], "review", "/s/review/SKILL.md"),
+        json!([
+            { "type": "text", "text": "/review 見て", "text_elements": [] },
+            { "type": "localImage", "path": "/a/1-x.png" },
+            { "type": "skill", "name": "review", "path": "/s/review/SKILL.md" },
+        ])
+    );
 }

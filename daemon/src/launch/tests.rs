@@ -801,6 +801,79 @@ fn after_a_restart_no_sessions_are_sent_before_the_first_refresh_has_ended_also_
 }
 
 #[test]
+fn a_session_claude_agents_leaves_out_is_kept_with_its_permission_requests_while_its_claude_code_runs_it_for_three_refreshes_and_ten_seconds()
+ {
+    use tokio::sync::oneshot::error::TryRecvError;
+    rt().block_on(async {
+        let f = fixture();
+        let (d, _) = f.daemon(Arc::new(FakeStart::new(&f)));
+        // No clean-up of its own after the first refresh: this test runs one.
+        d.l().sessions_read.store(true, Ordering::SeqCst);
+        let (runs, runs_c) = child(false);
+        let (ends, ends_c) = child(false);
+        let [kept, ended, reused] = [1, 2, 3].map(tmp_id);
+        f.registry(runs, json!({ "sessionId": kept }));
+        f.registry(ends, json!({ "sessionId": ended }));
+        // This test's process stands for a PID that another Claude Code has taken since: its file names another session.
+        f.registry(own_pid(), json!({ "sessionId": tmp_id(4) }));
+        let row = |pid: i64, id: &str| json!({ "pid": pid, "sessionId": id, "cwd": folder_of(&f), "status": "idle" });
+        let listed = json!([row(runs, &kept), row(ends, &ended), row(own_pid(), &reused)]);
+        f.write_agents(listed.clone());
+        d.refresh_wait().await;
+        let ask = |id: &str| {
+            let hook = json!({
+                "hook_event_name": "PermissionRequest",
+                "session_id": id,
+                "tool_name": "Bash",
+                "tool_input": { "command": "ls" },
+            });
+            d.hold_hook(&hook).unwrap().reply
+        };
+        let (mut asked, mut asked_ended) = (ask(&kept), ask(&ended));
+        let tracked = || d.state.lock().unwrap().tracked.keys().cloned().collect::<Vec<_>>();
+        let [tmp, tmp_reused] = [&kept, &reused].map(|id| old_tmp_folder(&f, id));
+        let back_date = || {
+            d.state.lock().unwrap().unlisted.get_mut(&kept).unwrap().1 -= Duration::from_secs(11);
+        };
+
+        kill_child(&ends_c);
+        until("the child to end", || !is_alive(ends)).await;
+        f.write_agents(json!([]));
+        d.refresh_wait().await;
+        assert_eq!(tracked(), [kept.as_str()]);
+        assert_eq!(asked.try_recv(), Err(TryRecvError::Empty));
+        assert_eq!(asked_ended.try_recv(), Ok(None));
+        d.sweep_claude_tmp().await;
+        assert!(tmp.exists());
+        assert!(!tmp_reused.exists());
+
+        // Output in another form fails, and changes nothing.
+        f.write_agents(json!({ "agents": [] }));
+        d.refresh_wait().await;
+        assert_eq!(tracked(), [kept.as_str()]);
+
+        // Left out three times in a row, it stays until ten seconds have passed since the first.
+        f.write_agents(json!([]));
+        d.refresh_wait().await;
+        d.refresh_wait().await;
+        assert_eq!(tracked(), [kept.as_str()]);
+        // Listed again, it starts over: ten seconds on, the second time it is left out is not yet the third.
+        f.write_agents(listed);
+        d.refresh_wait().await;
+        f.write_agents(json!([]));
+        d.refresh_wait().await;
+        back_date();
+        d.refresh_wait().await;
+        assert_eq!(tracked(), [kept.as_str()]);
+        assert_eq!(asked.try_recv(), Err(TryRecvError::Empty));
+        d.refresh_wait().await;
+        assert!(tracked().is_empty());
+        assert_eq!(asked.try_recv(), Ok(None));
+        kill_child(&runs_c);
+    });
+}
+
+#[test]
 fn a_claude_code_that_gasho_is_starting_or_removing_is_neither_sent_nor_ended_as_one_opened_outside_gasho() {
     rt().block_on(async {
         let f = fixture();
@@ -885,7 +958,11 @@ fn after_clear_a_session_started_from_gasho_goes_on_under_its_new_id_with_its_wa
         assert_eq!(s["name"], "-wip");
         assert_eq!(s["previousSessionIds"], json!([OLD]));
         let saved: Value = serde_json::from_str(&std::fs::read_to_string(f.dir.join("managed.json")).unwrap()).unwrap();
-        assert_eq!(saved, json!([{ "sessionId": NEW, "pid": claude, "cwd": folder_of(&f), "name": "-wip", "launchedAt": launched_at, "previousIds": [OLD], "terminal": "t-old" }]));
+        assert!(saved[0]["inputs"][0]["savedAt"].is_i64());
+        assert_eq!(
+            saved,
+            json!([{ "sessionId": NEW, "pid": claude, "cwd": folder_of(&f), "name": "-wip", "launchedAt": launched_at, "previousIds": [OLD], "inputs": [{ "text": "次の指示", "savedAt": saved[0]["inputs"][0]["savedAt"] }], "terminal": "t-old" }])
+        );
         // gasho-daemon session send|remove <the id from before> finds it.
         let listed = d.control_sessions();
         assert_eq!(listed[0]["sessionId"], NEW);
@@ -1232,6 +1309,29 @@ struct ClaudeState {
     screen_fails_after: Option<usize>,
     /// Lines drawn right above the prompt box, such as a notice.
     above: Vec<String>,
+    /// What Enter on a command opens, by the command.
+    opens: Vec<(String, Opens)>,
+    /// What is open in place of the prompt box, and the Esc that still close it.
+    open: Option<(Opens, String, usize)>,
+    /// Claude Code's file of the session, written as a panel opens and closes.
+    file: Option<PathBuf>,
+    /// The keys pressed, in order.
+    pressed: Vec<String>,
+    /// How many times the screen was read.
+    reads: usize,
+}
+
+/// What a command opens in the fake Claude Code.
+#[derive(Clone, Debug, PartialEq)]
+enum Opens {
+    /// A panel of Claude Code's own, which this many Esc close.
+    Panel(usize),
+    /// A permission request, which is the person's to answer.
+    Permission,
+    /// Nothing: Claude works on the command.
+    Work,
+    /// Claude Code's question "Resume this conversation?", which it opens on its own.
+    Resume,
 }
 
 impl ClaudeState {
@@ -1254,7 +1354,54 @@ impl ClaudeState {
         }
     }
 
+    fn write_file(&self, status: &str, waiting_for: Option<&str>) {
+        if let Some(file) = &self.file {
+            let v = json!({ "pid": own_pid(), "sessionId": SID, "status": status, "waitingFor": waiting_for });
+            std::fs::write(file, v.to_string()).unwrap();
+        }
+    }
+
+    /// Opens a panel or a permission request in place of the prompt box, as Enter on `command` does.
+    fn open(&mut self, opens: Opens, command: &str) {
+        let escs = match opens {
+            Opens::Panel(escs) => escs,
+            _ => 1,
+        };
+        let waiting_for = if opens == Opens::Permission {
+            "permission prompt"
+        } else {
+            "dialog open"
+        };
+        self.write_file("waiting", Some(waiting_for));
+        self.open = Some((opens, command.into(), escs));
+    }
+
     fn key(&mut self, key: &str) {
+        self.pressed.push(key.to_string());
+        if let Some((_, _, escs)) = self.open.as_mut() {
+            if key == "Esc" {
+                *escs -= 1;
+                if *escs == 0 {
+                    self.open = None;
+                    self.conversation.push("  ⎿  Closed".into());
+                    self.write_file("idle", None);
+                }
+            }
+            return;
+        }
+        let command = self.box_text.split_whitespace().next().unwrap_or("").to_string();
+        if key == "Enter"
+            && let Some((_, opens)) = self.opens.iter().find(|(c, _)| *c == command).cloned()
+        {
+            if opens == Opens::Work {
+                self.write_file("busy", None);
+            } else {
+                self.conversation.push(format!("❯ {}", self.box_text));
+                self.submitted.push(std::mem::take(&mut self.box_text));
+                self.open(opens, &command);
+                return;
+            }
+        }
         match key {
             "Ctrl u" => {
                 let keep = self.box_text.rfind('\n').map_or(0, |i| i + 1);
@@ -1291,6 +1438,37 @@ impl ClaudeState {
             "● はい".into(),
         ];
         lines.extend(self.conversation.iter().cloned());
+        match &self.open {
+            Some((Opens::Panel(_), command, _)) => {
+                lines.push("▔".repeat(50));
+                lines.push(format!("  The panel of {command}"));
+                lines.push("  ❯ First".into());
+                lines.push("  ↑/↓ to navigate · Esc to close".into());
+                lines.push(String::new());
+                return lines.join("\n");
+            }
+            Some((Opens::Resume, _, _)) => {
+                lines.push("▔".repeat(50));
+                lines.push("  Resume this conversation?".into());
+                lines.push("  This conversation has been inactive for 8h 32m and is 585.7k tokens long.".into());
+                lines.push("  ❯ Resume".into());
+                lines.push("    Start a new conversation".into());
+                lines.push("  Enter to confirm · Esc to dismiss".into());
+                lines.push(String::new());
+                return lines.join("\n");
+            }
+            Some((_, command, _)) => {
+                lines.push("─".repeat(50));
+                lines.push(format!(" Bash command {command}"));
+                lines.push(" Do you want to proceed?".into());
+                lines.push(" ❯ 1. Yes".into());
+                lines.push("   2. No".into());
+                lines.push(String::new());
+                lines.push(" Esc to cancel · Tab to amend".into());
+                return lines.join("\n");
+            }
+            None => {}
+        }
         lines.extend(self.above.iter().cloned());
         lines.push("─".repeat(50));
         if self.box_text.is_empty() {
@@ -1332,6 +1510,7 @@ impl SessionTerminal for FakeClaude {
 
     fn screen<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Result<Screen, String>> {
         let mut s = self.s();
+        s.reads += 1;
         let failed = match s.screen_fails_after.as_mut() {
             Some(0) => true,
             Some(n) => {
@@ -1413,6 +1592,24 @@ fn the_dim_suggestion_in_an_empty_box_is_not_typed_text_the_input_goes_in_once_a
             Ok(TypeResult::Sent)
         );
         assert_eq!(c.submitted(), ["テストを直して"]);
+    });
+}
+
+#[test]
+fn an_input_into_a_box_that_can_take_it_reads_the_screen_three_times_without_waiting_before_the_first() {
+    rt().block_on(async {
+        let f = fixture();
+        let c = FakeClaude::new();
+        let d = typing(&f, c.clone());
+        let start = Instant::now();
+        assert_eq!(
+            d.type_input("z", "すぐ送って", false, false, None).await,
+            Ok(TypeResult::Sent)
+        );
+        // At once, then 50 ms after the paste and after the Enter; waiting 150 ms before each read took 450 ms.
+        assert!(start.elapsed() < Duration::from_millis(300), "{:?}", start.elapsed());
+        assert_eq!(c.s().reads, 3);
+        assert_eq!(c.submitted(), ["すぐ送って"]);
     });
 }
 
@@ -1646,6 +1843,139 @@ fn inputs_are_checked_before_anything_is_typed_and_files_are_mentioned_after_the
         );
         assert!(!sent[1].contains('\n'), "{}", sent[1]);
         assert_eq!(sent[2], "ただの文");
+    });
+}
+
+/// typing(), with a fake Claude Code in which the commands of `opens` open what they say, and which writes its file.
+fn with_panels(f: &Fixture, opens: &[(&str, Opens)]) -> (Arc<FakeClaude>, Arc<Daemon>) {
+    let c = FakeClaude::new();
+    {
+        let mut s = c.s();
+        s.file = Some(f.claude_dir.join("sessions").join(format!("{}.json", own_pid())));
+        s.opens = opens.iter().map(|(c, o)| (c.to_string(), o.clone())).collect();
+    }
+    let d = typing(f, c.clone());
+    (c, d)
+}
+
+fn escs(c: &FakeClaude) -> usize {
+    c.s().pressed.iter().filter(|k| *k == "Esc").count()
+}
+
+#[test]
+fn a_panel_that_a_command_typed_from_gasho_opens_is_closed_with_esc_and_the_next_input_is_typed() {
+    rt().block_on(async {
+        let f = fixture();
+        let (c, d) = with_panels(&f, &[("/tasks", Opens::Panel(1)), ("/powerup", Opens::Panel(2))]);
+        let input = |text: &'static str| {
+            let d = d.clone();
+            async move { d.input(text, SID, text, Switches::default(), Vec::new()).await }
+        };
+        // A command refused is not typed, and the input after it goes in.
+        assert!(input("/resume").await.error.unwrap().contains("過去の会話"));
+        assert_eq!(input("hello").await.queued, Some(false));
+        let r = input("/tasks").await;
+        assert!(r.warning.unwrap().contains("閉じました"));
+        assert_eq!(c.s().open, None);
+        assert_eq!(input("続けて").await.queued, Some(false));
+        // A panel that takes two Esc, as /config's.
+        let r = input("/powerup").await;
+        assert!(r.warning.unwrap().contains("閉じました"));
+        assert_eq!(input("もう一度").await.queued, Some(false));
+        assert_eq!(c.submitted(), ["hello", "/tasks", "続けて", "/powerup", "もう一度"]);
+        assert_eq!(escs(&c), 3);
+        assert_eq!(d.managed().pending(SID), 0);
+    });
+}
+
+#[test]
+fn a_command_that_opens_no_panel_makes_claude_work_or_asks_for_a_permission_is_left_alone() {
+    rt().block_on(async {
+        let f = fixture();
+        let (c, d) = with_panels(&f, &[("/review", Opens::Work), ("/deploy", Opens::Permission)]);
+        let input = |text: &'static str| {
+            let d = d.clone();
+            async move { d.input(text, SID, text, Switches::default(), Vec::new()).await }
+        };
+        for text in ["/clear", "/review"] {
+            let r = input(text).await;
+            assert_eq!((r.queued, r.warning), (Some(false), None), "{text}");
+            status(&f, "idle");
+        }
+        let r = input("/deploy").await;
+        assert_eq!(r.warning, None);
+        // The permission request is the person's: it stays open, and the next input waits.
+        assert_eq!(input("hello").await.queued, Some(true));
+        assert!(c.s().open.is_some());
+        assert_eq!(escs(&c), 0);
+        assert_eq!(c.submitted(), ["/clear", "/review", "/deploy"]);
+    });
+}
+
+#[test]
+fn a_panel_that_opens_late_is_closed_before_the_next_input_and_one_opened_in_the_terminal_after_that_is_not() {
+    rt().block_on(async {
+        let f = fixture();
+        let (c, d) = with_panels(&f, &[]);
+        let input = |text: &'static str| {
+            let d = d.clone();
+            async move { d.input(text, SID, text, Switches::default(), Vec::new()).await }
+        };
+        assert_eq!(input("/slow").await.warning, None);
+        // Its panel shows only after the command was answered.
+        c.s().open(Opens::Panel(1), "/slow");
+        assert_eq!(input("hello").await.queued, Some(false));
+        assert_eq!(escs(&c), 1);
+        // Someone opens one in the terminal: it is theirs, and the next input waits.
+        c.s().open(Opens::Panel(1), "/config");
+        assert_eq!(input("あとで").await.queued, Some(true));
+        assert_eq!(escs(&c), 1);
+        assert_eq!(c.submitted(), ["/slow", "hello"]);
+    });
+}
+
+#[test]
+fn a_dialog_that_opens_after_claude_worked_on_a_command_is_not_closed() {
+    rt().block_on(async {
+        let f = fixture();
+        let (c, d) = with_panels(&f, &[("/review", Opens::Work)]);
+        let input = |text: &'static str| {
+            let d = d.clone();
+            async move { d.input(text, SID, text, Switches::default(), Vec::new()).await }
+        };
+        // Claude works on the command, and an MCP server's question opens as it does: Esc would decline it.
+        assert_eq!(input("/review").await.warning, None);
+        c.s().open(Opens::Panel(1), "an MCP server's question");
+        assert_eq!(input("hello").await.queued, Some(true));
+        assert_eq!(escs(&c), 0);
+        // The same when Claude is seen working only through its hooks, after the command was answered.
+        c.s().key("Esc");
+        assert_eq!(c.s().open, None);
+        status(&f, "idle");
+        d.flush_input(SID).await.unwrap();
+        assert_eq!(input("/skill").await.warning, None);
+        d.hook_seen(&json!({ "hook_event_name": "PreToolUse", "session_id": SID, "tool_use_id": "t1" }));
+        c.s().open(Opens::Panel(1), "an MCP server's question");
+        assert_eq!(input("あとで").await.queued, Some(true));
+        assert_eq!(escs(&c), 1);
+        assert_eq!(c.submitted(), ["/review", "hello", "/skill"]);
+    });
+}
+
+#[test]
+fn the_question_about_resuming_the_conversation_is_not_closed_as_a_commands_panel() {
+    rt().block_on(async {
+        let f = fixture();
+        let (c, d) = with_panels(&f, &[]);
+        let input = |text: &'static str| {
+            let d = d.clone();
+            async move { d.input(text, SID, text, Switches::default(), Vec::new()).await }
+        };
+        assert_eq!(input("/slow").await.warning, None);
+        c.s().open(Opens::Resume, "");
+        assert_eq!(input("hello").await.queued, Some(true));
+        assert_eq!(escs(&c), 0);
+        assert_eq!(c.submitted(), ["/slow"]);
     });
 }
 
