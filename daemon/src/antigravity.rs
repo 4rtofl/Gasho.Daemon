@@ -22,7 +22,7 @@ use gasho_protocol::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
-use crate::acp_rpc::{AcpRpc, Handler, Incoming, RpcError};
+use crate::acp_rpc::{AcpRpc, CloseOnDrop, Handler, Incoming, RpcError};
 use crate::codex_map::stringify_pretty;
 use crate::codex_sessions::{Folder, name_line};
 use crate::dialogs::title_name;
@@ -226,8 +226,10 @@ impl Session {
         s
     }
 
+    /// agy runs and goes on with the conversation: not while it starts again (session/resume or session/load not
+    /// answered yet), when what is sent would come before the conversation.
     fn connected(&self) -> bool {
-        self.rpc.as_ref().is_some_and(|r| r.open())
+        !self.hibernated && self.opening.is_none() && self.rpc.as_ref().is_some_and(|r| r.open())
     }
 
     fn rpc_is(&self, rpc: &Arc<AcpRpc>) -> bool {
@@ -348,6 +350,18 @@ struct Inner {
 }
 
 impl Inner {
+    /// Stops keeping what a starting process of agy says; returns what it said.
+    fn forget_early(&mut self, rpc: &Arc<AcpRpc>) -> Vec<Incoming> {
+        match self
+            .early
+            .iter()
+            .position(|e| e.rpc.as_ref().is_some_and(|r| Arc::ptr_eq(r, rpc)))
+        {
+            Some(i) => self.early.remove(i).heard,
+            None => Vec::new(),
+        }
+    }
+
     fn session(&mut self, id: &str, serial: u64) -> Option<&mut Session> {
         self.sessions.get_mut(id).filter(|s| s.serial == serial)
     }
@@ -382,10 +396,13 @@ pub fn level_for(effort: &str, choices: &[String]) -> Option<String> {
     } else {
         LEVELS.iter().position(|l| *l == effort)?
     };
+    let has = |l: &&&str| choices.iter().any(|c| c == **l);
+    // The nearest below (or the same), else the lowest it has.
     LEVELS[..=wanted]
         .iter()
         .rev()
-        .find(|l| choices.iter().any(|c| c == *l))
+        .find(has)
+        .or_else(|| LEVELS.iter().find(has))
         .map(|l| l.to_string())
 }
 
@@ -609,8 +626,7 @@ impl AgySessions {
 
     // ---- starting ----
 
-    /// Starts a session in `cwd`: a process of agy, and a new conversation of it, with the rule of the sessions Gasho
-    /// starts. `effort` is set as its thinking level (the nearest it has); a model is not chosen here.
+    #[cfg(test)]
     pub async fn launch(
         self: &Arc<Self>,
         cwd: &str,
@@ -618,7 +634,29 @@ impl AgySessions {
         effort: Option<&str>,
         parent: Option<SessionParent>,
     ) -> Result<String, String> {
+        self.start(cwd, name, effort, parent).await.map(|(id, _)| id)
+    }
+
+    /// Starts a session in `cwd`: a process of agy, and a new conversation of it, with the rule of the sessions Gasho
+    /// starts. `effort` is set as its thinking level (the nearest it has); a model is not chosen here. Returns the
+    /// session's id, and a warning when the thinking level could not be set.
+    pub async fn start(
+        self: &Arc<Self>,
+        cwd: &str,
+        name: Option<&str>,
+        effort: Option<&str>,
+        parent: Option<SessionParent>,
+    ) -> Result<(String, Option<String>), String> {
+        if let Some(e) = effort
+            && e.parse::<EffortLevel>().is_err()
+        {
+            return Err(format!(
+                "この Effort は選べません：{e}（low・medium・high・xhigh・max のどれか）"
+            ));
+        }
         let rpc = (self.o.start)(cwd, self.handler())?;
+        // Closed unless the session is added (also when the launch is given up on).
+        let closing = CloseOnDrop::new(&rpc);
         // agy says nothing before it is asked: what it says from initialize on is kept until the session is added.
         self.lock().early.push(Early {
             rpc: Some(rpc.clone()),
@@ -642,24 +680,16 @@ impl AgySessions {
                 })
         }
         .await;
-        let heard = {
-            let mut inner = self.lock();
-            let i = inner
-                .early
-                .iter()
-                .position(|e| e.rpc.as_ref().is_some_and(|r| Arc::ptr_eq(r, &rpc)));
-            i.map(|i| inner.early.remove(i).heard).unwrap_or_default()
-        };
-        let opened = match opened {
+        let opened = opened.and_then(|o| match str_at(&o, "sessionId").filter(|s| !s.is_empty()) {
+            Some(id) => Ok((id.to_string(), o)),
+            None => Err("Antigravity がセッションの ID を返しませんでした。".to_string()),
+        });
+        let (id, opened) = match opened {
             Ok(o) => o,
             Err(e) => {
-                rpc.close();
+                self.lock().forget_early(&rpc);
                 return Err(e);
             }
-        };
-        let Some(id) = str_at(&opened, "sessionId").filter(|s| !s.is_empty()).map(String::from) else {
-            rpc.close();
-            return Err("Antigravity がセッションの ID を返しませんでした。".into());
         };
         let now = now_ms();
         let saved = Saved {
@@ -672,8 +702,10 @@ impl AgySessions {
             launched_by: parent,
             ..Saved::default()
         };
-        let serial = {
+        // Under one lock: what agy says meanwhile is either kept in `early` or heard by the session.
+        let (serial, heard) = {
             let mut inner = self.lock();
+            let heard = inner.forget_early(&rpc);
             inner.serial += 1;
             let serial = inner.serial;
             let mut s = Session::new(serial, saved);
@@ -681,20 +713,25 @@ impl AgySessions {
             s.hibernated = false;
             s.apply_config(opened.get("configOptions").unwrap_or(&Value::Null));
             inner.sessions.insert(id.clone(), s);
-            serial
+            (serial, heard)
         };
+        closing.keep();
         for m in heard {
             self.on_incoming(&rpc, m);
         }
+        let mut warning = None;
         if let Some(effort) = effort
             && let Err(e) = self.set_level(&id, serial, effort).await
         {
             log!("could not set the thinking level of Antigravity's session {id} {e}");
+            warning = Some(format!(
+                "思考レベルを設定できず、Antigravity の既定のまま起動しました：{e}"
+            ));
         }
         self.describe(&id, serial).await;
         self.save().await;
         self.changed();
-        Ok(id)
+        Ok((id, warning))
     }
 
     /// Sets the thinking level nearest to `effort`, and remembers it to set it again.
@@ -825,6 +862,8 @@ impl AgySessions {
                 s.apply_config(o.get("configOptions").unwrap_or(&Value::Null));
                 s.hibernated = false;
                 s.resume_error = None;
+                // Woken: idle from now on, not since it was last used.
+                s.touch();
             }
             (appended, s.saved.level.clone())
         };
@@ -928,15 +967,19 @@ impl AgySessions {
                 s.prompts += 1;
                 (s.rpc.clone().unwrap(), input, s.serial, s.prompts)
             };
-            self.send_prompt(id, serial, rpc, input, prompt);
+            let sent = self.send_prompt(id, serial, rpc, input, prompt);
             if let Some(s) = self.lock().session(id, serial) {
                 s.sending = false;
+            }
+            if !sent {
+                return;
             }
             self.save().await;
         }
     }
 
-    fn send_prompt(self: &Arc<Self>, id: &str, serial: u64, rpc: Arc<AcpRpc>, input: AgyInput, prompt: u64) {
+    /// Sends an input taken from the queue; false (and it goes back to the queue) when agy no longer runs.
+    fn send_prompt(self: &Arc<Self>, id: &str, serial: u64, rpc: Arc<AcpRpc>, input: AgyInput, prompt: u64) -> bool {
         let mut blocks = Vec::new();
         let mut shown = Vec::new();
         for image in &input.images {
@@ -957,7 +1000,7 @@ impl AgySessions {
                 .file_name()
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_else(|| file.clone());
-            blocks.push(json!({ "type": "resource_link", "uri": format!("file://{file}"), "name": name }));
+            blocks.push(json!({ "type": "resource_link", "uri": file_uri(file), "name": name }));
         }
         if !input.text.is_empty() {
             blocks.push(json!({ "type": "text", "text": input.text }));
@@ -977,7 +1020,14 @@ impl AgySessions {
         shown.insert(0, TranscriptBlock::Text { text });
         let (appended, cwd, named) = {
             let mut inner = self.lock();
-            let Some(s) = inner.session(id, serial) else { return };
+            let Some(s) = inner.session(id, serial) else {
+                return false;
+            };
+            // agy ended since it was taken (on_closed): it waits for agy to run again.
+            if !s.rpc_is(&rpc) || !rpc.open() {
+                s.saved.queue.push_front(input);
+                return false;
+            }
             let mut appended: Vec<TranscriptEntry> = s.flush().into_iter().collect();
             appended.extend(s.record(TranscriptEntryRole::User, shown, false));
             s.turn = Some(prompt);
@@ -1012,6 +1062,7 @@ impl AgySessions {
             let answer = rpc.request("session/prompt", params, None).await;
             me.turn_ended(&id, serial, prompt, answer).await;
         });
+        true
     }
 
     async fn turn_ended(&self, id: &str, serial: u64, prompt: u64, answer: Result<Value, RpcError>) {
@@ -1019,8 +1070,8 @@ impl AgySessions {
             let mut inner = self.lock();
             let Some(s) = inner.session(id, serial) else { return };
             // Answered at once as another prompt was sent while it ran: the turn goes on. The process ended: its end
-            // ends the turn (on_closed).
-            if s.turn != Some(prompt) || matches!(answer, Err(RpcError::Closed(_))) {
+            // ends the turn (on_closed), unless it has already come; then it ends here, as failed.
+            if s.turn != Some(prompt) || (matches!(answer, Err(RpcError::Closed(_))) && s.rpc.is_some()) {
                 return;
             }
             let mut appended: Vec<TranscriptEntry> = s.flush().into_iter().collect();
@@ -1299,6 +1350,7 @@ impl AgySessions {
     fn on_closed(&self, rpc: &Arc<AcpRpc>) {
         let ended = {
             let mut inner = self.lock();
+            inner.forget_early(rpc);
             let Some(s) = inner.sessions.values_mut().find(|s| s.rpc_is(rpc)) else {
                 return;
             };
@@ -1464,7 +1516,7 @@ impl AgySessions {
         let entries = &s.saved.entries;
         let total = entries.len() as i64;
         let end = before.unwrap_or(total).clamp(0, total);
-        let start = (end - limit).max(0);
+        let start = (end - limit.max(0)).max(0);
         (entries[start as usize..end as usize].to_vec(), start, total, None)
     }
 
@@ -1589,6 +1641,8 @@ impl AgySessions {
             "/"
         };
         let rpc = (self.o.start)(cwd, Arc::new(|_: &Arc<AcpRpc>, _| {}))?;
+        // Closed also when the listing is given up on (its future dropped by a timeout).
+        let _closing = CloseOnDrop::new(&rpc);
         let listed = async {
             rpc.request("initialize", hello(&self.o.version), Some(OPEN_TIMEOUT))
                 .await?;
@@ -1615,7 +1669,6 @@ impl AgySessions {
             Ok::<_, RpcError>(all)
         }
         .await;
-        rpc.close();
         listed.map_err(|e| message_of(&e))
     }
 
@@ -1899,6 +1952,19 @@ fn cancelled(ask: &Ask) -> Value {
         Ask::Permission { .. } => json!({ "outcome": { "outcome": "cancelled" } }),
         Ask::Question(_) => json!({ "action": "cancel" }),
     }
+}
+
+/// A path as a file: URI, its bytes other than the unreserved ones and "/" percent-encoded (RFC 3986).
+fn file_uri(path: &str) -> String {
+    let mut uri = String::from("file://");
+    for b in path.bytes() {
+        if b.is_ascii_alphanumeric() || b"-._~/".contains(&b) {
+            uri.push(b as char);
+        } else {
+            uri.push_str(&format!("%{b:02X}"));
+        }
+    }
+    uri
 }
 
 // ---- finding agy ----

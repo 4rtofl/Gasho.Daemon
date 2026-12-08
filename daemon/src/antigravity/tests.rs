@@ -2,12 +2,14 @@
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use gasho_protocol::{
     EffortLevel, HookEvent, Int, PermissionDecision, QuestionAnswer, SessionInfo, SessionInfoHibernation,
     SessionStatus, TranscriptBlock, TranscriptEntry, TranscriptEntryRole,
 };
 use serde_json::{Value, json};
+use tokio::sync::Notify;
 
 use super::{AgyImage, AgyInput, AgyOptions, AgySessions, LOGIN, NOT_WORKING, agy_version_of, level_for, ms_of_iso};
 use crate::acp_rpc::tests::{FakeAgy, until};
@@ -505,7 +507,7 @@ async fn files_go_as_images_and_links_and_the_conversation_shows_them_as_paths()
             path: "/a/shot.png".into(),
             data: "iVBORw0KGgo=".into(),
         }],
-        files: vec!["/a/notes.txt".into()],
+        files: vec!["/a/notes.txt".into(), "/a/my notes #2 100%.txt".into()],
     };
     s.sessions.input(&id, input, None).await;
     s.idle(&id).await;
@@ -515,13 +517,17 @@ async fn files_go_as_images_and_links_and_the_conversation_shows_them_as_paths()
         json!([
             { "type": "image", "mimeType": "image/png", "data": "iVBORw0KGgo=" },
             { "type": "resource_link", "uri": "file:///a/notes.txt", "name": "notes.txt" },
+            { "type": "resource_link", "uri": "file:///a/my%20notes%20%232%20100%25.txt", "name": "my notes #2 100%.txt" },
             { "type": "text", "text": "これを見て" },
         ])
     );
     assert_eq!(
         s.texts(&id)[..2],
         [
-            (User, "これを見て\n\n@/a/shot.png\n@/a/notes.txt".into()),
+            (
+                User,
+                "これを見て\n\n@/a/shot.png\n@/a/notes.txt\n@/a/my notes #2 100%.txt".into()
+            ),
             (User, "image".into())
         ]
     );
@@ -576,6 +582,9 @@ async fn past_conversations_are_listed_by_agy_and_one_is_opened_again_with_what_
 #[test]
 fn levels_versions_and_times_are_read_as_agy_gives_them() {
     let all: Vec<String> = ["low", "medium", "high", "xhigh"].map(String::from).to_vec();
+    // Nothing as low: the lowest it has.
+    assert_eq!(level_for("low", &all[2..]).as_deref(), Some("high"));
+    assert_eq!(level_for("low", &["fast".to_string()]), None);
     let three = &all[..3];
     assert_eq!(level_for("max", &all).as_deref(), Some("xhigh"));
     assert_eq!(level_for("max", three).as_deref(), Some("high"));
@@ -588,4 +597,107 @@ fn levels_versions_and_times_are_read_as_agy_gives_them() {
     assert_eq!(ms_of_iso("2026-12-08T02:32:55Z"), Some(1_796_697_175_000));
     assert_eq!(ms_of_iso("1970-01-01T00:00:01.5Z"), Some(1500));
     assert_eq!(ms_of_iso("1970-01-01T09:00:00+09:00"), Some(0));
+}
+
+/// Holds agy's next answer to `method` until the Notify returned is told.
+fn hold(s: &Setup, method: &'static str) -> Arc<Notify> {
+    let gate = Arc::new(Notify::new());
+    s.agy.world.lock().unwrap().hold.insert(method, gate.clone());
+    gate
+}
+
+async fn hibernated(s: &Setup) -> String {
+    let id = s.launch().await;
+    s.sessions.input(&id, said("最初"), None).await;
+    s.idle(&id).await;
+    s.sessions.hibernate_idle(0).await;
+    until(|| s.agy.world.lock().unwrap().running == 0).await;
+    id
+}
+
+#[tokio::test]
+async fn a_listing_given_up_on_still_ends_the_agy_started_for_it() {
+    let s = Setup::new();
+    let _gate = hold(&s, "session/list");
+    let listed = tokio::time::timeout(Duration::from_millis(200), s.sessions.history(&s.cwd, false)).await;
+    assert!(listed.is_err());
+    until(|| s.agy.world.lock().unwrap().running == 0).await;
+}
+
+#[tokio::test]
+async fn an_input_sent_while_a_session_comes_back_is_sent_once_it_goes_on_with_its_conversation() {
+    let s = Setup::new();
+    let id = hibernated(&s).await;
+    let gate = hold(&s, "session/resume");
+    s.sessions.wake(&id);
+    until(|| s.agy.received("session/resume").len() == 1).await;
+    let r = s.sessions.input(&id, said("戻る途中"), None).await;
+    assert_eq!(r.queued, Some(true));
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(s.agy.received("session/prompt").len(), 1);
+    gate.notify_one();
+    until(|| s.agy.received("session/prompt").len() == 2).await;
+    s.idle(&id).await;
+    until(|| s.texts(&id).last().is_some_and(|t| t.1.starts_with("応答：戻る途中"))).await;
+}
+
+#[tokio::test]
+async fn a_session_woken_is_not_hibernated_again_at_once_nor_while_it_comes_back() {
+    let s = Setup::new();
+    let id = hibernated(&s).await;
+    {
+        // It was last used long ago.
+        let mut inner = s.sessions.lock();
+        let session = inner.sessions.get_mut(&id).unwrap();
+        session.info.last_activity_at = Some(Int(0));
+        session.saved.last_activity_at = 0;
+        session.saved.launched_at = 0;
+    }
+    let gate = hold(&s, "session/resume");
+    s.sessions.wake(&id);
+    until(|| s.agy.received("session/resume").len() == 1).await;
+    s.sessions.hibernate_idle(0).await;
+    assert_eq!(s.agy.world.lock().unwrap().running, 1);
+    gate.notify_one();
+    until(|| s.info(&id).hibernation.is_none()).await;
+    s.sessions.hibernate_idle(60_000).await;
+    assert!(s.info(&id).hibernation.is_none());
+    assert_eq!(s.agy.world.lock().unwrap().running, 1);
+}
+
+#[tokio::test]
+async fn an_input_taken_from_the_queue_as_agy_ends_goes_back_to_it_and_leaves_the_session_idle() {
+    let s = Setup::new();
+    let id = s.launch().await;
+    let (rpc, serial) = {
+        let inner = s.sessions.lock();
+        let session = &inner.sessions[&id];
+        (session.rpc.clone().unwrap(), session.serial)
+    };
+    rpc.close();
+    until(|| s.info(&id).hibernation.is_some()).await;
+    // send_waiting took it, then agy ended before it was sent.
+    assert!(!s.sessions.send_prompt(&id, serial, rpc, said("届かない"), 1));
+    assert_eq!(s.info(&id).status, SessionStatus::Idle);
+    assert_eq!(s.sessions.waiting_inputs(), 1);
+    assert!(s.texts(&id).is_empty());
+}
+
+#[tokio::test]
+async fn a_page_of_a_negative_size_is_empty() {
+    let s = Setup::new();
+    let id = s.launch().await;
+    s.sessions.input(&id, said("最初"), None).await;
+    s.idle(&id).await;
+    let (entries, _, total, error) = s.sessions.page(&id, None, -1);
+    assert!(entries.is_empty() && error.is_none());
+    assert_eq!(total, 2);
+}
+
+#[tokio::test]
+async fn an_effort_level_gasho_does_not_know_is_refused_before_agy_starts() {
+    let s = Setup::new();
+    let e = s.sessions.launch(&s.cwd, None, Some("ultra"), None).await.unwrap_err();
+    assert!(e.contains("ultra"), "{e}");
+    assert_eq!(s.agy.world.lock().unwrap().started, 0);
 }

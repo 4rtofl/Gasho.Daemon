@@ -69,7 +69,7 @@ $GD session launch --cwd <Repo>-worktrees/<名前> --name <名前> --trust --pro
 - `--effort <level>` を付けると、その Effort でセッションが始まる（付けないと、Claude Code は Gasho の画面で選んだ既定の Effort、Codex は Codex の既定）。作業の大きさに合わせて変えたいときや、利用者に指定されたときに付ける
   - Claude Code（既定）は `low`・`medium`・`high`・`xhigh`・`max` のどれか
   - Codex（`--agent codex`）は、Codex が使うモデルが受け付ける値（多くのモデルは `low`・`medium`・`high`・`xhigh`・`max`）。受け付けない値のエラーに、受け付ける値が出る
-  - Antigravity（`--agent antigravity`）は、Claude Code と同じ値。Antigravity の思考レベル（`low`・`medium`・`high`・`xhigh`）のうち、モデルが持ついちばん近い値になる（`max` は持つうちの最も高い値）。付けないと、Gasho の画面で選んだ既定の Effort になる
+  - Antigravity（`--agent antigravity`）は、Claude Code と同じ値。Antigravity の思考レベル（`low`・`medium`・`high`・`xhigh`）のうち、モデルが持つ、指定した値以下でいちばん近い値になる（`max` は持つうちの最も高い値。以下の値が無ければ、持つうちの最も低い値）。思考レベルを設定できなかったときは、Antigravity の既定のまま起動し、`warning` に理由が出る
   - 受け付けない値だと、エラーになり、セッションは起動しない。`--effort` を知らない古い gasho-daemon が動いているときも、起動せずにエラーになる（「1. gasho-daemon の呼び方を決める」と同じく、利用者に伝える）
 - 呼んだセッション（このセッション）は、起動したセッションの親として覚えられる。Gasho の画面は、それを元に親子を出す
 - 結果は JSON で出る:

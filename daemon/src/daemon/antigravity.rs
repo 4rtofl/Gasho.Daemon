@@ -282,12 +282,13 @@ impl Daemon {
         }
         let dir = dir.to_string_lossy().into_owned();
         let parent = launched_by.and_then(|id| self.parent_at(id));
-        match self.antigravity.launch(&dir, checked.as_deref(), effort, parent).await {
-            Ok(session_id) => {
+        match self.antigravity.start(&dir, checked.as_deref(), effort, parent).await {
+            Ok((session_id, warning)) => {
                 log!("started Antigravity's session {session_id} in {dir}");
                 spawn(self, |d| async move { d.refresh_folders().await });
                 CommandResult {
                     session_id: Some(session_id),
+                    warning,
                     ..result(true)
                 }
             }

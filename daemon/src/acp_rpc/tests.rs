@@ -63,6 +63,8 @@ pub(crate) struct World {
     pub received: Vec<Value>,
     pub conversations: IndexMap<String, FakeConversation>,
     pub closed: HashSet<String>,
+    /// Methods whose next request is held, unanswered, until its Notify is told (once).
+    pub hold: HashMap<&'static str, Arc<Notify>>,
     next: u64,
 }
 
@@ -285,6 +287,15 @@ fn on_message(conn: &Arc<Conn>, m: Value) {
         }
         return;
     };
+    let held = conn.world.lock().unwrap().hold.remove(method);
+    if let Some(gate) = held {
+        let conn = conn.clone();
+        tokio::spawn(async move {
+            gate.notified().await;
+            on_message(&conn, m);
+        });
+        return;
+    }
     let p = m.get("params").cloned().unwrap_or(json!({}));
     let session = str_of(&p, &["sessionId"]).unwrap_or("").to_string();
     match method {

@@ -148,12 +148,16 @@ impl AcpRpc {
 
     /// Sends a request; waits for its answer `timeout` at most (forever without one: a turn takes as long as it takes).
     pub async fn request(&self, method: &str, params: Value, timeout: Option<Duration>) -> Result<Value, RpcError> {
-        if !self.open() {
-            return Err(RpcError::Closed(CLOSED.into()));
-        }
         let id = self.next_id.fetch_add(1, Ordering::SeqCst);
         let (tx, rx) = oneshot::channel();
-        self.waiting.lock().unwrap().insert(id, tx);
+        {
+            // Under the lock close() takes `waiting` with: closed before, it is not added; closed after, close() tells it.
+            let mut waiting = self.waiting.lock().unwrap();
+            if !self.open() {
+                return Err(RpcError::Closed(CLOSED.into()));
+            }
+            waiting.insert(id, tx);
+        }
         self.send(json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }));
         let answer = match timeout {
             Some(t) => match tokio::time::timeout(t, rx).await {
@@ -180,7 +184,8 @@ impl AcpRpc {
         self.send(json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": message } }));
     }
 
-    /// Closes the agent's input, which ends `agy acp`; what waits for an answer is told the connection ended.
+    /// Closes the agent's input, which ends `agy acp`; what waits for an answer is told the connection ended. (A task
+    /// reading its output keeps the connection: it ends only once closed.)
     pub fn close(&self) {
         self.out.lock().unwrap().take();
         let waiting = std::mem::take(&mut *self.waiting.lock().unwrap());
@@ -246,6 +251,29 @@ impl AcpRpc {
         }
         self.close();
         handler(self, Incoming::Closed);
+    }
+}
+
+/// Closes a connection when dropped, unless kept: a request given up on (its future dropped) does not leave the agent's
+/// process running.
+pub struct CloseOnDrop(Option<Arc<AcpRpc>>);
+
+impl CloseOnDrop {
+    pub fn new(rpc: &Arc<AcpRpc>) -> CloseOnDrop {
+        CloseOnDrop(Some(rpc.clone()))
+    }
+
+    /// Keeps the connection open.
+    pub fn keep(mut self) {
+        self.0 = None;
+    }
+}
+
+impl Drop for CloseOnDrop {
+    fn drop(&mut self) {
+        if let Some(rpc) = self.0.take() {
+            rpc.close();
+        }
     }
 }
 
