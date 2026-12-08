@@ -56,10 +56,29 @@ fn what_the_person_and_the_agent_say_are_the_conversations_text_reasoning_is_not
         entries_of_item(&user, false).iter().map(as_json).collect::<Vec<_>>(),
         vec![json!({
             "uuid": "u1", "ts": "1970-01-01T00:00:01.000Z", "role": "user",
-            "blocks": [{ "type": "text", "text": "こんにちは" }],
+            "blocks": [{ "type": "text", "text": "こんにちは" }, { "type": "image" }],
         })]
     );
     assert!(entries_of_item(&user, true).is_empty());
+    // An image sent from Gasho shows by the line that mentions it.
+    let from_gasho = json!({
+        "type": "userMessage",
+        "id": "u2",
+        "content": [
+            { "type": "text", "text": "見て\n\n@/att/1-x.png" },
+            { "type": "localImage", "path": "/att/1-x.png" },
+        ],
+    });
+    assert_eq!(
+        as_json(&entries_of_item(&from_gasho, false)[0])["blocks"],
+        json!([{ "type": "text", "text": "見て\n\n@/att/1-x.png" }])
+    );
+    let image_alone =
+        json!({ "type": "userMessage", "id": "u3", "content": [{ "type": "localImage", "path": "/tmp/p.png" }] });
+    assert_eq!(
+        as_json(&entries_of_item(&image_alone, false)[0])["blocks"],
+        json!([{ "type": "image" }])
+    );
     let said = entries_of_item(&json!({ "type": "agentMessage", "id": "m1", "text": "はい" }), false);
     assert_eq!(
         said.iter().map(as_json).collect::<Vec<_>>(),
@@ -198,13 +217,24 @@ fn command_request(extra: Value) -> CodexRequest {
     request_of(&json!(7), "item/commandExecution/requestApproval", &p, None, 100).unwrap()
 }
 
+/// The decisions Codex 0.162.0 lists for a command it proposes a rule for.
+fn offered_with_rule() -> Value {
+    json!(["accept", { "acceptWithExecpolicyAmendment": { "execpolicy_amendment": ["touch", "a.txt"] } }, "cancel"])
+}
+
 #[test]
-fn a_commands_approval_allow_deny_and_always_with_what_codex_proposes() {
-    let r = command_request(json!({ "proposedExecpolicyAmendment": ["touch", "a.txt"] }));
+fn a_commands_approval_allow_deny_and_always_with_the_rule_codex_offers() {
+    let r = command_request(json!({
+        "proposedExecpolicyAmendment": ["touch", "a.txt"],
+        "availableDecisions": offered_with_rule(),
+    }));
     assert_eq!(r.info.id, "codex-7");
     assert_eq!(r.info.tool_name, "Bash");
     assert_eq!(r.info.summary.as_deref(), Some("touch a.txt"));
-    assert_eq!(r.info.always.as_deref(), Some("touch a.txt"));
+    assert_eq!(
+        r.info.always.as_deref(),
+        Some("ずっと・すべての Codex で、「touch a.txt」で始まるコマンド")
+    );
     assert_eq!(r.info.input, "{\n  \"command\": \"touch a.txt\",\n  \"cwd\": \"/w\"\n}");
     assert_eq!(
         reply_of(&r, PermissionDecision::Allow, None),
@@ -221,24 +251,94 @@ fn a_commands_approval_allow_deny_and_always_with_what_codex_proposes() {
 }
 
 #[test]
-fn without_a_proposal_always_is_not_offered_and_cannot_be_answered() {
+fn a_codex_that_lists_no_decisions_offers_the_rule_it_proposes() {
+    let r = command_request(json!({ "proposedExecpolicyAmendment": ["touch", "a.txt"] }));
+    assert_eq!(
+        r.info.always.as_deref(),
+        Some("ずっと・すべての Codex で、「touch a.txt」で始まるコマンド")
+    );
+    assert_eq!(
+        reply_of(&r, PermissionDecision::Always, None),
+        Ok(json!({ "decision": { "acceptWithExecpolicyAmendment": { "execpolicy_amendment": ["touch", "a.txt"] } } }))
+    );
+}
+
+#[test]
+fn without_a_rule_offered_always_allows_the_command_or_the_host_for_the_session() {
+    let r = command_request(json!({ "availableDecisions": ["accept", "acceptForSession", "cancel"] }));
+    assert_eq!(r.info.always.as_deref(), Some("このセッションの間、同じコマンド"));
+    assert_eq!(
+        reply_of(&r, PermissionDecision::Always, None),
+        Ok(json!({ "decision": "acceptForSession" }))
+    );
+    let network = command_request(json!({
+        "networkApprovalContext": { "host": "example.com", "protocol": "https" },
+        "availableDecisions": [
+            "accept", "acceptForSession",
+            { "applyNetworkPolicyAmendment": { "network_policy_amendment": { "host": "example.com", "action": "allow" } } },
+            "cancel",
+        ],
+    }));
+    assert_eq!(
+        network.info.always.as_deref(),
+        Some("このセッションの間、example.com への接続")
+    );
+    assert_eq!(
+        reply_of(&network, PermissionDecision::Always, None),
+        Ok(json!({ "decision": "acceptForSession" }))
+    );
+    // Only the rule for the host (a network policy amendment): not offered as "always".
+    let host_rule_only = command_request(json!({
+        "networkApprovalContext": { "host": "example.com", "protocol": "https" },
+        "availableDecisions": [
+            "accept",
+            { "applyNetworkPolicyAmendment": { "network_policy_amendment": { "host": "example.com", "action": "allow" } } },
+            "cancel",
+        ],
+    }));
+    assert_eq!(host_rule_only.info.always, None);
+    assert!(reply_of(&host_rule_only, PermissionDecision::Always, None).is_err());
+    // Both offered: the rule, as before Codex listed its decisions.
+    let mut both = offered_with_rule();
+    both.as_array_mut().unwrap().insert(1, json!("acceptForSession"));
+    let r = command_request(json!({ "availableDecisions": both }));
+    assert_eq!(
+        r.info.always.as_deref(),
+        Some("ずっと・すべての Codex で、「touch a.txt」で始まるコマンド")
+    );
+}
+
+#[test]
+fn always_that_codex_does_not_offer_is_not_shown_and_cannot_be_answered() {
+    // A command with more permissions: Codex proposes a rule but does not offer it.
+    let r = command_request(json!({
+        "proposedExecpolicyAmendment": ["touch", "a.txt"],
+        "availableDecisions": ["accept", "cancel"],
+    }));
+    assert_eq!(r.info.always, None);
+    assert!(reply_of(&r, PermissionDecision::Always, None).is_err());
     let r = command_request(json!({}));
     assert_eq!(r.info.always, None);
     assert!(reply_of(&r, PermissionDecision::Always, None).is_err());
 }
 
+fn file_change_request(changes: Value, extra: Value) -> CodexRequest {
+    let item = json!({ "type": "fileChange", "id": "p1", "status": "inProgress", "changes": changes });
+    let mut p = params(json!({ "threadId": "t", "itemId": "p1", "reason": "write", "grantRoot": null }));
+    p.extend(params(extra));
+    request_of(&json!("f"), "item/fileChange/requestApproval", &p, Some(&item), 100).unwrap()
+}
+
 #[test]
 fn a_file_changes_approval_says_what_the_change_is_from_the_item_as_it_started() {
-    let item = json!({
-        "type": "fileChange", "id": "p1", "status": "inProgress",
-        "changes": [{ "path": "a.txt", "kind": { "type": "add" }, "diff": "+x" }],
-    });
-    let p = params(json!({ "threadId": "t", "itemId": "p1", "reason": "write" }));
-    let r = request_of(&json!("f"), "item/fileChange/requestApproval", &p, Some(&item), 100).unwrap();
+    let r = file_change_request(
+        json!([{ "path": "a.txt", "kind": { "type": "add" }, "diff": "+x" }]),
+        json!({ "availableDecisions": ["accept", "acceptForSession", "decline", "cancel"] }),
+    );
     assert_eq!(r.info.tool_name, "apply_patch");
     assert_eq!(r.info.summary.as_deref(), Some("a.txt"));
     assert!(r.info.input.contains("\"reason\": \"write\""));
-    assert_eq!(r.info.always, None);
+    assert_eq!(r.info.always.as_deref(), Some("このセッションの間、a.txt"));
     assert_eq!(
         reply_of(&r, PermissionDecision::Allow, None),
         Ok(json!({ "decision": "accept" }))
@@ -247,24 +347,107 @@ fn a_file_changes_approval_says_what_the_change_is_from_the_item_as_it_started()
         reply_of(&r, PermissionDecision::Deny, None),
         Ok(json!({ "decision": "decline" }))
     );
-    assert!(reply_of(&r, PermissionDecision::Always, None).is_err());
+    assert_eq!(
+        reply_of(&r, PermissionDecision::Always, None),
+        Ok(json!({ "decision": "acceptForSession" }))
+    );
 }
 
 #[test]
-fn a_request_for_more_permissions_grants_what_it_asks_for_this_turn_or_nothing() {
+fn a_file_change_is_allowed_from_now_on_only_when_codex_offers_it() {
+    // Codex 0.162.0 lists no decisions for a file change.
+    let unlisted = file_change_request(json!([{ "path": "a.txt" }]), json!({}));
+    let not_offered = file_change_request(
+        json!([{ "path": "a.txt" }]),
+        json!({ "availableDecisions": ["accept", "decline", "cancel"] }),
+    );
+    for r in [unlisted, not_offered] {
+        assert_eq!(r.info.always, None);
+        assert!(reply_of(&r, PermissionDecision::Always, None).is_err());
+        assert_eq!(
+            reply_of(&r, PermissionDecision::Allow, None),
+            Ok(json!({ "decision": "accept" }))
+        );
+    }
+}
+
+#[test]
+fn a_file_change_that_moves_a_file_shows_where_it_moves_it_to() {
+    let r = file_change_request(
+        json!([{ "path": "a.txt", "kind": { "type": "update", "move_path": "b.txt" }, "diff": "" }]),
+        json!({ "availableDecisions": ["accept", "acceptForSession", "cancel"] }),
+    );
+    assert_eq!(r.info.summary.as_deref(), Some("a.txt → b.txt"));
+    assert!(r.info.input.contains("\"move_path\": \"b.txt\""));
+    assert_eq!(r.info.always.as_deref(), Some("このセッションの間、a.txt → b.txt"));
+    let kept = file_change_request(
+        json!([{ "path": "a.txt", "kind": { "type": "update", "move_path": null }, "diff": "" }]),
+        json!({}),
+    );
+    assert_eq!(kept.info.summary.as_deref(), Some("a.txt"));
+    assert!(!kept.info.input.contains("move_path"));
+}
+
+#[test]
+fn a_file_change_whose_files_are_not_all_known_or_that_grants_a_root_is_allowed_once_only() {
+    let offered = json!(["accept", "acceptForSession", "cancel"]);
+    let p = params(json!({ "threadId": "t", "itemId": "p1", "availableDecisions": offered }));
+    let unknown = request_of(&json!("f"), "item/fileChange/requestApproval", &p, None, 100).unwrap();
+    let pathless = file_change_request(
+        json!([{ "path": "a.txt" }, { "kind": { "type": "add" } }]),
+        json!({ "availableDecisions": offered }),
+    );
+    let root = file_change_request(
+        json!([{ "path": "a.txt" }]),
+        json!({ "grantRoot": "/w", "availableDecisions": offered }),
+    );
+    for r in [unknown, pathless, root] {
+        assert_eq!(r.info.always, None);
+        assert!(reply_of(&r, PermissionDecision::Always, None).is_err());
+        assert_eq!(
+            reply_of(&r, PermissionDecision::Allow, None),
+            Ok(json!({ "decision": "accept" }))
+        );
+    }
+}
+
+#[test]
+fn a_request_for_more_permissions_grants_what_it_asks_for_this_turn_the_session_or_nothing() {
     let p = params(json!({
         "threadId": "t", "cwd": "/w", "reason": "needs network",
         "permissions": { "network": { "enabled": true }, "fileSystem": null },
     }));
     let r = request_of(&json!(1), "item/permissions/requestApproval", &p, None, 100).unwrap();
     assert_eq!(r.info.summary.as_deref(), Some("needs network"));
+    assert_eq!(r.info.always.as_deref(), Some("このセッションの間、要求された権限"));
     assert_eq!(
         reply_of(&r, PermissionDecision::Allow, None),
         Ok(json!({ "permissions": { "network": { "enabled": true } }, "scope": "turn" }))
     );
     assert_eq!(
+        reply_of(&r, PermissionDecision::Always, None),
+        Ok(json!({ "permissions": { "network": { "enabled": true } }, "scope": "session" }))
+    );
+    assert_eq!(
         reply_of(&r, PermissionDecision::Deny, None),
         Ok(json!({ "permissions": {}, "scope": "turn" }))
+    );
+}
+
+#[test]
+fn more_permissions_than_the_card_shows_are_granted_for_this_turn_only() {
+    let paths: Vec<String> = (0..100).map(|i| format!("/w/dir-{i}")).collect();
+    let p = params(json!({
+        "threadId": "t", "cwd": "/w",
+        "permissions": { "network": null, "fileSystem": { "read": null, "write": paths } },
+    }));
+    let r = request_of(&json!(1), "item/permissions/requestApproval", &p, None, 100).unwrap();
+    assert!(r.info.input.contains("… (+"));
+    assert_eq!(r.info.always, None);
+    assert!(reply_of(&r, PermissionDecision::Always, None).is_err());
+    assert_eq!(
+        reply_of(&r, PermissionDecision::Allow, None),
+        Ok(json!({ "permissions": { "fileSystem": { "read": null, "write": paths } }, "scope": "turn" }))
     );
 }
 
