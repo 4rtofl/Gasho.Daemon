@@ -389,6 +389,8 @@ fn with_trust_the_cursor_is_moved_to_yes_before_the_one_enter_and_the_session_st
             Some(f.dir.join("claude-tmp"))
         );
         assert_eq!(s.env.get("TERM").map(String::as_str), Some("xterm-256color"));
+        // The account "home": Claude Code's own folder, not named (it would move .claude.json).
+        assert_eq!(s.env.get("CLAUDE_CONFIG_DIR"), None);
         // The rule about worktrees, without the plugin when it is not beside gasho-daemon.
         assert_eq!(s.args[s.args.len() - 2], "--append-system-prompt");
         assert!(!s.args.iter().any(|a| a == "--plugin-dir"));
@@ -2606,5 +2608,50 @@ fn saves_close_together_are_written_one_at_a_time_and_the_last_state_is_kept() {
             .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
             .collect();
         assert_eq!(left, ["managed.json"]);
+    });
+}
+
+#[test]
+fn a_session_starts_with_the_default_account_its_claude_config_dir_linking_to_the_rest_of_home() {
+    rt().block_on(async {
+        let f = fixture();
+        let id = "0f8fad5b-d9cb-469f-a165-70867728950e";
+        let account = f.dir.join("accounts/claude").join(id);
+        std::fs::create_dir_all(&account).unwrap();
+        std::fs::write(account.join(".credentials.json"), "{}").unwrap();
+        std::fs::write(
+            f.dir.join("accounts.json"),
+            json!({ "claude": { "default": id, "accounts": [id] } }).to_string(),
+        )
+        .unwrap();
+        let fake = Arc::new(FakeStart::new(&f));
+        let (d, _) = f.daemon(fake.clone());
+        let r = d
+            .launch(
+                &folder_of(&f),
+                Some("account-test"),
+                true,
+                None,
+                false,
+                None,
+                None,
+                None,
+            )
+            .await;
+        assert!(r.ok, "{:?}", r.error);
+        let started = fake.started.lock().unwrap().clone();
+        assert_eq!(
+            started[0].env.get("CLAUDE_CONFIG_DIR").map(PathBuf::from),
+            Some(account.clone())
+        );
+        // Its conversations go where gasho-daemon reads them.
+        assert_eq!(
+            std::fs::read_link(account.join("sessions")).unwrap(),
+            f.claude_dir.join("sessions")
+        );
+        // The capabilities tell the accounts, the default among them.
+        let accounts = d.accounts.machine(true, false).claude.unwrap().accounts;
+        let ids: Vec<(&str, bool)> = accounts.iter().map(|a| (a.id.as_str(), a.default)).collect();
+        assert_eq!(ids, [("home", false), (id, true)]);
     });
 }

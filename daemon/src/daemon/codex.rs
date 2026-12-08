@@ -32,14 +32,11 @@ const MAX_INPUT: usize = 20_000;
 const CODEX_HISTORY_WAIT: Duration = Duration::from_secs(2);
 const CODEX_NO_TASKS: &str = "Codex のセッションには、バックグラウンドの作業の一覧がありません。";
 
-/// What `codex app-server daemon start` and `stop` run with: gasho-daemon's own environment, cleaned, and CODEX_HOME.
-fn codex_env() -> Vec<(String, String)> {
+/// What `codex app-server daemon start` and `stop` run with: gasho-daemon's own environment, cleaned, and the
+/// account's CODEX_HOME (`account`: accounts.rs's env).
+fn codex_env(account: &[(String, String)]) -> Vec<(String, String)> {
     let mut env: Vec<(String, String)> = own_clean_env().into_iter().collect();
-    if let Ok(home) = std::env::var("CODEX_HOME")
-        && !home.is_empty()
-    {
-        env.push(("CODEX_HOME".into(), home));
-    }
+    env.extend(account.iter().cloned());
     env
 }
 
@@ -47,6 +44,7 @@ fn codex_env() -> Vec<(String, String)> {
 /// with the rule that points to the skill in `plugin_dir`.
 pub(super) fn codex_parts(
     cfg: &DaemonConfig,
+    accounts: &Arc<crate::accounts::Accounts>,
     hub: &Hub,
     terminals: Arc<dyn SessionTerminal>,
     plugin_dir: Option<&Path>,
@@ -59,15 +57,21 @@ pub(super) fn codex_parts(
     let codex_bin = cfg.codex_bin.clone();
     // The scope of the app-server that gasho-daemon started last, to be stopped with it.
     let scope: Arc<std::sync::Mutex<Option<String>>> = Arc::default();
+    // The account the app-server was started with last (its CODEX_HOME), which `stop` is given: the default may have
+    // changed since.
+    let started_with: Arc<std::sync::Mutex<Vec<(String, String)>>> = Arc::default();
     CodexSessions::new(CodexOptions {
         file: cfg.state_dir.join("codex-threads.json"),
         version: super::DAEMON_VERSION.into(),
         instructions: codex_instructions(plugin_dir),
         // Started outside gasho-daemon's service, if it does not run: a restart here must not stop its turns.
         start_server: {
-            let (codex_bin, scope) = (codex_bin.clone(), scope.clone());
+            let (codex_bin, scope, accounts, started_with) =
+                (codex_bin.clone(), scope.clone(), accounts.clone(), started_with.clone());
             Arc::new(move || {
                 let (terminals, codex_bin, scope) = (terminals.clone(), codex_bin.clone(), scope.clone());
+                let account = accounts.prepare_default(crate::accounts::Agent::Codex);
+                *started_with.lock().unwrap() = account.clone();
                 Box::pin(async move {
                     let name = format!("gasho-codex-app-server-{}", &random_uuid()[..8]);
                     let command = terminals
@@ -77,7 +81,7 @@ pub(super) fn codex_parts(
                         )
                         .await;
                     let in_scope = command.first().is_some_and(|c| c == "systemd-run");
-                    let server = start_codex_server(&command, &codex_env()).await?;
+                    let server = start_codex_server(&command, &codex_env(&account)).await?;
                     if server.started && in_scope {
                         *scope.lock().unwrap() = Some(name);
                     }
@@ -88,9 +92,10 @@ pub(super) fn codex_parts(
         // `codex app-server daemon stop` leaves a process in the scope it was started in: the scope is stopped too.
         stop_server: Arc::new(move || {
             let (codex_bin, scope) = (codex_bin.clone(), scope.clone());
+            let account = started_with.lock().unwrap().clone();
             Box::pin(async move {
                 let command = vec![codex_bin, "app-server".into(), "daemon".into(), "stop".into()];
-                if let Err(e) = stop_codex_server(&command, &codex_env()).await {
+                if let Err(e) = stop_codex_server(&command, &codex_env(&account)).await {
                     log!("could not stop Codex's app-server {e}");
                 }
                 let unit = scope.lock().unwrap().take();

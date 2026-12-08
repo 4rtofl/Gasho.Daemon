@@ -7,6 +7,7 @@
 // conversations again, with the folders and repositories made from Gasho (#5). The plugins' daemon parts run in
 // plugins.rs (#7). Updates from Gasho are self_update.rs's, and the trial of a version an update started is trial.rs's
 // (#8).
+mod accounts;
 mod answering;
 pub(crate) mod busy;
 pub(crate) mod codex;
@@ -191,6 +192,8 @@ pub struct Daemon {
     exiting: AtomicBool,
     /// The login shells of the sessions' folders, in the browsers' terminals (shells.rs, #100).
     pub(crate) shells: Arc<crate::shells::Shells>,
+    /// The accounts of Claude Code and Codex saved on this working server, and their default (accounts.rs, #132).
+    pub(crate) accounts: Arc<crate::accounts::Accounts>,
 }
 
 /// A value of a field that `tracked` keeps as found in the folder (see `Daemon::cached`).
@@ -278,6 +281,8 @@ fn failed(error: &str) -> CommandResult {
         ended: None,
         error: Some(error.to_string()),
         history: None,
+        login: None,
+        stopped_turns: None,
         needs_trust: None,
         ok: false,
         path: None,
@@ -300,8 +305,29 @@ impl Daemon {
         // The plugins reach the daemon (its sessions and folders) once it is made.
         let me = Arc::new(std::sync::OnceLock::new());
         let (plugins, hook_relay) = plugin_parts(&cfg, &hub, &me);
+        let accounts = crate::accounts::Accounts::load(crate::accounts::AccountsOptions {
+            state_dir: cfg.state_dir.clone(),
+            claude_home: cfg.claude_dir.clone(),
+            codex_home: std::env::var_os("CODEX_HOME")
+                .filter(|h| !h.is_empty())
+                .map(PathBuf::from),
+            claude_bin: cfg.claude_bin.clone(),
+            codex_bin: cfg.codex_bin.clone(),
+            changed: {
+                let me = me.clone();
+                Arc::new(move || {
+                    if let Some(d) = me.get().and_then(std::sync::Weak::upgrade) {
+                        d.emit_capabilities();
+                    }
+                })
+            },
+        });
+        reading
+            .plan_usage
+            .set_env(accounts.default_env(crate::accounts::Agent::Claude));
         let codex = codex::codex_parts(
             &cfg,
+            &accounts,
             &hub,
             launched.terminals.clone(),
             launched.plugin_dir.as_deref(),
@@ -343,6 +369,7 @@ impl Daemon {
             updater: std::sync::OnceLock::new(),
             exiting: AtomicBool::new(false),
             shells,
+            accounts,
         });
         let _ = me.set(Arc::downgrade(&d));
         d
@@ -1123,13 +1150,26 @@ impl Daemon {
         self.hub.send(DaemonToHub::Memory { memory });
     }
 
-    /// Looks at Claude Code, and tells the Gasho server when what it found changed.
-    async fn refresh_claude(self: &Arc<Self>) {
+    /// Looks at Claude Code and its accounts (its login is the default account's), and tells the Gasho server when
+    /// what it found changed.
+    pub(crate) async fn refresh_claude(self: &Arc<Self>) {
+        use crate::accounts::Agent;
         let read = self.claude_read.fetch_add(1, Ordering::SeqCst) + 1;
-        let claude = machine::detect_claude(&self.cfg.claude_bin).await;
+        let env = self.accounts.default_env(Agent::Claude);
+        let (claude, accounts_changed) = tokio::join!(
+            machine::detect_claude(&self.cfg.claude_bin, &env),
+            self.accounts.refresh(Agent::Claude)
+        );
         {
             let mut s = self.state.lock().unwrap();
-            if read != self.claude_read.load(Ordering::SeqCst) || s.claude.as_ref() == Some(&claude) {
+            if read != self.claude_read.load(Ordering::SeqCst) {
+                return;
+            }
+            if s.claude.as_ref() == Some(&claude) {
+                drop(s);
+                if accounts_changed {
+                    self.emit_capabilities();
+                }
                 return;
             }
             s.claude = Some(claude.clone());
@@ -1142,13 +1182,29 @@ impl Daemon {
         self.emit_capabilities();
     }
 
-    /// Looks for Codex, and tells the Gasho server when what it found changed.
-    async fn refresh_codex(self: &Arc<Self>) {
+    /// Looks for Codex and its accounts (its login is the default account's), and tells the Gasho server when what
+    /// it found changed.
+    pub(crate) async fn refresh_codex(self: &Arc<Self>) {
+        use crate::accounts::Agent;
         let read = self.codex_read.fetch_add(1, Ordering::SeqCst) + 1;
-        let codex = machine::detect_codex(&self.cfg.codex_bin).await;
+        let env = self.accounts.default_env(Agent::Codex);
+        let codex = machine::detect_codex(&self.cfg.codex_bin, &env).await;
+        let accounts_changed = if codex.is_some() {
+            self.accounts.refresh(Agent::Codex).await
+        } else {
+            self.accounts.forget_states(Agent::Codex);
+            false
+        };
         {
             let mut s = self.state.lock().unwrap();
-            if read != self.codex_read.load(Ordering::SeqCst) || s.codex == codex {
+            if read != self.codex_read.load(Ordering::SeqCst) {
+                return;
+            }
+            if s.codex == codex {
+                drop(s);
+                if accounts_changed {
+                    self.emit_capabilities();
+                }
                 return;
             }
             s.codex = codex.clone();
@@ -1191,7 +1247,10 @@ impl Daemon {
                 ..c.clone()
             }),
         };
+        let accounts = self.accounts.machine(s.claude.is_some(), s.codex.is_some());
         let m = DaemonToHub::Capabilities {
+            accounts: Some(accounts),
+            can_manage_accounts: Some(true),
             agents: Some(agents),
             can_end: Some(true),
             can_follow_hub: Some(self.cfg.server.is_some()),
@@ -1217,6 +1276,7 @@ impl Daemon {
         use HubToDaemon as H;
         // What is asked of Codex's sessions (codex.rs), what the screen reads of a session (reads.rs), and the
         // sessions Gasho starts (launch.rs).
+        let Some(m) = self.on_account_message(m) else { return };
         let Some(m) = self.on_codex_message(m) else { return };
         let Some(m) = self.on_read_message(m) else { return };
         let Some(m) = self.on_launch_message(m) else {
@@ -1321,6 +1381,12 @@ impl Daemon {
             | H::SessionWake { .. } => return,
             // Answered by on_busy_message.
             H::SessionInterrupt { .. } | H::SessionStopTask { .. } | H::PermissionAnswer { .. } => return,
+            // Answered by on_account_message.
+            H::AccountLoginStart { .. }
+            | H::AccountLoginCode { .. }
+            | H::AccountLoginCancel { .. }
+            | H::AccountLogout { .. }
+            | H::AccountDefaultSet { .. } => return,
             // launch.defaults and worktree.name.result are launch.rs's.
             H::Welcome | H::LaunchDefaults { .. } | H::WorktreeNameResult { .. } | H::Unrecognized => return,
         };

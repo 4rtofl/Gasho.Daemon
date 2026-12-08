@@ -1,0 +1,489 @@
+// The accounts with fakes of Claude Code's and Codex's CLIs: never the real ones, whose login is the person's.
+use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
+
+use super::*;
+
+/// What `claude auth login` wrote to its terminal (Claude Code 2.1.339), with another URL.
+const CLAUDE_LOGIN_OUTPUT: &str = "Opening browser to sign in\u{2026}\r\nIf the browser didn't open, visit:\r\n\u{1b}]8;;https://claude.ai/oauth/authorize?code=true&state=abc\u{7}\u{1b}[94mhttps://claude.ai/oauth/authorize?code=true&state=abc\u{1b}[39m\u{1b}]8;;\u{7}\r\nPaste code here if prompted > ";
+
+/// A fake `claude`: `auth login` asks for a code until one starting with "good" logs it in (into .credentials.json,
+/// with the email address it is given) or "fail" makes it fail; `auth status` and `auth logout` use the same file. The
+/// folder is CLAUDE_CONFIG_DIR, or `home` without it.
+fn fake_claude(dir: &Path, home: &Path) -> String {
+    let file = dir.join("claude");
+    let prompt = CLAUDE_LOGIN_OUTPUT
+        .replace('\u{1b}', "\\033")
+        .replace('\u{7}', "\\007")
+        .replace("\r\n", "\\r\\n")
+        .replace('\u{2026}', "...")
+        .replace("Paste code here if prompted > ", "")
+        .replace('\'', "'\"'\"'");
+    let script = format!(
+        r#"#!/bin/sh
+D="${{CLAUDE_CONFIG_DIR:-{home}}}"
+case "$1 $2" in
+"auth login")
+  printf '{prompt}'
+  while :; do
+    printf 'Paste code here if prompted > '
+    IFS= read -r code || exit 1
+    code=$(printf %s "$code" | tr -d '\r')
+    case "$code" in
+      good*) printf '{{"email":"%s"}}' "$code@example.com" > "$D/.credentials.json"; mkdir -p "$D/backups"; echo 'Login successful.'; exit 0;;
+      fail) echo 'OAuth error: invalid_grant'; exit 1;;
+      *) echo 'Invalid code';;
+    esac
+  done;;
+"auth status")
+  if [ -f "$D/.credentials.json" ]; then
+    email=$(sed 's/.*"email":"\([^"]*\)".*/\1/' "$D/.credentials.json")
+    printf '{{"loggedIn":true,"email":"%s","subscriptionType":"max"}}\n' "$email"
+  else
+    printf '{{"loggedIn":false}}\n'; exit 1
+  fi;;
+"auth logout") rm -f "$D/.credentials.json";;
+"--version ") echo '2.1.339 (Claude Code)';;
+esac
+"#,
+        home = home.display()
+    );
+    std::fs::write(&file, script).unwrap();
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+    file.to_string_lossy().into_owned()
+}
+
+/// A fake `codex`: its app-server on stdio answers initialize and account/read (auth.json with an email address), and
+/// a device code login, which ends once the file `approve` is in `dir` (writing a database of its own beside auth.json,
+/// as Codex does); `logout` takes auth.json away.
+fn fake_codex(dir: &Path, home: &Path) -> String {
+    let file = dir.join("codex");
+    let script = format!(
+        r#"#!/bin/sh
+H="${{CODEX_HOME:-{home}}}"
+case "$1" in
+--version) echo 'codex-cli 0.170.0';;
+login) if [ -f "$H/auth.json" ]; then echo 'Logged in using ChatGPT'; else echo 'Not logged in' >&2; exit 1; fi;;
+logout) rm -f "$H/auth.json";;
+app-server)
+  while IFS= read -r line; do
+    id=$(printf '%s' "$line" | sed -n 's/^{{"id":\([0-9]*\),.*/\1/p')
+    case "$line" in
+      *'"method":"initialize"'*) echo "{{\"id\":$id,\"result\":{{}}}}";;
+      *'"method":"account/login/start"'*)
+        echo "{{\"id\":$id,\"result\":{{\"type\":\"chatgptDeviceCode\",\"loginId\":\"L1\",\"verificationUrl\":\"https://auth.openai.com/codex/device\",\"userCode\":\"ABCD-1234\"}}}}"
+        echo '{{"method":"account/login/completed","params":{{"loginId":"other","success":true,"error":null}}}}'
+        ( while [ ! -f '{dir}/approve' ]; do sleep 0.05; done
+          echo db > "$H/state_5.sqlite"
+          echo '{{"email":"codex@example.com"}}' > "$H/auth.json"
+          echo '{{"method":"account/login/completed","params":{{"loginId":"L1","success":true,"error":null}}}}' ) & ;;
+      *'"method":"account/login/cancel"'*) echo "{{\"id\":$id,\"result\":{{\"status\":\"canceled\"}}}}";;
+      *'"method":"account/read"'*)
+        if [ -f "$H/auth.json" ]; then
+          echo "{{\"id\":$id,\"result\":{{\"account\":{{\"type\":\"chatgpt\",\"email\":\"codex@example.com\",\"planType\":\"plus\",\"workspaceName\":null}},\"userId\":null,\"requiresOpenaiAuth\":true}}}}"
+        else
+          echo "{{\"id\":$id,\"result\":{{\"account\":null,\"userId\":null,\"requiresOpenaiAuth\":true}}}}"
+        fi;;
+      *) [ -n "$id" ] && echo "{{\"id\":$id,\"result\":{{}}}}";;
+    esac
+  done;;
+esac
+"#,
+        home = home.display(),
+        dir = dir.display()
+    );
+    std::fs::write(&file, script).unwrap();
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+    file.to_string_lossy().into_owned()
+}
+
+struct Setup {
+    dir: tempfile::TempDir,
+    accounts: Arc<Accounts>,
+    changes: Arc<AtomicUsize>,
+}
+
+impl Setup {
+    fn new() -> Setup {
+        let dir = tempfile::tempdir().unwrap();
+        for d in ["state", "claude-home", "codex-home", "bin"] {
+            std::fs::create_dir_all(dir.path().join(d)).unwrap();
+        }
+        // "home" of each is logged in, with the person's settings.
+        let claude_home = dir.path().join("claude-home");
+        std::fs::write(claude_home.join(".credentials.json"), r#"{"email":"home@example.com"}"#).unwrap();
+        std::fs::write(claude_home.join("settings.json"), "{}").unwrap();
+        std::fs::create_dir_all(claude_home.join("projects")).unwrap();
+        let codex_home = dir.path().join("codex-home");
+        std::fs::write(codex_home.join("auth.json"), "{}").unwrap();
+        std::fs::write(codex_home.join("config.toml"), "").unwrap();
+        let s = Setup {
+            accounts: Accounts::load(Setup::options(dir.path(), Arc::default())),
+            changes: Arc::default(),
+            dir,
+        };
+        Setup {
+            accounts: Accounts::load(Setup::options(s.dir.path(), s.changes.clone())),
+            ..s
+        }
+    }
+
+    fn options(root: &Path, changes: Arc<AtomicUsize>) -> AccountsOptions {
+        let bin = root.join("bin");
+        AccountsOptions {
+            state_dir: root.join("state"),
+            claude_home: root.join("claude-home"),
+            codex_home: Some(root.join("codex-home")),
+            claude_bin: fake_claude(&bin, &root.join("claude-home")),
+            codex_bin: fake_codex(&bin, &root.join("codex-home")),
+            changed: Arc::new(move || {
+                changes.fetch_add(1, Ordering::SeqCst);
+            }),
+        }
+    }
+
+    fn reload(&self) -> Arc<Accounts> {
+        Accounts::load(Setup::options(self.dir.path(), Arc::default()))
+    }
+
+    fn path(&self, p: &str) -> PathBuf {
+        self.dir.path().join(p)
+    }
+
+    fn listed(&self, agent: Agent) -> AgentAccounts {
+        let m = self.accounts.machine(true, true);
+        match agent {
+            Agent::Claude => m.claude.unwrap(),
+            Agent::Codex => m.codex.unwrap(),
+        }
+    }
+}
+
+async fn until(what: &str, ms: u64, mut f: impl FnMut() -> bool) {
+    let end = tokio::time::Instant::now() + Duration::from_millis(ms);
+    while !f() {
+        assert!(tokio::time::Instant::now() < end, "timed out waiting for {what}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+#[test]
+fn the_url_is_read_from_what_claude_auth_login_writes_without_its_escape_sequences() {
+    assert_eq!(
+        url_in(CLAUDE_LOGIN_OUTPUT).as_deref(),
+        Some("https://claude.ai/oauth/authorize?code=true&state=abc")
+    );
+    assert_eq!(url_in("Opening browser to sign in…\r\n"), None);
+    assert_eq!(url_in("visit: https://\r\n"), None);
+    assert_eq!(
+        without_escapes("\u{1b}[1mbold\u{1b}[0m \u{1b}]0;title\u{1b}\\x\r\n"),
+        "bold x\n"
+    );
+}
+
+#[test]
+fn what_the_clis_say_of_an_account_keeps_only_its_login_email_address_and_plan() {
+    assert_eq!(
+        claude_state_of(
+            r#"{"loggedIn":true,"authMethod":"claude.ai","email":"a@example.com","orgName":"x","subscriptionType":"max"}"#
+        ),
+        AccountState {
+            status: AgentStatus::Available,
+            email: Some("a@example.com".into()),
+            plan: Some("max".into()),
+        }
+    );
+    assert_eq!(
+        claude_state_of(r#"{"loggedIn":false,"email":"a@example.com"}"#).status,
+        AgentStatus::LoginRequired
+    );
+    assert_eq!(claude_state_of("oops").status, AgentStatus::Unknown);
+    // What the Gasho server would not take is left out.
+    let odd = claude_state_of(r#"{"loggedIn":true,"email":"not an address","subscriptionType":"Max Plan"}"#);
+    assert_eq!((odd.email, odd.plan), (None, None));
+
+    assert_eq!(
+        codex_state_of(
+            &json!({ "account": { "type": "chatgpt", "email": "c@example.com", "planType": "plus", "workspaceName": null } })
+        ),
+        AccountState {
+            status: AgentStatus::Available,
+            email: Some("c@example.com".into()),
+            plan: Some("plus".into()),
+        }
+    );
+    assert_eq!(
+        codex_state_of(&json!({ "account": { "type": "apiKey" } })),
+        AccountState {
+            status: AgentStatus::Available,
+            email: None,
+            plan: None,
+        }
+    );
+    assert_eq!(
+        codex_state_of(&json!({ "account": null, "requiresOpenaiAuth": true })).status,
+        AgentStatus::LoginRequired
+    );
+    assert_eq!(codex_state_of(&json!({})).status, AgentStatus::Unknown);
+    assert_eq!(plan_of(Some("team_2")).as_deref(), Some("team_2"));
+    assert_eq!(plan_of(Some("2x")), None);
+    assert_eq!(plan_of(Some(&"a".repeat(33))), None);
+}
+
+#[test]
+fn a_file_read_keeps_only_ids_of_folders_each_once_and_a_default_among_them() {
+    let a = "0f8fad5b-d9cb-469f-a165-70867728950e";
+    let saved: Saved = serde_json::from_value(json!({
+        "claude": { "default": "../etc", "accounts": [a, a, "../etc", "home"] },
+        "codex": { "default": a, "accounts": [] },
+    }))
+    .unwrap();
+    let saved = saved.cleaned();
+    assert_eq!(saved.claude.accounts, [a]);
+    assert_eq!(saved.claude.default, HOME);
+    assert_eq!(saved.codex.default, HOME);
+    assert_eq!(serde_json::from_str::<Saved>("{}").unwrap(), Saved::default());
+}
+
+#[test]
+fn an_accounts_folder_links_to_every_entry_of_home_but_its_own_login() {
+    let dir = tempfile::tempdir().unwrap();
+    let (home, acc) = (dir.path().join("home"), dir.path().join("acc"));
+    std::fs::create_dir_all(home.join("projects")).unwrap();
+    std::fs::write(home.join("settings.json"), "{}").unwrap();
+    std::fs::write(home.join(".credentials.json"), "home's").unwrap();
+    std::fs::create_dir_all(&acc).unwrap();
+    std::fs::write(acc.join(".credentials.json"), "its own").unwrap();
+    // Written by the CLI while logging in: it would hide home's.
+    std::fs::create_dir_all(acc.join("projects/x")).unwrap();
+    std::fs::write(acc.join(".claude.json"), "{}").unwrap();
+
+    keep_only(&acc, &CLAUDE_OWN).unwrap();
+    link_shared(&home, &acc, &CLAUDE_OWN).unwrap();
+    assert_eq!(std::fs::read_link(acc.join("projects")).unwrap(), home.join("projects"));
+    assert_eq!(
+        std::fs::read_link(acc.join("settings.json")).unwrap(),
+        home.join("settings.json")
+    );
+    assert_eq!(
+        std::fs::read_to_string(acc.join(".credentials.json")).unwrap(),
+        "its own"
+    );
+    assert!(acc.join(".claude.json").is_file());
+
+    // An entry home gains is linked the next time; one it loses is unlinked.
+    std::fs::create_dir_all(home.join("skills")).unwrap();
+    std::fs::remove_file(home.join("settings.json")).unwrap();
+    link_shared(&home, &acc, &CLAUDE_OWN).unwrap();
+    assert_eq!(std::fs::read_link(acc.join("skills")).unwrap(), home.join("skills"));
+    assert!(std::fs::symlink_metadata(acc.join("settings.json")).is_err());
+    // home's own files are untouched.
+    assert_eq!(
+        std::fs::read_to_string(home.join(".credentials.json")).unwrap(),
+        "home's"
+    );
+}
+
+#[tokio::test]
+async fn home_is_the_login_there_was_before_and_starts_without_a_folder_of_its_own() {
+    let t = Setup::new();
+    assert_eq!(t.accounts.default_id(Agent::Claude), HOME);
+    // Claude Code's "home" is given no CLAUDE_CONFIG_DIR; Codex's keeps the CODEX_HOME gasho-daemon had.
+    assert!(t.accounts.prepare_default(Agent::Claude).is_empty());
+    assert_eq!(
+        t.accounts.prepare_default(Agent::Codex),
+        [(
+            "CODEX_HOME".to_string(),
+            t.path("codex-home").to_string_lossy().into_owned()
+        )]
+    );
+    assert!(t.accounts.refresh(Agent::Claude).await);
+    assert!(t.accounts.refresh(Agent::Codex).await);
+    let claude = t.listed(Agent::Claude);
+    assert_eq!(
+        claude.accounts,
+        [AgentAccount {
+            default: true,
+            email: Some("home@example.com".into()),
+            id: HOME.into(),
+            plan: Some("max".into()),
+            status: AgentStatus::Available,
+        }]
+    );
+    assert_eq!(claude.login, None);
+    assert_eq!(
+        t.listed(Agent::Codex).accounts[0].email.as_deref(),
+        Some("codex@example.com")
+    );
+    // Nothing changed: a refresh says so.
+    assert!(!t.accounts.refresh(Agent::Claude).await);
+}
+
+#[tokio::test]
+async fn a_claude_login_relays_the_url_and_the_code_saves_the_account_and_switching_changes_only_new_sessions() {
+    let t = Setup::new();
+    let login = t.accounts.login_start(Agent::Claude).await.unwrap();
+    assert_eq!(login.url, "https://claude.ai/oauth/authorize?code=true&state=abc");
+    assert!(login.needs_code);
+    assert_eq!(login.user_code, None);
+    assert_eq!(t.listed(Agent::Claude).login.as_ref(), Some(&login));
+    assert_eq!(t.listed(Agent::Claude).accounts.len(), 1);
+
+    // A code it does not take: it asks again, and the login goes on.
+    let e = t.accounts.login_code(&login.login_id, "wrong").await.unwrap_err();
+    assert!(e.contains("コードが通りませんでした"), "{e}");
+    assert!(t.listed(Agent::Claude).login.unwrap().error.is_some());
+
+    t.accounts.login_code(&login.login_id, "good1").await.unwrap();
+    let listed = t.listed(Agent::Claude);
+    assert_eq!(listed.login, None);
+    assert_eq!(listed.accounts.len(), 2);
+    let added = listed.accounts[1].clone();
+    assert!(is_account_id(&added.id));
+    assert_eq!(added.email.as_deref(), Some("good1@example.com"));
+    assert_eq!((added.status, added.default), (AgentStatus::Available, false));
+
+    // Its folder holds its own login, and links to the rest of home's.
+    let dir = t.path("state/accounts/claude").join(&added.id);
+    assert!(dir.join(".credentials.json").is_file());
+    assert_eq!(
+        std::fs::read_link(dir.join("projects")).unwrap(),
+        t.path("claude-home/projects")
+    );
+    assert!(std::fs::symlink_metadata(dir.join("backups")).is_err());
+    let mode = std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o700);
+    // home's login is as it was.
+    assert_eq!(
+        std::fs::read_to_string(t.path("claude-home/.credentials.json")).unwrap(),
+        r#"{"email":"home@example.com"}"#
+    );
+
+    assert!(t.accounts.set_default(Agent::Claude, &added.id).await.unwrap());
+    assert!(!t.accounts.set_default(Agent::Claude, &added.id).await.unwrap());
+    assert_eq!(
+        t.accounts.prepare_default(Agent::Claude),
+        [("CLAUDE_CONFIG_DIR".to_string(), dir.to_string_lossy().into_owned())]
+    );
+    // Kept for the next start of gasho-daemon.
+    let again = t.reload();
+    assert_eq!(again.default_id(Agent::Claude), added.id);
+    assert!(dir.is_dir());
+
+    assert!(t.accounts.set_default(Agent::Claude, "nope").await.is_err());
+}
+
+#[tokio::test]
+async fn logging_out_forgets_an_added_account_with_its_folder_and_home_stays_logged_out() {
+    let t = Setup::new();
+    let login = t.accounts.login_start(Agent::Claude).await.unwrap();
+    t.accounts.login_code(&login.login_id, "good2").await.unwrap();
+    let id = t.listed(Agent::Claude).accounts[1].id.clone();
+    t.accounts.set_default(Agent::Claude, &id).await.unwrap();
+
+    // The default logged out: home becomes the default.
+    assert!(t.accounts.logout(Agent::Claude, &id).await.unwrap());
+    assert_eq!(t.accounts.default_id(Agent::Claude), HOME);
+    assert_eq!(t.listed(Agent::Claude).accounts.len(), 1);
+    assert!(!t.path("state/accounts/claude").join(&id).exists());
+    assert_eq!(t.reload().default_id(Agent::Claude), HOME);
+    // Its links went with it, not what they point to.
+    assert!(t.path("claude-home/projects").is_dir());
+
+    assert!(!t.accounts.logout(Agent::Claude, HOME).await.unwrap());
+    let home = &t.listed(Agent::Claude).accounts[0];
+    assert_eq!((home.id.as_str(), home.status), (HOME, AgentStatus::LoginRequired));
+    assert!(!t.path("claude-home/.credentials.json").exists());
+    assert!(t.accounts.logout(Agent::Claude, "nope").await.is_err());
+}
+
+#[tokio::test]
+async fn a_claude_login_that_fails_or_is_given_up_saves_nothing() {
+    let t = Setup::new();
+    let login = t.accounts.login_start(Agent::Claude).await.unwrap();
+    let e = t.accounts.login_code(&login.login_id, "fail").await.unwrap_err();
+    assert!(e.contains("もう一度ログインを始めて"), "{e}");
+    // It stays listed with why, and takes no more codes.
+    assert!(t.listed(Agent::Claude).login.unwrap().error.is_some());
+    assert!(t.accounts.login_code(&login.login_id, "good").await.is_err());
+    t.accounts.login_cancel(&login.login_id).unwrap();
+    assert_eq!(t.listed(Agent::Claude).login, None);
+
+    let login = t.accounts.login_start(Agent::Claude).await.unwrap();
+    // Another login gives the one under way up.
+    let next = t.accounts.login_start(Agent::Claude).await.unwrap();
+    assert_ne!(login.login_id, next.login_id);
+    assert!(t.accounts.login_code(&login.login_id, "good").await.is_err());
+    t.accounts.login_cancel(&next.login_id).unwrap();
+    assert!(t.accounts.login_cancel(&next.login_id).is_err());
+    assert_eq!(t.listed(Agent::Claude).accounts.len(), 1);
+    let left: Vec<_> = std::fs::read_dir(t.path("state/accounts/claude")).unwrap().collect();
+    assert!(left.is_empty(), "{left:?}");
+}
+
+#[tokio::test]
+async fn a_codex_login_gives_the_device_code_and_saves_the_account_once_codex_says_it_is_done() {
+    let t = Setup::new();
+    let login = t.accounts.login_start(Agent::Codex).await.unwrap();
+    assert_eq!(login.url, "https://auth.openai.com/codex/device");
+    assert_eq!(login.user_code.as_deref(), Some("ABCD-1234"));
+    assert!(!login.needs_code);
+    assert!(t.accounts.login_code(&login.login_id, "x").await.is_err());
+    // The end of another login is not this one's.
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(t.listed(Agent::Codex).login.is_some());
+
+    std::fs::write(t.path("bin/approve"), "").unwrap();
+    until("the account saved", 10_000, || {
+        t.listed(Agent::Codex).accounts.len() == 2
+    })
+    .await;
+    let listed = t.listed(Agent::Codex);
+    assert_eq!(listed.login, None);
+    let added = &listed.accounts[1];
+    assert_eq!(added.email.as_deref(), Some("codex@example.com"));
+    assert_eq!(added.plan.as_deref(), Some("plus"));
+    let dir = t.path("state/accounts/codex").join(&added.id);
+    assert!(dir.join("auth.json").is_file());
+    // What the app-server wrote besides the login is home's again.
+    assert!(std::fs::symlink_metadata(dir.join("state_5.sqlite")).is_err());
+    assert_eq!(
+        std::fs::read_link(dir.join("config.toml")).unwrap(),
+        t.path("codex-home/config.toml")
+    );
+
+    t.accounts.set_default(Agent::Codex, &added.id).await.unwrap();
+    assert_eq!(
+        t.accounts.default_env(Agent::Codex),
+        [("CODEX_HOME".to_string(), dir.to_string_lossy().into_owned())]
+    );
+    assert!(t.accounts.logout(Agent::Codex, &added.id).await.unwrap());
+    assert!(!dir.exists());
+    assert!(t.path("codex-home/auth.json").is_file());
+}
+
+#[tokio::test]
+async fn a_codex_login_given_up_saves_nothing() {
+    let t = Setup::new();
+    let login = t.accounts.login_start(Agent::Codex).await.unwrap();
+    t.accounts.login_cancel(&login.login_id).unwrap();
+    assert_eq!(t.listed(Agent::Codex).login, None);
+    std::fs::write(t.path("bin/approve"), "").unwrap();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(t.listed(Agent::Codex).accounts.len(), 1);
+    assert!(t.changes.load(Ordering::SeqCst) >= 2);
+}
+
+#[tokio::test]
+async fn the_folders_of_logins_gasho_daemon_stopped_during_are_taken_away_at_its_start() {
+    let t = Setup::new();
+    let stray = t.path("state/accounts/claude/0f8fad5b-d9cb-469f-a165-70867728950e");
+    std::fs::create_dir_all(&stray).unwrap();
+    let other = t.path("state/accounts/claude/keep-me");
+    std::fs::create_dir_all(&other).unwrap();
+    t.reload();
+    assert!(!stray.exists());
+    assert!(other.exists());
+}
