@@ -239,9 +239,21 @@ async fn a_session_of_codex_is_started_listed_read_typed_into_and_removed_as_fro
     assert_eq!(stop["event"]["summary"], "こんにちは！");
     assert_eq!(stop["event"]["sessionId"], THREAD);
 
-    // What only Claude Code's sessions do: Codex's sessions are no sessions to hibernate or bring back (#5), they are
-    // not among those Gasho keeps in managed.json.
-    assert!(!d.wake_asked(THREAD).ok);
+    // Codex's sessions hibernate and come back as threads of the app-server (codex_sessions.rs), not as those Gasho
+    // keeps in managed.json.
+    let r = ask(
+        &d,
+        &mut sent,
+        &mut seen,
+        HubToDaemon::SessionWake {
+            request_id: "wake".into(),
+            session_id: THREAD.into(),
+        },
+    )
+    .await;
+    assert_eq!(r, json!({ "ok": true, "sessionId": THREAD }));
+    // It is not hibernated: nothing to load again.
+    assert!(f.server.called("thread/resume").is_empty());
     assert!(!d.managed().has(THREAD));
     assert!(d.hibernated_ids().is_empty());
     let r = ask(
