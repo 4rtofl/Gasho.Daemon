@@ -15,7 +15,7 @@ mod reads;
 mod stopping;
 mod trial;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -40,6 +40,7 @@ use crate::hub_client::{self, Hub, HubEvent};
 use crate::launch::Launched;
 use crate::log;
 use crate::machine::{self, ClaudeInfo, Models};
+use crate::managed::is_alive;
 use crate::plugins::{PluginOptions, PluginRunner};
 use crate::repos::{RegisteredRepos, folders_repos, launchable_folders};
 use crate::self_update::{UpdateSetup, Updater};
@@ -67,6 +68,11 @@ const EMIT_DELAY: Duration = Duration::from_millis(500);
 const TOKENS_EVERY: Duration = Duration::from_secs(40);
 /// After a hook or a change in Claude Code's sessions folder, the states are read again this soon.
 const STATUS_READ_DELAY: Duration = Duration::from_millis(100);
+/// A session that `claude agents` leaves out while its Claude Code still runs it is taken as gone once it has been left
+/// out this many refreshes in a row, and for this long: the list has come back empty while every session ran on
+/// (4rtofl/Gasho.Epic#34), and a refresh follows each hook, so the count alone can pass in a second.
+const UNLISTED_REFRESHES: u32 = 3;
+const UNLISTED_FOR: Duration = Duration::from_secs(10);
 /// How long what is read of a session not known yet waits for the first refresh (see first_refresh). The Gasho server
 /// gives up on an answer after 15 s (requestTimeout in 4rtofl/Gasho.Hub's relay.go); the rest is for reading the
 /// answer. A first refresh that takes longer (`claude agents` alone took 21 to 27 s on a busy Mac) still ends in
@@ -125,6 +131,11 @@ pub struct State {
     statuses_pending: bool,
     /// The callers waiting for the refresh that runs next (see refresh_wait).
     refresh_waiters: Vec<oneshot::Sender<()>>,
+    /// The tracked sessions `claude agents` leaves out while their Claude Code still runs them: in how many refreshes
+    /// in a row, and since when (see `kept_unlisted`).
+    pub(crate) unlisted: HashMap<String, (u32, Instant)>,
+    /// How many rows `claude agents` printed last.
+    listed: usize,
     /// The callers waiting for the first refresh to end (see first_refresh).
     first_refresh_waiters: Vec<oneshot::Sender<()>>,
 }
@@ -690,6 +701,10 @@ impl Daemon {
     async fn refresh(self: &Arc<Self>) {
         match list_agents(&self.cfg.claude_bin).await {
             Ok(rows) => {
+                let before = std::mem::replace(&mut self.state.lock().unwrap().listed, rows.len());
+                if before > 0 && rows.is_empty() {
+                    log!("claude agents --json listed no sessions ({before} before)");
+                }
                 self.follow_new_ids(&rows).await;
                 let mut seen = Vec::new();
                 for row in rows.clone() {
@@ -714,15 +729,12 @@ impl Daemon {
                 }
                 // A hibernated session's conversation can still be read.
                 let asleep = self.hibernated_ids();
+                let kept = self.kept_unlisted(&seen, &asleep).await;
+                let stays = |id: &String| seen.contains(id) || asleep.contains(id) || kept.contains(id);
                 let gone: Vec<String> = {
                     let mut s = self.state.lock().unwrap();
-                    let gone = s
-                        .tracked
-                        .keys()
-                        .filter(|id| !seen.contains(id) && !asleep.contains(id))
-                        .cloned()
-                        .collect();
-                    s.tracked.retain(|id, _| seen.contains(id) || asleep.contains(id));
+                    let gone = s.tracked.keys().filter(|id| !stays(id)).cloned().collect();
+                    s.tracked.retain(|id, _| stays(id));
                     gone
                 };
                 self.sessions_gone(&gone);
@@ -747,6 +759,49 @@ impl Daemon {
                 let _ = w.send(());
             }
         }
+    }
+
+    /// The tracked sessions that `claude agents` left out (`seen` has those it listed) but whose Claude Code still runs
+    /// them, kept for UNLISTED_REFRESHES and UNLISTED_FOR. A Claude Code runs a session while its process runs and its
+    /// file (~/.claude/sessions/<pid>.json) names that session: the PID of one that has ended may have been given to
+    /// another process, which names another session, or none.
+    async fn kept_unlisted(&self, seen: &[String], asleep: &[String]) -> HashSet<String> {
+        let unlisted: Vec<(String, Int)> = {
+            let s = self.state.lock().unwrap();
+            s.tracked
+                .iter()
+                .filter(|(id, _)| !seen.contains(id) && !asleep.contains(id))
+                .filter_map(|(id, info)| info.pid.map(|pid| (id.clone(), pid)))
+                .collect()
+        };
+        let mut running = Vec::new();
+        for (id, pid) in unlisted {
+            if is_alive(pid.0)
+                && read_registry(&self.cfg.claude_dir, pid)
+                    .await
+                    .is_some_and(|r| r.session_id.as_deref() == Some(id.as_str()))
+            {
+                running.push(id);
+            }
+        }
+        let now = Instant::now();
+        let mut s = self.state.lock().unwrap();
+        // Those listed again, and those gone, start over.
+        let mut before = std::mem::take(&mut s.unlisted);
+        let mut kept = HashSet::new();
+        for id in running {
+            let (times, since) = before.remove(&id).unwrap_or((0, now));
+            let times = times + 1;
+            if times < UNLISTED_REFRESHES || now.duration_since(since) < UNLISTED_FOR {
+                s.unlisted.insert(id.clone(), (times, since));
+                kept.insert(id);
+            } else {
+                log!(
+                    "session {id} runs on but claude agents --json has left it out {times} times; it is taken as gone"
+                );
+            }
+        }
+        kept
     }
 
     /// Returns once the first refresh has ended, or after FIRST_REFRESH_WAIT. Until then a session may be one not read
