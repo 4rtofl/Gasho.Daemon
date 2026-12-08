@@ -96,8 +96,8 @@ impl Daemon {
         self.updater.get().map_or_else(repo_info, |u| u.info())
     }
 
-    /// What `gasho-daemon update` reads on the control socket (daemon.status): the running version, where its versions
-    /// are, and its update as the Gasho server is told of it.
+    /// What `gasho-daemon update` and `session launch` read on the control socket (daemon.status): the running version,
+    /// where its versions are, its update as the Gasho server is told of it, and the options of session.launch it knows.
     pub(crate) fn control_status(&self) -> serde_json::Value {
         let home = self.updater.get().map(|u| u.layout().root.clone());
         serde_json::json!({
@@ -105,6 +105,7 @@ impl Daemon {
             "version": DAEMON_VERSION,
             "home": home,
             "update": self.update_info(),
+            "launchOptions": crate::control::LAUNCH_OPTIONS,
         })
     }
 
@@ -387,6 +388,8 @@ mod tests {
         assert_eq!(status["version"], DAEMON_VERSION);
         assert_eq!(status["home"], dir.path().join("daemon").to_string_lossy().as_ref());
         assert_eq!(status["update"]["canUpdate"], true);
+        // gasho-daemon session launch --effort asks it whether session.launch takes an effort level.
+        assert_eq!(status["launchOptions"], serde_json::json!(["effort"]));
         let started = d
             .on_control(serde_json::json!({ "op": "daemon.update", "version": DAEMON_VERSION }))
             .await;
