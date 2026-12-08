@@ -129,7 +129,11 @@ fn sent_now(sent: &mut UnboundedReceiver<String>, into: &mut Vec<Value>) {
 
 /// Sends `m` and waits for the command.result of `request_id`.
 async fn ask(d: &Arc<Daemon>, sent: &mut UnboundedReceiver<String>, seen: &mut Vec<Value>, m: HubToDaemon) -> Value {
-    let request_id = serde_json::to_value(&m).unwrap()["requestId"].clone();
+    // Read off the message as it is: one with a value this version does not know cannot be written again.
+    let request_id = match &m {
+        HubToDaemon::SessionInput { request_id, .. } => json!(request_id),
+        m => serde_json::to_value(m).unwrap()["requestId"].clone(),
+    };
     d.on_hub_message(m);
     let end = tokio::time::Instant::now() + Duration::from_secs(10);
     loop {
@@ -206,11 +210,13 @@ async fn a_session_of_antigravity_is_started_answered_and_removed_as_from_gashos
             trust: None,
             agent: Some(AgentKind::Antigravity),
             effort: None,
-            model: None,
+            model: Some(serde_json::from_value(json!("opus")).unwrap()),
         },
     )
     .await;
     assert_eq!(r["ok"], json!(true), "{r}");
+    // A model of Claude Code's is not Antigravity's: said to be left.
+    assert!(r["warning"].as_str().is_some_and(|w| w.contains("モデル")), "{r}");
     let id = r["sessionId"].as_str().unwrap().to_string();
     let listed = last_sessions(&seen);
     let s = listed.iter().find(|s| s["sessionId"] == json!(id)).expect("listed");
@@ -222,11 +228,11 @@ async fn a_session_of_antigravity_is_started_answered_and_removed_as_from_gashos
         &d,
         &mut sent,
         &mut seen,
-        serde_json::from_value(json!({ "type": "session.input", "requestId": "in", "sessionId": id, "text": "権限を試す", "model": "opus" }))
+        serde_json::from_value(json!({ "type": "session.input", "requestId": "in", "sessionId": id, "text": "権限を試す", "model": "opus", "effort": "ultra" }))
             .unwrap(),
     )
     .await;
-    assert_eq!(r, json!({ "ok": true, "unapplied": ["model"] }));
+    assert_eq!(r, json!({ "ok": true, "unapplied": ["model", "effort"] }));
     let p = {
         let mut p = None;
         until(|| {

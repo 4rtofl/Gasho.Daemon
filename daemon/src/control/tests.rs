@@ -232,6 +232,11 @@ fn parse_request_keeps_only_the_fields_of_each_op() {
     for (agent, effort, error) in [
         ("claude", json!("ultra"), "unknown effort level for Claude Code: ultra"),
         ("claude", json!("High"), "unknown effort level for Claude Code: High"),
+        (
+            "antigravity",
+            json!("ultra"),
+            "unknown effort level for Antigravity: ultra",
+        ),
         ("codex", json!(""), "effort must not be empty"),
         ("codex", json!(3), "effort must be a string"),
     ] {

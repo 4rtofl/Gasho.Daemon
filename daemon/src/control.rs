@@ -98,14 +98,20 @@ fn agent_of(value: Option<&str>) -> Result<Option<&str>, String> {
     }
 }
 
-/// An effort level for `agent`: Claude Code's are known here; Codex's depend on its model, which it checks against.
+/// An effort level for `agent`: Claude Code's (Antigravity takes the same) are known here; Codex's depend on its model,
+/// which it checks against.
 fn effort_for(agent: Option<&str>, effort: &str) -> Result<(), String> {
     if effort.is_empty() {
         return Err("effort must not be empty".into());
     }
     if agent != Some("codex") && effort.parse::<gasho_protocol::EffortLevel>().is_err() {
+        let name = if agent == Some("antigravity") {
+            "Antigravity"
+        } else {
+            "Claude Code"
+        };
         return Err(format!(
-            "unknown effort level for Claude Code: {effort} (low, medium, high, xhigh or max)"
+            "unknown effort level for {name}: {effort} (low, medium, high, xhigh or max)"
         ));
     }
     Ok(())

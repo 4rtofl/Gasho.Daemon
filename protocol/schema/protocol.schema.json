@@ -3299,7 +3299,7 @@
           "type": "string"
         },
         "sessionId": {
-          "description": "Local session id (UUID); for Codex, the id of its thread; for Antigravity, an id gasho-daemon gives it.",
+          "description": "Local session id (UUID); for Codex, the id of its thread; for Antigravity, the sessionId agy gives its conversation.",
           "type": "string"
         },
         "startedAt": {

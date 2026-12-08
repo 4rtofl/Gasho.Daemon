@@ -185,6 +185,8 @@ struct Session {
     resume_error: Option<String>,
     /// Sending what waits in `queue` (one at a time).
     sending: bool,
+    /// Inputs switching the thinking level first: what waits is not sent until they have.
+    holding: usize,
 }
 
 impl Session {
@@ -216,6 +218,7 @@ impl Session {
             hibernated: true,
             resume_error: None,
             sending: false,
+            holding: 0,
         };
         s.info.name = s.saved.name.clone();
         s.info.title = s.saved.title.clone().or_else(|| s.saved.name.clone());
@@ -709,9 +712,12 @@ impl AgySessions {
             inner.serial += 1;
             let serial = inner.serial;
             let mut s = Session::new(serial, saved);
-            s.rpc = Some(rpc.clone());
-            s.hibernated = false;
             s.apply_config(opened.get("configOptions").unwrap_or(&Value::Null));
+            // agy may have ended already: then the session is kept as hibernated, to start again when used.
+            if rpc.open() {
+                s.rpc = Some(rpc.clone());
+                s.hibernated = false;
+            }
             inner.sessions.insert(id.clone(), s);
             (serial, heard)
         };
@@ -792,8 +798,11 @@ impl AgySessions {
             }
         };
         self.changed();
-        let r = opening.await;
-        if let Some(s) = self.lock().sessions.get_mut(id) {
+        let r = opening.clone().await;
+        // Only this start's mark: another may have begun since (after this one failed).
+        if let Some(s) = self.lock().sessions.get_mut(id)
+            && s.opening.as_ref().is_some_and(|o| o.ptr_eq(&opening))
+        {
             s.opening = None;
         }
         self.changed();
@@ -813,8 +822,12 @@ impl AgySessions {
             Ok(r) => r,
             Err(e) => return self.failed_to_open(id, serial, e),
         };
-        if let Some(s) = self.lock().session(id, serial) {
-            s.rpc = Some(rpc.clone());
+        let before = self.lock().session(id, serial).and_then(|s| s.rpc.replace(rpc.clone()));
+        // A process of agy the session had (one that did not end) is not left running.
+        if let Some(b) = before
+            && !Arc::ptr_eq(&b, &rpc)
+        {
+            b.close();
         }
         let opened = async {
             let init = rpc
@@ -912,16 +925,22 @@ impl AgySessions {
     /// An input: sent at once while agy runs (also while it works: it reads it at its next step), else when it runs
     /// again. `effort`: the thinking level to switch to first, only while it does not work.
     pub async fn input(self: &Arc<Self>, id: &str, input: AgyInput, effort: Option<&str>) -> CommandResult {
-        let (connected, busy) = {
+        let (connected, switch) = {
             let mut inner = self.lock();
             let Some(s) = inner.sessions.get_mut(id) else {
                 return error(NO_SESSION);
             };
+            let busy = s.turn.is_some();
             s.saved.queue.push_back(input);
-            (s.connected(), s.turn.is_some())
+            // What waits (this input too) is sent once the level is switched.
+            let switch = effort.filter(|_| !busy);
+            if switch.is_some() {
+                s.holding += 1;
+            }
+            (s.connected(), effort.map(|_| busy))
         };
         let mut warning = None;
-        if let Some(effort) = effort {
+        if let (Some(effort), Some(busy)) = (effort, switch) {
             if busy {
                 warning = Some("作業中は思考レベルを切り替えられません。今の思考レベルのまま送りました。".to_string());
             } else {
@@ -933,6 +952,9 @@ impl AgySessions {
                     if let Err(e) = self.set_level(id, serial, effort).await {
                         warning = Some(format!("思考レベルを切り替えられませんでした：{e}"));
                     }
+                }
+                if let Some(s) = self.lock().sessions.get_mut(id) {
+                    s.holding -= 1;
                 }
             }
         }
@@ -959,7 +981,7 @@ impl AgySessions {
             let (rpc, input, serial, prompt) = {
                 let mut inner = self.lock();
                 let Some(s) = inner.sessions.get_mut(id) else { return };
-                if s.sending || !s.connected() || s.saved.queue.is_empty() {
+                if s.sending || s.holding > 0 || !s.connected() || s.saved.queue.is_empty() {
                     return;
                 }
                 let Some(input) = s.saved.queue.pop_front() else { return };
@@ -967,6 +989,20 @@ impl AgySessions {
                 s.prompts += 1;
                 (s.rpc.clone().unwrap(), input, s.serial, s.prompts)
             };
+            // An input kept over a restart keeps its images' files, not their data.
+            let mut input = input;
+            if let Err(path) = read_images(&mut input).await {
+                self.not_sent(
+                    id,
+                    serial,
+                    &format!("添付の画像を読めなかったため、この発言を送りませんでした：{path}"),
+                );
+                if let Some(s) = self.lock().session(id, serial) {
+                    s.sending = false;
+                }
+                self.save().await;
+                continue;
+            }
             let sent = self.send_prompt(id, serial, rpc, input, prompt);
             if let Some(s) = self.lock().session(id, serial) {
                 s.sending = false;
@@ -978,21 +1014,32 @@ impl AgySessions {
         }
     }
 
+    /// An input that is not sent: the conversation says why.
+    fn not_sent(&self, id: &str, serial: u64, why: &str) {
+        let appended = {
+            let mut inner = self.lock();
+            let Some(s) = inner.session(id, serial) else { return };
+            let mut appended: Vec<TranscriptEntry> = s.flush().into_iter().collect();
+            appended.extend(s.record(
+                TranscriptEntryRole::System,
+                vec![TranscriptBlock::Text { text: why.into() }],
+                false,
+            ));
+            appended
+        };
+        log!("an input to Antigravity's session {id} was not sent: {why}");
+        if !appended.is_empty() {
+            (self.o.append)(id.into(), appended);
+        }
+        self.changed();
+    }
+
     /// Sends an input taken from the queue; false (and it goes back to the queue) when agy no longer runs.
     fn send_prompt(self: &Arc<Self>, id: &str, serial: u64, rpc: Arc<AcpRpc>, input: AgyInput, prompt: u64) -> bool {
         let mut blocks = Vec::new();
         let mut shown = Vec::new();
         for image in &input.images {
-            // An input kept over a restart keeps the image's file, not its data.
-            let data = if image.data.is_empty() {
-                use base64::Engine;
-                std::fs::read(&image.path)
-                    .map(|b| base64::engine::general_purpose::STANDARD.encode(b))
-                    .unwrap_or_default()
-            } else {
-                image.data.clone()
-            };
-            blocks.push(json!({ "type": "image", "mimeType": image.mime_type, "data": data }));
+            blocks.push(json!({ "type": "image", "mimeType": image.mime_type, "data": image.data }));
             shown.push(TranscriptBlock::Image);
         }
         for file in &input.files {
@@ -1790,7 +1837,7 @@ fn question_of(params: &Map<String, Value>) -> Option<(PermissionRequestInfo, As
     let mut questions = Vec::new();
     let mut keys = Vec::new();
     for (key, p) in props {
-        if key.ends_with("_other") && props.contains_key(key.trim_end_matches("_other")) {
+        if key.strip_suffix("_other").is_some_and(|base| props.contains_key(base)) {
             continue;
         }
         let choices: Vec<(String, String)> = p
@@ -1859,10 +1906,8 @@ fn reply_of(ask: &Ask, decision: PermissionDecision, answers: Option<&[QuestionA
         Ask::Permission { allow, deny } => {
             let option = match decision {
                 D::Allow => allow.as_ref().ok_or("この確認は、許可できません。")?,
-                D::Deny => match deny {
-                    Some(d) => d,
-                    None => return Ok(json!({ "outcome": { "outcome": "cancelled" } })),
-                },
+                // "cancelled" would cancel the whole turn; rejecting always would be more than was asked.
+                D::Deny => deny.as_ref().ok_or("この確認は、拒否できません。")?,
                 _ => return Err(NO_ALWAYS.into()),
             };
             Ok(json!({ "outcome": { "outcome": "selected", "optionId": option } }))
@@ -1952,6 +1997,16 @@ fn cancelled(ask: &Ask) -> Value {
         Ask::Permission { .. } => json!({ "outcome": { "outcome": "cancelled" } }),
         Ask::Question(_) => json!({ "action": "cancel" }),
     }
+}
+
+/// Reads the images of an input that has their files only; Err: the file that could not be read.
+async fn read_images(input: &mut AgyInput) -> Result<(), String> {
+    use base64::Engine;
+    for image in input.images.iter_mut().filter(|i| i.data.is_empty()) {
+        let bytes = tokio::fs::read(&image.path).await.map_err(|_| image.path.clone())?;
+        image.data = base64::engine::general_purpose::STANDARD.encode(bytes);
+    }
+    Ok(())
 }
 
 /// A path as a file: URI, its bytes other than the unreserved ones and "/" percent-encoded (RFC 3986).

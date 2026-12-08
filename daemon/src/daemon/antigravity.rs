@@ -386,6 +386,11 @@ impl Daemon {
                 }
             }
         }
+        // An effort level this version does not know is left, and said to be.
+        let mut unapplied = unapplied;
+        if switches.effort == Some(gasho_protocol::EffortLevel::Unrecognized) {
+            unapplied.push(SwitchField::Effort);
+        }
         let effort = switches
             .effort
             .filter(|e| *e != gasho_protocol::EffortLevel::Unrecognized)

@@ -98,7 +98,7 @@ export interface FolderRepo {
 }
 
 export interface SessionInfo {
-  /** Local session id (UUID); for Codex, the id of its thread; for Antigravity, an id gasho-daemon gives it. */
+  /** Local session id (UUID); for Codex, the id of its thread; for Antigravity, the sessionId agy gives its conversation. */
   sessionId: string;
   /** The agent that runs the session. Absent means Claude Code. */
   agent?: AgentKind;

@@ -6369,7 +6369,7 @@ impl ::std::convert::From<&SentFiles> for SentFiles {
 ///      "type": "string"
 ///    },
 ///    "sessionId": {
-///      "description": "Local session id (UUID); for Codex, the id of its thread; for Antigravity, an id gasho-daemon gives it.",
+///      "description": "Local session id (UUID); for Codex, the id of its thread; for Antigravity, the sessionId agy gives its conversation.",
 ///      "type": "string"
 ///    },
 ///    "startedAt": {
@@ -6524,7 +6524,7 @@ pub struct SessionInfo {
         skip_serializing_if = "::std::option::Option::is_none"
     )]
     pub resume_error: ::std::option::Option<::std::string::String>,
-    ///Local session id (UUID); for Codex, the id of its thread; for Antigravity, an id gasho-daemon gives it.
+    ///Local session id (UUID); for Codex, the id of its thread; for Antigravity, the sessionId agy gives its conversation.
     #[serde(rename = "sessionId")]
     pub session_id: ::std::string::String,
     #[serde(

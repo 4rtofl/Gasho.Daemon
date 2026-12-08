@@ -659,7 +659,17 @@ impl Daemon {
             return if chrome {
                 error("Antigravity のセッションは、Claude in Chrome つきでは起動できません。")
             } else {
-                self.launch_antigravity(cwd, name, effort, launched_by).await
+                let mut r = self.launch_antigravity(cwd, name, effort, launched_by).await;
+                // Claude Code's models are not Antigravity's: it starts with agy's model, as an input's model is left.
+                if r.ok && model.is_some() {
+                    let left =
+                        "Antigravity のセッションでは、モデルを選べません。Antigravity の既定のモデルで起動しました。";
+                    r.warning = Some(match r.warning.take() {
+                        Some(w) => format!("{w}\n{left}"),
+                        None => left.to_string(),
+                    });
+                }
+                r
             };
         }
         // An agent this version does not know is not started as Claude Code.

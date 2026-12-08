@@ -11,7 +11,10 @@ use gasho_protocol::{
 use serde_json::{Value, json};
 use tokio::sync::Notify;
 
-use super::{AgyImage, AgyInput, AgyOptions, AgySessions, LOGIN, NOT_WORKING, agy_version_of, level_for, ms_of_iso};
+use super::{
+    AgyImage, AgyInput, AgyOptions, AgySessions, Ask, LOGIN, NOT_WORKING, Opening, agy_version_of, level_for,
+    ms_of_iso, question_of, reply_of,
+};
 use crate::acp_rpc::tests::{FakeAgy, until};
 use crate::codex_sessions::Folder;
 
@@ -700,4 +703,126 @@ async fn an_effort_level_gasho_does_not_know_is_refused_before_agy_starts() {
     let e = s.sessions.launch(&s.cwd, None, Some("ultra"), None).await.unwrap_err();
     assert!(e.contains("ultra"), "{e}");
     assert_eq!(s.agy.world.lock().unwrap().started, 0);
+}
+
+#[tokio::test]
+async fn a_start_that_ends_does_not_take_away_the_mark_of_another_under_way() {
+    use futures_util::FutureExt;
+    let s = Setup::new();
+    let id = hibernated(&s).await;
+    let gate = hold(&s, "session/resume");
+    let (me, i) = (s.sessions.clone(), id.clone());
+    let first = tokio::spawn(async move { me.ensure(&i).await });
+    until(|| s.agy.received("session/resume").len() == 1).await;
+    // Another start comes to be under way meanwhile (as after one that failed).
+    let other: Opening = async {
+        std::future::pending::<()>().await;
+        Ok(())
+    }
+    .boxed()
+    .shared();
+    s.sessions.lock().sessions.get_mut(&id).unwrap().opening = Some(other.clone());
+    gate.notify_one();
+    first.await.unwrap().unwrap();
+    let inner = s.sessions.lock();
+    assert!(inner.sessions[&id].opening.as_ref().is_some_and(|o| o.ptr_eq(&other)));
+}
+
+#[tokio::test]
+async fn an_image_that_cannot_be_read_any_more_is_not_sent_and_the_conversation_says_why() {
+    let s = Setup::new();
+    let id = s.launch().await;
+    let input = AgyInput {
+        text: "見て".into(),
+        images: vec![AgyImage {
+            mime_type: "image/png".into(),
+            path: "/nonexistent/shot.png".into(),
+            data: String::new(),
+        }],
+        files: vec![],
+    };
+    assert!(s.sessions.input(&id, input, None).await.ok);
+    until(|| {
+        s.texts(&id)
+            .iter()
+            .any(|(r, t)| *r == System && t.contains("/nonexistent/shot.png"))
+    })
+    .await;
+    assert!(s.agy.received("session/prompt").is_empty());
+    assert_eq!(s.sessions.waiting_inputs(), 0);
+    assert_eq!(s.info(&id).status, SessionStatus::Idle);
+}
+
+#[test]
+fn a_permission_without_a_choice_to_reject_once_cannot_be_denied() {
+    let ask = Ask::Permission {
+        allow: Some("allow".into()),
+        deny: None,
+    };
+    assert!(reply_of(&ask, PermissionDecision::Deny, None).is_err());
+}
+
+#[tokio::test]
+async fn an_agy_that_ends_right_after_starting_a_conversation_is_kept_as_hibernated() {
+    let s = Setup::new();
+    let mut o = blank();
+    o.file = s.file.clone();
+    o.describe = Arc::new(|_| Box::pin(async { Some(Folder::default()) }));
+    o.start = Arc::new(|_, handler| {
+        let (client, agent) = tokio::io::duplex(1 << 16);
+        let (client_read, client_write) = tokio::io::split(client);
+        let (agent_read, mut agent_write) = tokio::io::split(agent);
+        tokio::spawn(async move {
+            use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+            let mut lines = tokio::io::BufReader::new(agent_read).lines();
+            for result in [
+                json!({ "protocolVersion": 1, "agentCapabilities": {} }),
+                json!({ "sessionId": "s-1", "configOptions": [] }),
+            ] {
+                let Ok(Some(line)) = lines.next_line().await else {
+                    return;
+                };
+                let id = serde_json::from_str::<Value>(&line).unwrap()["id"].clone();
+                let answer = json!({ "jsonrpc": "2.0", "id": id, "result": result });
+                agent_write.write_all(format!("{answer}\n").as_bytes()).await.unwrap();
+            }
+            // agy ends at once.
+            drop(agent_write);
+            drop(lines);
+        });
+        Ok(crate::acp_rpc::AcpRpc::over(client_read, client_write, handler))
+    });
+    let sessions = AgySessions::new(o);
+    let id = sessions.launch(&s.cwd, None, None, None).await.unwrap();
+    let info = sessions.sessions().into_iter().find(|i| i.session_id == id).unwrap();
+    assert_eq!(info.hibernation, Some(SessionInfoHibernation::Hibernated));
+}
+
+#[tokio::test]
+async fn an_input_that_switches_the_thinking_level_is_sent_after_the_switch_and_before_what_comes_after_it() {
+    let s = Setup::new();
+    let id = s.launch().await;
+    let gate = hold(&s, "session/set_config_option");
+    let (me, i) = (s.sessions.clone(), id.clone());
+    let first = tokio::spawn(async move { me.input(&i, said("下げて"), Some("low")).await });
+    until(|| s.agy.received("session/set_config_option").len() == 1).await;
+    s.sessions.input(&id, said("次"), None).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(s.agy.received("session/prompt").is_empty());
+    gate.notify_one();
+    assert!(first.await.unwrap().ok);
+    until(|| s.agy.received("session/prompt").len() == 2).await;
+    let prompts = s.agy.received("session/prompt");
+    assert_eq!(prompts[0]["params"]["prompt"][0]["text"], json!("下げて"));
+    assert_eq!(prompts[1]["params"]["prompt"][0]["text"], json!("次"));
+}
+
+#[test]
+fn only_one_other_at_the_end_makes_a_free_answer() {
+    let params = json!({ "mode": "form", "message": "?", "requestedSchema": { "type": "object", "properties": {
+        "a": { "type": "string", "title": "A?", "oneOf": [{ "const": "1", "title": "はい" }] },
+        "a_other_other": { "type": "string", "title": "別の問い" },
+    } } });
+    let (info, _) = question_of(params.as_object().unwrap()).unwrap();
+    assert_eq!(info.questions.unwrap().len(), 2);
 }
