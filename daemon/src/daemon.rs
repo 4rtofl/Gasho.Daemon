@@ -15,7 +15,7 @@ mod reads;
 mod stopping;
 mod trial;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -40,6 +40,7 @@ use crate::hub_client::{self, Hub, HubEvent};
 use crate::launch::Launched;
 use crate::log;
 use crate::machine::{self, ClaudeInfo, Models};
+use crate::managed::is_alive;
 use crate::plugins::{PluginOptions, PluginRunner};
 use crate::repos::{RegisteredRepos, folders_repos, launchable_folders};
 use crate::self_update::{UpdateSetup, Updater};
@@ -51,7 +52,7 @@ use conversation::{Reading, claude_state};
 /// The version of this gasho-daemon, which the Gasho server is told: 1.y.z (the TypeScript one is 0.y.z; this one does
 /// what 4rtofl/Gasho 91a86d8's does). It is also the version of the release (scripts/pack.ts reads it here, and the
 /// release writes it here): an update checks that the installed gasho-daemon says the version it asked for.
-pub const DAEMON_VERSION: &str = "1.11.0";
+pub const DAEMON_VERSION: &str = "1.11.2";
 
 const GITHUB_CACHE: Duration = Duration::from_secs(5 * 60);
 const REPOS_CACHE: Duration = Duration::from_secs(60);
@@ -62,8 +63,21 @@ const MEMORY_REFRESH: Duration = Duration::from_secs(15);
 const REGISTERED_REFRESH: Duration = Duration::from_secs(10);
 /// Status line reports come in bursts: the sessions are sent once for those that come within this time.
 const EMIT_DELAY: Duration = Duration::from_millis(500);
+/// While Claude works, its tokens are counted again at every refresh and change nearly every time: a list in which only
+/// they changed waits until this long after the last one sent (with the 3 s refresh, the screen has them within 45 s).
+const TOKENS_EVERY: Duration = Duration::from_secs(40);
 /// After a hook or a change in Claude Code's sessions folder, the states are read again this soon.
 const STATUS_READ_DELAY: Duration = Duration::from_millis(100);
+/// A session that `claude agents` leaves out while its Claude Code still runs it is taken as gone once it has been left
+/// out this many refreshes in a row, and for this long: the list has come back empty while every session ran on
+/// (4rtofl/Gasho.Epic#34), and a refresh follows each hook, so the count alone can pass in a second.
+const UNLISTED_REFRESHES: u32 = 3;
+const UNLISTED_FOR: Duration = Duration::from_secs(10);
+/// How long what is read of a session not known yet waits for the first refresh (see first_refresh). The Gasho server
+/// gives up on an answer after 15 s (requestTimeout in 4rtofl/Gasho.Hub's relay.go); the rest is for reading the
+/// answer. A first refresh that takes longer (`claude agents` alone took 21 to 27 s on a busy Mac) still ends in
+/// "not found".
+pub(crate) const FIRST_REFRESH_WAIT: Duration = Duration::from_secs(10);
 
 const INPUT_FEATURES: [InputFeature; 4] = [
     InputFeature::Model,
@@ -95,6 +109,9 @@ type Cache<T> = HashMap<String, (Instant, T)>;
 pub struct State {
     pub tracked: IndexMap<String, SessionInfo>,
     last_sent: String,
+    /// last_sent without the tokens, and when it was sent (see TOKENS_EVERY).
+    last_sent_untokened: String,
+    last_sent_at: Option<Instant>,
     /// Whether a refresh has ended since the start. Until then no sessions are sent: the list would be empty, and the
     /// Gasho server would drop the sessions it kept from before the restart.
     refreshed: bool,
@@ -114,6 +131,13 @@ pub struct State {
     statuses_pending: bool,
     /// The callers waiting for the refresh that runs next (see refresh_wait).
     refresh_waiters: Vec<oneshot::Sender<()>>,
+    /// The tracked sessions `claude agents` leaves out while their Claude Code still runs them: in how many refreshes
+    /// in a row, and since when (see `kept_unlisted`).
+    pub(crate) unlisted: HashMap<String, (u32, Instant)>,
+    /// How many rows `claude agents` printed last.
+    listed: usize,
+    /// The callers waiting for the first refresh to end (see first_refresh).
+    first_refresh_waiters: Vec<oneshot::Sender<()>>,
 }
 
 pub struct Daemon {
@@ -154,6 +178,20 @@ fn fresh<T: Clone>(cache: &Cache<T>, key: &str, max: Duration) -> Option<T> {
         .get(key)
         .filter(|(at, _)| at.elapsed() < max)
         .map(|(_, v)| v.clone())
+}
+
+/// The list as sent, without the tokens.
+fn without_tokens(sessions: &[SessionInfo]) -> String {
+    let bare: Vec<SessionInfo> = sessions
+        .iter()
+        .cloned()
+        .map(|mut i| {
+            i.tokens = None;
+            i.token_hours = None;
+            i
+        })
+        .collect();
+    serde_json::to_string(&bare).unwrap_or_default()
 }
 
 /// A session's state from its file, else from the list's `row`; returns whether it changed.
@@ -495,6 +533,7 @@ impl Daemon {
         {
             let mut s = self.state.lock().unwrap();
             s.last_sent.clear();
+            s.last_sent_at = None;
             s.repos_sent.clear();
         }
         self.emit_sessions();
@@ -662,6 +701,10 @@ impl Daemon {
     async fn refresh(self: &Arc<Self>) {
         match list_agents(&self.cfg.claude_bin).await {
             Ok(rows) => {
+                let before = std::mem::replace(&mut self.state.lock().unwrap().listed, rows.len());
+                if before > 0 && rows.is_empty() {
+                    log!("claude agents --json listed no sessions ({before} before)");
+                }
                 self.follow_new_ids(&rows).await;
                 let mut seen = Vec::new();
                 for row in rows.clone() {
@@ -686,15 +729,12 @@ impl Daemon {
                 }
                 // A hibernated session's conversation can still be read.
                 let asleep = self.hibernated_ids();
+                let kept = self.kept_unlisted(&seen, &asleep).await;
+                let stays = |id: &String| seen.contains(id) || asleep.contains(id) || kept.contains(id);
                 let gone: Vec<String> = {
                     let mut s = self.state.lock().unwrap();
-                    let gone = s
-                        .tracked
-                        .keys()
-                        .filter(|id| !seen.contains(id) && !asleep.contains(id))
-                        .cloned()
-                        .collect();
-                    s.tracked.retain(|id, _| seen.contains(id) || asleep.contains(id));
+                    let gone = s.tracked.keys().filter(|id| !stays(id)).cloned().collect();
+                    s.tracked.retain(|id, _| stays(id));
                     gone
                 };
                 self.sessions_gone(&gone);
@@ -715,7 +755,79 @@ impl Daemon {
         let first = !std::mem::replace(&mut self.state.lock().unwrap().refreshed, true);
         if first {
             self.emit_sessions();
+            for w in std::mem::take(&mut self.state.lock().unwrap().first_refresh_waiters) {
+                let _ = w.send(());
+            }
         }
+    }
+
+    /// The tracked sessions that `claude agents` left out (`seen` has those it listed) but whose Claude Code still runs
+    /// them, kept for UNLISTED_REFRESHES and UNLISTED_FOR. A Claude Code runs a session while its process runs and its
+    /// file (~/.claude/sessions/<pid>.json) names that session: the PID of one that has ended may have been given to
+    /// another process, which names another session, or none.
+    async fn kept_unlisted(&self, seen: &[String], asleep: &[String]) -> HashSet<String> {
+        let unlisted: Vec<(String, Int)> = {
+            let s = self.state.lock().unwrap();
+            s.tracked
+                .iter()
+                .filter(|(id, _)| !seen.contains(id) && !asleep.contains(id))
+                .filter_map(|(id, info)| info.pid.map(|pid| (id.clone(), pid)))
+                .collect()
+        };
+        let mut running = Vec::new();
+        for (id, pid) in unlisted {
+            if is_alive(pid.0)
+                && read_registry(&self.cfg.claude_dir, pid)
+                    .await
+                    .is_some_and(|r| r.session_id.as_deref() == Some(id.as_str()))
+            {
+                running.push(id);
+            }
+        }
+        let now = Instant::now();
+        let mut s = self.state.lock().unwrap();
+        // Those listed again, and those gone, start over.
+        let mut before = std::mem::take(&mut s.unlisted);
+        let mut kept = HashSet::new();
+        for id in running {
+            let (times, since) = before.remove(&id).unwrap_or((0, now));
+            let times = times + 1;
+            if times < UNLISTED_REFRESHES || now.duration_since(since) < UNLISTED_FOR {
+                s.unlisted.insert(id.clone(), (times, since));
+                kept.insert(id);
+            } else {
+                log!(
+                    "session {id} runs on but claude agents --json has left it out {times} times; it is taken as gone"
+                );
+            }
+        }
+        kept
+    }
+
+    /// Returns once the first refresh has ended, or after FIRST_REFRESH_WAIT. Until then a session may be one not read
+    /// yet: gasho-daemon connects to the Gasho server before it first reads the sessions, and the browsers read the
+    /// sessions they show again as soon as it connects.
+    pub(crate) async fn first_refresh(&self) {
+        let ended = {
+            let mut s = self.state.lock().unwrap();
+            if s.refreshed {
+                return;
+            }
+            let (tx, rx) = oneshot::channel();
+            s.first_refresh_waiters.push(tx);
+            rx
+        };
+        let _ = tokio::time::timeout(FIRST_REFRESH_WAIT, ended).await;
+    }
+
+    /// A session this daemon tracks; one it does not is looked for again after the first refresh.
+    pub(crate) async fn tracked_session(&self, session_id: &str) -> Option<SessionInfo> {
+        let find = || self.state.lock().unwrap().tracked.get(session_id).cloned();
+        if let Some(info) = find() {
+            return Some(info);
+        }
+        self.first_refresh().await;
+        find()
     }
 
     async fn update(self: &Arc<Self>, id: &str, row: &AgentRow) {
@@ -826,7 +938,13 @@ impl Daemon {
         if json == s.last_sent || !self.hub.connected() {
             return;
         }
+        let untokened = without_tokens(&sessions);
+        if untokened == s.last_sent_untokened && s.last_sent_at.is_some_and(|at| at.elapsed() < TOKENS_EVERY) {
+            return;
+        }
         s.last_sent = json;
+        s.last_sent_untokened = untokened;
+        s.last_sent_at = Some(Instant::now());
         drop(s);
         self.hub.send(DaemonToHub::Sessions { sessions });
     }
@@ -1017,7 +1135,13 @@ impl Daemon {
             } => {
                 let d = self.clone();
                 tokio::spawn(async move {
-                    let cwd = d.plugin_session(&session_id).await.map(|s| s.cwd);
+                    // plugin_session itself does not wait: a plugin's call and the notification of a Stop hook use it.
+                    let mut session = d.plugin_session(&session_id).await;
+                    if session.is_none() {
+                        d.first_refresh().await;
+                        session = d.plugin_session(&session_id).await;
+                    }
+                    let cwd = session.map(|s| s.cwd);
                     d.shells.open(terminal, cwd, cols.0, rows.0).await;
                 });
                 return;
