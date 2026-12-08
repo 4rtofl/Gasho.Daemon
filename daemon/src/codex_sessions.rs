@@ -11,8 +11,8 @@ use std::time::Duration;
 use futures_util::FutureExt;
 use futures_util::future::{Shared, join_all};
 use gasho_protocol::{
-    AgentModel, CommandResult, GitHubRepo, HookEvent, Int, PermissionDecision, QuestionAnswer, SessionInfo,
-    SessionRepo, SessionStatus, SessionWorktree, TranscriptBlock, TranscriptEntry, TranscriptEntryRole,
+    AgentDefault, AgentModel, CommandResult, GitHubRepo, HookEvent, Int, PermissionDecision, QuestionAnswer,
+    SessionInfo, SessionRepo, SessionStatus, SessionWorktree, TranscriptBlock, TranscriptEntry, TranscriptEntryRole,
 };
 use indexmap::IndexMap;
 use serde_json::{Map, Value, json};
@@ -46,6 +46,12 @@ pub struct Folder {
     pub repos: Option<Vec<SessionRepo>>,
     pub worktree: Option<SessionWorktree>,
     pub git_branch: Option<String>,
+}
+
+/// A thread just started, and why it does not start with a default of agent.defaults it was given.
+pub struct ThreadStarted {
+    pub thread_id: String,
+    pub warning: Option<String>,
 }
 
 pub struct CodexOptions {
@@ -346,18 +352,41 @@ impl CodexSessions {
             .collect()
     }
 
+    /// Starts a thread in `cwd`: at `effort` if given (refused when the thread's model does not offer it), and with the
+    /// defaults of agent.defaults that Codex offers there. The others are left out, and the warning says why.
     pub async fn launch(
         self: &Arc<Self>,
         cwd: &str,
         name: Option<&str>,
         effort: Option<&str>,
-    ) -> Result<String, String> {
+        defaults: Option<&AgentDefault>,
+    ) -> Result<ThreadStarted, String> {
         let rpc = self.ensure().await?;
-        // Only the folder (and the effort level asked for): approvals and the sandbox are as the person set them up for
+        let mut model = defaults.and_then(|d| d.model.as_deref());
+        // An effort level asked for goes before the default one.
+        let mut default_effort = defaults.and_then(|d| d.effort.as_deref()).filter(|_| effort.is_none());
+        let mut warning = None;
+        if effort.is_some() || model.is_some() || default_effort.is_some() {
+            // Codex takes any word and fails the turn on one its model does not have: what it offers is read first.
+            match read_offer(&rpc, cwd).await {
+                Ok(offer) => {
+                    (model, default_effort, warning) = offer.usable(model, default_effort);
+                    if let Some(problem) = effort.and_then(|e| offer.effort_problem(model, e)) {
+                        return Err(problem);
+                    }
+                }
+                Err(e) if effort.is_some() => return Err(e),
+                // The defaults go as they are, rather than a launch failing on them.
+                Err(e) => log!("could not check the defaults of Codex {e}"),
+            }
+        }
+        // Only the folder (and the model and effort level): approvals and the sandbox are as the person set them up for
         // Codex (~/.codex/config.toml).
         let mut params = json!({ "cwd": cwd });
-        if let Some(e) = effort {
-            check_effort(&rpc, cwd, e).await?;
+        if let Some(m) = model {
+            params["model"] = json!(m);
+        }
+        if let Some(e) = effort.or(default_effort) {
             params["config"] = json!({ "model_reasoning_effort": e });
         }
         let r = rpc.request("thread/start", params).await.map_err(|e| e.to_string())?;
@@ -383,7 +412,7 @@ impl CodexSessions {
         self.describe(&thread_id, serial).await;
         self.save().await;
         self.changed();
-        Ok(thread_id)
+        Ok(ThreadStarted { thread_id, warning })
     }
 
     /// An input, which switches the thread to `model` and `effort` (one of Codex's models, and one of its effort
@@ -1343,15 +1372,22 @@ fn switch_problem(
     (!takes).then_some("この Effort は、このモデルでは選べません。")
 }
 
-/// Fails unless the model Codex starts a thread in `cwd` with (its configuration's, or its default) offers `effort`:
-/// Codex takes any word and gives it to the model. For a model model/list does not have, any level a listed model
-/// offers will do.
-async fn check_effort(rpc: &CodexRpc, cwd: &str, effort: &str) -> Result<(), String> {
+/// What Codex offers a thread started in a folder: the model of its configuration there, and the models of model/list
+/// (hidden ones too).
+struct Offer {
+    configured: Option<String>,
+    models: Vec<Value>,
+}
+
+async fn read_offer(rpc: &CodexRpc, cwd: &str) -> Result<Offer, String> {
     let config = rpc
         .request("config/read", json!({ "cwd": cwd }))
         .await
         .map_err(|e| e.to_string())?;
-    let model = config.pointer("/config/model").and_then(Value::as_str);
+    let configured = config
+        .pointer("/config/model")
+        .and_then(Value::as_str)
+        .map(String::from);
     let mut models = Vec::new();
     let mut cursor: Option<String> = None;
     loop {
@@ -1366,41 +1402,98 @@ async fn check_effort(rpc: &CodexRpc, cwd: &str, effort: &str) -> Result<(), Str
             break;
         }
     }
-    let efforts_of = |m: &Value| -> Vec<String> {
-        m.get("supportedReasoningEfforts")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .filter_map(|o| str_at(o, "reasoningEffort").map(String::from))
-            .collect()
-    };
-    let chosen = models.iter().find(|m| match model {
-        Some(id) => str_at(m, "model") == Some(id) || str_at(m, "id") == Some(id),
-        None => m.get("isDefault") == Some(&Value::Bool(true)),
-    });
-    let offered = match chosen {
-        Some(m) => efforts_of(m),
-        None => models.iter().flat_map(efforts_of).fold(Vec::new(), |mut all, e| {
-            if !all.contains(&e) {
-                all.push(e);
-            }
-            all
-        }),
-    };
-    if offered.iter().any(|o| o == effort) {
-        return Ok(());
+    Ok(Offer { configured, models })
+}
+
+impl Offer {
+    fn find(&self, id: &str) -> Option<&Value> {
+        self.models
+            .iter()
+            .find(|m| str_at(m, "model") == Some(id) || str_at(m, "id") == Some(id))
     }
-    let shown = model
-        .or_else(|| chosen.and_then(|m| str_at(m, "model")))
-        .unwrap_or("既定のモデル");
-    Err(if offered.is_empty() {
-        format!("Codex がモデルの一覧を返さなかったので、Effort「{effort}」を使えるか分かりません。")
-    } else {
-        format!(
-            "Codex（{shown}）は Effort「{effort}」を受け付けません。受け付けるのは {} です。",
-            offered.join("・")
-        )
-    })
+
+    /// The model a thread starts on with `model` (else the configuration's, else Codex's default), for people, and the
+    /// effort levels it offers. For a model model/list does not have, any level a listed model offers will do.
+    fn efforts(&self, model: Option<&str>) -> (String, Vec<String>) {
+        let efforts_of = |m: &Value| -> Vec<String> {
+            m.get("supportedReasoningEfforts")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|o| str_at(o, "reasoningEffort").map(String::from))
+                .collect()
+        };
+        let wanted = model.or(self.configured.as_deref());
+        let chosen = match wanted {
+            Some(id) => self.find(id),
+            None => self
+                .models
+                .iter()
+                .find(|m| m.get("isDefault") == Some(&Value::Bool(true))),
+        };
+        let offered = match chosen {
+            Some(m) => efforts_of(m),
+            None => self.models.iter().flat_map(efforts_of).fold(Vec::new(), |mut all, e| {
+                if !all.contains(&e) {
+                    all.push(e);
+                }
+                all
+            }),
+        };
+        let shown = wanted
+            .or_else(|| chosen.and_then(|m| str_at(m, "model")))
+            .unwrap_or("既定のモデル");
+        (shown.into(), offered)
+    }
+
+    /// Why a thread on `model` cannot start at `effort`, asked for.
+    fn effort_problem(&self, model: Option<&str>, effort: &str) -> Option<String> {
+        let (shown, offered) = self.efforts(model);
+        if offered.iter().any(|o| o == effort) {
+            return None;
+        }
+        Some(if offered.is_empty() {
+            format!("Codex がモデルの一覧を返さなかったので、Effort「{effort}」を使えるか分かりません。")
+        } else {
+            format!(
+                "Codex（{shown}）は Effort「{effort}」を受け付けません。受け付けるのは {} です。",
+                offered.join("・")
+            )
+        })
+    }
+
+    /// The default model and effort level a thread can start with, and why the others are left out. Without a list of
+    /// models, both go as they are.
+    fn usable<'a>(
+        &self,
+        model: Option<&'a str>,
+        effort: Option<&'a str>,
+    ) -> (Option<&'a str>, Option<&'a str>, Option<String>) {
+        if self.models.is_empty() {
+            return (model, effort, None);
+        }
+        let mut why = Vec::new();
+        let model = model.filter(|m| {
+            let has = self.find(m).is_some();
+            if !has {
+                why.push(format!(
+                    "既定のモデル「{m}」は、この working server の Codex にないため、使わずに起動しました。"
+                ));
+            }
+            has
+        });
+        let effort = effort.filter(|e| {
+            let (shown, offered) = self.efforts(model);
+            let has = offered.iter().any(|o| o == e);
+            if !has {
+                why.push(format!(
+                    "既定の Effort「{e}」は、Codex（{shown}）では選べないため、使わずに起動しました。"
+                ));
+            }
+            has
+        });
+        (model, effort, (!why.is_empty()).then(|| why.concat()))
+    }
 }
 
 fn next_cursor(r: &Value) -> Option<String> {

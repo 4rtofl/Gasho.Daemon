@@ -557,6 +557,19 @@ export interface AgentModel {
 /** The agents gasho-daemon looked for and found on its working server: one that is not installed is not listed. */
 export type MachineAgents = Partial<Record<AgentKind, AgentInfo>>;
 
+/**
+ * What a new session of an agent that lists its models (AgentInfo.models) starts with: one of its models (AgentModel.id)
+ * and an effort level, as the agent names them. Absent: the agent's own default. gasho-daemon leaves out one the agent on
+ * its working server does not offer, and says why (CommandResult.warning).
+ */
+export interface AgentDefault {
+  model?: string;
+  effort?: string;
+}
+
+/** The defaults of the agents that list their models. Claude Code's are ServerInfo.defaultModel and defaultEffort. */
+export type AgentDefaults = Partial<Record<AgentKind, AgentDefault>>;
+
 /** A working server: a machine that runs Claude Code and gasho-daemon. */
 export interface MachineInfo {
   /** Id issued when the machine was registered. */
@@ -713,6 +726,11 @@ export interface ServerInfo {
    * Absent: Claude Code's own default model.
    */
   defaultModel?: SessionModel;
+  /**
+   * What a new session of Codex starts with (from the screen, a plugin, or gasho-daemon session launch), the same for
+   * every browser. Absent from an older Gasho server, which keeps none.
+   */
+  agentDefaults?: AgentDefaults;
 }
 
 /** The latest published versions, as the Gasho server last looked them up on the package registry. */
@@ -1272,6 +1290,13 @@ export type HubToDaemon =
    * this, and an older Gasho server does not send it.
    */
   | { type: "launch.defaults"; effort?: EffortLevel; model?: SessionModel }
+  /**
+   * What every new session of Codex starts with, from the Gasho server and from the control socket alike
+   * (ServerInfo.agentDefaults). Sent after welcome when one is set, and whenever one changes; gasho-daemon forgets them
+   * at each welcome. A message of its own: an older gasho-daemon drops a launch.defaults or a session.launch with a
+   * field it does not know, and ignores a type it does not know.
+   */
+  | { type: "agent.defaults"; defaults: AgentDefaults }
   | { type: "transcript.get"; requestId: string; sessionId: string; before?: Int; limit: Int }
   | { type: "git.graph.get"; requestId: string; sessionId: string; repo?: string }
   | { type: "dir.get"; requestId: string; sessionId: string; path: string }
@@ -1429,6 +1454,12 @@ export type ClientToHub =
   /** Changes the model a new session of Claude Code starts with; without `model` (or "default"), Claude Code's own default. */
   | { type: "defaultModel.set"; requestId: string; model?: SessionModel }
   /**
+   * Changes the model or the effort level a new session of an agent that lists its models starts with
+   * (ServerInfo.agentDefaults); without `value`, the agent's own default. Claude Code's are defaultModel.set and
+   * defaultEffort.set.
+   */
+  | { type: "agentDefault.set"; requestId: string; agent: AgentKind; field: "model" | "effort"; value?: string }
+  /**
    * Names a worktree of a working server, for every browser (MachineInfo.worktreeNames), or takes its name away (no
    * `name`, or only spaces): it shows its branch again. Answered with server.result. Also while the working server is offline.
    */
@@ -1517,7 +1548,7 @@ export type SessionCommand =
    * Code starts with it (`--effort`, for this session only); the Gasho server gives its default effort level
    * (ServerInfo.defaultEffort) to a launch of Claude Code without one. A model that does not have it starts with one it
    * has, or none. `model`: likewise (`--model`, ServerInfo.defaultModel); "default" passes nothing. A launch from the
-   * control socket gets them from launch.defaults.
+   * control socket gets them from launch.defaults. Codex starts with its defaults of agent.defaults.
    */
   | { type: "session.launch"; cwd: string; name?: string; trust?: boolean; agent?: AgentKind; effort?: EffortLevel; model?: SessionModel }
   /** Makes the folder `name` inside the folder `parent` (gasho-daemon 0.10.0 and later). */
@@ -1662,7 +1693,10 @@ export interface CommandResult {
    */
   sessionId?: string;
   queued?: boolean;
-  /** Sent, but something asked for did not happen (e.g. the model could not be switched). */
+  /**
+   * Sent, but something asked for did not happen (e.g. the model could not be switched). session.launch: a default of
+   * the agent's (AgentDefault) was left out.
+   */
   warning?: string;
   /** session.input: what was asked to switch but was not switched (the session keeps what it had). */
   unapplied?: SwitchField[];

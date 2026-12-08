@@ -7,13 +7,13 @@ use std::sync::{Arc, OnceLock, Weak};
 use std::time::Duration;
 
 use gasho_protocol::{
-    AgentInfo, AgentKind, AgentStatus, CommandResult, DaemonToHub, HubToDaemon, Int, SessionWire, SessionWireReposItem,
-    SwitchField,
+    AgentDefault, AgentInfo, AgentKind, AgentStatus, CommandResult, DaemonToHub, HubToDaemon, Int, SessionWire,
+    SessionWireReposItem, SwitchField,
 };
 
 use super::{Daemon, every, spawn};
 use crate::codex::start_codex_server;
-use crate::codex_sessions::{CodexOptions, CodexSessions, Folder};
+use crate::codex_sessions::{CodexOptions, CodexSessions, Folder, ThreadStarted};
 use crate::config::DaemonConfig;
 use crate::hub_client::Hub;
 use crate::launch::{Switches, error, result};
@@ -170,12 +170,14 @@ impl Daemon {
         None
     }
 
-    /// Starts a session of Codex in `cwd`: a new thread of its app-server, at `effort` if given (else Codex's default).
+    /// Starts a session of Codex in `cwd`: a new thread of its app-server, at `effort` if given, with the `defaults` of
+    /// agent.defaults that Codex offers (else Codex's own).
     pub(crate) async fn launch_codex(
         self: &Arc<Self>,
         cwd: &str,
         name: Option<&str>,
         effort: Option<&str>,
+        defaults: Option<&AgentDefault>,
     ) -> CommandResult {
         let dir = crate::util::resolve(Path::new(cwd));
         if !tokio::fs::metadata(&dir).await.is_ok_and(|m| m.is_dir()) {
@@ -205,12 +207,13 @@ impl Daemon {
             }
         }
         let dir = dir.to_string_lossy().into_owned();
-        match self.codex.launch(&dir, checked.as_deref(), effort).await {
-            Ok(session_id) => {
-                log!("started Codex's thread {session_id} in {dir}");
+        match self.codex.launch(&dir, checked.as_deref(), effort, defaults).await {
+            Ok(ThreadStarted { thread_id, warning }) => {
+                log!("started Codex's thread {thread_id} in {dir}");
                 spawn(self, |d| async move { d.refresh_folders().await });
                 CommandResult {
-                    session_id: Some(session_id),
+                    session_id: Some(thread_id),
+                    warning,
                     ..result(true)
                 }
             }

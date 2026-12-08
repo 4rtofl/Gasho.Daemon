@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use gasho_protocol::{HookEvent, PermissionDecision, SessionInfo, SessionStatus, TranscriptEntry};
+use gasho_protocol::{AgentDefault, HookEvent, PermissionDecision, SessionInfo, SessionStatus, TranscriptEntry};
 use serde_json::{Value, json};
 use tokio::sync::Notify;
 
@@ -78,7 +78,14 @@ impl Setup {
     }
 
     async fn launch(&self) {
-        assert_eq!(self.sessions.launch("/work", None, None).await.as_deref(), Ok(THREAD));
+        assert_eq!(
+            self.sessions
+                .launch("/work", None, None, None)
+                .await
+                .map(|l| l.thread_id)
+                .as_deref(),
+            Ok(THREAD)
+        );
     }
 }
 
@@ -126,7 +133,11 @@ async fn pause(ms: u64) {
 async fn a_session_starts_with_its_folder_alone_and_shows_as_a_session_of_codex() {
     let t = Setup::new();
     assert_eq!(
-        t.sessions.launch("/work", Some("調査"), None).await.as_deref(),
+        t.sessions
+            .launch("/work", Some("調査"), None, None)
+            .await
+            .map(|l| l.thread_id)
+            .as_deref(),
         Ok(THREAD)
     );
     assert_eq!(t.server.called("thread/start")[0], json!({ "cwd": "/work" }));
@@ -170,7 +181,10 @@ async fn an_effort_level_the_model_codex_would_use_does_not_offer_starts_no_thre
     t.server
         .handle("config/read", |_, _| Ok(json!({ "config": { "model": null } })));
     assert_eq!(
-        t.sessions.launch("/work", None, Some("ultra")).await,
+        t.sessions
+            .launch("/work", None, Some("ultra"), None)
+            .await
+            .map(|l| l.thread_id),
         Err("Codex（a）は Effort「ultra」を受け付けません。受け付けるのは low・medium です。".into())
     );
     assert_eq!(t.server.called("config/read")[0], json!({ "cwd": "/work" }));
@@ -183,18 +197,29 @@ async fn an_effort_level_the_model_codex_would_use_does_not_offer_starts_no_thre
     t.server
         .handle("config/read", |_, _| Ok(json!({ "config": { "model": "b" } })));
     assert_eq!(
-        t.sessions.launch("/work", None, Some("ultra")).await.as_deref(),
+        t.sessions
+            .launch("/work", None, Some("ultra"), None)
+            .await
+            .map(|l| l.thread_id)
+            .as_deref(),
         Ok(THREAD)
     );
     // A model model/list does not have: a level that some listed model offers.
     t.server
         .handle("config/read", |_, _| Ok(json!({ "config": { "model": "private" } })));
     assert_eq!(
-        t.sessions.launch("/work", None, Some("xhigh")).await,
+        t.sessions
+            .launch("/work", None, Some("xhigh"), None)
+            .await
+            .map(|l| l.thread_id),
         Err("Codex（private）は Effort「xhigh」を受け付けません。受け付けるのは low・medium・ultra です。".into())
     );
     assert_eq!(
-        t.sessions.launch("/work", None, Some("medium")).await.as_deref(),
+        t.sessions
+            .launch("/work", None, Some("medium"), None)
+            .await
+            .map(|l| l.thread_id)
+            .as_deref(),
         Ok(THREAD)
     );
     assert_eq!(
@@ -203,6 +228,24 @@ async fn an_effort_level_the_model_codex_would_use_does_not_offer_starts_no_thre
             json!({ "cwd": "/work", "config": { "model_reasoning_effort": "ultra" } }),
             json!({ "cwd": "/work", "config": { "model_reasoning_effort": "medium" } }),
         ]
+    );
+}
+
+#[tokio::test]
+async fn the_defaults_go_as_they_are_when_codex_cannot_say_what_it_offers() {
+    let t = Setup::new();
+    t.server.handle("model/list", |_, _| Err("no models".into()));
+    t.server
+        .handle("config/read", |_, _| Ok(json!({ "config": { "model": null } })));
+    let defaults = AgentDefault {
+        model: Some("gpt-x".into()),
+        effort: Some("max".into()),
+    };
+    let started = t.sessions.launch("/work", None, None, Some(&defaults)).await.unwrap();
+    assert_eq!(started.warning, None);
+    assert_eq!(
+        t.server.called("thread/start"),
+        [json!({ "cwd": "/work", "model": "gpt-x", "config": { "model_reasoning_effort": "max" } })]
     );
 }
 
@@ -699,7 +742,13 @@ async fn when_the_retry_comes_during_a_reconnection_that_then_fails_another_retr
 #[tokio::test]
 async fn after_a_restart_of_gasho_daemon_the_sessions_are_loaded_again_from_the_file() {
     let t = Setup::new();
-    assert!(t.sessions.launch("/work", Some("続きの作業"), None).await.is_ok());
+    assert!(
+        t.sessions
+            .launch("/work", Some("続きの作業"), None, None)
+            .await
+            .map(|l| l.thread_id)
+            .is_ok()
+    );
     use std::os::unix::fs::PermissionsExt;
     assert_eq!(std::fs::metadata(&t.file).unwrap().permissions().mode() & 0o777, 0o600);
     let kept: Value = serde_json::from_str(&std::fs::read_to_string(&t.file).unwrap()).unwrap();
