@@ -1,10 +1,11 @@
 // The conversations Claude Code keeps for a folder, which Gasho can open again (session.history and session.resume):
-// conversationFacts and pastConversations of transcript.ts.
+// conversationFacts and pastConversations of transcript.ts. Codex's are its threads (codex_sessions.rs), listed with
+// them here.
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
-use gasho_protocol::{Int, PastConversation};
+use gasho_protocol::{AgentKind, Int, PastConversation};
 use regex::Regex;
 use serde_json::Value;
 use tokio::io::{AsyncReadExt, AsyncSeekExt};
@@ -16,6 +17,8 @@ const TAIL_BYTES: u64 = 256 * 1024;
 const MAX_READ: usize = 200;
 /// How many conversations one listing gives at most.
 pub const HISTORY_LIMIT: usize = 30;
+/// Why a conversation of session.history cannot be opened again: neither Claude Code nor Codex has it.
+pub const NO_RECORD: &str = "この会話の記録が見つかりません。";
 
 /// Claude Code's directory for a folder's transcripts (~/.claude/projects/<this>): what is not a letter or a digit
 /// becomes "-" (one per UTF-16 unit, as JavaScript's replace counts them).
@@ -62,7 +65,7 @@ fn typed_text(rec: &Value) -> Option<String> {
         return None;
     }
     let content = rec.get("message").and_then(|m| m.get("content"));
-    let text = match content {
+    plain(&match content {
         Some(Value::String(s)) => s.clone(),
         Some(Value::Array(blocks)) => blocks
             .iter()
@@ -79,8 +82,12 @@ fn typed_text(rec: &Value) -> Option<String> {
             .collect::<Vec<_>>()
             .join("\n"),
         _ => String::new(),
-    };
-    let no_tags = re!(r"<[^>]+>").replace_all(&text, " ");
+    })
+}
+
+/// A message as one line, without tags; None if nothing is left.
+fn plain(text: &str) -> Option<String> {
+    let no_tags = re!(r"<[^>]+>").replace_all(text, " ");
     let squeezed = re!(r"\s+").replace_all(&no_tags, " ");
     let plain = crate::js::trim(&squeezed);
     (!plain.is_empty()).then(|| plain.to_string())
@@ -196,12 +203,6 @@ pub async fn past_conversations(
         }
     }
     files.sort_by(|a, b| b.2.total_cmp(&a.2));
-    let prefix = if folder.ends_with('/') {
-        folder.to_string()
-    } else {
-        format!("{folder}/")
-    };
-    let inside = |cwd: &str| cwd == folder || (subfolders && cwd.starts_with(&prefix));
     let mut out = Vec::new();
     for (session_id, file, mtime) in files.into_iter().take(MAX_READ) {
         if out.len() >= limit {
@@ -210,10 +211,11 @@ pub async fn past_conversations(
         let Ok(Some(facts)) = conversation_facts(&file).await else {
             continue;
         };
-        if !inside(&facts.cwd) {
+        if !in_folder(&facts.cwd, folder, subfolders) {
             continue;
         }
         out.push(PastConversation {
+            agent: None,
             cwd: facts.cwd,
             last_activity_at: Int(mtime.round() as i64),
             session_id,
@@ -221,6 +223,44 @@ pub async fn past_conversations(
         });
     }
     out
+}
+
+/// Whether a conversation that ran in `cwd` is one of `folder`'s (with `subfolders`, also of the folders inside it).
+pub fn in_folder(cwd: &str, folder: &str, subfolders: bool) -> bool {
+    if cwd == folder {
+        return true;
+    }
+    let prefix = if folder.ends_with('/') {
+        folder.to_string()
+    } else {
+        format!("{folder}/")
+    };
+    subfolders && cwd.starts_with(&prefix)
+}
+
+/// A thread of Codex (one of thread/list's) as a past conversation: its name, else its first message.
+pub fn codex_conversation(thread: &Value) -> Option<PastConversation> {
+    let text = |k: &str| thread.get(k).and_then(Value::as_str);
+    let title = text("name")
+        .map(crate::js::trim)
+        .filter(|n| !n.is_empty())
+        .map(String::from)
+        .or_else(|| text("preview").and_then(plain).map(|p| clip_chars(&p, 80)));
+    Some(PastConversation {
+        agent: Some(AgentKind::Codex),
+        cwd: text("cwd")?.into(),
+        last_activity_at: Int(thread.get("updatedAt").and_then(Value::as_i64).unwrap_or(0) * 1000),
+        session_id: text("id")?.into(),
+        title,
+    })
+}
+
+/// Claude Code's and Codex's conversations together, the latest first, at most `limit`.
+pub fn merged(mut claude: Vec<PastConversation>, codex: Vec<PastConversation>, limit: usize) -> Vec<PastConversation> {
+    claude.extend(codex);
+    claude.sort_by(|a, b| b.last_activity_at.0.cmp(&a.last_activity_at.0));
+    claude.truncate(limit);
+    claude
 }
 
 #[cfg(test)]

@@ -54,7 +54,7 @@ use conversation::{Reading, claude_state, registry_state};
 /// The version of this gasho-daemon, which the Gasho server is told: 1.y.z (the TypeScript one is 0.y.z; this one does
 /// what 4rtofl/Gasho 91a86d8's does). It is also the version of the release (scripts/pack.ts reads it here, and the
 /// release writes it here): an update checks that the installed gasho-daemon says the version it asked for.
-pub const DAEMON_VERSION: &str = "1.12.0";
+pub const DAEMON_VERSION: &str = "1.15.0";
 
 const GITHUB_CACHE: Duration = Duration::from_secs(5 * 60);
 const REPOS_CACHE: Duration = Duration::from_secs(60);
@@ -100,6 +100,7 @@ const CLAUDE_OPERATIONS: [AgentOperation; 8] = [
     AgentOperation::Skills,
     AgentOperation::Shell,
 ];
+const CODEX_OPERATIONS: [AgentOperation; 1] = [AgentOperation::Fork];
 
 /// The answer to what this version cannot do yet.
 pub const NOT_YET: &str = "Rust 版の gasho-daemon では、まだできません。";
@@ -1178,7 +1179,7 @@ impl Daemon {
             }),
             codex: s.codex.as_ref().map(|c| AgentInfo {
                 can_launch: Some(true),
-                operations: Some(Vec::new()),
+                operations: Some(CODEX_OPERATIONS.to_vec()),
                 ..c.clone()
             }),
         };
