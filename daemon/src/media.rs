@@ -1,8 +1,9 @@
 // The files Claude sends to the person with Claude Code's SendUserFile tool, for the conversation on the Gasho screen
 // (media.ts): what each is shown as, and the parts of them that the Gasho server asks for as a browser shows or
 // downloads them. The files are read where they are on the working server, when they are asked for. Only the files a
-// session's conversation sent are read (TranscriptMeta::sent_files); the daemon checks that before reading.
-use std::path::Path;
+// session's conversation sent are read (TranscriptMeta::sent_files), and those the user attached to it, in its
+// attachment folders (attached_file); the daemon checks that before reading.
+use std::path::{Path, PathBuf};
 
 use base64::Engine;
 use gasho_protocol::{Int, MediaPart, SentFile, SentFileKind};
@@ -136,6 +137,30 @@ fn failed_by(e: &std::io::Error) -> MediaFailed {
         Some(libc::EISDIR) => failed("フォルダーです。"),
         _ => failed(&format!("ファイルを読めませんでした：{e}")),
     }
+}
+
+/// A file the user attached in a session's conversation, which gasho-daemon saved in one of the session's attachment
+/// folders `dirs` (save_attachments): None when `file` is not in one of them, also when a link there points out of it.
+/// Else the file it names with the links followed, to read, or why it cannot be.
+pub async fn attached_file(dirs: &[PathBuf], file: &str) -> Option<Result<String, MediaFailed>> {
+    if !file.starts_with('/') {
+        return None;
+    }
+    let asked = resolve(Path::new(file));
+    let dir = dirs
+        .iter()
+        .map(|d| resolve(d))
+        .find(|d| asked.starts_with(d) && asked != *d)?;
+    let real_dir = match tokio::fs::canonicalize(&dir).await {
+        Ok(d) => d,
+        Err(e) => return Some(Err(failed_by(&e))),
+    };
+    let real = match tokio::fs::canonicalize(&asked).await {
+        Ok(r) => r,
+        Err(e) => return Some(Err(failed_by(&e))),
+    };
+    real.starts_with(&real_dir)
+        .then(|| Ok(real.to_string_lossy().into_owned()))
 }
 
 /// The file `file` opened to read, and what it is, when it is a plain file. One may be put in its place after it was

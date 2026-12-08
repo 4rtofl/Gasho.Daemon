@@ -470,7 +470,80 @@ async fn any_file_claude_sent_is_read_whole_and_no_other() {
     let m = media_of(&d, &mut sent, &format!("{work_s}/secret.txt"), 0).await;
     assert_eq!(
         (m["media"].clone(), m["error"].clone()),
-        (Value::Null, json!("この会話で Claude が送ったファイルではありません。"))
+        (
+            Value::Null,
+            json!("この会話で Claude が送ったファイルでも、添付したファイルでもありません。")
+        )
+    );
+}
+
+// 4rtofl/Gasho.Daemon#133
+#[tokio::test]
+async fn a_file_attached_in_the_conversation_is_read_from_the_sessions_attachment_folders_only() {
+    use std::os::unix::fs::symlink;
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let projects = dir.join("claude").join("projects").join("p");
+    std::fs::create_dir_all(&projects).unwrap();
+    let work = dir.join("work");
+    std::fs::create_dir_all(&work).unwrap();
+    let attachments = dir.join("attachments");
+    // s1 had the id s0 before /clear; s2 is another session.
+    for id in ["s0", "s1", "s2"] {
+        std::fs::create_dir_all(attachments.join(id)).unwrap();
+    }
+    let png = b"\x89PNG\r\n\x1a\n".to_vec();
+    let at = |id: &str, name: &str| attachments.join(id).join(name).to_string_lossy().into_owned();
+    std::fs::write(at("s1", "20261208T090000-1-shot.png"), &png).unwrap();
+    std::fs::write(at("s0", "20261207T090000-1-old.png"), &png).unwrap();
+    std::fs::write(at("s2", "20261208T090000-1-other.png"), &png).unwrap();
+    std::fs::write(work.join("secret.png"), &png).unwrap();
+    symlink(work.join("secret.png"), at("s1", "link.png")).unwrap();
+    symlink(attachments.join("s2"), at("s1", "sub")).unwrap();
+    let work_s = work.to_string_lossy().into_owned();
+    let message = json!({ "type": "user", "cwd": work_s, "message": {
+        "content": format!("見て\n\n@{} ", at("s1", "20261208T090000-1-shot.png"))
+    } });
+    std::fs::write(projects.join("s1.jsonl"), format!("{message}\n")).unwrap();
+
+    let (d, mut sent) = daemon(dir);
+    let mut m = crate::managed::ManagedSession::new("s1", "t1", 0, &work_s, "s1");
+    m.previous_ids = Some(vec!["s0".into()]);
+    d.managed().add(m);
+    d.state
+        .lock()
+        .unwrap()
+        .tracked
+        .insert("s1".into(), new_session_for_tests("s1", &work_s));
+    d.follow("s1", ClaudeState::default()).await;
+
+    for path in [
+        at("s1", "20261208T090000-1-shot.png"),
+        at("s0", "20261207T090000-1-old.png"),
+    ] {
+        let (mime, got) = whole_of(&d, &mut sent, &path).await;
+        assert_eq!((mime.as_str(), got), ("image/png", png.clone()), "{path}");
+    }
+    // Another session's, one out of the folders, and those a ".." or a link takes out of them.
+    let refused = json!("この会話で Claude が送ったファイルでも、添付したファイルでもありません。");
+    for path in [
+        at("s2", "20261208T090000-1-other.png"),
+        format!("{work_s}/secret.png"),
+        format!("{}/../s2/20261208T090000-1-other.png", at("s1", "")),
+        at("s1", "link.png"),
+        format!("{}/20261208T090000-1-other.png", at("s1", "sub")),
+    ] {
+        let m = media_of(&d, &mut sent, &path, 0).await;
+        assert_eq!(
+            (m["media"].clone(), m["error"].clone()),
+            (Value::Null, refused.clone()),
+            "{path}"
+        );
+    }
+    let m = media_of(&d, &mut sent, &at("s1", "gone.png"), 0).await;
+    assert_eq!(
+        (m["error"].clone(), m["notFound"].clone()),
+        (json!("ファイルがありません（消されたか、移された）。"), json!(true))
     );
 }
 

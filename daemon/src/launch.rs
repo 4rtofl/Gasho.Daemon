@@ -461,6 +461,18 @@ impl Daemon {
             .collect()
     }
 
+    /// The attachment folders whose files a session's conversation may show (media.get): those of a session started
+    /// from Gasho, by any id it has had, or the one of a Codex session. None for any other session, which has none.
+    pub(crate) fn attachment_dirs(&self, session_id: &str) -> Vec<PathBuf> {
+        if let Some(m) = self.managed().find(session_id) {
+            return self.attachments_of_session(m);
+        }
+        if self.codex.cwd_of(session_id).is_some() {
+            return vec![self.attachments_of(session_id)];
+        }
+        Vec::new()
+    }
+
     /// Removes attachment folders of sessions that are no longer running from Gasho (Codex's sessions among them).
     pub fn prune_attachments(&self) {
         let Ok(entries) = std::fs::read_dir(&self.cfg.attachments_dir) else {

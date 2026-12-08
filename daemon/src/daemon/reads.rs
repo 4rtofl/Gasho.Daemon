@@ -1,6 +1,6 @@
 // What the Gasho screen reads of a session (the parts of daemon.ts that #3 moves): a page of its conversation, the
 // git graph of its repository, the folders and files of its folder (and a text file written back), the files Claude
-// sent in it, the skills its Claude Code takes, and the plan's usage limits.
+// sent in it and those the user attached to it, the skills its Claude Code takes, and the plan's usage limits.
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
@@ -12,7 +12,7 @@ use crate::files::{list_dir, read_file_at, write_file_at};
 use crate::git::{github_repo_of, nested_repos};
 use crate::git_graph::read_git_graph;
 use crate::log;
-use crate::media::read_media_part;
+use crate::media::{MediaFailed, attached_file, read_media_part};
 use crate::skills::{SkillPlaces, list_skills};
 use crate::util::home_dir;
 
@@ -96,33 +96,37 @@ impl Daemon {
                 length,
             } => spawn(self, move |d| async move {
                 // Only one that the session's conversation sent, wherever it is (Claude sends screenshots from its
-                // scratchpad, outside the session's folder).
-                let reply = match d.sent_file(&session_id, &path).await {
-                    None => DaemonToHub::Media {
-                        request_id,
-                        media: None,
-                        error: Some(NO_SESSION.into()),
-                        not_found: Some(true),
+                // scratchpad, outside the session's folder), or one the user attached to it, in its attachment folders.
+                let file = match d.sent_file(&session_id, &path).await {
+                    Some(true) => Ok(path),
+                    sent => match attached_file(&d.attachment_dirs(&session_id), &path).await {
+                        Some(file) => file,
+                        None if sent.is_none() => Err(MediaFailed {
+                            error: NO_SESSION.into(),
+                            not_found: true,
+                        }),
+                        None => Err(MediaFailed {
+                            error: "この会話で Claude が送ったファイルでも、添付したファイルでもありません。".into(),
+                            not_found: false,
+                        }),
                     },
-                    Some(false) => DaemonToHub::Media {
+                };
+                let read = match file {
+                    Ok(file) => read_media_part(&file, offset, length).await,
+                    Err(e) => Err(e),
+                };
+                let reply = match read {
+                    Ok(part) => DaemonToHub::Media {
                         request_id,
-                        media: None,
-                        error: Some("この会話で Claude が送ったファイルではありません。".into()),
+                        media: Some(part),
+                        error: None,
                         not_found: None,
                     },
-                    Some(true) => match read_media_part(&path, offset, length).await {
-                        Ok(part) => DaemonToHub::Media {
-                            request_id,
-                            media: Some(part),
-                            error: None,
-                            not_found: None,
-                        },
-                        Err(e) => DaemonToHub::Media {
-                            request_id,
-                            media: None,
-                            error: Some(e.error),
-                            not_found: e.not_found.then_some(true),
-                        },
+                    Err(e) => DaemonToHub::Media {
+                        request_id,
+                        media: None,
+                        error: Some(e.error),
+                        not_found: e.not_found.then_some(true),
                     },
                 };
                 d.hub.send(reply);
