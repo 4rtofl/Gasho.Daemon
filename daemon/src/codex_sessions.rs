@@ -751,7 +751,9 @@ impl CodexSessions {
             let mut inner = self.lock();
             let serial = add(&mut inner, &thread_id, cwd, name.map(String::from), Some(now_ms()));
             if let Some(t) = inner.thread(&thread_id, serial) {
-                t.auto_name = name.is_none_or(str::is_empty);
+                // Only a thread started here without a name is named after its first message; one forked or opened
+                // again has had its first message already.
+                t.auto_name = method == "thread/start" && name.is_none_or(str::is_empty);
                 t.apply_thread(&thread, str_at(answer, "model"));
                 t.usage = Some(usage);
             }

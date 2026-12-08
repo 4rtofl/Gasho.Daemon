@@ -239,8 +239,8 @@ async fn a_session_of_codex_is_started_listed_read_typed_into_and_removed_as_fro
     assert_eq!(stop["event"]["summary"], "こんにちは！");
     assert_eq!(stop["event"]["sessionId"], THREAD);
 
-    // What only Claude Code's sessions do: Codex's sessions hibernate and come back as threads of the app-server
-    // (codex_sessions.rs), not as those Gasho keeps in managed.json.
+    // Codex's sessions hibernate and come back as threads of the app-server (codex_sessions.rs), not as those Gasho
+    // keeps in managed.json.
     let r = ask(
         &d,
         &mut sent,
