@@ -1,7 +1,8 @@
 // The sessions of Codex that Gasho started (codex-sessions.ts). Each is a thread of Codex's own app-server, which runs
 // apart from gasho-daemon: gasho-daemon connects to it, keeps the ids of its threads in codex-threads.json (in the
 // same form as the TypeScript version), and loads them again each time it connects, so a turn goes on while
-// gasho-daemon restarts. Claude Code's sessions do not come through here.
+// gasho-daemon restarts. Claude Code's sessions do not come through here. What a thread uses is counted by
+// codex_tokens.rs and kept in the same file.
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -23,6 +24,7 @@ use crate::codex_map::{
     request_of, session_status_of, stringify_pretty, text_input, text_of, transcript_of,
 };
 use crate::codex_rpc::{CodexRpc, Handler, Incoming, RpcError};
+use crate::codex_tokens::{ThreadUsage, context_of, usage_of_breakdown};
 use crate::launch::{error, result};
 use crate::log;
 use crate::terminal::BoxFuture;
@@ -62,6 +64,10 @@ pub struct CodexOptions {
     pub changed: Arc<dyn Fn() + Send + Sync>,
     pub event: Arc<dyn Fn(HookEvent) + Send + Sync>,
     pub append: Arc<dyn Fn(String, Vec<TranscriptEntry>) + Send + Sync>,
+    /// What a thread has used per day, for the home screen's heatmap (TokenDays).
+    pub tokens: Arc<dyn Fn(String, IndexMap<String, i64>) + Send + Sync>,
+    /// What TokenDays has counted for a thread per day: a thread opened again adds to it.
+    pub counted_days: Arc<dyn Fn(&str) -> IndexMap<String, i64> + Send + Sync>,
 }
 
 type Opening = Shared<BoxFuture<'static, Result<Arc<CodexRpc>, String>>>;
@@ -85,6 +91,8 @@ struct Thread {
     serial: u64,
     info: SessionInfo,
     launched_at: i64,
+    /// None for a thread kept by a gasho-daemon that did not count its tokens, until Codex reports them.
+    usage: Option<ThreadUsage>,
     /// Inputs waiting for the thread to become idle, the next one first.
     queue: VecDeque<String>,
     sending: bool,
@@ -291,16 +299,26 @@ impl CodexSessions {
                 return;
             }
         };
+        let mut days = Vec::new();
         let any = {
             let mut inner = self.lock();
             for s in &list {
                 if let (Some(id), Some(cwd)) = (str_at(s, "threadId"), str_at(s, "cwd")) {
                     let at = s.get("launchedAt").and_then(Int::from_json).map(|i| i.0);
-                    add(&mut inner, id, cwd, str_at(s, "name").map(String::from), at);
+                    let serial = add(&mut inner, id, cwd, str_at(s, "name").map(String::from), at);
+                    let usage = s.get("usage").and_then(ThreadUsage::from_json);
+                    if let (Some(t), Some(usage)) = (inner.thread(id, serial), usage) {
+                        days.push((id.to_string(), usage.days().clone()));
+                        t.usage = Some(usage);
+                    }
                 }
             }
             !inner.threads.is_empty()
         };
+        // Told again: they replace what was recorded, so nothing counts twice.
+        for (id, d) in days {
+            (self.o.tokens)(id, d);
+        }
         if any {
             self.connect_in_background();
         }
@@ -316,11 +334,14 @@ impl CodexSessions {
     }
 
     pub fn sessions(&self) -> Vec<SessionInfo> {
+        let now = now_ms();
         self.lock()
             .threads
             .values()
             .map(|t| {
                 let mut info = t.info.clone();
+                info.tokens = t.usage.as_ref().and_then(ThreadUsage::tokens);
+                info.token_hours = t.usage.as_ref().and_then(|u| u.hours(now));
                 info.pending_inputs = (!t.queue.is_empty()).then_some(Int(t.queue.len() as i64));
                 info.permission_requests =
                     (!t.pending.is_empty()).then(|| t.pending.values().map(|r| r.info.clone()).collect());
@@ -336,7 +357,8 @@ impl CodexSessions {
             .request("thread/start", json!({ "cwd": cwd }))
             .await
             .map_err(|e| e.to_string())?;
-        self.adopt(&rpc, "thread/start", &r, cwd, name, true).await
+        self.adopt(&rpc, "thread/start", &r, cwd, name, true, ThreadUsage::started())
+            .await
     }
 
     /// Copies the session `source` (thread/fork): a new session in its folder, with its conversation so far, named
@@ -346,6 +368,11 @@ impl CodexSessions {
             return Err(NO_SESSION.into());
         };
         let rpc = self.ensure().await?;
+        // What the source had used when it was forked is carried over in the fork's total, and is not the fork's own.
+        let usage = match self.lock().threads.get(source).and_then(|t| t.usage.as_ref()?.seen()) {
+            Some(base) => ThreadUsage::from_base(base),
+            None => ThreadUsage::awaiting(IndexMap::new()),
+        };
         let r = match rpc
             .request("thread/fork", json!({ "threadId": source, "excludeTurns": true }))
             .await
@@ -355,7 +382,7 @@ impl CodexSessions {
             Err(e) => return Err(e.to_string()),
         };
         let cwd = r.get("thread").and_then(|t| str_at(t, "cwd")).map_or(cwd, String::from);
-        self.adopt(&rpc, "thread/fork", &r, &cwd, Some(name), true).await
+        self.adopt(&rpc, "thread/fork", &r, &cwd, Some(name), true, usage).await
     }
 
     /// Opens a thread that no session of Gasho has open again (thread/resume), as a session of Gasho in the folder it
@@ -388,7 +415,9 @@ impl CodexSessions {
         let name = crate::history::codex_conversation(&thread)
             .and_then(|c| c.title)
             .and_then(|t| crate::dialogs::title_name(&t));
-        self.adopt(&rpc, "thread/resume", &r, &cwd, name.as_deref(), false)
+        // What it used before it was opened again is in the days counted for it already, and in what it reports first.
+        let usage = ThreadUsage::awaiting((self.o.counted_days)(thread_id));
+        self.adopt(&rpc, "thread/resume", &r, &cwd, name.as_deref(), false, usage)
             .await
     }
 
@@ -433,7 +462,8 @@ impl CodexSessions {
     }
 
     /// Adds the thread that `answer` (of `method`) gives to Gasho's sessions, in `cwd`, named `name` (in Codex too
-    /// when `tell_codex`).
+    /// when `tell_codex`), counting its tokens from `usage`.
+    #[allow(clippy::too_many_arguments)]
     async fn adopt(
         self: &Arc<Self>,
         rpc: &Arc<CodexRpc>,
@@ -442,6 +472,7 @@ impl CodexSessions {
         cwd: &str,
         name: Option<&str>,
         tell_codex: bool,
+        usage: ThreadUsage,
     ) -> Result<String, String> {
         let thread = answer.get("thread").cloned().unwrap_or(Value::Null);
         let Some(thread_id) = str_at(&thread, "id").map(String::from) else {
@@ -452,6 +483,7 @@ impl CodexSessions {
             let serial = add(&mut inner, &thread_id, cwd, name.map(String::from), Some(now_ms()));
             if let Some(t) = inner.thread(&thread_id, serial) {
                 t.apply_thread(&thread, str_at(answer, "model"));
+                t.usage = Some(usage);
             }
             serial
         };
@@ -898,7 +930,7 @@ impl CodexSessions {
             return;
         };
         let mut said = Said::default();
-        let (mut flush, mut save, mut resume) = (false, false, None);
+        let (mut flush, mut save, mut resume, mut days) = (false, false, None, None);
         let serial = {
             let mut inner = self.lock();
             let rpc = inner.rpc.clone();
@@ -911,6 +943,19 @@ impl CodexSessions {
                 "thread/name/updated" => {
                     t.set_name(params.get("threadName").and_then(Value::as_str).map(String::from));
                     save = true;
+                }
+                "thread/tokenUsage/updated" => {
+                    let usage = params.get("tokenUsage").unwrap_or(&Value::Null);
+                    let now = now_ms();
+                    if let Some(c) = context_of(t.info.context.as_ref(), usage, now) {
+                        t.info.context = Some(c);
+                    }
+                    let seen = usage_of_breakdown(usage.get("total").unwrap_or(&Value::Null));
+                    let counted = t.usage.get_or_insert_with(|| ThreadUsage::awaiting(IndexMap::new()));
+                    if counted.report(seen, now) {
+                        days = Some(counted.days().clone());
+                        save = true;
+                    }
                 }
                 "thread/closed" => match rpc {
                     Some(rpc) => resume = Some(rpc),
@@ -962,6 +1007,9 @@ impl CodexSessions {
             return;
         }
         self.tell(id, serial, said);
+        if let Some(days) = days {
+            (self.o.tokens)(id.into(), days);
+        }
         if flush {
             self.flush_in_background(id.into(), serial);
         }
@@ -1286,6 +1334,9 @@ impl CodexSessions {
                     o.insert("name".into(), json!(name));
                 }
                 o.insert("launchedAt".into(), json!(t.launched_at));
+                if let Some(u) = &t.usage {
+                    o.insert("usage".into(), u.to_json());
+                }
                 Value::Object(o)
             })
             .collect();
@@ -1342,6 +1393,7 @@ fn add(inner: &mut Inner, id: &str, cwd: &str, name: Option<String>, launched_at
         serial: inner.serial,
         info: session_info(id, cwd, at),
         launched_at: at,
+        usage: None,
         queue: VecDeque::new(),
         sending: false,
         turn_id: None,

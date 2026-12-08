@@ -25,7 +25,8 @@ pub fn token_day_of(at: i64) -> String {
     iso_time(at + JST)[..10].to_string()
 }
 
-fn first_day(now: i64) -> String {
+/// The first day of the last year: the oldest one kept and sent.
+pub fn first_day(now: i64) -> String {
     token_day_of(now - (TOKEN_DAYS - 1) * DAY)
 }
 
@@ -115,6 +116,11 @@ impl TokenDays {
             self.changed.insert(day.clone());
             self.unsaved = true;
         }
+    }
+
+    /// What has been recorded for a session, per day.
+    pub fn of(&self, session_id: &str) -> IndexMap<String, i64> {
+        self.sessions.get(session_id).cloned().unwrap_or_default()
     }
 
     fn total(&self, day: &str) -> i64 {

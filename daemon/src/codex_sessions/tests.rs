@@ -5,6 +5,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use gasho_protocol::{HookEvent, PermissionDecision, SessionInfo, SessionStatus, TranscriptEntry};
+use indexmap::IndexMap;
 use serde_json::{Value, json};
 use tokio::sync::Notify;
 
@@ -24,6 +25,8 @@ struct Setup {
     sessions: Arc<CodexSessions>,
     events: Arc<Mutex<Vec<HookEvent>>>,
     appended: Arc<Mutex<Vec<TranscriptEntry>>>,
+    /// What each thread used per day, as last told.
+    days: Arc<Mutex<IndexMap<String, IndexMap<String, i64>>>>,
     file: PathBuf,
     folder: Arc<FolderRead>,
 }
@@ -39,6 +42,7 @@ impl Setup {
             server,
             events: Arc::default(),
             appended: Arc::default(),
+            days: Arc::default(),
             file,
             folder: Arc::default(),
         };
@@ -52,6 +56,12 @@ impl Setup {
         o.event = Arc::new(move |e| events.lock().unwrap().push(e));
         let appended = self.appended.clone();
         o.append = Arc::new(move |_, entries| appended.lock().unwrap().extend(entries));
+        let days = self.days.clone();
+        o.tokens = Arc::new(move |id, d| {
+            days.lock().unwrap().insert(id, d);
+        });
+        let days = self.days.clone();
+        o.counted_days = Arc::new(move |id| days.lock().unwrap().get(id).cloned().unwrap_or_default());
         CodexSessions::new(o)
     }
 
@@ -71,6 +81,11 @@ impl Setup {
             .filter(|e| e.event == event)
             .cloned()
             .collect()
+    }
+
+    /// The tokens told for the thread, all days together.
+    fn counted(&self) -> Option<i64> {
+        self.days.lock().unwrap().get(THREAD).map(|d| d.values().sum())
     }
 
     fn appended(&self) -> Vec<String> {
@@ -110,6 +125,8 @@ fn options(file: &Path, socket: &Path, folder: &Arc<FolderRead>) -> CodexOptions
         changed: Arc::new(|| {}),
         event: Arc::new(|_| {}),
         append: Arc::new(|_, _| {}),
+        tokens: Arc::new(|_, _| {}),
+        counted_days: Arc::new(|_| IndexMap::new()),
     }
 }
 
@@ -549,7 +566,8 @@ async fn after_a_restart_of_gasho_daemon_the_sessions_are_loaded_again_from_the_
     assert_eq!(
         std::fs::read_to_string(&t.file).unwrap(),
         format!(
-            "[\n  {{\n    \"threadId\": \"{THREAD}\",\n    \"cwd\": \"/work\",\n    \"name\": \"続きの作業\",\n    \"launchedAt\": {at}\n  }}\n]\n"
+            "[\n  {{\n    \"threadId\": \"{THREAD}\",\n    \"cwd\": \"/work\",\n    \"name\": \"続きの作業\",\n    \"launchedAt\": {at},\n{}  }}\n]\n",
+            NO_USAGE_YET
         )
     );
     t.server.drop_clients();
@@ -813,4 +831,204 @@ async fn with_the_folders_inside_it_all_threads_are_read_and_those_of_the_folder
         t.server.called("thread/list")[0],
         json!({ "sortKey": "updated_at", "limit": 50 })
     );
+}
+
+/// What codex-threads.json keeps of a thread started before Codex reported its tokens.
+const NO_USAGE_YET: &str = r#"    "usage": {
+      "seen": {
+        "input": 0,
+        "output": 0,
+        "cacheWrite": 0,
+        "cacheRead": 0
+      },
+      "total": {
+        "input": 0,
+        "output": 0,
+        "cacheWrite": 0,
+        "cacheRead": 0
+      },
+      "hours": [],
+      "days": []
+    }
+"#;
+
+/// thread/tokenUsage/updated as the app-server sends it: `inputTokens` holds the cached ones.
+fn token_usage(input: i64, cached: i64, output: i64, context: i64, window: Value) -> Value {
+    json!({
+        "turnId": "turn-1",
+        "tokenUsage": {
+            "total": {
+                "totalTokens": input + output, "inputTokens": input, "cachedInputTokens": cached,
+                "outputTokens": output, "reasoningOutputTokens": 0,
+            },
+            "last": {
+                "totalTokens": context, "inputTokens": context, "cachedInputTokens": 0, "outputTokens": 0,
+                "reasoningOutputTokens": 0,
+            },
+            "modelContextWindow": window,
+        },
+    })
+}
+
+fn sum(s: &SessionInfo) -> i64 {
+    s.tokens
+        .as_ref()
+        .map_or(0, |t| t.input.0 + t.output.0 + t.cache_write.0 + t.cache_read.0)
+}
+
+#[tokio::test]
+async fn codexs_token_usage_gives_the_context_window_and_the_tokens_which_a_restart_does_not_count_twice() {
+    let t = Setup::new();
+    t.launch().await;
+    // Nothing until Codex reports it.
+    let wire = serde_json::to_value(t.info()).unwrap();
+    assert_eq!(
+        (&wire["context"], &wire["tokens"], &wire["tokenHours"]),
+        (&Value::Null, &Value::Null, &Value::Null)
+    );
+
+    t.server.notify(
+        "thread/tokenUsage/updated",
+        token_usage(1000, 600, 50, 1050, json!(200_000)),
+    );
+    until("the first report", 5000, || t.info().tokens.is_some()).await;
+    let s = t.info();
+    let tokens = s.tokens.as_ref().unwrap();
+    assert_eq!(
+        (
+            tokens.input.0,
+            tokens.output.0,
+            tokens.cache_write.0,
+            tokens.cache_read.0
+        ),
+        (400, 50, 0, 600)
+    );
+    let c = s.context.unwrap();
+    assert_eq!((c.used.0, c.size.0, c.percent), (1050, 200_000, 1.0));
+    assert_eq!(s.token_hours.map(|h| h.len()), Some(1));
+    until("its days", 5000, || t.counted() == Some(1050)).await;
+
+    // A report without the model's window leaves the context window as it was.
+    t.server.notify(
+        "thread/tokenUsage/updated",
+        token_usage(3000, 2000, 150, 2100, Value::Null),
+    );
+    until("the second reply", 5000, || t.counted() == Some(3150)).await;
+    assert_eq!(t.info().context.map(|c| c.used.0), Some(1050));
+
+    // After a restart the kept total is the base: the days are told again, and only what is new is added.
+    until("kept", 5000, || {
+        std::fs::read_to_string(&t.file).is_ok_and(|f| f.contains("3150"))
+    })
+    .await;
+    t.days.lock().unwrap().clear();
+    t.server.drop_clients();
+    let again = t.make();
+    again.load().await;
+    assert_eq!(t.counted(), Some(3150));
+    assert_eq!(sum(&Setup::info_of(&again)), 3150);
+    until("loaded again", 5000, || {
+        Setup::info_of(&again).status == SessionStatus::Idle
+    })
+    .await;
+    t.server.notify(
+        "thread/tokenUsage/updated",
+        token_usage(4000, 2500, 200, 3000, json!(200_000)),
+    );
+    until("the reply after the restart", 5000, || t.counted() == Some(4200)).await;
+    assert_eq!(sum(&Setup::info_of(&again)), 4200);
+}
+
+fn info_of_id(s: &CodexSessions, id: &str) -> SessionInfo {
+    s.sessions()
+        .into_iter()
+        .find(|s| s.session_id == id)
+        .expect("the session")
+}
+
+#[tokio::test]
+async fn a_fork_counts_only_what_it_adds_to_the_tokens_it_carries_over_from_the_session_forked() {
+    let t = Setup::new();
+    t.launch().await;
+    t.server.notify(
+        "thread/tokenUsage/updated",
+        token_usage(9000, 0, 100, 9100, json!(200_000)),
+    );
+    until("the source's report", 5000, || t.counted() == Some(9100)).await;
+    assert_eq!(t.sessions.fork(THREAD, "フォーク").await.as_deref(), Ok("fork-1"));
+    let counted = |id: &str| t.days.lock().unwrap().get(id).map(|d| d.values().sum::<i64>());
+    // The fork's first report holds the conversation copied from the source: only the reply after it is the fork's.
+    let mut report = token_usage(9200, 0, 130, 9330, json!(200_000));
+    report["threadId"] = json!("fork-1");
+    t.server.notify("thread/tokenUsage/updated", report);
+    until("the fork's report", 5000, || counted("fork-1") == Some(230)).await;
+    assert_eq!(sum(&info_of_id(&t.sessions, "fork-1")), 230);
+    // The source counts as it did.
+    assert_eq!(counted(THREAD), Some(9100));
+    assert_eq!(sum(&info_of_id(&t.sessions, THREAD)), 9100);
+}
+
+#[tokio::test]
+async fn a_thread_opened_again_adds_to_the_days_counted_for_it_before_without_counting_them_again() {
+    let t = Setup::new();
+    let folder = tempfile::tempdir().unwrap();
+    let cwd = folder.path().to_string_lossy().into_owned();
+    t.server.handle("thread/resume", move |p, _| {
+        Ok(json!({ "thread": { "id": p["threadId"], "cwd": cwd, "status": { "type": "idle" } } }))
+    });
+    let today = crate::token_days::token_day_of(crate::util::now_ms());
+    // What TokenDays counted for it while Gasho had it open before.
+    t.days.lock().unwrap().insert(
+        "old".into(),
+        [("2026-01-01".to_string(), 500), (today.clone(), 300)].into(),
+    );
+    assert_eq!(t.sessions.reopen("old").await.as_deref(), Ok("old"));
+    let report = |input: i64, output: i64| -> Value {
+        let mut p = token_usage(input, 0, output, input + output, json!(200_000));
+        p["threadId"] = json!("old");
+        p
+    };
+    let today_of = |t: &Setup| t.days.lock().unwrap()["old"].get(&today).copied();
+    // Its first report is what the whole conversation has used: today's tokens stay as they were.
+    t.server.notify("thread/tokenUsage/updated", report(9000, 100));
+    until("the first report", 5000, || {
+        info_of_id(&t.sessions, "old").tokens.is_some()
+    })
+    .await;
+    assert_eq!(today_of(&t), Some(300));
+    assert_eq!(t.days.lock().unwrap()["old"]["2026-01-01"], 500);
+    // What it uses from then on adds to them.
+    t.server.notify("thread/tokenUsage/updated", report(9200, 130));
+    until("the next reply", 5000, || today_of(&t) == Some(530)).await;
+    assert_eq!(sum(&info_of_id(&t.sessions, "old")), 9330);
+}
+
+#[tokio::test]
+async fn a_thread_kept_without_its_tokens_counts_only_what_it_uses_from_then_on() {
+    let t = Setup::new();
+    std::fs::write(
+        &t.file,
+        format!("[{{ \"threadId\": \"{THREAD}\", \"cwd\": \"/work\", \"launchedAt\": 1 }}]"),
+    )
+    .unwrap();
+    let sessions = t.make();
+    sessions.load().await;
+    until("loaded", 5000, || {
+        Setup::info_of(&sessions).status == SessionStatus::Idle
+    })
+    .await;
+
+    t.server.notify(
+        "thread/tokenUsage/updated",
+        token_usage(9000, 0, 100, 9100, json!(400_000)),
+    );
+    until("the first report", 5000, || Setup::info_of(&sessions).tokens.is_some()).await;
+    assert_eq!(t.counted(), Some(0));
+    t.server.notify(
+        "thread/tokenUsage/updated",
+        token_usage(9200, 0, 130, 9330, json!(400_000)),
+    );
+    until("the next reply", 5000, || t.counted() == Some(230)).await;
+    // What it had used before is in the session's total, though not in any day.
+    assert_eq!(sum(&Setup::info_of(&sessions)), 9330);
 }
