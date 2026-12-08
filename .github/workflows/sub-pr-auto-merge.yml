@@ -1,0 +1,29 @@
+# Gasho.Epic の親につながった sub-issue を閉じる PR を、bump:* に関係なく、必須のチェックが通れば Gasho Triage の App が
+# 自動でマージする（4rtofl/Gasho.Epic#175、このリポジトリでは #139）。中身は 4rtofl/Gasho.Epic の
+# .github/workflows/sub-pr-auto-merge.yml と scripts/sub-pr/。対象の決まりも、そちらに書いてある。
+#
+# Claude のレビューはここでは動かさない。レビューは Gasho.Epic の submodule の更新の PR でまとめてする。ほかの PR は人が見て
+# マージする。
+#
+# secret：TRIAGE_APP_PRIVATE_KEY（Gasho Triage の秘密鍵）。リポジトリの設定で「Allow auto-merge」を有効にしておく。
+name: Sub PR auto-merge
+
+on:
+  pull_request:
+    types: [opened, reopened, synchronize, ready_for_review, edited]
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: 見直す PR の番号
+        required: true
+        type: number
+
+permissions: {}
+
+jobs:
+  auto-merge:
+    uses: 4rtofl/Gasho.Epic/.github/workflows/sub-pr-auto-merge.yml@main
+    permissions:
+      contents: read
+    secrets:
+      app-private-key: ${{ secrets.TRIAGE_APP_PRIVATE_KEY }}
