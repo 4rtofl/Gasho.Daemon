@@ -21,6 +21,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use tokio::task::AbortHandle;
 
+use crate::codex::CodexServer;
 use crate::codex_limits::{limits_of, snapshot_of_read};
 use crate::codex_map::{
     CodexModel, CodexRequest, ToolCall, agents_of, entries_of_item, entries_of_turn_end, error_message, event_summary,
@@ -41,11 +42,18 @@ const RETRY_MIN: u64 = 1000;
 const RETRY_MAX: u64 = 30_000;
 const TURNS_PAGE: i64 = 100;
 const ITEMS_PAGE: i64 = 200;
+/// A listing of the threads: how many one page asks for, and how many it reads at most (as history.rs's MAX_READ).
+const THREADS_PAGE: usize = 50;
+const MAX_THREADS_READ: usize = 200;
+/// How long a failure to start or reach the app-server for a folder's past threads keeps them from trying it again.
+const LIST_RETRY_AFTER: i64 = 5 * 60_000;
 /// JSON-RPC's "method not found", for a request of the app-server that Gasho cannot answer.
 const NOT_SUPPORTED: i64 = -32601;
 const NO_SESSION: &str = "このセッションは見つかりません。";
 const TASK_ENDED: &str = "このタスクは、もう終わっています。";
 const NO_STOP_SHELL: &str = "Codex のバックグラウンドのシェルは、Gasho からは止められません。";
+/// Why a session with no message yet cannot be forked: Claude Code has no transcript for it, Codex no rollout.
+pub const NOTHING_SAID: &str = "このセッションには、まだ会話がありません。最初の発言のあとでフォークしてください。";
 /// model/list: the most pages read.
 const MODEL_PAGES: usize = 10;
 const NOT_WORKING: &str = "作業中ではありません。";
@@ -64,14 +72,18 @@ pub struct CodexOptions {
     pub file: PathBuf,
     /// gasho-daemon's version, told to the app-server.
     pub version: String,
-    /// Starts the app-server if it does not run; gives its socket.
-    pub start_server: Arc<dyn Fn() -> BoxFuture<'static, Result<String, String>> + Send + Sync>,
+    /// Starts the app-server if it does not run; gives its socket, and whether it was started then.
+    pub start_server: Arc<dyn Fn() -> BoxFuture<'static, Result<CodexServer, String>> + Send + Sync>,
+    /// Stops the app-server that start_server started.
+    pub stop_server: Arc<dyn Fn() -> BoxFuture<'static, ()> + Send + Sync>,
     pub describe: Arc<dyn Fn(String) -> BoxFuture<'static, Option<Folder>> + Send + Sync>,
     pub changed: Arc<dyn Fn() + Send + Sync>,
     pub event: Arc<dyn Fn(HookEvent) + Send + Sync>,
     pub append: Arc<dyn Fn(String, Vec<TranscriptEntry>) + Send + Sync>,
     /// What a thread has used per day, for the home screen's heatmap (TokenDays).
     pub tokens: Arc<dyn Fn(String, IndexMap<String, i64>) + Send + Sync>,
+    /// What TokenDays has counted for a thread per day: a thread opened again adds to it.
+    pub counted_days: Arc<dyn Fn(&str) -> Days + Send + Sync>,
 }
 
 /// An input waiting for a thread, as codex-threads.json saves it. The one type of Codex's queue: its text, the images
@@ -97,7 +109,12 @@ pub struct CodexInput {
 }
 
 type Opening = Shared<BoxFuture<'static, Result<Arc<CodexRpc>, String>>>;
+/// Tokens per day (Japan Standard Time).
+type Days = IndexMap<String, i64>;
 type Loading = Shared<BoxFuture<'static, Result<(), String>>>;
+type Listing = Shared<BoxFuture<'static, Option<Vec<Value>>>>;
+/// A folder, and whether the folders inside it are in too.
+type ListKey = (String, bool);
 
 /// A conversation read, and the ids of its entries.
 struct Known {
@@ -378,6 +395,17 @@ struct Inner {
     retry_timer: Option<AbortHandle>,
     retry_ms: u64,
     serial: u64,
+    /// The app-server was started by gasho-daemon (not running already when it was asked for).
+    started_here: bool,
+    /// Stopping the app-server: it is started again only after that.
+    stopping: Option<Shared<BoxFuture<'static, ()>>>,
+    /// Launches, forks and openings again under way, which need the connection.
+    holds: usize,
+    /// The past threads of a folder as they were last read, and those being read.
+    listed: HashMap<ListKey, Vec<Value>>,
+    listing: HashMap<ListKey, Listing>,
+    /// When starting or reaching the app-server for a folder's past threads last failed.
+    list_failed_at: Option<i64>,
     /// The plan's usage limits as Codex last told them on this connection: the account's, shown in every thread. A
     /// new connection starts without them, since the app-server may have started again with another login.
     limits: Option<CodexLimits>,
@@ -386,6 +414,15 @@ struct Inner {
     /// account/rateLimits/updated told the limits on this connection: the answer to its read, which may have been
     /// made before, gives only the plan then.
     limits_updated: bool,
+}
+
+/// Keeps the connection while a thread is being taken in (see CodexSessions::leave_if_unused).
+struct Hold(Arc<CodexSessions>);
+
+impl Drop for Hold {
+    fn drop(&mut self) {
+        self.0.lock().holds -= 1;
+    }
 }
 
 impl Inner {
@@ -588,12 +625,18 @@ impl CodexSessions {
             .collect()
     }
 
+    fn hold(self: &Arc<Self>) -> Hold {
+        self.lock().holds += 1;
+        Hold(self.clone())
+    }
+
     pub async fn launch(
         self: &Arc<Self>,
         cwd: &str,
         name: Option<&str>,
         effort: Option<&str>,
     ) -> Result<String, String> {
+        let _hold = self.hold();
         let rpc = self.ensure().await?;
         // Only the folder (and the effort level asked for): approvals and the sandbox are as the person set them up for
         // Codex (~/.codex/config.toml).
@@ -605,21 +648,257 @@ impl CodexSessions {
             params["config"] = json!({ "model_reasoning_effort": e });
         }
         let r = rpc.request("thread/start", params).await.map_err(|e| e.to_string())?;
+        self.adopt(&rpc, "thread/start", &r, cwd, name, true, ThreadUsage::started())
+            .await
+    }
+
+    /// Copies the session `source` (thread/fork): a new session in its folder, with its conversation so far, named
+    /// `name` here and in Codex. The session itself goes on as it was.
+    pub async fn fork(self: &Arc<Self>, source: &str, name: &str) -> Result<String, String> {
+        let Some(cwd) = self.cwd_of(source) else {
+            return Err(NO_SESSION.into());
+        };
+        let _hold = self.hold();
+        let rpc = self.ensure().await?;
+        // What the source had used when it was forked is carried over in the fork's total, and is not the fork's own.
+        let usage = match self.lock().threads.get(source).and_then(|t| t.usage.as_ref()?.seen()) {
+            Some(base) => ThreadUsage::from_base(base),
+            None => ThreadUsage::awaiting(IndexMap::new()),
+        };
+        let r = match rpc
+            .request("thread/fork", json!({ "threadId": source, "excludeTurns": true }))
+            .await
+        {
+            Ok(r) => r,
+            Err(e) if is_rpc_failure(&e, "no rollout found") => return Err(NOTHING_SAID.into()),
+            Err(e) => return Err(e.to_string()),
+        };
+        let cwd = r.get("thread").and_then(|t| str_at(t, "cwd")).map_or(cwd, String::from);
+        self.adopt(&rpc, "thread/fork", &r, &cwd, Some(name), true, usage).await
+    }
+
+    /// Opens a thread that no session of Gasho has open again (thread/resume), as a session of Gasho in the folder it
+    /// ran in. It may be one started outside Gasho. Its name is the thread's, else the start of its first message (in
+    /// Gasho only, as a conversation of Claude Code opened again is named).
+    pub async fn reopen(self: &Arc<Self>, thread_id: &str) -> Result<String, String> {
+        if self.has(thread_id) {
+            return Ok(thread_id.into());
+        }
+        let _hold = self.hold();
+        let rpc = self.ensure().await?;
+        let r = match rpc
+            .request("thread/resume", json!({ "threadId": thread_id, "excludeTurns": true }))
+            .await
+        {
+            Ok(r) => r,
+            Err(e) if is_rpc_failure(&e, "no rollout found") => return Err(crate::history::NO_RECORD.into()),
+            Err(e) => return Err(e.to_string()),
+        };
         let thread = r.get("thread").cloned().unwrap_or(Value::Null);
+        let cwd = str_at(&thread, "cwd").unwrap_or_default().to_string();
+        if !tokio::fs::metadata(&cwd).await.is_ok_and(|m| m.is_dir()) {
+            if let Err(e) = rpc
+                .request("thread/unsubscribe", json!({ "threadId": thread_id }))
+                .await
+            {
+                log!("could not leave the thread {thread_id} {e}");
+            }
+            return Err(format!("会話のフォルダーがありません：{cwd}"));
+        }
+        let name = crate::history::codex_conversation(&thread)
+            .and_then(|c| c.title)
+            .and_then(|t| crate::dialogs::title_name(&t));
+        // What it used before it was opened again is in the days counted for it already, and in what it reports first.
+        let usage = ThreadUsage::awaiting((self.o.counted_days)(thread_id));
+        self.adopt(&rpc, "thread/resume", &r, &cwd, name.as_deref(), false, usage)
+            .await
+    }
+
+    /// A folder's past threads (see threads_listed), connecting to the app-server first.
+    #[cfg(test)]
+    pub async fn past_threads(
+        self: &Arc<Self>,
+        folder: &str,
+        subfolders: bool,
+        limit: usize,
+    ) -> Result<Vec<Value>, String> {
+        let rpc = self.ensure().await?;
+        self.threads_listed(&rpc, folder, subfolders, limit).await
+    }
+
+    /// A folder's past threads (see threads_listed) for its past conversations, which do not wait on Codex for them:
+    /// with the app-server connected, those it lists within `wait`; else (or later), those listed the last time, while
+    /// they are listed again in the background. That starts the app-server, unless starting or reaching it failed in
+    /// the last LIST_RETRY_AFTER, and leaves it after when no session of Codex uses it (see leave_if_unused).
+    pub async fn history(self: &Arc<Self>, folder: &str, subfolders: bool, limit: usize, wait: Duration) -> Vec<Value> {
+        let key: ListKey = (folder.into(), subfolders);
+        let connected = self.lock().rpc.as_ref().is_some_and(|r| r.open());
+        let listing = self.list_in_background(key.clone(), limit);
+        if connected && let Ok(Some(threads)) = tokio::time::timeout(wait, listing).await {
+            return self.not_open(&threads, limit);
+        }
+        let listed = self.lock().listed.get(&key).cloned().unwrap_or_default();
+        self.not_open(&listed, limit)
+    }
+
+    fn not_open(&self, threads: &[Value], limit: usize) -> Vec<Value> {
+        threads
+            .iter()
+            .filter(|t| str_at(t, "id").is_some_and(|id| !self.has(id)))
+            .take(limit)
+            .cloned()
+            .collect()
+    }
+
+    /// Lists a folder's past threads in a task of its own, unless that is under way: what it lists is kept for the
+    /// next time.
+    fn list_in_background(self: &Arc<Self>, key: ListKey, limit: usize) -> Listing {
+        let mut inner = self.lock();
+        if let Some(l) = inner.listing.get(&key) {
+            return l.clone();
+        }
+        let me = self.clone();
+        let k = key.clone();
+        let task = tokio::spawn(async move {
+            let listed = me.list_now(&k.0, k.1, limit).await;
+            {
+                let mut inner = me.lock();
+                inner.listing.remove(&k);
+                if let Some(l) = &listed {
+                    inner.listed.insert(k, l.clone());
+                }
+            }
+            me.leave_if_unused().await;
+            listed
+        });
+        let listing: Listing = async move { task.await.ok().flatten() }.boxed().shared();
+        inner.listing.insert(key, listing.clone());
+        listing
+    }
+
+    async fn list_now(self: &Arc<Self>, folder: &str, subfolders: bool, limit: usize) -> Option<Vec<Value>> {
+        let connected = self.lock().rpc.clone().filter(|r| r.open());
+        let rpc = match connected {
+            Some(rpc) => rpc,
+            None => {
+                let failed = self.lock().list_failed_at;
+                if failed.is_some_and(|at| now_ms() - at < LIST_RETRY_AFTER) {
+                    return None;
+                }
+                match self.ensure().await {
+                    Ok(rpc) => rpc,
+                    Err(e) => {
+                        log!("cannot reach Codex's app-server to list its threads {e}");
+                        self.lock().list_failed_at = Some(now_ms());
+                        return None;
+                    }
+                }
+            }
+        };
+        match self.threads_listed(&rpc, folder, subfolders, limit).await {
+            Ok(threads) => Some(threads),
+            Err(e) => {
+                log!("could not list Codex's threads in {folder} {e}");
+                None
+            }
+        }
+    }
+
+    /// Leaves the app-server when no session of Codex uses it, and nothing else is under way that needs it; stops it
+    /// too when gasho-daemon started it, as only Gasho would have.
+    async fn leave_if_unused(self: &Arc<Self>) {
+        let (rpc, stopping) = {
+            let mut inner = self.lock();
+            if !inner.threads.is_empty() || !inner.listing.is_empty() || inner.holds > 0 || inner.opening.is_some() {
+                return;
+            }
+            let Some(rpc) = inner.rpc.take() else { return };
+            let stopping = std::mem::take(&mut inner.started_here).then(|| {
+                let stop = (self.o.stop_server)().shared();
+                inner.stopping = Some(stop.clone());
+                stop
+            });
+            (rpc, stopping)
+        };
+        rpc.close();
+        if let Some(stop) = stopping {
+            log!("stopping Codex's app-server, which no session of Codex uses");
+            stop.await;
+            self.lock().stopping = None;
+        }
+    }
+
+    /// The threads Codex keeps in `folder` (with `subfolders`, also in the folders inside it) that no session of Gasho
+    /// has open, the last used first: at most `limit`, out of the latest that thread/list gives. Those of the folder
+    /// alone are asked for by it; with the folders inside it, all are read and picked out here.
+    async fn threads_listed(
+        self: &Arc<Self>,
+        rpc: &Arc<CodexRpc>,
+        folder: &str,
+        subfolders: bool,
+        limit: usize,
+    ) -> Result<Vec<Value>, String> {
+        let mut out = Vec::new();
+        let mut read = 0;
+        let mut cursor: Option<String> = None;
+        while out.len() < limit && read < MAX_THREADS_READ {
+            let mut params = json!({ "sortKey": "updated_at", "limit": THREADS_PAGE });
+            if !subfolders {
+                params["cwd"] = json!(folder);
+            }
+            if let Some(c) = &cursor {
+                params["cursor"] = json!(c);
+            }
+            let r = rpc.request("thread/list", params).await.map_err(|e| e.to_string())?;
+            let page = r.get("data").and_then(Value::as_array).cloned().unwrap_or_default();
+            read += page.len();
+            for thread in page {
+                let open = str_at(&thread, "id").is_none_or(|id| self.has(id));
+                let inside =
+                    str_at(&thread, "cwd").is_some_and(|cwd| crate::history::in_folder(cwd, folder, subfolders));
+                if !open && inside && out.len() < limit {
+                    out.push(thread);
+                }
+            }
+            cursor = next_cursor(&r);
+            if cursor.is_none() {
+                break;
+            }
+        }
+        Ok(out)
+    }
+
+    /// Adds the thread that `answer` (of `method`) gives to Gasho's sessions, in `cwd`, named `name` (in Codex too
+    /// when `tell_codex`), counting its tokens from `usage`.
+    #[allow(clippy::too_many_arguments)]
+    async fn adopt(
+        self: &Arc<Self>,
+        rpc: &Arc<CodexRpc>,
+        method: &str,
+        answer: &Value,
+        cwd: &str,
+        name: Option<&str>,
+        tell_codex: bool,
+        usage: ThreadUsage,
+    ) -> Result<String, String> {
+        let thread = answer.get("thread").cloned().unwrap_or(Value::Null);
         let Some(thread_id) = str_at(&thread, "id").map(String::from) else {
-            return Err("Codex が thread/start に正しく答えませんでした。".into());
+            return Err(format!("Codex が {method} に正しく答えませんでした。"));
         };
         let serial = {
             let mut inner = self.lock();
             let serial = add(&mut inner, &thread_id, cwd, name.map(String::from), Some(now_ms()));
             if let Some(t) = inner.thread(&thread_id, serial) {
-                t.auto_name = name.is_none_or(str::is_empty);
-                t.apply_thread(&thread, str_at(&r, "model"));
-                t.usage = Some(ThreadUsage::default());
+                // Only a thread started here without a name is named after its first message; one forked or opened
+                // again has had its first message already.
+                t.auto_name = method == "thread/start" && name.is_none_or(str::is_empty);
+                t.apply_thread(&thread, str_at(answer, "model"));
+                t.usage = Some(usage);
             }
             serial
         };
-        if let Some(name) = name.filter(|n| !n.is_empty())
+        if tell_codex
+            && let Some(name) = name.filter(|n| !n.is_empty())
             && let Err(e) = rpc
                 .request("thread/name/set", json!({ "threadId": thread_id, "name": name }))
                 .await
@@ -1039,6 +1318,10 @@ impl CodexSessions {
     fn open(self: &Arc<Self>) -> BoxFuture<'static, Result<Arc<CodexRpc>, String>> {
         let me = self.clone();
         Box::pin(async move {
+            let stopping = me.lock().stopping.clone();
+            if let Some(stopping) = stopping {
+                stopping.await;
+            }
             let (connection, had_limits) = {
                 let mut inner = me.lock();
                 inner.connection += 1;
@@ -1048,7 +1331,11 @@ impl CodexSessions {
             if had_limits {
                 me.changed();
             }
-            let socket = (me.o.start_server)().await?;
+            let server = (me.o.start_server)().await?;
+            if server.started {
+                me.lock().started_here = true;
+            }
+            let socket = server.socket;
             // Until it is connected there are no threads loaded in it for it to say anything about.
             let connected = Arc::new(AtomicBool::new(false));
             let handler: Handler = {
@@ -1088,6 +1375,7 @@ impl CodexSessions {
                 let mut inner = me.lock();
                 inner.rpc = Some(rpc.clone());
                 inner.retry_ms = RETRY_MIN;
+                inner.list_failed_at = None;
                 inner
                     .threads
                     .values_mut()
@@ -1384,9 +1672,8 @@ impl CodexSessions {
                         t.info.context = Some(c);
                     }
                     let seen = usage_of_breakdown(usage.get("total").unwrap_or(&Value::Null));
-                    let first = t.usage.is_none();
-                    let counted = t.usage.get_or_insert_with(|| ThreadUsage::from_first_report(seen));
-                    if counted.report(seen, now) || first {
+                    let counted = t.usage.get_or_insert_with(|| ThreadUsage::awaiting(IndexMap::new()));
+                    if counted.report(seen, now) {
                         days = Some(counted.days().clone());
                         save = true;
                     }

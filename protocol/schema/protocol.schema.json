@@ -2791,21 +2791,26 @@
     },
     "PastConversation": {
       "additionalProperties": false,
-      "description": "A conversation Claude Code keeps on a working server, which no Claude Code has open now.",
+      "description": "A conversation Claude Code or Codex keeps on a working server, which no session has open now.",
       "properties": {
+        "agent": {
+          "$ref": "#/definitions/AgentKind",
+          "description": "Whose conversation it is. Absent from a gasho-daemon that lists only Claude Code's: it is Claude Code's."
+        },
         "cwd": {
           "description": "The folder it ran in.",
           "type": "string"
         },
         "lastActivityAt": {
           "$ref": "#/definitions/Int",
-          "description": "When its transcript was last written (ms since the epoch)."
+          "description": "When its transcript or thread was last written (ms since the epoch)."
         },
         "sessionId": {
+          "description": "Claude Code's session id, or Codex's thread id.",
           "type": "string"
         },
         "title": {
-          "description": "Its name (/rename), or the title Claude Code gave it, or the start of its first message.",
+          "description": "Its name (/rename, or Codex's thread name), or the title Claude Code gave it, or the start of its first message.",
           "type": "string"
         }
       },
