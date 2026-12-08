@@ -132,14 +132,26 @@ fn user_text(e: &TranscriptEntry) -> Option<String> {
     (!text.is_empty()).then_some(text)
 }
 
-/// The user's messages in a transcript, and when each was recorded (None when it does not say).
+/// A slash command the user ran, as the transcript shows it (`/name args`, a system entry; see transcript.rs's
+/// command_note), or None for another entry.
+fn command_text(e: &TranscriptEntry) -> Option<String> {
+    if e.role != TranscriptEntryRole::System || e.is_sidechain == Some(true) || e.compaction.is_some() {
+        return None;
+    }
+    match e.blocks.as_slice() {
+        [TranscriptBlock::Text { text }] if text.starts_with('/') => Some(text.clone()),
+        _ => None,
+    }
+}
+
+/// The user's messages in a transcript, slash commands too, and when each was recorded (None when it does not say).
 async fn user_prompts(file: PathBuf) -> Vec<(Option<i64>, String)> {
     let mut out = Vec::new();
     let mut meta = TranscriptMeta::default();
     TranscriptTail::new(file)
         .read(&mut meta, |entries| {
             for e in &entries {
-                if let Some(text) = user_text(e) {
+                if let Some(text) = user_text(e).or_else(|| command_text(e)) {
                     out.push((e.ts.as_deref().and_then(crate::js::date_parse), text));
                 }
             }
@@ -203,6 +215,18 @@ impl Daemon {
     pub(crate) fn hook_seen(self: &Arc<Self>, payload: &Value) {
         let now = self.busy_now();
         self.busy.tool_hold.lock().unwrap().observe(payload, now);
+        // A tool call: Claude works, and a dialog that opens now is no command's panel (see flush_in).
+        if let Some(id) = payload
+            .get("session_id")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            && matches!(
+                payload.get("hook_event_name").and_then(Value::as_str),
+                Some("PreToolUse" | "PostToolUse" | "PostToolUseFailure" | "PermissionRequest")
+            )
+        {
+            self.saw_work(id);
+        }
         if self.busy.permissions.lock().unwrap().observe(payload) {
             self.emit_sessions();
         }
@@ -223,6 +247,9 @@ impl Daemon {
     /// A session's state as just read: a request whose dialog has closed is let go of. Returns whether the requests
     /// changed.
     pub(crate) fn saw_status(&self, session_id: &str, status: SessionStatus) -> bool {
+        if status == SessionStatus::Busy {
+            self.saw_work(session_id);
+        }
         self.busy.permissions.lock().unwrap().status(session_id, status)
     }
 
@@ -231,8 +258,10 @@ impl Daemon {
         let mut p = self.busy.permissions.lock().unwrap();
         let mut asked = self.busy.asked.lock().unwrap();
         let mut prompts = self.busy.prompts.lock().unwrap();
+        let mut worked = self.l().worked_at.lock().unwrap();
         for id in ids {
             p.settle_session(id);
+            worked.remove(id);
             asked.remove(id);
             prompts.remove(id);
         }

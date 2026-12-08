@@ -14,6 +14,30 @@ fn input(text: &str) -> QueuedInput {
     }
 }
 
+/// The texts of inputs.
+fn texts(inputs: &[QueuedInput]) -> Vec<&str> {
+    inputs.iter().map(|i| i.text.as_str()).collect()
+}
+
+/// A saved record without the times its inputs were saved (`savedAt`), which the clock gives.
+fn unstamped(mut v: Value) -> Value {
+    match &mut v {
+        Value::Object(o) => {
+            o.shift_remove("savedAt");
+            for x in o.values_mut() {
+                *x = unstamped(x.take());
+            }
+        }
+        Value::Array(a) => {
+            for x in a.iter_mut() {
+                *x = unstamped(x.take());
+            }
+        }
+        _ => {}
+    }
+    v
+}
+
 /// What the daemon does on a save (Daemon::save_managed), without its lock.
 fn save(a: &ManagedSessions) {
     std::fs::write(&a.file, a.saved_text()).unwrap();
@@ -99,13 +123,21 @@ fn managed_sessions_keep_their_input_queue_in_order_and_survive_a_reload() {
     };
     assert_eq!(a.enqueue("s1", one.clone()), 1);
     assert_eq!(a.enqueue("s1", input("two")), 2);
-    let first = a.next("s1", false);
-    assert_eq!(first.as_ref(), Some(&one));
-    a.unshift("s1", first.unwrap());
+    let first = a.next("s1", false).unwrap();
+    // Stamped with when it was put on the queue (see `QueuedInput::saved_at`).
+    assert!(first.saved_at.is_some());
     assert_eq!(
-        [a.next("s1", false), a.next("s1", false), a.next("s1", false)],
-        [Some(one), Some(input("two")), None]
+        QueuedInput {
+            saved_at: None,
+            ..first.clone()
+        },
+        one
     );
+    a.unshift("s1", first.clone());
+    let again = [a.next("s1", false), a.next("s1", false), a.next("s1", false)];
+    assert_eq!(again[0].as_ref(), Some(&first));
+    assert_eq!(again[1].as_ref().map(|i| i.text.as_str()), Some("two"));
+    assert_eq!(again[2], None);
     // s1's process is gone.
     let b = load(&file, |m| m.session_id == "s2");
     assert_eq!(b.all().map(|m| m.session_id.as_str()).collect::<Vec<_>>(), ["s2"]);
@@ -218,6 +250,47 @@ fn commands_that_would_change_the_defaults_of_every_new_session_are_refused() {
 }
 
 #[test]
+fn commands_that_open_a_panel_and_do_nothing_until_it_is_answered_are_refused_with_what_to_do_instead() {
+    for name in PANEL_COMMANDS {
+        for text in [format!("/{name}"), format!("  /{} foo", name.to_uppercase())] {
+            let reason = refused_command(&text).unwrap_or_else(|| panic!("{text}"));
+            assert!(reason.contains("gasho-daemon attach"), "{text}");
+        }
+    }
+    for name in BARE_PANEL_COMMANDS {
+        let reason = refused_command(&format!("/{name}")).unwrap_or_else(|| panic!("/{name}"));
+        assert!(reason.contains("引数を付けて"), "/{name}");
+        // With arguments, they act without a panel.
+        assert_eq!(refused_command(&format!("/{name} x")), None, "/{name} x");
+    }
+    for text in ["/resume", "/resume 1f2e3d4c", "/continue"] {
+        assert!(refused_command(text).unwrap().contains("過去の会話"), "{text}");
+    }
+    for text in ["/usage", "/cost", "/stats"] {
+        assert!(refused_command(text).unwrap().contains("いちばん下の行"), "{text}");
+    }
+    // These open no panel, or one that is closed once typed (close_command_panel in launch.rs).
+    for text in [
+        "/context",
+        "/clear",
+        "/tasks",
+        "/bashes",
+        "/diff",
+        "/copy",
+        "/export out.md",
+        "/add-dir ../other",
+        "/mcp disable github",
+        "/plugin install x@y",
+        "/my-plugin:help",
+        "/helpful-skill",
+        "/resumes",
+        "/status-report を書いて",
+    ] {
+        assert_eq!(refused_command(text), None, "{text}");
+    }
+}
+
+#[test]
 fn safe_file_name_keeps_letters_of_any_script_and_the_extension_and_nothing_that_could_leave_the_folder() {
     assert_eq!(safe_file_name("画面 1.png"), "画面_1.png");
     assert_eq!(safe_file_name("../../etc/passwd"), "passwd");
@@ -280,14 +353,17 @@ fn a_rename_still_waiting_is_replaced_but_not_one_whose_enter_was_pressed_names_
     save(&a);
     let saved: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
     assert_eq!(
-        saved,
-        serde_json::json!([{ "sessionId": "s1", "terminal": "z1", "pid": 1, "cwd": "/x", "name": "新しい名前", "launchedAt": 1, "forkOf": "s0", "forkedAt": 1 }])
+        unstamped(saved),
+        serde_json::json!([{
+            "sessionId": "s1", "terminal": "z1", "pid": 1, "cwd": "/x", "name": "新しい名前", "launchedAt": 1, "forkOf": "s0", "forkedAt": 1,
+            "inputs": [{ "text": "最初の指示" }, { "text": "/rename b", "entered": true, "enteredAt": 5 }]
+        }])
     );
 }
 
 // hibernate.test.ts:140
 #[test]
-fn what_waits_for_a_hibernated_session_is_saved_with_it_and_nothing_else_that_waits_is() {
+fn what_waits_for_a_session_is_saved_with_it_but_not_what_gasho_daemon_sends_on_its_own() {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("managed.json");
     let mut a = ManagedSessions::new(file.clone());
@@ -313,8 +389,21 @@ fn what_waits_for_a_hibernated_session_is_saved_with_it_and_nothing_else_that_wa
             ..input("/rename a")
         },
     );
-    a.enqueue("awake", input("消える"));
+    a.enqueue("awake", input("残る"));
+    a.enqueue(
+        "awake",
+        QueuedInput {
+            auto: true,
+            ..input("/rename b")
+        },
+    );
     save(&a);
+    let saved: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    assert_eq!(
+        unstamped(saved[1]["inputs"].clone()),
+        serde_json::json!([{ "text": "残る" }])
+    );
+    assert_eq!(saved[0].get("inputs"), None);
 
     let b = load(&file, |_| true);
     assert_eq!(
@@ -331,7 +420,8 @@ fn what_waits_for_a_hibernated_session_is_saved_with_it_and_nothing_else_that_wa
         .map(|i| (i.id.clone(), i.text.clone()))
         .collect();
     assert_eq!(waiting, [(Some("r1".to_string()), "続きを".to_string())]);
-    assert_eq!(b.pending("awake"), 0);
+    assert_eq!(texts(b.waiting("awake")), ["残る"]);
+    assert_eq!(b.get("awake").unwrap().rest.get("inputs"), None);
 }
 
 #[test]
@@ -415,6 +505,84 @@ fn an_input_kept_for_a_session_stays_saved_while_it_is_typed_and_no_longer() {
 }
 
 #[test]
+fn an_input_stays_saved_while_it_is_typed_and_one_begun_is_looked_for_after_a_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("managed.json");
+    let mut a = ManagedSessions::new(file.clone());
+    a.add(session("s", "t", 1, "/a", "a", 1));
+    a.enqueue(
+        "s",
+        QueuedInput {
+            id: Some("r1".into()),
+            ..input("/compact")
+        },
+    );
+    a.enqueue("s", input("次の発言"));
+    let mut first = a.next("s", false).unwrap();
+    first.typing_at = Some(Int(now_ms()));
+    a.typing_as("s", &first);
+    save(&a);
+
+    assert_eq!(read_saved(&file).unwrap()[0].inputs_read(), 2);
+    let b = load(&file, |_| true);
+    assert_eq!(
+        b.waiting("s")
+            .iter()
+            .map(|i| (i.text.as_str(), i.recheck))
+            .collect::<Vec<_>>(),
+        [("/compact", true), ("次の発言", false)]
+    );
+
+    assert!(a.typed("s"));
+    save(&a);
+    assert_eq!(texts(load(&file, |_| true).waiting("s")), ["次の発言"]);
+    // gasho-daemon's own input is not saved while it is typed either.
+    a.unshift(
+        "s",
+        QueuedInput {
+            auto: true,
+            ..input("/rename a")
+        },
+    );
+    assert!(a.next("s", false).unwrap().auto);
+    save(&a);
+    assert_eq!(texts(load(&file, |_| true).waiting("s")), ["次の発言"]);
+    assert!(!a.typed("s"));
+}
+
+#[test]
+fn inputs_sent_after_a_session_came_back_are_saved_with_the_one_kept_for_it_and_alone_once_that_is_typed() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("managed.json");
+    let mut a = ManagedSessions::new(file.clone());
+    let mut m = session("s", "t", 1, "/a", "a", 1);
+    m.woken_from = Some(Hibernated {
+        at: Int(2),
+        ..Hibernated::default()
+    });
+    a.add(m);
+    a.enqueue("s", input("預けた発言"));
+    assert!(a.keep_waiting("s"));
+    a.enqueue("s", input("戻ってからの発言"));
+    save(&a);
+    let saved: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    assert_eq!(saved[0]["wokenFrom"]["inputs"].as_array().map(Vec::len), Some(2));
+    assert_eq!(saved[0].get("inputs"), None);
+    assert_eq!(load(&file, |_| true).pending("s"), 2);
+
+    assert_eq!(a.next("s", false).unwrap().text, "預けた発言");
+    assert!(a.typed("s"));
+    assert!(!a.has_kept("s"));
+    save(&a);
+    let saved: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    assert_eq!(saved[0].get("wokenFrom"), None);
+    assert_eq!(
+        unstamped(saved[0]["inputs"].clone()),
+        serde_json::json!([{ "text": "戻ってからの発言" }])
+    );
+}
+
+#[test]
 fn the_next_input_while_claude_works_is_only_one_that_may_be_typed_then() {
     let mut a = ManagedSessions::new(PathBuf::from("/nonexistent/managed.json"));
     a.add(session("s1", "z1", 1, "/x", "x", 1));
@@ -438,6 +606,76 @@ fn the_next_input_while_claude_works_is_only_one_that_may_be_typed_then() {
         },
     );
     assert_eq!(a.next_at("s1", true), Some(1));
+    // Begun before a restart, it may sit in Claude Code's own queue, which the transcript shows only once Claude takes
+    // it: it is looked for once Claude has ended its work, whether its Enter was seen to be pressed or not.
+    for entered in [false, true] {
+        a.queues.get_mut("s1").unwrap()[1].recheck = true;
+        a.queues.get_mut("s1").unwrap()[1].entered = entered;
+        assert_eq!(a.next_at("s1", true), None);
+        assert_eq!(a.next_at("s1", false), Some(0));
+    }
+}
+
+#[test]
+fn an_input_a_running_session_had_waiting_is_dropped_a_day_after_it_was_saved_but_not_one_for_a_hibernated_session() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("managed.json");
+    let mut a = ManagedSessions::new(file.clone());
+    a.add(session("s", "t", 1, "/a", "a", 1));
+    a.enqueue("s", input("新しい指示"));
+    assert!(a.waiting("s")[0].saved_at.is_some());
+    // gasho-daemon's own are not saved, and need no time.
+    a.enqueue(
+        "s",
+        QueuedInput {
+            auto: true,
+            ..input("/rename a")
+        },
+    );
+    assert_eq!(a.waiting("s")[1].saved_at, None);
+    save(&a);
+    let saved: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    assert!(saved[0]["inputs"][0]["savedAt"].is_i64());
+
+    // A version that does not read `inputs` kept them for a day and more (gasho-daemon went back to it and up again).
+    let day = INPUT_EXPIRY_MS;
+    let now = now_ms();
+    let old = serde_json::json!([
+        {
+            "sessionId": "s", "pid": 1, "cwd": "/a", "name": "a", "launchedAt": 1,
+            "inputs": [
+                { "id": "r1", "text": "!git push", "savedAt": now - day - 60_000, "typingAt": now - day },
+                { "id": "r2", "text": "まだ間に合う指示", "savedAt": now - day + 60_000 },
+                { "id": "r3", "text": "時刻の無い指示" }
+            ],
+            "terminal": "t"
+        },
+        {
+            "sessionId": "h", "pid": 2, "cwd": "/b", "name": "b", "launchedAt": 1,
+            "hibernated": { "at": 5, "inputs": [{ "id": "r4", "text": "戻ったら続けて", "savedAt": now - 7 * day }] },
+            "terminal": "u"
+        }
+    ]);
+    std::fs::write(&file, old.to_string()).unwrap();
+    let mut b = load(&file, |_| true);
+    assert_eq!(
+        b.waiting("s").iter().map(|i| i.text.as_str()).collect::<Vec<_>>(),
+        ["まだ間に合う指示", "時刻の無い指示"]
+    );
+    // Told once.
+    let expired = b.take_expired("s");
+    assert_eq!(
+        expired.iter().map(|i| i.text.as_str()).collect::<Vec<_>>(),
+        ["!git push"]
+    );
+    assert!(b.take_expired("s").is_empty());
+    // A hibernated session's inputs wait for it however long.
+    assert_eq!(b.waiting("h")[0].text, "戻ったら続けて");
+    assert!(b.take_expired("h").is_empty());
+    // Gone from the file once it is saved again.
+    save(&b);
+    let again: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    assert_eq!(again[0]["inputs"].as_array().map(Vec::len), Some(2));
 }
 
 #[test]

@@ -237,6 +237,100 @@ async fn after_the_first_refresh_a_session_not_known_is_told_not_found_at_once()
     assert_eq!(at.elapsed(), Duration::ZERO);
 }
 
+/// The uuids of the entries sent in transcript.append since the last look.
+fn appended(sent: &mut UnboundedReceiver<String>) -> Vec<String> {
+    let mut uuids = Vec::new();
+    while let Ok(m) = sent.try_recv() {
+        let m: Value = serde_json::from_str(&m).unwrap();
+        if m["type"] == "transcript.append" {
+            for e in m["entries"].as_array().unwrap() {
+                uuids.push(e["uuid"].as_str().unwrap().to_string());
+            }
+        }
+    }
+    uuids
+}
+
+/// A daemon following s1, whose transcript has one entry already sent, and a way to append an entry to it.
+async fn following_s1(dir: &Path) -> (Arc<Daemon>, UnboundedReceiver<String>, impl Fn(&str)) {
+    let projects = dir.join("claude").join("projects").join("p");
+    std::fs::create_dir_all(&projects).unwrap();
+    let file = projects.join("s1.jsonl");
+    write_messages(&file, 1);
+    let (d, mut sent) = daemon(dir);
+    d.state
+        .lock()
+        .unwrap()
+        .tracked
+        .insert("s1".into(), new_session_for_tests("s1", &dir.to_string_lossy()));
+    d.follow("s1", ClaudeState::default()).await;
+    appended(&mut sent);
+    let write = move |uuid: &str| {
+        use std::io::Write;
+        let line = json!({"type": "user", "uuid": uuid, "message": {"content": uuid}});
+        let mut f = std::fs::OpenOptions::new().append(true).open(&file).unwrap();
+        writeln!(f, "{line}").unwrap();
+    };
+    (d, sent, write)
+}
+
+// 4rtofl/Gasho.Epic#49
+#[tokio::test(start_paused = true)]
+async fn the_hooks_before_a_write_have_the_transcript_read_200_ms_after_the_first_and_after_the_last() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (d, mut sent, write) = following_s1(tmp.path()).await;
+    let hook = |event: &str| d.on_hook(&json!({"hook_event_name": event, "session_id": "s1", "cwd": "/w"}));
+
+    // No poll every second here: only the hooks have the transcript read.
+    hook("Notification");
+    write("a");
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(appended(&mut sent), Vec::<String>::new());
+
+    hook("UserPromptSubmit");
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    hook("PostToolUse");
+    hook("Stop");
+    tokio::time::sleep(Duration::from_millis(99)).await;
+    assert_eq!(appended(&mut sent), Vec::<String>::new());
+    tokio::time::sleep(Duration::from_millis(2)).await;
+    assert_eq!(appended(&mut sent), ["a"]);
+    // The hooks that came meanwhile have one more read, 200 ms after the last of them.
+    write("b");
+    tokio::time::sleep(Duration::from_millis(98)).await;
+    assert_eq!(appended(&mut sent), Vec::<String>::new());
+    tokio::time::sleep(Duration::from_millis(2)).await;
+    assert_eq!(appended(&mut sent), ["b"]);
+    // And no more than that.
+    write("c");
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(appended(&mut sent), Vec::<String>::new());
+    hook("PostToolUseFailure");
+    tokio::time::sleep(Duration::from_millis(201)).await;
+    assert_eq!(appended(&mut sent), ["c"]);
+}
+
+// 4rtofl/Gasho.Epic#49
+#[tokio::test(start_paused = true)]
+async fn the_answer_written_after_the_read_for_an_earlier_hook_is_sent_200_ms_after_its_stop() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (d, mut sent, write) = following_s1(tmp.path()).await;
+    let hook = |event: &str| d.on_hook(&json!({"hook_event_name": event, "session_id": "s1", "cwd": "/w"}));
+
+    hook("PostToolUse");
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    hook("Stop");
+    tokio::time::sleep(Duration::from_millis(51)).await;
+    assert_eq!(appended(&mut sent), Vec::<String>::new());
+    // The answer is written at 230 ms, after the read for the PostToolUse.
+    tokio::time::sleep(Duration::from_millis(29)).await;
+    write("answer");
+    tokio::time::sleep(Duration::from_millis(119)).await;
+    assert_eq!(appended(&mut sent), Vec::<String>::new());
+    tokio::time::sleep(Duration::from_millis(2)).await;
+    assert_eq!(appended(&mut sent), ["answer"]);
+}
+
 // tokens.test.ts:217
 #[tokio::test]
 async fn a_fork_removed_and_opened_again_from_the_history_still_leaves_out_the_conversation_it_was_forked_from() {
@@ -424,6 +518,59 @@ async fn a_fifo_claude_sent_is_not_waited_for() {
         (mime.as_str(), got.as_slice()),
         ("image/png", &b"\x89PNG\r\n\x1a\n"[..])
     );
+}
+
+// 4rtofl/Gasho.Epic#36
+#[tokio::test]
+async fn the_states_read_again_without_the_list_follow_a_transcript_written_since_and_let_ended_background_work_go() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let projects = dir.join("claude").join("projects").join("p");
+    std::fs::create_dir_all(&projects).unwrap();
+    std::fs::create_dir_all(dir.join("claude").join("sessions")).unwrap();
+    let (d, _sent) = daemon(dir);
+    let pid = i64::from(std::process::id());
+    let mut info = new_session_for_tests("s1", &dir.to_string_lossy());
+    info.pid = Some(Int(pid));
+    d.state.lock().unwrap().tracked.insert("s1".into(), info);
+    let state = |status: &str, at: i64| {
+        let reg = json!({ "pid": pid, "sessionId": "s1", "status": status, "statusUpdatedAt": at });
+        std::fs::write(
+            dir.join("claude").join("sessions").join(format!("{pid}.json")),
+            reg.to_string(),
+        )
+        .unwrap();
+    };
+    let background = || {
+        let s = d.state.lock().unwrap();
+        s.tracked["s1"].background.as_ref().map_or(0, Vec::len)
+    };
+    // 2026-11-14T16:13:41Z: Claude starts a shell in the background on the first message.
+    let called = 1_794_672_821_000;
+    state("idle", called - 60_000);
+    d.read_statuses().await;
+    let lines = [
+        json!({ "type": "assistant", "uuid": "a-t1", "timestamp": "2026-11-14T16:13:41.000Z", "message": { "content": [{
+            "type": "tool_use", "id": "t1", "name": "Bash",
+            "input": { "command": "sleep 300", "description": "sleep", "run_in_background": true }
+        }] } }),
+        json!({ "type": "user", "uuid": "u-t1", "timestamp": "2026-11-14T16:13:42.000Z", "message": { "role": "user", "content": [{
+            "type": "tool_result", "tool_use_id": "t1", "content": "Command running in background with ID: b1."
+        }] }, "toolUseResult": { "backgroundTaskId": "b1" } }),
+    ];
+    std::fs::write(projects.join("s1.jsonl"), lines.map(|l| format!("{l}\n")).concat()).unwrap();
+    state("busy", called + 1_000);
+    d.read_statuses().await;
+    d.poll_tails().await;
+    assert_eq!(background(), 1);
+    // Claude Code says nothing runs any more; the transcript has no notice of the end.
+    state("idle", called + 60_000);
+    d.read_statuses().await;
+    assert_eq!(background(), 0);
+    state("busy", called + 120_000);
+    d.read_statuses().await;
+    d.poll_tails().await;
+    assert_eq!(background(), 0);
 }
 
 #[tokio::test]

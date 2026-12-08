@@ -549,7 +549,7 @@ impl Daemon {
         may_hibernate(&facts(typed_in_box(&screen), attached, mode), now, after_ms).then_some(mode)?
     }
 
-    /// Hibernates the sessions that nobody uses, one at a time.
+    /// Hibernates the sessions that nobody uses, one at a time, Codex's too.
     pub async fn hibernate_idle(self: &Arc<Self>) {
         let Some(after_ms) = self.cfg.hibernate_after_ms else {
             return;
@@ -563,6 +563,7 @@ impl Daemon {
                 self.hibernate(&id, mode).await;
             }
         }
+        self.codex.hibernate_idle(after_ms).await;
         self.asleep().sweeping_idle.store(false, Ordering::SeqCst);
     }
 

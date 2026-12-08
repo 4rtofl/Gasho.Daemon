@@ -152,6 +152,17 @@ impl Daemon {
             H::SessionFork {
                 request_id, session_id, ..
             } if self.codex.has(&session_id) => reply(self, request_id, error(CODEX_NO_FORK)),
+            H::SessionWake { request_id, session_id } if self.codex.has(&session_id) => {
+                self.codex.wake(&session_id);
+                reply(
+                    self,
+                    request_id,
+                    CommandResult {
+                        session_id: Some(session_id),
+                        ..result(true)
+                    },
+                );
+            }
             H::PermissionAnswer {
                 request_id,
                 session_id,
@@ -170,8 +181,13 @@ impl Daemon {
         None
     }
 
-    /// Starts a session of Codex in `cwd`: a new thread of its app-server.
-    pub(crate) async fn launch_codex(self: &Arc<Self>, cwd: &str, name: Option<&str>) -> CommandResult {
+    /// Starts a session of Codex in `cwd`: a new thread of its app-server, at `effort` if given (else Codex's default).
+    pub(crate) async fn launch_codex(
+        self: &Arc<Self>,
+        cwd: &str,
+        name: Option<&str>,
+        effort: Option<&str>,
+    ) -> CommandResult {
         let dir = crate::util::resolve(Path::new(cwd));
         if !tokio::fs::metadata(&dir).await.is_ok_and(|m| m.is_dir()) {
             return error(format!("フォルダーがありません：{}", dir.display()));
@@ -200,7 +216,7 @@ impl Daemon {
             }
         }
         let dir = dir.to_string_lossy().into_owned();
-        match self.codex.launch(&dir, checked.as_deref()).await {
+        match self.codex.launch(&dir, checked.as_deref(), effort).await {
             Ok(session_id) => {
                 log!("started Codex's thread {session_id} in {dir}");
                 spawn(self, |d| async move { d.refresh_folders().await });
