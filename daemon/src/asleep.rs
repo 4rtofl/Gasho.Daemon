@@ -29,7 +29,7 @@ use crate::log;
 use crate::managed::{
     Hibernated, ManagedSession, QueuedInput, fork_name, is_alive, rename_command, session_name, terminal_name,
 };
-use crate::screen::{permission_mode_shown, resume_question_open, typed_in_box};
+use crate::screen::{permission_mode_shown, resume_question_shown, typed_in_box};
 use crate::sessions::{AgentRow, list_agents};
 use crate::terminal::HostHello;
 use crate::transcript::{ClaudeState, find_transcript};
@@ -65,6 +65,10 @@ pub struct Asleep {
     pub(crate) next_models_probe: Mutex<i64>,
     /// Sessions where a /model picker may still open from a look at the model names, and until when (ms) to watch them.
     pub(crate) late_picker: Mutex<HashMap<String, i64>>,
+    /// For the tests: told when a restart starts giving a Claude Code that was being ended the time an end takes
+    /// (ends_in_time), so that it can be ended just then.
+    #[cfg(test)]
+    ending_waited: tokio::sync::Notify,
 }
 
 fn asleep_result(session_id: &str) -> CommandResult {
@@ -365,6 +369,8 @@ impl Daemon {
 
     /// Gives a Claude Code that was being ended the time an end takes, and tells whether it has ended.
     async fn ends_in_time(&self, pid: i64, host: Option<&HostHello>) -> bool {
+        #[cfg(test)]
+        self.asleep().ending_waited.notify_one();
         let exited = host.is_some_and(|h| h.exited.is_some());
         let mut waited = Duration::ZERO;
         while waited < self.launched.end_wait && !exited && is_alive(pid) {
@@ -565,6 +571,7 @@ impl Daemon {
             }
         }
         self.codex.hibernate_idle(after_ms).await;
+        self.antigravity.hibernate_idle(after_ms).await;
         self.asleep().sweeping_idle.store(false, Ordering::SeqCst);
     }
 
@@ -904,7 +911,7 @@ impl Daemon {
             let Ok(s) = self.launched.terminals.screen(terminal).await else {
                 continue;
             };
-            if resume_question_open(&s.plain) {
+            if resume_question_shown(&s.plain) {
                 if let Err(e) = self.answer_resume_question(terminal).await {
                     log!("{terminal}: could not answer the question about resuming {e}");
                 }
@@ -915,11 +922,6 @@ impl Daemon {
             }
         }
         false
-    }
-
-    /// Esc to the question about resuming an old, long session; fails if it stays open.
-    async fn answer_resume_question(&self, terminal: &str) -> Result<(), String> {
-        self.close_with(terminal, "Esc", |s| !resume_question_open(s)).await
     }
 
     // ---- forks and conversations opened again ----
@@ -939,6 +941,9 @@ impl Daemon {
     ) -> CommandResult {
         if self.codex.has(session_id) {
             return self.fork_codex(session_id, name, chrome).await;
+        }
+        if self.antigravity.has(session_id) {
+            return self.fork_antigravity();
         }
         let Some(source) = self.managed().get(session_id).cloned() else {
             return error(
@@ -1006,11 +1011,11 @@ impl Daemon {
             let Ok(s) = self.launched.terminals.screen(&terminal).await else {
                 continue;
             };
-            if resume_question_open(&s.plain) {
-                if let Err(e) = self.answer_resume_question(&terminal).await {
-                    log!("{checked}: could not answer the question about resuming {e}");
+            if resume_question_shown(&s.plain) {
+                match self.answer_resume_question(&terminal).await {
+                    Ok(answered) => resume_asked |= answered,
+                    Err(e) => log!("{checked}: could not answer the question about resuming {e}"),
                 }
-                resume_asked = true;
                 continue;
             }
             ready = typed_in_box(&s).is_some();
@@ -1070,12 +1075,14 @@ impl Daemon {
     async fn history(self: &Arc<Self>, cwd: &str, subfolders: bool) -> CommandResult {
         let open = self.state.lock().unwrap().tracked.keys().cloned().collect();
         let folder = resolve(Path::new(cwd)).to_string_lossy().into_owned();
-        let (claude, codex) = tokio::join!(
+        let (claude, codex, antigravity) = tokio::join!(
             past_conversations(&self.cfg.claude_dir, &folder, subfolders, &open, HISTORY_LIMIT),
-            self.codex_history(&folder, subfolders)
+            self.codex_history(&folder, subfolders),
+            self.antigravity_history(&folder, subfolders)
         );
+        let others = codex.into_iter().chain(antigravity).collect();
         CommandResult {
-            history: Some(merged(claude, codex, HISTORY_LIMIT)),
+            history: Some(merged(claude, others, HISTORY_LIMIT)),
             ..result(true)
         }
     }
@@ -1094,9 +1101,17 @@ impl Daemon {
             self.codex.wake(session_id);
             return asleep_result(session_id);
         }
+        if self.antigravity.has(session_id) {
+            self.antigravity.wake(session_id);
+            return asleep_result(session_id);
+        }
         let open = self.state.lock().unwrap().tracked.contains_key(session_id);
         let file = find_transcript(&self.cfg.claude_dir, session_id).await;
         if file.is_none() && !open {
+            // Antigravity's conversations are those agy listed last (session/list); the rest may be Codex's.
+            if let Some(r) = self.resume_antigravity(session_id).await {
+                return r;
+            }
             return self.resume_codex(session_id).await;
         }
         if !self.state.lock().unwrap().can_launch {

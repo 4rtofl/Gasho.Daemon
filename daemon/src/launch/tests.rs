@@ -67,6 +67,7 @@ impl Fixture {
             claude_bin: self.claude.clone(),
             // No Codex here (daemon/codex/tests.rs starts sessions of Codex).
             codex_bin: self.dir.join("no-codex").to_string_lossy().into_owned(),
+            agy_bin: "/nonexistent/gasho-test-agy".into(),
             poll_interval_ms: 60_000,
             state_dir: self.dir.clone(),
             plugin_data_dir: self.dir.join("plugin-data"),
@@ -1309,6 +1310,14 @@ struct ClaudeState {
     screen_fails_after: Option<usize>,
     /// Lines drawn right above the prompt box, such as a notice.
     above: Vec<String>,
+    /// Claude Code's question "Resume this conversation?", drawn in place of the prompt box.
+    question: Option<Question>,
+    /// The question opens as the next Enter in the prompt box is pressed, the text staying in the box behind it.
+    question_on_enter: Option<Question>,
+    /// The keys pressed while the question was open.
+    question_keys: Vec<String>,
+    /// Claude Code's file, written as the question opens and closes.
+    registry: Option<PathBuf>,
     /// What Enter on a command opens, by the command.
     opens: Vec<(String, Opens)>,
     /// What is open in place of the prompt box, and the Esc that still close it.
@@ -1319,6 +1328,14 @@ struct ClaudeState {
     pressed: Vec<String>,
     /// How many times the screen was read.
     reads: usize,
+}
+
+/// The question about resuming the conversation: `esc` as its key help says ("dismiss" when asked of a running
+/// session, whose choices have no numbers then; "resume" when asked as it is resumed), the cursor on "Resume" or not.
+#[derive(Clone, Copy)]
+struct Question {
+    esc: &'static str,
+    on_resume: bool,
 }
 
 /// What a command opens in the fake Claude Code.
@@ -1348,7 +1365,9 @@ impl ClaudeState {
             }
             let Some(k) = self.queue.pop_front() else { return };
             match k {
+                // Behind the question, Claude Code 2.1.337 puts what is typed into the prompt box.
                 TypedKey::Paste(t) => self.box_text.push_str(&t),
+                TypedKey::Key(k) if self.question.is_some() => self.question_key(&k),
                 TypedKey::Key(k) => self.key(&k),
             }
         }
@@ -1417,6 +1436,10 @@ impl ClaudeState {
                 if std::mem::take(&mut self.lose_enter) {
                     return;
                 }
+                if let Some(q) = self.question_on_enter.take() {
+                    self.open_question(q);
+                    return;
+                }
                 self.busy_until = Some(Instant::now() + self.enter_delay);
                 self.pending = Some(self.box_text.clone());
             }
@@ -1429,9 +1452,45 @@ impl ClaudeState {
         }
     }
 
+    fn open_question(&mut self, q: Question) {
+        self.question = Some(q);
+        self.write_status("waiting");
+    }
+
+    fn write_status(&self, status: &str) {
+        if let Some(file) = &self.registry {
+            let v = json!({ "pid": own_pid(), "sessionId": SID, "status": status, "waitingFor": "dialog open" });
+            std::fs::write(file, v.to_string()).unwrap();
+        }
+    }
+
+    /// A key to the question: Esc closes the forms it knows, Enter takes the choice under the cursor.
+    fn question_key(&mut self, key: &str) {
+        self.question_keys.push(key.to_string());
+        let Some(q) = self.question.as_mut() else { return };
+        match key {
+            "Up" => q.on_resume = true,
+            "Down" => q.on_resume = false,
+            "Esc" if q.esc == "dismiss" || q.esc == "resume" => {}
+            "Enter" if !q.on_resume => {
+                self.conversation.clear();
+                self.conversation.push("（新しい会話）".into());
+            }
+            "Enter" => {}
+            _ => return,
+        }
+        if matches!(key, "Esc" | "Enter") {
+            self.question = None;
+            self.write_status("idle");
+        }
+    }
+
     /// The screen, as a dump of the terminal gives it. An empty box shows a suggestion, drawn dim.
     fn ansi(&mut self) -> String {
         self.pump();
+        if let Some(q) = self.question {
+            return crate::screen::tests::resume_screen(q.on_resume, q.esc != "dismiss", q.esc);
+        }
         let mut lines = vec![
             " ▐▛███▛█   Claude Code v2.1.322".to_string(),
             "❯ 前の指示".into(),
@@ -1687,6 +1746,200 @@ fn a_notice_above_the_prompt_box_is_closed_first() {
             Ok(TypeResult::Sent)
         );
         assert_eq!(c.submitted(), ["はい"]);
+    });
+}
+
+/// The fake Claude Code asks `q` about resuming, and the session waits on it (4rtofl/Gasho.Epic#66).
+fn asking(f: &Fixture, c: &FakeClaude, q: Question) {
+    let mut s = c.s();
+    s.registry = Some(f.claude_dir.join("sessions").join(format!("{}.json", own_pid())));
+    s.open_question(q);
+}
+
+#[test]
+fn asked_about_resuming_a_session_that_sat_idle_gasho_chooses_resume_with_enter_and_types_the_waiting_input() {
+    rt().block_on(async {
+        let f = fixture();
+        let c = FakeClaude::new();
+        let d = typing(&f, c.clone());
+        // The cursor is on "Start a new conversation": it is moved to "Resume" before Enter, and Esc is not pressed.
+        asking(
+            &f,
+            &c,
+            Question {
+                esc: "dismiss",
+                on_resume: false,
+            },
+        );
+        let r = d.input("r", SID, "続けて", Switches::default(), Vec::new()).await;
+        assert_eq!(c.s().question_keys, ["Up", "Enter"]);
+        assert!(!c.s().conversation.iter().any(|l| l.contains("新しい会話")));
+        assert_eq!(c.submitted(), ["続けて"]);
+        assert_eq!(d.managed().pending(SID), 0);
+        assert!(r.warning.unwrap().contains("会話はそのまま再開しています"));
+    });
+}
+
+#[test]
+fn asked_about_resuming_as_it_was_resumed_the_question_is_answered_with_esc_and_the_input_follows() {
+    rt().block_on(async {
+        let f = fixture();
+        let c = FakeClaude::new();
+        let d = typing(&f, c.clone());
+        asking(
+            &f,
+            &c,
+            Question {
+                esc: "resume",
+                on_resume: true,
+            },
+        );
+        d.input("r", SID, "続けて", Switches::default(), Vec::new()).await;
+        assert_eq!(c.s().question_keys, ["Esc"]);
+        assert_eq!(c.submitted(), ["続けて"]);
+    });
+}
+
+#[test]
+fn a_question_about_resuming_that_gasho_cannot_answer_gets_no_key_and_the_input_waits_with_why() {
+    rt().block_on(async {
+        let f = fixture();
+        let c = FakeClaude::new();
+        let d = typing(&f, c.clone());
+        asking(
+            &f,
+            &c,
+            Question {
+                esc: "go back",
+                on_resume: true,
+            },
+        );
+        let r = d.input("r", SID, "続けて", Switches::default(), Vec::new()).await;
+        assert!(c.s().question_keys.is_empty());
+        assert!(c.submitted().is_empty());
+        assert_eq!(r.queued, Some(true));
+        assert!(r.warning.unwrap().contains("gasho-daemon attach z"));
+        // Answered in the terminal: the input follows.
+        c.s().question_key("Enter");
+        d.l().settle_until.lock().unwrap().clear();
+        d.flush_input(SID).await.unwrap();
+        assert_eq!(c.submitted(), ["続けて"]);
+    });
+}
+
+#[test]
+fn a_waiting_input_held_back_by_a_question_gasho_cannot_answer_shows_the_session_waiting_on_it_until_it_is_answered() {
+    rt().block_on(async {
+        let f = fixture();
+        let c = FakeClaude::new();
+        let d = typing(&f, c.clone());
+        asking(
+            &f,
+            &c,
+            Question {
+                esc: "go back",
+                on_resume: true,
+            },
+        );
+        // Queued earlier, and tried by a refresh: no warning reaches Gasho from there.
+        d.managed().enqueue(
+            SID,
+            QueuedInput {
+                text: "続けて".into(),
+                ..QueuedInput::default()
+            },
+        );
+        d.flush_input(SID).await.unwrap();
+        let view = || {
+            d.launched_view(vec![crate::daemon::new_session_for_tests(SID, &folder_of(&f))])
+                .remove(0)
+        };
+        let shown = view();
+        assert_eq!(shown.status, SessionStatus::Waiting);
+        assert!(shown.waiting_for.unwrap().contains("gasho-daemon attach z"));
+        assert!(c.submitted().is_empty());
+        // Answered in the terminal: the next look sends the input at once (not after the wait between tries), and the
+        // session is no longer shown waiting on the question.
+        c.s().question_key("Enter");
+        d.flush_input(SID).await.unwrap();
+        assert_eq!(c.submitted(), ["続けて"]);
+        let shown = view();
+        assert_ne!(shown.status, SessionStatus::Waiting);
+        assert_eq!(shown.waiting_for, None);
+    });
+}
+
+#[test]
+fn asked_about_resuming_while_claude_codes_file_still_says_idle_gasho_answers_and_types_the_input() {
+    rt().block_on(async {
+        let f = fixture();
+        let c = FakeClaude::new();
+        let d = typing(&f, c.clone());
+        asking(
+            &f,
+            &c,
+            Question {
+                esc: "dismiss",
+                on_resume: true,
+            },
+        );
+        status(&f, "idle");
+        let r = d.input("r", SID, "続けて", Switches::default(), Vec::new()).await;
+        assert_eq!(c.s().question_keys, ["Enter"]);
+        assert_eq!(c.submitted(), ["続けて"]);
+        assert!(r.warning.unwrap().contains("会話はそのまま再開しています"));
+    });
+}
+
+#[test]
+fn while_the_session_waits_for_a_permission_request_a_question_about_resuming_on_the_screen_gets_no_key() {
+    rt().block_on(async {
+        let f = fixture();
+        let c = FakeClaude::new();
+        let d = typing(&f, c.clone());
+        asking(
+            &f,
+            &c,
+            Question {
+                esc: "resume",
+                on_resume: true,
+            },
+        );
+        f.registry(
+            own_pid(),
+            json!({ "pid": own_pid(), "sessionId": SID, "status": "waiting", "waitingFor": "permission prompt" }),
+        );
+        let r = d.input("r", SID, "続けて", Switches::default(), Vec::new()).await;
+        assert!(c.s().question_keys.is_empty());
+        assert!(c.submitted().is_empty());
+        assert_eq!(r.queued, Some(true));
+    });
+}
+
+#[test]
+fn a_question_about_resuming_that_opens_as_enter_is_pressed_is_not_taken_for_sent_the_text_follows_once_it_is_answered()
+{
+    rt().block_on(async {
+        let f = fixture();
+        let c = FakeClaude::new();
+        let d = typing(&f, c.clone());
+        {
+            let mut s = c.s();
+            s.registry = Some(f.claude_dir.join("sessions").join(format!("{}.json", own_pid())));
+            s.question_on_enter = Some(Question {
+                esc: "dismiss",
+                on_resume: true,
+            });
+        }
+        let r = d.input("r", SID, "続けて", Switches::default(), Vec::new()).await;
+        assert!(r.warning.unwrap().contains("まだ残っていれば送ります"));
+        assert!(c.submitted().is_empty());
+        assert_eq!(d.managed().pending(SID), 1);
+        d.l().settle_until.lock().unwrap().clear();
+        d.flush_input(SID).await.unwrap();
+        assert_eq!(c.s().question_keys, ["Enter"]);
+        assert_eq!(c.submitted(), ["続けて"]);
+        assert_eq!(d.managed().pending(SID), 0);
     });
 }
 

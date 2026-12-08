@@ -34,9 +34,10 @@ use crate::managed::{
 };
 use crate::screen::{
     Screen, at_bottom, banner_model, bottom_lines, chrome_onboarding_open, clear_prompt_keys, dialog_open,
-    mcp_question_open, model_picker_options, notice_key, permission_prompt_re, prompt_box_at_bottom, prompt_box_lines,
-    prompt_holds, prompt_rule_ultracode, resume_question_open, screen_lines, status_line, switch_question,
-    tasks_dialog_open, trust_prompt_re, trust_question, typed_in_box,
+    idle_resume_question, mcp_question_open, model_picker_options, notice_key, permission_prompt_re,
+    prompt_box_at_bottom, prompt_box_lines, prompt_holds, prompt_rule_ultracode, resume_question_open,
+    resume_question_shown, screen_lines, status_line, switch_question, tasks_dialog_open, trust_prompt_re,
+    trust_question, typed_in_box,
 };
 use crate::session_args::{
     SessionCommands, agent_worktree_args, guard_hooks, question_hooks, session_commands, status_line_launch,
@@ -81,6 +82,25 @@ const DIALOG_OPEN: &str = "dialog open";
 /// the next read late for every session.
 const REFRESH_SCREEN_WAIT: Duration = Duration::from_secs(1);
 
+/// Said with an input typed after Claude Code's question about resuming the conversation was answered (see flush_in).
+const RESUMED_FOR_INPUT: &str = "前の発言から時間がたっていて会話も長いため、Claude Code が会話を再開するか尋ねました。会話はそのまま再開しています。次の返答では、会話をすべて読み直します（時間とトークンが多くかかります）。";
+
+/// Said when Claude Code's question about resuming the conversation keeps an input waiting, and gasho-daemon could not
+/// answer it.
+fn resume_unanswered(terminal: &str) -> String {
+    format!(
+        "Claude Code が端末で会話を再開するか尋ねていて、Gasho からは答えられませんでした。gasho-daemon attach {terminal} で端末につなぎ、Resume を選んで Enter を押してください（Ctrl+] で抜けます）。入力は待たせてあり、答えたあとに送ります。"
+    )
+}
+
+/// What a session waits for while Claude Code's question about resuming the conversation holds back its waiting input,
+/// in a form gasho-daemon cannot answer (see launched_view).
+fn resume_waiting_for(terminal: &str) -> String {
+    format!(
+        "会話の再開の確認で止まっています。gasho-daemon attach {terminal} で端末につなぎ、Resume を選んでください。待っている入力は、答えたあとに送ります。"
+    )
+}
+
 /// Why a session that had come back is hibernated again (see back_to_hibernation).
 pub(crate) const ENDED_WITH_INPUTS: &str = "再開したあと、発言を入力する前に Claude Code が終了しました。";
 pub(crate) const NO_TERMINAL: &str = "この working server では、セッションの端末を用意できないので、セッションを起動できません。gasho-daemon の doctor で確かめてください。";
@@ -108,6 +128,9 @@ pub struct Launched {
     /// When Claude was last seen working in each session (busy, or a tool call), by session id: a panel that opens
     /// after that is no command's (see flush_in).
     pub(crate) worked_at: Mutex<HashMap<String, Instant>>,
+    /// The terminals whose waiting input is held back by Claude Code's question about resuming the conversation, in a
+    /// form gasho-daemon cannot answer: their sessions are shown waiting on it until it is gone (see flush_in).
+    pub(crate) resume_blocked: Mutex<HashSet<String>>,
     /// The answers to worktree.name that the Gasho server is to give, by request id.
     namings: Mutex<HashMap<String, oneshot::Sender<CommandResult>>>,
     /// The Gasho server's default effort level and model, for the launches that do not pass through it (the control
@@ -154,6 +177,7 @@ impl Launched {
             settle_until: Mutex::new(HashMap::new()),
             command_typed: Mutex::new(HashMap::new()),
             worked_at: Mutex::new(HashMap::new()),
+            resume_blocked: Mutex::new(HashSet::new()),
             namings: Mutex::new(HashMap::new()),
             launch_defaults: Mutex::new((None, None)),
             agent_defaults: Mutex::default(),
@@ -209,16 +233,11 @@ pub fn parent_now(mg: &ManagedSessions, lb: &SessionParent) -> SessionParent {
     }
 }
 
-/// "Resume this conversation?", the title of the question in any of its forms.
-static RESUME_QUESTION: std::sync::LazyLock<regex::Regex> =
-    std::sync::LazyLock::new(|| regex::Regex::new(r"Resume this conversation\?").expect("a pattern"));
-
 /// Questions that Claude Code asks of its own while its file says `dialog open`, which no command typed from Gasho
 /// opened and Esc would answer: the question about resuming an old, long conversation (Esc dismisses or answers it,
 /// before gasho-daemon can answer it as it should), the question about a folder's MCP servers, a permission dialog.
 fn other_question_open(screen: &str) -> bool {
-    resume_question_open(screen)
-        || at_bottom(screen, &RESUME_QUESTION, 20)
+    resume_question_shown(screen)
         || mcp_question_open(screen)
         || crate::dialogs::permission_dialog(screen).is_some()
         || at_bottom(screen, permission_prompt_re(), 15)
@@ -456,6 +475,7 @@ impl Daemon {
             .all()
             .flat_map(|m| std::iter::once(m.session_id.clone()).chain(m.previous_ids.iter().flatten().cloned()))
             .chain(self.codex.sessions().into_iter().map(|s| s.session_id))
+            .chain(self.antigravity.sessions().into_iter().map(|s| s.session_id))
             .collect();
         for e in entries.flatten() {
             let name = e.file_name().to_string_lossy().into_owned();
@@ -650,6 +670,27 @@ impl Daemon {
                     .await
             };
         }
+        if agent == Some(AgentKind::Antigravity) {
+            return if chrome {
+                error("Antigravity のセッションは、Claude in Chrome つきでは起動できません。")
+            } else {
+                let mut r = self.launch_antigravity(cwd, name, effort, launched_by).await;
+                // Claude Code's models are not Antigravity's: it starts with agy's model, as an input's model is left.
+                if r.ok && model.is_some() {
+                    let left =
+                        "Antigravity のセッションでは、モデルを選べません。Antigravity の既定のモデルで起動しました。";
+                    r.warning = Some(match r.warning.take() {
+                        Some(w) => format!("{w}\n{left}"),
+                        None => left.to_string(),
+                    });
+                }
+                r
+            };
+        }
+        // An agent this version does not know is not started as Claude Code.
+        if agent == Some(AgentKind::Unrecognized) {
+            return error("この gasho-daemon は、そのエージェントを起動できません。gasho-daemon を更新してください。");
+        }
         if !self.state.lock().unwrap().can_launch {
             return error(NO_TERMINAL);
         }
@@ -727,7 +768,8 @@ impl Daemon {
                 .tracked_info(id)
                 .map(|info| info.cwd)
                 .filter(|cwd| !cwd.is_empty())
-                .or_else(|| self.codex.cwd_of(id))?;
+                .or_else(|| self.codex.cwd_of(id))
+                .or_else(|| self.antigravity.cwd_of(id))?;
             Some((id.to_string(), cwd))
         });
         let Some((session_id, cwd)) = found else {
@@ -912,19 +954,20 @@ impl Daemon {
                 log!("\"{rc_name}\": closed the explanation of Claude in Chrome");
                 continue;
             }
-            if o.resuming && resume_question_open(&screen) {
-                resume_asked = true;
-                if self
-                    .close_with(terminal, "Esc", |s| !resume_question_open(s))
-                    .await
-                    .is_err()
-                {
-                    terminals.kill(terminal).await;
-                    return Err(fail(
-                        "Claude Code が会話の再開のしかたを尋ねたまま、答えを受け付けませんでした。",
-                    ));
+            if o.resuming && resume_question_shown(&screen) {
+                match self.answer_resume_question(terminal).await {
+                    Ok(true) => {
+                        resume_asked = true;
+                        continue;
+                    }
+                    Ok(false) => {}
+                    Err(_) => {
+                        terminals.kill(terminal).await;
+                        return Err(fail(
+                            "Claude Code が会話の再開のしかたを尋ねたまま、答えを受け付けませんでした。",
+                        ));
+                    }
                 }
-                continue;
             }
             let reg = read_registry(&self.cfg.claude_dir, Int(pid)).await;
             let from_file = reg.and_then(|r| r.session_id).filter(|s| !s.is_empty() && accept(s));
@@ -1042,8 +1085,52 @@ impl Daemon {
         Err("the cursor did not reach \"Yes, I trust this folder\"".into())
     }
 
+    /// Answers Claude Code's question about resuming an old, long conversation so that the conversation goes on as it
+    /// was. Asked as it is resumed, Esc does that ("Esc to resume"). Asked of a running session that has sat idle, the
+    /// answer is "Resume", with Enter: the cursor is moved there first, reading the screen after each key, and Enter is
+    /// pressed only with the cursor seen on it, as on "Start a new conversation" it would start a new conversation.
+    /// Ok(false) when no question it can answer is open; fails when the question does not take the answer.
+    pub(crate) async fn answer_resume_question(&self, terminal: &str) -> Result<bool, String> {
+        let t = &self.l().terminals;
+        let step = Duration::from_millis(200);
+        for _ in 0..4 {
+            let screen = t.screen(terminal).await?.plain;
+            if resume_question_open(&screen) {
+                self.close_with(terminal, "Esc", |s| !resume_question_open(s)).await?;
+                return Ok(true);
+            }
+            let Some(q) = idle_resume_question(&screen) else {
+                return Ok(false);
+            };
+            if q.on_resume {
+                t.keys(terminal, &["Enter"]).await?;
+                return match self
+                    .wait_screen(
+                        terminal,
+                        |s| !resume_question_shown(&s.plain),
+                        Duration::from_secs(5),
+                        step,
+                    )
+                    .await
+                {
+                    Some(_) => Ok(true),
+                    None => Err("the question about resuming did not close".into()),
+                };
+            }
+            t.keys(terminal, &["Up"]).await?;
+            self.wait_screen(
+                terminal,
+                |s| idle_resume_question(&s.plain).is_none_or(|q| q.on_resume),
+                Duration::from_millis(1500),
+                step,
+            )
+            .await;
+        }
+        Err("the cursor did not reach \"Resume\"".into())
+    }
+
     /// `key` to what Claude Code shows while it starts (the question about a folder's new MCP servers: Esc; the
-    /// explanation of Claude in Chrome: Enter; the question about resuming an old, long session: Esc) until `closed`.
+    /// explanation of Claude in Chrome: Enter) until `closed`.
     pub(crate) async fn close_with(
         &self,
         terminal: &str,
@@ -1097,6 +1184,11 @@ impl Daemon {
     ) -> CommandResult {
         if self.codex.has(session_id) {
             return self.input_to_codex(session_id, text, &switches, &files, from).await;
+        }
+        if self.antigravity.has(session_id) {
+            return self
+                .input_to_antigravity(session_id, text, &switches, &files, from)
+                .await;
         }
         // By the session's id from here on: `session_id` can be one the session had before /clear, and /clear can give
         // it a new id while the files are written.
@@ -1346,7 +1438,24 @@ impl Daemon {
         let Some((id, pid, name, hibernated)) = self.session_in(terminal) else {
             return Ok(None);
         };
-        if hibernated || self.managed().pending(&id) == 0 {
+        let pending = self.managed().pending(&id);
+        // A session shown waiting on the question about resuming: shown so no longer once the question is gone (answered
+        // in the terminal) or nothing waits for it, even while the next try waits.
+        if self.l().resume_blocked.lock().unwrap().contains(terminal) {
+            let gone = hibernated
+                || pending == 0
+                || !self
+                    .l()
+                    .terminals
+                    .screen(terminal)
+                    .await
+                    .is_ok_and(|s| resume_question_shown(&s.plain));
+            if gone {
+                self.unblock_resume(terminal);
+                self.l().settle_until.lock().unwrap().remove(&id);
+            }
+        }
+        if hibernated || pending == 0 {
             return Ok(None);
         }
         let until = self.l().settle_until.lock().unwrap().get(&id).copied();
@@ -1380,6 +1489,67 @@ impl Daemon {
                 None => {}
             }
         }
+        // Claude Code's question about resuming an old, long conversation has the keys, and the session waits on it:
+        // Claude Code asks it on its own of a session that has sat idle since its prompt cache expired, and a session
+        // being resumed can still be asking once it has its id. Its file then says that a dialog of its own is open, or
+        // still says idle (its file is not read as proof of either); a permission request says otherwise, and Esc would
+        // refuse it.
+        let mut resumed = false;
+        let may_ask = match status {
+            Some(SessionStatus::Idle) => true,
+            Some(SessionStatus::Waiting) => read_registry(&self.cfg.claude_dir, Int(pid))
+                .await
+                .is_some_and(|r| r.waiting_for.as_deref() == Some(DIALOG_OPEN)),
+            _ => false,
+        };
+        if may_ask
+            && terminals
+                .screen(terminal)
+                .await
+                .is_ok_and(|s| resume_question_shown(&s.plain))
+        {
+            match self.answer_resume_question(terminal).await {
+                Ok(true) => {
+                    log!(
+                        "{name}: answered Claude Code's question about resuming the conversation, to type the waiting input"
+                    );
+                    resumed = true;
+                    self.unblock_resume(terminal);
+                    // Claude Code writes its file once it has drawn the prompt box again.
+                    for _ in 0..10 {
+                        status = self.current_status(pid).await;
+                        if status != Some(SessionStatus::Waiting) {
+                            break;
+                        }
+                        sleep(Duration::from_millis(100)).await;
+                    }
+                }
+                answered => {
+                    match answered {
+                        Err(e) => log!("{name}: could not answer Claude Code's question about resuming {e}"),
+                        _ => log!("{name}: Claude Code asks about resuming in a form gasho-daemon does not answer"),
+                    }
+                    // Tried again later, not at every look: each try presses keys.
+                    self.l()
+                        .settle_until
+                        .lock()
+                        .unwrap()
+                        .insert(id.clone(), Instant::now() + AUTO_RETRY);
+                    self.schedule_refresh(AUTO_RETRY + Duration::from_millis(100));
+                    // Shown in Gasho as what the session waits for, also when the input was queued earlier (Gasho
+                    // hears the warning below only from an input typed right away).
+                    if self.l().resume_blocked.lock().unwrap().insert(terminal.to_string()) {
+                        self.emit_sessions();
+                    }
+                    let waiting = self.managed().waiting(&id).first().and_then(|i| i.id.clone());
+                    return Ok(Some(InputOutcome {
+                        id: waiting,
+                        warnings: vec![resume_unanswered(terminal)],
+                        ..InputOutcome::default()
+                    }));
+                }
+            }
+        }
         let busy = status == Some(SessionStatus::Busy);
         let mut held = None;
         if status != Some(SessionStatus::Idle) {
@@ -1411,7 +1581,10 @@ impl Daemon {
                 return Ok(None);
             }
         }
-        let r = self.flush_item(terminal, &id, &name, busy, held).await;
+        let mut r = self.flush_item(terminal, &id, &name, busy, held).await;
+        if resumed && let Ok(Some(o)) = &mut r {
+            o.warnings.insert(0, RESUMED_FOR_INPUT.into());
+        }
         if let Some(h) = held {
             let waited = self.release_tools(&id, h);
             if waited > 0 {
@@ -1419,6 +1592,13 @@ impl Daemon {
             }
         }
         r
+    }
+
+    /// The session in `terminal` is no longer shown waiting on the question about resuming (see flush_in).
+    fn unblock_resume(&self, terminal: &str) {
+        if self.l().resume_blocked.lock().unwrap().remove(terminal) {
+            self.emit_sessions();
+        }
     }
 
     /// The rest of flush_in, once the session can take an input: while Claude works (`busy`), with its tool calls
@@ -1744,10 +1924,12 @@ impl Daemon {
     /// - the box is emptied first (Claude Code may have put a stopped prompt back, or a key may have gone into it);
     /// - the text must be in the box before Enter, and the box must let go of it after Enter.
     ///
-    /// Enter is never pressed twice for one paste. With `entered` (an earlier call returned Unsure), nothing is typed:
-    /// Enter is pressed again only if the box still holds the text. With `keep_typed`, a box that holds text is left as
-    /// it is (someone may be typing in the terminal). With `hold_until` (#15: Claude works, and its tool calls are held
-    /// until then), the offer to set up auto mode is left open, as Esc would stop Claude, and no key is pressed late.
+    /// Enter is never pressed twice for one paste. Unsure when, after Enter, the box has let go of the text only for
+    /// Claude Code's question about resuming the conversation. With `entered` (an earlier call returned Unsure),
+    /// nothing is typed: Enter is pressed again only if the box still holds the text. With `keep_typed`, a box that
+    /// holds text is left as it is (someone may be typing in the terminal). With `hold_until` (#15: Claude works, and
+    /// its tool calls are held until then), the offer to set up auto mode is left open, as Esc would stop Claude, and
+    /// no key is pressed late.
     pub async fn type_input(
         &self,
         terminal: &str,
@@ -1776,6 +1958,9 @@ impl Daemon {
                 .wait_screen(terminal, |s: &Screen| !prompt_holds(s, text), ms, key_step)
                 .await
             {
+                // Claude Code's question about resuming the conversation took the place of the box, and maybe the
+                // Enter: the text stays in the box behind it (flush_in answers it, and looks at the box again).
+                Some(s) if resume_question_shown(&s.plain) => TypeResult::Unsure,
                 Some(_) => TypeResult::Sent,
                 None => TypeResult::Unsure,
             }
@@ -1931,6 +2116,9 @@ impl Daemon {
     pub async fn rename(self: &Arc<Self>, session_id: &str, name: &str, request_id: &str) -> CommandResult {
         if self.codex.has(session_id) {
             return self.rename_codex(session_id, name).await;
+        }
+        if self.antigravity.has(session_id) {
+            return self.rename_antigravity(session_id, name).await;
         }
         let Some((id, terminal, hibernated)) = self
             .managed()
@@ -2127,6 +2315,12 @@ impl Daemon {
         if self.codex.has(session_id) {
             log!("removing Codex's session {session_id}; its conversation stays with Codex");
             let r = self.codex.remove(session_id).await;
+            let _ = std::fs::remove_dir_all(self.attachments_of(session_id));
+            return r;
+        }
+        if self.antigravity.has(session_id) {
+            log!("removing Antigravity's session {session_id}; its conversation stays with agy");
+            let r = self.antigravity.remove(session_id).await;
             let _ = std::fs::remove_dir_all(self.attachments_of(session_id));
             return r;
         }
@@ -2473,6 +2667,10 @@ impl Daemon {
                 i.launched_by = m.launched_by.as_ref().map(|lb| parent_now(&mg, lb));
                 if let Some(h) = &m.hibernated {
                     self.hibernated_info(&i.session_id.clone(), h, &mut i);
+                } else if pending > 0 && self.l().resume_blocked.lock().unwrap().contains(&m.terminal) {
+                    // Claude Code's file may say idle meanwhile (see flush_in).
+                    i.status = SessionStatus::Waiting;
+                    i.waiting_for = Some(resume_waiting_for(&m.terminal));
                 }
                 i
             })
@@ -2530,6 +2728,7 @@ impl Daemon {
                 self.codex
                     .sessions()
                     .into_iter()
+                    .chain(self.antigravity.sessions())
                     .filter(|s| is_inside(Path::new(&s.cwd), top))
                     .map(|s| s.session_id),
             )
@@ -2659,6 +2858,7 @@ impl Daemon {
                 let (default_effort, model) = *self.l().launch_defaults.lock().unwrap();
                 let agent = match s("agent").as_deref() {
                     Some("codex") => Some(AgentKind::Codex),
+                    Some("antigravity") => Some(AgentKind::Antigravity),
                     Some("claude") => Some(AgentKind::Claude),
                     _ => None,
                 };
@@ -2761,7 +2961,7 @@ impl Daemon {
                 names.insert(i.session_id.clone(), n.clone());
             }
         }
-        for s in self.codex.sessions() {
+        for s in self.codex.sessions().into_iter().chain(self.antigravity.sessions()) {
             if let Some(n) = s.name.filter(|n| !n.is_empty()) {
                 names.insert(s.session_id, n);
             }
@@ -2827,6 +3027,19 @@ impl Daemon {
             .collect()
     }
 
+    /// The sessions of Antigravity as the Gasho server is told them: a parent by the id it has now (parent_now).
+    pub fn antigravity_view(&self) -> Vec<SessionInfo> {
+        let sessions = self.antigravity.sessions();
+        let mg = self.managed();
+        sessions
+            .into_iter()
+            .map(|mut i| {
+                i.launched_by = i.launched_by.map(|lb| parent_now(&mg, &lb));
+                i
+            })
+            .collect()
+    }
+
     /// The sessions Gasho started, under the names `claude agents` (and so ListAgents) shows.
     pub fn control_sessions(&self) -> Vec<Value> {
         // Read first: the state is never locked while the sessions are.
@@ -2869,33 +3082,44 @@ impl Daemon {
                 }
                 Value::Object(o)
             })
-            .chain(self.codex.sessions().into_iter().map(|s| {
-                let mut o = Map::new();
-                let name = s.name.clone().unwrap_or_else(|| {
-                    Path::new(&s.cwd)
-                        .file_name()
-                        .map(|n| n.to_string_lossy().into_owned())
-                        .unwrap_or_default()
-                });
-                o.insert("sessionId".into(), json!(s.session_id));
-                o.insert("name".into(), json!(name));
-                o.insert("cwd".into(), json!(s.cwd));
-                o.insert("agent".into(), json!("codex"));
-                o.insert(
-                    "status".into(),
-                    serde_json::to_value(s.status).unwrap_or(json!("unknown")),
-                );
-                if let Some(p) = s.pending_inputs {
-                    o.insert("pendingInputs".into(), json!(p.0));
-                }
-                if !Path::new(&s.cwd).exists() {
-                    o.insert("cwdMissing".into(), json!(true));
-                }
-                if let Some(lb) = &s.launched_by {
-                    o.insert("launchedBy".into(), json!(parent_now(&mg, lb).session_id));
-                }
-                Value::Object(o)
-            }))
+            .chain(
+                self.codex
+                    .sessions()
+                    .into_iter()
+                    .chain(self.antigravity.sessions())
+                    .map(|s| {
+                        let mut o = Map::new();
+                        let name = s.name.clone().unwrap_or_else(|| {
+                            Path::new(&s.cwd)
+                                .file_name()
+                                .map(|n| n.to_string_lossy().into_owned())
+                                .unwrap_or_default()
+                        });
+                        o.insert("sessionId".into(), json!(s.session_id));
+                        o.insert("name".into(), json!(name));
+                        o.insert("cwd".into(), json!(s.cwd));
+                        let agent = if s.agent == Some(AgentKind::Antigravity) {
+                            "antigravity"
+                        } else {
+                            "codex"
+                        };
+                        o.insert("agent".into(), json!(agent));
+                        o.insert(
+                            "status".into(),
+                            serde_json::to_value(s.status).unwrap_or(json!("unknown")),
+                        );
+                        if let Some(p) = s.pending_inputs {
+                            o.insert("pendingInputs".into(), json!(p.0));
+                        }
+                        if !Path::new(&s.cwd).exists() {
+                            o.insert("cwdMissing".into(), json!(true));
+                        }
+                        if let Some(lb) = &s.launched_by {
+                            o.insert("launchedBy".into(), json!(parent_now(&mg, lb).session_id));
+                        }
+                        Value::Object(o)
+                    }),
+            )
             .collect()
     }
 }

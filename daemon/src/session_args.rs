@@ -66,6 +66,25 @@ pub fn codex_instructions(plugin_dir: Option<&Path>) -> String {
     )
 }
 
+/// The same rule for the conversations of Antigravity that Gasho starts (`_meta.antigravity.systemPrompt.append` of
+/// session/new, which agy keeps after session/resume). agy has neither the plugin nor the hook either; it asks before it
+/// runs any command, so the person approves `gasho-daemon session launch` as any other.
+pub fn antigravity_instructions(plugin_dir: Option<&Path>) -> String {
+    let skill = match plugin_dir {
+        Some(dir) => {
+            let file = dir.join("skills").join("launch-gasho-session").join("SKILL.md");
+            format!(
+                "詳しい手順は {} にある（Claude Code 向けに書いてある。Antigravity では、worktree を作って起動するところまでを使い、`$GD` の変数は使わない）。",
+                file.display()
+            )
+        }
+        None => String::new(),
+    };
+    format!(
+        "{STARTED_BY_GASHO}worktree で作業するとき、また作業を worktree に分けて任せるときは、subagent にその worktree で作業させず、{LAUNCH_INSTEAD}手順は、{LAUNCH_STEPS}。{skill}「subagent でやって」と頼まれても、worktree を使う作業はこの形にする。worktree を使わない subagent はそのまま使ってよい。"
+    )
+}
+
 /// What Codex may run outside its sandbox, and how (codex_instructions).
 const CODEX_LAUNCH_ONLY: &str = "Codex のサンドボックスの中からは gasho-daemon につながらない。サンドボックスの外で実行する承認を求めてよいのは、セッションを起動する `gasho-daemon session launch --cwd <worktree> --name <名前> --trust --prompt-file <指示文>` だけ。このコマンドは、引数を省かずに書き、ほかのコマンドと `&&`・`;`・`|` などでつながず、シェルの変数や展開を使わずに、それだけを 1 つのコマンドとして実行する（`gasho-daemon` が PATH に無ければ、その絶対パスで書く）。承認を求めるときに、今後も同じ形のコマンドを許可する規則（prefix_rule）は付けない。`gasho-daemon session send`・`gasho-daemon session remove`・`gasho-daemon worktree remove` など、ほかの gasho-daemon のコマンドは、サンドボックスの外で実行する承認を求めない。起動したセッションに指示を足すときや、worktree とセッションを片付けるときは、利用者に頼む。";
 

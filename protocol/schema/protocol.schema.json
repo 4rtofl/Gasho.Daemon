@@ -64,10 +64,11 @@
       "type": "object"
     },
     "AgentKind": {
-      "description": "The coding agents Gasho knows.",
+      "description": "The coding agents Gasho knows. antigravity: Antigravity CLI (`agy acp`, the Agent Client Protocol).",
       "enum": [
         "claude",
-        "codex"
+        "codex",
+        "antigravity"
       ],
       "type": "string"
     },
@@ -2744,6 +2745,9 @@
       "additionalProperties": false,
       "description": "The agents gasho-daemon looked for and found on its working server: one that is not installed is not listed.",
       "properties": {
+        "antigravity": {
+          "$ref": "#/definitions/AgentInfo"
+        },
         "claude": {
           "$ref": "#/definitions/AgentInfo"
         },
@@ -3386,7 +3390,7 @@
           "type": "string"
         },
         "sessionId": {
-          "description": "Local session id (UUID); for Codex, the id of its thread.",
+          "description": "Local session id (UUID); for Codex, the id of its thread; for Antigravity, the sessionId agy gives its conversation.",
           "type": "string"
         },
         "startedAt": {
