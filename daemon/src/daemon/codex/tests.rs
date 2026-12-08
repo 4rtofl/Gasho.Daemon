@@ -331,6 +331,67 @@ async fn a_session_of_codex_is_started_listed_read_typed_into_and_removed_as_fro
 }
 
 #[tokio::test]
+async fn a_text_that_starts_with_an_exclamation_mark_runs_in_codexs_shell_only_when_typed_in_gashos_screen() {
+    let f = Fixture::new();
+    let (d, mut sent) = f.daemon();
+    let mut seen = Vec::new();
+    let folder = f.folder.to_string_lossy().into_owned();
+    let r = d
+        .on_control(json!({ "op": "session.launch", "cwd": folder, "agent": "codex", "trust": true }))
+        .await;
+    assert_eq!(r["sessionId"], THREAD);
+    // Each turn ends as soon as it starts, so that the next input goes.
+    f.server.handle("turn/start", |_, s| {
+        let id = format!("turn-{}", s.called("turn/start").len());
+        s.notify("turn/completed", json!({ "turn": { "id": id, "status": "completed" } }));
+        s.notify("thread/status/changed", json!({ "status": { "type": "idle" } }));
+        Ok(json!({ "turn": { "id": id, "status": "completed" } }))
+    });
+
+    // From the control socket (gasho-daemon session send, or a model in Codex's sandbox that runs it): a message.
+    let r = d
+        .on_control(json!({ "op": "session.input", "sessionId": THREAD, "text": "!rm -rf ~/work" }))
+        .await;
+    assert_eq!(r["ok"], true);
+    assert_eq!(f.server.called("turn/start")[0]["input"][0]["text"], "!rm -rf ~/work");
+    let r = d
+        .on_control(json!({ "op": "session.input", "sessionId": THREAD, "text": "!" }))
+        .await;
+    assert_eq!(r["ok"], true);
+    until("the second message", 5000, || f.server.called("turn/start").len() == 2).await;
+    assert_eq!(f.server.called("turn/start")[1]["input"][0]["text"], "!");
+    assert!(f.server.called("thread/shellCommand").is_empty());
+
+    // From Gasho's screen: the shell.
+    until("idle", 5000, || {
+        d.codex.sessions()[0].status == gasho_protocol::SessionStatus::Idle
+    })
+    .await;
+    let r = ask(
+        &d,
+        &mut sent,
+        &mut seen,
+        HubToDaemon::SessionInput {
+            request_id: "shell".into(),
+            session_id: THREAD.into(),
+            text: "!ls -la".into(),
+            model: None,
+            effort: None,
+            ultracode: None,
+            files: None,
+            via: None,
+        },
+    )
+    .await;
+    assert_eq!(r["ok"], true);
+    assert_eq!(
+        f.server.called("thread/shellCommand"),
+        [json!({ "threadId": THREAD, "command": "ls -la" })]
+    );
+    assert_eq!(f.server.called("turn/start").len(), 2);
+}
+
+#[tokio::test]
 async fn the_sessions_kept_are_loaded_again_when_gasho_daemon_starts() {
     let f = Fixture::new();
     std::fs::write(

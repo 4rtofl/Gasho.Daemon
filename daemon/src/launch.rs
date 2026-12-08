@@ -1007,8 +1007,24 @@ impl Daemon {
         switches: Switches,
         files: Vec<InputFile>,
     ) -> CommandResult {
+        self.input_from(request_id, session_id, text, switches, files, InputFrom::Screen)
+            .await
+    }
+
+    /// `input`, saying where the input came from: a command for Codex's shell is taken from Gasho's screen alone.
+    pub async fn input_from(
+        self: &Arc<Self>,
+        request_id: &str,
+        session_id: &str,
+        text: &str,
+        switches: Switches,
+        files: Vec<InputFile>,
+        from: InputFrom,
+    ) -> CommandResult {
         if self.codex.has(session_id) {
-            return self.input_to_codex(session_id, text, &switches, files.len()).await;
+            return self
+                .input_to_codex(session_id, text, &switches, files.len(), from)
+                .await;
         }
         // By the session's id from here on: `session_id` can be one the session had before /clear, and /clear can give
         // it a new id while the files are written.
@@ -2418,12 +2434,13 @@ impl Daemon {
                 answer(self.fork(&id, s("name").as_deref(), chrome.then_some(true)).await)
             }
             "session.input" => answer(
-                self.input(
+                self.input_from(
                     &request_id,
                     &s("sessionId").unwrap_or_default(),
                     &s("text").unwrap_or_default(),
                     Switches::default(),
                     Vec::new(),
+                    InputFrom::Control,
                 )
                 .await,
             ),
@@ -2609,6 +2626,14 @@ impl Daemon {
             }))
             .collect()
     }
+}
+
+/// Where an input came from: Gasho's screen (through the Gasho server), or the control socket (`gasho-daemon session
+/// send`, `session launch --prompt`), which a model working in a session can reach too.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InputFrom {
+    Screen,
+    Control,
 }
 
 /// What an input asks to switch first (session.input's `model`, `effort` and `ultracode`).

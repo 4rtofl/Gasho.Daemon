@@ -37,6 +37,12 @@ const ITEMS_PAGE: i64 = 200;
 /// JSON-RPC's "method not found", for a request of the app-server that Gasho cannot answer.
 const NOT_SUPPORTED: i64 = -32601;
 const NO_SESSION: &str = "このセッションは見つかりません。";
+/// How long a command for the shell or a compaction that Codex took may go without its turn starting before the thread's
+/// status is read again: Codex answers some that it then refuses without a turn, or without a change of status.
+#[cfg(not(test))]
+const UNTOLD_CHECK_MS: u64 = 10_000;
+#[cfg(test)]
+const UNTOLD_CHECK_MS: u64 = 300;
 
 /// What is known of a folder: its repository, the repositories inside it, its worktree and branch.
 #[derive(Clone, Debug, Default)]
@@ -82,7 +88,7 @@ struct Thread {
     info: SessionInfo,
     launched_at: i64,
     /// Inputs waiting for the thread to become idle, the next one first.
-    queue: VecDeque<String>,
+    queue: VecDeque<Waiting>,
     sending: bool,
     /// The turn going on, and the last one that ended (its turn/start may be answered after it ended).
     turn_id: Option<String>,
@@ -250,7 +256,7 @@ impl CodexSessions {
             add(&mut inner, id, cwd, None, None);
         }
         if let Some(t) = inner.threads.get_mut(id) {
-            t.queue.push_back(text.into());
+            t.queue.push_back(Waiting::from_screen(text));
         }
     }
 
@@ -359,13 +365,32 @@ impl CodexSessions {
         Ok(thread_id)
     }
 
+    /// An input typed in Gasho's screen: a text that starts with "!" is a command for the shell.
     pub async fn input(self: &Arc<Self>, session_id: &str, text: &str) -> CommandResult {
+        self.queue_input(session_id, Waiting::from_screen(text)).await
+    }
+
+    /// An input from elsewhere (`gasho-daemon session send`, `session launch --prompt`): it goes to the model as it is,
+    /// even when it starts with "!". The shell runs outside Codex's sandbox and approvals, so only the person at the
+    /// screen may ask for it; a model inside the sandbox can reach the control socket.
+    pub async fn input_as_message(self: &Arc<Self>, session_id: &str, text: &str) -> CommandResult {
+        self.queue_input(
+            session_id,
+            Waiting {
+                text: text.into(),
+                shell: false,
+            },
+        )
+        .await
+    }
+
+    async fn queue_input(self: &Arc<Self>, session_id: &str, input: Waiting) -> CommandResult {
         let (serial, first) = {
             let mut inner = self.lock();
             let Some(t) = inner.threads.get_mut(session_id) else {
                 return error(NO_SESSION);
             };
-            t.queue.push_back(text.into());
+            t.queue.push_back(input);
             (t.serial, t.queue.len() == 1)
         };
         if first {
@@ -436,6 +461,8 @@ impl CodexSessions {
             },
         };
         let Some(turn) = turn else {
+            // Busy with no turn: a command for the shell or a compaction that Codex took without starting one.
+            self.read_status(&rpc, session_id, serial).await;
             return error("作業中ではありません。");
         };
         if let Err(e) = rpc
@@ -940,11 +967,11 @@ impl CodexSessions {
     fn flush(self: &Arc<Self>, id: String, serial: u64) -> BoxFuture<'static, Option<String>> {
         let me = self.clone();
         Box::pin(async move {
-            let (rpc, text, cwd, started) = {
+            let (rpc, text, shell, cwd, started) = {
                 let mut inner = me.lock();
                 let rpc = inner.rpc.clone();
                 let t = inner.thread(&id, serial)?;
-                let (Some(rpc), Some(text)) = (rpc, t.queue.front().cloned()) else {
+                let (Some(rpc), Some(Waiting { text, shell })) = (rpc, t.queue.front().cloned()) else {
                     return None;
                 };
                 if t.sending || t.info.status != SessionStatus::Idle {
@@ -952,9 +979,14 @@ impl CodexSessions {
                 }
                 t.sending = true;
                 t.sent_text = Some(text.clone());
-                (rpc, text, t.info.cwd.clone(), t.turns_started)
+                (rpc, text, shell, t.info.cwd.clone(), t.turns_started)
             };
-            let r = match input_kind(&text) {
+            let kind = match input_kind(&text) {
+                InputKind::Shell(_) if !shell => InputKind::Message,
+                kind => kind,
+            };
+            let once = !matches!(kind, InputKind::Message);
+            let r = match kind {
                 InputKind::Shell(command) => rpc
                     .request("thread/shellCommand", json!({ "threadId": id, "command": command }))
                     .await
@@ -978,6 +1010,7 @@ impl CodexSessions {
                 }
             };
             let mut refused = None;
+            let mut untold = false;
             let again = {
                 let mut inner = me.lock();
                 let same = inner.rpc_is(&rpc);
@@ -997,7 +1030,17 @@ impl CodexSessions {
                         // Its turn may have started, and even ended, before the answer came.
                         if t.turns_started == started && t.info.status == SessionStatus::Idle {
                             t.info.status = SessionStatus::Busy;
+                            untold = true;
                         }
+                    }
+                    // A command for the shell or a compaction may have run: it is not run a second time.
+                    Err(RpcError::Closed(_)) if once => {
+                        t.sent_text = None;
+                        t.queue.pop_front();
+                        refused = Some(
+                            "Codex との接続が切れたため、実行されたかどうか分かりません。もう一度送るかは、会話を見て決めてください。"
+                                .to_string(),
+                        );
                     }
                     // Sent again once connected: the thread did not take it, or nothing says that it did.
                     Err(RpcError::Closed(_)) => t.sent_text = None,
@@ -1020,11 +1063,60 @@ impl CodexSessions {
             if again {
                 me.flush_in_background(id.clone(), serial);
             }
+            if untold {
+                me.check_untold(rpc, id.clone(), serial, started);
+            }
             refused.map(|e| {
                 log!("Codex did not take the input for {id} {e}");
                 format!("Codex が発言を受け付けませんでした：{e}")
             })
         })
+    }
+
+    /// Reads the thread's status again when the turn of a command for the shell or a compaction has not started a while
+    /// after Codex took it: the thread is not left busy, and its inputs waiting, for a turn that never comes.
+    fn check_untold(self: &Arc<Self>, rpc: Arc<CodexRpc>, id: String, serial: u64, started: u64) {
+        let me = self.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(UNTOLD_CHECK_MS)).await;
+            let stuck = me.lock().thread(&id, serial).is_some_and(|t| {
+                t.turns_started == started && t.turn_id.is_none() && t.info.status == SessionStatus::Busy
+            });
+            if stuck && me.lock().rpc_is(&rpc) {
+                log!("no turn started for the input to {id}: reading its status again");
+                me.read_status(&rpc, &id, serial).await;
+            }
+        });
+    }
+
+    /// Takes the status Codex gives the thread now in place of a busy one with no turn going on, and sends what waits
+    /// if it is idle.
+    async fn read_status(self: &Arc<Self>, rpc: &Arc<CodexRpc>, id: &str, serial: u64) {
+        let read = match rpc.request("thread/read", json!({ "threadId": id })).await {
+            Ok(r) => r,
+            Err(e) => {
+                log!("could not read the status of {id} {e}");
+                return;
+            }
+        };
+        let status = session_status_of(read.get("thread").and_then(|t| t.get("status")));
+        if status == SessionStatus::Unknown {
+            return;
+        }
+        let flush = {
+            let mut inner = self.lock();
+            let same = inner.rpc_is(rpc);
+            let Some(t) = inner.thread(id, serial) else { return };
+            if !same || t.turn_id.is_some() || t.info.status != SessionStatus::Busy || status == t.info.status {
+                return;
+            }
+            t.info.status = status;
+            status == SessionStatus::Idle
+        };
+        if flush {
+            self.flush_in_background(id.into(), serial);
+        }
+        self.changed();
     }
 
     fn flush_in_background(self: &Arc<Self>, id: String, serial: u64) {
@@ -1243,6 +1335,23 @@ impl CodexSessions {
         };
         if let Err(e) = written.await {
             log!("could not save {} {e}", file.display());
+        }
+    }
+}
+
+/// An input waiting to be sent, and whether a text that starts with "!" may run in the shell (it came from Gasho's
+/// screen).
+#[derive(Clone)]
+struct Waiting {
+    text: String,
+    shell: bool,
+}
+
+impl Waiting {
+    fn from_screen(text: &str) -> Waiting {
+        Waiting {
+            text: text.into(),
+            shell: true,
         }
     }
 }

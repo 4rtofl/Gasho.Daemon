@@ -316,6 +316,101 @@ async fn when_the_turn_of_a_command_for_the_shell_ends_before_codex_answers_the_
 }
 
 #[tokio::test]
+async fn a_command_for_the_shell_or_a_compaction_whose_answer_is_lost_with_the_connection_is_not_sent_again() {
+    for text in ["!git push", "/compact"] {
+        let t = Setup::new();
+        t.launch().await;
+        let method = if text == "/compact" {
+            "thread/compact/start"
+        } else {
+            "thread/shellCommand"
+        };
+        // Codex may have taken it: the connection ends before the answer.
+        t.server.handle(method, |_, f| {
+            f.drop_clients();
+            Ok(json!({}))
+        });
+        let r = t.sessions.input(THREAD, text).await;
+        assert!(!r.ok, "{text}");
+        assert!(r.error.unwrap().contains("実行されたかどうか分かりません"), "{text}");
+        assert_eq!(t.info().pending_inputs, None, "{text}");
+
+        // What waits behind it goes once connected again; it does not.
+        assert_eq!(t.sessions.input(THREAD, "次").await.queued, Some(true));
+        until("the message", 8000, || t.server.called("turn/start").len() == 1).await;
+        assert_eq!(text_of_input(&t.server.called("turn/start")[0]), "次");
+        assert_eq!(t.server.called(method).len(), 1, "{text}");
+    }
+}
+
+#[tokio::test]
+async fn when_codex_takes_a_command_for_the_shell_or_a_compaction_but_starts_no_turn_the_thread_does_not_stay_busy() {
+    let t = Setup::new();
+    t.launch().await;
+    // Codex answers, then refuses it with an error, and the thread was in a system error already: no turn, and no
+    // change of status.
+    t.server.handle("thread/read", |_, _| {
+        Ok(json!({ "thread": { "id": THREAD, "status": { "type": "systemError" } } }))
+    });
+    assert!(t.sessions.input(THREAD, "/compact").await.ok);
+    assert_eq!(t.info().status, SessionStatus::Busy);
+    assert_eq!(t.sessions.input(THREAD, "次").await.queued, Some(true));
+    until("the status read again", 5000, || {
+        !t.server.called("thread/read").is_empty()
+    })
+    .await;
+    until("the message", 5000, || t.server.called("turn/start").len() == 1).await;
+    assert_eq!(text_of_input(&t.server.called("turn/start")[0]), "次");
+}
+
+#[tokio::test]
+async fn a_turn_that_starts_after_the_answer_is_not_mistaken_for_one_that_never_came() {
+    let t = Setup::new();
+    t.launch().await;
+    t.server.handle("thread/read", |_, _| {
+        Ok(json!({ "thread": { "id": THREAD, "status": { "type": "idle" } } }))
+    });
+    assert!(t.sessions.input(THREAD, "!sleep 60").await.ok);
+    t.server.notify(
+        "thread/status/changed",
+        json!({ "status": { "type": "active", "activeFlags": [] } }),
+    );
+    t.server.notify(
+        "turn/started",
+        json!({ "turn": { "id": "shell", "status": "inProgress" } }),
+    );
+    assert_eq!(t.sessions.input(THREAD, "次").await.queued, Some(true));
+    pause(800).await;
+    assert!(t.server.called("thread/read").is_empty());
+    assert!(t.server.called("turn/start").is_empty());
+    assert_eq!(t.info().status, SessionStatus::Busy);
+}
+
+#[tokio::test]
+async fn interrupting_a_session_busy_with_no_turn_reads_its_status_again() {
+    let t = Setup::new();
+    t.launch().await;
+    // Not read again on its own before the interruption: Codex says it is still at work.
+    t.server.handle("thread/read", |_, f| {
+        let status = if f.called("turn/interrupt").is_empty() && f.called("thread/read").len() <= 1 {
+            "active"
+        } else {
+            "idle"
+        };
+        Ok(json!({ "thread": { "id": THREAD, "status": { "type": status, "activeFlags": [] } } }))
+    });
+    assert!(t.sessions.input(THREAD, "!true").await.ok);
+    assert_eq!(t.info().status, SessionStatus::Busy);
+    until("read once", 5000, || t.server.called("thread/read").len() == 1).await;
+    pause(50).await;
+    assert_eq!(t.info().status, SessionStatus::Busy);
+    let r = t.sessions.interrupt(THREAD).await;
+    assert_eq!(r.error.as_deref(), Some("作業中ではありません。"));
+    assert_eq!(t.server.called("thread/read").len(), 2);
+    assert_eq!(t.info().status, SessionStatus::Idle);
+}
+
+#[tokio::test]
 async fn a_message_naming_one_of_codexs_skills_after_a_slash_takes_the_skill_and_the_rest_go_as_typed() {
     let t = Setup::new();
     t.launch().await;
