@@ -199,6 +199,22 @@ export interface SessionInfo {
    * gasho-daemon restarts.
    */
   profile?: SessionProfile;
+  /**
+   * While the session is at work (busy, or waiting for an answer: the same work goes on), when that work started and
+   * the tokens the session had written then; absent out of work. Added by gasho-hub (1.28 and later), not sent by
+   * gasho-daemon. Gasho.Hub docs/sessions.md.
+   */
+  work?: SessionWork;
+}
+
+export interface SessionWork {
+  /** When the work started (ms, gasho-hub's clock): when gasho-hub first saw the session at work. */
+  startedAt: Int;
+  /**
+   * The session's tokens.output then. Absent when the session had no tokens then (Claude Code's not counted yet, an
+   * agent without them); for Codex, which has none until it reports some, 0.
+   */
+  outputTokens?: Int;
 }
 
 /**

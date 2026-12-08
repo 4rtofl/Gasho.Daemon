@@ -292,6 +292,7 @@ pub(crate) fn new_session(row: &AgentRow) -> SessionInfo {
         tokens: None,
         ultracode: None,
         waiting_for: None,
+        work: None,
         worktree: None,
     }
 }
