@@ -44,10 +44,12 @@ use crate::managed::is_alive;
 use crate::plugins::{PluginOptions, PluginRunner};
 use crate::repos::{RegisteredRepos, folders_repos, launchable_folders};
 use crate::self_update::{UpdateSetup, Updater};
-use crate::sessions::{AgentRow, RegistryInfo, list_agents, rc_mode_of, read_registry, session_status, waiting_for_of};
+use crate::sessions::{
+    AgentRow, RegistryInfo, list_agents, may_start_or_end, rc_mode_of, read_registry, session_status, waiting_for_of,
+};
 use crate::statusline::status_line_of;
 use crate::util::{home_dir, is_inside, now_ms};
-use conversation::{Reading, claude_state};
+use conversation::{Reading, claude_state, registry_state};
 
 /// The version of this gasho-daemon, which the Gasho server is told: 1.y.z (the TypeScript one is 0.y.z; this one does
 /// what 4rtofl/Gasho 91a86d8's does). It is also the version of the release (scripts/pack.ts reads it here, and the
@@ -68,6 +70,9 @@ const EMIT_DELAY: Duration = Duration::from_millis(500);
 const TOKENS_EVERY: Duration = Duration::from_secs(40);
 /// After a hook or a change in Claude Code's sessions folder, the states are read again this soon.
 const STATUS_READ_DELAY: Duration = Duration::from_millis(100);
+/// How often `claude agents --json` is read while Claude Code's sessions folder is watched: a session that starts or
+/// ends is seen there. The states are read again in between, every poll interval (see `read_states`).
+const LIST_WHILE_WATCHED: Duration = Duration::from_secs(10);
 /// A session that `claude agents` leaves out while its Claude Code still runs it is taken as gone once it has been left
 /// out this many refreshes in a row, and for this long: the list has come back empty while every session ran on
 /// (4rtofl/Gasho.Epic#34), and a refresh follows each hook, so the count alone can pass in a second.
@@ -128,7 +133,9 @@ pub struct State {
     pub(crate) models: Option<Models>,
     emit_pending: bool,
     refresh_pending: bool,
-    statuses_pending: bool,
+    states_pending: bool,
+    /// The sessions that Claude Code's files name in place of the tracked ones (see `read_statuses`).
+    moved: HashSet<String>,
     /// The callers waiting for the refresh that runs next (see refresh_wait).
     refresh_waiters: Vec<oneshot::Sender<()>>,
     /// The tracked sessions `claude agents` leaves out while their Claude Code still runs them: in how many refreshes
@@ -148,6 +155,12 @@ pub struct Daemon {
     pub launched: Launched,
     pub(crate) registered: tokio::sync::Mutex<RegisteredRepos>,
     refresh_now: Notify,
+    /// Asks for the states to be read again (see `read_states`), and then the screens.
+    states_now: Notify,
+    screens_now: Notify,
+    /// Taken while the screens of the sessions Gasho started are read: a read that began earlier must not leave what
+    /// it saw over what a later one did.
+    screens: tokio::sync::Mutex<()>,
     /// Count the reads that may overtake each other: a read that a later one overtook is not sent.
     claude_read: AtomicU64,
     codex_read: AtomicU64,
@@ -194,12 +207,10 @@ fn without_tokens(sessions: &[SessionInfo]) -> String {
     serde_json::to_string(&bare).unwrap_or_default()
 }
 
-/// A session's state from its file, else from the list's `row`; returns whether it changed.
-fn apply_status(info: &mut SessionInfo, row: Option<&AgentRow>, reg: Option<&RegistryInfo>) -> bool {
-    let before = info.status;
+/// A session's state from its file, else from the list's `row`.
+fn apply_status(info: &mut SessionInfo, row: Option<&AgentRow>, reg: Option<&RegistryInfo>) {
     info.status = session_status(row, reg);
     info.waiting_for = waiting_for_of(row, reg);
-    info.status != before
 }
 
 /// A session as `refresh` first tracks it, for the tests of other modules.
@@ -217,6 +228,7 @@ pub(crate) fn new_session(row: &AgentRow) -> SessionInfo {
         agent: None,
         background: None,
         bridge_session_id: None,
+        codex_limits: None,
         context: None,
         cost_usd: None,
         cwd: row.cwd.clone().unwrap_or_default(),
@@ -307,6 +319,9 @@ impl Daemon {
             busy: busy::Busy::default(),
             registered: tokio::sync::Mutex::new(registered),
             refresh_now: Notify::new(),
+            states_now: Notify::new(),
+            screens_now: Notify::new(),
+            screens: tokio::sync::Mutex::new(()),
             claude_read: AtomicU64::new(0),
             codex_read: AtomicU64::new(0),
             folder_repos_read: AtomicU64::new(0),
@@ -408,16 +423,23 @@ impl Daemon {
         }
         d.start_control().await;
         d.start_refreshing();
-        every(&d, Duration::from_millis(d.cfg.poll_interval_ms), |d| async move {
-            d.refresh_now.notify_one()
-        });
+        let watcher = d.watch_sessions();
+        let poll = Duration::from_millis(d.cfg.poll_interval_ms);
+        let list_every = if watcher.is_some() {
+            poll.max(LIST_WHILE_WATCHED)
+        } else {
+            poll
+        };
+        every(&d, list_every, |d| async move { d.refresh_now.notify_one() });
+        if list_every > poll {
+            every(&d, poll, |d| async move { d.states_now.notify_one() });
+        }
         every(&d, Duration::from_secs(1), |d| async move { d.poll_tails().await });
         if d.cfg.hibernate_after_ms.is_some() {
             every(&d, crate::asleep::HIBERNATE_CHECK, |d| async move {
                 d.hibernate_idle().await
             });
         }
-        let _watcher = d.watch_sessions();
         d.refresh_now.notify_one();
         d.wake_interrupted();
         d.trial_started(on_trial);
@@ -501,16 +523,20 @@ impl Daemon {
         })
     }
 
-    /// Watches Claude Code's sessions folder: a session that starts, ends or changes its state writes there.
+    /// Watches Claude Code's sessions folder: a session that starts, ends or changes its state writes there. Only a
+    /// session that may have started or ended has `claude agents --json` read again.
     fn watch_sessions(self: &Arc<Self>) -> Option<notify::RecommendedWatcher> {
         use notify::Watcher;
         let d = self.clone();
         let rt = tokio::runtime::Handle::current();
-        let mut watcher = notify::recommended_watcher(move |_: notify::Result<notify::Event>| {
+        let mut watcher = notify::recommended_watcher(move |e: notify::Result<notify::Event>| {
+            let list = may_start_or_end(&e);
             let d = d.clone();
             rt.spawn(async move {
-                d.schedule_statuses();
-                d.schedule_refresh(Duration::from_millis(300));
+                d.schedule_states();
+                if list {
+                    d.schedule_refresh(Duration::from_millis(300));
+                }
             });
         })
         .ok()?;
@@ -564,10 +590,18 @@ impl Daemon {
         let Some(ev) = summarize_hook(payload, now_ms()) else {
             return;
         };
+        self.read_after_hook(&ev.event, &ev.session_id);
         self.hook_relay.pass(ev);
-        // Hooks often mean the status changed; refresh soon instead of waiting for the next poll.
-        self.schedule_statuses();
-        self.schedule_refresh(Duration::from_millis(250));
+        // Hooks often mean the status changed: the states are read again soon. A working session sends hooks for every
+        // tool call, and `claude agents --json` is as heavy as Claude Code: it is read again only when a session starts
+        // or ends.
+        self.schedule_states();
+        if matches!(
+            payload.get("hook_event_name").and_then(Value::as_str),
+            Some("SessionStart" | "SessionEnd")
+        ) {
+            self.schedule_refresh(Duration::from_millis(250));
+        }
     }
 
     /// What the status line of a session reported: its context window, and the plan's usage limits. A report that
@@ -617,7 +651,8 @@ impl Daemon {
         });
     }
 
-    /// Refreshes one at a time; one asked for meanwhile runs after it (refreshAgain in daemon.ts).
+    /// Refreshes one at a time; one asked for meanwhile runs after it (refreshAgain in daemon.ts). The states and the
+    /// screens are read again the same way, each beside the others: a screen may take long to read.
     pub fn start_refreshing(self: &Arc<Self>) {
         spawn(self, |d| async move {
             loop {
@@ -627,6 +662,19 @@ impl Daemon {
                 for w in waiters {
                     let _ = w.send(());
                 }
+            }
+        });
+        spawn(self, |d| async move {
+            loop {
+                d.states_now.notified().await;
+                d.read_states().await;
+            }
+        });
+        spawn(self, |d| async move {
+            loop {
+                d.screens_now.notified().await;
+                d.read_screens().await;
+                d.emit_sessions();
             }
         });
     }
@@ -652,15 +700,31 @@ impl Daemon {
         });
     }
 
-    fn schedule_statuses(self: &Arc<Self>) {
-        if std::mem::replace(&mut self.state.lock().unwrap().statuses_pending, true) {
+    fn schedule_states(self: &Arc<Self>) {
+        if std::mem::replace(&mut self.state.lock().unwrap().states_pending, true) {
             return;
         }
         spawn(self, |d| async move {
             tokio::time::sleep(STATUS_READ_DELAY).await;
-            d.state.lock().unwrap().statuses_pending = false;
-            d.read_statuses().await;
+            d.state.lock().unwrap().states_pending = false;
+            d.states_now.notify_one();
         });
+    }
+
+    /// Reads the sessions again without `claude agents --json`: the state each Claude Code wrote last in its file and
+    /// the tokens (those of the last reply go in the same list as the end of the work), then sends them. What the
+    /// screens of the sessions Gasho started show (a permission dialog among them) is read next.
+    async fn read_states(self: &Arc<Self>) {
+        self.read_statuses().await;
+        self.count_tokens().await;
+        self.emit_sessions();
+        self.flush_waiting_inputs();
+        self.screens_now.notify_one();
+    }
+
+    async fn read_screens(self: &Arc<Self>) {
+        let _one = self.screens.lock().await;
+        self.read_managed_screens().await;
     }
 
     /// The state each session's Claude Code wrote last in its file, read again without the list (which took 20 s and
@@ -677,23 +741,36 @@ impl Daemon {
         for (id, pid) in pids {
             read.push((id, read_registry(&self.cfg.claude_dir, pid).await));
         }
-        let mut changed = false;
-        {
+        // A file that names another session: its Claude Code went on with another conversation (/clear), which the list
+        // has under the new id. Read once for each, also while the list still has the one before.
+        let moved: HashSet<String> = read
+            .iter()
+            .filter_map(|(id, reg)| reg.as_ref()?.session_id.clone().filter(|s| !s.is_empty() && s != id))
+            .collect();
+        let mut states = Vec::new();
+        let relist = {
             let mut s = self.state.lock().unwrap();
+            let relist = !moved.is_subset(&s.moved);
+            s.moved = moved;
             for (id, reg) in read {
-                let Some(reg) = reg.filter(|r| r.status.as_deref().is_some_and(|st| !st.is_empty())) else {
+                let Some((reg, claude)) = reg.and_then(|r| registry_state(&r).map(|c| (r, c))) else {
                     continue;
                 };
                 if let Some(info) = s.tracked.get_mut(&id) {
-                    changed |= apply_status(info, None, Some(&reg));
-                    changed |= self.saw_status(&id, info.status);
+                    apply_status(info, None, Some(&reg));
+                    self.saw_status(&id, info.status);
+                    states.push((id, claude));
                 }
             }
+            relist
+        };
+        // As a refresh does with it: the background work that this state says has ended is let go of, and a transcript
+        // written since the session was first seen (on its first message) is followed.
+        for (id, claude) in states {
+            self.follow(&id, claude).await;
         }
-        if changed {
-            self.count_due_tokens().await;
-            self.emit_sessions();
-            self.flush_waiting_inputs();
+        if relist {
+            self.schedule_refresh(Duration::ZERO);
         }
     }
 
@@ -741,7 +818,7 @@ impl Daemon {
                 self.launched.following_new_ids.store(false, Ordering::SeqCst);
                 self.after_refresh(&rows, &seen.iter().cloned().collect()).await;
                 self.forget_conversations().await;
-                self.read_managed_screens().await;
+                self.read_screens().await;
                 self.count_tokens().await;
                 self.emit_sessions();
                 self.refreshed();
