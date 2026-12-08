@@ -478,3 +478,57 @@ async fn the_states_read_again_without_the_list_follow_a_transcript_written_sinc
     d.poll_tails().await;
     assert_eq!(background(), 0);
 }
+
+#[tokio::test]
+async fn a_list_in_which_only_the_tokens_changed_waits_and_a_state_goes_at_once_with_them() {
+    use gasho_protocol::{SessionStatus, TokenUsage};
+    let tmp = tempfile::tempdir().unwrap();
+    let (d, mut sent) = daemon(tmp.path());
+    let tokens = |n: i64| TokenUsage {
+        cache_read: Int(0),
+        cache_write: Int(0),
+        input: Int(n),
+        output: Int(0),
+    };
+    let emit = |status: SessionStatus, n: i64| {
+        {
+            let mut s = d.state.lock().unwrap();
+            s.refreshed = true;
+            let mut info = new_session_for_tests("s1", "/x");
+            info.status = status;
+            info.tokens = Some(tokens(n));
+            info.token_hours = Some(vec![(Int(0), tokens(n))]);
+            s.tracked.insert("s1".into(), info);
+        }
+        d.emit_sessions();
+    };
+    let mut sent_now = || {
+        let mut lists = Vec::new();
+        while let Ok(m) = sent.try_recv() {
+            let m: Value = serde_json::from_str(&m).unwrap();
+            if m["type"] == "sessions" {
+                let s = &m["sessions"][0];
+                lists.push((
+                    s["status"].clone(),
+                    s["tokens"]["input"].clone(),
+                    s["tokenHours"][0][1]["input"].clone(),
+                ));
+            }
+        }
+        lists
+    };
+
+    emit(SessionStatus::Busy, 1);
+    assert_eq!(sent_now(), [(json!("busy"), json!(1), json!(1))]);
+    emit(SessionStatus::Busy, 2);
+    assert_eq!(sent_now(), []);
+    // Once TOKENS_EVERY has passed since the last list sent, the next refresh sends the tokens.
+    d.state.lock().unwrap().last_sent_at = std::time::Instant::now().checked_sub(super::super::TOKENS_EVERY);
+    emit(SessionStatus::Busy, 3);
+    assert_eq!(sent_now(), [(json!("busy"), json!(3), json!(3))]);
+    // The end of the work goes at once, with the tokens held back.
+    emit(SessionStatus::Busy, 4);
+    assert_eq!(sent_now(), []);
+    emit(SessionStatus::Idle, 5);
+    assert_eq!(sent_now(), [(json!("idle"), json!(5), json!(5))]);
+}
