@@ -65,6 +65,10 @@ pub struct Asleep {
     pub(crate) next_models_probe: Mutex<i64>,
     /// Sessions where a /model picker may still open from a look at the model names, and until when (ms) to watch them.
     pub(crate) late_picker: Mutex<HashMap<String, i64>>,
+    /// For the tests: told when a restart starts giving a Claude Code that was being ended the time an end takes
+    /// (ends_in_time), so that it can be ended just then.
+    #[cfg(test)]
+    ending_waited: tokio::sync::Notify,
 }
 
 fn asleep_result(session_id: &str) -> CommandResult {
@@ -365,6 +369,8 @@ impl Daemon {
 
     /// Gives a Claude Code that was being ended the time an end takes, and tells whether it has ended.
     async fn ends_in_time(&self, pid: i64, host: Option<&HostHello>) -> bool {
+        #[cfg(test)]
+        self.asleep().ending_waited.notify_one();
         let exited = host.is_some_and(|h| h.exited.is_some());
         let mut waited = Duration::ZERO;
         while waited < self.launched.end_wait && !exited && is_alive(pid) {

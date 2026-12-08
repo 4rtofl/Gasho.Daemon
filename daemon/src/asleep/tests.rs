@@ -1438,12 +1438,13 @@ fn a_restart_while_a_session_is_being_ended_with_its_terminal_slow_to_answer_one
         s.term.t().live.clear();
 
         let (again, _) = s.make_waiting(Duration::from_secs(5));
-        let pid = s.first.0;
-        std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(100));
-            crate::managed::signal(pid, libc::SIGTERM);
-        });
-        again.load_managed().await;
+        // It ends once it has been found still running and is given the time an end takes, not before.
+        let ends = async {
+            again.asleep().ending_waited.notified().await;
+            assert!(is_alive(s.first.0));
+            crate::managed::signal(s.first.0, libc::SIGTERM);
+        };
+        tokio::join!(again.load_managed(), ends);
         assert!(hibernated(&again, SID).is_some());
         assert_eq!(s.term.t().killed, ["t1"]);
         assert!(s.term.t().started.is_empty());
