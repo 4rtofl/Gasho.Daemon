@@ -1,24 +1,28 @@
-# Publishes gasho-daemon to the GitHub Releases of this repository from main, when what goes into it changed since its
-# last release or the series of 4rtofl/Gasho.Epic's versions.json went up (scripts/release.ts decides the version,
-# commits it to main, tags the commit daemon-v<version> and makes the release). It runs only when started (workflow_dispatch): by hand, or by the Cloudflare Worker that starts
-# 4rtofl/Gasho's release every 15 minutes (infra/release-trigger there), once this repository is added to it.
+# Publishes gasho-daemon to the GitHub Releases of this repository from the commit the main of 4rtofl/Gasho.Epic points
+# its submodule Gasho.Daemon at (the gitlink), not from the head of main: a pull request merged here is released once
+# the Gasho.Epic pull request that moves the gitlink is merged (4rtofl/Gasho.Epic#232). It is released when what goes
+# into it changed from its last tag to the gitlink, or the series of 4rtofl/Gasho.Epic's versions.json went up
+# (scripts/release.ts decides the version, tags the gitlink's commit daemon-v<version>, pushes the tag alone and makes
+# the release; nothing is pushed to main). When the last tag is not in the history of the gitlink, nothing is released
+# and the run ends well. It runs only when started (workflow_dispatch): by hand, or by the Cloudflare Worker that starts
+# 4rtofl/Gasho's release every 15 minutes (infra/release-trigger there).
 #
 # A release has gasho-daemon-darwin-arm64.tar.gz, gasho-daemon-linux-x64.tar.gz, manifest.json and install.sh with the
 # version and the SHA-256 of each tarball written into it (scripts/pack.ts),
 # and the provenance of each tarball (artifact attestations: gh attestation verify <tarball> -R 4rtofl/Gasho.Daemon).
-# While the Actions variable DAEMON_PRERELEASE is true, it is a pre-release. What it needs (RELEASE_DEPLOY_KEY, the
-# Worker) is in README.md.
+# While the Actions variable DAEMON_PRERELEASE is true, it is a pre-release. What it needs (the Worker) is in README.md.
 #
-# The plan job decides what to release, the native job builds both programs on a runner of each machine (they carry the
-# version, so after it is written), and the release job packs them and publishes. All build from the commit the plan
-# chose (ref).
+# The plan job reads the gitlink and decides what to release, the native job builds both programs on a runner of each
+# machine (they carry the version, so after it is written: the source of the tagged commit keeps an older one, and
+# release.ts apply writes the version for the build only), and the release job packs them and publishes. All build from
+# the commit the plan chose (ref: the gitlink, or a tag of an earlier run still to publish).
 name: Release
 
 on:
   workflow_dispatch:
 
 permissions:
-  contents: write # the commit of the version, the tag and the release
+  contents: write # the tag and the release
   pull-requests: read # the titles of the merged pull requests
   id-token: write # the attestations
   attestations: write
@@ -37,6 +41,7 @@ jobs:
       todo: ${{ steps.plan.outputs.todo }}
       pending: ${{ steps.plan.outputs.pending }}
     steps:
+      # All of main and the tags: the gitlink is a commit of main, and the last tag must be in its history.
       - uses: actions/checkout@v4
         with:
           ref: main
@@ -69,8 +74,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
-      - if: needs.plan.outputs.release == 'true'
-        run: node scripts/release.ts apply
+      - run: node scripts/release.ts apply
       # The static build for Linux links with musl.
       - if: matrix.platform == 'linux-x64'
         run: sudo apt-get update && sudo apt-get install -y musl-tools
@@ -93,14 +97,11 @@ jobs:
       # The release is not built without the programs of each machine (scripts/pack.ts).
       GASHO_NATIVE_REQUIRED: "1"
     steps:
-      # main needs the approval of its code owner, and only the repository's deploy keys may push to it directly. The
-      # release commit goes through the write deploy key in RELEASE_DEPLOY_KEY: checkout makes origin an SSH remote with
-      # it, and release.ts pushes there.
+      # Only the tag is pushed (with the GITHUB_TOKEN checkout keeps for origin), never main.
       - uses: actions/checkout@v4
         with:
           ref: ${{ needs.plan.outputs.ref }}
           fetch-depth: 0
-          ssh-key: ${{ secrets.RELEASE_DEPLOY_KEY }}
       - uses: actions/setup-node@v4
         with:
           node-version: 24
@@ -109,19 +110,18 @@ jobs:
           pattern: native-*
           path: native
           merge-multiple: true
-      - if: needs.plan.outputs.release == 'true'
-        run: node scripts/release.ts apply
+      - run: node scripts/release.ts apply
       - if: needs.plan.outputs.release == 'true'
         run: cargo test --workspace --locked
       # The tarballs and manifest.json in dist/release, checked as install.sh and an update read them.
       - run: node scripts/release.ts pack
       - run: node scripts/check-release.ts
-      - id: commit
+      - id: newtag
         if: needs.plan.outputs.release == 'true'
-        run: node scripts/release.ts commit
+        run: node scripts/release.ts tag
       # The new tag, or the tag of an earlier run whose release is not published yet (a run publishes one of them).
       - id: tag
-        run: echo "tag=${{ steps.commit.outputs.tag || needs.plan.outputs.pending }}" >> "$GITHUB_OUTPUT"
+        run: echo "tag=${{ steps.newtag.outputs.tag || needs.plan.outputs.pending }}" >> "$GITHUB_OUTPUT"
       - if: steps.tag.outputs.tag != ''
         uses: actions/attest-build-provenance@v2
         with:

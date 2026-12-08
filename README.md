@@ -104,18 +104,21 @@ CI の `native`・`package`・`tarball` の job が、Mac と Linux の分を作
 
 `.github/workflows/release.yml`（`scripts/release.ts`）は `workflow_dispatch` だけで動きます。4rtofl/Gasho の `infra/release-trigger`（Cloudflare Worker）が 15 分ごとに起動します。
 
+- 公開は、main の先頭ではなく、4rtofl/Gasho.Epic の main の submodule `Gasho.Daemon` が指すコミット（gitlink）から出す（4rtofl/Gasho.Epic#232）。sub PR が main に入っても、gitlink を進める Gasho.Epic の PR がマージされるまでは出ない。gitlink は Gasho.Epic の contents API（`https://api.github.com/repos/4rtofl/Gasho.Epic/contents/Gasho.Daemon` の `.sha`）から読む（環境変数 `GASHO_GITLINK_URL` で、ほかの http(s) の URL か、40 桁の sha か `{"sha": "..."}` を書いた `file:` の URL を読ませられる）。読めなければ何も公開せずに止まる
+- 変わったか、リリースに入れる PR は、前の tag から gitlink のコミットまでで見る。前の tag が gitlink のコミットの祖先でないとき（今の決まりに移るときなど）は、何も公開せずに成功で終わり、gitlink が進むのを待つ。gitlink のコミットの `scripts/release.ts` が `GASHO_GITLINK_URL` を読まない（この決まりより前の）ときも同じ（plan のあとの job はそのコミットの `release.ts` を動かすので、古いものだと版の commit を main に push してしまう）
+
 - 版は `x.y.z`。x.y は Gasho のアプリで揃える系列で、4rtofl/Gasho.Epic の [`versions.json`](https://raw.githubusercontent.com/4rtofl/Gasho.Epic/main/versions.json)（`{"series": "x.y", "issue": <系列にした Gasho.Epic の Issue>}`）から読む（環境変数 `GASHO_VERSIONS_URL` で、ほかの http(s) か `file:` の URL を読ませられる）。前の tag（`daemon-v<版>`）の x.y と比べて
   - 系列のほうが新しければ、`<系列>.0` を公開する。gasho-daemon に入るものが変わっていなくても出す（x が上がるときも同じ）
   - 同じなら、前の tag から gasho-daemon に入るもの（`release.ts` の `SOURCES`）が変わっていれば z を上げて公開する。PR のラベルで y は上がらない
   - 系列のほうが古いとき、系列が読めないときは、何も公開せずに止まる
 - tag が無いとき（最初）は `DAEMON_VERSION` の版（1.0.0）のまま
-- 公開済みかは Releases で見る（下書きでないリリースがあれば公開済み）。版を書いた commit と tag を main に push してから、リリースを下書きで作り、tarball と `manifest.json` を全部置いてから下書きを外す。tag を push したのに公開できなかった版は、次の実行がそれだけを公開する（残った下書きは消して作り直す）
-- リリースの説明は、版の上げ方（系列が上がったときは、上げた 4rtofl/Gasho.Epic の Issue）と、前の tag からマージした PR の一覧（`node scripts/release.ts notes <tag>` で見られる）
+- main には何も push しない。gitlink のコミットにそのまま tag（`daemon-v<版>`）を付けて、tag だけを push する。版はビルドのときに `release.ts apply` がソース（`DAEMON_VERSION`）に書き込むだけで、commit しない。そのため main のソースの版は古いままでよい（tag が優先）
+- 公開済みかは Releases で見る（下書きでないリリースがあれば公開済み）。tag を push してから、リリースを下書きで作り、tarball と `manifest.json` を全部置いてから下書きを外す。tag を push したのに公開できなかった版は、次の実行がそれだけを公開する（tag の版を書き込んでビルドし直す。残った下書きは消して作り直す）
+- リリースの説明は、版の上げ方（系列が上がったときは、上げた 4rtofl/Gasho.Epic の Issue）と、gitlink を進めた 4rtofl/Gasho.Epic の PR とそれが閉じる Issue（わかるときだけ）、前の tag からマージした PR の一覧（`node scripts/release.ts notes <tag>` で見られる。Gasho.Epic の PR は出ない）
 - tarball の出どころを `actions/attest-build-provenance` で残す
 - Actions の変数 `DAEMON_PRERELEASE` が `true` のあいだは pre-release にする（Rust 版への切り替え、#9 で外す）
 
 公開に要る設定：
 
-- 版の commit と tag を main に push するデプロイキーを、このリポジトリの Deploy keys（Write）と secrets の `RELEASE_DEPLOY_KEY` に入れる
 - Actions の変数 `DAEMON_PRERELEASE` を `true` にする（release-trigger に足す前に）
 - 4rtofl/Gasho の `infra/release-trigger` の `DISPATCHES` に、このリポジトリの `release.yml` を足し、トークンに Gasho.Daemon の Actions の Read and write を足す
