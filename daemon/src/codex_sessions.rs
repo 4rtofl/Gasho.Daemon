@@ -20,8 +20,8 @@ use serde_json::{Map, Value, json};
 use tokio::task::AbortHandle;
 
 use crate::codex_map::{
-    CodexRequest, entries_of_item, entries_of_turn_end, error_message, event_summary, last_agent_text, reply_of,
-    request_of, session_status_of, stringify_pretty, text_input, text_of, transcript_of,
+    CodexModel, CodexRequest, entries_of_item, entries_of_turn_end, error_message, event_summary, last_agent_text,
+    models_of, reply_of, request_of, session_status_of, stringify_pretty, text_input, text_of, transcript_of,
 };
 use crate::codex_rpc::{CodexRpc, Handler, Incoming, RpcError};
 use crate::codex_tokens::{ThreadUsage, context_of, usage_of_breakdown};
@@ -38,6 +38,8 @@ const ITEMS_PAGE: i64 = 200;
 /// JSON-RPC's "method not found", for a request of the app-server that Gasho cannot answer.
 const NOT_SUPPORTED: i64 = -32601;
 const NO_SESSION: &str = "このセッションは見つかりません。";
+/// model/list: the most pages read.
+const MODEL_PAGES: usize = 10;
 
 /// What is known of a folder: its repository, the repositories inside it, its worktree and branch.
 #[derive(Clone, Debug, Default)]
@@ -354,7 +356,9 @@ impl CodexSessions {
         // Codex (~/.codex/config.toml).
         let mut params = json!({ "cwd": cwd });
         if let Some(e) = effort {
-            check_effort(&rpc, cwd, e).await?;
+            // config/read is read once here; what else the thread starts with from the person's config takes this too.
+            let config = read_config(&rpc, cwd).await?;
+            check_effort(&rpc, &config, e).await?;
             params["config"] = json!({ "model_reasoning_effort": e });
         }
         let r = rpc.request("thread/start", params).await.map_err(|e| e.to_string())?;
@@ -1262,57 +1266,60 @@ async fn active_turn(rpc: &CodexRpc, id: &str) -> Result<Option<String>, RpcErro
         .map(String::from))
 }
 
-/// Fails unless the model Codex starts a thread in `cwd` with (its configuration's, or its default) offers `effort`:
-/// Codex takes any word and gives it to the model. For a model model/list does not have, any level a listed model
-/// offers will do.
-async fn check_effort(rpc: &CodexRpc, cwd: &str, effort: &str) -> Result<(), String> {
-    let config = rpc
-        .request("config/read", json!({ "cwd": cwd }))
+/// The person's config of Codex for a thread in `cwd` (config/read). What a thread is started with that depends on it
+/// is all taken from one reading.
+async fn read_config(rpc: &CodexRpc, cwd: &str) -> Result<Value, String> {
+    rpc.request("config/read", json!({ "cwd": cwd }))
         .await
-        .map_err(|e| e.to_string())?;
-    let model = config.pointer("/config/model").and_then(Value::as_str);
+        .map_err(|e| e.to_string())
+}
+
+/// The models Codex offers (model/list, as its own picker lists them: see models_of), up to MODEL_PAGES pages.
+pub(crate) async fn list_models(rpc: &CodexRpc) -> Result<Vec<CodexModel>, RpcError> {
     let mut models = Vec::new();
     let mut cursor: Option<String> = None;
-    loop {
-        let mut params = json!({ "includeHidden": true });
-        if let Some(c) = &cursor {
-            params["cursor"] = json!(c);
-        }
-        let r = rpc.request("model/list", params).await.map_err(|e| e.to_string())?;
-        models.extend(r.get("data").and_then(Value::as_array).cloned().unwrap_or_default());
+    for _ in 0..MODEL_PAGES {
+        let r = rpc.request("model/list", json!({ "cursor": cursor })).await?;
+        models.extend(models_of(&r));
         cursor = next_cursor(&r);
         if cursor.is_none() {
             break;
         }
     }
-    let efforts_of = |m: &Value| -> Vec<String> {
-        m.get("supportedReasoningEfforts")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .filter_map(|o| str_at(o, "reasoningEffort").map(String::from))
-            .collect()
-    };
+    Ok(models)
+}
+
+/// Fails unless the model Codex starts a thread with (`config`'s, or its default) offers `effort`: Codex takes any word
+/// and gives it to the model.
+async fn check_effort(rpc: &CodexRpc, config: &Value, effort: &str) -> Result<(), String> {
+    let models = list_models(rpc).await.map_err(|e| e.to_string())?;
+    let model = config.pointer("/config/model").and_then(Value::as_str);
+    effort_problem(&models, model, effort).map_or(Ok(()), Err)
+}
+
+/// Why a thread of `model` (None: Codex's default) cannot start at `effort`, given the `models` Codex offers. For a
+/// model they do not have, any level one of them offers will do.
+fn effort_problem(models: &[CodexModel], model: Option<&str>, effort: &str) -> Option<String> {
     let chosen = models.iter().find(|m| match model {
-        Some(id) => str_at(m, "model") == Some(id) || str_at(m, "id") == Some(id),
-        None => m.get("isDefault") == Some(&Value::Bool(true)),
+        Some(id) => m.id == id,
+        None => m.is_default,
     });
     let offered = match chosen {
-        Some(m) => efforts_of(m),
-        None => models.iter().flat_map(efforts_of).fold(Vec::new(), |mut all, e| {
-            if !all.contains(&e) {
-                all.push(e);
+        Some(m) => m.efforts.clone(),
+        None => models.iter().flat_map(|m| &m.efforts).fold(Vec::new(), |mut all, e| {
+            if !all.contains(e) {
+                all.push(e.clone());
             }
             all
         }),
     };
     if offered.iter().any(|o| o == effort) {
-        return Ok(());
+        return None;
     }
     let shown = model
-        .or_else(|| chosen.and_then(|m| str_at(m, "model")))
+        .or_else(|| chosen.map(|m| m.id.as_str()))
         .unwrap_or("既定のモデル");
-    Err(if offered.is_empty() {
+    Some(if offered.is_empty() {
         format!("Codex がモデルの一覧を返さなかったので、Effort「{effort}」を使えるか分かりません。")
     } else {
         format!(

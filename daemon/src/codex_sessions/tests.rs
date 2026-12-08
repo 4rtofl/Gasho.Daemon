@@ -166,7 +166,7 @@ async fn an_effort_level_the_model_codex_would_use_does_not_offer_starts_no_thre
     let t = Setup::new();
     // Two pages of models: Codex's default one, and another that offers more.
     t.server.handle("model/list", |p, _| {
-        Ok(match p.get("cursor") {
+        Ok(match p.get("cursor").and_then(Value::as_str) {
             None => json!({ "data": [
                 { "id": "a", "model": "a", "isDefault": true, "supportedReasoningEfforts": [
                     { "reasoningEffort": "low", "description": "" }, { "reasoningEffort": "medium", "description": "" },
@@ -175,6 +175,10 @@ async fn an_effort_level_the_model_codex_would_use_does_not_offer_starts_no_thre
             Some(_) => json!({ "data": [
                 { "id": "b", "model": "b", "isDefault": false, "supportedReasoningEfforts": [
                     { "reasoningEffort": "low", "description": "" }, { "reasoningEffort": "ultra", "description": "" },
+                ] },
+                // Hidden: Gasho does not list it, so its levels are not taken either.
+                { "id": "h", "model": "h", "hidden": true, "supportedReasoningEfforts": [
+                    { "reasoningEffort": "xhigh", "description": "" },
                 ] },
             ], "nextCursor": null }),
         })
@@ -187,9 +191,10 @@ async fn an_effort_level_the_model_codex_would_use_does_not_offer_starts_no_thre
         Err("Codex（a）は Effort「ultra」を受け付けません。受け付けるのは low・medium です。".into())
     );
     assert_eq!(t.server.called("config/read")[0], json!({ "cwd": "/work" }));
+    // Read as the models Gasho lists are read (codex_map::models_of): without the hidden ones.
     assert_eq!(
-        t.server.called("model/list")[1],
-        json!({ "includeHidden": true, "cursor": "2" })
+        t.server.called("model/list")[..2],
+        [json!({ "cursor": null }), json!({ "cursor": "2" })]
     );
     t.server
         .handle("config/read", |_, _| Ok(json!({ "config": { "model": "b" } })));
@@ -204,16 +209,53 @@ async fn an_effort_level_the_model_codex_would_use_does_not_offer_starts_no_thre
         t.sessions.launch("/work", None, Some("xhigh")).await,
         Err("Codex（private）は Effort「xhigh」を受け付けません。受け付けるのは low・medium・ultra です。".into())
     );
+    // A hidden model is as one model/list does not have.
+    t.server
+        .handle("config/read", |_, _| Ok(json!({ "config": { "model": "h" } })));
+    assert_eq!(
+        t.sessions.launch("/work", None, Some("xhigh")).await,
+        Err("Codex（h）は Effort「xhigh」を受け付けません。受け付けるのは low・medium・ultra です。".into())
+    );
     assert_eq!(
         t.sessions.launch("/work", None, Some("medium")).await.as_deref(),
         Ok(THREAD)
     );
+    // config/read once a launch.
+    assert_eq!(t.server.called("config/read").len(), 5);
     assert_eq!(
         t.server.called("thread/start"),
         [
             json!({ "cwd": "/work", "config": { "model_reasoning_effort": "ultra" } }),
             json!({ "cwd": "/work", "config": { "model_reasoning_effort": "medium" } }),
         ]
+    );
+}
+
+#[tokio::test]
+async fn an_effort_level_starts_no_thread_when_codex_cannot_tell_its_config_or_models() {
+    let t = Setup::new();
+    t.server.handle("config/read", |_, _| Err("method not found".into()));
+    assert!(t.sessions.launch("/work", None, Some("low")).await.is_err());
+    t.server
+        .handle("config/read", |_, _| Ok(json!({ "config": { "model": null } })));
+    t.server.handle("model/list", |_, _| Err("method not found".into()));
+    assert!(t.sessions.launch("/work", None, Some("low")).await.is_err());
+    // Pages without end: read up to MODEL_PAGES, as the models Gasho lists are.
+    t.server.handle("model/list", |_, _| {
+        Ok(
+            json!({ "data": [{ "id": "a", "model": "a", "isDefault": true, "supportedReasoningEfforts": [
+            { "reasoningEffort": "low", "description": "" },
+        ] }], "nextCursor": "more" }),
+        )
+    });
+    assert_eq!(
+        t.sessions.launch("/work", None, Some("low")).await.as_deref(),
+        Ok(THREAD)
+    );
+    assert_eq!(t.server.called("model/list").len(), 1 + super::MODEL_PAGES);
+    assert_eq!(
+        t.server.called("thread/start"),
+        [json!({ "cwd": "/work", "config": { "model_reasoning_effort": "low" } })]
     );
 }
 
