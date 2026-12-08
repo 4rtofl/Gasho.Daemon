@@ -95,6 +95,11 @@ pub(super) fn codex_parts(
             let hub = hub.clone();
             Arc::new(move |session_id, entries| hub.send(DaemonToHub::TranscriptAppend { session_id, entries }))
         },
+        tokens: Arc::new(move |session_id, days| {
+            if let Some(d) = daemon() {
+                d.record_token_days(&session_id, &days);
+            }
+        }),
     })
 }
 
@@ -145,6 +150,17 @@ impl Daemon {
             H::SessionFork {
                 request_id, session_id, ..
             } if self.codex.has(&session_id) => reply(self, request_id, error(CODEX_NO_FORK)),
+            H::SessionWake { request_id, session_id } if self.codex.has(&session_id) => {
+                self.codex.wake(&session_id);
+                reply(
+                    self,
+                    request_id,
+                    CommandResult {
+                        session_id: Some(session_id),
+                        ..result(true)
+                    },
+                );
+            }
             H::PermissionAnswer {
                 request_id,
                 session_id,
