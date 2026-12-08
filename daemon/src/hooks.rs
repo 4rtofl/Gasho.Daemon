@@ -246,6 +246,10 @@ fn write_whole(file: &Path, text: &str) -> std::io::Result<()> {
     let mut tmp = real.clone().into_os_string();
     tmp.push(format!(".gasho-{}", std::process::id()));
     let tmp = std::path::PathBuf::from(tmp);
+    // ~/.claude is there once Claude Code has run.
+    if let Some(dir) = real.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
     std::fs::write(&tmp, text)?;
     if let Ok(m) = std::fs::metadata(&real) {
         let _ = std::fs::set_permissions(&tmp, m.permissions());
@@ -795,10 +799,10 @@ mod tests {
     #[test]
     fn install_hooks_replaces_gashos_own_http_ones_too_and_keeps_the_rest() {
         let dir = tempfile::tempdir().unwrap();
-        let file = dir.path().join("settings.json");
         let built = Path::new("/src/Gasho.Daemon/target/release/gasho-daemon");
         let installed = Path::new("/h/d/current/gasho-daemon");
-        // No file yet: written without a backup.
+        // No file yet, nor its folder: written without a backup.
+        let file = dir.path().join(".claude").join("settings.json");
         assert_eq!(install_hooks(&file, built, 7741).unwrap(), "");
         let first = std::fs::read_to_string(&file).unwrap();
         assert!(first.starts_with("{\n  \"hooks\": {\n    \"SessionEnd\": ["));
