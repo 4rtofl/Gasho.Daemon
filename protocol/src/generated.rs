@@ -1009,6 +1009,10 @@ impl ::std::convert::From<&CodexLimits> for CodexLimits {
 ///    "error": {
 ///      "type": "string"
 ///    },
+///    "headingId": {
+///      "description": "heading.add: the id of the heading added.",
+///      "type": "string"
+///    },
 ///    "history": {
 ///      "description": "session.history: the conversations, the latest first.",
 ///      "type": "array",
@@ -1089,6 +1093,13 @@ pub struct CommandResult {
     pub ended: ::std::option::Option<::std::vec::Vec<::std::string::String>>,
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub error: ::std::option::Option<::std::string::String>,
+    ///heading.add: the id of the heading added.
+    #[serde(
+        rename = "headingId",
+        default,
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub heading_id: ::std::option::Option<::std::string::String>,
     ///session.history: the conversations, the latest first.
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub history: ::std::option::Option<::std::vec::Vec<PastConversation>>,

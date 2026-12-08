@@ -613,6 +613,7 @@ fn result(ok: bool, error: Option<String>) -> CommandResult {
         conflict: None,
         ended: None,
         error,
+        heading_id: None,
         history: None,
         login: None,
         stopped_turns: None,

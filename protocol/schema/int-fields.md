@@ -107,6 +107,12 @@ Gasho の main（91a86d8、2026-11-30）の `packages/protocol/src/index.ts` で
 | 1551 | WorktreeChanges.unpushed | `git rev-list --count` | daemon/src/worktrees.ts:48 |
 | 1609 | PastConversation.lastActivityAt | `Math.round(mtime)` | daemon/src/transcript.ts:818 |
 
+## その後に足したもの
+
+| 行 | 型.フィールド | 根拠 | 箇所 |
+|---|---|---|---|
+| 1652 | ClientToHub heading.move.delta | `-1` か `1`。gasho-hub がそれ以外を断る（4rtofl/Gasho.Hub#99） | Gasho.Hub go/internal/relay/headings.go |
+
 ## gasho-hub が付ける（2 か所、#149）
 
 gasho-daemon は送らない。gasho-hub（Go、4rtofl/Gasho.Hub#103）が作る値。行番号は Gasho.Daemon の `protocol/schema/protocol.ts` のもの。

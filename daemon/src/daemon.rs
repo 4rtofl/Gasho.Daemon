@@ -303,6 +303,7 @@ fn failed(error: &str) -> CommandResult {
         conflict: None,
         ended: None,
         error: Some(error.to_string()),
+        heading_id: None,
         history: None,
         login: None,
         stopped_turns: None,

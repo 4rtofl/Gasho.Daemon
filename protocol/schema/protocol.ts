@@ -774,6 +774,20 @@ export interface MachineInfo {
    * them, also while the working server is offline. Absent when none is named, and from an older Gasho server.
    */
   worktreeNames?: Record<string, string>;
+  /**
+   * The heading each worktree was put under (worktree.place), by the worktree's top folder (as worktreeNames): the id of
+   * one of ServerInfo.headings. Absent when no worktree is put under one (they show under "Other"), and from an older
+   * Gasho server.
+   */
+  worktreeHeadings?: Record<string, string>;
+}
+
+/** A heading of the sidebar's worktrees, grouped by hand (ServerInfo.headings). */
+export interface WorktreeHeading {
+  /** Stays the same when it is renamed: the screen remembers its order and whether it is folded by it. */
+  id: string;
+  /** 1 to 80 characters, without spaces before and after. */
+  title: string;
 }
 
 /**
@@ -876,6 +890,11 @@ export interface ServerInfo {
    * the same for every browser. Absent from an older Gasho server, which keeps none.
    */
   agentDefaults?: AgentDefaults;
+  /**
+   * The headings the sidebar's worktrees are put under (MachineInfo.worktreeHeadings), in their order, the same for
+   * every browser. At first "in-progress" and "in-review"; empty when all were removed. Absent from an older Gasho server.
+   */
+  headings?: WorktreeHeading[];
 }
 
 /** The latest published versions, as the Gasho server last looked them up on the package registry. */
@@ -1621,6 +1640,23 @@ export type ClientToHub =
    * `name`, or only spaces): it shows its branch again. Answered with server.result. Also while the working server is offline.
    */
   | { type: "worktree.name"; requestId: string; machine: string; path: string; name?: string }
+  /**
+   * Adds a heading of the sidebar's worktrees at the end (ServerInfo.headings); answered with server.result, whose
+   * `headingId` is the new heading's. Every browser gets the new server. An older Gasho server does not answer this,
+   * nor the heading and worktree.place messages below.
+   */
+  | { type: "heading.add"; requestId: string; title: string }
+  /** Renames a heading; its id stays. Answered with server.result. */
+  | { type: "heading.rename"; requestId: string; id: string; title: string }
+  /** Moves a heading one up (-1) or down (1); not past either end. Answered with server.result. */
+  | { type: "heading.move"; requestId: string; id: string; delta: Int }
+  /** Removes a heading; the worktrees put under it are under none ("Other"). Answered with server.result. */
+  | { type: "heading.remove"; requestId: string; id: string }
+  /**
+   * Puts a worktree of a working server under a heading (MachineInfo.worktreeHeadings), or under none (no `heading`, or
+   * null). Answered with server.result; every browser gets the machine again.
+   */
+  | { type: "worktree.place"; requestId: string; machine: string; path: string; heading?: string | null }
   | ({ requestId: string; machine: string } & SessionCommand)
   /**
    * Calls a method of a plugin's daemon part on a working server (answered with plugin.response). `summary`: what the
@@ -1906,6 +1942,8 @@ export interface CommandResult {
   warning?: string;
   /** session.input: what was asked to switch but was not switched (the session keeps what it had). */
   unapplied?: SwitchField[];
+  /** heading.add: the id of the heading added. */
+  headingId?: string;
   /** folder.create, repo.clone: the folder that was made (an absolute path). repo.register: the repository's folder. */
   path?: string;
   /**
