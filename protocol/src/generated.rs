@@ -5226,13 +5226,13 @@ impl ::std::convert::From<&PairResponse> for PairResponse {
         value.clone()
     }
 }
-///A conversation Claude Code keeps on a working server, which no Claude Code has open now.
+///A conversation Claude Code or Codex keeps on a working server, which no session has open now.
 ///
 /// <details><summary>JSON schema</summary>
 ///
 /// ```json
 ///{
-///  "description": "A conversation Claude Code keeps on a working server, which no Claude Code has open now.",
+///  "description": "A conversation Claude Code or Codex keeps on a working server, which no session has open now.",
 ///  "type": "object",
 ///  "required": [
 ///    "cwd",
@@ -5240,19 +5240,24 @@ impl ::std::convert::From<&PairResponse> for PairResponse {
 ///    "sessionId"
 ///  ],
 ///  "properties": {
+///    "agent": {
+///      "description": "Whose conversation it is. Absent from a gasho-daemon that lists only Claude Code's: it is Claude Code's.",
+///      "$ref": "#/definitions/AgentKind"
+///    },
 ///    "cwd": {
 ///      "description": "The folder it ran in.",
 ///      "type": "string"
 ///    },
 ///    "lastActivityAt": {
-///      "description": "When its transcript was last written (ms since the epoch).",
+///      "description": "When its transcript or thread was last written (ms since the epoch).",
 ///      "$ref": "#/definitions/Int"
 ///    },
 ///    "sessionId": {
+///      "description": "Claude Code's session id, or Codex's thread id.",
 ///      "type": "string"
 ///    },
 ///    "title": {
-///      "description": "Its name (/rename), or the title Claude Code gave it, or the start of its first message.",
+///      "description": "Its name (/rename, or Codex's thread name), or the title Claude Code gave it, or the start of its first message.",
 ///      "type": "string"
 ///    }
 ///  },
@@ -5263,14 +5268,18 @@ impl ::std::convert::From<&PairResponse> for PairResponse {
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct PastConversation {
+    ///Whose conversation it is. Absent from a gasho-daemon that lists only Claude Code's: it is Claude Code's.
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub agent: ::std::option::Option<AgentKind>,
     ///The folder it ran in.
     pub cwd: ::std::string::String,
-    ///When its transcript was last written (ms since the epoch).
+    ///When its transcript or thread was last written (ms since the epoch).
     #[serde(rename = "lastActivityAt")]
     pub last_activity_at: crate::int::Int,
+    ///Claude Code's session id, or Codex's thread id.
     #[serde(rename = "sessionId")]
     pub session_id: ::std::string::String,
-    ///Its name (/rename), or the title Claude Code gave it, or the start of its first message.
+    ///Its name (/rename, or Codex's thread name), or the title Claude Code gave it, or the start of its first message.
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub title: ::std::option::Option<::std::string::String>,
 }

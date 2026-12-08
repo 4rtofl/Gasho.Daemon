@@ -49,36 +49,59 @@ pub fn context_of(before: Option<&ContextWindow>, usage: &Value, now: i64) -> Op
 
 /// What a thread has used: Codex's total as it last reported it, and what each report added to that, in all, per hour
 /// (the last TOKEN_HOURS) and per day (the last year).
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct ThreadUsage {
-    seen: Usage,
+    /// None until Codex first reports, when what the thread had used before it was taken in is not known.
+    seen: Option<Usage>,
     total: Usage,
     hours: Vec<(i64, Usage)>,
     days: IndexMap<String, i64>,
 }
 
 impl ThreadUsage {
-    /// A thread kept by a gasho-daemon that did not count its tokens: what it reports first is what it had used by
-    /// then, in its total but in no hour or day, as when it was used is not known.
-    pub fn from_first_report(seen: Usage) -> ThreadUsage {
+    /// A thread started here: all it reports is its own, from zero.
+    pub fn started() -> ThreadUsage {
+        ThreadUsage::from_base(Usage::default())
+    }
+
+    /// A thread forked from one whose total Codex last reported as `base`: the fork's total starts from it (Codex
+    /// carries it over with the conversation copied), and only what is added to it is the fork's own.
+    pub fn from_base(base: Usage) -> ThreadUsage {
         ThreadUsage {
-            seen,
-            total: seen,
-            ..ThreadUsage::default()
+            seen: Some(base),
+            ..ThreadUsage::awaiting(IndexMap::new())
+        }
+    }
+
+    /// A thread taken in with what it had used before unknown (kept by a gasho-daemon that did not count its tokens,
+    /// or opened again from Codex's past conversations): what it reports first is what it had used by then, in its
+    /// total but in no hour or day, as when it was used is not known. `days` are those already counted for it (the
+    /// home screen's TokenDays of a thread opened again), which what it uses from then on adds to.
+    pub fn awaiting(days: IndexMap<String, i64>) -> ThreadUsage {
+        ThreadUsage {
+            seen: None,
+            total: Usage::default(),
+            hours: Vec::new(),
+            days,
         }
     }
 
     /// Takes Codex's total as reported at `now`; returns whether what is kept changed. A kind that went down (a
     /// context overflow) takes nothing back: it is the base for the next report.
     pub fn report(&mut self, seen: Usage, now: i64) -> bool {
-        let gained = Usage {
-            input: (seen.input - self.seen.input).max(0),
-            output: (seen.output - self.seen.output).max(0),
-            cache_write: (seen.cache_write - self.seen.cache_write).max(0),
-            cache_read: (seen.cache_read - self.seen.cache_read).max(0),
+        let Some(before) = self.seen else {
+            self.seen = Some(seen);
+            self.total.add(&seen, 1);
+            return true;
         };
-        let changed = seen != self.seen;
-        self.seen = seen;
+        let gained = Usage {
+            input: (seen.input - before.input).max(0),
+            output: (seen.output - before.output).max(0),
+            cache_write: (seen.cache_write - before.cache_write).max(0),
+            cache_read: (seen.cache_read - before.cache_read).max(0),
+        };
+        let changed = seen != before;
+        self.seen = Some(seen);
         if gained.sum() == 0 {
             return changed;
         }
@@ -117,19 +140,25 @@ impl ThreadUsage {
         &self.days
     }
 
+    /// Codex's total as it last reported it, once it has.
+    pub fn seen(&self) -> Option<Usage> {
+        self.seen
+    }
+
     /// As codex-threads.json keeps it.
     pub fn to_json(&self) -> Value {
         // In the order of the protocol's TokenUsage.
         let wire = |u: &Usage| json!({ "input": u.input, "output": u.output, "cacheWrite": u.cache_write, "cacheRead": u.cache_read });
         json!({
-            "seen": wire(&self.seen),
+            "seen": self.seen.as_ref().map_or(Value::Null, wire),
             "total": wire(&self.total),
             "hours": self.hours.iter().map(|(h, u)| json!([h, wire(u)])).collect::<Vec<_>>(),
             "days": self.days.iter().map(|(d, t)| json!([d, t])).collect::<Vec<_>>(),
         })
     }
 
-    /// What codex-threads.json kept; None when it is not that.
+    /// What codex-threads.json kept; None when it is not that. A `seen` of null is a thread that Codex has not
+    /// reported since it was taken in (a gasho-daemon before that reads it as a thread kept without its tokens).
     pub fn from_json(v: &Value) -> Option<ThreadUsage> {
         let usage = |v: Option<&Value>| -> Option<Usage> {
             let o: &Map<String, Value> = v?.as_object()?;
@@ -142,7 +171,10 @@ impl ThreadUsage {
         };
         let pairs = |key: &str| v.get(key).and_then(Value::as_array).into_iter().flatten();
         Some(ThreadUsage {
-            seen: usage(v.get("seen"))?,
+            seen: match v.get("seen")? {
+                Value::Null => None,
+                seen => Some(usage(Some(seen))?),
+            },
             total: usage(v.get("total"))?,
             hours: pairs("hours")
                 .filter_map(|p| Some((Int::from_json(p.get(0)?)?.0, usage(p.get(1))?)))
@@ -219,7 +251,7 @@ mod tests {
     #[test]
     fn each_report_counts_only_what_the_total_gained_and_an_overflow_takes_nothing_back() {
         let now = at("2026-12-08T03:00:00Z");
-        let mut u = ThreadUsage::default();
+        let mut u = ThreadUsage::started();
         assert_eq!(u.tokens(), None);
         assert!(u.report(total(1000, 600, 100, 50), now));
         assert_eq!(sum_of_days(&u), 1050);
@@ -238,7 +270,8 @@ mod tests {
     #[test]
     fn a_thread_kept_without_its_tokens_counts_only_what_it_uses_from_then_on() {
         let now = at("2026-12-08T03:00:00Z");
-        let mut u = ThreadUsage::from_first_report(total(9000, 0, 0, 100));
+        let mut u = ThreadUsage::awaiting(IndexMap::new());
+        assert!(u.report(total(9000, 0, 0, 100), now));
         assert_eq!(u.days().len(), 0);
         assert_eq!(u.hours(now), None);
         u.report(total(9200, 0, 0, 130), now);
@@ -248,8 +281,35 @@ mod tests {
     }
 
     #[test]
+    fn a_fork_counts_only_what_is_added_to_the_total_it_carries_over() {
+        let now = at("2026-12-08T03:00:00Z");
+        let mut u = ThreadUsage::from_base(total(9000, 0, 0, 100));
+        assert_eq!(u.tokens(), None);
+        // Its first report holds the conversation it was forked from: only the reply after it is the fork's.
+        assert!(u.report(total(9200, 0, 0, 130), now));
+        assert_eq!(sum_of_days(&u), 230);
+        assert_eq!(u.tokens().unwrap().input.0 + u.tokens().unwrap().output.0, 230);
+    }
+
+    #[test]
+    fn a_thread_opened_again_adds_to_the_days_already_counted_for_it() {
+        let now = at("2026-12-08T03:00:00Z");
+        let counted: IndexMap<String, i64> = [("2026-12-07".to_string(), 500), ("2026-12-08".to_string(), 300)].into();
+        let mut u = ThreadUsage::awaiting(counted);
+        // What it reports first is what the whole conversation has used: in its total, in no day again.
+        assert!(u.report(total(9000, 0, 0, 100), now));
+        assert_eq!(
+            u.days().iter().map(|(d, t)| (d.as_str(), *t)).collect::<Vec<_>>(),
+            [("2026-12-07", 500), ("2026-12-08", 300)]
+        );
+        u.report(total(9200, 0, 0, 130), now);
+        assert_eq!(u.days()["2026-12-08"], 530);
+        assert_eq!(u.tokens().unwrap().input.0, 9200);
+    }
+
+    #[test]
     fn hours_and_days_are_those_of_the_report_days_end_at_midnight_in_japan() {
-        let mut u = ThreadUsage::default();
+        let mut u = ThreadUsage::started();
         u.report(total(10, 0, 0, 0), at("2026-12-07T14:59:59Z"));
         u.report(total(30, 0, 0, 0), at("2026-12-07T15:00:00Z"));
         assert_eq!(
@@ -270,7 +330,7 @@ mod tests {
 
     #[test]
     fn what_codex_threads_json_keeps_is_read_back_as_it_was() {
-        let mut u = ThreadUsage::default();
+        let mut u = ThreadUsage::started();
         u.report(total(1000, 600, 100, 50), at("2026-12-08T03:00:00Z"));
         let kept = u.to_json();
         assert_eq!(
@@ -280,5 +340,10 @@ mod tests {
         assert_eq!(kept["days"], json!([["2026-12-08", 1050]]));
         assert_eq!(ThreadUsage::from_json(&kept), Some(u));
         assert_eq!(ThreadUsage::from_json(&json!({ "total": {} })), None);
+        // A thread Codex has not reported since it was taken in keeps the days counted for it, and no base.
+        let waiting = ThreadUsage::awaiting([("2026-12-08".to_string(), 300)].into());
+        let kept = waiting.to_json();
+        assert_eq!(kept["seen"], Value::Null);
+        assert_eq!(ThreadUsage::from_json(&kept), Some(waiting));
     }
 }

@@ -34,9 +34,9 @@ use crate::managed::{
 };
 use crate::screen::{
     Screen, at_bottom, banner_model, bottom_lines, chrome_onboarding_open, clear_prompt_keys, dialog_open,
-    mcp_question_open, model_picker_options, notice_key, prompt_box_lines, prompt_holds, prompt_rule_ultracode,
-    resume_question_open, status_line, switch_question, tasks_dialog_open, trust_prompt_re, trust_question,
-    typed_in_box,
+    mcp_question_open, model_picker_options, notice_key, permission_prompt_re, prompt_box_at_bottom, prompt_box_lines,
+    prompt_holds, prompt_rule_ultracode, resume_question_open, screen_lines, status_line, switch_question,
+    tasks_dialog_open, trust_prompt_re, trust_question, typed_in_box,
 };
 use crate::session_args::{
     SessionCommands, agent_worktree_args, guard_hooks, question_hooks, session_commands, status_line_launch,
@@ -67,6 +67,14 @@ const RETRY: Duration = Duration::from_secs(5);
 const AUTO_RETRY: Duration = Duration::from_secs(30);
 /// How long the Gasho server may take to answer worktree.name.
 const NAMING_WAIT: Duration = Duration::from_secs(10);
+/// After a slash command typed from Gasho, how long a panel it opens may take to show (Claude Code 2.1.337 shows one
+/// within 0.4 s). A command that opens none is answered this much later.
+const COMMAND_PANEL_WAIT: Duration = Duration::from_millis(1500);
+/// …and how long one that shows later still counts as the command's: it is closed before the next input is typed.
+const COMMAND_PANEL_LATE: Duration = Duration::from_secs(30);
+/// What Claude Code's file says the session waits for while a command's panel (or another dialog of Claude Code's
+/// own) has the keys. A permission request or a question says otherwise.
+const DIALOG_OPEN: &str = "dialog open";
 /// How long the screens read again (by a refresh, or after the states: see `read_states`) wait for a session's screen
 /// (the reads before typing wait the terminal's own timeout, 15 s). A terminal host answers in milliseconds. The
 /// screens are read every 3 s and after hooks, so a longer wait for a terminal that is stopped or swapped out would make
@@ -95,6 +103,11 @@ pub struct Launched {
     pub(crate) flushing: Mutex<HashSet<String>>,
     /// Until when input must wait (after a try that could not type, or was not sure).
     pub(crate) settle_until: Mutex<HashMap<String, Instant>>,
+    /// The terminals whose last input typed from Gasho was a slash command, and when (see close_command_panel).
+    pub(crate) command_typed: Mutex<HashMap<String, Instant>>,
+    /// When Claude was last seen working in each session (busy, or a tool call), by session id: a panel that opens
+    /// after that is no command's (see flush_in).
+    pub(crate) worked_at: Mutex<HashMap<String, Instant>>,
     /// The answers to worktree.name that the Gasho server is to give, by request id.
     namings: Mutex<HashMap<String, oneshot::Sender<CommandResult>>>,
     /// The Gasho server's default effort level and model, for the launches that do not pass through it (the control
@@ -136,6 +149,8 @@ impl Launched {
             own_pids: Mutex::new(HashSet::new()),
             flushing: Mutex::new(HashSet::new()),
             settle_until: Mutex::new(HashMap::new()),
+            command_typed: Mutex::new(HashMap::new()),
+            worked_at: Mutex::new(HashMap::new()),
             namings: Mutex::new(HashMap::new()),
             launch_defaults: Mutex::new((None, None)),
             claude_tmp_opening: Mutex::new(HashMap::new()),
@@ -178,6 +193,21 @@ pub fn error(e: impl Into<String>) -> CommandResult {
         error: Some(e.into()),
         ..result(false)
     }
+}
+
+/// "Resume this conversation?", the title of the question in any of its forms.
+static RESUME_QUESTION: std::sync::LazyLock<regex::Regex> =
+    std::sync::LazyLock::new(|| regex::Regex::new(r"Resume this conversation\?").expect("a pattern"));
+
+/// Questions that Claude Code asks of its own while its file says `dialog open`, which no command typed from Gasho
+/// opened and Esc would answer: the question about resuming an old, long conversation (Esc dismisses or answers it,
+/// before gasho-daemon can answer it as it should), the question about a folder's MCP servers, a permission dialog.
+fn other_question_open(screen: &str) -> bool {
+    resume_question_open(screen)
+        || at_bottom(screen, &RESUME_QUESTION, 20)
+        || mcp_question_open(screen)
+        || crate::dialogs::permission_dialog(screen).is_some()
+        || at_bottom(screen, permission_prompt_re(), 15)
 }
 
 /// The word a protocol enum is written as ("high", "opus").
@@ -1299,7 +1329,27 @@ impl Daemon {
             self.l().settle_until.lock().unwrap().remove(&id);
         }
         let terminals = &self.l().terminals;
-        let status = self.current_status(pid).await;
+        let mut status = self.current_status(pid).await;
+        if status == Some(SessionStatus::Busy) {
+            self.saw_work(&id);
+        }
+        // A panel that a slash command typed from Gasho opened after flush_item stopped waiting for it. Once Claude has
+        // worked since the command (a skill, /review, a text that starts with "/"), a dialog is no command's panel but
+        // one that Claude Code opens as Claude works, such as an MCP server's question, where Esc would decline.
+        let typed_at = self.l().command_typed.lock().unwrap().get(terminal).copied();
+        let worked_at = self.l().worked_at.lock().unwrap().get(&id).copied();
+        let lately = typed_at.is_some_and(|at| at.elapsed() < COMMAND_PANEL_LATE && worked_at.is_none_or(|w| w < at));
+        if status == Some(SessionStatus::Waiting) && lately {
+            match self.close_command_panel(terminal, pid).await {
+                Some(true) => {
+                    log!("{name}: closed the panel that a command typed from Gasho opened late");
+                    self.l().command_typed.lock().unwrap().remove(terminal);
+                    status = self.current_status(pid).await;
+                }
+                Some(false) => log!("{name}: could not close the panel that a command typed from Gasho opened"),
+                None => {}
+            }
+        }
         let busy = status == Some(SessionStatus::Busy);
         let mut held = None;
         if status != Some(SessionStatus::Idle) {
@@ -1523,11 +1573,139 @@ impl Daemon {
                 ));
             }
             TypeResult::Sent => {
+                // gasho-daemon's own commands (/rename) open no panel.
+                let command = (!item.auto)
+                    .then(|| item.text.trim_start())
+                    .filter(|t| t.starts_with('/'))
+                    .and_then(|t| t.split_whitespace().next());
+                let pid = self.managed().get(id).map(|m| m.pid.0);
+                match (command, pid) {
+                    (Some(command), Some(pid)) => {
+                        self.l()
+                            .command_typed
+                            .lock()
+                            .unwrap()
+                            .insert(terminal.to_string(), Instant::now());
+                        match self.panel_after_command(terminal, pid).await {
+                            Some(true) => {
+                                log!("{name}: closed the panel that {command} opened");
+                                self.l().command_typed.lock().unwrap().remove(terminal);
+                                out.warnings.push(format!(
+                                    "{command} が Claude Code の端末に開いた画面は、Gasho では操作できないので閉じました。"
+                                ));
+                            }
+                            Some(false) => {
+                                log!("{name}: could not close the panel that {command} opened");
+                                out.warnings.push(format!(
+                                    "{command} が Claude Code の端末に開いた画面を閉じられませんでした。working server で gasho-daemon attach を使い、端末で閉じてください。"
+                                ));
+                            }
+                            None => {}
+                        }
+                    }
+                    _ => {
+                        self.l().command_typed.lock().unwrap().remove(terminal);
+                    }
+                }
                 self.schedule_refresh(Duration::from_millis(500));
             }
         }
         self.emit_sessions();
         Ok(Some(out))
+    }
+
+    /// Right after a slash command was typed: waits up to COMMAND_PANEL_WAIT for a panel it opens, and closes it.
+    /// Some(whether it was closed) when one opened; None when none did in time, or Claude works on the command, or
+    /// waits for something else (such as a permission request), which is the person's to answer.
+    async fn panel_after_command(&self, terminal: &str, pid: i64) -> Option<bool> {
+        let until = Instant::now() + COMMAND_PANEL_WAIT;
+        loop {
+            let reg = read_registry(&self.cfg.claude_dir, Int(pid)).await;
+            match reg.as_ref().and_then(|r| r.status.as_deref()) {
+                // Claude works on the command: what opens from now on is not its panel.
+                Some("busy") => {
+                    self.l().command_typed.lock().unwrap().remove(terminal);
+                    return None;
+                }
+                Some("waiting") if reg.as_ref().and_then(|r| r.waiting_for.as_deref()) != Some(DIALOG_OPEN) => {
+                    return None;
+                }
+                // Claude Code can write its file before the panel is drawn: looked at again until it is.
+                Some("waiting") => {
+                    if let Some(closed) = self.close_command_panel(terminal, pid).await {
+                        return Some(closed);
+                    }
+                }
+                _ => {}
+            }
+            if Instant::now() >= until {
+                return None;
+            }
+            sleep(Duration::from_millis(100)).await;
+        }
+    }
+
+    /// Whether Claude Code's file says that a dialog of its own is open: a command's panel, mostly.
+    async fn waits_for_dialog(&self, pid: i64) -> bool {
+        is_alive(pid)
+            && read_registry(&self.cfg.claude_dir, Int(pid)).await.is_some_and(|r| {
+                r.status.as_deref() == Some("waiting") && r.waiting_for.as_deref() == Some(DIALOG_OPEN)
+            })
+    }
+
+    /// Whether a panel of Claude Code's own has the keys: its file says so, the prompt box is not at the bottom of the
+    /// screen, and what has the keys is no question that Claude Code asks of its own (see other_question_open).
+    async fn command_panel_open(&self, terminal: &str, pid: i64) -> bool {
+        self.waits_for_dialog(pid).await
+            && self
+                .l()
+                .terminals
+                .screen(terminal)
+                .await
+                .is_ok_and(|s| !prompt_box_at_bottom(&screen_lines(&s.plain)) && !other_question_open(&s.plain))
+    }
+
+    /// Claude was seen working in the session (busy, or a tool call).
+    pub(crate) fn saw_work(&self, session_id: &str) {
+        self.l()
+            .worked_at
+            .lock()
+            .unwrap()
+            .insert(session_id.to_string(), Instant::now());
+    }
+
+    /// Closes with Esc a panel that a slash command typed from Gasho opened in Claude Code (`/tasks`, `/add-dir <path>`
+    /// asking whether to trust the folder, a plugin's command; see refused_command for the commands refused instead).
+    /// Esc closes or cancels such a panel and changes nothing; /config takes two (the first leaves its list of
+    /// settings). Only a panel that opened within COMMAND_PANEL_LATE of the command is closed: one opened later, from
+    /// the terminal, is the person's. Some(whether it is closed now), or None when no panel is open.
+    async fn close_command_panel(&self, terminal: &str, pid: i64) -> Option<bool> {
+        if !self.command_panel_open(terminal, pid).await {
+            return None;
+        }
+        for _ in 0..4 {
+            if self.l().terminals.keys(terminal, &["Esc"]).await.is_err() {
+                return Some(false);
+            }
+            self.wait_screen(
+                terminal,
+                |s| prompt_box_at_bottom(&screen_lines(&s.plain)),
+                Duration::from_millis(1500),
+                Duration::from_millis(150),
+            )
+            .await;
+            if !self.command_panel_open(terminal, pid).await {
+                break;
+            }
+        }
+        // Claude Code writes its file once it has drawn the prompt box again.
+        for _ in 0..10 {
+            if !self.waits_for_dialog(pid).await {
+                return Some(true);
+            }
+            sleep(Duration::from_millis(100)).await;
+        }
+        Some(false)
     }
 
     /// Types `text` into Claude Code's prompt box and presses Enter once, checking each step on the screen:

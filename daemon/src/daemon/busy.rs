@@ -215,6 +215,18 @@ impl Daemon {
     pub(crate) fn hook_seen(self: &Arc<Self>, payload: &Value) {
         let now = self.busy_now();
         self.busy.tool_hold.lock().unwrap().observe(payload, now);
+        // A tool call: Claude works, and a dialog that opens now is no command's panel (see flush_in).
+        if let Some(id) = payload
+            .get("session_id")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            && matches!(
+                payload.get("hook_event_name").and_then(Value::as_str),
+                Some("PreToolUse" | "PostToolUse" | "PostToolUseFailure" | "PermissionRequest")
+            )
+        {
+            self.saw_work(id);
+        }
         if self.busy.permissions.lock().unwrap().observe(payload) {
             self.emit_sessions();
         }
@@ -235,6 +247,9 @@ impl Daemon {
     /// A session's state as just read: a request whose dialog has closed is let go of. Returns whether the requests
     /// changed.
     pub(crate) fn saw_status(&self, session_id: &str, status: SessionStatus) -> bool {
+        if status == SessionStatus::Busy {
+            self.saw_work(session_id);
+        }
         self.busy.permissions.lock().unwrap().status(session_id, status)
     }
 
@@ -243,8 +258,10 @@ impl Daemon {
         let mut p = self.busy.permissions.lock().unwrap();
         let mut asked = self.busy.asked.lock().unwrap();
         let mut prompts = self.busy.prompts.lock().unwrap();
+        let mut worked = self.l().worked_at.lock().unwrap();
         for id in ids {
             p.settle_session(id);
+            worked.remove(id);
             asked.remove(id);
             prompts.remove(id);
         }

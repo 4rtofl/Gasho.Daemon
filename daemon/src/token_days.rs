@@ -118,6 +118,11 @@ impl TokenDays {
         }
     }
 
+    /// What has been recorded for a session, per day.
+    pub fn of(&self, session_id: &str) -> IndexMap<String, i64> {
+        self.sessions.get(session_id).cloned().unwrap_or_default()
+    }
+
     fn total(&self, day: &str) -> i64 {
         self.sessions.values().map(|d| d.get(day).copied().unwrap_or(0)).sum()
     }
