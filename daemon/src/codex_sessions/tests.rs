@@ -15,6 +15,14 @@ use super::{CodexInput, CodexOptions, CodexSessions, Folder, NOTHING_SAID, name_
 use crate::codex_rpc::tests::{FakeAppServer, THREAD, until};
 use crate::util::now_ms;
 
+/// An input of text only.
+fn said(text: &str) -> CodexInput {
+    CodexInput {
+        text: text.into(),
+        ..CodexInput::default()
+    }
+}
+
 /// What the folder reads as; held while `hold` is set (see drop_while_reading_the_folder).
 #[derive(Default)]
 struct FolderRead {
@@ -288,7 +296,7 @@ async fn a_threads_status_follows_what_codex_says_and_the_name_codex_gives_it_is
 async fn an_input_to_an_idle_session_starts_a_turn_while_it_works_inputs_wait_and_go_one_at_a_time() {
     let t = Setup::new();
     t.launch().await;
-    let r = t.sessions.input(THREAD, "1つ目", None, None).await;
+    let r = t.sessions.input(THREAD, said("1つ目")).await;
     assert_eq!((r.ok, r.queued), (true, Some(false)));
     assert_eq!(
         t.server.called("turn/start")[0]["input"],
@@ -296,8 +304,8 @@ async fn an_input_to_an_idle_session_starts_a_turn_while_it_works_inputs_wait_an
     );
     assert_eq!(t.info().status, SessionStatus::Busy);
 
-    assert_eq!(t.sessions.input(THREAD, "2つ目", None, None).await.queued, Some(true));
-    assert_eq!(t.sessions.input(THREAD, "3つ目", None, None).await.queued, Some(true));
+    assert_eq!(t.sessions.input(THREAD, said("2つ目")).await.queued, Some(true));
+    assert_eq!(t.sessions.input(THREAD, said("3つ目")).await.queued, Some(true));
     assert_eq!(t.info().pending_inputs.map(|p| p.0), Some(2));
     assert_eq!(t.server.called("turn/start").len(), 1);
 
@@ -307,6 +315,15 @@ async fn an_input_to_an_idle_session_starts_a_turn_while_it_works_inputs_wait_an
     assert_eq!(text_of_input(&t.server.called("turn/start")[1]), "2つ目");
     until("one left", 5000, || t.info().pending_inputs.map(|p| p.0) == Some(1)).await;
     assert_eq!(t.server.called("turn/start").len(), 2);
+}
+
+/// An input of text which switches the thread to `model` and `effort`.
+fn switching(text: &str, model: Option<&str>, effort: Option<&str>) -> CodexInput {
+    CodexInput {
+        model: model.map(String::from),
+        effort: effort.map(String::from),
+        ..said(text)
+    }
 }
 
 /// Codex's list of models: two pages, as model/list gives them.
@@ -341,18 +358,18 @@ async fn an_input_switches_the_thread_to_a_model_and_effort_level_codex_lists_fo
     );
 
     // Not in the list, or not the model's: refused, and nothing is sent.
-    let r = t.sessions.input(THREAD, "x", Some("gpt-z"), None).await;
+    let r = t.sessions.input(THREAD, switching("x", Some("gpt-z"), None)).await;
     assert_eq!(
         r.error.as_deref(),
         Some("このモデルは、この working server の Codex にありません。")
     );
-    let r = t.sessions.input(THREAD, "x", None, Some("ultra")).await;
+    let r = t.sessions.input(THREAD, switching("x", None, Some("ultra"))).await;
     assert_eq!(r.error.as_deref(), Some("この Effort は、このモデルでは選べません。"));
     assert!(t.server.called("turn/start").is_empty());
 
     let r = t
         .sessions
-        .input(THREAD, "切り替えて", Some("gpt-b"), Some("ultra"))
+        .input(THREAD, switching("切り替えて", Some("gpt-b"), Some("ultra")))
         .await;
     assert_eq!((r.ok, r.queued), (true, Some(false)));
     let call = &t.server.called("turn/start")[0];
@@ -368,11 +385,17 @@ async fn an_input_switches_the_thread_to_a_model_and_effort_level_codex_lists_fo
 
     // While it works: the effort level is checked against the model of the input waiting before it.
     assert_eq!(
-        t.sessions.input(THREAD, "戻して", Some("gpt-a"), None).await.queued,
+        t.sessions
+            .input(THREAD, switching("戻して", Some("gpt-a"), None))
+            .await
+            .queued,
         Some(true)
     );
     assert_eq!(
-        t.sessions.input(THREAD, "低く", None, Some("low")).await.queued,
+        t.sessions
+            .input(THREAD, switching("低く", None, Some("low")))
+            .await
+            .queued,
         Some(true)
     );
     t.server
@@ -390,14 +413,54 @@ async fn a_codex_that_lists_no_models_switches_none() {
     until("model/list", 5000, || !t.server.called("model/list").is_empty()).await;
     pause(50).await;
     assert_eq!(t.sessions.models(), None);
-    let r = t.sessions.input(THREAD, "x", Some("gpt-a"), None).await;
+    let r = t.sessions.input(THREAD, switching("x", Some("gpt-a"), None)).await;
     assert_eq!(
         r.error.as_deref(),
         Some("Codex のモデルの一覧を読めていないため、モデルと Effort を切り替えられません。")
     );
-    let r = t.sessions.input(THREAD, "x", None, None).await;
+    let r = t.sessions.input(THREAD, said("x")).await;
     assert!(r.ok);
     assert_eq!(t.server.called("turn/start")[0].get("model"), None);
+}
+
+#[tokio::test]
+async fn an_input_with_images_typed_while_the_session_works_waits_and_goes_with_its_images() {
+    let t = Setup::new();
+    t.launch().await;
+    t.sessions.input(THREAD, said("作業して")).await;
+    let with_images = CodexInput {
+        text: "@/a/1-x.png\n@/a/2-notes.txt".into(),
+        images: vec!["/a/1-x.png".into()],
+        ..CodexInput::default()
+    };
+    assert_eq!(t.sessions.input(THREAD, with_images).await.queued, Some(true));
+    let only_an_image = CodexInput {
+        text: String::new(),
+        images: vec!["/a/3-y.jpg".into()],
+        ..CodexInput::default()
+    };
+    assert_eq!(t.sessions.input(THREAD, only_an_image).await.queued, Some(true));
+
+    t.server
+        .notify("thread/status/changed", json!({ "status": { "type": "idle" } }));
+    until("the input with images", 5000, || {
+        t.server.called("turn/start").len() == 2
+    })
+    .await;
+    assert_eq!(
+        t.server.called("turn/start")[1]["input"],
+        json!([
+            { "type": "text", "text": "@/a/1-x.png\n@/a/2-notes.txt", "text_elements": [] },
+            { "type": "localImage", "path": "/a/1-x.png" },
+        ])
+    );
+    t.server
+        .notify("thread/status/changed", json!({ "status": { "type": "idle" } }));
+    until("the image alone", 5000, || t.server.called("turn/start").len() == 3).await;
+    assert_eq!(
+        t.server.called("turn/start")[2]["input"],
+        json!([{ "type": "localImage", "path": "/a/3-y.jpg" }])
+    );
 }
 
 #[tokio::test]
@@ -405,7 +468,7 @@ async fn an_input_that_codex_refuses_is_said_to_be_refused_and_does_not_wait() {
     let t = Setup::new();
     t.launch().await;
     t.server.handle("turn/start", |_, _| Err("thread is archived".into()));
-    let r = t.sessions.input(THREAD, "x", None, None).await;
+    let r = t.sessions.input(THREAD, said("x")).await;
     assert!(!r.ok);
     assert!(r.error.unwrap().contains("thread is archived"));
     assert_eq!(t.info().pending_inputs, None);
@@ -416,7 +479,7 @@ async fn when_codex_refuses_a_waiting_input_the_inputs_after_it_are_still_sent()
     let t = Setup::new();
     t.launch().await;
     for text in ["1つ目", "2つ目", "3つ目"] {
-        t.sessions.input(THREAD, text, None, None).await;
+        t.sessions.input(THREAD, said(text)).await;
     }
     let refused = AtomicBool::new(false);
     t.server.handle("turn/start", move |_, _| {
@@ -456,8 +519,8 @@ async fn when_a_turn_ends_before_turn_start_is_answered_the_input_waiting_behind
         Ok(json!({ "turn": { "id": id, "status": "completed" } }))
     });
     let (a, b) = tokio::join!(
-        t.sessions.input(THREAD, "1つ目", None, None),
-        t.sessions.input(THREAD, "2つ目", None, None)
+        t.sessions.input(THREAD, said("1つ目")),
+        t.sessions.input(THREAD, said("2つ目"))
     );
     assert!(a.ok && b.ok);
     until("the second input", 5000, || t.server.called("turn/start").len() == 2).await;
@@ -469,7 +532,7 @@ async fn when_a_turn_ends_before_turn_start_is_answered_the_input_waiting_behind
 async fn the_events_of_a_turn_are_those_the_gasho_server_makes_notifications_from() {
     let t = Setup::new();
     t.launch().await;
-    t.sessions.input(THREAD, "お願いします", None, None).await;
+    t.sessions.input(THREAD, said("お願いします")).await;
     t.server.notify(
         "turn/started",
         json!({ "turn": { "id": "turn-1", "status": "inProgress" } }),
@@ -502,7 +565,7 @@ async fn the_events_of_a_turn_are_those_the_gasho_server_makes_notifications_fro
 async fn an_interrupted_turn_stops_by_its_id_leaves_its_mark_and_is_no_stop() {
     let t = Setup::new();
     t.launch().await;
-    t.sessions.input(THREAD, "x", None, None).await;
+    t.sessions.input(THREAD, said("x")).await;
     assert!(t.sessions.interrupt(THREAD).await.ok);
     assert_eq!(
         t.server.called("turn/interrupt")[0],
@@ -672,7 +735,7 @@ async fn after_the_connection_ends_it_connects_again_the_thread_is_loaded_waitin
     .await;
     assert_eq!(t.info().permission_requests, None);
     assert_eq!(
-        t.sessions.input(THREAD, "待っている発言", None, None).await.queued,
+        t.sessions.input(THREAD, said("待っている発言")).await.queued,
         Some(true)
     );
 
@@ -701,7 +764,7 @@ async fn a_turn_that_ended_while_the_connection_was_gone_is_told_and_its_message
     let t = Setup::new();
     t.launch().await;
     t.sessions.page(THREAD, None, 80).await;
-    t.sessions.input(THREAD, "長い作業", None, None).await;
+    t.sessions.input(THREAD, said("長い作業")).await;
     assert_eq!(t.info().status, SessionStatus::Busy);
 
     t.server.handle("thread/turns/list", |_, _| {
@@ -833,7 +896,7 @@ async fn a_thread_that_could_not_be_loaded_is_loaded_again_and_the_input_waiting
     until("the failed load", 8000, || t.server.called("thread/resume").len() == 1).await;
     until("not usable yet", 5000, || t.info().status == SessionStatus::Unknown).await;
     assert_eq!(
-        t.sessions.input(THREAD, "待っている発言", None, None).await.queued,
+        t.sessions.input(THREAD, said("待っている発言")).await.queued,
         Some(true)
     );
     until("loaded again", 8000, || t.server.called("thread/resume").len() == 2).await;
@@ -873,7 +936,7 @@ async fn a_thread_codex_no_longer_has_is_taken_off_the_list() {
 async fn removing_a_session_stops_its_turn_and_leaves_the_thread_the_conversation_stays_with_codex() {
     let t = Setup::new();
     t.launch().await;
-    t.sessions.input(THREAD, "x", None, None).await;
+    t.sessions.input(THREAD, said("x")).await;
     assert!(t.sessions.remove(THREAD).await.ok);
     assert_eq!(
         t.server.called("turn/interrupt")[0],
@@ -1065,7 +1128,7 @@ async fn a_session_started_without_a_name_is_named_after_its_first_message_in_ga
     t.launch().await;
     assert_eq!(kept(&t)[0]["autoName"], true);
     let first = format!("{}\n2 行目", "あ".repeat(70));
-    t.sessions.input(THREAD, &first, None, None).await;
+    t.sessions.input(THREAD, said(&first)).await;
     let name = "あ".repeat(60);
     until("named", 5000, || t.info().name.as_deref() == Some(name.as_str())).await;
     until("told to Codex", 5000, || !t.server.called("thread/name/set").is_empty()).await;
@@ -1078,7 +1141,7 @@ async fn a_session_started_without_a_name_is_named_after_its_first_message_in_ga
 
     // Only after the first message.
     finish_turn(&t, "turn-1").await;
-    t.sessions.input(THREAD, "2つ目", None, None).await;
+    t.sessions.input(THREAD, said("2つ目")).await;
     until("the second turn", 5000, || t.server.called("turn/start").len() == 2).await;
     pause(100).await;
     assert_eq!(t.server.called("thread/name/set").len(), 1);
@@ -1091,7 +1154,7 @@ async fn a_session_named_before_its_first_message_keeps_that_name() {
     t.server
         .notify("thread/name/updated", json!({ "threadName": "Codex で付けた名前" }));
     until("named", 5000, || t.info().name.as_deref() == Some("Codex で付けた名前")).await;
-    t.sessions.input(THREAD, "最初の発言", None, None).await;
+    t.sessions.input(THREAD, said("最初の発言")).await;
     pause(100).await;
     assert!(t.server.called("thread/name/set").is_empty());
     assert_eq!(t.info().name.as_deref(), Some("Codex で付けた名前"));
@@ -1125,7 +1188,7 @@ async fn an_idle_session_left_alone_is_hibernated_and_an_input_loads_it_again_an
     // A thread with no message yet would be gone once unloaded.
     t.sessions.hibernate_idle(0).await;
     assert!(t.server.called("thread/unsubscribe").is_empty());
-    t.sessions.input(THREAD, "最初の発言", None, None).await;
+    t.sessions.input(THREAD, said("最初の発言")).await;
     finish_turn(&t, "turn-1").await;
     // Used just now.
     t.sessions.hibernate_idle(60_000).await;
@@ -1148,7 +1211,7 @@ async fn an_idle_session_left_alone_is_hibernated_and_an_input_loads_it_again_an
     assert_eq!(t.sessions.page(THREAD, None, 80).await.3, None);
     assert!(t.server.called("thread/resume").is_empty());
 
-    assert_eq!(t.sessions.input(THREAD, "続き", None, None).await.queued, Some(true));
+    assert_eq!(t.sessions.input(THREAD, said("続き")).await.queued, Some(true));
     until("loaded again", 5000, || t.server.called("thread/resume").len() == 1).await;
     until("the input sent", 5000, || t.server.called("turn/start").len() == 2).await;
     assert_eq!(text_of_input(&t.server.called("turn/start")[1]), "続き");
@@ -1160,7 +1223,7 @@ async fn an_idle_session_left_alone_is_hibernated_and_an_input_loads_it_again_an
 async fn a_hibernated_session_stays_unloaded_after_a_restart_until_it_is_woken_and_says_why_it_could_not_come_back() {
     let t = Setup::new();
     t.launch().await;
-    t.sessions.input(THREAD, "最初の発言", None, None).await;
+    t.sessions.input(THREAD, said("最初の発言")).await;
     finish_turn(&t, "turn-1").await;
     t.sessions.hibernate_idle(0).await;
     t.server.drop_clients();
@@ -1178,10 +1241,7 @@ async fn a_hibernated_session_stays_unloaded_after_a_restart_until_it_is_woken_a
 
     t.server
         .handle("thread/resume", |_, _| Err("the thread is busy loading".into()));
-    assert_eq!(
-        again.input(THREAD, "戻ってから送る", None, None).await.queued,
-        Some(true)
-    );
+    assert_eq!(again.input(THREAD, said("戻ってから送る")).await.queued, Some(true));
     until("the failed load", 5000, || {
         Setup::info_of(&again).resume_error.is_some()
     })
@@ -1210,8 +1270,8 @@ async fn a_hibernated_session_stays_unloaded_after_a_restart_until_it_is_woken_a
 async fn inputs_waiting_when_gasho_daemon_stops_are_kept_and_sent_after_a_restart_once_the_thread_is_idle() {
     let t = Setup::new();
     t.launch().await;
-    t.sessions.input(THREAD, "1つ目", None, None).await;
-    assert_eq!(t.sessions.input(THREAD, "2つ目", None, None).await.queued, Some(true));
+    t.sessions.input(THREAD, said("1つ目")).await;
+    assert_eq!(t.sessions.input(THREAD, said("2つ目")).await.queued, Some(true));
     assert_eq!(kept(&t)[0]["inputs"], json!([{ "text": "2つ目" }]));
     t.server.drop_clients();
 
@@ -1260,10 +1320,79 @@ async fn an_input_codex_took_before_gasho_daemon_stopped_is_not_sent_again_one_i
 }
 
 #[tokio::test]
+async fn an_input_with_images_waiting_when_gasho_daemon_stops_is_sent_with_its_images_after_a_restart() {
+    let t = Setup::new();
+    t.launch().await;
+    t.sessions.input(THREAD, said("1つ目")).await;
+    let with_images = CodexInput {
+        text: "見て\n\n@/a/1-x.png\n@/a/2-notes.txt".into(),
+        images: vec!["/a/1-x.png".into()],
+        ..CodexInput::default()
+    };
+    assert_eq!(t.sessions.input(THREAD, with_images).await.queued, Some(true));
+    assert_eq!(
+        kept(&t)[0]["inputs"],
+        json!([{ "text": "見て\n\n@/a/1-x.png\n@/a/2-notes.txt", "images": ["/a/1-x.png"] }])
+    );
+    t.server.drop_clients();
+
+    t.server.set_status(json!({ "type": "active", "activeFlags": [] }));
+    let again = t.make();
+    again.load().await;
+    until("loaded", 5000, || Setup::info_of(&again).status == SessionStatus::Busy).await;
+    t.server
+        .notify("thread/status/changed", json!({ "status": { "type": "idle" } }));
+    until("the input sent", 5000, || t.server.called("turn/start").len() == 2).await;
+    assert_eq!(
+        t.server.called("turn/start")[1]["input"],
+        json!([
+            { "type": "text", "text": "見て\n\n@/a/1-x.png\n@/a/2-notes.txt", "text_elements": [] },
+            { "type": "localImage", "path": "/a/1-x.png" },
+        ])
+    );
+}
+
+#[tokio::test]
+async fn an_input_of_an_image_alone_is_rechecked_by_its_images() {
+    let at = 1_796_000_000_000_i64;
+    // An image alone (no text) was being sent when gasho-daemon stopped. Codex's last message since is also an image
+    // alone: the input is not sent again only if it is the same image.
+    for (seen, sent_again) in [("/a/1-x.png", false), ("/a/2-y.png", true)] {
+        let t = Setup::new();
+        std::fs::write(
+            &t.file,
+            json!([{ "threadId": THREAD, "cwd": "/work", "launchedAt": 1,
+                     "inputs": [{ "text": "", "images": ["/a/1-x.png"], "typingAt": at }, { "text": "次" }] }])
+            .to_string(),
+        )
+        .unwrap();
+        t.server.handle("thread/turns/list", move |_, _| {
+            Ok(json!({ "data": [
+                { "id": "turn-9", "status": "completed", "startedAt": at / 1000, "items": [
+                    { "type": "userMessage", "id": "u9", "startedAtMs": at + 20,
+                      "content": [{ "type": "localImage", "path": seen }] },
+                ] },
+            ], "nextCursor": null }))
+        });
+        let again = t.make();
+        again.load().await;
+        until("an input sent", 5000, || !t.server.called("turn/start").is_empty()).await;
+        let first = &t.server.called("turn/start")[0];
+        if sent_again {
+            assert_eq!(first["input"], json!([{ "type": "localImage", "path": "/a/1-x.png" }]));
+        } else {
+            assert_eq!(text_of_input(first), "次");
+        }
+        pause(100).await;
+        assert_eq!(t.server.called("turn/start").len(), 1);
+    }
+}
+
+#[tokio::test]
 async fn session_wake_and_an_input_while_the_thread_is_being_left_load_it_once_it_has_been_left() {
     let t = Setup::new();
     t.launch().await;
-    t.sessions.input(THREAD, "最初の発言", None, None).await;
+    t.sessions.input(THREAD, said("最初の発言")).await;
     finish_turn(&t, "turn-1").await;
     let sessions = t.sessions.clone();
     t.server.handle("thread/unsubscribe", move |_, _| {
@@ -1353,7 +1482,7 @@ async fn a_session_loaded_again_before_its_first_message_is_still_named_after_it
     let again = t.make();
     again.load().await;
     until("loaded", 5000, || Setup::info_of(&again).status == SessionStatus::Idle).await;
-    again.input(THREAD, "最初の発言", None, None).await;
+    again.input(THREAD, said("最初の発言")).await;
     until("named", 5000, || {
         Setup::info_of(&again).name.as_deref() == Some("最初の発言")
     })
@@ -1383,7 +1512,7 @@ async fn an_input_whose_turn_start_the_connection_ended_before_answering_is_not_
         f.drop_clients();
         Ok(json!({ "turn": { "id": "turn-1", "status": "inProgress" } }))
     });
-    t.sessions.input(THREAD, "一度だけ", None, None).await;
+    t.sessions.input(THREAD, said("一度だけ")).await;
     until("loaded again", 8000, || t.server.called("thread/resume").len() == 1).await;
     until("nothing waits", 5000, || t.info().pending_inputs.is_none()).await;
     pause(200).await;
@@ -1749,7 +1878,7 @@ async fn when_codex_tells_no_limits_a_session_goes_on_without_them() {
         t.server.handle("account/rateLimits/read", move |_, _| answer.clone());
         t.launch().await;
         until("asked", 5000, || t.server.called("account/rateLimits/read").len() == 1).await;
-        let r = t.sessions.input(THREAD, "続けて", None, None).await;
+        let r = t.sessions.input(THREAD, said("続けて")).await;
         assert_eq!((r.ok, r.queued), (true, Some(false)));
         assert_eq!(t.server.called("turn/start").len(), 1);
         pause(50).await;

@@ -100,7 +100,7 @@ const CLAUDE_OPERATIONS: [AgentOperation; 8] = [
     AgentOperation::Skills,
     AgentOperation::Shell,
 ];
-const CODEX_OPERATIONS: [AgentOperation; 1] = [AgentOperation::Fork];
+const CODEX_OPERATIONS: [AgentOperation; 2] = [AgentOperation::Files, AgentOperation::Fork];
 
 /// What a session of Codex can do: CODEX_OPERATIONS, and switch the model and the effort level, once Codex has listed
 /// its models.
@@ -394,7 +394,6 @@ impl Daemon {
             s.models = models;
         }
         d.load_managed().await;
-        d.prune_attachments();
         // The first clean-up follows the first refresh that succeeds.
         every(&d, crate::claude_tmp::CLAUDE_TMP_SWEEP, |d| async move {
             if d.launched.sessions_read.load(Ordering::SeqCst) {
@@ -414,6 +413,8 @@ impl Daemon {
             tokio::join!(d.refresh_claude(), d.refresh_codex());
         });
         d.start_codex().await;
+        // After the sessions of Codex kept are loaded: their attachments stay.
+        d.prune_attachments();
 
         hub_client::connect(connector, url, hello, events_tx, follow);
         every(&d, MEMORY_REFRESH, |d| async move { d.emit_memory().await });

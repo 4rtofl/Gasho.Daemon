@@ -432,7 +432,7 @@ impl Daemon {
             .collect()
     }
 
-    /// Removes attachment folders of sessions that are no longer running from Gasho.
+    /// Removes attachment folders of sessions that are no longer running from Gasho (Codex's sessions among them).
     pub fn prune_attachments(&self) {
         let Ok(entries) = std::fs::read_dir(&self.cfg.attachments_dir) else {
             return;
@@ -441,6 +441,7 @@ impl Daemon {
             .managed()
             .all()
             .flat_map(|m| std::iter::once(m.session_id.clone()).chain(m.previous_ids.iter().flatten().cloned()))
+            .chain(self.codex.sessions().into_iter().map(|s| s.session_id))
             .collect();
         for e in entries.flatten() {
             let name = e.file_name().to_string_lossy().into_owned();
@@ -1057,7 +1058,7 @@ impl Daemon {
         files: Vec<InputFile>,
     ) -> CommandResult {
         if self.codex.has(session_id) {
-            return self.input_to_codex(session_id, text, &switches, files.len()).await;
+            return self.input_to_codex(session_id, text, &switches, &files).await;
         }
         // By the session's id from here on: `session_id` can be one the session had before /clear, and /clear can give
         // it a new id while the files are written.
@@ -1191,7 +1192,7 @@ impl Daemon {
     }
 
     /// Saves files sent with an input into the session's attachment folder; returns their paths.
-    fn save_attachments(&self, session_id: &str, files: &[InputFile]) -> Result<Vec<PathBuf>, String> {
+    pub(crate) fn save_attachments(&self, session_id: &str, files: &[InputFile]) -> Result<Vec<PathBuf>, String> {
         use std::io::Write;
         use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
         let dir = self.attachments_of(session_id);
@@ -2087,7 +2088,9 @@ impl Daemon {
     pub async fn remove(self: &Arc<Self>, session_id: &str) -> CommandResult {
         if self.codex.has(session_id) {
             log!("removing Codex's session {session_id}; its conversation stays with Codex");
-            return self.codex.remove(session_id).await;
+            let r = self.codex.remove(session_id).await;
+            let _ = std::fs::remove_dir_all(self.attachments_of(session_id));
+            return r;
         }
         if !self.managed().has(session_id) {
             return error("このセッションは削除できません。削除できるのは、Gasho が起動したセッションだけです。");

@@ -25,7 +25,7 @@ use crate::codex::CodexServer;
 use crate::codex_limits::{limits_of, snapshot_of_read};
 use crate::codex_map::{
     CodexModel, CodexRequest, entries_of_item, entries_of_turn_end, error_message, event_summary, last_agent_text,
-    models_of, reply_of, request_of, session_status_of, stringify_pretty, text_input, text_of, transcript_of,
+    models_of, reply_of, request_of, session_status_of, stringify_pretty, text_of, transcript_of, user_input,
 };
 use crate::codex_rpc::{CodexRpc, Handler, Incoming, RpcError};
 use crate::codex_tokens::{ThreadUsage, context_of, usage_of_breakdown};
@@ -85,9 +85,9 @@ pub struct CodexOptions {
 }
 
 /// An input waiting for a thread, as codex-threads.json saves it. The one type of Codex's queue: its text, the images
-/// Codex is to see with it (their paths on this machine), and the model and effort level to switch to first. This
-/// version sends the text, model and effort; images are kept for the inputs that come with them. A saved input
-/// without some of these fields (an older version's) is read with them empty.
+/// Codex is to see with it (their paths on this machine, sent as localImage), and the model and effort level to switch
+/// to first. This version sends all of them. A saved input without some of these fields (an older version's) is read
+/// with them empty.
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CodexInput {
@@ -401,7 +401,10 @@ impl CodexSessions {
             add(&mut inner, id, cwd, None, None);
         }
         if let Some(t) = inner.threads.get_mut(id) {
-            t.queue.push_back(queued(text));
+            t.queue.push_back(CodexInput {
+                text: text.into(),
+                ..CodexInput::default()
+            });
         }
     }
 
@@ -805,29 +808,19 @@ impl CodexSessions {
         Ok(thread_id)
     }
 
-    /// An input, which switches the thread to `model` and `effort` (one of Codex's models, and one of its effort
+    /// An input, which switches the thread to its `model` and `effort` (one of Codex's models, and one of its effort
     /// levels) for its turn and the next ones.
-    pub async fn input(
-        self: &Arc<Self>,
-        session_id: &str,
-        text: &str,
-        model: Option<&str>,
-        effort: Option<&str>,
-    ) -> CommandResult {
+    pub async fn input(self: &Arc<Self>, session_id: &str, input: CodexInput) -> CommandResult {
         let (serial, first, asleep) = {
             let mut inner = self.lock();
             let Inner { threads, models, .. } = &mut *inner;
             let Some(t) = threads.get_mut(session_id) else {
                 return error(NO_SESSION);
             };
-            if let Some(e) = switch_problem(models.as_deref(), t, model, effort) {
+            if let Some(e) = switch_problem(models.as_deref(), t, input.model.as_deref(), input.effort.as_deref()) {
                 return error(e);
             }
-            t.queue.push_back(CodexInput {
-                model: model.map(String::from),
-                effort: effort.map(String::from),
-                ..queued(text)
-            });
+            t.queue.push_back(input);
             (t.serial, t.queue.len() == 1, t.hibernated.is_some())
         };
         // Sending it can wait long (for the turn going on, or for the thread to be loaded again).
@@ -1417,9 +1410,9 @@ impl CodexSessions {
     /// An input marked `recheck`: taken off the queue if a turn started with it once sending it began, so that it is not
     /// sent twice; sent as any other otherwise.
     async fn recheck_sent(&self, rpc: &Arc<CodexRpc>, id: &str, serial: u64) -> Result<(), RpcError> {
-        let Some((text, at)) = self.lock().thread(id, serial).and_then(|t| {
+        let Some((q, at)) = self.lock().thread(id, serial).and_then(|t| {
             let q = t.queue.front().filter(|q| q.recheck)?;
-            Some((q.text.clone(), q.typing_at.map_or(0, |a| a.0)))
+            Some((q.clone(), q.typing_at.map_or(0, |a| a.0)))
         }) else {
             return Ok(());
         };
@@ -1430,7 +1423,7 @@ impl CodexSessions {
             )
             .await
         {
-            Ok(r) => sent_since(&r, &text, at),
+            Ok(r) => sent_since(&r, &q, at),
             Err(e) if is_rpc_failure(&e, "not materialized") => false,
             Err(e) => return Err(e),
         };
@@ -1740,7 +1733,7 @@ impl CodexSessions {
                 (rpc, input)
             };
             me.save().await;
-            let mut params = json!({ "threadId": id, "input": text_input(&input.text) });
+            let mut params = json!({ "threadId": id, "input": user_input(&input.text, &input.images) });
             if let Some(m) = &input.model {
                 params["model"] = json!(m);
             }
@@ -2164,23 +2157,21 @@ fn name_line(text: &str) -> Option<&str> {
     })
 }
 
-fn queued(text: &str) -> CodexInput {
-    CodexInput {
-        text: text.into(),
-        ..CodexInput::default()
-    }
-}
-
-/// Whether a turn of `turns` (thread/turns/list) started with `text`, sent at `at` (ms) or after.
-fn sent_since(turns: &Value, text: &str, at: i64) -> bool {
+/// Whether a turn of `turns` (thread/turns/list) started with `input` (its text and its images), sent at `at` (ms) or
+/// after. The images tell apart inputs of the same text, and those of no text at all (an image alone).
+fn sent_since(turns: &Value, input: &CodexInput, at: i64) -> bool {
     let turns = turns.get("data").and_then(Value::as_array).into_iter().flatten();
     turns
         .flat_map(|t| t.get("items").and_then(Value::as_array).into_iter().flatten())
         .filter(|i| str_at(i, "type") == Some("userMessage"))
         .filter(|i| i.get("startedAtMs").and_then(Value::as_i64).is_some_and(|s| s >= at))
         .any(|i| {
-            let content = i.get("content").and_then(Value::as_array).into_iter().flatten();
-            content.filter_map(|c| str_at(c, "text")).collect::<String>() == text
+            let content = || i.get("content").and_then(Value::as_array).into_iter().flatten();
+            let images = content()
+                .filter(|c| str_at(c, "type") == Some("localImage"))
+                .filter_map(|c| str_at(c, "path"));
+            content().filter_map(|c| str_at(c, "text")).collect::<String>() == input.text
+                && images.eq(input.images.iter().map(String::as_str))
         })
 }
 
