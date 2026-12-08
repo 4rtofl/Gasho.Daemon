@@ -250,6 +250,47 @@ fn commands_that_would_change_the_defaults_of_every_new_session_are_refused() {
 }
 
 #[test]
+fn commands_that_open_a_panel_and_do_nothing_until_it_is_answered_are_refused_with_what_to_do_instead() {
+    for name in PANEL_COMMANDS {
+        for text in [format!("/{name}"), format!("  /{} foo", name.to_uppercase())] {
+            let reason = refused_command(&text).unwrap_or_else(|| panic!("{text}"));
+            assert!(reason.contains("gasho-daemon attach"), "{text}");
+        }
+    }
+    for name in BARE_PANEL_COMMANDS {
+        let reason = refused_command(&format!("/{name}")).unwrap_or_else(|| panic!("/{name}"));
+        assert!(reason.contains("引数を付けて"), "/{name}");
+        // With arguments, they act without a panel.
+        assert_eq!(refused_command(&format!("/{name} x")), None, "/{name} x");
+    }
+    for text in ["/resume", "/resume 1f2e3d4c", "/continue"] {
+        assert!(refused_command(text).unwrap().contains("過去の会話"), "{text}");
+    }
+    for text in ["/usage", "/cost", "/stats"] {
+        assert!(refused_command(text).unwrap().contains("いちばん下の行"), "{text}");
+    }
+    // These open no panel, or one that is closed once typed (close_command_panel in launch.rs).
+    for text in [
+        "/context",
+        "/clear",
+        "/tasks",
+        "/bashes",
+        "/diff",
+        "/copy",
+        "/export out.md",
+        "/add-dir ../other",
+        "/mcp disable github",
+        "/plugin install x@y",
+        "/my-plugin:help",
+        "/helpful-skill",
+        "/resumes",
+        "/status-report を書いて",
+    ] {
+        assert_eq!(refused_command(text), None, "{text}");
+    }
+}
+
+#[test]
 fn safe_file_name_keeps_letters_of_any_script_and_the_extension_and_nothing_that_could_leave_the_folder() {
     assert_eq!(safe_file_name("画面 1.png"), "画面_1.png");
     assert_eq!(safe_file_name("../../etc/passwd"), "passwd");
