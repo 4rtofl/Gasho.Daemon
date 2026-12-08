@@ -183,7 +183,11 @@ impl Daemon {
     /// The folder of a session this daemon knows, of either agent.
     async fn folder_of(&self, session_id: &str) -> Option<PathBuf> {
         // Codex's sessions are known before the Gasho server is connected to.
-        if let Some(cwd) = self.codex.cwd_of(session_id) {
+        if let Some(cwd) = self
+            .codex
+            .cwd_of(session_id)
+            .or_else(|| self.antigravity.cwd_of(session_id))
+        {
             return Some(PathBuf::from(cwd));
         }
         self.tracked_session(session_id).await.map(|i| PathBuf::from(i.cwd))

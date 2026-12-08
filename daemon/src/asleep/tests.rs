@@ -244,6 +244,7 @@ fn make(
         claude_dir: claude_dir.to_path_buf(),
         claude_bin: claude.into(),
         codex_bin: "codex".into(),
+        agy_bin: "/nonexistent/gasho-test-agy".into(),
         poll_interval_ms: 60_000,
         state_dir: dir.to_path_buf(),
         plugin_data_dir: dir.join("plugin-data"),

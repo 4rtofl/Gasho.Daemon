@@ -471,6 +471,7 @@ impl Daemon {
             .all()
             .flat_map(|m| std::iter::once(m.session_id.clone()).chain(m.previous_ids.iter().flatten().cloned()))
             .chain(self.codex.sessions().into_iter().map(|s| s.session_id))
+            .chain(self.antigravity.sessions().into_iter().map(|s| s.session_id))
             .collect();
         for e in entries.flatten() {
             let name = e.file_name().to_string_lossy().into_owned();
@@ -654,6 +655,27 @@ impl Daemon {
                 self.launch_codex(cwd, name, effort, launched_by).await
             };
         }
+        if agent == Some(AgentKind::Antigravity) {
+            return if chrome {
+                error("Antigravity のセッションは、Claude in Chrome つきでは起動できません。")
+            } else {
+                let mut r = self.launch_antigravity(cwd, name, effort, launched_by).await;
+                // Claude Code's models are not Antigravity's: it starts with agy's model, as an input's model is left.
+                if r.ok && model.is_some() {
+                    let left =
+                        "Antigravity のセッションでは、モデルを選べません。Antigravity の既定のモデルで起動しました。";
+                    r.warning = Some(match r.warning.take() {
+                        Some(w) => format!("{w}\n{left}"),
+                        None => left.to_string(),
+                    });
+                }
+                r
+            };
+        }
+        // An agent this version does not know is not started as Claude Code.
+        if agent == Some(AgentKind::Unrecognized) {
+            return error("この gasho-daemon は、そのエージェントを起動できません。gasho-daemon を更新してください。");
+        }
         if !self.state.lock().unwrap().can_launch {
             return error(NO_TERMINAL);
         }
@@ -731,7 +753,8 @@ impl Daemon {
                 .tracked_info(id)
                 .map(|info| info.cwd)
                 .filter(|cwd| !cwd.is_empty())
-                .or_else(|| self.codex.cwd_of(id))?;
+                .or_else(|| self.codex.cwd_of(id))
+                .or_else(|| self.antigravity.cwd_of(id))?;
             Some((id.to_string(), cwd))
         });
         let Some((session_id, cwd)) = found else {
@@ -1146,6 +1169,11 @@ impl Daemon {
     ) -> CommandResult {
         if self.codex.has(session_id) {
             return self.input_to_codex(session_id, text, &switches, &files, from).await;
+        }
+        if self.antigravity.has(session_id) {
+            return self
+                .input_to_antigravity(session_id, text, &switches, &files, from)
+                .await;
         }
         // By the session's id from here on: `session_id` can be one the session had before /clear, and /clear can give
         // it a new id while the files are written.
@@ -2071,6 +2099,9 @@ impl Daemon {
         if self.codex.has(session_id) {
             return self.rename_codex(session_id, name).await;
         }
+        if self.antigravity.has(session_id) {
+            return self.rename_antigravity(session_id, name).await;
+        }
         let Some((id, terminal, hibernated)) = self
             .managed()
             .find(session_id)
@@ -2266,6 +2297,12 @@ impl Daemon {
         if self.codex.has(session_id) {
             log!("removing Codex's session {session_id}; its conversation stays with Codex");
             let r = self.codex.remove(session_id).await;
+            let _ = std::fs::remove_dir_all(self.attachments_of(session_id));
+            return r;
+        }
+        if self.antigravity.has(session_id) {
+            log!("removing Antigravity's session {session_id}; its conversation stays with agy");
+            let r = self.antigravity.remove(session_id).await;
             let _ = std::fs::remove_dir_all(self.attachments_of(session_id));
             return r;
         }
@@ -2673,6 +2710,7 @@ impl Daemon {
                 self.codex
                     .sessions()
                     .into_iter()
+                    .chain(self.antigravity.sessions())
                     .filter(|s| is_inside(Path::new(&s.cwd), top))
                     .map(|s| s.session_id),
             )
@@ -2802,6 +2840,7 @@ impl Daemon {
                 let (default_effort, model) = *self.l().launch_defaults.lock().unwrap();
                 let agent = match s("agent").as_deref() {
                     Some("codex") => Some(AgentKind::Codex),
+                    Some("antigravity") => Some(AgentKind::Antigravity),
                     Some("claude") => Some(AgentKind::Claude),
                     _ => None,
                 };
@@ -2904,7 +2943,7 @@ impl Daemon {
                 names.insert(i.session_id.clone(), n.clone());
             }
         }
-        for s in self.codex.sessions() {
+        for s in self.codex.sessions().into_iter().chain(self.antigravity.sessions()) {
             if let Some(n) = s.name.filter(|n| !n.is_empty()) {
                 names.insert(s.session_id, n);
             }
@@ -2970,6 +3009,19 @@ impl Daemon {
             .collect()
     }
 
+    /// The sessions of Antigravity as the Gasho server is told them: a parent by the id it has now (parent_now).
+    pub fn antigravity_view(&self) -> Vec<SessionInfo> {
+        let sessions = self.antigravity.sessions();
+        let mg = self.managed();
+        sessions
+            .into_iter()
+            .map(|mut i| {
+                i.launched_by = i.launched_by.map(|lb| parent_now(&mg, &lb));
+                i
+            })
+            .collect()
+    }
+
     /// The sessions Gasho started, under the names `claude agents` (and so ListAgents) shows.
     pub fn control_sessions(&self) -> Vec<Value> {
         // Read first: the state is never locked while the sessions are.
@@ -3012,33 +3064,44 @@ impl Daemon {
                 }
                 Value::Object(o)
             })
-            .chain(self.codex.sessions().into_iter().map(|s| {
-                let mut o = Map::new();
-                let name = s.name.clone().unwrap_or_else(|| {
-                    Path::new(&s.cwd)
-                        .file_name()
-                        .map(|n| n.to_string_lossy().into_owned())
-                        .unwrap_or_default()
-                });
-                o.insert("sessionId".into(), json!(s.session_id));
-                o.insert("name".into(), json!(name));
-                o.insert("cwd".into(), json!(s.cwd));
-                o.insert("agent".into(), json!("codex"));
-                o.insert(
-                    "status".into(),
-                    serde_json::to_value(s.status).unwrap_or(json!("unknown")),
-                );
-                if let Some(p) = s.pending_inputs {
-                    o.insert("pendingInputs".into(), json!(p.0));
-                }
-                if !Path::new(&s.cwd).exists() {
-                    o.insert("cwdMissing".into(), json!(true));
-                }
-                if let Some(lb) = &s.launched_by {
-                    o.insert("launchedBy".into(), json!(parent_now(&mg, lb).session_id));
-                }
-                Value::Object(o)
-            }))
+            .chain(
+                self.codex
+                    .sessions()
+                    .into_iter()
+                    .chain(self.antigravity.sessions())
+                    .map(|s| {
+                        let mut o = Map::new();
+                        let name = s.name.clone().unwrap_or_else(|| {
+                            Path::new(&s.cwd)
+                                .file_name()
+                                .map(|n| n.to_string_lossy().into_owned())
+                                .unwrap_or_default()
+                        });
+                        o.insert("sessionId".into(), json!(s.session_id));
+                        o.insert("name".into(), json!(name));
+                        o.insert("cwd".into(), json!(s.cwd));
+                        let agent = if s.agent == Some(AgentKind::Antigravity) {
+                            "antigravity"
+                        } else {
+                            "codex"
+                        };
+                        o.insert("agent".into(), json!(agent));
+                        o.insert(
+                            "status".into(),
+                            serde_json::to_value(s.status).unwrap_or(json!("unknown")),
+                        );
+                        if let Some(p) = s.pending_inputs {
+                            o.insert("pendingInputs".into(), json!(p.0));
+                        }
+                        if !Path::new(&s.cwd).exists() {
+                            o.insert("cwdMissing".into(), json!(true));
+                        }
+                        if let Some(lb) = &s.launched_by {
+                            o.insert("launchedBy".into(), json!(parent_now(&mg, lb).session_id));
+                        }
+                        Value::Object(o)
+                    }),
+            )
             .collect()
     }
 }

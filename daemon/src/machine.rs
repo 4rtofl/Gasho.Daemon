@@ -234,6 +234,48 @@ pub async fn detect_codex(bin: &str) -> Option<AgentInfo> {
     })
 }
 
+/// Antigravity CLI here; none when it is not installed. `agy --version` does not reach the network (it ends in about
+/// 0.14 s, and connects to no proxy), so it is run each time. agy has no command that tells its login: `agy models`
+/// exits with 0 once logged in and with 1 when not, but asks Google's servers, so it is run only when `check_login`, when
+/// the version changed, or when agy was not found logged in before (4rtofl/Gasho.Daemon#97).
+pub async fn detect_antigravity(bin: &str, before: Option<&AgentInfo>, check_login: bool) -> Option<AgentInfo> {
+    let version = match agent_command(bin, &["--version"]).await {
+        Ok(out) => crate::antigravity::agy_version_of(&out),
+        Err(e) if e.not_found => return None,
+        Err(_) => {
+            return Some(AgentInfo {
+                status: AgentStatus::Unknown,
+                version: None,
+                can_launch: None,
+                operations: None,
+            });
+        }
+    };
+    let known = before.filter(|b| !check_login && b.status == AgentStatus::Available && b.version == version);
+    let (status, version) = match known {
+        Some(b) => (b.status, version),
+        None => {
+            let status = match agent_command(bin, &["models"]).await {
+                Ok(_) => AgentStatus::Available,
+                Err(e) if e.code == Some(1) => AgentStatus::LoginRequired,
+                Err(_) => AgentStatus::Unknown,
+            };
+            // agy may update itself while it runs agy models: its version is read again (--version asks no server).
+            let again = agent_command(bin, &["--version"])
+                .await
+                .ok()
+                .and_then(|out| crate::antigravity::agy_version_of(&out));
+            (status, again.or(version))
+        }
+    };
+    Some(AgentInfo {
+        status,
+        version,
+        can_launch: None,
+        operations: None,
+    })
+}
+
 /// Whether this machine can open a pseudo-terminal, which the sessions Gasho starts run in.
 pub fn terminal_works() -> bool {
     let (mut master, mut slave) = (0, 0);

@@ -571,6 +571,7 @@ impl Daemon {
             }
         }
         self.codex.hibernate_idle(after_ms).await;
+        self.antigravity.hibernate_idle(after_ms).await;
         self.asleep().sweeping_idle.store(false, Ordering::SeqCst);
     }
 
@@ -941,6 +942,9 @@ impl Daemon {
         if self.codex.has(session_id) {
             return self.fork_codex(session_id, name, chrome).await;
         }
+        if self.antigravity.has(session_id) {
+            return self.fork_antigravity();
+        }
         let Some(source) = self.managed().get(session_id).cloned() else {
             return error(
                 "このセッションはフォークできません。フォークできるのは、Gasho が起動したセッションだけです。",
@@ -1071,12 +1075,14 @@ impl Daemon {
     async fn history(self: &Arc<Self>, cwd: &str, subfolders: bool) -> CommandResult {
         let open = self.state.lock().unwrap().tracked.keys().cloned().collect();
         let folder = resolve(Path::new(cwd)).to_string_lossy().into_owned();
-        let (claude, codex) = tokio::join!(
+        let (claude, codex, antigravity) = tokio::join!(
             past_conversations(&self.cfg.claude_dir, &folder, subfolders, &open, HISTORY_LIMIT),
-            self.codex_history(&folder, subfolders)
+            self.codex_history(&folder, subfolders),
+            self.antigravity_history(&folder, subfolders)
         );
+        let others = codex.into_iter().chain(antigravity).collect();
         CommandResult {
-            history: Some(merged(claude, codex, HISTORY_LIMIT)),
+            history: Some(merged(claude, others, HISTORY_LIMIT)),
             ..result(true)
         }
     }
@@ -1095,9 +1101,17 @@ impl Daemon {
             self.codex.wake(session_id);
             return asleep_result(session_id);
         }
+        if self.antigravity.has(session_id) {
+            self.antigravity.wake(session_id);
+            return asleep_result(session_id);
+        }
         let open = self.state.lock().unwrap().tracked.contains_key(session_id);
         let file = find_transcript(&self.cfg.claude_dir, session_id).await;
         if file.is_none() && !open {
+            // Antigravity's conversations are those agy listed last (session/list); the rest may be Codex's.
+            if let Some(r) = self.resume_antigravity(session_id).await {
+                return r;
+            }
             return self.resume_codex(session_id).await;
         }
         if !self.state.lock().unwrap().can_launch {

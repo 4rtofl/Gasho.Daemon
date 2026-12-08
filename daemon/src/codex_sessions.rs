@@ -2277,7 +2277,7 @@ fn effort_problem(models: &[CodexModel], model: Option<&str>, effort: &str) -> O
 
 /// The line of a message a thread is named after: its first one that says something, not a command (`/…`, `!…`) nor
 /// only files attached (`@path`).
-fn name_line(text: &str) -> Option<&str> {
+pub(crate) fn name_line(text: &str) -> Option<&str> {
     text.lines().map(str::trim).find(|l| {
         !l.is_empty() && !l.starts_with('/') && !l.starts_with('!') && !l.split_whitespace().all(|w| w.starts_with('@'))
     })
