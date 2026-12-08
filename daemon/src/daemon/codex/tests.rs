@@ -501,19 +501,20 @@ async fn a_folders_past_conversations_have_codexs_threads_marked_among_claude_co
     let r = ask(&d, &mut sent, &mut seen, resume(THREAD)).await;
     assert_eq!(r, json!({ "ok": true, "sessionId": THREAD }));
 
-    // A Codex that does not list its threads leaves Claude Code's.
+    // A Codex that does not list its threads leaves those it listed the last time (but the one open now), and Claude
+    // Code's alone where it listed none.
     f.server
         .handle("thread/list", |_, _| Err("Method not found: thread/list".into()));
-    let r = ask(
-        &d,
-        &mut sent,
-        &mut seen,
-        HubToDaemon::SessionHistory {
-            request_id: "history-again".into(),
-            cwd: folder.clone(),
-            subfolders: None,
-        },
-    )
-    .await;
+    let again = |request_id: &str, subfolders: Option<bool>| HubToDaemon::SessionHistory {
+        request_id: request_id.into(),
+        cwd: folder.clone(),
+        subfolders,
+    };
+    let r = ask(&d, &mut sent, &mut seen, again("history-again", None)).await;
+    assert_eq!(
+        history(r).into_iter().map(|(id, ..)| id).collect::<Vec<_>>(),
+        ["named", "11111111-2222-3333-4444-555555555555"]
+    );
+    let r = ask(&d, &mut sent, &mut seen, again("history-inside", Some(true))).await;
     assert_eq!(history(r).len(), 1);
 }

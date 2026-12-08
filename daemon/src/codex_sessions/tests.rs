@@ -105,8 +105,9 @@ fn options(file: &Path, socket: &Path, folder: &Arc<FolderRead>) -> CodexOptions
         version: "0.0.0".into(),
         start_server: Arc::new(move || {
             let socket = socket.clone();
-            Box::pin(async move { Ok(socket) })
+            Box::pin(async move { Ok(crate::codex::CodexServer { socket, started: false }) })
         }),
+        stop_server: Arc::new(|| Box::pin(async {})),
         describe: Arc::new(move |_| {
             let folder = folder.clone();
             Box::pin(async move {
@@ -1031,4 +1032,104 @@ async fn a_thread_kept_without_its_tokens_counts_only_what_it_uses_from_then_on(
     until("the next reply", 5000, || t.counted() == Some(230)).await;
     // What it had used before is in the session's total, though not in any day.
     assert_eq!(sum(&Setup::info_of(&sessions)), 9330);
+}
+
+/// Sessions whose app-server `starts` (as `codex app-server daemon start` answers: it was started then, or it ran
+/// already; or an error), counting how often it is started and stopped.
+fn sessions_starting(t: &Setup, starts: Result<bool, String>) -> (Arc<CodexSessions>, Arc<AtomicI32>, Arc<AtomicI32>) {
+    let (started, stopped) = (Arc::new(AtomicI32::new(0)), Arc::new(AtomicI32::new(0)));
+    let mut o = options(&t.file, &t.server.socket, &t.folder);
+    let socket = t.server.socket.to_string_lossy().into_owned();
+    let counted = started.clone();
+    o.start_server = Arc::new(move || {
+        counted.fetch_add(1, Ordering::SeqCst);
+        let r = starts.clone().map(|started| crate::codex::CodexServer {
+            socket: socket.clone(),
+            started,
+        });
+        Box::pin(async move { r })
+    });
+    let counted = stopped.clone();
+    o.stop_server = Arc::new(move || {
+        counted.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async {})
+    });
+    (CodexSessions::new(o), started, stopped)
+}
+
+fn list_threads(t: &Setup, ids: &'static [&'static str]) {
+    t.server.handle("thread/list", move |_, _| {
+        let data: Vec<Value> = ids
+            .iter()
+            .map(|id| json!({ "id": id, "cwd": "/w/app", "updatedAt": 1, "preview": id }))
+            .collect();
+        Ok(json!({ "data": data, "nextCursor": null }))
+    });
+}
+
+const WAIT: Duration = Duration::from_secs(2);
+
+#[tokio::test]
+async fn without_a_connection_the_history_does_not_wait_for_codex_lists_its_threads_for_the_next_time_and_stops_the_app_server_started_for_it()
+ {
+    let t = Setup::new();
+    list_threads(&t, &["a", "b"]);
+    let (sessions, started, stopped) = sessions_starting(&t, Ok(true));
+    // Nothing listed yet: none of Codex's, at once.
+    assert!(sessions.history("/w/app", false, 30, WAIT).await.is_empty());
+    until("listed and stopped", 5000, || stopped.load(Ordering::SeqCst) == 1).await;
+    assert_eq!(started.load(Ordering::SeqCst), 1);
+    assert_eq!(t.server.called("thread/list").len(), 1);
+    until("left", 5000, || t.server.clients() == 0).await;
+    // The next time, those listed then, while they are listed again.
+    let past = sessions.history("/w/app", false, 30, WAIT).await;
+    assert_eq!(ids_of(&past), ["a", "b"]);
+    until("listed again", 5000, || stopped.load(Ordering::SeqCst) == 2).await;
+    assert_eq!(started.load(Ordering::SeqCst), 2);
+    // Another folder's are not those.
+    assert!(sessions.history("/w/other", false, 30, WAIT).await.is_empty());
+}
+
+#[tokio::test]
+async fn an_app_server_that_ran_already_is_left_but_not_stopped_after_the_history() {
+    let t = Setup::new();
+    list_threads(&t, &["a"]);
+    let (sessions, _, stopped) = sessions_starting(&t, Ok(false));
+    sessions.history("/w/app", false, 30, WAIT).await;
+    until("listed", 5000, || t.server.called("thread/list").len() == 1).await;
+    until("left", 5000, || t.server.clients() == 0).await;
+    pause(100).await;
+    assert_eq!(stopped.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn when_the_app_server_cannot_be_started_for_the_history_it_is_not_tried_again_for_a_while() {
+    let t = Setup::new();
+    let (sessions, started, _) = sessions_starting(&t, Err("no codex".into()));
+    assert!(sessions.history("/w/app", false, 30, WAIT).await.is_empty());
+    until("tried", 5000, || started.load(Ordering::SeqCst) == 1).await;
+    pause(100).await;
+    assert!(sessions.history("/w/app", true, 30, WAIT).await.is_empty());
+    pause(200).await;
+    assert_eq!(started.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn with_a_session_of_codex_connected_the_history_waits_a_little_for_its_threads_and_keeps_the_connection() {
+    let t = Setup::new();
+    list_threads(&t, &["a", THREAD]);
+    let (sessions, _, stopped) = sessions_starting(&t, Ok(true));
+    assert_eq!(sessions.launch("/work", None).await.as_deref(), Ok(THREAD));
+    // The session open is not among them.
+    let past = sessions.history("/w/app", false, 30, WAIT).await;
+    assert_eq!(ids_of(&past), ["a"]);
+    // Not listed in time: those of the last time.
+    assert_eq!(
+        ids_of(&sessions.history("/w/app", false, 30, Duration::ZERO).await),
+        ["a"]
+    );
+    until("listed again", 5000, || t.server.called("thread/list").len() == 2).await;
+    pause(100).await;
+    assert_eq!(stopped.load(Ordering::SeqCst), 0);
+    assert_eq!(t.server.clients(), 1);
 }

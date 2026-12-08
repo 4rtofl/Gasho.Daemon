@@ -12,7 +12,7 @@ use gasho_protocol::{
 };
 
 use super::{Daemon, every, spawn};
-use crate::codex::start_codex_server;
+use crate::codex::{start_codex_server, stop_codex_server};
 use crate::codex_sessions::{CodexOptions, CodexSessions, Folder, NOTHING_SAID};
 use crate::config::DaemonConfig;
 use crate::history::{HISTORY_LIMIT, NO_RECORD, codex_conversation};
@@ -26,9 +26,21 @@ use crate::util::js_len;
 /// How often the repository, branch and worktree of Codex's sessions are read again.
 const CODEX_DETAILS: Duration = Duration::from_secs(15);
 const MAX_INPUT: usize = 20_000;
-/// How long a folder's past conversations wait for Codex's threads: without them by then, they are Claude Code's alone.
-const CODEX_HISTORY_WAIT: Duration = Duration::from_secs(10);
+/// How long a folder's past conversations wait for Codex's threads when the app-server is connected: without them by
+/// then, Codex's are those it listed the last time (see CodexSessions::history).
+const CODEX_HISTORY_WAIT: Duration = Duration::from_secs(2);
 const CODEX_NO_TASKS: &str = "Codex のセッションには、バックグラウンドの作業の一覧がありません。";
+
+/// What `codex app-server daemon start` and `stop` run with: gasho-daemon's own environment, cleaned, and CODEX_HOME.
+fn codex_env() -> Vec<(String, String)> {
+    let mut env: Vec<(String, String)> = own_clean_env().into_iter().collect();
+    if let Ok(home) = std::env::var("CODEX_HOME")
+        && !home.is_empty()
+    {
+        env.push(("CODEX_HOME".into(), home));
+    }
+    env
+}
 
 /// Codex's sessions, which reach the daemon (its folders, the Gasho server) through `me`.
 pub(super) fn codex_parts(
@@ -42,27 +54,49 @@ pub(super) fn codex_parts(
         move || me.get().and_then(Weak::upgrade)
     };
     let codex_bin = cfg.codex_bin.clone();
+    // The scope of the app-server that gasho-daemon started last, to be stopped with it.
+    let scope: Arc<std::sync::Mutex<Option<String>>> = Arc::default();
     CodexSessions::new(CodexOptions {
         file: cfg.state_dir.join("codex-threads.json"),
         version: super::DAEMON_VERSION.into(),
         // Started outside gasho-daemon's service, if it does not run: a restart here must not stop its turns.
-        start_server: Arc::new(move || {
-            let (terminals, codex_bin) = (terminals.clone(), codex_bin.clone());
+        start_server: {
+            let (codex_bin, scope) = (codex_bin.clone(), scope.clone());
+            Arc::new(move || {
+                let (terminals, codex_bin, scope) = (terminals.clone(), codex_bin.clone(), scope.clone());
+                Box::pin(async move {
+                    let name = format!("gasho-codex-app-server-{}", &random_uuid()[..8]);
+                    let command = terminals
+                        .in_own_scope(
+                            &name,
+                            vec![codex_bin, "app-server".into(), "daemon".into(), "start".into()],
+                        )
+                        .await;
+                    let in_scope = command.first().is_some_and(|c| c == "systemd-run");
+                    let server = start_codex_server(&command, &codex_env()).await?;
+                    if server.started && in_scope {
+                        *scope.lock().unwrap() = Some(name);
+                    }
+                    Ok(server)
+                })
+            })
+        },
+        // `codex app-server daemon stop` leaves a process in the scope it was started in: the scope is stopped too.
+        stop_server: Arc::new(move || {
+            let (codex_bin, scope) = (codex_bin.clone(), scope.clone());
             Box::pin(async move {
-                let name = format!("gasho-codex-app-server-{}", &random_uuid()[..8]);
-                let command = terminals
-                    .in_own_scope(
-                        &name,
-                        vec![codex_bin, "app-server".into(), "daemon".into(), "start".into()],
-                    )
-                    .await;
-                let mut env: Vec<(String, String)> = own_clean_env().into_iter().collect();
-                if let Ok(home) = std::env::var("CODEX_HOME")
-                    && !home.is_empty()
-                {
-                    env.push(("CODEX_HOME".into(), home));
+                let command = vec![codex_bin, "app-server".into(), "daemon".into(), "stop".into()];
+                if let Err(e) = stop_codex_server(&command, &codex_env()).await {
+                    log!("could not stop Codex's app-server {e}");
                 }
-                start_codex_server(&command, &env).await
+                let unit = scope.lock().unwrap().take();
+                if let Some(unit) = unit {
+                    let scope = format!("{unit}.scope");
+                    let o = crate::util::Run::default();
+                    if let Err(e) = crate::util::run("systemctl", &["--user", "stop", &scope], &o).await {
+                        log!("could not stop {scope} {}", e.message);
+                    }
+                }
             })
         }),
         describe: {
@@ -277,28 +311,18 @@ impl Daemon {
         }
     }
 
-    /// Codex's threads among a folder's past conversations; none where Codex cannot be used, or does not list them in
-    /// time.
+    /// Codex's threads among a folder's past conversations; none where Codex cannot be used. They keep Claude Code's
+    /// waiting only while the app-server is connected, and CODEX_HISTORY_WAIT at most (see CodexSessions::history).
     pub(crate) async fn codex_history(self: &Arc<Self>, folder: &str, subfolders: bool) -> Vec<PastConversation> {
         if !self.codex_available() {
             return Vec::new();
         }
-        match tokio::time::timeout(
-            CODEX_HISTORY_WAIT,
-            self.codex.past_threads(folder, subfolders, HISTORY_LIMIT),
-        )
-        .await
-        {
-            Ok(Ok(threads)) => threads.iter().filter_map(codex_conversation).collect(),
-            Ok(Err(e)) => {
-                log!("could not list Codex's threads in {folder} {e}");
-                Vec::new()
-            }
-            Err(_) => {
-                log!("Codex did not list its threads in {folder} in time");
-                Vec::new()
-            }
-        }
+        self.codex
+            .history(folder, subfolders, HISTORY_LIMIT, CODEX_HISTORY_WAIT)
+            .await
+            .iter()
+            .filter_map(codex_conversation)
+            .collect()
     }
 
     /// Opens a thread of Codex among a folder's past conversations again (see CodexSessions::reopen).
