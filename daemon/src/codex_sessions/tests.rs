@@ -115,7 +115,7 @@ impl Setup {
     async fn launch(&self) {
         assert_eq!(
             self.sessions
-                .launch("/work", None, None, None)
+                .launch("/work", None, None, None, None)
                 .await
                 .map(|l| l.thread_id)
                 .as_deref(),
@@ -130,6 +130,7 @@ fn options(file: &Path, socket: &Path, folder: &Arc<FolderRead>) -> CodexOptions
     CodexOptions {
         file: file.to_path_buf(),
         version: "0.0.0".into(),
+        instructions: "RULE".into(),
         start_server: Arc::new(move || {
             let socket = socket.clone();
             Box::pin(async move { Ok(crate::codex::CodexServer { socket, started: false }) })
@@ -168,17 +169,21 @@ async fn pause(ms: u64) {
 }
 
 #[tokio::test]
-async fn a_session_starts_with_its_folder_alone_and_shows_as_a_session_of_codex() {
+async fn a_session_starts_with_its_folder_and_the_rule_and_shows_as_a_session_of_codex() {
     let t = Setup::new();
     assert_eq!(
         t.sessions
-            .launch("/work", Some("調査"), None, None)
+            .launch("/work", Some("調査"), None, None, None)
             .await
             .map(|l| l.thread_id)
             .as_deref(),
         Ok(THREAD)
     );
-    assert_eq!(t.server.called("thread/start")[0], json!({ "cwd": "/work" }));
+    assert_eq!(t.server.called("config/read")[0], json!({ "cwd": "/work" }));
+    assert_eq!(
+        t.server.called("thread/start")[0],
+        json!({ "cwd": "/work", "developerInstructions": "RULE" })
+    );
     assert_eq!(
         t.server.called("thread/name/set")[0],
         json!({ "threadId": THREAD, "name": "調査" })
@@ -195,6 +200,27 @@ async fn a_session_starts_with_its_folder_alone_and_shows_as_a_session_of_codex(
     assert_eq!(s.git_branch.as_deref(), Some("main"));
     assert_eq!(s.pid, None);
     assert_eq!(s.started_at.map(|a| a.0), Some(100_000));
+}
+
+#[tokio::test]
+async fn the_rule_follows_the_persons_own_developer_instructions_which_the_threads_would_replace() {
+    let t = Setup::new();
+    t.server.handle("config/read", |_, _| {
+        Ok(json!({ "config": { "developer_instructions": "日本語で答える。" }, "origins": {} }))
+    });
+    t.launch().await;
+    assert_eq!(
+        t.server.called("thread/start")[0]["developerInstructions"],
+        "日本語で答える。\n\nRULE"
+    );
+}
+
+#[tokio::test]
+async fn a_thread_starts_without_the_rule_when_the_persons_config_cannot_be_read() {
+    let t = Setup::new();
+    t.server.handle("config/read", |_, _| Err("no config".into()));
+    t.launch().await;
+    assert_eq!(t.server.called("thread/start")[0], json!({ "cwd": "/work" }));
 }
 
 #[tokio::test]
@@ -224,7 +250,7 @@ async fn an_effort_level_the_model_codex_would_use_does_not_offer_starts_no_thre
         .handle("config/read", |_, _| Ok(json!({ "config": { "model": null } })));
     assert_eq!(
         t.sessions
-            .launch("/work", None, Some("ultra"), None)
+            .launch("/work", None, Some("ultra"), None, None)
             .await
             .map(|l| l.thread_id),
         Err("Codex（a）は Effort「ultra」を受け付けません。受け付けるのは low・medium です。".into())
@@ -239,7 +265,7 @@ async fn an_effort_level_the_model_codex_would_use_does_not_offer_starts_no_thre
         .handle("config/read", |_, _| Ok(json!({ "config": { "model": "b" } })));
     assert_eq!(
         t.sessions
-            .launch("/work", None, Some("ultra"), None)
+            .launch("/work", None, Some("ultra"), None, None)
             .await
             .map(|l| l.thread_id)
             .as_deref(),
@@ -250,7 +276,7 @@ async fn an_effort_level_the_model_codex_would_use_does_not_offer_starts_no_thre
         .handle("config/read", |_, _| Ok(json!({ "config": { "model": "private" } })));
     assert_eq!(
         t.sessions
-            .launch("/work", None, Some("xhigh"), None)
+            .launch("/work", None, Some("xhigh"), None, None)
             .await
             .map(|l| l.thread_id),
         Err("Codex（private）は Effort「xhigh」を受け付けません。受け付けるのは low・medium・ultra です。".into())
@@ -260,14 +286,14 @@ async fn an_effort_level_the_model_codex_would_use_does_not_offer_starts_no_thre
         .handle("config/read", |_, _| Ok(json!({ "config": { "model": "h" } })));
     assert_eq!(
         t.sessions
-            .launch("/work", None, Some("xhigh"), None)
+            .launch("/work", None, Some("xhigh"), None, None)
             .await
             .map(|l| l.thread_id),
         Err("Codex（h）は Effort「xhigh」を受け付けません。受け付けるのは low・medium・ultra です。".into())
     );
     assert_eq!(
         t.sessions
-            .launch("/work", None, Some("medium"), None)
+            .launch("/work", None, Some("medium"), None, None)
             .await
             .map(|l| l.thread_id)
             .as_deref(),
@@ -278,8 +304,8 @@ async fn an_effort_level_the_model_codex_would_use_does_not_offer_starts_no_thre
     assert_eq!(
         t.server.called("thread/start"),
         [
-            json!({ "cwd": "/work", "config": { "model_reasoning_effort": "ultra" } }),
-            json!({ "cwd": "/work", "config": { "model_reasoning_effort": "medium" } }),
+            json!({ "cwd": "/work", "config": { "model_reasoning_effort": "ultra" }, "developerInstructions": "RULE" }),
+            json!({ "cwd": "/work", "config": { "model_reasoning_effort": "medium" }, "developerInstructions": "RULE" }),
         ]
     );
 }
@@ -290,7 +316,7 @@ async fn an_effort_level_starts_no_thread_when_codex_cannot_tell_its_config_or_m
     t.server.handle("config/read", |_, _| Err("method not found".into()));
     assert!(
         t.sessions
-            .launch("/work", None, Some("low"), None)
+            .launch("/work", None, Some("low"), None, None)
             .await
             .map(|l| l.thread_id)
             .is_err()
@@ -300,7 +326,7 @@ async fn an_effort_level_starts_no_thread_when_codex_cannot_tell_its_config_or_m
     t.server.handle("model/list", |_, _| Err("method not found".into()));
     assert!(
         t.sessions
-            .launch("/work", None, Some("low"), None)
+            .launch("/work", None, Some("low"), None, None)
             .await
             .map(|l| l.thread_id)
             .is_err()
@@ -317,7 +343,7 @@ async fn an_effort_level_starts_no_thread_when_codex_cannot_tell_its_config_or_m
     let before = t.server.called("model/list").len();
     assert_eq!(
         t.sessions
-            .launch("/work", None, Some("low"), None)
+            .launch("/work", None, Some("low"), None, None)
             .await
             .map(|l| l.thread_id)
             .as_deref(),
@@ -326,7 +352,7 @@ async fn an_effort_level_starts_no_thread_when_codex_cannot_tell_its_config_or_m
     assert_eq!(t.server.called("model/list").len(), before + super::MODEL_PAGES);
     assert_eq!(
         t.server.called("thread/start"),
-        [json!({ "cwd": "/work", "config": { "model_reasoning_effort": "low" } })]
+        [json!({ "cwd": "/work", "config": { "model_reasoning_effort": "low" }, "developerInstructions": "RULE" })]
     );
 }
 
@@ -340,11 +366,17 @@ async fn the_defaults_go_as_they_are_when_codex_cannot_say_what_it_offers() {
         model: Some("gpt-x".into()),
         effort: Some("max".into()),
     };
-    let started = t.sessions.launch("/work", None, None, Some(&defaults)).await.unwrap();
+    let started = t
+        .sessions
+        .launch("/work", None, None, Some(&defaults), None)
+        .await
+        .unwrap();
     assert_eq!(started.warning, None);
     assert_eq!(
         t.server.called("thread/start"),
-        [json!({ "cwd": "/work", "model": "gpt-x", "config": { "model_reasoning_effort": "max" } })]
+        [
+            json!({ "cwd": "/work", "model": "gpt-x", "config": { "model_reasoning_effort": "max" }, "developerInstructions": "RULE" })
+        ]
     );
 }
 
@@ -1107,7 +1139,7 @@ async fn after_a_restart_of_gasho_daemon_the_sessions_are_loaded_again_from_the_
     let t = Setup::new();
     assert!(
         t.sessions
-            .launch("/work", Some("続きの作業"), None, None)
+            .launch("/work", Some("続きの作業"), None, None, None)
             .await
             .map(|l| l.thread_id)
             .is_ok()
@@ -1142,6 +1174,33 @@ async fn after_a_restart_of_gasho_daemon_the_sessions_are_loaded_again_from_the_
     assert_eq!(Setup::info_of(&again).name.as_deref(), Some("続きの作業"));
     assert!(again.interrupt(THREAD).await.ok);
     assert_eq!(t.server.called("turn/interrupt").last().unwrap()["turnId"], "turn-7");
+}
+
+// The session that launched a thread is kept with it, and read again after a restart of gasho-daemon.
+#[tokio::test]
+async fn the_parent_of_a_session_is_kept_in_the_file_and_loaded_again() {
+    let t = Setup::new();
+    let parent = gasho_protocol::SessionParent {
+        session_id: "parent-1".into(),
+        cwd: "/repo".into(),
+    };
+    assert!(
+        t.sessions
+            .launch("/work", None, None, None, Some(parent.clone()))
+            .await
+            .is_ok()
+    );
+    assert_eq!(t.info().launched_by.as_ref(), Some(&parent));
+    let kept: Value = serde_json::from_str(&std::fs::read_to_string(&t.file).unwrap()).unwrap();
+    assert_eq!(
+        kept[0]["launchedBy"],
+        json!({ "sessionId": "parent-1", "cwd": "/repo" })
+    );
+    t.server.drop_clients();
+
+    let again = t.make();
+    again.load().await;
+    assert_eq!(Setup::info_of(&again).launched_by, Some(parent));
 }
 
 #[tokio::test]
@@ -2117,7 +2176,7 @@ async fn with_a_session_of_codex_connected_the_history_waits_a_little_for_its_th
     let (sessions, _, stopped) = sessions_starting(&t, Ok(true));
     assert_eq!(
         sessions
-            .launch("/work", None, None, None)
+            .launch("/work", None, None, None, None)
             .await
             .map(|l| l.thread_id)
             .as_deref(),
