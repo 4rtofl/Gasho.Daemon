@@ -43,6 +43,13 @@ pub mod error {
 ///      "description": "gasho-daemon starts sessions of this agent (session.launch's `agent`). Absent from one that only reports the agent.",
 ///      "type": "boolean"
 ///    },
+///    "models": {
+///      "description": "The models its sessions can switch to (session.input's `agentModel`), as the agent lists them. Absent from an agent whose sessions switch among Claude Code's models (SessionModel), and while gasho-daemon has not read them.",
+///      "type": "array",
+///      "items": {
+///        "$ref": "#/definitions/AgentModel"
+///      }
+///    },
 ///    "operations": {
 ///      "description": "What its sessions can do. Absent from a gasho-daemon that does not tell: there, only Claude Code runs, and it can do all of it.",
 ///      "type": "array",
@@ -72,6 +79,9 @@ pub struct AgentInfo {
         skip_serializing_if = "::std::option::Option::is_none"
     )]
     pub can_launch: ::std::option::Option<bool>,
+    ///The models its sessions can switch to (session.input's `agentModel`), as the agent lists them. Absent from an agent whose sessions switch among Claude Code's models (SessionModel), and while gasho-daemon has not read them.
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub models: ::std::option::Option<::std::vec::Vec<AgentModel>>,
     ///What its sessions can do. Absent from a gasho-daemon that does not tell: there, only Claude Code runs, and it can do all of it.
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub operations: ::std::option::Option<::std::vec::Vec<AgentOperation>>,
@@ -155,6 +165,66 @@ impl ::std::convert::TryFrom<::std::string::String> for AgentKind {
     type Error = self::error::ConversionError;
     fn try_from(value: ::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
         value.parse()
+    }
+}
+///A model of an agent's list (AgentInfo.models).
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "A model of an agent's list (AgentInfo.models).",
+///  "type": "object",
+///  "required": [
+///    "efforts",
+///    "id",
+///    "name"
+///  ],
+///  "properties": {
+///    "defaultEffort": {
+///      "description": "The one it takes when none is given.",
+///      "type": "string"
+///    },
+///    "efforts": {
+///      "description": "The effort levels it can be switched to, as the agent names them, lowest first.",
+///      "type": "array",
+///      "items": {
+///        "type": "string"
+///      }
+///    },
+///    "id": {
+///      "description": "What the agent is given to switch to it.",
+///      "type": "string"
+///    },
+///    "name": {
+///      "description": "Its name for people (\"GPT-6-Luna\").",
+///      "type": "string"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct AgentModel {
+    ///The one it takes when none is given.
+    #[serde(
+        rename = "defaultEffort",
+        default,
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub default_effort: ::std::option::Option<::std::string::String>,
+    ///The effort levels it can be switched to, as the agent names them, lowest first.
+    pub efforts: ::std::vec::Vec<::std::string::String>,
+    ///What the agent is given to switch to it.
+    pub id: ::std::string::String,
+    ///Its name for people ("GPT-6-Luna").
+    pub name: ::std::string::String,
+}
+impl ::std::convert::From<&AgentModel> for AgentModel {
+    fn from(value: &AgentModel) -> Self {
+        value.clone()
     }
 }
 ///What a session of an agent can do besides talking: switch the model, the effort level and ultracode, carry files, be forked, list its work in the background, offer skills after "/", and run shell commands after "!".
@@ -3825,6 +3895,12 @@ impl ::std::convert::From<&HookEvent> for HookEvent {
 ///        "type"
 ///      ],
 ///      "properties": {
+///        "agentEffort": {
+///          "type": "string"
+///        },
+///        "agentModel": {
+///          "type": "string"
+///        },
 ///        "effort": {
 ///          "$ref": "#/definitions/EffortLevel"
 ///        },
@@ -4572,6 +4648,18 @@ pub enum HubToDaemon {
     },
     #[serde(rename = "session.input")]
     SessionInput {
+        #[serde(
+            rename = "agentEffort",
+            default,
+            skip_serializing_if = "::std::option::Option::is_none"
+        )]
+        agent_effort: ::std::option::Option<::std::string::String>,
+        #[serde(
+            rename = "agentModel",
+            default,
+            skip_serializing_if = "::std::option::Option::is_none"
+        )]
+        agent_model: ::std::option::Option<::std::string::String>,
         #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
         effort: ::std::option::Option<EffortLevel>,
         #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
@@ -6259,6 +6347,10 @@ impl ::std::convert::From<&SentFiles> for SentFiles {
 ///      "description": "The agent that runs the session. Absent means Claude Code.",
 ///      "$ref": "#/definitions/AgentKind"
 ///    },
+///    "agentEffort": {
+///      "description": "A session of an agent that lists its models (AgentInfo.models): the effort level it uses, as the agent names it.",
+///      "type": "string"
+///    },
 ///    "background": {
 ///      "description": "Work Claude Code runs in the background for the session, oldest first, as its transcript records it; absent when none runs, and from a gasho-daemon that does not read it. Sessions started from Gasho can stop it (`session.stopTask`).",
 ///      "type": "array",
@@ -6321,7 +6413,7 @@ impl ::std::convert::From<&SentFiles> for SentFiles {
 ///      "type": "boolean"
 ///    },
 ///    "model": {
-///      "description": "The model the session uses, as Claude Code names it (\"Opus 5.5\"); from the transcript.",
+///      "description": "The model the session uses, as Claude Code names it (\"Opus 5.5\"); from the transcript. A session of an agent that lists its models (AgentInfo.models): the model's id.",
 ///      "type": "string"
 ///    },
 ///    "name": {
@@ -6424,6 +6516,13 @@ pub struct SessionInfo {
     ///The agent that runs the session. Absent means Claude Code.
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub agent: ::std::option::Option<AgentKind>,
+    ///A session of an agent that lists its models (AgentInfo.models): the effort level it uses, as the agent names it.
+    #[serde(
+        rename = "agentEffort",
+        default,
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub agent_effort: ::std::option::Option<::std::string::String>,
     ///Work Claude Code runs in the background for the session, oldest first, as its transcript records it; absent when none runs, and from a gasho-daemon that does not read it. Sessions started from Gasho can stop it (`session.stopTask`).
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub background: ::std::option::Option<::std::vec::Vec<BackgroundTask>>,
@@ -6482,7 +6581,7 @@ pub struct SessionInfo {
     ///Started by Gasho (in a terminal of gasho-daemon's), so Gasho can send input to it.
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub managed: ::std::option::Option<bool>,
-    ///The model the session uses, as Claude Code names it ("Opus 5.5"); from the transcript.
+    ///The model the session uses, as Claude Code names it ("Opus 5.5"); from the transcript. A session of an agent that lists its models (AgentInfo.models): the model's id.
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub model: ::std::option::Option<::std::string::String>,
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]

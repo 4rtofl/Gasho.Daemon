@@ -109,6 +109,7 @@ impl Fixture {
                 version: Some("1.5.25".into()),
                 can_launch: None,
                 operations: None,
+                models: None,
             });
         }
         (d, sent)
