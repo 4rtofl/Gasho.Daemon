@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 use tokio::sync::Notify;
 
 use super::{
-    AgyImage, AgyInput, AgyOptions, AgySessions, Ask, LOGIN, NOT_WORKING, Opening, agy_version_of, level_for,
+    AgyImage, AgyInput, AgyOptions, AgySessions, Ask, LOGIN, NOT_WORKING, Opening, Session, agy_version_of, level_for,
     ms_of_iso, question_of, reply_of,
 };
 use crate::acp_rpc::tests::{FakeAgy, until};
@@ -825,4 +825,34 @@ fn only_one_other_at_the_end_makes_a_free_answer() {
     } } });
     let (info, _) = question_of(params.as_object().unwrap()).unwrap();
     assert_eq!(info.questions.unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn a_session_removed_and_opened_again_while_an_input_switches_its_level_still_sends_what_it_is_given() {
+    let s = Setup::new();
+    let id = s.launch().await;
+    let gate = hold(&s, "session/set_config_option");
+    let (me, i) = (s.sessions.clone(), id.clone());
+    let first = tokio::spawn(async move { me.input(&i, said("下げて"), Some("low")).await });
+    until(|| s.agy.received("session/set_config_option").len() == 1).await;
+    {
+        // Removed, and opened again under the same id (a past conversation), meanwhile.
+        let mut inner = s.sessions.lock();
+        let old = inner.sessions.shift_remove(&id).unwrap();
+        inner.serial += 1;
+        let serial = inner.serial;
+        let mut saved = old.saved.clone();
+        saved.queue.clear();
+        inner.sessions.insert(id.clone(), Session::new(serial, saved));
+    }
+    gate.notify_one();
+    first.await.expect("the input ends without a panic");
+    s.sessions.input(&id, said("入れ直した後"), None).await;
+    until(|| {
+        s.agy
+            .received("session/prompt")
+            .iter()
+            .any(|p| p["params"]["prompt"][0]["text"] == json!("入れ直した後"))
+    })
+    .await;
 }

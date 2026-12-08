@@ -925,7 +925,7 @@ impl AgySessions {
     /// An input: sent at once while agy runs (also while it works: it reads it at its next step), else when it runs
     /// again. `effort`: the thinking level to switch to first, only while it does not work.
     pub async fn input(self: &Arc<Self>, id: &str, input: AgyInput, effort: Option<&str>) -> CommandResult {
-        let (connected, switch) = {
+        let (connected, switch, serial) = {
             let mut inner = self.lock();
             let Some(s) = inner.sessions.get_mut(id) else {
                 return error(NO_SESSION);
@@ -937,24 +937,22 @@ impl AgySessions {
             if switch.is_some() {
                 s.holding += 1;
             }
-            (s.connected(), effort.map(|_| busy))
+            (s.connected(), effort.map(|_| busy), s.serial)
         };
         let mut warning = None;
         if let (Some(effort), Some(busy)) = (effort, switch) {
             if busy {
                 warning = Some("作業中は思考レベルを切り替えられません。今の思考レベルのまま送りました。".to_string());
             } else {
-                let serial = self.lock().sessions.get(id).map(|s| s.serial);
-                if let Some(serial) = serial {
-                    if !connected {
-                        let _ = self.ensure(id).await;
-                    }
-                    if let Err(e) = self.set_level(id, serial, effort).await {
-                        warning = Some(format!("思考レベルを切り替えられませんでした：{e}"));
-                    }
+                if !connected {
+                    let _ = self.ensure(id).await;
                 }
-                if let Some(s) = self.lock().sessions.get_mut(id) {
-                    s.holding -= 1;
+                if let Err(e) = self.set_level(id, serial, effort).await {
+                    warning = Some(format!("思考レベルを切り替えられませんでした：{e}"));
+                }
+                // The same session only: one removed and opened again under its id meanwhile was not held.
+                if let Some(s) = self.lock().session(id, serial) {
+                    s.holding = s.holding.saturating_sub(1);
                 }
             }
         }
