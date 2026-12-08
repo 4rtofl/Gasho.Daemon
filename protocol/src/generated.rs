@@ -1407,6 +1407,13 @@ impl ::std::convert::TryFrom<::std::string::String> for DaemonPluginStatusState 
 ///        "modelsAt": {
 ///          "$ref": "#/definitions/Int"
 ///        },
+///        "profiles": {
+///          "description": "The profiles it starts sessions with (session.launch's `profile`), with every agent it can start.",
+///          "type": "array",
+///          "items": {
+///            "$ref": "#/definitions/SessionProfile"
+///          }
+///        },
 ///        "type": {
 ///          "type": "string",
 ///          "const": "capabilities"
@@ -1923,6 +1930,9 @@ pub enum DaemonToHub {
         models: ::std::option::Option<::std::vec::Vec<ModelOption>>,
         #[serde(rename = "modelsAt", default, skip_serializing_if = "::std::option::Option::is_none")]
         models_at: ::std::option::Option<crate::int::Int>,
+        ///The profiles it starts sessions with (session.launch's `profile`), with every agent it can start.
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        profiles: ::std::option::Option<::std::vec::Vec<SessionProfile>>,
         ///Whether Gasho can update it, and the update under way (sent again at each step).
         #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
         update: ::std::option::Option<DaemonUpdateInfo>,
@@ -3877,6 +3887,9 @@ impl ::std::convert::From<&HookEvent> for HookEvent {
 ///        "name": {
 ///          "type": "string"
 ///        },
+///        "profile": {
+///          "$ref": "#/definitions/SessionProfile"
+///        },
 ///        "requestId": {
 ///          "type": "string"
 ///        },
@@ -4714,6 +4727,8 @@ pub enum HubToDaemon {
         model: ::std::option::Option<SessionModel>,
         #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
         name: ::std::option::Option<::std::string::String>,
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        profile: ::std::option::Option<SessionProfile>,
         #[serde(rename = "requestId")]
         request_id: ::std::string::String,
         #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
@@ -6547,6 +6562,10 @@ impl ::std::convert::From<&SentFiles> for SentFiles {
 ///        "type": "string"
 ///      }
 ///    },
+///    "profile": {
+///      "description": "The profile the session was started with (session.launch's `profile`); absent for an ordinary session. It stays with the session when it hibernates and comes back, is opened again (session.resume), forked, and when gasho-daemon restarts.",
+///      "$ref": "#/definitions/SessionProfile"
+///    },
 ///    "rcMode": {
 ///      "$ref": "#/definitions/RcMode"
 ///    },
@@ -6712,6 +6731,9 @@ pub struct SessionInfo {
         skip_serializing_if = "::std::option::Option::is_none"
     )]
     pub previous_session_ids: ::std::option::Option<::std::vec::Vec<::std::string::String>>,
+    ///The profile the session was started with (session.launch's `profile`); absent for an ordinary session. It stays with the session when it hibernates and comes back, is opened again (session.resume), forked, and when gasho-daemon restarts.
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub profile: ::std::option::Option<SessionProfile>,
     #[serde(rename = "rcMode")]
     pub rc_mode: RcMode,
     ///Repositories inside the folder, when the folder is not in a repository but holds some (a workspace of repos).
@@ -6949,6 +6971,68 @@ pub struct SessionParent {
 impl ::std::convert::From<&SessionParent> for SessionParent {
     fn from(value: &SessionParent) -> Self {
         value.clone()
+    }
+}
+///How a session is started, besides the agent. chat: a conversation that belongs to no folder (the plugin Just Chat, 4rtofl/Gasho.Epic#176), in an empty folder of its own, whose agent can search the web and fetch from it but neither read nor write files nor run commands: Claude Code with the tools WebSearch and WebFetch only and no MCP servers; Codex with the sandbox read-only, approvals never and live web search.
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "How a session is started, besides the agent. chat: a conversation that belongs to no folder (the plugin Just Chat, 4rtofl/Gasho.Epic#176), in an empty folder of its own, whose agent can search the web and fetch from it but neither read nor write files nor run commands: Claude Code with the tools WebSearch and WebFetch only and no MCP servers; Codex with the sandbox read-only, approvals never and live web search.",
+///  "type": "string",
+///  "enum": [
+///    "chat"
+///  ]
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub enum SessionProfile {
+    #[serde(rename = "chat")]
+    Chat,
+    /// A value this version does not know (sent by a newer peer): read, never written.
+    #[serde(other, skip_serializing)]
+    Unrecognized,
+}
+impl ::std::convert::From<&Self> for SessionProfile {
+    fn from(value: &SessionProfile) -> Self {
+        value.clone()
+    }
+}
+impl ::std::fmt::Display for SessionProfile {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Chat => f.write_str("chat"),
+            Self::Unrecognized => "<unrecognized>".fmt(f),
+        }
+    }
+}
+impl ::std::str::FromStr for SessionProfile {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "chat" => Ok(Self::Chat),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for SessionProfile {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<&::std::string::String> for SessionProfile {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for SessionProfile {
+    type Error = self::error::ConversionError;
+    fn try_from(value: ::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
     }
 }
 ///A Git repository inside a session's folder, for a folder that is not itself in a repository.

@@ -277,6 +277,7 @@ pub(crate) fn new_session(row: &AgentRow) -> SessionInfo {
         pid: None,
         pr_links: Vec::new(),
         previous_session_ids: None,
+        profile: None,
         rc_mode: gasho_protocol::RcMode::None,
         repos: None,
         resume_error: None,
@@ -1246,6 +1247,8 @@ impl Daemon {
             folders: s.folders.clone(),
             models,
             models_at: s.models.as_ref().map(|m| m.at),
+            // Chats of Claude Code and of Codex (chat.rs).
+            profiles: Some(vec![gasho_protocol::SessionProfile::Chat]),
             update: Some(self.update_info()),
         };
         drop(s);

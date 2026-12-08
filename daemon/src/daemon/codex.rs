@@ -246,6 +246,7 @@ impl Daemon {
         effort: Option<&str>,
         defaults: Option<&AgentDefault>,
         launched_by: Option<&str>,
+        chat: bool,
     ) -> CommandResult {
         let dir = crate::util::resolve(Path::new(cwd));
         if !tokio::fs::metadata(&dir).await.is_ok_and(|m| m.is_dir()) {
@@ -278,11 +279,17 @@ impl Daemon {
         let parent = launched_by.and_then(|id| self.parent_at(id));
         match self
             .codex
-            .launch(&dir, checked.as_deref(), effort, defaults, parent)
+            .launch(&dir, checked.as_deref(), effort, defaults, parent, chat)
             .await
         {
             Ok(ThreadStarted { thread_id, warning }) => {
-                log!("started Codex's thread {thread_id} in {dir}");
+                log!(
+                    "started Codex's thread {thread_id} in {dir}{}",
+                    if chat { " as a chat" } else { "" }
+                );
+                if chat {
+                    self.launched.chat_folders.add(&dir);
+                }
                 spawn(self, |d| async move { d.refresh_folders().await });
                 CommandResult {
                     session_id: Some(thread_id),
@@ -370,7 +377,8 @@ impl Daemon {
         if !self.codex_available() {
             return error(NO_RECORD);
         }
-        match self.codex.reopen(thread_id).await {
+        let folders = &self.launched.chat_folders;
+        match self.codex.reopen(thread_id, &|cwd: &str| folders.contains(cwd)).await {
             Ok(id) => {
                 log!("opened Codex's thread {id} again");
                 CommandResult {

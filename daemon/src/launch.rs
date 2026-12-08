@@ -14,7 +14,7 @@ use std::time::Duration;
 use base64::Engine;
 use gasho_protocol::{
     AgentDefaults, AgentKind, CommandResult, DaemonToHub, EffortLevel, HubToDaemon, InputFile, Int, SessionInfo,
-    SessionModel, SessionParent, SessionStatus, SwitchField,
+    SessionModel, SessionParent, SessionProfile, SessionStatus, SwitchField,
 };
 use serde_json::{Map, Value, json};
 use tokio::sync::{OnceCell, oneshot};
@@ -159,6 +159,8 @@ pub struct Launched {
     pub end_wait: Duration,
     /// The sessions that sleep and come back, the forks, and the model names (asleep.rs, models.rs).
     pub asleep: crate::asleep::Asleep,
+    /// The folders chats were started in (chat.rs), kept beside managed.json.
+    pub chat_folders: crate::chat::ChatFolders,
 }
 
 impl Launched {
@@ -168,8 +170,10 @@ impl Launched {
         native_host: PathBuf,
         plugin_dir: Option<PathBuf>,
     ) -> Launched {
+        let chat_folders = crate::chat::ChatFolders::load(file.with_file_name("chat-folders.json"));
         Launched {
             terminals,
+            chat_folders,
             managed: Mutex::new(ManagedSessions::new(file)),
             save_lock: tokio::sync::Mutex::new(()),
             own_pids: Mutex::new(HashSet::new()),
@@ -299,6 +303,8 @@ pub struct ClaudeStart {
     pub trust: bool,
     /// Start it with `--chrome` (Claude in Chrome); its first explanation of it is closed with Enter.
     pub chrome: bool,
+    /// Start it as a chat (chat::claude_chat_args), without the plugin and the rule about worktrees.
+    pub chat: bool,
     /// Which session id it is taken as started with (none: any). A fork never takes the session it was forked from.
     pub accept: Option<Accept>,
 }
@@ -528,6 +534,7 @@ impl Daemon {
                 agent,
                 effort,
                 model,
+                profile,
             } => {
                 let d = self.clone();
                 // The screen's effort level is one of Claude Code's: Codex started from it goes on at its own default.
@@ -539,7 +546,7 @@ impl Daemon {
                 (
                     request_id,
                     Box::pin(async move {
-                        d.launch(
+                        d.launch_with_profile(
                             &cwd,
                             name.as_deref(),
                             trust == Some(true),
@@ -548,6 +555,7 @@ impl Daemon {
                             effort.as_deref(),
                             model,
                             None,
+                            profile,
                         )
                         .await
                     }),
@@ -647,8 +655,7 @@ impl Daemon {
 
     // ---- starting a session ----
 
-    /// `effort` is the level as the agent names it: one of Claude Code's (checked already), or one Codex checks against
-    /// its model.
+    /// An ordinary session (launch_with_profile without a profile).
     #[allow(clippy::too_many_arguments)]
     pub async fn launch(
         self: &Arc<Self>,
@@ -661,14 +668,48 @@ impl Daemon {
         model: Option<SessionModel>,
         launched_by: Option<&str>,
     ) -> CommandResult {
+        self.launch_with_profile(cwd, name, trust, agent, chrome, effort, model, launched_by, None)
+            .await
+    }
+
+    /// `effort` is the level as the agent names it: one of Claude Code's (checked already), or one Codex checks against
+    /// its model. `profile`: a chat (chat.rs) of Claude Code or Codex; a session started in a chat's folder is one too.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn launch_with_profile(
+        self: &Arc<Self>,
+        cwd: &str,
+        name: Option<&str>,
+        trust: bool,
+        agent: Option<AgentKind>,
+        chrome: bool,
+        effort: Option<&str>,
+        model: Option<SessionModel>,
+        launched_by: Option<&str>,
+        profile: Option<SessionProfile>,
+    ) -> CommandResult {
+        // A profile this version does not know is not started as an ordinary session.
+        if profile == Some(SessionProfile::Unrecognized) {
+            return error("この gasho-daemon は、その起動の設定を知りません。gasho-daemon を更新してください。");
+        }
+        let chat = profile.is_some()
+            || self
+                .l()
+                .chat_folders
+                .contains(&crate::util::resolve(Path::new(cwd)).to_string_lossy());
+        if chat && chrome {
+            return error("チャットのセッションは、Claude in Chrome つきでは起動できません。");
+        }
         if agent == Some(AgentKind::Codex) {
             return if chrome {
                 error(CODEX_NO_CHROME)
             } else {
                 let defaults = self.l().agent_defaults.lock().unwrap().codex.clone();
-                self.launch_codex(cwd, name, effort, defaults.as_ref(), launched_by)
+                self.launch_codex(cwd, name, effort, defaults.as_ref(), launched_by, chat)
                     .await
             };
+        }
+        if chat && agent == Some(AgentKind::Antigravity) {
+            return error("Antigravity のセッションは、チャットとしては起動できません。");
         }
         if agent == Some(AgentKind::Antigravity) {
             return if chrome {
@@ -725,6 +766,7 @@ impl Daemon {
                     claude_args,
                     trust,
                     chrome,
+                    chat,
                     ..ClaudeStart::default()
                 },
                 None,
@@ -745,6 +787,10 @@ impl Daemon {
         m.auto_name = auto_name;
         m.chrome = chrome;
         m.launched_by = parent;
+        if chat {
+            m.profile = Some("chat".into());
+            self.l().chat_folders.add(&dir_text);
+        }
         self.managed().add(m);
         self.save_managed().await;
         self.refresh_wait().await;
@@ -849,7 +895,12 @@ impl Daemon {
         let mut args = vec![format!("--remote-control={rc_name}")];
         args.extend(claude_args.iter().cloned());
         args.extend(status_args);
-        args.extend(agent_worktree_args(self.l().plugin_dir.as_deref()));
+        if o.chat {
+            // A chat has no tool to work in a worktree with, nor the Skill tool.
+            args.extend(crate::chat::claude_chat_args());
+        } else {
+            args.extend(agent_worktree_args(self.l().plugin_dir.as_deref()));
+        }
         let pid = match self
             .l()
             .terminals
@@ -872,7 +923,8 @@ impl Daemon {
         };
         self.l().own_pids.lock().unwrap().insert(pid);
         log!(
-            "launching \"{rc_name}\" in {dir} (terminal {terminal}){}",
+            "launching \"{rc_name}\" in {dir} (terminal {terminal}){}{}",
+            if o.chat { " as a chat" } else { "" },
             if claude_args.is_empty() {
                 String::new()
             } else {
@@ -2665,6 +2717,7 @@ impl Daemon {
                 i.pending_inputs = (pending > 0).then_some(Int(pending as i64));
                 i.previous_session_ids = m.previous_ids.clone();
                 i.launched_by = m.launched_by.as_ref().map(|lb| parent_now(&mg, lb));
+                i.profile = m.profile();
                 if let Some(h) = &m.hibernated {
                     self.hibernated_info(&i.session_id.clone(), h, &mut i);
                 } else if pending > 0 && self.l().resume_blocked.lock().unwrap().contains(&m.terminal) {
@@ -3065,6 +3118,9 @@ impl Daemon {
                 if m.chrome {
                     o.insert("chrome".into(), json!(true));
                 }
+                if let Some(p) = m.profile() {
+                    o.insert("profile".into(), json!(crate::chat::word_of(&p)));
+                }
                 let status = info.map_or(SessionStatus::Unknown, |i| i.status);
                 o.insert(
                     "status".into(),
@@ -3116,6 +3172,9 @@ impl Daemon {
                         }
                         if let Some(lb) = &s.launched_by {
                             o.insert("launchedBy".into(), json!(parent_now(&mg, lb).session_id));
+                        }
+                        if let Some(p) = &s.profile {
+                            o.insert("profile".into(), json!(crate::chat::word_of(p)));
                         }
                         Value::Object(o)
                     }),
