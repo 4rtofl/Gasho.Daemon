@@ -26,7 +26,7 @@ use crate::codex_limits::{limits_of, snapshot_of_read};
 use crate::codex_map::{
     CodexModel, CodexRequest, InputKind, entries_of_item, entries_of_turn_end, error_message, event_summary,
     input_kind, last_agent_text, models_of, reply_of, request_of, session_status_of, skill_input, skill_path,
-    skills_of, slash_name, stringify_pretty, text_input, text_of, transcript_of,
+    skills_of, slash_name, stringify_pretty, text_of, transcript_of, user_input,
 };
 use crate::codex_rpc::{CodexRpc, Handler, Incoming, RpcError};
 use crate::codex_tokens::{ThreadUsage, context_of, usage_of_breakdown};
@@ -93,9 +93,9 @@ pub struct CodexOptions {
 }
 
 /// An input waiting for a thread, as codex-threads.json saves it. The one type of Codex's queue: its text, the images
-/// Codex is to see with it (their paths on this machine), and the model and effort level to switch to first. This
-/// version sends the text only; images, model and effort are kept for the inputs that come with them. A saved input
-/// without some of these fields (an older version's) is read with them empty.
+/// Codex is to see with it (their paths on this machine, sent as localImage), and the model and effort level to switch
+/// to first. This version sends the text and the images; model and effort are kept for the inputs that come with them.
+/// A saved input without some of these fields (an older version's) is read with them empty.
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CodexInput {
@@ -409,7 +409,11 @@ impl CodexSessions {
             add(&mut inner, id, cwd, None, None);
         }
         if let Some(t) = inner.threads.get_mut(id) {
-            t.queue.push_back(queued(text, true));
+            t.queue.push_back(CodexInput {
+                text: text.into(),
+                shell: true,
+                ..CodexInput::default()
+            });
         }
     }
 
@@ -813,19 +817,11 @@ impl CodexSessions {
         Ok(thread_id)
     }
 
-    /// An input typed in Gasho's screen: a text that starts with "!" is a command for the shell.
-    pub async fn input(self: &Arc<Self>, session_id: &str, text: &str) -> CommandResult {
-        self.queue_input(session_id, queued(text, true)).await
-    }
-
-    /// An input from elsewhere (`gasho-daemon session send`, `session launch --prompt`): it goes to the model as it is,
-    /// even when it starts with "!". The shell runs outside Codex's sandbox and approvals, so only the person at the
-    /// screen may ask for it; a model inside the sandbox can reach the control socket.
-    pub async fn input_as_message(self: &Arc<Self>, session_id: &str, text: &str) -> CommandResult {
-        self.queue_input(session_id, queued(text, false)).await
-    }
-
-    async fn queue_input(self: &Arc<Self>, session_id: &str, input: CodexInput) -> CommandResult {
+    /// An input, with its images. A text that starts with "!" is a command for the shell only when `input.shell` says
+    /// it was typed in Gasho's screen; from elsewhere (`gasho-daemon session send`, `session launch --prompt`) it goes to
+    /// the model as it is. The shell runs outside Codex's sandbox and approvals, so only the person at the screen may
+    /// ask for it; a model inside the sandbox can reach the control socket.
+    pub async fn input(self: &Arc<Self>, session_id: &str, input: CodexInput) -> CommandResult {
         let (serial, first, asleep) = {
             let mut inner = self.lock();
             let Some(t) = inner.threads.get_mut(session_id) else {
@@ -1415,10 +1411,10 @@ impl CodexSessions {
     /// An input marked `recheck`: taken off the queue if a turn started with it once sending it began, so that it is not
     /// sent twice; sent as any other otherwise.
     async fn recheck_sent(&self, rpc: &Arc<CodexRpc>, id: &str, serial: u64) -> Result<(), RpcError> {
-        let Some((text, at, once)) = self.lock().thread(id, serial).and_then(|t| {
+        let Some((q, at, once)) = self.lock().thread(id, serial).and_then(|t| {
             let q = t.queue.front().filter(|q| q.recheck)?;
             let once = !matches!(kind_of(&q.text, q.shell), InputKind::Message);
-            Some((q.text.clone(), q.typing_at.map_or(0, |a| a.0), once))
+            Some((q.clone(), q.typing_at.map_or(0, |a| a.0), once))
         }) else {
             return Ok(());
         };
@@ -1445,7 +1441,7 @@ impl CodexSessions {
             )
             .await
         {
-            Ok(r) => sent_since(&r, &text, at),
+            Ok(r) => sent_since(&r, &q, at),
             Err(e) if is_rpc_failure(&e, "not materialized") => false,
             Err(e) => return Err(e),
         };
@@ -1734,11 +1730,11 @@ impl CodexSessions {
     fn flush(self: &Arc<Self>, id: String, serial: u64) -> BoxFuture<'static, Option<String>> {
         let me = self.clone();
         Box::pin(async move {
-            let (rpc, text, shell, cwd, started) = {
+            let (rpc, input, cwd, started) = {
                 let mut inner = me.lock();
                 let rpc = inner.rpc.clone();
                 let t = inner.thread(&id, serial)?;
-                let (Some(rpc), Some(CodexInput { text, shell, .. })) = (rpc, t.queue.front().cloned()) else {
+                let (Some(rpc), Some(input)) = (rpc, t.queue.front().cloned()) else {
                     return None;
                 };
                 if t.sending || t.info.status != SessionStatus::Idle || t.hibernated.is_some() {
@@ -1749,14 +1745,14 @@ impl CodexSessions {
                     return None;
                 }
                 t.sending = true;
-                t.sent_text = Some(text.clone());
+                t.sent_text = Some(input.text.clone());
                 if let Some(q) = t.queue.front_mut() {
                     q.typing_at = Some(Int(now_ms()));
                 }
-                (rpc, text, shell, t.info.cwd.clone(), t.turns_started)
+                (rpc, input, t.info.cwd.clone(), t.turns_started)
             };
             me.save().await;
-            let kind = kind_of(&text, shell);
+            let kind = kind_of(&input.text, input.shell);
             let once = !matches!(kind, InputKind::Message);
             let r = match kind {
                 InputKind::Shell(command) => rpc
@@ -1768,8 +1764,8 @@ impl CodexSessions {
                     .await
                     .map(|_| Started::Untold),
                 InputKind::Message => {
-                    let input = message_input(&rpc, &cwd, &text).await;
-                    rpc.request("turn/start", json!({ "threadId": id, "input": input }))
+                    let sent = message_input(&rpc, &cwd, &input).await;
+                    rpc.request("turn/start", json!({ "threadId": id, "input": sent }))
                         .await
                         .map(|v| {
                             Started::Turn(
@@ -1792,7 +1788,7 @@ impl CodexSessions {
                     Ok(Started::Turn(Some(turn))) => {
                         t.queue.pop_front();
                         t.materialized = true;
-                        named = t.name_after(&text);
+                        named = t.name_after(&input.text);
                         if t.last_turn_ended.as_deref() != Some(turn.as_str()) {
                             t.turn_id = Some(turn);
                             if t.info.status == SessionStatus::Idle {
@@ -2142,18 +2138,18 @@ enum Started {
 
 /// What turn/start takes for a message: with the skill it names after "/", when Codex has one by that name for the
 /// folder. Without one, the text goes as it is (as Claude Code's own commands that "/" does not list go).
-async fn message_input(rpc: &CodexRpc, cwd: &str, text: &str) -> Value {
-    if let Some(name) = slash_name(text) {
+async fn message_input(rpc: &CodexRpc, cwd: &str, input: &CodexInput) -> Value {
+    if let Some(name) = slash_name(&input.text) {
         match rpc.request("skills/list", json!({ "cwds": [cwd] })).await {
             Ok(listed) => {
                 if let Some(path) = skill_path(&listed, name) {
-                    return skill_input(text, name, path);
+                    return skill_input(&input.text, &input.images, name, path);
                 }
             }
             Err(e) => log!("could not list Codex's skills for {cwd} {e}"),
         }
     }
-    text_input(text)
+    user_input(&input.text, &input.images)
 }
 
 /// The turn going on in a thread, if one is.
@@ -2242,14 +2238,6 @@ fn name_line(text: &str) -> Option<&str> {
     })
 }
 
-fn queued(text: &str, shell: bool) -> CodexInput {
-    CodexInput {
-        text: text.into(),
-        shell,
-        ..CodexInput::default()
-    }
-}
-
 /// What an input waiting asks for: a text that starts with "!" is a command for the shell only from Gasho's screen.
 fn kind_of(text: &str, shell: bool) -> InputKind<'_> {
     match input_kind(text) {
@@ -2258,16 +2246,21 @@ fn kind_of(text: &str, shell: bool) -> InputKind<'_> {
     }
 }
 
-/// Whether a turn of `turns` (thread/turns/list) started with `text`, sent at `at` (ms) or after.
-fn sent_since(turns: &Value, text: &str, at: i64) -> bool {
+/// Whether a turn of `turns` (thread/turns/list) started with `input` (its text and its images), sent at `at` (ms) or
+/// after. The images tell apart inputs of the same text, and those of no text at all (an image alone).
+fn sent_since(turns: &Value, input: &CodexInput, at: i64) -> bool {
     let turns = turns.get("data").and_then(Value::as_array).into_iter().flatten();
     turns
         .flat_map(|t| t.get("items").and_then(Value::as_array).into_iter().flatten())
         .filter(|i| str_at(i, "type") == Some("userMessage"))
         .filter(|i| i.get("startedAtMs").and_then(Value::as_i64).is_some_and(|s| s >= at))
         .any(|i| {
-            let content = i.get("content").and_then(Value::as_array).into_iter().flatten();
-            content.filter_map(|c| str_at(c, "text")).collect::<String>() == text
+            let content = || i.get("content").and_then(Value::as_array).into_iter().flatten();
+            let images = content()
+                .filter(|c| str_at(c, "type") == Some("localImage"))
+                .filter_map(|c| str_at(c, "path"));
+            content().filter_map(|c| str_at(c, "text")).collect::<String>() == input.text
+                && images.eq(input.images.iter().map(String::as_str))
         })
 }
 

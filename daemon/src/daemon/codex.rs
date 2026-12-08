@@ -7,13 +7,13 @@ use std::sync::{Arc, OnceLock, Weak};
 use std::time::Duration;
 
 use gasho_protocol::{
-    AgentInfo, AgentKind, AgentStatus, CommandResult, DaemonToHub, HubToDaemon, Int, PastConversation, SessionWire,
-    SessionWireReposItem, SwitchField,
+    AgentInfo, AgentKind, AgentStatus, CommandResult, DaemonToHub, HubToDaemon, InputFile, Int, PastConversation,
+    SessionWire, SessionWireReposItem, SwitchField,
 };
 
 use super::{Daemon, every, spawn};
 use crate::codex::{start_codex_server, stop_codex_server};
-use crate::codex_sessions::{CodexOptions, CodexSessions, Folder, NOTHING_SAID};
+use crate::codex_sessions::{CodexInput, CodexOptions, CodexSessions, Folder, NOTHING_SAID};
 use crate::config::DaemonConfig;
 use crate::history::{HISTORY_LIMIT, NO_RECORD, codex_conversation};
 use crate::hub_client::Hub;
@@ -359,31 +359,27 @@ impl Daemon {
         }
     }
 
-    /// An input to a session of Codex: its text only, for now (a message, a command for the shell after "!", or
-    /// "/compact"). What only Claude Code can switch stays as it is. A text that starts with "!" runs in the shell only
-    /// when typed in Gasho's screen: from the control socket it goes to the model as a message, as it did before Codex's
-    /// sessions had the shell, so that a model in Codex's sandbox cannot run commands outside it through
-    /// `gasho-daemon session send`.
+    /// An input to a session of Codex, with its files (a message, a command for the shell after "!", or "/compact").
+    /// What only Claude Code can switch stays as it is. A text that starts with "!" runs in the shell only when typed in
+    /// Gasho's screen: from the control socket it goes to the model as a message, as it did before Codex's sessions had
+    /// the shell, so that a model in Codex's sandbox cannot run commands outside it through `gasho-daemon session send`.
     pub(crate) async fn input_to_codex(
         &self,
         session_id: &str,
         text: &str,
         switches: &Switches,
-        files: usize,
+        files: &[InputFile],
         from: InputFrom,
     ) -> CommandResult {
-        if files > 0 {
-            return error("Codex のセッションには、ファイルを添付できません。");
-        }
         let body = crate::js::trim(text);
-        if body.is_empty() {
+        if body.is_empty() && files.is_empty() {
             return error("入力が空です。");
         }
         if js_len(body) > MAX_INPUT {
             return error(format!("入力が長すぎます（{MAX_INPUT} 文字まで）。"));
         }
         let shell = from == InputFrom::Screen;
-        if let Some(refused) = shell.then(|| shell_input_problem(body, files)).flatten() {
+        if let Some(refused) = shell.then(|| shell_input_problem(body, files.len())).flatten() {
             return error(refused);
         }
         let unapplied: Vec<SwitchField> = [
@@ -394,11 +390,32 @@ impl Daemon {
         .into_iter()
         .filter_map(|(asked, f)| asked.then_some(f))
         .collect();
-        let r = if shell {
-            self.codex.input(session_id, body).await
-        } else {
-            self.codex.input_as_message(session_id, body).await
+        let mut input = CodexInput {
+            text: body.to_string(),
+            shell,
+            ..CodexInput::default()
         };
+        if !files.is_empty() {
+            // Every file is mentioned as @path on a line of its own, as Claude Code's are (the screen shows such lines
+            // as the files sent), and Codex opens it by that path. Only an image Codex can see goes as an image as
+            // well: given a file it cannot read as one, Codex only answers that it cannot.
+            let paths = match self.save_attachments(session_id, files) {
+                Ok(p) => p,
+                Err(e) => return error(e),
+            };
+            input.images = paths
+                .iter()
+                .filter(|p| viewable_image(p))
+                .map(|p| p.to_string_lossy().into_owned())
+                .collect();
+            let mentions: Vec<String> = paths.iter().map(|p| format!("@{}", p.display())).collect();
+            input.text = [body.to_string(), mentions.join("\n")]
+                .into_iter()
+                .filter(|s| !s.is_empty())
+                .collect::<Vec<_>>()
+                .join("\n\n");
+        }
+        let r = self.codex.input(session_id, input).await;
         if r.ok && !unapplied.is_empty() {
             return CommandResult {
                 unapplied: Some(unapplied),
@@ -438,6 +455,24 @@ impl Daemon {
             session_id: session_id.into(),
         })
     }
+}
+
+/// Whether the file is an image Codex can see (PNG, JPEG, GIF or WebP), by its first bytes: its name may say
+/// otherwise.
+fn viewable_image(file: &Path) -> bool {
+    use std::io::Read;
+    let mut head = Vec::new();
+    if std::fs::File::open(file)
+        .and_then(|f| f.take(12).read_to_end(&mut head))
+        .is_err()
+    {
+        return false;
+    }
+    head.starts_with(b"\x89PNG\r\n\x1a\n")
+        || head.starts_with(b"\xff\xd8\xff")
+        || head.starts_with(b"GIF87a")
+        || head.starts_with(b"GIF89a")
+        || (head.starts_with(b"RIFF") && head.get(8..12) == Some(b"WEBP"))
 }
 
 #[cfg(test)]

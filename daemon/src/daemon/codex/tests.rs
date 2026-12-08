@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use gasho_protocol::{AgentKind, EffortLevel, HubToDaemon, Int, PermissionDecision, SessionModel};
+use gasho_protocol::{AgentKind, EffortLevel, HubToDaemon, InputFile, Int, PermissionDecision, SessionModel};
 use indexmap::IndexMap;
 use serde_json::{Value, json};
 use tokio::sync::mpsc::UnboundedReceiver;
@@ -384,6 +384,32 @@ async fn a_text_that_starts_with_an_exclamation_mark_runs_in_codexs_shell_only_w
         [json!({ "threadId": THREAD, "command": "ls -la" })]
     );
     assert_eq!(f.server.called("turn/start").len(), 2);
+
+    // A command for the shell takes no files, as in Claude Code.
+    let r = ask(
+        &d,
+        &mut sent,
+        &mut seen,
+        HubToDaemon::SessionInput {
+            request_id: "shell-with-files".into(),
+            session_id: THREAD.into(),
+            text: "!cat".into(),
+            model: None,
+            effort: None,
+            ultracode: None,
+            files: Some(vec![InputFile {
+                name: "a.txt".into(),
+                data: base64::Engine::encode(&base64::engine::general_purpose::STANDARD, b"a"),
+            }]),
+            via: None,
+        },
+    )
+    .await;
+    assert_eq!(
+        r["error"],
+        "シェルのコマンド（「!」で始まる入力）には、ファイルを添付できません。"
+    );
+    assert_eq!(f.server.called("thread/shellCommand").len(), 1);
 }
 
 #[tokio::test]
@@ -472,6 +498,99 @@ async fn the_sessions_kept_are_loaded_again_when_gasho_daemon_starts() {
     );
 }
 
+#[tokio::test]
+async fn files_sent_to_a_session_of_codex_are_kept_mentioned_and_its_images_shown_to_codex() {
+    use base64::Engine;
+    let f = Fixture::new();
+    let (d, mut sent) = f.daemon();
+    let mut seen = Vec::new();
+    let launched = d.launch_codex(&f.folder.to_string_lossy(), None, None).await;
+    assert!(launched.ok);
+    let file = |name: &str, data: &[u8]| InputFile {
+        name: name.into(),
+        data: base64::engine::general_purpose::STANDARD.encode(data),
+    };
+    let input = |id: &str, text: &str, files: Vec<InputFile>| HubToDaemon::SessionInput {
+        request_id: id.into(),
+        session_id: THREAD.into(),
+        text: text.into(),
+        model: None,
+        effort: None,
+        ultracode: None,
+        files: Some(files),
+        via: None,
+    };
+
+    // An image by its bytes, whatever its name says; any other file by its path only.
+    let png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR";
+    let files = vec![
+        file("画面.png", png),
+        file("notes.txt", "メモ".as_bytes()),
+        file("fake.png", b"not an image"),
+    ];
+    let r = ask(&d, &mut sent, &mut seen, input("with-files", " 見て ", files)).await;
+    assert_eq!(r, json!({ "ok": true, "queued": false }));
+    let mut saved: Vec<PathBuf> = std::fs::read_dir(f.tmp.path().join("attachments").join(THREAD))
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .collect();
+    saved.sort();
+    assert_eq!(saved.len(), 3);
+    assert_eq!(std::fs::read(&saved[0]).unwrap(), png);
+    let (image, notes, fake) = (&saved[0], &saved[1], &saved[2]);
+    assert!(image.to_string_lossy().ends_with("-1-画面.png"));
+    assert_eq!(
+        f.server.called("turn/start")[0]["input"],
+        json!([
+            {
+                "type": "text",
+                "text": format!("見て\n\n@{}\n@{}\n@{}", image.display(), notes.display(), fake.display()),
+                "text_elements": [],
+            },
+            { "type": "localImage", "path": image },
+        ])
+    );
+
+    // Files alone are an input; nothing at all is not.
+    let r = ask(&d, &mut sent, &mut seen, input("empty", "  ", Vec::new())).await;
+    assert_eq!(r["error"], "入力が空です。");
+    let r = ask(
+        &d,
+        &mut sent,
+        &mut seen,
+        input("image-alone", "", vec![file("b.png", png)]),
+    )
+    .await;
+    assert_eq!(r, json!({ "ok": true, "queued": true }));
+
+    // The attachments stay with the session while gasho-daemon starts again, and go with it.
+    d.prune_attachments();
+    assert!(f.tmp.path().join("attachments").join(THREAD).is_dir());
+    assert!(d.remove(THREAD).await.ok);
+    assert!(!f.tmp.path().join("attachments").join(THREAD).exists());
+}
+
+#[test]
+fn an_image_codex_can_see_is_told_by_its_bytes() {
+    let dir = tempfile::tempdir().unwrap();
+    let cases: [(&str, &[u8], bool); 8] = [
+        ("a.png", b"\x89PNG\r\n\x1a\n\0\0\0\r", true),
+        ("a.jpg", b"\xff\xd8\xff\xe0\0\x10JFIF", true),
+        ("a.gif", b"GIF87a\x01\0\x01\0", true),
+        ("b.gif", b"GIF89a\x01\0\x01\0", true),
+        ("a.webp", b"RIFF\x24\0\0\0WEBPVP8 ", true),
+        ("a.wav", b"RIFF\x24\0\0\0WAVEfmt ", false),
+        ("fake.gif", b"GIF90a", false),
+        ("empty.png", b"", false),
+    ];
+    for (name, bytes, viewable) in cases {
+        let path = dir.path().join(name);
+        std::fs::write(&path, bytes).unwrap();
+        assert_eq!(super::viewable_image(&path), viewable, "{name}");
+    }
+    assert!(!super::viewable_image(&dir.path().join("missing.png")));
+}
+
 /// Starts a session of Codex named "調査" in the folder, as from Gasho's screen.
 async fn launched(f: &Fixture, d: &Arc<Daemon>, sent: &mut UnboundedReceiver<String>, seen: &mut Vec<Value>) {
     let r = ask(
@@ -501,7 +620,7 @@ async fn a_session_of_codex_is_forked_from_gashos_screen_and_through_the_control
     let capabilities = seen.iter().rev().find(|m| m["type"] == "capabilities").unwrap();
     assert_eq!(
         capabilities["agents"]["codex"]["operations"],
-        json!(["skills", "shell", "fork"])
+        json!(["files", "skills", "shell", "fork"])
     );
 
     let r = ask(
