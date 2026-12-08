@@ -137,13 +137,18 @@ export interface SessionInfo {
   /** Sessions started from Gasho: the effort level and ultracode as Claude Code shows them above the prompt. */
   effort?: EffortLevel;
   ultracode?: boolean;
-  /** Sessions started from Gasho: the tokens used so far, by the session's replies and its subagents'. */
+  /**
+   * Sessions started from Gasho: the tokens used so far. Claude Code: by the session's replies and its subagents'.
+   * Codex: what the thread's total gained at each thread/tokenUsage/updated of its app-server (the total starts again
+   * when a context overflows), without its subagents; absent until Codex reports it.
+   */
   tokens?: TokenUsage;
   /** …and per hour over the last 48 hours, oldest first: [start of the hour (ms), use]. Hours without use are left out. */
   tokenHours?: [Int, TokenUsage][];
   /**
-   * Sessions started from Gasho by a gasho-daemon of plugin API 1.4 or later: the context window, as Claude Code's
-   * status line last reported it. Absent until the session's first reply.
+   * Sessions started from Gasho by a gasho-daemon of plugin API 1.4 or later: the context window, as the session's agent
+   * last reported it (Claude Code's status line, Codex's thread/tokenUsage/updated). Absent until it does, and for
+   * Codex when it does not tell the size of the model's window.
    */
   context?: ContextWindow;
   /**
@@ -255,9 +260,15 @@ export type PlanMode = "auto" | "default";
 /** allow: this once. always: this time and from now on, as Claude Code suggests. deny: Claude stops and waits. */
 export type PermissionDecision = "allow" | "always" | "deny";
 
-/** A session's context window, from Claude Code's status line (its `context_window`). */
+/**
+ * A session's context window, from Claude Code's status line (its `context_window`) or Codex's
+ * thread/tokenUsage/updated (its `last` and `modelContextWindow`).
+ */
 export interface ContextWindow {
-  /** Input tokens in the context now: the latest reply's input, cache writes and cache reads. */
+  /**
+   * Tokens in the context now. Claude Code: the latest reply's input, cache writes and cache reads. Codex: the latest
+   * reply's tokens (`last.totalTokens`), an estimate after a compaction.
+   */
   used: Int;
   /** The size of the model's context window (200000, 1000000). */
   size: Int;
@@ -266,7 +277,7 @@ export interface ContextWindow {
    * Claude Code's `used_percentage`, which is of the auto-compact window when there is one.
    */
   percent: number;
-  /** When Claude Code reported it (ms since the epoch, the working server's clock). */
+  /** When the agent reported it (ms since the epoch, the working server's clock). */
   at: Int;
 }
 
@@ -333,7 +344,10 @@ export interface MachineUsage {
   reading?: boolean;
 }
 
-/** Tokens as Claude Code records them for each reply. */
+/**
+ * Tokens of the kinds Claude Code records for each reply, which do not overlap. Codex's input tokens hold its cached
+ * ones and those written to the cache: they are taken out of `input`.
+ */
 export interface TokenUsage {
   input: Int;
   output: Int;
@@ -547,6 +561,11 @@ export interface MachineInfo {
   /** The plugin API gasho-daemon serves (plugin.status). Absent until it says it, while offline, and from one that knows no plugins. */
   pluginApi?: string;
   sessions: SessionInfo[];
+  /**
+   * Counts the lists of `sessions` the Gasho server took: one more with each machine.sessions. Absent from an older Gasho
+   * server, which sends no machine.sessions.
+   */
+  sessionsSeq?: Int;
   /** Whether Gasho can start sessions on this machine (gasho-daemon can make their terminals). */
   canLaunch?: boolean;
   /** Folders a session can be started in (already trusted by Claude Code). */
@@ -1330,6 +1349,12 @@ export type HubToClient =
       usage?: Record<string, MachineUsage>;
     }
   | { type: "machine"; machine: MachineInfo }
+  /**
+   * What changed in a working server's sessions, to a page that said it takes it (features), instead of machine: `ids`
+   * is every session's id in the list's order (those not in it are gone), `sessions` those added or changed. `seq` is
+   * the machine's sessionsSeq after it; a page that finds one missing asks for the machine again (machine.get).
+   */
+  | { type: "machine.sessions"; machine: string; seq: Int; ids: string[]; sessions: SessionInfo[] }
   /** What the Gasho server knows of a working server's plan usage, whenever it changed; absent once the server is removed. */
   | { type: "machine.usage"; machine: string; usage?: MachineUsage }
   /** A working server's latest memory; `memory` is absent once it is no longer known (the server went offline, or cannot read it). */
@@ -1439,6 +1464,13 @@ export type ClientToHub =
    * is not sent to a browser while one of its pages is on screen.
    */
   | { type: "presence"; visible: boolean }
+  /**
+   * What this page takes beyond what every page does, said when it connects: "machine.sessions" (only the sessions that
+   * changed, rather than the whole machine). An older Gasho server ignores it.
+   */
+  | { type: "features"; features: "machine.sessions"[] }
+  /** Sends the working server again with machine (a page that missed a machine.sessions). */
+  | { type: "machine.get"; machine: string }
   /** Sends Web Push to this browser's subscription, for `kinds` (answered with push); again to change the kinds. */
   | { type: "push.subscribe"; subscription: PushSubscriptionInfo; kinds: NotificationKind[] }
   /** Stops sending Web Push to this subscription (answered with push). */
