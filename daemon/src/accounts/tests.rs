@@ -24,6 +24,7 @@ fn fake_claude(dir: &Path, home: &Path) -> String {
     let script = format!(
         r#"#!/bin/sh
 D="${{CLAUDE_CONFIG_DIR:-{home}}}"
+printf '%s %s|%s\n' "$1" "$2" "${{CLAUDE_CONFIG_DIR-none}}" >> '{log}'
 case "$1 $2" in
 "auth login")
   printf '{prompt}'
@@ -48,11 +49,21 @@ case "$1 $2" in
 "--version ") echo '2.1.339 (Claude Code)';;
 esac
 "#,
-        home = home.display()
+        home = home.display(),
+        log = dir.join("claude-calls.log").display()
     );
     std::fs::write(&file, script).unwrap();
     std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
     file.to_string_lossy().into_owned()
+}
+
+/// What the fake `claude` was asked, and the CLAUDE_CONFIG_DIR it was given ("none" without one): "auth login|/x".
+fn claude_calls(t: &Setup) -> Vec<String> {
+    std::fs::read_to_string(t.path("bin/claude-calls.log"))
+        .unwrap_or_default()
+        .lines()
+        .map(str::to_string)
+        .collect()
 }
 
 /// A fake `codex`: its app-server on stdio answers initialize and account/read (auth.json with an email address), and
@@ -360,6 +371,12 @@ async fn a_claude_login_relays_the_url_and_the_code_saves_the_account_and_switch
         std::fs::read_to_string(t.path("claude-home/.credentials.json")).unwrap(),
         r#"{"email":"home@example.com"}"#
     );
+    // Logging in and reading its state name the same CLAUDE_CONFIG_DIR, written the same way: on macOS, Claude Code
+    // names the Keychain's item of the login after it, and would not find the login under another spelling.
+    let named = dir.to_string_lossy().into_owned();
+    let calls = claude_calls(&t);
+    assert!(calls.contains(&format!("auth login|{named}")), "{calls:?}");
+    assert!(calls.contains(&format!("auth status|{named}")), "{calls:?}");
 
     assert!(t.accounts.set_default(Agent::Claude, &added.id).await.unwrap());
     assert!(!t.accounts.set_default(Agent::Claude, &added.id).await.unwrap());
@@ -391,8 +408,14 @@ async fn logging_out_forgets_an_added_account_with_its_folder_and_home_stays_log
     assert_eq!(t.reload().default_id(Agent::Claude), HOME);
     // Its links went with it, not what they point to.
     assert!(t.path("claude-home/projects").is_dir());
+    // It was logged out with the CLAUDE_CONFIG_DIR it logged in with (its Keychain item on macOS goes with it).
+    let dir = t.path("state/accounts/claude").join(&id).to_string_lossy().into_owned();
+    let calls = claude_calls(&t);
+    assert!(calls.contains(&format!("auth logout|{dir}")), "{calls:?}");
 
     assert!(!t.accounts.logout(Agent::Claude, HOME).await.unwrap());
+    // home is never given a CLAUDE_CONFIG_DIR, also to log out: its Keychain item is the one it always had.
+    assert_eq!(claude_calls(&t).last().map(String::as_str), Some("auth logout|none"));
     let home = &t.listed(Agent::Claude).accounts[0];
     assert_eq!((home.id.as_str(), home.status), (HOME, AgentStatus::LoginRequired));
     assert!(!t.path("claude-home/.credentials.json").exists());
@@ -436,8 +459,10 @@ async fn a_codex_login_gives_the_device_code_and_saves_the_account_once_codex_sa
     assert!(t.listed(Agent::Codex).login.is_some());
 
     std::fs::write(t.path("bin/approve"), "").unwrap();
+    // Told once it is saved and the login is gone: the two change one after the other.
     until("the account saved", 10_000, || {
-        t.listed(Agent::Codex).accounts.len() == 2
+        let l = t.listed(Agent::Codex);
+        l.accounts.len() == 2 && l.login.is_none()
     })
     .await;
     let listed = t.listed(Agent::Codex);
