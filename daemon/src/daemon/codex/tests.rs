@@ -257,6 +257,29 @@ async fn a_session_of_codex_is_started_listed_read_typed_into_and_removed_as_fro
     assert_eq!(stop["event"]["summary"], "こんにちは！");
     assert_eq!(stop["event"]["sessionId"], THREAD);
 
+    // Its work in the background is listed, and stopped from the list: none runs now.
+    let capabilities = seen
+        .iter()
+        .rev()
+        .find(|m| m["type"] == "capabilities" && m["agents"]["codex"].is_object())
+        .expect("the agents told");
+    assert_eq!(
+        capabilities["agents"]["codex"]["operations"],
+        json!(["files", "skills", "shell", "fork", "background"])
+    );
+    let r = ask(
+        &d,
+        &mut sent,
+        &mut seen,
+        HubToDaemon::SessionStopTask {
+            request_id: "stop".into(),
+            session_id: THREAD.into(),
+            task_id: None,
+        },
+    )
+    .await;
+    assert_eq!(r, json!({ "ok": true }));
+
     // Codex's sessions hibernate and come back as threads of the app-server (codex_sessions.rs), not as those Gasho
     // keeps in managed.json.
     let r = ask(
@@ -385,7 +408,7 @@ async fn once_codex_lists_its_models_its_sessions_switch_the_model_and_effort_le
             first["agents"]["codex"]["operations"].clone(),
             first["agents"]["codex"].get("models")
         ),
-        (json!(["files", "skills", "shell", "fork"]), None)
+        (json!(["files", "skills", "shell", "fork", "background"]), None)
     );
 
     until("the models", 5000, || {
@@ -396,7 +419,7 @@ async fn once_codex_lists_its_models_its_sessions_switch_the_model_and_effort_le
     let codex = codex_told(&seen).unwrap();
     assert_eq!(
         codex["operations"],
-        json!(["files", "skills", "shell", "fork", "model", "effort"])
+        json!(["files", "skills", "shell", "fork", "background", "model", "effort"])
     );
     assert_eq!(
         codex["models"],
@@ -861,7 +884,7 @@ async fn a_session_of_codex_is_forked_from_gashos_screen_and_through_the_control
     let capabilities = seen.iter().rev().find(|m| m["type"] == "capabilities").unwrap();
     assert_eq!(
         capabilities["agents"]["codex"]["operations"],
-        json!(["files", "skills", "shell", "fork"])
+        json!(["files", "skills", "shell", "fork", "background"])
     );
 
     let r = ask(
