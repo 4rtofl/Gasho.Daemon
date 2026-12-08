@@ -967,40 +967,110 @@ async fn the_models_are_learnt_from_the_sessions_of_agy_kept_and_listed_before_a
 }
 
 #[tokio::test]
-async fn switching_the_model_keeps_the_thinking_level_or_the_nearest_below_the_new_model_has() {
+async fn switching_the_model_keeps_the_thinking_level_agy_gives_and_the_level_asked_for_goes_after_it() {
     let s = Setup::new();
     let id = s.launch().await;
     s.sessions.input(&id, said("最も高く"), &to(None, Some("xhigh"))).await;
     s.idle(&id).await;
-    assert_eq!(s.agy.conversation(&id).unwrap().level, "xhigh");
-    // Sonnet has no "xhigh": the stand-in goes to "low"; Gasho sets the nearest below, "high".
+    // Sonnet has no "xhigh": agy takes the nearest below, and Gasho takes what agy says.
     s.sessions
         .input(&id, said("Sonnet で"), &to(Some("claude-sonnet-5-5"), None))
         .await;
     s.idle(&id).await;
     assert_eq!(
         set(&s),
-        [
-            pair("thought_level", "xhigh"),
-            pair("model", "claude-sonnet-5-5"),
-            pair("thought_level", "high")
-        ]
+        [pair("thought_level", "xhigh"), pair("model", "claude-sonnet-5-5")]
     );
-    let c = s.agy.conversation(&id).unwrap();
-    assert_eq!((c.model.as_str(), c.level.as_str()), ("claude-sonnet-5-5", "high"));
+    let info = s.info(&id);
+    assert_eq!(
+        (info.model.as_deref(), info.agent_effort.as_deref()),
+        (Some("claude-sonnet-5-5"), Some("high"))
+    );
     // A model and a level together: the model first, then the level asked for.
     s.sessions
         .input(&id, said("Neon で低く"), &to(Some("gemini-4-neon"), Some("low")))
         .await;
     s.idle(&id).await;
     assert_eq!(
-        set(&s)[3..],
+        set(&s)[2..],
         [pair("model", "gemini-4-neon"), pair("thought_level", "low")]
     );
+    // An effort level of Claude Code's: the nearest level the model has.
+    s.sessions.input(&id, said("最大"), &effort("max")).await;
+    s.idle(&id).await;
+    assert_eq!(s.agy.conversation(&id).unwrap().level, "xhigh");
+    assert_eq!(s.info(&id).effort, Some(EffortLevel::Xhigh));
+}
+
+#[tokio::test]
+async fn a_model_without_thinking_levels_takes_none_and_the_level_is_not_set_again_on_it() {
+    let s = Setup::new();
+    let id = s.launch().await;
+    s.sessions.input(&id, said("低く"), &to(None, Some("low"))).await;
+    s.idle(&id).await;
+    let r = s
+        .sessions
+        .input(&id, said("Orchestrator で"), &to(Some("gemini-pro-orchestrator"), None))
+        .await;
+    assert!(r.ok && r.warning.is_none(), "{r:?}");
+    s.idle(&id).await;
     let info = s.info(&id);
     assert_eq!(
+        (info.model.as_deref(), info.agent_effort.as_deref(), info.effort),
+        (Some("gemini-pro-orchestrator"), None, None)
+    );
+    // Known to have none: listed so, and a level asked for on it is refused; an effort level of Claude Code's is
+    // sent with a warning.
+    let orchestrator = listed(&s.sessions)
+        .into_iter()
+        .find(|m| m.0 == "gemini-pro-orchestrator")
+        .unwrap();
+    assert_eq!(orchestrator, ("gemini-pro-orchestrator".into(), vec![], None));
+    let r = s.sessions.input(&id, said("x"), &to(None, Some("low"))).await;
+    assert_eq!(r.error.as_deref(), Some("この Effort は、このモデルでは選べません。"));
+    let r = s.sessions.input(&id, said("上げて"), &effort("high")).await;
+    assert_eq!(
+        r.warning.as_deref(),
+        Some("思考レベルを切り替えられませんでした：このモデルには、思考レベルがありません。")
+    );
+    s.idle(&id).await;
+
+    // Back from hibernating: the model is set again, and no level on it.
+    s.sessions.hibernate_idle(0).await;
+    until(|| s.agy.world.lock().unwrap().running == 0).await;
+    let before = set(&s).len();
+    s.sessions.input(&id, said("起きて"), &AgySwitch::default()).await;
+    s.idle(&id).await;
+    until(|| s.info(&id).hibernation.is_none()).await;
+    assert_eq!(set(&s)[before..], [pair("model", "gemini-pro-orchestrator")]);
+    assert_eq!(s.info(&id).agent_effort, None);
+
+    // Switched from it, a model takes its default level, which Gasho learns.
+    s.sessions
+        .input(&id, said("Hydrogen で"), &to(Some("gemini-4-hydrogen"), None))
+        .await;
+    s.idle(&id).await;
+    let hydrogen = listed(&s.sessions)
+        .into_iter()
+        .find(|m| m.0 == "gemini-4-hydrogen")
+        .unwrap();
+    assert_eq!(hydrogen.2.as_deref(), Some("medium"));
+    assert_eq!(s.info(&id).agent_effort.as_deref(), Some("medium"));
+
+    // gasho-daemon started again: a session on a model without levels shows none before agy runs.
+    s.sessions
+        .input(&id, said("戻して"), &to(Some("gemini-pro-orchestrator"), None))
+        .await;
+    s.idle(&id).await;
+    until(|| std::fs::read_to_string(&s.file).is_ok_and(|t| t.contains("\"model\":\"gemini-pro-orchestrator\""))).await;
+    let file = s.file.with_file_name("antigravity-models.json");
+    until(|| std::fs::read_to_string(&file).is_ok_and(|t| t.contains("\"levels\":[]"))).await;
+    let again = s.make();
+    again.load().await;
+    let info = again.sessions().into_iter().find(|i| i.session_id == id).unwrap();
+    assert_eq!(
         (info.model.as_deref(), info.agent_effort.as_deref()),
-        (Some("gemini-4-neon"), Some("low"))
+        (Some("gemini-pro-orchestrator"), None)
     );
 }
 

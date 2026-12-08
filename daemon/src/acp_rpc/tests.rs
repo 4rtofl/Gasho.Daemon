@@ -36,14 +36,43 @@ pub(crate) const MODELS: [(&str, &str); 8] = [
     ("claude-sonnet-5-5", "Claude Sonnet 5.5"),
 ];
 
-/// The thinking levels of a model, its default "high": Carbon and the Claude models have no "xhigh" (as agy 1.5.25's
-/// `models` showed). Those of the others are not known: the stand-in gives them all four.
+/// The thinking levels of a model, as agy 1.5.26 had them: Carbon and the Claude models have no "xhigh", and the
+/// Orchestrator models have no thought_level at all.
 pub(crate) fn levels_of(model: &str) -> Vec<&'static str> {
-    if model == "gemini-4-carbon" || model.starts_with("claude-") {
+    if model.starts_with("gemini-pro-orchestrator") {
+        vec![]
+    } else if model == "gemini-4-carbon" || model.starts_with("claude-") {
         vec!["low", "medium", "high"]
     } else {
         vec!["low", "medium", "high", "xhigh"]
     }
+}
+
+/// The level a model takes switched to from one without levels (its default): Neon's "high", the others' "medium".
+fn default_level_of(model: &str) -> &'static str {
+    if model == "gemini-4-neon" { "high" } else { "medium" }
+}
+
+/// The level agy 1.5.26 keeps switching a conversation from a model at `level` to `model`: the same when the model has
+/// it, else the nearest below, else the lowest it has; its default when the model it leaves has none.
+fn level_after(level: &str, model: &str) -> String {
+    let levels = levels_of(model);
+    if levels.is_empty() || level.is_empty() {
+        return if levels.is_empty() {
+            String::new()
+        } else {
+            default_level_of(model).into()
+        };
+    }
+    let order = ["low", "medium", "high", "xhigh"];
+    let wanted = order.iter().position(|l| *l == level).unwrap_or(0);
+    order[..=wanted]
+        .iter()
+        .rev()
+        .find(|l| levels.contains(l))
+        .or(levels.first())
+        .unwrap()
+        .to_string()
 }
 
 /// A conversation agy keeps.
@@ -54,6 +83,7 @@ pub(crate) struct FakeConversation {
     /// What was said: (user or agent, text).
     pub said: Vec<(&'static str, String)>,
     pub model: String,
+    /// Empty on a model without thinking levels.
     pub level: String,
     /// What `_meta.antigravity.systemPrompt.append` gave it.
     pub append: Option<String>,
@@ -232,13 +262,17 @@ impl Conn {
             .iter()
             .map(|l| json!({ "value": l, "name": if *l == "xhigh" { "Extra".to_string() } else { capital(l) } }))
             .collect();
-        json!([
-            { "id": "model", "name": "Model", "category": "model", "type": "select", "currentValue": c.model, "options": models },
-            { "id": "thought_level", "name": "Thinking Level", "category": "thought_level", "type": "select", "currentValue": c.level, "options": levels },
-            { "id": "mode", "name": "Mode", "category": "mode", "type": "select", "currentValue": "default", "options": [
-                { "value": "default", "name": "Default" }, { "value": "accept-edits", "name": "Accept Edits" }, { "value": "plan", "name": "Plan" }
-            ] },
-        ])
+        let mut config = vec![
+            json!({ "id": "model", "name": "Model", "category": "model", "type": "select", "currentValue": c.model, "options": models }),
+        ];
+        // A model without thinking levels has no thought_level.
+        if !levels.is_empty() {
+            config.push(json!({ "id": "thought_level", "name": "Thinking Level", "category": "thought_level", "type": "select", "currentValue": c.level, "options": levels }));
+        }
+        config.push(json!({ "id": "mode", "name": "Mode", "category": "mode", "type": "select", "currentValue": "default", "options": [
+            { "value": "default", "name": "Default" }, { "value": "accept-edits", "name": "Accept Edits" }, { "value": "plan", "name": "Plan" }
+        ] }));
+        json!(config)
     }
 
     /// What follows a conversation's start: its commands, and the size of its context.
@@ -411,12 +445,8 @@ fn on_message(conn: &Arc<Conn>, m: Value) {
                 };
                 match config.as_str() {
                     "model" if MODELS.iter().any(|(v, _)| *v == value) => {
+                        c.level = level_after(&c.level, &value);
                         c.model = value;
-                        // A level the new model has not: what the real agy takes then is not known; the stand-in
-                        // takes the lowest, so that Gasho's own choice shows.
-                        if !levels_of(&c.model).contains(&c.level.as_str()) {
-                            c.level = "low".into();
-                        }
                     }
                     "thought_level" if levels_of(&c.model).contains(&value.as_str()) => c.level = value,
                     _ => {

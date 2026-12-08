@@ -130,7 +130,7 @@ struct KnownModel {
 
 impl KnownModel {
     /// The model as Gasho lists it to switch to: the thinking levels of a model no session has run on yet are all of
-    /// agy's, and what is asked of it goes to the nearest it has (level_for).
+    /// agy's, and what is asked of it goes to the nearest it has (level_for); one known to have none has none.
     fn agent_model(&self) -> AgentModel {
         let mut efforts = self.levels.clone().unwrap_or_else(|| LEVELS.map(String::from).to_vec());
         // Lowest first; a level Gasho does not know after those it does.
@@ -148,9 +148,10 @@ impl KnownModel {
     }
 }
 
-/// Learns agy's models from configOptions: the list as it gives it, and the thinking levels of its current model.
-/// `fresh`: a conversation just started (session/new), at agy's defaults, whose level is the model's default. Says
-/// whether what is known changed.
+/// Learns agy's models from configOptions: the list as it gives it, and the thinking levels of its current model (none
+/// for a model without thought_level, as agy's Orchestrator models are). `fresh`: the level is the model's default (a
+/// conversation just started, or switched from a model without levels: agy 1.5.26 then takes the model's default).
+/// Says whether what is known changed.
 fn learn(known: &mut Vec<KnownModel>, options: &Value, fresh: bool) -> bool {
     let Some(list) = options.as_array() else { return false };
     let before = known.clone();
@@ -171,17 +172,30 @@ fn learn(known: &mut Vec<KnownModel>, options: &Value, fresh: bool) -> bool {
             })
             .collect();
     }
-    if let (Some((current, _)), Some((level, levels))) = (&model, select_of(list, "thought_level"))
+    if let Some((current, _)) = &model
         && let Some(m) = known.iter_mut().find(|m| m.id == *current)
     {
-        if !levels.is_empty() {
-            m.levels = Some(levels.into_iter().map(|(v, _)| v).collect());
-        }
-        if fresh {
-            m.default_level = Some(level);
+        match select_of(list, "thought_level") {
+            Some((level, levels)) => {
+                if !levels.is_empty() {
+                    m.levels = Some(levels.into_iter().map(|(v, _)| v).collect());
+                }
+                if fresh {
+                    m.default_level = Some(level);
+                }
+            }
+            None => {
+                m.levels = Some(Vec::new());
+                m.default_level = None;
+            }
         }
     }
     *known != before
+}
+
+/// configOptions with a model and no thought_level: the model has no thinking levels.
+fn without_levels(config: &[Value]) -> bool {
+    select_of(config, "model").is_some() && select_of(config, "thought_level").is_none()
 }
 
 /// A select of configOptions by its category: its current value, and its choices (value, name).
@@ -507,8 +521,8 @@ pub fn level_for(effort: &str, choices: &[String]) -> Option<String> {
 }
 
 /// Why an input cannot switch session `s` as `switch` asks: a model agy does not offer (as the session's configOptions
-/// list them, else as Gasho learnt them), or a level of agy's that the model does not have. A model whose levels are
-/// not known yet takes any of agy's, set as the nearest it has.
+/// list them, else as Gasho learnt them), or a level of agy's that the model does not have (any, for a model without
+/// thinking levels). A model whose levels are not known yet takes any of agy's, set as the nearest it has.
 fn switch_problem(s: &Session, known: &[KnownModel], switch: &AgySwitch) -> Option<&'static str> {
     if switch.model.is_none() && switch.agent_effort.is_none() {
         return None;
@@ -528,9 +542,12 @@ fn switch_problem(s: &Session, known: &[KnownModel], switch: &AgySwitch) -> Opti
     let on = switch.model.clone().or_else(|| s.info.model.clone());
     let current = s.select("model").map(|(m, _)| m);
     let levels: Vec<String> = match on {
-        Some(m) if current.as_deref() == Some(m.as_str()) => s
-            .select("thought_level")
-            .map(|(_, c)| c.into_iter().map(|(v, _)| v).collect()),
+        // The session's own, as agy said them: none for a model without thought_level.
+        Some(m) if current.as_deref() == Some(m.as_str()) => Some(
+            s.select("thought_level")
+                .map(|(_, c)| c.into_iter().map(|(v, _)| v).collect())
+                .unwrap_or_default(),
+        ),
         Some(m) => known.iter().find(|k| k.id == m).and_then(|k| k.levels.clone()),
         None => None,
     }
@@ -721,7 +738,18 @@ impl AgySessions {
                     inner.serial += 1;
                     let serial = inner.serial;
                     let id = s.session_id.clone();
-                    inner.sessions.insert(id.clone(), Session::new(serial, s));
+                    let mut session = Session::new(serial, s);
+                    // A model without thinking levels shows none (the level is kept for when it switches back).
+                    let model = session.saved.model.as_deref();
+                    if inner
+                        .models
+                        .iter()
+                        .any(|m| Some(m.id.as_str()) == model && m.levels == Some(Vec::new()))
+                    {
+                        session.info.agent_effort = None;
+                        session.info.effort = None;
+                    }
+                    inner.sessions.insert(id.clone(), session);
                     (id, serial)
                 })
                 .collect()
@@ -909,7 +937,7 @@ impl AgySessions {
                 known
             })
         });
-        let (model_set, level_set) = self.switch(&id, serial, model, level).await;
+        let (model_set, level_set) = self.switch(&id, serial, model, level, effort.is_some()).await;
         if let Err(e) = model_set {
             log!("could not set the model of Antigravity's session {id} {e}");
             why.push(format!(
@@ -929,14 +957,20 @@ impl AgySessions {
         Ok((id, warning))
     }
 
-    /// Sets the thinking level nearest to `effort`, and remembers it to set it again.
-    async fn set_level(&self, id: &str, serial: u64, effort: &str) -> Result<(), String> {
+    /// Sets the thinking level nearest to `effort`, and remembers it to set it again. A model without thinking levels
+    /// is left as it is: refused when the level is `asked` for, else (one set again) without a word, the level kept for
+    /// a model that has them.
+    async fn set_level(&self, id: &str, serial: u64, effort: &str, asked: bool) -> Result<(), String> {
         let (rpc, config_id, level) = {
             let mut inner = self.lock();
             let s = inner.session(id, serial).ok_or(NO_SESSION)?;
-            let (current, choices) = s
-                .select("thought_level")
-                .ok_or("Antigravity に思考レベルの設定がありません。")?;
+            let Some((current, choices)) = s.select("thought_level") else {
+                return if asked {
+                    Err("このモデルには、思考レベルがありません。".into())
+                } else {
+                    Ok(())
+                };
+            };
             let values: Vec<String> = choices.into_iter().map(|(v, _)| v).collect();
             let level = level_for(effort, &values).ok_or(format!("この思考レベルは選べません：{effort}"))?;
             s.saved.level = Some(level.clone());
@@ -987,35 +1021,35 @@ impl AgySessions {
             )
             .await
             .map_err(|e| message_of(&e))?;
-        self.take_config(id, serial, answer.get("configOptions").unwrap_or(&Value::Null), true);
+        let config = answer.get("configOptions").unwrap_or(&Value::Null);
+        self.take_config(id, serial, config, true);
+        // agy keeps the level, or takes the nearest below that the new model has: what it says stands.
+        if let Some(s) = self.lock().session(id, serial)
+            && let Some((level, _)) = s.select("thought_level")
+        {
+            s.saved.level = Some(level);
+        }
         self.changed();
         Ok(())
     }
 
-    /// Switches the session to `model`, then to the thinking level nearest to `level`: with a model and no level, the
-    /// nearest to the one it had, as the new model may not have it. Says how each went.
+    /// Switches the session to `model`, then to the thinking level nearest to `level`; without a level, agy's (it keeps
+    /// the one it had, or takes the nearest below). `asked`: the level was asked for (not one set again). Says how each
+    /// went.
     async fn switch(
         &self,
         id: &str,
         serial: u64,
         model: Option<&str>,
         level: Option<&str>,
+        asked: bool,
     ) -> (Result<(), String>, Result<(), String>) {
-        let level = level.map(String::from).or_else(|| {
-            model?;
-            let mut inner = self.lock();
-            let s = inner.session(id, serial)?;
-            s.saved
-                .level
-                .clone()
-                .or_else(|| s.select("thought_level").map(|(l, _)| l))
-        });
         let model_set = match model {
             Some(m) => self.set_model(id, serial, m).await,
             None => Ok(()),
         };
         let level_set = match level {
-            Some(l) => self.set_level(id, serial, &l).await,
+            Some(l) => self.set_level(id, serial, l, asked).await,
             None => Ok(()),
         };
         (model_set, level_set)
@@ -1026,10 +1060,12 @@ impl AgySessions {
         let learnt = {
             let mut inner = self.lock();
             let Inner { sessions, models, .. } = &mut *inner;
+            let mut fresh = false;
             if let Some(s) = sessions.get_mut(id).filter(|s| s.serial == serial) {
+                fresh = without_levels(&s.config);
                 s.apply_config(options, remember);
             }
-            learn(models, options, false)
+            learn(models, options, fresh)
         };
         if learnt {
             self.models_learnt();
@@ -1166,7 +1202,7 @@ impl AgySessions {
         // agy goes back to its default model and thinking level after session/resume as after session/load: the model
         // the session ran on and the level Gasho chose are set again, the model first (also when the session comes back
         // from hibernating, or after a restart).
-        let (model_set, level_set) = self.switch(id, serial, model.as_deref(), level.as_deref()).await;
+        let (model_set, level_set) = self.switch(id, serial, model.as_deref(), level.as_deref(), false).await;
         if let Err(e) = model_set {
             log!("could not set the model of Antigravity's session {id} again {e}");
         }
@@ -1234,7 +1270,7 @@ impl AgySessions {
                     let _ = self.ensure(id).await;
                 }
                 let level = switch.agent_effort.as_deref().or(switch.effort.as_deref());
-                let (model_set, level_set) = self.switch(id, serial, switch.model.as_deref(), level).await;
+                let (model_set, level_set) = self.switch(id, serial, switch.model.as_deref(), level, true).await;
                 let why: Vec<String> = [
                     model_set
                         .err()
@@ -1617,8 +1653,9 @@ impl AgySessions {
                 }
                 "config_option_update" => {
                     let config = update.get("configOptions").unwrap_or(&Value::Null);
+                    let fresh = without_levels(&s.config);
                     s.apply_config(config, true);
-                    learnt = learn(models, config, false);
+                    learnt = learn(models, config, fresh);
                     changed = true;
                 }
                 _ => {}
