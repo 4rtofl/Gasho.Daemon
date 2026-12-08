@@ -102,12 +102,13 @@ const CLAUDE_OPERATIONS: [AgentOperation; 8] = [
     AgentOperation::Shell,
 ];
 /// What a session of Codex can do from Gasho: files sent with an input, "/" offers its skills (and compacting it), "!"
-/// runs a command, and it can be forked.
-const CODEX_OPERATIONS: [AgentOperation; 4] = [
+/// runs a command, it can be forked, and the work it runs in the background is shown.
+const CODEX_OPERATIONS: [AgentOperation; 5] = [
     AgentOperation::Files,
     AgentOperation::Skills,
     AgentOperation::Shell,
     AgentOperation::Fork,
+    AgentOperation::Background,
 ];
 
 /// What a session of Codex can do: CODEX_OPERATIONS, and switch the model and the effort level, once Codex has listed

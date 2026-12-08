@@ -30,7 +30,6 @@ const MAX_INPUT: usize = 20_000;
 /// How long a folder's past conversations wait for Codex's threads when the app-server is connected: without them by
 /// then, Codex's are those it listed the last time (see CodexSessions::history).
 const CODEX_HISTORY_WAIT: Duration = Duration::from_secs(2);
-const CODEX_NO_TASKS: &str = "Codex のセッションには、バックグラウンドの作業の一覧がありません。";
 
 /// What `codex app-server daemon start` and `stop` run with: gasho-daemon's own environment, cleaned, and CODEX_HOME.
 fn codex_env() -> Vec<(String, String)> {
@@ -201,8 +200,13 @@ impl Daemon {
                 })
             }
             H::SessionStopTask {
-                request_id, session_id, ..
-            } if self.codex.has(&session_id) => reply(self, request_id, error(CODEX_NO_TASKS)),
+                request_id,
+                session_id,
+                task_id,
+            } if self.codex.has(&session_id) => spawn(self, move |d| async move {
+                let r = d.codex.stop_task(&session_id, task_id.as_deref()).await;
+                reply(&d, request_id, r);
+            }),
             H::SessionWake { request_id, session_id } if self.codex.has(&session_id) => {
                 self.codex.wake(&session_id);
                 reply(
