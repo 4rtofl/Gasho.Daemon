@@ -452,7 +452,11 @@ impl Daemon {
                 model,
             } => {
                 let d = self.clone();
-                let effort = effort.filter(|e| *e != EffortLevel::Unrecognized);
+                // The screen's effort level is one of Claude Code's: Codex started from it goes on at its own default.
+                let effort = effort
+                    .filter(|e| *e != EffortLevel::Unrecognized && agent != Some(AgentKind::Codex))
+                    .as_ref()
+                    .and_then(word);
                 let model = model.filter(|m| !matches!(m, SessionModel::Default | SessionModel::Unrecognized));
                 (
                     request_id,
@@ -463,7 +467,7 @@ impl Daemon {
                             trust == Some(true),
                             agent,
                             false,
-                            effort,
+                            effort.as_deref(),
                             model,
                             None,
                         )
@@ -564,6 +568,8 @@ impl Daemon {
 
     // ---- starting a session ----
 
+    /// `effort` is the level as the agent names it: one of Claude Code's (checked already), or one Codex checks against
+    /// its model.
     #[allow(clippy::too_many_arguments)]
     pub async fn launch(
         self: &Arc<Self>,
@@ -572,7 +578,7 @@ impl Daemon {
         trust: bool,
         agent: Option<AgentKind>,
         chrome: bool,
-        effort: Option<EffortLevel>,
+        effort: Option<&str>,
         model: Option<SessionModel>,
         launched_by: Option<&str>,
     ) -> CommandResult {
@@ -580,7 +586,7 @@ impl Daemon {
             return if chrome {
                 error(CODEX_NO_CHROME)
             } else {
-                self.launch_codex(cwd, name).await
+                self.launch_codex(cwd, name, effort).await
             };
         }
         if !self.state.lock().unwrap().can_launch {
@@ -606,8 +612,8 @@ impl Daemon {
         if let Some(m) = model.as_ref().and_then(word) {
             claude_args.extend(["--model".to_string(), m]);
         }
-        if let Some(e) = effort.as_ref().and_then(word) {
-            claude_args.extend(["--effort".to_string(), e]);
+        if let Some(e) = effort {
+            claude_args.extend(["--effort".to_string(), e.to_string()]);
         }
         let started = self
             .start_claude(
@@ -2395,12 +2401,19 @@ impl Daemon {
             "session.launch" => {
                 let cwd = s("cwd").unwrap_or_default();
                 log!("session.launch in {cwd} from the control socket");
-                let (effort, model) = *self.l().launch_defaults.lock().unwrap();
+                let (default_effort, model) = *self.l().launch_defaults.lock().unwrap();
                 let agent = match s("agent").as_deref() {
                     Some("codex") => Some(AgentKind::Codex),
                     Some("claude") => Some(AgentKind::Claude),
                     _ => None,
                 };
+                // The Gasho server's default effort level is Claude Code's: Codex goes on at its own without --effort.
+                let effort = s("effort").or_else(|| {
+                    default_effort
+                        .filter(|_| agent != Some(AgentKind::Codex))
+                        .as_ref()
+                        .and_then(word)
+                });
                 answer(
                     self.launch(
                         &cwd,
@@ -2408,7 +2421,7 @@ impl Daemon {
                         flag("trust"),
                         agent,
                         flag("chrome"),
-                        effort,
+                        effort.as_deref(),
                         model,
                         s("launchedBy").as_deref(),
                     )

@@ -78,7 +78,7 @@ impl Setup {
     }
 
     async fn launch(&self) {
-        assert_eq!(self.sessions.launch("/work", None).await.as_deref(), Ok(THREAD));
+        assert_eq!(self.sessions.launch("/work", None, None).await.as_deref(), Ok(THREAD));
     }
 }
 
@@ -125,7 +125,10 @@ async fn pause(ms: u64) {
 #[tokio::test]
 async fn a_session_starts_with_its_folder_alone_and_shows_as_a_session_of_codex() {
     let t = Setup::new();
-    assert_eq!(t.sessions.launch("/work", Some("調査")).await.as_deref(), Ok(THREAD));
+    assert_eq!(
+        t.sessions.launch("/work", Some("調査"), None).await.as_deref(),
+        Ok(THREAD)
+    );
     assert_eq!(t.server.called("thread/start")[0], json!({ "cwd": "/work" }));
     assert_eq!(
         t.server.called("thread/name/set")[0],
@@ -143,6 +146,64 @@ async fn a_session_starts_with_its_folder_alone_and_shows_as_a_session_of_codex(
     assert_eq!(s.git_branch.as_deref(), Some("main"));
     assert_eq!(s.pid, None);
     assert_eq!(s.started_at.map(|a| a.0), Some(100_000));
+}
+
+#[tokio::test]
+async fn an_effort_level_the_model_codex_would_use_does_not_offer_starts_no_thread() {
+    let t = Setup::new();
+    // Two pages of models: Codex's default one, and another that offers more.
+    t.server.handle("model/list", |p, _| {
+        Ok(match p.get("cursor") {
+            None => json!({ "data": [
+                { "id": "a", "model": "a", "isDefault": true, "supportedReasoningEfforts": [
+                    { "reasoningEffort": "low", "description": "" }, { "reasoningEffort": "medium", "description": "" },
+                ] },
+            ], "nextCursor": "2" }),
+            Some(_) => json!({ "data": [
+                { "id": "b", "model": "b", "isDefault": false, "supportedReasoningEfforts": [
+                    { "reasoningEffort": "low", "description": "" }, { "reasoningEffort": "ultra", "description": "" },
+                ] },
+            ], "nextCursor": null }),
+        })
+    });
+    // No model in the configuration: Codex's default one.
+    t.server
+        .handle("config/read", |_, _| Ok(json!({ "config": { "model": null } })));
+    assert_eq!(
+        t.sessions.launch("/work", None, Some("ultra")).await,
+        Err("Codex（a）は Effort「ultra」を受け付けません。受け付けるのは low・medium です。".into())
+    );
+    assert_eq!(t.server.called("config/read")[0], json!({ "cwd": "/work" }));
+    // Connecting reads the models too (read_models), so the calls of model/list may come in any order.
+    assert!(
+        t.server
+            .called("model/list")
+            .contains(&json!({ "includeHidden": true, "cursor": "2" }))
+    );
+    t.server
+        .handle("config/read", |_, _| Ok(json!({ "config": { "model": "b" } })));
+    assert_eq!(
+        t.sessions.launch("/work", None, Some("ultra")).await.as_deref(),
+        Ok(THREAD)
+    );
+    // A model model/list does not have: a level that some listed model offers.
+    t.server
+        .handle("config/read", |_, _| Ok(json!({ "config": { "model": "private" } })));
+    assert_eq!(
+        t.sessions.launch("/work", None, Some("xhigh")).await,
+        Err("Codex（private）は Effort「xhigh」を受け付けません。受け付けるのは low・medium・ultra です。".into())
+    );
+    assert_eq!(
+        t.sessions.launch("/work", None, Some("medium")).await.as_deref(),
+        Ok(THREAD)
+    );
+    assert_eq!(
+        t.server.called("thread/start"),
+        [
+            json!({ "cwd": "/work", "config": { "model_reasoning_effort": "ultra" } }),
+            json!({ "cwd": "/work", "config": { "model_reasoning_effort": "medium" } }),
+        ]
+    );
 }
 
 #[tokio::test]
@@ -638,7 +699,7 @@ async fn when_the_retry_comes_during_a_reconnection_that_then_fails_another_retr
 #[tokio::test]
 async fn after_a_restart_of_gasho_daemon_the_sessions_are_loaded_again_from_the_file() {
     let t = Setup::new();
-    assert!(t.sessions.launch("/work", Some("続きの作業")).await.is_ok());
+    assert!(t.sessions.launch("/work", Some("続きの作業"), None).await.is_ok());
     use std::os::unix::fs::PermissionsExt;
     assert_eq!(std::fs::metadata(&t.file).unwrap().permissions().mode() & 0o777, 0o600);
     let kept: Value = serde_json::from_str(&std::fs::read_to_string(&t.file).unwrap()).unwrap();
