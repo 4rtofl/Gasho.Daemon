@@ -191,6 +191,15 @@ pub fn command_of(i: &Install) -> String {
     }
 }
 
+/// The path to run gasho-daemon by in a command kept across updates (the hooks' in Claude Code's settings): `current`'s
+/// gasho-daemon for an installed version, whose own folder an update removes; the program itself, built from a clone.
+pub fn lasting_program(i: &Install, layout: &Layout) -> PathBuf {
+    match i {
+        Install::Repo { program } => program.clone(),
+        Install::Managed { .. } => binary_in(&layout.current),
+    }
+}
+
 /// Where releases are downloaded from: GASHO_DAEMON_RELEASES, else gasho.4rtofl.org/daemon (#24).
 pub fn releases_base() -> String {
     match std::env::var(RELEASES_ENV) {
@@ -320,6 +329,12 @@ mod tests {
             }),
             "gasho-daemon"
         );
+        // The hooks' command outlives the version's folder: an update removes it.
+        assert_eq!(
+            lasting_program(&install_of(&managed, &dirs), &l),
+            Path::new("/h/d/current/gasho-daemon")
+        );
+        assert_eq!(lasting_program(&install_of(built, &dirs), &l), built);
     }
 
     #[test]
