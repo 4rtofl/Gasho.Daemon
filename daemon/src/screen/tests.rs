@@ -354,6 +354,10 @@ fn a_text_starting_with_an_exclamation_mark_puts_the_box_in_shell_mode_and_the_b
     assert_eq!(prompt_box_lines(&shell), Some(owned(&["! git status"])));
     assert!(prompt_holds(&plain_screen(&shell), "!git status"));
     assert!(prompt_holds(&plain_screen(&shell), "! git status"));
+    // After a space (a chat's), the "!" stays in the box and is part of the text.
+    let text = screen_with(&["❯  !"]);
+    assert!(prompt_holds(&plain_screen(&text), " !"));
+    assert!(!prompt_holds(&plain_screen(&screen_with(&["❯ "])), " !"));
 }
 
 #[test]

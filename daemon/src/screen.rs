@@ -584,8 +584,9 @@ pub fn prompt_holds(s: &Screen, text: &str) -> bool {
     if regex!(r"\[Pastedtext#\d+").is_match(&in_box) {
         return true;
     }
-    // A text starting with "!" puts the box in shell mode, and Claude Code drops the "!" from it.
-    let body = regex!(r"^\s*!").replace(text, "");
+    // A text starting with "!" puts the box in shell mode, and Claude Code drops the "!" from it. After a space (a
+    // chat's, see chat::claude_chat_text), the box keeps it.
+    let body = regex!(r"^!").replace(text, "");
     let squeezed = regex!(r"\s+").replace_all(&body, "");
     // The first 12 UTF-16 units, as JavaScript slices; a character cut in half is kept whole.
     let mut head = String::new();
