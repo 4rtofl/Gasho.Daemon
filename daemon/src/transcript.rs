@@ -534,7 +534,8 @@ fn task_id(notice: &str) -> Option<&str> {
     None
 }
 
-/// `<status>\s*(?:completed|failed|killed|stopped)\s*</status>`.
+/// `<status>\s*(?:completed|failed|killed|stopped)\s*</status>`, or `<event>\s*\[Monitor expired`: a monitor that
+/// timed out says so only in an event, without a status.
 fn task_ended(notice: &str) -> bool {
     let mut from = 0;
     while let Some(at) = notice[from..].find("<status>") {
@@ -549,7 +550,9 @@ fn task_ended(notice: &str) -> bool {
         }
         from = start;
     }
-    false
+    notice
+        .match_indices("<event>")
+        .any(|(at, tag)| js::trim_start(&notice[at + tag.len()..]).starts_with("[Monitor expired"))
 }
 
 /// The ids of ended work that are remembered: a notice can be recorded before the result that started the work.
@@ -2534,7 +2537,7 @@ mod tests {
 
     // background.test.ts:56
     #[test]
-    fn subagents_monitors_and_workflows_a_monitors_events_do_not_end_it() {
+    fn subagents_monitors_and_workflows_a_monitors_events_do_not_end_it_but_its_expiry_does() {
         let mut meta = TranscriptMeta::default();
         read(
             &mut meta,
@@ -2612,6 +2615,19 @@ mod tests {
             ],
         );
         assert_eq!(background_ids(&meta), ["b1b4b0csk", "wf7"]);
+        // A monitor that timed out says so in an event, without a status.
+        let expired = [
+            "<task-notification>\n<task-id>b1b4b0csk</task-id>\n<summary>Monitor event: \"errors in app.log\"</summary>\n",
+            "<event>[Monitor expired after 30s with 1 event delivered. Re-arm it if you still need the watch.]</event>\n</task-notification>",
+        ]
+        .concat();
+        read(
+            &mut meta,
+            &[
+                json!({"type": "user", "uuid": "n2", "origin": {"kind": "task-notification"}, "message": {"role": "user", "content": expired}}),
+            ],
+        );
+        assert_eq!(background_ids(&meta), ["wf7"]);
     }
 
     // background.test.ts:81

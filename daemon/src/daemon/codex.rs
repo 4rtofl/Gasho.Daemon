@@ -134,6 +134,14 @@ pub(super) fn codex_parts(
             let hub = hub.clone();
             Arc::new(move |session_id, entries| hub.send(DaemonToHub::TranscriptAppend { session_id, entries }))
         },
+        models_changed: {
+            let daemon = daemon.clone();
+            Arc::new(move || {
+                if let Some(d) = daemon() {
+                    d.emit_capabilities();
+                }
+            })
+        },
         tokens: {
             let daemon = daemon.clone();
             Arc::new(move |session_id, days| {
@@ -371,7 +379,8 @@ impl Daemon {
         }
     }
 
-    /// An input to a session of Codex, with its files (a message, a command for the shell after "!", or "/compact").
+    /// An input to a session of Codex, with its files (a message, a command for the shell after "!", or "/compact"), and
+    /// with one of Codex's models and effort levels to switch to.
     /// What only Claude Code can switch stays as it is. A text that starts with "!" runs in the shell only when typed in
     /// Gasho's screen: from the control socket it goes to the model as a message, as it did before Codex's sessions had
     /// the shell, so that a model in Codex's sandbox cannot run commands outside it through `gasho-daemon session send`.
@@ -404,6 +413,8 @@ impl Daemon {
         .collect();
         let mut input = CodexInput {
             text: body.to_string(),
+            model: switches.agent_model.clone(),
+            effort: switches.agent_effort.clone(),
             shell,
             ..CodexInput::default()
         };

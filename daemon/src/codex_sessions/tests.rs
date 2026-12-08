@@ -150,6 +150,7 @@ fn options(file: &Path, socket: &Path, folder: &Arc<FolderRead>) -> CodexOptions
         changed: Arc::new(|| {}),
         event: Arc::new(|_| {}),
         append: Arc::new(|_, _| {}),
+        models_changed: Arc::new(|| {}),
         tokens: Arc::new(|_, _| {}),
         counted_days: Arc::new(|_| IndexMap::new()),
     }
@@ -301,11 +302,13 @@ async fn an_effort_level_starts_no_thread_when_codex_cannot_tell_its_config_or_m
         ] }], "nextCursor": "more" }),
         )
     });
+    // Besides the models read when Codex is connected (see list_models).
+    let before = t.server.called("model/list").len();
     assert_eq!(
         t.sessions.launch("/work", None, Some("low"), None).await.as_deref(),
         Ok(THREAD)
     );
-    assert_eq!(t.server.called("model/list").len(), 1 + super::MODEL_PAGES);
+    assert_eq!(t.server.called("model/list").len(), before + super::MODEL_PAGES);
     assert_eq!(
         t.server.called("thread/start"),
         [json!({ "cwd": "/work", "config": { "model_reasoning_effort": "low" }, "developerInstructions": "RULE" })]
@@ -350,6 +353,112 @@ async fn an_input_to_an_idle_session_starts_a_turn_while_it_works_inputs_wait_an
     assert_eq!(text_of_input(&t.server.called("turn/start")[1]), "2つ目");
     until("one left", 5000, || t.info().pending_inputs.map(|p| p.0) == Some(1)).await;
     assert_eq!(t.server.called("turn/start").len(), 2);
+}
+
+/// An input of text which switches the thread to `model` and `effort`.
+fn switching(text: &str, model: Option<&str>, effort: Option<&str>) -> CodexInput {
+    CodexInput {
+        model: model.map(String::from),
+        effort: effort.map(String::from),
+        ..said(text)
+    }
+}
+
+/// Codex's list of models: two pages, as model/list gives them.
+fn list_models(t: &Setup) {
+    t.server.handle("model/list", |p, _| {
+        Ok(if p["cursor"].is_null() {
+            json!({ "data": [{ "id": "gpt-a", "model": "gpt-a", "displayName": "GPT-A",
+                "supportedReasoningEfforts": [{ "reasoningEffort": "low" }, { "reasoningEffort": "high" }] }],
+                "nextCursor": "2" })
+        } else {
+            json!({ "data": [{ "id": "gpt-b", "model": "gpt-b", "displayName": "GPT-B",
+                "supportedReasoningEfforts": [{ "reasoningEffort": "ultra" }], "defaultReasoningEffort": "ultra" }],
+                "nextCursor": null })
+        })
+    });
+}
+
+#[tokio::test]
+async fn an_input_switches_the_thread_to_a_model_and_effort_level_codex_lists_for_its_turn_and_the_next_ones() {
+    let t = Setup::new();
+    list_models(&t);
+    t.server.handle("thread/start", |p, _| {
+        let thread = json!({ "id": THREAD, "cwd": p["cwd"], "status": { "type": "idle" }, "name": null });
+        Ok(json!({ "thread": thread, "model": "gpt-a", "reasoningEffort": "high" }))
+    });
+    t.launch().await;
+    until("the models", 5000, || t.sessions.models().is_some_and(|m| m.len() == 2)).await;
+    let s = t.info();
+    assert_eq!(
+        (s.model.as_deref(), s.agent_effort.as_deref()),
+        (Some("gpt-a"), Some("high"))
+    );
+
+    // Not in the list, or not the model's: refused, and nothing is sent.
+    let r = t.sessions.input(THREAD, switching("x", Some("gpt-z"), None)).await;
+    assert_eq!(
+        r.error.as_deref(),
+        Some("このモデルは、この working server の Codex にありません。")
+    );
+    let r = t.sessions.input(THREAD, switching("x", None, Some("ultra"))).await;
+    assert_eq!(r.error.as_deref(), Some("この Effort は、このモデルでは選べません。"));
+    assert!(t.server.called("turn/start").is_empty());
+
+    let r = t
+        .sessions
+        .input(THREAD, switching("切り替えて", Some("gpt-b"), Some("ultra")))
+        .await;
+    assert_eq!((r.ok, r.queued), (true, Some(false)));
+    let call = &t.server.called("turn/start")[0];
+    assert_eq!(
+        (call["model"].clone(), call["effort"].clone()),
+        (json!("gpt-b"), json!("ultra"))
+    );
+    let s = t.info();
+    assert_eq!(
+        (s.model.as_deref(), s.agent_effort.as_deref()),
+        (Some("gpt-b"), Some("ultra"))
+    );
+
+    // While it works: the effort level is checked against the model of the input waiting before it.
+    assert_eq!(
+        t.sessions
+            .input(THREAD, switching("戻して", Some("gpt-a"), None))
+            .await
+            .queued,
+        Some(true)
+    );
+    assert_eq!(
+        t.sessions
+            .input(THREAD, switching("低く", None, Some("low")))
+            .await
+            .queued,
+        Some(true)
+    );
+    t.server
+        .notify("thread/status/changed", json!({ "status": { "type": "idle" } }));
+    until("the second input", 5000, || t.server.called("turn/start").len() == 2).await;
+    let call = &t.server.called("turn/start")[1];
+    assert_eq!((call["model"].clone(), call.get("effort")), (json!("gpt-a"), None));
+}
+
+#[tokio::test]
+async fn a_codex_that_lists_no_models_switches_none() {
+    let t = Setup::new();
+    t.server.handle("model/list", |_, _| Err("method not found".into()));
+    t.launch().await;
+    until("model/list", 5000, || !t.server.called("model/list").is_empty()).await;
+    pause(50).await;
+    assert_eq!(t.sessions.models(), None);
+    let r = t.sessions.input(THREAD, switching("x", Some("gpt-a"), None)).await;
+    assert_eq!(
+        r.error.as_deref(),
+        Some("Codex のモデルの一覧を読めていないため、モデルと Effort を切り替えられません。")
+    );
+    let r = t.sessions.input(THREAD, said("x")).await;
+    assert!(r.ok);
+    assert_eq!(t.server.called("turn/start")[0].get("model"), None);
 }
 
 #[tokio::test]

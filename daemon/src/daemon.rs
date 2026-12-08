@@ -8,6 +8,7 @@
 // plugins.rs (#7). Updates from Gasho are self_update.rs's, and the trial of a version an update started is trial.rs's
 // (#8).
 mod answering;
+pub(crate) mod antigravity;
 pub(crate) mod busy;
 pub(crate) mod codex;
 mod conversation;
@@ -22,9 +23,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use gasho_protocol::{
-    AgentInfo, AgentOperation, CommandResult, DaemonToHub, FolderRepo, GitHubRepo, HubToDaemon, InputFeature, Int,
-    MachineAgents, MachineWire, RegisteredRepo, SessionInfo, SessionModel, SessionRepo, SessionStatus, SessionWire,
-    SessionWireReposItem, SessionWorktree,
+    AgentInfo, AgentModel, AgentOperation, CommandResult, DaemonToHub, FolderRepo, GitHubRepo, HubToDaemon,
+    InputFeature, Int, MachineAgents, MachineWire, RegisteredRepo, SessionInfo, SessionModel, SessionRepo,
+    SessionStatus, SessionWire, SessionWireReposItem, SessionWorktree,
 };
 use indexmap::IndexMap;
 use serde_json::Value;
@@ -54,7 +55,7 @@ use conversation::{Reading, claude_state, registry_state};
 /// The version of this gasho-daemon, which the Gasho server is told: 1.y.z (the TypeScript one is 0.y.z; this one does
 /// what 4rtofl/Gasho 91a86d8's does). It is also the version of the release (scripts/pack.ts reads it here, and the
 /// release writes it here): an update checks that the installed gasho-daemon says the version it asked for.
-pub const DAEMON_VERSION: &str = "1.17.0";
+pub const DAEMON_VERSION: &str = "1.23.2";
 
 const GITHUB_CACHE: Duration = Duration::from_secs(5 * 60);
 const REPOS_CACHE: Duration = Duration::from_secs(60);
@@ -110,6 +111,20 @@ const CODEX_OPERATIONS: [AgentOperation; 5] = [
     AgentOperation::Background,
 ];
 
+/// What a session of Codex can do: CODEX_OPERATIONS, and switch the model and the effort level, once Codex has listed
+/// its models.
+fn codex_operations(models: Option<&[AgentModel]>) -> Vec<AgentOperation> {
+    let models = models.unwrap_or_default();
+    let mut ops = CODEX_OPERATIONS.to_vec();
+    if !models.is_empty() {
+        ops.push(AgentOperation::Model);
+    }
+    if models.iter().any(|m| !m.efforts.is_empty()) {
+        ops.push(AgentOperation::Effort);
+    }
+    ops
+}
+
 /// The answer to what this version cannot do yet.
 pub const NOT_YET: &str = "Rust 版の gasho-daemon では、まだできません。";
 
@@ -135,6 +150,7 @@ pub struct State {
     pub can_launch: bool,
     claude: Option<ClaudeInfo>,
     codex: Option<AgentInfo>,
+    antigravity: Option<AgentInfo>,
     folders: Vec<String>,
     folder_repos: Vec<FolderRepo>,
     registered_repos: Vec<RegisteredRepo>,
@@ -173,6 +189,7 @@ pub struct Daemon {
     /// Count the reads that may overtake each other: a read that a later one overtook is not sent.
     claude_read: AtomicU64,
     codex_read: AtomicU64,
+    agy_read: AtomicU64,
     folder_repos_read: AtomicU64,
     repos_read: AtomicU64,
     /// The daemon parts of plugins (plugins.rs).
@@ -185,6 +202,8 @@ pub struct Daemon {
     pub(crate) busy: busy::Busy,
     /// The sessions of Codex that Gasho started (#6).
     pub codex: Arc<CodexSessions>,
+    /// The sessions of Antigravity that Gasho started (#97).
+    pub antigravity: Arc<crate::antigravity::AgySessions>,
     /// Updates of gasho-daemon from Gasho (#8): set by `run`, as it was installed. Without it, as from a clone: Gasho
     /// cannot update it.
     pub(crate) updater: std::sync::OnceLock<Arc<Updater>>,
@@ -235,6 +254,7 @@ pub(crate) fn new_session_for_tests(session_id: &str, cwd: &str) -> SessionInfo 
 pub(crate) fn new_session(row: &AgentRow) -> SessionInfo {
     SessionInfo {
         agent: None,
+        agent_effort: None,
         background: None,
         bridge_session_id: None,
         codex_limits: None,
@@ -308,6 +328,7 @@ impl Daemon {
             launched.plugin_dir.as_deref(),
             &me,
         );
+        let antigravity = antigravity::antigravity_parts(&cfg, &hub, launched.plugin_dir.as_deref(), &me);
         let shells = crate::shells::Shells::new(
             cfg.state_dir.join("shells"),
             crate::managed::own_clean_env(),
@@ -324,6 +345,7 @@ impl Daemon {
         );
         let d = Arc::new(Daemon {
             codex,
+            antigravity,
             plugins,
             hook_relay,
             hub,
@@ -339,6 +361,7 @@ impl Daemon {
             screens: tokio::sync::Mutex::new(()),
             claude_read: AtomicU64::new(0),
             codex_read: AtomicU64::new(0),
+            agy_read: AtomicU64::new(0),
             folder_repos_read: AtomicU64::new(0),
             repos_read: AtomicU64::new(0),
             updater: std::sync::OnceLock::new(),
@@ -408,10 +431,12 @@ impl Daemon {
         // Not waited for: the capabilities are sent again once it is known.
         spawn(&d, |d| async move { d.refresh_claude().await });
         spawn(&d, |d| async move { d.refresh_codex().await });
+        spawn(&d, |d| async move { d.refresh_antigravity(false).await });
         every(&d, AGENTS_REFRESH, |d| async move {
-            tokio::join!(d.refresh_claude(), d.refresh_codex());
+            tokio::join!(d.refresh_claude(), d.refresh_codex(), d.refresh_antigravity(false));
         });
         d.start_codex().await;
+        d.start_antigravity().await;
         // After the sessions of Codex kept are loaded: their attachments stay.
         d.prune_attachments();
 
@@ -517,6 +542,9 @@ impl Daemon {
     pub(crate) async fn plugin_session(&self, session_id: &str) -> Option<SessionWire> {
         if self.codex.has(session_id) {
             return self.codex_plugin_session(session_id).await;
+        }
+        if self.antigravity.has(session_id) {
+            return self.antigravity_plugin_session(session_id).await;
         }
         let info = self.state.lock().unwrap().tracked.get(session_id).cloned()?;
         let managed = self
@@ -1032,6 +1060,7 @@ impl Daemon {
         let mut sessions = self.launched_view(tracked);
         self.with_permission_requests(&mut sessions);
         sessions.extend(self.codex_view());
+        sessions.extend(self.antigravity_view());
         let mut s = self.state.lock().unwrap();
         sessions.sort_by_key(|i| std::cmp::Reverse(i.last_activity_at.map_or(0, |a| a.0)));
         let Ok(json) = serde_json::to_string(&sessions) else {
@@ -1060,6 +1089,7 @@ impl Daemon {
             .values()
             .map(|i| i.cwd.clone())
             .chain(self.codex.sessions().into_iter().map(|s| s.cwd))
+            .chain(self.antigravity.sessions().into_iter().map(|s| s.cwd))
             .collect();
         let folders = launchable_folders(&home_dir(), &cwds).await;
         // Not waited for (git runs in every folder), and read again also when the folders are the same: their
@@ -1169,6 +1199,7 @@ impl Daemon {
         if !self.hub.connected() {
             return;
         }
+        let codex_models = self.codex.models();
         let s = self.state.lock().unwrap();
         let pro = s.claude.as_ref().and_then(|c| c.subscription_type.as_deref()) == Some("pro");
         let models = s.models.as_ref().map(|m| {
@@ -1185,10 +1216,17 @@ impl Daemon {
                 version: c.version.clone(),
                 can_launch: Some(true),
                 operations: Some(CLAUDE_OPERATIONS.to_vec()),
+                models: None,
+            }),
+            antigravity: s.antigravity.as_ref().map(|a| AgentInfo {
+                can_launch: Some(true),
+                operations: Some(antigravity::AGY_OPERATIONS.to_vec()),
+                ..a.clone()
             }),
             codex: s.codex.as_ref().map(|c| AgentInfo {
                 can_launch: Some(true),
-                operations: Some(CODEX_OPERATIONS.to_vec()),
+                operations: Some(codex_operations(codex_models.as_deref())),
+                models: codex_models,
                 ..c.clone()
             }),
         };
@@ -1219,6 +1257,9 @@ impl Daemon {
         // What is asked of Codex's sessions (codex.rs), what the screen reads of a session (reads.rs), and the
         // sessions Gasho starts (launch.rs).
         let Some(m) = self.on_codex_message(m) else { return };
+        let Some(m) = self.on_antigravity_message(m) else {
+            return;
+        };
         let Some(m) = self.on_read_message(m) else { return };
         let Some(m) = self.on_launch_message(m) else {
             return;
