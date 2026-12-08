@@ -195,6 +195,16 @@ pub fn error(e: impl Into<String>) -> CommandResult {
     }
 }
 
+/// The parent a session remembers, by the id it has now (a parent Gasho started gets a new one at /clear).
+pub fn parent_now(mg: &ManagedSessions, lb: &SessionParent) -> SessionParent {
+    SessionParent {
+        session_id: mg
+            .find(&lb.session_id)
+            .map_or_else(|| lb.session_id.clone(), |p| p.session_id.clone()),
+        cwd: lb.cwd.clone(),
+    }
+}
+
 /// "Resume this conversation?", the title of the question in any of its forms.
 static RESUME_QUESTION: std::sync::LazyLock<regex::Regex> =
     std::sync::LazyLock::new(|| regex::Regex::new(r"Resume this conversation\?").expect("a pattern"));
@@ -626,7 +636,7 @@ impl Daemon {
             return if chrome {
                 error(CODEX_NO_CHROME)
             } else {
-                self.launch_codex(cwd, name, effort).await
+                self.launch_codex(cwd, name, effort, launched_by).await
             };
         }
         if !self.state.lock().unwrap().can_launch {
@@ -696,19 +706,22 @@ impl Daemon {
         }
     }
 
-    /// The session `id` names (one Gasho started, also by an id it had before /clear, or another this daemon tracks),
-    /// as a parent remembers it: its id and folder now. None when it is not known: its folder cannot be told then.
+    /// The session `id` names (one Gasho started, also by an id it had before /clear, a thread of Codex's, or another
+    /// this daemon tracks), as a parent remembers it: its id and folder now. None when it is not known: its folder
+    /// cannot be told then.
     pub fn parent_at(&self, id: &str) -> Option<SessionParent> {
         let found = self.managed().find(id).map(|m| (m.session_id.clone(), m.cwd.clone()));
-        let (session_id, cwd) = match found {
-            Some(f) => f,
-            None => match self.tracked_info(id) {
-                Some(info) if !info.cwd.is_empty() => (id.to_string(), info.cwd),
-                _ => {
-                    log!("a session was launched from {id}, which gasho-daemon does not know; it has no parent");
-                    return None;
-                }
-            },
+        let found = found.or_else(|| {
+            let cwd = self
+                .tracked_info(id)
+                .map(|info| info.cwd)
+                .filter(|cwd| !cwd.is_empty())
+                .or_else(|| self.codex.cwd_of(id))?;
+            Some((id.to_string(), cwd))
+        });
+        let Some((session_id, cwd)) = found else {
+            log!("a session was launched from {id}, which gasho-daemon does not know; it has no parent");
+            return None;
         };
         Some(SessionParent { session_id, cwd })
     }
@@ -2446,12 +2459,7 @@ impl Daemon {
                 let pending = mg.pending_inputs(&i.session_id);
                 i.pending_inputs = (pending > 0).then_some(Int(pending as i64));
                 i.previous_session_ids = m.previous_ids.clone();
-                i.launched_by = m.launched_by.as_ref().map(|lb| SessionParent {
-                    session_id: mg
-                        .find(&lb.session_id)
-                        .map_or_else(|| lb.session_id.clone(), |p| p.session_id.clone()),
-                    cwd: lb.cwd.clone(),
-                });
+                i.launched_by = m.launched_by.as_ref().map(|lb| parent_now(&mg, lb));
                 if let Some(h) = &m.hibernated {
                     self.hibernated_info(&i.session_id.clone(), h, &mut i);
                 }
@@ -2795,6 +2803,19 @@ impl Daemon {
         v
     }
 
+    /// The sessions of Codex as the Gasho server is told them: a parent by the id it has now (parent_now).
+    pub fn codex_view(&self) -> Vec<SessionInfo> {
+        let sessions = self.codex.sessions();
+        let mg = self.managed();
+        sessions
+            .into_iter()
+            .map(|mut i| {
+                i.launched_by = i.launched_by.map(|lb| parent_now(&mg, &lb));
+                i
+            })
+            .collect()
+    }
+
     /// The sessions Gasho started, under the names `claude agents` (and so ListAgents) shows.
     pub fn control_sessions(&self) -> Vec<Value> {
         // Read first: the state is never locked while the sessions are.
@@ -2833,10 +2854,7 @@ impl Daemon {
                     o.insert("cwdMissing".into(), json!(true));
                 }
                 if let Some(lb) = &m.launched_by {
-                    let now = mg
-                        .find(&lb.session_id)
-                        .map_or_else(|| lb.session_id.clone(), |p| p.session_id.clone());
-                    o.insert("launchedBy".into(), json!(now));
+                    o.insert("launchedBy".into(), json!(parent_now(&mg, lb).session_id));
                 }
                 Value::Object(o)
             })
@@ -2861,6 +2879,9 @@ impl Daemon {
                 }
                 if !Path::new(&s.cwd).exists() {
                     o.insert("cwdMissing".into(), json!(true));
+                }
+                if let Some(lb) = &s.launched_by {
+                    o.insert("launchedBy".into(), json!(parent_now(&mg, lb).session_id));
                 }
                 Value::Object(o)
             }))
