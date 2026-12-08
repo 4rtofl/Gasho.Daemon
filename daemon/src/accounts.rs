@@ -505,7 +505,6 @@ impl Accounts {
             AgentAccounts { accounts, login }
         };
         MachineAccounts {
-            antigravity: None,
             claude: claude.then(|| of(Agent::Claude)),
             codex: codex.then(|| of(Agent::Codex)),
         }
