@@ -25,7 +25,8 @@ pub fn token_day_of(at: i64) -> String {
     iso_time(at + JST)[..10].to_string()
 }
 
-fn first_day(now: i64) -> String {
+/// The first day of the last year: the oldest one kept and sent.
+pub fn first_day(now: i64) -> String {
     token_day_of(now - (TOKEN_DAYS - 1) * DAY)
 }
 

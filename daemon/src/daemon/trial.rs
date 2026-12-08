@@ -318,6 +318,8 @@ mod tests {
         d.emit_capabilities();
         assert_eq!(last_of(&mut sent, "capabilities")["canTerminal"], false);
 
+        // Before the first refresh, a session not known yet is waited for.
+        d.state.lock().unwrap().refreshed = true;
         d.on_hub_message(HubToDaemon::TerminalOpen {
             terminal: "t1".into(),
             session_id: "no-such-session".into(),

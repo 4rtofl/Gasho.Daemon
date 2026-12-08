@@ -1,6 +1,7 @@
 // The models as Claude Code's /model picker names them on this machine (models.json in the state folder, in the form
 // the TypeScript gasho-daemon writes): read from a picker on screen, and, when they are unknown or a day old, by opening
 // one idle session's picker and closing it again (Esc) without changing anything (the parts of daemon.ts for them).
+use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -175,8 +176,9 @@ impl Daemon {
 
     /// When the model names are unknown or old, the /model picker of the newest session that has been running for a
     /// while and is idle is opened and closed again to read them: its conversation is the shortest, so the /model note
-    /// disturbs the least, and its Claude Code has finished starting.
-    pub(crate) async fn probe_models_when_stale(self: &Arc<Self>) {
+    /// disturbs the least, and its Claude Code has finished starting. Not one whose terminal did not answer this
+    /// refresh (`unanswered`): the reads before typing wait for it far longer, and the refresh with them.
+    pub(crate) async fn probe_models_when_stale(self: &Arc<Self>, unanswered: &HashSet<String>) {
         let now = now_ms();
         let stale = self
             .state
@@ -201,6 +203,7 @@ impl Daemon {
                         && tracked.get(&m.session_id).map(|i| i.status) == Some(SessionStatus::Idle)
                         && mg.pending(&m.session_id) == 0
                         && !flushing.contains(&m.terminal)
+                        && !unanswered.contains(&m.terminal)
                 })
                 .map(|m| (m.session_id.clone(), m.terminal.clone(), m.pid.0, m.name.clone()))
         };
