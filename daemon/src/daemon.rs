@@ -300,7 +300,13 @@ impl Daemon {
         // The plugins reach the daemon (its sessions and folders) once it is made.
         let me = Arc::new(std::sync::OnceLock::new());
         let (plugins, hook_relay) = plugin_parts(&cfg, &hub, &me);
-        let codex = codex::codex_parts(&cfg, &hub, launched.terminals.clone(), &me);
+        let codex = codex::codex_parts(
+            &cfg,
+            &hub,
+            launched.terminals.clone(),
+            launched.plugin_dir.as_deref(),
+            &me,
+        );
         let shells = crate::shells::Shells::new(
             cfg.state_dir.join("shells"),
             crate::managed::own_clean_env(),
@@ -1024,7 +1030,7 @@ impl Daemon {
         }
         let mut sessions = self.launched_view(tracked);
         self.with_permission_requests(&mut sessions);
-        sessions.extend(self.codex.sessions());
+        sessions.extend(self.codex_view());
         let mut s = self.state.lock().unwrap();
         sessions.sort_by_key(|i| std::cmp::Reverse(i.last_activity_at.map_or(0, |a| a.0)));
         let Ok(json) = serde_json::to_string(&sessions) else {

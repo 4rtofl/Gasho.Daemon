@@ -5,7 +5,9 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use gasho_protocol::{AgentKind, EffortLevel, HubToDaemon, InputFile, Int, PermissionDecision, SessionModel};
+use gasho_protocol::{
+    AgentKind, EffortLevel, HubToDaemon, InputFile, Int, PermissionDecision, SessionModel, SessionParent,
+};
 use indexmap::IndexMap;
 use serde_json::{Value, json};
 use tokio::sync::mpsc::UnboundedReceiver;
@@ -97,7 +99,7 @@ impl Fixture {
             Arc::new(NoTerminals),
             dir.join("managed.json"),
             "/x/gasho-terminal-host".into(),
-            None,
+            Some(dir.join("claude-plugin")),
         );
         let (hub, sent) = crate::hub_client::connected();
         let d = Daemon::new(cfg, launched, hub);
@@ -163,7 +165,12 @@ async fn a_session_of_codex_is_started_listed_read_typed_into_and_removed_as_fro
     )
     .await;
     assert_eq!(r, json!({ "ok": true, "sessionId": THREAD }));
-    assert_eq!(f.server.called("thread/start")[0], json!({ "cwd": folder }));
+    // With the rule, which points to the skill of the plugin the daemon starts Claude Code with.
+    let rule = crate::session_args::codex_instructions(Some(&f.tmp.path().join("claude-plugin")));
+    assert_eq!(
+        f.server.called("thread/start")[0],
+        json!({ "cwd": folder, "developerInstructions": rule })
+    );
     assert_eq!(
         f.server.called("thread/name/set")[0],
         json!({ "threadId": THREAD, "name": "調査" })
@@ -173,6 +180,14 @@ async fn a_session_of_codex_is_started_listed_read_typed_into_and_removed_as_fro
     assert_eq!(s["agent"], "codex");
     assert_eq!(s["managed"], true);
     assert_eq!(s["name"], "調査");
+    // A session launched from a command of the thread (CODEX_THREAD_ID) has it as its parent.
+    assert_eq!(
+        d.parent_at(THREAD),
+        Some(SessionParent {
+            session_id: THREAD.into(),
+            cwd: folder.clone()
+        })
+    );
     // As the TypeScript version keeps it.
     let kept: Value =
         serde_json::from_str(&std::fs::read_to_string(f.tmp.path().join("codex-threads.json")).unwrap()).unwrap();
@@ -464,15 +479,17 @@ async fn codex_starts_at_the_effort_level_session_launch_names_and_otherwise_at_
     )
     .await;
     assert_eq!(r, json!({ "ok": true, "sessionId": THREAD }));
+    let rule = crate::session_args::codex_instructions(Some(&f.tmp.path().join("claude-plugin")));
     assert_eq!(
         f.server.called("thread/start"),
         [
-            json!({ "cwd": folder }),
-            json!({ "cwd": folder, "config": { "model_reasoning_effort": "high" } }),
-            json!({ "cwd": folder }),
+            json!({ "cwd": folder, "developerInstructions": rule }),
+            json!({ "cwd": folder, "config": { "model_reasoning_effort": "high" }, "developerInstructions": rule }),
+            json!({ "cwd": folder, "developerInstructions": rule }),
         ]
     );
-    assert_eq!(f.server.called("config/read").len(), 2);
+    // config/read once a launch: the rule and the effort level are taken from one reading.
+    assert_eq!(f.server.called("config/read").len(), 4);
 }
 
 #[tokio::test]
@@ -498,13 +515,129 @@ async fn the_sessions_kept_are_loaded_again_when_gasho_daemon_starts() {
     );
 }
 
+// A session of Codex launched from another session (`session launch --agent codex` run in it) remembers it as its
+// parent, as one of Claude Code's does: by the id the parent has now, kept over a restart of gasho-daemon.
+#[tokio::test]
+async fn a_session_of_codex_launched_from_another_session_remembers_it_as_the_parent() {
+    let f = Fixture::new();
+    let (d, _sent) = f.daemon();
+    let folder = f.folder.to_string_lossy().into_owned();
+    let parent_cwd = f.tmp.path().to_string_lossy().into_owned();
+    let mut parent = crate::managed::ManagedSession::new("parent-now", "t-p", 1, &parent_cwd, "parent");
+    parent.previous_ids = Some(vec!["parent-before".into()]);
+    d.managed().add(parent);
+
+    let r = d
+        .launch(
+            &folder,
+            Some("子"),
+            false,
+            Some(AgentKind::Codex),
+            false,
+            None,
+            None,
+            Some("parent-before"),
+        )
+        .await;
+    assert!(r.ok, "{r:?}");
+    let expected = SessionParent {
+        session_id: "parent-now".into(),
+        cwd: parent_cwd.clone(),
+    };
+    assert_eq!(d.codex.sessions()[0].launched_by.as_ref(), Some(&expected));
+    let kept: Value =
+        serde_json::from_str(&std::fs::read_to_string(f.tmp.path().join("codex-threads.json")).unwrap()).unwrap();
+    assert_eq!(
+        kept[0]["launchedBy"],
+        json!({ "sessionId": "parent-now", "cwd": parent_cwd })
+    );
+
+    // The parent goes on under a new id (/clear): the child names it by that one, on the screen and in `session list`.
+    d.managed().rekey("parent-now", "parent-later");
+    let child = d
+        .control_sessions()
+        .into_iter()
+        .find(|s| s["sessionId"] == THREAD)
+        .unwrap();
+    assert_eq!(child["launchedBy"], "parent-later");
+    let shown = d.codex_view();
+    assert_eq!(shown[0].launched_by.as_ref().unwrap().session_id, "parent-later");
+
+    // A thread of Codex is a parent too (CODEX_THREAD_ID): a session of Codex launched from it has it as its parent.
+    f.server.handle("thread/start", |p, _| {
+        Ok(json!({
+            "thread": { "id": "thread-2", "cwd": p["cwd"], "status": { "type": "idle" }, "name": null, "createdAt": 100, "updatedAt": 200 },
+            "model": "gpt-test",
+        }))
+    });
+    let r = d
+        .launch(
+            &folder,
+            None,
+            false,
+            Some(AgentKind::Codex),
+            false,
+            None,
+            None,
+            Some(THREAD),
+        )
+        .await;
+    assert_eq!(r.session_id.as_deref(), Some("thread-2"), "{r:?}");
+    let child = d
+        .codex
+        .sessions()
+        .into_iter()
+        .find(|s| s.session_id == "thread-2")
+        .unwrap();
+    assert_eq!(
+        child.launched_by,
+        Some(SessionParent {
+            session_id: THREAD.into(),
+            cwd: folder.clone()
+        })
+    );
+    // One launched from no session, or from one gasho-daemon does not know, has none.
+    f.server.handle("thread/start", |p, _| {
+        Ok(json!({
+            "thread": { "id": "thread-3", "cwd": p["cwd"], "status": { "type": "idle" }, "name": null, "createdAt": 100, "updatedAt": 200 },
+            "model": "gpt-test",
+        }))
+    });
+    let r = d
+        .launch(
+            &folder,
+            None,
+            false,
+            Some(AgentKind::Codex),
+            false,
+            None,
+            None,
+            Some("stranger"),
+        )
+        .await;
+    assert!(r.ok);
+    let child = d
+        .codex
+        .sessions()
+        .into_iter()
+        .find(|s| s.session_id == "thread-3")
+        .unwrap();
+    assert_eq!(child.launched_by, None);
+    let listed = d
+        .control_sessions()
+        .into_iter()
+        .find(|s| s["sessionId"] == "thread-3")
+        .unwrap();
+    assert_eq!(listed.get("launchedBy"), None);
+}
+
 #[tokio::test]
 async fn files_sent_to_a_session_of_codex_are_kept_mentioned_and_its_images_shown_to_codex() {
     use base64::Engine;
     let f = Fixture::new();
     let (d, mut sent) = f.daemon();
     let mut seen = Vec::new();
-    let launched = d.launch_codex(&f.folder.to_string_lossy(), None, None).await;
+    let launched = d.launch_codex(&f.folder.to_string_lossy(), None, None, None).await;
     assert!(launched.ok);
     let file = |name: &str, data: &[u8]| InputFile {
         name: name.into(),

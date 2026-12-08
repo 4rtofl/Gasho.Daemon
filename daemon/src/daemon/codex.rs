@@ -20,6 +20,7 @@ use crate::hub_client::Hub;
 use crate::launch::{InputFrom, Switches, error, result};
 use crate::log;
 use crate::managed::{fork_name, own_clean_env, random_uuid, session_name, shell_input_problem};
+use crate::session_args::codex_instructions;
 use crate::terminal::SessionTerminal;
 use crate::util::js_len;
 
@@ -42,11 +43,13 @@ fn codex_env() -> Vec<(String, String)> {
     env
 }
 
-/// Codex's sessions, which reach the daemon (its folders, the Gasho server) through `me`.
+/// Codex's sessions, which reach the daemon (its folders, the Gasho server) through `me`. Their threads are started
+/// with the rule that points to the skill in `plugin_dir`.
 pub(super) fn codex_parts(
     cfg: &DaemonConfig,
     hub: &Hub,
     terminals: Arc<dyn SessionTerminal>,
+    plugin_dir: Option<&Path>,
     me: &Arc<OnceLock<Weak<Daemon>>>,
 ) -> Arc<CodexSessions> {
     let daemon = {
@@ -59,6 +62,7 @@ pub(super) fn codex_parts(
     CodexSessions::new(CodexOptions {
         file: cfg.state_dir.join("codex-threads.json"),
         version: super::DAEMON_VERSION.into(),
+        instructions: codex_instructions(plugin_dir),
         // Started outside gasho-daemon's service, if it does not run: a restart here must not stop its turns.
         start_server: {
             let (codex_bin, scope) = (codex_bin.clone(), scope.clone());
@@ -221,11 +225,14 @@ impl Daemon {
     }
 
     /// Starts a session of Codex in `cwd`: a new thread of its app-server, at `effort` if given (else Codex's default).
+    /// `launched_by` is the session that runs the command (control.rs: caller_session_id), remembered as its parent as
+    /// a session of Claude Code's is.
     pub(crate) async fn launch_codex(
         self: &Arc<Self>,
         cwd: &str,
         name: Option<&str>,
         effort: Option<&str>,
+        launched_by: Option<&str>,
     ) -> CommandResult {
         let dir = crate::util::resolve(Path::new(cwd));
         if !tokio::fs::metadata(&dir).await.is_ok_and(|m| m.is_dir()) {
@@ -255,7 +262,8 @@ impl Daemon {
             }
         }
         let dir = dir.to_string_lossy().into_owned();
-        match self.codex.launch(&dir, checked.as_deref(), effort).await {
+        let parent = launched_by.and_then(|id| self.parent_at(id));
+        match self.codex.launch(&dir, checked.as_deref(), effort, parent).await {
             Ok(session_id) => {
                 log!("started Codex's thread {session_id} in {dir}");
                 spawn(self, |d| async move { d.refresh_folders().await });
