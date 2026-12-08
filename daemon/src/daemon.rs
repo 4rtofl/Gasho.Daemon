@@ -228,6 +228,7 @@ pub(crate) fn new_session(row: &AgentRow) -> SessionInfo {
         agent: None,
         background: None,
         bridge_session_id: None,
+        codex_limits: None,
         context: None,
         cost_usd: None,
         cwd: row.cwd.clone().unwrap_or_default(),
