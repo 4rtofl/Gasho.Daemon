@@ -67,6 +67,7 @@ impl Fixture {
             claude_bin: self.claude.clone(),
             // No Codex here (daemon/codex/tests.rs starts sessions of Codex).
             codex_bin: self.dir.join("no-codex").to_string_lossy().into_owned(),
+            agy_bin: "/nonexistent/gasho-test-agy".into(),
             poll_interval_ms: 60_000,
             state_dir: self.dir.clone(),
             plugin_data_dir: self.dir.join("plugin-data"),
@@ -389,6 +390,8 @@ fn with_trust_the_cursor_is_moved_to_yes_before_the_one_enter_and_the_session_st
             Some(f.dir.join("claude-tmp"))
         );
         assert_eq!(s.env.get("TERM").map(String::as_str), Some("xterm-256color"));
+        // The account "home": Claude Code's own folder, not named (it would move .claude.json).
+        assert_eq!(s.env.get("CLAUDE_CONFIG_DIR"), None);
         // The rule about worktrees, without the plugin when it is not beside gasho-daemon.
         assert_eq!(s.args[s.args.len() - 2], "--append-system-prompt");
         assert!(!s.args.iter().any(|a| a == "--plugin-dir"));
@@ -555,6 +558,114 @@ fn without_chrome_claude_code_starts_as_before_and_an_explanation_of_claude_in_c
 }
 
 #[test]
+fn a_chat_of_claude_code_starts_with_web_tools_only_and_is_marked_saved_and_its_folder_remembered() {
+    rt().block_on(async {
+        let f = fixture();
+        let fake = Arc::new(FakeStart::new(&f));
+        let (d, _) = f.daemon(fake.clone());
+        let r = d
+            .launch_with_profile(
+                &folder_of(&f),
+                Some("天気"),
+                true,
+                Some(AgentKind::Claude),
+                false,
+                None,
+                None,
+                None,
+                Some(SessionProfile::Chat),
+            )
+            .await;
+        assert_eq!(r.session_id.as_deref(), Some(SID), "{r:?}");
+        let args = fake.started.lock().unwrap()[0].args.clone();
+        assert_eq!(args[0], "--remote-control=天気");
+        for a in crate::chat::claude_chat_args() {
+            assert!(args.contains(&a), "{a} in {args:?}");
+        }
+        // No plugin with the skill to start sessions, no rule about worktrees.
+        assert!(
+            !args
+                .iter()
+                .any(|a| a == "--plugin-dir" || a == "--append-system-prompt")
+        );
+        assert!(d.managed().get(SID).unwrap().is_chat());
+        assert_eq!(d.control_sessions()[0]["profile"], "chat");
+        let saved: Value = serde_json::from_str(&std::fs::read_to_string(f.dir.join("managed.json")).unwrap()).unwrap();
+        assert_eq!(saved[0]["profile"], "chat");
+        let folders: Value =
+            serde_json::from_str(&std::fs::read_to_string(f.dir.join("chat-folders.json")).unwrap()).unwrap();
+        assert_eq!(folders, json!([folder_of(&f)]));
+    });
+}
+
+#[test]
+fn an_ordinary_session_starts_as_before() {
+    rt().block_on(async {
+        let f = fixture();
+        let fake = Arc::new(FakeStart::new(&f));
+        let (d, _) = f.daemon(fake.clone());
+        assert!(
+            d.launch(&folder_of(&f), Some("plain"), true, None, false, None, None, None)
+                .await
+                .ok
+        );
+        let args = fake.started.lock().unwrap()[0].args.clone();
+        assert!(
+            !args
+                .iter()
+                .any(|a| a.starts_with("--tools") || a.starts_with("--allowedTools") || a == "--strict-mcp-config")
+        );
+        assert!(args.iter().any(|a| a == "--append-system-prompt"));
+        assert!(!d.managed().get(SID).unwrap().is_chat());
+        assert!(d.control_sessions()[0].get("profile").is_none());
+        assert!(!f.dir.join("chat-folders.json").exists());
+    });
+}
+
+#[test]
+fn a_session_started_in_a_folder_a_chat_was_started_in_before_a_restart_is_a_chat_too() {
+    rt().block_on(async {
+        let f = fixture();
+        std::fs::write(f.dir.join("chat-folders.json"), json!([folder_of(&f)]).to_string()).unwrap();
+        let fake = Arc::new(FakeStart::new(&f));
+        let (d, _) = f.daemon(fake.clone());
+        assert!(
+            d.launch(&folder_of(&f), Some("plain"), true, None, false, None, None, None)
+                .await
+                .ok
+        );
+        let args = fake.started.lock().unwrap()[0].args.clone();
+        assert!(args.contains(&"--strict-mcp-config".to_string()), "{args:?}");
+        assert!(d.managed().get(SID).unwrap().is_chat());
+    });
+}
+
+#[test]
+fn a_chat_is_never_started_with_claude_in_chrome_with_antigravity_or_with_a_profile_this_version_does_not_know() {
+    rt().block_on(async {
+        let f = fixture();
+        let fake = Arc::new(FakeStart::new(&f));
+        let (d, _) = f.daemon(fake.clone());
+        let launch = |agent, chrome, profile| {
+            let d = d.clone();
+            let folder = folder_of(&f);
+            async move {
+                d.launch_with_profile(&folder, None, true, agent, chrome, None, None, None, Some(profile))
+                    .await
+            }
+        };
+        let r = launch(None, true, SessionProfile::Chat).await;
+        assert!(r.error.unwrap().contains("Claude in Chrome"));
+        let r = launch(Some(AgentKind::Antigravity), false, SessionProfile::Chat).await;
+        assert!(r.error.unwrap().contains("チャットとしては起動できません"));
+        let r = launch(None, false, SessionProfile::Unrecognized).await;
+        assert!(r.error.unwrap().contains("gasho-daemon を更新してください"));
+        assert!(fake.started.lock().unwrap().is_empty());
+        assert!(!f.dir.join("chat-folders.json").exists());
+    });
+}
+
+#[test]
 fn with_a_model_and_an_effort_level_claude_code_starts_with_model_before_effort() {
     rt().block_on(async {
         let f = fixture();
@@ -567,7 +678,7 @@ fn with_a_model_and_an_effort_level_claude_code_starts_with_model_before_effort(
                 true,
                 None,
                 false,
-                Some(EffortLevel::High),
+                Some("high"),
                 None,
                 None,
             )
@@ -586,7 +697,7 @@ fn with_a_model_and_an_effort_level_claude_code_starts_with_model_before_effort(
                 true,
                 None,
                 false,
-                Some(EffortLevel::High),
+                Some("high"),
                 Some(SessionModel::Opus),
                 None,
             )
@@ -701,15 +812,21 @@ fn a_launch_from_the_control_socket_starts_with_the_gasho_servers_default_model_
         let f = fixture();
         let fake = Arc::new(FakeStart::new(&f));
         let (d, _) = f.daemon(fake.clone());
-        let launch = || async {
-            d.managed().remove(SID);
-            *fake.shown.lock().unwrap() = Shown::Trust;
-            let r = d
-                .on_control(json!({ "op": "session.launch", "cwd": folder_of(&f), "name": "defaults", "trust": true }))
-                .await;
-            assert_eq!(r["ok"], json!(true), "{r}");
-            fake.started.lock().unwrap().last().unwrap().args.clone()
+        let launch_at = |effort: Option<&'static str>| {
+            let (d, fake, f) = (&d, &fake, &f);
+            async move {
+                d.managed().remove(SID);
+                *fake.shown.lock().unwrap() = Shown::Trust;
+                let mut req = json!({ "op": "session.launch", "cwd": folder_of(f), "name": "defaults", "trust": true });
+                if let Some(e) = effort {
+                    req["effort"] = json!(e);
+                }
+                let r = d.on_control(req).await;
+                assert_eq!(r["ok"], json!(true), "{r}");
+                fake.started.lock().unwrap().last().unwrap().args.clone()
+            }
         };
+        let launch = || launch_at(None);
         // The Gasho server has told nothing (an older one never does): the arguments are those of before.
         let plain = launch().await;
         assert!(!plain.iter().any(|a| a == "--model" || a == "--effort"));
@@ -719,6 +836,11 @@ fn a_launch_from_the_control_socket_starts_with_the_gasho_servers_default_model_
         });
         let args = launch().await;
         assert_eq!(args[1..5], ["--model", "opus", "--effort", "high"]);
+        // session launch --effort goes before the default effort level; the default model stays.
+        assert_eq!(
+            launch_at(Some("low")).await[1..5],
+            ["--model", "opus", "--effort", "low"]
+        );
         // Set back to Claude Code's own defaults.
         d.on_launch_message(HubToDaemon::LaunchDefaults {
             effort: None,
@@ -786,6 +908,79 @@ fn after_a_restart_no_sessions_are_sent_before_the_first_refresh_has_ended_also_
         let lists = sessions_sent(&mut sent);
         assert_eq!(lists.len(), 1);
         assert_eq!(lists[0][0]["sessionId"], "s1");
+    });
+}
+
+#[test]
+fn a_session_claude_agents_leaves_out_is_kept_with_its_permission_requests_while_its_claude_code_runs_it_for_three_refreshes_and_ten_seconds()
+ {
+    use tokio::sync::oneshot::error::TryRecvError;
+    rt().block_on(async {
+        let f = fixture();
+        let (d, _) = f.daemon(Arc::new(FakeStart::new(&f)));
+        // No clean-up of its own after the first refresh: this test runs one.
+        d.l().sessions_read.store(true, Ordering::SeqCst);
+        let (runs, runs_c) = child(false);
+        let (ends, ends_c) = child(false);
+        let [kept, ended, reused] = [1, 2, 3].map(tmp_id);
+        f.registry(runs, json!({ "sessionId": kept }));
+        f.registry(ends, json!({ "sessionId": ended }));
+        // This test's process stands for a PID that another Claude Code has taken since: its file names another session.
+        f.registry(own_pid(), json!({ "sessionId": tmp_id(4) }));
+        let row = |pid: i64, id: &str| json!({ "pid": pid, "sessionId": id, "cwd": folder_of(&f), "status": "idle" });
+        let listed = json!([row(runs, &kept), row(ends, &ended), row(own_pid(), &reused)]);
+        f.write_agents(listed.clone());
+        d.refresh_wait().await;
+        let ask = |id: &str| {
+            let hook = json!({
+                "hook_event_name": "PermissionRequest",
+                "session_id": id,
+                "tool_name": "Bash",
+                "tool_input": { "command": "ls" },
+            });
+            d.hold_hook(&hook).unwrap().reply
+        };
+        let (mut asked, mut asked_ended) = (ask(&kept), ask(&ended));
+        let tracked = || d.state.lock().unwrap().tracked.keys().cloned().collect::<Vec<_>>();
+        let [tmp, tmp_reused] = [&kept, &reused].map(|id| old_tmp_folder(&f, id));
+        let back_date = || {
+            d.state.lock().unwrap().unlisted.get_mut(&kept).unwrap().1 -= Duration::from_secs(11);
+        };
+
+        kill_child(&ends_c);
+        until("the child to end", || !is_alive(ends)).await;
+        f.write_agents(json!([]));
+        d.refresh_wait().await;
+        assert_eq!(tracked(), [kept.as_str()]);
+        assert_eq!(asked.try_recv(), Err(TryRecvError::Empty));
+        assert_eq!(asked_ended.try_recv(), Ok(None));
+        d.sweep_claude_tmp().await;
+        assert!(tmp.exists());
+        assert!(!tmp_reused.exists());
+
+        // Output in another form fails, and changes nothing.
+        f.write_agents(json!({ "agents": [] }));
+        d.refresh_wait().await;
+        assert_eq!(tracked(), [kept.as_str()]);
+
+        // Left out three times in a row, it stays until ten seconds have passed since the first.
+        f.write_agents(json!([]));
+        d.refresh_wait().await;
+        d.refresh_wait().await;
+        assert_eq!(tracked(), [kept.as_str()]);
+        // Listed again, it starts over: ten seconds on, the second time it is left out is not yet the third.
+        f.write_agents(listed);
+        d.refresh_wait().await;
+        f.write_agents(json!([]));
+        d.refresh_wait().await;
+        back_date();
+        d.refresh_wait().await;
+        assert_eq!(tracked(), [kept.as_str()]);
+        assert_eq!(asked.try_recv(), Err(TryRecvError::Empty));
+        d.refresh_wait().await;
+        assert!(tracked().is_empty());
+        assert_eq!(asked.try_recv(), Ok(None));
+        kill_child(&runs_c);
     });
 }
 
@@ -874,7 +1069,11 @@ fn after_clear_a_session_started_from_gasho_goes_on_under_its_new_id_with_its_wa
         assert_eq!(s["name"], "-wip");
         assert_eq!(s["previousSessionIds"], json!([OLD]));
         let saved: Value = serde_json::from_str(&std::fs::read_to_string(f.dir.join("managed.json")).unwrap()).unwrap();
-        assert_eq!(saved, json!([{ "sessionId": NEW, "pid": claude, "cwd": folder_of(&f), "name": "-wip", "launchedAt": launched_at, "previousIds": [OLD], "terminal": "t-old" }]));
+        assert!(saved[0]["inputs"][0]["savedAt"].is_i64());
+        assert_eq!(
+            saved,
+            json!([{ "sessionId": NEW, "pid": claude, "cwd": folder_of(&f), "name": "-wip", "launchedAt": launched_at, "previousIds": [OLD], "inputs": [{ "text": "次の指示", "savedAt": saved[0]["inputs"][0]["savedAt"] }], "terminal": "t-old" }])
+        );
         // gasho-daemon session send|remove <the id from before> finds it.
         let listed = d.control_sessions();
         assert_eq!(listed[0]["sessionId"], NEW);
@@ -1221,6 +1420,45 @@ struct ClaudeState {
     screen_fails_after: Option<usize>,
     /// Lines drawn right above the prompt box, such as a notice.
     above: Vec<String>,
+    /// Claude Code's question "Resume this conversation?", drawn in place of the prompt box.
+    question: Option<Question>,
+    /// The question opens as the next Enter in the prompt box is pressed, the text staying in the box behind it.
+    question_on_enter: Option<Question>,
+    /// The keys pressed while the question was open.
+    question_keys: Vec<String>,
+    /// Claude Code's file, written as the question opens and closes.
+    registry: Option<PathBuf>,
+    /// What Enter on a command opens, by the command.
+    opens: Vec<(String, Opens)>,
+    /// What is open in place of the prompt box, and the Esc that still close it.
+    open: Option<(Opens, String, usize)>,
+    /// Claude Code's file of the session, written as a panel opens and closes.
+    file: Option<PathBuf>,
+    /// The keys pressed, in order.
+    pressed: Vec<String>,
+    /// How many times the screen was read.
+    reads: usize,
+}
+
+/// The question about resuming the conversation: `esc` as its key help says ("dismiss" when asked of a running
+/// session, whose choices have no numbers then; "resume" when asked as it is resumed), the cursor on "Resume" or not.
+#[derive(Clone, Copy)]
+struct Question {
+    esc: &'static str,
+    on_resume: bool,
+}
+
+/// What a command opens in the fake Claude Code.
+#[derive(Clone, Debug, PartialEq)]
+enum Opens {
+    /// A panel of Claude Code's own, which this many Esc close.
+    Panel(usize),
+    /// A permission request, which is the person's to answer.
+    Permission,
+    /// Nothing: Claude works on the command.
+    Work,
+    /// Claude Code's question "Resume this conversation?", which it opens on its own.
+    Resume,
 }
 
 impl ClaudeState {
@@ -1237,13 +1475,62 @@ impl ClaudeState {
             }
             let Some(k) = self.queue.pop_front() else { return };
             match k {
+                // Behind the question, Claude Code 2.1.337 puts what is typed into the prompt box.
                 TypedKey::Paste(t) => self.box_text.push_str(&t),
+                TypedKey::Key(k) if self.question.is_some() => self.question_key(&k),
                 TypedKey::Key(k) => self.key(&k),
             }
         }
     }
 
+    fn write_file(&self, status: &str, waiting_for: Option<&str>) {
+        if let Some(file) = &self.file {
+            let v = json!({ "pid": own_pid(), "sessionId": SID, "status": status, "waitingFor": waiting_for });
+            std::fs::write(file, v.to_string()).unwrap();
+        }
+    }
+
+    /// Opens a panel or a permission request in place of the prompt box, as Enter on `command` does.
+    fn open(&mut self, opens: Opens, command: &str) {
+        let escs = match opens {
+            Opens::Panel(escs) => escs,
+            _ => 1,
+        };
+        let waiting_for = if opens == Opens::Permission {
+            "permission prompt"
+        } else {
+            "dialog open"
+        };
+        self.write_file("waiting", Some(waiting_for));
+        self.open = Some((opens, command.into(), escs));
+    }
+
     fn key(&mut self, key: &str) {
+        self.pressed.push(key.to_string());
+        if let Some((_, _, escs)) = self.open.as_mut() {
+            if key == "Esc" {
+                *escs -= 1;
+                if *escs == 0 {
+                    self.open = None;
+                    self.conversation.push("  ⎿  Closed".into());
+                    self.write_file("idle", None);
+                }
+            }
+            return;
+        }
+        let command = self.box_text.split_whitespace().next().unwrap_or("").to_string();
+        if key == "Enter"
+            && let Some((_, opens)) = self.opens.iter().find(|(c, _)| *c == command).cloned()
+        {
+            if opens == Opens::Work {
+                self.write_file("busy", None);
+            } else {
+                self.conversation.push(format!("❯ {}", self.box_text));
+                self.submitted.push(std::mem::take(&mut self.box_text));
+                self.open(opens, &command);
+                return;
+            }
+        }
         match key {
             "Ctrl u" => {
                 let keep = self.box_text.rfind('\n').map_or(0, |i| i + 1);
@@ -1259,6 +1546,10 @@ impl ClaudeState {
                 if std::mem::take(&mut self.lose_enter) {
                     return;
                 }
+                if let Some(q) = self.question_on_enter.take() {
+                    self.open_question(q);
+                    return;
+                }
                 self.busy_until = Some(Instant::now() + self.enter_delay);
                 self.pending = Some(self.box_text.clone());
             }
@@ -1271,15 +1562,82 @@ impl ClaudeState {
         }
     }
 
+    fn open_question(&mut self, q: Question) {
+        self.question = Some(q);
+        self.write_status("waiting");
+    }
+
+    fn write_status(&self, status: &str) {
+        if let Some(file) = &self.registry {
+            let v = json!({ "pid": own_pid(), "sessionId": SID, "status": status, "waitingFor": "dialog open" });
+            std::fs::write(file, v.to_string()).unwrap();
+        }
+    }
+
+    /// A key to the question: Esc closes the forms it knows, Enter takes the choice under the cursor.
+    fn question_key(&mut self, key: &str) {
+        self.question_keys.push(key.to_string());
+        let Some(q) = self.question.as_mut() else { return };
+        match key {
+            "Up" => q.on_resume = true,
+            "Down" => q.on_resume = false,
+            "Esc" if q.esc == "dismiss" || q.esc == "resume" => {}
+            "Enter" if !q.on_resume => {
+                self.conversation.clear();
+                self.conversation.push("（新しい会話）".into());
+            }
+            "Enter" => {}
+            _ => return,
+        }
+        if matches!(key, "Esc" | "Enter") {
+            self.question = None;
+            self.write_status("idle");
+        }
+    }
+
     /// The screen, as a dump of the terminal gives it. An empty box shows a suggestion, drawn dim.
     fn ansi(&mut self) -> String {
         self.pump();
+        if let Some(q) = self.question {
+            return crate::screen::tests::resume_screen(q.on_resume, q.esc != "dismiss", q.esc);
+        }
         let mut lines = vec![
             " ▐▛███▛█   Claude Code v2.1.322".to_string(),
             "❯ 前の指示".into(),
             "● はい".into(),
         ];
         lines.extend(self.conversation.iter().cloned());
+        match &self.open {
+            Some((Opens::Panel(_), command, _)) => {
+                lines.push("▔".repeat(50));
+                lines.push(format!("  The panel of {command}"));
+                lines.push("  ❯ First".into());
+                lines.push("  ↑/↓ to navigate · Esc to close".into());
+                lines.push(String::new());
+                return lines.join("\n");
+            }
+            Some((Opens::Resume, _, _)) => {
+                lines.push("▔".repeat(50));
+                lines.push("  Resume this conversation?".into());
+                lines.push("  This conversation has been inactive for 8h 32m and is 585.7k tokens long.".into());
+                lines.push("  ❯ Resume".into());
+                lines.push("    Start a new conversation".into());
+                lines.push("  Enter to confirm · Esc to dismiss".into());
+                lines.push(String::new());
+                return lines.join("\n");
+            }
+            Some((_, command, _)) => {
+                lines.push("─".repeat(50));
+                lines.push(format!(" Bash command {command}"));
+                lines.push(" Do you want to proceed?".into());
+                lines.push(" ❯ 1. Yes".into());
+                lines.push("   2. No".into());
+                lines.push(String::new());
+                lines.push(" Esc to cancel · Tab to amend".into());
+                return lines.join("\n");
+            }
+            None => {}
+        }
         lines.extend(self.above.iter().cloned());
         lines.push("─".repeat(50));
         if self.box_text.is_empty() {
@@ -1321,6 +1679,7 @@ impl SessionTerminal for FakeClaude {
 
     fn screen<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Result<Screen, String>> {
         let mut s = self.s();
+        s.reads += 1;
         let failed = match s.screen_fails_after.as_mut() {
             Some(0) => true,
             Some(n) => {
@@ -1406,6 +1765,24 @@ fn the_dim_suggestion_in_an_empty_box_is_not_typed_text_the_input_goes_in_once_a
 }
 
 #[test]
+fn an_input_into_a_box_that_can_take_it_reads_the_screen_three_times_without_waiting_before_the_first() {
+    rt().block_on(async {
+        let f = fixture();
+        let c = FakeClaude::new();
+        let d = typing(&f, c.clone());
+        let start = Instant::now();
+        assert_eq!(
+            d.type_input("z", "すぐ送って", false, false, None).await,
+            Ok(TypeResult::Sent)
+        );
+        // At once, then 50 ms after the paste and after the Enter; waiting 150 ms before each read took 450 ms.
+        assert!(start.elapsed() < Duration::from_millis(300), "{:?}", start.elapsed());
+        assert_eq!(c.s().reads, 3);
+        assert_eq!(c.submitted(), ["すぐ送って"]);
+    });
+}
+
+#[test]
 fn an_enter_taken_late_is_never_pressed_again_the_next_look_finds_the_box_empty_and_types_nothing() {
     rt().block_on(async {
         let f = fixture();
@@ -1479,6 +1856,200 @@ fn a_notice_above_the_prompt_box_is_closed_first() {
             Ok(TypeResult::Sent)
         );
         assert_eq!(c.submitted(), ["はい"]);
+    });
+}
+
+/// The fake Claude Code asks `q` about resuming, and the session waits on it (4rtofl/Gasho.Epic#66).
+fn asking(f: &Fixture, c: &FakeClaude, q: Question) {
+    let mut s = c.s();
+    s.registry = Some(f.claude_dir.join("sessions").join(format!("{}.json", own_pid())));
+    s.open_question(q);
+}
+
+#[test]
+fn asked_about_resuming_a_session_that_sat_idle_gasho_chooses_resume_with_enter_and_types_the_waiting_input() {
+    rt().block_on(async {
+        let f = fixture();
+        let c = FakeClaude::new();
+        let d = typing(&f, c.clone());
+        // The cursor is on "Start a new conversation": it is moved to "Resume" before Enter, and Esc is not pressed.
+        asking(
+            &f,
+            &c,
+            Question {
+                esc: "dismiss",
+                on_resume: false,
+            },
+        );
+        let r = d.input("r", SID, "続けて", Switches::default(), Vec::new()).await;
+        assert_eq!(c.s().question_keys, ["Up", "Enter"]);
+        assert!(!c.s().conversation.iter().any(|l| l.contains("新しい会話")));
+        assert_eq!(c.submitted(), ["続けて"]);
+        assert_eq!(d.managed().pending(SID), 0);
+        assert!(r.warning.unwrap().contains("会話はそのまま再開しています"));
+    });
+}
+
+#[test]
+fn asked_about_resuming_as_it_was_resumed_the_question_is_answered_with_esc_and_the_input_follows() {
+    rt().block_on(async {
+        let f = fixture();
+        let c = FakeClaude::new();
+        let d = typing(&f, c.clone());
+        asking(
+            &f,
+            &c,
+            Question {
+                esc: "resume",
+                on_resume: true,
+            },
+        );
+        d.input("r", SID, "続けて", Switches::default(), Vec::new()).await;
+        assert_eq!(c.s().question_keys, ["Esc"]);
+        assert_eq!(c.submitted(), ["続けて"]);
+    });
+}
+
+#[test]
+fn a_question_about_resuming_that_gasho_cannot_answer_gets_no_key_and_the_input_waits_with_why() {
+    rt().block_on(async {
+        let f = fixture();
+        let c = FakeClaude::new();
+        let d = typing(&f, c.clone());
+        asking(
+            &f,
+            &c,
+            Question {
+                esc: "go back",
+                on_resume: true,
+            },
+        );
+        let r = d.input("r", SID, "続けて", Switches::default(), Vec::new()).await;
+        assert!(c.s().question_keys.is_empty());
+        assert!(c.submitted().is_empty());
+        assert_eq!(r.queued, Some(true));
+        assert!(r.warning.unwrap().contains("gasho-daemon attach z"));
+        // Answered in the terminal: the input follows.
+        c.s().question_key("Enter");
+        d.l().settle_until.lock().unwrap().clear();
+        d.flush_input(SID).await.unwrap();
+        assert_eq!(c.submitted(), ["続けて"]);
+    });
+}
+
+#[test]
+fn a_waiting_input_held_back_by_a_question_gasho_cannot_answer_shows_the_session_waiting_on_it_until_it_is_answered() {
+    rt().block_on(async {
+        let f = fixture();
+        let c = FakeClaude::new();
+        let d = typing(&f, c.clone());
+        asking(
+            &f,
+            &c,
+            Question {
+                esc: "go back",
+                on_resume: true,
+            },
+        );
+        // Queued earlier, and tried by a refresh: no warning reaches Gasho from there.
+        d.managed().enqueue(
+            SID,
+            QueuedInput {
+                text: "続けて".into(),
+                ..QueuedInput::default()
+            },
+        );
+        d.flush_input(SID).await.unwrap();
+        let view = || {
+            d.launched_view(vec![crate::daemon::new_session_for_tests(SID, &folder_of(&f))])
+                .remove(0)
+        };
+        let shown = view();
+        assert_eq!(shown.status, SessionStatus::Waiting);
+        assert!(shown.waiting_for.unwrap().contains("gasho-daemon attach z"));
+        assert!(c.submitted().is_empty());
+        // Answered in the terminal: the next look sends the input at once (not after the wait between tries), and the
+        // session is no longer shown waiting on the question.
+        c.s().question_key("Enter");
+        d.flush_input(SID).await.unwrap();
+        assert_eq!(c.submitted(), ["続けて"]);
+        let shown = view();
+        assert_ne!(shown.status, SessionStatus::Waiting);
+        assert_eq!(shown.waiting_for, None);
+    });
+}
+
+#[test]
+fn asked_about_resuming_while_claude_codes_file_still_says_idle_gasho_answers_and_types_the_input() {
+    rt().block_on(async {
+        let f = fixture();
+        let c = FakeClaude::new();
+        let d = typing(&f, c.clone());
+        asking(
+            &f,
+            &c,
+            Question {
+                esc: "dismiss",
+                on_resume: true,
+            },
+        );
+        status(&f, "idle");
+        let r = d.input("r", SID, "続けて", Switches::default(), Vec::new()).await;
+        assert_eq!(c.s().question_keys, ["Enter"]);
+        assert_eq!(c.submitted(), ["続けて"]);
+        assert!(r.warning.unwrap().contains("会話はそのまま再開しています"));
+    });
+}
+
+#[test]
+fn while_the_session_waits_for_a_permission_request_a_question_about_resuming_on_the_screen_gets_no_key() {
+    rt().block_on(async {
+        let f = fixture();
+        let c = FakeClaude::new();
+        let d = typing(&f, c.clone());
+        asking(
+            &f,
+            &c,
+            Question {
+                esc: "resume",
+                on_resume: true,
+            },
+        );
+        f.registry(
+            own_pid(),
+            json!({ "pid": own_pid(), "sessionId": SID, "status": "waiting", "waitingFor": "permission prompt" }),
+        );
+        let r = d.input("r", SID, "続けて", Switches::default(), Vec::new()).await;
+        assert!(c.s().question_keys.is_empty());
+        assert!(c.submitted().is_empty());
+        assert_eq!(r.queued, Some(true));
+    });
+}
+
+#[test]
+fn a_question_about_resuming_that_opens_as_enter_is_pressed_is_not_taken_for_sent_the_text_follows_once_it_is_answered()
+{
+    rt().block_on(async {
+        let f = fixture();
+        let c = FakeClaude::new();
+        let d = typing(&f, c.clone());
+        {
+            let mut s = c.s();
+            s.registry = Some(f.claude_dir.join("sessions").join(format!("{}.json", own_pid())));
+            s.question_on_enter = Some(Question {
+                esc: "dismiss",
+                on_resume: true,
+            });
+        }
+        let r = d.input("r", SID, "続けて", Switches::default(), Vec::new()).await;
+        assert!(r.warning.unwrap().contains("まだ残っていれば送ります"));
+        assert!(c.submitted().is_empty());
+        assert_eq!(d.managed().pending(SID), 1);
+        d.l().settle_until.lock().unwrap().clear();
+        d.flush_input(SID).await.unwrap();
+        assert_eq!(c.s().question_keys, ["Enter"]);
+        assert_eq!(c.submitted(), ["続けて"]);
+        assert_eq!(d.managed().pending(SID), 0);
     });
 }
 
@@ -1609,15 +2180,165 @@ fn inputs_are_checked_before_anything_is_typed_and_files_are_mentioned_after_the
             name: "../画面 1.png".into(),
             data: base64::engine::general_purpose::STANDARD.encode("png"),
         };
-        let r = input("見て", vec![file]).await;
+        let r = input("見て", vec![file.clone()]).await;
         assert!(r.ok, "{:?}", r.error);
         let sent = c.submitted();
         let (text, mention) = sent[0].split_once("\n\n").unwrap();
         assert_eq!(text, "見て");
-        let path = mention.strip_prefix('@').unwrap();
+        // A space after the last @path, or Enter would take Claude Code's offer to complete it (#96).
+        let path = mention.strip_prefix('@').unwrap().strip_suffix(' ').unwrap();
         assert!(path.starts_with(&*f.dir.join("attachments").join(SID).to_string_lossy()));
         assert!(path.ends_with("-1-画面_1.png"), "{path}");
         assert_eq!(std::fs::read_to_string(path).unwrap(), "png");
+        // Files alone are mentioned alone, with the space; a text without files is typed as it is.
+        let file = InputFile {
+            name: "b.png".into(),
+            ..file
+        };
+        let r = input("", vec![file]).await;
+        assert!(r.ok, "{:?} {:?}", r.error, r.warning);
+        assert!(input("  ただの文  ", vec![]).await.ok);
+        let sent = c.submitted();
+        assert!(
+            sent[1].starts_with('@') && sent[1].ends_with("-1-b.png "),
+            "{}",
+            sent[1]
+        );
+        assert!(!sent[1].contains('\n'), "{}", sent[1]);
+        assert_eq!(sent[2], "ただの文");
+    });
+}
+
+/// typing(), with a fake Claude Code in which the commands of `opens` open what they say, and which writes its file.
+fn with_panels(f: &Fixture, opens: &[(&str, Opens)]) -> (Arc<FakeClaude>, Arc<Daemon>) {
+    let c = FakeClaude::new();
+    {
+        let mut s = c.s();
+        s.file = Some(f.claude_dir.join("sessions").join(format!("{}.json", own_pid())));
+        s.opens = opens.iter().map(|(c, o)| (c.to_string(), o.clone())).collect();
+    }
+    let d = typing(f, c.clone());
+    (c, d)
+}
+
+fn escs(c: &FakeClaude) -> usize {
+    c.s().pressed.iter().filter(|k| *k == "Esc").count()
+}
+
+#[test]
+fn a_panel_that_a_command_typed_from_gasho_opens_is_closed_with_esc_and_the_next_input_is_typed() {
+    rt().block_on(async {
+        let f = fixture();
+        let (c, d) = with_panels(&f, &[("/tasks", Opens::Panel(1)), ("/powerup", Opens::Panel(2))]);
+        let input = |text: &'static str| {
+            let d = d.clone();
+            async move { d.input(text, SID, text, Switches::default(), Vec::new()).await }
+        };
+        // A command refused is not typed, and the input after it goes in.
+        assert!(input("/resume").await.error.unwrap().contains("過去の会話"));
+        assert_eq!(input("hello").await.queued, Some(false));
+        let r = input("/tasks").await;
+        assert!(r.warning.unwrap().contains("閉じました"));
+        assert_eq!(c.s().open, None);
+        assert_eq!(input("続けて").await.queued, Some(false));
+        // A panel that takes two Esc, as /config's.
+        let r = input("/powerup").await;
+        assert!(r.warning.unwrap().contains("閉じました"));
+        assert_eq!(input("もう一度").await.queued, Some(false));
+        assert_eq!(c.submitted(), ["hello", "/tasks", "続けて", "/powerup", "もう一度"]);
+        assert_eq!(escs(&c), 3);
+        assert_eq!(d.managed().pending(SID), 0);
+    });
+}
+
+#[test]
+fn a_command_that_opens_no_panel_makes_claude_work_or_asks_for_a_permission_is_left_alone() {
+    rt().block_on(async {
+        let f = fixture();
+        let (c, d) = with_panels(&f, &[("/review", Opens::Work), ("/deploy", Opens::Permission)]);
+        let input = |text: &'static str| {
+            let d = d.clone();
+            async move { d.input(text, SID, text, Switches::default(), Vec::new()).await }
+        };
+        for text in ["/clear", "/review"] {
+            let r = input(text).await;
+            assert_eq!((r.queued, r.warning), (Some(false), None), "{text}");
+            status(&f, "idle");
+        }
+        let r = input("/deploy").await;
+        assert_eq!(r.warning, None);
+        // The permission request is the person's: it stays open, and the next input waits.
+        assert_eq!(input("hello").await.queued, Some(true));
+        assert!(c.s().open.is_some());
+        assert_eq!(escs(&c), 0);
+        assert_eq!(c.submitted(), ["/clear", "/review", "/deploy"]);
+    });
+}
+
+#[test]
+fn a_panel_that_opens_late_is_closed_before_the_next_input_and_one_opened_in_the_terminal_after_that_is_not() {
+    rt().block_on(async {
+        let f = fixture();
+        let (c, d) = with_panels(&f, &[]);
+        let input = |text: &'static str| {
+            let d = d.clone();
+            async move { d.input(text, SID, text, Switches::default(), Vec::new()).await }
+        };
+        assert_eq!(input("/slow").await.warning, None);
+        // Its panel shows only after the command was answered.
+        c.s().open(Opens::Panel(1), "/slow");
+        assert_eq!(input("hello").await.queued, Some(false));
+        assert_eq!(escs(&c), 1);
+        // Someone opens one in the terminal: it is theirs, and the next input waits.
+        c.s().open(Opens::Panel(1), "/config");
+        assert_eq!(input("あとで").await.queued, Some(true));
+        assert_eq!(escs(&c), 1);
+        assert_eq!(c.submitted(), ["/slow", "hello"]);
+    });
+}
+
+#[test]
+fn a_dialog_that_opens_after_claude_worked_on_a_command_is_not_closed() {
+    rt().block_on(async {
+        let f = fixture();
+        let (c, d) = with_panels(&f, &[("/review", Opens::Work)]);
+        let input = |text: &'static str| {
+            let d = d.clone();
+            async move { d.input(text, SID, text, Switches::default(), Vec::new()).await }
+        };
+        // Claude works on the command, and an MCP server's question opens as it does: Esc would decline it.
+        assert_eq!(input("/review").await.warning, None);
+        c.s().open(Opens::Panel(1), "an MCP server's question");
+        assert_eq!(input("hello").await.queued, Some(true));
+        assert_eq!(escs(&c), 0);
+        // The same when Claude is seen working only through its hooks, after the command was answered.
+        c.s().key("Esc");
+        assert_eq!(c.s().open, None);
+        status(&f, "idle");
+        d.flush_input(SID).await.unwrap();
+        assert_eq!(input("/skill").await.warning, None);
+        d.hook_seen(&json!({ "hook_event_name": "PreToolUse", "session_id": SID, "tool_use_id": "t1" }));
+        c.s().open(Opens::Panel(1), "an MCP server's question");
+        assert_eq!(input("あとで").await.queued, Some(true));
+        assert_eq!(escs(&c), 1);
+        assert_eq!(c.submitted(), ["/review", "hello", "/skill"]);
+    });
+}
+
+#[test]
+fn the_question_about_resuming_the_conversation_is_not_closed_as_a_commands_panel() {
+    rt().block_on(async {
+        let f = fixture();
+        let (c, d) = with_panels(&f, &[]);
+        let input = |text: &'static str| {
+            let d = d.clone();
+            async move { d.input(text, SID, text, Switches::default(), Vec::new()).await }
+        };
+        assert_eq!(input("/slow").await.warning, None);
+        c.s().open(Opens::Resume, "");
+        assert_eq!(input("hello").await.queued, Some(true));
+        assert_eq!(escs(&c), 0);
+        assert_eq!(c.submitted(), ["/slow"]);
     });
 }
 
@@ -1959,7 +2680,10 @@ fn a_plugin_is_told_a_session_gasho_started_is_managed_with_the_name_it_was_give
         let outside = d.plugin_session("outside").await.unwrap();
         assert!(!outside.managed);
         assert_eq!(outside.name.as_deref(), Some("outside-name"));
+        // Before the first refresh too: a plugin's call and the notification of a Stop hook do not wait for it.
+        let at = std::time::Instant::now();
         assert!(d.plugin_session("unknown").await.is_none());
+        assert!(at.elapsed() < crate::daemon::FIRST_REFRESH_WAIT);
     });
 }
 
@@ -1993,5 +2717,50 @@ fn saves_close_together_are_written_one_at_a_time_and_the_last_state_is_kept() {
             .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
             .collect();
         assert_eq!(left, ["managed.json"]);
+    });
+}
+
+#[test]
+fn a_session_starts_with_the_default_account_its_claude_config_dir_linking_to_the_rest_of_home() {
+    rt().block_on(async {
+        let f = fixture();
+        let id = "0f8fad5b-d9cb-469f-a165-70867728950e";
+        let account = f.dir.join("accounts/claude").join(id);
+        std::fs::create_dir_all(&account).unwrap();
+        std::fs::write(account.join(".credentials.json"), "{}").unwrap();
+        std::fs::write(
+            f.dir.join("accounts.json"),
+            json!({ "claude": { "default": id, "accounts": [id] } }).to_string(),
+        )
+        .unwrap();
+        let fake = Arc::new(FakeStart::new(&f));
+        let (d, _) = f.daemon(fake.clone());
+        let r = d
+            .launch(
+                &folder_of(&f),
+                Some("account-test"),
+                true,
+                None,
+                false,
+                None,
+                None,
+                None,
+            )
+            .await;
+        assert!(r.ok, "{:?}", r.error);
+        let started = fake.started.lock().unwrap().clone();
+        assert_eq!(
+            started[0].env.get("CLAUDE_CONFIG_DIR").map(PathBuf::from),
+            Some(account.clone())
+        );
+        // Its conversations go where gasho-daemon reads them.
+        assert_eq!(
+            std::fs::read_link(account.join("sessions")).unwrap(),
+            f.claude_dir.join("sessions")
+        );
+        // The capabilities tell the accounts, the default among them.
+        let accounts = d.accounts.machine(true, false).claude.unwrap().accounts;
+        let ids: Vec<(&str, bool)> = accounts.iter().map(|a| (a.id.as_str(), a.default)).collect();
+        assert_eq!(ids, [("home", false), (id, true)]);
     });
 }

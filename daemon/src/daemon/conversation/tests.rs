@@ -1,5 +1,5 @@
 // transcript.test.ts (4rtofl/Gasho 8720bef), for what the daemon does with a session's transcript.
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
@@ -9,7 +9,7 @@ use indexmap::IndexMap;
 use serde_json::{Value, json};
 use tokio::sync::mpsc::UnboundedReceiver;
 
-use super::super::{Daemon, new_session_for_tests};
+use super::super::{Daemon, FIRST_REFRESH_WAIT, new_session_for_tests};
 use crate::config::DaemonConfig;
 use crate::launch::Launched;
 use crate::screen::Screen;
@@ -46,6 +46,11 @@ impl SessionTerminal for NoTerminals {
 
 /// A daemon whose Claude Code folder is `dir/claude`, and what it sends to the Gasho server.
 fn daemon(dir: &Path) -> (Arc<Daemon>, UnboundedReceiver<String>) {
+    daemon_listing(dir, "/bin/false")
+}
+
+/// A daemon as `daemon`, that lists the sessions with `claude_bin agents --json`.
+fn daemon_listing(dir: &Path, claude_bin: &str) -> (Arc<Daemon>, UnboundedReceiver<String>) {
     let cfg = DaemonConfig {
         hub_url: "ws://127.0.0.1:1".into(),
         server: None,
@@ -54,8 +59,9 @@ fn daemon(dir: &Path) -> (Arc<Daemon>, UnboundedReceiver<String>) {
         hook_port: 0,
         hook_secret: None,
         claude_dir: dir.join("claude"),
-        claude_bin: "/bin/false".into(),
+        claude_bin: claude_bin.into(),
         codex_bin: dir.join("no-codex").to_string_lossy().into_owned(),
+        agy_bin: "/nonexistent/gasho-test-agy".into(),
         poll_interval_ms: 60_000,
         state_dir: dir.to_path_buf(),
         plugin_data_dir: dir.join("plugin-data"),
@@ -137,6 +143,195 @@ async fn a_page_asked_for_while_the_daemon_first_reads_the_transcript_waits_for_
     following.await.unwrap();
 }
 
+/// The first message of each type in `kinds` sent to the Gasho server, by type.
+async fn first_of(sent: &mut UnboundedReceiver<String>, kinds: &[&str]) -> HashMap<String, Value> {
+    let mut found = HashMap::new();
+    while found.len() < kinds.len() {
+        let m: Value = serde_json::from_str(&sent.recv().await.unwrap()).unwrap();
+        let kind = m["type"].as_str().unwrap_or_default().to_string();
+        if kinds.contains(&kind.as_str()) {
+            found.entry(kind).or_insert(m);
+        }
+    }
+    found
+}
+
+// gasho-daemon connects to the Gasho server before it first reads its sessions, and the browsers read the open
+// sessions again as soon as it connects (4rtofl/Gasho.Daemon#68).
+#[tokio::test]
+async fn what_is_read_of_a_session_before_the_first_refresh_is_answered_after_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let projects = dir.join("claude").join("projects").join("p");
+    std::fs::create_dir_all(&projects).unwrap();
+    write_messages(&projects.join("s1.jsonl"), 10);
+    let agents = dir.join("agents.json");
+    std::fs::write(&agents, json!([{"sessionId": "s1", "cwd": dir}]).to_string()).unwrap();
+    // `claude agents` takes a while, as on a busy machine.
+    let claude = dir.join("claude-bin");
+    std::fs::write(&claude, format!("#!/bin/sh\nsleep 0.5\ncat '{}'\n", agents.display())).unwrap();
+    std::fs::set_permissions(&claude, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let (d, mut sent) = daemon_listing(dir, &claude.to_string_lossy());
+    d.start_refreshing();
+    d.refresh_now.notify_one();
+
+    d.on_hub_message(HubToDaemon::TranscriptGet {
+        request_id: "r1".into(),
+        session_id: "s1".into(),
+        before: None,
+        limit: Int(80),
+    });
+    d.on_hub_message(HubToDaemon::DirGet {
+        request_id: "r2".into(),
+        session_id: "s1".into(),
+        path: String::new(),
+    });
+    let answers = tokio::time::timeout(
+        Duration::from_secs(10),
+        first_of(&mut sent, &["transcript.page", "dir"]),
+    )
+    .await
+    .expect("the answers");
+    let page = &answers["transcript.page"];
+    assert_eq!((page["error"].clone(), page["total"].clone()), (Value::Null, json!(10)));
+    assert_eq!(answers["dir"]["error"], Value::Null);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_session_not_known_is_told_not_found_before_the_gasho_server_gives_up_on_a_first_refresh_that_does_not_end() {
+    let tmp = tempfile::tempdir().unwrap();
+    // No refresh runs.
+    let (d, mut sent) = daemon(tmp.path());
+    let at = tokio::time::Instant::now();
+    d.on_hub_message(HubToDaemon::TranscriptGet {
+        request_id: "r1".into(),
+        session_id: "s1".into(),
+        before: None,
+        limit: Int(80),
+    });
+    let page = first_of(&mut sent, &["transcript.page"])
+        .await
+        .remove("transcript.page")
+        .unwrap();
+    assert_eq!(page["error"], "session not found");
+    // The Gasho server waits 15 s for an answer.
+    assert!((FIRST_REFRESH_WAIT..Duration::from_secs(15)).contains(&at.elapsed()));
+}
+
+#[tokio::test(start_paused = true)]
+async fn after_the_first_refresh_a_session_not_known_is_told_not_found_at_once() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (d, mut sent) = daemon(tmp.path());
+    d.state.lock().unwrap().refreshed = true;
+    let at = tokio::time::Instant::now();
+    d.on_hub_message(HubToDaemon::TranscriptGet {
+        request_id: "r1".into(),
+        session_id: "s1".into(),
+        before: None,
+        limit: Int(80),
+    });
+    let page = first_of(&mut sent, &["transcript.page"])
+        .await
+        .remove("transcript.page")
+        .unwrap();
+    assert_eq!(page["error"], "session not found");
+    assert_eq!(at.elapsed(), Duration::ZERO);
+}
+
+/// The uuids of the entries sent in transcript.append since the last look.
+fn appended(sent: &mut UnboundedReceiver<String>) -> Vec<String> {
+    let mut uuids = Vec::new();
+    while let Ok(m) = sent.try_recv() {
+        let m: Value = serde_json::from_str(&m).unwrap();
+        if m["type"] == "transcript.append" {
+            for e in m["entries"].as_array().unwrap() {
+                uuids.push(e["uuid"].as_str().unwrap().to_string());
+            }
+        }
+    }
+    uuids
+}
+
+/// A daemon following s1, whose transcript has one entry already sent, and a way to append an entry to it.
+async fn following_s1(dir: &Path) -> (Arc<Daemon>, UnboundedReceiver<String>, impl Fn(&str)) {
+    let projects = dir.join("claude").join("projects").join("p");
+    std::fs::create_dir_all(&projects).unwrap();
+    let file = projects.join("s1.jsonl");
+    write_messages(&file, 1);
+    let (d, mut sent) = daemon(dir);
+    d.state
+        .lock()
+        .unwrap()
+        .tracked
+        .insert("s1".into(), new_session_for_tests("s1", &dir.to_string_lossy()));
+    d.follow("s1", ClaudeState::default()).await;
+    appended(&mut sent);
+    let write = move |uuid: &str| {
+        use std::io::Write;
+        let line = json!({"type": "user", "uuid": uuid, "message": {"content": uuid}});
+        let mut f = std::fs::OpenOptions::new().append(true).open(&file).unwrap();
+        writeln!(f, "{line}").unwrap();
+    };
+    (d, sent, write)
+}
+
+// 4rtofl/Gasho.Epic#49
+#[tokio::test(start_paused = true)]
+async fn the_hooks_before_a_write_have_the_transcript_read_200_ms_after_the_first_and_after_the_last() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (d, mut sent, write) = following_s1(tmp.path()).await;
+    let hook = |event: &str| d.on_hook(&json!({"hook_event_name": event, "session_id": "s1", "cwd": "/w"}));
+
+    // No poll every second here: only the hooks have the transcript read.
+    hook("Notification");
+    write("a");
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(appended(&mut sent), Vec::<String>::new());
+
+    hook("UserPromptSubmit");
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    hook("PostToolUse");
+    hook("Stop");
+    tokio::time::sleep(Duration::from_millis(99)).await;
+    assert_eq!(appended(&mut sent), Vec::<String>::new());
+    tokio::time::sleep(Duration::from_millis(2)).await;
+    assert_eq!(appended(&mut sent), ["a"]);
+    // The hooks that came meanwhile have one more read, 200 ms after the last of them.
+    write("b");
+    tokio::time::sleep(Duration::from_millis(98)).await;
+    assert_eq!(appended(&mut sent), Vec::<String>::new());
+    tokio::time::sleep(Duration::from_millis(2)).await;
+    assert_eq!(appended(&mut sent), ["b"]);
+    // And no more than that.
+    write("c");
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(appended(&mut sent), Vec::<String>::new());
+    hook("PostToolUseFailure");
+    tokio::time::sleep(Duration::from_millis(201)).await;
+    assert_eq!(appended(&mut sent), ["c"]);
+}
+
+// 4rtofl/Gasho.Epic#49
+#[tokio::test(start_paused = true)]
+async fn the_answer_written_after_the_read_for_an_earlier_hook_is_sent_200_ms_after_its_stop() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (d, mut sent, write) = following_s1(tmp.path()).await;
+    let hook = |event: &str| d.on_hook(&json!({"hook_event_name": event, "session_id": "s1", "cwd": "/w"}));
+
+    hook("PostToolUse");
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    hook("Stop");
+    tokio::time::sleep(Duration::from_millis(51)).await;
+    assert_eq!(appended(&mut sent), Vec::<String>::new());
+    // The answer is written at 230 ms, after the read for the PostToolUse.
+    tokio::time::sleep(Duration::from_millis(29)).await;
+    write("answer");
+    tokio::time::sleep(Duration::from_millis(119)).await;
+    assert_eq!(appended(&mut sent), Vec::<String>::new());
+    tokio::time::sleep(Duration::from_millis(2)).await;
+    assert_eq!(appended(&mut sent), ["answer"]);
+}
+
 // tokens.test.ts:217
 #[tokio::test]
 async fn a_fork_removed_and_opened_again_from_the_history_still_leaves_out_the_conversation_it_was_forked_from() {
@@ -183,4 +378,252 @@ async fn a_fork_removed_and_opened_again_from_the_history_still_leaves_out_the_c
         .map(|t| (t.0.0, t.0.1.0))
         .collect();
     assert_eq!(all, [("2026-11-18".to_string(), 1100)]);
+}
+
+/// The `media` reply to a media.get of `path` from `offset`, as the Gasho server asks for it.
+async fn media_of(d: &Arc<Daemon>, sent: &mut UnboundedReceiver<String>, path: &str, offset: i64) -> Value {
+    d.on_hub_message(HubToDaemon::MediaGet {
+        request_id: format!("r{offset}"),
+        session_id: "s1".into(),
+        path: path.into(),
+        offset: Int(offset),
+        length: Int(crate::media::MAX_MEDIA_PART),
+    });
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let m: Value = serde_json::from_str(&sent.recv().await.unwrap()).unwrap();
+            if m["type"] == "media" {
+                return m;
+            }
+        }
+    })
+    .await
+    .expect("a media reply")
+}
+
+/// The whole of a file, part by part as the Gasho server reads it, and the type it was told.
+async fn whole_of(d: &Arc<Daemon>, sent: &mut UnboundedReceiver<String>, path: &str) -> (String, Vec<u8>) {
+    use base64::Engine;
+    let mut bytes = Vec::new();
+    loop {
+        let m = media_of(d, sent, path, bytes.len() as i64).await;
+        let media = &m["media"];
+        assert!(media.is_object(), "{path}: {m}");
+        let part = base64::engine::general_purpose::STANDARD
+            .decode(media["data"].as_str().unwrap())
+            .unwrap();
+        bytes.extend_from_slice(&part);
+        if part.is_empty() || bytes.len() as i64 >= media["size"].as_i64().unwrap() {
+            return (media["mime"].as_str().unwrap().to_string(), bytes);
+        }
+    }
+}
+
+#[tokio::test]
+async fn any_file_claude_sent_is_read_whole_and_no_other() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let projects = dir.join("claude").join("projects").join("p");
+    std::fs::create_dir_all(&projects).unwrap();
+    let work = dir.join("work");
+    std::fs::create_dir_all(&work).unwrap();
+    // A zip of more than one part, and a few smaller files.
+    let zip: Vec<u8> = (0..(crate::media::MAX_MEDIA_PART as usize * 2 + 123))
+        .map(|i| (i * 7 % 251) as u8)
+        .collect();
+    let files: [(&str, Vec<u8>); 4] = [
+        ("a.zip", zip),
+        ("b.pdf", b"%PDF-1.7\n%\xe2\xe3\xcf\xd3\n".to_vec()),
+        ("c.csv", "名前,数\nあ,1\n".as_bytes().to_vec()),
+        ("shot.png", b"\x89PNG\r\n\x1a\n".to_vec()),
+    ];
+    for (name, bytes) in &files {
+        std::fs::write(work.join(name), bytes).unwrap();
+    }
+    std::fs::write(work.join("secret.txt"), b"x").unwrap();
+    let work_s = work.to_string_lossy().into_owned();
+    let call = json!({ "type": "assistant", "cwd": work_s, "message": { "content": [{
+        "type": "tool_use", "id": "f1", "name": "SendUserFile",
+        "input": { "files": ["a.zip", "b.pdf", format!("{work_s}/c.csv"), "shot.png"] }
+    }] } });
+    std::fs::write(projects.join("s1.jsonl"), format!("{call}\n")).unwrap();
+
+    let (d, mut sent) = daemon(dir);
+    d.state
+        .lock()
+        .unwrap()
+        .tracked
+        .insert("s1".into(), new_session_for_tests("s1", &work_s));
+    d.follow("s1", ClaudeState::default()).await;
+
+    for (name, bytes) in &files {
+        let path = format!("{work_s}/{name}");
+        let (mime, got) = whole_of(&d, &mut sent, &path).await;
+        let want = if *name == "shot.png" {
+            "image/png"
+        } else {
+            "application/octet-stream"
+        };
+        assert_eq!(mime, want, "{name}");
+        assert!(got == *bytes, "{name}: the bytes differ");
+    }
+    // A file the conversation did not send is not read, though it is next to them.
+    let m = media_of(&d, &mut sent, &format!("{work_s}/secret.txt"), 0).await;
+    assert_eq!(
+        (m["media"].clone(), m["error"].clone()),
+        (Value::Null, json!("この会話で Claude が送ったファイルではありません。"))
+    );
+}
+
+#[tokio::test]
+async fn a_fifo_claude_sent_is_not_waited_for() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let projects = dir.join("claude").join("projects").join("p");
+    std::fs::create_dir_all(&projects).unwrap();
+    let work = dir.join("work");
+    std::fs::create_dir_all(&work).unwrap();
+    // FIFOs with the name of an image and with none: opening one would wait for a writer.
+    for name in ["x.png", "noext"] {
+        let c = std::ffi::CString::new(work.join(name).to_str().unwrap()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0, "{name}");
+    }
+    std::fs::write(work.join("shot.png"), b"\x89PNG\r\n\x1a\n").unwrap();
+    let work_s = work.to_string_lossy().into_owned();
+    let call = json!({ "type": "assistant", "cwd": work_s, "message": { "content": [{
+        "type": "tool_use", "id": "f1", "name": "SendUserFile",
+        "input": { "files": ["x.png", "noext", "shot.png"] }
+    }] } });
+    std::fs::write(projects.join("s1.jsonl"), format!("{call}\n")).unwrap();
+
+    let (d, mut sent) = daemon(dir);
+    d.state
+        .lock()
+        .unwrap()
+        .tracked
+        .insert("s1".into(), new_session_for_tests("s1", &work_s));
+    d.follow("s1", ClaudeState::default()).await;
+
+    for name in ["x.png", "noext"] {
+        // media_of gives up when no answer comes.
+        let m = media_of(&d, &mut sent, &format!("{work_s}/{name}"), 0).await;
+        assert_eq!(
+            (m["media"].clone(), m["error"].clone()),
+            (Value::Null, json!("ふつうのファイルではありません。")),
+            "{name}"
+        );
+    }
+    // A plain file is read as before.
+    let (mime, got) = whole_of(&d, &mut sent, &format!("{work_s}/shot.png")).await;
+    assert_eq!(
+        (mime.as_str(), got.as_slice()),
+        ("image/png", &b"\x89PNG\r\n\x1a\n"[..])
+    );
+}
+
+// 4rtofl/Gasho.Epic#36
+#[tokio::test]
+async fn the_states_read_again_without_the_list_follow_a_transcript_written_since_and_let_ended_background_work_go() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let projects = dir.join("claude").join("projects").join("p");
+    std::fs::create_dir_all(&projects).unwrap();
+    std::fs::create_dir_all(dir.join("claude").join("sessions")).unwrap();
+    let (d, _sent) = daemon(dir);
+    let pid = i64::from(std::process::id());
+    let mut info = new_session_for_tests("s1", &dir.to_string_lossy());
+    info.pid = Some(Int(pid));
+    d.state.lock().unwrap().tracked.insert("s1".into(), info);
+    let state = |status: &str, at: i64| {
+        let reg = json!({ "pid": pid, "sessionId": "s1", "status": status, "statusUpdatedAt": at });
+        std::fs::write(
+            dir.join("claude").join("sessions").join(format!("{pid}.json")),
+            reg.to_string(),
+        )
+        .unwrap();
+    };
+    let background = || {
+        let s = d.state.lock().unwrap();
+        s.tracked["s1"].background.as_ref().map_or(0, Vec::len)
+    };
+    // 2026-11-14T16:13:41Z: Claude starts a shell in the background on the first message.
+    let called = 1_794_672_821_000;
+    state("idle", called - 60_000);
+    d.read_statuses().await;
+    let lines = [
+        json!({ "type": "assistant", "uuid": "a-t1", "timestamp": "2026-11-14T16:13:41.000Z", "message": { "content": [{
+            "type": "tool_use", "id": "t1", "name": "Bash",
+            "input": { "command": "sleep 300", "description": "sleep", "run_in_background": true }
+        }] } }),
+        json!({ "type": "user", "uuid": "u-t1", "timestamp": "2026-11-14T16:13:42.000Z", "message": { "role": "user", "content": [{
+            "type": "tool_result", "tool_use_id": "t1", "content": "Command running in background with ID: b1."
+        }] }, "toolUseResult": { "backgroundTaskId": "b1" } }),
+    ];
+    std::fs::write(projects.join("s1.jsonl"), lines.map(|l| format!("{l}\n")).concat()).unwrap();
+    state("busy", called + 1_000);
+    d.read_statuses().await;
+    d.poll_tails().await;
+    assert_eq!(background(), 1);
+    // Claude Code says nothing runs any more; the transcript has no notice of the end.
+    state("idle", called + 60_000);
+    d.read_statuses().await;
+    assert_eq!(background(), 0);
+    state("busy", called + 120_000);
+    d.read_statuses().await;
+    d.poll_tails().await;
+    assert_eq!(background(), 0);
+}
+
+#[tokio::test]
+async fn a_list_in_which_only_the_tokens_changed_waits_and_a_state_goes_at_once_with_them() {
+    use gasho_protocol::{SessionStatus, TokenUsage};
+    let tmp = tempfile::tempdir().unwrap();
+    let (d, mut sent) = daemon(tmp.path());
+    let tokens = |n: i64| TokenUsage {
+        cache_read: Int(0),
+        cache_write: Int(0),
+        input: Int(n),
+        output: Int(0),
+    };
+    let emit = |status: SessionStatus, n: i64| {
+        {
+            let mut s = d.state.lock().unwrap();
+            s.refreshed = true;
+            let mut info = new_session_for_tests("s1", "/x");
+            info.status = status;
+            info.tokens = Some(tokens(n));
+            info.token_hours = Some(vec![(Int(0), tokens(n))]);
+            s.tracked.insert("s1".into(), info);
+        }
+        d.emit_sessions();
+    };
+    let mut sent_now = || {
+        let mut lists = Vec::new();
+        while let Ok(m) = sent.try_recv() {
+            let m: Value = serde_json::from_str(&m).unwrap();
+            if m["type"] == "sessions" {
+                let s = &m["sessions"][0];
+                lists.push((
+                    s["status"].clone(),
+                    s["tokens"]["input"].clone(),
+                    s["tokenHours"][0][1]["input"].clone(),
+                ));
+            }
+        }
+        lists
+    };
+
+    emit(SessionStatus::Busy, 1);
+    assert_eq!(sent_now(), [(json!("busy"), json!(1), json!(1))]);
+    emit(SessionStatus::Busy, 2);
+    assert_eq!(sent_now(), []);
+    // Once TOKENS_EVERY has passed since the last list sent, the next refresh sends the tokens.
+    d.state.lock().unwrap().last_sent_at = std::time::Instant::now().checked_sub(super::super::TOKENS_EVERY);
+    emit(SessionStatus::Busy, 3);
+    assert_eq!(sent_now(), [(json!("busy"), json!(3), json!(3))]);
+    // The end of the work goes at once, with the tokens held back.
+    emit(SessionStatus::Busy, 4);
+    assert_eq!(sent_now(), []);
+    emit(SessionStatus::Idle, 5);
+    assert_eq!(sent_now(), [(json!("idle"), json!(5), json!(5))]);
 }

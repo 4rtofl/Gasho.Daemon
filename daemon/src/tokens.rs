@@ -13,7 +13,7 @@ use tokio::io::{AsyncReadExt, AsyncSeekExt};
 use crate::js::date_parse;
 use crate::token_days::token_day_of;
 
-const HOUR: i64 = 3_600_000;
+pub const HOUR: i64 = 3_600_000;
 /// Hours of use kept per session: the home screen compares the last 24 hours with the 24 before.
 pub const TOKEN_HOURS: i64 = 48;
 /// Bytes read from one file per update; the rest is read the next time.
@@ -28,14 +28,14 @@ pub struct Usage {
 }
 
 impl Usage {
-    fn add(&mut self, u: &Usage, sign: i64) {
+    pub fn add(&mut self, u: &Usage, sign: i64) {
         self.input += sign * u.input;
         self.output += sign * u.output;
         self.cache_write += sign * u.cache_write;
         self.cache_read += sign * u.cache_read;
     }
 
-    fn sum(&self) -> i64 {
+    pub fn sum(&self) -> i64 {
         self.input + self.output + self.cache_write + self.cache_read
     }
 

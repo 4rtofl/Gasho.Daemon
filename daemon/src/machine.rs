@@ -7,7 +7,9 @@ use std::time::Duration;
 use gasho_protocol::{AgentInfo, AgentStatus, Int, MachineMemory, ModelOption};
 use serde::Deserialize;
 
-use crate::util::{Run, RunError, run};
+use crate::util::RunError;
+#[cfg(target_os = "macos")]
+use crate::util::{Run, run};
 
 /// /proc/meminfo: used is MemTotal - MemAvailable. None without them (a kernel older than 3.14 has no MemAvailable).
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
@@ -102,21 +104,10 @@ pub async fn read_memory() -> Option<MachineMemory> {
     }
 }
 
-/// Runs an agent's command as exec.ts does, in a group of its own, for at most 10 s.
-async fn agent_command(bin: &str, args: &[&str]) -> Result<String, RunError> {
-    let env = [
-        ("GH_PROMPT_DISABLED", "1"),
-        ("GIT_TERMINAL_PROMPT", "0"),
-        ("NO_COLOR", "1"),
-    ];
-    let o = Run {
-        timeout: Duration::from_secs(10),
-        max_buffer: 8 * 1024 * 1024,
-        env: &env,
-        own_group: true,
-        ..Run::default()
-    };
-    run(bin, args, &o).await
+/// Runs an agent's command in a group of its own, for at most 10 s, with the environment its sessions start with
+/// (gasho-daemon's own, cleaned) and `env`, the default account's: what it says of the login is then the sessions'.
+async fn agent_command(bin: &str, args: &[&str], env: &[(String, String)]) -> Result<String, RunError> {
+    crate::accounts::command(bin, args, env, Duration::from_secs(10)).await
 }
 
 /// The version on a line such as "2.1.327 (Claude Code)": `^(\d+\.\d+\.\d+\S*)\s+\(Claude Code\)\s*$`.
@@ -161,9 +152,10 @@ pub fn claude_auth_of(stdout: Option<&str>) -> (AgentStatus, Option<String>) {
     }
 }
 
-/// Claude Code here. Gasho needs it, so one that cannot be run is told as a state not known.
-pub async fn detect_claude(bin: &str) -> ClaudeInfo {
-    let version = match agent_command(bin, &["--version"]).await {
+/// Claude Code here, with the login of the account `env` names. Gasho needs it, so one that cannot be run is told as
+/// a state not known.
+pub async fn detect_claude(bin: &str, env: &[(String, String)]) -> ClaudeInfo {
+    let version = match agent_command(bin, &["--version"], env).await {
         Ok(out) => claude_version_of(&out),
         Err(_) => {
             return ClaudeInfo {
@@ -173,7 +165,7 @@ pub async fn detect_claude(bin: &str) -> ClaudeInfo {
             };
         }
     };
-    let (status, subscription_type) = match agent_command(bin, &["auth", "status", "--json"]).await {
+    let (status, subscription_type) = match agent_command(bin, &["auth", "status", "--json"], env).await {
         Ok(out) => claude_auth_of(Some(&out)),
         Err(e) => claude_auth_of(Some(&e.stdout)),
     };
@@ -207,10 +199,10 @@ pub fn codex_login_status_of(stderr: Option<&str>) -> AgentStatus {
     }
 }
 
-/// Codex here; none when it is not installed. Its login is told by `codex login status`, which says "Not logged in"
-/// on stderr and exits with 1.
-pub async fn detect_codex(bin: &str) -> Option<AgentInfo> {
-    let version = match agent_command(bin, &["--version"]).await {
+/// Codex here, with the login of the account `env` names; none when it is not installed. Its login is told by
+/// `codex login status`, which says "Not logged in" on stderr and exits with 1.
+pub async fn detect_codex(bin: &str, env: &[(String, String)]) -> Option<AgentInfo> {
+    let version = match agent_command(bin, &["--version"], env).await {
         Ok(out) => codex_version_of(&out),
         Err(e) if e.not_found => return None,
         Err(_) => {
@@ -219,10 +211,11 @@ pub async fn detect_codex(bin: &str) -> Option<AgentInfo> {
                 version: None,
                 can_launch: None,
                 operations: None,
+                models: None,
             });
         }
     };
-    let status = match agent_command(bin, &["login", "status"]).await {
+    let status = match agent_command(bin, &["login", "status"], env).await {
         Ok(_) => AgentStatus::Available,
         Err(e) => codex_login_status_of(Some(&e.stderr)),
     };
@@ -231,6 +224,51 @@ pub async fn detect_codex(bin: &str) -> Option<AgentInfo> {
         version,
         can_launch: None,
         operations: None,
+        models: None,
+    })
+}
+
+/// Antigravity CLI here; none when it is not installed. `agy --version` does not reach the network (it ends in about
+/// 0.14 s, and connects to no proxy), so it is run each time. agy has no command that tells its login: `agy models`
+/// exits with 0 once logged in and with 1 when not, but asks Google's servers, so it is run only when `check_login`, when
+/// the version changed, or when agy was not found logged in before (4rtofl/Gasho.Daemon#97).
+pub async fn detect_antigravity(bin: &str, before: Option<&AgentInfo>, check_login: bool) -> Option<AgentInfo> {
+    let version = match agent_command(bin, &["--version"], &[]).await {
+        Ok(out) => crate::antigravity::agy_version_of(&out),
+        Err(e) if e.not_found => return None,
+        Err(_) => {
+            return Some(AgentInfo {
+                status: AgentStatus::Unknown,
+                version: None,
+                can_launch: None,
+                operations: None,
+                models: None,
+            });
+        }
+    };
+    let known = before.filter(|b| !check_login && b.status == AgentStatus::Available && b.version == version);
+    let (status, version) = match known {
+        Some(b) => (b.status, version),
+        None => {
+            let status = match agent_command(bin, &["models"], &[]).await {
+                Ok(_) => AgentStatus::Available,
+                Err(e) if e.code == Some(1) => AgentStatus::LoginRequired,
+                Err(_) => AgentStatus::Unknown,
+            };
+            // agy may update itself while it runs agy models: its version is read again (--version asks no server).
+            let again = agent_command(bin, &["--version"], &[])
+                .await
+                .ok()
+                .and_then(|out| crate::antigravity::agy_version_of(&out));
+            (status, again.or(version))
+        }
+    };
+    Some(AgentInfo {
+        status,
+        version,
+        can_launch: None,
+        operations: None,
+        models: None,
     })
 }
 

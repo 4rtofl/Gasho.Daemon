@@ -4,12 +4,33 @@ use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use gasho_protocol::{HookEvent, PermissionDecision, SessionInfo, SessionStatus, TranscriptEntry};
+use gasho_protocol::{
+    AgentDefault, BackgroundTaskKind, HookEvent, Int, PermissionDecision, SessionInfo, SessionInfoHibernation,
+    SessionStatus, TranscriptEntry,
+};
+use indexmap::IndexMap;
 use serde_json::{Value, json};
 use tokio::sync::Notify;
 
-use super::{CodexOptions, CodexSessions, Folder};
+use super::{CodexInput, CodexOptions, CodexSessions, Folder, NOTHING_SAID, name_line};
 use crate::codex_rpc::tests::{FakeAppServer, THREAD, until};
+use crate::util::now_ms;
+
+/// An input of text only.
+fn said(text: &str) -> CodexInput {
+    CodexInput {
+        text: text.into(),
+        ..CodexInput::default()
+    }
+}
+
+/// An input typed in Gasho's screen: a text that starts with "!" runs in the shell.
+fn typed(text: &str) -> CodexInput {
+    CodexInput {
+        shell: true,
+        ..said(text)
+    }
+}
 
 /// What the folder reads as; held while `hold` is set (see drop_while_reading_the_folder).
 #[derive(Default)]
@@ -24,6 +45,8 @@ struct Setup {
     sessions: Arc<CodexSessions>,
     events: Arc<Mutex<Vec<HookEvent>>>,
     appended: Arc<Mutex<Vec<TranscriptEntry>>>,
+    /// What each thread used per day, as last told.
+    days: Arc<Mutex<IndexMap<String, IndexMap<String, i64>>>>,
     file: PathBuf,
     folder: Arc<FolderRead>,
 }
@@ -39,6 +62,7 @@ impl Setup {
             server,
             events: Arc::default(),
             appended: Arc::default(),
+            days: Arc::default(),
             file,
             folder: Arc::default(),
         };
@@ -52,6 +76,12 @@ impl Setup {
         o.event = Arc::new(move |e| events.lock().unwrap().push(e));
         let appended = self.appended.clone();
         o.append = Arc::new(move |_, entries| appended.lock().unwrap().extend(entries));
+        let days = self.days.clone();
+        o.tokens = Arc::new(move |id, d| {
+            days.lock().unwrap().insert(id, d);
+        });
+        let days = self.days.clone();
+        o.counted_days = Arc::new(move |id| days.lock().unwrap().get(id).cloned().unwrap_or_default());
         CodexSessions::new(o)
     }
 
@@ -73,12 +103,24 @@ impl Setup {
             .collect()
     }
 
+    /// The tokens told for the thread, all days together.
+    fn counted(&self) -> Option<i64> {
+        self.days.lock().unwrap().get(THREAD).map(|d| d.values().sum())
+    }
+
     fn appended(&self) -> Vec<String> {
         self.appended.lock().unwrap().iter().map(|e| e.uuid.clone()).collect()
     }
 
     async fn launch(&self) {
-        assert_eq!(self.sessions.launch("/work", None).await.as_deref(), Ok(THREAD));
+        assert_eq!(
+            self.sessions
+                .launch("/work", None, None, None, None, false)
+                .await
+                .map(|l| l.thread_id)
+                .as_deref(),
+            Ok(THREAD)
+        );
     }
 }
 
@@ -88,10 +130,12 @@ fn options(file: &Path, socket: &Path, folder: &Arc<FolderRead>) -> CodexOptions
     CodexOptions {
         file: file.to_path_buf(),
         version: "0.0.0".into(),
+        instructions: "RULE".into(),
         start_server: Arc::new(move || {
             let socket = socket.clone();
-            Box::pin(async move { Ok(socket) })
+            Box::pin(async move { Ok(crate::codex::CodexServer { socket, started: false }) })
         }),
+        stop_server: Arc::new(|| Box::pin(async {})),
         describe: Arc::new(move |_| {
             let folder = folder.clone();
             Box::pin(async move {
@@ -110,6 +154,9 @@ fn options(file: &Path, socket: &Path, folder: &Arc<FolderRead>) -> CodexOptions
         changed: Arc::new(|| {}),
         event: Arc::new(|_| {}),
         append: Arc::new(|_, _| {}),
+        models_changed: Arc::new(|| {}),
+        tokens: Arc::new(|_, _| {}),
+        counted_days: Arc::new(|_| IndexMap::new()),
     }
 }
 
@@ -122,10 +169,21 @@ async fn pause(ms: u64) {
 }
 
 #[tokio::test]
-async fn a_session_starts_with_its_folder_alone_and_shows_as_a_session_of_codex() {
+async fn a_session_starts_with_its_folder_and_the_rule_and_shows_as_a_session_of_codex() {
     let t = Setup::new();
-    assert_eq!(t.sessions.launch("/work", Some("調査")).await.as_deref(), Ok(THREAD));
-    assert_eq!(t.server.called("thread/start")[0], json!({ "cwd": "/work" }));
+    assert_eq!(
+        t.sessions
+            .launch("/work", Some("調査"), None, None, None, false)
+            .await
+            .map(|l| l.thread_id)
+            .as_deref(),
+        Ok(THREAD)
+    );
+    assert_eq!(t.server.called("config/read")[0], json!({ "cwd": "/work" }));
+    assert_eq!(
+        t.server.called("thread/start")[0],
+        json!({ "cwd": "/work", "developerInstructions": "RULE" })
+    );
     assert_eq!(
         t.server.called("thread/name/set")[0],
         json!({ "threadId": THREAD, "name": "調査" })
@@ -142,6 +200,184 @@ async fn a_session_starts_with_its_folder_alone_and_shows_as_a_session_of_codex(
     assert_eq!(s.git_branch.as_deref(), Some("main"));
     assert_eq!(s.pid, None);
     assert_eq!(s.started_at.map(|a| a.0), Some(100_000));
+}
+
+#[tokio::test]
+async fn the_rule_follows_the_persons_own_developer_instructions_which_the_threads_would_replace() {
+    let t = Setup::new();
+    t.server.handle("config/read", |_, _| {
+        Ok(json!({ "config": { "developer_instructions": "日本語で答える。" }, "origins": {} }))
+    });
+    t.launch().await;
+    assert_eq!(
+        t.server.called("thread/start")[0]["developerInstructions"],
+        "日本語で答える。\n\nRULE"
+    );
+}
+
+#[tokio::test]
+async fn a_thread_starts_without_the_rule_when_the_persons_config_cannot_be_read() {
+    let t = Setup::new();
+    t.server.handle("config/read", |_, _| Err("no config".into()));
+    t.launch().await;
+    assert_eq!(t.server.called("thread/start")[0], json!({ "cwd": "/work" }));
+}
+
+#[tokio::test]
+async fn an_effort_level_the_model_codex_would_use_does_not_offer_starts_no_thread() {
+    let t = Setup::new();
+    // Two pages of models: Codex's default one, and another that offers more.
+    t.server.handle("model/list", |p, _| {
+        Ok(match p.get("cursor").and_then(Value::as_str) {
+            None => json!({ "data": [
+                { "id": "a", "model": "a", "isDefault": true, "supportedReasoningEfforts": [
+                    { "reasoningEffort": "low", "description": "" }, { "reasoningEffort": "medium", "description": "" },
+                ] },
+            ], "nextCursor": "2" }),
+            Some(_) => json!({ "data": [
+                { "id": "b", "model": "b", "isDefault": false, "supportedReasoningEfforts": [
+                    { "reasoningEffort": "low", "description": "" }, { "reasoningEffort": "ultra", "description": "" },
+                ] },
+                // Hidden: Gasho does not list it, so its levels are not taken either.
+                { "id": "h", "model": "h", "hidden": true, "supportedReasoningEfforts": [
+                    { "reasoningEffort": "xhigh", "description": "" },
+                ] },
+            ], "nextCursor": null }),
+        })
+    });
+    // No model in the configuration: Codex's default one.
+    t.server
+        .handle("config/read", |_, _| Ok(json!({ "config": { "model": null } })));
+    assert_eq!(
+        t.sessions
+            .launch("/work", None, Some("ultra"), None, None, false)
+            .await
+            .map(|l| l.thread_id),
+        Err("Codex（a）は Effort「ultra」を受け付けません。受け付けるのは low・medium です。".into())
+    );
+    assert_eq!(t.server.called("config/read")[0], json!({ "cwd": "/work" }));
+    // Read as the models Gasho lists are read (codex_map::models_of): without the hidden ones.
+    assert_eq!(
+        t.server.called("model/list")[..2],
+        [json!({ "cursor": null }), json!({ "cursor": "2" })]
+    );
+    t.server
+        .handle("config/read", |_, _| Ok(json!({ "config": { "model": "b" } })));
+    assert_eq!(
+        t.sessions
+            .launch("/work", None, Some("ultra"), None, None, false)
+            .await
+            .map(|l| l.thread_id)
+            .as_deref(),
+        Ok(THREAD)
+    );
+    // A model model/list does not have: a level that some listed model offers.
+    t.server
+        .handle("config/read", |_, _| Ok(json!({ "config": { "model": "private" } })));
+    assert_eq!(
+        t.sessions
+            .launch("/work", None, Some("xhigh"), None, None, false)
+            .await
+            .map(|l| l.thread_id),
+        Err("Codex（private）は Effort「xhigh」を受け付けません。受け付けるのは low・medium・ultra です。".into())
+    );
+    // A hidden model is as one model/list does not have.
+    t.server
+        .handle("config/read", |_, _| Ok(json!({ "config": { "model": "h" } })));
+    assert_eq!(
+        t.sessions
+            .launch("/work", None, Some("xhigh"), None, None, false)
+            .await
+            .map(|l| l.thread_id),
+        Err("Codex（h）は Effort「xhigh」を受け付けません。受け付けるのは low・medium・ultra です。".into())
+    );
+    assert_eq!(
+        t.sessions
+            .launch("/work", None, Some("medium"), None, None, false)
+            .await
+            .map(|l| l.thread_id)
+            .as_deref(),
+        Ok(THREAD)
+    );
+    // config/read once a launch.
+    assert_eq!(t.server.called("config/read").len(), 5);
+    assert_eq!(
+        t.server.called("thread/start"),
+        [
+            json!({ "cwd": "/work", "config": { "model_reasoning_effort": "ultra" }, "developerInstructions": "RULE" }),
+            json!({ "cwd": "/work", "config": { "model_reasoning_effort": "medium" }, "developerInstructions": "RULE" }),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn an_effort_level_starts_no_thread_when_codex_cannot_tell_its_config_or_models() {
+    let t = Setup::new();
+    t.server.handle("config/read", |_, _| Err("method not found".into()));
+    assert!(
+        t.sessions
+            .launch("/work", None, Some("low"), None, None, false)
+            .await
+            .map(|l| l.thread_id)
+            .is_err()
+    );
+    t.server
+        .handle("config/read", |_, _| Ok(json!({ "config": { "model": null } })));
+    t.server.handle("model/list", |_, _| Err("method not found".into()));
+    assert!(
+        t.sessions
+            .launch("/work", None, Some("low"), None, None, false)
+            .await
+            .map(|l| l.thread_id)
+            .is_err()
+    );
+    // Pages without end: read up to MODEL_PAGES, as the models Gasho lists are.
+    t.server.handle("model/list", |_, _| {
+        Ok(
+            json!({ "data": [{ "id": "a", "model": "a", "isDefault": true, "supportedReasoningEfforts": [
+            { "reasoningEffort": "low", "description": "" },
+        ] }], "nextCursor": "more" }),
+        )
+    });
+    // Besides the models read when Codex is connected (see list_models).
+    let before = t.server.called("model/list").len();
+    assert_eq!(
+        t.sessions
+            .launch("/work", None, Some("low"), None, None, false)
+            .await
+            .map(|l| l.thread_id)
+            .as_deref(),
+        Ok(THREAD)
+    );
+    assert_eq!(t.server.called("model/list").len(), before + super::MODEL_PAGES);
+    assert_eq!(
+        t.server.called("thread/start"),
+        [json!({ "cwd": "/work", "config": { "model_reasoning_effort": "low" }, "developerInstructions": "RULE" })]
+    );
+}
+
+#[tokio::test]
+async fn the_defaults_go_as_they_are_when_codex_cannot_say_what_it_offers() {
+    let t = Setup::new();
+    t.server.handle("model/list", |_, _| Err("no models".into()));
+    t.server
+        .handle("config/read", |_, _| Ok(json!({ "config": { "model": null } })));
+    let defaults = AgentDefault {
+        model: Some("gpt-x".into()),
+        effort: Some("max".into()),
+    };
+    let started = t
+        .sessions
+        .launch("/work", None, None, Some(&defaults), None, false)
+        .await
+        .unwrap();
+    assert_eq!(started.warning, None);
+    assert_eq!(
+        t.server.called("thread/start"),
+        [
+            json!({ "cwd": "/work", "model": "gpt-x", "config": { "model_reasoning_effort": "max" }, "developerInstructions": "RULE" })
+        ]
+    );
 }
 
 #[tokio::test]
@@ -163,7 +399,7 @@ async fn a_threads_status_follows_what_codex_says_and_the_name_codex_gives_it_is
 async fn an_input_to_an_idle_session_starts_a_turn_while_it_works_inputs_wait_and_go_one_at_a_time() {
     let t = Setup::new();
     t.launch().await;
-    let r = t.sessions.input(THREAD, "1つ目").await;
+    let r = t.sessions.input(THREAD, said("1つ目")).await;
     assert_eq!((r.ok, r.queued), (true, Some(false)));
     assert_eq!(
         t.server.called("turn/start")[0]["input"],
@@ -171,8 +407,8 @@ async fn an_input_to_an_idle_session_starts_a_turn_while_it_works_inputs_wait_an
     );
     assert_eq!(t.info().status, SessionStatus::Busy);
 
-    assert_eq!(t.sessions.input(THREAD, "2つ目").await.queued, Some(true));
-    assert_eq!(t.sessions.input(THREAD, "3つ目").await.queued, Some(true));
+    assert_eq!(t.sessions.input(THREAD, said("2つ目")).await.queued, Some(true));
+    assert_eq!(t.sessions.input(THREAD, said("3つ目")).await.queued, Some(true));
     assert_eq!(t.info().pending_inputs.map(|p| p.0), Some(2));
     assert_eq!(t.server.called("turn/start").len(), 1);
 
@@ -184,12 +420,158 @@ async fn an_input_to_an_idle_session_starts_a_turn_while_it_works_inputs_wait_an
     assert_eq!(t.server.called("turn/start").len(), 2);
 }
 
+/// An input of text which switches the thread to `model` and `effort`.
+fn switching(text: &str, model: Option<&str>, effort: Option<&str>) -> CodexInput {
+    CodexInput {
+        model: model.map(String::from),
+        effort: effort.map(String::from),
+        ..said(text)
+    }
+}
+
+/// Codex's list of models: two pages, as model/list gives them.
+fn list_models(t: &Setup) {
+    t.server.handle("model/list", |p, _| {
+        Ok(if p["cursor"].is_null() {
+            json!({ "data": [{ "id": "gpt-a", "model": "gpt-a", "displayName": "GPT-A",
+                "supportedReasoningEfforts": [{ "reasoningEffort": "low" }, { "reasoningEffort": "high" }] }],
+                "nextCursor": "2" })
+        } else {
+            json!({ "data": [{ "id": "gpt-b", "model": "gpt-b", "displayName": "GPT-B",
+                "supportedReasoningEfforts": [{ "reasoningEffort": "ultra" }], "defaultReasoningEffort": "ultra" }],
+                "nextCursor": null })
+        })
+    });
+}
+
+#[tokio::test]
+async fn an_input_switches_the_thread_to_a_model_and_effort_level_codex_lists_for_its_turn_and_the_next_ones() {
+    let t = Setup::new();
+    list_models(&t);
+    t.server.handle("thread/start", |p, _| {
+        let thread = json!({ "id": THREAD, "cwd": p["cwd"], "status": { "type": "idle" }, "name": null });
+        Ok(json!({ "thread": thread, "model": "gpt-a", "reasoningEffort": "high" }))
+    });
+    t.launch().await;
+    until("the models", 5000, || t.sessions.models().is_some_and(|m| m.len() == 2)).await;
+    let s = t.info();
+    assert_eq!(
+        (s.model.as_deref(), s.agent_effort.as_deref()),
+        (Some("gpt-a"), Some("high"))
+    );
+
+    // Not in the list, or not the model's: refused, and nothing is sent.
+    let r = t.sessions.input(THREAD, switching("x", Some("gpt-z"), None)).await;
+    assert_eq!(
+        r.error.as_deref(),
+        Some("このモデルは、この working server の Codex にありません。")
+    );
+    let r = t.sessions.input(THREAD, switching("x", None, Some("ultra"))).await;
+    assert_eq!(r.error.as_deref(), Some("この Effort は、このモデルでは選べません。"));
+    assert!(t.server.called("turn/start").is_empty());
+
+    let r = t
+        .sessions
+        .input(THREAD, switching("切り替えて", Some("gpt-b"), Some("ultra")))
+        .await;
+    assert_eq!((r.ok, r.queued), (true, Some(false)));
+    let call = &t.server.called("turn/start")[0];
+    assert_eq!(
+        (call["model"].clone(), call["effort"].clone()),
+        (json!("gpt-b"), json!("ultra"))
+    );
+    let s = t.info();
+    assert_eq!(
+        (s.model.as_deref(), s.agent_effort.as_deref()),
+        (Some("gpt-b"), Some("ultra"))
+    );
+
+    // While it works: the effort level is checked against the model of the input waiting before it.
+    assert_eq!(
+        t.sessions
+            .input(THREAD, switching("戻して", Some("gpt-a"), None))
+            .await
+            .queued,
+        Some(true)
+    );
+    assert_eq!(
+        t.sessions
+            .input(THREAD, switching("低く", None, Some("low")))
+            .await
+            .queued,
+        Some(true)
+    );
+    t.server
+        .notify("thread/status/changed", json!({ "status": { "type": "idle" } }));
+    until("the second input", 5000, || t.server.called("turn/start").len() == 2).await;
+    let call = &t.server.called("turn/start")[1];
+    assert_eq!((call["model"].clone(), call.get("effort")), (json!("gpt-a"), None));
+}
+
+#[tokio::test]
+async fn a_codex_that_lists_no_models_switches_none() {
+    let t = Setup::new();
+    t.server.handle("model/list", |_, _| Err("method not found".into()));
+    t.launch().await;
+    until("model/list", 5000, || !t.server.called("model/list").is_empty()).await;
+    pause(50).await;
+    assert_eq!(t.sessions.models(), None);
+    let r = t.sessions.input(THREAD, switching("x", Some("gpt-a"), None)).await;
+    assert_eq!(
+        r.error.as_deref(),
+        Some("Codex のモデルの一覧を読めていないため、モデルと Effort を切り替えられません。")
+    );
+    let r = t.sessions.input(THREAD, said("x")).await;
+    assert!(r.ok);
+    assert_eq!(t.server.called("turn/start")[0].get("model"), None);
+}
+
+#[tokio::test]
+async fn an_input_with_images_typed_while_the_session_works_waits_and_goes_with_its_images() {
+    let t = Setup::new();
+    t.launch().await;
+    t.sessions.input(THREAD, said("作業して")).await;
+    let with_images = CodexInput {
+        text: "@/a/1-x.png\n@/a/2-notes.txt".into(),
+        images: vec!["/a/1-x.png".into()],
+        ..CodexInput::default()
+    };
+    assert_eq!(t.sessions.input(THREAD, with_images).await.queued, Some(true));
+    let only_an_image = CodexInput {
+        text: String::new(),
+        images: vec!["/a/3-y.jpg".into()],
+        ..CodexInput::default()
+    };
+    assert_eq!(t.sessions.input(THREAD, only_an_image).await.queued, Some(true));
+
+    t.server
+        .notify("thread/status/changed", json!({ "status": { "type": "idle" } }));
+    until("the input with images", 5000, || {
+        t.server.called("turn/start").len() == 2
+    })
+    .await;
+    assert_eq!(
+        t.server.called("turn/start")[1]["input"],
+        json!([
+            { "type": "text", "text": "@/a/1-x.png\n@/a/2-notes.txt", "text_elements": [] },
+            { "type": "localImage", "path": "/a/1-x.png" },
+        ])
+    );
+    t.server
+        .notify("thread/status/changed", json!({ "status": { "type": "idle" } }));
+    until("the image alone", 5000, || t.server.called("turn/start").len() == 3).await;
+    assert_eq!(
+        t.server.called("turn/start")[2]["input"],
+        json!([{ "type": "localImage", "path": "/a/3-y.jpg" }])
+    );
+}
+
 #[tokio::test]
 async fn an_input_that_codex_refuses_is_said_to_be_refused_and_does_not_wait() {
     let t = Setup::new();
     t.launch().await;
     t.server.handle("turn/start", |_, _| Err("thread is archived".into()));
-    let r = t.sessions.input(THREAD, "x").await;
+    let r = t.sessions.input(THREAD, said("x")).await;
     assert!(!r.ok);
     assert!(r.error.unwrap().contains("thread is archived"));
     assert_eq!(t.info().pending_inputs, None);
@@ -200,7 +582,7 @@ async fn when_codex_refuses_a_waiting_input_the_inputs_after_it_are_still_sent()
     let t = Setup::new();
     t.launch().await;
     for text in ["1つ目", "2つ目", "3つ目"] {
-        t.sessions.input(THREAD, text).await;
+        t.sessions.input(THREAD, said(text)).await;
     }
     let refused = AtomicBool::new(false);
     t.server.handle("turn/start", move |_, _| {
@@ -239,7 +621,10 @@ async fn when_a_turn_ends_before_turn_start_is_answered_the_input_waiting_behind
         f.notify("thread/status/changed", json!({ "status": { "type": "idle" } }));
         Ok(json!({ "turn": { "id": id, "status": "completed" } }))
     });
-    let (a, b) = tokio::join!(t.sessions.input(THREAD, "1つ目"), t.sessions.input(THREAD, "2つ目"));
+    let (a, b) = tokio::join!(
+        t.sessions.input(THREAD, said("1つ目")),
+        t.sessions.input(THREAD, said("2つ目"))
+    );
     assert!(a.ok && b.ok);
     until("the second input", 5000, || t.server.called("turn/start").len() == 2).await;
     until("nothing waits", 5000, || t.info().pending_inputs.is_none()).await;
@@ -247,10 +632,216 @@ async fn when_a_turn_ends_before_turn_start_is_answered_the_input_waiting_behind
 }
 
 #[tokio::test]
+async fn a_command_for_the_shell_and_compact_are_asked_of_codex_and_what_waits_behind_them_goes_once_their_turn_ends() {
+    let t = Setup::new();
+    t.launch().await;
+    let r = t.sessions.input(THREAD, typed("!ls -la")).await;
+    assert_eq!((r.ok, r.queued), (true, Some(false)));
+    assert_eq!(
+        t.server.called("thread/shellCommand"),
+        [json!({ "threadId": THREAD, "command": "ls -la" })]
+    );
+    // Its turn is told only by turn/started, which has not come yet: what is sent next waits for it.
+    assert_eq!(t.info().status, SessionStatus::Busy);
+    assert_eq!(t.sessions.input(THREAD, typed("/compact")).await.queued, Some(true));
+    assert_eq!(t.sessions.input(THREAD, typed("次")).await.queued, Some(true));
+
+    let turn = |id: &str| {
+        t.server.notify(
+            "thread/status/changed",
+            json!({ "status": { "type": "active", "activeFlags": [] } }),
+        );
+        t.server
+            .notify("turn/started", json!({ "turn": { "id": id, "status": "inProgress" } }));
+        t.server
+            .notify("turn/completed", json!({ "turn": { "id": id, "status": "completed" } }));
+        t.server
+            .notify("thread/status/changed", json!({ "status": { "type": "idle" } }));
+    };
+    turn("shell");
+    until("the compaction", 5000, || {
+        t.server.called("thread/compact/start").len() == 1
+    })
+    .await;
+    assert_eq!(
+        t.server.called("thread/compact/start")[0],
+        json!({ "threadId": THREAD })
+    );
+    assert!(t.server.called("turn/start").is_empty());
+    turn("compaction");
+    until("the message", 5000, || t.server.called("turn/start").len() == 1).await;
+    assert_eq!(text_of_input(&t.server.called("turn/start")[0]), "次");
+    assert_eq!(t.server.called("thread/shellCommand").len(), 1);
+}
+
+#[tokio::test]
+async fn when_the_turn_of_a_command_for_the_shell_ends_before_codex_answers_the_input_behind_it_is_sent() {
+    let t = Setup::new();
+    t.launch().await;
+    t.server.handle("thread/shellCommand", |_, f| {
+        f.notify(
+            "thread/status/changed",
+            json!({ "status": { "type": "active", "activeFlags": [] } }),
+        );
+        f.notify(
+            "turn/started",
+            json!({ "turn": { "id": "fast", "status": "inProgress" } }),
+        );
+        f.notify(
+            "turn/completed",
+            json!({ "turn": { "id": "fast", "status": "completed" } }),
+        );
+        f.notify("thread/status/changed", json!({ "status": { "type": "idle" } }));
+        Ok(json!({}))
+    });
+    let (a, b) = tokio::join!(
+        t.sessions.input(THREAD, typed("!pwd")),
+        t.sessions.input(THREAD, typed("次"))
+    );
+    assert!(a.ok && b.ok);
+    until("the message", 5000, || t.server.called("turn/start").len() == 1).await;
+    until("nothing waits", 5000, || t.info().pending_inputs.is_none()).await;
+}
+
+#[tokio::test]
+async fn a_command_for_the_shell_or_a_compaction_whose_answer_is_lost_with_the_connection_is_not_sent_again() {
+    for text in ["!git push", "/compact"] {
+        let t = Setup::new();
+        t.launch().await;
+        let method = if text == "/compact" {
+            "thread/compact/start"
+        } else {
+            "thread/shellCommand"
+        };
+        // Codex may have taken it: the connection ends before the answer.
+        t.server.handle(method, |_, f| {
+            f.drop_clients();
+            Ok(json!({}))
+        });
+        let r = t.sessions.input(THREAD, typed(text)).await;
+        assert!(!r.ok, "{text}");
+        assert!(r.error.unwrap().contains("実行されたかどうか分かりません"), "{text}");
+        assert_eq!(t.info().pending_inputs, None, "{text}");
+
+        // What waits behind it goes once connected again; it does not.
+        assert_eq!(t.sessions.input(THREAD, typed("次")).await.queued, Some(true));
+        until("the message", 8000, || t.server.called("turn/start").len() == 1).await;
+        assert_eq!(text_of_input(&t.server.called("turn/start")[0]), "次");
+        assert_eq!(t.server.called(method).len(), 1, "{text}");
+    }
+}
+
+#[tokio::test]
+async fn when_codex_takes_a_command_for_the_shell_or_a_compaction_but_starts_no_turn_the_thread_does_not_stay_busy() {
+    let t = Setup::new();
+    t.launch().await;
+    // Codex answers, then refuses it with an error, and the thread was in a system error already: no turn, and no
+    // change of status.
+    t.server.handle("thread/read", |_, _| {
+        Ok(json!({ "thread": { "id": THREAD, "status": { "type": "systemError" } } }))
+    });
+    assert!(t.sessions.input(THREAD, typed("/compact")).await.ok);
+    assert_eq!(t.info().status, SessionStatus::Busy);
+    assert_eq!(t.sessions.input(THREAD, typed("次")).await.queued, Some(true));
+    until("the status read again", 5000, || {
+        !t.server.called("thread/read").is_empty()
+    })
+    .await;
+    until("the message", 5000, || t.server.called("turn/start").len() == 1).await;
+    assert_eq!(text_of_input(&t.server.called("turn/start")[0]), "次");
+}
+
+#[tokio::test]
+async fn a_turn_that_starts_after_the_answer_is_not_mistaken_for_one_that_never_came() {
+    let t = Setup::new();
+    t.launch().await;
+    t.server.handle("thread/read", |_, _| {
+        Ok(json!({ "thread": { "id": THREAD, "status": { "type": "idle" } } }))
+    });
+    assert!(t.sessions.input(THREAD, typed("!sleep 60")).await.ok);
+    t.server.notify(
+        "thread/status/changed",
+        json!({ "status": { "type": "active", "activeFlags": [] } }),
+    );
+    t.server.notify(
+        "turn/started",
+        json!({ "turn": { "id": "shell", "status": "inProgress" } }),
+    );
+    assert_eq!(t.sessions.input(THREAD, typed("次")).await.queued, Some(true));
+    pause(800).await;
+    assert!(t.server.called("thread/read").is_empty());
+    assert!(t.server.called("turn/start").is_empty());
+    assert_eq!(t.info().status, SessionStatus::Busy);
+}
+
+#[tokio::test]
+async fn interrupting_a_session_busy_with_no_turn_reads_its_status_again() {
+    let t = Setup::new();
+    t.launch().await;
+    // Not read again on its own before the interruption: Codex says it is still at work.
+    t.server.handle("thread/read", |_, f| {
+        let status = if f.called("turn/interrupt").is_empty() && f.called("thread/read").len() <= 1 {
+            "active"
+        } else {
+            "idle"
+        };
+        Ok(json!({ "thread": { "id": THREAD, "status": { "type": status, "activeFlags": [] } } }))
+    });
+    assert!(t.sessions.input(THREAD, typed("!true")).await.ok);
+    assert_eq!(t.info().status, SessionStatus::Busy);
+    until("read once", 5000, || t.server.called("thread/read").len() == 1).await;
+    pause(50).await;
+    assert_eq!(t.info().status, SessionStatus::Busy);
+    let r = t.sessions.interrupt(THREAD).await;
+    assert_eq!(r.error.as_deref(), Some("作業中ではありません。"));
+    assert_eq!(t.server.called("thread/read").len(), 2);
+    assert_eq!(t.info().status, SessionStatus::Idle);
+}
+
+#[tokio::test]
+async fn a_message_naming_one_of_codexs_skills_after_a_slash_takes_the_skill_and_the_rest_go_as_typed() {
+    let t = Setup::new();
+    t.launch().await;
+    t.server.handle("skills/list", |p, _| {
+        assert_eq!(p["cwds"], json!(["/work"]));
+        Ok(json!({ "data": [{ "cwd": "/work", "errors": [], "skills": [
+            { "name": "review-agent", "description": "Review", "path": "/s/review/SKILL.md", "enabled": true, "scope": "system" },
+        ] }] }))
+    });
+    // Each turn ends before turn/start is answered, so that the next message goes.
+    t.server.handle("turn/start", |_, f| {
+        let id = format!("turn-{}", f.called("turn/start").len());
+        f.notify("turn/completed", json!({ "turn": { "id": id, "status": "completed" } }));
+        f.notify("thread/status/changed", json!({ "status": { "type": "idle" } }));
+        Ok(json!({ "turn": { "id": id, "status": "completed" } }))
+    });
+    t.sessions.input(THREAD, typed("/review-agent 直前の commit")).await;
+    assert_eq!(
+        t.server.called("turn/start")[0]["input"],
+        json!([
+            { "type": "text", "text": "/review-agent 直前の commit", "text_elements": [] },
+            { "type": "skill", "name": "review-agent", "path": "/s/review/SKILL.md" },
+        ])
+    );
+    for text in ["/plan 明日の作業", "review-agent を使って"] {
+        t.sessions.input(THREAD, typed(text)).await;
+    }
+    until("the messages", 5000, || t.server.called("turn/start").len() == 3).await;
+    let sent = t.server.called("turn/start");
+    assert_eq!(
+        sent[1]["input"],
+        json!([{ "type": "text", "text": "/plan 明日の作業", "text_elements": [] }])
+    );
+    assert_eq!(sent[2]["input"].as_array().unwrap().len(), 1);
+    // Asked only for a message that names something after "/".
+    assert_eq!(t.server.called("skills/list").len(), 2);
+}
+
+#[tokio::test]
 async fn the_events_of_a_turn_are_those_the_gasho_server_makes_notifications_from() {
     let t = Setup::new();
     t.launch().await;
-    t.sessions.input(THREAD, "お願いします").await;
+    t.sessions.input(THREAD, said("お願いします")).await;
     t.server.notify(
         "turn/started",
         json!({ "turn": { "id": "turn-1", "status": "inProgress" } }),
@@ -283,7 +874,7 @@ async fn the_events_of_a_turn_are_those_the_gasho_server_makes_notifications_fro
 async fn an_interrupted_turn_stops_by_its_id_leaves_its_mark_and_is_no_stop() {
     let t = Setup::new();
     t.launch().await;
-    t.sessions.input(THREAD, "x").await;
+    t.sessions.input(THREAD, said("x")).await;
     assert!(t.sessions.interrupt(THREAD).await.ok);
     assert_eq!(
         t.server.called("turn/interrupt")[0],
@@ -305,6 +896,221 @@ async fn an_interrupted_turn_stops_by_its_id_leaves_its_mark_and_is_no_stop() {
     );
 }
 
+/// A command as app-server 0.162.0 sends one the agent runs.
+fn exec(id: &str, command: &str, status: &str) -> Value {
+    json!({
+        "type": "commandExecution", "id": id, "command": format!("/bin/zsh -lc '{command}'"),
+        "source": "unifiedExecStartup", "status": status, "aggregatedOutput": null, "exitCode": null,
+        "commandActions": [{ "type": "unknown", "command": command }],
+    })
+}
+
+/// The hooks of the tools told so far: the hook, the tool, the summary.
+fn told(t: &Setup) -> Vec<(String, Option<String>, Option<String>)> {
+    t.events
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|e| e.event.contains("ToolUse"))
+        .map(|e| (e.event.clone(), e.tool_name.clone(), e.summary.clone()))
+        .collect()
+}
+
+fn hook(event: &str, tool: &str, summary: &str) -> (String, Option<String>, Option<String>) {
+    (event.into(), Some(tool.into()), Some(summary.into()))
+}
+
+async fn turn_started(t: &Setup) {
+    t.sessions.input(THREAD, said("お願いします")).await;
+    t.server.notify(
+        "turn/started",
+        json!({ "turn": { "id": "turn-1", "status": "inProgress" } }),
+    );
+    until("the start", 5000, || t.named("UserPromptSubmit").len() == 1).await;
+}
+
+#[tokio::test]
+async fn the_start_and_end_of_a_tool_are_told_as_claude_codes_hooks_tell_them() {
+    let t = Setup::new();
+    t.launch().await;
+    turn_started(&t).await;
+    t.server
+        .notify("item/started", json!({ "item": exec("e1", "ls -la", "inProgress") }));
+    let mut listed = exec("e1", "ls -la", "completed");
+    listed["exitCode"] = json!(0);
+    t.server.notify("item/completed", json!({ "item": listed }));
+    let patch = json!({
+        "type": "fileChange", "id": "p1", "status": "inProgress",
+        "changes": [{ "path": "/work/a.txt", "kind": { "type": "update" }, "diff": "" }],
+    });
+    t.server.notify("item/started", json!({ "item": patch }));
+    let mut declined = patch.clone();
+    declined["status"] = json!("declined");
+    t.server.notify("item/completed", json!({ "item": declined }));
+    // A command typed after "!" is the person's: Claude Code runs no hook for its shell mode either.
+    let mut typed = exec("e2", "pwd", "completed");
+    typed["source"] = json!("userShell");
+    t.server.notify("item/started", json!({ "item": typed }));
+    t.server.notify("item/completed", json!({ "item": typed }));
+    t.server.notify(
+        "item/completed",
+        json!({ "item": { "type": "agentMessage", "id": "m1", "text": "済み" } }),
+    );
+    until("the message", 5000, || t.appended().contains(&"m1".to_string())).await;
+    assert_eq!(
+        told(&t),
+        [
+            hook("PreToolUse", "Bash", "ls -la"),
+            hook("PostToolUse", "Bash", "ls -la"),
+            hook("PreToolUse", "apply_patch", "/work/a.txt"),
+            hook("PostToolUseFailure", "apply_patch", "/work/a.txt"),
+        ]
+    );
+    let pre = &t.named("PreToolUse")[0];
+    assert_eq!(
+        (
+            pre.session_id.as_str(),
+            pre.cwd.as_deref(),
+            pre.notification_type.as_deref()
+        ),
+        (THREAD, Some("/work"), None)
+    );
+}
+
+#[tokio::test]
+async fn a_command_still_running_when_its_turn_ends_is_listed_in_the_background_until_it_ends() {
+    let t = Setup::new();
+    t.launch().await;
+    turn_started(&t).await;
+    t.server.notify(
+        "item/started",
+        json!({ "item": exec("e1", "sleep 60 && echo done", "inProgress") }),
+    );
+    until("its start", 5000, || t.named("PreToolUse").len() == 1).await;
+    // While the turn goes on, the agent may be waiting for it.
+    assert_eq!(t.info().background, None);
+    t.server.notify(
+        "turn/completed",
+        json!({ "turn": { "id": "turn-1", "status": "completed", "items": [] } }),
+    );
+    until("the Stop", 5000, || t.named("Stop").len() == 1).await;
+    let listed = t.info().background.expect("listed");
+    assert_eq!(listed.len(), 1);
+    assert_eq!(
+        (listed[0].id.as_str(), listed[0].kind, listed[0].title.as_str()),
+        ("e1", BackgroundTaskKind::Shell, "sleep 60 && echo done")
+    );
+    assert_eq!(listed[0].command.as_deref(), Some("sleep 60 && echo done"));
+    assert!(listed[0].started_at.is_some());
+    assert_eq!(
+        t.sessions.stop_task(THREAD, Some("e1")).await.error.as_deref(),
+        Some("Codex のバックグラウンドのシェルは、Gasho からは止められません。")
+    );
+
+    let mut ended = exec("e1", "sleep 60 && echo done", "completed");
+    ended["exitCode"] = json!(0);
+    ended["aggregatedOutput"] = json!("done\n");
+    t.server.notify("item/completed", json!({ "item": ended }));
+    until("no longer listed", 5000, || t.info().background.is_none()).await;
+    assert!(t.appended().contains(&"e1:result".to_string()));
+    // Its turn has ended: what it works on is no longer the session's.
+    assert!(t.named("PostToolUse").is_empty());
+    assert_eq!(
+        t.sessions.stop_task(THREAD, Some("e1")).await.error.as_deref(),
+        Some("このタスクは、もう終わっています。")
+    );
+}
+
+#[tokio::test]
+async fn a_subagent_is_listed_while_it_works_its_tools_are_the_threads_and_stopping_it_interrupts_its_turn() {
+    let t = Setup::new();
+    t.launch().await;
+    turn_started(&t).await;
+    // As app-server 0.162.0 sent them.
+    let spawn = json!({
+        "type": "collabAgentToolCall", "id": "s1", "tool": "spawnAgent", "status": "inProgress",
+        "senderThreadId": THREAD, "receiverThreadIds": [], "prompt": "hello.txt を読んで\n中身を報告して",
+        "model": "", "reasoningEffort": "medium", "agentsStates": {},
+    });
+    t.server.notify("item/started", json!({ "item": spawn }));
+    let mut spawned = spawn.clone();
+    spawned["status"] = json!("completed");
+    spawned["receiverThreadIds"] = json!(["agent-1"]);
+    spawned["agentsStates"] = json!({ "agent-1": { "status": "pendingInit", "message": null } });
+    t.server.notify("item/completed", json!({ "item": spawned }));
+    t.server
+        .notify("item/started", json!({ "item": exec("e1", "sleep 60", "inProgress") }));
+    t.server.notify(
+        "turn/completed",
+        json!({ "turn": { "id": "turn-1", "status": "completed", "items": [] } }),
+    );
+    until("the Stop", 5000, || t.named("Stop").len() == 1).await;
+    let listed = t.info().background.expect("listed");
+    assert_eq!(
+        listed
+            .iter()
+            .map(|x| (x.id.as_str(), x.kind, x.title.as_str()))
+            .collect::<Vec<_>>(),
+        [
+            ("agent-1", BackgroundTaskKind::Agent, "hello.txt を読んで"),
+            ("e1", BackgroundTaskKind::Shell, "sleep 60"),
+        ]
+    );
+
+    // Its own thread: its tools are told as the session's, as Claude Code tells a subagent's; what it says is its own.
+    let of_agent = |item: Value| json!({ "threadId": "agent-1", "item": item });
+    t.server.notify(
+        "turn/started",
+        json!({ "threadId": "agent-1", "turn": { "id": "turn-a", "status": "inProgress" } }),
+    );
+    t.server.notify(
+        "item/completed",
+        of_agent(json!({ "type": "agentMessage", "id": "said", "text": "読みます" })),
+    );
+    t.server
+        .notify("item/started", of_agent(exec("e9", "cat hello.txt", "inProgress")));
+    until("its tool", 5000, || told(&t).len() == 4).await;
+    let agent_prompt = "hello.txt を読んで\n中身を報告して";
+    assert_eq!(
+        told(&t),
+        [
+            hook("PreToolUse", "Agent", agent_prompt),
+            hook("PostToolUse", "Agent", agent_prompt),
+            hook("PreToolUse", "Bash", "sleep 60"),
+            hook("PreToolUse", "Bash", "cat hello.txt"),
+        ]
+    );
+    assert_eq!(t.named("PreToolUse")[2].session_id, THREAD);
+    assert!(!t.appended().contains(&"said".to_string()));
+
+    // The subagent stops; the command is said to be left running.
+    let r = t.sessions.stop_task(THREAD, None).await;
+    assert_eq!(
+        (r.ok, r.warning.as_deref()),
+        (
+            true,
+            Some("Codex のバックグラウンドのシェルは、Gasho からは止められません。")
+        )
+    );
+    assert_eq!(
+        t.server.called("turn/interrupt"),
+        [json!({ "threadId": "agent-1", "turnId": "turn-a" })]
+    );
+    t.server.notify(
+        "turn/completed",
+        json!({ "threadId": "agent-1", "turn": { "id": "turn-a", "status": "interrupted" } }),
+    );
+    until("no longer listed", 5000, || {
+        t.info().background.is_some_and(|b| b.len() == 1)
+    })
+    .await;
+    // Its command ends with its turn, as app-server 0.174.0 told none of its end.
+    assert_eq!(told(&t)[4..], [hook("PostToolUseFailure", "Bash", "cat hello.txt")]);
+    // Its turn is not the session's.
+    assert_eq!(t.named("Stop").len(), 1);
+    assert!(t.appended().iter().all(|u| !u.contains("interrupted")));
+}
+
 #[tokio::test]
 async fn an_approval_shows_until_it_is_answered_and_the_answer_goes_back_to_codex() {
     let t = Setup::new();
@@ -318,7 +1124,10 @@ async fn an_approval_shows_until_it_is_answered_and_the_answer_goes_back_to_code
         t.info().permission_requests.is_some_and(|r| r.len() == 1)
     })
     .await;
-    assert_eq!(t.info().permission_requests.unwrap()[0].always.as_deref(), Some("rm a"));
+    assert_eq!(
+        t.info().permission_requests.unwrap()[0].always.as_deref(),
+        Some("ずっと・すべての Codex で、「rm a」で始まるコマンド")
+    );
     let n = &t.named("Notification")[0];
     assert_eq!(n.notification_type.as_deref(), Some("permission_prompt"));
     assert_eq!(n.tool_name.as_deref(), Some("Bash"));
@@ -449,7 +1258,10 @@ async fn after_the_connection_ends_it_connects_again_the_thread_is_loaded_waitin
     })
     .await;
     assert_eq!(t.info().permission_requests, None);
-    assert_eq!(t.sessions.input(THREAD, "待っている発言").await.queued, Some(true));
+    assert_eq!(
+        t.sessions.input(THREAD, said("待っている発言")).await.queued,
+        Some(true)
+    );
 
     until("the thread loaded again", 8000, || {
         t.server.called("thread/resume").len() == 1
@@ -476,7 +1288,7 @@ async fn a_turn_that_ended_while_the_connection_was_gone_is_told_and_its_message
     let t = Setup::new();
     t.launch().await;
     t.sessions.page(THREAD, None, 80).await;
-    t.sessions.input(THREAD, "長い作業").await;
+    t.sessions.input(THREAD, said("長い作業")).await;
     assert_eq!(t.info().status, SessionStatus::Busy);
 
     t.server.handle("thread/turns/list", |_, _| {
@@ -540,7 +1352,13 @@ async fn when_the_retry_comes_during_a_reconnection_that_then_fails_another_retr
 #[tokio::test]
 async fn after_a_restart_of_gasho_daemon_the_sessions_are_loaded_again_from_the_file() {
     let t = Setup::new();
-    assert!(t.sessions.launch("/work", Some("続きの作業")).await.is_ok());
+    assert!(
+        t.sessions
+            .launch("/work", Some("続きの作業"), None, None, None, false)
+            .await
+            .map(|l| l.thread_id)
+            .is_ok()
+    );
     use std::os::unix::fs::PermissionsExt;
     assert_eq!(std::fs::metadata(&t.file).unwrap().permissions().mode() & 0o777, 0o600);
     let kept: Value = serde_json::from_str(&std::fs::read_to_string(&t.file).unwrap()).unwrap();
@@ -549,7 +1367,8 @@ async fn after_a_restart_of_gasho_daemon_the_sessions_are_loaded_again_from_the_
     assert_eq!(
         std::fs::read_to_string(&t.file).unwrap(),
         format!(
-            "[\n  {{\n    \"threadId\": \"{THREAD}\",\n    \"cwd\": \"/work\",\n    \"name\": \"続きの作業\",\n    \"launchedAt\": {at}\n  }}\n]\n"
+            "[\n  {{\n    \"threadId\": \"{THREAD}\",\n    \"cwd\": \"/work\",\n    \"name\": \"続きの作業\",\n    \"launchedAt\": {at},\n{}  }}\n]\n",
+            NO_USAGE_YET
         )
     );
     t.server.drop_clients();
@@ -570,6 +1389,33 @@ async fn after_a_restart_of_gasho_daemon_the_sessions_are_loaded_again_from_the_
     assert_eq!(Setup::info_of(&again).name.as_deref(), Some("続きの作業"));
     assert!(again.interrupt(THREAD).await.ok);
     assert_eq!(t.server.called("turn/interrupt").last().unwrap()["turnId"], "turn-7");
+}
+
+// The session that launched a thread is kept with it, and read again after a restart of gasho-daemon.
+#[tokio::test]
+async fn the_parent_of_a_session_is_kept_in_the_file_and_loaded_again() {
+    let t = Setup::new();
+    let parent = gasho_protocol::SessionParent {
+        session_id: "parent-1".into(),
+        cwd: "/repo".into(),
+    };
+    assert!(
+        t.sessions
+            .launch("/work", None, None, None, Some(parent.clone()), false)
+            .await
+            .is_ok()
+    );
+    assert_eq!(t.info().launched_by.as_ref(), Some(&parent));
+    let kept: Value = serde_json::from_str(&std::fs::read_to_string(&t.file).unwrap()).unwrap();
+    assert_eq!(
+        kept[0]["launchedBy"],
+        json!({ "sessionId": "parent-1", "cwd": "/repo" })
+    );
+    t.server.drop_clients();
+
+    let again = t.make();
+    again.load().await;
+    assert_eq!(Setup::info_of(&again).launched_by, Some(parent));
 }
 
 #[tokio::test]
@@ -606,7 +1452,10 @@ async fn a_thread_that_could_not_be_loaded_is_loaded_again_and_the_input_waiting
     t.server.drop_clients();
     until("the failed load", 8000, || t.server.called("thread/resume").len() == 1).await;
     until("not usable yet", 5000, || t.info().status == SessionStatus::Unknown).await;
-    assert_eq!(t.sessions.input(THREAD, "待っている発言").await.queued, Some(true));
+    assert_eq!(
+        t.sessions.input(THREAD, said("待っている発言")).await.queued,
+        Some(true)
+    );
     until("loaded again", 8000, || t.server.called("thread/resume").len() == 2).await;
     until("usable", 5000, || t.server.called("turn/start").len() == 1).await;
     until("nothing waits", 5000, || t.info().pending_inputs.is_none()).await;
@@ -644,7 +1493,7 @@ async fn a_thread_codex_no_longer_has_is_taken_off_the_list() {
 async fn removing_a_session_stops_its_turn_and_leaves_the_thread_the_conversation_stays_with_codex() {
     let t = Setup::new();
     t.launch().await;
-    t.sessions.input(THREAD, "x").await;
+    t.sessions.input(THREAD, said("x")).await;
     assert!(t.sessions.remove(THREAD).await.ok);
     assert_eq!(
         t.server.called("turn/interrupt")[0],
@@ -659,4 +1508,1202 @@ async fn removing_a_session_stops_its_turn_and_leaves_the_thread_the_conversatio
     let again = t.make();
     again.load().await;
     assert!(again.sessions().is_empty());
+}
+
+#[tokio::test]
+async fn a_fork_is_a_new_session_named_here_and_in_codex_and_the_session_forked_goes_on() {
+    let t = Setup::new();
+    t.launch().await;
+    assert_eq!(
+        t.sessions.fork(THREAD, "調査 のフォーク").await.as_deref(),
+        Ok("fork-1")
+    );
+    assert_eq!(
+        t.server.called("thread/fork")[0],
+        json!({ "threadId": THREAD, "excludeTurns": true })
+    );
+    assert_eq!(
+        t.server.called("thread/name/set").last(),
+        Some(&json!({ "threadId": "fork-1", "name": "調査 のフォーク" }))
+    );
+    let listed: Vec<(String, Option<String>)> = t
+        .sessions
+        .sessions()
+        .into_iter()
+        .map(|s| (s.session_id, s.name))
+        .collect();
+    assert_eq!(
+        listed,
+        [
+            (THREAD.to_string(), None),
+            ("fork-1".to_string(), Some("調査 のフォーク".to_string()))
+        ]
+    );
+    let kept: Value = serde_json::from_str(&std::fs::read_to_string(&t.file).unwrap()).unwrap();
+    assert_eq!(
+        (&kept[1]["threadId"], &kept[1]["name"]),
+        (&json!("fork-1"), &json!("調査 のフォーク"))
+    );
+
+    // A thread with no message yet has nothing to copy.
+    t.server.handle("thread/fork", |p, _| {
+        Err(format!(
+            "no rollout found for thread id {}",
+            p["threadId"].as_str().unwrap()
+        ))
+    });
+    assert_eq!(t.sessions.fork(THREAD, "x").await, Err(NOTHING_SAID.into()));
+    assert!(t.sessions.fork("another", "x").await.is_err());
+    assert_eq!(t.server.called("thread/fork").len(), 2);
+}
+
+#[tokio::test]
+async fn a_thread_gasho_does_not_have_open_is_opened_again_in_its_folder_named_after_its_first_message_in_gasho_alone()
+{
+    let t = Setup::new();
+    let folder = tempfile::tempdir().unwrap();
+    let cwd = folder.path().to_string_lossy().into_owned();
+    let answer = {
+        let cwd = cwd.clone();
+        move |p: &Value, _: &crate::codex_rpc::tests::Fake| {
+            let id = p["threadId"].as_str().unwrap();
+            match id {
+                "gone" => Err(format!("no rollout found for thread id {id}")),
+                "moved" => {
+                    Ok(json!({ "thread": { "id": id, "cwd": "/no/such/folder", "status": { "type": "idle" } } }))
+                }
+                _ => Ok(json!({
+                    "thread": {
+                        "id": id, "cwd": cwd, "status": { "type": "idle" }, "name": null, "preview": " 前の\n作業 ",
+                        "createdAt": 100, "updatedAt": 200,
+                    },
+                    "model": "gpt-test",
+                })),
+            }
+        }
+    };
+    t.server.handle("thread/resume", answer);
+    assert_eq!(t.sessions.reopen("old", &|_: &str| false).await.as_deref(), Ok("old"));
+    assert_eq!(
+        t.server.called("thread/resume")[0],
+        json!({ "threadId": "old", "excludeTurns": true })
+    );
+    let s = t.info();
+    assert_eq!((s.cwd.as_str(), s.name.as_deref()), (cwd.as_str(), Some("前の 作業")));
+    assert_eq!(s.status, SessionStatus::Idle);
+    assert!(t.server.called("thread/name/set").is_empty());
+    let kept: Value = serde_json::from_str(&std::fs::read_to_string(&t.file).unwrap()).unwrap();
+    assert_eq!(kept[0]["threadId"], "old");
+
+    // Open already: nothing is asked of Codex.
+    assert_eq!(t.sessions.reopen("old", &|_: &str| false).await.as_deref(), Ok("old"));
+    assert_eq!(t.server.called("thread/resume").len(), 1);
+
+    assert_eq!(
+        t.sessions.reopen("gone", &|_: &str| false).await,
+        Err(crate::history::NO_RECORD.into())
+    );
+    // Its folder is gone: the thread is left again, and is no session.
+    assert_eq!(
+        t.sessions.reopen("moved", &|_: &str| false).await,
+        Err("会話のフォルダーがありません：/no/such/folder".into())
+    );
+    assert_eq!(t.server.called("thread/unsubscribe"), [json!({ "threadId": "moved" })]);
+    assert_eq!(t.sessions.sessions().len(), 1);
+}
+
+fn ids_of(threads: &[Value]) -> Vec<&str> {
+    threads.iter().map(|t| t["id"].as_str().unwrap()).collect()
+}
+
+#[tokio::test]
+async fn a_folders_past_threads_are_asked_for_by_it_page_by_page_the_last_used_first_without_those_open() {
+    let t = Setup::new();
+    t.launch().await;
+    let thread = |id: &str, at: i64| json!({ "id": id, "cwd": "/work", "updatedAt": at, "preview": id });
+    t.server.handle("thread/list", move |p, _| {
+        Ok(match p.get("cursor") {
+            None => json!({ "data": [thread(THREAD, 300), thread("a", 200)], "nextCursor": "next" }),
+            Some(_) => json!({ "data": [thread("b", 100)], "nextCursor": null }),
+        })
+    });
+    let past = t.sessions.past_threads("/work", false, 30).await.unwrap();
+    assert_eq!(ids_of(&past), ["a", "b"]);
+    let asked = t.server.called("thread/list");
+    assert_eq!(
+        asked[0],
+        json!({ "sortKey": "updated_at", "limit": 50, "cwd": "/work" })
+    );
+    assert_eq!(asked[1]["cursor"], "next");
+    // Once there are enough, the next page is not asked for.
+    let past = t.sessions.past_threads("/work", false, 1).await.unwrap();
+    assert_eq!(ids_of(&past), ["a"]);
+    assert_eq!(t.server.called("thread/list").len(), 3);
+
+    t.server
+        .handle("thread/list", |_, _| Err("Method not found: thread/list".into()));
+    assert!(t.sessions.past_threads("/work", false, 30).await.is_err());
+}
+
+#[tokio::test]
+async fn with_the_folders_inside_it_all_threads_are_read_and_those_of_the_folder_and_inside_it_kept() {
+    let t = Setup::new();
+    t.server.handle("thread/list", |_, _| {
+        Ok(json!({
+            "data": [
+                { "id": "inside", "cwd": "/w/app/web", "updatedAt": 4 },
+                { "id": "beside", "cwd": "/w/app-x", "updatedAt": 3 },
+                { "id": "top", "cwd": "/w/app", "updatedAt": 2 },
+                { "id": "elsewhere", "cwd": "/v", "updatedAt": 1 },
+            ],
+            "nextCursor": null,
+        }))
+    });
+    let past = t.sessions.past_threads("/w/app", true, 30).await.unwrap();
+    assert_eq!(ids_of(&past), ["inside", "top"]);
+    assert_eq!(
+        t.server.called("thread/list")[0],
+        json!({ "sortKey": "updated_at", "limit": 50 })
+    );
+}
+
+fn kept(t: &Setup) -> Value {
+    serde_json::from_str(&std::fs::read_to_string(&t.file).unwrap()).unwrap()
+}
+
+/// A turn of the thread ended, and it is idle: it has a conversation that Codex keeps.
+async fn finish_turn(t: &Setup, turn: &str) {
+    t.server.notify(
+        "turn/completed",
+        json!({ "turn": { "id": turn, "status": "completed", "items": [] } }),
+    );
+    t.server
+        .notify("thread/status/changed", json!({ "status": { "type": "idle" } }));
+    until("idle", 5000, || t.info().status == SessionStatus::Idle).await;
+}
+
+#[tokio::test]
+async fn a_session_started_without_a_name_is_named_after_its_first_message_in_gasho_and_in_codex() {
+    let t = Setup::new();
+    t.launch().await;
+    assert_eq!(kept(&t)[0]["autoName"], true);
+    let first = format!("{}\n2 行目", "あ".repeat(70));
+    t.sessions.input(THREAD, said(&first)).await;
+    let name = "あ".repeat(60);
+    until("named", 5000, || t.info().name.as_deref() == Some(name.as_str())).await;
+    until("told to Codex", 5000, || !t.server.called("thread/name/set").is_empty()).await;
+    assert_eq!(
+        t.server.called("thread/name/set"),
+        vec![json!({ "threadId": THREAD, "name": name })]
+    );
+    until("saved", 5000, || kept(&t)[0]["name"] == json!(name)).await;
+    assert_eq!(kept(&t)[0].get("autoName"), None);
+
+    // Only after the first message.
+    finish_turn(&t, "turn-1").await;
+    t.sessions.input(THREAD, said("2つ目")).await;
+    until("the second turn", 5000, || t.server.called("turn/start").len() == 2).await;
+    pause(100).await;
+    assert_eq!(t.server.called("thread/name/set").len(), 1);
+}
+
+#[tokio::test]
+async fn a_session_named_before_its_first_message_keeps_that_name() {
+    let t = Setup::new();
+    t.launch().await;
+    t.server
+        .notify("thread/name/updated", json!({ "threadName": "Codex で付けた名前" }));
+    until("named", 5000, || t.info().name.as_deref() == Some("Codex で付けた名前")).await;
+    t.sessions.input(THREAD, said("最初の発言")).await;
+    pause(100).await;
+    assert!(t.server.called("thread/name/set").is_empty());
+    assert_eq!(t.info().name.as_deref(), Some("Codex で付けた名前"));
+}
+
+#[tokio::test]
+async fn a_first_message_sent_while_gasho_daemon_was_away_names_the_session_once_it_is_loaded_again() {
+    let t = Setup::new();
+    t.launch().await;
+    t.server.drop_clients();
+    t.server.handle("thread/resume", |p, _| {
+        Ok(json!({
+            "thread": { "id": p["threadId"], "cwd": "/work", "status": { "type": "idle" }, "name": null,
+                        "preview": "ターミナルから送った発言", "createdAt": 100, "updatedAt": 200 },
+            "model": "gpt-test",
+        }))
+    });
+    let again = t.make();
+    again.load().await;
+    until("named", 5000, || {
+        again.sessions().first().and_then(|s| s.name.clone()).as_deref() == Some("ターミナルから送った発言")
+    })
+    .await;
+    until("told to Codex", 5000, || !t.server.called("thread/name/set").is_empty()).await;
+}
+
+#[tokio::test]
+async fn an_idle_session_left_alone_is_hibernated_and_an_input_loads_it_again_and_goes() {
+    let t = Setup::new();
+    t.launch().await;
+    // A thread with no message yet would be gone once unloaded.
+    t.sessions.hibernate_idle(0).await;
+    assert!(t.server.called("thread/unsubscribe").is_empty());
+    t.sessions.input(THREAD, said("最初の発言")).await;
+    finish_turn(&t, "turn-1").await;
+    // Used just now.
+    t.sessions.hibernate_idle(60_000).await;
+    assert!(t.server.called("thread/unsubscribe").is_empty());
+
+    t.sessions.hibernate_idle(0).await;
+    assert_eq!(
+        t.server.called("thread/unsubscribe"),
+        vec![json!({ "threadId": THREAD })]
+    );
+    let s = t.info();
+    assert_eq!(s.hibernation, Some(SessionInfoHibernation::Hibernated));
+    assert_eq!(s.status, SessionStatus::Idle);
+    assert!(kept(&t)[0]["hibernated"]["at"].is_i64());
+    // The app-server unloads it: it stays so.
+    t.server.notify("thread/closed", json!({}));
+    pause(200).await;
+    assert!(t.server.called("thread/resume").is_empty());
+    // Its conversation is read without loading it.
+    assert_eq!(t.sessions.page(THREAD, None, 80).await.3, None);
+    assert!(t.server.called("thread/resume").is_empty());
+
+    assert_eq!(t.sessions.input(THREAD, said("続き")).await.queued, Some(true));
+    until("loaded again", 5000, || t.server.called("thread/resume").len() == 1).await;
+    until("the input sent", 5000, || t.server.called("turn/start").len() == 2).await;
+    assert_eq!(text_of_input(&t.server.called("turn/start")[1]), "続き");
+    assert_eq!(t.info().hibernation, None);
+    until("saved awake", 5000, || kept(&t)[0].get("hibernated").is_none()).await;
+}
+
+#[tokio::test]
+async fn a_hibernated_session_stays_unloaded_after_a_restart_until_it_is_woken_and_says_why_it_could_not_come_back() {
+    let t = Setup::new();
+    t.launch().await;
+    t.sessions.input(THREAD, said("最初の発言")).await;
+    finish_turn(&t, "turn-1").await;
+    t.sessions.hibernate_idle(0).await;
+    t.server.drop_clients();
+
+    let again = t.make();
+    again.load().await;
+    pause(300).await;
+    assert_eq!(t.server.clients(), 0);
+    assert!(t.server.called("thread/resume").is_empty());
+    assert_eq!(
+        Setup::info_of(&again).hibernation,
+        Some(SessionInfoHibernation::Hibernated)
+    );
+    assert_eq!(again.waiting_inputs(), 0);
+
+    t.server
+        .handle("thread/resume", |_, _| Err("the thread is busy loading".into()));
+    assert_eq!(again.input(THREAD, said("戻ってから送る")).await.queued, Some(true));
+    until("the failed load", 5000, || {
+        Setup::info_of(&again).resume_error.is_some()
+    })
+    .await;
+    let s = Setup::info_of(&again);
+    assert_eq!(s.hibernation, Some(SessionInfoHibernation::Hibernated));
+    assert_eq!(s.pending_inputs.map(|p| p.0), Some(1));
+    assert_eq!(again.waiting_inputs(), 0);
+    assert_eq!(kept(&t)[0]["inputs"], json!([{ "text": "戻ってから送る" }]));
+
+    t.server.handle("thread/resume", |p, _| {
+        Ok(json!({
+            "thread": { "id": p["threadId"], "cwd": "/work", "status": { "type": "idle" }, "name": null,
+                        "createdAt": 100, "updatedAt": 200 },
+            "model": "gpt-test",
+        }))
+    });
+    again.wake(THREAD);
+    until("the input sent", 5000, || t.server.called("turn/start").len() == 2).await;
+    assert_eq!(text_of_input(&t.server.called("turn/start")[1]), "戻ってから送る");
+    let s = Setup::info_of(&again);
+    assert_eq!((s.hibernation, s.resume_error), (None, None));
+}
+
+#[tokio::test]
+async fn inputs_waiting_when_gasho_daemon_stops_are_kept_and_sent_after_a_restart_once_the_thread_is_idle() {
+    let t = Setup::new();
+    t.launch().await;
+    t.sessions.input(THREAD, said("1つ目")).await;
+    assert_eq!(t.sessions.input(THREAD, said("2つ目")).await.queued, Some(true));
+    assert_eq!(kept(&t)[0]["inputs"], json!([{ "text": "2つ目" }]));
+    t.server.drop_clients();
+
+    t.server.set_status(json!({ "type": "active", "activeFlags": [] }));
+    let again = t.make();
+    again.load().await;
+    until("loaded", 5000, || Setup::info_of(&again).status == SessionStatus::Busy).await;
+    assert_eq!(Setup::info_of(&again).pending_inputs.map(|p| p.0), Some(1));
+    assert_eq!(t.server.called("turn/start").len(), 1);
+    t.server
+        .notify("thread/status/changed", json!({ "status": { "type": "idle" } }));
+    until("the input sent", 5000, || t.server.called("turn/start").len() == 2).await;
+    assert_eq!(text_of_input(&t.server.called("turn/start")[1]), "2つ目");
+    until("nothing kept", 5000, || kept(&t)[0].get("inputs").is_none()).await;
+}
+
+#[tokio::test]
+async fn an_input_codex_took_before_gasho_daemon_stopped_is_not_sent_again_one_it_did_not_take_is() {
+    let t = Setup::new();
+    let at = 1_796_000_000_000_i64;
+    std::fs::write(
+        &t.file,
+        json!([{ "threadId": THREAD, "cwd": "/work", "launchedAt": 1,
+                 "inputs": [{ "text": "送った", "typingAt": at }, { "text": "まだ" }] }])
+        .to_string(),
+    )
+    .unwrap();
+    t.server.handle("thread/turns/list", move |_, _| {
+        Ok(json!({ "data": [
+            { "id": "turn-9", "status": "completed", "startedAt": at / 1000, "items": [
+                { "type": "userMessage", "id": "u9", "startedAtMs": at + 20,
+                  "content": [{ "type": "text", "text": "送った", "text_elements": [] }] },
+            ] },
+            { "id": "turn-8", "status": "completed", "items": [
+                { "type": "userMessage", "id": "u8", "startedAtMs": at - 60_000,
+                  "content": [{ "type": "text", "text": "まだ", "text_elements": [] }] },
+            ] },
+        ], "nextCursor": null }))
+    });
+    let again = t.make();
+    again.load().await;
+    until("the input sent", 5000, || t.server.called("turn/start").len() == 1).await;
+    assert_eq!(text_of_input(&t.server.called("turn/start")[0]), "まだ");
+    pause(100).await;
+    assert_eq!(t.server.called("turn/start").len(), 1);
+}
+
+#[tokio::test]
+async fn a_command_for_the_shell_that_may_have_run_before_gasho_daemon_stopped_is_not_sent_again() {
+    let t = Setup::new();
+    let at = 1_796_000_000_000_i64;
+    // Saved with the mark of Gasho's screen; a "!" from the control socket is saved without it, and goes as a message.
+    std::fs::write(
+        &t.file,
+        json!([{ "threadId": THREAD, "cwd": "/work", "launchedAt": 1,
+                 "inputs": [{ "text": "!git push", "typingAt": at, "shell": true },
+                            { "text": "!echo 発言として", "shell": false }] }])
+        .to_string(),
+    )
+    .unwrap();
+    let again = t.make();
+    again.load().await;
+    until("the message sent", 5000, || t.server.called("turn/start").len() == 1).await;
+    assert_eq!(text_of_input(&t.server.called("turn/start")[0]), "!echo 発言として");
+    assert!(t.server.called("thread/shellCommand").is_empty());
+    until("the failure", 5000, || !t.named("StopFailure").is_empty()).await;
+    assert!(
+        t.named("StopFailure")[0]
+            .summary
+            .as_deref()
+            .unwrap()
+            .contains("実行されたかどうか分かりません")
+    );
+}
+
+#[tokio::test]
+async fn an_input_with_images_waiting_when_gasho_daemon_stops_is_sent_with_its_images_after_a_restart() {
+    let t = Setup::new();
+    t.launch().await;
+    t.sessions.input(THREAD, said("1つ目")).await;
+    let with_images = CodexInput {
+        text: "見て\n\n@/a/1-x.png\n@/a/2-notes.txt".into(),
+        images: vec!["/a/1-x.png".into()],
+        ..CodexInput::default()
+    };
+    assert_eq!(t.sessions.input(THREAD, with_images).await.queued, Some(true));
+    assert_eq!(
+        kept(&t)[0]["inputs"],
+        json!([{ "text": "見て\n\n@/a/1-x.png\n@/a/2-notes.txt", "images": ["/a/1-x.png"] }])
+    );
+    t.server.drop_clients();
+
+    t.server.set_status(json!({ "type": "active", "activeFlags": [] }));
+    let again = t.make();
+    again.load().await;
+    until("loaded", 5000, || Setup::info_of(&again).status == SessionStatus::Busy).await;
+    t.server
+        .notify("thread/status/changed", json!({ "status": { "type": "idle" } }));
+    until("the input sent", 5000, || t.server.called("turn/start").len() == 2).await;
+    assert_eq!(
+        t.server.called("turn/start")[1]["input"],
+        json!([
+            { "type": "text", "text": "見て\n\n@/a/1-x.png\n@/a/2-notes.txt", "text_elements": [] },
+            { "type": "localImage", "path": "/a/1-x.png" },
+        ])
+    );
+}
+
+#[tokio::test]
+async fn an_input_of_an_image_alone_is_rechecked_by_its_images() {
+    let at = 1_796_000_000_000_i64;
+    // An image alone (no text) was being sent when gasho-daemon stopped. Codex's last message since is also an image
+    // alone: the input is not sent again only if it is the same image.
+    for (seen, sent_again) in [("/a/1-x.png", false), ("/a/2-y.png", true)] {
+        let t = Setup::new();
+        std::fs::write(
+            &t.file,
+            json!([{ "threadId": THREAD, "cwd": "/work", "launchedAt": 1,
+                     "inputs": [{ "text": "", "images": ["/a/1-x.png"], "typingAt": at }, { "text": "次" }] }])
+            .to_string(),
+        )
+        .unwrap();
+        t.server.handle("thread/turns/list", move |_, _| {
+            Ok(json!({ "data": [
+                { "id": "turn-9", "status": "completed", "startedAt": at / 1000, "items": [
+                    { "type": "userMessage", "id": "u9", "startedAtMs": at + 20,
+                      "content": [{ "type": "localImage", "path": seen }] },
+                ] },
+            ], "nextCursor": null }))
+        });
+        let again = t.make();
+        again.load().await;
+        until("an input sent", 5000, || !t.server.called("turn/start").is_empty()).await;
+        let first = &t.server.called("turn/start")[0];
+        if sent_again {
+            assert_eq!(first["input"], json!([{ "type": "localImage", "path": "/a/1-x.png" }]));
+        } else {
+            assert_eq!(text_of_input(first), "次");
+        }
+        pause(100).await;
+        assert_eq!(t.server.called("turn/start").len(), 1);
+    }
+}
+
+#[tokio::test]
+async fn session_wake_and_an_input_while_the_thread_is_being_left_load_it_once_it_has_been_left() {
+    let t = Setup::new();
+    t.launch().await;
+    t.sessions.input(THREAD, said("最初の発言")).await;
+    finish_turn(&t, "turn-1").await;
+    let sessions = t.sessions.clone();
+    t.server.handle("thread/unsubscribe", move |_, _| {
+        // Comes in before Codex has answered.
+        sessions.wake(THREAD);
+        Ok(json!({ "status": "unsubscribed" }))
+    });
+    t.sessions.hibernate_idle(0).await;
+    until("loaded again", 5000, || t.server.called("thread/resume").len() == 1).await;
+    until("awake", 5000, || t.info().hibernation.is_none()).await;
+}
+
+#[test]
+fn a_session_is_named_after_the_first_line_of_its_message_that_says_something() {
+    assert_eq!(name_line("最初の行\n2 行め"), Some("最初の行"));
+    assert_eq!(
+        name_line("\n  @/a/attachments/1-x.png @/a/2-y.png\n画像を見て"),
+        Some("画像を見て")
+    );
+    assert_eq!(name_line("/review\n!ls\n本文"), Some("本文"));
+    assert_eq!(name_line("@/a/attachments/1-x.png"), None);
+    assert_eq!(name_line("/compact"), None);
+}
+
+#[test]
+fn a_saved_input_is_read_without_the_fields_an_older_version_did_not_save_and_keeps_them_when_it_has_them() {
+    let old: CodexInput = serde_json::from_value(json!({ "text": "古い形", "typingAt": 5 })).unwrap();
+    assert_eq!(
+        old,
+        CodexInput {
+            text: "古い形".into(),
+            typing_at: Some(Int(5)),
+            ..CodexInput::default()
+        }
+    );
+    assert_eq!(json!(old), json!({ "text": "古い形", "typingAt": 5 }));
+    let full = json!({ "text": "添付つき", "images": ["/a/1-x.png"], "model": "gpt-test", "effort": "high",
+                       "typingAt": 5, "recheck": true });
+    let read: CodexInput = serde_json::from_value(full.clone()).unwrap();
+    assert_eq!(read.images, vec!["/a/1-x.png".to_string()]);
+    assert_eq!(
+        (read.model.as_deref(), read.effort.as_deref()),
+        (Some("gpt-test"), Some("high"))
+    );
+    assert_eq!(json!(read), full);
+}
+
+#[tokio::test]
+async fn a_session_woken_without_an_input_is_not_hibernated_again_at_the_next_check() {
+    let t = Setup::new();
+    std::fs::write(
+        &t.file,
+        json!([{ "threadId": THREAD, "cwd": "/work", "launchedAt": 1, "hibernated": { "at": 2 } }]).to_string(),
+    )
+    .unwrap();
+    // Its last activity is long past.
+    t.server.handle("thread/resume", |p, _| {
+        Ok(json!({
+            "thread": { "id": p["threadId"], "cwd": "/work", "status": { "type": "idle" }, "name": null,
+                        "preview": "最初の発言", "createdAt": 1, "updatedAt": 1 },
+            "model": "gpt-test",
+        }))
+    });
+    let again = t.make();
+    again.load().await;
+    again.wake(THREAD);
+    until("awake", 5000, || Setup::info_of(&again).hibernation.is_none()).await;
+    again.hibernate_idle(60_000).await;
+    assert!(t.server.called("thread/unsubscribe").is_empty());
+    assert_eq!(Setup::info_of(&again).hibernation, None);
+    until("saved awake", 5000, || kept(&t)[0].get("hibernated").is_none()).await;
+    assert!(kept(&t)[0]["launchedAt"].as_i64().unwrap() > 1);
+}
+
+#[tokio::test]
+async fn a_session_loaded_again_before_its_first_message_is_still_named_after_it() {
+    let t = Setup::new();
+    t.launch().await;
+    t.server.drop_clients();
+    t.server.handle("thread/resume", |p, _| {
+        Ok(json!({
+            "thread": { "id": p["threadId"], "cwd": "/work", "status": { "type": "idle" }, "name": null,
+                        "preview": "", "createdAt": 100, "updatedAt": 200 },
+            "model": "gpt-test",
+        }))
+    });
+    let again = t.make();
+    again.load().await;
+    until("loaded", 5000, || Setup::info_of(&again).status == SessionStatus::Idle).await;
+    again.input(THREAD, said("最初の発言")).await;
+    until("named", 5000, || {
+        Setup::info_of(&again).name.as_deref() == Some("最初の発言")
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn an_input_whose_turn_start_the_connection_ended_before_answering_is_not_sent_again_if_codex_took_it() {
+    let t = Setup::new();
+    t.launch().await;
+    t.server.handle("turn/start", |p, f| {
+        let text = p["input"][0]["text"].clone();
+        f.handle("thread/turns/list", move |_, _| {
+            Ok(json!({ "data": [{ "id": "turn-1", "status": "completed", "items": [
+                { "type": "userMessage", "id": "u1", "startedAtMs": now_ms(), "content": [{ "type": "text", "text": text }] },
+            ] }], "nextCursor": null }))
+        });
+        // Said idle before thread/resume is answered: nothing is sent before what Codex took is known.
+        f.handle("thread/resume", |p, f| {
+            f.notify("thread/status/changed", json!({ "status": { "type": "idle" } }));
+            Ok(json!({
+                "thread": { "id": p["threadId"], "cwd": "/work", "status": { "type": "idle" }, "name": null,
+                            "createdAt": 100, "updatedAt": 200 },
+                "model": "gpt-test",
+            }))
+        });
+        f.drop_clients();
+        Ok(json!({ "turn": { "id": "turn-1", "status": "inProgress" } }))
+    });
+    t.sessions.input(THREAD, said("一度だけ")).await;
+    until("loaded again", 8000, || t.server.called("thread/resume").len() == 1).await;
+    until("nothing waits", 5000, || t.info().pending_inputs.is_none()).await;
+    pause(200).await;
+    assert_eq!(t.server.called("turn/start").len(), 1);
+}
+
+/// What codex-threads.json keeps of a thread started before Codex reported its tokens.
+const NO_USAGE_YET: &str = r#"    "usage": {
+      "seen": {
+        "input": 0,
+        "output": 0,
+        "cacheWrite": 0,
+        "cacheRead": 0
+      },
+      "total": {
+        "input": 0,
+        "output": 0,
+        "cacheWrite": 0,
+        "cacheRead": 0
+      },
+      "hours": [],
+      "days": []
+    }
+"#;
+
+/// thread/tokenUsage/updated as the app-server sends it: `inputTokens` holds the cached ones.
+fn token_usage(input: i64, cached: i64, output: i64, context: i64, window: Value) -> Value {
+    json!({
+        "turnId": "turn-1",
+        "tokenUsage": {
+            "total": {
+                "totalTokens": input + output, "inputTokens": input, "cachedInputTokens": cached,
+                "outputTokens": output, "reasoningOutputTokens": 0,
+            },
+            "last": {
+                "totalTokens": context, "inputTokens": context, "cachedInputTokens": 0, "outputTokens": 0,
+                "reasoningOutputTokens": 0,
+            },
+            "modelContextWindow": window,
+        },
+    })
+}
+
+fn sum(s: &SessionInfo) -> i64 {
+    s.tokens
+        .as_ref()
+        .map_or(0, |t| t.input.0 + t.output.0 + t.cache_write.0 + t.cache_read.0)
+}
+
+#[tokio::test]
+async fn codexs_token_usage_gives_the_context_window_and_the_tokens_which_a_restart_does_not_count_twice() {
+    let t = Setup::new();
+    t.launch().await;
+    // Nothing until Codex reports it.
+    let wire = serde_json::to_value(t.info()).unwrap();
+    assert_eq!(
+        (&wire["context"], &wire["tokens"], &wire["tokenHours"]),
+        (&Value::Null, &Value::Null, &Value::Null)
+    );
+
+    t.server.notify(
+        "thread/tokenUsage/updated",
+        token_usage(1000, 600, 50, 1050, json!(200_000)),
+    );
+    until("the first report", 5000, || t.info().tokens.is_some()).await;
+    let s = t.info();
+    let tokens = s.tokens.as_ref().unwrap();
+    assert_eq!(
+        (
+            tokens.input.0,
+            tokens.output.0,
+            tokens.cache_write.0,
+            tokens.cache_read.0
+        ),
+        (400, 50, 0, 600)
+    );
+    let c = s.context.unwrap();
+    assert_eq!((c.used.0, c.size.0, c.percent), (1050, 200_000, 1.0));
+    assert_eq!(s.token_hours.map(|h| h.len()), Some(1));
+    until("its days", 5000, || t.counted() == Some(1050)).await;
+
+    // A report without the model's window leaves the context window as it was.
+    t.server.notify(
+        "thread/tokenUsage/updated",
+        token_usage(3000, 2000, 150, 2100, Value::Null),
+    );
+    until("the second reply", 5000, || t.counted() == Some(3150)).await;
+    assert_eq!(t.info().context.map(|c| c.used.0), Some(1050));
+
+    // After a restart the kept total is the base: the days are told again, and only what is new is added.
+    until("kept", 5000, || {
+        std::fs::read_to_string(&t.file).is_ok_and(|f| f.contains("3150"))
+    })
+    .await;
+    t.days.lock().unwrap().clear();
+    t.server.drop_clients();
+    let again = t.make();
+    again.load().await;
+    assert_eq!(t.counted(), Some(3150));
+    assert_eq!(sum(&Setup::info_of(&again)), 3150);
+    until("loaded again", 5000, || {
+        Setup::info_of(&again).status == SessionStatus::Idle
+    })
+    .await;
+    t.server.notify(
+        "thread/tokenUsage/updated",
+        token_usage(4000, 2500, 200, 3000, json!(200_000)),
+    );
+    until("the reply after the restart", 5000, || t.counted() == Some(4200)).await;
+    assert_eq!(sum(&Setup::info_of(&again)), 4200);
+}
+
+fn info_of_id(s: &CodexSessions, id: &str) -> SessionInfo {
+    s.sessions()
+        .into_iter()
+        .find(|s| s.session_id == id)
+        .expect("the session")
+}
+
+#[tokio::test]
+async fn a_fork_counts_only_what_it_adds_to_the_tokens_it_carries_over_from_the_session_forked() {
+    let t = Setup::new();
+    t.launch().await;
+    t.server.notify(
+        "thread/tokenUsage/updated",
+        token_usage(9000, 0, 100, 9100, json!(200_000)),
+    );
+    until("the source's report", 5000, || t.counted() == Some(9100)).await;
+    assert_eq!(t.sessions.fork(THREAD, "フォーク").await.as_deref(), Ok("fork-1"));
+    let counted = |id: &str| t.days.lock().unwrap().get(id).map(|d| d.values().sum::<i64>());
+    // The fork's first report holds the conversation copied from the source: only the reply after it is the fork's.
+    let mut report = token_usage(9200, 0, 130, 9330, json!(200_000));
+    report["threadId"] = json!("fork-1");
+    t.server.notify("thread/tokenUsage/updated", report);
+    until("the fork's report", 5000, || counted("fork-1") == Some(230)).await;
+    assert_eq!(sum(&info_of_id(&t.sessions, "fork-1")), 230);
+    // The source counts as it did.
+    assert_eq!(counted(THREAD), Some(9100));
+    assert_eq!(sum(&info_of_id(&t.sessions, THREAD)), 9100);
+}
+
+#[tokio::test]
+async fn a_thread_opened_again_adds_to_the_days_counted_for_it_before_without_counting_them_again() {
+    let t = Setup::new();
+    let folder = tempfile::tempdir().unwrap();
+    let cwd = folder.path().to_string_lossy().into_owned();
+    t.server.handle("thread/resume", move |p, _| {
+        Ok(json!({ "thread": { "id": p["threadId"], "cwd": cwd, "status": { "type": "idle" } } }))
+    });
+    let today = crate::token_days::token_day_of(crate::util::now_ms());
+    // What TokenDays counted for it while Gasho had it open before.
+    t.days.lock().unwrap().insert(
+        "old".into(),
+        [("2026-01-01".to_string(), 500), (today.clone(), 300)].into(),
+    );
+    assert_eq!(t.sessions.reopen("old", &|_: &str| false).await.as_deref(), Ok("old"));
+    let report = |input: i64, output: i64| -> Value {
+        let mut p = token_usage(input, 0, output, input + output, json!(200_000));
+        p["threadId"] = json!("old");
+        p
+    };
+    let today_of = |t: &Setup| t.days.lock().unwrap()["old"].get(&today).copied();
+    // Its first report is what the whole conversation has used: today's tokens stay as they were.
+    t.server.notify("thread/tokenUsage/updated", report(9000, 100));
+    until("the first report", 5000, || {
+        info_of_id(&t.sessions, "old").tokens.is_some()
+    })
+    .await;
+    assert_eq!(today_of(&t), Some(300));
+    assert_eq!(t.days.lock().unwrap()["old"]["2026-01-01"], 500);
+    // What it uses from then on adds to them.
+    t.server.notify("thread/tokenUsage/updated", report(9200, 130));
+    until("the next reply", 5000, || today_of(&t) == Some(530)).await;
+    assert_eq!(sum(&info_of_id(&t.sessions, "old")), 9330);
+}
+
+#[tokio::test]
+async fn a_thread_kept_without_its_tokens_counts_only_what_it_uses_from_then_on() {
+    let t = Setup::new();
+    std::fs::write(
+        &t.file,
+        format!("[{{ \"threadId\": \"{THREAD}\", \"cwd\": \"/work\", \"launchedAt\": 1 }}]"),
+    )
+    .unwrap();
+    let sessions = t.make();
+    sessions.load().await;
+    until("loaded", 5000, || {
+        Setup::info_of(&sessions).status == SessionStatus::Idle
+    })
+    .await;
+
+    t.server.notify(
+        "thread/tokenUsage/updated",
+        token_usage(9000, 0, 100, 9100, json!(400_000)),
+    );
+    until("the first report", 5000, || Setup::info_of(&sessions).tokens.is_some()).await;
+    assert_eq!(t.counted(), Some(0));
+    t.server.notify(
+        "thread/tokenUsage/updated",
+        token_usage(9200, 0, 130, 9330, json!(400_000)),
+    );
+    until("the next reply", 5000, || t.counted() == Some(230)).await;
+    // What it had used before is in the session's total, though not in any day.
+    assert_eq!(sum(&Setup::info_of(&sessions)), 9330);
+}
+
+/// Sessions whose app-server `starts` (as `codex app-server daemon start` answers: it was started then, or it ran
+/// already; or an error), counting how often it is started and stopped.
+fn sessions_starting(t: &Setup, starts: Result<bool, String>) -> (Arc<CodexSessions>, Arc<AtomicI32>, Arc<AtomicI32>) {
+    let (started, stopped) = (Arc::new(AtomicI32::new(0)), Arc::new(AtomicI32::new(0)));
+    let mut o = options(&t.file, &t.server.socket, &t.folder);
+    let socket = t.server.socket.to_string_lossy().into_owned();
+    let counted = started.clone();
+    o.start_server = Arc::new(move || {
+        counted.fetch_add(1, Ordering::SeqCst);
+        let r = starts.clone().map(|started| crate::codex::CodexServer {
+            socket: socket.clone(),
+            started,
+        });
+        Box::pin(async move { r })
+    });
+    let counted = stopped.clone();
+    o.stop_server = Arc::new(move || {
+        counted.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async {})
+    });
+    (CodexSessions::new(o), started, stopped)
+}
+
+fn list_threads(t: &Setup, ids: &'static [&'static str]) {
+    t.server.handle("thread/list", move |_, _| {
+        let data: Vec<Value> = ids
+            .iter()
+            .map(|id| json!({ "id": id, "cwd": "/w/app", "updatedAt": 1, "preview": id }))
+            .collect();
+        Ok(json!({ "data": data, "nextCursor": null }))
+    });
+}
+
+const WAIT: Duration = Duration::from_secs(2);
+
+#[tokio::test]
+async fn without_a_connection_the_history_does_not_wait_for_codex_lists_its_threads_for_the_next_time_and_stops_the_app_server_started_for_it()
+ {
+    let t = Setup::new();
+    list_threads(&t, &["a", "b"]);
+    let (sessions, started, stopped) = sessions_starting(&t, Ok(true));
+    // Nothing listed yet: none of Codex's, at once.
+    assert!(sessions.history("/w/app", false, 30, WAIT).await.is_empty());
+    until("listed and stopped", 5000, || stopped.load(Ordering::SeqCst) == 1).await;
+    assert_eq!(started.load(Ordering::SeqCst), 1);
+    assert_eq!(t.server.called("thread/list").len(), 1);
+    until("left", 5000, || t.server.clients() == 0).await;
+    // The next time, those listed then, while they are listed again.
+    let past = sessions.history("/w/app", false, 30, WAIT).await;
+    assert_eq!(ids_of(&past), ["a", "b"]);
+    until("listed again", 5000, || stopped.load(Ordering::SeqCst) == 2).await;
+    assert_eq!(started.load(Ordering::SeqCst), 2);
+    // Another folder's are not those.
+    assert!(sessions.history("/w/other", false, 30, WAIT).await.is_empty());
+}
+
+#[tokio::test]
+async fn an_app_server_that_ran_already_is_left_but_not_stopped_after_the_history() {
+    let t = Setup::new();
+    list_threads(&t, &["a"]);
+    let (sessions, _, stopped) = sessions_starting(&t, Ok(false));
+    sessions.history("/w/app", false, 30, WAIT).await;
+    until("listed", 5000, || t.server.called("thread/list").len() == 1).await;
+    until("left", 5000, || t.server.clients() == 0).await;
+    pause(100).await;
+    assert_eq!(stopped.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn when_the_app_server_cannot_be_started_for_the_history_it_is_not_tried_again_for_a_while() {
+    let t = Setup::new();
+    let (sessions, started, _) = sessions_starting(&t, Err("no codex".into()));
+    assert!(sessions.history("/w/app", false, 30, WAIT).await.is_empty());
+    until("tried", 5000, || started.load(Ordering::SeqCst) == 1).await;
+    pause(100).await;
+    assert!(sessions.history("/w/app", true, 30, WAIT).await.is_empty());
+    pause(200).await;
+    assert_eq!(started.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn with_a_session_of_codex_connected_the_history_waits_a_little_for_its_threads_and_keeps_the_connection() {
+    let t = Setup::new();
+    list_threads(&t, &["a", THREAD]);
+    let (sessions, _, stopped) = sessions_starting(&t, Ok(true));
+    assert_eq!(
+        sessions
+            .launch("/work", None, None, None, None, false)
+            .await
+            .map(|l| l.thread_id)
+            .as_deref(),
+        Ok(THREAD)
+    );
+    // The session open is not among them.
+    let past = sessions.history("/w/app", false, 30, WAIT).await;
+    assert_eq!(ids_of(&past), ["a"]);
+    // Not listed in time: those of the last time.
+    assert_eq!(
+        ids_of(&sessions.history("/w/app", false, 30, Duration::ZERO).await),
+        ["a"]
+    );
+    until("listed again", 5000, || t.server.called("thread/list").len() == 2).await;
+    pause(100).await;
+    assert_eq!(stopped.load(Ordering::SeqCst), 0);
+    assert_eq!(t.server.clients(), 1);
+}
+
+/// The share of each window of the plan's limits a session shows, and its plan.
+type Seen = Option<(Option<f64>, Option<f64>, Option<String>)>;
+
+fn limits_seen(s: &SessionInfo) -> Seen {
+    s.codex_limits.as_ref().map(|l| {
+        (
+            l.primary.as_ref().map(|w| w.percent),
+            l.secondary.as_ref().map(|w| w.percent),
+            l.plan.clone(),
+        )
+    })
+}
+
+#[tokio::test]
+async fn the_limits_of_the_plan_codex_tells_are_in_every_session_and_follow_its_updates() {
+    let t = Setup::new();
+    t.server.handle("account/rateLimits/read", |_, _| {
+        let window = |percent, mins, at| json!({ "usedPercent": percent, "windowDurationMins": mins, "resetsAt": at });
+        Ok(json!({
+            "rateLimits": {
+                "limitId": "codex",
+                "primary": window(12, 300, 1_800_000_000),
+                "secondary": window(40, 10080, 1_800_400_000),
+                "planType": "plus",
+            },
+        }))
+    });
+    std::fs::write(
+        &t.file,
+        format!(
+            "[{{ \"threadId\": \"{THREAD}\", \"cwd\": \"/work\" }}, {{ \"threadId\": \"thread-2\", \"cwd\": \"/x\" }}]"
+        ),
+    )
+    .unwrap();
+    let sessions = t.make();
+    sessions.load().await;
+    let seen = || sessions.sessions().iter().map(limits_seen).collect::<Vec<_>>();
+    let told = Some((Some(12.0), Some(40.0), Some("plus".to_string())));
+    until("read", 5000, || seen() == [told.clone(), told.clone()]).await;
+    let first = sessions.sessions()[0].codex_limits.clone().unwrap();
+    let primary = first.primary.unwrap();
+    assert_eq!(primary.minutes.map(|m| m.0), Some(300));
+    assert_eq!(primary.resets_at.map(|r| r.0), Some(1_800_000_000_000));
+
+    t.server.notify_account(
+        "account/rateLimits/updated",
+        json!({ "rateLimits": { "limitId": "codex", "primary": { "usedPercent": 15 }, "secondary": { "usedPercent": 41 } } }),
+    );
+    let updated = Some((Some(15.0), Some(41.0), Some("plus".to_string())));
+    until("updated", 5000, || seen() == [updated.clone(), updated.clone()]).await;
+}
+
+#[tokio::test]
+async fn when_codex_tells_no_limits_a_session_goes_on_without_them() {
+    for answer in [Ok(json!({})), Err("chatgpt authentication required".to_string())] {
+        let t = Setup::new();
+        t.server.handle("account/rateLimits/read", move |_, _| answer.clone());
+        t.launch().await;
+        until("asked", 5000, || t.server.called("account/rateLimits/read").len() == 1).await;
+        let r = t.sessions.input(THREAD, said("続けて")).await;
+        assert_eq!((r.ok, r.queued), (true, Some(false)));
+        assert_eq!(t.server.called("turn/start").len(), 1);
+        pause(50).await;
+        assert_eq!(t.info().codex_limits, None);
+    }
+}
+
+/// What account/rateLimits/read answers with the plan's limits: `percent` used of the five hours, on the plan `plan`.
+fn read_answer(percent: i64, plan: &str) -> Value {
+    json!({ "rateLimits": { "limitId": "codex", "primary": { "usedPercent": percent }, "planType": plan } })
+}
+
+#[tokio::test]
+async fn a_new_connection_reads_the_limits_again_and_shows_none_when_it_tells_none() {
+    let t = Setup::new();
+    t.server
+        .handle("account/rateLimits/read", |_, _| Ok(read_answer(12, "plus")));
+    t.launch().await;
+    let plus = Some((Some(12.0), None, Some("plus".to_string())));
+    until("read", 5000, || limits_seen(&t.info()) == plus).await;
+
+    // The app-server started again with another login: the limits are read again, and what the first told goes.
+    let next: [(Result<Value, String>, Seen); 3] = [
+        (
+            Ok(read_answer(30, "pro")),
+            Some((Some(30.0), None, Some("pro".to_string()))),
+        ),
+        (
+            Ok(json!({ "rateLimits": { "primary": null, "secondary": null } })),
+            None,
+        ),
+        (Err("chatgpt authentication required".to_string()), None),
+    ];
+    for (round, (answer, seen)) in next.into_iter().enumerate() {
+        t.server.handle("account/rateLimits/read", move |_, _| answer.clone());
+        t.server.drop_clients();
+        until("read again", 8000, || {
+            t.server.called("account/rateLimits/read").len() == round + 2
+        })
+        .await;
+        until("loaded again", 5000, || t.info().status == SessionStatus::Idle).await;
+        pause(50).await;
+        assert_eq!(limits_seen(&t.info()), seen, "round {round}");
+    }
+}
+
+#[tokio::test]
+async fn an_update_told_before_the_answer_to_the_read_stays_and_the_read_gives_its_plan() {
+    let t = Setup::new();
+    t.server.handle("account/rateLimits/read", |_, fake| {
+        fake.notify_account(
+            "account/rateLimits/updated",
+            json!({ "rateLimits": { "limitId": "codex", "primary": { "usedPercent": 15 } } }),
+        );
+        Ok(read_answer(12, "plus"))
+    });
+    t.launch().await;
+    let updated = Some((Some(15.0), None, Some("plus".to_string())));
+    until("read", 5000, || limits_seen(&t.info()) == updated).await;
+    pause(50).await;
+    assert_eq!(limits_seen(&t.info()), updated);
+}
+
+#[tokio::test]
+async fn what_an_older_connection_tells_of_the_limits_is_left_out() {
+    let t = Setup::new();
+    t.server
+        .handle("account/rateLimits/read", |_, _| Ok(read_answer(12, "plus")));
+    t.launch().await;
+    let plus = Some((Some(12.0), None, Some("plus".to_string())));
+    until("read", 5000, || limits_seen(&t.info()) == plus).await;
+
+    let older = t.sessions.lock().connection - 1;
+    t.sessions.take_read_limits(older, Some(read_answer(90, "pro")));
+    t.sessions.take_read_limits(older, None);
+    t.sessions
+        .take_updated_limits(older, Some(&read_answer(90, "pro")["rateLimits"]));
+    assert_eq!(limits_seen(&t.info()), plus);
+}
+
+#[tokio::test]
+async fn starting_the_app_server_again_with_another_account_stops_the_turn_says_so_and_the_session_goes_on() {
+    let t = Setup::new();
+    t.launch().await;
+    t.sessions.input(THREAD, said("長い作業")).await;
+    assert_eq!(t.info().status, SessionStatus::Busy);
+
+    assert_eq!(t.sessions.restart_server().await, 1);
+    until("the thread loaded again", 8000, || {
+        t.server.called("thread/resume").len() == 1
+    })
+    .await;
+    until("the turn told stopped", 8000, || t.named("StopFailure").len() == 1).await;
+    let summary = t.named("StopFailure")[0].summary.clone().unwrap_or_default();
+    assert!(summary.contains("アカウントを切り替えた"), "{summary}");
+    assert!(t.named("Stop").is_empty());
+    assert_eq!(t.info().status, SessionStatus::Idle);
+
+    // Nothing under way: nothing stops, and the session is still there.
+    assert_eq!(t.sessions.restart_server().await, 0);
+    until("loaded again", 8000, || t.server.called("thread/resume").len() == 2).await;
+    assert_eq!(t.named("StopFailure").len(), 1);
+    assert!(t.sessions.has(THREAD));
+}
+
+// ---- chats (chat.rs) ----
+
+/// What a chat's thread/start, thread/resume and thread/fork carry besides their own parameters.
+fn with_chat(mut params: Value) -> Value {
+    crate::chat::codex_chat_params(&mut params);
+    params
+}
+
+#[tokio::test]
+async fn a_chat_starts_read_only_never_asking_with_live_web_search_without_the_rule_and_is_marked_and_kept() {
+    let t = Setup::new();
+    assert_eq!(
+        t.sessions
+            .launch("/chat", None, None, None, None, true)
+            .await
+            .map(|l| l.thread_id)
+            .as_deref(),
+        Ok(THREAD)
+    );
+    assert_eq!(
+        t.server.called("thread/start")[0],
+        json!({
+            "cwd": "/chat", "sandbox": "read-only", "approvalPolicy": "never", "config": { "web_search": "live" },
+        })
+    );
+    assert_eq!(t.info().profile, Some(gasho_protocol::SessionProfile::Chat));
+    assert_eq!(serde_json::to_value(t.info()).unwrap()["profile"], "chat");
+    assert!(t.sessions.is_chat(THREAD));
+    assert_eq!(kept(&t)[0]["profile"], "chat");
+    // An ordinary session has neither the settings nor the mark.
+    let o = Setup::new();
+    o.launch().await;
+    assert_eq!(o.info().profile, None);
+    assert!(kept(&o)[0].get("profile").is_none());
+    assert!(o.server.called("thread/start")[0].get("sandbox").is_none());
+}
+
+#[tokio::test]
+async fn a_chat_runs_no_command_for_the_shell_its_text_goes_to_the_model() {
+    let t = Setup::new();
+    assert!(t.sessions.launch("/chat", None, None, None, None, true).await.is_ok());
+    assert!(t.sessions.input(THREAD, typed("!ls -la")).await.ok);
+    assert!(t.server.called("thread/shellCommand").is_empty());
+    assert_eq!(text_of_input(&t.server.called("turn/start")[0]), "!ls -la");
+}
+
+#[tokio::test]
+async fn a_chat_comes_back_after_hibernation_and_a_restart_with_its_settings_and_its_mark() {
+    let t = Setup::new();
+    assert!(t.sessions.launch("/chat", None, None, None, None, true).await.is_ok());
+    t.sessions.input(THREAD, said("最初の発言")).await;
+    finish_turn(&t, "turn-1").await;
+    t.sessions.hibernate_idle(0).await;
+    t.server.drop_clients();
+
+    let again = t.make();
+    again.load().await;
+    assert_eq!(
+        Setup::info_of(&again).profile,
+        Some(gasho_protocol::SessionProfile::Chat)
+    );
+    assert_eq!(again.input(THREAD, said("続き")).await.queued, Some(true));
+    until("loaded again", 5000, || t.server.called("thread/resume").len() == 1).await;
+    assert_eq!(
+        t.server.called("thread/resume")[0],
+        with_chat(json!({ "threadId": THREAD, "excludeTurns": true }))
+    );
+    until("the input sent", 5000, || t.server.called("turn/start").len() == 2).await;
+    assert_eq!(
+        Setup::info_of(&again).profile,
+        Some(gasho_protocol::SessionProfile::Chat)
+    );
+}
+
+#[tokio::test]
+async fn a_fork_of_a_chat_is_a_chat() {
+    let t = Setup::new();
+    assert!(t.sessions.launch("/chat", None, None, None, None, true).await.is_ok());
+    assert_eq!(t.sessions.fork(THREAD, "コピー").await.as_deref(), Ok("fork-1"));
+    assert_eq!(
+        t.server.called("thread/fork")[0],
+        with_chat(json!({ "threadId": THREAD, "excludeTurns": true }))
+    );
+    assert!(t.sessions.is_chat("fork-1"));
+}
+
+#[tokio::test]
+async fn a_thread_in_a_chats_folder_is_opened_again_as_a_chat_and_never_with_the_persons_settings() {
+    let t = Setup::new();
+    let folder = tempfile::tempdir().unwrap();
+    let cwd = folder.path().to_string_lossy().into_owned();
+    let thread = {
+        let cwd = cwd.clone();
+        move |p: &Value, _: &crate::codex_rpc::tests::Fake| {
+            Ok(json!({
+                "thread": { "id": p["threadId"], "cwd": cwd, "status": { "type": "idle" }, "preview": "天気",
+                            "createdAt": 100, "updatedAt": 200 },
+                "model": "gpt-test",
+            }))
+        }
+    };
+    t.server.handle("thread/read", thread.clone());
+    t.server.handle("thread/resume", thread);
+    let chats = cwd.clone();
+    let chat_folder = move |c: &str| c == chats;
+    assert_eq!(t.sessions.reopen("old", &chat_folder).await.as_deref(), Ok("old"));
+    assert_eq!(t.server.called("thread/read")[0], json!({ "threadId": "old" }));
+    assert_eq!(
+        t.server.called("thread/resume")[0],
+        with_chat(json!({ "threadId": "old", "excludeTurns": true }))
+    );
+    assert!(t.sessions.is_chat("old"));
+
+    // Its folder could not be read first: once opened with the person's settings, it is left again.
+    t.server.handle("thread/read", |_, _| Err("cannot read".into()));
+    assert!(
+        t.sessions
+            .reopen("other", &chat_folder)
+            .await
+            .unwrap_err()
+            .contains("チャットの設定で開けませんでした")
+    );
+    assert_eq!(
+        t.server.called("thread/unsubscribe"),
+        vec![json!({ "threadId": "other" })]
+    );
+    assert!(!t.sessions.has("other"));
 }

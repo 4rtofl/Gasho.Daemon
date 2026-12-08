@@ -1,6 +1,6 @@
 // What the Gasho screen reads of a session (the parts of daemon.ts that #3 moves): a page of its conversation, the
-// git graph of its repository, the folders and files of its folder (and a text file written back), the images and
-// videos Claude sent in it, the skills its Claude Code takes, and the plan's usage limits.
+// git graph of its repository, the folders and files of its folder (and a text file written back), the files Claude
+// sent in it, the skills its Claude Code takes, and the plan's usage limits.
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
@@ -51,7 +51,7 @@ impl Daemon {
                 session_id,
                 path,
             } => spawn(self, move |d| async move {
-                let r = match d.folder_of(&session_id) {
+                let r = match d.folder_of(&session_id).await {
                     Some(root) => list_dir(&root, &path).await.map_err(|e| e.error),
                     None => Err(NO_SESSION.into()),
                 };
@@ -72,7 +72,7 @@ impl Daemon {
                 session_id,
                 path,
             } => spawn(self, move |d| async move {
-                let r = match d.folder_of(&session_id) {
+                let r = match d.folder_of(&session_id).await {
                     Some(root) => read_file_at(&root, &path).await.map_err(|e| e.error),
                     None => Err(NO_SESSION.into()),
                 };
@@ -107,7 +107,7 @@ impl Daemon {
                     Some(false) => DaemonToHub::Media {
                         request_id,
                         media: None,
-                        error: Some("この会話で Claude が送った画像や動画ではありません。".into()),
+                        error: Some("この会話で Claude が送ったファイルではありません。".into()),
                         not_found: None,
                     },
                     Some(true) => match read_media_part(&path, offset, length).await {
@@ -156,7 +156,7 @@ impl Daemon {
                 create,
             } => spawn(self, move |d| async move {
                 let create = create == Some(true);
-                let result = match d.folder_of(&session_id) {
+                let result = match d.folder_of(&session_id).await {
                     None => failed(NO_SESSION),
                     Some(root) => match write_file_at(&root, &path, &content, base_hash.as_deref(), create).await {
                         Ok(written) => {
@@ -181,15 +181,16 @@ impl Daemon {
     }
 
     /// The folder of a session this daemon knows, of either agent.
-    fn folder_of(&self, session_id: &str) -> Option<PathBuf> {
-        let tracked = self
-            .state
-            .lock()
-            .unwrap()
-            .tracked
-            .get(session_id)
-            .map(|i| PathBuf::from(&i.cwd));
-        tracked.or_else(|| self.codex.cwd_of(session_id).map(PathBuf::from))
+    async fn folder_of(&self, session_id: &str) -> Option<PathBuf> {
+        // Codex's sessions are known before the Gasho server is connected to.
+        if let Some(cwd) = self
+            .codex
+            .cwd_of(session_id)
+            .or_else(|| self.antigravity.cwd_of(session_id))
+        {
+            return Some(PathBuf::from(cwd));
+        }
+        self.tracked_session(session_id).await.map(|i| PathBuf::from(i.cwd))
     }
 
     async fn github_of(&self, cwd: &Path) -> Option<GitHubRepo> {
@@ -223,7 +224,7 @@ impl Daemon {
     /// The folder of a session's repository: its own folder, or `repo` inside it. Only sessions this daemon tracks,
     /// and only a repository it found inside the folder, never a path the browser made up.
     async fn repo_dir(&self, session_id: &str, repo: Option<&str>) -> Result<PathBuf, String> {
-        let Some(cwd) = self.folder_of(session_id) else {
+        let Some(cwd) = self.folder_of(session_id).await else {
             return Err(NO_SESSION.into());
         };
         let Some(repo) = repo else { return Ok(cwd) };
@@ -271,16 +272,10 @@ impl Daemon {
     /// The skills and commands a session's Claude Code takes after "/".
     async fn skills(&self, session_id: &str) -> CommandResult {
         // Codex's sessions have none (answered in codex.rs).
-        let Some((cwd, worktree)) = self
-            .state
-            .lock()
-            .unwrap()
-            .tracked
-            .get(session_id)
-            .map(|i| (PathBuf::from(&i.cwd), i.worktree.clone()))
-        else {
+        let Some(info) = self.tracked_session(session_id).await else {
             return failed(NO_SESSION);
         };
+        let (cwd, worktree) = (PathBuf::from(info.cwd), info.worktree);
         let skills = list_skills(&SkillPlaces {
             claude_dir: self.cfg.claude_dir.clone(),
             claude_json: home_dir().join(".claude.json"),

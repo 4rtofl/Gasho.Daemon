@@ -244,6 +244,7 @@ fn make(
         claude_dir: claude_dir.to_path_buf(),
         claude_bin: claude.into(),
         codex_bin: "codex".into(),
+        agy_bin: "/nonexistent/gasho-test-agy".into(),
         poll_interval_ms: 60_000,
         state_dir: dir.to_path_buf(),
         plugin_data_dir: dir.join("plugin-data"),
@@ -548,6 +549,73 @@ fn a_restart_of_gasho_daemon_keeps_a_hibernated_session_and_its_conversation_can
     });
 }
 
+/// Whether Claude Code was started as a chat: with the tools WebSearch and WebFetch only and no MCP server, and
+/// without the plugin and the rule about worktrees.
+fn started_as_chat(args: &[String]) -> bool {
+    let chat = crate::chat::claude_chat_args();
+    chat.iter().all(|a| args.contains(a))
+        && !args
+            .iter()
+            .any(|a| a == "--plugin-dir" || a == "--append-system-prompt")
+}
+
+#[test]
+fn a_chat_comes_back_from_hibernation_and_from_a_restart_still_a_chat_with_web_tools_only() {
+    rt().block_on(async {
+        let mut s = setup().await;
+        s.d.managed().get_mut(SID).unwrap().profile = Some("chat".into());
+        s.d.hibernate_idle().await;
+        s.term.agents(json!([]));
+        s.d.refresh_wait().await;
+        assert_eq!(s.shown().unwrap()["profile"], "chat");
+        let saved: Value = serde_json::from_str(&std::fs::read_to_string(s.dir.join("managed.json")).unwrap()).unwrap();
+        assert_eq!(saved[0]["profile"], "chat");
+        // A restart of gasho-daemon keeps it a chat.
+        let (again, sent) = s.make();
+        again.load_managed().await;
+        again.refresh_wait().await;
+        s.sent = sent;
+        assert_eq!(s.shown().unwrap()["profile"], "chat");
+        assert_eq!(again.control_sessions()[0]["profile"], "chat");
+        let r = input(&again, SID, "続きを調べて").await;
+        assert!(r.ok, "{r:?}");
+        waking(&again).await;
+        let term = s.term.clone();
+        until("the input was typed", || {
+            term.entered().iter().any(|e| e == "続きを調べて")
+        })
+        .await;
+        let args = s.term.t().started[0].args.clone();
+        assert_eq!(args[..3], ["--remote-control=眠るセッション", "--resume", SID]);
+        assert!(started_as_chat(&args), "{args:?}");
+        again.refresh_wait().await;
+        assert_eq!(s.shown().unwrap()["profile"], "chat");
+    });
+}
+
+#[test]
+fn an_ordinary_session_comes_back_as_it_was_started_not_as_a_chat() {
+    rt().block_on(async {
+        let mut s = setup().await;
+        s.d.hibernate_idle().await;
+        s.term.agents(json!([]));
+        s.d.refresh_wait().await;
+        assert_eq!(s.shown().unwrap().get("profile"), None);
+        assert!(s.d.control_sessions()[0].get("profile").is_none());
+        assert!(input(&s.d, SID, "続き").await.ok);
+        waking(&s.d).await;
+        let term = s.term.clone();
+        until("the input was typed", || term.entered().iter().any(|e| e == "続き")).await;
+        let args = s.term.t().started[0].args.clone();
+        assert!(
+            !args
+                .iter()
+                .any(|a| a.starts_with("--tools") || a == "--strict-mcp-config")
+        );
+        assert!(args.iter().any(|a| a == "--append-system-prompt"));
+    });
+}
+
 #[test]
 fn renaming_a_hibernated_session_does_not_wake_it_claude_code_is_told_once_it_is_back() {
     rt().block_on(async {
@@ -720,6 +788,22 @@ fn a_fork_starts_a_copy_of_the_conversation_names_it_with_rename_and_keeps_where
 }
 
 #[test]
+fn a_fork_of_a_chat_is_a_chat_and_cannot_have_claude_in_chrome() {
+    rt().block_on(async {
+        let s = setup().await;
+        s.d.managed().get_mut(SID).unwrap().profile = Some("chat".into());
+        let r = s.d.fork(SID, None, Some(true)).await;
+        assert!(r.error.unwrap().contains("Claude in Chrome"));
+        *s.term.listed_as.lock().unwrap() = FORK.into();
+        let r = s.d.fork(SID, None, None).await;
+        assert!(r.ok, "{r:?}");
+        let args = s.term.t().started[0].args.clone();
+        assert!(started_as_chat(&args), "{args:?}");
+        assert!(s.d.managed().get(FORK).unwrap().is_chat());
+    });
+}
+
+#[test]
 fn a_fork_never_takes_the_session_it_was_forked_from_and_needs_a_conversation_and_gashos_session() {
     rt().block_on(async {
         let s = setup().await;
@@ -802,6 +886,40 @@ fn past_conversations_are_listed_and_opened_again_under_their_title() {
 }
 
 #[test]
+fn a_past_conversation_in_a_chats_folder_is_opened_again_as_a_chat() {
+    rt().block_on(async {
+        let mut s = setup().await;
+        let old = "55555555-2222-3333-4444-777777777777";
+        let project = s
+            .claude_dir
+            .join("projects")
+            .join(crate::history::project_dir_name(&s.folder));
+        std::fs::create_dir_all(&project).unwrap();
+        std::fs::write(
+            project.join(format!("{old}.jsonl")),
+            format!(
+                "{}\n",
+                json!({ "type": "user", "cwd": s.folder, "message": { "role": "user", "content": "天気を調べて" } })
+            ),
+        )
+        .unwrap();
+        // Its record is gone (its Claude Code ended), but its folder is a chat's.
+        s.d.launched.chat_folders.add(&s.folder);
+        *s.term.listed_as.lock().unwrap() = old.into();
+        let r = s.d.resume(old).await;
+        assert!(r.ok, "{r:?}");
+        let args = s.term.t().started[0].args.clone();
+        assert_eq!(args[1..3], ["--resume", old]);
+        assert!(started_as_chat(&args), "{args:?}");
+        assert!(s.d.managed().get(old).unwrap().is_chat());
+        s.d.refresh_wait().await;
+        s.shown();
+        let opened = s.last.iter().find(|x| x["sessionId"] == old).unwrap();
+        assert_eq!(opened["profile"], "chat");
+    });
+}
+
+#[test]
 fn the_model_names_read_from_the_picker_are_kept_in_models_json_and_a_shorter_list_is_not_taken() {
     rt().block_on(async {
         let s = setup().await;
@@ -836,11 +954,11 @@ fn when_the_model_names_are_unknown_an_idle_sessions_picker_is_opened_and_closed
     rt().block_on(async {
         let s = setup().await;
         s.d.state.lock().unwrap().models = None;
-        s.d.probe_models_when_stale().await;
+        s.d.probe_models_when_stale(&HashSet::new()).await;
         // The fake does not open a picker: it was typed, nothing was read, and the next look waits a day.
         assert_eq!(s.term.entered(), ["/model"]);
         assert!(*s.d.asleep().next_models_probe.lock().unwrap() > now_ms() + HOUR);
-        s.d.probe_models_when_stale().await;
+        s.d.probe_models_when_stale(&HashSet::new()).await;
         assert_eq!(s.term.entered(), ["/model"]);
     });
 }
@@ -1438,12 +1556,13 @@ fn a_restart_while_a_session_is_being_ended_with_its_terminal_slow_to_answer_one
         s.term.t().live.clear();
 
         let (again, _) = s.make_waiting(Duration::from_secs(5));
-        let pid = s.first.0;
-        std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(100));
-            crate::managed::signal(pid, libc::SIGTERM);
-        });
-        again.load_managed().await;
+        // It ends once it has been found still running and is given the time an end takes, not before.
+        let ends = async {
+            again.asleep().ending_waited.notified().await;
+            assert!(is_alive(s.first.0));
+            crate::managed::signal(s.first.0, libc::SIGTERM);
+        };
+        tokio::join!(again.load_managed(), ends);
         assert!(hibernated(&again, SID).is_some());
         assert_eq!(s.term.t().killed, ["t1"]);
         assert!(s.term.t().started.is_empty());

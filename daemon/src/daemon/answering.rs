@@ -179,7 +179,7 @@ impl Daemon {
         if t.keys(&terminal, &["Esc"]).await.is_err() {
             return failed("端末を操作できなかったため、答えられませんでした。端末か公式アプリで答えてください。");
         }
-        self.settle_after_answer(session_id, request_id, message.clone());
+        self.settle_after_answer(session_id, request_id, message.clone()).await;
         log!(
             "{name}: closed Claude's question{}",
             if message.is_some() {
@@ -336,7 +336,7 @@ impl Daemon {
                 return failed("端末を操作できなかったため、答えられませんでした。端末か公式アプリで答えてください。");
             }
         }
-        self.settle_after_answer(session_id, request_id, message.clone());
+        self.settle_after_answer(session_id, request_id, message.clone()).await;
         let word = serde_json::to_value(decision)
             .ok()
             .and_then(|v| v.as_str().map(String::from))
@@ -350,7 +350,7 @@ impl Daemon {
 
     /// After a dialog was answered by its keys: input waits until Claude Code has settled, a message given goes as the
     /// next message, and the session is read again soon.
-    fn settle_after_answer(self: &Arc<Self>, session_id: &str, request_id: &str, message: Option<String>) {
+    async fn settle_after_answer(self: &Arc<Self>, session_id: &str, request_id: &str, message: Option<String>) {
         self.l()
             .settle_until
             .lock()
@@ -365,6 +365,7 @@ impl Daemon {
                     ..QueuedInput::default()
                 },
             );
+            self.save_managed().await;
         }
         self.schedule_refresh(Duration::from_millis(500));
         self.emit_sessions();

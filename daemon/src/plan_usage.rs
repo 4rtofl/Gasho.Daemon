@@ -185,10 +185,19 @@ async fn until_stopped(stopped: &mut watch::Receiver<bool>) {
 /// more to end, which it does by itself once it has answered (its stdin is closed). Its process group gets SIGTERM,
 /// then SIGKILL, if it still runs `run` after its start, or when the reader is stopped (`stopped`); the answer is then
 /// "killed" at once.
-async fn ask_claude(claude: &str, cwd: &std::path::Path, run: Duration, mut stopped: watch::Receiver<bool>) -> Asked {
+async fn ask_claude(
+    claude: &str,
+    cwd: &std::path::Path,
+    env: &[(String, String)],
+    run: Duration,
+    mut stopped: watch::Receiver<bool>,
+) -> Asked {
     let mut c = Command::new(claude);
     c.args(ARGS)
         .current_dir(cwd)
+        // The default account's login, as the sessions have it (not gasho-daemon's own CLAUDE_CONFIG_DIR).
+        .env_remove("CLAUDE_CONFIG_DIR")
+        .envs(env.iter().map(|(k, v)| (k, v)))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -317,6 +326,8 @@ pub struct PlanUsageReader {
     run: Duration,
     /// Set when gasho-daemon stops: a read under way, and any later one, ends at once and Claude Code is stopped.
     stopped: watch::Sender<bool>,
+    /// What Claude Code runs with besides gasho-daemon's environment: the default account's CLAUDE_CONFIG_DIR.
+    env: Mutex<Vec<(String, String)>>,
 }
 
 impl PlanUsageReader {
@@ -328,6 +339,19 @@ impl PlanUsageReader {
             state: Mutex::new(ReaderState::default()),
             run: RUN,
             stopped: watch::channel(false).0,
+            env: Mutex::new(Vec::new()),
+        }
+    }
+
+    /// Reads the limits of another account from now on (the default changed): those known are of the one before.
+    pub fn set_env(&self, env: Vec<(String, String)>) {
+        let mut e = self.env.lock().unwrap();
+        if *e != env {
+            *e = env;
+            // A read under way is of the account before: it is not kept.
+            let mut s = self.state.lock().unwrap();
+            s.last = None;
+            s.running = None;
         }
     }
 
@@ -345,18 +369,19 @@ impl PlanUsageReader {
                 Some((run, fut)) => (*run, fut.clone()),
                 None => {
                     s.runs += 1;
-                    let (claude, dir, run, stopped) = (
+                    let (claude, dir, run, stopped, env) = (
                         self.claude.clone(),
                         self.dir.clone(),
                         self.run,
                         self.stopped.subscribe(),
+                        self.env.lock().unwrap().clone(),
                     );
                     let fut = async move {
                         tokio::fs::create_dir_all(&dir).await.map_err(|e| {
                             crate::log!("could not read the plan's usage limits {e}");
                             "使用量の上限を読めませんでした。".to_string()
                         })?;
-                        let asked = ask_claude(&claude, &dir, run, stopped).await;
+                        let asked = ask_claude(&claude, &dir, &env, run, stopped).await;
                         match asked.answer {
                             Some(answer) => usage_of(&answer, now()),
                             None => Err(failure(&asked)),
@@ -535,6 +560,7 @@ mod tests {
         let asked = ask_claude(
             &claude,
             dir.path(),
+            &[],
             Duration::from_millis(1500),
             watch::channel(false).1,
         )

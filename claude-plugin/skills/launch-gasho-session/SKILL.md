@@ -66,6 +66,11 @@ $GD session launch --cwd <Repo>-worktrees/<名前> --name <名前> --trust --pro
 - `--name` は必ず付ける。付けると、daemon はまず `/rename` でその名前を Claude Code に付け、ListAgents にその名前が出るまで待ってから指示文を送る。付けないと、最初のメッセージのあとで Gasho がタイトルから名前を付け直すので、返ってきた名前がすぐ古くなる
 - `--trust` は、作ったばかりのワークツリーを Claude Code に信頼させる（「このフォルダーを信頼するか」に Yes と答える）。利用者のリポジトリに自分で作ったワークツリーにだけ使う
 - 指示文は `--prompt TEXT`、`--prompt-file FILE`、`--prompt -`（標準入力）のどれかで渡す
+- `--effort <level>` を付けると、その Effort でセッションが始まる（付けないと、Gasho の設定の画面でそのエージェントに選んだ既定の Effort。選んでいなければ、そのエージェントの既定）。作業の大きさに合わせて変えたいときや、利用者に指定されたときに付ける
+  - Claude Code（既定）は `low`・`medium`・`high`・`xhigh`・`max` のどれか
+  - Codex（`--agent codex`）は、Codex が使うモデルが受け付ける値（多くのモデルは `low`・`medium`・`high`・`xhigh`・`max`）。受け付けない値のエラーに、受け付ける値が出る
+  - Antigravity（`--agent antigravity`）は、Claude Code と同じ値。Antigravity の思考レベル（`low`・`medium`・`high`・`xhigh`）のうち、モデルが持つ、指定した値以下でいちばん近い値になる（`max` は持つうちの最も高い値。以下の値が無ければ、持つうちの最も低い値）。思考レベルを設定できなかったときは、Antigravity の既定のまま起動し、`warning` に理由が出る
+  - 受け付けない値だと、エラーになり、セッションは起動しない。`--effort` を知らない古い gasho-daemon が動いているときも、起動せずにエラーになる（「1. gasho-daemon の呼び方を決める」と同じく、利用者に伝える）
 - 呼んだセッション（このセッション）は、起動したセッションの親として覚えられる。Gasho の画面は、それを元に親子を出す
 - 結果は JSON で出る:
 

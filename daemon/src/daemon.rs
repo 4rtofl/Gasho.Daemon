@@ -7,7 +7,9 @@
 // conversations again, with the folders and repositories made from Gasho (#5). The plugins' daemon parts run in
 // plugins.rs (#7). Updates from Gasho are self_update.rs's, and the trial of a version an update started is trial.rs's
 // (#8).
+mod accounts;
 mod answering;
+pub(crate) mod antigravity;
 pub(crate) mod busy;
 pub(crate) mod codex;
 mod conversation;
@@ -15,16 +17,16 @@ mod reads;
 mod stopping;
 mod trial;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use gasho_protocol::{
-    AgentInfo, AgentOperation, CommandResult, DaemonToHub, FolderRepo, GitHubRepo, HubToDaemon, InputFeature, Int,
-    MachineAgents, MachineWire, RegisteredRepo, SessionInfo, SessionModel, SessionRepo, SessionStatus, SessionWire,
-    SessionWireReposItem, SessionWorktree,
+    AgentInfo, AgentModel, AgentOperation, CommandResult, DaemonToHub, FolderRepo, GitHubRepo, HubToDaemon,
+    InputFeature, Int, MachineAgents, MachineWire, RegisteredRepo, SessionInfo, SessionModel, SessionRepo,
+    SessionStatus, SessionWire, SessionWireReposItem, SessionWorktree,
 };
 use indexmap::IndexMap;
 use serde_json::Value;
@@ -40,18 +42,21 @@ use crate::hub_client::{self, Hub, HubEvent};
 use crate::launch::Launched;
 use crate::log;
 use crate::machine::{self, ClaudeInfo, Models};
+use crate::managed::is_alive;
 use crate::plugins::{PluginOptions, PluginRunner};
 use crate::repos::{RegisteredRepos, folders_repos, launchable_folders};
 use crate::self_update::{UpdateSetup, Updater};
-use crate::sessions::{AgentRow, RegistryInfo, list_agents, rc_mode_of, read_registry, session_status, waiting_for_of};
+use crate::sessions::{
+    AgentRow, RegistryInfo, list_agents, may_start_or_end, rc_mode_of, read_registry, session_status, waiting_for_of,
+};
 use crate::statusline::status_line_of;
 use crate::util::{home_dir, is_inside, now_ms};
-use conversation::{Reading, claude_state};
+use conversation::{Reading, claude_state, registry_state};
 
 /// The version of this gasho-daemon, which the Gasho server is told: 1.y.z (the TypeScript one is 0.y.z; this one does
 /// what 4rtofl/Gasho 91a86d8's does). It is also the version of the release (scripts/pack.ts reads it here, and the
 /// release writes it here): an update checks that the installed gasho-daemon says the version it asked for.
-pub const DAEMON_VERSION: &str = "1.0.14";
+pub const DAEMON_VERSION: &str = "1.23.5";
 
 const GITHUB_CACHE: Duration = Duration::from_secs(5 * 60);
 const REPOS_CACHE: Duration = Duration::from_secs(60);
@@ -62,8 +67,24 @@ const MEMORY_REFRESH: Duration = Duration::from_secs(15);
 const REGISTERED_REFRESH: Duration = Duration::from_secs(10);
 /// Status line reports come in bursts: the sessions are sent once for those that come within this time.
 const EMIT_DELAY: Duration = Duration::from_millis(500);
+/// While Claude works, its tokens are counted again at every refresh and change nearly every time: a list in which only
+/// they changed waits until this long after the last one sent (with the 3 s refresh, the screen has them within 45 s).
+const TOKENS_EVERY: Duration = Duration::from_secs(40);
 /// After a hook or a change in Claude Code's sessions folder, the states are read again this soon.
 const STATUS_READ_DELAY: Duration = Duration::from_millis(100);
+/// How often `claude agents --json` is read while Claude Code's sessions folder is watched: a session that starts or
+/// ends is seen there. The states are read again in between, every poll interval (see `read_states`).
+const LIST_WHILE_WATCHED: Duration = Duration::from_secs(10);
+/// A session that `claude agents` leaves out while its Claude Code still runs it is taken as gone once it has been left
+/// out this many refreshes in a row, and for this long: the list has come back empty while every session ran on
+/// (4rtofl/Gasho.Epic#34), and a refresh follows each hook, so the count alone can pass in a second.
+const UNLISTED_REFRESHES: u32 = 3;
+const UNLISTED_FOR: Duration = Duration::from_secs(10);
+/// How long what is read of a session not known yet waits for the first refresh (see first_refresh). The Gasho server
+/// gives up on an answer after 15 s (requestTimeout in 4rtofl/Gasho.Hub's relay.go); the rest is for reading the
+/// answer. A first refresh that takes longer (`claude agents` alone took 21 to 27 s on a busy Mac) still ends in
+/// "not found".
+pub(crate) const FIRST_REFRESH_WAIT: Duration = Duration::from_secs(10);
 
 const INPUT_FEATURES: [InputFeature; 4] = [
     InputFeature::Model,
@@ -81,6 +102,29 @@ const CLAUDE_OPERATIONS: [AgentOperation; 8] = [
     AgentOperation::Skills,
     AgentOperation::Shell,
 ];
+/// What a session of Codex can do from Gasho: files sent with an input, "/" offers its skills (and compacting it), "!"
+/// runs a command, it can be forked, and the work it runs in the background is shown.
+const CODEX_OPERATIONS: [AgentOperation; 5] = [
+    AgentOperation::Files,
+    AgentOperation::Skills,
+    AgentOperation::Shell,
+    AgentOperation::Fork,
+    AgentOperation::Background,
+];
+
+/// What a session of Codex can do: CODEX_OPERATIONS, and switch the model and the effort level, once Codex has listed
+/// its models.
+fn codex_operations(models: Option<&[AgentModel]>) -> Vec<AgentOperation> {
+    let models = models.unwrap_or_default();
+    let mut ops = CODEX_OPERATIONS.to_vec();
+    if !models.is_empty() {
+        ops.push(AgentOperation::Model);
+    }
+    if models.iter().any(|m| !m.efforts.is_empty()) {
+        ops.push(AgentOperation::Effort);
+    }
+    ops
+}
 
 /// The answer to what this version cannot do yet.
 pub const NOT_YET: &str = "Rust 版の gasho-daemon では、まだできません。";
@@ -95,6 +139,9 @@ type Cache<T> = HashMap<String, (Instant, T)>;
 pub struct State {
     pub tracked: IndexMap<String, SessionInfo>,
     last_sent: String,
+    /// last_sent without the tokens, and when it was sent (see TOKENS_EVERY).
+    last_sent_untokened: String,
+    last_sent_at: Option<Instant>,
     /// Whether a refresh has ended since the start. Until then no sessions are sent: the list would be empty, and the
     /// Gasho server would drop the sessions it kept from before the restart.
     refreshed: bool,
@@ -104,6 +151,7 @@ pub struct State {
     pub can_launch: bool,
     claude: Option<ClaudeInfo>,
     codex: Option<AgentInfo>,
+    antigravity: Option<AgentInfo>,
     folders: Vec<String>,
     folder_repos: Vec<FolderRepo>,
     registered_repos: Vec<RegisteredRepo>,
@@ -111,9 +159,18 @@ pub struct State {
     pub(crate) models: Option<Models>,
     emit_pending: bool,
     refresh_pending: bool,
-    statuses_pending: bool,
+    states_pending: bool,
+    /// The sessions that Claude Code's files name in place of the tracked ones (see `read_statuses`).
+    moved: HashSet<String>,
     /// The callers waiting for the refresh that runs next (see refresh_wait).
     refresh_waiters: Vec<oneshot::Sender<()>>,
+    /// The tracked sessions `claude agents` leaves out while their Claude Code still runs them: in how many refreshes
+    /// in a row, and since when (see `kept_unlisted`).
+    pub(crate) unlisted: HashMap<String, (u32, Instant)>,
+    /// How many rows `claude agents` printed last.
+    listed: usize,
+    /// The callers waiting for the first refresh to end (see first_refresh).
+    first_refresh_waiters: Vec<oneshot::Sender<()>>,
 }
 
 pub struct Daemon {
@@ -124,9 +181,16 @@ pub struct Daemon {
     pub launched: Launched,
     pub(crate) registered: tokio::sync::Mutex<RegisteredRepos>,
     refresh_now: Notify,
+    /// Asks for the states to be read again (see `read_states`), and then the screens.
+    states_now: Notify,
+    screens_now: Notify,
+    /// Taken while the screens of the sessions Gasho started are read: a read that began earlier must not leave what
+    /// it saw over what a later one did.
+    screens: tokio::sync::Mutex<()>,
     /// Count the reads that may overtake each other: a read that a later one overtook is not sent.
     claude_read: AtomicU64,
     codex_read: AtomicU64,
+    agy_read: AtomicU64,
     folder_repos_read: AtomicU64,
     repos_read: AtomicU64,
     /// The daemon parts of plugins (plugins.rs).
@@ -139,11 +203,17 @@ pub struct Daemon {
     pub(crate) busy: busy::Busy,
     /// The sessions of Codex that Gasho started (#6).
     pub codex: Arc<CodexSessions>,
+    /// The sessions of Antigravity that Gasho started (#97).
+    pub antigravity: Arc<crate::antigravity::AgySessions>,
     /// Updates of gasho-daemon from Gasho (#8): set by `run`, as it was installed. Without it, as from a clone: Gasho
     /// cannot update it.
     pub(crate) updater: std::sync::OnceLock<Arc<Updater>>,
     /// gasho-daemon has begun to end (`quit`).
     exiting: AtomicBool,
+    /// The login shells of the sessions' folders, in the browsers' terminals (shells.rs, #100).
+    pub(crate) shells: Arc<crate::shells::Shells>,
+    /// The accounts of Claude Code and Codex saved on this working server, and their default (accounts.rs, #132).
+    pub(crate) accounts: Arc<crate::accounts::Accounts>,
 }
 
 /// A value of a field that `tracked` keeps as found in the folder (see `Daemon::cached`).
@@ -154,12 +224,24 @@ fn fresh<T: Clone>(cache: &Cache<T>, key: &str, max: Duration) -> Option<T> {
         .map(|(_, v)| v.clone())
 }
 
-/// A session's state from its file, else from the list's `row`; returns whether it changed.
-fn apply_status(info: &mut SessionInfo, row: Option<&AgentRow>, reg: Option<&RegistryInfo>) -> bool {
-    let before = info.status;
+/// The list as sent, without the tokens.
+fn without_tokens(sessions: &[SessionInfo]) -> String {
+    let bare: Vec<SessionInfo> = sessions
+        .iter()
+        .cloned()
+        .map(|mut i| {
+            i.tokens = None;
+            i.token_hours = None;
+            i
+        })
+        .collect();
+    serde_json::to_string(&bare).unwrap_or_default()
+}
+
+/// A session's state from its file, else from the list's `row`.
+fn apply_status(info: &mut SessionInfo, row: Option<&AgentRow>, reg: Option<&RegistryInfo>) {
     info.status = session_status(row, reg);
     info.waiting_for = waiting_for_of(row, reg);
-    info.status != before
 }
 
 /// A session as `refresh` first tracks it, for the tests of other modules.
@@ -175,8 +257,10 @@ pub(crate) fn new_session_for_tests(session_id: &str, cwd: &str) -> SessionInfo 
 pub(crate) fn new_session(row: &AgentRow) -> SessionInfo {
     SessionInfo {
         agent: None,
+        agent_effort: None,
         background: None,
         bridge_session_id: None,
+        codex_limits: None,
         context: None,
         cost_usd: None,
         cwd: row.cwd.clone().unwrap_or_default(),
@@ -196,6 +280,7 @@ pub(crate) fn new_session(row: &AgentRow) -> SessionInfo {
         pid: None,
         pr_links: Vec::new(),
         previous_session_ids: None,
+        profile: None,
         rc_mode: gasho_protocol::RcMode::None,
         repos: None,
         resume_error: None,
@@ -218,6 +303,8 @@ fn failed(error: &str) -> CommandResult {
         ended: None,
         error: Some(error.to_string()),
         history: None,
+        login: None,
+        stopped_turns: None,
         needs_trust: None,
         ok: false,
         path: None,
@@ -240,9 +327,52 @@ impl Daemon {
         // The plugins reach the daemon (its sessions and folders) once it is made.
         let me = Arc::new(std::sync::OnceLock::new());
         let (plugins, hook_relay) = plugin_parts(&cfg, &hub, &me);
-        let codex = codex::codex_parts(&cfg, &hub, launched.terminals.clone(), &me);
+        let accounts = crate::accounts::Accounts::load(crate::accounts::AccountsOptions {
+            state_dir: cfg.state_dir.clone(),
+            claude_home: cfg.claude_dir.clone(),
+            codex_home: std::env::var_os("CODEX_HOME")
+                .filter(|h| !h.is_empty())
+                .map(PathBuf::from),
+            claude_bin: cfg.claude_bin.clone(),
+            codex_bin: cfg.codex_bin.clone(),
+            changed: {
+                let me = me.clone();
+                Arc::new(move || {
+                    if let Some(d) = me.get().and_then(std::sync::Weak::upgrade) {
+                        d.emit_capabilities();
+                    }
+                })
+            },
+        });
+        reading
+            .plan_usage
+            .set_env(accounts.default_env(crate::accounts::Agent::Claude));
+        let codex = codex::codex_parts(
+            &cfg,
+            &accounts,
+            &hub,
+            launched.terminals.clone(),
+            launched.plugin_dir.as_deref(),
+            &me,
+        );
+        let antigravity = antigravity::antigravity_parts(&cfg, &hub, launched.plugin_dir.as_deref(), &me);
+        let shells = crate::shells::Shells::new(
+            cfg.state_dir.join("shells"),
+            crate::managed::own_clean_env(),
+            crate::terminal::native_host(),
+            !cfg!(test),
+            {
+                let hub = hub.clone();
+                Arc::new(move |m| hub.send(m))
+            },
+            {
+                let hub = hub.clone();
+                Arc::new(move || hub.pending())
+            },
+        );
         let d = Arc::new(Daemon {
             codex,
+            antigravity,
             plugins,
             hook_relay,
             hub,
@@ -253,12 +383,18 @@ impl Daemon {
             busy: busy::Busy::default(),
             registered: tokio::sync::Mutex::new(registered),
             refresh_now: Notify::new(),
+            states_now: Notify::new(),
+            screens_now: Notify::new(),
+            screens: tokio::sync::Mutex::new(()),
             claude_read: AtomicU64::new(0),
             codex_read: AtomicU64::new(0),
+            agy_read: AtomicU64::new(0),
             folder_repos_read: AtomicU64::new(0),
             repos_read: AtomicU64::new(0),
             updater: std::sync::OnceLock::new(),
             exiting: AtomicBool::new(false),
+            shells,
+            accounts,
         });
         let _ = me.set(Arc::downgrade(&d));
         d
@@ -308,7 +444,6 @@ impl Daemon {
             s.models = models;
         }
         d.load_managed().await;
-        d.prune_attachments();
         // The first clean-up follows the first refresh that succeeds.
         every(&d, crate::claude_tmp::CLAUDE_TMP_SWEEP, |d| async move {
             if d.launched.sessions_read.load(Ordering::SeqCst) {
@@ -324,10 +459,14 @@ impl Daemon {
         // Not waited for: the capabilities are sent again once it is known.
         spawn(&d, |d| async move { d.refresh_claude().await });
         spawn(&d, |d| async move { d.refresh_codex().await });
+        spawn(&d, |d| async move { d.refresh_antigravity(false).await });
         every(&d, AGENTS_REFRESH, |d| async move {
-            tokio::join!(d.refresh_claude(), d.refresh_codex());
+            tokio::join!(d.refresh_claude(), d.refresh_codex(), d.refresh_antigravity(false));
         });
         d.start_codex().await;
+        d.start_antigravity().await;
+        // After the sessions of Codex kept are loaded: their attachments stay.
+        d.prune_attachments();
 
         hub_client::connect(connector, url, hello, events_tx, follow);
         every(&d, MEMORY_REFRESH, |d| async move { d.emit_memory().await });
@@ -353,16 +492,23 @@ impl Daemon {
         }
         d.start_control().await;
         d.start_refreshing();
-        every(&d, Duration::from_millis(d.cfg.poll_interval_ms), |d| async move {
-            d.refresh_now.notify_one()
-        });
+        let watcher = d.watch_sessions();
+        let poll = Duration::from_millis(d.cfg.poll_interval_ms);
+        let list_every = if watcher.is_some() {
+            poll.max(LIST_WHILE_WATCHED)
+        } else {
+            poll
+        };
+        every(&d, list_every, |d| async move { d.refresh_now.notify_one() });
+        if list_every > poll {
+            every(&d, poll, |d| async move { d.states_now.notify_one() });
+        }
         every(&d, Duration::from_secs(1), |d| async move { d.poll_tails().await });
         if d.cfg.hibernate_after_ms.is_some() {
             every(&d, crate::asleep::HIBERNATE_CHECK, |d| async move {
                 d.hibernate_idle().await
             });
         }
-        let _watcher = d.watch_sessions();
         d.refresh_now.notify_one();
         d.wake_interrupted();
         d.trial_started(on_trial);
@@ -397,6 +543,15 @@ impl Daemon {
             return std::future::pending().await;
         }
         self.exit().await;
+        // An update switched `current`: to a version without `hooks relay` (back to one before it), the hooks must be
+        // of the form it has.
+        if code == crate::self_update::UPDATE_EXIT_CODE
+            && let Some(u) = self.updater.get()
+        {
+            let layout = u.layout().clone();
+            let _ = tokio::task::spawn_blocking(move || crate::hooks::fit_hooks_to_current(&layout, &|s| log!("{s}")))
+                .await;
+        }
         std::process::exit(code);
     }
 
@@ -415,6 +570,9 @@ impl Daemon {
     pub(crate) async fn plugin_session(&self, session_id: &str) -> Option<SessionWire> {
         if self.codex.has(session_id) {
             return self.codex_plugin_session(session_id).await;
+        }
+        if self.antigravity.has(session_id) {
+            return self.antigravity_plugin_session(session_id).await;
         }
         let info = self.state.lock().unwrap().tracked.get(session_id).cloned()?;
         let managed = self
@@ -446,16 +604,20 @@ impl Daemon {
         })
     }
 
-    /// Watches Claude Code's sessions folder: a session that starts, ends or changes its state writes there.
+    /// Watches Claude Code's sessions folder: a session that starts, ends or changes its state writes there. Only a
+    /// session that may have started or ended has `claude agents --json` read again.
     fn watch_sessions(self: &Arc<Self>) -> Option<notify::RecommendedWatcher> {
         use notify::Watcher;
         let d = self.clone();
         let rt = tokio::runtime::Handle::current();
-        let mut watcher = notify::recommended_watcher(move |_: notify::Result<notify::Event>| {
+        let mut watcher = notify::recommended_watcher(move |e: notify::Result<notify::Event>| {
+            let list = may_start_or_end(&e);
             let d = d.clone();
             rt.spawn(async move {
-                d.schedule_statuses();
-                d.schedule_refresh(Duration::from_millis(300));
+                d.schedule_states();
+                if list {
+                    d.schedule_refresh(Duration::from_millis(300));
+                }
             });
         })
         .ok()?;
@@ -472,10 +634,13 @@ impl Daemon {
     }
 
     fn on_ready(self: &Arc<Self>) {
+        // The terminals belonged to the connection before: the browsers open them again.
+        self.shells.close_all();
         self.launch_on_ready();
         {
             let mut s = self.state.lock().unwrap();
             s.last_sent.clear();
+            s.last_sent_at = None;
             s.repos_sent.clear();
         }
         self.emit_sessions();
@@ -506,10 +671,18 @@ impl Daemon {
         let Some(ev) = summarize_hook(payload, now_ms()) else {
             return;
         };
+        self.read_after_hook(&ev.event, &ev.session_id);
         self.hook_relay.pass(ev);
-        // Hooks often mean the status changed; refresh soon instead of waiting for the next poll.
-        self.schedule_statuses();
-        self.schedule_refresh(Duration::from_millis(250));
+        // Hooks often mean the status changed: the states are read again soon. A working session sends hooks for every
+        // tool call, and `claude agents --json` is as heavy as Claude Code: it is read again only when a session starts
+        // or ends.
+        self.schedule_states();
+        if matches!(
+            payload.get("hook_event_name").and_then(Value::as_str),
+            Some("SessionStart" | "SessionEnd")
+        ) {
+            self.schedule_refresh(Duration::from_millis(250));
+        }
     }
 
     /// What the status line of a session reported: its context window, and the plan's usage limits. A report that
@@ -559,7 +732,8 @@ impl Daemon {
         });
     }
 
-    /// Refreshes one at a time; one asked for meanwhile runs after it (refreshAgain in daemon.ts).
+    /// Refreshes one at a time; one asked for meanwhile runs after it (refreshAgain in daemon.ts). The states and the
+    /// screens are read again the same way, each beside the others: a screen may take long to read.
     pub fn start_refreshing(self: &Arc<Self>) {
         spawn(self, |d| async move {
             loop {
@@ -569,6 +743,19 @@ impl Daemon {
                 for w in waiters {
                     let _ = w.send(());
                 }
+            }
+        });
+        spawn(self, |d| async move {
+            loop {
+                d.states_now.notified().await;
+                d.read_states().await;
+            }
+        });
+        spawn(self, |d| async move {
+            loop {
+                d.screens_now.notified().await;
+                d.read_screens().await;
+                d.emit_sessions();
             }
         });
     }
@@ -594,15 +781,31 @@ impl Daemon {
         });
     }
 
-    fn schedule_statuses(self: &Arc<Self>) {
-        if std::mem::replace(&mut self.state.lock().unwrap().statuses_pending, true) {
+    fn schedule_states(self: &Arc<Self>) {
+        if std::mem::replace(&mut self.state.lock().unwrap().states_pending, true) {
             return;
         }
         spawn(self, |d| async move {
             tokio::time::sleep(STATUS_READ_DELAY).await;
-            d.state.lock().unwrap().statuses_pending = false;
-            d.read_statuses().await;
+            d.state.lock().unwrap().states_pending = false;
+            d.states_now.notify_one();
         });
+    }
+
+    /// Reads the sessions again without `claude agents --json`: the state each Claude Code wrote last in its file and
+    /// the tokens (those of the last reply go in the same list as the end of the work), then sends them. What the
+    /// screens of the sessions Gasho started show (a permission dialog among them) is read next.
+    async fn read_states(self: &Arc<Self>) {
+        self.read_statuses().await;
+        self.count_tokens().await;
+        self.emit_sessions();
+        self.flush_waiting_inputs();
+        self.screens_now.notify_one();
+    }
+
+    async fn read_screens(self: &Arc<Self>) {
+        let _one = self.screens.lock().await;
+        self.read_managed_screens().await;
     }
 
     /// The state each session's Claude Code wrote last in its file, read again without the list (which took 20 s and
@@ -619,23 +822,36 @@ impl Daemon {
         for (id, pid) in pids {
             read.push((id, read_registry(&self.cfg.claude_dir, pid).await));
         }
-        let mut changed = false;
-        {
+        // A file that names another session: its Claude Code went on with another conversation (/clear), which the list
+        // has under the new id. Read once for each, also while the list still has the one before.
+        let moved: HashSet<String> = read
+            .iter()
+            .filter_map(|(id, reg)| reg.as_ref()?.session_id.clone().filter(|s| !s.is_empty() && s != id))
+            .collect();
+        let mut states = Vec::new();
+        let relist = {
             let mut s = self.state.lock().unwrap();
+            let relist = !moved.is_subset(&s.moved);
+            s.moved = moved;
             for (id, reg) in read {
-                let Some(reg) = reg.filter(|r| r.status.as_deref().is_some_and(|st| !st.is_empty())) else {
+                let Some((reg, claude)) = reg.and_then(|r| registry_state(&r).map(|c| (r, c))) else {
                     continue;
                 };
                 if let Some(info) = s.tracked.get_mut(&id) {
-                    changed |= apply_status(info, None, Some(&reg));
-                    changed |= self.saw_status(&id, info.status);
+                    apply_status(info, None, Some(&reg));
+                    self.saw_status(&id, info.status);
+                    states.push((id, claude));
                 }
             }
+            relist
+        };
+        // As a refresh does with it: the background work that this state says has ended is let go of, and a transcript
+        // written since the session was first seen (on its first message) is followed.
+        for (id, claude) in states {
+            self.follow(&id, claude).await;
         }
-        if changed {
-            self.count_due_tokens().await;
-            self.emit_sessions();
-            self.flush_waiting_inputs();
+        if relist {
+            self.schedule_refresh(Duration::ZERO);
         }
     }
 
@@ -643,6 +859,10 @@ impl Daemon {
     async fn refresh(self: &Arc<Self>) {
         match list_agents(&self.cfg.claude_bin).await {
             Ok(rows) => {
+                let before = std::mem::replace(&mut self.state.lock().unwrap().listed, rows.len());
+                if before > 0 && rows.is_empty() {
+                    log!("claude agents --json listed no sessions ({before} before)");
+                }
                 self.follow_new_ids(&rows).await;
                 let mut seen = Vec::new();
                 for row in rows.clone() {
@@ -667,22 +887,19 @@ impl Daemon {
                 }
                 // A hibernated session's conversation can still be read.
                 let asleep = self.hibernated_ids();
+                let kept = self.kept_unlisted(&seen, &asleep).await;
+                let stays = |id: &String| seen.contains(id) || asleep.contains(id) || kept.contains(id);
                 let gone: Vec<String> = {
                     let mut s = self.state.lock().unwrap();
-                    let gone = s
-                        .tracked
-                        .keys()
-                        .filter(|id| !seen.contains(id) && !asleep.contains(id))
-                        .cloned()
-                        .collect();
-                    s.tracked.retain(|id, _| seen.contains(id) || asleep.contains(id));
+                    let gone = s.tracked.keys().filter(|id| !stays(id)).cloned().collect();
+                    s.tracked.retain(|id, _| stays(id));
                     gone
                 };
                 self.sessions_gone(&gone);
                 self.launched.following_new_ids.store(false, Ordering::SeqCst);
                 self.after_refresh(&rows, &seen.iter().cloned().collect()).await;
                 self.forget_conversations().await;
-                self.read_managed_screens().await;
+                self.read_screens().await;
                 self.count_tokens().await;
                 self.emit_sessions();
                 self.refreshed();
@@ -696,7 +913,79 @@ impl Daemon {
         let first = !std::mem::replace(&mut self.state.lock().unwrap().refreshed, true);
         if first {
             self.emit_sessions();
+            for w in std::mem::take(&mut self.state.lock().unwrap().first_refresh_waiters) {
+                let _ = w.send(());
+            }
         }
+    }
+
+    /// The tracked sessions that `claude agents` left out (`seen` has those it listed) but whose Claude Code still runs
+    /// them, kept for UNLISTED_REFRESHES and UNLISTED_FOR. A Claude Code runs a session while its process runs and its
+    /// file (~/.claude/sessions/<pid>.json) names that session: the PID of one that has ended may have been given to
+    /// another process, which names another session, or none.
+    async fn kept_unlisted(&self, seen: &[String], asleep: &[String]) -> HashSet<String> {
+        let unlisted: Vec<(String, Int)> = {
+            let s = self.state.lock().unwrap();
+            s.tracked
+                .iter()
+                .filter(|(id, _)| !seen.contains(id) && !asleep.contains(id))
+                .filter_map(|(id, info)| info.pid.map(|pid| (id.clone(), pid)))
+                .collect()
+        };
+        let mut running = Vec::new();
+        for (id, pid) in unlisted {
+            if is_alive(pid.0)
+                && read_registry(&self.cfg.claude_dir, pid)
+                    .await
+                    .is_some_and(|r| r.session_id.as_deref() == Some(id.as_str()))
+            {
+                running.push(id);
+            }
+        }
+        let now = Instant::now();
+        let mut s = self.state.lock().unwrap();
+        // Those listed again, and those gone, start over.
+        let mut before = std::mem::take(&mut s.unlisted);
+        let mut kept = HashSet::new();
+        for id in running {
+            let (times, since) = before.remove(&id).unwrap_or((0, now));
+            let times = times + 1;
+            if times < UNLISTED_REFRESHES || now.duration_since(since) < UNLISTED_FOR {
+                s.unlisted.insert(id.clone(), (times, since));
+                kept.insert(id);
+            } else {
+                log!(
+                    "session {id} runs on but claude agents --json has left it out {times} times; it is taken as gone"
+                );
+            }
+        }
+        kept
+    }
+
+    /// Returns once the first refresh has ended, or after FIRST_REFRESH_WAIT. Until then a session may be one not read
+    /// yet: gasho-daemon connects to the Gasho server before it first reads the sessions, and the browsers read the
+    /// sessions they show again as soon as it connects.
+    pub(crate) async fn first_refresh(&self) {
+        let ended = {
+            let mut s = self.state.lock().unwrap();
+            if s.refreshed {
+                return;
+            }
+            let (tx, rx) = oneshot::channel();
+            s.first_refresh_waiters.push(tx);
+            rx
+        };
+        let _ = tokio::time::timeout(FIRST_REFRESH_WAIT, ended).await;
+    }
+
+    /// A session this daemon tracks; one it does not is looked for again after the first refresh.
+    pub(crate) async fn tracked_session(&self, session_id: &str) -> Option<SessionInfo> {
+        let find = || self.state.lock().unwrap().tracked.get(session_id).cloned();
+        if let Some(info) = find() {
+            return Some(info);
+        }
+        self.first_refresh().await;
+        find()
     }
 
     async fn update(self: &Arc<Self>, id: &str, row: &AgentRow) {
@@ -798,7 +1087,8 @@ impl Daemon {
         }
         let mut sessions = self.launched_view(tracked);
         self.with_permission_requests(&mut sessions);
-        sessions.extend(self.codex.sessions());
+        sessions.extend(self.codex_view());
+        sessions.extend(self.antigravity_view());
         let mut s = self.state.lock().unwrap();
         sessions.sort_by_key(|i| std::cmp::Reverse(i.last_activity_at.map_or(0, |a| a.0)));
         let Ok(json) = serde_json::to_string(&sessions) else {
@@ -807,7 +1097,13 @@ impl Daemon {
         if json == s.last_sent || !self.hub.connected() {
             return;
         }
+        let untokened = without_tokens(&sessions);
+        if untokened == s.last_sent_untokened && s.last_sent_at.is_some_and(|at| at.elapsed() < TOKENS_EVERY) {
+            return;
+        }
         s.last_sent = json;
+        s.last_sent_untokened = untokened;
+        s.last_sent_at = Some(Instant::now());
         drop(s);
         self.hub.send(DaemonToHub::Sessions { sessions });
     }
@@ -821,6 +1117,7 @@ impl Daemon {
             .values()
             .map(|i| i.cwd.clone())
             .chain(self.codex.sessions().into_iter().map(|s| s.cwd))
+            .chain(self.antigravity.sessions().into_iter().map(|s| s.cwd))
             .collect();
         let folders = launchable_folders(&home_dir(), &cwds).await;
         // Not waited for (git runs in every folder), and read again also when the folders are the same: their
@@ -885,13 +1182,26 @@ impl Daemon {
         self.hub.send(DaemonToHub::Memory { memory });
     }
 
-    /// Looks at Claude Code, and tells the Gasho server when what it found changed.
-    async fn refresh_claude(self: &Arc<Self>) {
+    /// Looks at Claude Code and its accounts (its login is the default account's), and tells the Gasho server when
+    /// what it found changed.
+    pub(crate) async fn refresh_claude(self: &Arc<Self>) {
+        use crate::accounts::Agent;
         let read = self.claude_read.fetch_add(1, Ordering::SeqCst) + 1;
-        let claude = machine::detect_claude(&self.cfg.claude_bin).await;
+        let env = self.accounts.default_env(Agent::Claude);
+        let (claude, accounts_changed) = tokio::join!(
+            machine::detect_claude(&self.cfg.claude_bin, &env),
+            self.accounts.refresh(Agent::Claude)
+        );
         {
             let mut s = self.state.lock().unwrap();
-            if read != self.claude_read.load(Ordering::SeqCst) || s.claude.as_ref() == Some(&claude) {
+            if read != self.claude_read.load(Ordering::SeqCst) {
+                return;
+            }
+            if s.claude.as_ref() == Some(&claude) {
+                drop(s);
+                if accounts_changed {
+                    self.emit_capabilities();
+                }
                 return;
             }
             s.claude = Some(claude.clone());
@@ -904,13 +1214,29 @@ impl Daemon {
         self.emit_capabilities();
     }
 
-    /// Looks for Codex, and tells the Gasho server when what it found changed.
-    async fn refresh_codex(self: &Arc<Self>) {
+    /// Looks for Codex and its accounts (its login is the default account's), and tells the Gasho server when what
+    /// it found changed.
+    pub(crate) async fn refresh_codex(self: &Arc<Self>) {
+        use crate::accounts::Agent;
         let read = self.codex_read.fetch_add(1, Ordering::SeqCst) + 1;
-        let codex = machine::detect_codex(&self.cfg.codex_bin).await;
+        let env = self.accounts.default_env(Agent::Codex);
+        let codex = machine::detect_codex(&self.cfg.codex_bin, &env).await;
+        let accounts_changed = if codex.is_some() {
+            self.accounts.refresh(Agent::Codex).await
+        } else {
+            self.accounts.forget_states(Agent::Codex);
+            false
+        };
         {
             let mut s = self.state.lock().unwrap();
-            if read != self.codex_read.load(Ordering::SeqCst) || s.codex == codex {
+            if read != self.codex_read.load(Ordering::SeqCst) {
+                return;
+            }
+            if s.codex == codex {
+                drop(s);
+                if accounts_changed {
+                    self.emit_capabilities();
+                }
                 return;
             }
             s.codex = codex.clone();
@@ -930,6 +1256,7 @@ impl Daemon {
         if !self.hub.connected() {
             return;
         }
+        let codex_models = self.codex.models();
         let s = self.state.lock().unwrap();
         let pro = s.claude.as_ref().and_then(|c| c.subscription_type.as_deref()) == Some("pro");
         let models = s.models.as_ref().map(|m| {
@@ -946,20 +1273,31 @@ impl Daemon {
                 version: c.version.clone(),
                 can_launch: Some(true),
                 operations: Some(CLAUDE_OPERATIONS.to_vec()),
+                models: None,
+            }),
+            antigravity: s.antigravity.as_ref().map(|a| AgentInfo {
+                can_launch: Some(true),
+                operations: Some(antigravity::AGY_OPERATIONS.to_vec()),
+                ..a.clone()
             }),
             codex: s.codex.as_ref().map(|c| AgentInfo {
                 can_launch: Some(true),
-                operations: Some(Vec::new()),
+                operations: Some(codex_operations(codex_models.as_deref())),
+                models: codex_models,
                 ..c.clone()
             }),
         };
+        let accounts = self.accounts.machine(s.claude.is_some(), s.codex.is_some());
         let m = DaemonToHub::Capabilities {
+            accounts: Some(accounts),
+            can_manage_accounts: Some(true),
             agents: Some(agents),
             can_end: Some(true),
             can_follow_hub: Some(self.cfg.server.is_some()),
             can_launch: s.can_launch,
             can_list_skills: Some(true),
             can_read_usage: Some(true),
+            can_terminal: Some(s.can_launch),
             can_remove_worktree: Some(true),
             can_resume: Some(true),
             claude_subscription_type: s.claude.as_ref().and_then(|c| c.subscription_type.clone()),
@@ -968,6 +1306,8 @@ impl Daemon {
             folders: s.folders.clone(),
             models,
             models_at: s.models.as_ref().map(|m| m.at),
+            // Chats of Claude Code and of Codex (chat.rs).
+            profiles: Some(vec![gasho_protocol::SessionProfile::Chat]),
             update: Some(self.update_info()),
         };
         drop(s);
@@ -978,7 +1318,11 @@ impl Daemon {
         use HubToDaemon as H;
         // What is asked of Codex's sessions (codex.rs), what the screen reads of a session (reads.rs), and the
         // sessions Gasho starts (launch.rs).
+        let Some(m) = self.on_account_message(m) else { return };
         let Some(m) = self.on_codex_message(m) else { return };
+        let Some(m) = self.on_antigravity_message(m) else {
+            return;
+        };
         let Some(m) = self.on_read_message(m) else { return };
         let Some(m) = self.on_launch_message(m) else {
             return;
@@ -989,6 +1333,34 @@ impl Daemon {
             return;
         };
         let reply = match m {
+            H::TerminalOpen {
+                cols,
+                rows,
+                session_id,
+                terminal,
+            } => {
+                let d = self.clone();
+                tokio::spawn(async move {
+                    // plugin_session itself does not wait: a plugin's call and the notification of a Stop hook use it.
+                    let mut session = d.plugin_session(&session_id).await;
+                    if session.is_none() {
+                        d.first_refresh().await;
+                        session = d.plugin_session(&session_id).await;
+                    }
+                    let cwd = session.map(|s| s.cwd);
+                    d.shells.open(terminal, cwd, cols.0, rows.0).await;
+                });
+                return;
+            }
+            H::TerminalInput { data, terminal } => return self.shells.input(&terminal, data),
+            H::TerminalResize { cols, rows, terminal } => return self.shells.resize(&terminal, cols.0, rows.0),
+            H::TerminalClose { terminal } => return self.shells.close(&terminal),
+            H::TerminalRedraw { terminal } => return self.shells.redraw(&terminal),
+            H::TerminalEnd { terminal } => {
+                let shells = self.shells.clone();
+                tokio::spawn(async move { shells.end(&terminal).await });
+                return;
+            }
             H::Plugins { plugins } => return self.plugins.update(plugins),
             H::PluginCode {
                 code,
@@ -1054,8 +1426,18 @@ impl Daemon {
             | H::SessionWake { .. } => return,
             // Answered by on_busy_message.
             H::SessionInterrupt { .. } | H::SessionStopTask { .. } | H::PermissionAnswer { .. } => return,
-            // launch.defaults and worktree.name.result are launch.rs's.
-            H::Welcome | H::LaunchDefaults { .. } | H::WorktreeNameResult { .. } | H::Unrecognized => return,
+            // Answered by on_account_message.
+            H::AccountLoginStart { .. }
+            | H::AccountLoginCode { .. }
+            | H::AccountLoginCancel { .. }
+            | H::AccountLogout { .. }
+            | H::AccountDefaultSet { .. } => return,
+            // launch.defaults, agent.defaults and worktree.name.result are launch.rs's.
+            H::Welcome
+            | H::LaunchDefaults { .. }
+            | H::AgentDefaults { .. }
+            | H::WorktreeNameResult { .. }
+            | H::Unrecognized => return,
         };
         self.hub.send(reply);
     }

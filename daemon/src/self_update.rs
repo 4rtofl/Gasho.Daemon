@@ -614,6 +614,8 @@ fn result(ok: bool, error: Option<String>) -> CommandResult {
         ended: None,
         error,
         history: None,
+        login: None,
+        stopped_turns: None,
         needs_trust: None,
         ok,
         path: None,

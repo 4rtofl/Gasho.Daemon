@@ -2,6 +2,121 @@
   "$ref": "#/definitions/Root",
   "$schema": "http://json-schema.org/draft-07/schema#",
   "definitions": {
+    "AccountLogin": {
+      "additionalProperties": false,
+      "description": "A login under way on a working server (account.login.start): the person opens `url` in their own browser. Claude Code then shows a code, typed into Gasho and sent with account.login.code; Codex (a device code) shows `userCode` to type on that page, and the login ends by itself.",
+      "properties": {
+        "error": {
+          "description": "Why it did not log in. After a code Claude Code did not take, the login goes on: another code can be sent. Otherwise it has ended, and stays listed with why until it is given up (account.login.cancel) or another one starts.",
+          "type": "string"
+        },
+        "loginId": {
+          "type": "string"
+        },
+        "needsCode": {
+          "description": "Claude Code: the code its page shows is to be sent with account.login.code.",
+          "type": "boolean"
+        },
+        "startedAt": {
+          "$ref": "#/definitions/Int",
+          "description": "When it started (ms since the epoch, the working server's clock); it is given up after 10 minutes."
+        },
+        "url": {
+          "type": "string"
+        },
+        "userCode": {
+          "description": "Codex: the code to type on the page of `url`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "loginId",
+        "url",
+        "needsCode",
+        "startedAt"
+      ],
+      "type": "object"
+    },
+    "AgentAccount": {
+      "additionalProperties": false,
+      "description": "An account of an agent saved on a working server (canManageAccounts). Only what can be shown is told: never a token nor what the agent's login files hold.",
+      "properties": {
+        "default": {
+          "description": "The working server's default: the sessions started from now on use it. Sessions already running keep theirs.",
+          "type": "boolean"
+        },
+        "email": {
+          "description": "The account's email address, when the agent tells it.",
+          "type": "string"
+        },
+        "id": {
+          "description": "\"home\" for the login the agent had before Gasho saved accounts (~/.claude, ~/.codex), which is always listed; another for each account added from Gasho.",
+          "type": "string"
+        },
+        "plan": {
+          "description": "Its plan as the agent names it (Claude Code's subscriptionType \"pro\", \"max\"; Codex's planType \"plus\", \"pro\").",
+          "type": "string"
+        },
+        "status": {
+          "$ref": "#/definitions/AgentStatus",
+          "description": "available: logged in. loginRequired: logged out (only \"home\" stays listed so). unknown: it could not be told."
+        }
+      },
+      "required": [
+        "id",
+        "status",
+        "default"
+      ],
+      "type": "object"
+    },
+    "AgentAccounts": {
+      "additionalProperties": false,
+      "description": "The accounts of an agent on a working server, and the login under way (at most one per agent).",
+      "properties": {
+        "accounts": {
+          "items": {
+            "$ref": "#/definitions/AgentAccount"
+          },
+          "type": "array"
+        },
+        "login": {
+          "$ref": "#/definitions/AccountLogin"
+        }
+      },
+      "required": [
+        "accounts"
+      ],
+      "type": "object"
+    },
+    "AgentDefault": {
+      "additionalProperties": false,
+      "description": "What a new session of an agent that lists its models (AgentInfo.models) starts with: one of its models (AgentModel.id) and an effort level, as the agent names them. Absent: the agent's own default. gasho-daemon leaves out one the agent on its working server does not offer, and says why (CommandResult.warning).",
+      "properties": {
+        "effort": {
+          "type": "string"
+        },
+        "model": {
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "AgentDefaults": {
+      "additionalProperties": false,
+      "description": "The defaults of the agents that list their models. Claude Code's are ServerInfo.defaultModel and defaultEffort.",
+      "properties": {
+        "antigravity": {
+          "$ref": "#/definitions/AgentDefault"
+        },
+        "claude": {
+          "$ref": "#/definitions/AgentDefault"
+        },
+        "codex": {
+          "$ref": "#/definitions/AgentDefault"
+        }
+      },
+      "type": "object"
+    },
     "AgentInfo": {
       "additionalProperties": false,
       "description": "An agent installed on a working server.",
@@ -9,6 +124,13 @@
         "canLaunch": {
           "description": "gasho-daemon starts sessions of this agent (session.launch's `agent`). Absent from one that only reports the agent.",
           "type": "boolean"
+        },
+        "models": {
+          "description": "The models its sessions can switch to (session.input's `agentModel`), as the agent lists them. Absent from an agent whose sessions switch among Claude Code's models (SessionModel), and while gasho-daemon has not read them.",
+          "items": {
+            "$ref": "#/definitions/AgentModel"
+          },
+          "type": "array"
         },
         "operations": {
           "description": "What its sessions can do. Absent from a gasho-daemon that does not tell: there, only Claude Code runs, and it can do all of it.",
@@ -31,12 +153,44 @@
       "type": "object"
     },
     "AgentKind": {
-      "description": "The coding agents Gasho knows.",
+      "description": "The coding agents Gasho knows. antigravity: Antigravity CLI (`agy acp`, the Agent Client Protocol).",
       "enum": [
         "claude",
-        "codex"
+        "codex",
+        "antigravity"
       ],
       "type": "string"
+    },
+    "AgentModel": {
+      "additionalProperties": false,
+      "description": "A model of an agent's list (AgentInfo.models).",
+      "properties": {
+        "defaultEffort": {
+          "description": "The one it takes when none is given.",
+          "type": "string"
+        },
+        "efforts": {
+          "description": "The effort levels it can be switched to, as the agent names them, lowest first.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "id": {
+          "description": "What the agent is given to switch to it.",
+          "type": "string"
+        },
+        "name": {
+          "description": "Its name for people (\"GPT-6-Luna\").",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "efforts"
+      ],
+      "type": "object"
     },
     "AgentOperation": {
       "description": "What a session of an agent can do besides talking: switch the model, the effort level and ultracode, carry files, be forked, list its work in the background, offer skills after \"/\", and run shell commands after \"!\".",
@@ -149,6 +303,53 @@
       ],
       "type": "string"
     },
+    "CodexLimitWindow": {
+      "additionalProperties": false,
+      "description": "A usage limit of the plan Codex uses: the share of it used, how long its window is, and when it starts again.",
+      "properties": {
+        "minutes": {
+          "$ref": "#/definitions/Int",
+          "description": "The window's length in minutes (300: 5 hours, 10080: a week), when Codex tells it."
+        },
+        "percent": {
+          "description": "0-100",
+          "type": "number"
+        },
+        "resetsAt": {
+          "$ref": "#/definitions/Int",
+          "description": "When it starts again (ms since the epoch), when Codex tells it."
+        }
+      },
+      "required": [
+        "percent"
+      ],
+      "type": "object"
+    },
+    "CodexLimits": {
+      "additionalProperties": false,
+      "description": "The usage limits of the ChatGPT plan Codex uses, as its app-server tells them (the `rateLimits` of its limit `codex`). The windows depend on the plan: the free plan has a single one of 30 days.",
+      "properties": {
+        "at": {
+          "$ref": "#/definitions/Int",
+          "description": "When gasho-daemon was told them (ms since the epoch, the working server's clock)."
+        },
+        "plan": {
+          "description": "The plan as Codex names it (\"free\", \"plus\", \"pro\", …).",
+          "type": "string"
+        },
+        "primary": {
+          "$ref": "#/definitions/CodexLimitWindow",
+          "description": "Codex's primary limit, and its secondary one; Codex tells either or both."
+        },
+        "secondary": {
+          "$ref": "#/definitions/CodexLimitWindow"
+        }
+      },
+      "required": [
+        "at"
+      ],
+      "type": "object"
+    },
     "CommandResult": {
       "additionalProperties": false,
       "properties": {
@@ -177,6 +378,10 @@
           },
           "type": "array"
         },
+        "login": {
+          "$ref": "#/definitions/AccountLogin",
+          "description": "account.login.start: the login, with the URL to open."
+        },
         "needsTrust": {
           "description": "session.launch without `trust`: Claude Code asked whether to trust the folder, so nothing was started. `trustWarnings`: what Claude Code pointed out about the folder's own settings while asking (as it wrote it, in English), such as permissions the folder allows in advance.",
           "type": "boolean"
@@ -202,6 +407,10 @@
           },
           "type": "array"
         },
+        "stoppedTurns": {
+          "$ref": "#/definitions/Int",
+          "description": "account.default.set of Codex: how many turns of Codex's sessions under way stopped as its app-server started again."
+        },
         "trustWarnings": {
           "items": {
             "type": "string"
@@ -216,7 +425,7 @@
           "type": "array"
         },
         "warning": {
-          "description": "Sent, but something asked for did not happen (e.g. the model could not be switched).",
+          "description": "Sent, but something asked for did not happen (e.g. the model could not be switched). session.launch: a default of the agent's (AgentDefault) was left out.",
           "type": "string"
         },
         "written": {
@@ -231,14 +440,14 @@
     },
     "ContextWindow": {
       "additionalProperties": false,
-      "description": "A session's context window, from Claude Code's status line (its `context_window`).",
+      "description": "A session's context window, from Claude Code's status line (its `context_window`) or Codex's thread/tokenUsage/updated (its `last` and `modelContextWindow`).",
       "properties": {
         "at": {
           "$ref": "#/definitions/Int",
-          "description": "When Claude Code reported it (ms since the epoch, the working server's clock)."
+          "description": "When the agent reported it (ms since the epoch, the working server's clock)."
         },
         "percent": {
-          "description": "The share used, 0-100, as Claude Code works it out (a whole number).",
+          "description": "The share of the window used: `used` over `size`, times 100, rounded to a whole number and kept to 0-100. Not Claude Code's `used_percentage`, which is of the auto-compact window when there is one.",
           "type": "number"
         },
         "size": {
@@ -247,7 +456,7 @@
         },
         "used": {
           "$ref": "#/definitions/Int",
-          "description": "Input tokens in the context now: the latest reply's input, cache writes and cache reads."
+          "description": "Tokens in the context now. Claude Code: the latest reply's input, cache writes and cache reads. Codex: the latest reply's tokens (`last.totalTokens`), an estimate after a compaction."
         }
       },
       "required": [
@@ -451,6 +660,10 @@
         {
           "additionalProperties": false,
           "properties": {
+            "accounts": {
+              "$ref": "#/definitions/MachineAccounts",
+              "description": "The accounts saved on the working server, and the logins under way (sent again when they change)."
+            },
             "agents": {
               "$ref": "#/definitions/MachineAgents",
               "description": "The agents found on the working server (sent again when they change)."
@@ -470,6 +683,10 @@
               "description": "Answers session.skills.",
               "type": "boolean"
             },
+            "canManageAccounts": {
+              "description": "Answers account.login.start, account.login.code, account.login.cancel, account.logout, account.default.set.",
+              "type": "boolean"
+            },
             "canReadUsage": {
               "description": "Answers usage.get.",
               "type": "boolean"
@@ -480,6 +697,10 @@
             },
             "canResume": {
               "description": "Answers session.history and session.resume.",
+              "type": "boolean"
+            },
+            "canTerminal": {
+              "description": "Answers terminal.open (a login shell in a session's folder).",
               "type": "boolean"
             },
             "claudeSubscriptionType": {
@@ -511,6 +732,13 @@
             },
             "modelsAt": {
               "$ref": "#/definitions/Int"
+            },
+            "profiles": {
+              "description": "The profiles it starts sessions with (session.launch's `profile`), with every agent it can start.",
+              "items": {
+                "$ref": "#/definitions/SessionProfile"
+              },
+              "type": "array"
             },
             "type": {
               "const": "capabilities",
@@ -854,6 +1082,74 @@
             "type",
             "requestId",
             "path"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "error": {
+              "type": "string"
+            },
+            "terminal": {
+              "type": "string"
+            },
+            "type": {
+              "const": "terminal.opened",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "terminal"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "data": {
+              "type": "string"
+            },
+            "reset": {
+              "const": true,
+              "type": "boolean"
+            },
+            "terminal": {
+              "type": "string"
+            },
+            "type": {
+              "const": "terminal.output",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "terminal",
+            "data"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "code": {
+              "$ref": "#/definitions/Int"
+            },
+            "error": {
+              "type": "string"
+            },
+            "terminal": {
+              "type": "string"
+            },
+            "type": {
+              "const": "terminal.exit",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "terminal"
           ],
           "type": "object"
         }
@@ -1566,6 +1862,23 @@
         {
           "additionalProperties": false,
           "properties": {
+            "defaults": {
+              "$ref": "#/definitions/AgentDefaults"
+            },
+            "type": {
+              "const": "agent.defaults",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "defaults"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
             "before": {
               "$ref": "#/definitions/Int"
             },
@@ -1716,6 +2029,9 @@
             "name": {
               "type": "string"
             },
+            "profile": {
+              "$ref": "#/definitions/SessionProfile"
+            },
             "requestId": {
               "type": "string"
             },
@@ -1832,6 +2148,12 @@
         {
           "additionalProperties": false,
           "properties": {
+            "agentEffort": {
+              "type": "string"
+            },
+            "agentModel": {
+              "type": "string"
+            },
             "effort": {
               "$ref": "#/definitions/EffortLevel"
             },
@@ -2238,6 +2560,123 @@
         {
           "additionalProperties": false,
           "properties": {
+            "agent": {
+              "$ref": "#/definitions/AgentKind"
+            },
+            "requestId": {
+              "type": "string"
+            },
+            "type": {
+              "const": "account.login.start",
+              "type": "string"
+            }
+          },
+          "required": [
+            "agent",
+            "requestId",
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "code": {
+              "type": "string"
+            },
+            "loginId": {
+              "type": "string"
+            },
+            "requestId": {
+              "type": "string"
+            },
+            "type": {
+              "const": "account.login.code",
+              "type": "string"
+            }
+          },
+          "required": [
+            "code",
+            "loginId",
+            "requestId",
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "loginId": {
+              "type": "string"
+            },
+            "requestId": {
+              "type": "string"
+            },
+            "type": {
+              "const": "account.login.cancel",
+              "type": "string"
+            }
+          },
+          "required": [
+            "loginId",
+            "requestId",
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "account": {
+              "type": "string"
+            },
+            "agent": {
+              "$ref": "#/definitions/AgentKind"
+            },
+            "requestId": {
+              "type": "string"
+            },
+            "type": {
+              "const": "account.logout",
+              "type": "string"
+            }
+          },
+          "required": [
+            "account",
+            "agent",
+            "requestId",
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "account": {
+              "type": "string"
+            },
+            "agent": {
+              "$ref": "#/definitions/AgentKind"
+            },
+            "requestId": {
+              "type": "string"
+            },
+            "type": {
+              "const": "account.default.set",
+              "type": "string"
+            }
+          },
+          "required": [
+            "account",
+            "agent",
+            "requestId",
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
             "plugins": {
               "items": {
                 "$ref": "#/definitions/DaemonPluginEntry"
@@ -2351,6 +2790,132 @@
             "type"
           ],
           "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "cols": {
+              "$ref": "#/definitions/Int"
+            },
+            "rows": {
+              "$ref": "#/definitions/Int"
+            },
+            "sessionId": {
+              "type": "string"
+            },
+            "terminal": {
+              "type": "string"
+            },
+            "type": {
+              "const": "terminal.open",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "terminal",
+            "sessionId",
+            "cols",
+            "rows"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "data": {
+              "type": "string"
+            },
+            "terminal": {
+              "type": "string"
+            },
+            "type": {
+              "const": "terminal.input",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "terminal",
+            "data"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "cols": {
+              "$ref": "#/definitions/Int"
+            },
+            "rows": {
+              "$ref": "#/definitions/Int"
+            },
+            "terminal": {
+              "type": "string"
+            },
+            "type": {
+              "const": "terminal.resize",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "terminal",
+            "cols",
+            "rows"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "terminal": {
+              "type": "string"
+            },
+            "type": {
+              "const": "terminal.close",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "terminal"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "terminal": {
+              "type": "string"
+            },
+            "type": {
+              "const": "terminal.end",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "terminal"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "terminal": {
+              "type": "string"
+            },
+            "type": {
+              "const": "terminal.redraw",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "terminal"
+          ],
+          "type": "object"
         }
       ]
     },
@@ -2408,10 +2973,29 @@
       ],
       "type": "object"
     },
+    "MachineAccounts": {
+      "additionalProperties": false,
+      "description": "The accounts saved on a working server, by agent (one that is not installed is not listed).",
+      "properties": {
+        "antigravity": {
+          "$ref": "#/definitions/AgentAccounts"
+        },
+        "claude": {
+          "$ref": "#/definitions/AgentAccounts"
+        },
+        "codex": {
+          "$ref": "#/definitions/AgentAccounts"
+        }
+      },
+      "type": "object"
+    },
     "MachineAgents": {
       "additionalProperties": false,
       "description": "The agents gasho-daemon looked for and found on its working server: one that is not installed is not listed.",
       "properties": {
+        "antigravity": {
+          "$ref": "#/definitions/AgentInfo"
+        },
         "claude": {
           "$ref": "#/definitions/AgentInfo"
         },
@@ -2456,13 +3040,13 @@
     },
     "MediaPart": {
       "additionalProperties": false,
-      "description": "Part of an image or a video Claude sent to the person in a session (media.get).",
+      "description": "Part of a file Claude sent to the person in a session (media.get).",
       "properties": {
         "data": {
           "type": "string"
         },
         "mime": {
-          "description": "Its type, by the extension of its name (\"image/png\", \"video/mp4\").",
+          "description": "Its type, by the extension of its name (\"image/png\", \"video/mp4\"); \"application/octet-stream\" for a file that is neither an image nor a video.",
           "type": "string"
         },
         "mtime": {
@@ -2546,21 +3130,26 @@
     },
     "PastConversation": {
       "additionalProperties": false,
-      "description": "A conversation Claude Code keeps on a working server, which no Claude Code has open now.",
+      "description": "A conversation Claude Code or Codex keeps on a working server, which no session has open now.",
       "properties": {
+        "agent": {
+          "$ref": "#/definitions/AgentKind",
+          "description": "Whose conversation it is. Absent from a gasho-daemon that lists only Claude Code's: it is Claude Code's."
+        },
         "cwd": {
           "description": "The folder it ran in.",
           "type": "string"
         },
         "lastActivityAt": {
           "$ref": "#/definitions/Int",
-          "description": "When its transcript was last written (ms since the epoch)."
+          "description": "When its transcript or thread was last written (ms since the epoch)."
         },
         "sessionId": {
+          "description": "Claude Code's session id, or Codex's thread id.",
           "type": "string"
         },
         "title": {
-          "description": "Its name (/rename), or the title Claude Code gave it, or the start of its first message.",
+          "description": "Its name (/rename, or Codex's thread name), or the title Claude Code gave it, or the start of its first message.",
           "type": "string"
         }
       },
@@ -2897,7 +3486,7 @@
       "type": "object"
     },
     "SentFileKind": {
-      "description": "What a file Claude sent to the person is shown as, by the extension of its name: an image or a video in the conversation, any other file by its name only.",
+      "description": "What a file Claude sent to the person is shown as, by the extension of its name: an image or a video in the conversation, any other file by its name, to download.",
       "enum": [
         "image",
         "video",
@@ -2935,6 +3524,10 @@
           "$ref": "#/definitions/AgentKind",
           "description": "The agent that runs the session. Absent means Claude Code."
         },
+        "agentEffort": {
+          "description": "A session of an agent that lists its models (AgentInfo.models): the effort level it uses, as the agent names it.",
+          "type": "string"
+        },
         "background": {
           "description": "Work Claude Code runs in the background for the session, oldest first, as its transcript records it; absent when none runs, and from a gasho-daemon that does not read it. Sessions started from Gasho can stop it (`session.stopTask`).",
           "items": {
@@ -2946,9 +3539,13 @@
           "description": "`session_…` id used in https://claude.ai/code/<id>.",
           "type": "string"
         },
+        "codexLimits": {
+          "$ref": "#/definitions/CodexLimits",
+          "description": "Sessions of Codex: the usage limits of the ChatGPT plan Codex uses, as its app-server last told them (account/rateLimits/read each time gasho-daemon connects to it, then account/rateLimits/updated). They are the account's, the same for every session of Codex on the working server. Absent until Codex tells them, and when it tells none (an API key and the like)."
+        },
         "context": {
           "$ref": "#/definitions/ContextWindow",
-          "description": "Sessions started from Gasho by a gasho-daemon of plugin API 1.4 or later: the context window, as Claude Code's status line last reported it. Absent until the session's first reply."
+          "description": "Sessions started from Gasho by a gasho-daemon of plugin API 1.4 or later: the context window, as the session's agent last reported it (Claude Code's status line, Codex's thread/tokenUsage/updated). Absent until it does, and for Codex when it does not tell the size of the model's window."
         },
         "costUSD": {
           "type": "number"
@@ -2993,7 +3590,7 @@
           "type": "boolean"
         },
         "model": {
-          "description": "The model the session uses, as Claude Code names it (\"Opus 5.5\"); from the transcript.",
+          "description": "The model the session uses, as Claude Code names it (\"Opus 5.5\"); from the transcript. A session of an agent that lists its models (AgentInfo.models): the model's id.",
           "type": "string"
         },
         "name": {
@@ -3026,6 +3623,10 @@
           },
           "type": "array"
         },
+        "profile": {
+          "$ref": "#/definitions/SessionProfile",
+          "description": "The profile the session was started with (session.launch's `profile`); absent for an ordinary session. It stays with the session when it hibernates and comes back, is opened again (session.resume), forked, and when gasho-daemon restarts."
+        },
         "rcMode": {
           "$ref": "#/definitions/RcMode"
         },
@@ -3041,7 +3642,7 @@
           "type": "string"
         },
         "sessionId": {
-          "description": "Local session id (UUID); for Codex, the id of its thread.",
+          "description": "Local session id (UUID); for Codex, the id of its thread; for Antigravity, the sessionId agy gives its conversation.",
           "type": "string"
         },
         "startedAt": {
@@ -3073,7 +3674,7 @@
         },
         "tokens": {
           "$ref": "#/definitions/TokenUsage",
-          "description": "Sessions started from Gasho: the tokens used so far, by the session's replies and its subagents'."
+          "description": "Sessions started from Gasho: the tokens used so far. Claude Code: by the session's replies and its subagents'. Codex: what the thread's total gained at each thread/tokenUsage/updated of its app-server (the total starts again when a context overflows), without its subagents; absent until Codex reports it."
         },
         "ultracode": {
           "type": "boolean"
@@ -3123,6 +3724,11 @@
         "cwd"
       ],
       "type": "object"
+    },
+    "SessionProfile": {
+      "const": "chat",
+      "description": "How a session is started, besides the agent. chat: a conversation that belongs to no folder (the plugin Just Chat, 4rtofl/Gasho.Epic#176), in an empty folder of its own, whose agent can search the web and fetch from it but neither read nor write files nor run commands: Claude Code with the tools WebSearch and WebFetch only and no MCP servers; Codex with the sandbox read-only, approvals never and live web search.",
+      "type": "string"
     },
     "SessionRepo": {
       "additionalProperties": false,
@@ -3497,7 +4103,7 @@
     },
     "TokenUsage": {
       "additionalProperties": false,
-      "description": "Tokens as Claude Code records them for each reply.",
+      "description": "Tokens of the kinds Claude Code records for each reply, which do not overlap. Codex's input tokens hold its cached ones and those written to the cache: they are taken out of `input`.",
       "properties": {
         "cacheRead": {
           "$ref": "#/definitions/Int",

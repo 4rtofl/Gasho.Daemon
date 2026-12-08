@@ -96,8 +96,8 @@ impl Daemon {
         self.updater.get().map_or_else(repo_info, |u| u.info())
     }
 
-    /// What `gasho-daemon update` reads on the control socket (daemon.status): the running version, where its versions
-    /// are, and its update as the Gasho server is told of it.
+    /// What `gasho-daemon update` and `session launch` read on the control socket (daemon.status): the running version,
+    /// where its versions are, its update as the Gasho server is told of it, and the options of session.launch it knows.
     pub(crate) fn control_status(&self) -> serde_json::Value {
         let home = self.updater.get().map(|u| u.layout().root.clone());
         serde_json::json!({
@@ -105,6 +105,7 @@ impl Daemon {
             "version": DAEMON_VERSION,
             "home": home,
             "update": self.update_info(),
+            "launchOptions": crate::control::LAUNCH_OPTIONS,
         })
     }
 
@@ -128,7 +129,7 @@ impl Daemon {
             n += managed.pending_inputs(&m.session_id);
         }
         drop(managed);
-        n + self.codex.waiting_inputs()
+        n + self.codex.waiting_inputs() + self.antigravity.waiting_inputs()
     }
 
     /// Before the daemon starts: on trial, a panic or a start that takes too long ends it with why. Not on trial, the
@@ -275,6 +276,7 @@ mod tests {
             claude_dir: dir.join("claude-dir"),
             claude_bin: "claude".into(),
             codex_bin: "codex".into(),
+            agy_bin: "/nonexistent/gasho-test-agy".into(),
             poll_interval_ms: 60_000,
             state_dir: dir.to_path_buf(),
             plugin_data_dir: dir.join("plugin-data"),
@@ -304,6 +306,37 @@ mod tests {
             }
         }
         last
+    }
+
+    #[tokio::test]
+    async fn gasho_daemon_tells_it_opens_terminals_where_it_has_pseudo_terminals_and_refuses_one_of_no_session() {
+        let dir = tempfile::tempdir().unwrap();
+        let (d, mut sent) = make(dir.path());
+        d.state.lock().unwrap().can_launch = true;
+        d.emit_capabilities();
+        assert_eq!(last_of(&mut sent, "capabilities")["canTerminal"], true);
+        d.state.lock().unwrap().can_launch = false;
+        d.emit_capabilities();
+        assert_eq!(last_of(&mut sent, "capabilities")["canTerminal"], false);
+
+        // Before the first refresh, a session not known yet is waited for.
+        d.state.lock().unwrap().refreshed = true;
+        d.on_hub_message(HubToDaemon::TerminalOpen {
+            terminal: "t1".into(),
+            session_id: "no-such-session".into(),
+            cols: gasho_protocol::Int(80),
+            rows: gasho_protocol::Int(24),
+        });
+        let mut opened = Value::Null;
+        for _ in 0..100 {
+            opened = last_of(&mut sent, "terminal.opened");
+            if !opened.is_null() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        assert_eq!(opened["terminal"], "t1");
+        assert_eq!(opened["error"], "セッションが見つかりません。");
     }
 
     #[tokio::test]
@@ -356,6 +389,8 @@ mod tests {
         assert_eq!(status["version"], DAEMON_VERSION);
         assert_eq!(status["home"], dir.path().join("daemon").to_string_lossy().as_ref());
         assert_eq!(status["update"]["canUpdate"], true);
+        // gasho-daemon session launch --effort asks it whether session.launch takes an effort level.
+        assert_eq!(status["launchOptions"], serde_json::json!(["effort", "antigravity"]));
         let started = d
             .on_control(serde_json::json!({ "op": "daemon.update", "version": DAEMON_VERSION }))
             .await;

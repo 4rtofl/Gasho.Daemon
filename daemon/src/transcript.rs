@@ -357,8 +357,8 @@ pub struct TranscriptMeta {
     pub open_calls: Option<Vec<OpenCall>>,
     /// Work Claude started in the background (see BackgroundTasks).
     pub background: BackgroundTasks,
-    /// The images and videos Claude sent to the person (SendUserFile), by their absolute paths, the latest last: the
-    /// only files the Gasho screen may read to show them (media.get).
+    /// The files Claude sent to the person (SendUserFile), by their absolute paths, the latest last: the only files
+    /// the Gasho screen may read to show or download them (media.get).
     pub sent_files: Option<IndexSet<String>>,
 }
 
@@ -369,13 +369,14 @@ const MAX_SENT_FILES: usize = 2000;
 const MAX_CAPTION: usize = 2000;
 
 /// The files a call of SendUserFile sent to the person (a relative path is from the folder Claude worked in, `cwd`),
-/// to show them as they are, or None for a call of another shape. Its images and videos are remembered as the latest
-/// the conversation sent (see TranscriptMeta::sent_files).
+/// to show them as they are, or None for a call of another shape. Its files are remembered as the latest the
+/// conversation sent (see TranscriptMeta::sent_files), but for a path that could not be made absolute.
 fn sent_of(input: Option<&Value>, cwd: Option<&str>, meta: &mut TranscriptMeta) -> Option<SentFiles> {
     let files = sent_files(input, cwd)?;
     let remembered = meta.sent_files.get_or_insert_with(IndexSet::new);
     for f in &files {
-        if f.kind == gasho_protocol::SentFileKind::File {
+        // A path kept as the call gave it (not absolute) cannot be found, so is never read.
+        if !f.path.starts_with('/') {
             continue;
         }
         remembered.shift_remove(&f.path);
@@ -533,7 +534,8 @@ fn task_id(notice: &str) -> Option<&str> {
     None
 }
 
-/// `<status>\s*(?:completed|failed|killed|stopped)\s*</status>`.
+/// `<status>\s*(?:completed|failed|killed|stopped)\s*</status>`, or `<event>\s*\[Monitor expired`: a monitor that
+/// timed out says so only in an event, without a status.
 fn task_ended(notice: &str) -> bool {
     let mut from = 0;
     while let Some(at) = notice[from..].find("<status>") {
@@ -548,16 +550,18 @@ fn task_ended(notice: &str) -> bool {
         }
         from = start;
     }
-    false
+    notice
+        .match_indices("<event>")
+        .any(|(at, tag)| js::trim_start(&notice[at + tag.len()..]).starts_with("[Monitor expired"))
 }
 
 /// The ids of ended work that are remembered: a notice can be recorded before the result that started the work.
 const MAX_ENDED: usize = 1000;
-const MAX_TASK_TITLE: usize = 200;
+pub(crate) const MAX_TASK_TITLE: usize = 200;
 const MAX_TASK_COMMAND: usize = 1000;
 
 /// The first line of a text, clipped; None when it has none.
-fn first_line(v: Option<&Value>, max: usize) -> Option<String> {
+pub(crate) fn first_line(v: Option<&Value>, max: usize) -> Option<String> {
     let s = v?.as_str()?;
     let t = js::trim(s);
     let line = js::trim(t.split('\n').next().unwrap_or(""));
@@ -730,7 +734,7 @@ impl BackgroundTasks {
 }
 
 /// The command a shell or a monitor runs (a monitor can watch a WebSocket instead).
-fn first_command(input: &Map<String, Value>) -> Option<String> {
+pub(crate) fn first_command(input: &Map<String, Value>) -> Option<String> {
     if let Some(c) = input.get("command").and_then(Value::as_str)
         && !js::trim(c).is_empty()
     {
@@ -1690,9 +1694,10 @@ mod tests {
             panic!()
         };
         assert_eq!((sent.caption.as_deref(), sent.attach), (Some("look"), Some(true)));
+        // Any file, not only an image or a video: the screen may download it.
         assert_eq!(
             meta.sent_files.unwrap().into_iter().collect::<Vec<_>>(),
-            ["/work/shot.png"]
+            ["/work/shot.png", "/tmp/a.pdf"]
         );
         assert_eq!(meta.question.map(|q| q.tool_use_id), Some("q1".into()));
         assert_eq!(meta.open_calls.map(|c| c.len()), Some(2));
@@ -2532,7 +2537,7 @@ mod tests {
 
     // background.test.ts:56
     #[test]
-    fn subagents_monitors_and_workflows_a_monitors_events_do_not_end_it() {
+    fn subagents_monitors_and_workflows_a_monitors_events_do_not_end_it_but_its_expiry_does() {
         let mut meta = TranscriptMeta::default();
         read(
             &mut meta,
@@ -2610,6 +2615,19 @@ mod tests {
             ],
         );
         assert_eq!(background_ids(&meta), ["b1b4b0csk", "wf7"]);
+        // A monitor that timed out says so in an event, without a status.
+        let expired = [
+            "<task-notification>\n<task-id>b1b4b0csk</task-id>\n<summary>Monitor event: \"errors in app.log\"</summary>\n",
+            "<event>[Monitor expired after 30s with 1 event delivered. Re-arm it if you still need the watch.]</event>\n</task-notification>",
+        ]
+        .concat();
+        read(
+            &mut meta,
+            &[
+                json!({"type": "user", "uuid": "n2", "origin": {"kind": "task-notification"}, "message": {"role": "user", "content": expired}}),
+            ],
+        );
+        assert_eq!(background_ids(&meta), ["wf7"]);
     }
 
     // background.test.ts:81

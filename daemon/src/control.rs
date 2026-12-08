@@ -86,12 +86,35 @@ async fn serve(c: UnixStream, handle: Handler) {
     let _ = write.shutdown().await;
 }
 
+/// What session.launch takes that a daemon before it would leave out, starting the session without it. daemon.status
+/// names them, and `session launch` asks for it before it sends one.
+pub const LAUNCH_OPTIONS: [&str; 2] = ["effort", "antigravity"];
+
 /// The agent an option names.
 fn agent_of(value: Option<&str>) -> Result<Option<&str>, String> {
     match value {
-        None | Some("claude") | Some("codex") => Ok(value),
-        Some(v) => Err(format!("unknown agent: {v} (claude or codex)")),
+        None | Some("claude") | Some("codex") | Some("antigravity") => Ok(value),
+        Some(v) => Err(format!("unknown agent: {v} (claude, codex or antigravity)")),
     }
+}
+
+/// An effort level for `agent`: Claude Code's (Antigravity takes the same) are known here; Codex's depend on its model,
+/// which it checks against.
+fn effort_for(agent: Option<&str>, effort: &str) -> Result<(), String> {
+    if effort.is_empty() {
+        return Err("effort must not be empty".into());
+    }
+    if agent != Some("codex") && effort.parse::<gasho_protocol::EffortLevel>().is_err() {
+        let name = if agent == Some("antigravity") {
+            "Antigravity"
+        } else {
+            "Claude Code"
+        };
+        return Err(format!(
+            "unknown effort level for {name}: {effort} (low, medium, high, xhigh or max)"
+        ));
+    }
+    Ok(())
 }
 
 /// Checks a request's fields (it comes from another process), and keeps only those of its op.
@@ -116,6 +139,10 @@ pub fn parse_request(v: &Value) -> Result<Value, String> {
             let name = s("name", true)?;
             let agent = s("agent", true)?;
             agent_of(agent.as_deref())?;
+            let effort = s("effort", true)?;
+            if let Some(e) = &effort {
+                effort_for(agent.as_deref(), e)?;
+            }
             let launched_by = s("launchedBy", true)?;
             put("op", json!(op));
             put("cwd", json!(cwd));
@@ -127,6 +154,9 @@ pub fn parse_request(v: &Value) -> Result<Value, String> {
             }
             if let Some(a) = agent {
                 put("agent", json!(a));
+            }
+            if let Some(e) = effort {
+                put("effort", json!(e));
             }
             if flag("chrome") {
                 put("chrome", json!(true));
@@ -236,14 +266,20 @@ pub async fn control_request(file: &Path, req: &Value, timeout: Duration) -> Res
         .map_err(|_| format!("gasho-daemon did not answer on {} in time", file.display()))?
 }
 
-pub const SESSION_USAGE: &str = "  session launch --cwd DIR [--name NAME] [--agent claude|codex] [--trust] [--chrome] [--prompt TEXT | --prompt-file FILE | --prompt -]
+pub const SESSION_USAGE: &str = "  session launch --cwd DIR [--name NAME] [--agent claude|codex|antigravity] [--effort LEVEL] [--trust] [--chrome] [--prompt TEXT | --prompt-file FILE | --prompt -]
                                                    start a session in DIR (as Gasho does) and wait for it; with a
                                                    prompt, type it in. Prints {sessionId, name, cwd, terminal} as JSON:
                                                    \"name\" is the name Claude Code lists it under (ListAgents). With
                                                    --name, the session is renamed to NAME first; without it, Gasho names
                                                    it after its first message later, so its name changes then.
                                                    --trust answers Claude Code's \"trust this folder?\" with yes.
-                                                   --agent codex starts Codex instead of Claude Code (it has no terminal).
+                                                   --agent codex starts Codex instead of Claude Code (it has no terminal),
+                                                   --agent antigravity Antigravity CLI (agy acp; no terminal either).
+                                                   --effort starts it with that effort level, in place of the default
+                                                   chosen in Gasho: Claude Code takes low, medium, high, xhigh or max,
+                                                   Codex those its model offers, Antigravity the same as Claude Code (the
+                                                   nearest thinking level its model has). Any other level is an error, and
+                                                   nothing starts (nor with a gasho-daemon too old to know --effort).
                                                    --chrome starts it with Claude in Chrome (claude --chrome): it can
                                                    drive the person's Chrome (on this machine, or on another computer
                                                    whose Claude extension is signed in to the same account)
@@ -287,11 +323,19 @@ pub struct SessionCliIo<'a> {
     /// Says what happens meanwhile (stderr).
     pub note: Box<dyn Fn(&str) + 'a>,
     pub sleep: Box<dyn Fn(Duration) -> BoxFuture<'a, ()> + 'a>,
-    /// The session whose Claude Code runs the command (CLAUDE_CODE_SESSION_ID): a launch remembers it as the parent.
+    /// The session that runs the command (caller_session_id): a launch remembers it as the parent.
     pub caller_session_id: Option<String>,
     /// How long a launch with a name waits for Claude Code to list the session under it.
     pub rename_wait: Duration,
     pub poll: Duration,
+}
+
+/// The session that runs a command, from its environment (`var`): Claude Code's (CLAUDE_CODE_SESSION_ID), or the
+/// thread of Codex's (CODEX_THREAD_ID, which Codex gives the commands it runs).
+pub fn caller_session_id(var: impl Fn(&str) -> Option<String>) -> Option<String> {
+    ["CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID"]
+        .into_iter()
+        .find_map(|k| var(k).filter(|v| !v.is_empty()))
 }
 
 fn text_field<'v>(v: &'v Value, k: &str) -> Option<&'v str> {
@@ -391,6 +435,7 @@ pub async fn session_command(args: &[String], io: &SessionCliIo<'_>) -> Result<(
             let cwd = opt(args, "--cwd")?.ok_or("session launch needs --cwd DIR")?;
             let name = opt(args, "--name")?.map(str::trim).filter(|n| !n.is_empty());
             let agent = agent_of(opt(args, "--agent")?)?;
+            let effort = opt(args, "--effort")?;
             let prompt = text_of(
                 opt(args, "--prompt")?,
                 opt(args, "--prompt-file")?,
@@ -398,6 +443,32 @@ pub async fn session_command(args: &[String], io: &SessionCliIo<'_>) -> Result<(
                 "--prompt",
                 false,
             )?;
+            // A daemon that does not know an option leaves it out of the request and starts the session anyway: one
+            // that does not know Antigravity would start Claude Code.
+            let needed: Vec<(&str, &str)> = [
+                (effort.is_some(), "effort", "--effort"),
+                (agent == Some("antigravity"), "antigravity", "--agent antigravity"),
+            ]
+            .into_iter()
+            .filter_map(|(asked, option, flag)| asked.then_some((option, flag)))
+            .collect();
+            if let Some((_, first)) = needed.first() {
+                let status = call(json!({ "op": "daemon.status" })).await.map_err(|e| {
+                    format!("cannot tell whether gasho-daemon knows {first}, so nothing was started: {e}")
+                })?;
+                let known = |option: &str| {
+                    status
+                        .get("launchOptions")
+                        .and_then(Value::as_array)
+                        .is_some_and(|o| o.iter().any(|x| x == option))
+                };
+                if let Some((_, flag)) = needed.iter().find(|(option, _)| !known(option)) {
+                    return Err(format!(
+                        "gasho-daemon {} does not know {flag} and would start the session without it, so nothing was started. Update it (gasho-daemon update), then launch again.",
+                        text_field(&status, "version").unwrap_or("(an older version)")
+                    ));
+                }
+            }
             let mut req = Map::new();
             req.insert("op".into(), json!("session.launch"));
             req.insert("cwd".into(), json!(crate::util::resolve(Path::new(cwd))));
@@ -409,6 +480,9 @@ pub async fn session_command(args: &[String], io: &SessionCliIo<'_>) -> Result<(
             }
             if let Some(a) = agent {
                 req.insert("agent".into(), json!(a));
+            }
+            if let Some(e) = effort {
+                req.insert("effort".into(), json!(e));
             }
             if args.iter().any(|a| a == "--chrome") {
                 req.insert("chrome".into(), json!(true));

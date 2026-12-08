@@ -6,8 +6,10 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use gasho_protocol::{DaemonToHub, EffortLevel, Int, SessionInfo, SessionStatus};
+use indexmap::IndexMap;
 
 use super::Daemon;
 use crate::claude_tmp::{session_of_tmp_file, uid};
@@ -22,6 +24,9 @@ use crate::transcript::{
 };
 use crate::util::now_ms;
 
+/// How long after a hook its session's transcript is read: Claude Code writes the prompt about 120 ms after the
+/// UserPromptSubmit, and the answer about 80 ms after the Stop, so a read sooner finds nothing new.
+const READ_AFTER_HOOK: Duration = Duration::from_millis(200);
 /// An idle session's tokens are counted again after this long (a working one at every refresh, and once it stops).
 const TOKENS_IDLE_MS: i64 = 30_000;
 /// The tokens per day are told to the Gasho server and saved at most this often.
@@ -74,6 +79,9 @@ pub(super) struct Reading {
     /// Reads the Claude.ai plan's usage limits with Claude Code's get_usage (usage.get).
     pub(super) plan_usage: PlanUsageReader,
     polling: AtomicBool,
+    /// The sessions whose transcript is to be read soon after a hook, with when their last hook came (see
+    /// read_after_hook).
+    read_due: Mutex<HashMap<String, tokio::time::Instant>>,
 }
 
 impl Reading {
@@ -86,6 +94,7 @@ impl Reading {
             // plugin's own.
             plan_usage: PlanUsageReader::new(cfg.claude_bin.clone(), cfg.plugin_data_dir.join("_usage")),
             polling: AtomicBool::new(false),
+            read_due: Mutex::new(HashMap::new()),
         }
     }
 
@@ -96,18 +105,21 @@ impl Reading {
 
 /// Claude Code's own state of a session: its registry's, else its list's.
 pub(super) fn claude_state(row: &AgentRow, reg: Option<&RegistryInfo>) -> ClaudeState {
-    match reg.and_then(|r| r.status.clone()).filter(|s| !s.is_empty()) {
-        Some(status) => ClaudeState {
-            status: Some(status),
-            at: reg.and_then(|r| r.status_at),
-        },
-        None => ClaudeState {
-            status: serde_json::to_value(map_status(row))
-                .ok()
-                .and_then(|v| v.as_str().map(str::to_string)),
-            at: None,
-        },
-    }
+    reg.and_then(registry_state).unwrap_or_else(|| ClaudeState {
+        status: serde_json::to_value(map_status(row))
+            .ok()
+            .and_then(|v| v.as_str().map(str::to_string)),
+        at: None,
+    })
+}
+
+/// Claude Code's own state of a session as its registry has it, if it has one.
+pub(super) fn registry_state(reg: &RegistryInfo) -> Option<ClaudeState> {
+    let status = reg.status.clone().filter(|s| !s.is_empty())?;
+    Some(ClaudeState {
+        status: Some(status),
+        at: reg.status_at,
+    })
 }
 
 /// What the transcript says of the session (applyMeta), with what the screen of a session started from Gasho showed
@@ -133,7 +145,7 @@ fn apply_tasks(info: &mut SessionInfo, c: &Conversation) -> bool {
 }
 
 impl Daemon {
-    /// The sessions whose temporary folder holds an image or video that the conversation of a session this daemon
+    /// The sessions whose temporary folder holds a file that the conversation of a session this daemon
     /// follows shows (a fork's conversation still names the files of the one it was forked from), but `except`'s own.
     pub(crate) async fn tmp_shown_by_others(&self, except: Option<&str>) -> HashSet<String> {
         let tracked: Vec<String> = self.state.lock().unwrap().tracked.keys().cloned().collect();
@@ -227,7 +239,49 @@ impl Daemon {
         }
     }
 
-    /// Sends what was appended to the transcripts (every second), and what that says of the sessions.
+    /// After a hook that Claude Code follows with a write to the session's transcript (the prompt sent, a tool's result,
+    /// the answer), what was appended is sent READ_AFTER_HOOK later instead of at the next second. The session's hooks
+    /// that come before that read are not given reads of their own: once it is done, the transcript is read once more
+    /// READ_AFTER_HOOK after the last of them (say the answer's Stop came 150 ms after a PostToolUse, and the answer is
+    /// written after the read for the PostToolUse).
+    pub(super) fn read_after_hook(self: &Arc<Self>, event: &str, session_id: &str) {
+        if !matches!(
+            event,
+            "UserPromptSubmit" | "PostToolUse" | "PostToolUseFailure" | "Stop"
+        ) {
+            return;
+        }
+        let now = tokio::time::Instant::now();
+        if self
+            .reading
+            .read_due
+            .lock()
+            .unwrap()
+            .insert(session_id.into(), now)
+            .is_some()
+        {
+            return;
+        }
+        let id = session_id.to_string();
+        super::spawn(self, move |d| async move {
+            let mut read_for = now;
+            loop {
+                tokio::time::sleep_until(read_for + READ_AFTER_HOOK).await;
+                d.poll_tails().await;
+                let mut due = d.reading.read_due.lock().unwrap();
+                match due.get(&id) {
+                    Some(&last) if last > read_for => read_for = last,
+                    _ => {
+                        due.remove(&id);
+                        return;
+                    }
+                }
+            }
+        });
+    }
+
+    /// Sends what was appended to the transcripts (every second, and after some hooks: read_after_hook), and what that
+    /// says of the sessions.
     pub(crate) async fn poll_tails(self: &Arc<Self>) {
         if self.reading.polling.swap(true, Ordering::SeqCst) {
             return;
@@ -314,6 +368,11 @@ impl Daemon {
             total: Int(total),
             error,
         };
+        // A session whose conversation is not followed yet may be one the first refresh has not reached: answered now,
+        // it would be not found, or empty.
+        if self.reading.get(&session_id).is_none() {
+            self.first_refresh().await;
+        }
         // Codex's sessions are read in codex.rs.
         if !self.state.lock().unwrap().tracked.contains_key(&session_id) {
             self.hub.send(reply(Vec::new(), 0, 0, Some("session not found".into())));
@@ -393,6 +452,15 @@ impl Daemon {
         self.reading.token_days.lock().unwrap().remember_fork(session_id, at);
     }
 
+    /// What a session of Codex has used per day (codex_tokens.rs): kept and told as Claude Code's sessions' days are.
+    pub(crate) fn record_token_days(&self, session_id: &str, days: &IndexMap<String, i64>) {
+        self.reading
+            .token_days
+            .lock()
+            .unwrap()
+            .record(session_id, days, now_ms());
+    }
+
     /// What the screen of a session started from Gasho shows (readManagedScreens): the effort level and ultracode on the
     /// line above the prompt box, ultracode in the rule above it, and the model in the welcome banner, which counts only
     /// until the transcript records one. Returns whether the session changed.
@@ -444,23 +512,6 @@ impl Daemon {
             c.tokens_due = true;
         }
         c.status = Some(status);
-    }
-
-    /// The tokens of the last reply go in the same list as the end of the work (readStatuses).
-    pub(super) async fn count_due_tokens(self: &Arc<Self>) {
-        let mut due = false;
-        for (id, _) in self.counted_sessions() {
-            let Some(shared) = self.reading.get(&id) else { continue };
-            let status = self.state.lock().unwrap().tracked.get(&id).map(|i| i.status);
-            let mut c = shared.lock().await;
-            if let Some(status) = status {
-                self.note_stops(&mut c, status);
-            }
-            due |= c.tokens_due;
-        }
-        if due {
-            self.count_tokens().await;
-        }
     }
 
     /// Sessions started from Gasho: the tokens they have used, read from their transcripts and their subagents'.
@@ -550,6 +601,10 @@ impl Daemon {
     /// The files Claude sent in a session's conversation that the screen may read (media.get), or None for a session
     /// this daemon does not follow.
     pub(super) async fn sent_file(&self, session_id: &str, path: &str) -> Option<bool> {
+        // As send_transcript_page: what the conversation sent is known once it is followed.
+        if self.reading.get(session_id).is_none() {
+            self.first_refresh().await;
+        }
         if !self.state.lock().unwrap().tracked.contains_key(session_id) {
             return None;
         }

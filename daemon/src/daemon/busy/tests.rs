@@ -1,7 +1,7 @@
 // typing.test.ts, question.test.ts, permission-dialog.test.ts and background.test.ts (4rtofl/Gasho 91a86d8), for what
 // #15 moves: the daemon against fake Claude Code terminals (no claude), whose session is this process (its state is
 // what the test writes in Claude Code's file of it).
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -19,7 +19,7 @@ use crate::config::DaemonConfig;
 use crate::dialogs::permission_dialog_text;
 use crate::dialogs::tests::{FIRST, SECOND, dialog};
 use crate::launch::{InputOutcome, Launched, Switches};
-use crate::managed::{ManagedSession, QueuedInput};
+use crate::managed::{ManagedSession, QueuedInput, read_saved};
 use crate::screen::{Screen, read_screen};
 use crate::terminal::{BoxFuture, HostHello, SessionTerminal, TerminalStart};
 use crate::tool_hold::{DIALOG_DRAWN, DIALOG_MAY_OPEN};
@@ -47,6 +47,10 @@ trait Fake: Send + 'static {
     fn ansi(&mut self) -> String;
     fn key(&mut self, key: &str);
     fn paste(&mut self, _text: &str) {}
+    /// The paste reaches the pane, but the call fails.
+    fn paste_fails(&mut self) -> bool {
+        false
+    }
 }
 
 struct Term<F>(Mutex<F>);
@@ -70,8 +74,16 @@ impl<F: Fake> SessionTerminal for Term<F> {
     }
 
     fn paste<'a>(&'a self, _: &'a str, text: &'a str) -> BoxFuture<'a, Result<(), String>> {
-        self.0.lock().unwrap().paste(text);
-        Box::pin(async { Ok(()) })
+        let mut f = self.0.lock().unwrap();
+        f.paste(text);
+        let failed = f.paste_fails();
+        Box::pin(async move {
+            if failed {
+                Err("the pane did not answer".to_string())
+            } else {
+                Ok(())
+            }
+        })
     }
 
     fn kill<'a>(&'a self, _: &'a str) -> BoxFuture<'a, ()> {
@@ -106,11 +118,40 @@ impl Fixture {
         let dir = std::fs::canonicalize(tmp.path()).unwrap();
         let claude_dir = dir.join("claude");
         std::fs::create_dir_all(claude_dir.join("sessions")).unwrap();
+        // A `claude` that keeps how often it ran and lists nothing.
+        let claude = dir.join("claude-bin");
+        std::fs::write(
+            &claude,
+            format!(
+                "#!/bin/sh\necho \"$*\" >> '{}'\nexit 1\n",
+                dir.join("claude-runs").display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&claude, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
         Fixture {
             _tmp: tmp,
             dir,
             claude_dir,
         }
+    }
+
+    /// How often `claude agents --json` ran.
+    fn agents_runs(&self) -> usize {
+        std::fs::read_to_string(self.dir.join("claude-runs"))
+            .unwrap_or_default()
+            .lines()
+            .filter(|l| *l == "agents --json")
+            .count()
+    }
+
+    /// Claude Code's file of the session.
+    fn registry(&self, v: Value) {
+        std::fs::write(
+            self.claude_dir.join("sessions").join(format!("{}.json", own_pid())),
+            v.to_string(),
+        )
+        .unwrap();
     }
 
     /// Claude Code's state of the session, as its file has it.
@@ -123,7 +164,7 @@ impl Fixture {
     }
 
     /// A daemon whose session (started from Gasho, tracked as `status`) runs in the fake terminal.
-    fn daemon<F: Fake>(&self, fake: Arc<Term<F>>, status: &str) -> Arc<Daemon> {
+    fn daemon(&self, fake: Arc<dyn SessionTerminal>, status: &str) -> Arc<Daemon> {
         let cfg = DaemonConfig {
             hub_url: "ws://127.0.0.1:1".into(),
             server: None,
@@ -132,8 +173,9 @@ impl Fixture {
             hook_port: 0,
             hook_secret: None,
             claude_dir: self.claude_dir.clone(),
-            claude_bin: "/bin/false".into(),
+            claude_bin: self.dir.join("claude-bin").to_string_lossy().into_owned(),
             codex_bin: "codex".into(),
+            agy_bin: "/nonexistent/gasho-test-agy".into(),
             poll_interval_ms: 60_000,
             state_dir: self.dir.clone(),
             plugin_data_dir: self.dir.join("plugin-data"),
@@ -225,6 +267,8 @@ struct Typing {
     /// A file read as a text is pasted (the daemon's managed.json), and what it held then.
     read_at_paste: Option<PathBuf>,
     read_then: Vec<Value>,
+    /// The next paste reaches the box, but the call fails.
+    paste_error: bool,
     queue: VecDeque<Key>,
     busy_until: Option<Instant>,
     pending: Option<String>,
@@ -251,6 +295,7 @@ impl Typing {
             waited_at_enter: None,
             read_at_paste: None,
             read_then: Vec::new(),
+            paste_error: false,
             queue: VecDeque::new(),
             busy_until: None,
             pending: None,
@@ -383,6 +428,10 @@ impl Fake for Typing {
         }
         self.queue.push_back(Key::Paste(text.into()));
         self.pump();
+    }
+
+    fn paste_fails(&mut self) -> bool {
+        std::mem::take(&mut self.paste_error)
     }
 
     /// The screen, as a dump of the terminal gives it. An empty box shows a suggestion, drawn dim.
@@ -562,7 +611,8 @@ fn ultracode_is_turned_on_with_the_input_for_this_session_only() {
 }
 
 #[test]
-fn while_claude_works_a_plain_text_is_typed_at_once_a_switch_a_file_or_a_command_and_the_texts_behind_it_wait() {
+fn while_claude_works_a_text_with_or_without_files_is_typed_at_once_a_switch_or_a_command_and_the_texts_behind_it_wait()
+{
     rt().block_on(async {
         let f = Fixture::new();
         let c = fake(Typing::new());
@@ -587,33 +637,53 @@ fn while_claude_works_a_plain_text_is_typed_at_once_a_switch_a_file_or_a_command
         );
         assert_eq!(d.managed().waiting(SID).len(), 1);
         assert!(d.managed().waiting(SID)[0].auto);
-        d.managed().next(SID, false);
+        // A text with files, too (#96): Claude gets it as typed, @path and all, and opens the files itself.
         let file = gasho_protocol::InputFile {
-            name: "a.txt".into(),
+            name: "a.png".into(),
             data: "eA==".into(),
         };
+        let r = d
+            .input(
+                "with-file",
+                SID,
+                "この画像を見て",
+                Switches::default(),
+                vec![file.clone()],
+            )
+            .await;
+        assert_eq!(r.queued, Some(false));
+        assert_eq!(r.warning, None);
+        let typed = submitted(&c);
+        assert_eq!(typed.len(), 2);
+        let (text, mention) = typed[1].split_once("\n\n").unwrap();
+        assert_eq!(text, "この画像を見て");
+        assert!(mention.starts_with('@') && mention.ends_with("-1-a.png "), "{mention}");
+        assert_eq!(d.managed().waiting(SID).len(), 1);
+        d.managed().next(SID, false);
         for (text, files, model) in [
             ("/compact", false, false),
             ("!git status", false, false),
-            ("この画像を見て", true, false),
+            ("/compact", true, false),
             ("Opus で続けて", false, true),
+            ("Opus でこの画像を見て", true, true),
         ] {
             let switches = Switches {
                 model: model.then_some(SessionModel::Opus),
                 ..Switches::default()
             };
-            let files = if files { vec![file.clone()] } else { Vec::new() };
-            assert_eq!(
-                d.input(text, SID, text, switches, files).await.queued,
-                Some(true),
-                "{text}"
-            );
+            let file = gasho_protocol::InputFile {
+                name: format!("{}.png", text.len()),
+                ..file.clone()
+            };
+            let files = if files { vec![file] } else { Vec::new() };
+            let r = d.input(text, SID, text, switches, files).await;
+            assert_eq!(r.queued, Some(true), "{text} {:?}", r.error);
             assert_eq!(
                 send(&d, "後ろの指示", Switches::default()).await.queued,
                 Some(true),
                 "behind {text}"
             );
-            assert_eq!(submitted(&c), ["ついでに README も直して"], "{text}");
+            assert_eq!(submitted(&c), typed, "{text}");
             d.managed().next(SID, false);
             d.managed().next(SID, false);
         }
@@ -630,7 +700,7 @@ fn while_claude_works_a_plain_text_is_typed_at_once_a_switch_a_file_or_a_command
         f.status("idle");
         c.0.lock().unwrap().above.clear();
         d.flush_input(SID).await.unwrap();
-        assert_eq!(submitted(&c), ["ついでに README も直して", "もう一つ"]);
+        assert_eq!(submitted(&c)[2..], ["もう一つ"]);
     });
 }
 
@@ -945,6 +1015,81 @@ fn after_a_restart_of_gasho_daemon_a_rename_lost_with_the_queue_is_sent_again_a_
     });
 }
 
+/// A message typed while Claude works, as Claude Code 2.1.337 records it: queued, then taken mid-turn, as typed (the
+/// @path stays, without the space after it, and the file is not read in).
+fn queued_command(uuid: &str, prompt: &str) -> [Value; 3] {
+    [
+        json!({ "type": "queue-operation", "operation": "enqueue", "timestamp": "2026-12-07T04:59:25.638Z", "content": prompt }),
+        json!({ "type": "queue-operation", "operation": "remove", "timestamp": "2026-12-07T04:59:50.841Z", "content": prompt, "reason": "absorbed_mid_turn" }),
+        json!({
+            "type": "attachment",
+            "uuid": uuid,
+            "timestamp": "2026-12-07T04:59:25.606Z",
+            "attachment": { "type": "queued_command", "prompt": prompt, "commandMode": "prompt", "origin": { "kind": "human" }, "humanTurn": true },
+        }),
+    ]
+}
+
+#[test]
+fn a_text_with_files_whose_enter_pressed_while_claude_works_was_taken_late_is_found_in_the_transcript() {
+    rt().block_on(async {
+        let f = Fixture::new();
+        let c = fake(Typing::new());
+        let d = typing(&f, c.clone(), "busy");
+        let file = started_without_name(&f, &d).await;
+        d.managed().get_mut(SID).unwrap().auto_name = false;
+        let mut typed_again = Vec::new();
+        for (uuid, typed, recorded) in [
+            (
+                "q1",
+                "この画像を見て\n\n@/home/u/.local/share/gasho/attachments/s/20261207T045925-1-a.png ",
+                true,
+            ),
+            (
+                "q2",
+                "@/home/u/.local/share/gasho/attachments/s/20261207T045926-1-b.png ",
+                true,
+            ),
+            (
+                "q3",
+                "まだ届いていない文\n\n@/home/u/.local/share/gasho/attachments/s/20261207T045927-1-c.png ",
+                false,
+            ),
+        ] {
+            d.busy
+                .tool_hold
+                .lock()
+                .unwrap()
+                .observe(&hook("UserPromptSubmit", json!({})), d.busy_now());
+            let since = crate::util::now_ms();
+            d.managed().enqueue(
+                SID,
+                QueuedInput {
+                    text: typed.into(),
+                    while_busy: true,
+                    entered: true,
+                    entered_at: Some(Int(since)),
+                    entered_while_busy: true,
+                    ..QueuedInput::default()
+                },
+            );
+            // The box still shows the text: had the transcript not told that it was taken, Enter would be pressed.
+            c.0.lock().unwrap().box_text = typed.into();
+            if recorded {
+                write(&file, &queued_command(uuid, typed.trim_end()));
+            } else {
+                typed_again.push(typed.to_string());
+            }
+            d.l().settle_until.lock().unwrap().clear();
+            d.flush_input(SID).await.unwrap();
+            sleep(100).await;
+            assert_eq!(d.managed().pending(SID), 0, "{typed}");
+            assert_eq!(submitted(&c), typed_again, "{typed}");
+            c.0.lock().unwrap().box_text.clear();
+        }
+    });
+}
+
 #[test]
 fn an_enter_taken_late_is_found_in_the_transcript_and_an_input_kept_over_a_restart_is_not_typed_twice() {
     rt().block_on(async {
@@ -1030,6 +1175,234 @@ fn an_input_kept_for_a_session_that_has_come_back_is_marked_in_the_file_before_i
         let then = c.0.lock().unwrap().read_then.clone();
         assert!(then[0][0]["wokenFrom"]["inputs"][0]["typingAt"].is_i64());
         assert_eq!(submitted(&c), ["預けた発言"]);
+    });
+}
+
+#[test]
+fn an_input_that_waits_is_saved_at_once_and_one_begun_before_a_restart_is_not_typed_twice() {
+    rt().block_on(async {
+        let f = Fixture::new();
+        let c = fake(Typing::new());
+        let d = typing(&f, c.clone(), "busy");
+        let file = f.dir.join("managed.json");
+        let read = || -> Value { serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap() };
+        // A command waits for Claude's turn to end, saved at once.
+        assert_eq!(send(&d, "!git status", Switches::default()).await.queued, Some(true));
+        let saved = read()[0]["inputs"].clone();
+        assert!(saved[0]["savedAt"].is_i64());
+        assert_eq!(
+            saved,
+            json!([{ "id": "!git status", "text": "!git status", "savedAt": saved[0]["savedAt"] }])
+        );
+        // Typed once the turn has ended: marked in the file before its first key, and gone from it once typed.
+        f.status("idle");
+        c.0.lock().unwrap().read_at_paste = Some(file.clone());
+        d.flush_input(SID).await.unwrap();
+        assert_eq!(submitted(&c), ["!git status"]);
+        assert_eq!(read()[0].get("inputs"), None);
+        let then = c.0.lock().unwrap().read_then[0].clone();
+        assert!(then[0]["inputs"][0]["typingAt"].is_i64());
+        // gasho-daemon stopped as it typed it: started again, it reads the file as it was then, and finds the message
+        // in the transcript.
+        std::fs::write(&file, then.to_string()).unwrap();
+        let restarted = read_saved(&file).unwrap().remove(0);
+        d.managed().remove(SID);
+        d.managed().add_loaded(restarted);
+        assert!(d.managed().waiting(SID)[0].recheck);
+        let dir = f.claude_dir.join("projects").join("p");
+        std::fs::create_dir_all(&dir).unwrap();
+        let transcript = dir.join(format!("{SID}.jsonl"));
+        std::fs::write(&transcript, "").unwrap();
+        write(
+            &transcript,
+            &[json!({ "type": "user", "uuid": "u1", "timestamp": "2099-01-01T00:00:00.000Z", "message": { "role": "user", "content": "<bash-input>git status</bash-input>" } })],
+        );
+        d.flush_input(SID).await.unwrap();
+        assert_eq!(d.managed().pending(SID), 0);
+        assert_eq!(submitted(&c), ["!git status"]);
+        assert_eq!(read()[0].get("inputs"), None);
+    });
+}
+
+#[test]
+fn a_slash_command_begun_before_a_restart_is_found_in_the_transcript_and_not_typed_twice() {
+    rt().block_on(async {
+        let f = Fixture::new();
+        let c = fake(Typing::new());
+        let d = typing(&f, c.clone(), "busy");
+        let file = f.dir.join("managed.json");
+        assert_eq!(send(&d, "/compact", Switches::default()).await.queued, Some(true));
+        f.status("idle");
+        c.0.lock().unwrap().read_at_paste = Some(file.clone());
+        d.flush_input(SID).await.unwrap();
+        let then = c.0.lock().unwrap().read_then[0].clone();
+        std::fs::write(&file, then.to_string()).unwrap();
+        let restarted = read_saved(&file).unwrap().remove(0);
+        d.managed().remove(SID);
+        d.managed().add_loaded(restarted);
+        assert!(d.managed().waiting(SID)[0].recheck);
+        // Claude Code records a slash command as the command, not as a message.
+        let dir = f.claude_dir.join("projects").join("p");
+        std::fs::create_dir_all(&dir).unwrap();
+        let transcript = dir.join(format!("{SID}.jsonl"));
+        std::fs::write(&transcript, "").unwrap();
+        write(
+            &transcript,
+            &[json!({ "type": "user", "uuid": "u1", "timestamp": "2099-01-01T00:00:00.000Z", "message": { "role": "user", "content": "<command-message>compact</command-message>\n<command-name>/compact</command-name>\n<command-args></command-args>" } })],
+        );
+        d.flush_input(SID).await.unwrap();
+        assert_eq!(d.managed().pending(SID), 0);
+        assert_eq!(submitted(&c), ["/compact"]);
+    });
+}
+
+/// The session's transcript, empty, where gasho-daemon finds it after a restart.
+fn empty_transcript(f: &Fixture) -> PathBuf {
+    let dir = f.claude_dir.join("projects").join("p");
+    std::fs::create_dir_all(&dir).unwrap();
+    let transcript = dir.join(format!("{SID}.jsonl"));
+    std::fs::write(&transcript, "").unwrap();
+    transcript
+}
+
+/// gasho-daemon restarted with the file as it was then: the session is read from it again.
+fn restart_with(d: &Arc<Daemon>, file: &PathBuf, then: &Value) {
+    std::fs::write(file, then.to_string()).unwrap();
+    let restarted = read_saved(file).unwrap().remove(0);
+    d.managed().remove(SID);
+    d.managed().add_loaded(restarted);
+}
+
+#[test]
+fn a_text_typed_while_claude_works_and_begun_before_a_restart_is_looked_for_once_the_work_has_ended() {
+    rt().block_on(async {
+        let f = Fixture::new();
+        let c = fake(Typing::new());
+        let d = typing(&f, c.clone(), "busy");
+        let file = f.dir.join("managed.json");
+        d.busy
+            .tool_hold
+            .lock()
+            .unwrap()
+            .observe(&hook("UserPromptSubmit", json!({})), d.busy_now());
+        c.0.lock().unwrap().read_at_paste = Some(file.clone());
+        send(&d, "作業中に伝えたいこと", Switches::default()).await;
+        assert_eq!(submitted(&c), ["作業中に伝えたいこと"]);
+        // gasho-daemon stopped after its Enter, before it noted the text as typed. Claude Code holds the text in its
+        // own queue until Claude takes it: the transcript does not have it yet.
+        let then = c.0.lock().unwrap().read_then[0].clone();
+        assert!(then[0]["inputs"][0]["typingAt"].is_i64());
+        restart_with(&d, &file, &then);
+        assert!(d.managed().waiting(SID)[0].recheck);
+        let transcript = empty_transcript(&f);
+        // While Claude works, it is not looked for, nor typed again (it would be sent twice).
+        d.busy
+            .tool_hold
+            .lock()
+            .unwrap()
+            .observe(&hook("UserPromptSubmit", json!({})), d.busy_now());
+        d.l().settle_until.lock().unwrap().clear();
+        d.flush_input(SID).await.unwrap();
+        assert_eq!(d.managed().pending(SID), 1);
+        assert_eq!(submitted(&c), ["作業中に伝えたいこと"]);
+        // Claude took it as it worked; the work has ended since.
+        write(
+            &transcript,
+            &[json!({
+                "type": "attachment",
+                "uuid": "a1",
+                "timestamp": "2099-01-01T00:00:00.000Z",
+                "attachment": { "type": "queued_command", "prompt": "作業中に伝えたいこと", "commandMode": "prompt", "origin": { "kind": "human" }, "humanTurn": true },
+            })],
+        );
+        f.status("idle");
+        d.flush_input(SID).await.unwrap();
+        assert_eq!(d.managed().pending(SID), 0);
+        assert_eq!(submitted(&c), ["作業中に伝えたいこと"]);
+        let saved: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        assert_eq!(saved[0].get("inputs"), None);
+    });
+}
+
+#[test]
+fn an_input_whose_typing_failed_is_looked_for_in_the_transcript_before_it_is_typed_again() {
+    rt().block_on(async {
+        let f = Fixture::new();
+        let c = fake(Typing::new());
+        let d = typing(&f, c.clone(), "idle");
+        let file = f.dir.join("managed.json");
+        let transcript = empty_transcript(&f);
+        // The terminal failed as the text was typed: whether it went in is not known.
+        c.0.lock().unwrap().paste_error = true;
+        let r = send(&d, "届いたかわからない指示", Switches::default()).await;
+        assert!(r.warning.unwrap().contains("あとで送ります"));
+        let back = d.managed().waiting(SID)[0].clone();
+        assert!(back.recheck && back.typing_at.is_some());
+        // As saved before its first key: a restart now would look for it as well.
+        let saved: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        assert!(saved[0]["inputs"][0]["typingAt"].is_i64());
+        // Claude Code has it: it is not typed again.
+        write(
+            &transcript,
+            &[json!({ "type": "user", "uuid": "u1", "timestamp": "2099-01-01T00:00:00.000Z", "message": { "role": "user", "content": "届いたかわからない指示" } })],
+        );
+        d.l().settle_until.lock().unwrap().clear();
+        d.flush_input(SID).await.unwrap();
+        assert_eq!(d.managed().pending(SID), 0);
+        assert!(submitted(&c).is_empty());
+        // One that Claude Code does not have is typed from the start, once.
+        c.0.lock().unwrap().paste_error = true;
+        send(&d, "届かなかった指示", Switches::default()).await;
+        assert!(d.managed().waiting(SID)[0].recheck);
+        d.l().settle_until.lock().unwrap().clear();
+        d.flush_input(SID).await.unwrap();
+        assert_eq!(submitted(&c), ["届かなかった指示"]);
+        assert_eq!(d.managed().pending(SID), 0);
+        // gasho-daemon's own input needs no look: it would send it again if it is still needed.
+        c.0.lock().unwrap().paste_error = true;
+        d.managed().enqueue(
+            SID,
+            QueuedInput {
+                text: "/rename x".into(),
+                auto: true,
+                ..QueuedInput::default()
+            },
+        );
+        d.flush_input(SID).await.ok();
+        assert!(!d.managed().waiting(SID)[0].recheck);
+    });
+}
+
+#[test]
+fn inputs_left_a_day_ago_are_not_typed_after_a_restart_and_the_next_input_tells_so() {
+    rt().block_on(async {
+        let f = Fixture::new();
+        let c = fake(Typing::new());
+        let d = typing(&f, c.clone(), "idle");
+        let file = f.dir.join("managed.json");
+        d.save_managed().await;
+        // gasho-daemon went back to a version that kept the inputs without reading them, and up again a day later.
+        let mut then: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        let old = crate::util::now_ms() - crate::managed::INPUT_EXPIRY_MS - 1000;
+        then[0]["inputs"] = json!([{ "id": "r0", "text": "!git push --force", "savedAt": old }]);
+        restart_with(&d, &file, &then);
+        assert_eq!(d.managed().pending(SID), 0);
+        let r = send(&d, "今の指示", Switches::default()).await;
+        let warning = r.warning.unwrap();
+        assert!(warning.contains("24 時間を過ぎた入力 1 件"), "{warning}");
+        assert!(warning.contains("!git push --force"), "{warning}");
+        assert_eq!(submitted(&c), ["今の指示"]);
+        // Told once.
+        assert_eq!(send(&d, "次の指示", Switches::default()).await.warning, None);
+        // A /rename tells it too, when it comes first.
+        then[0]["inputs"] = json!([
+            { "text": "古い指示", "savedAt": old },
+            { "text": "もう一つの古い指示", "savedAt": old }
+        ]);
+        restart_with(&d, &file, &then);
+        let r = d.rename(SID, "新しい名前", "r1").await;
+        let warning = r.warning.unwrap();
+        assert!(warning.contains("入力 2 件（「古い指示」など）"), "{warning}");
     });
 }
 
@@ -1551,6 +1924,164 @@ fn a_permission_request_held_through_the_hook_is_answered_with_claude_codes_deci
         d.saw_status(SID, SessionStatus::Waiting);
         assert!(d.saw_status(SID, SessionStatus::Busy));
         assert_eq!(hold.reply.await.unwrap(), None);
+    });
+}
+
+async fn until(what: &str, f: impl Fn() -> bool) {
+    let end = Instant::now() + Duration::from_secs(10);
+    while !f() {
+        assert!(Instant::now() < end, "timed out waiting for {what}");
+        sleep(20).await;
+    }
+}
+
+// 4rtofl/Gasho.Epic#36
+#[test]
+fn hooks_have_the_states_and_the_screens_read_again_and_claude_agents_only_when_a_session_starts_or_ends() {
+    rt().block_on(async {
+        let f = Fixture::new();
+        let (d, c) = dialog_setup(&f, 0);
+        c.0.lock().unwrap().command = SECOND;
+        d.state.lock().unwrap().tracked.get_mut(SID).unwrap().pid = Some(Int(own_pid()));
+        // The calls dialog_setup has open, as the transcript that the states read again follow has them.
+        let dir = f.claude_dir.join("projects").join("p");
+        std::fs::create_dir_all(&dir).unwrap();
+        let calls = [("toolu_3", FIRST), ("toolu_4", SECOND)].map(|(id, command)| {
+            let call = json!({ "type": "tool_use", "id": id, "name": "Bash", "input": { "command": command } });
+            format!("{}\n", json!({ "type": "assistant", "message": { "content": [call] } }))
+        });
+        std::fs::write(dir.join(format!("{SID}.jsonl")), calls.concat()).unwrap();
+        d.start_refreshing();
+        let status = || info(&d).status;
+        // A working session sends hooks for every tool call.
+        f.registry(json!({ "pid": own_pid(), "sessionId": SID, "status": "busy" }));
+        for i in 0..20 {
+            let call = json!({ "tool_name": "Bash", "tool_use_id": format!("toolu_{i}") });
+            d.on_hook(&hook("PreToolUse", call.clone()));
+            d.on_hook(&hook("PostToolUse", call));
+            sleep(20).await;
+        }
+        until("the state in the file", || status() == SessionStatus::Busy).await;
+        // The permission dialog it opens is read from the screen.
+        f.registry(
+            json!({ "pid": own_pid(), "sessionId": SID, "status": "waiting", "waitingFor": "permission prompt" }),
+        );
+        d.on_hook(&hook(
+            "Notification",
+            json!({ "message": "Claude needs your permission to use Bash" }),
+        ));
+        until("the dialog on the screen", || {
+            requests(&d).is_some_and(|r| r[0].id == "dialog:toolu_4")
+        })
+        .await;
+        assert_eq!(f.agents_runs(), 0);
+
+        d.on_hook(&hook("SessionEnd", json!({ "reason": "other" })));
+        until("the list after SessionEnd", || f.agents_runs() == 1).await;
+        // /clear: the session's file names another conversation. The list is read once for it.
+        f.registry(json!({ "pid": own_pid(), "sessionId": "after-clear", "status": "idle" }));
+        d.on_hook(&hook("UserPromptSubmit", json!({})));
+        until("the list after /clear", || f.agents_runs() == 2).await;
+        for _ in 0..5 {
+            d.on_hook(&hook("PreToolUse", json!({ "tool_name": "Bash" })));
+            sleep(150).await;
+        }
+        assert_eq!(f.agents_runs(), 2);
+    });
+}
+
+// ---- the screens read by a refresh ----
+
+/// Terminals by name, each with its own screen. A stopped one (its host stopped with SIGSTOP) never answers.
+#[derive(Default)]
+struct Screens {
+    shown: Mutex<HashMap<String, String>>,
+    stopped: Mutex<HashSet<String>>,
+}
+
+impl Screens {
+    fn show(&self, terminal: &str, screen: &str) {
+        self.shown.lock().unwrap().insert(terminal.into(), screen.into());
+    }
+}
+
+impl SessionTerminal for Screens {
+    fn start(&self, _: TerminalStart) -> BoxFuture<'_, Result<i64, String>> {
+        Box::pin(async { Err("no".to_string()) })
+    }
+
+    fn screen<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Result<Screen, String>> {
+        if self.stopped.lock().unwrap().contains(name) {
+            return Box::pin(std::future::pending());
+        }
+        let s = read_screen(&self.shown.lock().unwrap()[name]);
+        Box::pin(async move { Ok(s) })
+    }
+
+    fn keys<'a>(&'a self, _: &'a str, _: &'a [&'a str]) -> BoxFuture<'a, Result<(), String>> {
+        Box::pin(async { Ok(()) })
+    }
+
+    fn paste<'a>(&'a self, _: &'a str, _: &'a str) -> BoxFuture<'a, Result<(), String>> {
+        Box::pin(async { Ok(()) })
+    }
+
+    fn kill<'a>(&'a self, _: &'a str) -> BoxFuture<'a, ()> {
+        Box::pin(async {})
+    }
+
+    fn live(&self) -> BoxFuture<'_, indexmap::IndexMap<String, HostHello>> {
+        Box::pin(async { indexmap::IndexMap::new() })
+    }
+
+    fn zellij_sessions(&self) -> BoxFuture<'_, HashSet<String>> {
+        Box::pin(async { HashSet::new() })
+    }
+
+    fn use_zellij(&self, _: &str) {}
+}
+
+fn dialog_of(d: &Arc<Daemon>, id: &str) -> Option<crate::dialogs::DialogText> {
+    d.busy.asked.lock().unwrap().get(id).and_then(|a| a.dialog.clone())
+}
+
+#[test]
+fn a_terminal_that_does_not_answer_keeps_the_dialog_it_showed_last_and_holds_up_no_other_sessions_screen() {
+    rt().block_on(async {
+        let f = Fixture::new();
+        let folder = f.dir.to_string_lossy().into_owned();
+        let other = "11111111-2222-3333-4444-666666666666";
+        let idle = format!("{}\n❯ \n{}\n", rule(), rule());
+        let screens = Arc::new(Screens::default());
+        screens.show("z", &dialog(0, FIRST));
+        screens.show("y", &idle);
+        let d = f.daemon(screens.clone(), "waiting");
+        d.managed()
+            .add(ManagedSession::new(other, "y", own_pid(), &folder, "other"));
+        d.state
+            .lock()
+            .unwrap()
+            .tracked
+            .insert(other.into(), super::super::new_session_for_tests(other, &folder));
+        d.read_managed_screens().await;
+        let shown = dialog_of(&d, SID);
+        assert!(shown.is_some());
+        assert_eq!(dialog_of(&d, other), None);
+
+        // The first session's terminal stops; meanwhile its dialog closes, and the other session opens one.
+        screens.stopped.lock().unwrap().insert("z".into());
+        screens.show("z", &idle);
+        screens.show("y", &dialog(0, SECOND));
+        tokio::time::timeout(Duration::from_secs(5), d.read_managed_screens())
+            .await
+            .expect("the screens are read without waiting for the stopped terminal");
+        assert_eq!(dialog_of(&d, SID), shown);
+        assert!(dialog_of(&d, other).is_some());
+
+        // Once it answers again, its screen is read.
+        screens.stopped.lock().unwrap().clear();
+        d.read_managed_screens().await;
+        assert_eq!(dialog_of(&d, SID), None);
     });
 }
 

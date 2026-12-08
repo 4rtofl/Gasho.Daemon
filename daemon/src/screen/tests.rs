@@ -512,7 +512,7 @@ fn resume_this_conversation_is_the_question_when_resuming_asked_of_a_running_ses
     assert!(resume_question_open(&question));
     assert!(dialog_open(&question));
     assert_eq!(typed_in_box(&plain_screen(&question)), None);
-    // Asked when a message is sent in a running session, Esc takes the message back instead.
+    // Asked of a running session, Esc only dismisses it; that one is answered with "Resume" (idle_resume_question).
     assert!(!resume_question_open(
         &question.replace("Esc to resume", "Esc to dismiss")
     ));
@@ -520,6 +520,81 @@ fn resume_this_conversation_is_the_question_when_resuming_asked_of_a_running_ses
     assert!(!resume_question_open(&quoted));
     assert!(!dialog_open(&quoted));
     assert_eq!(typed_in_box(&plain_screen(&quoted)).as_deref(), Some(""));
+}
+
+/// "Resume this conversation?" as 4rtofl/Gasho.Epic#66 saw it, with the cursor on "Resume" or not, with the numbers on
+/// its choices or not, and with `esc` as the key help says.
+pub(crate) fn resume_screen(on_resume: bool, numbered: bool, esc: &str) -> String {
+    let (resume, new) = if numbered {
+        ("1. Resume", "2. Start a new conversation")
+    } else {
+        ("Resume", "Start a new conversation")
+    };
+    let cursor = |on: bool| if on { "❯ " } else { "  " };
+    [
+        " ▐▛███▛█   Claude Code v2.1.337".to_string(),
+        "❯ 前の指示".into(),
+        "● はい".into(),
+        String::new(),
+        "  Resume this conversation?".into(),
+        String::new(),
+        "  This conversation has been inactive for 8h 32m".into(),
+        "  and is 585.7k tokens long. Resuming it will use".into(),
+        "  about 8% of your 5-hour usage limit.".into(),
+        "  Your unsent message will still be there after".into(),
+        "  you answer.".into(),
+        String::new(),
+        format!("  {}{resume}", cursor(on_resume)),
+        format!("  {}{new}  Claude can look", cursor(!on_resume)),
+        "                                 this one up if".into(),
+        "                                 you refer to".into(),
+        "                                 it later".into(),
+        String::new(),
+        format!("  Enter to confirm · Esc to {esc}"),
+        String::new(),
+    ]
+    .join("\n")
+}
+
+#[test]
+fn asked_of_a_running_session_the_question_is_read_with_its_cursor_and_asked_when_resuming_it_is_answered_with_esc() {
+    // As Claude Code 2.1.337 asks a session that has sat idle: no numbers on the choices, and Esc only dismisses it.
+    let idle = resume_screen(true, false, "dismiss");
+    assert_eq!(
+        idle_resume_question(&idle),
+        Some(IdleResumeQuestion { on_resume: true })
+    );
+    assert!(!resume_question_open(&idle));
+    assert!(resume_question_shown(&idle));
+    assert!(dialog_open(&idle));
+    assert_eq!(typed_in_box(&plain_screen(&idle)), None);
+    assert_eq!(
+        idle_resume_question(&resume_screen(false, false, "dismiss")),
+        Some(IdleResumeQuestion { on_resume: false })
+    );
+    assert_eq!(
+        idle_resume_question(&resume_screen(true, true, "dismiss")),
+        Some(IdleResumeQuestion { on_resume: true })
+    );
+    // The screen of the Issue, asked while resuming: Esc answers it.
+    let resuming = resume_screen(true, true, "resume");
+    assert_eq!(idle_resume_question(&resuming), None);
+    assert!(resume_question_open(&resuming));
+    assert!(resume_question_shown(&resuming));
+    // A form gasho-daemon cannot tell how to answer still has the keys.
+    let other = resume_screen(true, true, "go back");
+    assert_eq!(idle_resume_question(&other), None);
+    assert!(!resume_question_open(&other));
+    assert!(resume_question_shown(&other));
+    assert!(dialog_open(&other));
+    // Quoted in the conversation, with the prompt box at the bottom.
+    for question in [idle, resuming, other] {
+        let quoted = screen_with(&["❯ "]).replace("● はい", &format!("● 画面にはこう出ます。\n{question}"));
+        assert_eq!(idle_resume_question(&quoted), None);
+        assert!(!resume_question_shown(&quoted));
+        assert!(!dialog_open(&quoted));
+        assert_eq!(typed_in_box(&plain_screen(&quoted)).as_deref(), Some(""));
+    }
 }
 
 // launch.test.ts: screens as Claude Code 2.1.323 drew them in a 50-column zellij pane.

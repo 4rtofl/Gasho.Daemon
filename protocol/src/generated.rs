@@ -27,6 +27,258 @@ pub mod error {
         }
     }
 }
+///A login under way on a working server (account.login.start): the person opens `url` in their own browser. Claude Code then shows a code, typed into Gasho and sent with account.login.code; Codex (a device code) shows `userCode` to type on that page, and the login ends by itself.
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "A login under way on a working server (account.login.start): the person opens `url` in their own browser. Claude Code then shows a code, typed into Gasho and sent with account.login.code; Codex (a device code) shows `userCode` to type on that page, and the login ends by itself.",
+///  "type": "object",
+///  "required": [
+///    "loginId",
+///    "needsCode",
+///    "startedAt",
+///    "url"
+///  ],
+///  "properties": {
+///    "error": {
+///      "description": "Why it did not log in. After a code Claude Code did not take, the login goes on: another code can be sent. Otherwise it has ended, and stays listed with why until it is given up (account.login.cancel) or another one starts.",
+///      "type": "string"
+///    },
+///    "loginId": {
+///      "type": "string"
+///    },
+///    "needsCode": {
+///      "description": "Claude Code: the code its page shows is to be sent with account.login.code.",
+///      "type": "boolean"
+///    },
+///    "startedAt": {
+///      "description": "When it started (ms since the epoch, the working server's clock); it is given up after 10 minutes.",
+///      "$ref": "#/definitions/Int"
+///    },
+///    "url": {
+///      "type": "string"
+///    },
+///    "userCode": {
+///      "description": "Codex: the code to type on the page of `url`.",
+///      "type": "string"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct AccountLogin {
+    ///Why it did not log in. After a code Claude Code did not take, the login goes on: another code can be sent. Otherwise it has ended, and stays listed with why until it is given up (account.login.cancel) or another one starts.
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub error: ::std::option::Option<::std::string::String>,
+    #[serde(rename = "loginId")]
+    pub login_id: ::std::string::String,
+    ///Claude Code: the code its page shows is to be sent with account.login.code.
+    #[serde(rename = "needsCode")]
+    pub needs_code: bool,
+    ///When it started (ms since the epoch, the working server's clock); it is given up after 10 minutes.
+    #[serde(rename = "startedAt")]
+    pub started_at: crate::int::Int,
+    pub url: ::std::string::String,
+    ///Codex: the code to type on the page of `url`.
+    #[serde(rename = "userCode", default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub user_code: ::std::option::Option<::std::string::String>,
+}
+impl ::std::convert::From<&AccountLogin> for AccountLogin {
+    fn from(value: &AccountLogin) -> Self {
+        value.clone()
+    }
+}
+///An account of an agent saved on a working server (canManageAccounts). Only what can be shown is told: never a token nor what the agent's login files hold.
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "An account of an agent saved on a working server (canManageAccounts). Only what can be shown is told: never a token nor what the agent's login files hold.",
+///  "type": "object",
+///  "required": [
+///    "default",
+///    "id",
+///    "status"
+///  ],
+///  "properties": {
+///    "default": {
+///      "description": "The working server's default: the sessions started from now on use it. Sessions already running keep theirs.",
+///      "type": "boolean"
+///    },
+///    "email": {
+///      "description": "The account's email address, when the agent tells it.",
+///      "type": "string"
+///    },
+///    "id": {
+///      "description": "\"home\" for the login the agent had before Gasho saved accounts (~/.claude, ~/.codex), which is always listed; another for each account added from Gasho.",
+///      "type": "string"
+///    },
+///    "plan": {
+///      "description": "Its plan as the agent names it (Claude Code's subscriptionType \"pro\", \"max\"; Codex's planType \"plus\", \"pro\").",
+///      "type": "string"
+///    },
+///    "status": {
+///      "description": "available: logged in. loginRequired: logged out (only \"home\" stays listed so). unknown: it could not be told.",
+///      "$ref": "#/definitions/AgentStatus"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct AgentAccount {
+    ///The working server's default: the sessions started from now on use it. Sessions already running keep theirs.
+    pub default: bool,
+    ///The account's email address, when the agent tells it.
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub email: ::std::option::Option<::std::string::String>,
+    ///"home" for the login the agent had before Gasho saved accounts (~/.claude, ~/.codex), which is always listed; another for each account added from Gasho.
+    pub id: ::std::string::String,
+    ///Its plan as the agent names it (Claude Code's subscriptionType "pro", "max"; Codex's planType "plus", "pro").
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub plan: ::std::option::Option<::std::string::String>,
+    ///available: logged in. loginRequired: logged out (only "home" stays listed so). unknown: it could not be told.
+    pub status: AgentStatus,
+}
+impl ::std::convert::From<&AgentAccount> for AgentAccount {
+    fn from(value: &AgentAccount) -> Self {
+        value.clone()
+    }
+}
+///The accounts of an agent on a working server, and the login under way (at most one per agent).
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "The accounts of an agent on a working server, and the login under way (at most one per agent).",
+///  "type": "object",
+///  "required": [
+///    "accounts"
+///  ],
+///  "properties": {
+///    "accounts": {
+///      "type": "array",
+///      "items": {
+///        "$ref": "#/definitions/AgentAccount"
+///      }
+///    },
+///    "login": {
+///      "$ref": "#/definitions/AccountLogin"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct AgentAccounts {
+    pub accounts: ::std::vec::Vec<AgentAccount>,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub login: ::std::option::Option<AccountLogin>,
+}
+impl ::std::convert::From<&AgentAccounts> for AgentAccounts {
+    fn from(value: &AgentAccounts) -> Self {
+        value.clone()
+    }
+}
+///What a new session of an agent that lists its models (AgentInfo.models) starts with: one of its models (AgentModel.id) and an effort level, as the agent names them. Absent: the agent's own default. gasho-daemon leaves out one the agent on its working server does not offer, and says why (CommandResult.warning).
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "What a new session of an agent that lists its models (AgentInfo.models) starts with: one of its models (AgentModel.id) and an effort level, as the agent names them. Absent: the agent's own default. gasho-daemon leaves out one the agent on its working server does not offer, and says why (CommandResult.warning).",
+///  "type": "object",
+///  "properties": {
+///    "effort": {
+///      "type": "string"
+///    },
+///    "model": {
+///      "type": "string"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct AgentDefault {
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub effort: ::std::option::Option<::std::string::String>,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub model: ::std::option::Option<::std::string::String>,
+}
+impl ::std::convert::From<&AgentDefault> for AgentDefault {
+    fn from(value: &AgentDefault) -> Self {
+        value.clone()
+    }
+}
+impl ::std::default::Default for AgentDefault {
+    fn default() -> Self {
+        Self {
+            effort: Default::default(),
+            model: Default::default(),
+        }
+    }
+}
+///The defaults of the agents that list their models. Claude Code's are ServerInfo.defaultModel and defaultEffort.
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "The defaults of the agents that list their models. Claude Code's are ServerInfo.defaultModel and defaultEffort.",
+///  "type": "object",
+///  "properties": {
+///    "antigravity": {
+///      "$ref": "#/definitions/AgentDefault"
+///    },
+///    "claude": {
+///      "$ref": "#/definitions/AgentDefault"
+///    },
+///    "codex": {
+///      "$ref": "#/definitions/AgentDefault"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct AgentDefaults {
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub antigravity: ::std::option::Option<AgentDefault>,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub claude: ::std::option::Option<AgentDefault>,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub codex: ::std::option::Option<AgentDefault>,
+}
+impl ::std::convert::From<&AgentDefaults> for AgentDefaults {
+    fn from(value: &AgentDefaults) -> Self {
+        value.clone()
+    }
+}
+impl ::std::default::Default for AgentDefaults {
+    fn default() -> Self {
+        Self {
+            antigravity: Default::default(),
+            claude: Default::default(),
+            codex: Default::default(),
+        }
+    }
+}
 ///An agent installed on a working server.
 ///
 /// <details><summary>JSON schema</summary>
@@ -42,6 +294,13 @@ pub mod error {
 ///    "canLaunch": {
 ///      "description": "gasho-daemon starts sessions of this agent (session.launch's `agent`). Absent from one that only reports the agent.",
 ///      "type": "boolean"
+///    },
+///    "models": {
+///      "description": "The models its sessions can switch to (session.input's `agentModel`), as the agent lists them. Absent from an agent whose sessions switch among Claude Code's models (SessionModel), and while gasho-daemon has not read them.",
+///      "type": "array",
+///      "items": {
+///        "$ref": "#/definitions/AgentModel"
+///      }
 ///    },
 ///    "operations": {
 ///      "description": "What its sessions can do. Absent from a gasho-daemon that does not tell: there, only Claude Code runs, and it can do all of it.",
@@ -72,6 +331,9 @@ pub struct AgentInfo {
         skip_serializing_if = "::std::option::Option::is_none"
     )]
     pub can_launch: ::std::option::Option<bool>,
+    ///The models its sessions can switch to (session.input's `agentModel`), as the agent lists them. Absent from an agent whose sessions switch among Claude Code's models (SessionModel), and while gasho-daemon has not read them.
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub models: ::std::option::Option<::std::vec::Vec<AgentModel>>,
     ///What its sessions can do. Absent from a gasho-daemon that does not tell: there, only Claude Code runs, and it can do all of it.
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub operations: ::std::option::Option<::std::vec::Vec<AgentOperation>>,
@@ -85,17 +347,18 @@ impl ::std::convert::From<&AgentInfo> for AgentInfo {
         value.clone()
     }
 }
-///The coding agents Gasho knows.
+///The coding agents Gasho knows. antigravity: Antigravity CLI (`agy acp`, the Agent Client Protocol).
 ///
 /// <details><summary>JSON schema</summary>
 ///
 /// ```json
 ///{
-///  "description": "The coding agents Gasho knows.",
+///  "description": "The coding agents Gasho knows. antigravity: Antigravity CLI (`agy acp`, the Agent Client Protocol).",
 ///  "type": "string",
 ///  "enum": [
 ///    "claude",
-///    "codex"
+///    "codex",
+///    "antigravity"
 ///  ]
 ///}
 /// ```
@@ -106,6 +369,8 @@ pub enum AgentKind {
     Claude,
     #[serde(rename = "codex")]
     Codex,
+    #[serde(rename = "antigravity")]
+    Antigravity,
     /// A value this version does not know (sent by a newer peer): read, never written.
     #[serde(other, skip_serializing)]
     Unrecognized,
@@ -120,6 +385,7 @@ impl ::std::fmt::Display for AgentKind {
         match *self {
             Self::Claude => f.write_str("claude"),
             Self::Codex => f.write_str("codex"),
+            Self::Antigravity => f.write_str("antigravity"),
             Self::Unrecognized => "<unrecognized>".fmt(f),
         }
     }
@@ -130,6 +396,7 @@ impl ::std::str::FromStr for AgentKind {
         match value {
             "claude" => Ok(Self::Claude),
             "codex" => Ok(Self::Codex),
+            "antigravity" => Ok(Self::Antigravity),
             _ => Err("invalid value".into()),
         }
     }
@@ -150,6 +417,66 @@ impl ::std::convert::TryFrom<::std::string::String> for AgentKind {
     type Error = self::error::ConversionError;
     fn try_from(value: ::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
         value.parse()
+    }
+}
+///A model of an agent's list (AgentInfo.models).
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "A model of an agent's list (AgentInfo.models).",
+///  "type": "object",
+///  "required": [
+///    "efforts",
+///    "id",
+///    "name"
+///  ],
+///  "properties": {
+///    "defaultEffort": {
+///      "description": "The one it takes when none is given.",
+///      "type": "string"
+///    },
+///    "efforts": {
+///      "description": "The effort levels it can be switched to, as the agent names them, lowest first.",
+///      "type": "array",
+///      "items": {
+///        "type": "string"
+///      }
+///    },
+///    "id": {
+///      "description": "What the agent is given to switch to it.",
+///      "type": "string"
+///    },
+///    "name": {
+///      "description": "Its name for people (\"GPT-6-Luna\").",
+///      "type": "string"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct AgentModel {
+    ///The one it takes when none is given.
+    #[serde(
+        rename = "defaultEffort",
+        default,
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub default_effort: ::std::option::Option<::std::string::String>,
+    ///The effort levels it can be switched to, as the agent names them, lowest first.
+    pub efforts: ::std::vec::Vec<::std::string::String>,
+    ///What the agent is given to switch to it.
+    pub id: ::std::string::String,
+    ///Its name for people ("GPT-6-Luna").
+    pub name: ::std::string::String,
+}
+impl ::std::convert::From<&AgentModel> for AgentModel {
+    fn from(value: &AgentModel) -> Self {
+        value.clone()
     }
 }
 ///What a session of an agent can do besides talking: switch the model, the effort level and ultracode, carry files, be forked, list its work in the background, offer skills after "/", and run shell commands after "!".
@@ -557,6 +884,102 @@ impl ::std::convert::TryFrom<::std::string::String> for BackgroundTaskKind {
         value.parse()
     }
 }
+///A usage limit of the plan Codex uses: the share of it used, how long its window is, and when it starts again.
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "A usage limit of the plan Codex uses: the share of it used, how long its window is, and when it starts again.",
+///  "type": "object",
+///  "required": [
+///    "percent"
+///  ],
+///  "properties": {
+///    "minutes": {
+///      "description": "The window's length in minutes (300: 5 hours, 10080: a week), when Codex tells it.",
+///      "$ref": "#/definitions/Int"
+///    },
+///    "percent": {
+///      "description": "0-100",
+///      "type": "number"
+///    },
+///    "resetsAt": {
+///      "description": "When it starts again (ms since the epoch), when Codex tells it.",
+///      "$ref": "#/definitions/Int"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct CodexLimitWindow {
+    ///The window's length in minutes (300: 5 hours, 10080: a week), when Codex tells it.
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub minutes: ::std::option::Option<crate::int::Int>,
+    pub percent: f64,
+    ///When it starts again (ms since the epoch), when Codex tells it.
+    #[serde(rename = "resetsAt", default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub resets_at: ::std::option::Option<crate::int::Int>,
+}
+impl ::std::convert::From<&CodexLimitWindow> for CodexLimitWindow {
+    fn from(value: &CodexLimitWindow) -> Self {
+        value.clone()
+    }
+}
+///The usage limits of the ChatGPT plan Codex uses, as its app-server tells them (the `rateLimits` of its limit `codex`). The windows depend on the plan: the free plan has a single one of 30 days.
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "The usage limits of the ChatGPT plan Codex uses, as its app-server tells them (the `rateLimits` of its limit `codex`). The windows depend on the plan: the free plan has a single one of 30 days.",
+///  "type": "object",
+///  "required": [
+///    "at"
+///  ],
+///  "properties": {
+///    "at": {
+///      "description": "When gasho-daemon was told them (ms since the epoch, the working server's clock).",
+///      "$ref": "#/definitions/Int"
+///    },
+///    "plan": {
+///      "description": "The plan as Codex names it (\"free\", \"plus\", \"pro\", …).",
+///      "type": "string"
+///    },
+///    "primary": {
+///      "description": "Codex's primary limit, and its secondary one; Codex tells either or both.",
+///      "$ref": "#/definitions/CodexLimitWindow"
+///    },
+///    "secondary": {
+///      "$ref": "#/definitions/CodexLimitWindow"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct CodexLimits {
+    ///When gasho-daemon was told them (ms since the epoch, the working server's clock).
+    pub at: crate::int::Int,
+    ///The plan as Codex names it ("free", "plus", "pro", …).
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub plan: ::std::option::Option<::std::string::String>,
+    ///Codex's primary limit, and its secondary one; Codex tells either or both.
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub primary: ::std::option::Option<CodexLimitWindow>,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub secondary: ::std::option::Option<CodexLimitWindow>,
+}
+impl ::std::convert::From<&CodexLimits> for CodexLimits {
+    fn from(value: &CodexLimits) -> Self {
+        value.clone()
+    }
+}
 ///`CommandResult`
 ///
 /// <details><summary>JSON schema</summary>
@@ -593,6 +1016,10 @@ impl ::std::convert::TryFrom<::std::string::String> for BackgroundTaskKind {
 ///        "$ref": "#/definitions/PastConversation"
 ///      }
 ///    },
+///    "login": {
+///      "description": "account.login.start: the login, with the URL to open.",
+///      "$ref": "#/definitions/AccountLogin"
+///    },
 ///    "needsTrust": {
 ///      "description": "session.launch without `trust`: Claude Code asked whether to trust the folder, so nothing was started. `trustWarnings`: what Claude Code pointed out about the folder's own settings while asking (as it wrote it, in English), such as permissions the folder allows in advance.",
 ///      "type": "boolean"
@@ -618,6 +1045,10 @@ impl ::std::convert::TryFrom<::std::string::String> for BackgroundTaskKind {
 ///        "$ref": "#/definitions/SkillInfo"
 ///      }
 ///    },
+///    "stoppedTurns": {
+///      "description": "account.default.set of Codex: how many turns of Codex's sessions under way stopped as its app-server started again.",
+///      "$ref": "#/definitions/Int"
+///    },
 ///    "trustWarnings": {
 ///      "type": "array",
 ///      "items": {
@@ -632,7 +1063,7 @@ impl ::std::convert::TryFrom<::std::string::String> for BackgroundTaskKind {
 ///      }
 ///    },
 ///    "warning": {
-///      "description": "Sent, but something asked for did not happen (e.g. the model could not be switched).",
+///      "description": "Sent, but something asked for did not happen (e.g. the model could not be switched). session.launch: a default of the agent's (AgentDefault) was left out.",
 ///      "type": "string"
 ///    },
 ///    "written": {
@@ -661,6 +1092,9 @@ pub struct CommandResult {
     ///session.history: the conversations, the latest first.
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub history: ::std::option::Option<::std::vec::Vec<PastConversation>>,
+    ///account.login.start: the login, with the URL to open.
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub login: ::std::option::Option<AccountLogin>,
     ///session.launch without `trust`: Claude Code asked whether to trust the folder, so nothing was started. `trustWarnings`: what Claude Code pointed out about the folder's own settings while asking (as it wrote it, in English), such as permissions the folder allows in advance.
     #[serde(
         rename = "needsTrust",
@@ -684,6 +1118,13 @@ pub struct CommandResult {
     ///session.skills: what can be typed after "/", by name.
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub skills: ::std::option::Option<::std::vec::Vec<SkillInfo>>,
+    ///account.default.set of Codex: how many turns of Codex's sessions under way stopped as its app-server started again.
+    #[serde(
+        rename = "stoppedTurns",
+        default,
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub stopped_turns: ::std::option::Option<crate::int::Int>,
     #[serde(
         rename = "trustWarnings",
         default,
@@ -693,7 +1134,7 @@ pub struct CommandResult {
     ///session.input: what was asked to switch but was not switched (the session keeps what it had).
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub unapplied: ::std::option::Option<::std::vec::Vec<SwitchField>>,
-    ///Sent, but something asked for did not happen (e.g. the model could not be switched).
+    ///Sent, but something asked for did not happen (e.g. the model could not be switched). session.launch: a default of the agent's (AgentDefault) was left out.
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub warning: ::std::option::Option<::std::string::String>,
     ///file.write: the file as written.
@@ -705,13 +1146,13 @@ impl ::std::convert::From<&CommandResult> for CommandResult {
         value.clone()
     }
 }
-///A session's context window, from Claude Code's status line (its `context_window`).
+///A session's context window, from Claude Code's status line (its `context_window`) or Codex's thread/tokenUsage/updated (its `last` and `modelContextWindow`).
 ///
 /// <details><summary>JSON schema</summary>
 ///
 /// ```json
 ///{
-///  "description": "A session's context window, from Claude Code's status line (its `context_window`).",
+///  "description": "A session's context window, from Claude Code's status line (its `context_window`) or Codex's thread/tokenUsage/updated (its `last` and `modelContextWindow`).",
 ///  "type": "object",
 ///  "required": [
 ///    "at",
@@ -721,11 +1162,11 @@ impl ::std::convert::From<&CommandResult> for CommandResult {
 ///  ],
 ///  "properties": {
 ///    "at": {
-///      "description": "When Claude Code reported it (ms since the epoch, the working server's clock).",
+///      "description": "When the agent reported it (ms since the epoch, the working server's clock).",
 ///      "$ref": "#/definitions/Int"
 ///    },
 ///    "percent": {
-///      "description": "The share used, 0-100, as Claude Code works it out (a whole number).",
+///      "description": "The share of the window used: `used` over `size`, times 100, rounded to a whole number and kept to 0-100. Not Claude Code's `used_percentage`, which is of the auto-compact window when there is one.",
 ///      "type": "number"
 ///    },
 ///    "size": {
@@ -733,7 +1174,7 @@ impl ::std::convert::From<&CommandResult> for CommandResult {
 ///      "$ref": "#/definitions/Int"
 ///    },
 ///    "used": {
-///      "description": "Input tokens in the context now: the latest reply's input, cache writes and cache reads.",
+///      "description": "Tokens in the context now. Claude Code: the latest reply's input, cache writes and cache reads. Codex: the latest reply's tokens (`last.totalTokens`), an estimate after a compaction.",
 ///      "$ref": "#/definitions/Int"
 ///    }
 ///  },
@@ -744,12 +1185,12 @@ impl ::std::convert::From<&CommandResult> for CommandResult {
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct ContextWindow {
-    ///When Claude Code reported it (ms since the epoch, the working server's clock).
+    ///When the agent reported it (ms since the epoch, the working server's clock).
     pub at: crate::int::Int,
     pub percent: f64,
     ///The size of the model's context window (200000, 1000000).
     pub size: crate::int::Int,
-    ///Input tokens in the context now: the latest reply's input, cache writes and cache reads.
+    ///Tokens in the context now. Claude Code: the latest reply's input, cache writes and cache reads. Codex: the latest reply's tokens (`last.totalTokens`), an estimate after a compaction.
     pub used: crate::int::Int,
 }
 impl ::std::convert::From<&ContextWindow> for ContextWindow {
@@ -1089,6 +1530,10 @@ impl ::std::convert::TryFrom<::std::string::String> for DaemonPluginStatusState 
 ///        "type"
 ///      ],
 ///      "properties": {
+///        "accounts": {
+///          "description": "The accounts saved on the working server, and the logins under way (sent again when they change).",
+///          "$ref": "#/definitions/MachineAccounts"
+///        },
 ///        "agents": {
 ///          "description": "The agents found on the working server (sent again when they change).",
 ///          "$ref": "#/definitions/MachineAgents"
@@ -1108,6 +1553,10 @@ impl ::std::convert::TryFrom<::std::string::String> for DaemonPluginStatusState 
 ///          "description": "Answers session.skills.",
 ///          "type": "boolean"
 ///        },
+///        "canManageAccounts": {
+///          "description": "Answers account.login.start, account.login.code, account.login.cancel, account.logout, account.default.set.",
+///          "type": "boolean"
+///        },
 ///        "canReadUsage": {
 ///          "description": "Answers usage.get.",
 ///          "type": "boolean"
@@ -1118,6 +1567,10 @@ impl ::std::convert::TryFrom<::std::string::String> for DaemonPluginStatusState 
 ///        },
 ///        "canResume": {
 ///          "description": "Answers session.history and session.resume.",
+///          "type": "boolean"
+///        },
+///        "canTerminal": {
+///          "description": "Answers terminal.open (a login shell in a session's folder).",
 ///          "type": "boolean"
 ///        },
 ///        "claudeSubscriptionType": {
@@ -1149,6 +1602,13 @@ impl ::std::convert::TryFrom<::std::string::String> for DaemonPluginStatusState 
 ///        },
 ///        "modelsAt": {
 ///          "$ref": "#/definitions/Int"
+///        },
+///        "profiles": {
+///          "description": "The profiles it starts sessions with (session.launch's `profile`), with every agent it can start.",
+///          "type": "array",
+///          "items": {
+///            "$ref": "#/definitions/SessionProfile"
+///          }
 ///        },
 ///        "type": {
 ///          "type": "string",
@@ -1489,6 +1949,74 @@ impl ::std::convert::TryFrom<::std::string::String> for DaemonPluginStatusState 
 ///        }
 ///      },
 ///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "terminal",
+///        "type"
+///      ],
+///      "properties": {
+///        "error": {
+///          "type": "string"
+///        },
+///        "terminal": {
+///          "type": "string"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "terminal.opened"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "data",
+///        "terminal",
+///        "type"
+///      ],
+///      "properties": {
+///        "data": {
+///          "type": "string"
+///        },
+///        "reset": {
+///          "type": "boolean",
+///          "const": true
+///        },
+///        "terminal": {
+///          "type": "string"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "terminal.output"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "terminal",
+///        "type"
+///      ],
+///      "properties": {
+///        "code": {
+///          "$ref": "#/definitions/Int"
+///        },
+///        "error": {
+///          "type": "string"
+///        },
+///        "terminal": {
+///          "type": "string"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "terminal.exit"
+///        }
+///      },
+///      "additionalProperties": false
 ///    }
 ///  ]
 ///}
@@ -1529,6 +2057,9 @@ pub enum DaemonToHub {
     Hook { event: HookEvent },
     #[serde(rename = "capabilities")]
     Capabilities {
+        ///The accounts saved on the working server, and the logins under way (sent again when they change).
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        accounts: ::std::option::Option<MachineAccounts>,
         ///The agents found on the working server (sent again when they change).
         #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
         agents: ::std::option::Option<MachineAgents>,
@@ -1551,6 +2082,13 @@ pub enum DaemonToHub {
             skip_serializing_if = "::std::option::Option::is_none"
         )]
         can_list_skills: ::std::option::Option<bool>,
+        ///Answers account.login.start, account.login.code, account.login.cancel, account.logout, account.default.set.
+        #[serde(
+            rename = "canManageAccounts",
+            default,
+            skip_serializing_if = "::std::option::Option::is_none"
+        )]
+        can_manage_accounts: ::std::option::Option<bool>,
         ///Answers usage.get.
         #[serde(
             rename = "canReadUsage",
@@ -1572,6 +2110,13 @@ pub enum DaemonToHub {
             skip_serializing_if = "::std::option::Option::is_none"
         )]
         can_resume: ::std::option::Option<bool>,
+        ///Answers terminal.open (a login shell in a session's folder).
+        #[serde(
+            rename = "canTerminal",
+            default,
+            skip_serializing_if = "::std::option::Option::is_none"
+        )]
+        can_terminal: ::std::option::Option<bool>,
         #[serde(
             rename = "claudeSubscriptionType",
             default,
@@ -1591,6 +2136,9 @@ pub enum DaemonToHub {
         models: ::std::option::Option<::std::vec::Vec<ModelOption>>,
         #[serde(rename = "modelsAt", default, skip_serializing_if = "::std::option::Option::is_none")]
         models_at: ::std::option::Option<crate::int::Int>,
+        ///The profiles it starts sessions with (session.launch's `profile`), with every agent it can start.
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        profiles: ::std::option::Option<::std::vec::Vec<SessionProfile>>,
         ///Whether Gasho can update it, and the update under way (sent again at each step).
         #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
         update: ::std::option::Option<DaemonUpdateInfo>,
@@ -1708,6 +2256,27 @@ pub enum DaemonToHub {
         path: ::std::string::String,
         #[serde(rename = "requestId")]
         request_id: ::std::string::String,
+    },
+    #[serde(rename = "terminal.opened")]
+    TerminalOpened {
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        error: ::std::option::Option<::std::string::String>,
+        terminal: ::std::string::String,
+    },
+    #[serde(rename = "terminal.output")]
+    TerminalOutput {
+        data: ::std::string::String,
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        reset: ::std::option::Option<bool>,
+        terminal: ::std::string::String,
+    },
+    #[serde(rename = "terminal.exit")]
+    TerminalExit {
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        code: ::std::option::Option<crate::int::Int>,
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        error: ::std::option::Option<::std::string::String>,
+        terminal: ::std::string::String,
     },
     /// A value this version does not know (sent by a newer peer): read, never written.
     #[serde(other, skip_serializing)]
@@ -3352,6 +3921,23 @@ impl ::std::convert::From<&HookEvent> for HookEvent {
 ///    {
 ///      "type": "object",
 ///      "required": [
+///        "defaults",
+///        "type"
+///      ],
+///      "properties": {
+///        "defaults": {
+///          "$ref": "#/definitions/AgentDefaults"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "agent.defaults"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
 ///        "limit",
 ///        "requestId",
 ///        "sessionId",
@@ -3507,6 +4093,9 @@ impl ::std::convert::From<&HookEvent> for HookEvent {
 ///        "name": {
 ///          "type": "string"
 ///        },
+///        "profile": {
+///          "$ref": "#/definitions/SessionProfile"
+///        },
 ///        "requestId": {
 ///          "type": "string"
 ///        },
@@ -3624,6 +4213,12 @@ impl ::std::convert::From<&HookEvent> for HookEvent {
 ///        "type"
 ///      ],
 ///      "properties": {
+///        "agentEffort": {
+///          "type": "string"
+///        },
+///        "agentModel": {
+///          "type": "string"
+///        },
 ///        "effort": {
 ///          "$ref": "#/definitions/EffortLevel"
 ///        },
@@ -4024,6 +4619,123 @@ impl ::std::convert::From<&HookEvent> for HookEvent {
 ///    {
 ///      "type": "object",
 ///      "required": [
+///        "agent",
+///        "requestId",
+///        "type"
+///      ],
+///      "properties": {
+///        "agent": {
+///          "$ref": "#/definitions/AgentKind"
+///        },
+///        "requestId": {
+///          "type": "string"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "account.login.start"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "code",
+///        "loginId",
+///        "requestId",
+///        "type"
+///      ],
+///      "properties": {
+///        "code": {
+///          "type": "string"
+///        },
+///        "loginId": {
+///          "type": "string"
+///        },
+///        "requestId": {
+///          "type": "string"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "account.login.code"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "loginId",
+///        "requestId",
+///        "type"
+///      ],
+///      "properties": {
+///        "loginId": {
+///          "type": "string"
+///        },
+///        "requestId": {
+///          "type": "string"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "account.login.cancel"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "account",
+///        "agent",
+///        "requestId",
+///        "type"
+///      ],
+///      "properties": {
+///        "account": {
+///          "type": "string"
+///        },
+///        "agent": {
+///          "$ref": "#/definitions/AgentKind"
+///        },
+///        "requestId": {
+///          "type": "string"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "account.logout"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "account",
+///        "agent",
+///        "requestId",
+///        "type"
+///      ],
+///      "properties": {
+///        "account": {
+///          "type": "string"
+///        },
+///        "agent": {
+///          "$ref": "#/definitions/AgentKind"
+///        },
+///        "requestId": {
+///          "type": "string"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "account.default.set"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
 ///        "plugins",
 ///        "type"
 ///      ],
@@ -4137,6 +4849,132 @@ impl ::std::convert::From<&HookEvent> for HookEvent {
 ///        }
 ///      },
 ///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "cols",
+///        "rows",
+///        "sessionId",
+///        "terminal",
+///        "type"
+///      ],
+///      "properties": {
+///        "cols": {
+///          "$ref": "#/definitions/Int"
+///        },
+///        "rows": {
+///          "$ref": "#/definitions/Int"
+///        },
+///        "sessionId": {
+///          "type": "string"
+///        },
+///        "terminal": {
+///          "type": "string"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "terminal.open"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "data",
+///        "terminal",
+///        "type"
+///      ],
+///      "properties": {
+///        "data": {
+///          "type": "string"
+///        },
+///        "terminal": {
+///          "type": "string"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "terminal.input"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "cols",
+///        "rows",
+///        "terminal",
+///        "type"
+///      ],
+///      "properties": {
+///        "cols": {
+///          "$ref": "#/definitions/Int"
+///        },
+///        "rows": {
+///          "$ref": "#/definitions/Int"
+///        },
+///        "terminal": {
+///          "type": "string"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "terminal.resize"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "terminal",
+///        "type"
+///      ],
+///      "properties": {
+///        "terminal": {
+///          "type": "string"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "terminal.close"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "terminal",
+///        "type"
+///      ],
+///      "properties": {
+///        "terminal": {
+///          "type": "string"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "terminal.end"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "terminal",
+///        "type"
+///      ],
+///      "properties": {
+///        "terminal": {
+///          "type": "string"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "terminal.redraw"
+///        }
+///      },
+///      "additionalProperties": false
 ///    }
 ///  ]
 ///}
@@ -4154,6 +4992,8 @@ pub enum HubToDaemon {
         #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
         model: ::std::option::Option<SessionModel>,
     },
+    #[serde(rename = "agent.defaults")]
+    AgentDefaults { defaults: AgentDefaults },
     #[serde(rename = "transcript.get")]
     TranscriptGet {
         #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
@@ -4210,6 +5050,8 @@ pub enum HubToDaemon {
         model: ::std::option::Option<SessionModel>,
         #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
         name: ::std::option::Option<::std::string::String>,
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        profile: ::std::option::Option<SessionProfile>,
         #[serde(rename = "requestId")]
         request_id: ::std::string::String,
         #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
@@ -4245,6 +5087,18 @@ pub enum HubToDaemon {
     },
     #[serde(rename = "session.input")]
     SessionInput {
+        #[serde(
+            rename = "agentEffort",
+            default,
+            skip_serializing_if = "::std::option::Option::is_none"
+        )]
+        agent_effort: ::std::option::Option<::std::string::String>,
+        #[serde(
+            rename = "agentModel",
+            default,
+            skip_serializing_if = "::std::option::Option::is_none"
+        )]
+        agent_model: ::std::option::Option<::std::string::String>,
         #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
         effort: ::std::option::Option<EffortLevel>,
         #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
@@ -4389,6 +5243,41 @@ pub enum HubToDaemon {
         #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
         via: ::std::option::Option<::std::string::String>,
     },
+    #[serde(rename = "account.login.start")]
+    AccountLoginStart {
+        agent: AgentKind,
+        #[serde(rename = "requestId")]
+        request_id: ::std::string::String,
+    },
+    #[serde(rename = "account.login.code")]
+    AccountLoginCode {
+        code: ::std::string::String,
+        #[serde(rename = "loginId")]
+        login_id: ::std::string::String,
+        #[serde(rename = "requestId")]
+        request_id: ::std::string::String,
+    },
+    #[serde(rename = "account.login.cancel")]
+    AccountLoginCancel {
+        #[serde(rename = "loginId")]
+        login_id: ::std::string::String,
+        #[serde(rename = "requestId")]
+        request_id: ::std::string::String,
+    },
+    #[serde(rename = "account.logout")]
+    AccountLogout {
+        account: ::std::string::String,
+        agent: AgentKind,
+        #[serde(rename = "requestId")]
+        request_id: ::std::string::String,
+    },
+    #[serde(rename = "account.default.set")]
+    AccountDefaultSet {
+        account: ::std::string::String,
+        agent: AgentKind,
+        #[serde(rename = "requestId")]
+        request_id: ::std::string::String,
+    },
     #[serde(rename = "plugins")]
     Plugins {
         plugins: ::std::vec::Vec<DaemonPluginEntry>,
@@ -4433,6 +5322,31 @@ pub enum HubToDaemon {
     },
     #[serde(rename = "usage.get")]
     UsageGet,
+    #[serde(rename = "terminal.open")]
+    TerminalOpen {
+        cols: crate::int::Int,
+        rows: crate::int::Int,
+        #[serde(rename = "sessionId")]
+        session_id: ::std::string::String,
+        terminal: ::std::string::String,
+    },
+    #[serde(rename = "terminal.input")]
+    TerminalInput {
+        data: ::std::string::String,
+        terminal: ::std::string::String,
+    },
+    #[serde(rename = "terminal.resize")]
+    TerminalResize {
+        cols: crate::int::Int,
+        rows: crate::int::Int,
+        terminal: ::std::string::String,
+    },
+    #[serde(rename = "terminal.close")]
+    TerminalClose { terminal: ::std::string::String },
+    #[serde(rename = "terminal.end")]
+    TerminalEnd { terminal: ::std::string::String },
+    #[serde(rename = "terminal.redraw")]
+    TerminalRedraw { terminal: ::std::string::String },
     /// A value this version does not know (sent by a newer peer): read, never written.
     #[serde(other, skip_serializing)]
     Unrecognized,
@@ -4597,6 +5511,53 @@ impl ::std::convert::From<&LocalWire> for LocalWire {
         value.clone()
     }
 }
+///The accounts saved on a working server, by agent (one that is not installed is not listed).
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "The accounts saved on a working server, by agent (one that is not installed is not listed).",
+///  "type": "object",
+///  "properties": {
+///    "antigravity": {
+///      "$ref": "#/definitions/AgentAccounts"
+///    },
+///    "claude": {
+///      "$ref": "#/definitions/AgentAccounts"
+///    },
+///    "codex": {
+///      "$ref": "#/definitions/AgentAccounts"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct MachineAccounts {
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub antigravity: ::std::option::Option<AgentAccounts>,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub claude: ::std::option::Option<AgentAccounts>,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub codex: ::std::option::Option<AgentAccounts>,
+}
+impl ::std::convert::From<&MachineAccounts> for MachineAccounts {
+    fn from(value: &MachineAccounts) -> Self {
+        value.clone()
+    }
+}
+impl ::std::default::Default for MachineAccounts {
+    fn default() -> Self {
+        Self {
+            antigravity: Default::default(),
+            claude: Default::default(),
+            codex: Default::default(),
+        }
+    }
+}
 ///The agents gasho-daemon looked for and found on its working server: one that is not installed is not listed.
 ///
 /// <details><summary>JSON schema</summary>
@@ -4606,6 +5567,9 @@ impl ::std::convert::From<&LocalWire> for LocalWire {
 ///  "description": "The agents gasho-daemon looked for and found on its working server: one that is not installed is not listed.",
 ///  "type": "object",
 ///  "properties": {
+///    "antigravity": {
+///      "$ref": "#/definitions/AgentInfo"
+///    },
 ///    "claude": {
 ///      "$ref": "#/definitions/AgentInfo"
 ///    },
@@ -4621,6 +5585,8 @@ impl ::std::convert::From<&LocalWire> for LocalWire {
 #[serde(deny_unknown_fields)]
 pub struct MachineAgents {
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub antigravity: ::std::option::Option<AgentInfo>,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub claude: ::std::option::Option<AgentInfo>,
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub codex: ::std::option::Option<AgentInfo>,
@@ -4633,6 +5599,7 @@ impl ::std::convert::From<&MachineAgents> for MachineAgents {
 impl ::std::default::Default for MachineAgents {
     fn default() -> Self {
         Self {
+            antigravity: Default::default(),
             claude: Default::default(),
             codex: Default::default(),
         }
@@ -4707,13 +5674,13 @@ impl ::std::convert::From<&MachineWire> for MachineWire {
         value.clone()
     }
 }
-///Part of an image or a video Claude sent to the person in a session (media.get).
+///Part of a file Claude sent to the person in a session (media.get).
 ///
 /// <details><summary>JSON schema</summary>
 ///
 /// ```json
 ///{
-///  "description": "Part of an image or a video Claude sent to the person in a session (media.get).",
+///  "description": "Part of a file Claude sent to the person in a session (media.get).",
 ///  "type": "object",
 ///  "required": [
 ///    "data",
@@ -4727,7 +5694,7 @@ impl ::std::convert::From<&MachineWire> for MachineWire {
 ///      "type": "string"
 ///    },
 ///    "mime": {
-///      "description": "Its type, by the extension of its name (\"image/png\", \"video/mp4\").",
+///      "description": "Its type, by the extension of its name (\"image/png\", \"video/mp4\"); \"application/octet-stream\" for a file that is neither an image nor a video.",
 ///      "type": "string"
 ///    },
 ///    "mtime": {
@@ -4750,7 +5717,7 @@ impl ::std::convert::From<&MachineWire> for MachineWire {
 #[serde(deny_unknown_fields)]
 pub struct MediaPart {
     pub data: ::std::string::String,
-    ///Its type, by the extension of its name ("image/png", "video/mp4").
+    ///Its type, by the extension of its name ("image/png", "video/mp4"); "application/octet-stream" for a file that is neither an image nor a video.
     pub mime: ::std::string::String,
     pub mtime: crate::int::Int,
     ///Where the part starts in the file, and its bytes, base64-encoded: fewer than asked for at the end of the file.
@@ -4879,13 +5846,13 @@ impl ::std::convert::From<&PairResponse> for PairResponse {
         value.clone()
     }
 }
-///A conversation Claude Code keeps on a working server, which no Claude Code has open now.
+///A conversation Claude Code or Codex keeps on a working server, which no session has open now.
 ///
 /// <details><summary>JSON schema</summary>
 ///
 /// ```json
 ///{
-///  "description": "A conversation Claude Code keeps on a working server, which no Claude Code has open now.",
+///  "description": "A conversation Claude Code or Codex keeps on a working server, which no session has open now.",
 ///  "type": "object",
 ///  "required": [
 ///    "cwd",
@@ -4893,19 +5860,24 @@ impl ::std::convert::From<&PairResponse> for PairResponse {
 ///    "sessionId"
 ///  ],
 ///  "properties": {
+///    "agent": {
+///      "description": "Whose conversation it is. Absent from a gasho-daemon that lists only Claude Code's: it is Claude Code's.",
+///      "$ref": "#/definitions/AgentKind"
+///    },
 ///    "cwd": {
 ///      "description": "The folder it ran in.",
 ///      "type": "string"
 ///    },
 ///    "lastActivityAt": {
-///      "description": "When its transcript was last written (ms since the epoch).",
+///      "description": "When its transcript or thread was last written (ms since the epoch).",
 ///      "$ref": "#/definitions/Int"
 ///    },
 ///    "sessionId": {
+///      "description": "Claude Code's session id, or Codex's thread id.",
 ///      "type": "string"
 ///    },
 ///    "title": {
-///      "description": "Its name (/rename), or the title Claude Code gave it, or the start of its first message.",
+///      "description": "Its name (/rename, or Codex's thread name), or the title Claude Code gave it, or the start of its first message.",
 ///      "type": "string"
 ///    }
 ///  },
@@ -4916,14 +5888,18 @@ impl ::std::convert::From<&PairResponse> for PairResponse {
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct PastConversation {
+    ///Whose conversation it is. Absent from a gasho-daemon that lists only Claude Code's: it is Claude Code's.
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub agent: ::std::option::Option<AgentKind>,
     ///The folder it ran in.
     pub cwd: ::std::string::String,
-    ///When its transcript was last written (ms since the epoch).
+    ///When its transcript or thread was last written (ms since the epoch).
     #[serde(rename = "lastActivityAt")]
     pub last_activity_at: crate::int::Int,
+    ///Claude Code's session id, or Codex's thread id.
     #[serde(rename = "sessionId")]
     pub session_id: ::std::string::String,
-    ///Its name (/rename), or the title Claude Code gave it, or the start of its first message.
+    ///Its name (/rename, or Codex's thread name), or the title Claude Code gave it, or the start of its first message.
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub title: ::std::option::Option<::std::string::String>,
 }
@@ -5756,13 +6732,13 @@ impl ::std::convert::From<&SentFile> for SentFile {
         value.clone()
     }
 }
-///What a file Claude sent to the person is shown as, by the extension of its name: an image or a video in the conversation, any other file by its name only.
+///What a file Claude sent to the person is shown as, by the extension of its name: an image or a video in the conversation, any other file by its name, to download.
 ///
 /// <details><summary>JSON schema</summary>
 ///
 /// ```json
 ///{
-///  "description": "What a file Claude sent to the person is shown as, by the extension of its name: an image or a video in the conversation, any other file by its name only.",
+///  "description": "What a file Claude sent to the person is shown as, by the extension of its name: an image or a video in the conversation, any other file by its name, to download.",
 ///  "type": "string",
 ///  "enum": [
 ///    "image",
@@ -5892,6 +6868,10 @@ impl ::std::convert::From<&SentFiles> for SentFiles {
 ///      "description": "The agent that runs the session. Absent means Claude Code.",
 ///      "$ref": "#/definitions/AgentKind"
 ///    },
+///    "agentEffort": {
+///      "description": "A session of an agent that lists its models (AgentInfo.models): the effort level it uses, as the agent names it.",
+///      "type": "string"
+///    },
 ///    "background": {
 ///      "description": "Work Claude Code runs in the background for the session, oldest first, as its transcript records it; absent when none runs, and from a gasho-daemon that does not read it. Sessions started from Gasho can stop it (`session.stopTask`).",
 ///      "type": "array",
@@ -5903,8 +6883,12 @@ impl ::std::convert::From<&SentFiles> for SentFiles {
 ///      "description": "`session_…` id used in https://claude.ai/code/<id>.",
 ///      "type": "string"
 ///    },
+///    "codexLimits": {
+///      "description": "Sessions of Codex: the usage limits of the ChatGPT plan Codex uses, as its app-server last told them (account/rateLimits/read each time gasho-daemon connects to it, then account/rateLimits/updated). They are the account's, the same for every session of Codex on the working server. Absent until Codex tells them, and when it tells none (an API key and the like).",
+///      "$ref": "#/definitions/CodexLimits"
+///    },
 ///    "context": {
-///      "description": "Sessions started from Gasho by a gasho-daemon of plugin API 1.4 or later: the context window, as Claude Code's status line last reported it. Absent until the session's first reply.",
+///      "description": "Sessions started from Gasho by a gasho-daemon of plugin API 1.4 or later: the context window, as the session's agent last reported it (Claude Code's status line, Codex's thread/tokenUsage/updated). Absent until it does, and for Codex when it does not tell the size of the model's window.",
 ///      "$ref": "#/definitions/ContextWindow"
 ///    },
 ///    "costUSD": {
@@ -5950,7 +6934,7 @@ impl ::std::convert::From<&SentFiles> for SentFiles {
 ///      "type": "boolean"
 ///    },
 ///    "model": {
-///      "description": "The model the session uses, as Claude Code names it (\"Opus 5.5\"); from the transcript.",
+///      "description": "The model the session uses, as Claude Code names it (\"Opus 5.5\"); from the transcript. A session of an agent that lists its models (AgentInfo.models): the model's id.",
 ///      "type": "string"
 ///    },
 ///    "name": {
@@ -5983,6 +6967,10 @@ impl ::std::convert::From<&SentFiles> for SentFiles {
 ///        "type": "string"
 ///      }
 ///    },
+///    "profile": {
+///      "description": "The profile the session was started with (session.launch's `profile`); absent for an ordinary session. It stays with the session when it hibernates and comes back, is opened again (session.resume), forked, and when gasho-daemon restarts.",
+///      "$ref": "#/definitions/SessionProfile"
+///    },
 ///    "rcMode": {
 ///      "$ref": "#/definitions/RcMode"
 ///    },
@@ -5998,7 +6986,7 @@ impl ::std::convert::From<&SentFiles> for SentFiles {
 ///      "type": "string"
 ///    },
 ///    "sessionId": {
-///      "description": "Local session id (UUID); for Codex, the id of its thread.",
+///      "description": "Local session id (UUID); for Codex, the id of its thread; for Antigravity, the sessionId agy gives its conversation.",
 ///      "type": "string"
 ///    },
 ///    "startedAt": {
@@ -6029,7 +7017,7 @@ impl ::std::convert::From<&SentFiles> for SentFiles {
 ///      }
 ///    },
 ///    "tokens": {
-///      "description": "Sessions started from Gasho: the tokens used so far, by the session's replies and its subagents'.",
+///      "description": "Sessions started from Gasho: the tokens used so far. Claude Code: by the session's replies and its subagents'. Codex: what the thread's total gained at each thread/tokenUsage/updated of its app-server (the total starts again when a context overflows), without its subagents; absent until Codex reports it.",
 ///      "$ref": "#/definitions/TokenUsage"
 ///    },
 ///    "ultracode": {
@@ -6053,6 +7041,13 @@ pub struct SessionInfo {
     ///The agent that runs the session. Absent means Claude Code.
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub agent: ::std::option::Option<AgentKind>,
+    ///A session of an agent that lists its models (AgentInfo.models): the effort level it uses, as the agent names it.
+    #[serde(
+        rename = "agentEffort",
+        default,
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub agent_effort: ::std::option::Option<::std::string::String>,
     ///Work Claude Code runs in the background for the session, oldest first, as its transcript records it; absent when none runs, and from a gasho-daemon that does not read it. Sessions started from Gasho can stop it (`session.stopTask`).
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub background: ::std::option::Option<::std::vec::Vec<BackgroundTask>>,
@@ -6063,7 +7058,14 @@ pub struct SessionInfo {
         skip_serializing_if = "::std::option::Option::is_none"
     )]
     pub bridge_session_id: ::std::option::Option<::std::string::String>,
-    ///Sessions started from Gasho by a gasho-daemon of plugin API 1.4 or later: the context window, as Claude Code's status line last reported it. Absent until the session's first reply.
+    ///Sessions of Codex: the usage limits of the ChatGPT plan Codex uses, as its app-server last told them (account/rateLimits/read each time gasho-daemon connects to it, then account/rateLimits/updated). They are the account's, the same for every session of Codex on the working server. Absent until Codex tells them, and when it tells none (an API key and the like).
+    #[serde(
+        rename = "codexLimits",
+        default,
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub codex_limits: ::std::option::Option<CodexLimits>,
+    ///Sessions started from Gasho by a gasho-daemon of plugin API 1.4 or later: the context window, as the session's agent last reported it (Claude Code's status line, Codex's thread/tokenUsage/updated). Absent until it does, and for Codex when it does not tell the size of the model's window.
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub context: ::std::option::Option<ContextWindow>,
     #[serde(rename = "costUSD", default, skip_serializing_if = "::std::option::Option::is_none")]
@@ -6104,7 +7106,7 @@ pub struct SessionInfo {
     ///Started by Gasho (in a terminal of gasho-daemon's), so Gasho can send input to it.
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub managed: ::std::option::Option<bool>,
-    ///The model the session uses, as Claude Code names it ("Opus 5.5"); from the transcript.
+    ///The model the session uses, as Claude Code names it ("Opus 5.5"); from the transcript. A session of an agent that lists its models (AgentInfo.models): the model's id.
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub model: ::std::option::Option<::std::string::String>,
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
@@ -6134,6 +7136,9 @@ pub struct SessionInfo {
         skip_serializing_if = "::std::option::Option::is_none"
     )]
     pub previous_session_ids: ::std::option::Option<::std::vec::Vec<::std::string::String>>,
+    ///The profile the session was started with (session.launch's `profile`); absent for an ordinary session. It stays with the session when it hibernates and comes back, is opened again (session.resume), forked, and when gasho-daemon restarts.
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub profile: ::std::option::Option<SessionProfile>,
     #[serde(rename = "rcMode")]
     pub rc_mode: RcMode,
     ///Repositories inside the folder, when the folder is not in a repository but holds some (a workspace of repos).
@@ -6146,7 +7151,7 @@ pub struct SessionInfo {
         skip_serializing_if = "::std::option::Option::is_none"
     )]
     pub resume_error: ::std::option::Option<::std::string::String>,
-    ///Local session id (UUID); for Codex, the id of its thread.
+    ///Local session id (UUID); for Codex, the id of its thread; for Antigravity, the sessionId agy gives its conversation.
     #[serde(rename = "sessionId")]
     pub session_id: ::std::string::String,
     #[serde(
@@ -6166,7 +7171,7 @@ pub struct SessionInfo {
         skip_serializing_if = "::std::option::Option::is_none"
     )]
     pub token_hours: ::std::option::Option<::std::vec::Vec<(crate::int::Int, TokenUsage)>>,
-    ///Sessions started from Gasho: the tokens used so far, by the session's replies and its subagents'.
+    ///Sessions started from Gasho: the tokens used so far. Claude Code: by the session's replies and its subagents'. Codex: what the thread's total gained at each thread/tokenUsage/updated of its app-server (the total starts again when a context overflows), without its subagents; absent until Codex reports it.
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub tokens: ::std::option::Option<TokenUsage>,
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
@@ -6371,6 +7376,68 @@ pub struct SessionParent {
 impl ::std::convert::From<&SessionParent> for SessionParent {
     fn from(value: &SessionParent) -> Self {
         value.clone()
+    }
+}
+///How a session is started, besides the agent. chat: a conversation that belongs to no folder (the plugin Just Chat, 4rtofl/Gasho.Epic#176), in an empty folder of its own, whose agent can search the web and fetch from it but neither read nor write files nor run commands: Claude Code with the tools WebSearch and WebFetch only and no MCP servers; Codex with the sandbox read-only, approvals never and live web search.
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "How a session is started, besides the agent. chat: a conversation that belongs to no folder (the plugin Just Chat, 4rtofl/Gasho.Epic#176), in an empty folder of its own, whose agent can search the web and fetch from it but neither read nor write files nor run commands: Claude Code with the tools WebSearch and WebFetch only and no MCP servers; Codex with the sandbox read-only, approvals never and live web search.",
+///  "type": "string",
+///  "enum": [
+///    "chat"
+///  ]
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub enum SessionProfile {
+    #[serde(rename = "chat")]
+    Chat,
+    /// A value this version does not know (sent by a newer peer): read, never written.
+    #[serde(other, skip_serializing)]
+    Unrecognized,
+}
+impl ::std::convert::From<&Self> for SessionProfile {
+    fn from(value: &SessionProfile) -> Self {
+        value.clone()
+    }
+}
+impl ::std::fmt::Display for SessionProfile {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Chat => f.write_str("chat"),
+            Self::Unrecognized => "<unrecognized>".fmt(f),
+        }
+    }
+}
+impl ::std::str::FromStr for SessionProfile {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "chat" => Ok(Self::Chat),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for SessionProfile {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<&::std::string::String> for SessionProfile {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for SessionProfile {
+    type Error = self::error::ConversionError;
+    fn try_from(value: ::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
     }
 }
 ///A Git repository inside a session's folder, for a folder that is not itself in a repository.
@@ -7110,13 +8177,13 @@ impl ::std::convert::From<(::std::string::String, crate::int::Int)> for TokenDay
         Self(value)
     }
 }
-///Tokens as Claude Code records them for each reply.
+///Tokens of the kinds Claude Code records for each reply, which do not overlap. Codex's input tokens hold its cached ones and those written to the cache: they are taken out of `input`.
 ///
 /// <details><summary>JSON schema</summary>
 ///
 /// ```json
 ///{
-///  "description": "Tokens as Claude Code records them for each reply.",
+///  "description": "Tokens of the kinds Claude Code records for each reply, which do not overlap. Codex's input tokens hold its cached ones and those written to the cache: they are taken out of `input`.",
 ///  "type": "object",
 ///  "required": [
 ///    "cacheRead",

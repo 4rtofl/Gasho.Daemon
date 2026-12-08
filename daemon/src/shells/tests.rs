@@ -1,0 +1,352 @@
+// Real shells in real hosts (gasho-terminal-host, where it is built beside this test), as a browser's terminals open
+// them through the Gasho server: what the daemon sends is recorded.
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Instant;
+
+use super::*;
+
+/// gasho-terminal-host as cargo builds it, beside this test's folder (target/<profile>/deps/..).
+fn built_host() -> Option<PathBuf> {
+    let host = std::env::current_exe()
+        .ok()?
+        .parent()?
+        .parent()?
+        .join("gasho-terminal-host");
+    if host.exists() {
+        Some(host)
+    } else {
+        eprintln!("skipped: gasho-terminal-host is not built here (cargo build -p gasho-terminal-host)");
+        None
+    }
+}
+
+fn rt() -> tokio::runtime::Runtime {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+}
+
+/// A folder in /tmp: the sockets' paths must stay short (see terminal.rs).
+fn temp() -> tempfile::TempDir {
+    tempfile::Builder::new().prefix("gsh").tempdir_in("/tmp").unwrap()
+}
+
+struct Fixture {
+    shells: Arc<Shells>,
+    sent: Arc<Mutex<Vec<DaemonToHub>>>,
+    pending: Arc<AtomicUsize>,
+    dir: PathBuf,
+}
+
+/// What the shells run with: a plain sh, and no profile to read (HOME is an empty folder).
+fn env(home: &std::path::Path) -> IndexMap<String, String> {
+    [
+        ("TERM", "xterm-256color"),
+        ("LANG", "C.UTF-8"),
+        ("PATH", "/usr/bin:/bin"),
+        ("SHELL", "/bin/sh"),
+        ("HOME", home.to_str().unwrap()),
+        ("PS1", "$ "),
+    ]
+    .into_iter()
+    .map(|(k, v)| (k.to_string(), v.to_string()))
+    .collect()
+}
+
+impl Fixture {
+    fn new(host: PathBuf, dir: PathBuf, home: &std::path::Path) -> Fixture {
+        let sent: Arc<Mutex<Vec<DaemonToHub>>> = Arc::default();
+        let pending = Arc::new(AtomicUsize::new(0));
+        let shells = Shells::new(
+            dir.clone(),
+            env(home),
+            host,
+            false,
+            {
+                let sent = sent.clone();
+                Arc::new(move |m| sent.lock().unwrap().push(m))
+            },
+            {
+                let p = pending.clone();
+                Arc::new(move || p.load(Ordering::SeqCst))
+            },
+        );
+        Fixture {
+            shells,
+            sent,
+            pending,
+            dir,
+        }
+    }
+
+    fn sent(&self) -> Vec<DaemonToHub> {
+        self.sent.lock().unwrap().clone()
+    }
+
+    /// What `terminal` got out, from its last `reset` on.
+    fn screen_of(&self, terminal: &str) -> String {
+        let mut out = String::new();
+        for m in self.sent() {
+            if let DaemonToHub::TerminalOutput {
+                terminal: t,
+                data,
+                reset,
+            } = m
+                && t == terminal
+            {
+                if reset == Some(true) {
+                    out.clear();
+                }
+                out.push_str(&data);
+            }
+        }
+        out
+    }
+
+    fn resets_of(&self, terminal: &str) -> usize {
+        self.sent()
+            .iter()
+            .filter(
+                |m| matches!(m, DaemonToHub::TerminalOutput { terminal: t, reset: Some(true), .. } if t == terminal),
+            )
+            .count()
+    }
+
+    fn opened(&self, terminal: &str) -> Option<Option<String>> {
+        self.sent().into_iter().find_map(|m| match m {
+            DaemonToHub::TerminalOpened { terminal: t, error } if t == terminal => Some(error),
+            _ => None,
+        })
+    }
+
+    fn exit_of(&self, terminal: &str) -> Option<(Option<i64>, Option<String>)> {
+        self.sent().into_iter().find_map(|m| match m {
+            DaemonToHub::TerminalExit {
+                terminal: t,
+                code,
+                error,
+            } if t == terminal => Some((code.map(|c| c.0), error)),
+            _ => None,
+        })
+    }
+
+    async fn until(&self, what: &str, f: impl Fn(&Fixture) -> bool) {
+        let end = Instant::now() + Duration::from_secs(10);
+        while Instant::now() < end {
+            if f(self) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(30)).await;
+        }
+        panic!(
+            "timed out waiting for {what}; sent: {:?}",
+            self.sent()
+                .iter()
+                .map(|m| serde_json::to_string(m).unwrap())
+                .collect::<Vec<_>>()
+        );
+    }
+
+    fn sockets(&self) -> usize {
+        std::fs::read_dir(&self.dir)
+            .map(|d| {
+                d.filter_map(|e| e.ok())
+                    .filter(|e| e.file_name().to_string_lossy().ends_with(".sock"))
+                    .count()
+            })
+            .unwrap_or(0)
+    }
+
+    async fn end_all(&self) {
+        for (_, h) in self.shells.terminals.live().await {
+            self.shells.terminals.kill_terminal(&h.name).await;
+        }
+    }
+}
+
+fn folder(dir: &tempfile::TempDir) -> Option<String> {
+    Some(dir.path().to_string_lossy().into_owned())
+}
+
+#[test]
+fn a_terminal_opens_a_login_shell_in_the_folder_with_only_the_terminals_environment_and_takes_keys() {
+    let Some(host) = built_host() else { return };
+    rt().block_on(async {
+        let state = temp();
+        let work = temp();
+        let f = Fixture::new(host, state.path().join("shells"), work.path());
+        f.shells.open("t1".into(), folder(&work), 80, 24).await;
+        assert_eq!(f.opened("t1"), Some(None));
+        // The first output is the screen as it is.
+        f.until("the screen", |f| f.resets_of("t1") == 1).await;
+
+        f.shells.input("t1", "pwd; env | sort; echo done-$((40+2))\r".into());
+        f.until("the shell's answer", |f| f.screen_of("t1").contains("done-42"))
+            .await;
+        let screen = f.screen_of("t1");
+        assert!(screen.contains(&work.path().to_string_lossy().into_owned()), "{screen}");
+        // Nothing of gasho-daemon's own environment: this test's process has CARGO_* (cargo test sets them), as the
+        // daemon's has its settings; the shell gets only what it is given, and what its profile adds.
+        assert!(std::env::var("CARGO_PKG_NAME").is_ok());
+        assert!(!screen.contains("GASHO_"), "{screen}");
+        assert!(!screen.contains("CARGO_"), "{screen}");
+        assert!(screen.contains("SHELL=/bin/sh"), "{screen}");
+
+        // Ctrl+C stops what runs.
+        // (Within the wait of 10 s, not after the 30 s of sleep. Only the command: what a shell runs after one that
+        // Ctrl+C stopped, in a list, differs between shells.)
+        f.shells.input("t1", "sleep 30\r".into());
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        f.shells.input("t1", "\u{3}".into());
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        f.shells.input("t1", "echo after-$((1+1))\r".into());
+        f.until("the shell again", |f| f.screen_of("t1").contains("after-2"))
+            .await;
+
+        // `exit` ends it, with its code.
+        f.shells.input("t1", "exit 3\r".into());
+        f.until("the end", |f| f.exit_of("t1").is_some()).await;
+        assert_eq!(f.exit_of("t1"), Some((Some(3), None)));
+        f.end_all().await;
+    });
+}
+
+#[test]
+fn two_terminals_of_one_folder_share_its_shell_and_end_ends_both_and_a_daemon_started_again_finds_it() {
+    let Some(host) = built_host() else { return };
+    rt().block_on(async {
+        let state = temp();
+        let work = temp();
+        let f = Fixture::new(host.clone(), state.path().join("shells"), work.path());
+        // One size, and a short prompt: a login shell's profile may set a long one (macOS's has the machine's name),
+        // and the shell draws it again when the size changes, over the lines the test looks for.
+        f.shells.open("a".into(), folder(&work), 80, 24).await;
+        f.shells.open("b".into(), folder(&work), 80, 24).await;
+        assert_eq!(f.opened("a"), Some(None));
+        assert_eq!(f.opened("b"), Some(None));
+        assert_eq!(f.sockets(), 1);
+        f.shells.input("a", "PS1='$ '\r".into());
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        f.shells.input("a", "echo from-$((2*21))\r".into());
+        f.until("both see it", |f| {
+            f.screen_of("a").contains("from-42") && f.screen_of("b").contains("from-42")
+        })
+        .await;
+
+        // Closing one leaves the shell to the other.
+        f.shells.close("b");
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert_eq!(f.exit_of("b"), None);
+
+        // Another daemon (started again) on the same folder finds the same shell, with what it showed.
+        let g = Fixture::new(host, f.dir.clone(), work.path());
+        g.shells.open("c".into(), folder(&work), 80, 24).await;
+        g.until("the screen as it was", |g| g.screen_of("c").contains("from-42"))
+            .await;
+        assert_eq!(g.sockets(), 1);
+
+        // Ending it ends every terminal on it, without a code.
+        f.shells.end("a").await;
+        f.until("the end of a", |f| f.exit_of("a").is_some()).await;
+        g.until("the end of c", |g| g.exit_of("c").is_some()).await;
+        assert_eq!(f.exit_of("a"), Some((None, None)));
+        assert_eq!(g.exit_of("c"), Some((None, None)));
+        f.until("the shell gone", |f| f.sockets() == 0).await;
+    });
+}
+
+#[test]
+fn a_redraw_sends_the_screen_again_and_output_waits_while_the_gasho_server_has_too_much_to_write() {
+    let Some(host) = built_host() else { return };
+    rt().block_on(async {
+        let state = temp();
+        let work = temp();
+        let f = Fixture::new(host, state.path().join("shells"), work.path());
+        f.shells.open("t".into(), folder(&work), 80, 24).await;
+        f.until("the screen", |f| f.resets_of("t") == 1).await;
+        f.shells.input("t", "echo one-$((0+1))\r".into());
+        f.until("one", |f| f.screen_of("t").contains("one-1")).await;
+
+        f.shells.redraw("t");
+        f.until("the screen again", |f| f.resets_of("t") == 2).await;
+        assert!(f.screen_of("t").contains("one-1"));
+
+        // Too much waits: nothing is sent, until it has gone; then the screen comes again.
+        f.pending.store(PENDING_LIMIT + 1, Ordering::SeqCst);
+        f.shells.input("t", "echo two-$((1+1))\r".into());
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(!f.screen_of("t").contains("two-2"));
+        f.pending.store(0, Ordering::SeqCst);
+        f.until("the screen once it has gone", |f| f.resets_of("t") == 3).await;
+        assert!(f.screen_of("t").contains("two-2"));
+        f.end_all().await;
+    });
+}
+
+#[test]
+fn a_terminal_of_no_session_and_one_shell_too_many_are_refused() {
+    let Some(host) = built_host() else { return };
+    rt().block_on(async {
+        let state = temp();
+        let home = temp();
+        let f = Fixture::new(host, state.path().join("shells"), home.path());
+        f.shells.open("none".into(), None, 80, 24).await;
+        assert_eq!(f.opened("none"), Some(Some(NO_SESSION.into())));
+
+        let folders: Vec<tempfile::TempDir> = (0..=MAX_SHELLS).map(|_| temp()).collect();
+        for (i, d) in folders.iter().enumerate().take(MAX_SHELLS) {
+            f.shells.open(format!("t{i}"), folder(d), 80, 24).await;
+            assert_eq!(f.opened(&format!("t{i}")), Some(None));
+        }
+        f.shells.open("over".into(), folder(&folders[MAX_SHELLS]), 80, 24).await;
+        assert_eq!(f.opened("over"), Some(Some(too_many())));
+        // One that is open already is not one more.
+        f.shells.open("again".into(), folder(&folders[0]), 80, 24).await;
+        assert_eq!(f.opened("again"), Some(None));
+        assert_eq!(f.sockets(), MAX_SHELLS);
+        f.end_all().await;
+    });
+}
+
+#[test]
+fn output_goes_in_parts_of_at_most_64_kb_cut_between_characters_the_first_marked_reset() {
+    let sent: Arc<Mutex<Vec<DaemonToHub>>> = Arc::default();
+    let s = sent.clone();
+    let mut out = Output {
+        terminal: "t".into(),
+        buf: "あ".repeat(OUTPUT_CHUNK / 3 + 10),
+        reset: true,
+        send: Arc::new(move |m| s.lock().unwrap().push(m)),
+    };
+    let whole = out.buf.clone();
+    out.flush();
+    out.flush();
+    let sent = sent.lock().unwrap();
+    assert_eq!(sent.len(), 2);
+    let mut joined = String::new();
+    for (i, m) in sent.iter().enumerate() {
+        let DaemonToHub::TerminalOutput { data, reset, .. } = m else {
+            panic!()
+        };
+        assert!(data.len() <= OUTPUT_CHUNK);
+        assert_eq!(*reset, (i == 0).then_some(true));
+        joined.push_str(data);
+    }
+    assert_eq!(joined, whole);
+}
+
+#[test]
+fn the_end_tells_the_code_or_the_signal_as_a_shell_does_and_none_when_it_was_ended() {
+    let code = |v: Value| match exit_of(&v) {
+        Ended::Exit { code, .. } => code,
+        Ended::Closed => panic!(),
+    };
+    assert_eq!(code(json!({ "code": 3 })), Some(3));
+    assert_eq!(code(json!({ "code": 0, "signal": 9 })), Some(137));
+    assert_eq!(code(json!({ "code": -1 })), None);
+    assert_eq!(shell_name("/a/b").len(), "gasho-shell-".len() + 16);
+    assert_ne!(shell_name("/a/b"), shell_name("/a/c"));
+    assert_eq!(clamp_size(1, 0), (2, 1));
+    assert_eq!(clamp_size(900, 900), (500, 200));
+}

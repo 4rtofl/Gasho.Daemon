@@ -9,7 +9,7 @@ Gasho の gasho-daemon（Claude Code のセッションを起動し、Gasho サ�
 
 | フォルダー | 中身 |
 |---|---|
-| `daemon/` | Rust の `gasho-daemon`。TS 版から段階ごとに移している途中（#11）。今は Gasho サーバーへの登録とつなぎ方、セッションの一覧、hooks と status line の報告の受け口（#2）、会話・トークン・ファイル・git・スキル（#3）、セッションの起動・文字の入力・名前の変更・終了・削除、worktree の削除、`gasho-daemon session`・`worktree`・`attach`（#4）、Codex のセッション（#6）、休止と再開・フォーク・過去の会話からの再開・モデルの一覧・フォルダーとリポジトリの操作（#5）、プラグインの daemon の部分（#7）、`service`・`doctor`・`hooks` と Gasho からの更新（#8）、install.sh から流す `install`（#25）、GitHub Releases からの更新と `update`（#26） |
+| `daemon/` | Rust の `gasho-daemon`。TS 版から段階ごとに移している途中（#11）。今は Gasho サーバーへの登録とつなぎ方、セッションの一覧、hooks と status line の報告の受け口（#2）、会話・トークン・ファイル・git・スキル（#3）、セッションの起動・文字の入力・名前の変更・終了・削除、worktree の削除、`gasho-daemon session`・`worktree`・`attach`（#4）、Codex のセッション（#6）、Antigravity のセッション（`agy acp`、#97）、休止と再開・フォーク・過去の会話からの再開・モデルの一覧・フォルダーとリポジトリの操作（#5）、プラグインの daemon の部分（#7）、`service`・`doctor`・`hooks` と Gasho からの更新（#8）、install.sh から流す `install`（#25）、GitHub Releases からの更新と `update`（#26）、ブラウザーのターミナルで開くセッションのフォルダーのログインシェル（`shells.rs`、#100） |
 | `terminal-host/` | `gasho-terminal-host`。セッションの端末、status line の中継（`statusline-relay`）、worktree の hook（`worktree-guard-hook`） |
 | `protocol/` | Gasho の protocol の Rust の型（`gasho-protocol`）。TypeScript の protocol から作る。4rtofl/Gasho.Hub#2 のあとで Gasho.Hub に移す（`protocol/README.md`） |
 | `protogen/` | protocol の JSON Schema から Rust の型を作る道具。`protocol/` と一緒に Gasho.Hub に移す |
@@ -86,15 +86,21 @@ CI の `native`・`package`・`tarball` の job が、Mac と Linux の分を作
 - SIGTERM・Ctrl+C で止まったときは、失敗ではないので `starts` を 0 に戻す（次の起動でもう一度試す）。シグナルは、`starts` を数える前から受ける
 - 確定するまでに落ちたときは、理由を `last-error.json` に書く（設定が読めない、hooks の待ち受けを開けない、panic、5 分のうちに起動が終わらない、確定の確かめで hooks の待ち受けが答えない）。前の版は、戻ったあと画面にその理由を出す
 
+`current` を `hooks relay` の無い版（Rust 版の 1.11 まで、TS 版）に切り替えたとき（自動の戻し、Gasho からの前の版への更新）は、切り替えた版が `~/.claude/settings.json`（`GASHO_CLAUDE_DIR`）の relay の hook を、前の形（HTTP の hook、秘密はヘッダー）に書き戻します（`hooks.rs` の `fit_hooks_to_current`）。relay の hook のままでは、その版で hook がすべて失敗し、権限の確認が Gasho に出ないためです。`relay` の有無は、その版の `gasho-daemon help` の usage に `hooks relay` があるかで見ます。`hooks install --settings` で入れた別のファイルは書き戻しません。
+
 `version` は通るのに `run` で試しのファイルを読む前に落ちる版は、service に起動され続けて（systemd は StartLimit で止まる）、前の版に戻りません。`run` の最初の部分を変えるときは、この前提を崩さないでください。
 
 ### 公開
 
 `.github/workflows/release.yml`（`scripts/release.ts`）は `workflow_dispatch` だけで動きます。4rtofl/Gasho の `infra/release-trigger`（Cloudflare Worker）が 15 分ごとに起動します。
 
-- 版は `1.y.z`。前の tag（`daemon-v<版>`）から gasho-daemon に入るもの（`release.ts` の `SOURCES`）が変わっていれば公開する。`enhancement` のラベルの PR があれば y を、無ければ z を上げる。tag が無いとき（最初）は `DAEMON_VERSION` の版（1.0.0）のまま
+- 版は `x.y.z`。x.y は Gasho のアプリで揃える系列で、4rtofl/Gasho.Epic の [`versions.json`](https://raw.githubusercontent.com/4rtofl/Gasho.Epic/main/versions.json)（`{"series": "x.y", "issue": <系列にした Gasho.Epic の Issue>}`）から読む（環境変数 `GASHO_VERSIONS_URL` で、ほかの http(s) か `file:` の URL を読ませられる）。前の tag（`daemon-v<版>`）の x.y と比べて
+  - 系列のほうが新しければ、`<系列>.0` を公開する。gasho-daemon に入るものが変わっていなくても出す（x が上がるときも同じ）
+  - 同じなら、前の tag から gasho-daemon に入るもの（`release.ts` の `SOURCES`）が変わっていれば z を上げて公開する。PR のラベルで y は上がらない
+  - 系列のほうが古いとき、系列が読めないときは、何も公開せずに止まる
+- tag が無いとき（最初）は `DAEMON_VERSION` の版（1.0.0）のまま
 - 公開済みかは Releases で見る（下書きでないリリースがあれば公開済み）。版を書いた commit と tag を main に push してから、リリースを下書きで作り、tarball と `manifest.json` を全部置いてから下書きを外す。tag を push したのに公開できなかった版は、次の実行がそれだけを公開する（残った下書きは消して作り直す）
-- リリースの説明は、版の上げ方と、前の tag からマージした PR の一覧（`node scripts/release.ts notes <tag>` で見られる）
+- リリースの説明は、版の上げ方（系列が上がったときは、上げた 4rtofl/Gasho.Epic の Issue）と、前の tag からマージした PR の一覧（`node scripts/release.ts notes <tag>` で見られる）
 - tarball の出どころを `actions/attest-build-provenance` で残す
 - Actions の変数 `DAEMON_PRERELEASE` が `true` のあいだは pre-release にする（Rust 版への切り替え、#9 で外す）
 

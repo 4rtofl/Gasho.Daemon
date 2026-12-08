@@ -17,18 +17,19 @@ use gasho_protocol::{
 use indexmap::IndexMap;
 use tokio::time::Instant;
 
+use crate::codex_sessions::NOTHING_SAID;
 use crate::daemon::Daemon;
 use crate::daemon::busy::SwitchError;
 use crate::dialogs::title_name;
 use crate::folders::{CLONE_TIMEOUT, clone_repo, create_folder};
 use crate::hibernate::{HibernateFacts, ResumeState, may_hibernate, resume_args, resume_model};
-use crate::history::{HISTORY_LIMIT, conversation_facts, past_conversations};
+use crate::history::{HISTORY_LIMIT, NO_RECORD, conversation_facts, merged, past_conversations};
 use crate::launch::{ClaudeStart, InputOutcome, MCP_DECLINED, NO_TERMINAL, TypeResult, error, result};
 use crate::log;
 use crate::managed::{
     Hibernated, ManagedSession, QueuedInput, fork_name, is_alive, rename_command, session_name, terminal_name,
 };
-use crate::screen::{permission_mode_shown, resume_question_open, typed_in_box};
+use crate::screen::{permission_mode_shown, resume_question_shown, typed_in_box};
 use crate::sessions::{AgentRow, list_agents};
 use crate::terminal::HostHello;
 use crate::transcript::{ClaudeState, find_transcript};
@@ -64,6 +65,10 @@ pub struct Asleep {
     pub(crate) next_models_probe: Mutex<i64>,
     /// Sessions where a /model picker may still open from a look at the model names, and until when (ms) to watch them.
     pub(crate) late_picker: Mutex<HashMap<String, i64>>,
+    /// For the tests: told when a restart starts giving a Claude Code that was being ended the time an end takes
+    /// (ends_in_time), so that it can be ended just then.
+    #[cfg(test)]
+    ending_waited: tokio::sync::Notify,
 }
 
 fn asleep_result(session_id: &str) -> CommandResult {
@@ -364,6 +369,8 @@ impl Daemon {
 
     /// Gives a Claude Code that was being ended the time an end takes, and tells whether it has ended.
     async fn ends_in_time(&self, pid: i64, host: Option<&HostHello>) -> bool {
+        #[cfg(test)]
+        self.asleep().ending_waited.notify_one();
         let exited = host.is_some_and(|h| h.exited.is_some());
         let mut waited = Duration::ZERO;
         while waited < self.launched.end_wait && !exited && is_alive(pid) {
@@ -549,7 +556,7 @@ impl Daemon {
         may_hibernate(&facts(typed_in_box(&screen), attached, mode), now, after_ms).then_some(mode)?
     }
 
-    /// Hibernates the sessions that nobody uses, one at a time.
+    /// Hibernates the sessions that nobody uses, one at a time, Codex's too.
     pub async fn hibernate_idle(self: &Arc<Self>) {
         let Some(after_ms) = self.cfg.hibernate_after_ms else {
             return;
@@ -563,6 +570,8 @@ impl Daemon {
                 self.hibernate(&id, mode).await;
             }
         }
+        self.codex.hibernate_idle(after_ms).await;
+        self.antigravity.hibernate_idle(after_ms).await;
         self.asleep().sweeping_idle.store(false, Ordering::SeqCst);
     }
 
@@ -734,6 +743,7 @@ impl Daemon {
             claude_args,
             resuming: true,
             chrome: m.chrome,
+            chat: m.is_chat(),
             accept: Some({
                 let id = id.clone();
                 Arc::new(move |s: &str| s == id)
@@ -902,7 +912,7 @@ impl Daemon {
             let Ok(s) = self.launched.terminals.screen(terminal).await else {
                 continue;
             };
-            if resume_question_open(&s.plain) {
+            if resume_question_shown(&s.plain) {
                 if let Err(e) = self.answer_resume_question(terminal).await {
                     log!("{terminal}: could not answer the question about resuming {e}");
                 }
@@ -915,15 +925,11 @@ impl Daemon {
         false
     }
 
-    /// Esc to the question about resuming an old, long session; fails if it stays open.
-    async fn answer_resume_question(&self, terminal: &str) -> Result<(), String> {
-        self.close_with(terminal, "Esc", |s| !resume_question_open(s)).await
-    }
-
     // ---- forks and conversations opened again ----
 
     /// Forks a session started from Gasho: `claude --remote-control=<name> --resume <id> --fork-session` in its
-    /// folder, in a new terminal. The copy starts with the conversation so far; the session itself goes on as it was.
+    /// folder, in a new terminal (a session of Codex: fork_codex). The copy starts with the conversation so far; the
+    /// session itself goes on as it was.
     /// Claude Code writes a fork's transcript only once something is recorded, so the copy is named with /rename right
     /// away: that names it in Claude Code too (the Remote Control name is set already), and its conversation can be
     /// read at once. The copy has Claude in Chrome when the session has it, or when `chrome` asks for it (a session
@@ -935,7 +941,10 @@ impl Daemon {
         chrome: Option<bool>,
     ) -> CommandResult {
         if self.codex.has(session_id) {
-            return error(crate::daemon::codex::CODEX_NO_FORK);
+            return self.fork_codex(session_id, name, chrome).await;
+        }
+        if self.antigravity.has(session_id) {
+            return self.fork_antigravity();
         }
         let Some(source) = self.managed().get(session_id).cloned() else {
             return error(
@@ -955,10 +964,15 @@ impl Daemon {
         };
         let followed = self.conversation_state(session_id).await.and_then(|c| c.transcript);
         if followed.is_none() && find_transcript(&self.cfg.claude_dir, session_id).await.is_none() {
-            return error("このセッションには、まだ会話がありません。最初の発言のあとでフォークしてください。");
+            return error(NOTHING_SAID);
         }
         let forked_at = now_ms();
         let with_chrome = chrome.unwrap_or(source.chrome);
+        // A copy of a chat is a chat too.
+        let chat = source.is_chat();
+        if chat && with_chrome {
+            return error("チャットのセッションは、Claude in Chrome つきではフォークできません。");
+        }
         let source_id = session_id.to_string();
         let started = self
             .start_claude(
@@ -967,6 +981,7 @@ impl Daemon {
                 ClaudeStart {
                     claude_args: vec!["--resume".into(), session_id.into(), "--fork-session".into()],
                     chrome: with_chrome,
+                    chat,
                     // The copy gets its own id; never take the session it was forked from for it.
                     accept: Some(Arc::new(move |s: &str| s != source_id)),
                     resuming: true,
@@ -1003,11 +1018,11 @@ impl Daemon {
             let Ok(s) = self.launched.terminals.screen(&terminal).await else {
                 continue;
             };
-            if resume_question_open(&s.plain) {
-                if let Err(e) = self.answer_resume_question(&terminal).await {
-                    log!("{checked}: could not answer the question about resuming {e}");
+            if resume_question_shown(&s.plain) {
+                match self.answer_resume_question(&terminal).await {
+                    Ok(answered) => resume_asked |= answered,
+                    Err(e) => log!("{checked}: could not answer the question about resuming {e}"),
                 }
-                resume_asked = true;
                 continue;
             }
             ready = typed_in_box(&s).is_some();
@@ -1036,6 +1051,7 @@ impl Daemon {
             copy.fork_of = Some(session_id.into());
             copy.rest.insert("forkedAt".into(), forked_at.into());
             copy.chrome = with_chrome;
+            copy.profile.clone_from(&source.profile);
             let mut mg = self.managed();
             mg.add(copy);
             if typed != TypeResult::Sent {
@@ -1062,38 +1078,63 @@ impl Daemon {
         with_warnings(asleep_result(&fork_id), &warnings)
     }
 
-    /// The conversations of a folder that no Claude Code has open now (see past_conversations).
-    async fn history(&self, cwd: &str, subfolders: bool) -> CommandResult {
+    /// The conversations of a folder that no session has open now: Claude Code's (see past_conversations) and Codex's
+    /// (see codex_history).
+    async fn history(self: &Arc<Self>, cwd: &str, subfolders: bool) -> CommandResult {
         let open = self.state.lock().unwrap().tracked.keys().cloned().collect();
         let folder = resolve(Path::new(cwd)).to_string_lossy().into_owned();
-        let history = past_conversations(&self.cfg.claude_dir, &folder, subfolders, &open, HISTORY_LIMIT).await;
+        let (claude, codex, antigravity) = tokio::join!(
+            past_conversations(&self.cfg.claude_dir, &folder, subfolders, &open, HISTORY_LIMIT),
+            self.codex_history(&folder, subfolders),
+            self.antigravity_history(&folder, subfolders)
+        );
+        let others = codex.into_iter().chain(antigravity).collect();
         CommandResult {
-            history: Some(history),
+            history: Some(merged(claude, others, HISTORY_LIMIT)),
             ..result(true)
         }
     }
 
     /// Opens a conversation that no Claude Code has open again, in its folder, as a session started from Gasho:
     /// `claude --remote-control=<name> --resume <id>` in a new terminal. Its name is the conversation's (see
-    /// conversation_facts); without one, it is named after its next message, as a new session is.
+    /// conversation_facts); without one, it is named after its next message, as a new session is. One Claude Code has
+    /// no transcript for is looked for among Codex's threads (resume_codex): nothing in the request tells them apart.
     pub(crate) async fn resume(self: &Arc<Self>, session_id: &str) -> CommandResult {
         // Not by an id it had before /clear: that is another conversation, which is opened here.
         if self.managed().get(session_id).is_some_and(|m| m.hibernated.is_some()) {
             return self.wake_asked(session_id);
         }
+        // Hibernated, it is loaded again, as Claude Code's is woken above.
+        if self.codex.has(session_id) {
+            self.codex.wake(session_id);
+            return asleep_result(session_id);
+        }
+        if self.antigravity.has(session_id) {
+            self.antigravity.wake(session_id);
+            return asleep_result(session_id);
+        }
+        let open = self.state.lock().unwrap().tracked.contains_key(session_id);
+        let file = find_transcript(&self.cfg.claude_dir, session_id).await;
+        if file.is_none() && !open {
+            // Antigravity's conversations are those agy listed last (session/list); the rest may be Codex's.
+            if let Some(r) = self.resume_antigravity(session_id).await {
+                return r;
+            }
+            return self.resume_codex(session_id).await;
+        }
         if !self.state.lock().unwrap().can_launch {
             return error(NO_TERMINAL);
         }
         // Open in two processes, the conversation would be written by both.
-        if self.state.lock().unwrap().tracked.contains_key(session_id) {
+        if open {
             return error("この会話は、いま別の Claude Code が開いています。");
         }
-        let facts = match find_transcript(&self.cfg.claude_dir, session_id).await {
+        let facts = match file {
             Some(file) => conversation_facts(&file).await.ok().flatten(),
             None => None,
         };
         let Some(facts) = facts else {
-            return error("この会話の記録が見つかりません。");
+            return error(NO_RECORD);
         };
         if !tokio::fs::metadata(&facts.cwd).await.is_ok_and(|m| m.is_dir()) {
             return error(format!("会話のフォルダーがありません：{}", facts.cwd));
@@ -1108,6 +1149,8 @@ impl Daemon {
                     .unwrap_or_default()
             )
         });
+        // A chat's conversation is opened again as a chat, also once its record is gone.
+        let chat = self.launched.chat_folders.contains(&facts.cwd);
         let started = self
             .start_claude(
                 &facts.cwd,
@@ -1115,6 +1158,7 @@ impl Daemon {
                 ClaudeStart {
                     claude_args: vec!["--resume".into(), session_id.into()],
                     resuming: true,
+                    chat,
                     ..ClaudeStart::default()
                 },
                 None,
@@ -1133,6 +1177,9 @@ impl Daemon {
         let id = started.session_id.clone();
         let mut m = ManagedSession::new(&id, &started.terminal, started.pid, &facts.cwd, &name);
         m.auto_name = titled.is_none();
+        if chat {
+            m.profile = Some("chat".into());
+        }
         self.managed().add(m);
         self.save_managed().await;
         log!("resumed {session_id} as \"{name}\" ({id})");

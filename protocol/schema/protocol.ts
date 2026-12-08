@@ -98,7 +98,7 @@ export interface FolderRepo {
 }
 
 export interface SessionInfo {
-  /** Local session id (UUID); for Codex, the id of its thread. */
+  /** Local session id (UUID); for Codex, the id of its thread; for Antigravity, the sessionId agy gives its conversation. */
   sessionId: string;
   /** The agent that runs the session. Absent means Claude Code. */
   agent?: AgentKind;
@@ -132,18 +132,28 @@ export interface SessionInfo {
   repos?: SessionRepo[];
   /** Absent when the folder is not in a repository. */
   worktree?: SessionWorktree;
-  /** The model the session uses, as Claude Code names it ("Opus 5.5"); from the transcript. */
+  /**
+   * The model the session uses, as Claude Code names it ("Opus 5.5"); from the transcript. A session of an agent that
+   * lists its models (AgentInfo.models): the model's id.
+   */
   model?: string;
   /** Sessions started from Gasho: the effort level and ultracode as Claude Code shows them above the prompt. */
   effort?: EffortLevel;
   ultracode?: boolean;
-  /** Sessions started from Gasho: the tokens used so far, by the session's replies and its subagents'. */
+  /** A session of an agent that lists its models (AgentInfo.models): the effort level it uses, as the agent names it. */
+  agentEffort?: string;
+  /**
+   * Sessions started from Gasho: the tokens used so far. Claude Code: by the session's replies and its subagents'.
+   * Codex: what the thread's total gained at each thread/tokenUsage/updated of its app-server (the total starts again
+   * when a context overflows), without its subagents; absent until Codex reports it.
+   */
   tokens?: TokenUsage;
   /** …and per hour over the last 48 hours, oldest first: [start of the hour (ms), use]. Hours without use are left out. */
   tokenHours?: [Int, TokenUsage][];
   /**
-   * Sessions started from Gasho by a gasho-daemon of plugin API 1.4 or later: the context window, as Claude Code's
-   * status line last reported it. Absent until the session's first reply.
+   * Sessions started from Gasho by a gasho-daemon of plugin API 1.4 or later: the context window, as the session's agent
+   * last reported it (Claude Code's status line, Codex's thread/tokenUsage/updated). Absent until it does, and for
+   * Codex when it does not tell the size of the model's window.
    */
   context?: ContextWindow;
   /**
@@ -151,6 +161,13 @@ export interface SessionInfo {
    * does not use a Claude.ai plan (an API key).
    */
   limits?: PlanLimits;
+  /**
+   * Sessions of Codex: the usage limits of the ChatGPT plan Codex uses, as its app-server last told them
+   * (account/rateLimits/read each time gasho-daemon connects to it, then account/rateLimits/updated). They are the
+   * account's, the same for every session of Codex on the working server. Absent until Codex tells them, and when it
+   * tells none (an API key and the like).
+   */
+  codexLimits?: CodexLimits;
   /**
    * Permission requests waiting for an answer, oldest first (Claude Code's PermissionRequest hook). They can be
    * answered from Gasho (`permission.answer`), or in the terminal or the official apps, which removes them here.
@@ -176,6 +193,12 @@ export interface SessionInfo {
    * the rest, and from a gasho-daemon before it was added.
    */
   launchedBy?: SessionParent;
+  /**
+   * The profile the session was started with (session.launch's `profile`); absent for an ordinary session. It stays
+   * with the session when it hibernates and comes back, is opened again (session.resume), forked, and when
+   * gasho-daemon restarts.
+   */
+  profile?: SessionProfile;
 }
 
 /**
@@ -255,15 +278,24 @@ export type PlanMode = "auto" | "default";
 /** allow: this once. always: this time and from now on, as Claude Code suggests. deny: Claude stops and waits. */
 export type PermissionDecision = "allow" | "always" | "deny";
 
-/** A session's context window, from Claude Code's status line (its `context_window`). */
+/**
+ * A session's context window, from Claude Code's status line (its `context_window`) or Codex's
+ * thread/tokenUsage/updated (its `last` and `modelContextWindow`).
+ */
 export interface ContextWindow {
-  /** Input tokens in the context now: the latest reply's input, cache writes and cache reads. */
+  /**
+   * Tokens in the context now. Claude Code: the latest reply's input, cache writes and cache reads. Codex: the latest
+   * reply's tokens (`last.totalTokens`), an estimate after a compaction.
+   */
   used: Int;
   /** The size of the model's context window (200000, 1000000). */
   size: Int;
-  /** The share used, 0-100, as Claude Code works it out (a whole number). */
+  /**
+   * The share of the window used: `used` over `size`, times 100, rounded to a whole number and kept to 0-100. Not
+   * Claude Code's `used_percentage`, which is of the auto-compact window when there is one.
+   */
   percent: number;
-  /** When Claude Code reported it (ms since the epoch, the working server's clock). */
+  /** When the agent reported it (ms since the epoch, the working server's clock). */
   at: Int;
 }
 
@@ -285,6 +317,30 @@ export interface PlanLimits {
   /** The weekly limit, all models together. */
   sevenDay?: UsageWindow;
   /** When Claude Code reported them (ms since the epoch, the working server's clock). */
+  at: Int;
+}
+
+/** A usage limit of the plan Codex uses: the share of it used, how long its window is, and when it starts again. */
+export interface CodexLimitWindow {
+  /** 0-100 */
+  percent: number;
+  /** The window's length in minutes (300: 5 hours, 10080: a week), when Codex tells it. */
+  minutes?: Int;
+  /** When it starts again (ms since the epoch), when Codex tells it. */
+  resetsAt?: Int;
+}
+
+/**
+ * The usage limits of the ChatGPT plan Codex uses, as its app-server tells them (the `rateLimits` of its limit
+ * `codex`). The windows depend on the plan: the free plan has a single one of 30 days.
+ */
+export interface CodexLimits {
+  /** Codex's primary limit, and its secondary one; Codex tells either or both. */
+  primary?: CodexLimitWindow;
+  secondary?: CodexLimitWindow;
+  /** The plan as Codex names it ("free", "plus", "pro", …). */
+  plan?: string;
+  /** When gasho-daemon was told them (ms since the epoch, the working server's clock). */
   at: Int;
 }
 
@@ -330,7 +386,10 @@ export interface MachineUsage {
   reading?: boolean;
 }
 
-/** Tokens as Claude Code records them for each reply. */
+/**
+ * Tokens of the kinds Claude Code records for each reply, which do not overlap. Codex's input tokens hold its cached
+ * ones and those written to the cache: they are taken out of `input`.
+ */
 export interface TokenUsage {
   input: Int;
   output: Int;
@@ -342,7 +401,7 @@ export interface TokenUsage {
 
 /**
  * What a file Claude sent to the person is shown as, by the extension of its name: an image or a video in the
- * conversation, any other file by its name only.
+ * conversation, any other file by its name, to download.
  */
 export type SentFileKind = "image" | "video" | "file";
 
@@ -368,16 +427,19 @@ export type TranscriptBlock =
   | { type: "text"; text: string }
   /**
    * `sent`: the call sent files to the person (SendUserFile), which the screen shows instead of the call's fold (an
-   * older screen shows the fold, as for any call; an older gasho-daemon does not say). The images and videos among them
-   * are read from the working server when they are shown (media.get), so they show what the files hold then.
+   * older screen shows the fold, as for any call; an older gasho-daemon does not say). The files are read from the working
+   * server when they are shown or downloaded (media.get), so they give what the files hold then.
    */
   | { type: "tool_use"; id?: string; name: string; input: string; summary?: string; sent?: SentFiles }
   | { type: "tool_result"; toolUseId?: string; content: string; isError: boolean }
   | { type: "image" };
 
-/** Part of an image or a video Claude sent to the person in a session (media.get). */
+/** Part of a file Claude sent to the person in a session (media.get). */
 export interface MediaPart {
-  /** Its type, by the extension of its name ("image/png", "video/mp4"). */
+  /**
+   * Its type, by the extension of its name ("image/png", "video/mp4"); "application/octet-stream" for a file that is
+   * neither an image nor a video.
+   */
   mime: string;
   /** The whole file: its size in bytes, and when it was last changed (ms since the epoch). */
   size: Int;
@@ -500,8 +562,16 @@ export interface MachineMemory {
   used: Int;
 }
 
-/** The coding agents Gasho knows. */
-export type AgentKind = "claude" | "codex";
+/** The coding agents Gasho knows. antigravity: Antigravity CLI (`agy acp`, the Agent Client Protocol). */
+export type AgentKind = "claude" | "codex" | "antigravity";
+
+/**
+ * How a session is started, besides the agent. chat: a conversation that belongs to no folder (the plugin Just Chat,
+ * 4rtofl/Gasho.Epic#176), in an empty folder of its own, whose agent can search the web and fetch from it but neither
+ * read nor write files nor run commands: Claude Code with the tools WebSearch and WebFetch only and no MCP servers;
+ * Codex with the sandbox read-only, approvals never and live web search.
+ */
+export type SessionProfile = "chat";
 
 /**
  * Whether an agent can be used on a working server. available: it is logged in. loginRequired: it is installed but not
@@ -524,10 +594,90 @@ export interface AgentInfo {
   canLaunch?: boolean;
   /** What its sessions can do. Absent from a gasho-daemon that does not tell: there, only Claude Code runs, and it can do all of it. */
   operations?: AgentOperation[];
+  /**
+   * The models its sessions can switch to (session.input's `agentModel`), as the agent lists them. Absent from an agent
+   * whose sessions switch among Claude Code's models (SessionModel), and while gasho-daemon has not read them.
+   */
+  models?: AgentModel[];
+}
+
+/** A model of an agent's list (AgentInfo.models). */
+export interface AgentModel {
+  /** What the agent is given to switch to it. */
+  id: string;
+  /** Its name for people ("GPT-6-Luna"). */
+  name: string;
+  /** The effort levels it can be switched to, as the agent names them, lowest first. */
+  efforts: string[];
+  /** The one it takes when none is given. */
+  defaultEffort?: string;
 }
 
 /** The agents gasho-daemon looked for and found on its working server: one that is not installed is not listed. */
 export type MachineAgents = Partial<Record<AgentKind, AgentInfo>>;
+
+/**
+ * What a new session of an agent that lists its models (AgentInfo.models) starts with: one of its models (AgentModel.id)
+ * and an effort level, as the agent names them. Absent: the agent's own default. gasho-daemon leaves out one the agent on
+ * its working server does not offer, and says why (CommandResult.warning).
+ */
+export interface AgentDefault {
+  model?: string;
+  effort?: string;
+}
+
+/** The defaults of the agents that list their models. Claude Code's are ServerInfo.defaultModel and defaultEffort. */
+export type AgentDefaults = Partial<Record<AgentKind, AgentDefault>>;
+
+/**
+ * An account of an agent saved on a working server (canManageAccounts). Only what can be shown is told: never a token
+ * nor what the agent's login files hold.
+ */
+export interface AgentAccount {
+  /**
+   * "home" for the login the agent had before Gasho saved accounts (~/.claude, ~/.codex), which is always listed;
+   * another for each account added from Gasho.
+   */
+  id: string;
+  /** available: logged in. loginRequired: logged out (only "home" stays listed so). unknown: it could not be told. */
+  status: AgentStatus;
+  /** The account's email address, when the agent tells it. */
+  email?: string;
+  /** Its plan as the agent names it (Claude Code's subscriptionType "pro", "max"; Codex's planType "plus", "pro"). */
+  plan?: string;
+  /** The working server's default: the sessions started from now on use it. Sessions already running keep theirs. */
+  default: boolean;
+}
+
+/**
+ * A login under way on a working server (account.login.start): the person opens `url` in their own browser. Claude
+ * Code then shows a code, typed into Gasho and sent with account.login.code; Codex (a device code) shows `userCode` to
+ * type on that page, and the login ends by itself.
+ */
+export interface AccountLogin {
+  loginId: string;
+  url: string;
+  /** Codex: the code to type on the page of `url`. */
+  userCode?: string;
+  /** Claude Code: the code its page shows is to be sent with account.login.code. */
+  needsCode: boolean;
+  /** When it started (ms since the epoch, the working server's clock); it is given up after 10 minutes. */
+  startedAt: Int;
+  /**
+   * Why it did not log in. After a code Claude Code did not take, the login goes on: another code can be sent. Otherwise
+   * it has ended, and stays listed with why until it is given up (account.login.cancel) or another one starts.
+   */
+  error?: string;
+}
+
+/** The accounts of an agent on a working server, and the login under way (at most one per agent). */
+export interface AgentAccounts {
+  accounts: AgentAccount[];
+  login?: AccountLogin;
+}
+
+/** The accounts saved on a working server, by agent (one that is not installed is not listed). */
+export type MachineAccounts = Partial<Record<AgentKind, AgentAccounts>>;
 
 /** A working server: a machine that runs Claude Code and gasho-daemon. */
 export interface MachineInfo {
@@ -541,6 +691,11 @@ export interface MachineInfo {
   /** The plugin API gasho-daemon serves (plugin.status). Absent until it says it, while offline, and from one that knows no plugins. */
   pluginApi?: string;
   sessions: SessionInfo[];
+  /**
+   * Counts the lists of `sessions` the Gasho server took: one more with each machine.sessions. Absent from an older Gasho
+   * server, which sends no machine.sessions.
+   */
+  sessionsSeq?: Int;
   /** Whether Gasho can start sessions on this machine (gasho-daemon can make their terminals). */
   canLaunch?: boolean;
   /** Folders a session can be started in (already trusted by Claude Code). */
@@ -571,10 +726,21 @@ export interface MachineInfo {
   canListSkills?: boolean;
   /** Whether gasho-daemon reads the Claude.ai plan's usage limits with Claude Code's get_usage (usage.get). */
   canReadUsage?: boolean;
+  /** Whether gasho-daemon opens a login shell in a session's folder in a terminal (terminal.open). */
+  canTerminal?: boolean;
   /** The agents found on this working server (absent from a gasho-daemon that does not look for them). */
   agents?: MachineAgents;
+  /**
+   * Whether gasho-daemon saves several accounts of Claude Code and Codex, logs in and out and switches the default
+   * (account.login.start, account.login.code, account.login.cancel, account.logout, account.default.set).
+   */
+  canManageAccounts?: boolean;
+  /** The accounts saved on this working server (absent from a gasho-daemon that does not manage them). */
+  accounts?: MachineAccounts;
   /** Whether Gasho can update this gasho-daemon, and how an update goes (absent from one older than updates from Gasho). */
   update?: DaemonUpdateInfo;
+  /** The profiles gasho-daemon starts sessions with (session.launch's `profile`); absent from one that starts none. */
+  profiles?: SessionProfile[];
   /**
    * The repositories registered with this working server, in the order they were registered. Absent for a gasho-daemon
    * that cannot register them, and until gasho-daemon has sent them since the Gasho server started.
@@ -683,6 +849,11 @@ export interface ServerInfo {
    * Absent: Claude Code's own default model.
    */
   defaultModel?: SessionModel;
+  /**
+   * What a new session of Codex starts with (from the screen, a plugin, or gasho-daemon session launch), the same for
+   * every browser. Absent from an older Gasho server, which keeps none.
+   */
+  agentDefaults?: AgentDefaults;
 }
 
 /** The latest published versions, as the Gasho server last looked them up on the package registry. */
@@ -847,7 +1018,14 @@ export interface TranscriptPage {
  * What a plugin's web part may do besides reading and showing: send messages to sessions, start them, remove worktrees
  * with their sessions.
  */
-export type PluginPermission = "session.input" | "session.launch" | "session.remove" | "worktree.remove" | "session.notification";
+export type PluginPermission =
+  | "session.input"
+  | "session.launch"
+  | "session.remove"
+  | "worktree.remove"
+  | "session.notification"
+  /** Opens a terminal: a login shell in a session's folder (plugin API 1.22). */
+  | "terminal";
 
 /** A method of a plugin's daemon part, which its web part can call. */
 export interface PluginMethodSpec {
@@ -1164,6 +1342,8 @@ export type DaemonToHub =
       canListSkills?: boolean;
       /** Answers usage.get. */
       canReadUsage?: boolean;
+      /** Answers terminal.open (a login shell in a session's folder). */
+      canTerminal?: boolean;
       /**
        * Finds the Gasho server again at /.well-known/gasho-hub when the URL it registered with opens no WebSocket, and
        * keeps the new URL (4rtofl/Gasho.Epic#4).
@@ -1171,8 +1351,14 @@ export type DaemonToHub =
       canFollowHub?: boolean;
       /** The agents found on the working server (sent again when they change). */
       agents?: MachineAgents;
+      /** Answers account.login.start, account.login.code, account.login.cancel, account.logout, account.default.set. */
+      canManageAccounts?: boolean;
+      /** The accounts saved on the working server, and the logins under way (sent again when they change). */
+      accounts?: MachineAccounts;
       /** Whether Gasho can update it, and the update under way (sent again at each step). */
       update?: DaemonUpdateInfo;
+      /** The profiles it starts sessions with (session.launch's `profile`), with every agent it can start. */
+      profiles?: SessionProfile[];
     }
   | { type: "command.result"; requestId: string; result: CommandResult }
   /** The registered repositories and their worktrees: sent once connected, and whenever they change. */
@@ -1208,7 +1394,20 @@ export type DaemonToHub =
    * Names a worktree of this working server (MachineInfo.worktreeNames), or takes its name away (no `name`), for
    * `gasho-daemon worktree name`; answered with worktree.name.result. An older Gasho server does not answer.
    */
-  | { type: "worktree.name"; requestId: string; path: string; name?: string };
+  | { type: "worktree.name"; requestId: string; path: string; name?: string }
+  /**
+   * The answer to terminal.open: the terminal is attached to the shell of the session's folder (its screen follows
+   * with terminal.output, `reset`), or why not (no such session, too many shells, the shell did not start).
+   */
+  | { type: "terminal.opened"; terminal: string; error?: string }
+  /**
+   * What the shell wrote, as UTF-8 (a character cut by a read waits for the rest), gathered for 16 to 30 ms, at most
+   * 64 KB. `reset`: the screen is cleared and drawn again from here (the screen and the 1,000 lines above it, when the
+   * terminal opens and after terminal.redraw).
+   */
+  | { type: "terminal.output"; terminal: string; data: string; reset?: true }
+  /** The terminal ended: the shell exited (`code`), was ended (terminal.end), or was lost (`error`). */
+  | { type: "terminal.exit"; terminal: string; code?: Int; error?: string };
 
 // gasho-hub -> gasho-daemon
 export type HubToDaemon =
@@ -1220,14 +1419,21 @@ export type HubToDaemon =
    * this, and an older Gasho server does not send it.
    */
   | { type: "launch.defaults"; effort?: EffortLevel; model?: SessionModel }
+  /**
+   * What every new session of Codex starts with, from the Gasho server and from the control socket alike
+   * (ServerInfo.agentDefaults). Sent after welcome when one is set, and whenever one changes; gasho-daemon forgets them
+   * at each welcome. A message of its own: an older gasho-daemon drops a launch.defaults or a session.launch with a
+   * field it does not know, and ignores a type it does not know.
+   */
+  | { type: "agent.defaults"; defaults: AgentDefaults }
   | { type: "transcript.get"; requestId: string; sessionId: string; before?: Int; limit: Int }
   | { type: "git.graph.get"; requestId: string; sessionId: string; repo?: string }
   | { type: "dir.get"; requestId: string; sessionId: string; path: string }
   | { type: "file.get"; requestId: string; sessionId: string; path: string }
   /**
-   * Part of an image or a video that Claude sent to the person in a session (a "files" block's `path`): `length` bytes
-   * from `offset`, at most 1 MB; 0 asks only what the file is. gasho-daemon reads only the images and videos that the
-   * session's conversation sent. The Gasho server asks for them part by part as a browser reads them (GET /media/…).
+   * Part of a file that Claude sent to the person in a session (a "files" block's `path`): `length` bytes from
+   * `offset`, at most 1 MB; 0 asks only what the file is. gasho-daemon reads only the files that the session's
+   * conversation sent. The Gasho server asks for them part by part as a browser reads them (GET /media/…).
    */
   | { type: "media.get"; requestId: string; sessionId: string; path: string; offset: Int; length: Int }
   | ({ requestId: string } & SessionCommand)
@@ -1246,7 +1452,26 @@ export type HubToDaemon =
    * Reads the Claude.ai plan's usage limits with Claude Code's get_usage (answered with usage). A read of the last 30
    * seconds is told again rather than read anew.
    */
-  | { type: "usage.get" };
+  | { type: "usage.get" }
+  /**
+   * Attaches a terminal (an id the Gasho server made for one browser's panel) to the login shell of the session's
+   * folder, starting the shell if there is none: one shell per folder, which outlives the terminals and gasho-daemon's
+   * restarts. The shell takes the size of the terminal opened last. Answered with terminal.opened.
+   */
+  | { type: "terminal.open"; terminal: string; sessionId: string; cols: Int; rows: Int }
+  /** Keys typed into the terminal (at most 64 KB). */
+  | { type: "terminal.input"; terminal: string; data: string }
+  /** The terminal's new size (cols 2 to 500, rows 1 to 200). */
+  | { type: "terminal.resize"; terminal: string; cols: Int; rows: Int }
+  /** Detaches the terminal (its panel was closed); the shell runs on. */
+  | { type: "terminal.close"; terminal: string }
+  /** Ends the terminal's shell: every terminal attached to it gets terminal.exit. */
+  | { type: "terminal.end"; terminal: string }
+  /**
+   * The Gasho server dropped output that a slow browser did not take: the screen is sent again with terminal.output's
+   * `reset`.
+   */
+  | { type: "terminal.redraw"; terminal: string };
 
 // gasho-hub -> browser
 export type HubToClient =
@@ -1281,6 +1506,12 @@ export type HubToClient =
       usage?: Record<string, MachineUsage>;
     }
   | { type: "machine"; machine: MachineInfo }
+  /**
+   * What changed in a working server's sessions, to a page that said it takes it (features), instead of machine: `ids`
+   * is every session's id in the list's order (those not in it are gone), `sessions` those added or changed. `seq` is
+   * the machine's sessionsSeq after it; a page that finds one missing asks for the machine again (machine.get).
+   */
+  | { type: "machine.sessions"; machine: string; seq: Int; ids: string[]; sessions: SessionInfo[] }
   /** What the Gasho server knows of a working server's plan usage, whenever it changed; absent once the server is removed. */
   | { type: "machine.usage"; machine: string; usage?: MachineUsage }
   /** A working server's latest memory; `memory` is absent once it is no longer known (the server went offline, or cannot read it). */
@@ -1319,7 +1550,13 @@ export type HubToClient =
   /** Web Push for this browser, whenever its subscriptions changed (to every connection of the browser). */
   | { type: "push"; push: PushInfo }
   /** The answer to ping. */
-  | { type: "pong" };
+  | { type: "pong" }
+  /** The answer to terminal.open: the terminal's id, or why it could not be opened. */
+  | { type: "terminal.opened"; requestId: string; machine: string; terminal?: string; error?: string }
+  /** What the terminal's shell wrote (only to the browser that opened it). `reset`: clear the screen and draw from here. */
+  | { type: "terminal.output"; terminal: string; data: string; reset?: true }
+  /** The terminal ended: its shell exited (`code`) or was ended, or the working server went away (`error`). */
+  | { type: "terminal.exit"; terminal: string; code?: Int; error?: string };
 
 // browser -> gasho-hub
 export type ClientToHub =
@@ -1351,6 +1588,12 @@ export type ClientToHub =
   | { type: "defaultEffort.set"; requestId: string; effort?: EffortLevel }
   /** Changes the model a new session of Claude Code starts with; without `model` (or "default"), Claude Code's own default. */
   | { type: "defaultModel.set"; requestId: string; model?: SessionModel }
+  /**
+   * Changes the model or the effort level a new session of an agent that lists its models starts with
+   * (ServerInfo.agentDefaults); without `value`, the agent's own default. Claude Code's are defaultModel.set and
+   * defaultEffort.set.
+   */
+  | { type: "agentDefault.set"; requestId: string; agent: AgentKind; field: "model" | "effort"; value?: string }
   /**
    * Names a worktree of a working server, for every browser (MachineInfo.worktreeNames), or takes its name away (no
    * `name`, or only spaces): it shows its branch again. Answered with server.result. Also while the working server is offline.
@@ -1384,10 +1627,30 @@ export type ClientToHub =
    * is not sent to a browser while one of its pages is on screen.
    */
   | { type: "presence"; visible: boolean }
+  /**
+   * What this page takes beyond what every page does, said when it connects: "machine.sessions" (only the sessions that
+   * changed, rather than the whole machine). An older Gasho server ignores it.
+   */
+  | { type: "features"; features: "machine.sessions"[] }
+  /** Sends the working server again with machine (a page that missed a machine.sessions). */
+  | { type: "machine.get"; machine: string }
   /** Sends Web Push to this browser's subscription, for `kinds` (answered with push); again to change the kinds. */
   | { type: "push.subscribe"; subscription: PushSubscriptionInfo; kinds: NotificationKind[] }
   /** Stops sending Web Push to this subscription (answered with push). */
-  | { type: "push.unsubscribe"; endpoint: string };
+  | { type: "push.unsubscribe"; endpoint: string }
+  /**
+   * Opens a terminal on the login shell of a session's folder, for a plugin with the permission "terminal" (answered
+   * with terminal.opened). At most 8 per connection.
+   */
+  | { type: "terminal.open"; requestId: string; plugin: string; machine: string; sessionId: string; cols: Int; rows: Int }
+  /** Keys typed into the terminal (at most 64 KB). */
+  | { type: "terminal.input"; terminal: string; data: string }
+  /** The terminal's new size (cols 2 to 500, rows 1 to 200). */
+  | { type: "terminal.resize"; terminal: string; cols: Int; rows: Int }
+  /** Closes the terminal (its panel was closed); the shell runs on. */
+  | { type: "terminal.close"; terminal: string }
+  /** Ends the terminal's shell ("終了"): every terminal attached to it gets terminal.exit. */
+  | { type: "terminal.end"; terminal: string };
 
 /** Models a session started from Gasho can switch to, as Claude Code's /model picker lists them. */
 export type SessionModel = "default" | "opus" | "fable" | "sonnet" | "haiku";
@@ -1427,9 +1690,22 @@ export type SessionCommand =
    * Code starts with it (`--effort`, for this session only); the Gasho server gives its default effort level
    * (ServerInfo.defaultEffort) to a launch of Claude Code without one. A model that does not have it starts with one it
    * has, or none. `model`: likewise (`--model`, ServerInfo.defaultModel); "default" passes nothing. A launch from the
-   * control socket gets them from launch.defaults.
+   * control socket gets them from launch.defaults. Codex starts with its defaults of agent.defaults.
    */
-  | { type: "session.launch"; cwd: string; name?: string; trust?: boolean; agent?: AgentKind; effort?: EffortLevel; model?: SessionModel }
+  /**
+   * `profile`: start it as such a session (SessionProfile); an ordinary session when absent. Only to a gasho-daemon
+   * whose `profiles` has it: an older one would start an ordinary session.
+   */
+  | {
+      type: "session.launch";
+      cwd: string;
+      name?: string;
+      trust?: boolean;
+      agent?: AgentKind;
+      effort?: EffortLevel;
+      model?: SessionModel;
+      profile?: SessionProfile;
+    }
   /** Makes the folder `name` inside the folder `parent` (gasho-daemon 0.10.0 and later). */
   | { type: "folder.create"; parent: string; name: string }
   /**
@@ -1449,6 +1725,8 @@ export type SessionCommand =
   /**
    * `model`, `effort`, `ultracode`: switch the session (for this session only) before the text is sent.
    * `files`: saved on the working server and mentioned at the end of the text (`@path`), so Claude reads them.
+   * `agentModel`, `agentEffort`: for a session of an agent that lists its models (AgentInfo.models), one of them (its
+   * `id`) and one of that model's `efforts`, for this reply and the next ones. One the list does not have is refused.
    */
   | {
       type: "session.input";
@@ -1457,6 +1735,8 @@ export type SessionCommand =
       model?: SessionModel;
       effort?: EffortLevel;
       ultracode?: boolean;
+      agentModel?: string;
+      agentEffort?: string;
       files?: InputFile[];
       /** Sent by a plugin (its id), for the operations log. */
       via?: string;
@@ -1478,7 +1758,7 @@ export type SessionCommand =
   | { type: "session.rename"; sessionId: string; name: string }
   /**
    * Starts a copy of a session started from Gasho, with its conversation so far, in the same folder
-   * (`claude --resume <id> --fork-session`). The session itself goes on as it was.
+   * (`claude --resume <id> --fork-session`, or Codex's thread/fork). The session itself goes on as it was.
    */
   | { type: "session.fork"; sessionId: string; name?: string }
   /**
@@ -1488,8 +1768,8 @@ export type SessionCommand =
    */
   | { type: "session.remove"; sessionId: string; via?: string }
   /**
-   * The conversations Claude Code keeps for the folder `cwd` (with `subfolders`, also for the folders inside it) that
-   * no Claude Code has open now, the latest first (`history`). Only reads; the operations log does not record it.
+   * The conversations Claude Code and Codex keep for the folder `cwd` (with `subfolders`, also for the folders inside
+   * it) that no session has open now, the latest first (`history`). Only reads; the operations log does not record it.
    */
   | { type: "session.history"; cwd: string; subfolders?: boolean }
   /**
@@ -1500,7 +1780,8 @@ export type SessionCommand =
   | { type: "session.skills"; sessionId: string }
   /**
    * Opens a conversation of session.history again in its folder, as a session started from Gasho
-   * (`claude --remote-control=<name> --resume <id>`). Its name is the conversation's.
+   * (`claude --remote-control=<name> --resume <id>`, or Codex's thread/resume for a thread of Codex). Its name is the
+   * conversation's.
    */
   | { type: "session.resume"; sessionId: string }
   /** Brings a hibernated session back (`SessionInfo.hibernation`) without sending it anything. */
@@ -1549,7 +1830,34 @@ export type SessionCommand =
    * merged pull request, whose branch on GitHub may be gone). `branch`: the branch the worktree has checked out, also
    * deleted (`git branch -D`) once the worktree is gone. `via`: sent by a plugin (its id), for the operations log.
    */
-  | { type: "worktree.remove"; path: string; branch?: string; force?: boolean; pushed?: string[]; via?: string };
+  | { type: "worktree.remove"; path: string; branch?: string; force?: boolean; pushed?: string[]; via?: string }
+  /**
+   * Starts logging in a new account of `agent` with the agent's own CLI (canManageAccounts): answered once the CLI has
+   * given the URL to open (`login`), within 10 seconds. The account is saved, and listed, once the login is over (with
+   * capabilities). One login per agent at a time: another one that starts gives the one under way up. At most 20
+   * accounts per agent, "home" among them.
+   */
+  | { type: "account.login.start"; agent: AgentKind }
+  /**
+   * Claude Code: the code its page showed after the login, passed to the CLI. Answered once it is logged in, or not
+   * (within 30 seconds).
+   */
+  | { type: "account.login.code"; loginId: string; code: string }
+  /** Gives a login under way up; nothing is saved. */
+  | { type: "account.login.cancel"; loginId: string }
+  /**
+   * Logs an account out with the agent's own CLI. One added from Gasho is then forgotten, with its folder; "home" stays
+   * listed, logged out. When it was the default, "home" becomes the default.
+   */
+  | { type: "account.logout"; agent: AgentKind; account: string }
+  /**
+   * Makes an account the default: the sessions started from now on use it. Claude Code's sessions already running keep
+   * theirs. Codex's app-server starts again with it at once: the turns of Codex's sessions under way stop (their sessions
+   * go on with the new account, and say that the turn stopped); the result tells how many stopped (`stoppedTurns`).
+   * Those that would stop are the sessions of `MachineInfo.sessions` with the agent "codex" and the status "busy" or
+   * "waiting", for a screen to ask first. Answered within 60 seconds.
+   */
+  | { type: "account.default.set"; agent: AgentKind; account: string };
 
 /** What keeps a worktree from being removed without `force` (worktree.remove). */
 export interface WorktreeChanges {
@@ -1568,7 +1876,10 @@ export interface CommandResult {
    */
   sessionId?: string;
   queued?: boolean;
-  /** Sent, but something asked for did not happen (e.g. the model could not be switched). */
+  /**
+   * Sent, but something asked for did not happen (e.g. the model could not be switched). session.launch: a default of
+   * the agent's (AgentDefault) was left out.
+   */
   warning?: string;
   /** session.input: what was asked to switch but was not switched (the session keeps what it had). */
   unapplied?: SwitchField[];
@@ -1596,6 +1907,10 @@ export interface CommandResult {
   changes?: WorktreeChanges;
   /** session.skills: what can be typed after "/", by name. */
   skills?: SkillInfo[];
+  /** account.login.start: the login, with the URL to open. */
+  login?: AccountLogin;
+  /** account.default.set of Codex: how many turns of Codex's sessions under way stopped as its app-server started again. */
+  stoppedTurns?: Int;
 }
 
 /** A skill or custom command that a session's Claude Code takes after "/". */
@@ -1606,13 +1921,16 @@ export interface SkillInfo {
   description?: string;
 }
 
-/** A conversation Claude Code keeps on a working server, which no Claude Code has open now. */
+/** A conversation Claude Code or Codex keeps on a working server, which no session has open now. */
 export interface PastConversation {
+  /** Claude Code's session id, or Codex's thread id. */
   sessionId: string;
-  /** Its name (/rename), or the title Claude Code gave it, or the start of its first message. */
+  /** Whose conversation it is. Absent from a gasho-daemon that lists only Claude Code's: it is Claude Code's. */
+  agent?: AgentKind;
+  /** Its name (/rename, or Codex's thread name), or the title Claude Code gave it, or the start of its first message. */
   title?: string;
   /** The folder it ran in. */
   cwd: string;
-  /** When its transcript was last written (ms since the epoch). */
+  /** When its transcript or thread was last written (ms since the epoch). */
   lastActivityAt: Int;
 }

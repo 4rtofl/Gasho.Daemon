@@ -1,6 +1,7 @@
 // Finds Claude Code sessions on this machine (sessions.ts). `claude agents --json` is the supported interface;
-// ~/.claude/sessions/<pid>.json is internal and only read for the Remote Control session id and for the state Claude
-// Code recorded there last (the list takes seconds on a busy machine, 20 s and more).
+// ~/.claude/sessions/<pid>.json is internal and only read for the Remote Control session id, for the state Claude Code
+// recorded there last (the list takes seconds on a busy machine, 20 s and more) and for the conversation it names
+// (/clear changes it).
 use std::path::Path;
 use std::time::Duration;
 
@@ -41,13 +42,12 @@ impl AgentRow {
     }
 }
 
-/// The rows of `claude agents --json` (none when it prints no array).
+/// The rows of `claude agents --json`. Output in another form fails as unreadable output does: taken as no rows, it
+/// would end every session (4rtofl/Gasho.Epic#34).
 pub fn agents_of(stdout: &str) -> Result<Vec<AgentRow>, String> {
     let data: Value = serde_json::from_str(stdout).map_err(|e| format!("claude agents --json: {e}"))?;
-    Ok(data
-        .as_array()
-        .map(|rows| rows.iter().map(AgentRow::of).collect())
-        .unwrap_or_default())
+    let rows = data.as_array().ok_or("claude agents --json printed no array")?;
+    Ok(rows.iter().map(AgentRow::of).collect())
 }
 
 pub async fn list_agents(claude_bin: &str) -> Result<Vec<AgentRow>, String> {
@@ -78,6 +78,17 @@ pub fn map_status(row: &AgentRow) -> SessionStatus {
         Some("blocked") => SessionStatus::Waiting,
         Some("done" | "failed" | "stopped") => SessionStatus::Idle,
         _ => SessionStatus::Unknown,
+    }
+}
+
+/// Whether a change in Claude Code's sessions folder may be a session that started or ended: a file made or removed, or
+/// changes that may have been missed. A session writes its file again whenever its state changes, which is a
+/// modification (on macOS, the writes in the first seconds after a file was made are also marked as its making).
+pub fn may_start_or_end(e: &notify::Result<notify::Event>) -> bool {
+    use notify::EventKind;
+    match e {
+        Ok(e) => e.need_rescan() || matches!(e.kind, EventKind::Create(_) | EventKind::Remove(_)),
+        Err(_) => true,
     }
 }
 
@@ -162,7 +173,7 @@ mod tests {
         assert_eq!(rows[0].cwd.as_deref(), Some("/w"));
         assert_eq!(rows[1].pid, Some(Int(-3)));
         assert_eq!(rows[2], AgentRow::default());
-        assert!(agents_of("{}").unwrap().is_empty());
+        assert!(agents_of(r#"{"agents":[]}"#).is_err());
         assert!(agents_of("").is_err());
     }
 
@@ -192,6 +203,21 @@ mod tests {
         };
         assert_eq!(waiting_for_of(Some(&waiting), Some(&reg("busy"))), None);
         assert_eq!(waiting_for_of(Some(&waiting), None).as_deref(), Some("input needed"));
+    }
+
+    #[test]
+    fn only_a_file_made_or_removed_or_changes_missed_may_be_a_session_that_started_or_ended() {
+        use notify::event::{CreateKind, DataChange, Event, EventKind, Flag, ModifyKind, RemoveKind};
+        let event = |kind| Ok(Event::new(kind));
+        assert!(!may_start_or_end(&event(EventKind::Modify(ModifyKind::Data(
+            DataChange::Content
+        )))));
+        assert!(may_start_or_end(&event(EventKind::Create(CreateKind::File))));
+        assert!(may_start_or_end(&event(EventKind::Remove(RemoveKind::File))));
+        assert!(may_start_or_end(&Ok(
+            Event::new(EventKind::Other).set_flag(Flag::Rescan)
+        )));
+        assert!(may_start_or_end(&Err(notify::Error::generic("gone"))));
     }
 
     #[test]
