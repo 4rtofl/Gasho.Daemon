@@ -162,6 +162,7 @@ async fn a_session_of_codex_is_started_listed_read_typed_into_and_removed_as_fro
             agent: Some(AgentKind::Codex),
             effort: None,
             model: None,
+            profile: None,
         },
     )
     .await;
@@ -256,6 +257,29 @@ async fn a_session_of_codex_is_started_listed_read_typed_into_and_removed_as_fro
         .unwrap();
     assert_eq!(stop["event"]["summary"], "こんにちは！");
     assert_eq!(stop["event"]["sessionId"], THREAD);
+
+    // Its work in the background is listed, and stopped from the list: none runs now.
+    let capabilities = seen
+        .iter()
+        .rev()
+        .find(|m| m["type"] == "capabilities" && m["agents"]["codex"].is_object())
+        .expect("the agents told");
+    assert_eq!(
+        capabilities["agents"]["codex"]["operations"],
+        json!(["files", "skills", "shell", "fork", "background"])
+    );
+    let r = ask(
+        &d,
+        &mut sent,
+        &mut seen,
+        HubToDaemon::SessionStopTask {
+            request_id: "stop".into(),
+            session_id: THREAD.into(),
+            task_id: None,
+        },
+    )
+    .await;
+    assert_eq!(r, json!({ "ok": true }));
 
     // Codex's sessions hibernate and come back as threads of the app-server (codex_sessions.rs), not as those Gasho
     // keeps in managed.json.
@@ -373,6 +397,7 @@ async fn once_codex_lists_its_models_its_sessions_switch_the_model_and_effort_le
         agent: Some(AgentKind::Codex),
         effort: None,
         model: None,
+        profile: None,
     };
     assert_eq!(ask(&d, &mut sent, &mut seen, launch).await["ok"], true);
     // Before the models are read, Codex's sessions switch nothing.
@@ -385,7 +410,7 @@ async fn once_codex_lists_its_models_its_sessions_switch_the_model_and_effort_le
             first["agents"]["codex"]["operations"].clone(),
             first["agents"]["codex"].get("models")
         ),
-        (json!(["files", "skills", "shell", "fork"]), None)
+        (json!(["files", "skills", "shell", "fork", "background"]), None)
     );
 
     until("the models", 5000, || {
@@ -396,7 +421,7 @@ async fn once_codex_lists_its_models_its_sessions_switch_the_model_and_effort_le
     let codex = codex_told(&seen).unwrap();
     assert_eq!(
         codex["operations"],
-        json!(["files", "skills", "shell", "fork", "model", "effort"])
+        json!(["files", "skills", "shell", "fork", "background", "model", "effort"])
     );
     assert_eq!(
         codex["models"],
@@ -581,6 +606,7 @@ async fn codex_starts_at_the_effort_level_session_launch_names_and_otherwise_at_
             agent: Some(AgentKind::Codex),
             effort: Some(EffortLevel::High),
             model: None,
+            profile: None,
         },
     )
     .await;
@@ -743,7 +769,9 @@ async fn files_sent_to_a_session_of_codex_are_kept_mentioned_and_its_images_show
     let f = Fixture::new();
     let (d, mut sent) = f.daemon();
     let mut seen = Vec::new();
-    let launched = d.launch_codex(&f.folder.to_string_lossy(), None, None, None).await;
+    let launched = d
+        .launch_codex(&f.folder.to_string_lossy(), None, None, None, false)
+        .await;
     assert!(launched.ok);
     let file = |name: &str, data: &[u8]| InputFile {
         name: name.into(),
@@ -846,6 +874,7 @@ async fn launched(f: &Fixture, d: &Arc<Daemon>, sent: &mut UnboundedReceiver<Str
             agent: Some(AgentKind::Codex),
             effort: None,
             model: None,
+            profile: None,
         },
     )
     .await;
@@ -861,8 +890,10 @@ async fn a_session_of_codex_is_forked_from_gashos_screen_and_through_the_control
     let capabilities = seen.iter().rev().find(|m| m["type"] == "capabilities").unwrap();
     assert_eq!(
         capabilities["agents"]["codex"]["operations"],
-        json!(["files", "skills", "shell", "fork"])
+        json!(["files", "skills", "shell", "fork", "background"])
     );
+    // Chats of Claude Code and of Codex are started here.
+    assert_eq!(capabilities["profiles"], json!(["chat"]));
 
     let r = ask(
         &d,
@@ -1029,4 +1060,40 @@ async fn a_folders_past_conversations_have_codexs_threads_marked_among_claude_co
     );
     let r = ask(&d, &mut sent, &mut seen, again("history-inside", Some(true))).await;
     assert_eq!(history(r).len(), 1);
+}
+
+#[tokio::test]
+async fn a_chat_of_codex_is_started_from_gashos_screen_read_only_and_marked_in_the_list() {
+    let f = Fixture::new();
+    let (d, mut sent) = f.daemon();
+    let mut seen = Vec::new();
+    let folder = f.folder.to_string_lossy().into_owned();
+    let r = ask(
+        &d,
+        &mut sent,
+        &mut seen,
+        HubToDaemon::SessionLaunch {
+            request_id: "chat".into(),
+            cwd: folder.clone(),
+            name: None,
+            trust: Some(true),
+            agent: Some(AgentKind::Codex),
+            effort: None,
+            model: None,
+            profile: Some(gasho_protocol::SessionProfile::Chat),
+        },
+    )
+    .await;
+    assert_eq!(r, json!({ "ok": true, "sessionId": THREAD }));
+    assert_eq!(
+        f.server.called("thread/start")[0],
+        json!({
+            "cwd": folder, "sandbox": "read-only", "approvalPolicy": "never", "config": { "web_search": "live" },
+        })
+    );
+    let listed = last_sessions(&seen);
+    let s = listed.iter().find(|s| s["sessionId"] == THREAD).expect("listed");
+    assert_eq!(s["profile"], "chat");
+    assert_eq!(d.control_sessions()[0]["profile"], "chat");
+    assert!(d.launched.chat_folders.contains(&folder));
 }

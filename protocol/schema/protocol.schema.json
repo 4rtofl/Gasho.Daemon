@@ -704,6 +704,13 @@
             "modelsAt": {
               "$ref": "#/definitions/Int"
             },
+            "profiles": {
+              "description": "The profiles it starts sessions with (session.launch's `profile`), with every agent it can start.",
+              "items": {
+                "$ref": "#/definitions/SessionProfile"
+              },
+              "type": "array"
+            },
             "type": {
               "const": "capabilities",
               "type": "string"
@@ -1975,6 +1982,9 @@
             },
             "name": {
               "type": "string"
+            },
+            "profile": {
+              "$ref": "#/definitions/SessionProfile"
             },
             "requestId": {
               "type": "string"
@@ -3564,6 +3574,10 @@
           },
           "type": "array"
         },
+        "profile": {
+          "$ref": "#/definitions/SessionProfile",
+          "description": "The profile the session was started with (session.launch's `profile`); absent for an ordinary session. It stays with the session when it hibernates and comes back, is opened again (session.resume), forked, and when gasho-daemon restarts."
+        },
         "rcMode": {
           "$ref": "#/definitions/RcMode"
         },
@@ -3661,6 +3675,11 @@
         "cwd"
       ],
       "type": "object"
+    },
+    "SessionProfile": {
+      "const": "chat",
+      "description": "How a session is started, besides the agent. chat: a conversation that belongs to no folder (the plugin Just Chat, 4rtofl/Gasho.Epic#176), in an empty folder of its own, whose agent can search the web and fetch from it but neither read nor write files nor run commands: Claude Code with the tools WebSearch and WebFetch only and no MCP servers; Codex with the sandbox read-only, approvals never and live web search.",
+      "type": "string"
     },
     "SessionRepo": {
       "additionalProperties": false,

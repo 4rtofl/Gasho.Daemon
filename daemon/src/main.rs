@@ -16,6 +16,7 @@ mod acp_rpc;
 mod antigravity;
 mod asleep;
 mod attach;
+mod chat;
 mod claude_tmp;
 mod codex;
 mod codex_limits;

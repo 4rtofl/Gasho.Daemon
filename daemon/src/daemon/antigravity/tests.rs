@@ -212,6 +212,7 @@ async fn a_session_of_antigravity_is_started_answered_and_removed_as_from_gashos
             agent: Some(AgentKind::Antigravity),
             effort: None,
             model: Some(serde_json::from_value(json!("opus")).unwrap()),
+            profile: None,
         },
     )
     .await;

@@ -103,12 +103,13 @@ const CLAUDE_OPERATIONS: [AgentOperation; 8] = [
     AgentOperation::Shell,
 ];
 /// What a session of Codex can do from Gasho: files sent with an input, "/" offers its skills (and compacting it), "!"
-/// runs a command, and it can be forked.
-const CODEX_OPERATIONS: [AgentOperation; 4] = [
+/// runs a command, it can be forked, and the work it runs in the background is shown.
+const CODEX_OPERATIONS: [AgentOperation; 5] = [
     AgentOperation::Files,
     AgentOperation::Skills,
     AgentOperation::Shell,
     AgentOperation::Fork,
+    AgentOperation::Background,
 ];
 
 /// What a session of Codex can do: CODEX_OPERATIONS, and switch the model and the effort level, once Codex has listed
@@ -279,6 +280,7 @@ pub(crate) fn new_session(row: &AgentRow) -> SessionInfo {
         pid: None,
         pr_links: Vec::new(),
         previous_session_ids: None,
+        profile: None,
         rc_mode: gasho_protocol::RcMode::None,
         repos: None,
         resume_error: None,
@@ -1304,6 +1306,8 @@ impl Daemon {
             folders: s.folders.clone(),
             models,
             models_at: s.models.as_ref().map(|m| m.at),
+            // Chats of Claude Code and of Codex (chat.rs).
+            profiles: Some(vec![gasho_protocol::SessionProfile::Chat]),
             update: Some(self.update_info()),
         };
         drop(s);
