@@ -156,6 +156,28 @@ fn merge_string_unions(schema: &mut Value) -> usize {
     merged
 }
 
+/// A definition that is one string (`type SessionProfile = "chat"`, a union that has one member for now) becomes an
+/// enum of that string. typify would make it a newtype of String, which takes any string, and not the enum with
+/// `Unrecognized` that the union becomes once it has a second member.
+fn const_strings_to_enums(schema: &mut Value) -> usize {
+    let Some(defs) = schema.get_mut("definitions").and_then(Value::as_object_mut) else {
+        return 0;
+    };
+    let mut made = 0;
+    for def in defs.values_mut() {
+        let Some(o) = def.as_object_mut() else { continue };
+        if o.get("type").and_then(Value::as_str) != Some("string") || o.contains_key("enum") {
+            continue;
+        }
+        let Some(c @ Value::String(_)) = o.remove("const") else {
+            continue;
+        };
+        o.insert("enum".into(), Value::Array(vec![c]));
+        made += 1;
+    }
+    made
+}
+
 /// The name of the tag of a union of objects: a property every member requires as a constant string (`type`, or `t`
 /// between gasho-daemon and a plugin's process).
 fn tag_of(members: &[Value]) -> Option<String> {
@@ -235,6 +257,8 @@ fn generate(schema: &str) -> Result<(String, Fix), String> {
     let mut schema: Value = serde_json::from_str(schema).map_err(|e| format!("the schema is not JSON: {e}"))?;
     let merged = merge_string_unions(&mut schema);
     eprintln!("merged {merged} unions of strings into enums");
+    let made = const_strings_to_enums(&mut schema);
+    eprintln!("made {made} single strings into enums");
     let merged = merge_shared_tags(&mut schema);
     eprintln!("merged {merged} members of tagged unions into one with the same tag");
     let schema: schemars::schema::RootSchema =

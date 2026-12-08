@@ -13,8 +13,8 @@ use futures_util::FutureExt;
 use futures_util::future::{Shared, join_all};
 use gasho_protocol::{
     AgentModel, BackgroundTask, BackgroundTaskKind, CodexLimits, CommandResult, GitHubRepo, HookEvent, Int,
-    PermissionDecision, QuestionAnswer, SessionInfo, SessionInfoHibernation, SessionParent, SessionRepo, SessionStatus,
-    SessionWorktree, TranscriptBlock, TranscriptEntry, TranscriptEntryRole,
+    PermissionDecision, QuestionAnswer, SessionInfo, SessionInfoHibernation, SessionParent, SessionProfile,
+    SessionRepo, SessionStatus, SessionWorktree, TranscriptBlock, TranscriptEntry, TranscriptEntryRole,
 };
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
@@ -582,6 +582,7 @@ impl CodexSessions {
                         .and_then(|p| serde_json::from_value(p).ok());
                     if let Some(t) = inner.thread(id, serial) {
                         t.info.launched_by = parent;
+                        t.info.profile = crate::chat::profile_of(str_at(s, "profile"));
                         t.auto_name = s.get("autoName").and_then(Value::as_bool) == Some(true);
                         t.hibernated = s
                             .get("hibernated")
@@ -618,6 +619,14 @@ impl CodexSessions {
 
     pub fn has(&self, session_id: &str) -> bool {
         self.lock().threads.contains_key(session_id)
+    }
+
+    /// Whether the session is a chat (chat.rs).
+    pub fn is_chat(&self, session_id: &str) -> bool {
+        self.lock()
+            .threads
+            .get(session_id)
+            .is_some_and(|t| t.info.profile.is_some())
     }
 
     /// The folder of a session of Codex.
@@ -664,13 +673,15 @@ impl CodexSessions {
         Hold(self.clone())
     }
 
-    /// Starts a thread in `cwd`; `launched_by` is the session that started it, as its parent is remembered.
+    /// Starts a thread in `cwd`; `launched_by` is the session that started it, as its parent is remembered. A `chat`
+    /// (chat.rs) has neither Gasho's rule (it has no tool to start a session with) nor the person's sandbox and approvals.
     pub async fn launch(
         self: &Arc<Self>,
         cwd: &str,
         name: Option<&str>,
         effort: Option<&str>,
         launched_by: Option<SessionParent>,
+        chat: bool,
     ) -> Result<String, String> {
         let _hold = self.hold();
         let rpc = self.ensure().await?;
@@ -684,7 +695,9 @@ impl CodexSessions {
             check_effort(&rpc, config, e).await?;
             params["config"] = json!({ "model_reasoning_effort": e });
         }
-        if let Some(d) = self.developer_instructions(cwd, &config) {
+        if chat {
+            crate::chat::codex_chat_params(&mut params);
+        } else if let Some(d) = self.developer_instructions(cwd, &config) {
             params["developerInstructions"] = json!(d);
         }
         let r = rpc.request("thread/start", params).await.map_err(|e| e.to_string())?;
@@ -697,6 +710,7 @@ impl CodexSessions {
             true,
             ThreadUsage::started(),
             launched_by,
+            chat,
         )
         .await
     }
@@ -714,44 +728,66 @@ impl CodexSessions {
             Some(base) => ThreadUsage::from_base(base),
             None => ThreadUsage::awaiting(IndexMap::new()),
         };
-        let r = match rpc
-            .request("thread/fork", json!({ "threadId": source, "excludeTurns": true }))
-            .await
-        {
+        // A copy of a chat is a chat too.
+        let chat = self.is_chat(source);
+        let mut params = json!({ "threadId": source, "excludeTurns": true });
+        if chat {
+            crate::chat::codex_chat_params(&mut params);
+        }
+        let r = match rpc.request("thread/fork", params).await {
             Ok(r) => r,
             Err(e) if is_rpc_failure(&e, "no rollout found") => return Err(NOTHING_SAID.into()),
             Err(e) => return Err(e.to_string()),
         };
         let cwd = r.get("thread").and_then(|t| str_at(t, "cwd")).map_or(cwd, String::from);
-        self.adopt(&rpc, "thread/fork", &r, &cwd, Some(name), true, usage, None)
+        self.adopt(&rpc, "thread/fork", &r, &cwd, Some(name), true, usage, None, chat)
             .await
     }
 
     /// Opens a thread that no session of Gasho has open again (thread/resume), as a session of Gasho in the folder it
     /// ran in. It may be one started outside Gasho. Its name is the thread's, else the start of its first message (in
-    /// Gasho only, as a conversation of Claude Code opened again is named).
-    pub async fn reopen(self: &Arc<Self>, thread_id: &str) -> Result<String, String> {
+    /// Gasho only, as a conversation of Claude Code opened again is named). One in a folder that `chat_folder` names is
+    /// opened again as a chat (chat.rs): its folder is read first (thread/read), as the settings go with thread/resume.
+    pub async fn reopen(
+        self: &Arc<Self>,
+        thread_id: &str,
+        chat_folder: &(dyn Fn(&str) -> bool + Sync),
+    ) -> Result<String, String> {
         if self.has(thread_id) {
             return Ok(thread_id.into());
         }
         let _hold = self.hold();
         let rpc = self.ensure().await?;
-        let r = match rpc
-            .request("thread/resume", json!({ "threadId": thread_id, "excludeTurns": true }))
-            .await
-        {
+        let read = rpc.request("thread/read", json!({ "threadId": thread_id })).await;
+        let chat = match &read {
+            Ok(r) => r.get("thread").and_then(|t| str_at(t, "cwd")).is_some_and(chat_folder),
+            Err(e) => {
+                log!("could not read the folder of the thread {thread_id} {e}");
+                false
+            }
+        };
+        let mut params = json!({ "threadId": thread_id, "excludeTurns": true });
+        if chat {
+            crate::chat::codex_chat_params(&mut params);
+        }
+        let r = match rpc.request("thread/resume", params).await {
             Ok(r) => r,
             Err(e) if is_rpc_failure(&e, "no rollout found") => return Err(crate::history::NO_RECORD.into()),
             Err(e) => return Err(e.to_string()),
         };
         let thread = r.get("thread").cloned().unwrap_or(Value::Null);
         let cwd = str_at(&thread, "cwd").unwrap_or_default().to_string();
-        if !tokio::fs::metadata(&cwd).await.is_ok_and(|m| m.is_dir()) {
+        // A chat's thread whose folder could not be read first was opened with the person's settings: it is left.
+        let unrestricted_chat = !chat && chat_folder(&cwd);
+        if unrestricted_chat || !tokio::fs::metadata(&cwd).await.is_ok_and(|m| m.is_dir()) {
             if let Err(e) = rpc
                 .request("thread/unsubscribe", json!({ "threadId": thread_id }))
                 .await
             {
                 log!("could not leave the thread {thread_id} {e}");
+            }
+            if unrestricted_chat {
+                return Err("チャットの会話を、チャットの設定で開けませんでした。もう一度試してください。".into());
             }
             return Err(format!("会話のフォルダーがありません：{cwd}"));
         }
@@ -760,8 +796,18 @@ impl CodexSessions {
             .and_then(|t| crate::dialogs::title_name(&t));
         // What it used before it was opened again is in the days counted for it already, and in what it reports first.
         let usage = ThreadUsage::awaiting((self.o.counted_days)(thread_id));
-        self.adopt(&rpc, "thread/resume", &r, &cwd, name.as_deref(), false, usage, None)
-            .await
+        self.adopt(
+            &rpc,
+            "thread/resume",
+            &r,
+            &cwd,
+            name.as_deref(),
+            false,
+            usage,
+            None,
+            chat,
+        )
+        .await
     }
 
     /// A folder's past threads (see threads_listed), connecting to the app-server first.
@@ -919,7 +965,7 @@ impl CodexSessions {
     }
 
     /// Adds the thread that `answer` (of `method`) gives to Gasho's sessions, in `cwd`, named `name` (in Codex too
-    /// when `tell_codex`), counting its tokens from `usage`, with `launched_by` as its parent.
+    /// when `tell_codex`), counting its tokens from `usage`, with `launched_by` as its parent; a chat when `chat`.
     #[allow(clippy::too_many_arguments)]
     async fn adopt(
         self: &Arc<Self>,
@@ -931,6 +977,7 @@ impl CodexSessions {
         tell_codex: bool,
         usage: ThreadUsage,
         launched_by: Option<SessionParent>,
+        chat: bool,
     ) -> Result<String, String> {
         let thread = answer.get("thread").cloned().unwrap_or(Value::Null);
         let Some(thread_id) = str_at(&thread, "id").map(String::from) else {
@@ -945,6 +992,7 @@ impl CodexSessions {
                 t.auto_name = method == "thread/start" && name.is_none_or(str::is_empty);
                 t.apply_thread(&thread, answer);
                 t.info.launched_by = launched_by;
+                t.info.profile = chat.then_some(SessionProfile::Chat);
                 t.usage = Some(usage);
             }
             serial
@@ -984,8 +1032,9 @@ impl CodexSessions {
     /// of its effort levels) for its turn and the next ones. A text that starts with "!" is a command for the shell only
     /// when `input.shell` says it was typed in Gasho's screen; from elsewhere (`gasho-daemon session send`, `session
     /// launch --prompt`) it goes to the model as it is. The shell runs outside Codex's sandbox and approvals, so only the
-    /// person at the screen may ask for it; a model inside the sandbox can reach the control socket.
-    pub async fn input(self: &Arc<Self>, session_id: &str, input: CodexInput) -> CommandResult {
+    /// person at the screen may ask for it; a model inside the sandbox can reach the control socket. A chat runs no
+    /// command for the shell: its text goes to the model.
+    pub async fn input(self: &Arc<Self>, session_id: &str, mut input: CodexInput) -> CommandResult {
         let (serial, first, asleep) = {
             let mut inner = self.lock();
             let Inner { threads, models, .. } = &mut *inner;
@@ -994,6 +1043,9 @@ impl CodexSessions {
             };
             if let Some(e) = switch_problem(models.as_deref(), t, input.model.as_deref(), input.effort.as_deref()) {
                 return error(e);
+            }
+            if t.info.profile.is_some() {
+                input.shell = false;
             }
             t.queue.push_back(input);
             (t.serial, t.queue.len() == 1, t.hibernated.is_some())
@@ -1615,9 +1667,12 @@ impl CodexSessions {
     }
 
     async fn try_resume(self: &Arc<Self>, rpc: &Arc<CodexRpc>, id: &str, serial: u64) -> Result<(), RpcError> {
-        let r = rpc
-            .request("thread/resume", json!({ "threadId": id, "excludeTurns": true }))
-            .await?;
+        // A chat goes on with its settings: thread/resume would give it the person's.
+        let mut params = json!({ "threadId": id, "excludeTurns": true });
+        if self.is_chat(id) {
+            crate::chat::codex_chat_params(&mut params);
+        }
+        let r = rpc.request("thread/resume", params).await?;
         let thread = r.get("thread").cloned().unwrap_or(Value::Null);
         let (active, named) = {
             let mut inner = self.lock();
@@ -2432,6 +2487,9 @@ impl CodexSessions {
                 }
                 if t.auto_name {
                     o.insert("autoName".into(), json!(true));
+                }
+                if let Some(p) = &t.info.profile {
+                    o.insert("profile".into(), json!(crate::chat::word_of(p)));
                 }
                 if let Some(at) = t.hibernated {
                     o.insert("hibernated".into(), json!({ "at": at }));

@@ -245,6 +245,7 @@ impl Daemon {
         name: Option<&str>,
         effort: Option<&str>,
         launched_by: Option<&str>,
+        chat: bool,
     ) -> CommandResult {
         let dir = crate::util::resolve(Path::new(cwd));
         if !tokio::fs::metadata(&dir).await.is_ok_and(|m| m.is_dir()) {
@@ -275,9 +276,15 @@ impl Daemon {
         }
         let dir = dir.to_string_lossy().into_owned();
         let parent = launched_by.and_then(|id| self.parent_at(id));
-        match self.codex.launch(&dir, checked.as_deref(), effort, parent).await {
+        match self.codex.launch(&dir, checked.as_deref(), effort, parent, chat).await {
             Ok(session_id) => {
-                log!("started Codex's thread {session_id} in {dir}");
+                log!(
+                    "started Codex's thread {session_id} in {dir}{}",
+                    if chat { " as a chat" } else { "" }
+                );
+                if chat {
+                    self.launched.chat_folders.add(&dir);
+                }
                 spawn(self, |d| async move { d.refresh_folders().await });
                 CommandResult {
                     session_id: Some(session_id),
@@ -364,7 +371,8 @@ impl Daemon {
         if !self.codex_available() {
             return error(NO_RECORD);
         }
-        match self.codex.reopen(thread_id).await {
+        let folders = &self.launched.chat_folders;
+        match self.codex.reopen(thread_id, &|cwd: &str| folders.contains(cwd)).await {
             Ok(id) => {
                 log!("opened Codex's thread {id} again");
                 CommandResult {

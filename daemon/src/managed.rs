@@ -109,6 +109,9 @@ pub struct ManagedSession {
     /// Started without a name: it is to be named after its first message (#15).
     #[serde(default, skip_serializing_if = "is_false")]
     pub auto_name: bool,
+    /// The profile it was started with (SessionProfile: "chat"), as it is saved; see chat.rs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<String>,
     /// The ids the session had before, oldest first: /clear (and /resume) make Claude Code go on in the same process
     /// under a new id.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -166,6 +169,15 @@ pub struct Hibernated {
 }
 
 impl ManagedSession {
+    /// The profile it was started with (see chat::profile_of).
+    pub fn profile(&self) -> Option<gasho_protocol::SessionProfile> {
+        crate::chat::profile_of(self.profile.as_deref())
+    }
+
+    pub fn is_chat(&self) -> bool {
+        self.profile().is_some()
+    }
+
     /// When it was forked (`forkedAt`): its transcript starts with a copy of the conversation it was forked from.
     pub fn forked_at(&self) -> Option<i64> {
         self.rest.get("forkedAt").and_then(Int::from_json).map(|i| i.0)
@@ -207,6 +219,7 @@ impl ManagedSession {
             fork_of: None,
             chrome: false,
             auto_name: false,
+            profile: None,
             previous_ids: None,
             released_ids: None,
             hibernated: None,
