@@ -18,6 +18,9 @@ jobs:
   chusai:
     uses: 4rtofl/Chusai/.github/workflows/resolve.yml@main
     with:
+      # Half the per-token price of the default, claude-opus-5-5. The commands in .github/chusai.json still fail the run
+      # when it leaves the pull request broken.
+      model: claude-sonnet-5-5
       # The secret CHUSAI_ANTHROPIC_API_KEY holds `sgk_….sgu_…`, so that sigw records who spent what.
       anthropic-base-url: https://si.sigw.4rtofl.org/anthropic
     secrets:
