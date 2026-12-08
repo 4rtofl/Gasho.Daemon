@@ -24,9 +24,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use gasho_protocol::{
-    AgentInfo, AgentOperation, CommandResult, DaemonToHub, FolderRepo, GitHubRepo, HubToDaemon, InputFeature, Int,
-    MachineAgents, MachineWire, RegisteredRepo, SessionInfo, SessionModel, SessionRepo, SessionStatus, SessionWire,
-    SessionWireReposItem, SessionWorktree,
+    AgentInfo, AgentModel, AgentOperation, CommandResult, DaemonToHub, FolderRepo, GitHubRepo, HubToDaemon,
+    InputFeature, Int, MachineAgents, MachineWire, RegisteredRepo, SessionInfo, SessionModel, SessionRepo,
+    SessionStatus, SessionWire, SessionWireReposItem, SessionWorktree,
 };
 use indexmap::IndexMap;
 use serde_json::Value;
@@ -56,7 +56,7 @@ use conversation::{Reading, claude_state, registry_state};
 /// The version of this gasho-daemon, which the Gasho server is told: 1.y.z (the TypeScript one is 0.y.z; this one does
 /// what 4rtofl/Gasho 91a86d8's does). It is also the version of the release (scripts/pack.ts reads it here, and the
 /// release writes it here): an update checks that the installed gasho-daemon says the version it asked for.
-pub const DAEMON_VERSION: &str = "1.23.1";
+pub const DAEMON_VERSION: &str = "1.23.2";
 
 const GITHUB_CACHE: Duration = Duration::from_secs(5 * 60);
 const REPOS_CACHE: Duration = Duration::from_secs(60);
@@ -110,6 +110,20 @@ const CODEX_OPERATIONS: [AgentOperation; 4] = [
     AgentOperation::Shell,
     AgentOperation::Fork,
 ];
+
+/// What a session of Codex can do: CODEX_OPERATIONS, and switch the model and the effort level, once Codex has listed
+/// its models.
+fn codex_operations(models: Option<&[AgentModel]>) -> Vec<AgentOperation> {
+    let models = models.unwrap_or_default();
+    let mut ops = CODEX_OPERATIONS.to_vec();
+    if !models.is_empty() {
+        ops.push(AgentOperation::Model);
+    }
+    if models.iter().any(|m| !m.efforts.is_empty()) {
+        ops.push(AgentOperation::Effort);
+    }
+    ops
+}
 
 /// The answer to what this version cannot do yet.
 pub const NOT_YET: &str = "Rust 版の gasho-daemon では、まだできません。";
@@ -242,6 +256,7 @@ pub(crate) fn new_session_for_tests(session_id: &str, cwd: &str) -> SessionInfo 
 pub(crate) fn new_session(row: &AgentRow) -> SessionInfo {
     SessionInfo {
         agent: None,
+        agent_effort: None,
         background: None,
         bridge_session_id: None,
         codex_limits: None,
@@ -1239,6 +1254,7 @@ impl Daemon {
         if !self.hub.connected() {
             return;
         }
+        let codex_models = self.codex.models();
         let s = self.state.lock().unwrap();
         let pro = s.claude.as_ref().and_then(|c| c.subscription_type.as_deref()) == Some("pro");
         let models = s.models.as_ref().map(|m| {
@@ -1255,6 +1271,7 @@ impl Daemon {
                 version: c.version.clone(),
                 can_launch: Some(true),
                 operations: Some(CLAUDE_OPERATIONS.to_vec()),
+                models: None,
             }),
             antigravity: s.antigravity.as_ref().map(|a| AgentInfo {
                 can_launch: Some(true),
@@ -1263,7 +1280,8 @@ impl Daemon {
             }),
             codex: s.codex.as_ref().map(|c| AgentInfo {
                 can_launch: Some(true),
-                operations: Some(CODEX_OPERATIONS.to_vec()),
+                operations: Some(codex_operations(codex_models.as_deref())),
+                models: codex_models,
                 ..c.clone()
             }),
         };

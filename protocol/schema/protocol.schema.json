@@ -96,6 +96,13 @@
           "description": "gasho-daemon starts sessions of this agent (session.launch's `agent`). Absent from one that only reports the agent.",
           "type": "boolean"
         },
+        "models": {
+          "description": "The models its sessions can switch to (session.input's `agentModel`), as the agent lists them. Absent from an agent whose sessions switch among Claude Code's models (SessionModel), and while gasho-daemon has not read them.",
+          "items": {
+            "$ref": "#/definitions/AgentModel"
+          },
+          "type": "array"
+        },
         "operations": {
           "description": "What its sessions can do. Absent from a gasho-daemon that does not tell: there, only Claude Code runs, and it can do all of it.",
           "items": {
@@ -124,6 +131,37 @@
         "antigravity"
       ],
       "type": "string"
+    },
+    "AgentModel": {
+      "additionalProperties": false,
+      "description": "A model of an agent's list (AgentInfo.models).",
+      "properties": {
+        "defaultEffort": {
+          "description": "The one it takes when none is given.",
+          "type": "string"
+        },
+        "efforts": {
+          "description": "The effort levels it can be switched to, as the agent names them, lowest first.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "id": {
+          "description": "What the agent is given to switch to it.",
+          "type": "string"
+        },
+        "name": {
+          "description": "Its name for people (\"GPT-6-Luna\").",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "efforts"
+      ],
+      "type": "object"
     },
     "AgentOperation": {
       "description": "What a session of an agent can do besides talking: switch the model, the effort level and ultracode, carry files, be forked, list its work in the background, offer skills after \"/\", and run shell commands after \"!\".",
@@ -2054,6 +2092,12 @@
         {
           "additionalProperties": false,
           "properties": {
+            "agentEffort": {
+              "type": "string"
+            },
+            "agentModel": {
+              "type": "string"
+            },
             "effort": {
               "$ref": "#/definitions/EffortLevel"
             },
@@ -3421,6 +3465,10 @@
           "$ref": "#/definitions/AgentKind",
           "description": "The agent that runs the session. Absent means Claude Code."
         },
+        "agentEffort": {
+          "description": "A session of an agent that lists its models (AgentInfo.models): the effort level it uses, as the agent names it.",
+          "type": "string"
+        },
         "background": {
           "description": "Work Claude Code runs in the background for the session, oldest first, as its transcript records it; absent when none runs, and from a gasho-daemon that does not read it. Sessions started from Gasho can stop it (`session.stopTask`).",
           "items": {
@@ -3483,7 +3531,7 @@
           "type": "boolean"
         },
         "model": {
-          "description": "The model the session uses, as Claude Code names it (\"Opus 5.5\"); from the transcript.",
+          "description": "The model the session uses, as Claude Code names it (\"Opus 5.5\"); from the transcript. A session of an agent that lists its models (AgentInfo.models): the model's id.",
           "type": "string"
         },
         "name": {

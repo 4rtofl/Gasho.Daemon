@@ -630,6 +630,28 @@ fn a_decision_this_version_does_not_know_is_answered_as_typescript_does() {
 }
 
 #[test]
+fn the_models_are_those_codexs_picker_lists_with_what_turn_start_takes_and_their_effort_levels() {
+    let page = json!({ "data": [
+        {
+            "id": "preset", "model": "gpt-a", "displayName": "GPT-A", "hidden": false,
+            "supportedReasoningEfforts": [{ "reasoningEffort": "low", "description": "Fast" }, { "reasoningEffort": "high" }],
+            "defaultReasoningEffort": "low",
+        },
+        { "id": "gpt-hidden", "model": "gpt-hidden", "displayName": "Hidden", "hidden": true },
+        { "id": "gpt-b", "displayName": "" },
+        { "displayName": "No id" },
+    ] });
+    assert_eq!(
+        serde_json::to_value(models_of(&page).iter().map(CodexModel::agent_model).collect::<Vec<_>>()).unwrap(),
+        json!([
+            { "id": "gpt-a", "name": "GPT-A", "efforts": ["low", "high"], "defaultEffort": "low" },
+            { "id": "gpt-b", "name": "gpt-b", "efforts": [] },
+        ])
+    );
+    assert!(models_of(&json!({})).is_empty());
+}
+
+#[test]
 fn the_models_codex_offers_leave_out_the_hidden_ones_and_tell_its_default() {
     let page = json!({ "data": [
         { "id": "gpt-a", "model": "gpt-a", "displayName": "GPT A", "isDefault": true,

@@ -4,8 +4,8 @@
 use std::collections::HashSet;
 
 use gasho_protocol::{
-    AskedOption, AskedQuestion, Int, PermissionDecision, PermissionRequestInfo, QuestionAnswer, SessionStatus,
-    SkillInfo, TranscriptBlock, TranscriptEntry, TranscriptEntryCompaction, TranscriptEntryRole,
+    AgentModel, AskedOption, AskedQuestion, Int, PermissionDecision, PermissionRequestInfo, QuestionAnswer,
+    SessionStatus, SkillInfo, TranscriptBlock, TranscriptEntry, TranscriptEntryCompaction, TranscriptEntryRole,
 };
 use serde_json::{Map, Value, json};
 
@@ -147,6 +147,18 @@ pub struct CodexModel {
     pub default_effort: Option<String>,
     /// The one Codex uses when the person's config names none.
     pub is_default: bool,
+}
+
+impl CodexModel {
+    /// The model as Gasho lists it to switch to.
+    pub fn agent_model(&self) -> AgentModel {
+        AgentModel {
+            id: self.id.clone(),
+            name: self.name.clone(),
+            efforts: self.efforts.clone(),
+            default_effort: self.default_effort.clone(),
+        }
+    }
 }
 
 /// The models of a page of model/list: each with what turn/start takes for it, its name, and its effort levels. One

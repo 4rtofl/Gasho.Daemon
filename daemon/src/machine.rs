@@ -211,6 +211,7 @@ pub async fn detect_codex(bin: &str, env: &[(String, String)]) -> Option<AgentIn
                 version: None,
                 can_launch: None,
                 operations: None,
+                models: None,
             });
         }
     };
@@ -223,6 +224,7 @@ pub async fn detect_codex(bin: &str, env: &[(String, String)]) -> Option<AgentIn
         version,
         can_launch: None,
         operations: None,
+        models: None,
     })
 }
 
@@ -240,6 +242,7 @@ pub async fn detect_antigravity(bin: &str, before: Option<&AgentInfo>, check_log
                 version: None,
                 can_launch: None,
                 operations: None,
+                models: None,
             });
         }
     };
@@ -265,6 +268,7 @@ pub async fn detect_antigravity(bin: &str, before: Option<&AgentInfo>, check_log
         version,
         can_launch: None,
         operations: None,
+        models: None,
     })
 }
 
