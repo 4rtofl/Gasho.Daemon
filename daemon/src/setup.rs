@@ -105,6 +105,8 @@ pub struct DoctorInput<'a> {
     pub node: &'a str,
     /// The terminal host beside this program.
     pub terminal_host: &'a Path,
+    /// The program `hooks install` would write into the hooks now (lasting_program).
+    pub hooks_program: &'a Path,
 }
 
 /// What gasho-daemon needs on this machine, and what each missing thing costs.
@@ -243,7 +245,7 @@ pub async fn doctor(o: &DoctorInput<'_>) -> Vec<Check> {
     }
 
     let settings = std::fs::read_to_string(o.settings_file).unwrap_or_default();
-    checks.push(hooks_check(&settings, o.settings_file, o.hook_port));
+    checks.push(hooks_check(&settings, o.settings_file, o.hook_port, o.hooks_program));
 
     checks.push(if listening(o.hook_port).await {
         check(
@@ -270,12 +272,34 @@ pub async fn doctor(o: &DoctorInput<'_>) -> Vec<Check> {
     checks
 }
 
-/// Whether Claude Code's settings (the text of `file`) send its hooks to the hook server on `port`, and in the form that
-/// reaches it from a session with Claude Code's sandbox on.
-pub fn hooks_check(settings: &str, file: &Path, port: u16) -> Check {
-    use crate::hooks::{HookForm, installed_hook_events};
+/// Whether Claude Code's settings (the text of `file`) send its hooks to the hook server on `port`, in the form that
+/// reaches it from a session with Claude Code's sandbox on, and by a program that is there: `program`, the one `hooks
+/// install` would write now. One that is gone (a build removed, a clone moved) fails every hook, unseen.
+pub fn hooks_check(settings: &str, file: &Path, port: u16, program: &Path) -> Check {
+    use crate::hooks::{HookForm, installed_hook_events, relay_programs};
     let relayed = installed_hook_events(settings, port, HookForm::Command);
-    if relayed.is_empty() && !installed_hook_events(settings, port, HookForm::Http).is_empty() {
+    let programs = relay_programs(settings, port);
+    let again = || Some("hooks install をもう一度実行してください".to_string());
+    let missing: Vec<&String> = programs.iter().filter(|p| !runnable(p)).collect();
+    if !missing.is_empty() {
+        let names: Vec<String> = missing
+            .iter()
+            .map(|p| if p.is_empty() { "（空）".into() } else { (*p).clone() })
+            .collect();
+        check(
+            Level::Fail,
+            "hooks",
+            format!("動かすプログラムがありません（{}）", names.join("、")),
+            Some("このままでは hook がすべて失敗し、権限の確認が Gasho に出ません。hooks install をもう一度実行してください".into()),
+        )
+    } else if let Some(other) = programs.iter().find(|p| Path::new(p) != program) {
+        check(
+            Level::Warn,
+            "hooks",
+            format!("{other} を動かします（今の gasho-daemon は {}）", program.display()),
+            again(),
+        )
+    } else if relayed.is_empty() && !installed_hook_events(settings, port, HookForm::Http).is_empty() {
         check(
             Level::Warn,
             "hooks",
@@ -299,6 +323,17 @@ pub fn hooks_check(settings: &str, file: &Path, port: u16) -> Check {
     } else {
         check(Level::Ok, "hooks", format!("{} に入っています", file.display()), None)
     }
+}
+
+/// Whether a hook's command can run `program`: a path to a file that may be run, or a name found on PATH.
+fn runnable(program: &str) -> bool {
+    if program.is_empty() {
+        return false;
+    }
+    if program.contains('/') {
+        return crate::install::executable(Path::new(program)) && Path::new(program).is_file();
+    }
+    crate::self_update::which(program).is_some()
 }
 
 fn dotted(v: Option<[u64; 3]>) -> String {

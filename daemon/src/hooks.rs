@@ -59,7 +59,23 @@ pub fn relay_command(program: &Path, port: u16) -> String {
 /// The `hooks` object to merge into ~/.claude/settings.json. It holds no secret: the command sends the one it finds
 /// when it runs (GASHO_HOOK_SECRET, in Claude Code's environment or daemon.env).
 pub fn hooks_config(program: &Path, port: u16) -> Value {
-    let handler = serde_json::json!({ "type": "command", "command": relay_command(program, port), "timeout": 5 });
+    hooks_of(serde_json::json!({ "type": "command", "command": relay_command(program, port), "timeout": 5 }))
+}
+
+/// The `hooks` object of the form "hooks install" wrote before `hooks relay` (HTTP hooks, the secret in a header), for
+/// a version without `hooks relay` (see fit_hooks_to_current).
+pub fn http_hooks_config(port: u16, secret: Option<&str>) -> Value {
+    let mut handler = serde_json::json!({ "type": "http", "url": hook_url(port), "timeout": 5 });
+    if let Some(s) = secret {
+        let mut headers = serde_json::Map::new();
+        headers.insert(SECRET_HEADER.into(), s.into());
+        handler["headers"] = Value::Object(headers);
+    }
+    hooks_of(handler)
+}
+
+/// The `hooks` object with `handler` for each event (PermissionRequest with its own timeout).
+fn hooks_of(handler: Value) -> Value {
     let mut hooks = serde_json::Map::new();
     for e in HOOK_EVENTS {
         let mut h = handler.clone();
@@ -120,9 +136,61 @@ pub fn installed_hook_events(settings_text: &str, port: u16, form: HookForm) -> 
         .collect()
 }
 
+/// The programs the hooks `hooks relay` for the hook server on `port` run, as their commands name them (unquoted), each
+/// once, for doctor to tell whether they are still there.
+pub fn relay_programs(settings_text: &str, port: u16) -> Vec<String> {
+    let Ok(settings) = serde_json::from_str::<Value>(settings_text) else {
+        return Vec::new();
+    };
+    let url = hook_url(port);
+    let tail = format!(" {}", crate::session_args::command_of(&relay_words(&url)));
+    let mut programs: Vec<String> = Vec::new();
+    let groups = settings
+        .get("hooks")
+        .and_then(Value::as_object)
+        .into_iter()
+        .flat_map(|h| h.values());
+    let handlers = groups
+        .filter_map(Value::as_array)
+        .flatten()
+        .filter_map(|g| g.get("hooks").and_then(Value::as_array))
+        .flatten();
+    for h in handlers {
+        if gasho_hook(h, &url) != Some(HookForm::Command) {
+            continue;
+        }
+        let Some(word) = h
+            .get("command")
+            .and_then(Value::as_str)
+            .and_then(|c| c.strip_suffix(&tail))
+        else {
+            continue;
+        };
+        let program = unquote(word.trim());
+        if !programs.contains(&program) {
+            programs.push(program);
+        }
+    }
+    programs
+}
+
+/// A word as shell_quote wrote it ('…', a ' in it as '\''), else as it is.
+fn unquote(word: &str) -> String {
+    match word.strip_prefix('\'').and_then(|w| w.strip_suffix('\'')) {
+        Some(inner) => inner.replace("'\\''", "'"),
+        None => word.to_string(),
+    }
+}
+
 /// Merges Gasho's hooks into a Claude Code settings file, replacing the groups with earlier Gasho hooks for the same
 /// hook server (HTTP ones too). Writes a backup next to the file first; returns its path ("" when there was no file).
 pub fn install_hooks(settings_file: &Path, program: &Path, port: u16) -> Result<String, String> {
+    merge_hooks(settings_file, &hooks_config(program, port), port)
+}
+
+/// Puts `ours` (a `hooks` object) in place of the groups of a Claude Code settings file with Gasho hooks for the hook
+/// server on `port`, of either form, as install_hooks; returns the backup's path ("" when there was no file).
+fn merge_hooks(settings_file: &Path, ours: &Value, port: u16) -> Result<String, String> {
     let shown = settings_file.display();
     let original = match std::fs::read_to_string(settings_file) {
         Ok(t) => Some(t),
@@ -142,7 +210,6 @@ pub fn install_hooks(settings_file: &Path, program: &Path, port: u16) -> Result<
         Some(Value::Object(h)) => h.clone(),
         _ => serde_json::Map::new(),
     };
-    let ours = hooks_config(program, port);
     for event in HOOK_EVENTS {
         let groups = hooks.get(event).and_then(Value::as_array).cloned().unwrap_or_default();
         let mut kept: Vec<Value> = groups
@@ -162,9 +229,109 @@ pub fn install_hooks(settings_file: &Path, program: &Path, port: u16) -> Result<
         backup = format!("{}.gasho-backup-{}", settings_file.display(), crate::util::now_ms());
         std::fs::write(&backup, o).map_err(|e| format!("{backup}: {e}"))?;
     }
-    std::fs::write(settings_file, format!("{}\n", crate::js::stringify_pretty(&settings)))
+    write_whole(settings_file, &format!("{}\n", crate::js::stringify_pretty(&settings)))
         .map_err(|e| format!("{shown}: {e}"))?;
     Ok(backup)
+}
+
+/// Writes a settings file at once (written aside and renamed over it), so that a Claude Code that reads it again as it
+/// changes never reads half of it. Through a link (settings kept with dotfiles), the file it links to is written, with
+/// the mode it had.
+fn write_whole(file: &Path, text: &str) -> std::io::Result<()> {
+    // A link to a file not there yet is written through too.
+    let real = std::fs::canonicalize(file).unwrap_or_else(|_| match std::fs::read_link(file) {
+        Ok(to) => file.parent().map_or(to.clone(), |d| d.join(&to)),
+        Err(_) => file.to_path_buf(),
+    });
+    let mut tmp = real.clone().into_os_string();
+    tmp.push(format!(".gasho-{}", std::process::id()));
+    let tmp = std::path::PathBuf::from(tmp);
+    std::fs::write(&tmp, text)?;
+    if let Ok(m) = std::fs::metadata(&real) {
+        let _ = std::fs::set_permissions(&tmp, m.permissions());
+    }
+    std::fs::rename(&tmp, &real).inspect_err(|_| {
+        let _ = std::fs::remove_file(&tmp);
+    })
+}
+
+/// Whether the gasho-daemon in a folder of `versions` has `hooks relay`: its usage lists it (one that cannot be run, or
+/// the TypeScript one, has not). Asked only when `current` changes (fit_hooks_to_current).
+pub fn version_relays(dir: &Path) -> bool {
+    let program = crate::install::binary_in(dir);
+    if !crate::install::executable(&program) {
+        return false;
+    }
+    let Ok(child) = std::process::Command::new(&program)
+        .arg("help")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+    else {
+        return false;
+    };
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(child.wait_with_output());
+    });
+    let Ok(Ok(out)) = rx.recv_timeout(Duration::from_secs(5)) else {
+        return false;
+    };
+    let said = [out.stdout, out.stderr].concat();
+    String::from_utf8_lossy(&said).contains("hooks relay")
+}
+
+/// Turns the hooks `hooks relay` of a Claude Code settings file for the hook server on `port` back into the HTTP ones
+/// "hooks install" wrote before (with `secret`), for a version that has no `hooks relay`: their command would fail at
+/// each hook, and the permission prompts would not reach Gasho. Returns the backup's path, or None when the file has
+/// none of them (no file, HTTP hooks already, none of Gasho's).
+pub fn hooks_back_to_http(settings_file: &Path, port: u16, secret: Option<&str>) -> Result<Option<String>, String> {
+    let text = match std::fs::read_to_string(settings_file) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("{}: {e}", settings_file.display())),
+    };
+    if installed_hook_events(&text, port, HookForm::Command).is_empty() {
+        return Ok(None);
+    }
+    merge_hooks(settings_file, &http_hooks_config(port, secret), port).map(Some)
+}
+
+/// After `current` changed to another version (an update, or one that went back by itself): when that version has no
+/// `hooks relay`, the hooks in ~/.claude/settings.json go back to the HTTP form it writes and reads (doctor then asks
+/// for `hooks install` again once a version with it runs). Only ~/.claude/settings.json: a file `hooks install
+/// --settings` named is not known here. Nothing here may fail what called it; what goes wrong is logged.
+pub fn fit_hooks_to_current(layout: &crate::install::Layout, log: &dyn Fn(&str)) {
+    let port = match crate::config::hook_port() {
+        Ok(p) => p,
+        Err(e) => return log(&format!("could not fit the hooks to the version switched to: {e}")),
+    };
+    let secret = std::env::var(SECRET_ENV).ok().filter(|s| !s.is_empty());
+    // As doctor reads it.
+    let file = std::env::var_os("GASHO_CLAUDE_DIR")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| crate::util::home_dir().join(".claude"))
+        .join("settings.json");
+    fit_hooks(layout, &file, port, secret.as_deref(), log);
+}
+
+/// fit_hooks_to_current with the settings file, the hook server's port and the secret given.
+fn fit_hooks(layout: &crate::install::Layout, file: &Path, port: u16, secret: Option<&str>, log: &dyn Fn(&str)) {
+    let Some(version) = crate::self_update::current_version(layout) else {
+        return;
+    };
+    if version_relays(&crate::install::version_dir(layout, &version)) {
+        return;
+    }
+    match hooks_back_to_http(file, port, secret) {
+        Ok(Some(backup)) => log(&format!(
+            "{version} has no `hooks relay`: the hooks in {} are HTTP ones again (backup: {backup})",
+            file.display()
+        )),
+        Ok(None) => {}
+        Err(e) => log(&format!("could not fit the hooks to {version}: {e}")),
+    }
 }
 
 /// `hooks relay <url>`, the hooks' command: passes a hook (its JSON, read from stdin) to the hook server at `url` with
@@ -678,6 +845,113 @@ mod tests {
         }
         assert!(installed_hook_events(&text, 7741, HookForm::Http).is_empty());
         assert!(!text.contains("s3"));
+    }
+
+    #[test]
+    fn relay_programs_gives_the_program_of_each_relays_hook_unquoted() {
+        let one = Path::new("/h/it's/gasho-daemon");
+        let mut v = json!({ "hooks": hooks_config(one, 7741) });
+        v["hooks"]["Stop"] = hooks_config(Path::new("/other/gasho-daemon"), 7741)["Stop"].clone();
+        v["hooks"]["Notification"] = hooks_config(Path::new("/third"), 7742)["Notification"].clone();
+        let text = v.to_string();
+        assert_eq!(
+            relay_programs(&text, 7741),
+            ["/h/it's/gasho-daemon", "/other/gasho-daemon"]
+        );
+        assert!(relay_programs(&json!({ "hooks": http_hooks_config(7741, None) }).to_string(), 7741).is_empty());
+        assert!(relay_programs("not json", 7741).is_empty());
+    }
+
+    /// A folder of `versions` with a gasho-daemon that prints `usage` as its usage, as `help` makes it.
+    fn version_with(usage: &str) -> tempfile::TempDir {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let program = crate::install::binary_in(dir.path());
+        std::fs::write(&program, format!("#!/bin/sh\ncat >&2 <<'EOF'\n{usage}\nEOF\nexit 1\n")).unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        dir
+    }
+
+    #[test]
+    fn a_version_relays_when_its_usage_lists_hooks_relay() {
+        assert!(version_relays(
+            version_with("  hooks install [--settings FILE]\n  hooks relay URL   pass a hook").path()
+        ));
+        // 1.11 and before.
+        assert!(!version_relays(
+            version_with("  hooks install [--settings FILE]").path()
+        ));
+        // The TypeScript one (no gasho-daemon in the folder), or none.
+        assert!(!version_relays(tempfile::tempdir().unwrap().path()));
+    }
+
+    #[test]
+    fn hooks_back_to_http_puts_the_http_ones_with_the_secret_in_place_of_the_relays_and_keeps_the_rest() {
+        let dir = tempfile::tempdir().unwrap();
+        // Kept with dotfiles: the link stays, the file it links to is written.
+        let real = dir.path().join("dotfiles-settings.json");
+        let file = dir.path().join("settings.json");
+        std::os::unix::fs::symlink(&real, &file).unwrap();
+        assert_eq!(hooks_back_to_http(&file, 7741, Some("s3")).unwrap(), None);
+        install_hooks(&file, Path::new("/h/d/current/gasho-daemon"), 7741).unwrap();
+        let mut v: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        v["model"] = json!("opus");
+        v["hooks"]["Stop"]
+            .as_array_mut()
+            .unwrap()
+            .insert(0, json!({"hooks": [{"type": "command", "command": "say done"}]}));
+        std::fs::write(&real, crate::js::stringify_pretty(&v)).unwrap();
+        let backup = hooks_back_to_http(&file, 7741, Some("s3")).unwrap().unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&backup).unwrap(),
+            crate::js::stringify_pretty(&v)
+        );
+        assert!(std::fs::symlink_metadata(&file).unwrap().file_type().is_symlink());
+        let text = std::fs::read_to_string(&real).unwrap();
+        let after: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(after["model"], "opus");
+        assert_eq!(after["hooks"]["Stop"][0]["hooks"][0]["command"], "say done");
+        let http = http_hooks_config(7741, Some("s3"));
+        assert_eq!(http["Stop"][0]["hooks"][0]["headers"]["x-gasho-secret"], "s3");
+        for event in HOOK_EVENTS {
+            let groups = after["hooks"][event].as_array().unwrap();
+            let ours = if event == "Stop" { &groups[1..] } else { &groups[..] };
+            assert_eq!(ours, http[event].as_array().unwrap(), "{event}");
+        }
+        assert!(installed_hook_events(&text, 7741, HookForm::Command).is_empty());
+        // HTTP ones already: nothing to do, and no backup.
+        assert_eq!(hooks_back_to_http(&file, 7741, Some("s3")).unwrap(), None);
+    }
+
+    /// Gone back (or updated) to a version without `hooks relay`: its hooks would fail at each hook, so they are the
+    /// HTTP ones again; to one with it, they stay.
+    #[test]
+    fn the_hooks_go_back_to_http_when_current_goes_to_a_version_without_the_relay() {
+        let root = tempfile::tempdir().unwrap();
+        let layout = crate::install::layout_in(root.path());
+        let place = |version: &str, usage: &str| {
+            let v = version_with(usage);
+            std::fs::create_dir_all(&layout.versions).unwrap();
+            std::fs::rename(v.path(), crate::install::version_dir(&layout, version)).unwrap();
+        };
+        place("1.11.2", "  hooks install [--settings FILE]");
+        place("1.12.0", "  hooks relay URL");
+        let file = root.path().join("settings.json");
+        install_hooks(&file, &crate::install::binary_in(&layout.current), 7741).unwrap();
+        let logged = Mutex::new(Vec::<String>::new());
+        let log = |s: &str| logged.lock().unwrap().push(s.into());
+        crate::self_update::switch_to(&layout, "1.12.0").unwrap();
+        fit_hooks(&layout, &file, 7741, None, &log);
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert_eq!(installed_hook_events(&text, 7741, HookForm::Command).len(), 9);
+        assert!(logged.lock().unwrap().is_empty());
+        crate::self_update::switch_to(&layout, "1.11.2").unwrap();
+        fit_hooks(&layout, &file, 7741, Some("s3"), &log);
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert!(installed_hook_events(&text, 7741, HookForm::Command).is_empty());
+        assert_eq!(installed_hook_events(&text, 7741, HookForm::Http).len(), 9);
+        assert!(text.contains("s3"));
+        assert!(logged.lock().unwrap()[0].starts_with("1.11.2 has no `hooks relay`"));
     }
 
     /// The hooks' command: what the hook server answers it is what Claude Code reads; it sends the secret, and gives

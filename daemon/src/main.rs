@@ -395,7 +395,14 @@ async fn install_release(args: &[String], layout: &Layout) -> Result<ExitCode, S
     }
     linger_hint();
     println!();
-    let checks = doctor_checks(command).await?;
+    // What hooks install writes from now on: `current`'s gasho-daemon.
+    let hooks_program = lasting_program(
+        &Install::Managed {
+            version: version.into(),
+        },
+        layout,
+    );
+    let checks = doctor_checks(command, &hooks_program).await?;
     println!("{}", setup::format_checks(&checks, version));
     Ok(code)
 }
@@ -427,6 +434,8 @@ fn run_daemon(install: &Install, layout: &Layout) -> Result<ExitCode, String> {
         });
         // After an update, a version on trial that ended before it was confirmed goes back first.
         if counted && self_update::start_on_trial(layout, DAEMON_VERSION, &|s| log!("{s}"), util::now_ms()).is_some() {
+            // The version before may have no `hooks relay`: the hooks must not fail at each of its hooks.
+            hooks::fit_hooks_to_current(layout, &|s| log!("{s}"));
             return Ok(ExitCode::from(UPDATE_EXIT_CODE as u8));
         }
         // Why it could not start, for the version before to show once it has gone back.
@@ -455,7 +464,7 @@ fn run_daemon(install: &Install, layout: &Layout) -> Result<ExitCode, String> {
 const PROGRAM_NAME: &str = install::PROGRAM;
 
 /// `doctor`'s checks, with `command` in its hints.
-async fn doctor_checks(command: &str) -> Result<Vec<setup::Check>, String> {
+async fn doctor_checks(command: &str, hooks_program: &Path) -> Result<Vec<setup::Check>, String> {
     let claude_bin = std::env::var("GASHO_CLAUDE_BIN").unwrap_or_else(|_| "claude".into());
     let gh_bin = std::env::var("GASHO_GH_BIN").unwrap_or_else(|_| "gh".into());
     let claude_dir = std::env::var_os("GASHO_CLAUDE_DIR")
@@ -474,6 +483,7 @@ async fn doctor_checks(command: &str) -> Result<Vec<setup::Check>, String> {
         command,
         node: &node,
         terminal_host: &host,
+        hooks_program,
     };
     Ok(setup::doctor(&input).await)
 }
@@ -521,7 +531,7 @@ fn main() -> ExitCode {
         "install" => runtime().and_then(|rt| rt.block_on(install_release(&args[1..], &layout))),
         "run" => run_daemon(&install, &layout),
         "doctor" => (|| {
-            let checks = runtime()?.block_on(doctor_checks(&command))?;
+            let checks = runtime()?.block_on(doctor_checks(&command, &lasting_program(&install, &layout)))?;
             println!("{}", setup::format_checks(&checks, DAEMON_VERSION));
             Ok(if checks.iter().any(|c| c.level == setup::Level::Fail) {
                 ExitCode::FAILURE
@@ -555,6 +565,10 @@ fn main() -> ExitCode {
             }
             let port = config::hook_port()?;
             let program = lasting_program(&install, &layout);
+            // A command of no program would fail at every hook.
+            if program.as_os_str().is_empty() {
+                return Err("could not tell where this gasho-daemon is, to write it into the hooks".into());
+            }
             match args.get(1).map(String::as_str) {
                 Some("print") => {
                     let hooks = serde_json::json!({ "hooks": hooks::hooks_config(&program, port) });
