@@ -1549,6 +1549,13 @@ impl ::std::convert::TryFrom<::std::string::String> for DaemonPluginStatusState 
 ///          "description": "The agents found on the working server (sent again when they change).",
 ///          "$ref": "#/definitions/MachineAgents"
 ///        },
+///        "betaFeatures": {
+///          "description": "The ids of the Beta features this gasho-daemon knows (4rtofl/Gasho.Epic#262; Gasho.Hub's docs/beta-features.md): `[]` when it knows none. Once it says them, the Gasho server sends it beta. Its version is hello's daemonVersion.",
+///          "type": "array",
+///          "items": {
+///            "type": "string"
+///          }
+///        },
 ///        "canEnd": {
 ///          "description": "Answers session.end.",
 ///          "type": "boolean"
@@ -2074,6 +2081,13 @@ pub enum DaemonToHub {
         ///The agents found on the working server (sent again when they change).
         #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
         agents: ::std::option::Option<MachineAgents>,
+        ///The ids of the Beta features this gasho-daemon knows (4rtofl/Gasho.Epic#262; Gasho.Hub's docs/beta-features.md): `[]` when it knows none. Once it says them, the Gasho server sends it beta. Its version is hello's daemonVersion.
+        #[serde(
+            rename = "betaFeatures",
+            default,
+            skip_serializing_if = "::std::option::Option::is_none"
+        )]
+        beta_features: ::std::option::Option<::std::vec::Vec<::std::string::String>>,
         ///Answers session.end.
         #[serde(rename = "canEnd", default, skip_serializing_if = "::std::option::Option::is_none")]
         can_end: ::std::option::Option<bool>,
@@ -4986,6 +5000,26 @@ impl ::std::convert::From<&HookEvent> for HookEvent {
 ///        }
 ///      },
 ///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "enabled",
+///        "type"
+///      ],
+///      "properties": {
+///        "enabled": {
+///          "type": "array",
+///          "items": {
+///            "type": "string"
+///          }
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "beta"
+///        }
+///      },
+///      "additionalProperties": false
 ///    }
 ///  ]
 ///}
@@ -5358,6 +5392,10 @@ pub enum HubToDaemon {
     TerminalEnd { terminal: ::std::string::String },
     #[serde(rename = "terminal.redraw")]
     TerminalRedraw { terminal: ::std::string::String },
+    #[serde(rename = "beta")]
+    Beta {
+        enabled: ::std::vec::Vec<::std::string::String>,
+    },
     /// A value this version does not know (sent by a newer peer): read, never written.
     #[serde(other, skip_serializing)]
     Unrecognized,

@@ -1414,6 +1414,11 @@ export type DaemonToHub =
       update?: DaemonUpdateInfo;
       /** The profiles it starts sessions with (session.launch's `profile`), with every agent it can start. */
       profiles?: SessionProfile[];
+      /**
+       * The ids of the Beta features this gasho-daemon knows (4rtofl/Gasho.Epic#262; Gasho.Hub's docs/beta-features.md):
+       * `[]` when it knows none. Once it says them, the Gasho server sends it beta. Its version is hello's daemonVersion.
+       */
+      betaFeatures?: string[];
     }
   | { type: "command.result"; requestId: string; result: CommandResult }
   /** The registered repositories and their worktrees: sent once connected, and whenever they change. */
@@ -1526,7 +1531,14 @@ export type HubToDaemon =
    * The Gasho server dropped output that a slow browser did not take: the screen is sent again with terminal.output's
    * `reset`.
    */
-  | { type: "terminal.redraw"; terminal: string };
+  | { type: "terminal.redraw"; terminal: string }
+  /**
+   * The ids of the Beta features enabled for this gasho-daemon (4rtofl/Gasho.Epic#262; Gasho.Hub's
+   * docs/beta-features.md), the screen's requirements left out. Sent to a gasho-daemon that said betaFeatures in its
+   * capabilities, after it said them and whenever they change; after it connects again, not before it says them again.
+   * Until it is sent, none is enabled; an older Gasho server does not send it.
+   */
+  | { type: "beta"; enabled: string[] };
 
 // gasho-hub -> browser
 export type HubToClient =

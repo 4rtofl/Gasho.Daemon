@@ -249,7 +249,7 @@ async fn trial_problem(port: u16) -> Option<String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use std::os::unix::fs::PermissionsExt;
     use std::path::Path;
 
@@ -265,7 +265,9 @@ mod tests {
     use crate::self_update::{TRIAL_MS, begin_trial, current_version, start_on_trial, switch_to};
     use crate::terminal::{SessionTerminals, Terminals, Zellij};
 
-    fn make(dir: &std::path::Path) -> (Arc<Daemon>, tokio::sync::mpsc::UnboundedReceiver<String>) {
+    pub(in crate::daemon) fn make(
+        dir: &std::path::Path,
+    ) -> (Arc<Daemon>, tokio::sync::mpsc::UnboundedReceiver<String>) {
         let cfg = DaemonConfig {
             hub_url: "ws://127.0.0.1:1".into(),
             server: None,
@@ -298,7 +300,7 @@ mod tests {
         (Daemon::new(cfg, launched, hub), sent)
     }
 
-    fn last_of(sent: &mut tokio::sync::mpsc::UnboundedReceiver<String>, kind: &str) -> Value {
+    pub(in crate::daemon) fn last_of(sent: &mut tokio::sync::mpsc::UnboundedReceiver<String>, kind: &str) -> Value {
         let mut last = Value::Null;
         while let Ok(m) = sent.try_recv() {
             let v: Value = serde_json::from_str(&m).unwrap();
