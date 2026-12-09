@@ -1,6 +1,8 @@
 // `gasho-daemon update [VERSION]` (#26): has the gasho-daemon running as the service update itself, as the "更新" of
-// Gasho's screen does (daemon.update), and waits for the end. Without VERSION, the latest release (<releases>/
-// latest.json). It asks through the control socket (daemon.status, daemon.update), says each step of the update as
+// Gasho's screen does (daemon.update), and waits for the end. Without VERSION, the latest release of the channel the
+// Gasho server told the daemon (release.channel, in daemon.status; Gasho.Epic#261): <releases>/latest.json on Beta,
+// <releases>/stable/latest.json on Stable. One older than the version that runs is no update: no version goes back by
+// it (a version is gone back to only when named). It asks through the control socket (daemon.status, daemon.update), says each step of the update as
 // the daemon reports it, and once the daemon has switched `current` and ended, waits for the new version's trial by
 // the files of the layout, as `gasho-daemon install` does (installer.rs):
 //
@@ -9,28 +11,32 @@
 //   2  it had not ended when this stopped waiting
 use std::time::Duration;
 
-use gasho_protocol::{DaemonUpdateInfo, DaemonUpdateStep};
+use gasho_protocol::{DaemonUpdateInfo, DaemonUpdateStep, ReleaseChannel};
 use serde_json::{Value, json};
 
 use crate::control::Request;
 use crate::install::{is_version, layout_in};
 use crate::installer::{EXIT_ROLLED_BACK, EXIT_UNSETTLED, TrialEnd, trial_wait, wait_for_trial};
-use crate::self_update::current_version;
+use crate::self_update::{compare_versions, current_version};
 use crate::terminal::BoxFuture;
 
 pub const UPDATE_USAGE: &str = "  update [VERSION]                                 update the gasho-daemon that runs as a service to VERSION (default:
-                                                   the latest release), as Gasho's screen does, and wait until it runs
+                                                   the latest release of the Gasho server's channel, Beta or Stable,
+                                                   unless it is older than the one that runs), as Gasho's screen does, and wait until it runs
                                                    and is confirmed (0), or failed or went back (1), or is not settled (2)";
 
 /// How long the daemon may take to download, check and switch: the download (release.rs), the check and the inputs
 /// still to type (trial.rs), and some time besides.
 pub const SWITCH_WAIT: Duration = Duration::from_secs((10 + 1 + 5 + 2) * 60);
 
+/// Looks up the latest release's version on a channel (release::latest_version); None while it has none.
+pub type Latest<'a> = Box<dyn Fn(ReleaseChannel) -> BoxFuture<'a, Result<Option<String>, String>> + 'a>;
+
 /// What `gasho-daemon update` needs: the control socket, the latest release, where to print, and time.
 pub struct UpdateCliIo<'a> {
     pub request: Request<'a>,
-    /// The latest release's version; None while there is no latest release (pre-releases only).
-    pub latest: Box<dyn Fn() -> BoxFuture<'a, Result<Option<String>, String>> + 'a>,
+    /// The latest release's version on a channel (release::latest_version); None while it has none.
+    pub latest: Latest<'a>,
     pub out: Box<dyn Fn(&str) + 'a>,
     pub sleep: Box<dyn Fn(Duration) -> BoxFuture<'a, ()> + 'a>,
     /// Date.now().
@@ -50,6 +56,8 @@ struct Status {
     version: String,
     home: Option<String>,
     update: DaemonUpdateInfo,
+    /// The release channel (absent from an older daemon, and Beta until the Gasho server says one).
+    channel: ReleaseChannel,
 }
 
 fn status_of(v: &Value) -> Result<Status, String> {
@@ -63,6 +71,10 @@ fn status_of(v: &Value) -> Result<Status, String> {
         version: v.get("version").and_then(Value::as_str).unwrap_or_default().into(),
         home: v.get("home").and_then(Value::as_str).map(str::to_string),
         update,
+        channel: match v.get("channel").and_then(Value::as_str) {
+            Some("stable") => ReleaseChannel::Stable,
+            _ => ReleaseChannel::Beta,
+        },
     })
 }
 
@@ -106,16 +118,35 @@ pub async fn update_command(args: &[String], io: &UpdateCliIo<'_>) -> Result<u8,
         }
         return Err(said);
     }
+    let from = status.version.clone();
     let target = match wanted {
         Some(v) => v,
-        None => (io.latest)().await?.ok_or_else(|| {
-            format!(
-                "no release is the latest yet at {}/latest.json (there are pre-releases only): name the version, as gasho-daemon update 1.2.3",
-                io.releases
-            )
-        })?,
+        None => {
+            let channel = status.channel;
+            let url = crate::release::latest_url(&io.releases, channel);
+            let latest = (io.latest)(channel).await?.ok_or_else(|| match channel {
+                ReleaseChannel::Stable => format!(
+                    "no release is Stable yet at {url}: name the version, as gasho-daemon update 1.2.3"
+                ),
+                _ => format!(
+                    "no release is the latest yet at {url} (there are pre-releases only): name the version, as gasho-daemon update 1.2.3"
+                ),
+            })?;
+            // Not on Stable just after it was chosen either: the version stays until the channel catches up.
+            if is_version(&from) && compare_versions(&latest, &from).is_lt() {
+                let name = if channel == ReleaseChannel::Stable {
+                    "Stable"
+                } else {
+                    "the latest"
+                };
+                (io.out)(&format!(
+                    "gasho-daemon {from} runs, which is newer than {name} release ({latest}): it stays at {from} until a newer one is out"
+                ));
+                return Ok(0);
+            }
+            latest
+        }
     };
-    let from = status.version.clone();
     if target == from {
         (io.out)(&format!("gasho-daemon {target} runs already"));
         return Ok(0);

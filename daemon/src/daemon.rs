@@ -209,6 +209,9 @@ pub struct Daemon {
     /// Updates of gasho-daemon from Gasho (#8): set by `run`, as it was installed. Without it, as from a clone: Gasho
     /// cannot update it.
     pub(crate) updater: std::sync::OnceLock<Arc<Updater>>,
+    /// The release channel the Gasho server said (release.channel), which `gasho-daemon update` looks up the latest
+    /// version on (trial.rs). Beta until it says one: an older Gasho server does not.
+    pub(crate) release_channel: Mutex<gasho_protocol::ReleaseChannel>,
     /// gasho-daemon has begun to end (`quit`).
     exiting: AtomicBool,
     /// The login shells of the sessions' folders, in the browsers' terminals (shells.rs, #100).
@@ -398,6 +401,7 @@ impl Daemon {
             folder_repos_read: AtomicU64::new(0),
             repos_read: AtomicU64::new(0),
             updater: std::sync::OnceLock::new(),
+            release_channel: Mutex::new(gasho_protocol::ReleaseChannel::Beta),
             exiting: AtomicBool::new(false),
             shells,
             accounts,
@@ -645,6 +649,7 @@ impl Daemon {
         self.shells.close_all();
         self.launch_on_ready();
         self.beta_on_ready();
+        self.channel_on_ready();
         {
             let mut s = self.state.lock().unwrap();
             s.last_sent.clear();
@@ -1408,6 +1413,7 @@ impl Daemon {
                 self.on_beta(enabled);
                 return;
             }
+            H::ReleaseChannel { channel } => return self.set_release_channel(channel),
             H::DaemonUpdate { request_id, version } => DaemonToHub::CommandResult {
                 request_id,
                 result: self.start_update(&version),

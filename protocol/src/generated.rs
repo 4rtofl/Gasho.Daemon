@@ -3963,6 +3963,23 @@ impl ::std::convert::From<&HookEvent> for HookEvent {
 ///    {
 ///      "type": "object",
 ///      "required": [
+///        "channel",
+///        "type"
+///      ],
+///      "properties": {
+///        "channel": {
+///          "$ref": "#/definitions/ReleaseChannel"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "release.channel"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
 ///        "limit",
 ///        "requestId",
 ///        "sessionId",
@@ -5039,6 +5056,8 @@ pub enum HubToDaemon {
     },
     #[serde(rename = "agent.defaults")]
     AgentDefaults { defaults: AgentDefaults },
+    #[serde(rename = "release.channel")]
+    ReleaseChannel { channel: ReleaseChannel },
     #[serde(rename = "transcript.get")]
     TranscriptGet {
         #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
@@ -6712,6 +6731,73 @@ pub struct RegisteredRepo {
 impl ::std::convert::From<&RegisteredRepo> for RegisteredRepo {
     fn from(value: &RegisteredRepo) -> Self {
         value.clone()
+    }
+}
+///The release channel the Gasho server keeps, the same for every working server and browser (Gasho.Epic#261; Gasho.Hub's docs/release-channel.md). "beta": the latest release, as before. "stable": the versions 4rtofl/Gasho.Epic's stable.json raised to Stable. No version is gone back to by it: on Stable, a version newer than Stable's stays until Stable catches up.
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "The release channel the Gasho server keeps, the same for every working server and browser (Gasho.Epic#261; Gasho.Hub's docs/release-channel.md). \"beta\": the latest release, as before. \"stable\": the versions 4rtofl/Gasho.Epic's stable.json raised to Stable. No version is gone back to by it: on Stable, a version newer than Stable's stays until Stable catches up.",
+///  "type": "string",
+///  "enum": [
+///    "beta",
+///    "stable"
+///  ]
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub enum ReleaseChannel {
+    #[serde(rename = "beta")]
+    Beta,
+    #[serde(rename = "stable")]
+    Stable,
+    /// A value this version does not know (sent by a newer peer): read, never written.
+    #[serde(other, skip_serializing)]
+    Unrecognized,
+}
+impl ::std::convert::From<&Self> for ReleaseChannel {
+    fn from(value: &ReleaseChannel) -> Self {
+        value.clone()
+    }
+}
+impl ::std::fmt::Display for ReleaseChannel {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Beta => f.write_str("beta"),
+            Self::Stable => f.write_str("stable"),
+            Self::Unrecognized => "<unrecognized>".fmt(f),
+        }
+    }
+}
+impl ::std::str::FromStr for ReleaseChannel {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "beta" => Ok(Self::Beta),
+            "stable" => Ok(Self::Stable),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for ReleaseChannel {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<&::std::string::String> for ReleaseChannel {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for ReleaseChannel {
+    type Error = self::error::ConversionError;
+    fn try_from(value: ::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
     }
 }
 ///`RepoWorktree`

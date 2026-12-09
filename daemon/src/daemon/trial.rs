@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use gasho_protocol::{CommandResult, DaemonUpdateInfo};
+use gasho_protocol::{CommandResult, DaemonUpdateInfo, ReleaseChannel};
 use tokio::sync::Notify;
 
 use super::{DAEMON_VERSION, Daemon, failed};
@@ -106,7 +106,31 @@ impl Daemon {
             "home": home,
             "update": self.update_info(),
             "launchOptions": crate::control::LAUNCH_OPTIONS,
+            "channel": self.release_channel(),
         })
+    }
+
+    /// The release channel to look up the latest version on (Gasho.Epic#261): what the Gasho server said last.
+    pub(crate) fn release_channel(&self) -> ReleaseChannel {
+        *self.release_channel.lock().unwrap()
+    }
+
+    /// release.channel. A channel this version does not know is taken for Beta, the latest release as before.
+    pub(crate) fn set_release_channel(&self, channel: ReleaseChannel) {
+        let channel = match channel {
+            ReleaseChannel::Stable => ReleaseChannel::Stable,
+            ReleaseChannel::Beta | ReleaseChannel::Unrecognized => ReleaseChannel::Beta,
+        };
+        let before = std::mem::replace(&mut *self.release_channel.lock().unwrap(), channel);
+        if before != channel {
+            log!("the release channel is {channel} now");
+        }
+    }
+
+    /// The Gasho server connected again: it says the channel again after welcome, unless it is an older one, under
+    /// which it is Beta.
+    pub(crate) fn channel_on_ready(&self) {
+        *self.release_channel.lock().unwrap() = ReleaseChannel::Beta;
     }
 
     /// daemon.update: begins an update to `version`.
@@ -309,6 +333,36 @@ pub(super) mod tests {
             }
         }
         last
+    }
+
+    #[tokio::test]
+    async fn the_channel_the_gasho_server_says_is_told_to_gasho_daemon_update_and_is_beta_until_it_says_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let (d, _sent) = make(dir.path());
+        let channel = async || d.on_control(serde_json::json!({ "op": "daemon.status" })).await["channel"].clone();
+        // No Gasho server has said one (an older one does not): Beta.
+        assert_eq!(channel().await, "beta");
+        d.on_hub_message(HubToDaemon::ReleaseChannel {
+            channel: ReleaseChannel::Stable,
+        });
+        assert_eq!(channel().await, "stable");
+        // The Gasho server connects again: it says it again after welcome, unless it is an older one.
+        d.on_ready();
+        assert_eq!(channel().await, "beta");
+        d.on_hub_message(HubToDaemon::ReleaseChannel {
+            channel: ReleaseChannel::Stable,
+        });
+        d.on_hub_message(HubToDaemon::ReleaseChannel {
+            channel: ReleaseChannel::Beta,
+        });
+        assert_eq!(channel().await, "beta");
+        // A channel this version does not know: Beta, the latest release as before.
+        let unknown: HubToDaemon = serde_json::from_str(r#"{"type":"release.channel","channel":"nightly"}"#).unwrap();
+        d.on_hub_message(HubToDaemon::ReleaseChannel {
+            channel: ReleaseChannel::Stable,
+        });
+        d.on_hub_message(unknown);
+        assert_eq!(channel().await, "beta");
     }
 
     #[tokio::test]

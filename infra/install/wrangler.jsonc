@@ -12,6 +12,8 @@
 	},
 	"vars": {
 		// リリースの置き場。置き場を変えるときは、ここと src/index.ts だけを直す
-		"RELEASES": "https://github.com/4rtofl/Gasho.Daemon/releases"
+		"RELEASES": "https://github.com/4rtofl/Gasho.Daemon/releases",
+		// Stable の版の組（4rtofl/Gasho.Epic#261）。daemon の版のリリースを /daemon/stable/ で返す。トークンは持たない（公開）
+		"STABLE": "https://raw.githubusercontent.com/4rtofl/Gasho.Epic/main/stable.json"
 	}
 }

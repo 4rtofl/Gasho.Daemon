@@ -1890,6 +1890,23 @@
         {
           "additionalProperties": false,
           "properties": {
+            "channel": {
+              "$ref": "#/definitions/ReleaseChannel"
+            },
+            "type": {
+              "const": "release.channel",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "channel"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
             "before": {
               "$ref": "#/definitions/Int"
             },
@@ -3457,6 +3474,14 @@
         "worktrees"
       ],
       "type": "object"
+    },
+    "ReleaseChannel": {
+      "description": "The release channel the Gasho server keeps, the same for every working server and browser (Gasho.Epic#261; Gasho.Hub's docs/release-channel.md). \"beta\": the latest release, as before. \"stable\": the versions 4rtofl/Gasho.Epic's stable.json raised to Stable. No version is gone back to by it: on Stable, a version newer than Stable's stays until Stable catches up.",
+      "enum": [
+        "beta",
+        "stable"
+      ],
+      "type": "string"
     },
     "RepoWorktree": {
       "additionalProperties": false,

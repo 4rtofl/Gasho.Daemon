@@ -14,6 +14,8 @@ struct Daemon {
     /// The answer to daemon.update.
     started: Value,
     asked: RefCell<Vec<Value>>,
+    /// The channels the latest release was looked up on.
+    channels: RefCell<Vec<ReleaseChannel>>,
     out: RefCell<Vec<String>>,
     /// Run at each wait, as time goes by (the daemons write their files).
     tick: RefCell<Box<dyn FnMut()>>,
@@ -36,6 +38,7 @@ fn daemon(statuses: Vec<Result<Value, String>>) -> Daemon {
         statuses: RefCell::new(statuses.into()),
         started: json!({ "ok": true }),
         asked: RefCell::new(Vec::new()),
+        channels: RefCell::new(Vec::new()),
         out: RefCell::new(Vec::new()),
         tick: RefCell::new(Box::new(|| {})),
     }
@@ -57,7 +60,8 @@ fn io<'a>(d: &'a Daemon, latest: Result<Option<String>, String>) -> UpdateCliIo<
             };
             boxed(async move { answer })
         }),
-        latest: Box::new(move || {
+        latest: Box::new(move |channel| {
+            d.channels.borrow_mut().push(channel);
             let l = latest.clone();
             boxed(async move { l })
         }),
@@ -132,6 +136,80 @@ async fn without_a_version_it_takes_the_latest_release_and_without_one_it_says_t
     // The latest runs already.
     assert_eq!(update_command(&[], &io(&d, Ok(Some("1.0.1".into())))).await, Ok(0));
     assert_eq!(*d.out.borrow(), vec!["gasho-daemon 1.0.1 runs already"]);
+    // A daemon that does not say its channel (an older one, or no Gasho server said one) is on Beta.
+    assert!(d.channels.borrow().iter().all(|c| *c == ReleaseChannel::Beta));
+}
+
+fn on_channel(version: &str, home: &Layout, channel: &str) -> Result<Value, String> {
+    let mut s = status(version, home, updatable())?;
+    s["channel"] = json!(channel);
+    Ok(s)
+}
+
+#[tokio::test]
+async fn on_stable_it_takes_the_stable_release_and_says_when_there_is_none() {
+    let dir = tempfile::tempdir().unwrap();
+    let l = layout_in(dir.path());
+    let d = daemon(vec![on_channel("1.0.1", &l, "stable")]);
+    let e = update_command(&[], &io(&d, Ok(None))).await.unwrap_err();
+    assert_eq!(
+        e,
+        "no release is Stable yet at https://r/stable/latest.json: name the version, as gasho-daemon update 1.2.3"
+    );
+    assert_eq!(update_command(&[], &io(&d, Ok(Some("1.0.1".into())))).await, Ok(0));
+    assert_eq!(*d.out.borrow(), vec!["gasho-daemon 1.0.1 runs already"]);
+    assert_eq!(*d.channels.borrow(), vec![ReleaseChannel::Stable; 2]);
+
+    // The version Stable names, newer than the one that runs, is updated to.
+    let d = daemon(vec![on_channel("1.0.1", &l, "stable"), Err("ended".into())]);
+    *d.tick.borrow_mut() = Box::new({
+        let l = l.clone();
+        move || {
+            installed(&l, "1.0.2");
+            let _ = switch_to(&l, "1.0.2");
+        }
+    });
+    let _ = update_command(&[], &io(&d, Ok(Some("1.0.2".into())))).await;
+    assert_eq!(
+        d.asked.borrow()[1],
+        json!({ "op": "daemon.update", "version": "1.0.2" })
+    );
+    // A channel this version does not know is Beta.
+    let d = daemon(vec![on_channel("1.0.1", &l, "nightly")]);
+    assert_eq!(update_command(&[], &io(&d, Ok(Some("1.0.1".into())))).await, Ok(0));
+    assert_eq!(*d.channels.borrow(), vec![ReleaseChannel::Beta]);
+}
+
+#[tokio::test]
+async fn a_latest_release_older_than_the_version_that_runs_is_no_update_but_a_named_one_is() {
+    let dir = tempfile::tempdir().unwrap();
+    let l = layout_in(dir.path());
+    // Just after Stable was chosen: Stable's version is older than the one that runs.
+    let d = daemon(vec![on_channel("1.2.0", &l, "stable")]);
+    assert_eq!(update_command(&[], &io(&d, Ok(Some("1.1.9".into())))).await, Ok(0));
+    assert_eq!(
+        *d.out.borrow(),
+        vec![
+            "gasho-daemon 1.2.0 runs, which is newer than Stable release (1.1.9): it stays at 1.2.0 until a newer one is out"
+        ]
+    );
+    assert_eq!(d.asked.borrow().len(), 1, "no update was asked for");
+    // Not on Beta either.
+    let d = daemon(vec![status("1.2.0", &l, updatable())]);
+    assert!(update_command(&[], &io(&d, Ok(Some("1.10.0".into())))).await.is_ok());
+    assert_eq!(d.asked.borrow()[1]["op"], "daemon.update", "1.10.0 is newer than 1.2.0");
+    let d = daemon(vec![status("1.2.0", &l, updatable())]);
+    assert_eq!(update_command(&[], &io(&d, Ok(Some("1.1.9".into())))).await, Ok(0));
+    assert_eq!(d.asked.borrow().len(), 1, "no update was asked for");
+
+    // A version named goes back to it, whatever the channel: the way back by hand.
+    let d = daemon(vec![on_channel("1.2.0", &l, "stable"), Err("ended".into())]);
+    let _ = update_command(&args(&["1.1.9"]), &io(&d, Ok(Some("1.2.0".into())))).await;
+    assert_eq!(
+        d.asked.borrow()[1],
+        json!({ "op": "daemon.update", "version": "1.1.9" })
+    );
+    assert!(d.channels.borrow().is_empty(), "the latest was not looked up");
 }
 
 #[tokio::test]
