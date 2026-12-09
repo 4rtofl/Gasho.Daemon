@@ -6,7 +6,7 @@ Gasho.Daemon で作業するエージェント（Claude Code・Codex など）�
 
 ## Issue
 
-- Issue は立てません。変更は Gasho.Epic の Issue から始まり、各リポジトリでの作業は、トリアージの bot が sub-issue として立てます。作業は、その sub-issue で行います
+- Issue は、利用者に頼まれたときだけ、Gasho.Epic にテンプレートの形で立てます。各リポジトリには立てません。各リポジトリでの作業は、トリアージの bot が Gasho.Epic の Issue の sub-issue として立てます。作業は、その sub-issue で行います
 - 取りかかるときは、作業を始める前に、作業する sub-issue に自分を Assign し、Status を「In progress」にします。親の Issue（Gasho.Epic の Issue）も、最初の sub-issue に取りかかるときに、同じようにします
 
 ```sh
@@ -21,7 +21,7 @@ gh api graphql \
 ## PR
 
 - ブランチは、このリポジトリに `feat/<sub-issue の番号>-<短い名前>` で作ります。不具合を直すときは `fix/<sub-issue の番号>-<短い名前>` にします。fork からは出しません
-- PR の題は、やることを日本語の「〜する」で書き、末尾に `（4rtofl/Gasho.Epic#<親の番号>）` を付けます
-- PR の本文には、作業した sub-issue を `Closes 4rtofl/Gasho.Daemon#<番号>` と書きます。マージで sub-issue が閉じます
+- PR の題は、やることを日本語の「〜する」で書き、末尾に `（4rtofl/Gasho.Epic#<親の番号>）` を付けます。題の番号は、Gasho.Epic の親の Issue の番号です
+- PR の本文には、作業した sub-issue を `Closes 4rtofl/Gasho.Daemon#<sub-issue の番号>` と書きます。マージで sub-issue が閉じます
 - コミットには、エージェントの trailer を付けます（Claude Code なら `Co-Authored-By:` と `Claude-Session:`）
 - 自分ではマージしません。マージは、自動マージか人が行います
