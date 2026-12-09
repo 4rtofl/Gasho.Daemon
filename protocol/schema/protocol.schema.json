@@ -672,6 +672,13 @@
               "$ref": "#/definitions/MachineAgents",
               "description": "The agents found on the working server (sent again when they change)."
             },
+            "betaFeatures": {
+              "description": "The ids of the Beta features this gasho-daemon knows (4rtofl/Gasho.Epic#262; Gasho.Hub's docs/beta-features.md): `[]` when it knows none. Once it says them, the Gasho server sends it beta. Its version is hello's daemonVersion.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
             "canEnd": {
               "description": "Answers session.end.",
               "type": "boolean"
@@ -2918,6 +2925,26 @@
           "required": [
             "type",
             "terminal"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "enabled": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "type": {
+              "const": "beta",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "enabled"
           ],
           "type": "object"
         }

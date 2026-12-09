@@ -10,6 +10,7 @@
 mod accounts;
 mod answering;
 pub(crate) mod antigravity;
+mod beta;
 pub(crate) mod busy;
 pub(crate) mod codex;
 mod conversation;
@@ -214,6 +215,8 @@ pub struct Daemon {
     pub(crate) shells: Arc<crate::shells::Shells>,
     /// The accounts of Claude Code and Codex saved on this working server, and their default (accounts.rs, #132).
     pub(crate) accounts: Arc<crate::accounts::Accounts>,
+    /// The Beta features enabled for this gasho-daemon, as the Gasho server tells (beta.rs).
+    beta: beta::BetaFeatures,
 }
 
 /// A value of a field that `tracked` keeps as found in the folder (see `Daemon::cached`).
@@ -398,6 +401,7 @@ impl Daemon {
             exiting: AtomicBool::new(false),
             shells,
             accounts,
+            beta: beta::BetaFeatures::default(),
         });
         let _ = me.set(Arc::downgrade(&d));
         d
@@ -640,6 +644,7 @@ impl Daemon {
         // The terminals belonged to the connection before: the browsers open them again.
         self.shells.close_all();
         self.launch_on_ready();
+        self.beta_on_ready();
         {
             let mut s = self.state.lock().unwrap();
             s.last_sent.clear();
@@ -1295,6 +1300,7 @@ impl Daemon {
         let accounts = self.accounts.machine(s.claude.is_some(), s.codex.is_some());
         let m = DaemonToHub::Capabilities {
             accounts: Some(accounts),
+            beta_features: Some(Self::beta_known()),
             can_manage_accounts: Some(true),
             agents: Some(agents),
             can_end: Some(true),
@@ -1396,6 +1402,10 @@ impl Daemon {
                         )
                         .await
                 });
+                return;
+            }
+            H::Beta { enabled } => {
+                self.on_beta(enabled);
                 return;
             }
             H::DaemonUpdate { request_id, version } => DaemonToHub::CommandResult {
