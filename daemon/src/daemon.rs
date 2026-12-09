@@ -1300,7 +1300,7 @@ impl Daemon {
         let accounts = self.accounts.machine(s.claude.is_some(), s.codex.is_some());
         let m = DaemonToHub::Capabilities {
             accounts: Some(accounts),
-            beta_features: Some(Self::beta_known()),
+            beta_features: Some(self.beta_known()),
             can_manage_accounts: Some(true),
             agents: Some(agents),
             can_end: Some(true),

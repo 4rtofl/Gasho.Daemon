@@ -17,23 +17,31 @@ use crate::log;
 /// The ids of the Beta features this gasho-daemon knows. A feature that needs gasho-daemon (requires.daemon in the
 /// list) is enabled only while every gasho-daemon connected says its id. `hello`, the one to try the Beta features
 /// with, needs the screen only (requires.web), so none is said yet. The id of a feature that this version does not run
-/// is not said: the Gasho server would take it as there.
+/// is not said: the Gasho server would take it as there. A Beta feature of gasho-daemon adds its id here, with the
+/// code that runs it.
 pub(crate) const KNOWN: [&str; 0] = [];
 
-/// The ids enabled for this gasho-daemon, as the Gasho server last told.
+/// The ids this gasho-daemon says it knows (KNOWN), and those enabled for it, as the Gasho server last told.
 pub(crate) struct BetaFeatures {
+    known: Vec<String>,
     enabled: watch::Sender<Arc<BTreeSet<String>>>,
 }
 
 impl Default for BetaFeatures {
     fn default() -> Self {
-        Self {
-            enabled: watch::Sender::new(Arc::default()),
-        }
+        Self::knowing(&KNOWN)
     }
 }
 
 impl BetaFeatures {
+    /// Knowing these ids rather than KNOWN: for the tests, which say ids KNOWN does not have yet.
+    fn knowing(ids: &[&str]) -> Self {
+        Self {
+            known: ids.iter().map(|id| (*id).to_string()).collect(),
+            enabled: watch::Sender::new(Arc::default()),
+        }
+    }
+
     /// Whether the Beta feature of this id is enabled: false until the Gasho server tells.
     pub(crate) fn enabled(&self, id: &str) -> bool {
         self.enabled.borrow().contains(id)
@@ -65,8 +73,8 @@ impl Daemon {
     }
 
     /// The ids that the capabilities say.
-    pub(super) fn beta_known() -> Vec<String> {
-        KNOWN.iter().map(|id| (*id).to_string()).collect()
+    pub(super) fn beta_known(&self) -> Vec<String> {
+        self.beta.known.clone()
     }
 
     /// The Gasho server's beta: the ids enabled now.
@@ -91,9 +99,40 @@ impl Daemon {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use gasho_protocol::HubToDaemon;
+    use serde_json::json;
 
     use super::super::trial::tests::{last_of, make};
+    use super::BetaFeatures;
+
+    #[tokio::test]
+    async fn gasho_daemon_says_in_its_capabilities_the_ids_of_the_beta_features_it_knows() {
+        let dir = tempfile::tempdir().unwrap();
+        // This version knows none: [] is said all the same, so that the Gasho server tells it what is enabled.
+        let (d, mut sent) = make(dir.path());
+        d.emit_capabilities();
+        assert_eq!(last_of(&mut sent, "capabilities")["betaFeatures"], json!([]));
+
+        // One that knows a Beta feature says its id, and says it again once connected again.
+        let (d, mut sent) = make(dir.path());
+        let d = Arc::into_inner(d).map(|mut d| {
+            d.beta = BetaFeatures::knowing(&["test-feature"]);
+            Arc::new(d)
+        });
+        let d = d.expect("the only Arc of the daemon");
+        d.emit_capabilities();
+        assert_eq!(
+            last_of(&mut sent, "capabilities")["betaFeatures"],
+            json!(["test-feature"])
+        );
+        d.on_ready();
+        assert_eq!(
+            last_of(&mut sent, "capabilities")["betaFeatures"],
+            json!(["test-feature"])
+        );
+    }
 
     #[tokio::test]
     async fn gasho_daemon_says_the_beta_features_it_knows_and_reads_whether_each_is_enabled_as_the_gasho_server_tells()
@@ -105,8 +144,7 @@ mod tests {
         // Connected, it says the ids it knows: [] when none, so that the Gasho server tells it what is enabled.
         d.emit_capabilities();
         let capabilities = last_of(&mut sent, "capabilities");
-        assert_eq!(capabilities["betaFeatures"], serde_json::json!(super::KNOWN));
-        assert!(capabilities["betaFeatures"].is_array());
+        assert_eq!(capabilities["betaFeatures"], json!(super::KNOWN));
 
         // Until the Gasho server tells (an older one never does), none is enabled.
         assert!(!d.beta_enabled("hello"));
