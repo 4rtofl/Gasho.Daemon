@@ -25,3 +25,8 @@ gh api graphql \
 - PR の本文には、作業した sub-issue を `Closes 4rtofl/Gasho.Daemon#<sub-issue の番号>` と書きます。マージで sub-issue が閉じます
 - コミットには、エージェントの trailer を付けます（Claude Code なら `Co-Authored-By:` と `Claude-Session:`）
 - 自分ではマージしません。マージは、自動マージか人が行います
+
+## 貢献の流れを変えるとき
+
+- 貢献の流れ（Issue のテンプレートとトリアージ、ラベル、Status、ブランチと PR の書き方、自動マージ、Epic の PR のレビュー、リリース、ルールセットと必須のチェック、手元で確かめるコマンド）を変える作業では、Gasho.Epic の CONTRIBUTING.md も、同じ親の Issue の中で直します。直すのは、Gasho.Epic の sub-issue です。同じ親に、それを受け持つ Gasho.Epic の sub-issue が無ければ、利用者に知らせます
+- このリポジトリの必須のチェックや、手元で確かめるコマンドを変えたときは、このリポジトリの CONTRIBUTING.md を、同じ PR で直します
