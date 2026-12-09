@@ -873,6 +873,14 @@ export interface HubUpdateInfo {
   rolledBack?: { from: string; to: string; error?: string; at: Int };
 }
 
+/**
+ * The release channel the Gasho server keeps, the same for every working server and browser (Gasho.Epic#261; Gasho.Hub's
+ * docs/release-channel.md). "beta": the latest release, as before. "stable": the versions 4rtofl/Gasho.Epic's
+ * stable.json raised to Stable. No version is gone back to by it: on Stable, a version newer than Stable's stays until
+ * Stable catches up.
+ */
+export type ReleaseChannel = "beta" | "stable";
+
 /** The Gasho server itself, as browsers see it. */
 export interface ServerInfo {
   /** Its version (a clone says the version of its source). */
@@ -909,14 +917,23 @@ export interface ServerInfo {
    * every browser. At first "in-progress" and "in-review"; empty when all were removed. Absent from an older Gasho server.
    */
   headings?: WorktreeHeading[];
+  /** The release channel (absent from an older Gasho server: Beta). Changed with server.channel.set. */
+  releaseChannel?: ReleaseChannel;
 }
 
 /** The latest published versions, as the Gasho server last looked them up on the package registry. */
 export interface LatestVersions {
+  /** The channel they are the latest of (absent from an older Gasho server: Beta). */
+  channel?: ReleaseChannel;
   /** gasho-daemon (@4rtofl/gasho-daemon). */
   daemon?: string;
   /** The Gasho server (@4rtofl/gasho-hub). */
   hub?: string;
+  /**
+   * On Stable, the Gasho server runs a version newer than Stable's (`hub`): it stays at it until Stable catches up.
+   * gasho-daemon's is told by comparing a machine's daemonVersion with `daemon`.
+   */
+  hubAhead?: boolean;
   /** Why the Gasho server's version could not be looked up (it is published later than gasho-daemon). */
   hubError?: string;
   /** When they were last looked up (ms since the epoch). */
@@ -1486,6 +1503,14 @@ export type HubToDaemon =
    * field it does not know, and ignores a type it does not know.
    */
   | { type: "agent.defaults"; defaults: AgentDefaults }
+  /**
+   * The release channel (ServerInfo.releaseChannel). Sent after every welcome, and to every gasho-daemon whenever it
+   * changes. gasho-daemon looks up its latest version (`gasho-daemon update` without a version) on it: on Stable,
+   * <GASHO_DAEMON_RELEASES>/stable/latest.json. It keeps the last one in its state folder, and uses it until it is told
+   * another (also under an older Gasho server, which does not send this); Beta until one is told. An older gasho-daemon
+   * ignores this.
+   */
+  | { type: "release.channel"; channel: ReleaseChannel }
   | { type: "transcript.get"; requestId: string; sessionId: string; before?: Int; limit: Int }
   | { type: "git.graph.get"; requestId: string; sessionId: string; repo?: string }
   | { type: "dir.get"; requestId: string; sessionId: string; path: string }
@@ -1655,6 +1680,11 @@ export type ClientToHub =
   | { type: "defaultEffort.set"; requestId: string; effort?: EffortLevel }
   /** Changes the model a new session of Claude Code starts with; without `model` (or "default"), Claude Code's own default. */
   | { type: "defaultModel.set"; requestId: string; model?: SessionModel }
+  /**
+   * Changes the release channel (answered with server.result; every browser gets the new server, and every gasho-daemon
+   * release.channel). An older Gasho server does not answer this.
+   */
+  | { type: "server.channel.set"; requestId: string; channel: ReleaseChannel }
   /**
    * Changes the model or the effort level a new session of an agent that lists its models starts with
    * (ServerInfo.agentDefaults); without `value`, the agent's own default. Claude Code's are defaultModel.set and

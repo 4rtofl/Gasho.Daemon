@@ -1,6 +1,9 @@
 // The releases of gasho-daemon as gasho.4rtofl.org/daemon/ gives them (#23, #24), for the update (#26):
 //
-//   <base>/latest.json                       the latest release's manifest.json (404 while there are pre-releases only)
+//   <base>/latest.json                       the latest release's manifest.json (404 while there are pre-releases only):
+//                                            the Beta channel
+//   <base>/stable/latest.json                the manifest.json of the release Gasho.Epic's stable.json names: the Stable
+//                                            channel (Gasho.Epic#261; 404 while there is none)
 //   <base>/<version>/manifest.json           { version, platforms: { <machine>: { file, sha256, size } } }
 //   <base>/<version>/<file>                  the tarball of a machine: a redirect to GitHub, which redirects again
 //
@@ -12,6 +15,7 @@ use std::io::{Read, Write};
 use std::path::Path;
 use std::time::Duration;
 
+use gasho_protocol::ReleaseChannel;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
@@ -111,9 +115,18 @@ pub fn parse_manifest(text: &str, version: Option<&str>) -> Result<Manifest, Str
     })
 }
 
-/// The latest release's version (<base>/latest.json), or None when no release is the latest yet (pre-releases only).
-pub fn latest_version(base: &str) -> Result<Option<String>, String> {
-    let url = format!("{base}/latest.json");
+/// Where the latest release of `channel` is told: <base>/latest.json for Beta, <base>/stable/latest.json for Stable.
+pub fn latest_url(base: &str, channel: ReleaseChannel) -> String {
+    match channel {
+        ReleaseChannel::Stable => format!("{base}/stable/latest.json"),
+        ReleaseChannel::Beta | ReleaseChannel::Unrecognized => format!("{base}/latest.json"),
+    }
+}
+
+/// The latest release's version on `channel` (latest_url), or None when the channel has no release yet (on Beta,
+/// while there are pre-releases only; on Stable, while stable.json is not there).
+pub fn latest_version(base: &str, channel: ReleaseChannel) -> Result<Option<String>, String> {
+    let url = latest_url(base, channel);
     let Some(text) = get_text(&url)? else {
         return Ok(None);
     };

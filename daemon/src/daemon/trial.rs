@@ -10,12 +10,32 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use gasho_protocol::{CommandResult, DaemonUpdateInfo};
+use gasho_protocol::{CommandResult, DaemonUpdateInfo, ReleaseChannel};
 use tokio::sync::Notify;
 
 use super::{DAEMON_VERSION, Daemon, failed};
 use crate::log;
 use crate::self_update::{UpdateSetup, Updater, UpdaterOptions, node_of, repo_info, trial_ms_of};
+
+/// The file in the state folder that keeps the release channel the Gasho server said last: "beta" or "stable".
+pub(crate) const CHANNEL_FILE: &str = "release-channel";
+
+/// The release channel saved in the state folder; Beta when none is, or it cannot be read.
+pub(crate) fn load_channel(state_dir: &std::path::Path) -> ReleaseChannel {
+    match std::fs::read_to_string(state_dir.join(CHANNEL_FILE)) {
+        Ok(s) if s.trim() == "stable" => ReleaseChannel::Stable,
+        _ => ReleaseChannel::Beta,
+    }
+}
+
+/// Saves the release channel in the state folder, through a file beside it and a rename.
+fn save_channel(state_dir: &std::path::Path, channel: ReleaseChannel) -> std::io::Result<()> {
+    std::fs::create_dir_all(state_dir)?;
+    let file = state_dir.join(CHANNEL_FILE);
+    let tmp = state_dir.join(format!("{CHANNEL_FILE}.tmp"));
+    std::fs::write(&tmp, format!("{channel}\n"))?;
+    std::fs::rename(&tmp, &file)
+}
 
 /// How long after starting the folders of versions no longer used are removed (see Updater::prune).
 const PRUNE_VERSIONS: Duration = Duration::from_secs(2 * 60);
@@ -106,7 +126,33 @@ impl Daemon {
             "home": home,
             "update": self.update_info(),
             "launchOptions": crate::control::LAUNCH_OPTIONS,
+            "channel": self.release_channel(),
         })
+    }
+
+    /// The release channel to look up the latest version on (Gasho.Epic#261): what the Gasho server said last.
+    pub(crate) fn release_channel(&self) -> ReleaseChannel {
+        *self.release_channel.lock().unwrap()
+    }
+
+    /// release.channel: kept, and saved in the state folder (CHANNEL_FILE) for the next start and for the time the
+    /// Gasho server cannot be reached. A channel this version does not know is taken for Beta, the latest release as
+    /// before. Not forgotten at welcome: an older Gasho server, which says none, is run only after going back to it by
+    /// hand, and reading /daemon/stable/ under it does no harm.
+    pub(crate) fn set_release_channel(&self, channel: ReleaseChannel) {
+        let channel = match channel {
+            ReleaseChannel::Stable => ReleaseChannel::Stable,
+            ReleaseChannel::Beta | ReleaseChannel::Unrecognized => ReleaseChannel::Beta,
+        };
+        let mut kept = self.release_channel.lock().unwrap();
+        if *kept == channel {
+            return;
+        }
+        *kept = channel;
+        log!("the release channel is {channel} now");
+        if let Err(e) = save_channel(&self.cfg.state_dir, channel) {
+            log!("could not save the release channel: {e}");
+        }
     }
 
     /// daemon.update: begins an update to `version`.
@@ -309,6 +355,52 @@ pub(super) mod tests {
             }
         }
         last
+    }
+
+    #[tokio::test]
+    async fn the_channel_the_gasho_server_says_is_kept_over_welcomes_and_starts_and_is_beta_until_one_says_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let (d, _sent) = make(dir.path());
+        let channel =
+            async |d: &Arc<Daemon>| d.on_control(serde_json::json!({ "op": "daemon.status" })).await["channel"].clone();
+        // No Gasho server has ever said one: Beta, and nothing is saved.
+        assert_eq!(channel(&d).await, "beta");
+        assert!(!dir.path().join(CHANNEL_FILE).exists());
+        d.on_hub_message(HubToDaemon::ReleaseChannel {
+            channel: ReleaseChannel::Stable,
+        });
+        assert_eq!(channel(&d).await, "stable");
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join(CHANNEL_FILE)).unwrap(),
+            "stable\n"
+        );
+        // The Gasho server connects again (or an older one, which says none): still Stable until it says otherwise, so
+        // that an update looked up before release.channel arrives does not go to Beta's version.
+        d.on_ready();
+        assert_eq!(channel(&d).await, "stable");
+        // The next start, before any Gasho server is reached: what was saved.
+        drop(d);
+        let (d, _sent) = make(dir.path());
+        assert_eq!(channel(&d).await, "stable");
+        d.on_hub_message(HubToDaemon::ReleaseChannel {
+            channel: ReleaseChannel::Beta,
+        });
+        assert_eq!(channel(&d).await, "beta");
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join(CHANNEL_FILE)).unwrap(),
+            "beta\n"
+        );
+        // A channel this version does not know: Beta, the latest release as before.
+        d.on_hub_message(HubToDaemon::ReleaseChannel {
+            channel: ReleaseChannel::Stable,
+        });
+        let unknown: HubToDaemon = serde_json::from_str(r#"{"type":"release.channel","channel":"nightly"}"#).unwrap();
+        d.on_hub_message(unknown);
+        assert_eq!(channel(&d).await, "beta");
+        // A saved file that cannot be read as a channel: Beta.
+        std::fs::write(dir.path().join(CHANNEL_FILE), "nightly\n").unwrap();
+        assert_eq!(load_channel(dir.path()), ReleaseChannel::Beta);
+        assert_eq!(load_channel(&dir.path().join("none")), ReleaseChannel::Beta);
     }
 
     #[tokio::test]

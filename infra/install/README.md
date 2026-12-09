@@ -4,8 +4,10 @@
 
 | パス | 返すもの |
 |---|---|
-| `/daemon/install.sh` | 最新のリリースの `install.sh`（GitHub の `releases/latest/download/install.sh`） |
-| `/daemon/latest.json` | 最新のリリースの `manifest.json` |
+| `/daemon/install.sh` | 最新のリリースの `install.sh`（GitHub の `releases/latest/download/install.sh`）。Beta チャネル |
+| `/daemon/latest.json` | 最新のリリースの `manifest.json`。Beta チャネル |
+| `/daemon/stable/install.sh` | `stable.json` の `daemon` の版のリリースの `install.sh`（手を加えない） |
+| `/daemon/stable/latest.json` | `stable.json` の `daemon` の版のリリースの `manifest.json`。Stable チャネル |
 | `/daemon/<版>/install.sh`・`/daemon/<版>/manifest.json` | tag `daemon-v<版>` のリリースのもの（pre-release も） |
 | `/daemon/<版>/gasho-daemon-<platform>.tar.gz` | `https://github.com/4rtofl/Gasho.Daemon/releases/download/daemon-v<版>/<ファイル>` への 302 |
 
@@ -16,6 +18,18 @@
 - GitHub が 404 のほかの失敗を返したとき・つながらないときは 502（キャッシュしない）
 - キャッシュ：GitHub から取ったものは、Cloudflare の Cache API に、200 は 5 分、404 は 1 分置く（キーはパス。クエリは見ない）。応答の `Cache-Control` も同じ長さ（`public, max-age=300`・`max-age=60`）。302 と、受け付けないパスの 404 は `max-age=300`。そのため、新しいリリースを公開してから `/daemon/latest.json` などに出るまで、最長 5 分（それまで 404 だったものは 1 分）かかる
 - GitHub のトークンも secret も持たない（このリポジトリは公開）
+
+### Stable チャネル（`/daemon/stable/`）
+
+チャネル（Beta・Stable）は 4rtofl/Gasho.Epic#261 で足した（このリポジトリは #161。決まりと口の正は、4rtofl/Gasho.Hub の `docs/release-channel.md`）。今の `/daemon/install.sh`・`/daemon/latest.json` は、変えずに Beta として返す。
+
+- Stable の版は、4rtofl/Gasho.Epic の main の `stable.json`（`wrangler.jsonc` の `vars.STABLE`、`https://raw.githubusercontent.com/4rtofl/Gasho.Epic/main/stable.json`）の `daemon` を読む。トークンは持たない（Gasho.Epic は公開）。形は `{"epic": "<コミット>", "daemon": "x.y.z", "hub": "x.y.z", "web": "x.y.z"}`
+- 要求のたびに `stable.json` を読み、その版の `daemon-v<版>` のリリースのファイルを返す。答えは、ほかと同じくパスをキーに Cache API に置く（200 は 5 分、404 は 1 分）。そのため `stable.json` が書き換わってから `/daemon/stable/latest.json` が新しい版を返すまで、raw.githubusercontent.com のキャッシュ（5 分ほど）と合わせて、最長 10 分ほどかかる
+- `stable.json` が無いときは、`/daemon/stable/*` は 404（1 分キャッシュ）
+- `stable.json` が読めない（404 のほかの失敗・つながらない）、JSON でない、`daemon` に `x.y.z` の版が無いときは 502（キャッシュしない）。ログに理由を出す
+- `stable.json` の版のリリースが無いときは 404
+- `/daemon/stable/install.sh` は、そのリリースの `install.sh` を手を加えずに返す。install.sh は自分の版を書き込んであるので、`stable.json` の版が入る。gasho-daemon のチャネルは Gasho サーバーが渡す（`release.channel`）ので、install.sh はチャネルを持たない
+- gasho-daemon は、Gasho サーバーが Stable のとき、`gasho-daemon update`（版を書かないとき）で `/daemon/stable/latest.json` を読む（[docs/install.md](../../docs/install.md) の「チャネル（Beta・Stable）」）
 
 ## デプロイの手順
 
@@ -50,6 +64,8 @@ curl -fsSL https://gasho.4rtofl.org/daemon/1.0.0/manifest.json
 curl -sI https://gasho.4rtofl.org/daemon/1.0.0/gasho-daemon-linux-x64.tar.gz   # 302 と Location
 curl -fsSL -o x.tar.gz https://gasho.4rtofl.org/daemon/1.0.0/gasho-daemon-linux-x64.tar.gz && sha256sum x.tar.gz   # manifest.json の sha256 と同じ
 curl -s -o /dev/null -w '%{http_code}\n' https://gasho.4rtofl.org/daemon/latest.json   # pre-release しか無いあいだは 404
+curl -fsSL https://gasho.4rtofl.org/daemon/stable/latest.json                 # stable.json の daemon の版
+curl -fsSL https://gasho.4rtofl.org/daemon/stable/install.sh | grep '^VERSION='   # 同じ版
 ```
 
 ## 手元で動かす
