@@ -1506,8 +1506,9 @@ export type HubToDaemon =
   /**
    * The release channel (ServerInfo.releaseChannel). Sent after every welcome, and to every gasho-daemon whenever it
    * changes. gasho-daemon looks up its latest version (`gasho-daemon update` without a version) on it: on Stable,
-   * <GASHO_DAEMON_RELEASES>/stable/latest.json. It forgets it at each welcome, so that under an older Gasho server, which
-   * does not send this, it is Beta; an older gasho-daemon ignores this.
+   * <GASHO_DAEMON_RELEASES>/stable/latest.json. It keeps the last one in its state folder, and uses it until it is told
+   * another (also under an older Gasho server, which does not send this); Beta until one is told. An older gasho-daemon
+   * ignores this.
    */
   | { type: "release.channel"; channel: ReleaseChannel }
   | { type: "transcript.get"; requestId: string; sessionId: string; before?: Int; limit: Int }

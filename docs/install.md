@@ -96,9 +96,10 @@ gasho-daemon update 1.2.3     # 版を決めて（前の版に戻すときも）
 - **Beta**（既定）：最新のリリース。`<取り先>/latest.json`
 - **Stable**：4rtofl/Gasho.Epic の `stable.json` に、人が格上げした版。`<取り先>/stable/latest.json`（Worker が `stable.json` の `daemon` の版の `manifest.json` を返す。[infra/install/README.md](../infra/install/README.md)）
 
-gasho-daemon は、Gasho サーバーにつながるたびに、チャネル（`release.channel`）を受け取ります。`gasho-daemon update` で版を書かないときは、そのチャネルの最新の版に更新します。
+gasho-daemon は、Gasho サーバーにつながるたびに、チャネル（`release.channel`）を受け取ります。最後に受けたチャネルは、state フォルダー（`~/.config/gasho/release-channel`）に `beta` か `stable` で残します。`gasho-daemon update` で版を書かないときは、そのチャネルの最新の版に更新します。
 
-- チャネルを受けていないとき（チャネルを持たない古い Gasho サーバーにつないだとき、まだつながっていないとき）は Beta です。今までと同じ版を最新とします
+- 起動したあと、Gasho サーバーからチャネルが届くまでと、つながっていないあいだは、残したチャネルを使います。チャネルを持たない古い Gasho サーバーにつないだときも、残したチャネルのままです
+- 一度もチャネルを受けていないとき（残したものが無いとき）は Beta です。今までと同じ版を最新とします
 - 版は下げません。チャネルの最新の版が今の版より古いときは、更新しません（Stable が追いつくまで、今の版のまま）
 - 試しの期間と、うまく起動しない版から戻る決まりは、チャネルにかかわらず同じです
 - Gasho の画面の「更新」（`daemon.update`）と `gasho-daemon update <版>` は、書いた版を入れます（前の版に戻す道のため）。どの版を出すかは、Gasho サーバーと画面が決めます
