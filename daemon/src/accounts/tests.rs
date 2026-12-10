@@ -9,6 +9,9 @@ use super::*;
 /// What `claude auth login` wrote to its terminal (Claude Code 2.1.339), with another URL.
 const CLAUDE_LOGIN_OUTPUT: &str = "Opening browser to sign in\u{2026}\r\nIf the browser didn't open, visit:\r\n\u{1b}]8;;https://claude.ai/oauth/authorize?code=true&state=abc\u{7}\u{1b}[94mhttps://claude.ai/oauth/authorize?code=true&state=abc\u{1b}[39m\u{1b}]8;;\u{7}\r\nPaste code here if prompted > ";
 
+/// What the fakes' login files hold besides the email address: a token, which nothing Gasho tells may hold.
+const SECRET: &str = "sk-ant-oat01-GashoTestSecretToken";
+
 /// A fake `claude`: `auth login` asks for a code until one starting with "good" logs it in (into .credentials.json,
 /// with the email address it is given) or "fail" makes it fail; `auth status` and `auth logout` use the same file. The
 /// folder is CLAUDE_CONFIG_DIR, or `home` without it.
@@ -33,7 +36,7 @@ case "$1 $2" in
     IFS= read -r code || exit 1
     code=$(printf %s "$code" | tr -d '\r')
     case "$code" in
-      good*) printf '{{"email":"%s"}}' "$code@example.com" > "$D/.credentials.json"; mkdir -p "$D/backups"; echo 'Login successful.'; exit 0;;
+      good*) printf '{{"email":"%s","accessToken":"{secret}"}}' "$code@example.com" > "$D/.credentials.json"; mkdir -p "$D/backups"; echo 'Login successful.'; exit 0;;
       fail) echo 'OAuth error: invalid_grant'; exit 1;;
       *) echo 'Invalid code';;
     esac
@@ -50,7 +53,8 @@ case "$1 $2" in
 esac
 "#,
         home = home.display(),
-        log = dir.join("claude-calls.log").display()
+        log = dir.join("claude-calls.log").display(),
+        secret = SECRET
     );
     std::fs::write(&file, script).unwrap();
     std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -88,7 +92,7 @@ app-server)
         echo '{{"method":"account/login/completed","params":{{"loginId":"other","success":true,"error":null}}}}'
         ( while [ ! -f '{dir}/approve' ]; do sleep 0.05; done
           echo db > "$H/state_5.sqlite"
-          echo '{{"email":"codex@example.com"}}' > "$H/auth.json"
+          echo '{{"email":"codex@example.com","tokens":{{"access_token":"{secret}"}}}}' > "$H/auth.json"
           echo '{{"method":"account/login/completed","params":{{"loginId":"L1","success":true,"error":null}}}}' ) & ;;
       *'"method":"account/login/cancel"'*) echo "{{\"id\":$id,\"result\":{{\"status\":\"canceled\"}}}}";;
       *'"method":"account/read"'*)
@@ -103,7 +107,8 @@ app-server)
 esac
 "#,
         home = home.display(),
-        dir = dir.display()
+        dir = dir.display(),
+        secret = SECRET
     );
     std::fs::write(&file, script).unwrap();
     std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -124,11 +129,19 @@ impl Setup {
         }
         // "home" of each is logged in, with the person's settings.
         let claude_home = dir.path().join("claude-home");
-        std::fs::write(claude_home.join(".credentials.json"), r#"{"email":"home@example.com"}"#).unwrap();
+        std::fs::write(
+            claude_home.join(".credentials.json"),
+            format!(r#"{{"email":"home@example.com","accessToken":"{SECRET}"}}"#),
+        )
+        .unwrap();
         std::fs::write(claude_home.join("settings.json"), "{}").unwrap();
         std::fs::create_dir_all(claude_home.join("projects")).unwrap();
         let codex_home = dir.path().join("codex-home");
-        std::fs::write(codex_home.join("auth.json"), "{}").unwrap();
+        std::fs::write(
+            codex_home.join("auth.json"),
+            format!(r#"{{"access_token":"{SECRET}"}}"#),
+        )
+        .unwrap();
         std::fs::write(codex_home.join("config.toml"), "").unwrap();
         let s = Setup {
             accounts: Accounts::load(Setup::options(dir.path(), Arc::default())),
@@ -364,12 +377,20 @@ async fn a_claude_login_relays_the_url_and_the_code_saves_the_account_and_switch
         t.path("claude-home/projects")
     );
     assert!(std::fs::symlink_metadata(dir.join("backups")).is_err());
-    let mode = std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777;
-    assert_eq!(mode, 0o700);
+    // Its folder, those above it and the state folder are the owner's alone; accounts.json is read and written by them.
+    let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+    for d in [
+        &dir,
+        &t.path("state/accounts/claude"),
+        &t.path("state/accounts"),
+        &t.path("state"),
+    ] {
+        assert_eq!(mode(d), 0o700, "{}", d.display());
+    }
     // home's login is as it was.
     assert_eq!(
         std::fs::read_to_string(t.path("claude-home/.credentials.json")).unwrap(),
-        r#"{"email":"home@example.com"}"#
+        format!(r#"{{"email":"home@example.com","accessToken":"{SECRET}"}}"#)
     );
     // Logging in and reading its state name the same CLAUDE_CONFIG_DIR, written the same way: on macOS, Claude Code
     // names the Keychain's item of the login after it, and would not find the login under another spelling.
@@ -379,6 +400,7 @@ async fn a_claude_login_relays_the_url_and_the_code_saves_the_account_and_switch
     assert!(calls.contains(&format!("auth status|{named}")), "{calls:?}");
 
     assert!(t.accounts.set_default(Agent::Claude, &added.id).await.unwrap());
+    assert_eq!(mode(&t.path("state/accounts.json")), 0o600);
     assert!(!t.accounts.set_default(Agent::Claude, &added.id).await.unwrap());
     assert_eq!(
         t.accounts.prepare_default(Agent::Claude),
@@ -511,4 +533,62 @@ async fn the_folders_of_logins_gasho_daemon_stopped_during_are_taken_away_at_its
     t.reload();
     assert!(!stray.exists());
     assert!(other.exists());
+}
+
+#[tokio::test]
+async fn what_is_told_of_the_accounts_never_holds_what_their_login_files_hold() {
+    let t = Setup::new();
+    let mut told = Vec::new();
+    let login = t.accounts.login_start(Agent::Claude).await.unwrap();
+    told.push(serde_json::to_string(&login).unwrap());
+    told.push(t.accounts.login_code(&login.login_id, "wrong").await.unwrap_err());
+    t.accounts.login_code(&login.login_id, "good3").await.unwrap();
+    let login = t.accounts.login_start(Agent::Codex).await.unwrap();
+    told.push(serde_json::to_string(&login).unwrap());
+    std::fs::write(t.path("bin/approve"), "").unwrap();
+    until("the account saved", 10_000, || {
+        t.listed(Agent::Codex).accounts.len() == 2
+    })
+    .await;
+    t.accounts.refresh(Agent::Claude).await;
+    t.accounts.refresh(Agent::Codex).await;
+    let machine = t.accounts.machine(true, true);
+    told.push(serde_json::to_string(&machine).unwrap());
+    let claude = &machine.claude.unwrap().accounts[1];
+    let codex = &machine.codex.unwrap().accounts[1];
+    told.push(t.accounts.set_default(Agent::Claude, "nope").await.unwrap_err());
+    told.push(std::fs::read_to_string(t.path("state/accounts.json")).unwrap());
+
+    // The files hold it; what is told has their email addresses, not it.
+    let own = t
+        .path("state/accounts/claude")
+        .join(&claude.id)
+        .join(".credentials.json");
+    assert!(std::fs::read_to_string(own).unwrap().contains(SECRET));
+    let own = t.path("state/accounts/codex").join(&codex.id).join("auth.json");
+    assert!(std::fs::read_to_string(own).unwrap().contains(SECRET));
+    assert!(
+        told[3].contains("good3@example.com") && told[3].contains("codex@example.com"),
+        "{}",
+        told[3]
+    );
+    for said in &told {
+        assert!(!said.contains(SECRET) && !said.contains("accessToken"), "{said}");
+    }
+}
+
+#[test]
+fn what_a_login_s_cli_said_is_logged_without_the_code_typed_into_it_nor_the_url_s_query() {
+    let typed = format!("{CLAUDE_LOGIN_OUTPUT}s3cret-c0de#st4te\r\n");
+    assert_eq!(
+        said(&typed, Some("s3cret-c0de#st4te")),
+        "Paste code here if prompted > …"
+    );
+    // A short code, which does not look like one, all the same.
+    assert_eq!(said("Paste code > abc\r\nabc", Some("abc")), "…");
+    assert_eq!(said(CLAUDE_LOGIN_OUTPUT, None), "Paste code here if prompted >");
+    assert_eq!(
+        said("visit https://claude.ai/oauth/authorize?code=true&state=abc\r\n", None),
+        "visit https://claude.ai/oauth/authorize?…"
+    );
 }

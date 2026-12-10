@@ -608,3 +608,21 @@ fn bootstrap_gives_up_after_its_tries_with_launchctls_error_of_the_last_one() {
     let error = r.error.unwrap();
     assert!(error.contains("exit status: 5"), "{error}");
 }
+
+#[test]
+fn doctor_tells_what_of_the_state_folder_others_can_read_and_how_to_narrow_it() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    std::fs::write(dir.path().join("accounts.json"), "{}").unwrap();
+    std::fs::set_permissions(dir.path().join("accounts.json"), std::fs::Permissions::from_mode(0o600)).unwrap();
+    assert_eq!(modes_check(dir.path()).level, Level::Ok);
+    std::fs::set_permissions(dir.path().join("accounts.json"), std::fs::Permissions::from_mode(0o644)).unwrap();
+    let c = modes_check(dir.path());
+    assert_eq!(c.level, Level::Warn);
+    assert!(c.detail.contains("accounts.json（644）"), "{}", c.detail);
+    let hint = c.hint.unwrap();
+    assert!(
+        hint.contains(&format!("chmod 600 '{}'", dir.path().join("accounts.json").display())),
+        "{hint}"
+    );
+}
