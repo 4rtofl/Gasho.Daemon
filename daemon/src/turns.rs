@@ -34,12 +34,13 @@ impl Turns {
         &self.list
     }
 
-    /// Takes the entry at `index` of the conversation; whether it begins a turn.
-    pub fn take(&mut self, e: &TranscriptEntry, index: i64) -> bool {
+    /// Takes the entry at `index` of the conversation; whether it begins a turn. `command`: the entry is a slash
+    /// command's own record (its note); Claude Code's other notes, such as that remote control is on, begin none.
+    pub fn take(&mut self, e: &TranscriptEntry, index: i64, command: bool) -> bool {
         if e.is_sidechain == Some(true) {
             return false;
         }
-        match instruction(e) {
+        match instruction(e, command) {
             Some(Instruction::Prompt(prompt)) => {
                 let index = self.switch_at.take().unwrap_or(index);
                 self.list.push(TranscriptTurn {
@@ -76,7 +77,7 @@ impl Turns {
 
 /// What an entry is as an instruction: the person's message (not one Claude took in during its work, which is more of
 /// the same turn), a shell command, or a slash command's note.
-fn instruction(e: &TranscriptEntry) -> Option<Instruction> {
+fn instruction(e: &TranscriptEntry, command: bool) -> Option<Instruction> {
     if e.compaction.is_some() || e.interrupted == Some(true) {
         return None;
     }
@@ -108,7 +109,7 @@ fn instruction(e: &TranscriptEntry) -> Option<Instruction> {
             }
             Some(Instruction::Prompt(head(&text, PROMPT_CHARS)))
         }
-        TranscriptEntryRole::System if texts.len() == 1 && text.starts_with('/') => {
+        TranscriptEntryRole::System if command && texts.len() == 1 && text.starts_with('/') => {
             let name = text.split(char::is_whitespace).next().unwrap_or("");
             if SWITCHES.contains(&name) {
                 Some(Instruction::Switch)
@@ -193,10 +194,11 @@ mod tests {
             ..user(uuid, "")
         }
     }
-    fn read(entries: &[TranscriptEntry]) -> Turns {
+    /// `commands`: the entries that are slash commands' own records.
+    fn read(entries: &[TranscriptEntry], commands: &[&str]) -> Turns {
         let mut turns = Turns::default();
         for (i, e) in entries.iter().enumerate() {
-            turns.take(e, i as i64);
+            turns.take(e, i as i64, commands.contains(&e.uuid.as_str()));
         }
         turns
     }
@@ -218,30 +220,35 @@ mod tests {
         interrupted.interrupted = Some(true);
         let mut side = user("12", "a subagent's prompt");
         side.is_sidechain = Some(true);
-        let turns = read(&[
-            note("0", "Claude Code の注記"),
-            user("1", "  直して  "),
-            reply("2", "直します。まず読みます"),
-            results("3"),
-            reply("4", "## 直しました。\n\n- 1 つめ"),
-            // Taken in during the work: more of the same turn.
-            queued,
-            reply("6", "PR の本文も直しました！続けて"),
-            // A switch typed with an instruction begins that instruction's turn, its notes included.
-            note("7", "/model opus"),
-            note("8", "Set model to Opus 5.5"),
-            user("9", "見直して"),
-            compacted,
-            interrupted,
-            side,
-            // A slash command and a shell command are turns of their own; what the shell printed is not.
-            note("13", "/compact"),
-            user("14", "<bash-input>git status</bash-input>"),
-            user(
-                "15",
-                "<bash-stdout>On branch main</bash-stdout><bash-stderr></bash-stderr>",
-            ),
-        ]);
+        let turns = read(
+            &[
+                note("0", "Claude Code の注記"),
+                user("1", "  直して  "),
+                reply("2", "直します。まず読みます"),
+                results("3"),
+                reply("4", "## 直しました。\n\n- 1 つめ"),
+                // Taken in during the work: more of the same turn.
+                queued,
+                reply("6", "PR の本文も直しました！続けて"),
+                // A switch typed with an instruction begins that instruction's turn, its notes included.
+                note("7", "/model opus"),
+                note("8", "Set model to Opus 5.5"),
+                user("9", "見直して"),
+                compacted,
+                interrupted,
+                side,
+                // A slash command and a shell command are turns of their own; what the shell printed is not.
+                note("13", "/compact"),
+                user("14", "<bash-input>git status</bash-input>"),
+                user(
+                    "15",
+                    "<bash-stdout>On branch main</bash-stdout><bash-stderr></bash-stderr>",
+                ),
+                // A note of Claude Code's own that reads like a command.
+                note("16", "/remote-control is active · Continue here"),
+            ],
+            &["7", "13"],
+        );
         assert_eq!(
             shape(&turns),
             [
@@ -262,13 +269,16 @@ mod tests {
     #[test]
     fn a_switch_that_a_reply_follows_begins_no_turn() {
         // /model typed alone: its notes stay in the turn before, and the next instruction begins at itself.
-        let turns = read(&[
-            user("1", "a"),
-            reply("2", "b"),
-            note("3", "/effort high"),
-            reply("4", "c"),
-            user("5", "d"),
-        ]);
+        let turns = read(
+            &[
+                user("1", "a"),
+                reply("2", "b"),
+                note("3", "/effort high"),
+                reply("4", "c"),
+                user("5", "d"),
+            ],
+            &["3"],
+        );
         assert_eq!(shape(&turns).iter().map(|t| t.0).collect::<Vec<_>>(), [0, 4]);
     }
 

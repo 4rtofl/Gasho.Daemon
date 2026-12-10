@@ -1252,7 +1252,9 @@ pub fn parse_record(rec: &Value, meta: &mut TranscriptMeta) -> Option<Transcript
 }
 
 /// Each complete line's entry, with where its line starts in `buf`.
-fn parse_lines(buf: &[u8], meta: &mut TranscriptMeta, mut each: impl FnMut(TranscriptEntry, usize)) {
+/// Reads the records of `buf` and gives each entry, with where its line starts and whether it is a slash command's own
+/// record (Turns::take).
+fn parse_lines(buf: &[u8], meta: &mut TranscriptMeta, mut each: impl FnMut(TranscriptEntry, usize, bool)) {
     let mut start = 0;
     while let Some(nl) = buf[start..].iter().position(|b| *b == b'\n') {
         let at = start;
@@ -1267,7 +1269,11 @@ fn parse_lines(buf: &[u8], meta: &mut TranscriptMeta, mut each: impl FnMut(Trans
         if rec.is_object()
             && let Some(entry) = parse_record(&rec, meta)
         {
-            each(entry, at);
+            let content = rec
+                .get("content")
+                .or_else(|| rec.get("message").and_then(|m| m.get("content")));
+            let command = content.and_then(Value::as_str).and_then(command_name).is_some();
+            each(entry, at, command);
         }
     }
 }
@@ -1348,8 +1354,8 @@ impl TranscriptTail {
             let mut out = Vec::new();
             let starts = &mut self.starts;
             let turns = &mut self.turns;
-            parse_lines(&data[..complete], meta, |entry, at| {
-                turns.take(&entry, starts.len() as i64);
+            parse_lines(&data[..complete], meta, |entry, at, command| {
+                turns.take(&entry, starts.len() as i64, command);
                 out.push(entry);
                 starts.push(base + at as u64);
             });
@@ -1382,7 +1388,7 @@ impl TranscriptTail {
         let mut entries = Vec::new();
         // An entry is made from its own line alone; what the lines say about the session was taken when they were read.
         let buf = read_range(&self.file, from, to - from).await?;
-        parse_lines(&buf, &mut TranscriptMeta::default(), |e, _| entries.push(e));
+        parse_lines(&buf, &mut TranscriptMeta::default(), |e, _, _| entries.push(e));
         Ok(Page { entries, start, total })
     }
 }
