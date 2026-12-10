@@ -242,6 +242,7 @@ async fn a_session_of_antigravity_is_started_answered_and_removed_as_from_gashos
             effort: None,
             model: Some(serde_json::from_value(json!("opus")).unwrap()),
             profile: None,
+            account: None,
         },
     )
     .await;
@@ -305,7 +306,7 @@ async fn a_session_of_antigravity_is_started_answered_and_removed_as_from_gashos
     );
 
     // Not forked, no tasks in the background.
-    let r = d.fork(&id, None, None).await;
+    let r = d.fork(&id, None, None, None).await;
     assert_eq!(
         r.error.as_deref(),
         Some("Antigravity のセッションは、フォークできません。")

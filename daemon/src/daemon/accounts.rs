@@ -1,16 +1,25 @@
 // What the Gasho server asks of the accounts (4rtofl/Gasho.Daemon#132): logging in, typing Claude Code's code, giving a
 // login up, logging out and switching the default. The accounts themselves are accounts.rs's; here the daemon follows a
 // change of the default: Codex's app-server starts again with the new one.
+//
+// While the Beta feature session-accounts is enabled, each session of Claude Code runs with an account of its own
+// (4rtofl/Gasho.Epic#498): the one it was started with (ManagedSession::account), which what runs for it uses too.
 use std::sync::Arc;
 
-use gasho_protocol::{CommandResult, DaemonToHub, HubToDaemon, Int};
+use gasho_protocol::{AgentKind, CommandResult, DaemonToHub, HubToDaemon, Int};
 
+use super::beta::SESSION_ACCOUNTS;
 use super::{Daemon, spawn};
 use crate::accounts::Agent;
 use crate::launch::{error, result};
 use crate::log;
+use crate::sessions::{AgentRow, list_agents};
 
 const NO_AGENT: &str = "この種類のエージェントのアカウントは扱えません。";
+const NO_PICK: &str = "この gasho-daemon では、セッションのアカウントを選べません（Beta 機能 session-accounts が有効なときだけ選べます）。";
+const NO_PICK_HERE: &str = "このエージェントのセッションでは、アカウントを選べません。";
+const UNKNOWN_ACCOUNT: &str = "そのアカウントは、この working server に保存されていません。";
+const IN_USE: &str = "このアカウントを使っているセッションがあります。";
 
 impl Daemon {
     /// Answers account.*; gives back the rest.
@@ -56,9 +65,18 @@ impl Daemon {
                 request_id,
                 agent,
                 account,
+                force,
             } => spawn(self, move |d| async move {
+                let in_use = match Agent::of(agent) {
+                    Some(Agent::Claude) if force != Some(true) => d.sessions_with_account(&account),
+                    _ => Vec::new(),
+                };
                 let r = match Agent::of(agent) {
                     None => error(NO_AGENT),
+                    Some(_) if !in_use.is_empty() => CommandResult {
+                        in_use: Some(in_use),
+                        ..error(IN_USE)
+                    },
                     Some(agent) => match d.accounts.logout(agent, &account).await {
                         Ok(default_changed) => {
                             let stopped = d.default_changed(agent, default_changed).await;
@@ -135,6 +153,80 @@ impl Daemon {
             Agent::Claude => spawn(self, |d| async move { d.refresh_claude().await }),
             Agent::Codex => spawn(self, |d| async move { d.refresh_codex().await }),
         }
+    }
+
+    /// Whether sessions of Claude Code pick their accounts (the Beta feature session-accounts).
+    pub(crate) fn picks_accounts(&self) -> bool {
+        self.beta_enabled(SESSION_ACCOUNTS)
+    }
+
+    /// The account of Claude Code the session `session_id` (also by an id it had before /clear) runs with, while
+    /// sessions pick their accounts: the one it was started with while that is saved, else the default. None while they
+    /// do not: what runs for it goes on as before (with the default account, or gasho-daemon's own environment).
+    pub(crate) fn claude_account_of(&self, session_id: &str) -> Option<String> {
+        if !self.picks_accounts() {
+            return None;
+        }
+        let own = self.managed().find(session_id).and_then(|m| m.account.clone());
+        Some(
+            own.filter(|a| self.accounts.has(Agent::Claude, a))
+                .unwrap_or_else(|| self.accounts.default_id(Agent::Claude)),
+        )
+    }
+
+    /// The account of Claude Code a session starts with: `asked` (session.launch, session.fork and session.resume's
+    /// `account`, which only a gasho-daemon that picks accounts takes, of an account it has), else `otherwise` (a fork's
+    /// source's, a conversation's last), else the default.
+    pub(crate) fn account_to_start(
+        &self,
+        agent: Option<AgentKind>,
+        asked: Option<&str>,
+        otherwise: Option<String>,
+    ) -> Result<String, String> {
+        let Some(asked) = asked else {
+            return Ok(otherwise.unwrap_or_else(|| self.accounts.default_id(Agent::Claude)));
+        };
+        if !self.picks_accounts() {
+            return Err(NO_PICK.into());
+        }
+        if !matches!(agent, None | Some(AgentKind::Claude)) {
+            return Err(NO_PICK_HERE.into());
+        }
+        if !self.accounts.has(Agent::Claude, asked) {
+            return Err(UNKNOWN_ACCOUNT.into());
+        }
+        Ok(asked.to_string())
+    }
+
+    /// What `claude agents` runs with besides gasho-daemon's environment: the account `account` (while saved, else the
+    /// default) while sessions pick their accounts; nothing, as before, while they do not. Every account's folder links
+    /// to "home"'s sessions, so each lists them all.
+    pub(crate) fn claude_list_env(&self, account: Option<&str>) -> Vec<(String, String)> {
+        if !self.picks_accounts() {
+            return Vec::new();
+        }
+        let id = account
+            .filter(|a| self.accounts.has(Agent::Claude, a))
+            .map_or_else(|| self.accounts.default_id(Agent::Claude), String::from);
+        self.accounts.env(Agent::Claude, &id)
+    }
+
+    /// Claude Code's sessions (`claude agents --json`), listed with claude_list_env.
+    pub(crate) async fn list_claude(&self, account: Option<&str>) -> Result<Vec<AgentRow>, String> {
+        list_agents(&self.cfg.claude_bin, &self.claude_list_env(account)).await
+    }
+
+    /// The sessions started from Gasho, running or hibernated, that run with Claude Code's account `account`, while
+    /// sessions pick their accounts.
+    fn sessions_with_account(&self, account: &str) -> Vec<String> {
+        if !self.picks_accounts() {
+            return Vec::new();
+        }
+        self.managed()
+            .all()
+            .filter(|m| m.account.as_deref() == Some(account))
+            .map(|m| m.session_id.clone())
+            .collect()
     }
 }
 

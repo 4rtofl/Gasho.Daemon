@@ -1990,6 +1990,13 @@ impl ::std::convert::From<&CodexLimits> for CodexLimits {
 ///        "$ref": "#/definitions/PastConversation"
 ///      }
 ///    },
+///    "inUse": {
+///      "description": "account.logout without `force`: not logged out, because these sessions run with the account (their ids).",
+///      "type": "array",
+///      "items": {
+///        "type": "string"
+///      }
+///    },
 ///    "login": {
 ///      "description": "account.login.start: the login, with the URL to open.",
 ///      "$ref": "#/definitions/AccountLogin"
@@ -2083,6 +2090,9 @@ pub struct CommandResult {
     ///session.history: the conversations, the latest first.
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub history: ::std::option::Option<::std::vec::Vec<PastConversation>>,
+    ///account.logout without `force`: not logged out, because these sessions run with the account (their ids).
+    #[serde(rename = "inUse", default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub in_use: ::std::option::Option<::std::vec::Vec<::std::string::String>>,
     ///account.login.start: the login, with the URL to open.
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub login: ::std::option::Option<AccountLogin>,
@@ -2593,6 +2603,14 @@ impl ::std::convert::TryFrom<::std::string::String> for DaemonPluginStatusState 
 ///        },
 ///        "canManageAccounts": {
 ///          "description": "Answers account.login.start, account.login.code, account.login.cancel, account.logout, account.default.set.",
+///          "type": "boolean"
+///        },
+///        "canPickAccount": {
+///          "description": "Takes session.launch, session.fork and session.resume's `account` for Claude Code.",
+///          "type": "boolean"
+///        },
+///        "canPickCodexAccount": {
+///          "description": "…and for Codex.",
 ///          "type": "boolean"
 ///        },
 ///        "canReadAccountUsage": {
@@ -3197,6 +3215,20 @@ pub enum DaemonToHub {
             skip_serializing_if = "::std::option::Option::is_none"
         )]
         can_manage_accounts: ::std::option::Option<bool>,
+        ///Takes session.launch, session.fork and session.resume's `account` for Claude Code.
+        #[serde(
+            rename = "canPickAccount",
+            default,
+            skip_serializing_if = "::std::option::Option::is_none"
+        )]
+        can_pick_account: ::std::option::Option<bool>,
+        ///…and for Codex.
+        #[serde(
+            rename = "canPickCodexAccount",
+            default,
+            skip_serializing_if = "::std::option::Option::is_none"
+        )]
+        can_pick_codex_account: ::std::option::Option<bool>,
         ///Answers usage.get with agent and account (the Beta feature account-usage is enabled).
         #[serde(
             rename = "canReadAccountUsage",
@@ -5221,6 +5253,9 @@ impl ::std::convert::From<&HookEvent> for HookEvent {
 ///        "type"
 ///      ],
 ///      "properties": {
+///        "account": {
+///          "type": "string"
+///        },
 ///        "agent": {
 ///          "$ref": "#/definitions/AgentKind"
 ///        },
@@ -5517,6 +5552,9 @@ impl ::std::convert::From<&HookEvent> for HookEvent {
 ///        "type"
 ///      ],
 ///      "properties": {
+///        "account": {
+///          "type": "string"
+///        },
 ///        "name": {
 ///          "type": "string"
 ///        },
@@ -5610,6 +5648,9 @@ impl ::std::convert::From<&HookEvent> for HookEvent {
 ///        "type"
 ///      ],
 ///      "properties": {
+///        "account": {
+///          "type": "string"
+///        },
 ///        "requestId": {
 ///          "type": "string"
 ///        },
@@ -5882,6 +5923,9 @@ impl ::std::convert::From<&HookEvent> for HookEvent {
 ///        },
 ///        "agent": {
 ///          "$ref": "#/definitions/AgentKind"
+///        },
+///        "force": {
+///          "type": "boolean"
 ///        },
 ///        "requestId": {
 ///          "type": "string"
@@ -6305,6 +6349,8 @@ pub enum HubToDaemon {
     #[serde(rename = "session.launch")]
     SessionLaunch {
         #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        account: ::std::option::Option<::std::string::String>,
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
         agent: ::std::option::Option<AgentKind>,
         cwd: ::std::string::String,
         #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
@@ -6420,6 +6466,8 @@ pub enum HubToDaemon {
     #[serde(rename = "session.fork")]
     SessionFork {
         #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        account: ::std::option::Option<::std::string::String>,
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
         name: ::std::option::Option<::std::string::String>,
         #[serde(rename = "requestId")]
         request_id: ::std::string::String,
@@ -6452,6 +6500,8 @@ pub enum HubToDaemon {
     },
     #[serde(rename = "session.resume")]
     SessionResume {
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        account: ::std::option::Option<::std::string::String>,
         #[serde(rename = "requestId")]
         request_id: ::std::string::String,
         #[serde(rename = "sessionId")]
@@ -6545,6 +6595,8 @@ pub enum HubToDaemon {
     AccountLogout {
         account: ::std::string::String,
         agent: AgentKind,
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        force: ::std::option::Option<bool>,
         #[serde(rename = "requestId")]
         request_id: ::std::string::String,
     },
@@ -8308,6 +8360,10 @@ impl ::std::convert::From<&SentFiles> for SentFiles {
 ///    "status"
 ///  ],
 ///  "properties": {
+///    "account": {
+///      "description": "The agent's account the session runs with (AgentAccount.id), kept while it hibernates and wakes, and given to a fork and to a conversation opened again: sessions started from Gasho by a gasho-daemon that picks accounts (canPickAccount, canPickCodexAccount). Absent for the rest.",
+///      "type": "string"
+///    },
 ///    "agent": {
 ///      "description": "The agent that runs the session. Absent means Claude Code.",
 ///      "$ref": "#/definitions/AgentKind"
@@ -8497,6 +8553,9 @@ impl ::std::convert::From<&SentFiles> for SentFiles {
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct SessionInfo {
+    ///The agent's account the session runs with (AgentAccount.id), kept while it hibernates and wakes, and given to a fork and to a conversation opened again: sessions started from Gasho by a gasho-daemon that picks accounts (canPickAccount, canPickCodexAccount). Absent for the rest.
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub account: ::std::option::Option<::std::string::String>,
     ///The agent that runs the session. Absent means Claude Code.
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub agent: ::std::option::Option<AgentKind>,

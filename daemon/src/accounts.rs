@@ -461,11 +461,11 @@ impl Accounts {
         self.env(agent, &self.default_id(agent))
     }
 
-    /// The default account, ready for a session to start with: with a link for each entry "home" has.
-    pub fn prepare_default(&self, agent: Agent) -> Vec<(String, String)> {
-        let id = self.default_id(agent);
+    /// The account `id`, ready for a process of the agent to start with: `env`, with a link in its folder for each
+    /// entry "home" has. Every start of an agent's session goes through here, with the account the session runs with.
+    pub fn prepare(&self, agent: Agent, id: &str) -> Vec<(String, String)> {
         if id != HOME {
-            let dir = self.dir(agent, &id);
+            let dir = self.dir(agent, id);
             if let Err(e) = link_shared(&self.home_dir(agent), &dir, agent.own()) {
                 log!(
                     "cannot link {} into {} {e}",
@@ -474,7 +474,17 @@ impl Accounts {
                 );
             }
         }
-        self.env(agent, &id)
+        self.env(agent, id)
+    }
+
+    /// The .claude.json of Claude Code's account `id`, which names the claude.ai account it is signed in with: that of
+    /// "home" is beside the home folder, as Claude Code keeps it without CLAUDE_CONFIG_DIR.
+    pub fn claude_json(&self, id: &str) -> PathBuf {
+        if id == HOME {
+            crate::util::home_dir().join(".claude.json")
+        } else {
+            self.dir(Agent::Claude, id).join(".claude.json")
+        }
     }
 
     /// Whether `id` is an account of `agent` saved here.

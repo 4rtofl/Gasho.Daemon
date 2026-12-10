@@ -138,6 +138,12 @@ export interface SessionInfo {
    * on in the same process under a new id; a page still open on an earlier id goes to this session.
    */
   previousSessionIds?: string[];
+  /**
+   * The agent's account the session runs with (AgentAccount.id), kept while it hibernates and wakes, and given to a fork
+   * and to a conversation opened again: sessions started from Gasho by a gasho-daemon that picks accounts
+   * (canPickAccount, canPickCodexAccount). Absent for the rest.
+   */
+  account?: string;
   /** Repositories inside the folder, when the folder is not in a repository but holds some (a workspace of repos). */
   repos?: SessionRepo[];
   /** Absent when the folder is not in a repository. */
@@ -852,6 +858,14 @@ export interface MachineInfo {
    * (account.login.start, account.login.code, account.login.cancel, account.logout, account.default.set).
    */
   canManageAccounts?: boolean;
+  /**
+   * Whether gasho-daemon starts a session of Claude Code with one of its accounts other than the default (session.launch,
+   * session.fork and session.resume's `account`): while the Beta feature session-accounts is enabled for it. Absent from
+   * an older one: the Gasho server refuses an `account` for it.
+   */
+  canPickAccount?: boolean;
+  /** …and a session of Codex (one app-server per account): while the Beta feature codex-account-servers is enabled for it. */
+  canPickCodexAccount?: boolean;
   /** The accounts saved on this working server (absent from a gasho-daemon that does not manage them). */
   accounts?: MachineAccounts;
   /** Whether gasho-daemon reads the usage limits of each saved account of Claude Code and Codex (usage.get's agent, account). */
@@ -1615,6 +1629,10 @@ export type DaemonToHub =
       agents?: MachineAgents;
       /** Answers account.login.start, account.login.code, account.login.cancel, account.logout, account.default.set. */
       canManageAccounts?: boolean;
+      /** Takes session.launch, session.fork and session.resume's `account` for Claude Code. */
+      canPickAccount?: boolean;
+      /** …and for Codex. */
+      canPickCodexAccount?: boolean;
       /** The accounts saved on the working server, and the logins under way (sent again when they change). */
       accounts?: MachineAccounts;
       /** Answers usage.get with agent and account (the Beta feature account-usage is enabled). */
@@ -2020,7 +2038,9 @@ export type SessionCommand =
    */
   /**
    * `profile`: start it as such a session (SessionProfile); an ordinary session when absent. Only to a gasho-daemon
-   * whose `profiles` has it: an older one would start an ordinary session.
+   * whose `profiles` has it: an older one would start an ordinary session. `account`: the agent's account to start with
+   * (AgentAccount.id), on a working server that can pick one (canPickAccount, canPickCodexAccount); the agent's default
+   * account when absent.
    */
   | {
       type: "session.launch";
@@ -2031,6 +2051,7 @@ export type SessionCommand =
       effort?: EffortLevel;
       model?: SessionModel;
       profile?: SessionProfile;
+      account?: string;
     }
   /** Makes the folder `name` inside the folder `parent` (gasho-daemon 0.10.0 and later). */
   | { type: "folder.create"; parent: string; name: string }
@@ -2095,9 +2116,10 @@ export type SessionCommand =
   | { type: "session.rename"; sessionId: string; name: string }
   /**
    * Starts a copy of a session started from Gasho, with its conversation so far, in the same folder
-   * (`claude --resume <id> --fork-session`, or Codex's thread/fork). The session itself goes on as it was.
+   * (`claude --resume <id> --fork-session`, or Codex's thread/fork). The session itself goes on as it was. `account`:
+   * the account the copy runs with (as session.launch's); the session's own when absent.
    */
-  | { type: "session.fork"; sessionId: string; name?: string }
+  | { type: "session.fork"; sessionId: string; name?: string; account?: string }
   /**
    * Ends a session started from Gasho (its Claude Code, then its terminal) and removes it from Gasho. Its
    * conversation stays on the working server: `claude --resume` lists it. `via`: sent by a plugin (its id), for the
@@ -2118,9 +2140,10 @@ export type SessionCommand =
   /**
    * Opens a conversation of session.history again in its folder, as a session started from Gasho
    * (`claude --remote-control=<name> --resume <id>`, or Codex's thread/resume for a thread of Codex). Its name is the
-   * conversation's.
+   * conversation's. `account`: the account it runs with (as session.launch's); when absent, the one the conversation
+   * last ran with, if gasho-daemon knows it, else the agent's default.
    */
-  | { type: "session.resume"; sessionId: string }
+  | { type: "session.resume"; sessionId: string; account?: string }
   /** Brings a hibernated session back (`SessionInfo.hibernation`) without sending it anything. */
   | { type: "session.wake"; sessionId: string }
   /**
@@ -2184,9 +2207,11 @@ export type SessionCommand =
   | { type: "account.login.cancel"; loginId: string }
   /**
    * Logs an account out with the agent's own CLI. One added from Gasho is then forgotten, with its folder; "home" stays
-   * listed, logged out. When it was the default, "home" becomes the default.
+   * listed, logged out. When it was the default, "home" becomes the default. An account that a session runs with
+   * (running or hibernated) is not logged out without `force`: the result names those sessions (`inUse`). gasho-daemon
+   * before the Beta feature session-accounts logs out at once.
    */
-  | { type: "account.logout"; agent: AgentKind; account: string }
+  | { type: "account.logout"; agent: AgentKind; account: string; force?: boolean }
   /**
    * Makes an account the default: the sessions started from now on use it. Claude Code's sessions already running keep
    * theirs. Codex's app-server starts again with it at once: the turns of Codex's sessions under way stop (their sessions
@@ -2262,6 +2287,8 @@ export interface CommandResult {
   login?: AccountLogin;
   /** account.default.set of Codex: how many turns of Codex's sessions under way stopped as its app-server started again. */
   stoppedTurns?: Int;
+  /** account.logout without `force`: not logged out, because these sessions run with the account (their ids). */
+  inUse?: string[];
   /** automation.runs: the records, the latest first. */
   automationRuns?: AutomationRun[];
 }

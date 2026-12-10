@@ -49,7 +49,7 @@ use crate::plugins::{PluginOptions, PluginRunner};
 use crate::repos::{RegisteredRepos, folders_repos, launchable_folders};
 use crate::self_update::{UpdateSetup, Updater};
 use crate::sessions::{
-    AgentRow, RegistryInfo, list_agents, may_start_or_end, rc_mode_of, read_registry, session_status, waiting_for_of,
+    AgentRow, RegistryInfo, may_start_or_end, rc_mode_of, read_registry, session_status, waiting_for_of,
 };
 use crate::statusline::status_line_of;
 use crate::util::{home_dir, is_inside, now_ms};
@@ -267,6 +267,7 @@ pub(crate) fn new_session_for_tests(session_id: &str, cwd: &str) -> SessionInfo 
 
 pub(crate) fn new_session(row: &AgentRow) -> SessionInfo {
     SessionInfo {
+        account: None,
         agent: None,
         agent_effort: None,
         background: None,
@@ -320,6 +321,7 @@ fn failed(error: &str) -> CommandResult {
         error: Some(error.to_string()),
         heading_id: None,
         history: None,
+        in_use: None,
         login: None,
         stopped_turns: None,
         needs_trust: None,
@@ -892,7 +894,7 @@ impl Daemon {
 
     /// Reads the sessions again and sends them.
     async fn refresh(self: &Arc<Self>) {
-        match list_agents(&self.cfg.claude_bin).await {
+        match self.list_claude(None).await {
             Ok(rows) => {
                 let before = std::mem::replace(&mut self.state.lock().unwrap().listed, rows.len());
                 if before > 0 && rows.is_empty() {
@@ -1330,6 +1332,8 @@ impl Daemon {
             can_automations: Some(true),
             can_manage_accounts: Some(true),
             can_read_account_usage: self.beta_enabled(beta::ACCOUNT_USAGE).then_some(true),
+            can_pick_account: self.beta_enabled(beta::SESSION_ACCOUNTS).then_some(true),
+            can_pick_codex_account: None,
             agents: Some(agents),
             can_end: Some(true),
             can_cancel_input: Some(true),

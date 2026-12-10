@@ -12,7 +12,8 @@ use std::time::Duration;
 use futures_util::FutureExt;
 use futures_util::future::{BoxFuture, Shared};
 use gasho_protocol::{
-    CommandResult, DaemonToHub, EffortLevel, HubToDaemon, Int, SessionInfo, SessionInfoHibernation, SessionStatus,
+    AgentKind, CommandResult, DaemonToHub, EffortLevel, HubToDaemon, Int, SessionInfo, SessionInfoHibernation,
+    SessionStatus,
 };
 use indexmap::IndexMap;
 use tokio::time::Instant;
@@ -31,7 +32,7 @@ use crate::managed::{
     Hibernated, ManagedSession, QueuedInput, fork_name, is_alive, rename_command, session_name, terminal_name,
 };
 use crate::screen::{permission_mode_shown, resume_question_shown, typed_in_box};
-use crate::sessions::{AgentRow, list_agents};
+use crate::sessions::AgentRow;
 use crate::terminal::HostHello;
 use crate::transcript::{ClaudeState, find_transcript};
 use crate::util::{now_ms, resolve};
@@ -39,6 +40,8 @@ use crate::util::{now_ms, resolve};
 /// How often the sessions are looked at for one to hibernate (see hibernate_idle).
 pub const HIBERNATE_CHECK: Duration = Duration::from_secs(60);
 /// A fork: how long Claude Code may take to show its prompt box once it runs, and then to write the copy's transcript.
+/// A hibernated session whose account was logged out (with force) meanwhile.
+const ACCOUNT_GONE: &str = "このセッションのアカウントは、ログアウトされて、もう保存されていません。アカウントを選んで再開するか、フォークしてください。";
 const FORK_READY: Duration = Duration::from_secs(15);
 const FORK_TRANSCRIPT: Duration = Duration::from_secs(5);
 /// Why a hibernated session is not brought back while its conversation is open elsewhere (see hibernated_row).
@@ -123,9 +126,10 @@ impl Daemon {
                 request_id,
                 session_id,
                 name,
+                account,
             } => (
                 request_id,
-                Box::pin(async move { d.fork(&session_id, name.as_deref(), None).await }),
+                Box::pin(async move { d.fork(&session_id, name.as_deref(), None, account.as_deref()).await }),
             ),
             H::SessionHistory {
                 request_id,
@@ -135,9 +139,14 @@ impl Daemon {
                 request_id,
                 Box::pin(async move { d.history(&cwd, subfolders == Some(true)).await }),
             ),
-            H::SessionResume { request_id, session_id } => {
-                (request_id, Box::pin(async move { d.resume(&session_id).await }))
-            }
+            H::SessionResume {
+                request_id,
+                session_id,
+                account,
+            } => (
+                request_id,
+                Box::pin(async move { d.resume(&session_id, account.as_deref()).await }),
+            ),
             H::SessionWake { request_id, session_id } => {
                 (request_id, Box::pin(async move { d.wake_asked(&session_id) }))
             }
@@ -373,7 +382,7 @@ impl Daemon {
         let host = live.get(&terminal);
         if host.map(|h| h.pid) != Some(pid) {
             if listed.is_none() {
-                *listed = Some(list_agents(&self.cfg.claude_bin).await.ok());
+                *listed = Some(self.list_claude(self.claude_account_of(id).as_deref()).await.ok());
             }
             let rows = listed.as_ref().and_then(|l| l.as_deref()).unwrap_or_default();
             if !still_runs(pid, id, rows) {
@@ -421,7 +430,7 @@ impl Daemon {
 
     /// Whether a Claude Code that is not Gasho's has this hibernated session's conversation open.
     async fn open_outside(&self, id: &str, pid: i64) -> Result<bool, String> {
-        let rows = list_agents(&self.cfg.claude_bin).await?;
+        let rows = self.list_claude(self.claude_account_of(id).as_deref()).await?;
         Ok(rows.iter().any(|r| {
             r.session_id.as_deref() == Some(id)
                 && r.pid.is_some_and(|p| p.0 != pid && !self.is_own(p.0) && is_alive(p.0))
@@ -756,15 +765,28 @@ impl Daemon {
             e.await;
         }
         // Its hibernation was called off meanwhile (see hibernate): the Claude Code it has still runs.
-        let Some(h) = self.managed().get(session_id).and_then(|m| m.hibernated.clone()) else {
+        let Some((h, account)) = self
+            .managed()
+            .get(session_id)
+            .and_then(|m| Some((m.hibernated.clone()?, m.account.clone())))
+        else {
             return asleep_result(session_id);
         };
+        // The account it was started with, while sessions pick theirs; the default, as before, while they do not.
+        let account = account.filter(|_| self.picks_accounts());
+        if account
+            .as_ref()
+            .is_some_and(|a| !self.accounts.has(crate::accounts::Agent::Claude, a))
+        {
+            return self.wake_failed(session_id, ACCOUNT_GONE).await;
+        }
         let id = session_id.to_string();
         let start = |claude_args: Vec<String>| ClaudeStart {
             claude_args,
             resuming: true,
             chrome: m.chrome,
             chat: m.is_chat(),
+            account: account.clone(),
             accept: Some({
                 let id = id.clone();
                 Arc::new(move |s: &str| s == id)
@@ -777,7 +799,7 @@ impl Daemon {
             self.claude_listed(&terminal, pid, &m.cwd, &m.name, &start(Vec::new()))
                 .await
         } else {
-            let rows = match list_agents(&self.cfg.claude_bin).await {
+            let rows = match self.list_claude(self.claude_account_of(session_id).as_deref()).await {
                 Ok(r) => r,
                 Err(e) => {
                     log!("could not bring {session_id} back {e}");
@@ -960,8 +982,12 @@ impl Daemon {
         session_id: &str,
         name: Option<&str>,
         chrome: Option<bool>,
+        account: Option<&str>,
     ) -> CommandResult {
         if self.codex.has(session_id) {
+            if let Err(e) = self.account_to_start(Some(AgentKind::Codex), account, None) {
+                return error(e);
+            }
             return self.fork_codex(session_id, name, chrome).await;
         }
         if self.antigravity.has(session_id) {
@@ -981,6 +1007,11 @@ impl Daemon {
             .unwrap_or_else(|| fork_name(&source.name));
         let checked = match session_name(&asked) {
             Ok(n) => n,
+            Err(e) => return error(e),
+        };
+        // The source's account when none is asked for.
+        let account = match self.account_to_start(None, account, self.claude_account_of(session_id)) {
+            Ok(a) => a,
             Err(e) => return error(e),
         };
         let followed = self.conversation_state(session_id).await.and_then(|c| c.transcript);
@@ -1006,6 +1037,7 @@ impl Daemon {
                     // The copy gets its own id; never take the session it was forked from for it.
                     accept: Some(Arc::new(move |s: &str| s != source_id)),
                     resuming: true,
+                    account: Some(account.clone()),
                     ..ClaudeStart::default()
                 },
                 None,
@@ -1073,6 +1105,7 @@ impl Daemon {
             copy.rest.insert("forkedAt".into(), forked_at.into());
             copy.chrome = with_chrome;
             copy.profile.clone_from(&source.profile);
+            copy.account = Some(account);
             let mut mg = self.managed();
             mg.add(copy);
             if typed != TypeResult::Sent {
@@ -1120,10 +1153,27 @@ impl Daemon {
     /// `claude --remote-control=<name> --resume <id>` in a new terminal. Its name is the conversation's (see
     /// conversation_facts); without one, it is named after its next message, as a new session is. One Claude Code has
     /// no transcript for is looked for among Codex's threads (resume_codex): nothing in the request tells them apart.
-    pub(crate) async fn resume(self: &Arc<Self>, session_id: &str) -> CommandResult {
+    pub(crate) async fn resume(self: &Arc<Self>, session_id: &str, account: Option<&str>) -> CommandResult {
         // Not by an id it had before /clear: that is another conversation, which is opened here.
         if self.managed().get(session_id).is_some_and(|m| m.hibernated.is_some()) {
+            // With an account asked for, it wakes with that one: so is one whose account was logged out picked again.
+            if account.is_some() {
+                let picked = match self.account_to_start(None, account, None) {
+                    Ok(a) => a,
+                    Err(e) => return error(e),
+                };
+                if let Some(m) = self.managed().get_mut(session_id) {
+                    m.account = Some(picked);
+                }
+                self.save_managed().await;
+            }
             return self.wake_asked(session_id);
+        }
+        // Only Claude Code's sessions pick their accounts.
+        if (self.codex.has(session_id) || self.antigravity.has(session_id))
+            && let Err(e) = self.account_to_start(Some(AgentKind::Codex), account, None)
+        {
+            return error(e);
         }
         // Hibernated, it is loaded again, as Claude Code's is woken above.
         if self.codex.has(session_id) {
@@ -1137,6 +1187,9 @@ impl Daemon {
         let open = self.state.lock().unwrap().tracked.contains_key(session_id);
         let file = find_transcript(&self.cfg.claude_dir, session_id).await;
         if file.is_none() && !open {
+            if let Err(e) = self.account_to_start(Some(AgentKind::Codex), account, None) {
+                return error(e);
+            }
             // Antigravity's conversations are those agy listed last (session/list); the rest may be Codex's.
             if let Some(r) = self.resume_antigravity(session_id).await {
                 return r;
@@ -1172,6 +1225,11 @@ impl Daemon {
         });
         // A chat's conversation is opened again as a chat, also once its record is gone.
         let chat = self.launched.chat_folders.contains(&facts.cwd);
+        // The account it last ran with, when a session of Gasho's had it.
+        let account = match self.account_to_start(None, account, self.claude_account_of(session_id)) {
+            Ok(a) => a,
+            Err(e) => return error(e),
+        };
         let started = self
             .start_claude(
                 &facts.cwd,
@@ -1180,6 +1238,7 @@ impl Daemon {
                     claude_args: vec!["--resume".into(), session_id.into()],
                     resuming: true,
                     chat,
+                    account: Some(account.clone()),
                     ..ClaudeStart::default()
                 },
                 None,
@@ -1198,6 +1257,7 @@ impl Daemon {
         let id = started.session_id.clone();
         let mut m = ManagedSession::new(&id, &started.terminal, started.pid, &facts.cwd, &name);
         m.auto_name = titled.is_none();
+        m.account = Some(account);
         if chat {
             m.profile = Some("chat".into());
         }

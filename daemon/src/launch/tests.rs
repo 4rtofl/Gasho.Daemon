@@ -575,6 +575,7 @@ fn a_chat_of_claude_code_starts_with_web_tools_only_and_is_marked_saved_and_its_
                 None,
                 None,
                 Some(SessionProfile::Chat),
+                None,
             )
             .await;
         assert_eq!(r.session_id.as_deref(), Some(SID), "{r:?}");
@@ -651,8 +652,19 @@ fn a_chat_is_never_started_with_claude_in_chrome_with_antigravity_or_with_a_prof
             let d = d.clone();
             let folder = folder_of(&f);
             async move {
-                d.launch_with_profile(&folder, None, true, agent, chrome, None, None, None, Some(profile))
-                    .await
+                d.launch_with_profile(
+                    &folder,
+                    None,
+                    true,
+                    agent,
+                    chrome,
+                    None,
+                    None,
+                    None,
+                    Some(profile),
+                    None,
+                )
+                .await
             }
         };
         let r = launch(None, true, SessionProfile::Chat).await;
@@ -1343,7 +1355,7 @@ fn the_conversation_from_before_clear_opened_again_while_a_refresh_runs_is_no_lo
         .unwrap();
         d.schedule_refresh(Duration::ZERO);
         sleep(Duration::from_millis(100)).await;
-        let r = d.resume(OLD).await;
+        let r = d.resume(OLD, None).await;
         assert!(r.ok, "{r:?}");
         let last = sessions_sent(&mut sent).pop().unwrap();
         assert_eq!(ids_of(&last), [(NEW.to_string(), json!(true), Value::Null)]);
@@ -2964,5 +2976,134 @@ fn with_session_paging_the_sessions_list_the_inputs_waiting_one_can_be_cancelled
         d.flush_input(SID).await.unwrap();
         assert_eq!(c.submitted(), ["続けて"]);
         assert_eq!(shown(&d), [plain("c", "見て", &["画面.png"])]);
+    });
+}
+
+const ACCOUNT: &str = "0f8fad5b-d9cb-469f-a165-70867728950e";
+
+/// A saved account of Claude Code besides "home", as accounts.rs keeps one: listed in accounts.json, with a folder of its
+/// own. Gives its folder.
+fn saved_account(f: &Fixture) -> PathBuf {
+    let dir = f.dir.join("accounts/claude").join(ACCOUNT);
+    std::fs::create_dir_all(&dir).unwrap();
+    let saved = json!({ "claude": { "default": "home", "accounts": [ACCOUNT] } });
+    std::fs::write(f.dir.join("accounts.json"), saved.to_string()).unwrap();
+    dir
+}
+
+#[test]
+fn while_sessions_pick_their_accounts_a_session_starts_with_the_account_asked_for_keeps_it_and_says_it() {
+    rt().block_on(async {
+        let f = fixture();
+        let dir = saved_account(&f);
+        let fake = Arc::new(FakeStart::new(&f));
+        let (d, mut sent) = f.daemon(fake.clone());
+        let folder = folder_of(&f);
+        let launch = |agent: Option<AgentKind>, account: Option<&'static str>| {
+            d.launch_with_profile(
+                &folder,
+                Some("acc"),
+                true,
+                agent,
+                false,
+                None,
+                None,
+                None,
+                None,
+                account,
+            )
+        };
+        let picks = |sent: &mut tokio::sync::mpsc::UnboundedReceiver<String>| {
+            d.emit_capabilities();
+            let mut last = Value::Null;
+            while let Ok(m) = sent.try_recv() {
+                let v: Value = serde_json::from_str(&m).unwrap();
+                if v["type"] == "capabilities" {
+                    last = v;
+                }
+            }
+            last["canPickAccount"].clone()
+        };
+
+        // Off: no account is taken, and nothing starts.
+        assert_eq!(picks(&mut sent), Value::Null);
+        let e = launch(None, Some(ACCOUNT)).await.error.unwrap();
+        assert!(e.contains("session-accounts"), "{e}");
+        assert!(fake.started.lock().unwrap().is_empty());
+
+        d.on_hub_message(HubToDaemon::Beta {
+            enabled: vec!["session-accounts".into()],
+        });
+        assert_eq!(picks(&mut sent), json!(true));
+        assert!(
+            launch(None, Some("nope"))
+                .await
+                .error
+                .unwrap()
+                .contains("保存されていません")
+        );
+        assert!(launch(Some(AgentKind::Codex), Some(ACCOUNT)).await.error.is_some());
+        let r = launch(None, Some(ACCOUNT)).await;
+        assert_eq!(r.session_id.as_deref(), Some(SID), "{r:?}");
+        let env = fake.started.lock().unwrap()[0].env.clone();
+        assert_eq!(
+            env.get("CLAUDE_CONFIG_DIR").map(String::as_str),
+            Some(&*dir.to_string_lossy())
+        );
+        assert_eq!(d.managed().get(SID).unwrap().account.as_deref(), Some(ACCOUNT));
+        let saved: Value = serde_json::from_str(&std::fs::read_to_string(f.dir.join("managed.json")).unwrap()).unwrap();
+        assert_eq!(saved[0]["account"], ACCOUNT);
+        let info = d.launched_view(vec![crate::daemon::new_session_for_tests(SID, &folder)]);
+        assert_eq!(info[0].account.as_deref(), Some(ACCOUNT));
+        assert_eq!(d.control_sessions()[0]["account"], ACCOUNT);
+        // What runs for it runs with its account: its turns' titles, `claude agents`, its skills' claude.ai account.
+        assert_eq!(d.claude_account_of(SID).as_deref(), Some(ACCOUNT));
+        assert_eq!(
+            d.claude_list_env(d.claude_account_of(SID).as_deref()),
+            [("CLAUDE_CONFIG_DIR".to_string(), dir.to_string_lossy().into_owned())]
+        );
+        assert_eq!(d.accounts.claude_json(ACCOUNT), dir.join(".claude.json"));
+
+        // An account in use is logged out only once that is confirmed: the sessions are named.
+        d.on_hub_message(HubToDaemon::AccountLogout {
+            request_id: "out".into(),
+            agent: AgentKind::Claude,
+            account: ACCOUNT.into(),
+            force: None,
+        });
+        let answer = loop {
+            let v: Value = serde_json::from_str(&sent.recv().await.unwrap()).unwrap();
+            if v["type"] == "command.result" && v["requestId"] == "out" {
+                break v["result"].clone();
+            }
+        };
+        assert_eq!(answer["ok"], false);
+        assert_eq!(answer["inUse"], json!([SID]));
+        assert!(dir.is_dir());
+
+        // Off again: it says no account, and what runs for it goes on as before.
+        d.on_hub_message(HubToDaemon::Beta { enabled: vec![] });
+        let info = d.launched_view(vec![crate::daemon::new_session_for_tests(SID, &folder)]);
+        assert_eq!(info[0].account, None);
+        assert!(d.control_sessions()[0].get("account").is_none());
+        assert_eq!(d.claude_account_of(SID), None);
+        assert!(d.claude_list_env(Some(ACCOUNT)).is_empty());
+    });
+}
+
+#[test]
+fn without_an_account_asked_for_a_session_starts_with_the_default_as_before_and_records_it() {
+    rt().block_on(async {
+        let f = fixture();
+        saved_account(&f);
+        let fake = Arc::new(FakeStart::new(&f));
+        let (d, _) = f.daemon(fake.clone());
+        assert!(
+            d.launch(&folder_of(&f), Some("plain"), true, None, false, None, None, None)
+                .await
+                .ok
+        );
+        assert!(!fake.started.lock().unwrap()[0].env.contains_key("CLAUDE_CONFIG_DIR"));
+        assert_eq!(d.managed().get(SID).unwrap().account.as_deref(), Some("home"));
     });
 }
