@@ -173,6 +173,7 @@ mod tests {
             compaction: None,
             interrupted: None,
             queued: None,
+            stop_blocked: None,
         }
     }
     fn user(uuid: &str, text: &str) -> TranscriptEntry {

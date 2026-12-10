@@ -553,6 +553,13 @@ export interface TranscriptEntry {
    * queued_command): more of the same turn, not a new one.
    */
   queued?: boolean;
+  /**
+   * Set on a system entry with no blocks: where a Stop hook kept Claude from ending its turn, and Claude went on (Claude
+   * Code's hook_blocking_error of the Stop event). The pages of the Beta feature session-paging show Claude's answer
+   * before it whole; a screen that does not know it shows nothing for it, as for any entry with no blocks. Older
+   * gasho-daemon versions do not send it.
+   */
+  stopBlocked?: boolean;
 }
 
 /** A Claude Code hook event, reduced to what the dashboard shows. */
