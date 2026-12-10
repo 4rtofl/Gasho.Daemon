@@ -11,6 +11,7 @@ use gasho_protocol::{
     InputFile, Int, PastConversation, SessionWire, SessionWireReposItem, SwitchField,
 };
 
+use super::beta::ACTIVITY_WHILE_WORKING;
 use super::{Daemon, every, spawn};
 use crate::acp_rpc::AcpRpc;
 use crate::antigravity::{AgyImage, AgyInput, AgyOptions, AgySessions, AgySwitch, LOGIN};
@@ -74,7 +75,13 @@ pub(super) fn antigravity_parts(
     AgySessions::new(AgyOptions {
         file: cfg.state_dir.join("antigravity-sessions.json"),
         version: super::DAEMON_VERSION.into(),
-        instructions: antigravity_instructions(plugin_dir),
+        instructions: {
+            let (daemon, plugin_dir) = (daemon.clone(), plugin_dir.map(Path::to_path_buf));
+            Arc::new(move || {
+                let waits = daemon().is_some_and(|d| d.beta_enabled(ACTIVITY_WHILE_WORKING));
+                antigravity_instructions(plugin_dir.as_deref(), waits)
+            })
+        },
         // `agy acp`, as the person installed it: nothing else is passed to it.
         start: Arc::new(move |cwd, handler| {
             #[cfg(test)]
@@ -117,8 +124,23 @@ pub(super) fn antigravity_parts(
             })
         },
         event: {
-            let hub = hub.clone();
-            Arc::new(move |event| hub.send(DaemonToHub::Hook { event }))
+            let (hub, daemon) = (hub.clone(), daemon.clone());
+            Arc::new(move |event| {
+                if event.event == "UserPromptSubmit"
+                    && let Some(d) = daemon()
+                {
+                    d.turn_started(&event.session_id);
+                }
+                hub.send(DaemonToHub::Hook { event })
+            })
+        },
+        command: {
+            let daemon = daemon.clone();
+            Arc::new(move |session_id, command| {
+                if let Some(d) = daemon() {
+                    d.command_started(session_id, command);
+                }
+            })
         },
         append: {
             let hub = hub.clone();

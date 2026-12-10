@@ -26,6 +26,9 @@ serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip", "preserve_order"] }
 # SHA-256 of a file's bytes, which saving sends back (files.ts).
 sha2 = "0.10"
+# Splits a command that a session of Codex or Antigravity ran into words, as a shell does, to tell
+# `gasho-daemon session wait` (daemon/awaiting.rs).
+shlex = "1"
 # Unpacks the tarball of a release downloaded by an update (self_update.rs).
 tar = { version = "0.4", default-features = false }
 tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "process", "rt", "signal", "sync", "time"] }

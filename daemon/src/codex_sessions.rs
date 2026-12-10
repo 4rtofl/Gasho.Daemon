@@ -98,14 +98,18 @@ pub struct ThreadStarted {
 /// CodexOptions::start_server and stop_server, given the account.
 pub type StartServer = Arc<dyn Fn(&str) -> BoxFuture<'static, Result<CodexServer, String>> + Send + Sync>;
 pub type StopServer = Arc<dyn Fn(&str) -> BoxFuture<'static, ()> + Send + Sync>;
+/// CodexOptions::command (and AgyOptions'): a command that a session's agent began to run, given (the session, the
+/// command).
+pub type CommandStarted = Arc<dyn Fn(&str, &str) + Send + Sync>;
 
 pub struct CodexOptions {
     /// Where the threads are kept.
     pub file: PathBuf,
     /// gasho-daemon's version, told to the app-server.
     pub version: String,
-    /// The rule a thread is started with (session_args::codex_instructions), after the person's own.
-    pub instructions: String,
+    /// The rule a thread is started with (session_args::codex_instructions), after the person's own, as it is when the
+    /// thread starts: it depends on the Beta features enabled.
+    pub instructions: Arc<dyn Fn() -> String + Send + Sync>,
     /// Starts the app-server of an account (accounts.rs's id) if it does not run; gives its socket, and whether it was
     /// started then.
     pub start_server: StartServer,
@@ -118,6 +122,9 @@ pub struct CodexOptions {
     pub changed: Arc<dyn Fn() + Send + Sync>,
     pub event: Arc<dyn Fn(HookEvent) + Send + Sync>,
     pub append: Arc<dyn Fn(String, Vec<TranscriptEntry>) + Send + Sync>,
+    /// A command that a thread's agent began to run (a commandExecution, not one typed after "!"), as the agent wrote
+    /// it: (the thread, the command).
+    pub command: CommandStarted,
     /// The models Codex offers changed (see models).
     pub models_changed: Arc<dyn Fn() + Send + Sync>,
     /// What a thread has used per day, for the home screen's heatmap (TokenDays).
@@ -380,6 +387,15 @@ fn agent_tool(item: &Value) -> Option<ToolCall> {
     tool_of(item).filter(|_| str_at(item, "source") != Some("userShell"))
 }
 
+/// The command an agent's commandExecution runs, as the agent wrote it (without the shell Codex wraps it in).
+fn command_of(item: &Value) -> Option<String> {
+    if str_at(item, "type") != Some("commandExecution") || str_at(item, "source") == Some("userShell") {
+        return None;
+    }
+    let command = str_at(item, "command")?;
+    Some(crate::codex_map::unwrapped(command).unwrap_or_else(|| command.to_string()))
+}
+
 /// A tool's start, told as Claude Code's PreToolUse; the tool is kept for its end.
 fn tool_started(calls: &mut IndexMap<String, Called>, item: &Value) -> Option<Told> {
     let call = agent_tool(item)?;
@@ -542,6 +558,8 @@ impl Inner {
 struct Said {
     appended: Vec<TranscriptEntry>,
     events: Vec<Told>,
+    /// The commands the agent began to run.
+    commands: Vec<String>,
 }
 
 pub struct CodexSessions {
@@ -1324,7 +1342,7 @@ impl CodexSessions {
     /// config, which the thread's would replace) and then the rule. None when their config cannot be read: the thread
     /// then starts without the rule rather than without theirs.
     fn developer_instructions(&self, cwd: &str, config: &Result<Value, String>) -> Option<String> {
-        let rule = &self.o.instructions;
+        let rule = &(self.o.instructions)();
         match config {
             Ok(r) => match r.pointer("/config/developer_instructions").and_then(Value::as_str) {
                 Some(own) if !own.trim().is_empty() => Some(format!("{own}\n\n{rule}")),
@@ -2308,6 +2326,7 @@ impl CodexSessions {
                     }
                     said.appended = t.add_entries(entries_of_item(&item, true));
                     said.events.extend(tool_started(&mut t.calls, &item));
+                    said.commands.extend(command_of(&item));
                 }
                 "item/completed" => {
                     let item = params.get("item").cloned().unwrap_or(Value::Null);
@@ -2428,6 +2447,9 @@ impl CodexSessions {
         }
         for (event, summary, tool) in said.events {
             self.event(id, serial, event, summary, tool);
+        }
+        for c in said.commands {
+            (self.o.command)(id, &c);
         }
     }
 
@@ -3220,7 +3242,11 @@ fn on_turn_end(t: &mut Thread, turn: &Value) -> Said {
         Some("failed") => events.push(("StopFailure", event_summary(error_message(turn)), None)),
         _ => {}
     }
-    Said { appended, events }
+    Said {
+        appended,
+        events,
+        commands: Vec::new(),
+    }
 }
 
 fn hook_event(id: &str, cwd: &str, event: &str, summary: Option<String>, tool: Option<String>) -> HookEvent {

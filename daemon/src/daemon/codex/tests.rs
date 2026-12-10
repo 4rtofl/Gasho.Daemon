@@ -171,7 +171,7 @@ async fn a_session_of_codex_is_started_listed_read_typed_into_and_removed_as_fro
     .await;
     assert_eq!(r, json!({ "ok": true, "sessionId": THREAD }));
     // With the rule, which points to the skill of the plugin the daemon starts Claude Code with.
-    let rule = crate::session_args::codex_instructions(Some(&f.tmp.path().join("claude-plugin")));
+    let rule = crate::session_args::codex_instructions(Some(&f.tmp.path().join("claude-plugin")), false);
     assert_eq!(
         f.server.called("thread/start")[0],
         json!({ "cwd": folder, "developerInstructions": rule })
@@ -617,7 +617,7 @@ async fn codex_starts_at_the_effort_level_session_launch_names_and_otherwise_at_
     )
     .await;
     assert_eq!(r, json!({ "ok": true, "sessionId": THREAD }));
-    let rule = crate::session_args::codex_instructions(Some(&f.tmp.path().join("claude-plugin")));
+    let rule = crate::session_args::codex_instructions(Some(&f.tmp.path().join("claude-plugin")), false);
     assert_eq!(
         f.server.called("thread/start"),
         [
@@ -697,7 +697,7 @@ async fn codex_starts_with_the_defaults_of_agent_defaults_from_the_screen_and_th
     // Forgotten when the Gasho server connects again, until it tells them.
     d.launch_on_ready();
     assert_eq!(launch(None).await, json!({ "ok": true, "sessionId": THREAD }));
-    let rule = crate::session_args::codex_instructions(Some(&f.tmp.path().join("claude-plugin")));
+    let rule = crate::session_args::codex_instructions(Some(&f.tmp.path().join("claude-plugin")), false);
     let b = json!({ "cwd": folder, "model": "gpt-b", "config": { "model_reasoning_effort": "max" }, "developerInstructions": rule });
     assert_eq!(
         f.server.called("thread/start"),

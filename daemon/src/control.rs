@@ -198,6 +198,15 @@ pub fn parse_request(v: &Value) -> Result<Value, String> {
             put("sessionId", json!(session_id));
             put("name", json!(name));
         }
+        "session.wait" => {
+            let session_id = s("sessionId", false)?;
+            let waits_for = s("for", false)?;
+            let then = s("then", false)?;
+            put("op", json!(op));
+            put("sessionId", json!(session_id));
+            put("for", json!(waits_for));
+            put("then", json!(then));
+        }
         "session.list" => put("op", json!(op)),
         "session.remove" => {
             let session_id = s("sessionId", false)?;
@@ -340,6 +349,12 @@ pub const SESSION_USAGE: &str = "  session launch --cwd DIR [--name NAME] [--age
   session send <NAME|ID> (--text TEXT | --file FILE | -)
                                                    type a message into a session Gasho started (while it works, a
                                                    command such as /compact or !ls waits until it has ended)
+  session wait --for TEXT --then TEXT              said by a session's agent as it ends a turn to go on later by itself:
+                                                   what it waits for, and what it does then. Gasho's screen shows the
+                                                   turn as still at work until the session's next turn starts. Not for a
+                                                   turn that ends the work. Run from the session (its
+                                                   CLAUDE_CODE_SESSION_ID or CODEX_THREAD_ID names it); only while the
+                                                   Beta feature activity-while-working is enabled
   session list [--json]                            list the sessions Gasho started, with their agents; \"(folder
                                                    missing)\" (cwdMissing in JSON) marks one whose folder is gone
   session remove <NAME|ID>                         end a session Gasho started and take it away from Gasho (its
@@ -677,6 +692,18 @@ pub async fn session_command(args: &[String], io: &SessionCliIo<'_>) -> Result<(
             if let Some(w) = text_field(&sent, "warning") {
                 output.insert("warning".into(), json!(w));
             }
+        }
+        Some("wait") => {
+            let session_id = io
+                .caller_session_id
+                .as_deref()
+                .ok_or("session wait is run by a session's agent: neither CLAUDE_CODE_SESSION_ID nor CODEX_THREAD_ID names one")?;
+            let waits_for = opt(args, "--for")?.ok_or("session wait needs --for TEXT")?;
+            let then = opt(args, "--then")?.ok_or("session wait needs --then TEXT")?;
+            call(json!({ "op": "session.wait", "sessionId": session_id, "for": waits_for, "then": then })).await?;
+            output.insert("sessionId".into(), json!(session_id));
+            output.insert("for".into(), json!(waits_for));
+            output.insert("then".into(), json!(then));
         }
         Some("list") => {
             let sessions = list().await?;

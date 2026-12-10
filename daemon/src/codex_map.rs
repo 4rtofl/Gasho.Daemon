@@ -343,7 +343,7 @@ impl ToolCall {
 
 /// The command as the agent wrote it. Codex runs it with a shell, quoted as one word (`/bin/zsh -lc 'ls -la'`,
 /// `/bin/zsh -lc "sed -n '1p' a"`); none for a command quoted otherwise.
-fn unwrapped(command: &str) -> Option<String> {
+pub(crate) fn unwrapped(command: &str) -> Option<String> {
     let (shell, rest) = command.split_once(' ')?;
     if !shell.ends_with("sh") {
         return None;

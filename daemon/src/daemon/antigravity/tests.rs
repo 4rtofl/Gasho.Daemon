@@ -171,7 +171,7 @@ async fn gasho_daemon_session_launch_agent_antigravity_starts_a_session_that_is_
     assert_eq!(r["ok"], json!(true), "{r}");
     let id = r["sessionId"].as_str().unwrap().to_string();
     // With the rule, pointing to the skill of the plugin Claude Code's sessions get.
-    let rule = crate::session_args::antigravity_instructions(Some(&f.tmp.path().join("claude-plugin")));
+    let rule = crate::session_args::antigravity_instructions(Some(&f.tmp.path().join("claude-plugin")), false);
     assert_eq!(f.agy.conversation(&id).unwrap().append, Some(rule));
     assert_eq!(f.agy.conversation(&id).unwrap().level, "low");
     let listed = d.control_sessions();

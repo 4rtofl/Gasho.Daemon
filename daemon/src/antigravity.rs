@@ -101,14 +101,17 @@ pub struct AgyOptions {
     pub file: PathBuf,
     /// gasho-daemon's version, told in initialize.
     pub version: String,
-    /// The rule a conversation is started with (`_meta.antigravity.systemPrompt.append` of session/new).
-    pub instructions: String,
+    /// The rule a conversation is started with (`_meta.antigravity.systemPrompt.append` of session/new), as it is when
+    /// the conversation starts: it depends on the Beta features enabled.
+    pub instructions: Arc<dyn Fn() -> String + Send + Sync>,
     /// Starts `agy acp` in a folder, connected to `handler`.
     pub start: Start,
     pub describe: Arc<dyn Fn(String) -> BoxFuture<'static, Option<Folder>> + Send + Sync>,
     pub changed: Arc<dyn Fn() + Send + Sync>,
     pub event: Arc<dyn Fn(HookEvent) + Send + Sync>,
     pub append: Arc<dyn Fn(String, Vec<TranscriptEntry>) + Send + Sync>,
+    /// A command that a session's agent began to run (run_command's CommandLine), as written: (the session, the command).
+    pub command: crate::codex_sessions::CommandStarted,
     /// agy said it is not logged in.
     pub logged_out: Arc<dyn Fn() + Send + Sync>,
     /// The models agy offers changed (see models).
@@ -612,6 +615,12 @@ fn result_text(update: &Value) -> String {
     clip(&parts.join("\n"), MAX_TOOL)
 }
 
+/// The command a tool's call runs: run_command's CommandLine.
+fn command_line(update: &Value) -> Option<String> {
+    let input = update.get("rawInput").or_else(|| update.get("args"))?;
+    str_at(input, "CommandLine").map(String::from)
+}
+
 /// A tool's call as the conversation shows it.
 fn tool_use(update: &Value) -> Option<TranscriptBlock> {
     let id = str_at(update, "toolCallId")?;
@@ -852,8 +861,9 @@ impl AgySessions {
                 .await
                 .map_err(|e| message_of(&e))?;
             let mut params = json!({ "cwd": cwd, "mcpServers": [] });
-            if !self.o.instructions.is_empty() {
-                params["_meta"] = json!({ "antigravity": { "systemPrompt": { "append": self.o.instructions } } });
+            let instructions = (self.o.instructions)();
+            if !instructions.is_empty() {
+                params["_meta"] = json!({ "antigravity": { "systemPrompt": { "append": instructions } } });
             }
             rpc.request("session/new", params, Some(OPEN_TIMEOUT))
                 .await
@@ -1558,6 +1568,7 @@ impl AgySessions {
 
     fn on_update(&self, id: &str, serial: u64, update: &Value) {
         let mut appended = Vec::new();
+        let mut commands = Vec::new();
         let mut changed = false;
         let mut learnt = false;
         {
@@ -1593,6 +1604,7 @@ impl AgySessions {
                     {
                         appended.extend(s.flush());
                         s.tools.insert(tool.clone());
+                        commands.extend(command_line(update));
                         appended.extend(s.record(TranscriptEntryRole::Assistant, vec![block], false));
                     }
                     let status = str_at(update, "status");
@@ -1665,6 +1677,9 @@ impl AgySessions {
         }
         if !appended.is_empty() {
             (self.o.append)(id.into(), appended);
+        }
+        for c in commands {
+            (self.o.command)(id, &c);
         }
         if learnt {
             self.models_learnt();

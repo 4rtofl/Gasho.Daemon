@@ -12,6 +12,7 @@ use gasho_protocol::{
     PastConversation, SessionWire, SessionWireReposItem, SwitchField,
 };
 
+use super::beta::ACTIVITY_WHILE_WORKING;
 use super::{Daemon, every, spawn};
 use crate::codex::{start_codex_server, stop_codex_server};
 use crate::codex_sessions::{CodexInput, CodexOptions, CodexSessions, Folder, NOTHING_SAID, ThreadStarted};
@@ -60,7 +61,13 @@ pub(super) fn codex_parts(
     CodexSessions::new(CodexOptions {
         file: cfg.state_dir.join("codex-threads.json"),
         version: super::DAEMON_VERSION.into(),
-        instructions: codex_instructions(plugin_dir),
+        instructions: {
+            let (daemon, plugin_dir) = (daemon.clone(), plugin_dir.map(Path::to_path_buf));
+            Arc::new(move || {
+                let waits = daemon().is_some_and(|d| d.beta_enabled(ACTIVITY_WHILE_WORKING));
+                codex_instructions(plugin_dir.as_deref(), waits)
+            })
+        },
         // Started outside gasho-daemon's service, if it does not run: a restart here must not stop its turns.
         start_server: {
             let (codex_bin, scopes, accounts) = (codex_bin.clone(), scopes.clone(), accounts.clone());
@@ -136,8 +143,23 @@ pub(super) fn codex_parts(
             })
         },
         event: {
-            let hub = hub.clone();
-            Arc::new(move |event| hub.send(DaemonToHub::Hook { event }))
+            let (hub, daemon) = (hub.clone(), daemon.clone());
+            Arc::new(move |event| {
+                if event.event == "UserPromptSubmit"
+                    && let Some(d) = daemon()
+                {
+                    d.turn_started(&event.session_id);
+                }
+                hub.send(DaemonToHub::Hook { event })
+            })
+        },
+        command: {
+            let daemon = daemon.clone();
+            Arc::new(move |session_id, command| {
+                if let Some(d) = daemon() {
+                    d.command_started(session_id, command);
+                }
+            })
         },
         append: {
             let hub = hub.clone();

@@ -36,11 +36,22 @@ const STARTED_BY_GASHO: &str =
 const LAUNCH_INSTEAD: &str = "worktree を作り、その中に Gasho のセッションを `gasho-daemon session launch` で起動して、そのセッションに指示する。";
 const LAUNCH_STEPS: &str = "git worktree add で worktree を作り、`gasho-daemon session launch --cwd <worktree> --name <名前> --trust --prompt-file <指示文>` で起動して指示文を送る";
 
-/// What to do instead of a subagent in a worktree, appended to the system prompt.
-pub fn system_prompt() -> String {
+/// When to say that a turn ends to go on later (`gasho-daemon session wait`; the Beta feature activity-while-working,
+/// daemon/awaiting.rs). The same words for every agent.
+const WAIT_RULE: &str = "ターンを終えるときに、後で自分から作業を続けるつもり（裏で動かしたリリースや CI、タスクの終わりの知らせを待つなど）なら、ターンの最後に `gasho-daemon session wait --for <何を待つか> --then <終わったら何をするか>` を実行する。Gasho の画面は、そのターンを完了ではなく作業中として見せ、--for と --then を「いまの様子」に出す。--for と --then は、利用者が読む短い文で書く。頼まれた作業を終えたとき、利用者の答えや指示を待つときは実行しない。後で続けるつもりのないターンの終わりに実行すると、完了した回答が画面に出なくなる。";
+
+/// How Codex and agy run `gasho-daemon session wait`: their sandbox (Codex's) and their missing session id (agy's) keep
+/// it from reaching gasho-daemon, which reads the command itself.
+const WAIT_AS_IS: &str = "このコマンドは、承認を求めずに（サンドボックスの外で実行する承認も求めずに）そのまま実行する。失敗しても、実行したことは Gasho に伝わるので、やり直さない。ほかのコマンドと `&&`・`;`・`|` などでつながず、`cd` も前に付けず、それだけを 1 つのコマンドとして実行する。";
+
+/// The rule of the sessions of Claude Code that Gasho starts, appended to the system prompt: what to do instead of a
+/// subagent in a worktree, and, with `waits` (the Beta feature activity-while-working), when to run
+/// `gasho-daemon session wait`.
+pub fn system_prompt(waits: bool) -> String {
     let instead = format!("{LAUNCH_INSTEAD}手順はスキル {LAUNCH_SKILL} にある（{LAUNCH_STEPS}）。");
+    let wait = if waits { WAIT_RULE } else { "" };
     format!(
-        "{STARTED_BY_GASHO}worktree で作業するとき、また作業を worktree に分けて任せるときは、Agent ツールの isolation: \"worktree\" の Subagent や EnterWorktree を使わず、{instead}「Subagent でやって」と頼まれても、worktree を使う作業はこの形にする（これらは hook で止められる）。worktree を使わない Subagent（Explore などの調べもの）はそのまま使ってよい。"
+        "{STARTED_BY_GASHO}worktree で作業するとき、また作業を worktree に分けて任せるときは、Agent ツールの isolation: \"worktree\" の Subagent や EnterWorktree を使わず、{instead}「Subagent でやって」と頼まれても、worktree を使う作業はこの形にする（これらは hook で止められる）。worktree を使わない Subagent（Explore などの調べもの）はそのまま使ってよい。{wait}"
     )
 }
 
@@ -50,7 +61,7 @@ pub fn system_prompt() -> String {
 /// `session launch` alone, written out whole, and without a rule to allow it from then on. An approval "from now on"
 /// is a prefix rule kept for every thread of Codex, and `session send` (whose "!" runs a shell), `session remove` and
 /// `worktree remove` outside the sandbox would let a thread get round its sandbox and its approvals.
-pub fn codex_instructions(plugin_dir: Option<&Path>) -> String {
+pub fn codex_instructions(plugin_dir: Option<&Path>, waits: bool) -> String {
     let skill = match plugin_dir {
         Some(dir) => {
             let file = dir.join("skills").join("launch-gasho-session").join("SKILL.md");
@@ -61,15 +72,20 @@ pub fn codex_instructions(plugin_dir: Option<&Path>) -> String {
         }
         None => String::new(),
     };
+    let wait = if waits {
+        format!("{WAIT_RULE}{WAIT_AS_IS}")
+    } else {
+        String::new()
+    };
     format!(
-        "{STARTED_BY_GASHO}worktree で作業するとき、また作業を worktree に分けて任せるときは、subagent にその worktree で作業させず、{LAUNCH_INSTEAD}手順は、{LAUNCH_STEPS}。{skill}{CODEX_LAUNCH_ONLY}「subagent でやって」と頼まれても、worktree を使う作業はこの形にする。worktree を使わない subagent はそのまま使ってよい。"
+        "{STARTED_BY_GASHO}worktree で作業するとき、また作業を worktree に分けて任せるときは、subagent にその worktree で作業させず、{LAUNCH_INSTEAD}手順は、{LAUNCH_STEPS}。{skill}{CODEX_LAUNCH_ONLY}「subagent でやって」と頼まれても、worktree を使う作業はこの形にする。worktree を使わない subagent はそのまま使ってよい。{wait}"
     )
 }
 
 /// The same rule for the conversations of Antigravity that Gasho starts (`_meta.antigravity.systemPrompt.append` of
 /// session/new, which agy keeps after session/resume). agy has neither the plugin nor the hook either; it asks before it
 /// runs any command, so the person approves `gasho-daemon session launch` as any other.
-pub fn antigravity_instructions(plugin_dir: Option<&Path>) -> String {
+pub fn antigravity_instructions(plugin_dir: Option<&Path>, waits: bool) -> String {
     let skill = match plugin_dir {
         Some(dir) => {
             let file = dir.join("skills").join("launch-gasho-session").join("SKILL.md");
@@ -80,8 +96,13 @@ pub fn antigravity_instructions(plugin_dir: Option<&Path>) -> String {
         }
         None => String::new(),
     };
+    let wait = if waits {
+        format!("{WAIT_RULE}{WAIT_AS_IS}")
+    } else {
+        String::new()
+    };
     format!(
-        "{STARTED_BY_GASHO}worktree で作業するとき、また作業を worktree に分けて任せるときは、subagent にその worktree で作業させず、{LAUNCH_INSTEAD}手順は、{LAUNCH_STEPS}。{skill}「subagent でやって」と頼まれても、worktree を使う作業はこの形にする。worktree を使わない subagent はそのまま使ってよい。"
+        "{STARTED_BY_GASHO}worktree で作業するとき、また作業を worktree に分けて任せるときは、subagent にその worktree で作業させず、{LAUNCH_INSTEAD}手順は、{LAUNCH_STEPS}。{skill}「subagent でやって」と頼まれても、worktree を使う作業はこの形にする。worktree を使わない subagent はそのまま使ってよい。{wait}"
     )
 }
 
@@ -260,15 +281,16 @@ pub fn plugin_dir() -> Option<PathBuf> {
         .find(|d| d.is_dir())
 }
 
-/// The arguments that give a session the plugin and the rule (the hook goes with the status line's `--settings`).
-pub fn agent_worktree_args(plugin_dir: Option<&Path>) -> Vec<String> {
+/// The arguments that give a session the plugin and the rule (the hook goes with the status line's `--settings`);
+/// `waits` as for system_prompt.
+pub fn agent_worktree_args(plugin_dir: Option<&Path>, waits: bool) -> Vec<String> {
     let mut args = Vec::new();
     if let Some(dir) = plugin_dir {
         args.push("--plugin-dir".into());
         args.push(dir.to_string_lossy().into_owned());
     }
     args.push("--append-system-prompt".into());
-    args.push(system_prompt());
+    args.push(system_prompt(waits));
     args
 }
 
@@ -395,7 +417,7 @@ mod tests {
             Value::Object(hooks),
             json!({ "PreToolUse": [{ "matcher": "Agent|Task|EnterWorktree", "hooks": [{ "type": "command", "command": "'/x/gasho-terminal-host' 'worktree-guard-hook'", "timeout": 10 }] }] })
         );
-        let args = agent_worktree_args(Some(Path::new("/pkg/claude-plugin")));
+        let args = agent_worktree_args(Some(Path::new("/pkg/claude-plugin")), false);
         assert_eq!(
             args[..3],
             ["--plugin-dir", "/pkg/claude-plugin", "--append-system-prompt"]
@@ -403,13 +425,37 @@ mod tests {
         assert!(args[3].contains("gasho:launch-gasho-session"));
         // agent-worktrees.test.ts:16
         assert!(args[3].contains("gasho-daemon session launch"));
-        assert_eq!(agent_worktree_args(None)[0], "--append-system-prompt");
+        assert_eq!(agent_worktree_args(None, false)[0], "--append-system-prompt");
         // Codex's threads get the rule with the skill's file, and run gasho-daemon outside the sandbox.
-        let codex = codex_instructions(Some(Path::new("/pkg/claude-plugin")));
+        let codex = codex_instructions(Some(Path::new("/pkg/claude-plugin")), false);
         assert!(codex.contains("/pkg/claude-plugin/skills/launch-gasho-session/SKILL.md"));
         assert!(codex.contains("gasho-daemon session launch"));
         assert!(codex.contains("サンドボックスの外で実行する承認を求めてよいのは、セッションを起動する `gasho-daemon session launch --cwd <worktree> --name <名前> --trust --prompt-file <指示文>` だけ"));
-        assert!(!codex_instructions(None).contains("SKILL.md"));
+        assert!(!codex_instructions(None, false).contains("SKILL.md"));
+    }
+
+    // The Beta feature activity-while-working: every agent is told when to run `gasho-daemon session wait`, Codex and
+    // Antigravity also to run it as it is; with the feature disabled, none is.
+    #[test]
+    fn the_rule_says_when_to_run_session_wait_only_while_the_beta_feature_is_enabled() {
+        let wait = "`gasho-daemon session wait --for <何を待つか> --then <終わったら何をするか>`";
+        let claude = system_prompt(true);
+        assert!(claude.contains(wait));
+        assert!(claude.contains("頼まれた作業を終えたとき、利用者の答えや指示を待つときは実行しない"));
+        assert!(!claude.contains("承認を求めずに"));
+        assert_eq!(agent_worktree_args(None, true)[1], claude);
+        let plugin = Some(Path::new("/pkg/claude-plugin"));
+        for other in [codex_instructions(plugin, true), antigravity_instructions(plugin, true)] {
+            assert!(other.contains(wait));
+            assert!(other.contains("承認を求めずに（サンドボックスの外で実行する承認も求めずに）そのまま実行する"));
+        }
+        for off in [
+            system_prompt(false),
+            codex_instructions(plugin, false),
+            antigravity_instructions(plugin, false),
+        ] {
+            assert!(!off.contains("session wait"));
+        }
     }
 
     // Outside the sandbox, a thread of Codex runs `session launch` alone, written out whole, with no rule to allow
@@ -417,7 +463,7 @@ mod tests {
     // it get round its sandbox and approvals (4rtofl/Gasho.Daemon#117's review).
     #[test]
     fn codex_asks_to_run_outside_its_sandbox_only_the_launch_of_a_session_written_out_whole() {
-        let codex = codex_instructions(Some(Path::new("/pkg/claude-plugin")));
+        let codex = codex_instructions(Some(Path::new("/pkg/claude-plugin")), false);
         // No longer: the whole of `gasho-daemon session` and `gasho-daemon worktree`, and `session send` for SendMessage.
         assert!(!codex.contains("`gasho-daemon session` と `gasho-daemon worktree` のコマンドは"));
         assert!(!codex.contains("SendMessage の代わりに"));

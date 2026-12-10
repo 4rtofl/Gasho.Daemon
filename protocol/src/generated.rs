@@ -8345,6 +8345,53 @@ impl ::std::convert::From<&SentFiles> for SentFiles {
         value.clone()
     }
 }
+///What a session waits for before it goes on by itself (SessionInfo.awaiting).
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "What a session waits for before it goes on by itself (SessionInfo.awaiting).",
+///  "type": "object",
+///  "required": [
+///    "at",
+///    "for",
+///    "then"
+///  ],
+///  "properties": {
+///    "at": {
+///      "description": "When it said so (ms).",
+///      "$ref": "#/definitions/Int"
+///    },
+///    "for": {
+///      "description": "What the agent waits for (`--for`).",
+///      "type": "string"
+///    },
+///    "then": {
+///      "description": "What it does once that has come (`--then`).",
+///      "type": "string"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct SessionAwaiting {
+    ///When it said so (ms).
+    pub at: crate::int::Int,
+    ///What the agent waits for (`--for`).
+    #[serde(rename = "for")]
+    pub for_: ::std::string::String,
+    ///What it does once that has come (`--then`).
+    pub then: ::std::string::String,
+}
+impl ::std::convert::From<&SessionAwaiting> for SessionAwaiting {
+    fn from(value: &SessionAwaiting) -> Self {
+        value.clone()
+    }
+}
 ///`SessionInfo`
 ///
 /// <details><summary>JSON schema</summary>
@@ -8371,6 +8418,10 @@ impl ::std::convert::From<&SentFiles> for SentFiles {
 ///    "agentEffort": {
 ///      "description": "A session of an agent that lists its models (AgentInfo.models): the effort level it uses, as the agent names it.",
 ///      "type": "string"
+///    },
+///    "awaiting": {
+///      "description": "The agent ended its turn to go on later by itself, and said so (`gasho-daemon session wait --for … --then …`): what it waits for and what it does then. Cleared when the session's next turn starts (an input of the person's, or a notification the agent goes on with). A session of Codex or Antigravity: taken from the command it ran, which may have failed in its sandbox. Only while the Beta feature activity-while-working is enabled; absent otherwise, and from a gasho-daemon before it was added.",
+///      "$ref": "#/definitions/SessionAwaiting"
 ///    },
 ///    "background": {
 ///      "description": "Work Claude Code runs in the background for the session, oldest first, as its transcript records it; absent when none runs, and from a gasho-daemon that does not read it. Sessions started from Gasho can stop it (`session.stopTask`).",
@@ -8566,6 +8617,9 @@ pub struct SessionInfo {
         skip_serializing_if = "::std::option::Option::is_none"
     )]
     pub agent_effort: ::std::option::Option<::std::string::String>,
+    ///The agent ended its turn to go on later by itself, and said so (`gasho-daemon session wait --for … --then …`): what it waits for and what it does then. Cleared when the session's next turn starts (an input of the person's, or a notification the agent goes on with). A session of Codex or Antigravity: taken from the command it ran, which may have failed in its sandbox. Only while the Beta feature activity-while-working is enabled; absent otherwise, and from a gasho-daemon before it was added.
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub awaiting: ::std::option::Option<SessionAwaiting>,
     ///Work Claude Code runs in the background for the session, oldest first, as its transcript records it; absent when none runs, and from a gasho-daemon that does not read it. Sessions started from Gasho can stop it (`session.stopTask`).
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub background: ::std::option::Option<::std::vec::Vec<BackgroundTask>>,

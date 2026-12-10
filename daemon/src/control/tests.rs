@@ -169,6 +169,15 @@ fn parse_request_keeps_only_the_fields_of_each_op() {
             .unwrap_err()
             .contains("name must be a string")
     );
+    assert_eq!(
+        parse_request(&json!({ "op": "session.wait", "sessionId": "s", "for": "CI", "then": "直す", "x": 1 })),
+        Ok(json!({ "op": "session.wait", "sessionId": "s", "for": "CI", "then": "直す" }))
+    );
+    assert!(
+        parse_request(&json!({ "op": "session.wait", "sessionId": "s", "for": "CI" }))
+            .unwrap_err()
+            .contains("then must be a string")
+    );
     assert!(parse_request(&Value::Null).unwrap_err().contains("unknown op"));
     // gasho-daemon automation.
     assert_eq!(
@@ -318,6 +327,8 @@ impl FakeDaemon {
                 json!({ "ok": true, "sessions": self.session.borrow().iter().cloned().collect::<Vec<_>>() })
             }
             "daemon.status" => json!({ "ok": true, "version": "1.12.0", "launchOptions": ["effort"] }),
+            "session.wait" if req["sessionId"] == SID => json!({ "ok": true }),
+            "session.wait" => json!({ "ok": false, "error": "not a session that Gasho started" }),
             op => json!({ "ok": false, "error": format!("unexpected {op}") }),
         }
     }
@@ -441,6 +452,47 @@ fn the_caller_is_claude_codes_session_or_else_the_thread_of_codex_that_runs_the_
         Some("thread-1")
     );
     assert_eq!(caller_session_id(env(&[])), None);
+}
+
+#[test]
+fn wait_says_for_the_session_that_runs_it_what_it_waits_for_and_what_it_does_then() {
+    rt().block_on(async {
+        let f = FakeDaemon::new("wt-9f", true);
+        let p = printed();
+        let mut io = against(f, p);
+        io.caller_session_id = Some(SID.into());
+        session_command(&args(&["wait", "--for", "CI の結果", "--then", "落ちたら直す"]), &io)
+            .await
+            .unwrap();
+        assert_eq!(
+            *f.calls.borrow(),
+            [json!({ "op": "session.wait", "sessionId": SID, "for": "CI の結果", "then": "落ちたら直す" })]
+        );
+        assert_eq!(
+            out_json(p, 0),
+            json!({ "sessionId": SID, "for": "CI の結果", "then": "落ちたら直す" })
+        );
+
+        // Both are needed, and a session to say it for; the daemon's refusal is the error.
+        for (caller, a, error) in [
+            (Some(SID), vec!["wait", "--for", "CI"], "session wait needs --then TEXT"),
+            (Some(SID), vec!["wait", "--then", "x"], "session wait needs --for TEXT"),
+            (
+                None,
+                vec!["wait", "--for", "CI", "--then", "x"],
+                "neither CLAUDE_CODE_SESSION_ID nor CODEX_THREAD_ID",
+            ),
+            (
+                Some("other"),
+                vec!["wait", "--for", "CI", "--then", "x"],
+                "not a session that Gasho started",
+            ),
+        ] {
+            io.caller_session_id = caller.map(String::from);
+            let e = session_command(&args(&a), &io).await.unwrap_err();
+            assert!(e.contains(error), "{e}");
+        }
+    });
 }
 
 #[test]
