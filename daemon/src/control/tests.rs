@@ -170,6 +170,19 @@ fn parse_request_keeps_only_the_fields_of_each_op() {
             .contains("name must be a string")
     );
     assert!(parse_request(&Value::Null).unwrap_err().contains("unknown op"));
+    // gasho-daemon automation.
+    assert_eq!(
+        parse_request(&json!({ "op": "automation.update", "id": "a1", "automation": { "name": "t" }, "x": 1 })),
+        Ok(json!({ "op": "automation.update", "id": "a1", "automation": { "name": "t" } }))
+    );
+    for wrong in [
+        json!({ "op": "automation.add", "automation": "t" }),
+        json!({ "op": "automation.update", "automation": {} }),
+        json!({ "op": "automation.set", "id": "a1", "enabled": "no" }),
+        json!({ "op": "automation.runs", "limit": -1 }),
+    ] {
+        assert!(parse_request(&wrong).is_err(), "{wrong}");
+    }
     // gasho-daemon update.
     assert_eq!(
         parse_request(&json!({ "op": "daemon.status", "x": 1 })),

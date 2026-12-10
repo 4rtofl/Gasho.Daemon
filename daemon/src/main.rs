@@ -17,6 +17,8 @@ mod agy_hooks;
 mod antigravity;
 mod asleep;
 mod attach;
+mod automation_cli;
+mod automations;
 mod chat;
 mod claude_tmp;
 mod codex;
@@ -78,6 +80,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 
+use crate::automation_cli::{AUTOMATION_USAGE, AutomationCliIo, automation_command};
 use crate::config::{credentials_path, load_config, load_credentials, register, save_credentials};
 use crate::control::{
     REQUEST_WAIT, SESSION_USAGE, SessionCliIo, WORKTREE_USAGE, WorktreeCliIo, boxed, caller_session_id,
@@ -120,6 +123,7 @@ fn usage(command: &str) -> String {
                                                    (Ctrl+] leaves it running); without NAME, list the terminals
 {SESSION_USAGE}
 {WORKTREE_USAGE}
+{AUTOMATION_USAGE}
 {UPDATE_USAGE}
   version                                          print the version
 
@@ -769,6 +773,33 @@ fn main() -> ExitCode {
                 resolve: Box::new(|p| util::resolve(Path::new(p)).to_string_lossy().into_owned()),
             };
             runtime()?.block_on(worktree_command(&args[1..], &io))?;
+            Ok(ExitCode::SUCCESS)
+        })(),
+        "automation" => (|| {
+            let socket = control_socket_of(&state_dir());
+            let io = AutomationCliIo {
+                request: Box::new(|req| {
+                    let socket = socket.clone();
+                    boxed(async move { control_request(&socket, &req, REQUEST_WAIT).await })
+                }),
+                read_file: Box::new(|f| std::fs::read_to_string(f).map_err(|e| format!("{f}: {e}"))),
+                read_stdin: Box::new(|_| {
+                    let mut text = String::new();
+                    std::io::Read::read_to_string(&mut std::io::stdin(), &mut text)
+                        .map(|_| text)
+                        .map_err(|e| e.to_string())
+                }),
+                out: Box::new(|s| println!("{s}")),
+                note: Box::new(|s| eprintln!("{s}")),
+                resolve: Box::new(|p| util::resolve(Path::new(p)).to_string_lossy().into_owned()),
+                here_repo: Box::new(|| {
+                    boxed(async {
+                        let here = std::env::current_dir().ok()?;
+                        automation_cli::repo_here(&here).await
+                    })
+                }),
+            };
+            runtime()?.block_on(automation_command(&args[1..], &io))?;
             Ok(ExitCode::SUCCESS)
         })(),
         "update" => (|| {
