@@ -19,9 +19,10 @@ use tokio::time::Instant;
 
 use crate::codex_sessions::NOTHING_SAID;
 use crate::daemon::Daemon;
+use crate::daemon::beta::CLONE_PALETTE;
 use crate::daemon::busy::SwitchError;
 use crate::dialogs::title_name;
-use crate::folders::{CLONE_TIMEOUT, clone_repo, create_folder};
+use crate::folders::{CLONE_TIMEOUT, CLONEABLE_TIMEOUT, clone_repo, cloneable_repos, create_folder};
 use crate::hibernate::{HibernateFacts, ResumeState, may_hibernate, resume_args, resume_model};
 use crate::history::{HISTORY_LIMIT, NO_RECORD, conversation_facts, merged, past_conversations};
 use crate::launch::{ClaudeStart, InputOutcome, MCP_DECLINED, NO_TERMINAL, TypeResult, error, result};
@@ -178,6 +179,26 @@ impl Daemon {
                         }
                         Err(e) => {
                             log!("could not clone {repo}: {e}");
+                            error(e)
+                        }
+                    }
+                }),
+            ),
+            H::RepoCloneable { request_id } => (
+                request_id,
+                Box::pin(async move {
+                    if !d.beta_enabled(CLONE_PALETTE) {
+                        return error(
+                            "GitHub のリポジトリの一覧は、Beta 機能「1 本の入力欄で順に選ぶ clone の画面」が有効なときだけ出せます。",
+                        );
+                    }
+                    match cloneable_repos(&d.cfg.gh_bin, CLONEABLE_TIMEOUT).await {
+                        Ok(repos) => CommandResult {
+                            cloneable: Some(repos),
+                            ..result(true)
+                        },
+                        Err(e) => {
+                            log!("could not list the repositories gh can clone: {e}");
                             error(e)
                         }
                     }

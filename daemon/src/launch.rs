@@ -205,6 +205,7 @@ pub fn result(ok: bool) -> CommandResult {
     CommandResult {
         automation_runs: None,
         changes: None,
+        cloneable: None,
         conflict: None,
         ended: None,
         error: None,

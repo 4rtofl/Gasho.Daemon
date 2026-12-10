@@ -824,6 +824,8 @@ export interface MachineInfo {
   canReadUsage?: boolean;
   /** Whether gasho-daemon takes back an input waiting (session.cancelInput). */
   canCancelInput?: boolean;
+  /** Whether gasho-daemon lists the GitHub repositories its GitHub CLI can clone (repo.cloneable). */
+  canListCloneable?: boolean;
   /** Whether gasho-daemon opens a login shell in a session's folder in a terminal (terminal.open). */
   canTerminal?: boolean;
   /** The agents found on this working server (absent from a gasho-daemon that does not look for them). */
@@ -1583,6 +1585,8 @@ export type DaemonToHub =
       canTerminal?: boolean;
       /** Answers session.cancelInput. */
       canCancelInput?: boolean;
+      /** Answers repo.cloneable. */
+      canListCloneable?: boolean;
       /**
        * Finds the Gasho server again at /.well-known/gasho-hub when the URL it registered with opens no WebSocket, and
        * keeps the new URL (4rtofl/Gasho.Epic#4).
@@ -2014,6 +2018,12 @@ export type SessionCommand =
   /** Takes a registered repository (its folder, as MachineInfo.repos names it) off the list. */
   | { type: "repo.unregister"; path: string }
   /**
+   * The GitHub repositories that repo.clone can clone with the working server's GitHub CLI (its login): those of the
+   * account, those it collaborates on and those of its organizations, the latest pushed first (`cloneable`). Only reads;
+   * the operations log does not record it. Answered while the Beta feature clone-palette is enabled.
+   */
+  | { type: "repo.cloneable" }
+  /**
    * `model`, `effort`, `ultracode`: switch the session (for this session only) before the text is sent.
    * `files`: saved on the working server and mentioned at the end of the text (`@path`), so Claude reads them.
    * `agentModel`, `agentEffort`: for a session of an agent that lists its models (AgentInfo.models), one of them (its
@@ -2215,6 +2225,8 @@ export interface CommandResult {
   changes?: WorktreeChanges;
   /** session.skills: what can be typed after "/", by name. */
   skills?: SkillInfo[];
+  /** repo.cloneable: the repositories, the latest pushed first. */
+  cloneable?: CloneableRepo[];
   /** account.login.start: the login, with the URL to open. */
   login?: AccountLogin;
   /** account.default.set of Codex: how many turns of Codex's sessions under way stopped as its app-server started again. */
@@ -2229,6 +2241,15 @@ export interface SkillInfo {
   name: string;
   /** The start of its description (or of its text, when it has none), on one line. */
   description?: string;
+}
+
+/** A GitHub repository that repo.clone can clone (repo.cloneable). */
+export interface CloneableRepo {
+  owner: string;
+  name: string;
+  description?: string;
+  /** Its main language, as GitHub names it ("TypeScript"). */
+  language?: string;
 }
 
 /** A conversation Claude Code or Codex keeps on a working server, which no session has open now. */

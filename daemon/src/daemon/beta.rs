@@ -18,7 +18,7 @@ use crate::log;
 /// list) is enabled only while every gasho-daemon connected says its id. The id of a feature that this version does
 /// not run is not said: the Gasho server would take it as there. A Beta feature of gasho-daemon adds its id here, with
 /// the code that runs it.
-pub(crate) const KNOWN: [&str; 2] = [SESSION_PAGING, GITHUB_AUTOMATIONS];
+pub(crate) const KNOWN: [&str; 3] = [SESSION_PAGING, GITHUB_AUTOMATIONS, CLONE_PALETTE];
 
 /// The session screen that shows a conversation a turn at a time (Gasho.Hub's docs/session-paging.md): the sessions
 /// say the inputs waiting, a page of a transcript its turns, and a turn that ends gets a title.
@@ -27,6 +27,10 @@ pub(crate) const SESSION_PAGING: &str = "session-paging";
 /// The automations that start sessions on GitHub's events (automations.rs; Gasho.Hub's docs/automations.md): they
 /// read GitHub and start sessions, and their list and runs are told, only while it is enabled.
 pub(crate) const GITHUB_AUTOMATIONS: &str = "github-automations";
+
+/// The clone dialog that picks the repository, its place and its name in one box (4rtofl/Gasho.Epic#335): gasho-daemon
+/// lists the GitHub repositories its gh can clone (repo.cloneable).
+pub(crate) const CLONE_PALETTE: &str = "clone-palette";
 
 /// The ids this gasho-daemon says it knows (KNOWN), and those enabled for it, as the Gasho server last told.
 pub(crate) struct BetaFeatures {
@@ -124,7 +128,7 @@ mod tests {
         d.emit_capabilities();
         assert_eq!(
             last_of(&mut sent, "capabilities")["betaFeatures"],
-            json!(["session-paging", "github-automations"])
+            json!(["session-paging", "github-automations", "clone-palette"])
         );
 
         // One that knows a Beta feature says its id, and says it again once connected again.
@@ -199,6 +203,49 @@ mod tests {
         });
         d.on_hub_message(HubToDaemon::Beta { enabled: vec![] });
         assert!(!d.beta_enabled("hello"));
+    }
+
+    #[tokio::test]
+    async fn the_repositories_gh_can_clone_are_listed_only_while_clone_palette_is_enabled() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let gh = dir.path().join("gh");
+        std::fs::write(
+            &gh,
+            r#"#!/bin/sh
+echo '{"data":{"viewer":{"repositories":{"pageInfo":{"hasNextPage":false},"nodes":[{"name":"r","owner":{"login":"o"}}]}}}}'
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let (d, mut sent) = make(dir.path());
+        let mut d = Arc::into_inner(d).expect("the only Arc of the daemon");
+        d.cfg.gh_bin = gh.to_string_lossy().into_owned();
+        let d = Arc::new(d);
+        d.emit_capabilities();
+        assert_eq!(last_of(&mut sent, "capabilities")["canListCloneable"], json!(true));
+
+        let mut answer = async || {
+            d.on_hub_message(HubToDaemon::RepoCloneable { request_id: "r".into() });
+            loop {
+                let m: serde_json::Value = serde_json::from_str(&sent.recv().await.unwrap()).unwrap();
+                if m["type"] == "command.result" && m["requestId"] == "r" {
+                    return m["result"].clone();
+                }
+            }
+        };
+        // Off (Stable, or turned Off): refused, gh is not run.
+        let off = answer().await;
+        assert_eq!(off["ok"], json!(false));
+        assert!(off["error"].as_str().unwrap().contains("Beta 機能"));
+        assert!(off.get("cloneable").is_none());
+
+        d.on_hub_message(HubToDaemon::Beta {
+            enabled: vec![super::CLONE_PALETTE.into()],
+        });
+        let on = answer().await;
+        assert_eq!(on["ok"], json!(true));
+        assert_eq!(on["cloneable"], json!([{ "owner": "o", "name": "r" }]));
     }
 
     #[test]
