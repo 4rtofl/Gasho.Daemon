@@ -17,7 +17,7 @@ use serde_json::{Value, json};
 use super::Daemon;
 use super::beta::GITHUB_AUTOMATIONS;
 use crate::automations::{
-    DAILY_LIMIT, Event, Events, Kind, OVERLAP_MS, Store, check, fill, github, matches, repo_of, schedule,
+    DAILY_LIMIT, Event, Events, KEPT_MS, Kind, OVERLAP_MS, Store, check, fill, github, matches, repo_of, schedule,
 };
 use crate::control::failure;
 use crate::launch::{InputFrom, Switches, error, result};
@@ -157,7 +157,9 @@ impl Daemon {
             let name = repo_of(&list[0].trigger).unwrap_or(&repo).to_string();
             match github::read(&self.cfg.gh_bin, &name, since, now, updates, checks).await {
                 Ok(r) => {
-                    for e in r.events.into_iter().filter(|e| e.at >= since) {
+                    // As far back as the events done with are kept (KEPT_MS): those of the issues and pull requests
+                    // after a whole page are older than where the read went on from.
+                    for e in r.events.into_iter().filter(|e| e.at >= since.min(now - KEPT_MS)) {
                         for a in list.iter().filter(|a| matches(&a.trigger, &e)) {
                             found.push(((*a).clone(), e.clone()));
                         }

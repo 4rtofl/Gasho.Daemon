@@ -22,6 +22,10 @@ pub const DAILY_LIMIT: usize = 20;
 pub const RUNS_KEPT: usize = 500;
 /// How far back from the last read a read of GitHub looks again: its search may list a change a little late.
 pub const OVERLAP_MS: i64 = 5 * 60 * 1000;
+/// How far back the events done with are kept, at least: a schedule looks back a week, and a read of GitHub takes the
+/// events this far back (not only those after the read began), as a read that lists a whole page goes on from its last
+/// one, and the next ones may have reviews and comments older than it.
+pub const KEPT_MS: i64 = 8 * 24 * 3600 * 1000;
 /// The words of a prompt filled in with the event's.
 pub const PLACEHOLDERS: [&str; 6] = ["number", "repo", "branch", "url", "author", "title"];
 const MAX_NAME: usize = 80;
@@ -341,10 +345,10 @@ impl Events {
     }
 
     /// Forgets the events that no read looks at any more: older than every repository's last read (less the overlap),
-    /// and older than a week and a day, which a schedule looks back.
+    /// and older than KEPT_MS.
     pub fn prune(&mut self, now: i64) {
         let oldest_read = self.read.values().min().copied().unwrap_or(now);
-        let before = (oldest_read - 2 * OVERLAP_MS).min(now - 8 * 24 * 3600 * 1000);
+        let before = (oldest_read - 2 * OVERLAP_MS).min(now - KEPT_MS);
         self.done.retain(|_, at| *at >= before);
     }
 }

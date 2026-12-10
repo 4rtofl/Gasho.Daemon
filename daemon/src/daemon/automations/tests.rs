@@ -339,3 +339,37 @@ async fn an_error_of_github_is_told_on_the_automation_and_the_read_is_done_again
     d.look_at_automations().await;
     assert_eq!(last_of(&mut sent, "automations")["automations"][0].get("error"), None);
 }
+
+// A read of GitHub that lists a whole page goes on from the last one it listed: a review given before that on a pull
+// request of the next page starts a session too, once.
+#[tokio::test]
+async fn a_review_on_a_pull_request_after_a_whole_page_starts_a_session_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let (d, _) = daemon(dir.path(), false);
+    add(&d, triage()).await;
+    // Made an hour ago; the events are of the last 50 minutes, as after gasho-daemon was stopped.
+    let t0 = now_ms() - 50 * 60_000;
+    d.store().automations[0].active_since = Int(t0 - 10 * 60_000);
+    let page: Vec<Value> = (0..50)
+        .map(|i| {
+            json!({
+                "__typename": "PullRequest", "number": 100 + i, "title": "x", "url": "https://github.com/O/R/pull/100",
+                "updatedAt": iso_time(t0 + 60_000 + i * 1000), "headRefName": "main", "isCrossRepository": false,
+                "reviews": { "nodes": [] }, "comments": { "nodes": [] },
+            })
+        })
+        .collect();
+    answer(dir.path(), json!({ "updated": { "nodes": page } }));
+    d.look_at_automations().await;
+    assert!(started(&d).is_empty());
+
+    let mut next = pr_with_reviews(12, "feat/1", json!([review("R1", "判定: ❌ Reject", t0 + 10_000)]));
+    next["updated"]["nodes"][0]["updatedAt"] = json!(iso_time(t0 + 200_000));
+    answer(dir.path(), next);
+    d.look_at_automations().await;
+    d.look_at_automations().await;
+    assert_eq!(
+        started(&d),
+        vec![("/w/1".into(), "triage #12".into(), "/auto-review-triage 12".into())]
+    );
+}
