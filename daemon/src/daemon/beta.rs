@@ -18,12 +18,13 @@ use crate::log;
 /// list) is enabled only while every gasho-daemon connected says its id. The id of a feature that this version does
 /// not run is not said: the Gasho server would take it as there. A Beta feature of gasho-daemon adds its id here, with
 /// the code that runs it.
-pub(crate) const KNOWN: [&str; 5] = [
+pub(crate) const KNOWN: [&str; 6] = [
     SESSION_PAGING,
     GITHUB_AUTOMATIONS,
     CLONE_PALETTE,
     KANBAN_PLUGIN_CHAT,
     ACCOUNT_USAGE,
+    SESSION_ACCOUNTS,
 ];
 
 /// The session screen that shows a conversation a turn at a time (Gasho.Hub's docs/session-paging.md): the sessions
@@ -46,6 +47,11 @@ pub(crate) const KANBAN_PLUGIN_CHAT: &str = "kanban-plugin-chat";
 /// The usage limits of each saved account of Claude Code and Codex (4rtofl/Gasho.Epic#500): usage.get reads those of
 /// the account it names, and the capabilities say canReadAccountUsage.
 pub(crate) const ACCOUNT_USAGE: &str = "account-usage";
+
+/// Choosing the account of each session of Claude Code (4rtofl/Gasho.Epic#498): session.launch, session.fork and
+/// session.resume take an `account`, a session wakes and forks with the account it was started with, an account in use
+/// is logged out only with `force`, and the capabilities say canPickAccount.
+pub(crate) const SESSION_ACCOUNTS: &str = "session-accounts";
 
 /// The ids this gasho-daemon says it knows (KNOWN), and those enabled for it, as the Gasho server last told.
 pub(crate) struct BetaFeatures {
@@ -115,7 +121,7 @@ impl Daemon {
             self.emit_sessions();
             // The list of automations is told while their feature is enabled.
             self.emit_automations();
-            // So are some capabilities (canReadAccountUsage).
+            // So are some capabilities (canReadAccountUsage, canPickAccount).
             self.emit_capabilities();
         }
     }
@@ -150,7 +156,8 @@ mod tests {
                 "github-automations",
                 "clone-palette",
                 "kanban-plugin-chat",
-                "account-usage"
+                "account-usage",
+                "session-accounts"
             ])
         );
 

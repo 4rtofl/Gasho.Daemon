@@ -50,10 +50,13 @@ pub fn agents_of(stdout: &str) -> Result<Vec<AgentRow>, String> {
     Ok(rows.iter().map(AgentRow::of).collect())
 }
 
-pub async fn list_agents(claude_bin: &str) -> Result<Vec<AgentRow>, String> {
+/// The rows of `claude agents --json`, run with gasho-daemon's environment and `env` (an account's, accounts.rs).
+pub async fn list_agents(claude_bin: &str, env: &[(String, String)]) -> Result<Vec<AgentRow>, String> {
     let tmp = tmp_dir();
+    let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
     let o = Run {
         cwd: Some(&tmp),
+        env: &env,
         // It took 21 to 27 s on a Mac with a load average of 170 (2026-11-18); stopped earlier, it printed nothing.
         timeout: Duration::from_secs(60),
         max_buffer: 10 * 1024 * 1024,

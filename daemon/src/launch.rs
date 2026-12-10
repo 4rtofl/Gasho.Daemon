@@ -211,6 +211,7 @@ pub fn result(ok: bool) -> CommandResult {
         error: None,
         heading_id: None,
         history: None,
+        in_use: None,
         login: None,
         stopped_turns: None,
         needs_trust: None,
@@ -313,6 +314,8 @@ pub struct ClaudeStart {
     pub chat: bool,
     /// Which session id it is taken as started with (none: any). A fork never takes the session it was forked from.
     pub accept: Option<Accept>,
+    /// The account of Claude Code it runs with (accounts.rs); the default when None.
+    pub account: Option<String>,
 }
 
 async fn sleep(d: Duration) {
@@ -385,7 +388,7 @@ impl Daemon {
                 // A terminal slow to answer is missing from `live`: its Claude Code still runs, and must not get a
                 // second one.
                 if listed.is_none() {
-                    listed = Some(list_agents(&self.cfg.claude_bin).await.ok());
+                    listed = Some(self.list_claude(m.account.as_deref()).await.ok());
                 }
                 let rows = listed.as_ref().unwrap();
                 if !(is_alive(pid) && rows.as_ref().is_none_or(|r| r.iter().any(|x| x.pid == Some(Int(pid))))) {
@@ -553,6 +556,7 @@ impl Daemon {
                 effort,
                 model,
                 profile,
+                account,
             } => {
                 let d = self.clone();
                 // The screen's effort level is one of Claude Code's: Codex started from it goes on at its own default.
@@ -574,6 +578,7 @@ impl Daemon {
                             model,
                             None,
                             profile,
+                            account.as_deref(),
                         )
                         .await
                     }),
@@ -684,7 +689,8 @@ impl Daemon {
 
     // ---- starting a session ----
 
-    /// An ordinary session (launch_with_profile without a profile).
+    /// An ordinary session with the default account (launch_with_profile without a profile or an account).
+    #[cfg(test)]
     #[allow(clippy::too_many_arguments)]
     pub async fn launch(
         self: &Arc<Self>,
@@ -697,12 +703,13 @@ impl Daemon {
         model: Option<SessionModel>,
         launched_by: Option<&str>,
     ) -> CommandResult {
-        self.launch_with_profile(cwd, name, trust, agent, chrome, effort, model, launched_by, None)
+        self.launch_with_profile(cwd, name, trust, agent, chrome, effort, model, launched_by, None, None)
             .await
     }
 
     /// `effort` is the level as the agent names it: one of Claude Code's (checked already), or one Codex checks against
     /// its model. `profile`: a chat (chat.rs) of Claude Code or Codex; a session started in a chat's folder is one too.
+    /// `account`: the account of Claude Code to start with (Daemon::account_to_start); the default when None.
     #[allow(clippy::too_many_arguments)]
     pub async fn launch_with_profile(
         self: &Arc<Self>,
@@ -715,11 +722,16 @@ impl Daemon {
         model: Option<SessionModel>,
         launched_by: Option<&str>,
         profile: Option<SessionProfile>,
+        account: Option<&str>,
     ) -> CommandResult {
         // A profile this version does not know is not started as an ordinary session.
         if profile == Some(SessionProfile::Unrecognized) {
             return error("この gasho-daemon は、その起動の設定を知りません。gasho-daemon を更新してください。");
         }
+        let account = match self.account_to_start(agent, account, None) {
+            Ok(a) => a,
+            Err(e) => return error(e),
+        };
         let chat = profile.is_some()
             || self
                 .l()
@@ -789,6 +801,7 @@ impl Daemon {
                     trust,
                     chrome,
                     chat,
+                    account: Some(account.clone()),
                     ..ClaudeStart::default()
                 },
                 None,
@@ -809,6 +822,7 @@ impl Daemon {
         m.auto_name = auto_name;
         m.chrome = chrome;
         m.launched_by = parent;
+        m.account = Some(account);
         if chat {
             m.profile = Some("chat".into());
             self.l().chat_folders.add(&dir_text);
@@ -875,9 +889,13 @@ impl Daemon {
         }
         // Claude Code does not start with a folder it cannot use: it then uses its default one.
         let mut env = crate::managed::own_clean_env();
-        // The default account (its CLAUDE_CONFIG_DIR, none for "home"): a switch changes only the sessions started
-        // from now on.
-        env.extend(self.accounts.prepare_default(crate::accounts::Agent::Claude));
+        // Its account (its CLAUDE_CONFIG_DIR, none for "home"): a switch of the default changes only the sessions
+        // started from now on.
+        let account = o
+            .account
+            .clone()
+            .unwrap_or_else(|| self.accounts.default_id(crate::accounts::Agent::Claude));
+        env.extend(self.accounts.prepare(crate::accounts::Agent::Claude, &account));
         match prepare_claude_tmp(&self.cfg.claude_tmp_dir, uid()) {
             Ok(()) => {
                 env.insert(
@@ -1076,9 +1094,10 @@ impl Daemon {
                     listing.clone(),
                     list_failed.clone(),
                 );
+                let env = self.claude_list_env(o.account.as_deref());
                 let rc = rc_name.to_string();
                 tokio::spawn(async move {
-                    match list_agents(&bin).await {
+                    match list_agents(&bin, &env).await {
                         Ok(rows) => *listed.lock().unwrap() = rows,
                         Err(e) => {
                             if !list_failed.swap(true, Ordering::SeqCst) {
@@ -1484,7 +1503,7 @@ impl Daemon {
         {
             return Some(session_status(None, reg.as_ref()));
         }
-        let rows = list_agents(&self.cfg.claude_bin).await.ok()?;
+        let rows = self.list_claude(None).await.ok()?;
         let row = rows.into_iter().find(|r| r.pid == Some(Int(pid)))?;
         Some(session_status(
             Some(&row),
@@ -2321,7 +2340,7 @@ impl Daemon {
     /// each; their conversations are kept.
     pub async fn end(self: &Arc<Self>, session_ids: &[String]) -> CommandResult {
         // A Claude Code that a plugin runs in its own folder is no session, and is never signalled.
-        let rows: Vec<AgentRow> = match list_agents(&self.cfg.claude_bin).await {
+        let rows: Vec<AgentRow> = match self.list_claude(None).await {
             Ok(r) => r
                 .into_iter()
                 .filter(|r| {
@@ -2481,7 +2500,7 @@ impl Daemon {
     /// Ends a session's Claude Code with SIGTERM, which keeps its conversation, and closes its terminal, which ends
     /// whatever still runs in it. One that does not end in time is killed with its terminal.
     pub(crate) async fn end_claude(&self, m: &ManagedSession, session_id: &str) {
-        let rows = list_agents(&self.cfg.claude_bin).await.unwrap_or_default();
+        let rows = self.list_claude(m.account.as_deref()).await.unwrap_or_default();
         let ours = rows
             .iter()
             .find(|r| r.pid == Some(m.pid))
@@ -2550,7 +2569,7 @@ impl Daemon {
         if self.l().sweeping_claude_tmp.swap(true, Ordering::SeqCst) {
             return;
         }
-        match list_agents(&self.cfg.claude_bin).await {
+        match self.list_claude(None).await {
             Ok(rows) => {
                 let running: HashSet<String> = rows.into_iter().filter_map(|r| r.session_id).collect();
                 let shown = self.tmp_shown_by_others(None).await;
@@ -2794,6 +2813,9 @@ impl Daemon {
                 i.previous_session_ids = m.previous_ids.clone();
                 i.launched_by = m.launched_by.as_ref().map(|lb| parent_now(&mg, lb));
                 i.profile = m.profile();
+                if self.picks_accounts() {
+                    i.account.clone_from(&m.account);
+                }
                 if let Some(h) = &m.hibernated {
                     self.hibernated_info(&i.session_id.clone(), h, &mut i);
                 } else if pending > 0 && self.l().resume_blocked.lock().unwrap().contains(&m.terminal) {
@@ -2999,7 +3021,7 @@ impl Daemon {
                         .and_then(word)
                 });
                 answer(
-                    self.launch(
+                    self.launch_with_profile(
                         &cwd,
                         s("name").as_deref(),
                         flag("trust"),
@@ -3008,6 +3030,8 @@ impl Daemon {
                         effort.as_deref(),
                         model,
                         s("launchedBy").as_deref(),
+                        None,
+                        s("account").as_deref(),
                     )
                     .await,
                 )
@@ -3019,7 +3043,7 @@ impl Daemon {
                     "session.fork of {id}{} from the control socket",
                     if chrome { " with Claude in Chrome" } else { "" }
                 );
-                answer(self.fork(&id, s("name").as_deref(), chrome.then_some(true)).await)
+                answer(self.fork(&id, s("name").as_deref(), chrome.then_some(true), None).await)
             }
             "session.input" => answer(
                 self.input_from(
@@ -3197,6 +3221,9 @@ impl Daemon {
                 }
                 if let Some(p) = m.profile() {
                     o.insert("profile".into(), json!(crate::chat::word_of(&p)));
+                }
+                if let Some(a) = m.account.as_ref().filter(|_| self.picks_accounts()) {
+                    o.insert("account".into(), json!(a));
                 }
                 let status = info.map_or(SessionStatus::Unknown, |i| i.status);
                 o.insert(

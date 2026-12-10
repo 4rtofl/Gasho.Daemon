@@ -997,3 +997,53 @@ fn worktree_name_sends_the_folder_as_an_absolute_path_with_one_name_or_clear_and
         assert_eq!(f.sent.borrow().len(), before);
     });
 }
+
+#[test]
+fn launch_with_an_account_asks_a_daemon_that_knows_it_and_sends_it() {
+    rt().block_on(async {
+        for (options, said) in [
+            (
+                json!(["effort", "antigravity"]),
+                Some("does not know --account and would start the session without it, so nothing was started"),
+            ),
+            (json!(["effort", "antigravity", "account"]), None),
+        ] {
+            let calls: &'static RefCell<Vec<Value>> = Box::leak(Box::new(RefCell::new(Vec::new())));
+            let status: &'static Value =
+                Box::leak(Box::new(json!({ "ok": true, "version": "1.52.0", "launchOptions": options })));
+            let p = printed();
+            let io = cli(
+                move |req| {
+                    calls.borrow_mut().push(req.clone());
+                    let answer = match req["op"].as_str().unwrap() {
+                        "daemon.status" => status.clone(),
+                        "session.launch" => json!({ "ok": true, "sessionId": SID }),
+                        _ => json!({ "ok": true, "sessions": [{ "sessionId": SID, "name": "w", "cwd": "/x", "agent": "claude" }] }),
+                    };
+                    boxed(std::future::ready(Ok(answer)))
+                },
+                p,
+            );
+            let r = session_command(&args(&["launch", "--cwd", "/x", "--account", "home"]), &io).await;
+            match said {
+                Some(said) => {
+                    let e = r.unwrap_err();
+                    assert!(e.contains(said), "{e}");
+                    assert_eq!(calls.borrow().len(), 1);
+                }
+                None => {
+                    r.unwrap();
+                    assert_eq!(
+                        calls.borrow()[1],
+                        json!({ "op": "session.launch", "cwd": "/x", "account": "home" })
+                    );
+                }
+            }
+        }
+        assert_eq!(
+            parse_request(&json!({ "op": "session.launch", "cwd": "/a", "account": "home" })).unwrap(),
+            json!({ "op": "session.launch", "cwd": "/a", "account": "home" })
+        );
+        assert!(parse_request(&json!({ "op": "session.launch", "cwd": "/a", "account": 1 })).is_err());
+    });
+}

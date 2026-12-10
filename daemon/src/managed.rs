@@ -112,6 +112,11 @@ pub struct ManagedSession {
     /// The profile it was started with (SessionProfile: "chat"), as it is saved; see chat.rs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile: Option<String>,
+    /// The account of Claude Code it was started with (accounts.rs: "home" or a UUID). It wakes, and its forks start,
+    /// with that one while sessions pick their accounts (Daemon::claude_account_of). Absent from a session started
+    /// before gasho-daemon kept it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<String>,
     /// The ids the session had before, oldest first: /clear (and /resume) make Claude Code go on in the same process
     /// under a new id.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -220,6 +225,7 @@ impl ManagedSession {
             chrome: false,
             auto_name: false,
             profile: None,
+            account: None,
             previous_ids: None,
             released_ids: None,
             hibernated: None,

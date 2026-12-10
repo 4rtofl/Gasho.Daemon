@@ -165,6 +165,7 @@ async fn a_session_of_codex_is_started_listed_read_typed_into_and_removed_as_fro
             effort: None,
             model: None,
             profile: None,
+            account: None,
         },
     )
     .await;
@@ -401,6 +402,7 @@ async fn once_codex_lists_its_models_its_sessions_switch_the_model_and_effort_le
         effort: None,
         model: None,
         profile: None,
+        account: None,
     };
     assert_eq!(ask(&d, &mut sent, &mut seen, launch).await["ok"], true);
     // Before the models are read, Codex's sessions switch nothing.
@@ -610,6 +612,7 @@ async fn codex_starts_at_the_effort_level_session_launch_names_and_otherwise_at_
             effort: Some(EffortLevel::High),
             model: None,
             profile: None,
+            account: None,
         },
     )
     .await;
@@ -676,6 +679,7 @@ async fn codex_starts_with_the_defaults_of_agent_defaults_from_the_screen_and_th
             effort: None,
             model: None,
             profile: None,
+            account: None,
         },
     )
     .await;
@@ -958,6 +962,7 @@ async fn launched(f: &Fixture, d: &Arc<Daemon>, sent: &mut UnboundedReceiver<Str
             effort: None,
             model: None,
             profile: None,
+            account: None,
         },
     )
     .await;
@@ -986,6 +991,7 @@ async fn a_session_of_codex_is_forked_from_gashos_screen_and_through_the_control
             request_id: "fork".into(),
             session_id: THREAD.into(),
             name: None,
+            account: None,
         },
     )
     .await;
@@ -1116,6 +1122,7 @@ async fn a_folders_past_conversations_have_codexs_threads_marked_among_claude_co
     let resume = |id: &str| HubToDaemon::SessionResume {
         request_id: format!("resume-{id}"),
         session_id: id.into(),
+        account: None,
     };
     let r = ask(&d, &mut sent, &mut seen, resume("old")).await;
     assert_eq!(r, json!({ "ok": true, "sessionId": "old" }));
@@ -1164,6 +1171,7 @@ async fn a_chat_of_codex_is_started_from_gashos_screen_read_only_and_marked_in_t
             effort: None,
             model: None,
             profile: Some(gasho_protocol::SessionProfile::Chat),
+            account: None,
         },
     )
     .await;

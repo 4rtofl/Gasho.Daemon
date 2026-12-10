@@ -88,7 +88,7 @@ async fn serve(c: UnixStream, handle: Handler) {
 
 /// What session.launch takes that a daemon before it would leave out, starting the session without it. daemon.status
 /// names them, and `session launch` asks for it before it sends one.
-pub const LAUNCH_OPTIONS: [&str; 2] = ["effort", "antigravity"];
+pub const LAUNCH_OPTIONS: [&str; 3] = ["effort", "antigravity", "account"];
 
 /// The agent an option names.
 fn agent_of(value: Option<&str>) -> Result<Option<&str>, String> {
@@ -144,6 +144,10 @@ pub fn parse_request(v: &Value) -> Result<Value, String> {
                 effort_for(agent.as_deref(), e)?;
             }
             let launched_by = s("launchedBy", true)?;
+            let account = s("account", true)?;
+            if account.as_deref() == Some("") {
+                return Err("account must not be empty".into());
+            }
             put("op", json!(op));
             put("cwd", json!(cwd));
             if let Some(n) = name {
@@ -163,6 +167,9 @@ pub fn parse_request(v: &Value) -> Result<Value, String> {
             }
             if let Some(l) = launched_by.filter(|l| !l.is_empty()) {
                 put("launchedBy", json!(l));
+            }
+            if let Some(a) = account {
+                put("account", json!(a));
             }
         }
         "session.fork" => {
@@ -304,7 +311,7 @@ pub async fn control_request(file: &Path, req: &Value, timeout: Duration) -> Res
         .map_err(|_| format!("gasho-daemon did not answer on {} in time", file.display()))?
 }
 
-pub const SESSION_USAGE: &str = "  session launch --cwd DIR [--name NAME] [--agent claude|codex|antigravity] [--effort LEVEL] [--trust] [--chrome] [--prompt TEXT | --prompt-file FILE | --prompt -]
+pub const SESSION_USAGE: &str = "  session launch --cwd DIR [--name NAME] [--agent claude|codex|antigravity] [--effort LEVEL] [--account ID] [--trust] [--chrome] [--prompt TEXT | --prompt-file FILE | --prompt -]
                                                    start a session in DIR (as Gasho does) and wait for it; with a
                                                    prompt, type it in. Prints {sessionId, name, cwd, terminal} as JSON:
                                                    \"name\" is the name Claude Code lists it under (ListAgents). With
@@ -321,6 +328,9 @@ pub const SESSION_USAGE: &str = "  session launch --cwd DIR [--name NAME] [--age
                                                    --chrome starts it with Claude in Chrome (claude --chrome): it can
                                                    drive the person's Chrome (on this machine, or on another computer
                                                    whose Claude extension is signed in to the same account)
+                                                   --account starts Claude Code with that saved account (its id, as
+                                                   Gasho's account list has it: \"home\" or a UUID) in place of the
+                                                   default; only while the Beta feature session-accounts is enabled
   session fork <NAME|ID> [--name NAME] [--chrome] [--prompt TEXT | --prompt-file FILE | --prompt -]
                                                    copy a session Gasho started, with its conversation so far, into a
                                                    new one in the same folder (as Gasho's fork does), and wait for it;
@@ -474,6 +484,7 @@ pub async fn session_command(args: &[String], io: &SessionCliIo<'_>) -> Result<(
             let name = opt(args, "--name")?.map(str::trim).filter(|n| !n.is_empty());
             let agent = agent_of(opt(args, "--agent")?)?;
             let effort = opt(args, "--effort")?;
+            let account = opt(args, "--account")?;
             let prompt = text_of(
                 opt(args, "--prompt")?,
                 opt(args, "--prompt-file")?,
@@ -486,6 +497,7 @@ pub async fn session_command(args: &[String], io: &SessionCliIo<'_>) -> Result<(
             let needed: Vec<(&str, &str)> = [
                 (effort.is_some(), "effort", "--effort"),
                 (agent == Some("antigravity"), "antigravity", "--agent antigravity"),
+                (account.is_some(), "account", "--account"),
             ]
             .into_iter()
             .filter_map(|(asked, option, flag)| asked.then_some((option, flag)))
@@ -524,6 +536,9 @@ pub async fn session_command(args: &[String], io: &SessionCliIo<'_>) -> Result<(
             }
             if args.iter().any(|a| a == "--chrome") {
                 req.insert("chrome".into(), json!(true));
+            }
+            if let Some(a) = account {
+                req.insert("account".into(), json!(a));
             }
             if let Some(c) = &io.caller_session_id {
                 req.insert("launchedBy".into(), json!(c));

@@ -495,7 +495,11 @@ impl Daemon {
                 }
             };
             let Some(turn) = last(&d).await else { return };
-            let env = d.accounts.default_env(crate::accounts::Agent::Claude);
+            // With the session's account while sessions pick theirs, else the default's.
+            let env = match d.claude_account_of(&id) {
+                Some(account) => d.accounts.prepare(crate::accounts::Agent::Claude, &account),
+                None => d.accounts.default_env(crate::accounts::Agent::Claude),
+            };
             let Some(title) = d.reading.turn_titles.make(&turn.uuid, &turn.prompt, &reply, &env).await else {
                 return;
             };

@@ -339,7 +339,11 @@ impl Daemon {
         let (cwd, worktree) = (PathBuf::from(info.cwd), info.worktree);
         let skills = list_skills(&SkillPlaces {
             claude_dir: self.cfg.claude_dir.clone(),
-            claude_json: home_dir().join(".claude.json"),
+            // The claude.ai account of the session's account, while sessions pick theirs; else home's, as before.
+            claude_json: match self.claude_account_of(session_id) {
+                Some(account) => self.accounts.claude_json(&account),
+                None => home_dir().join(".claude.json"),
+            },
             cwd,
             worktree,
             // The sessions Gasho starts load its plugin (session_args.rs).

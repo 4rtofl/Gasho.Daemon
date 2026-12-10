@@ -485,7 +485,10 @@ pub(super) mod tests {
         assert_eq!(status["home"], dir.path().join("daemon").to_string_lossy().as_ref());
         assert_eq!(status["update"]["canUpdate"], true);
         // gasho-daemon session launch --effort asks it whether session.launch takes an effort level.
-        assert_eq!(status["launchOptions"], serde_json::json!(["effort", "antigravity"]));
+        assert_eq!(
+            status["launchOptions"],
+            serde_json::json!(["effort", "antigravity", "account"])
+        );
         let started = d
             .on_control(serde_json::json!({ "op": "daemon.update", "version": DAEMON_VERSION }))
             .await;

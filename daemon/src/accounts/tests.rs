@@ -322,9 +322,9 @@ async fn home_is_the_login_there_was_before_and_starts_without_a_folder_of_its_o
     let t = Setup::new();
     assert_eq!(t.accounts.default_id(Agent::Claude), HOME);
     // Claude Code's "home" is given no CLAUDE_CONFIG_DIR; Codex's keeps the CODEX_HOME gasho-daemon had.
-    assert!(t.accounts.prepare_default(Agent::Claude).is_empty());
+    assert!(t.accounts.prepare(Agent::Claude, HOME).is_empty());
     assert_eq!(
-        t.accounts.prepare_default(Agent::Codex),
+        t.accounts.prepare(Agent::Codex, HOME),
         [(
             "CODEX_HOME".to_string(),
             t.path("codex-home").to_string_lossy().into_owned()
@@ -410,7 +410,7 @@ async fn a_claude_login_relays_the_url_and_the_code_saves_the_account_and_switch
     assert_eq!(mode(&t.path("state/accounts.json")), 0o600);
     assert!(!t.accounts.set_default(Agent::Claude, &added.id).await.unwrap());
     assert_eq!(
-        t.accounts.prepare_default(Agent::Claude),
+        t.accounts.prepare(Agent::Claude, &added.id),
         [("CLAUDE_CONFIG_DIR".to_string(), dir.to_string_lossy().into_owned())]
     );
     // Kept for the next start of gasho-daemon.

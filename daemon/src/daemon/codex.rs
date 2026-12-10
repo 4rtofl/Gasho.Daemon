@@ -69,7 +69,10 @@ pub(super) fn codex_parts(
                 (codex_bin.clone(), scope.clone(), accounts.clone(), started_with.clone());
             Arc::new(move || {
                 let (terminals, codex_bin, scope) = (terminals.clone(), codex_bin.clone(), scope.clone());
-                let account = accounts.prepare_default(crate::accounts::Agent::Codex);
+                let account = accounts.prepare(
+                    crate::accounts::Agent::Codex,
+                    &accounts.default_id(crate::accounts::Agent::Codex),
+                );
                 *started_with.lock().unwrap() = account.clone();
                 Box::pin(async move {
                     let name = format!("gasho-codex-app-server-{}", &random_uuid()[..8]);

@@ -749,6 +749,13 @@
           },
           "type": "array"
         },
+        "inUse": {
+          "description": "account.logout without `force`: not logged out, because these sessions run with the account (their ids).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "login": {
           "$ref": "#/definitions/AccountLogin",
           "description": "account.login.start: the login, with the URL to open."
@@ -1103,6 +1110,14 @@
             },
             "canManageAccounts": {
               "description": "Answers account.login.start, account.login.code, account.login.cancel, account.logout, account.default.set.",
+              "type": "boolean"
+            },
+            "canPickAccount": {
+              "description": "Takes session.launch, session.fork and session.resume's `account` for Claude Code.",
+              "type": "boolean"
+            },
+            "canPickCodexAccount": {
+              "description": "…and for Codex.",
               "type": "boolean"
             },
             "canReadAccountUsage": {
@@ -2485,6 +2500,9 @@
         {
           "additionalProperties": false,
           "properties": {
+            "account": {
+              "type": "string"
+            },
             "agent": {
               "$ref": "#/definitions/AgentKind"
             },
@@ -2781,6 +2799,9 @@
         {
           "additionalProperties": false,
           "properties": {
+            "account": {
+              "type": "string"
+            },
             "name": {
               "type": "string"
             },
@@ -2874,6 +2895,9 @@
         {
           "additionalProperties": false,
           "properties": {
+            "account": {
+              "type": "string"
+            },
             "requestId": {
               "type": "string"
             },
@@ -3145,6 +3169,9 @@
             },
             "agent": {
               "$ref": "#/definitions/AgentKind"
+            },
+            "force": {
+              "type": "boolean"
             },
             "requestId": {
               "type": "string"
@@ -4128,6 +4155,10 @@
     "SessionInfo": {
       "additionalProperties": false,
       "properties": {
+        "account": {
+          "description": "The agent's account the session runs with (AgentAccount.id), kept while it hibernates and wakes, and given to a fork and to a conversation opened again: sessions started from Gasho by a gasho-daemon that picks accounts (canPickAccount, canPickCodexAccount). Absent for the rest.",
+          "type": "string"
+        },
         "agent": {
           "$ref": "#/definitions/AgentKind",
           "description": "The agent that runs the session. Absent means Claude Code."

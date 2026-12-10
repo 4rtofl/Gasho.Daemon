@@ -19,6 +19,7 @@ const SID: &str = "11111111-2222-3333-4444-777777777777";
 const HOUR: i64 = 3_600_000;
 /// How long a Claude Code being ended is given to end (see Launched::end_wait).
 const END_WAIT: Duration = Duration::from_millis(500);
+const ACCOUNT: &str = "0f8fad5b-d9cb-469f-a165-70867728950e";
 
 fn rt() -> tokio::runtime::Runtime {
     tokio::runtime::Builder::new_current_thread()
@@ -335,6 +336,10 @@ async fn setup() -> Setup {
     term.t().procs.push(first.1.clone());
     term.agents(json!([row(first.0, SID, &folder)]));
     let claude = claude.to_string_lossy().into_owned();
+    // An account of Claude Code saved besides "home" (the default), for the sessions that pick theirs.
+    std::fs::create_dir_all(dir.join("accounts/claude").join(ACCOUNT)).unwrap();
+    let saved = json!({ "claude": { "default": "home", "accounts": [ACCOUNT] } });
+    std::fs::write(dir.join("accounts.json"), saved.to_string()).unwrap();
     let (d, sent) = make(&dir, &claude_dir, &claude, &term, END_WAIT);
     let s = Setup {
         _tmp: tmp,
@@ -752,7 +757,7 @@ fn a_fork_starts_a_copy_of_the_conversation_names_it_with_rename_and_keeps_where
     rt().block_on(async {
         let s = setup().await;
         *s.term.listed_as.lock().unwrap() = FORK.into();
-        let r = s.d.fork(SID, None, None).await;
+        let r = s.d.fork(SID, None, None, None).await;
         assert!(r.ok, "{r:?}");
         assert_eq!(r.session_id.as_deref(), Some(FORK));
         let args = s.term.t().started[0].args.clone();
@@ -781,7 +786,7 @@ fn a_fork_starts_a_copy_of_the_conversation_names_it_with_rename_and_keeps_where
         assert_eq!(forks[FORK], copy["forkedAt"]);
         // Asked for from a session, it gets Claude in Chrome; a name can be given.
         *s.term.listed_as.lock().unwrap() = "44444444-2222-3333-4444-777777777777".into();
-        let r = s.d.fork(SID, Some("確かめる"), Some(true)).await;
+        let r = s.d.fork(SID, Some("確かめる"), Some(true), None).await;
         assert!(r.ok, "{r:?}");
         assert!(s.term.t().started[1].args.contains(&"--chrome".to_string()));
         assert!(s.term.t().started[1].args[0] == "--remote-control=確かめる");
@@ -793,10 +798,10 @@ fn a_fork_of_a_chat_is_a_chat_and_cannot_have_claude_in_chrome() {
     rt().block_on(async {
         let s = setup().await;
         s.d.managed().get_mut(SID).unwrap().profile = Some("chat".into());
-        let r = s.d.fork(SID, None, Some(true)).await;
+        let r = s.d.fork(SID, None, Some(true), None).await;
         assert!(r.error.unwrap().contains("Claude in Chrome"));
         *s.term.listed_as.lock().unwrap() = FORK.into();
-        let r = s.d.fork(SID, None, None).await;
+        let r = s.d.fork(SID, None, None, None).await;
         assert!(r.ok, "{r:?}");
         let args = s.term.t().started[0].args.clone();
         assert!(started_as_chat(&args), "{args:?}");
@@ -809,20 +814,20 @@ fn a_fork_never_takes_the_session_it_was_forked_from_and_needs_a_conversation_an
     rt().block_on(async {
         let s = setup().await;
         assert!(
-            s.d.fork("99999999-2222-3333-4444-777777777777", None, None)
+            s.d.fork("99999999-2222-3333-4444-777777777777", None, None, None)
                 .await
                 .error
                 .unwrap()
                 .contains("Gasho が起動したセッションだけ")
         );
         // Listed under the source's id only: the copy is never taken for it, and the launch times out.
-        let started = tokio::time::timeout(Duration::from_secs(2), s.d.fork(SID, None, None)).await;
+        let started = tokio::time::timeout(Duration::from_secs(2), s.d.fork(SID, None, None, None)).await;
         assert!(started.is_err(), "still waiting for the copy's own id");
         let mut m = ManagedSession::new("new", "t2", s.first.0, &s.folder, "まだ話していない");
         m.launched_at = Int(now_ms());
         s.d.managed().add(m);
         assert!(
-            s.d.fork("new", None, None)
+            s.d.fork("new", None, None, None)
                 .await
                 .error
                 .unwrap()
@@ -855,16 +860,16 @@ fn past_conversations_are_listed_and_opened_again_under_their_title() {
         assert_eq!(history[0].session_id, old);
         assert_eq!(history[0].title.as_deref(), Some("前の作業の題"));
         // Open in a Claude Code now: not opened a second time.
-        assert!(s.d.resume(SID).await.error.unwrap().contains("別の Claude Code"));
+        assert!(s.d.resume(SID, None).await.error.unwrap().contains("別の Claude Code"));
         assert!(
-            s.d.resume("66666666-2222-3333-4444-777777777777")
+            s.d.resume("66666666-2222-3333-4444-777777777777", None)
                 .await
                 .error
                 .unwrap()
                 .contains("見つかりません")
         );
         *s.term.listed_as.lock().unwrap() = old.into();
-        let r = s.d.resume(old).await;
+        let r = s.d.resume(old, None).await;
         assert!(r.ok, "{r:?}");
         assert_eq!(
             s.term.t().started[0].args[..3],
@@ -907,7 +912,7 @@ fn a_past_conversation_in_a_chats_folder_is_opened_again_as_a_chat() {
         // Its record is gone (its Claude Code ended), but its folder is a chat's.
         s.d.launched.chat_folders.add(&s.folder);
         *s.term.listed_as.lock().unwrap() = old.into();
-        let r = s.d.resume(old).await;
+        let r = s.d.resume(old, None).await;
         assert!(r.ok, "{r:?}");
         let args = s.term.t().started[0].args.clone();
         assert_eq!(args[1..3], ["--resume", old]);
@@ -1771,5 +1776,99 @@ fn an_update_waits_for_the_inputs_about_to_be_typed_not_for_those_a_hibernated_s
         s.d.codex.wait_for_tests("thread-1", &s.folder, "一つ目");
         s.d.codex.wait_for_tests("thread-1", &s.folder, "二つ目");
         assert_eq!(s.d.inputs_to_type(), 2);
+    });
+}
+
+/// The CLAUDE_CONFIG_DIR the `n`th Claude Code started was given, if any.
+fn config_dir(s: &Setup, n: usize) -> Option<String> {
+    s.term.t().started[n].env.get("CLAUDE_CONFIG_DIR").cloned()
+}
+
+fn pick_accounts(d: &Arc<Daemon>) {
+    d.on_hub_message(HubToDaemon::Beta {
+        enabled: vec!["session-accounts".into()],
+    });
+}
+
+#[test]
+fn a_hibernated_session_wakes_with_the_account_it_was_started_with_though_the_default_changed() {
+    rt().block_on(async {
+        let s = setup().await;
+        pick_accounts(&s.d);
+        s.d.managed().get_mut(SID).unwrap().account = Some("home".into());
+        s.d.hibernate_idle().await;
+        s.term.agents(json!([]));
+        s.d.refresh_wait().await;
+        s.d.accounts
+            .set_default(crate::accounts::Agent::Claude, ACCOUNT)
+            .await
+            .unwrap();
+        assert!(s.d.wake_asked(SID).ok);
+        waking(&s.d).await;
+        assert!(s.d.managed().get(SID).unwrap().hibernated.is_none());
+        assert_eq!(config_dir(&s, 0), None);
+        assert_eq!(s.d.managed().get(SID).unwrap().account.as_deref(), Some("home"));
+    });
+}
+
+#[test]
+fn a_session_whose_account_was_logged_out_says_so_when_it_would_wake_and_wakes_with_another_picked() {
+    rt().block_on(async {
+        let mut s = setup().await;
+        pick_accounts(&s.d);
+        s.d.managed().get_mut(SID).unwrap().account = Some("99999999-aaaa-4bbb-8ccc-dddddddddddd".into());
+        s.d.hibernate_idle().await;
+        s.term.agents(json!([]));
+        s.d.refresh_wait().await;
+        assert!(s.d.wake_asked(SID).ok);
+        waking(&s.d).await;
+        let shown = s.shown().unwrap();
+        assert!(shown["resumeError"].as_str().unwrap().contains("ログアウト"), "{shown}");
+        assert!(s.term.t().started.is_empty());
+
+        assert!(s.d.resume(SID, Some("nope")).await.error.is_some());
+        assert!(s.d.resume(SID, Some(ACCOUNT)).await.ok);
+        waking(&s.d).await;
+        assert!(s.d.managed().get(SID).unwrap().hibernated.is_none());
+        let dir = s.dir.join("accounts/claude").join(ACCOUNT);
+        assert_eq!(config_dir(&s, 0).as_deref(), Some(&*dir.to_string_lossy()));
+        assert_eq!(s.d.managed().get(SID).unwrap().account.as_deref(), Some(ACCOUNT));
+    });
+}
+
+#[test]
+fn without_session_accounts_a_hibernated_session_wakes_with_the_default_as_before() {
+    rt().block_on(async {
+        let s = setup().await;
+        s.d.managed().get_mut(SID).unwrap().account = Some(ACCOUNT.into());
+        s.d.hibernate_idle().await;
+        s.term.agents(json!([]));
+        s.d.refresh_wait().await;
+        assert!(s.d.wake_asked(SID).ok);
+        waking(&s.d).await;
+        assert!(s.d.managed().get(SID).unwrap().hibernated.is_none());
+        assert_eq!(config_dir(&s, 0), None);
+    });
+}
+
+#[test]
+fn a_fork_runs_with_its_sources_account_unless_another_is_picked() {
+    rt().block_on(async {
+        let s = setup().await;
+        pick_accounts(&s.d);
+        s.d.managed().get_mut(SID).unwrap().account = Some(ACCOUNT.into());
+        *s.term.listed_as.lock().unwrap() = FORK.into();
+        let r = s.d.fork(SID, None, None, None).await;
+        assert!(r.ok, "{r:?}");
+        let dir = s.dir.join("accounts/claude").join(ACCOUNT);
+        assert_eq!(config_dir(&s, 0).as_deref(), Some(&*dir.to_string_lossy()));
+        assert_eq!(s.d.managed().get(FORK).unwrap().account.as_deref(), Some(ACCOUNT));
+
+        let other = "44444444-2222-3333-4444-777777777777";
+        *s.term.listed_as.lock().unwrap() = other.into();
+        let r = s.d.fork(SID, Some("ほかで"), None, Some("home")).await;
+        assert!(r.ok, "{r:?}");
+        assert_eq!(config_dir(&s, 1), None);
+        assert_eq!(s.d.managed().get(other).unwrap().account.as_deref(), Some("home"));
     });
 }
