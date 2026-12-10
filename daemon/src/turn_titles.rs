@@ -200,7 +200,8 @@ fn title_of(line: &str) -> Option<TurnTitle> {
         return None;
     }
     let text = v.get("result").and_then(Value::as_str)?;
-    let json = &text[text.find('{')?..=text.rfind('}')?];
+    // get: a "}" before the first "{" would make the range run backwards, and slicing it would abort gasho-daemon.
+    let json = text.get(text.find('{')?..=text.rfind('}')?)?;
     let answer: Value = serde_json::from_str(json).ok()?;
     let title = js::trim(answer.get("title").and_then(Value::as_str)?);
     if title.is_empty() {
@@ -352,6 +353,10 @@ mod tests {
 
         // An answer without a title gives none.
         let claude = fake_claude(dir.path(), "I cannot.");
+        let titles = TurnTitles::new(claude, dir.path().join("titles"), dir.path().join("t"));
+        assert_eq!(titles.make("u1", "a", "b", &[]).await, None);
+        // Nor one whose braces close before they open.
+        let claude = fake_claude(dir.path(), "} or {");
         let titles = TurnTitles::new(claude, dir.path().join("titles"), dir.path().join("t"));
         assert_eq!(titles.make("u1", "a", "b", &[]).await, None);
     }
