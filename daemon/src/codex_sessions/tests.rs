@@ -2538,6 +2538,22 @@ async fn an_update_told_before_the_answer_to_the_read_stays_and_the_read_gives_i
 }
 
 #[tokio::test]
+async fn the_limits_are_read_now_on_the_running_app_server_and_not_without_one() {
+    let t = Setup::new();
+    assert!(t.sessions.read_limits_now().await.is_none());
+    assert!(t.server.called("account/rateLimits/read").is_empty());
+    t.server
+        .handle("account/rateLimits/read", |_, _| Ok(read_answer(12, "plus")));
+    t.launch().await;
+    until("read", 5000, || t.server.called("account/rateLimits/read").len() == 1).await;
+
+    t.server
+        .handle("account/rateLimits/read", |_, _| Ok(read_answer(30, "plus")));
+    assert_eq!(t.sessions.read_limits_now().await, Some(Ok(read_answer(30, "plus"))));
+    assert_eq!(t.server.called("account/rateLimits/read").len(), 2);
+}
+
+#[tokio::test]
 async fn what_an_older_connection_tells_of_the_limits_is_left_out() {
     let t = Setup::new();
     t.server
