@@ -157,9 +157,15 @@ impl Daemon {
             let name = repo_of(&list[0].trigger).unwrap_or(&repo).to_string();
             match github::read(&self.cfg.gh_bin, &name, since, now, updates, checks).await {
                 Ok(r) => {
-                    // As far back as the events done with are kept (KEPT_MS): those of the issues and pull requests
-                    // after a whole page are older than where the read went on from.
-                    for e in r.events.into_iter().filter(|e| e.at >= since.min(now - KEPT_MS)) {
+                    // Reviews and comments as far back as the events done with are kept (KEPT_MS): those of the issues
+                    // and pull requests after a whole page are older than where the read went on from. The checks
+                    // only from where the read began: their time is the last check's end, which moves on (a check run
+                    // again) after the event was done with, and it would be done again once that is forgotten.
+                    let from = |e: &Event| match e.kind {
+                        Kind::Checks => since,
+                        _ => since.min(now - KEPT_MS),
+                    };
+                    for e in r.events.into_iter().filter(|e| e.at >= from(e)) {
                         for a in list.iter().filter(|a| matches(&a.trigger, &e)) {
                             found.push(((*a).clone(), e.clone()));
                         }

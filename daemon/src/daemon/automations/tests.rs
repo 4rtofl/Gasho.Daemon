@@ -373,3 +373,40 @@ async fn a_review_on_a_pull_request_after_a_whole_page_starts_a_session_once() {
         vec![("/w/1".into(), "triage #12".into(), "/auto-review-triage 12".into())]
     );
 }
+
+// The end of a pull request's checks is read anew each time, and its time moves on when a check ends again (run again)
+// after the event was done with: it does not start a second session once the first time is forgotten, 8 days on.
+#[tokio::test]
+async fn checks_that_end_again_on_the_same_commit_do_not_start_a_session_again_days_after() {
+    let dir = tempfile::tempdir().unwrap();
+    let (d, _) = daemon(dir.path(), false);
+    let a = add(
+        &d,
+        json!({ "name": "ci", "trigger": { "type": "checks", "repo": "o/r", "conclusion": "failure" },
+        "folder": { "type": "worktree" }, "prompt": "/fix {number}" }),
+    )
+    .await;
+    let now = now_ms();
+    let day = 24 * 3600 * 1000;
+    {
+        let mut s = d.store();
+        s.automations[0].active_since = Int(now - 9 * day);
+        // Done with when its first check failed, a little over 8 days ago; another one ended 3 minutes later.
+        s.events.done.insert(
+            format!("{} checks:o/r#12@abc:failure", a["id"].as_str().unwrap()),
+            now - 8 * day - 60_000,
+        );
+        s.events.read.insert("o/r".into(), now - 60_000);
+    }
+    answer(
+        dir.path(),
+        json!({ "open": { "nodes": [{
+        "number": 12, "title": "x", "url": "https://github.com/O/R/pull/12", "headRefName": "feat/1", "isCrossRepository": false,
+        "commits": { "nodes": [{ "commit": { "oid": "abc", "statusCheckRollup": { "state": "FAILURE",
+            "contexts": { "nodes": [{ "__typename": "CheckRun", "completedAt": iso_time(now - 8 * day + 3 * 60_000) }] } } } }] }
+    }] } }),
+    );
+    d.look_at_automations().await;
+    assert!(started(&d).is_empty());
+    assert!(runs(&d).is_empty());
+}
