@@ -202,6 +202,7 @@ impl Launched {
 /// A CommandResult with nothing in it but `ok`.
 pub fn result(ok: bool) -> CommandResult {
     CommandResult {
+        automation_runs: None,
         changes: None,
         conflict: None,
         ended: None,
@@ -3020,6 +3021,7 @@ impl Daemon {
                 self.control_name_worktree(&s("path").unwrap_or_default(), s("name").as_deref())
                     .await
             }
+            o if o.starts_with("automation.") => self.on_automation_control(o, &req).await,
             _ => failure(&format!("unknown op: {op}")),
         }
     }

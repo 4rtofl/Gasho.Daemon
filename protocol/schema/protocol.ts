@@ -794,6 +794,102 @@ export interface MachineInfo {
    * Gasho server.
    */
   worktreeHeadings?: Record<string, string>;
+  /** Whether gasho-daemon answers automation.set and automation.runs (Gasho.Hub's docs/automations.md). */
+  canAutomations?: boolean;
+  /**
+   * The automations of this working server, in the order they were added (Gasho.Hub's docs/automations.md). Told only
+   * while the Beta feature github-automations is enabled for its gasho-daemon; absent until then, and from an older one.
+   */
+  automations?: Automation[];
+}
+
+/**
+ * What starts an automation's session: an event on GitHub, or a time (Gasho.Hub's docs/automations.md). `repo`: the
+ * repository on GitHub ("owner/name"). `author`: by this login only. `body`: whose text has this in it, as written.
+ */
+export type AutomationTrigger =
+  /** A review submitted on a pull request. `state`: of this verdict only. */
+  | { type: "review"; repo: string; author?: string; state?: AutomationReviewState; body?: string }
+  /** The checks of a pull request's head commit have all ended. `conclusion`: ending so only. */
+  | { type: "checks"; repo: string; conclusion?: AutomationChecksConclusion }
+  /** A comment on an issue or a pull request (its conversation, not a review's). `on`: on these only. */
+  | { type: "comment"; repo: string; on?: AutomationCommentOn; author?: string; body?: string }
+  /** Every day at `at` ("HH:MM", the working server's local time), or on the days `days` only. */
+  | { type: "schedule"; at: string; days?: AutomationDay[] };
+
+export type AutomationReviewState = "approved" | "changes_requested" | "commented";
+export type AutomationChecksConclusion = "success" | "failure";
+export type AutomationCommentOn = "issue" | "pr";
+export type AutomationDay = "sun" | "mon" | "tue" | "wed" | "thu" | "fri" | "sat";
+
+/**
+ * Where an automation starts its session: the worktree that has the pull request's branch checked out, among those of
+ * the repositories registered with the working server (MachineInfo.repos); or the folder `path`.
+ */
+export type AutomationFolder = { type: "worktree" } | { type: "path"; path: string };
+
+/** An automation: when its trigger happens, gasho-daemon starts a session in its folder and sends it its prompt. */
+export interface Automation {
+  id: string;
+  /** 1 to 80 characters, one of a kind on its working server. */
+  name: string;
+  trigger: AutomationTrigger;
+  folder: AutomationFolder;
+  /** The text sent: {number}, {repo}, {branch}, {url}, {author} and {title} are filled in with the event's. */
+  prompt: string;
+  /** false: paused. */
+  enabled: boolean;
+  createdAt: Int;
+  /** Only the events from this time on start it: when it was added, changed or resumed. */
+  activeSince: Int;
+  /** When it last started a session or let an event pass. */
+  lastRunAt?: Int;
+  /** Why GitHub could not be read for it the last time; absent once it is read. */
+  error?: string;
+}
+
+export type AutomationEventKind = "review" | "checks" | "comment" | "schedule";
+
+/** The event that ran an automation. */
+export interface AutomationEvent {
+  kind: AutomationEventKind;
+  /** When it happened: a review's or comment's submission, the end of the last check, the time of a schedule. */
+  at: Int;
+  repo?: string;
+  /** The pull request's (or the issue's, for a comment). */
+  number?: Int;
+  title?: string;
+  /** The review's, comment's or pull request's page on GitHub. */
+  url?: string;
+  /** Who reviewed or commented. */
+  author?: string;
+  /** A review's verdict (AutomationReviewState), or how the checks ended (AutomationChecksConclusion). */
+  state?: string;
+  /** The pull request's branch. */
+  branch?: string;
+}
+
+/**
+ * Why an automation did not start a session: no worktree has the pull request's branch checked out, the day's limit of
+ * sessions started was reached, or the launch failed (`error`).
+ */
+export type AutomationSkip = "noWorktree" | "dailyLimit" | "launchFailed";
+
+/** What an event of an automation started, or why it started nothing. */
+export interface AutomationRun {
+  id: string;
+  automationId: string;
+  /** The automation's name then. */
+  name: string;
+  at: Int;
+  event: AutomationEvent;
+  /** The folder the session was started in. */
+  cwd?: string;
+  /** The session started. */
+  sessionId?: string;
+  skipped?: AutomationSkip;
+  /** What went wrong, or why there is no worktree. */
+  error?: string;
 }
 
 /** A heading of the sidebar's worktrees, grouped by hand (ServerInfo.headings). */
@@ -1436,10 +1532,17 @@ export type DaemonToHub =
        * `[]` when it knows none. Once it says them, the Gasho server sends it beta. Its version is hello's daemonVersion.
        */
       betaFeatures?: string[];
+      /** Answers automation.set and automation.runs. */
+      canAutomations?: boolean;
     }
   | { type: "command.result"; requestId: string; result: CommandResult }
   /** The registered repositories and their worktrees: sent once connected, and whenever they change. */
   | { type: "repos"; repos: RegisteredRepo[] }
+  /**
+   * The automations (MachineInfo.automations): sent once the Beta feature github-automations is enabled, and whenever
+   * they change while it is.
+   */
+  | { type: "automations"; automations: Automation[] }
   | { type: "git.graph"; requestId: string; sessionId: string; repo?: string; graph?: GitGraph; error?: string }
   | { type: "dir"; requestId: string; sessionId: string; path: string; dir?: DirListing; error?: string }
   | { type: "file"; requestId: string; sessionId: string; path: string; file?: FileContent; error?: string }
@@ -1972,7 +2075,17 @@ export type SessionCommand =
    * Those that would stop are the sessions of `MachineInfo.sessions` with the agent "codex" and the status "busy" or
    * "waiting", for a screen to ask first. Answered within 60 seconds.
    */
-  | { type: "account.default.set"; agent: AgentKind; account: string };
+  | { type: "account.default.set"; agent: AgentKind; account: string }
+  /**
+   * Pauses an automation (`enabled: false`) or resumes it (canAutomations). Resumed, it starts on the events from then
+   * on only (Automation.activeSince).
+   */
+  | { type: "automation.set"; id: string; enabled: boolean }
+  /**
+   * What automations started or let pass, the latest first (`automationRuns`): of the automation `id`, or of all. At
+   * most `limit` (100 when absent, up to 500). Only reads; the operations log does not record it.
+   */
+  | { type: "automation.runs"; id?: string; limit?: Int };
 
 /** What keeps a worktree from being removed without `force` (worktree.remove). */
 export interface WorktreeChanges {
@@ -2028,6 +2141,8 @@ export interface CommandResult {
   login?: AccountLogin;
   /** account.default.set of Codex: how many turns of Codex's sessions under way stopped as its app-server started again. */
   stoppedTurns?: Int;
+  /** automation.runs: the records, the latest first. */
+  automationRuns?: AutomationRun[];
 }
 
 /** A skill or custom command that a session's Claude Code takes after "/". */

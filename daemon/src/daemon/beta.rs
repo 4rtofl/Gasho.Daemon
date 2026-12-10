@@ -15,11 +15,14 @@ use super::Daemon;
 use crate::log;
 
 /// The ids of the Beta features this gasho-daemon knows. A feature that needs gasho-daemon (requires.daemon in the
-/// list) is enabled only while every gasho-daemon connected says its id. `hello`, the one to try the Beta features
-/// with, needs the screen only (requires.web), so none is said yet. The id of a feature that this version does not run
-/// is not said: the Gasho server would take it as there. A Beta feature of gasho-daemon adds its id here, with the
-/// code that runs it.
-pub(crate) const KNOWN: [&str; 0] = [];
+/// list) is enabled only while every gasho-daemon connected says its id. The id of a feature that this version does
+/// not run is not said: the Gasho server would take it as there. A Beta feature of gasho-daemon adds its id here, with
+/// the code that runs it.
+pub(crate) const KNOWN: [&str; 1] = [GITHUB_AUTOMATIONS];
+
+/// The automations that start sessions on GitHub's events (automations.rs; Gasho.Hub's docs/automations.md): they
+/// read GitHub and start sessions, and their list and runs are told, only while it is enabled.
+pub(crate) const GITHUB_AUTOMATIONS: &str = "github-automations";
 
 /// The ids this gasho-daemon says it knows (KNOWN), and those enabled for it, as the Gasho server last told.
 pub(crate) struct BetaFeatures {
@@ -67,7 +70,6 @@ impl BetaFeatures {
 
 impl Daemon {
     /// Whether the Beta feature of this id is enabled for this gasho-daemon (see BetaFeatures::enabled).
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn beta_enabled(&self, id: &str) -> bool {
         self.beta.enabled(id)
     }
@@ -86,6 +88,8 @@ impl Daemon {
                 "Beta features enabled: {}",
                 if said.is_empty() { "none" } else { &said }
             );
+            // The list of automations is told while their feature is enabled.
+            self.emit_automations();
         }
     }
 
@@ -110,10 +114,12 @@ mod tests {
     #[tokio::test]
     async fn gasho_daemon_says_in_its_capabilities_the_ids_of_the_beta_features_it_knows() {
         let dir = tempfile::tempdir().unwrap();
-        // This version knows none: [] is said all the same, so that the Gasho server tells it what is enabled.
         let (d, mut sent) = make(dir.path());
         d.emit_capabilities();
-        assert_eq!(last_of(&mut sent, "capabilities")["betaFeatures"], json!([]));
+        assert_eq!(
+            last_of(&mut sent, "capabilities")["betaFeatures"],
+            json!(["github-automations"])
+        );
 
         // One that knows a Beta feature says its id, and says it again once connected again.
         let (d, mut sent) = make(dir.path());

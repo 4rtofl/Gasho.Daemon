@@ -10,6 +10,7 @@
 mod accounts;
 mod answering;
 pub(crate) mod antigravity;
+pub(crate) mod automations;
 mod beta;
 pub(crate) mod busy;
 pub(crate) mod codex;
@@ -221,6 +222,8 @@ pub struct Daemon {
     pub(crate) accounts: Arc<crate::accounts::Accounts>,
     /// The Beta features enabled for this gasho-daemon, as the Gasho server tells (beta.rs).
     beta: beta::BetaFeatures,
+    /// The automations that start sessions on GitHub's events (automations.rs, 4rtofl/Gasho.Epic#251).
+    pub(crate) automations: automations::Automations,
 }
 
 /// A value of a field that `tracked` keeps as found in the folder (see `Daemon::cached`).
@@ -307,6 +310,7 @@ pub(crate) fn new_session(row: &AgentRow) -> SessionInfo {
 
 fn failed(error: &str) -> CommandResult {
     CommandResult {
+        automation_runs: None,
         changes: None,
         conflict: None,
         ended: None,
@@ -381,6 +385,7 @@ impl Daemon {
             },
         );
         let release_channel = Mutex::new(trial::load_channel(&cfg.state_dir));
+        let automations = automations::Automations::load(&cfg.state_dir);
         let d = Arc::new(Daemon {
             codex,
             antigravity,
@@ -408,6 +413,7 @@ impl Daemon {
             shells,
             accounts,
             beta: beta::BetaFeatures::default(),
+            automations,
         });
         let _ = me.set(Arc::downgrade(&d));
         d
@@ -483,6 +489,9 @@ impl Daemon {
 
         hub_client::connect(connector, url, hello, events_tx, follow);
         every(&d, MEMORY_REFRESH, |d| async move { d.emit_memory().await });
+        every(&d, automations::AUTOMATIONS_EVERY, |d| async move {
+            d.look_at_automations().await
+        });
 
         let on = {
             let d = d.clone();
@@ -651,6 +660,7 @@ impl Daemon {
         self.shells.close_all();
         self.launch_on_ready();
         self.beta_on_ready();
+        self.automations_on_ready();
         {
             let mut s = self.state.lock().unwrap();
             s.last_sent.clear();
@@ -1307,6 +1317,7 @@ impl Daemon {
         let m = DaemonToHub::Capabilities {
             accounts: Some(accounts),
             beta_features: Some(self.beta_known()),
+            can_automations: Some(true),
             can_manage_accounts: Some(true),
             agents: Some(agents),
             can_end: Some(true),
@@ -1336,6 +1347,9 @@ impl Daemon {
         // What is asked of Codex's sessions (codex.rs), what the screen reads of a session (reads.rs), and the
         // sessions Gasho starts (launch.rs).
         let Some(m) = self.on_account_message(m) else { return };
+        let Some(m) = self.on_automation_message(m) else {
+            return;
+        };
         let Some(m) = self.on_codex_message(m) else { return };
         let Some(m) = self.on_antigravity_message(m) else {
             return;
@@ -1454,6 +1468,8 @@ impl Daemon {
             | H::AccountLoginCancel { .. }
             | H::AccountLogout { .. }
             | H::AccountDefaultSet { .. } => return,
+            // Answered by on_automation_message.
+            H::AutomationSet { .. } | H::AutomationRuns { .. } => return,
             // launch.defaults, agent.defaults and worktree.name.result are launch.rs's.
             H::Welcome
             | H::LaunchDefaults { .. }

@@ -788,6 +788,7 @@ mod tests {
             names,
             [
                 "gasho:launch-gasho-session",
+                "gasho:manage-gasho-automations",
                 "gasho:remove-gasho-worktree",
                 "gasho:verify-in-chrome"
             ]
