@@ -409,12 +409,22 @@ export interface PlanUsage {
   sevenDaySonnet?: PlanUsageWindow;
   /** The weekly limits of single models, named as Claude.ai names them. */
   models: (PlanUsageWindow & { name: string })[];
+  /**
+   * The account of Claude Code they were read with (an id of MachineAccounts' claude: "home" or one added from Gasho).
+   * Absent from an older gasho-daemon: the default account.
+   */
+  account?: string;
 }
+
+/** The agents whose accounts' usage limits usage.get reads. */
+export type UsageAgent = "claude" | "codex";
 
 /** What the Gasho server knows of a working server's plan usage (usage.get): kept in memory, also while it is offline. */
 export interface MachineUsage {
   /** The latest limits read. */
   usage?: PlanUsage;
+  /** Codex's: the usage limits of the account, as its app-server told them (usage.get with agent codex). */
+  codex?: CodexLimits;
   /** Why the latest read failed, when it did (after `usage`, if any). */
   error?: string;
   /** A read is under way. */
@@ -844,6 +854,8 @@ export interface MachineInfo {
   canManageAccounts?: boolean;
   /** The accounts saved on this working server (absent from a gasho-daemon that does not manage them). */
   accounts?: MachineAccounts;
+  /** Whether gasho-daemon reads the usage limits of each saved account of Claude Code and Codex (usage.get's agent, account). */
+  canReadAccountUsage?: boolean;
   /** Whether Gasho can update this gasho-daemon, and how an update goes (absent from one older than updates from Gasho). */
   update?: DaemonUpdateInfo;
   /** The profiles gasho-daemon starts sessions with (session.launch's `profile`); absent from one that starts none. */
@@ -1605,6 +1617,8 @@ export type DaemonToHub =
       canManageAccounts?: boolean;
       /** The accounts saved on the working server, and the logins under way (sent again when they change). */
       accounts?: MachineAccounts;
+      /** Answers usage.get with agent and account (the Beta feature account-usage is enabled). */
+      canReadAccountUsage?: boolean;
       /** Whether Gasho can update it, and the update under way (sent again at each step). */
       update?: DaemonUpdateInfo;
       /** The profiles it starts sessions with (session.launch's `profile`), with every agent it can start. */
@@ -1645,8 +1659,12 @@ export type DaemonToHub =
    * from `sessions` and `capabilities` because it changes every time: the Gasho server keeps it in memory only.
    */
   | { type: "memory"; memory?: MachineMemory }
-  /** The answer to usage.get: the plan's usage limits, or why they could not be read. */
-  | { type: "usage"; usage?: PlanUsage; error?: string }
+  /**
+   * The answer to usage.get: the plan's usage limits, or why they could not be read. `agent` and `account` are those of
+   * usage.get, absent when it had none (the default account of Claude Code). Claude Code's limits are in `usage`,
+   * Codex's in `codex`.
+   */
+  | { type: "usage"; agent?: UsageAgent; account?: string; usage?: PlanUsage; codex?: CodexLimits; error?: string }
   /**
    * The tokens used per day: the whole last year once connected, then the days whose totals changed, at most once a
    * minute. Each is the day's total, so that telling it again changes nothing.
@@ -1721,9 +1739,11 @@ export type HubToDaemon =
   | { type: "worktree.name.result"; requestId: string; result: CommandResult }
   /**
    * Reads the Claude.ai plan's usage limits with Claude Code's get_usage (answered with usage). A read of the last 30
-   * seconds is told again rather than read anew.
+   * seconds is told again rather than read anew. With `agent` and `account` (canReadAccountUsage), the limits of that
+   * account of that agent: Codex's are read with its app-server's account/rateLimits/read. Absent: the default account
+   * of Claude Code.
    */
-  | { type: "usage.get" }
+  | { type: "usage.get"; agent?: UsageAgent; account?: string }
   /**
    * Attaches a terminal (an id the Gasho server made for one browser's panel) to the login shell of the session's
    * folder, starting the shell if there is none: one shell per folder, which outlives the terminals and gasho-daemon's
@@ -1790,8 +1810,11 @@ export type HubToClient =
    * the machine's sessionsSeq after it; a page that finds one missing asks for the machine again (machine.get).
    */
   | { type: "machine.sessions"; machine: string; seq: Int; ids: string[]; sessions: SessionInfo[] }
-  /** What the Gasho server knows of a working server's plan usage, whenever it changed; absent once the server is removed. */
-  | { type: "machine.usage"; machine: string; usage?: MachineUsage }
+  /**
+   * What the Gasho server knows of a working server's plan usage, whenever it changed; absent once the server is removed.
+   * `agent` and `account` say whose it is; absent, the default account of Claude Code.
+   */
+  | { type: "machine.usage"; machine: string; agent?: UsageAgent; account?: string; usage?: MachineUsage }
   /** A working server's latest memory; `memory` is absent once it is no longer known (the server went offline, or cannot read it). */
   | { type: "machine.memory"; machine: string; memory?: MachineMemory }
   /**
@@ -1856,9 +1879,10 @@ export type ClientToHub =
   | { type: "token.days.get" }
   /**
    * Reads a working server's plan usage limits again (get_usage), unless those known are younger than `maxAgeMs` or a
-   * read is under way: answered with machine.usage, to every browser.
+   * read is under way: answered with machine.usage, to every browser. With `agent` and `account`, those of that account
+   * of that agent (the machine's canReadAccountUsage); absent, the default account of Claude Code.
    */
-  | { type: "usage.get"; machine: string; maxAgeMs: Int }
+  | { type: "usage.get"; machine: string; maxAgeMs: Int; agent?: UsageAgent; account?: string }
   /** Updates the Gasho server to `version`, or goes back to it (answered with server.result). */
   | { type: "hub.update"; requestId: string; version: string }
   /** Changes the agent a new session starts with (answered with server.result; every browser gets the new server). */

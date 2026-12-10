@@ -361,9 +361,6 @@ impl Daemon {
                 })
             },
         });
-        reading
-            .plan_usage
-            .set_env(accounts.default_env(crate::accounts::Agent::Claude));
         let codex = codex::codex_parts(
             &cfg,
             &accounts,
@@ -1332,6 +1329,7 @@ impl Daemon {
             beta_features: Some(self.beta_known()),
             can_automations: Some(true),
             can_manage_accounts: Some(true),
+            can_read_account_usage: self.beta_enabled(beta::ACCOUNT_USAGE).then_some(true),
             agents: Some(agents),
             can_end: Some(true),
             can_cancel_input: Some(true),
@@ -1464,7 +1462,7 @@ impl Daemon {
             | H::DirGet { .. }
             | H::FileGet { .. }
             | H::MediaGet { .. }
-            | H::UsageGet
+            | H::UsageGet { .. }
             | H::SessionSkills { .. }
             | H::FileWrite { .. } => return,
             // Answered by on_asleep_message.

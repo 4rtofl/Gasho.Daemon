@@ -18,7 +18,13 @@ use crate::log;
 /// list) is enabled only while every gasho-daemon connected says its id. The id of a feature that this version does
 /// not run is not said: the Gasho server would take it as there. A Beta feature of gasho-daemon adds its id here, with
 /// the code that runs it.
-pub(crate) const KNOWN: [&str; 4] = [SESSION_PAGING, GITHUB_AUTOMATIONS, CLONE_PALETTE, KANBAN_PLUGIN_CHAT];
+pub(crate) const KNOWN: [&str; 5] = [
+    SESSION_PAGING,
+    GITHUB_AUTOMATIONS,
+    CLONE_PALETTE,
+    KANBAN_PLUGIN_CHAT,
+    ACCOUNT_USAGE,
+];
 
 /// The session screen that shows a conversation a turn at a time (Gasho.Hub's docs/session-paging.md): the sessions
 /// say the inputs waiting, a page of a transcript its turns, and a turn that ends gets a title.
@@ -36,6 +42,10 @@ pub(crate) const CLONE_PALETTE: &str = "clone-palette";
 /// in the plugins' data folder (the board plugins' folder) is a session of Gasho's, listed and heard
 /// (Daemon::runs_for_plugin).
 pub(crate) const KANBAN_PLUGIN_CHAT: &str = "kanban-plugin-chat";
+
+/// The usage limits of each saved account of Claude Code and Codex (4rtofl/Gasho.Epic#500): usage.get reads those of
+/// the account it names, and the capabilities say canReadAccountUsage.
+pub(crate) const ACCOUNT_USAGE: &str = "account-usage";
 
 /// The ids this gasho-daemon says it knows (KNOWN), and those enabled for it, as the Gasho server last told.
 pub(crate) struct BetaFeatures {
@@ -105,6 +115,8 @@ impl Daemon {
             self.emit_sessions();
             // The list of automations is told while their feature is enabled.
             self.emit_automations();
+            // So are some capabilities (canReadAccountUsage).
+            self.emit_capabilities();
         }
     }
 
@@ -137,7 +149,8 @@ mod tests {
                 "session-paging",
                 "github-automations",
                 "clone-palette",
-                "kanban-plugin-chat"
+                "kanban-plugin-chat",
+                "account-usage"
             ])
         );
 

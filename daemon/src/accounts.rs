@@ -472,6 +472,11 @@ impl Accounts {
         self.env(agent, &id)
     }
 
+    /// Whether `id` is an account of `agent` saved here.
+    pub fn has(&self, agent: Agent, id: &str) -> bool {
+        self.ids(agent).iter().any(|i| i == id)
+    }
+
     fn ids(&self, agent: Agent) -> Vec<String> {
         let s = self.saved.lock().unwrap();
         std::iter::once(HOME.to_string())
@@ -520,7 +525,7 @@ impl Accounts {
                     Err(e) => claude_state_of(&e.stdout),
                 }
             }
-            Agent::Codex => match codex_read(&self.o.codex_bin, &env).await {
+            Agent::Codex => match codex_read(&self.o.codex_bin, &env, "account/read", json!({})).await {
                 Ok(answer) => codex_state_of(&answer),
                 Err(e) => {
                     log!("could not read Codex's account {id} {e}");
@@ -528,6 +533,13 @@ impl Accounts {
                 }
             },
         }
+    }
+
+    /// Codex's answer to account/rateLimits/read for the account `id`, from an app-server of its own on stdio. It takes
+    /// no params, as the sessions' app-server is asked (codex_sessions.rs).
+    pub async fn read_codex_limits(&self, id: &str) -> Result<Value, String> {
+        let env = self.env(Agent::Codex, id);
+        codex_read(&self.o.codex_bin, &env, "account/rateLimits/read", Value::Null).await
     }
 
     /// Reads every account of `agent` again; tells whether what is told of them changed.
@@ -1037,10 +1049,11 @@ pub async fn command(
     run(bin, args, &o).await
 }
 
-/// Codex's account/read, from an app-server of its own on stdio for the account's CODEX_HOME.
-async fn codex_read(bin: &str, env: &[(String, String)]) -> Result<Value, String> {
+/// A read of Codex's (account/read, account/rateLimits/read), from an app-server of its own on stdio for the account's
+/// CODEX_HOME.
+async fn codex_read(bin: &str, env: &[(String, String)], method: &str, params: Value) -> Result<Value, String> {
     let rpc = StdioRpc::spawn(bin, &codex_env(env)).await?;
-    let r = rpc.request("account/read", json!({}), COMMAND_TIMEOUT).await;
+    let r = rpc.request(method, params, COMMAND_TIMEOUT).await;
     rpc.close().await;
     r
 }
