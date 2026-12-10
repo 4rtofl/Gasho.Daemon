@@ -745,6 +745,915 @@ impl ::std::convert::From<&AskedQuestion> for AskedQuestion {
         value.clone()
     }
 }
+///An automation: when its trigger happens, gasho-daemon starts a session in its folder and sends it its prompt.
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "An automation: when its trigger happens, gasho-daemon starts a session in its folder and sends it its prompt.",
+///  "type": "object",
+///  "required": [
+///    "activeSince",
+///    "createdAt",
+///    "enabled",
+///    "folder",
+///    "id",
+///    "name",
+///    "prompt",
+///    "trigger"
+///  ],
+///  "properties": {
+///    "activeSince": {
+///      "description": "Only the events from this time on start it: when it was added, changed or resumed.",
+///      "$ref": "#/definitions/Int"
+///    },
+///    "createdAt": {
+///      "$ref": "#/definitions/Int"
+///    },
+///    "enabled": {
+///      "description": "false: paused.",
+///      "type": "boolean"
+///    },
+///    "error": {
+///      "description": "Why GitHub could not be read for it the last time; absent once it is read.",
+///      "type": "string"
+///    },
+///    "folder": {
+///      "$ref": "#/definitions/AutomationFolder"
+///    },
+///    "id": {
+///      "type": "string"
+///    },
+///    "lastRunAt": {
+///      "description": "When it last started a session or let an event pass.",
+///      "$ref": "#/definitions/Int"
+///    },
+///    "name": {
+///      "description": "1 to 80 characters, one of a kind on its working server.",
+///      "type": "string"
+///    },
+///    "prompt": {
+///      "description": "The text sent: {number}, {repo}, {branch}, {url}, {author} and {title} are filled in with the event's.",
+///      "type": "string"
+///    },
+///    "trigger": {
+///      "$ref": "#/definitions/AutomationTrigger"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Automation {
+    ///Only the events from this time on start it: when it was added, changed or resumed.
+    #[serde(rename = "activeSince")]
+    pub active_since: crate::int::Int,
+    #[serde(rename = "createdAt")]
+    pub created_at: crate::int::Int,
+    ///false: paused.
+    pub enabled: bool,
+    ///Why GitHub could not be read for it the last time; absent once it is read.
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub error: ::std::option::Option<::std::string::String>,
+    pub folder: AutomationFolder,
+    pub id: ::std::string::String,
+    ///When it last started a session or let an event pass.
+    #[serde(
+        rename = "lastRunAt",
+        default,
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub last_run_at: ::std::option::Option<crate::int::Int>,
+    ///1 to 80 characters, one of a kind on its working server.
+    pub name: ::std::string::String,
+    ///The text sent: {number}, {repo}, {branch}, {url}, {author} and {title} are filled in with the event's.
+    pub prompt: ::std::string::String,
+    pub trigger: AutomationTrigger,
+}
+impl ::std::convert::From<&Automation> for Automation {
+    fn from(value: &Automation) -> Self {
+        value.clone()
+    }
+}
+///`AutomationChecksConclusion`
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "type": "string",
+///  "enum": [
+///    "success",
+///    "failure"
+///  ]
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub enum AutomationChecksConclusion {
+    #[serde(rename = "success")]
+    Success,
+    #[serde(rename = "failure")]
+    Failure,
+    /// A value this version does not know (sent by a newer peer): read, never written.
+    #[serde(other, skip_serializing)]
+    Unrecognized,
+}
+impl ::std::convert::From<&Self> for AutomationChecksConclusion {
+    fn from(value: &AutomationChecksConclusion) -> Self {
+        value.clone()
+    }
+}
+impl ::std::fmt::Display for AutomationChecksConclusion {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Success => f.write_str("success"),
+            Self::Failure => f.write_str("failure"),
+            Self::Unrecognized => "<unrecognized>".fmt(f),
+        }
+    }
+}
+impl ::std::str::FromStr for AutomationChecksConclusion {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "success" => Ok(Self::Success),
+            "failure" => Ok(Self::Failure),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for AutomationChecksConclusion {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<&::std::string::String> for AutomationChecksConclusion {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for AutomationChecksConclusion {
+    type Error = self::error::ConversionError;
+    fn try_from(value: ::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+///`AutomationCommentOn`
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "type": "string",
+///  "enum": [
+///    "issue",
+///    "pr"
+///  ]
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub enum AutomationCommentOn {
+    #[serde(rename = "issue")]
+    Issue,
+    #[serde(rename = "pr")]
+    Pr,
+    /// A value this version does not know (sent by a newer peer): read, never written.
+    #[serde(other, skip_serializing)]
+    Unrecognized,
+}
+impl ::std::convert::From<&Self> for AutomationCommentOn {
+    fn from(value: &AutomationCommentOn) -> Self {
+        value.clone()
+    }
+}
+impl ::std::fmt::Display for AutomationCommentOn {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Issue => f.write_str("issue"),
+            Self::Pr => f.write_str("pr"),
+            Self::Unrecognized => "<unrecognized>".fmt(f),
+        }
+    }
+}
+impl ::std::str::FromStr for AutomationCommentOn {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "issue" => Ok(Self::Issue),
+            "pr" => Ok(Self::Pr),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for AutomationCommentOn {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<&::std::string::String> for AutomationCommentOn {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for AutomationCommentOn {
+    type Error = self::error::ConversionError;
+    fn try_from(value: ::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+///`AutomationDay`
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "type": "string",
+///  "enum": [
+///    "sun",
+///    "mon",
+///    "tue",
+///    "wed",
+///    "thu",
+///    "fri",
+///    "sat"
+///  ]
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub enum AutomationDay {
+    #[serde(rename = "sun")]
+    Sun,
+    #[serde(rename = "mon")]
+    Mon,
+    #[serde(rename = "tue")]
+    Tue,
+    #[serde(rename = "wed")]
+    Wed,
+    #[serde(rename = "thu")]
+    Thu,
+    #[serde(rename = "fri")]
+    Fri,
+    #[serde(rename = "sat")]
+    Sat,
+    /// A value this version does not know (sent by a newer peer): read, never written.
+    #[serde(other, skip_serializing)]
+    Unrecognized,
+}
+impl ::std::convert::From<&Self> for AutomationDay {
+    fn from(value: &AutomationDay) -> Self {
+        value.clone()
+    }
+}
+impl ::std::fmt::Display for AutomationDay {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Sun => f.write_str("sun"),
+            Self::Mon => f.write_str("mon"),
+            Self::Tue => f.write_str("tue"),
+            Self::Wed => f.write_str("wed"),
+            Self::Thu => f.write_str("thu"),
+            Self::Fri => f.write_str("fri"),
+            Self::Sat => f.write_str("sat"),
+            Self::Unrecognized => "<unrecognized>".fmt(f),
+        }
+    }
+}
+impl ::std::str::FromStr for AutomationDay {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "sun" => Ok(Self::Sun),
+            "mon" => Ok(Self::Mon),
+            "tue" => Ok(Self::Tue),
+            "wed" => Ok(Self::Wed),
+            "thu" => Ok(Self::Thu),
+            "fri" => Ok(Self::Fri),
+            "sat" => Ok(Self::Sat),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for AutomationDay {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<&::std::string::String> for AutomationDay {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for AutomationDay {
+    type Error = self::error::ConversionError;
+    fn try_from(value: ::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+///The event that ran an automation.
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "The event that ran an automation.",
+///  "type": "object",
+///  "required": [
+///    "at",
+///    "kind"
+///  ],
+///  "properties": {
+///    "at": {
+///      "description": "When it happened: a review's or comment's submission, the end of the last check, the time of a schedule.",
+///      "$ref": "#/definitions/Int"
+///    },
+///    "author": {
+///      "description": "Who reviewed or commented.",
+///      "type": "string"
+///    },
+///    "branch": {
+///      "description": "The pull request's branch.",
+///      "type": "string"
+///    },
+///    "kind": {
+///      "$ref": "#/definitions/AutomationEventKind"
+///    },
+///    "number": {
+///      "description": "The pull request's (or the issue's, for a comment).",
+///      "$ref": "#/definitions/Int"
+///    },
+///    "repo": {
+///      "type": "string"
+///    },
+///    "state": {
+///      "description": "A review's verdict (AutomationReviewState), or how the checks ended (AutomationChecksConclusion).",
+///      "type": "string"
+///    },
+///    "title": {
+///      "type": "string"
+///    },
+///    "url": {
+///      "description": "The review's, comment's or pull request's page on GitHub.",
+///      "type": "string"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct AutomationEvent {
+    ///When it happened: a review's or comment's submission, the end of the last check, the time of a schedule.
+    pub at: crate::int::Int,
+    ///Who reviewed or commented.
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub author: ::std::option::Option<::std::string::String>,
+    ///The pull request's branch.
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub branch: ::std::option::Option<::std::string::String>,
+    pub kind: AutomationEventKind,
+    ///The pull request's (or the issue's, for a comment).
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub number: ::std::option::Option<crate::int::Int>,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub repo: ::std::option::Option<::std::string::String>,
+    ///A review's verdict (AutomationReviewState), or how the checks ended (AutomationChecksConclusion).
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub state: ::std::option::Option<::std::string::String>,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub title: ::std::option::Option<::std::string::String>,
+    ///The review's, comment's or pull request's page on GitHub.
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub url: ::std::option::Option<::std::string::String>,
+}
+impl ::std::convert::From<&AutomationEvent> for AutomationEvent {
+    fn from(value: &AutomationEvent) -> Self {
+        value.clone()
+    }
+}
+///`AutomationEventKind`
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "type": "string",
+///  "enum": [
+///    "review",
+///    "checks",
+///    "comment",
+///    "schedule"
+///  ]
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub enum AutomationEventKind {
+    #[serde(rename = "review")]
+    Review,
+    #[serde(rename = "checks")]
+    Checks,
+    #[serde(rename = "comment")]
+    Comment,
+    #[serde(rename = "schedule")]
+    Schedule,
+    /// A value this version does not know (sent by a newer peer): read, never written.
+    #[serde(other, skip_serializing)]
+    Unrecognized,
+}
+impl ::std::convert::From<&Self> for AutomationEventKind {
+    fn from(value: &AutomationEventKind) -> Self {
+        value.clone()
+    }
+}
+impl ::std::fmt::Display for AutomationEventKind {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Review => f.write_str("review"),
+            Self::Checks => f.write_str("checks"),
+            Self::Comment => f.write_str("comment"),
+            Self::Schedule => f.write_str("schedule"),
+            Self::Unrecognized => "<unrecognized>".fmt(f),
+        }
+    }
+}
+impl ::std::str::FromStr for AutomationEventKind {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "review" => Ok(Self::Review),
+            "checks" => Ok(Self::Checks),
+            "comment" => Ok(Self::Comment),
+            "schedule" => Ok(Self::Schedule),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for AutomationEventKind {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<&::std::string::String> for AutomationEventKind {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for AutomationEventKind {
+    type Error = self::error::ConversionError;
+    fn try_from(value: ::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+///Where an automation starts its session: the worktree that has the pull request's branch checked out, among those of the repositories registered with the working server (MachineInfo.repos); or the folder `path`.
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "Where an automation starts its session: the worktree that has the pull request's branch checked out, among those of the repositories registered with the working server (MachineInfo.repos); or the folder `path`.",
+///  "anyOf": [
+///    {
+///      "type": "object",
+///      "required": [
+///        "type"
+///      ],
+///      "properties": {
+///        "type": {
+///          "type": "string",
+///          "const": "worktree"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "path",
+///        "type"
+///      ],
+///      "properties": {
+///        "path": {
+///          "type": "string"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "path"
+///        }
+///      },
+///      "additionalProperties": false
+///    }
+///  ]
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(tag = "type", content = "path")]
+pub enum AutomationFolder {
+    #[serde(rename = "worktree")]
+    Worktree,
+    #[serde(rename = "path")]
+    Path(::std::string::String),
+    /// A value this version does not know (sent by a newer peer): read, never written.
+    #[serde(other, skip_serializing)]
+    Unrecognized,
+}
+impl ::std::convert::From<&Self> for AutomationFolder {
+    fn from(value: &AutomationFolder) -> Self {
+        value.clone()
+    }
+}
+///`AutomationReviewState`
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "type": "string",
+///  "enum": [
+///    "approved",
+///    "changes_requested",
+///    "commented"
+///  ]
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub enum AutomationReviewState {
+    #[serde(rename = "approved")]
+    Approved,
+    #[serde(rename = "changes_requested")]
+    ChangesRequested,
+    #[serde(rename = "commented")]
+    Commented,
+    /// A value this version does not know (sent by a newer peer): read, never written.
+    #[serde(other, skip_serializing)]
+    Unrecognized,
+}
+impl ::std::convert::From<&Self> for AutomationReviewState {
+    fn from(value: &AutomationReviewState) -> Self {
+        value.clone()
+    }
+}
+impl ::std::fmt::Display for AutomationReviewState {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Approved => f.write_str("approved"),
+            Self::ChangesRequested => f.write_str("changes_requested"),
+            Self::Commented => f.write_str("commented"),
+            Self::Unrecognized => "<unrecognized>".fmt(f),
+        }
+    }
+}
+impl ::std::str::FromStr for AutomationReviewState {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "approved" => Ok(Self::Approved),
+            "changes_requested" => Ok(Self::ChangesRequested),
+            "commented" => Ok(Self::Commented),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for AutomationReviewState {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<&::std::string::String> for AutomationReviewState {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for AutomationReviewState {
+    type Error = self::error::ConversionError;
+    fn try_from(value: ::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+///What an event of an automation started, or why it started nothing.
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "What an event of an automation started, or why it started nothing.",
+///  "type": "object",
+///  "required": [
+///    "at",
+///    "automationId",
+///    "event",
+///    "id",
+///    "name"
+///  ],
+///  "properties": {
+///    "at": {
+///      "$ref": "#/definitions/Int"
+///    },
+///    "automationId": {
+///      "type": "string"
+///    },
+///    "cwd": {
+///      "description": "The folder the session was started in.",
+///      "type": "string"
+///    },
+///    "error": {
+///      "description": "What went wrong, or why there is no worktree.",
+///      "type": "string"
+///    },
+///    "event": {
+///      "$ref": "#/definitions/AutomationEvent"
+///    },
+///    "id": {
+///      "type": "string"
+///    },
+///    "name": {
+///      "description": "The automation's name then.",
+///      "type": "string"
+///    },
+///    "sessionId": {
+///      "description": "The session started.",
+///      "type": "string"
+///    },
+///    "skipped": {
+///      "$ref": "#/definitions/AutomationSkip"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct AutomationRun {
+    pub at: crate::int::Int,
+    #[serde(rename = "automationId")]
+    pub automation_id: ::std::string::String,
+    ///The folder the session was started in.
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub cwd: ::std::option::Option<::std::string::String>,
+    ///What went wrong, or why there is no worktree.
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub error: ::std::option::Option<::std::string::String>,
+    pub event: AutomationEvent,
+    pub id: ::std::string::String,
+    ///The automation's name then.
+    pub name: ::std::string::String,
+    ///The session started.
+    #[serde(
+        rename = "sessionId",
+        default,
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub session_id: ::std::option::Option<::std::string::String>,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub skipped: ::std::option::Option<AutomationSkip>,
+}
+impl ::std::convert::From<&AutomationRun> for AutomationRun {
+    fn from(value: &AutomationRun) -> Self {
+        value.clone()
+    }
+}
+///Why an automation did not start a session: no worktree has the pull request's branch checked out, the day's limit of sessions started was reached, or the launch failed (`error`).
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "Why an automation did not start a session: no worktree has the pull request's branch checked out, the day's limit of sessions started was reached, or the launch failed (`error`).",
+///  "type": "string",
+///  "enum": [
+///    "noWorktree",
+///    "dailyLimit",
+///    "launchFailed"
+///  ]
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub enum AutomationSkip {
+    #[serde(rename = "noWorktree")]
+    NoWorktree,
+    #[serde(rename = "dailyLimit")]
+    DailyLimit,
+    #[serde(rename = "launchFailed")]
+    LaunchFailed,
+    /// A value this version does not know (sent by a newer peer): read, never written.
+    #[serde(other, skip_serializing)]
+    Unrecognized,
+}
+impl ::std::convert::From<&Self> for AutomationSkip {
+    fn from(value: &AutomationSkip) -> Self {
+        value.clone()
+    }
+}
+impl ::std::fmt::Display for AutomationSkip {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::NoWorktree => f.write_str("noWorktree"),
+            Self::DailyLimit => f.write_str("dailyLimit"),
+            Self::LaunchFailed => f.write_str("launchFailed"),
+            Self::Unrecognized => "<unrecognized>".fmt(f),
+        }
+    }
+}
+impl ::std::str::FromStr for AutomationSkip {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "noWorktree" => Ok(Self::NoWorktree),
+            "dailyLimit" => Ok(Self::DailyLimit),
+            "launchFailed" => Ok(Self::LaunchFailed),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for AutomationSkip {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<&::std::string::String> for AutomationSkip {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for AutomationSkip {
+    type Error = self::error::ConversionError;
+    fn try_from(value: ::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+///What starts an automation's session: an event on GitHub, or a time (Gasho.Hub's docs/automations.md). `repo`: the repository on GitHub ("owner/name"). `author`: by this login only. `body`: whose text has this in it, as written.
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "What starts an automation's session: an event on GitHub, or a time (Gasho.Hub's docs/automations.md). `repo`: the repository on GitHub (\"owner/name\"). `author`: by this login only. `body`: whose text has this in it, as written.",
+///  "anyOf": [
+///    {
+///      "type": "object",
+///      "required": [
+///        "repo",
+///        "type"
+///      ],
+///      "properties": {
+///        "author": {
+///          "type": "string"
+///        },
+///        "body": {
+///          "type": "string"
+///        },
+///        "repo": {
+///          "type": "string"
+///        },
+///        "state": {
+///          "$ref": "#/definitions/AutomationReviewState"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "review"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "repo",
+///        "type"
+///      ],
+///      "properties": {
+///        "conclusion": {
+///          "$ref": "#/definitions/AutomationChecksConclusion"
+///        },
+///        "repo": {
+///          "type": "string"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "checks"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "repo",
+///        "type"
+///      ],
+///      "properties": {
+///        "author": {
+///          "type": "string"
+///        },
+///        "body": {
+///          "type": "string"
+///        },
+///        "on": {
+///          "$ref": "#/definitions/AutomationCommentOn"
+///        },
+///        "repo": {
+///          "type": "string"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "comment"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "at",
+///        "type"
+///      ],
+///      "properties": {
+///        "at": {
+///          "type": "string"
+///        },
+///        "days": {
+///          "type": "array",
+///          "items": {
+///            "$ref": "#/definitions/AutomationDay"
+///          }
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "schedule"
+///        }
+///      },
+///      "additionalProperties": false
+///    }
+///  ]
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(tag = "type", deny_unknown_fields)]
+pub enum AutomationTrigger {
+    #[serde(rename = "review")]
+    Review {
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        author: ::std::option::Option<::std::string::String>,
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        body: ::std::option::Option<::std::string::String>,
+        repo: ::std::string::String,
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        state: ::std::option::Option<AutomationReviewState>,
+    },
+    #[serde(rename = "checks")]
+    Checks {
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        conclusion: ::std::option::Option<AutomationChecksConclusion>,
+        repo: ::std::string::String,
+    },
+    #[serde(rename = "comment")]
+    Comment {
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        author: ::std::option::Option<::std::string::String>,
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        body: ::std::option::Option<::std::string::String>,
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        on: ::std::option::Option<AutomationCommentOn>,
+        repo: ::std::string::String,
+    },
+    #[serde(rename = "schedule")]
+    Schedule {
+        at: ::std::string::String,
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        days: ::std::option::Option<::std::vec::Vec<AutomationDay>>,
+    },
+    /// A value this version does not know (sent by a newer peer): read, never written.
+    #[serde(other, skip_serializing)]
+    Unrecognized,
+}
+impl ::std::convert::From<&Self> for AutomationTrigger {
+    fn from(value: &AutomationTrigger) -> Self {
+        value.clone()
+    }
+}
 ///Work that Claude Code runs in the background for a session (a tool called with `run_in_background`, a monitor, a subagent, a workflow). It runs on after Claude's turn has ended, until it finishes or is stopped.
 ///
 /// <details><summary>JSON schema</summary>
@@ -1038,6 +1947,13 @@ impl ::std::convert::From<&CodexLimits> for CodexLimits {
 ///    "ok"
 ///  ],
 ///  "properties": {
+///    "automationRuns": {
+///      "description": "automation.runs: the records, the latest first.",
+///      "type": "array",
+///      "items": {
+///        "$ref": "#/definitions/AutomationRun"
+///      }
+///    },
 ///    "changes": {
 ///      "description": "worktree.remove without `force`: not removed because of these.",
 ///      "$ref": "#/definitions/WorktreeChanges"
@@ -1136,6 +2052,13 @@ impl ::std::convert::From<&CodexLimits> for CodexLimits {
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct CommandResult {
+    ///automation.runs: the records, the latest first.
+    #[serde(
+        rename = "automationRuns",
+        default,
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub automation_runs: ::std::option::Option<::std::vec::Vec<AutomationRun>>,
     ///worktree.remove without `force`: not removed because of these.
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub changes: ::std::option::Option<WorktreeChanges>,
@@ -1641,6 +2564,10 @@ impl ::std::convert::TryFrom<::std::string::String> for DaemonPluginStatusState 
 ///            "type": "string"
 ///          }
 ///        },
+///        "canAutomations": {
+///          "description": "Answers automation.set and automation.runs.",
+///          "type": "boolean"
+///        },
 ///        "canCancelInput": {
 ///          "description": "Answers session.cancelInput.",
 ///          "type": "boolean"
@@ -1769,6 +2696,26 @@ impl ::std::convert::TryFrom<::std::string::String> for DaemonPluginStatusState 
 ///        "type": {
 ///          "type": "string",
 ///          "const": "repos"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "automations",
+///        "type"
+///      ],
+///      "properties": {
+///        "automations": {
+///          "type": "array",
+///          "items": {
+///            "$ref": "#/definitions/Automation"
+///          }
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "automations"
 ///        }
 ///      },
 ///      "additionalProperties": false
@@ -2190,6 +3137,13 @@ pub enum DaemonToHub {
             skip_serializing_if = "::std::option::Option::is_none"
         )]
         beta_features: ::std::option::Option<::std::vec::Vec<::std::string::String>>,
+        ///Answers automation.set and automation.runs.
+        #[serde(
+            rename = "canAutomations",
+            default,
+            skip_serializing_if = "::std::option::Option::is_none"
+        )]
+        can_automations: ::std::option::Option<bool>,
         ///Answers session.cancelInput.
         #[serde(
             rename = "canCancelInput",
@@ -2292,6 +3246,8 @@ pub enum DaemonToHub {
     },
     #[serde(rename = "repos")]
     Repos { repos: ::std::vec::Vec<RegisteredRepo> },
+    #[serde(rename = "automations")]
+    Automations { automations: ::std::vec::Vec<Automation> },
     #[serde(rename = "git.graph")]
     GitGraph {
         #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
@@ -4939,6 +5895,54 @@ impl ::std::convert::From<&HookEvent> for HookEvent {
 ///    {
 ///      "type": "object",
 ///      "required": [
+///        "enabled",
+///        "id",
+///        "requestId",
+///        "type"
+///      ],
+///      "properties": {
+///        "enabled": {
+///          "type": "boolean"
+///        },
+///        "id": {
+///          "type": "string"
+///        },
+///        "requestId": {
+///          "type": "string"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "automation.set"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "requestId",
+///        "type"
+///      ],
+///      "properties": {
+///        "id": {
+///          "type": "string"
+///        },
+///        "limit": {
+///          "$ref": "#/definitions/Int"
+///        },
+///        "requestId": {
+///          "type": "string"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "automation.runs"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
 ///        "plugins",
 ///        "type"
 ///      ],
@@ -5516,6 +6520,22 @@ pub enum HubToDaemon {
     AccountDefaultSet {
         account: ::std::string::String,
         agent: AgentKind,
+        #[serde(rename = "requestId")]
+        request_id: ::std::string::String,
+    },
+    #[serde(rename = "automation.set")]
+    AutomationSet {
+        enabled: bool,
+        id: ::std::string::String,
+        #[serde(rename = "requestId")]
+        request_id: ::std::string::String,
+    },
+    #[serde(rename = "automation.runs")]
+    AutomationRuns {
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        id: ::std::option::Option<::std::string::String>,
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        limit: ::std::option::Option<crate::int::Int>,
         #[serde(rename = "requestId")]
         request_id: ::std::string::String,
     },

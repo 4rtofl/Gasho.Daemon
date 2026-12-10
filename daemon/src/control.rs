@@ -220,6 +220,44 @@ pub fn parse_request(v: &Value) -> Result<Value, String> {
                 put("name", json!(n));
             }
         }
+        "automation.list" => put("op", json!(op)),
+        "automation.add" | "automation.update" => {
+            let id = s("id", op == "automation.add")?;
+            let Some(a) = r.get("automation").filter(|a| a.is_object()) else {
+                return Err("automation must be an object".into());
+            };
+            put("op", json!(op));
+            if let Some(id) = id {
+                put("id", json!(id));
+            }
+            put("automation", a.clone());
+        }
+        "automation.set" => {
+            let id = s("id", false)?;
+            let Some(enabled) = r.get("enabled").and_then(Value::as_bool) else {
+                return Err("enabled must be true or false".into());
+            };
+            put("op", json!(op));
+            put("id", json!(id));
+            put("enabled", json!(enabled));
+        }
+        "automation.remove" => {
+            let id = s("id", false)?;
+            put("op", json!(op));
+            put("id", json!(id));
+        }
+        "automation.runs" => {
+            let id = s("id", true)?;
+            put("op", json!(op));
+            if let Some(id) = id {
+                put("id", json!(id));
+            }
+            match r.get("limit") {
+                None => {}
+                Some(l) if l.as_u64().is_some() => put("limit", l.clone()),
+                Some(_) => return Err("limit must be a whole number".into()),
+            }
+        }
         _ => {
             let shown = match r.get("op") {
                 Some(Value::String(o)) => o.clone(),
