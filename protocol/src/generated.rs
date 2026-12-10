@@ -9880,7 +9880,7 @@ impl ::std::convert::From<&Self> for TranscriptBlock {
 ///      ]
 ///    },
 ///    "stopBlocked": {
-///      "description": "Set on a system entry with no blocks: where a Stop hook kept Claude from ending its turn, and Claude went on (Claude Code's hook_blocking_error of the Stop event). The pages of the Beta feature session-paging show Claude's answer before it whole; a screen that does not know it shows nothing for it, as for any entry with no blocks. Older gasho-daemon versions do not send it.",
+///      "description": "Set on a system entry with no blocks: where a Stop hook kept Claude from ending its turn, and Claude went on (Claude Code's \"Stop hook feedback:\" message to Claude, whether the hook blocked by exit code 2 or by a \"block\" decision). The pages of the Beta feature session-paging show Claude's answer before it whole; a screen that does not know it shows nothing for it, as for any entry with no blocks. Older gasho-daemon versions do not send it.",
 ///      "type": "boolean"
 ///    },
 ///    "ts": {
@@ -9914,7 +9914,7 @@ pub struct TranscriptEntry {
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub queued: ::std::option::Option<bool>,
     pub role: TranscriptEntryRole,
-    ///Set on a system entry with no blocks: where a Stop hook kept Claude from ending its turn, and Claude went on (Claude Code's hook_blocking_error of the Stop event). The pages of the Beta feature session-paging show Claude's answer before it whole; a screen that does not know it shows nothing for it, as for any entry with no blocks. Older gasho-daemon versions do not send it.
+    ///Set on a system entry with no blocks: where a Stop hook kept Claude from ending its turn, and Claude went on (Claude Code's "Stop hook feedback:" message to Claude, whether the hook blocked by exit code 2 or by a "block" decision). The pages of the Beta feature session-paging show Claude's answer before it whole; a screen that does not know it shows nothing for it, as for any entry with no blocks. Older gasho-daemon versions do not send it.
     #[serde(
         rename = "stopBlocked",
         default,
