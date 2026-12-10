@@ -53,6 +53,7 @@ use crate::sessions::{
 };
 use crate::statusline::status_line_of;
 use crate::util::{home_dir, is_inside, now_ms};
+use beta::KANBAN_PLUGIN_CHAT;
 use conversation::{Reading, claude_state, registry_state};
 
 /// The version of this gasho-daemon, which the Gasho server is told: 1.y.z (the TypeScript one is 0.y.z; this one does
@@ -681,12 +682,19 @@ impl Daemon {
         self.plugins.connected();
     }
 
-    /// Whether a hook comes from a Claude Code that a plugin's daemon part runs in its own folder: no session of Gasho's.
+    /// Whether the Claude Code running `session_id` in `cwd` is one that a plugin's daemon part runs in its own folder
+    /// (in the plugins' data folder): no session of Gasho's, neither listed nor heard. With the Beta feature
+    /// KANBAN_PLUGIN_CHAT, one that Gasho started there (session.launch, or opened again; managed.json keeps it across
+    /// a restart) is one of Gasho's: a plugin's page talks with it about the files of its folder.
+    pub(crate) fn runs_for_plugin(&self, cwd: &str, session_id: &str) -> bool {
+        is_inside(Path::new(cwd), &self.cfg.plugin_data_dir)
+            && !(self.beta_enabled(KANBAN_PLUGIN_CHAT) && self.managed().has(session_id))
+    }
+
+    /// Whether a hook comes from a Claude Code that a plugin's daemon part runs in its own folder (runs_for_plugin).
     fn is_from_plugin(&self, payload: &Value) -> bool {
-        payload
-            .get("cwd")
-            .and_then(Value::as_str)
-            .is_some_and(|cwd| is_inside(Path::new(cwd), &self.cfg.plugin_data_dir))
+        let text = |key| payload.get(key).and_then(Value::as_str);
+        text("cwd").is_some_and(|cwd| self.runs_for_plugin(cwd, text("session_id").unwrap_or_default()))
     }
 
     fn on_hook(self: &Arc<Self>, payload: &Value) {
@@ -898,8 +906,7 @@ impl Daemon {
                     let (Some(id), Some(cwd)) = (row.session_id.clone(), row.cwd.clone()) else {
                         continue;
                     };
-                    // A Claude Code that a plugin runs in its own folder is no session (see is_from_plugin).
-                    if id.is_empty() || cwd.is_empty() || is_inside(Path::new(&cwd), &self.cfg.plugin_data_dir) {
+                    if id.is_empty() || cwd.is_empty() || self.runs_for_plugin(&cwd, &id) {
                         continue;
                     }
                     seen.push(id.clone());

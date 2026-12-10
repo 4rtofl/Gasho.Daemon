@@ -913,6 +913,49 @@ fn after_a_restart_no_sessions_are_sent_before_the_first_refresh_has_ended_also_
 }
 
 #[test]
+fn in_the_plugins_data_folder_a_session_gasho_started_is_listed_and_heard_while_kanban_plugin_chat_is_enabled_and_a_plugins_own_claude_code_never_is()
+ {
+    use crate::daemon::beta::KANBAN_PLUGIN_CHAT;
+    use gasho_protocol::HubToDaemon;
+    rt().block_on(async {
+        let f = fixture();
+        let (d, mut sent) = f.daemon(Arc::new(FakeStart::new(&f)));
+        let folder = f.dir.join("plugin-data").join("kanban").join("plugins");
+        std::fs::create_dir_all(&folder).unwrap();
+        let cwd = folder.to_string_lossy().into_owned();
+        // "gasho": started by Gasho there (the kanban's panel); "own": a Claude Code the plugin's daemon part runs itself.
+        d.managed().add(ManagedSession::new("gasho", "t", own_pid(), &cwd, "gasho"));
+        let row = |id: &str| json!({ "pid": own_pid(), "sessionId": id, "cwd": cwd, "status": "idle" });
+        f.write_agents(json!([row("gasho"), row("own")]));
+        let hook = |id: &str| {
+            json!({ "hook_event_name": "PreToolUse", "session_id": id, "cwd": cwd, "tool_name": "Bash", "tool_input": { "command": "ls" } })
+        };
+        let listed = |sent: &mut tokio::sync::mpsc::UnboundedReceiver<String>| {
+            sessions_sent(sent)
+                .pop()
+                .map(|l| l.iter().map(|s| s["sessionId"].as_str().unwrap().to_owned()).collect::<Vec<_>>())
+        };
+        let beta = |enabled: Vec<String>| d.on_hub_message(HubToDaemon::Beta { enabled });
+
+        // Off (Stable, or a Gasho server that does not tell): neither is a session of Gasho's.
+        d.refresh_wait().await;
+        assert_eq!(listed(&mut sent), Some(vec![]));
+        assert!(d.hold_hook(&hook("gasho")).is_none());
+
+        beta(vec![KANBAN_PLUGIN_CHAT.into()]);
+        d.refresh_wait().await;
+        assert_eq!(listed(&mut sent), Some(vec!["gasho".to_owned()]));
+        assert!(d.hold_hook(&hook("gasho")).is_some());
+        assert!(d.hold_hook(&hook("own")).is_none());
+
+        beta(vec![]);
+        d.refresh_wait().await;
+        assert_eq!(listed(&mut sent), Some(vec![]));
+        assert!(d.hold_hook(&hook("gasho")).is_none());
+    });
+}
+
+#[test]
 fn a_session_claude_agents_leaves_out_is_kept_with_its_permission_requests_while_its_claude_code_runs_it_for_three_refreshes_and_ten_seconds()
  {
     use tokio::sync::oneshot::error::TryRecvError;
