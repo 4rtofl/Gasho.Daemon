@@ -10,7 +10,7 @@
 mod accounts;
 mod answering;
 pub(crate) mod antigravity;
-mod beta;
+pub(crate) mod beta;
 pub(crate) mod busy;
 pub(crate) mod codex;
 mod conversation;
@@ -284,6 +284,7 @@ pub(crate) fn new_session(row: &AgentRow) -> SessionInfo {
         name: None,
         pending_inputs: None,
         permission_requests: None,
+        queued_inputs: None,
         pid: None,
         pr_links: Vec::new(),
         previous_session_ids: None,
@@ -573,6 +574,7 @@ impl Daemon {
     /// command run from a panel, does not stay behind, and the tokens per day are saved.
     pub async fn exit(&self) {
         self.reading.plan_usage.stop();
+        self.reading.turn_titles.stop();
         self.plugins.stop_all().await;
         self.reading.token_days.lock().unwrap().save_now();
     }
@@ -686,6 +688,9 @@ impl Daemon {
             return;
         };
         self.read_after_hook(&ev.event, &ev.session_id);
+        if ev.event == "Stop" {
+            self.title_turn(&ev.session_id, payload);
+        }
         self.hook_relay.pass(ev);
         // Hooks often mean the status changed: the states are read again soon. A working session sends hooks for every
         // tool call, and `claude agents --json` is as heavy as Claude Code: it is read again only when a session starts
@@ -1310,6 +1315,7 @@ impl Daemon {
             can_manage_accounts: Some(true),
             agents: Some(agents),
             can_end: Some(true),
+            can_cancel_input: Some(true),
             can_follow_hub: Some(self.cfg.server.is_some()),
             can_launch: s.can_launch,
             can_list_skills: Some(true),
@@ -1421,6 +1427,7 @@ impl Daemon {
             },
             H::SessionLaunch { request_id, .. }
             | H::SessionInput { request_id, .. }
+            | H::SessionCancelInput { request_id, .. }
             | H::SessionRename { request_id, .. }
             | H::SessionRemove { request_id, .. }
             | H::SessionEnd { request_id, .. }

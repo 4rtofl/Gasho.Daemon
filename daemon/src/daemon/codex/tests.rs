@@ -226,6 +226,7 @@ async fn a_session_of_codex_is_started_listed_read_typed_into_and_removed_as_fro
         session_id: THREAD.into(),
         before: None,
         limit: Int(80),
+        turns: None,
     });
     until("the page", 5000, || {
         sent_now(&mut sent, &mut seen);

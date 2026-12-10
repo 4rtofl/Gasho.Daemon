@@ -129,6 +129,11 @@ export interface SessionInfo {
   /** Inputs waiting until the session is idle. */
   pendingInputs?: Int;
   /**
+   * The inputs waiting (those pendingInputs counts), oldest first: sessions started from Gasho, from a gasho-daemon with
+   * the Beta feature session-paging enabled (Gasho.Hub's docs/session-paging.md).
+   */
+  queuedInputs?: WaitingInput[];
+  /**
    * Sessions started from Gasho: the ids the session had before, oldest first. /clear (and /resume) make Claude Code go
    * on in the same process under a new id; a page still open on an earlier id goes to this session.
    */
@@ -479,6 +484,56 @@ export interface MediaPart {
   data: string;
 }
 
+/** An input sent but not typed into Claude Code yet (SessionInfo.queuedInputs). */
+export interface WaitingInput {
+  /** What session.cancelInput takes. */
+  id: string;
+  /** What was sent, its first 500 characters. */
+  text: string;
+  /** The names of the files sent with it. */
+  files?: string[];
+  /**
+   * Typed once the session's work is done, as an instruction of its own (a slash or shell command, or an input that
+   * switches the model or the effort level). False: typed into the work going on once Claude Code can take it (after a
+   * confirmation is answered), and read by Claude as more of that work.
+   */
+  next: boolean;
+}
+
+/**
+ * A turn of a conversation: one instruction of the person's, and what came of it until the next (the Beta feature
+ * session-paging).
+ */
+export interface TranscriptTurn {
+  /**
+   * The index of the entry it starts at, as TranscriptPage counts: the instruction, or the notes of a model or effort
+   * switch typed just before it.
+   */
+  index: Int;
+  /** The uuid of the instruction's entry; its title goes with it. */
+  uuid: string;
+  /** When the instruction was written. */
+  ts?: string;
+  /** The instruction, its first 300 characters: a slash command as noted ("/compact"), a shell command with its "!". */
+  prompt: string;
+  /** When its last entry was written. */
+  endTs?: string;
+  /** The first sentence of its last reply, its first 120 characters; absent while there is none. */
+  answer?: string;
+  /** Its title, made once its work was done. */
+  title?: TurnTitle;
+}
+
+/** The title of a turn, made once its work was done. */
+export interface TurnTitle {
+  /** Some 20 characters. */
+  text: string;
+  /** done: the work is done. ask: Claude asks the person something. progress: work goes on (the reply's "⏳ 途中:"). */
+  state: "done" | "ask" | "progress";
+  /** haiku: made from the reply by Claude Code's Haiku. mark: taken from the ✅, ⏳ or ❓ the reply's first line began with. */
+  by: "haiku" | "mark";
+}
+
 export interface TranscriptEntry {
   uuid: string;
   ts?: string;
@@ -493,6 +548,11 @@ export interface TranscriptEntry {
    * Code records it as a user message, which the user did not write). The summary follows its mark.
    */
   compaction?: "mark" | "summary";
+  /**
+   * A message the person sent while Claude worked, which Claude took in before that work ended (Claude Code's
+   * queued_command): more of the same turn, not a new one.
+   */
+  queued?: boolean;
 }
 
 /** A Claude Code hook event, reduced to what the dashboard shows. */
@@ -762,6 +822,8 @@ export interface MachineInfo {
   canListSkills?: boolean;
   /** Whether gasho-daemon reads the Claude.ai plan's usage limits with Claude Code's get_usage (usage.get). */
   canReadUsage?: boolean;
+  /** Whether gasho-daemon takes back an input waiting (session.cancelInput). */
+  canCancelInput?: boolean;
   /** Whether gasho-daemon opens a login shell in a session's folder in a terminal (terminal.open). */
   canTerminal?: boolean;
   /** The agents found on this working server (absent from a gasho-daemon that does not look for them). */
@@ -1082,6 +1144,8 @@ export interface TranscriptPage {
   start: Int;
   total: Int;
   error?: string;
+  /** All the turns of the conversation, oldest first: when transcript.get asked for them (turns), and the Beta feature session-paging is enabled. */
+  turns?: TranscriptTurn[];
 }
 
 // ---- plugins (docs/plugins.md) ----
@@ -1394,6 +1458,11 @@ export type DaemonToHub =
   | { type: "sessions"; sessions: SessionInfo[] }
   | { type: "transcript.append"; sessionId: string; entries: TranscriptEntry[] }
   | ({ type: "transcript.page"; requestId: string; sessionId: string } & TranscriptPage)
+  /**
+   * A turn of a conversation that began (sent after the transcript.append with its instruction) or changed (its title
+   * made): the Beta feature session-paging.
+   */
+  | { type: "transcript.turn"; sessionId: string; turn: TranscriptTurn }
   | { type: "hook"; event: HookEvent }
   | {
       type: "capabilities";
@@ -1416,6 +1485,8 @@ export type DaemonToHub =
       canReadUsage?: boolean;
       /** Answers terminal.open (a login shell in a session's folder). */
       canTerminal?: boolean;
+      /** Answers session.cancelInput. */
+      canCancelInput?: boolean;
       /**
        * Finds the Gasho server again at /.well-known/gasho-hub when the URL it registered with opens no WebSocket, and
        * keeps the new URL (4rtofl/Gasho.Epic#4).
@@ -1511,7 +1582,8 @@ export type HubToDaemon =
    * ignores this.
    */
   | { type: "release.channel"; channel: ReleaseChannel }
-  | { type: "transcript.get"; requestId: string; sessionId: string; before?: Int; limit: Int }
+  /** `turns`: the page carries all the turns of the conversation (TranscriptPage.turns). */
+  | { type: "transcript.get"; requestId: string; sessionId: string; before?: Int; limit: Int; turns?: boolean }
   | { type: "git.graph.get"; requestId: string; sessionId: string; repo?: string }
   | { type: "dir.get"; requestId: string; sessionId: string; path: string }
   | { type: "file.get"; requestId: string; sessionId: string; path: string }
@@ -1624,6 +1696,7 @@ export type HubToClient =
   | { type: "machine.removed"; id: string }
   | ({ type: "transcript.page"; machine: string; sessionId: string } & TranscriptPage)
   | { type: "transcript.append"; machine: string; sessionId: string; entries: TranscriptEntry[] }
+  | { type: "transcript.turn"; machine: string; sessionId: string; turn: TranscriptTurn }
   | { type: "notification"; notification: GashoNotification }
   | { type: "notification.read"; ids: string[] }
   | { type: "event"; event: MachineHookEvent }
@@ -1652,7 +1725,7 @@ export type HubToClient =
 
 // browser -> gasho-hub
 export type ClientToHub =
-  | { type: "transcript.get"; machine: string; sessionId: string; before?: Int; limit: Int }
+  | { type: "transcript.get"; machine: string; sessionId: string; before?: Int; limit: Int; turns?: boolean }
   /** `repo`: one of the session's `repos` (its path); omitted for the repository of the session's folder. */
   | { type: "git.graph.get"; machine: string; sessionId: string; repo?: string }
   /**
@@ -1861,6 +1934,11 @@ export type SessionCommand =
    * background, stops those instead (Claude Code's "stop background agents").
    */
   | { type: "session.interrupt"; sessionId: string }
+  /**
+   * Takes back an input waiting (one of the session's queuedInputs): it is not typed into the session. One already
+   * typed is not taken back (an error says so). The Beta feature session-paging.
+   */
+  | { type: "session.cancelInput"; sessionId: string; inputId: string }
   /**
    * Stops work running in the background in a session started from Gasho: the task `taskId` (one of its `background`),
    * or without it, all of them. Done in Claude Code's list of background tasks, as when stopped there by hand.

@@ -122,6 +122,12 @@ gasho-daemon は送らない。gasho-hub（Go、4rtofl/Gasho.Hub#103）が作る
 | 212 | SessionWork.startedAt | `now()`（int64 の ms） | Gasho.Hub go/internal/relay/sessions.go の withWork |
 | 217 | SessionWork.outputTokens | そのときの `tokens.output` を `safeInteger` で確かめた値。Codex で tokens が無ければ 0 | 同上 |
 
+## やりとりの一覧（1 か所、4rtofl/Gasho.Epic#312）
+
+| 行 | 型.フィールド | 根拠 | 箇所 |
+|---|---|---|---|
+| 512 | TranscriptTurn.index | 読んだ entry の数（`starts.len()`）か、切り替えの記録の添字 | daemon/src/transcript.rs の TranscriptTail::read、daemon/src/turns.rs |
+
 ## 印を付けなかった `percent` について
 
 `ContextWindow.percent`・`UsageWindow.percent`・`PlanUsageWindow.percent` は、Claude Code の status line と get_usage の値をそのまま入れていて、整数の保証はない（`ContextWindow.percent` のコメントは「a whole number」だが、確かめていない）。f64 のままにしたのは正しい。

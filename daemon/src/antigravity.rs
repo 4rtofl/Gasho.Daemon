@@ -403,6 +403,7 @@ impl Session {
             compaction: None,
             interrupted: interrupted.then_some(true),
             is_sidechain: None,
+            queued: None,
             role,
             ts: Some(iso_time(now_ms())),
             uuid: random_uuid(),

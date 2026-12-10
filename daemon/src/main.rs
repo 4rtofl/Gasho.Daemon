@@ -67,6 +67,8 @@ mod token_days;
 mod tokens;
 mod tool_hold;
 mod transcript;
+mod turn_titles;
+mod turns;
 mod update_cli;
 mod util;
 mod worktrees;

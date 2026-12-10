@@ -143,7 +143,7 @@ pub fn usage_of(stdout: &str, now: i64) -> Result<PlanUsage, String> {
 /// What a run of Claude Code gave.
 #[derive(Debug, Default)]
 pub struct Asked {
-    /// Its answer to get_usage (a line of its output), once it printed one.
+    /// Its answer (a line of its output), once it printed one.
     pub answer: Option<String>,
     pub stderr: String,
     /// It had not answered within the time.
@@ -181,19 +181,45 @@ async fn until_stopped(stopped: &mut watch::Receiver<bool>) {
     }
 }
 
-/// Runs Claude Code with the two requests on its stdin and gives its answer as soon as it prints it: it takes seconds
-/// more to end, which it does by itself once it has answered (its stdin is closed). Its process group gets SIGTERM,
-/// then SIGKILL, if it still runs `run` after its start, or when the reader is stopped (`stopped`); the answer is then
-/// "killed" at once.
+/// Runs Claude Code with the two requests on its stdin and gives its answer to get_usage (see run_claude).
 async fn ask_claude(
     claude: &str,
     cwd: &std::path::Path,
     env: &[(String, String)],
     run: Duration,
+    stopped: watch::Receiver<bool>,
+) -> Asked {
+    let input = format!("{INIT}\n{USAGE}\n");
+    let ask = Ask {
+        args: &ARGS,
+        input: &input,
+        is_answer: |line| answer_of(line).is_some(),
+    };
+    run_claude(claude, cwd, env, ask, run, stopped).await
+}
+
+/// What a run of Claude Code is for: its arguments, what is written on its stdin, and which line of its output is the
+/// answer.
+pub(crate) struct Ask<'a> {
+    pub args: &'a [&'a str],
+    pub input: &'a str,
+    pub is_answer: fn(&str) -> bool,
+}
+
+/// Runs Claude Code with `ask.input` on its stdin and gives its answer as soon as it prints it: it takes seconds more
+/// to end, which it does by itself once it has answered (its stdin is closed). Its process group gets SIGTERM, then
+/// SIGKILL, if it still runs `run` after its start, or when the reader is stopped (`stopped`); the answer is then
+/// "killed" at once.
+pub(crate) async fn run_claude(
+    claude: &str,
+    cwd: &std::path::Path,
+    env: &[(String, String)],
+    ask: Ask<'_>,
+    run: Duration,
     mut stopped: watch::Receiver<bool>,
 ) -> Asked {
     let mut c = Command::new(claude);
-    c.args(ARGS)
+    c.args(ask.args)
         .current_dir(cwd)
         // The default account's login, as the sessions have it (not gasho-daemon's own CLAUDE_CONFIG_DIR).
         .env_remove("CLAUDE_CONFIG_DIR")
@@ -215,7 +241,7 @@ async fn ask_claude(
     let pid = child.id().unwrap_or(0);
     if let Some(mut stdin) = child.stdin.take() {
         // It may end before it has read all of its stdin.
-        let _ = stdin.write_all(format!("{INIT}\n{USAGE}\n").as_bytes()).await;
+        let _ = stdin.write_all(ask.input.as_bytes()).await;
     }
     let stderr = Arc::new(Mutex::new(String::new()));
     if let Some(mut err) = child.stderr.take() {
@@ -237,7 +263,7 @@ async fn ask_claude(
     let answer = async {
         let mut lines = BufReader::new(stdout?).lines();
         while let Ok(Some(line)) = lines.next_line().await {
-            if answer_of(&line).is_some() {
+            if (ask.is_answer)(&line) {
                 return Some(line);
             }
         }

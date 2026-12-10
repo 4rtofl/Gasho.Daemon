@@ -14,7 +14,7 @@ use std::time::Duration;
 use base64::Engine;
 use gasho_protocol::{
     AgentDefaults, AgentKind, CommandResult, DaemonToHub, EffortLevel, HubToDaemon, InputFile, Int, SessionInfo,
-    SessionModel, SessionParent, SessionProfile, SessionStatus, SwitchField,
+    SessionModel, SessionParent, SessionProfile, SessionStatus, SwitchField, WaitingInput,
 };
 use serde_json::{Map, Value, json};
 use tokio::sync::{OnceCell, oneshot};
@@ -25,6 +25,7 @@ use crate::claude_tmp::{
 };
 use crate::control::{Handler, control_socket_of, failure, start_control_server};
 use crate::daemon::Daemon;
+use crate::daemon::beta::SESSION_PAGING;
 use crate::daemon::busy::SwitchError;
 use crate::git::worktree_of;
 use crate::log;
@@ -603,6 +604,17 @@ impl Daemon {
                         d.input(&id, &session_id, &text, switches, files.unwrap_or_default())
                             .await
                     }),
+                )
+            }
+            H::SessionCancelInput {
+                request_id,
+                session_id,
+                input_id,
+            } => {
+                let d = self.clone();
+                (
+                    request_id,
+                    Box::pin(async move { d.cancel_input(&session_id, &input_id).await }),
                 )
             }
             H::SessionRename {
@@ -1219,6 +1231,30 @@ impl Daemon {
     }
 
     // ---- typing into a session ----
+
+    /// Takes an input waiting off a session's queue (session.cancelInput, of session-paging), unless it is being typed
+    /// or was typed already: Claude Code may have it.
+    pub async fn cancel_input(self: &Arc<Self>, session_id: &str, input_id: &str) -> CommandResult {
+        if !self.beta_enabled(SESSION_PAGING) {
+            return error(
+                "送った指示の取り消しは、Beta 機能「やりとりを 1 件ずつめくるセッション画面」が有効なときだけ使えます。",
+            );
+        }
+        let id = self.managed().find(session_id).map(|m| m.session_id.clone());
+        let Some(id) = id else {
+            return error("このセッションは Gasho から起動したものではないため、指示を取り消せません。");
+        };
+        let taken = self
+            .managed()
+            .drop_where(&id, |i| i.id.as_deref() == Some(input_id) && !i.auto);
+        if taken == 0 {
+            return error("この指示は、もう Claude Code に打ち込んだため取り消せません。");
+        }
+        log!("cancelled an input waiting for {id}");
+        self.save_managed().await;
+        self.emit_sessions();
+        result(true)
+    }
 
     /// Types an input into a session started from Gasho (session.input), with the model, the effort level and
     /// ultracode to switch to first (for this session only). A text, with files or not, may be typed while Claude
@@ -2730,6 +2766,7 @@ impl Daemon {
     /// opened outside Gasho), and those it started carry what Gasho keeps of them.
     pub fn launched_view(&self, sessions: Vec<SessionInfo>) -> Vec<SessionInfo> {
         let own = self.l().own_pids.lock().unwrap().clone();
+        let paging = self.beta_enabled(SESSION_PAGING);
         let mg = self.managed();
         sessions
             .into_iter()
@@ -2743,6 +2780,15 @@ impl Daemon {
                 i.terminal = m.hibernated.is_none().then(|| m.terminal.clone());
                 let pending = mg.pending_inputs(&i.session_id);
                 i.pending_inputs = (pending > 0).then_some(Int(pending as i64));
+                if paging {
+                    let attachments = self.attachments_of(&i.session_id);
+                    i.queued_inputs = Some(
+                        mg.waiting(&i.session_id)
+                            .iter()
+                            .filter_map(|q| waiting_input(q, &attachments))
+                            .collect(),
+                    );
+                }
                 i.previous_session_ids = m.previous_ids.clone();
                 i.launched_by = m.launched_by.as_ref().map(|lb| parent_now(&mg, lb));
                 i.profile = m.profile();
@@ -3229,6 +3275,34 @@ pub struct Switches {
     pub agent_model: Option<String>,
     pub agent_effort: Option<String>,
 }
+
+/// An input waiting as the screen lists it (session-paging), if it is one of the person's that can be cancelled: one
+/// asked for by a request, not gasho-daemon's own, and not the /rename that a new name types (the header shows that).
+/// The files sent with it are the @paths that `input` put after its text.
+fn waiting_input(q: &QueuedInput, attachments: &Path) -> Option<WaitingInput> {
+    let id = q.id.clone()?;
+    if q.auto || is_rename(&q.text) {
+        return None;
+    }
+    let dir = format!("@{}/", attachments.display());
+    let mut lines: Vec<&str> = q.text.trim_end().split('\n').collect();
+    let mut files = Vec::new();
+    while let Some(name) = lines.last().and_then(|l| l.strip_prefix(&dir)) {
+        // "<stamp>-<n>-<name>" (save_attachments).
+        files.push(name.splitn(3, '-').nth(2).unwrap_or(name).to_string());
+        lines.pop();
+    }
+    files.reverse();
+    Some(WaitingInput {
+        id,
+        text: crate::turns::head(crate::js::trim(&lines.join("\n")), WAITING_TEXT),
+        files: (!files.is_empty()).then_some(files),
+        next: !q.while_busy,
+    })
+}
+
+/// How much of an input waiting the screen is told.
+const WAITING_TEXT: usize = 500;
 
 impl Switches {
     /// The fields asked for.

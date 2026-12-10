@@ -2848,3 +2848,78 @@ fn a_session_starts_with_the_default_account_its_claude_config_dir_linking_to_th
         assert_eq!(ids, [("home", false), (id, true)]);
     });
 }
+
+// 4rtofl/Gasho.Epic#312
+#[test]
+fn with_session_paging_the_sessions_list_the_inputs_waiting_one_can_be_cancelled_and_the_first_is_typed_next() {
+    rt().block_on(async {
+        let f = fixture();
+        let c = FakeClaude::new();
+        let d = typing(&f, c.clone());
+        let listed = |d: &Arc<Daemon>| {
+            d.launched_view(vec![crate::daemon::new_session_for_tests(SID, "/w")])
+                .remove(0)
+                .queued_inputs
+        };
+        // Claude asks for a permission: what is sent waits.
+        status(&f, "waiting");
+        let file = InputFile {
+            name: "画面.png".into(),
+            data: base64::engine::general_purpose::STANDARD.encode("png"),
+        };
+        for (id, text, files) in [
+            ("a", "続けて", vec![]),
+            ("b", "!git status", vec![]),
+            ("c", "見て", vec![file]),
+        ] {
+            let r = d.input(id, SID, text, Switches::default(), files).await;
+            assert_eq!(r.queued, Some(true), "{:?}", r.error);
+        }
+        assert!(c.submitted().is_empty());
+
+        // Off, they are not listed and none is cancelled.
+        assert_eq!(listed(&d), None);
+        assert!(d.cancel_input(SID, "b").await.error.unwrap().contains("Beta"));
+        assert_eq!(d.managed().pending(SID), 3);
+
+        d.on_hub_message(HubToDaemon::Beta {
+            enabled: vec!["session-paging".into()],
+        });
+        let shown = |d: &Arc<Daemon>| {
+            listed(d)
+                .unwrap()
+                .into_iter()
+                .map(|w| (w.id, w.text, w.files.unwrap_or_default(), w.next))
+                .collect::<Vec<_>>()
+        };
+        let plain = |id: &str, text: &str, files: &[&str]| {
+            (
+                id.to_string(),
+                text.to_string(),
+                files.iter().map(|f| f.to_string()).collect(),
+                false,
+            )
+        };
+        // A shell command waits for the work to end; the files are named apart from the text.
+        assert_eq!(
+            shown(&d),
+            [
+                plain("a", "続けて", &[]),
+                ("b".into(), "!git status".into(), vec![], true),
+                plain("c", "見て", &["画面.png"]),
+            ]
+        );
+        assert!(d.cancel_input(SID, "b").await.ok);
+        assert_eq!(
+            shown(&d),
+            [plain("a", "続けて", &[]), plain("c", "見て", &["画面.png"])]
+        );
+        assert!(d.cancel_input(SID, "b").await.error.unwrap().contains("取り消せません"));
+
+        // The permission is refused: Claude stops, and the first one sent is its next instruction.
+        status(&f, "idle");
+        d.flush_input(SID).await.unwrap();
+        assert_eq!(c.submitted(), ["続けて"]);
+        assert_eq!(shown(&d), [plain("c", "見て", &["画面.png"])]);
+    });
+}

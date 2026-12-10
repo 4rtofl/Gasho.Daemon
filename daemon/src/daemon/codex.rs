@@ -181,6 +181,7 @@ impl Daemon {
                 session_id,
                 before,
                 limit,
+                ..
             } if self.codex.has(&session_id) => spawn(self, move |d| async move {
                 let (entries, start, total, error) = d.codex.page(&session_id, before.map(|b| b.0), limit.0).await;
                 d.hub.send(DaemonToHub::TranscriptPage {
@@ -190,6 +191,7 @@ impl Daemon {
                     start: Int(start),
                     total: Int(total),
                     error,
+                    turns: None,
                 });
             }),
             H::SessionSkills { request_id, session_id } if self.codex.has(&session_id) => {
