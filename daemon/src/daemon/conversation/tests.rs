@@ -126,6 +126,7 @@ async fn a_page_asked_for_while_the_daemon_first_reads_the_transcript_waits_for_
         session_id: "s1".into(),
         before: None,
         limit: Int(80),
+        turns: None,
     });
     let page = tokio::time::timeout(Duration::from_secs(10), async {
         loop {
@@ -181,6 +182,7 @@ async fn what_is_read_of_a_session_before_the_first_refresh_is_answered_after_it
         session_id: "s1".into(),
         before: None,
         limit: Int(80),
+        turns: None,
     });
     d.on_hub_message(HubToDaemon::DirGet {
         request_id: "r2".into(),
@@ -209,6 +211,7 @@ async fn a_session_not_known_is_told_not_found_before_the_gasho_server_gives_up_
         session_id: "s1".into(),
         before: None,
         limit: Int(80),
+        turns: None,
     });
     let page = first_of(&mut sent, &["transcript.page"])
         .await
@@ -230,6 +233,7 @@ async fn after_the_first_refresh_a_session_not_known_is_told_not_found_at_once()
         session_id: "s1".into(),
         before: None,
         limit: Int(80),
+        turns: None,
     });
     let page = first_of(&mut sent, &["transcript.page"])
         .await
@@ -700,4 +704,96 @@ async fn a_list_in_which_only_the_tokens_changed_waits_and_a_state_goes_at_once_
     assert_eq!(sent_now(), []);
     emit(SessionStatus::Idle, 5);
     assert_eq!(sent_now(), [(json!("idle"), json!(5), json!(5))]);
+}
+
+/// The messages of these types sent since the last look.
+fn sent_of(sent: &mut UnboundedReceiver<String>, kinds: &[&str]) -> Vec<Value> {
+    let mut found = Vec::new();
+    while let Ok(m) = sent.try_recv() {
+        let m: Value = serde_json::from_str(&m).unwrap();
+        if kinds.contains(&m["type"].as_str().unwrap_or_default()) {
+            found.push(m);
+        }
+    }
+    found
+}
+
+// 4rtofl/Gasho.Epic#312
+#[tokio::test(start_paused = true)]
+async fn with_session_paging_a_page_has_the_turns_of_the_whole_conversation_and_each_is_told_as_it_begins_and_ends() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (d, mut sent, write) = following_s1(tmp.path()).await;
+    let get = |d: &Arc<Daemon>| {
+        d.on_hub_message(HubToDaemon::TranscriptGet {
+            request_id: "r".into(),
+            session_id: "s1".into(),
+            before: None,
+            limit: Int(1),
+            turns: Some(true),
+        })
+    };
+    let page = async |sent: &mut UnboundedReceiver<String>| {
+        first_of(sent, &["transcript.page"]).await["transcript.page"].clone()
+    };
+
+    // Off, a page has no turns, and none is told.
+    get(&d);
+    assert_eq!(page(&mut sent).await["turns"], Value::Null);
+    write("a");
+    d.on_hook(&json!({"hook_event_name": "UserPromptSubmit", "session_id": "s1", "cwd": "/w"}));
+    tokio::time::sleep(Duration::from_millis(201)).await;
+    assert!(sent_of(&mut sent, &["transcript.turn"]).is_empty());
+
+    d.on_hub_message(HubToDaemon::Beta {
+        enabled: vec!["session-paging".into()],
+    });
+    // A page of one entry has them all.
+    get(&d);
+    let turns = page(&mut sent).await["turns"].clone();
+    assert_eq!(
+        turns
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| (t["index"].clone(), t["uuid"].clone()))
+            .collect::<Vec<_>>(),
+        [(json!(0), json!("u0")), (json!(1), json!("a"))]
+    );
+
+    // A turn that begins is told after the entry it begins with.
+    write("b");
+    d.on_hook(&json!({"hook_event_name": "UserPromptSubmit", "session_id": "s1", "cwd": "/w"}));
+    tokio::time::sleep(Duration::from_millis(201)).await;
+    let told: Vec<(Value, Value)> = sent_of(&mut sent, &["transcript.append", "transcript.turn"])
+        .into_iter()
+        .map(|m| (m["type"].clone(), m["turn"]["uuid"].clone()))
+        .collect();
+    assert_eq!(
+        told,
+        [
+            (json!("transcript.append"), Value::Null),
+            (json!("transcript.turn"), json!("b"))
+        ]
+    );
+
+    // It ends with a reply that titles itself (a session started from Gasho): the title is told, and kept for the
+    // pages.
+    d.managed()
+        .add(crate::managed::ManagedSession::new("s1", "t", 1, "/w", "s1"));
+    d.on_hook(&json!({
+        "hook_event_name": "Stop", "session_id": "s1", "cwd": "/w",
+        "last_assistant_message": "✅ 完了: b をした\n\n本文",
+    }));
+    tokio::time::sleep(Duration::from_millis(201)).await;
+    let told = sent_of(&mut sent, &["transcript.turn"]);
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert_eq!(told[0]["turn"]["uuid"], "b");
+    assert_eq!(
+        told[0]["turn"]["title"],
+        json!({"text": "b をした", "state": "done", "by": "mark"})
+    );
+    get(&d);
+    let turns = page(&mut sent).await["turns"].clone();
+    assert_eq!(turns[2]["title"]["text"], "b をした");
+    assert_eq!(turns[1]["title"], Value::Null);
 }

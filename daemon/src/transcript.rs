@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use gasho_protocol::{
     BackgroundTask, BackgroundTaskKind, EffortLevel, Int, PrLink, SentFiles, TranscriptBlock, TranscriptEntry,
-    TranscriptEntryCompaction, TranscriptEntryRole,
+    TranscriptEntryCompaction, TranscriptEntryRole, TranscriptTurn,
 };
 use indexmap::{IndexMap, IndexSet};
 use serde_json::{Map, Value};
@@ -15,6 +15,7 @@ use tokio::io::{AsyncReadExt, AsyncSeekExt};
 
 use crate::js::{self, is_space, is_word, utf16_index};
 use crate::media::{SEND_FILE_TOOL, sent_files};
+use crate::turns::Turns;
 use crate::util::{clip, input_summary, str_of};
 
 /// What Claude and the person wrote is sent whole: an answer with diagrams and tables runs to 9,000 characters, and a
@@ -857,6 +858,7 @@ fn entry(
         is_sidechain: Some(side),
         compaction: None,
         interrupted: None,
+        queued: None,
     }
 }
 
@@ -931,7 +933,10 @@ pub fn parse_record(rec: &Value, meta: &mut TranscriptMeta) -> Option<Transcript
                     o.insert("type".into(), "user".into());
                     o.insert("message".into(), serde_json::json!({"role": "user", "content": prompt}));
                 }
-                return parse_record(&user, meta);
+                return parse_record(&user, meta).map(|e| TranscriptEntry {
+                    queued: Some(true),
+                    ..e
+                });
             }
             // Claude Code tells the model which model it is at the start of a turn.
             if kind == Some("model") && !side {
@@ -1281,6 +1286,8 @@ pub struct TranscriptTail {
     rest: Vec<u8>,
     /// Where the line of each entry read starts, by the entry's index.
     starts: Vec<u64>,
+    /// The turns of the entries read.
+    turns: Turns,
 }
 
 /// A page of a conversation: up to `limit` entries before an entry, where they start, and how many there are.
@@ -1298,7 +1305,13 @@ impl TranscriptTail {
             offset: 0,
             rest: Vec::new(),
             starts: Vec::new(),
+            turns: Turns::default(),
         }
+    }
+
+    /// The turns of the entries read so far, oldest first.
+    pub fn turns(&self) -> &[TranscriptTurn] {
+        self.turns.list()
     }
 
     /// The entries appended since the last read, a piece of the file at a time (each given to `each`); `meta` takes
@@ -1315,6 +1328,7 @@ impl TranscriptTail {
             self.offset = 0;
             self.rest.clear();
             self.starts.clear();
+            self.turns = Turns::default();
         }
         while self.offset < size {
             let mut chunk = vec![0u8; READ_BYTES.min((size - self.offset) as usize)];
@@ -1333,7 +1347,9 @@ impl TranscriptTail {
             self.rest = data[complete..].to_vec();
             let mut out = Vec::new();
             let starts = &mut self.starts;
+            let turns = &mut self.turns;
             parse_lines(&data[..complete], meta, |entry, at| {
+                turns.take(&entry, starts.len() as i64);
                 out.push(entry);
                 starts.push(base + at as u64);
             });
@@ -2012,7 +2028,8 @@ mod tests {
                 queued("QUEUED-ONE: what is 2+2?", json!({"kind": "human"}), false),
                 &mut TranscriptMeta::default()
             ),
-            json!({"uuid": "q1", "ts": "2026-11-25T11:03:14.238Z", "role": "user", "blocks": [{"type": "text", "text": "QUEUED-ONE: what is 2+2?"}], "isSidechain": false})
+            // Marked: Claude took it in during its work, so it begins no turn (session-paging).
+            json!({"uuid": "q1", "ts": "2026-11-25T11:03:14.238Z", "role": "user", "blocks": [{"type": "text", "text": "QUEUED-ONE: what is 2+2?"}], "isSidechain": false, "queued": true})
         );
         let notice = "<task-notification>\n<task-id>b1</task-id>\n<status>completed</status>\n</task-notification>";
         assert_eq!(

@@ -36,8 +36,10 @@ impl Daemon {
                 session_id,
                 before,
                 limit,
+                turns,
             } => spawn(self, move |d| async move {
-                d.send_transcript_page(request_id, session_id, before, limit).await
+                d.send_transcript_page(request_id, session_id, before, limit, turns == Some(true))
+                    .await
             }),
             H::GitGraphGet {
                 request_id,

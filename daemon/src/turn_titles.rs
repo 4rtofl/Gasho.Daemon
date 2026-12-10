@@ -1,0 +1,358 @@
+// The titles of the turns of conversations, for the Beta feature session-paging (Gasho.Hub's docs/session-paging.md):
+// made once a turn ends (the Stop hook), from the mark that begins Claude's reply when it has one, else by Claude Code's
+// Haiku, and kept by the uuid of the turn's instruction.
+//
+// Haiku runs as the plan's usage is read (plan_usage.rs): in a folder of its own inside the plugins' data folder, where
+// gasho-daemon takes no Claude Code for a session and passes on no hook, its hooks off and its conversation not saved.
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::Mutex;
+use std::time::Duration;
+
+use gasho_protocol::{TurnTitle, TurnTitleBy, TurnTitleState};
+use serde_json::Value;
+use tokio::sync::watch;
+
+use crate::claude_tmp::is_session_id;
+use crate::js;
+use crate::log;
+use crate::plan_usage::{Ask, run_claude};
+use crate::turns::head;
+
+/// How long a title is: about 20 characters, which a line of the list shows whole; more is cut.
+const TITLE_CHARS: usize = 40;
+/// How much of the reply Haiku reads: its end is what it came to, and its start says what it is about.
+const REPLY_CHARS: usize = 6000;
+/// How long Haiku may take: a few seconds, more on a Mac under load.
+const RUN: Duration = Duration::from_secs(90);
+
+const SYSTEM: &str = "You title a turn of a conversation between a person and Claude Code, for a list of the turns. \
+Read the person's instruction and Claude's reply that ended the turn. Answer with JSON only, nothing else: \
+{\"title\": \"...\", \"state\": \"done\"} or {\"title\": \"...\", \"state\": \"ask\"}. \
+title: what came of the instruction, in the language of the instruction, about 20 characters (in Japanese, a phrase \
+of about 20 characters without a final period). \
+state: ask when the reply asks the person to answer, choose or check something before Claude can go on; done \
+otherwise.";
+
+/// Claude Code's arguments: Haiku, no tool, no MCP server, its hooks off, the conversation not saved.
+fn args() -> [&'static str; 14] {
+    [
+        "-p",
+        "--model",
+        "haiku",
+        "--output-format",
+        "json",
+        "--no-session-persistence",
+        "--settings",
+        r#"{"disableAllHooks":true}"#,
+        "--strict-mcp-config",
+        "--tools",
+        "",
+        "--disable-slash-commands",
+        "--system-prompt",
+        SYSTEM,
+    ]
+}
+
+/// The titles made, by session, each by the uuid of its turn's instruction; a file a session in `dir`.
+pub struct TurnTitles {
+    dir: PathBuf,
+    claude: String,
+    /// Where Claude Code runs: a folder gasho-daemon does not list sessions of.
+    cwd: PathBuf,
+    read: Mutex<HashMap<String, HashMap<String, TurnTitle>>>,
+    /// The run of Haiku under way for each turn (by the uuid of its instruction): when the turn's Stop comes again (a
+    /// Stop hook made Claude go on), the later run's title is the one kept.
+    making: Mutex<HashMap<String, u64>>,
+    runs: Mutex<u64>,
+    /// Set when gasho-daemon stops: a run under way ends at once and Claude Code is stopped.
+    stopped: watch::Sender<bool>,
+    run: Duration,
+}
+
+impl TurnTitles {
+    pub fn new(claude: String, dir: PathBuf, cwd: PathBuf) -> Self {
+        TurnTitles {
+            dir,
+            claude,
+            cwd,
+            read: Mutex::new(HashMap::new()),
+            making: Mutex::new(HashMap::new()),
+            runs: Mutex::new(0),
+            stopped: watch::channel(false).0,
+            run: RUN,
+        }
+    }
+
+    fn file(&self, session_id: &str) -> Option<PathBuf> {
+        is_session_id(session_id).then(|| self.dir.join(format!("{session_id}.json")))
+    }
+
+    /// The titles of a session's turns, by the uuid of each instruction.
+    pub fn of(&self, session_id: &str) -> HashMap<String, TurnTitle> {
+        let mut read = self.read.lock().unwrap();
+        if let Some(t) = read.get(session_id) {
+            return t.clone();
+        }
+        let titles: HashMap<String, TurnTitle> = self
+            .file(session_id)
+            .and_then(|f| std::fs::read_to_string(f).ok())
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default();
+        read.insert(session_id.into(), titles.clone());
+        titles
+    }
+
+    /// Keeps the title of a turn, and saves the session's titles.
+    pub fn keep(&self, session_id: &str, uuid: &str, title: TurnTitle) {
+        let mut titles = self.of(session_id);
+        titles.insert(uuid.into(), title);
+        if let Some(file) = self.file(session_id) {
+            let saved = std::fs::create_dir_all(&self.dir)
+                .and_then(|()| std::fs::write(&file, serde_json::to_vec(&titles).unwrap_or_default()));
+            if let Err(e) = saved {
+                log!("could not save the titles of the turns of {session_id} {e}");
+            }
+        }
+        self.read.lock().unwrap().insert(session_id.into(), titles);
+    }
+
+    /// Makes the title of a turn (`uuid`) that ended with this reply: from its mark, else by Haiku (with the default
+    /// account's environment, `env`). None when Haiku gave none, or when the turn ended again meanwhile.
+    pub async fn make(&self, uuid: &str, prompt: &str, reply: &str, env: &[(String, String)]) -> Option<TurnTitle> {
+        if let Some(t) = by_mark(reply) {
+            return Some(t);
+        }
+        let run = {
+            let mut runs = self.runs.lock().unwrap();
+            *runs += 1;
+            self.making.lock().unwrap().insert(uuid.into(), *runs);
+            *runs
+        };
+        let title = self.ask_haiku(prompt, reply, env).await;
+        let mut making = self.making.lock().unwrap();
+        if making.get(uuid) != Some(&run) {
+            return None;
+        }
+        making.remove(uuid);
+        title
+    }
+
+    async fn ask_haiku(&self, prompt: &str, reply: &str, env: &[(String, String)]) -> Option<TurnTitle> {
+        if let Err(e) = tokio::fs::create_dir_all(&self.cwd).await {
+            log!("could not title a turn {e}");
+            return None;
+        }
+        let input = format!(
+            "<instruction>\n{prompt}\n</instruction>\n<reply>\n{}\n</reply>\n",
+            reply_for_haiku(reply)
+        );
+        let args = args();
+        let ask = Ask {
+            args: &args,
+            input: &input,
+            is_answer: |line| result_of(line).is_some(),
+        };
+        let asked = run_claude(&self.claude, &self.cwd, env, ask, self.run, self.stopped.subscribe()).await;
+        let title = asked.answer.as_deref().and_then(title_of);
+        if title.is_none() {
+            let why = js::trim(&asked.stderr).lines().next().unwrap_or("").to_string();
+            log!(
+                "Haiku gave no title for a turn (killed {}, code {:?}, {}) {why}",
+                asked.killed,
+                asked.code,
+                asked.spawn_error.as_deref().unwrap_or("started")
+            );
+        }
+        title
+    }
+
+    /// Stops a run under way (gasho-daemon is stopping).
+    pub fn stop(&self) {
+        self.stopped.send_replace(true);
+    }
+}
+
+/// The reply as Haiku reads it: whole when short, else its start and its end.
+fn reply_for_haiku(reply: &str) -> String {
+    let units: Vec<u16> = reply.encode_utf16().collect();
+    if units.len() <= REPLY_CHARS {
+        return reply.to_string();
+    }
+    let half = REPLY_CHARS / 2;
+    format!(
+        "{}\n…\n{}",
+        String::from_utf16_lossy(&units[..half]),
+        String::from_utf16_lossy(&units[units.len() - half..])
+    )
+}
+
+/// The result in what Claude Code printed with --output-format json (a line), if this line is it.
+fn result_of(line: &str) -> Option<Value> {
+    let v: Value = serde_json::from_str(line).ok()?;
+    (v.get("type").and_then(Value::as_str) == Some("result")).then_some(v)
+}
+
+/// The title in Haiku's answer: the JSON object in its result, which may come in a code block.
+fn title_of(line: &str) -> Option<TurnTitle> {
+    let v = result_of(line)?;
+    if v.get("is_error").and_then(Value::as_bool) == Some(true) {
+        return None;
+    }
+    let text = v.get("result").and_then(Value::as_str)?;
+    let json = &text[text.find('{')?..=text.rfind('}')?];
+    let answer: Value = serde_json::from_str(json).ok()?;
+    let title = js::trim(answer.get("title").and_then(Value::as_str)?);
+    if title.is_empty() {
+        return None;
+    }
+    let state = match answer.get("state").and_then(Value::as_str) {
+        Some("ask") => TurnTitleState::Ask,
+        _ => TurnTitleState::Done,
+    };
+    Some(TurnTitle {
+        text: head(title.trim_end_matches(['。', '.']), TITLE_CHARS),
+        state,
+        by: TurnTitleBy::Haiku,
+    })
+}
+
+/// The title that a reply gives itself: its first line begins with ✅ (done), ⏳ (in progress) or ❓ (asks), then maybe
+/// a short label and a colon ("✅ 完了: PR を作った"), then the title.
+pub fn by_mark(reply: &str) -> Option<TurnTitle> {
+    let line = reply.lines().map(js::trim).find(|l| !l.is_empty())?;
+    let line = line.trim_start_matches("**");
+    let mut chars = line.chars();
+    let state = match chars.next()? {
+        '✅' => TurnTitleState::Done,
+        '⏳' => TurnTitleState::Progress,
+        '❓' => TurnTitleState::Ask,
+        _ => return None,
+    };
+    let rest = js::trim(chars.as_str().trim_start_matches('\u{fe0f}'));
+    // A label is a short word before the colon (完了, Done); a colon further on is part of the title.
+    let rest = match rest.split_once([':', '：']) {
+        Some((label, title)) if label.chars().count() <= 4 => js::trim(title),
+        _ => rest,
+    };
+    let text = js::trim(rest.trim_end_matches("**"));
+    (!text.is_empty()).then(|| TurnTitle {
+        text: head(text, TITLE_CHARS),
+        state,
+        by: TurnTitleBy::Mark,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::unix::fs::PermissionsExt;
+
+    use gasho_protocol::{TurnTitle, TurnTitleBy, TurnTitleState};
+
+    use super::{TurnTitles, by_mark};
+
+    fn title(text: &str, state: TurnTitleState, by: TurnTitleBy) -> Option<TurnTitle> {
+        Some(TurnTitle {
+            text: text.into(),
+            state,
+            by,
+        })
+    }
+
+    #[test]
+    fn a_reply_that_begins_with_a_mark_titles_itself() {
+        use TurnTitleBy::Mark;
+        use TurnTitleState::*;
+        assert_eq!(
+            by_mark("✅ 完了: PR を作った\n\n本文"),
+            title("PR を作った", Done, Mark)
+        );
+        assert_eq!(
+            by_mark("\n⏳ 途中：テストを流している"),
+            title("テストを流している", Progress, Mark)
+        );
+        assert_eq!(
+            by_mark("❓ 確認: どちらにしますか"),
+            title("どちらにしますか", Ask, Mark)
+        );
+        assert_eq!(by_mark("**✅ 直した**"), title("直した", Done, Mark));
+        // A colon further on is the title's.
+        assert_eq!(
+            by_mark("✅ 版を上げた: 1.51 にした"),
+            title("版を上げた: 1.51 にした", Done, Mark)
+        );
+        // No mark, or nothing after it: Haiku makes it.
+        assert_eq!(by_mark("直しました。"), None);
+        assert_eq!(by_mark("✅ 完了:"), None);
+        assert_eq!(by_mark(""), None);
+    }
+
+    /// A Claude Code that says how it was started, and answers as Haiku would with `result`.
+    fn fake_claude(dir: &std::path::Path, result: &str) -> String {
+        let script = dir.join("claude");
+        let line = serde_json::json!({"type": "result", "subtype": "success", "is_error": false, "result": result});
+        std::fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"{0}/args\"\npwd > \"{0}/cwd\"\ncat > \"{0}/input\"\nprintf '%s\\n' '{1}'\n",
+                dir.display(),
+                line.to_string().replace('\'', "'\\''")
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        script.to_string_lossy().into()
+    }
+
+    #[tokio::test]
+    async fn haiku_titles_a_reply_without_a_mark_and_the_title_is_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let claude = fake_claude(
+            dir.path(),
+            "```json\n{\"title\": \"PR を作るか確認。\", \"state\": \"ask\"}\n```",
+        );
+        let titles = TurnTitles::new(
+            claude,
+            dir.path().join("titles"),
+            dir.path().join("plugin-data/_titles"),
+        );
+        let t = titles
+            .make("u1", "PR を作って", "本文を書きました。作りますか？", &[])
+            .await;
+        assert_eq!(t, title("PR を作るか確認", TurnTitleState::Ask, TurnTitleBy::Haiku));
+
+        // Haiku, without tools, hooks or a saved conversation, in the folder kept apart; it reads the turn on stdin.
+        let args = std::fs::read_to_string(dir.path().join("args")).unwrap();
+        let args: Vec<&str> = args.lines().collect();
+        for (flag, value) in [("--model", "haiku"), ("--tools", ""), ("--output-format", "json")] {
+            let at = args.iter().position(|a| *a == flag).unwrap();
+            assert_eq!(args[at + 1], value);
+        }
+        assert!(args.contains(&"--no-session-persistence"));
+        assert!(args.contains(&r#"{"disableAllHooks":true}"#));
+        let cwd = std::fs::read_to_string(dir.path().join("cwd")).unwrap();
+        assert!(cwd.trim_end().ends_with("plugin-data/_titles"), "{cwd}");
+        let input = std::fs::read_to_string(dir.path().join("input")).unwrap();
+        assert!(
+            input.contains("PR を作って") && input.contains("作りますか？"),
+            "{input}"
+        );
+
+        // Kept, it is read back by another gasho-daemon.
+        let id = "0b5f7a4e-2a3b-4c5d-8e9f-0a1b2c3d4e5f";
+        titles.keep(id, "u1", t.clone().unwrap());
+        let again = TurnTitles::new("claude".into(), dir.path().join("titles"), dir.path().join("x"));
+        assert_eq!(again.of(id).get("u1"), t.as_ref());
+
+        // A reply with a mark does not start Claude Code.
+        std::fs::remove_file(dir.path().join("args")).unwrap();
+        let t = titles.make("u1", "a", "✅ 完了: 直した", &[]).await;
+        assert_eq!(t.map(|t| t.by), Some(TurnTitleBy::Mark));
+        assert!(!dir.path().join("args").exists());
+
+        // An answer without a title gives none.
+        let claude = fake_claude(dir.path(), "I cannot.");
+        let titles = TurnTitles::new(claude, dir.path().join("titles"), dir.path().join("t"));
+        assert_eq!(titles.make("u1", "a", "b", &[]).await, None);
+    }
+}

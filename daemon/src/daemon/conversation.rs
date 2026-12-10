@@ -8,10 +8,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use gasho_protocol::{DaemonToHub, EffortLevel, Int, SessionInfo, SessionStatus};
+use gasho_protocol::{DaemonToHub, EffortLevel, Int, SessionInfo, SessionStatus, TranscriptTurn};
 use indexmap::IndexMap;
+use serde_json::Value;
 
 use super::Daemon;
+use super::beta::SESSION_PAGING;
 use crate::claude_tmp::{session_of_tmp_file, uid};
 use crate::config::DaemonConfig;
 use crate::plan_usage::PlanUsageReader;
@@ -22,6 +24,7 @@ use crate::transcript::{
     ClaudeState, TranscriptMeta, TranscriptTail, append_batches, find_transcript, follow_transcript, may_run,
     running_tasks,
 };
+use crate::turn_titles::TurnTitles;
 use crate::util::now_ms;
 
 /// How long after a hook its session's transcript is read: Claude Code writes the prompt about 120 ms after the
@@ -78,6 +81,8 @@ pub(super) struct Reading {
     token_days_at: Mutex<i64>,
     /// Reads the Claude.ai plan's usage limits with Claude Code's get_usage (usage.get).
     pub(super) plan_usage: PlanUsageReader,
+    /// The titles of the turns (session-paging).
+    pub(super) turn_titles: TurnTitles,
     polling: AtomicBool,
     /// The sessions whose transcript is to be read soon after a hook, with when their last hook came (see
     /// read_after_hook).
@@ -93,6 +98,11 @@ impl Reading {
             // In the plugins' data folder, where no Claude Code is taken for a session; "_" keeps it apart from a
             // plugin's own.
             plan_usage: PlanUsageReader::new(cfg.claude_bin.clone(), cfg.plugin_data_dir.join("_usage")),
+            turn_titles: TurnTitles::new(
+                cfg.claude_bin.clone(),
+                cfg.state_dir.join("turn-titles"),
+                cfg.plugin_data_dir.join("_titles"),
+            ),
             polling: AtomicBool::new(false),
             read_due: Mutex::new(HashMap::new()),
         }
@@ -298,6 +308,7 @@ impl Daemon {
         let mut remembered = Vec::new();
         // What each transcript read says of the session's name (see after_tail).
         let mut naming = Vec::new();
+        let paging = self.beta_enabled(SESSION_PAGING);
         for (id, shared) in all {
             // One being opened (or read for a page) is looked at the next time.
             let Ok(mut guard) = shared.try_lock() else { continue };
@@ -306,6 +317,7 @@ impl Daemon {
             let mut appended = false;
             let hub = &self.hub;
             let named = c.meta.custom_title.clone();
+            let turns_before = tail.turns().len();
             tail.read(&mut c.meta, |entries| {
                 self.note_prompts(&id, &entries);
                 for batch in append_batches(entries, None) {
@@ -317,6 +329,20 @@ impl Daemon {
                 appended = true;
             })
             .await;
+            // A turn that began is told after the entries it begins with (a transcript read again from its start
+            // begins them all again).
+            let began = tail
+                .turns()
+                .get(turns_before.min(tail.turns().len())..)
+                .unwrap_or_default();
+            if paging && !began.is_empty() {
+                for turn in self.titled(&id, began) {
+                    hub.send(DaemonToHub::TranscriptTurn {
+                        session_id: id.clone(),
+                        turn,
+                    });
+                }
+            }
             naming.push((
                 id.clone(),
                 c.meta.custom_title != named,
@@ -359,6 +385,7 @@ impl Daemon {
         session_id: String,
         before: Option<Int>,
         limit: Int,
+        turns: bool,
     ) {
         let reply = |entries, start, total, error: Option<String>| DaemonToHub::TranscriptPage {
             request_id: request_id.clone(),
@@ -367,7 +394,10 @@ impl Daemon {
             start: Int(start),
             total: Int(total),
             error,
+            turns: None,
         };
+        // The turns are told only to a screen of session-paging, which asks for them; an empty conversation has none.
+        let turns = turns && self.beta_enabled(SESSION_PAGING);
         // A session whose conversation is not followed yet may be one the first refresh has not reached: answered now,
         // it would be not found, or empty.
         if self.reading.get(&session_id).is_none() {
@@ -390,11 +420,93 @@ impl Daemon {
             return;
         };
         let m = match tail.page(before.map(|b| b.0), limit.0).await {
-            Ok(p) => reply(p.entries, p.start, p.total, None),
+            Ok(p) => match reply(p.entries, p.start, p.total, None) {
+                DaemonToHub::TranscriptPage {
+                    request_id,
+                    session_id,
+                    entries,
+                    start,
+                    total,
+                    error,
+                    ..
+                } if turns => DaemonToHub::TranscriptPage {
+                    turns: Some(self.titled(&session_id, tail.turns())),
+                    request_id,
+                    session_id,
+                    entries,
+                    start,
+                    total,
+                    error,
+                },
+                m => m,
+            },
             Err(e) => reply(Vec::new(), 0, 0, Some(format!("Error: {e}"))),
         };
         drop(c);
         self.hub.send(m);
+    }
+
+    /// The turns with the titles made of them.
+    fn titled(&self, session_id: &str, turns: &[TranscriptTurn]) -> Vec<TranscriptTurn> {
+        let titles = self.reading.turn_titles.of(session_id);
+        turns
+            .iter()
+            .map(|t| TranscriptTurn {
+                title: titles.get(&t.uuid).cloned(),
+                ..t.clone()
+            })
+            .collect()
+    }
+
+    /// A turn of a session started from Gasho ended (its Stop hook, with Claude's reply): its title is made, kept and
+    /// told (session-paging).
+    pub(super) fn title_turn(self: &Arc<Self>, session_id: &str, payload: &Value) {
+        if !self.beta_enabled(SESSION_PAGING) || !self.managed().has(session_id) {
+            return;
+        }
+        let reply = payload
+            .get("last_assistant_message")
+            .and_then(Value::as_str)
+            .map(crate::js::trim)
+            .unwrap_or("");
+        if reply.is_empty() {
+            return;
+        }
+        let (id, reply) = (session_id.to_string(), reply.to_string());
+        super::spawn(self, move |d| async move {
+            // The turn's instruction was read before; it is its last one unless the transcript was not read since.
+            d.poll_tails().await;
+            let last = |d: &Arc<Daemon>| {
+                let shared = d.reading.get(&id);
+                async move {
+                    let c = shared?.lock_owned().await;
+                    c.tail.as_ref()?.turns().last().cloned()
+                }
+            };
+            let Some(turn) = last(&d).await else { return };
+            let env = d.accounts.default_env(crate::accounts::Agent::Claude);
+            let Some(title) = d.reading.turn_titles.make(&turn.uuid, &turn.prompt, &reply, &env).await else {
+                return;
+            };
+            d.reading.turn_titles.keep(&id, &turn.uuid, title.clone());
+            // As it is now: more of it may have been read meanwhile.
+            let now = match d.reading.get(&id) {
+                Some(shared) => {
+                    let c = shared.lock().await;
+                    c.tail
+                        .as_ref()
+                        .and_then(|t| t.turns().iter().find(|t| t.uuid == turn.uuid).cloned())
+                }
+                None => None,
+            };
+            d.hub.send(DaemonToHub::TranscriptTurn {
+                session_id: id,
+                turn: TranscriptTurn {
+                    title: Some(title),
+                    ..now.unwrap_or(turn)
+                },
+            });
+        });
     }
 
     /// What a session's conversation says that hibernating it needs (see asleep.rs), once it is followed.
