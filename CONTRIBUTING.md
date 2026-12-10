@@ -10,6 +10,7 @@ main のルールセットは、PR に次のチェックを求めます。すべ
 - `clippy (linux-x64)`
 - `test (linux-x64)`
 - `darwin-arm64`
+- `protocol`（`protocol/generate.sh` で作り直した `protocol/schema/protocol.schema.json` と `protocol/src/generated.rs` が、リポジトリにあるものと同じか）
 
 必須のチェックや、下の「手元で確かめる」のコマンドを変えたときは、このファイルを同じ PR で直します。[Gasho.Epic の CONTRIBUTING.md](https://github.com/4rtofl/Gasho.Epic/blob/main/CONTRIBUTING.md) の必須のチェックの表も、同じ親の Issue の中で直します（[この決まりを変えるとき](https://github.com/4rtofl/Gasho.Epic/blob/main/CONTRIBUTING.md#この決まりを変えるとき)）。
 
@@ -23,4 +24,11 @@ PR を出す前に、次を流します。
 cargo fmt --all --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
+```
+
+`protocol/schema/` を変えたときは、Node.js（24 以上）のある所で、次も流します。`git diff` に差分が出たら、作り直したファイルを commit します。CI の `protocol` は、差分が出ると落ちます（`protocol/README.md`）。
+
+```sh
+protocol/generate.sh
+git diff --exit-code -- protocol
 ```
