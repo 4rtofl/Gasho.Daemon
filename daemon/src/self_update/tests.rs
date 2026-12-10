@@ -475,6 +475,58 @@ fn a_version_on_trial_that_ended_before_it_was_confirmed_goes_back_at_its_next_s
 }
 
 #[test]
+fn the_services_copy_is_of_the_version_current_links_to_through_an_update_its_trial_and_the_way_back() {
+    let e = setup();
+    let l = &e.layout;
+    for v in ["1.53.0", "1.54.0"] {
+        installed(l, v);
+    }
+    switch_to(l, "1.53.0").unwrap();
+    let quiet = |_: &str| {};
+    // A start of the service on macOS (main.rs): launchd starts current's gasho-daemon, which puts its copy in place and
+    // runs it; the copy runs as it is, and takes the trial. Returns the version the copy is and what its trial did.
+    let start = |now: i64| {
+        let program = std::fs::canonicalize(binary_in(&l.current)).unwrap();
+        let copy = crate::install::place_service_copy(&program, l).unwrap().unwrap();
+        assert_eq!(copy, l.service_copy);
+        let copy = std::fs::canonicalize(&copy).unwrap();
+        assert_eq!(crate::install::place_service_copy(&copy, l).unwrap(), None);
+        let out = std::process::Command::new(&copy).output().unwrap();
+        let version = String::from_utf8(out.stdout).unwrap().trim().to_string();
+        let back = start_on_trial(l, &version, &quiet, now);
+        (version, back)
+    };
+    assert_eq!(start(1), ("1.53.0".into(), None));
+    let inode = |f: &Path| std::os::unix::fs::MetadataExt::ino(&std::fs::metadata(f).unwrap());
+    let first = inode(&l.service_copy);
+
+    // An update switches current; the new version is on trial.
+    begin_trial(l, "1.53.0", "1.54.0", 5).unwrap();
+    assert_eq!(start(6), ("1.54.0".into(), None));
+    // Renamed over, not written in place: macOS kills a process whose program is written over.
+    assert_ne!(inode(&l.service_copy), first);
+    // It ended before it was confirmed: its next start goes back, and the version before runs from the copy.
+    assert_eq!(start(1000), ("1.54.0".into(), Some("1.53.0".into())));
+    assert_eq!(current_version(l).as_deref(), Some("1.53.0"));
+    assert_eq!(start(1001), ("1.53.0".into(), None));
+    assert!(!l.trial_file.exists());
+
+    // Whatever switched current without a trial (the TypeScript one, an older 1.x), the copy follows it.
+    switch_to(l, "1.54.0").unwrap();
+    assert_eq!(start(2000), ("1.54.0".into(), None));
+    // Nothing is left beside the copy.
+    assert_eq!(
+        listing(&l.root),
+        ["current", "gasho-daemon", "rollback.json", "versions"]
+    );
+
+    // Where no copy can be made, nothing is left and the service runs from the version's folder.
+    let nowhere = layout_in(&e.dir.path().join("not-there"));
+    assert!(crate::install::place_service_copy(&binary_in(&version_dir(l, "1.53.0")), &nowhere).is_err());
+    assert!(!nowhere.root.exists());
+}
+
+#[test]
 fn a_trial_the_typescript_gasho_daemon_wrote_is_read_and_a_failure_is_recorded_only_on_trial() {
     let e = setup();
     let l = &e.layout;

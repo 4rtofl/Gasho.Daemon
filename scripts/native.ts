@@ -1,7 +1,9 @@
 // Builds gasho-daemon and gasho-terminal-host into native/<platform>-<arch>/ (the platform and the CPU as Node.js names
 // them), where pack.ts takes them into the tarball of each machine. gasho-daemon finds gasho-terminal-host beside
 // itself, so the two go into one folder, built from one source: a session's terminal host must know what the daemon of
-// its version asks of it (the question hook, #15). Needs cargo (and rustup, for a release target).
+// its version asks of it (the question hook, #15). Needs cargo (and rustup, for a release target). For darwin, with
+// GASHO_SIGNING_P12, gasho-daemon is signed with the certificate of the releases (sign.ts); without it, it is left as
+// the linker signed it (ad hoc).
 //
 //   node scripts/native.ts                       for this machine
 //   node scripts/native.ts <platform>-<arch>     for one of RELEASE_TARGETS (the release builds each on a runner of its
@@ -10,6 +12,7 @@ import { execFileSync } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { sign, signingKey } from "./sign.ts";
 
 export const ROOT = path.resolve(import.meta.dirname, "..");
 export const NATIVE_DIR = path.join(ROOT, "native");
@@ -52,6 +55,11 @@ function build(platform: string, target: string | undefined): void {
     const built = path.join(targetDir, ...(target ? [target] : []), "release", name);
     fs.copyFileSync(built, path.join(dir, name));
     fs.chmodSync(path.join(dir, name), 0o755);
+  }
+  if (platform.startsWith("darwin-")) {
+    const key = signingKey();
+    if (key) sign(dir, key);
+    else console.log("gasho-daemon is left signed ad hoc: no GASHO_SIGNING_P12 to sign it with");
   }
   fs.writeFileSync(path.join(dir, SOURCE_FILE), `${sourceHash()}\n`);
   console.log(`built ${BINARIES.map((b) => path.relative(process.cwd(), path.join(dir, b))).join(", ")}`);

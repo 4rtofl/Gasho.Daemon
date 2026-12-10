@@ -632,6 +632,30 @@
       ],
       "type": "string"
     },
+    "CloneableRepo": {
+      "additionalProperties": false,
+      "description": "A GitHub repository that repo.clone can clone (repo.cloneable).",
+      "properties": {
+        "description": {
+          "type": "string"
+        },
+        "language": {
+          "description": "Its main language, as GitHub names it (\"TypeScript\").",
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "owner": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "owner",
+        "name"
+      ],
+      "type": "object"
+    },
     "CodexLimitWindow": {
       "additionalProperties": false,
       "description": "A usage limit of the plan Codex uses: the share of it used, how long its window is, and when it starts again.",
@@ -692,6 +716,13 @@
         "changes": {
           "$ref": "#/definitions/WorktreeChanges",
           "description": "worktree.remove without `force`: not removed because of these."
+        },
+        "cloneable": {
+          "description": "repo.cloneable: the repositories, the latest pushed first.",
+          "items": {
+            "$ref": "#/definitions/CloneableRepo"
+          },
+          "type": "array"
         },
         "conflict": {
           "description": "file.write with `baseHash`: the file changed after it was read (by Claude, or anyone else), so it was not written.",
@@ -1060,6 +1091,10 @@
               "type": "boolean"
             },
             "canLaunch": {
+              "type": "boolean"
+            },
+            "canListCloneable": {
+              "description": "Answers repo.cloneable.",
               "type": "boolean"
             },
             "canListSkills": {
@@ -2563,6 +2598,23 @@
           },
           "required": [
             "path",
+            "requestId",
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "requestId": {
+              "type": "string"
+            },
+            "type": {
+              "const": "repo.cloneable",
+              "type": "string"
+            }
+          },
+          "required": [
             "requestId",
             "type"
           ],

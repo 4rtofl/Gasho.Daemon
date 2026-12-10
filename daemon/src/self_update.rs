@@ -611,6 +611,7 @@ fn result(ok: bool, error: Option<String>) -> CommandResult {
     CommandResult {
         automation_runs: None,
         changes: None,
+        cloneable: None,
         conflict: None,
         ended: None,
         error,
