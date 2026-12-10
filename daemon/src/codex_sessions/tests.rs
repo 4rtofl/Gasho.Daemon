@@ -16,6 +16,9 @@ use super::{CodexInput, CodexOptions, CodexSessions, Folder, NOTHING_SAID, name_
 use crate::codex_rpc::tests::{FakeAppServer, THREAD, until};
 use crate::util::now_ms;
 
+/// The account a thread runs with when none is asked for.
+const HOME: &str = "home";
+
 /// An input of text only.
 fn said(text: &str) -> CodexInput {
     CodexInput {
@@ -115,7 +118,7 @@ impl Setup {
     async fn launch(&self) {
         assert_eq!(
             self.sessions
-                .launch("/work", None, None, None, None, false)
+                .launch("/work", None, None, None, None, false, None)
                 .await
                 .map(|l| l.thread_id)
                 .as_deref(),
@@ -131,11 +134,12 @@ fn options(file: &Path, socket: &Path, folder: &Arc<FolderRead>) -> CodexOptions
         file: file.to_path_buf(),
         version: "0.0.0".into(),
         instructions: "RULE".into(),
-        start_server: Arc::new(move || {
+        start_server: Arc::new(move |_| {
             let socket = socket.clone();
             Box::pin(async move { Ok(crate::codex::CodexServer { socket, started: false }) })
         }),
-        stop_server: Arc::new(|| Box::pin(async {})),
+        stop_server: Arc::new(|_| Box::pin(async {})),
+        default_account: Arc::new(|| HOME.into()),
         describe: Arc::new(move |_| {
             let folder = folder.clone();
             Box::pin(async move {
@@ -173,7 +177,7 @@ async fn a_session_starts_with_its_folder_and_the_rule_and_shows_as_a_session_of
     let t = Setup::new();
     assert_eq!(
         t.sessions
-            .launch("/work", Some("調査"), None, None, None, false)
+            .launch("/work", Some("調査"), None, None, None, false, None)
             .await
             .map(|l| l.thread_id)
             .as_deref(),
@@ -250,7 +254,7 @@ async fn an_effort_level_the_model_codex_would_use_does_not_offer_starts_no_thre
         .handle("config/read", |_, _| Ok(json!({ "config": { "model": null } })));
     assert_eq!(
         t.sessions
-            .launch("/work", None, Some("ultra"), None, None, false)
+            .launch("/work", None, Some("ultra"), None, None, false, None)
             .await
             .map(|l| l.thread_id),
         Err("Codex（a）は Effort「ultra」を受け付けません。受け付けるのは low・medium です。".into())
@@ -265,7 +269,7 @@ async fn an_effort_level_the_model_codex_would_use_does_not_offer_starts_no_thre
         .handle("config/read", |_, _| Ok(json!({ "config": { "model": "b" } })));
     assert_eq!(
         t.sessions
-            .launch("/work", None, Some("ultra"), None, None, false)
+            .launch("/work", None, Some("ultra"), None, None, false, None)
             .await
             .map(|l| l.thread_id)
             .as_deref(),
@@ -276,7 +280,7 @@ async fn an_effort_level_the_model_codex_would_use_does_not_offer_starts_no_thre
         .handle("config/read", |_, _| Ok(json!({ "config": { "model": "private" } })));
     assert_eq!(
         t.sessions
-            .launch("/work", None, Some("xhigh"), None, None, false)
+            .launch("/work", None, Some("xhigh"), None, None, false, None)
             .await
             .map(|l| l.thread_id),
         Err("Codex（private）は Effort「xhigh」を受け付けません。受け付けるのは low・medium・ultra です。".into())
@@ -286,14 +290,14 @@ async fn an_effort_level_the_model_codex_would_use_does_not_offer_starts_no_thre
         .handle("config/read", |_, _| Ok(json!({ "config": { "model": "h" } })));
     assert_eq!(
         t.sessions
-            .launch("/work", None, Some("xhigh"), None, None, false)
+            .launch("/work", None, Some("xhigh"), None, None, false, None)
             .await
             .map(|l| l.thread_id),
         Err("Codex（h）は Effort「xhigh」を受け付けません。受け付けるのは low・medium・ultra です。".into())
     );
     assert_eq!(
         t.sessions
-            .launch("/work", None, Some("medium"), None, None, false)
+            .launch("/work", None, Some("medium"), None, None, false, None)
             .await
             .map(|l| l.thread_id)
             .as_deref(),
@@ -316,7 +320,7 @@ async fn an_effort_level_starts_no_thread_when_codex_cannot_tell_its_config_or_m
     t.server.handle("config/read", |_, _| Err("method not found".into()));
     assert!(
         t.sessions
-            .launch("/work", None, Some("low"), None, None, false)
+            .launch("/work", None, Some("low"), None, None, false, None)
             .await
             .map(|l| l.thread_id)
             .is_err()
@@ -326,7 +330,7 @@ async fn an_effort_level_starts_no_thread_when_codex_cannot_tell_its_config_or_m
     t.server.handle("model/list", |_, _| Err("method not found".into()));
     assert!(
         t.sessions
-            .launch("/work", None, Some("low"), None, None, false)
+            .launch("/work", None, Some("low"), None, None, false, None)
             .await
             .map(|l| l.thread_id)
             .is_err()
@@ -343,7 +347,7 @@ async fn an_effort_level_starts_no_thread_when_codex_cannot_tell_its_config_or_m
     let before = t.server.called("model/list").len();
     assert_eq!(
         t.sessions
-            .launch("/work", None, Some("low"), None, None, false)
+            .launch("/work", None, Some("low"), None, None, false, None)
             .await
             .map(|l| l.thread_id)
             .as_deref(),
@@ -368,7 +372,7 @@ async fn the_defaults_go_as_they_are_when_codex_cannot_say_what_it_offers() {
     };
     let started = t
         .sessions
-        .launch("/work", None, None, Some(&defaults), None, false)
+        .launch("/work", None, None, Some(&defaults), None, false, None)
         .await
         .unwrap();
     assert_eq!(started.warning, None);
@@ -1354,7 +1358,7 @@ async fn after_a_restart_of_gasho_daemon_the_sessions_are_loaded_again_from_the_
     let t = Setup::new();
     assert!(
         t.sessions
-            .launch("/work", Some("続きの作業"), None, None, None, false)
+            .launch("/work", Some("続きの作業"), None, None, None, false, None)
             .await
             .map(|l| l.thread_id)
             .is_ok()
@@ -1363,11 +1367,11 @@ async fn after_a_restart_of_gasho_daemon_the_sessions_are_loaded_again_from_the_
     assert_eq!(std::fs::metadata(&t.file).unwrap().permissions().mode() & 0o777, 0o600);
     let kept: Value = serde_json::from_str(&std::fs::read_to_string(&t.file).unwrap()).unwrap();
     let at = kept[0]["launchedAt"].as_i64().unwrap();
-    // As the TypeScript version writes it: two spaces, and a line's end at the end.
+    // As the TypeScript version writes it: two spaces, and a line's end at the end. The account is this version's.
     assert_eq!(
         std::fs::read_to_string(&t.file).unwrap(),
         format!(
-            "[\n  {{\n    \"threadId\": \"{THREAD}\",\n    \"cwd\": \"/work\",\n    \"name\": \"続きの作業\",\n    \"launchedAt\": {at},\n{}  }}\n]\n",
+            "[\n  {{\n    \"threadId\": \"{THREAD}\",\n    \"cwd\": \"/work\",\n    \"name\": \"続きの作業\",\n    \"launchedAt\": {at},\n    \"account\": \"home\",\n{}  }}\n]\n",
             NO_USAGE_YET
         )
     );
@@ -1401,7 +1405,7 @@ async fn the_parent_of_a_session_is_kept_in_the_file_and_loaded_again() {
     };
     assert!(
         t.sessions
-            .launch("/work", None, None, None, Some(parent.clone()), false)
+            .launch("/work", None, None, None, Some(parent.clone()), false, None)
             .await
             .is_ok()
     );
@@ -1515,7 +1519,7 @@ async fn a_fork_is_a_new_session_named_here_and_in_codex_and_the_session_forked_
     let t = Setup::new();
     t.launch().await;
     assert_eq!(
-        t.sessions.fork(THREAD, "調査 のフォーク").await.as_deref(),
+        t.sessions.fork(THREAD, "調査 のフォーク", None).await.as_deref(),
         Ok("fork-1")
     );
     assert_eq!(
@@ -1552,8 +1556,8 @@ async fn a_fork_is_a_new_session_named_here_and_in_codex_and_the_session_forked_
             p["threadId"].as_str().unwrap()
         ))
     });
-    assert_eq!(t.sessions.fork(THREAD, "x").await, Err(NOTHING_SAID.into()));
-    assert!(t.sessions.fork("another", "x").await.is_err());
+    assert_eq!(t.sessions.fork(THREAD, "x", None).await, Err(NOTHING_SAID.into()));
+    assert!(t.sessions.fork("another", "x", None).await.is_err());
     assert_eq!(t.server.called("thread/fork").len(), 2);
 }
 
@@ -1583,7 +1587,10 @@ async fn a_thread_gasho_does_not_have_open_is_opened_again_in_its_folder_named_a
         }
     };
     t.server.handle("thread/resume", answer);
-    assert_eq!(t.sessions.reopen("old", &|_: &str| false).await.as_deref(), Ok("old"));
+    assert_eq!(
+        t.sessions.reopen("old", &|_: &str| false, None).await.as_deref(),
+        Ok("old")
+    );
     assert_eq!(
         t.server.called("thread/resume")[0],
         json!({ "threadId": "old", "excludeTurns": true })
@@ -1596,16 +1603,19 @@ async fn a_thread_gasho_does_not_have_open_is_opened_again_in_its_folder_named_a
     assert_eq!(kept[0]["threadId"], "old");
 
     // Open already: nothing is asked of Codex.
-    assert_eq!(t.sessions.reopen("old", &|_: &str| false).await.as_deref(), Ok("old"));
+    assert_eq!(
+        t.sessions.reopen("old", &|_: &str| false, None).await.as_deref(),
+        Ok("old")
+    );
     assert_eq!(t.server.called("thread/resume").len(), 1);
 
     assert_eq!(
-        t.sessions.reopen("gone", &|_: &str| false).await,
+        t.sessions.reopen("gone", &|_: &str| false, None).await,
         Err(crate::history::NO_RECORD.into())
     );
     // Its folder is gone: the thread is left again, and is no session.
     assert_eq!(
-        t.sessions.reopen("moved", &|_: &str| false).await,
+        t.sessions.reopen("moved", &|_: &str| false, None).await,
         Err("会話のフォルダーがありません：/no/such/folder".into())
     );
     assert_eq!(t.server.called("thread/unsubscribe"), [json!({ "threadId": "moved" })]);
@@ -2229,7 +2239,7 @@ async fn a_fork_counts_only_what_it_adds_to_the_tokens_it_carries_over_from_the_
         token_usage(9000, 0, 100, 9100, json!(200_000)),
     );
     until("the source's report", 5000, || t.counted() == Some(9100)).await;
-    assert_eq!(t.sessions.fork(THREAD, "フォーク").await.as_deref(), Ok("fork-1"));
+    assert_eq!(t.sessions.fork(THREAD, "フォーク", None).await.as_deref(), Ok("fork-1"));
     let counted = |id: &str| t.days.lock().unwrap().get(id).map(|d| d.values().sum::<i64>());
     // The fork's first report holds the conversation copied from the source: only the reply after it is the fork's.
     let mut report = token_usage(9200, 0, 130, 9330, json!(200_000));
@@ -2256,7 +2266,10 @@ async fn a_thread_opened_again_adds_to_the_days_counted_for_it_before_without_co
         "old".into(),
         [("2026-01-01".to_string(), 500), (today.clone(), 300)].into(),
     );
-    assert_eq!(t.sessions.reopen("old", &|_: &str| false).await.as_deref(), Ok("old"));
+    assert_eq!(
+        t.sessions.reopen("old", &|_: &str| false, None).await.as_deref(),
+        Ok("old")
+    );
     let report = |input: i64, output: i64| -> Value {
         let mut p = token_usage(input, 0, output, input + output, json!(200_000));
         p["threadId"] = json!("old");
@@ -2314,7 +2327,7 @@ fn sessions_starting(t: &Setup, starts: Result<bool, String>) -> (Arc<CodexSessi
     let mut o = options(&t.file, &t.server.socket, &t.folder);
     let socket = t.server.socket.to_string_lossy().into_owned();
     let counted = started.clone();
-    o.start_server = Arc::new(move || {
+    o.start_server = Arc::new(move |_| {
         counted.fetch_add(1, Ordering::SeqCst);
         let r = starts.clone().map(|started| crate::codex::CodexServer {
             socket: socket.clone(),
@@ -2323,7 +2336,7 @@ fn sessions_starting(t: &Setup, starts: Result<bool, String>) -> (Arc<CodexSessi
         Box::pin(async move { r })
     });
     let counted = stopped.clone();
-    o.stop_server = Arc::new(move || {
+    o.stop_server = Arc::new(move |_| {
         counted.fetch_add(1, Ordering::SeqCst);
         Box::pin(async {})
     });
@@ -2394,7 +2407,7 @@ async fn with_a_session_of_codex_connected_the_history_waits_a_little_for_its_th
     let (sessions, _, stopped) = sessions_starting(&t, Ok(true));
     assert_eq!(
         sessions
-            .launch("/work", None, None, None, None, false)
+            .launch("/work", None, None, None, None, false, None)
             .await
             .map(|l| l.thread_id)
             .as_deref(),
@@ -2540,7 +2553,7 @@ async fn an_update_told_before_the_answer_to_the_read_stays_and_the_read_gives_i
 #[tokio::test]
 async fn the_limits_are_read_now_on_the_running_app_server_and_not_without_one() {
     let t = Setup::new();
-    assert!(t.sessions.read_limits_now().await.is_none());
+    assert!(t.sessions.read_limits_now(HOME).await.is_none());
     assert!(t.server.called("account/rateLimits/read").is_empty());
     t.server
         .handle("account/rateLimits/read", |_, _| Ok(read_answer(12, "plus")));
@@ -2549,8 +2562,13 @@ async fn the_limits_are_read_now_on_the_running_app_server_and_not_without_one()
 
     t.server
         .handle("account/rateLimits/read", |_, _| Ok(read_answer(30, "plus")));
-    assert_eq!(t.sessions.read_limits_now().await, Some(Ok(read_answer(30, "plus"))));
+    assert_eq!(
+        t.sessions.read_limits_now(HOME).await,
+        Some(Ok(read_answer(30, "plus")))
+    );
     assert_eq!(t.server.called("account/rateLimits/read").len(), 2);
+    // Not on another account's.
+    assert!(t.sessions.read_limits_now("other").await.is_none());
 }
 
 #[tokio::test]
@@ -2595,6 +2613,172 @@ async fn starting_the_app_server_again_with_another_account_stops_the_turn_says_
     assert!(t.sessions.has(THREAD));
 }
 
+// ---- an app-server for each account (4rtofl/Gasho.Epic#499) ----
+
+/// The account besides "home" whose sessions run in an app-server of their own.
+const WORK: &str = "acc-work";
+
+/// Sessions whose threads run in `home`'s app-server or in `work`'s by their account, counting the starts and stops of
+/// each (as gasho-daemon started them).
+fn sessions_of_two(t: &Setup, work: &FakeAppServer) -> (Arc<CodexSessions>, Arc<Mutex<Vec<String>>>) {
+    let stopped: Arc<Mutex<Vec<String>>> = Arc::default();
+    let mut o = options(&t.file, &t.server.socket, &t.folder);
+    let sockets = [
+        (HOME.to_string(), t.server.socket.clone()),
+        (WORK.to_string(), work.socket.clone()),
+    ];
+    o.start_server = Arc::new(move |account| {
+        let socket = sockets
+            .iter()
+            .find(|(a, _)| a == account)
+            .map(|(_, s)| s.to_string_lossy().into_owned());
+        Box::pin(async move {
+            Ok(crate::codex::CodexServer {
+                socket: socket.ok_or("no such account")?,
+                started: true,
+            })
+        })
+    });
+    let s = stopped.clone();
+    o.stop_server = Arc::new(move |account| {
+        s.lock().unwrap().push(account.to_string());
+        Box::pin(async {})
+    });
+    (CodexSessions::new(o), stopped)
+}
+
+/// An app-server of `work`'s whose threads have their own ids, and whose plan's limits are `percent` used.
+fn work_server(t: &Setup, percent: i64) -> FakeAppServer {
+    let work = FakeAppServer::start(t._dir.path().join("work.sock"));
+    work.handle("thread/start", |p, _| {
+        Ok(json!({ "thread": { "id": "thread-w", "cwd": p["cwd"], "status": { "type": "idle" } }, "model": "gpt-test" }))
+    });
+    work.handle("account/rateLimits/read", move |_, _| Ok(read_answer(percent, "pro")));
+    work
+}
+
+fn info_by(s: &CodexSessions, id: &str) -> SessionInfo {
+    s.sessions()
+        .into_iter()
+        .find(|i| i.session_id == id)
+        .expect("a session")
+}
+
+#[tokio::test]
+async fn each_account_has_an_app_server_of_its_own_whose_limits_its_sessions_show_and_they_keep_it() {
+    let t = Setup::new();
+    t.server
+        .handle("account/rateLimits/read", |_, _| Ok(read_answer(12, "plus")));
+    let work = work_server(&t, 70);
+    let (sessions, _) = sessions_of_two(&t, &work);
+
+    let home = sessions.launch("/work", None, None, None, None, false, None).await;
+    assert_eq!(home.map(|l| l.thread_id).as_deref(), Ok(THREAD));
+    let other = sessions
+        .launch("/work", None, None, None, None, false, Some(WORK.into()))
+        .await;
+    assert_eq!(other.map(|l| l.thread_id).as_deref(), Ok("thread-w"));
+    assert_eq!(
+        (t.server.called("thread/start").len(), work.called("thread/start").len()),
+        (1, 1)
+    );
+    assert_eq!(info_by(&sessions, THREAD).account.as_deref(), Some(HOME));
+    assert_eq!(info_by(&sessions, "thread-w").account.as_deref(), Some(WORK));
+    let plus = Some((Some(12.0), None, Some("plus".to_string())));
+    let pro = Some((Some(70.0), None, Some("pro".to_string())));
+    until("read", 5000, || {
+        limits_seen(&info_by(&sessions, THREAD)) == plus && limits_seen(&info_by(&sessions, "thread-w")) == pro
+    })
+    .await;
+
+    // Its inputs go to its account's app-server, and so does a copy of it.
+    sessions.input("thread-w", said("続けて")).await;
+    assert_eq!(
+        (t.server.called("turn/start").len(), work.called("turn/start").len()),
+        (0, 1)
+    );
+    let fork = sessions.fork("thread-w", "写し", None).await.unwrap();
+    assert_eq!(
+        (t.server.called("thread/fork").len(), work.called("thread/fork").len()),
+        (0, 1)
+    );
+    assert_eq!(info_by(&sessions, &fork).account.as_deref(), Some(WORK));
+
+    // Once gasho-daemon starts again, each is loaded again into its account's.
+    t.server.drop_clients();
+    work.drop_clients();
+    let (again, _) = sessions_of_two(&t, &work);
+    again.load().await;
+    until("loaded again", 8000, || {
+        t.server.called("thread/resume").len() == 1 && work.called("thread/resume").len() == 2
+    })
+    .await;
+    assert_eq!(t.server.called("thread/resume")[0]["threadId"], THREAD);
+    assert_eq!(info_by(&again, "thread-w").account.as_deref(), Some(WORK));
+}
+
+#[tokio::test]
+async fn an_account_s_app_server_stops_once_no_session_runs_with_it_and_every_one_stops_with_gasho_daemon() {
+    let t = Setup::new();
+    let work = work_server(&t, 70);
+    let (sessions, stopped) = sessions_of_two(&t, &work);
+    sessions
+        .launch("/work", None, None, None, None, false, None)
+        .await
+        .unwrap();
+    sessions
+        .launch("/work", None, None, None, None, false, Some(WORK.into()))
+        .await
+        .unwrap();
+
+    // Used still: nothing stops.
+    sessions.stop_idle().await;
+    assert!(stopped.lock().unwrap().is_empty());
+    sessions.remove("thread-w").await;
+    sessions.stop_idle().await;
+    assert_eq!(*stopped.lock().unwrap(), [WORK]);
+    until("left", 5000, || work.clients() == 0).await;
+    // The default's stays for the next session.
+    sessions.remove(THREAD).await;
+    sessions.stop_idle().await;
+    assert_eq!(*stopped.lock().unwrap(), [WORK]);
+
+    // Started again by its next session; all stop as gasho-daemon ends.
+    sessions
+        .launch("/work", None, None, None, None, false, Some(WORK.into()))
+        .await
+        .unwrap();
+    sessions.stop_all().await;
+    let mut all = stopped.lock().unwrap().clone();
+    all.sort();
+    assert_eq!(all, [WORK, WORK, HOME]);
+}
+
+#[tokio::test]
+async fn the_sessions_of_an_account_logged_out_go_on_in_the_default_s_app_server() {
+    let t = Setup::new();
+    let work = work_server(&t, 70);
+    let (sessions, stopped) = sessions_of_two(&t, &work);
+    sessions
+        .launch("/work", None, None, None, None, false, Some(WORK.into()))
+        .await
+        .unwrap();
+    sessions.input("thread-w", said("長い作業")).await;
+    assert_eq!(info_by(&sessions, "thread-w").status, SessionStatus::Busy);
+    assert_eq!(sessions.sessions_with_account(WORK), ["thread-w"]);
+
+    assert_eq!(sessions.stop_account(WORK).await, 1);
+    assert_eq!(*stopped.lock().unwrap(), [WORK]);
+    sessions.move_account(WORK, HOME).await;
+    until("loaded into the default's", 8000, || {
+        t.server.called("thread/resume").len() == 1
+    })
+    .await;
+    assert_eq!(t.server.called("thread/resume")[0]["threadId"], "thread-w");
+    assert_eq!(info_by(&sessions, "thread-w").account.as_deref(), Some(HOME));
+    assert!(sessions.sessions_with_account(WORK).is_empty());
+}
+
 // ---- chats (chat.rs) ----
 
 /// What a chat's thread/start, thread/resume and thread/fork carry besides their own parameters.
@@ -2608,7 +2792,7 @@ async fn a_chat_starts_read_only_never_asking_with_live_web_search_without_the_r
     let t = Setup::new();
     assert_eq!(
         t.sessions
-            .launch("/chat", None, None, None, None, true)
+            .launch("/chat", None, None, None, None, true, None)
             .await
             .map(|l| l.thread_id)
             .as_deref(),
@@ -2635,7 +2819,12 @@ async fn a_chat_starts_read_only_never_asking_with_live_web_search_without_the_r
 #[tokio::test]
 async fn a_chat_runs_no_command_for_the_shell_its_text_goes_to_the_model() {
     let t = Setup::new();
-    assert!(t.sessions.launch("/chat", None, None, None, None, true).await.is_ok());
+    assert!(
+        t.sessions
+            .launch("/chat", None, None, None, None, true, None)
+            .await
+            .is_ok()
+    );
     assert!(t.sessions.input(THREAD, typed("!ls -la")).await.ok);
     assert!(t.server.called("thread/shellCommand").is_empty());
     assert_eq!(text_of_input(&t.server.called("turn/start")[0]), "!ls -la");
@@ -2644,7 +2833,12 @@ async fn a_chat_runs_no_command_for_the_shell_its_text_goes_to_the_model() {
 #[tokio::test]
 async fn a_chat_comes_back_after_hibernation_and_a_restart_with_its_settings_and_its_mark() {
     let t = Setup::new();
-    assert!(t.sessions.launch("/chat", None, None, None, None, true).await.is_ok());
+    assert!(
+        t.sessions
+            .launch("/chat", None, None, None, None, true, None)
+            .await
+            .is_ok()
+    );
     t.sessions.input(THREAD, said("最初の発言")).await;
     finish_turn(&t, "turn-1").await;
     t.sessions.hibernate_idle(0).await;
@@ -2672,8 +2866,13 @@ async fn a_chat_comes_back_after_hibernation_and_a_restart_with_its_settings_and
 #[tokio::test]
 async fn a_fork_of_a_chat_is_a_chat() {
     let t = Setup::new();
-    assert!(t.sessions.launch("/chat", None, None, None, None, true).await.is_ok());
-    assert_eq!(t.sessions.fork(THREAD, "コピー").await.as_deref(), Ok("fork-1"));
+    assert!(
+        t.sessions
+            .launch("/chat", None, None, None, None, true, None)
+            .await
+            .is_ok()
+    );
+    assert_eq!(t.sessions.fork(THREAD, "コピー", None).await.as_deref(), Ok("fork-1"));
     assert_eq!(
         t.server.called("thread/fork")[0],
         with_chat(json!({ "threadId": THREAD, "excludeTurns": true }))
@@ -2700,7 +2899,7 @@ async fn a_thread_in_a_chats_folder_is_opened_again_as_a_chat_and_never_with_the
     t.server.handle("thread/resume", thread);
     let chats = cwd.clone();
     let chat_folder = move |c: &str| c == chats;
-    assert_eq!(t.sessions.reopen("old", &chat_folder).await.as_deref(), Ok("old"));
+    assert_eq!(t.sessions.reopen("old", &chat_folder, None).await.as_deref(), Ok("old"));
     assert_eq!(t.server.called("thread/read")[0], json!({ "threadId": "old" }));
     assert_eq!(
         t.server.called("thread/resume")[0],
@@ -2712,7 +2911,7 @@ async fn a_thread_in_a_chats_folder_is_opened_again_as_a_chat_and_never_with_the
     t.server.handle("thread/read", |_, _| Err("cannot read".into()));
     assert!(
         t.sessions
-            .reopen("other", &chat_folder)
+            .reopen("other", &chat_folder, None)
             .await
             .unwrap_err()
             .contains("チャットの設定で開けませんでした")

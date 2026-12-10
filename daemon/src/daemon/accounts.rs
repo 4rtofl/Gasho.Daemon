@@ -4,11 +4,13 @@
 //
 // While the Beta feature session-accounts is enabled, each session of Claude Code runs with an account of its own
 // (4rtofl/Gasho.Epic#498): the one it was started with (ManagedSession::account), which what runs for it uses too.
+// While codex-account-servers is, so does each session of Codex (4rtofl/Gasho.Epic#499), in the app-server of its
+// account (codex_sessions.rs): switching the default then starts nothing again.
 use std::sync::Arc;
 
 use gasho_protocol::{AgentKind, CommandResult, DaemonToHub, HubToDaemon, Int};
 
-use super::beta::SESSION_ACCOUNTS;
+use super::beta::{CODEX_ACCOUNT_SERVERS, SESSION_ACCOUNTS};
 use super::{Daemon, spawn};
 use crate::accounts::Agent;
 use crate::launch::{error, result};
@@ -17,6 +19,7 @@ use crate::sessions::{AgentRow, list_agents};
 
 const NO_AGENT: &str = "この種類のエージェントのアカウントは扱えません。";
 const NO_PICK: &str = "この gasho-daemon では、セッションのアカウントを選べません（Beta 機能 session-accounts が有効なときだけ選べます）。";
+const NO_PICK_CODEX: &str = "この gasho-daemon では、Codex のセッションのアカウントを選べません（Beta 機能 codex-account-servers が有効なときだけ選べます）。";
 const NO_PICK_HERE: &str = "このエージェントのセッションでは、アカウントを選べません。";
 const UNKNOWN_ACCOUNT: &str = "そのアカウントは、この working server に保存されていません。";
 const IN_USE: &str = "このアカウントを使っているセッションがあります。";
@@ -69,6 +72,9 @@ impl Daemon {
             } => spawn(self, move |d| async move {
                 let in_use = match Agent::of(agent) {
                     Some(Agent::Claude) if force != Some(true) => d.sessions_with_account(&account),
+                    Some(Agent::Codex) if force != Some(true) && d.codex_picks_accounts() => {
+                        d.codex.sessions_with_account(&account)
+                    }
                     _ => Vec::new(),
                 };
                 let r = match Agent::of(agent) {
@@ -77,6 +83,7 @@ impl Daemon {
                         in_use: Some(in_use),
                         ..error(IN_USE)
                     },
+                    Some(Agent::Codex) if d.codex_picks_accounts() => d.log_codex_out(&account).await,
                     Some(agent) => match d.accounts.logout(agent, &account).await {
                         Ok(default_changed) => {
                             let stopped = d.default_changed(agent, default_changed).await;
@@ -135,6 +142,11 @@ impl Daemon {
                     spawn(&d, |d| async move { d.refresh_claude().await });
                     None
                 }
+                // Each session goes on in its account's app-server: the new ones start with the new default.
+                Agent::Codex if d.codex_picks_accounts() => {
+                    spawn(&d, |d| async move { d.refresh_codex().await });
+                    Some(0)
+                }
                 Agent::Codex => {
                     let stopped = d.codex.restart_server().await;
                     if stopped > 0 {
@@ -144,6 +156,29 @@ impl Daemon {
                     Some(stopped)
                 }
             }
+        }
+    }
+
+    /// Logs Codex's account `account` out while sessions of Codex run in their accounts' app-servers: its app-server
+    /// is stopped first, while its folder is there, and its sessions (with `force`) go on with the default.
+    async fn log_codex_out(self: &Arc<Self>, account: &str) -> CommandResult {
+        let stopped = self.codex.stop_account(account).await;
+        let r = self.accounts.logout(Agent::Codex, account).await;
+        // Kept when it could not be logged out.
+        let to = match r {
+            Ok(_) => self.accounts.default_id(Agent::Codex),
+            Err(_) => account.to_string(),
+        };
+        self.codex.move_account(account, &to).await;
+        match r {
+            Ok(_) => {
+                self.after_login(Agent::Codex);
+                CommandResult {
+                    stopped_turns: (stopped > 0).then_some(Int(stopped as i64)),
+                    ..result(true)
+                }
+            }
+            Err(e) => error(e),
         }
     }
 
@@ -160,6 +195,12 @@ impl Daemon {
         self.beta_enabled(SESSION_ACCOUNTS)
     }
 
+    /// Whether sessions of Codex pick their accounts, each account in use having an app-server of its own (the Beta
+    /// feature codex-account-servers).
+    pub(crate) fn codex_picks_accounts(&self) -> bool {
+        self.beta_enabled(CODEX_ACCOUNT_SERVERS)
+    }
+
     /// The account of Claude Code the session `session_id` (also by an id it had before /clear) runs with, while
     /// sessions pick their accounts: the one it was started with while that is saved, else the default. None while they
     /// do not: what runs for it goes on as before (with the default account, or gasho-daemon's own environment).
@@ -174,25 +215,30 @@ impl Daemon {
         )
     }
 
-    /// The account of Claude Code a session starts with: `asked` (session.launch, session.fork and session.resume's
-    /// `account`, which only a gasho-daemon that picks accounts takes, of an account it has), else `otherwise` (a fork's
-    /// source's, a conversation's last), else the default.
+    /// The account of Claude Code (of Codex, for `agent` Codex) a session starts with: `asked` (session.launch,
+    /// session.fork and session.resume's `account`, which only a gasho-daemon that picks the agent's accounts takes, of
+    /// an account it has), else `otherwise` (a fork's source's, a conversation's last), else the default.
     pub(crate) fn account_to_start(
         &self,
         agent: Option<AgentKind>,
         asked: Option<&str>,
         otherwise: Option<String>,
     ) -> Result<String, String> {
+        let codex = agent == Some(AgentKind::Codex);
+        let of = if codex { Agent::Codex } else { Agent::Claude };
         let Some(asked) = asked else {
-            return Ok(otherwise.unwrap_or_else(|| self.accounts.default_id(Agent::Claude)));
+            return Ok(otherwise.unwrap_or_else(|| self.accounts.default_id(of)));
         };
-        if !self.picks_accounts() {
+        if codex && !self.codex_picks_accounts() {
+            return Err(NO_PICK_CODEX.into());
+        }
+        if !codex && !self.picks_accounts() {
             return Err(NO_PICK.into());
         }
-        if !matches!(agent, None | Some(AgentKind::Claude)) {
+        if !matches!(agent, None | Some(AgentKind::Claude | AgentKind::Codex)) {
             return Err(NO_PICK_HERE.into());
         }
-        if !self.accounts.has(Agent::Claude, asked) {
+        if !self.accounts.has(of, asked) {
             return Err(UNKNOWN_ACCOUNT.into());
         }
         Ok(asked.to_string())

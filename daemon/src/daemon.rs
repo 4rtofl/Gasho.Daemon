@@ -581,11 +581,15 @@ impl Daemon {
 
     /// Before gasho-daemon ends (exit in daemon.ts): the plan's usage is no longer read, the plugins' daemon parts stop
     /// (each runs its `stop`, killed after a few seconds: PluginRunner::stop_all), so that what they started, as a
-    /// command run from a panel, does not stay behind, and the tokens per day are saved.
+    /// command run from a panel, does not stay behind, and the tokens per day are saved. While sessions of Codex run
+    /// in their accounts' app-servers, those gasho-daemon started stop too.
     pub async fn exit(&self) {
         self.reading.plan_usage.stop();
         self.reading.turn_titles.stop();
         self.plugins.stop_all().await;
+        if self.codex_picks_accounts() {
+            self.codex.stop_all().await;
+        }
         self.reading.token_days.lock().unwrap().save_now();
     }
 
@@ -1333,7 +1337,7 @@ impl Daemon {
             can_manage_accounts: Some(true),
             can_read_account_usage: self.beta_enabled(beta::ACCOUNT_USAGE).then_some(true),
             can_pick_account: self.beta_enabled(beta::SESSION_ACCOUNTS).then_some(true),
-            can_pick_codex_account: None,
+            can_pick_codex_account: self.beta_enabled(beta::CODEX_ACCOUNT_SERVERS).then_some(true),
             agents: Some(agents),
             can_end: Some(true),
             can_cancel_input: Some(true),

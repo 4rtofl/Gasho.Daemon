@@ -3,6 +3,11 @@
 // same form as the TypeScript version), and loads them again each time it connects, so a turn goes on while
 // gasho-daemon restarts. Claude Code's sessions do not come through here. What a thread uses is counted by
 // codex_tokens.rs and kept in the same file; the plan's usage limits (codex_limits.rs) are read on each connection.
+//
+// Each thread runs with an account of Codex (accounts.rs), and each account in use has an app-server of its own (its
+// CODEX_HOME's), with its connection and its usage limits (4rtofl/Gasho.Epic#499). A thread started without one asked
+// for runs with the default, as do all while the Beta feature codex-account-servers is off: switching the default then
+// moves them all to it (restart_server).
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -45,6 +50,11 @@ const ITEMS_PAGE: i64 = 200;
 /// A listing of the threads: how many one page asks for, and how many it reads at most (as history.rs's MAX_READ).
 const THREADS_PAGE: usize = 50;
 const MAX_THREADS_READ: usize = 200;
+/// How long the app-server of an account other than the default runs on once no thread runs with it (see stop_idle).
+#[cfg(not(test))]
+const IDLE_STOP_MS: i64 = 5 * 60_000;
+#[cfg(test)]
+const IDLE_STOP_MS: i64 = 0;
 /// How long a failure to start or reach the app-server for a folder's past threads keeps them from trying it again.
 const LIST_RETRY_AFTER: i64 = 5 * 60_000;
 /// JSON-RPC's "method not found", for a request of the app-server that Gasho cannot answer.
@@ -85,6 +95,10 @@ pub struct ThreadStarted {
     pub warning: Option<String>,
 }
 
+/// CodexOptions::start_server and stop_server, given the account.
+pub type StartServer = Arc<dyn Fn(&str) -> BoxFuture<'static, Result<CodexServer, String>> + Send + Sync>;
+pub type StopServer = Arc<dyn Fn(&str) -> BoxFuture<'static, ()> + Send + Sync>;
+
 pub struct CodexOptions {
     /// Where the threads are kept.
     pub file: PathBuf,
@@ -92,10 +106,14 @@ pub struct CodexOptions {
     pub version: String,
     /// The rule a thread is started with (session_args::codex_instructions), after the person's own.
     pub instructions: String,
-    /// Starts the app-server if it does not run; gives its socket, and whether it was started then.
-    pub start_server: Arc<dyn Fn() -> BoxFuture<'static, Result<CodexServer, String>> + Send + Sync>,
-    /// Stops the app-server that start_server started.
-    pub stop_server: Arc<dyn Fn() -> BoxFuture<'static, ()> + Send + Sync>,
+    /// Starts the app-server of an account (accounts.rs's id) if it does not run; gives its socket, and whether it was
+    /// started then.
+    pub start_server: StartServer,
+    /// Stops the app-server that start_server started for an account.
+    pub stop_server: StopServer,
+    /// The default account of Codex now: a thread started without an account runs with it, and a folder's past threads
+    /// are listed by its app-server.
+    pub default_account: Arc<dyn Fn() -> String + Send + Sync>,
     pub describe: Arc<dyn Fn(String) -> BoxFuture<'static, Option<Folder>> + Send + Sync>,
     pub changed: Arc<dyn Fn() + Send + Sync>,
     pub event: Arc<dyn Fn(HookEvent) + Send + Sync>,
@@ -138,6 +156,7 @@ type Opening = Shared<BoxFuture<'static, Result<Arc<CodexRpc>, String>>>;
 /// Tokens per day (Japan Standard Time).
 type Days = IndexMap<String, i64>;
 type Loading = Shared<BoxFuture<'static, Result<(), String>>>;
+type Stopping = Shared<BoxFuture<'static, ()>>;
 type Listing = Shared<BoxFuture<'static, Option<Vec<Value>>>>;
 /// A folder, and whether the folders inside it are in too.
 type ListKey = (String, bool);
@@ -160,6 +179,8 @@ struct Thread {
     serial: u64,
     info: SessionInfo,
     launched_at: i64,
+    /// The account of Codex it runs with: it is a thread of that account's app-server.
+    account: String,
     /// None for a thread kept by a gasho-daemon that did not count its tokens, until Codex reports them.
     usage: Option<ThreadUsage>,
     /// Inputs waiting for the thread to become idle, the next one first. Saved with it as managed.json saves those of
@@ -422,17 +443,11 @@ struct Inner {
     threads: IndexMap<String, Thread>,
     /// The subagents of the threads, by their own thread's id.
     agents: HashMap<String, Agent>,
-    rpc: Option<Arc<CodexRpc>>,
-    opening: Option<Opening>,
-    retry_timer: Option<AbortHandle>,
-    retry_ms: u64,
+    /// The app-servers, by the account they run with.
+    servers: HashMap<String, Server>,
     serial: u64,
     /// The models Codex offers (model/list), once read; none when it offers none.
     models: Option<Vec<AgentModel>>,
-    /// The app-server was started by gasho-daemon (not running already when it was asked for).
-    started_here: bool,
-    /// Stopping the app-server: it is started again only after that.
-    stopping: Option<Shared<BoxFuture<'static, ()>>>,
     /// Launches, forks and openings again under way, which need the connection.
     holds: usize,
     /// The past threads of a folder as they were last read, and those being read.
@@ -440,17 +455,50 @@ struct Inner {
     listing: HashMap<ListKey, Listing>,
     /// When starting or reaching the app-server for a folder's past threads last failed.
     list_failed_at: Option<i64>,
-    /// The plan's usage limits as Codex last told them on this connection: the account's, shown in every thread. A
-    /// new connection starts without them, since the app-server may have started again with another login.
-    limits: Option<CodexLimits>,
     /// Counts the connections opened, so that what an older one tells about the limits is left out.
+    connection: u64,
+    /// The threads whose turn was under way when the app-server was started again with another account (see
+    /// restart_server): told so once loaded again, rather than only that they stopped.
+    switched: HashSet<String>,
+}
+
+/// The app-server of an account, and the connection to it.
+struct Server {
+    rpc: Option<Arc<CodexRpc>>,
+    opening: Option<Opening>,
+    retry_timer: Option<AbortHandle>,
+    retry_ms: u64,
+    /// The app-server was started by gasho-daemon (not running already when it was asked for).
+    started_here: bool,
+    /// Stopping the app-server: it is started again only after that.
+    stopping: Option<Shared<BoxFuture<'static, ()>>>,
+    /// The plan's usage limits as Codex last told them on this connection: the account's, shown in its threads. A new
+    /// connection starts without them, since the app-server may have started again with another login.
+    limits: Option<CodexLimits>,
+    /// The number of this connection (Inner::connection).
     connection: u64,
     /// account/rateLimits/updated told the limits on this connection: the answer to its read, which may have been
     /// made before, gives only the plan then.
     limits_updated: bool,
-    /// The threads whose turn was under way when the app-server was started again with another account (see
-    /// restart_server): told so once loaded again, rather than only that they stopped.
-    switched: HashSet<String>,
+    /// Since when no thread has run with its account (see stop_idle).
+    unused_since: Option<i64>,
+}
+
+impl Default for Server {
+    fn default() -> Server {
+        Server {
+            rpc: None,
+            opening: None,
+            retry_timer: None,
+            retry_ms: RETRY_MIN,
+            started_here: false,
+            stopping: None,
+            limits: None,
+            connection: 0,
+            limits_updated: false,
+            unused_since: None,
+        }
+    }
 }
 
 /// Keeps the connection while a thread is being taken in (see CodexSessions::leave_if_unused).
@@ -467,8 +515,25 @@ impl Inner {
         self.threads.get_mut(id).filter(|t| t.serial == serial)
     }
 
+    fn server(&mut self, account: &str) -> &mut Server {
+        self.servers.entry(account.into()).or_default()
+    }
+
+    /// The connection to the app-server of `account`, open or not.
+    fn rpc_of(&self, account: &str) -> Option<Arc<CodexRpc>> {
+        self.servers.get(account).and_then(|s| s.rpc.clone())
+    }
+
+    /// Whether `rpc` is the connection to an app-server still (not one left since).
     fn rpc_is(&self, rpc: &Arc<CodexRpc>) -> bool {
-        self.rpc.as_ref().is_some_and(|r| Arc::ptr_eq(r, rpc))
+        self.servers
+            .values()
+            .any(|s| s.rpc.as_ref().is_some_and(|r| Arc::ptr_eq(r, rpc)))
+    }
+
+    /// Whether a thread runs with `account`, or needs its app-server.
+    fn uses(&self, account: &str) -> bool {
+        self.threads.values().any(|t| t.account == account)
     }
 }
 
@@ -506,10 +571,7 @@ impl CodexSessions {
     pub fn new(o: CodexOptions) -> Arc<CodexSessions> {
         Arc::new(CodexSessions {
             o,
-            inner: Mutex::new(Inner {
-                retry_ms: RETRY_MIN,
-                ..Inner::default()
-            }),
+            inner: Mutex::new(Inner::default()),
             saving: tokio::sync::Mutex::new(()),
         })
     }
@@ -535,7 +597,8 @@ impl CodexSessions {
     pub(crate) fn wait_for_tests(&self, id: &str, cwd: &str, text: &str) {
         let mut inner = self.lock();
         if !inner.threads.contains_key(id) {
-            add(&mut inner, id, cwd, None, None);
+            let account = (self.o.default_account)();
+            add(&mut inner, id, cwd, None, None, &account);
         }
         if let Some(t) = inner.threads.get_mut(id) {
             t.queue.push_back(CodexInput {
@@ -582,12 +645,15 @@ impl CodexSessions {
             }
         };
         let mut days = Vec::new();
-        let any = {
+        // One kept by a version without accounts ran with the default.
+        let default = (self.o.default_account)();
+        let accounts = {
             let mut inner = self.lock();
             for s in &list {
                 if let (Some(id), Some(cwd)) = (str_at(s, "threadId"), str_at(s, "cwd")) {
                     let at = s.get("launchedAt").and_then(Int::from_json).map(|i| i.0);
-                    let serial = add(&mut inner, id, cwd, str_at(s, "name").map(String::from), at);
+                    let account = str_at(s, "account").unwrap_or(&default);
+                    let serial = add(&mut inner, id, cwd, str_at(s, "name").map(String::from), at, account);
                     let parent = s
                         .get("launchedBy")
                         .cloned()
@@ -618,14 +684,22 @@ impl CodexSessions {
                     }
                 }
             }
-            inner.threads.values().any(Thread::needs_connection)
+            let mut accounts: Vec<String> = inner
+                .threads
+                .values()
+                .filter(|t| t.needs_connection())
+                .map(|t| t.account.clone())
+                .collect();
+            accounts.sort();
+            accounts.dedup();
+            accounts
         };
         // Told again: they replace what was recorded, so nothing counts twice.
         for (id, d) in days {
             (self.o.tokens)(id, d);
         }
-        if any {
-            self.connect_in_background();
+        for account in accounts {
+            self.connect_in_background(&account);
         }
     }
 
@@ -641,6 +715,21 @@ impl CodexSessions {
             .is_some_and(|t| t.info.profile.is_some())
     }
 
+    /// The account of Codex a session runs with.
+    pub fn account_of(&self, session_id: &str) -> Option<String> {
+        self.lock().threads.get(session_id).map(|t| t.account.clone())
+    }
+
+    /// The sessions that run with the account `account`.
+    pub fn sessions_with_account(&self, account: &str) -> Vec<String> {
+        self.lock()
+            .threads
+            .values()
+            .filter(|t| t.account == account)
+            .map(|t| t.info.session_id.clone())
+            .collect()
+    }
+
     /// The folder of a session of Codex.
     pub fn cwd_of(&self, session_id: &str) -> Option<String> {
         self.lock().threads.get(session_id).map(|t| t.info.cwd.clone())
@@ -654,7 +743,8 @@ impl CodexSessions {
             .values()
             .map(|t| {
                 let mut info = t.info.clone();
-                info.codex_limits = inner.limits.clone();
+                info.account = Some(t.account.clone());
+                info.codex_limits = inner.servers.get(&t.account).and_then(|s| s.limits.clone());
                 info.tokens = t.usage.as_ref().and_then(ThreadUsage::tokens);
                 info.token_hours = t.usage.as_ref().and_then(|u| u.hours(now));
                 info.pending_inputs = (!t.queue.is_empty()).then_some(Int(t.queue.len() as i64));
@@ -688,7 +778,9 @@ impl CodexSessions {
     /// Starts a thread in `cwd`: at `effort` if given (refused when the thread's model does not offer it), and with the
     /// defaults of agent.defaults that Codex offers there. The others are left out, and the warning says why.
     /// `launched_by` is the session that started it, as its parent is remembered. A `chat` (chat.rs) has neither Gasho's
-    /// rule (it has no tool to start a session with) nor the person's sandbox and approvals.
+    /// rule (it has no tool to start a session with) nor the person's sandbox and approvals. It runs with `account`, else
+    /// with the default.
+    #[allow(clippy::too_many_arguments)]
     pub async fn launch(
         self: &Arc<Self>,
         cwd: &str,
@@ -697,9 +789,11 @@ impl CodexSessions {
         defaults: Option<&AgentDefault>,
         launched_by: Option<SessionParent>,
         chat: bool,
+        account: Option<String>,
     ) -> Result<ThreadStarted, String> {
         let _hold = self.hold();
-        let rpc = self.ensure().await?;
+        let account = account.unwrap_or_else(|| (self.o.default_account)());
+        let rpc = self.ensure(&account).await?;
         let mut model = defaults.and_then(|d| d.model.as_deref());
         // An effort level asked for goes before the default one.
         let mut default_effort = defaults.and_then(|d| d.effort.as_deref()).filter(|_| effort.is_none());
@@ -754,19 +848,26 @@ impl CodexSessions {
                 ThreadUsage::started(),
                 launched_by,
                 chat,
+                &account,
             )
             .await?;
         Ok(ThreadStarted { thread_id, warning })
     }
 
     /// Copies the session `source` (thread/fork): a new session in its folder, with its conversation so far, named
-    /// `name` here and in Codex. The session itself goes on as it was.
-    pub async fn fork(self: &Arc<Self>, source: &str, name: &str) -> Result<String, String> {
-        let Some(cwd) = self.cwd_of(source) else {
+    /// `name` here and in Codex, running with `account`, else with the source's. The session itself goes on as it was.
+    pub async fn fork(self: &Arc<Self>, source: &str, name: &str, account: Option<String>) -> Result<String, String> {
+        let Some((cwd, own)) = self
+            .lock()
+            .threads
+            .get(source)
+            .map(|t| (t.info.cwd.clone(), t.account.clone()))
+        else {
             return Err(NO_SESSION.into());
         };
+        let account = account.unwrap_or(own);
         let _hold = self.hold();
-        let rpc = self.ensure().await?;
+        let rpc = self.ensure(&account).await?;
         // What the source had used when it was forked is carried over in the fork's total, and is not the fork's own.
         let usage = match self.lock().threads.get(source).and_then(|t| t.usage.as_ref()?.seen()) {
             Some(base) => ThreadUsage::from_base(base),
@@ -784,24 +885,38 @@ impl CodexSessions {
             Err(e) => return Err(e.to_string()),
         };
         let cwd = r.get("thread").and_then(|t| str_at(t, "cwd")).map_or(cwd, String::from);
-        self.adopt(&rpc, "thread/fork", &r, &cwd, Some(name), true, usage, None, chat)
-            .await
+        self.adopt(
+            &rpc,
+            "thread/fork",
+            &r,
+            &cwd,
+            Some(name),
+            true,
+            usage,
+            None,
+            chat,
+            &account,
+        )
+        .await
     }
 
     /// Opens a thread that no session of Gasho has open again (thread/resume), as a session of Gasho in the folder it
     /// ran in. It may be one started outside Gasho. Its name is the thread's, else the start of its first message (in
     /// Gasho only, as a conversation of Claude Code opened again is named). One in a folder that `chat_folder` names is
     /// opened again as a chat (chat.rs): its folder is read first (thread/read), as the settings go with thread/resume.
+    /// It runs with `account`, else with the default.
     pub async fn reopen(
         self: &Arc<Self>,
         thread_id: &str,
         chat_folder: &(dyn Fn(&str) -> bool + Sync),
+        account: Option<String>,
     ) -> Result<String, String> {
         if self.has(thread_id) {
             return Ok(thread_id.into());
         }
         let _hold = self.hold();
-        let rpc = self.ensure().await?;
+        let account = account.unwrap_or_else(|| (self.o.default_account)());
+        let rpc = self.ensure(&account).await?;
         let read = rpc.request("thread/read", json!({ "threadId": thread_id })).await;
         let chat = match &read {
             Ok(r) => r.get("thread").and_then(|t| str_at(t, "cwd")).is_some_and(chat_folder),
@@ -850,6 +965,7 @@ impl CodexSessions {
             usage,
             None,
             chat,
+            &account,
         )
         .await
     }
@@ -862,17 +978,19 @@ impl CodexSessions {
         subfolders: bool,
         limit: usize,
     ) -> Result<Vec<Value>, String> {
-        let rpc = self.ensure().await?;
+        let rpc = self.ensure(&(self.o.default_account)()).await?;
         self.threads_listed(&rpc, folder, subfolders, limit).await
     }
 
     /// A folder's past threads (see threads_listed) for its past conversations, which do not wait on Codex for them:
     /// with the app-server connected, those it lists within `wait`; else (or later), those listed the last time, while
     /// they are listed again in the background. That starts the app-server, unless starting or reaching it failed in
-    /// the last LIST_RETRY_AFTER, and leaves it after when no session of Codex uses it (see leave_if_unused).
+    /// the last LIST_RETRY_AFTER, and leaves it after when no session of Codex uses it (see leave_if_unused). They are
+    /// the default account's app-server's.
     pub async fn history(self: &Arc<Self>, folder: &str, subfolders: bool, limit: usize, wait: Duration) -> Vec<Value> {
         let key: ListKey = (folder.into(), subfolders);
-        let connected = self.lock().rpc.as_ref().is_some_and(|r| r.open());
+        let account = (self.o.default_account)();
+        let connected = self.lock().rpc_of(&account).is_some_and(|r| r.open());
         let listing = self.list_in_background(key.clone(), limit);
         if connected && let Ok(Some(threads)) = tokio::time::timeout(wait, listing).await {
             return self.not_open(&threads, limit);
@@ -917,7 +1035,8 @@ impl CodexSessions {
     }
 
     async fn list_now(self: &Arc<Self>, folder: &str, subfolders: bool, limit: usize) -> Option<Vec<Value>> {
-        let connected = self.lock().rpc.clone().filter(|r| r.open());
+        let account = (self.o.default_account)();
+        let connected = self.lock().rpc_of(&account).filter(|r| r.open());
         let rpc = match connected {
             Some(rpc) => rpc,
             None => {
@@ -925,7 +1044,7 @@ impl CodexSessions {
                 if failed.is_some_and(|at| now_ms() - at < LIST_RETRY_AFTER) {
                     return None;
                 }
-                match self.ensure().await {
+                match self.ensure(&account).await {
                     Ok(rpc) => rpc,
                     Err(e) => {
                         log!("cannot reach Codex's app-server to list its threads {e}");
@@ -944,27 +1063,164 @@ impl CodexSessions {
         }
     }
 
-    /// Leaves the app-server when no session of Codex uses it, and nothing else is under way that needs it; stops it
-    /// too when gasho-daemon started it, as only Gasho would have.
+    /// Leaves the default account's app-server when no session of Codex uses it, and nothing else is under way that
+    /// needs it; stops it too when gasho-daemon started it, as only Gasho would have.
     async fn leave_if_unused(self: &Arc<Self>) {
+        let account = (self.o.default_account)();
         let (rpc, stopping) = {
             let mut inner = self.lock();
-            if !inner.threads.is_empty() || !inner.listing.is_empty() || inner.holds > 0 || inner.opening.is_some() {
+            let opening = inner.servers.get(&account).is_some_and(|s| s.opening.is_some());
+            if inner.uses(&account) || !inner.listing.is_empty() || inner.holds > 0 || opening {
                 return;
             }
-            let Some(rpc) = inner.rpc.take() else { return };
-            let stopping = std::mem::take(&mut inner.started_here).then(|| {
-                let stop = (self.o.stop_server)().shared();
-                inner.stopping = Some(stop.clone());
-                stop
-            });
+            if inner.rpc_of(&account).is_none() {
+                return;
+            }
+            let (rpc, stopping, _) = self.leave(&mut inner, &account);
             (rpc, stopping)
         };
-        rpc.close();
+        self.left(&account, rpc, stopping, "which no session of Codex uses")
+            .await;
+    }
+
+    /// Stops the app-servers of the accounts other than the default that no session of Codex has run with for
+    /// IDLE_STOP_MS (those gasho-daemon started; it leaves the others).
+    pub async fn stop_idle(self: &Arc<Self>) {
+        let default = (self.o.default_account)();
+        let now = now_ms();
+        let left: Vec<_> = {
+            let mut inner = self.lock();
+            let accounts: Vec<String> = inner.servers.keys().filter(|a| **a != default).cloned().collect();
+            let mut left = Vec::new();
+            for account in accounts {
+                let used = inner.uses(&account) || inner.holds > 0;
+                let s = inner.server(&account);
+                if used || s.opening.is_some() || s.rpc.is_none() {
+                    s.unused_since = None;
+                    continue;
+                }
+                let since = *s.unused_since.get_or_insert(now);
+                if now - since < IDLE_STOP_MS {
+                    continue;
+                }
+                s.unused_since = None;
+                let (rpc, stopping, _) = self.leave(&mut inner, &account);
+                left.push((account, rpc, stopping));
+            }
+            left
+        };
+        for (account, rpc, stopping) in left {
+            self.left(&account, rpc, stopping, "as no session of Codex runs with its account")
+                .await;
+        }
+    }
+
+    /// Leaves the app-server of an account that is being logged out (stopping it when gasho-daemon started it), while
+    /// its folder is there to stop it with. Its sessions stop as if the connection had ended; move_account moves them
+    /// to another account. Gives how many of their turns were under way.
+    pub async fn stop_account(self: &Arc<Self>, account: &str) -> usize {
+        let opening = self.lock().servers.get(account).and_then(|s| s.opening.clone());
+        if let Some(o) = opening {
+            let _ = o.await;
+        }
+        let (rpc, stopping, active) = {
+            let mut inner = self.lock();
+            if !inner.servers.contains_key(account) {
+                return 0;
+            }
+            self.leave(&mut inner, account)
+        };
+        self.left(account, rpc, stopping, "as its account is logged out").await;
+        self.changed();
+        active
+    }
+
+    /// The sessions that ran with the account `from` run with `to` from now on: they are loaded into its app-server.
+    pub async fn move_account(self: &Arc<Self>, from: &str, to: &str) {
+        let moved = {
+            let mut inner = self.lock();
+            let mut moved = false;
+            for t in inner.threads.values_mut().filter(|t| t.account == from) {
+                t.account = to.into();
+                moved = true;
+            }
+            moved
+        };
+        if !moved {
+            return;
+        }
+        self.save().await;
+        self.changed();
+        let needed = self
+            .lock()
+            .threads
+            .values()
+            .any(|t| t.account == to && t.needs_connection());
+        if needed {
+            self.connect_in_background(to);
+        }
+    }
+
+    /// Stops every app-server gasho-daemon started, as gasho-daemon ends.
+    pub async fn stop_all(self: &Arc<Self>) {
+        let left: Vec<_> = {
+            let mut inner = self.lock();
+            let accounts: Vec<String> = inner.servers.keys().cloned().collect();
+            accounts
+                .into_iter()
+                .map(|account| {
+                    let (rpc, stopping, _) = self.leave(&mut inner, &account);
+                    (account, rpc, stopping)
+                })
+                .collect()
+        };
+        join_all(left.into_iter().map(|(account, rpc, stopping)| async move {
+            self.left(&account, rpc, stopping, "as gasho-daemon ends").await;
+        }))
+        .await;
+    }
+
+    /// Leaves the app-server of `account` (see left, which finishes it): the threads that run with it are as on a
+    /// connection that ended, and one whose turn was under way is told, once loaded again, that it stopped for a
+    /// switch (`switched`). Gives the connection, the stopping of the app-server when gasho-daemon started it, and how
+    /// many turns were under way (a hibernated thread has none).
+    fn leave(&self, inner: &mut Inner, account: &str) -> (Option<Arc<CodexRpc>>, Option<Stopping>, usize) {
+        let Inner { threads, switched, .. } = inner;
+        let mut active = 0;
+        for t in threads.values_mut().filter(|t| t.account == account) {
+            if t.hibernated.is_some() {
+                t.waking = false;
+                continue;
+            }
+            if t.active() {
+                active += 1;
+                switched.insert(t.info.session_id.clone());
+            }
+            t.was_active = t.active();
+            t.info.status = SessionStatus::Unknown;
+            t.pending.clear();
+            t.turn_id = None;
+            t.stop_resume_retry();
+        }
+        let s = inner.server(account);
+        let rpc = s.rpc.take();
+        let stopping = std::mem::take(&mut s.started_here).then(|| {
+            let stop = (self.o.stop_server)(account).shared();
+            s.stopping = Some(stop.clone());
+            stop
+        });
+        (rpc, stopping, active)
+    }
+
+    /// Closes the connection that `leave` took, and waits for the app-server to stop.
+    async fn left(&self, account: &str, rpc: Option<Arc<CodexRpc>>, stopping: Option<Stopping>, why: &str) {
+        if let Some(rpc) = rpc {
+            rpc.close();
+        }
         if let Some(stop) = stopping {
-            log!("stopping Codex's app-server, which no session of Codex uses");
+            log!("stopping the app-server of Codex's account {account}, {why}");
             stop.await;
-            self.lock().stopping = None;
+            self.lock().server(account).stopping = None;
         }
     }
 
@@ -1009,7 +1265,8 @@ impl CodexSessions {
     }
 
     /// Adds the thread that `answer` (of `method`) gives to Gasho's sessions, in `cwd`, named `name` (in Codex too
-    /// when `tell_codex`), counting its tokens from `usage`, with `launched_by` as its parent; a chat when `chat`.
+    /// when `tell_codex`), counting its tokens from `usage`, with `launched_by` as its parent; a chat when `chat`. It
+    /// runs with `account`, whose app-server `rpc` is.
     #[allow(clippy::too_many_arguments)]
     async fn adopt(
         self: &Arc<Self>,
@@ -1022,6 +1279,7 @@ impl CodexSessions {
         usage: ThreadUsage,
         launched_by: Option<SessionParent>,
         chat: bool,
+        account: &str,
     ) -> Result<String, String> {
         let thread = answer.get("thread").cloned().unwrap_or(Value::Null);
         let Some(thread_id) = str_at(&thread, "id").map(String::from) else {
@@ -1029,7 +1287,14 @@ impl CodexSessions {
         };
         let serial = {
             let mut inner = self.lock();
-            let serial = add(&mut inner, &thread_id, cwd, name.map(String::from), Some(now_ms()));
+            let serial = add(
+                &mut inner,
+                &thread_id,
+                cwd,
+                name.map(String::from),
+                Some(now_ms()),
+                account,
+            );
             if let Some(t) = inner.thread(&thread_id, serial) {
                 // Only a thread started here without a name is named after its first message; one forked or opened
                 // again has had its first message already.
@@ -1128,11 +1393,16 @@ impl CodexSessions {
 
     /// What "/" offers in a session (session.skills): compacting it, and Codex's skills for its folder.
     pub async fn skills(self: &Arc<Self>, session_id: &str) -> CommandResult {
-        let Some(cwd) = self.cwd_of(session_id) else {
+        let Some((cwd, account)) = self
+            .lock()
+            .threads
+            .get(session_id)
+            .map(|t| (t.info.cwd.clone(), t.account.clone()))
+        else {
             return error(NO_SESSION);
         };
         let listed = async {
-            let rpc = self.ensure().await?;
+            let rpc = self.ensure(&account).await?;
             rpc.request("skills/list", json!({ "cwds": [cwd] }))
                 .await
                 .map_err(|e| e.to_string())
@@ -1158,7 +1428,7 @@ impl CodexSessions {
             if t.hibernated.is_some() {
                 return error(NOT_WORKING);
             }
-            (t.serial, inner.rpc.clone(), t.turn_id.clone())
+            (t.serial, inner.rpc_of(&t.account), t.turn_id.clone())
         };
         let Some(rpc) = rpc else {
             return error("Codex とつながっていません。");
@@ -1209,7 +1479,7 @@ impl CodexSessions {
                 },
                 None => t.background.values().cloned().collect(),
             };
-            (inner.rpc.clone(), tasks)
+            (inner.rpc_of(&t.account), tasks)
         };
         let (agents, shells): (Vec<_>, Vec<_>) = tasks.into_iter().partition(|x| x.kind == BackgroundTaskKind::Agent);
         if agents.is_empty() {
@@ -1254,11 +1524,16 @@ impl CodexSessions {
     }
 
     pub async fn rename(self: &Arc<Self>, session_id: &str, name: &str) -> CommandResult {
-        let Some(serial) = self.lock().threads.get(session_id).map(|t| t.serial) else {
+        let Some((serial, account)) = self
+            .lock()
+            .threads
+            .get(session_id)
+            .map(|t| (t.serial, t.account.clone()))
+        else {
             return error(NO_SESSION);
         };
         let done = async {
-            let rpc = self.ensure().await?;
+            let rpc = self.ensure(&account).await?;
             rpc.request("thread/name/set", json!({ "threadId": session_id, "name": name }))
                 .await
                 .map_err(|e| e.to_string())
@@ -1283,7 +1558,7 @@ impl CodexSessions {
             let Some(t) = inner.threads.get(session_id) else {
                 return error(NO_SESSION);
             };
-            (t.serial, inner.rpc.clone(), t.turn_id.clone(), t.active())
+            (t.serial, inner.rpc_of(&t.account), t.turn_id.clone(), t.active())
         };
         if let Some(rpc) = rpc {
             let turn = match turn {
@@ -1319,7 +1594,7 @@ impl CodexSessions {
     ) -> Option<String> {
         {
             let mut inner = self.lock();
-            let rpc = inner.rpc.clone();
+            let rpc = inner.threads.get(session_id).and_then(|t| inner.rpc_of(&t.account));
             let Some(t) = inner.threads.get_mut(session_id) else {
                 return Some("この確認は、すでに答えが出ています。".into());
             };
@@ -1347,11 +1622,16 @@ impl CodexSessions {
         before: Option<i64>,
         limit: i64,
     ) -> (Vec<TranscriptEntry>, i64, i64, Option<String>) {
-        let Some(serial) = self.lock().threads.get(session_id).map(|t| t.serial) else {
+        let Some((serial, account)) = self
+            .lock()
+            .threads
+            .get(session_id)
+            .map(|t| (t.serial, t.account.clone()))
+        else {
             return (Vec::new(), 0, 0, Some("session not found".into()));
         };
         let read = async {
-            self.ensure().await?;
+            self.ensure(&account).await?;
             self.read_once(session_id, serial).await
         };
         if let Err(e) = read.await {
@@ -1396,28 +1676,31 @@ impl CodexSessions {
     /// an input loads them again (wake).
     pub async fn hibernate_idle(self: &Arc<Self>, after_ms: i64) {
         let now = now_ms();
-        let (rpc, ready) = {
+        let ready = {
             let mut inner = self.lock();
-            let Some(rpc) = inner.rpc.clone().filter(|r| r.open()) else {
-                return;
-            };
-            let ready: Vec<(String, u64)> = inner
+            let open: HashMap<String, Arc<CodexRpc>> = inner
+                .servers
+                .iter()
+                .filter_map(|(a, s)| Some((a.clone(), s.rpc.clone().filter(|r| r.open())?)))
+                .collect();
+            let ready: Vec<(String, u64, Arc<CodexRpc>)> = inner
                 .threads
                 .values_mut()
                 .filter(|t| t.may_hibernate(now, after_ms))
-                .map(|t| {
+                .filter_map(|t| {
+                    let rpc = open.get(&t.account)?.clone();
                     t.hibernated = Some(now);
                     t.leaving = true;
-                    (t.info.session_id.clone(), t.serial)
+                    Some((t.info.session_id.clone(), t.serial, rpc))
                 })
                 .collect();
-            (rpc, ready)
+            ready
         };
         if ready.is_empty() {
             return;
         }
         self.changed();
-        for (id, serial) in ready {
+        for (id, serial, rpc) in ready {
             if let Err(e) = rpc.request("thread/unsubscribe", json!({ "threadId": id })).await {
                 log!("could not leave the thread {id} {e}");
             }
@@ -1458,13 +1741,16 @@ impl CodexSessions {
     }
 
     fn wake_now(self: &Arc<Self>, id: String, serial: u64) {
-        if let Some(t) = self.lock().thread(&id, serial) {
+        let Some(account) = self.lock().thread(&id, serial).map(|t| {
             t.waking = true;
-        }
+            t.account.clone()
+        }) else {
+            return;
+        };
         self.changed();
         let me = self.clone();
         tokio::spawn(async move {
-            let rpc = match me.ensure().await {
+            let rpc = match me.ensure(&account).await {
                 Ok(rpc) => rpc,
                 Err(e) => {
                     log!("could not load the thread {id} {e}");
@@ -1494,24 +1780,27 @@ impl CodexSessions {
 
     // ---- the connection ----
 
-    async fn ensure(self: &Arc<Self>) -> Result<Arc<CodexRpc>, String> {
+    /// The connection to the app-server of `account`, opened (and the app-server started) if need be.
+    async fn ensure(self: &Arc<Self>, account: &str) -> Result<Arc<CodexRpc>, String> {
         let opening = {
             let mut inner = self.lock();
-            if let Some(rpc) = inner.rpc.as_ref().filter(|r| r.open()) {
+            let s = inner.server(account);
+            if let Some(rpc) = s.rpc.as_ref().filter(|r| r.open()) {
                 return Ok(rpc.clone());
             }
-            match &inner.opening {
+            match &s.opening {
                 Some(o) => o.clone(),
                 None => {
                     let me = self.clone();
+                    let a = account.to_string();
                     let o: Opening = async move {
-                        let r = me.open().await;
-                        me.lock().opening = None;
+                        let r = me.open(a.clone()).await;
+                        me.lock().server(&a).opening = None;
                         r
                     }
                     .boxed()
                     .shared();
-                    inner.opening = Some(o.clone());
+                    s.opening = Some(o.clone());
                     o
                 }
             }
@@ -1519,25 +1808,28 @@ impl CodexSessions {
         opening.await
     }
 
-    fn open(self: &Arc<Self>) -> BoxFuture<'static, Result<Arc<CodexRpc>, String>> {
+    fn open(self: &Arc<Self>, account: String) -> BoxFuture<'static, Result<Arc<CodexRpc>, String>> {
         let me = self.clone();
         Box::pin(async move {
-            let stopping = me.lock().stopping.clone();
+            let stopping = me.lock().server(&account).stopping.clone();
             if let Some(stopping) = stopping {
                 stopping.await;
             }
             let (connection, had_limits) = {
                 let mut inner = me.lock();
                 inner.connection += 1;
-                inner.limits_updated = false;
-                (inner.connection, inner.limits.take().is_some())
+                let connection = inner.connection;
+                let s = inner.server(&account);
+                s.connection = connection;
+                s.limits_updated = false;
+                (connection, s.limits.take().is_some())
             };
             if had_limits {
                 me.changed();
             }
-            let server = (me.o.start_server)().await?;
+            let server = (me.o.start_server)(&account).await?;
             if server.started {
-                me.lock().started_here = true;
+                me.lock().server(&account).started_here = true;
             }
             let socket = server.socket;
             // Until it is connected there are no threads loaded in it for it to say anything about.
@@ -1551,7 +1843,7 @@ impl CodexSessions {
                         Incoming::Notification { method, params } if method == "account/rateLimits/updated" => {
                             me.take_updated_limits(connection, params.get("rateLimits"))
                         }
-                        Incoming::Notification { method, params } => me.on_notification(&method, &params),
+                        Incoming::Notification { method, params } => me.on_notification(rpc, &method, &params),
                         Incoming::Request { id, method, params } => {
                             if connected.load(Ordering::SeqCst) {
                                 me.on_request(rpc, &id, &method, &params);
@@ -1577,13 +1869,16 @@ impl CodexSessions {
             // A hibernated thread stays unloaded, unless an input waits for it.
             let threads: Vec<(String, u64)> = {
                 let mut inner = me.lock();
-                inner.rpc = Some(rpc.clone());
-                inner.retry_ms = RETRY_MIN;
-                inner.list_failed_at = None;
+                let s = inner.server(&account);
+                s.rpc = Some(rpc.clone());
+                s.retry_ms = RETRY_MIN;
+                if account == (me.o.default_account)() {
+                    inner.list_failed_at = None;
+                }
                 inner
                     .threads
                     .values_mut()
-                    .filter(|t| t.needs_connection())
+                    .filter(|t| t.account == account && t.needs_connection())
                     .map(|t| {
                         if t.hibernated.is_some() {
                             t.waking = true;
@@ -1600,7 +1895,7 @@ impl CodexSessions {
             .await;
             // A retry that came while the threads were loading found this connection still opening, and left it at that.
             if !rpc.open() {
-                me.retry_later();
+                me.retry_later(&account);
             }
             me.changed();
             {
@@ -1611,56 +1906,45 @@ impl CodexSessions {
         })
     }
 
-    /// Starts the app-server again (with the account that is the default now, which start_server reads): the
-    /// connection is left, the app-server gasho-daemon started is stopped, and the threads are loaded again into a new
-    /// one. Turns under way stop there; their threads are told so. Gives how many turns were under way (a hibernated
-    /// thread has none). Nothing is started when no session of Codex needs the app-server: the next one that does
-    /// starts it.
+    /// Moves every thread to the account that is the default now (while the Beta feature codex-account-servers is
+    /// off): the connections are left, the app-servers gasho-daemon started are stopped, and the threads are loaded
+    /// again into the default's. Turns under way stop there; their threads are told so. Gives how many turns were
+    /// under way (a hibernated thread has none). Nothing is started when no session of Codex needs the app-server: the
+    /// next one that does starts it.
     pub async fn restart_server(self: &Arc<Self>) -> usize {
-        let opening = self.lock().opening.clone();
-        if let Some(o) = opening {
+        let openings: Vec<Opening> = self.lock().servers.values().filter_map(|s| s.opening.clone()).collect();
+        for o in openings {
             let _ = o.await;
         }
-        let (rpc, stopping, active) = {
+        let account = (self.o.default_account)();
+        let (left, active, moved) = {
             let mut inner = self.lock();
-            let active: Vec<String> = inner
-                .threads
-                .values()
-                .filter(|t| t.hibernated.is_none() && t.active())
-                .map(|t| t.info.session_id.clone())
-                .collect();
-            inner.switched.extend(active.iter().cloned());
-            let rpc = inner.rpc.take();
-            for t in inner.threads.values_mut() {
-                if t.hibernated.is_some() {
-                    t.waking = false;
-                    continue;
-                }
-                t.was_active = t.active();
-                t.info.status = SessionStatus::Unknown;
-                t.pending.clear();
-                t.turn_id = None;
-                t.stop_resume_retry();
+            let accounts: Vec<String> = inner.servers.keys().cloned().collect();
+            let mut active = 0;
+            let mut left = Vec::new();
+            for a in accounts {
+                let (rpc, stopping, n) = self.leave(&mut inner, &a);
+                active += n;
+                left.push((a, rpc, stopping));
             }
-            let stopping = std::mem::take(&mut inner.started_here).then(|| {
-                let stop = (self.o.stop_server)().shared();
-                inner.stopping = Some(stop.clone());
-                stop
-            });
-            (rpc, stopping, active.len())
+            let mut moved = false;
+            for t in inner.threads.values_mut().filter(|t| t.account != account) {
+                t.account.clone_from(&account);
+                moved = true;
+            }
+            (left, active, moved)
         };
-        if let Some(rpc) = rpc {
-            rpc.close();
+        for (a, rpc, stopping) in left {
+            self.left(&a, rpc, stopping, "to start it again with another account")
+                .await;
         }
-        if let Some(stop) = stopping {
-            log!("stopping Codex's app-server, to start it again with another account");
-            stop.await;
-            self.lock().stopping = None;
+        if moved {
+            self.save().await;
         }
         self.changed();
         let needed = self.lock().threads.values().any(Thread::needs_connection);
         if needed {
-            self.connect_in_background();
+            self.connect_in_background(&account);
         }
         active
     }
@@ -1687,40 +1971,52 @@ impl CodexSessions {
         }
     }
 
-    fn connect_in_background(self: &Arc<Self>) {
+    fn connect_in_background(self: &Arc<Self>, account: &str) {
         let me = self.clone();
+        let account = account.to_string();
         tokio::spawn(async move {
-            if let Err(e) = me.ensure().await {
-                log!("cannot connect to Codex's app-server {e}");
-                me.retry_later();
+            if let Err(e) = me.ensure(&account).await {
+                log!("cannot connect to the app-server of Codex's account {account} {e}");
+                me.retry_later(&account);
             }
         });
     }
 
-    fn retry_later(self: &Arc<Self>) {
+    fn retry_later(self: &Arc<Self>, account: &str) {
         let mut inner = self.lock();
-        if inner.retry_timer.is_some() || !inner.threads.values().any(Thread::needs_connection) {
+        let needed = inner
+            .threads
+            .values()
+            .any(|t| t.account == account && t.needs_connection());
+        let s = inner.server(account);
+        if s.retry_timer.is_some() || !needed {
             return;
         }
-        let ms = inner.retry_ms;
-        inner.retry_ms = (ms * 2).min(RETRY_MAX);
+        let ms = s.retry_ms;
+        s.retry_ms = (ms * 2).min(RETRY_MAX);
         let me = self.clone();
+        let a = account.to_string();
         let timer = tokio::spawn(async move {
             tokio::time::sleep(Duration::from_millis(ms)).await;
-            me.lock().retry_timer = None;
-            me.connect_in_background();
+            me.lock().server(&a).retry_timer = None;
+            me.connect_in_background(&a);
         });
-        inner.retry_timer = Some(timer.abort_handle());
+        s.retry_timer = Some(timer.abort_handle());
     }
 
     fn on_closed(self: &Arc<Self>, rpc: &Arc<CodexRpc>) {
-        {
+        let account = {
             let mut inner = self.lock();
-            if !inner.rpc_is(rpc) {
+            let Some((account, s)) = inner
+                .servers
+                .iter_mut()
+                .find(|(_, s)| s.rpc.as_ref().is_some_and(|r| Arc::ptr_eq(r, rpc)))
+            else {
                 return;
-            }
-            inner.rpc = None;
-            for t in inner.threads.values_mut() {
+            };
+            s.rpc = None;
+            let account = account.clone();
+            for t in inner.threads.values_mut().filter(|t| t.account == account) {
                 // Loaded again with the connection when an input waits for it.
                 if t.hibernated.is_some() {
                     t.waking = false;
@@ -1732,10 +2028,11 @@ impl CodexSessions {
                 t.turn_id = None;
                 t.stop_resume_retry();
             }
-        }
-        log!("the connection to Codex's app-server ended");
+            account
+        };
+        log!("the connection to the app-server of Codex's account {account} ended");
         self.changed();
-        self.retry_later();
+        self.retry_later(&account);
     }
 
     /// Loads a thread into this connection, and catches up with what happened while it was away.
@@ -1944,7 +2241,7 @@ impl CodexSessions {
 
     // ---- what the app-server says ----
 
-    fn on_notification(self: &Arc<Self>, method: &str, params: &Map<String, Value>) {
+    fn on_notification(self: &Arc<Self>, rpc: &Arc<CodexRpc>, method: &str, params: &Map<String, Value>) {
         let Some(id) = params.get("threadId").and_then(Value::as_str) else {
             return;
         };
@@ -1956,7 +2253,7 @@ impl CodexSessions {
         let (mut flush, mut save, mut resume, mut days) = (false, false, None, None);
         let serial = {
             let mut inner = self.lock();
-            let rpc = inner.rpc.clone();
+            let rpc = inner.rpc_is(rpc).then(|| rpc.clone());
             let Some(t) = inner.threads.get_mut(id) else { return };
             let mut agents = Vec::new();
             match method {
@@ -2071,10 +2368,10 @@ impl CodexSessions {
         self.take_read_limits(connection, answer.ok());
     }
 
-    /// account/rateLimits/read on the app-server the sessions are connected to, the default account's (usage.get); None
-    /// while there is no connection, which this does not open.
-    pub async fn read_limits_now(&self) -> Option<Result<Value, String>> {
-        let rpc = self.lock().rpc.clone().filter(|r| r.open())?;
+    /// account/rateLimits/read on the app-server of `account` the sessions are connected to (usage.get); None while
+    /// there is no connection to it, which this does not open.
+    pub async fn read_limits_now(&self, account: &str) -> Option<Result<Value, String>> {
+        let rpc = self.lock().rpc_of(account).filter(|r| r.open())?;
         Some(
             rpc.request("account/rateLimits/read", Value::Null)
                 .await
@@ -2088,21 +2385,21 @@ impl CodexSessions {
     fn take_read_limits(&self, connection: u64, answer: Option<Value>) {
         {
             let mut inner = self.lock();
-            if inner.connection != connection {
+            let Some(s) = inner.servers.values_mut().find(|s| s.connection == connection) else {
                 return;
-            }
+            };
             let read = answer.and_then(|r| limits_of(snapshot_of_read(&r), None, now_ms()));
-            let limits = match inner.limits.clone() {
-                Some(mut updated) if inner.limits_updated => {
+            let limits = match s.limits.clone() {
+                Some(mut updated) if s.limits_updated => {
                     updated.plan = updated.plan.or_else(|| read.and_then(|r| r.plan));
                     Some(updated)
                 }
                 _ => read,
             };
-            if inner.limits == limits {
+            if s.limits == limits {
                 return;
             }
-            inner.limits = limits;
+            s.limits = limits;
         }
         self.changed();
     }
@@ -2112,14 +2409,14 @@ impl CodexSessions {
     fn take_updated_limits(&self, connection: u64, snapshot: Option<&Value>) {
         {
             let mut inner = self.lock();
-            if inner.connection != connection {
-                return;
-            }
-            let Some(limits) = limits_of(snapshot, inner.limits.as_ref(), now_ms()) else {
+            let Some(s) = inner.servers.values_mut().find(|s| s.connection == connection) else {
                 return;
             };
-            inner.limits = Some(limits);
-            inner.limits_updated = true;
+            let Some(limits) = limits_of(snapshot, s.limits.as_ref(), now_ms()) else {
+                return;
+            };
+            s.limits = Some(limits);
+            s.limits_updated = true;
         }
         self.changed();
     }
@@ -2222,7 +2519,7 @@ impl CodexSessions {
         Box::pin(async move {
             let (rpc, input, cwd, started) = {
                 let mut inner = me.lock();
-                let rpc = inner.rpc.clone();
+                let rpc = inner.threads.get(&id).and_then(|t| inner.rpc_of(&t.account));
                 let t = inner.thread(&id, serial)?;
                 let (Some(rpc), Some(input)) = (rpc, t.queue.front().cloned()) else {
                     return None;
@@ -2425,9 +2722,10 @@ impl CodexSessions {
                 None => {
                     let me = self.clone();
                     let id = id.to_string();
+                    let account = t.account.clone();
                     let l: Loading = async move {
                         let read = async {
-                            let rpc = me.ensure().await?;
+                            let rpc = me.ensure(&account).await?;
                             me.read(&rpc, &id).await.map_err(|e| e.to_string())
                         }
                         .await;
@@ -2594,6 +2892,7 @@ impl CodexSessions {
                     o.insert("name".into(), json!(name));
                 }
                 o.insert("launchedAt".into(), json!(t.launched_at));
+                o.insert("account".into(), json!(t.account));
                 if let Some(p) = &t.info.launched_by {
                     o.insert("launchedBy".into(), json!(p));
                 }
@@ -2844,13 +3143,14 @@ fn next_cursor(r: &Value) -> Option<String> {
 }
 
 /// Adds a thread (in place of one with the same id); returns its serial.
-fn add(inner: &mut Inner, id: &str, cwd: &str, name: Option<String>, launched_at: Option<i64>) -> u64 {
+fn add(inner: &mut Inner, id: &str, cwd: &str, name: Option<String>, launched_at: Option<i64>, account: &str) -> u64 {
     let at = launched_at.unwrap_or_else(now_ms);
     inner.serial += 1;
     let mut t = Thread {
         serial: inner.serial,
         info: session_info(id, cwd, at),
         launched_at: at,
+        account: account.into(),
         usage: None,
         queue: VecDeque::new(),
         sending: false,
