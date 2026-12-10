@@ -857,7 +857,7 @@ async fn files_sent_to_a_session_of_codex_are_kept_mentioned_and_its_images_show
     let (d, mut sent) = f.daemon();
     let mut seen = Vec::new();
     let launched = d
-        .launch_codex(&f.folder.to_string_lossy(), None, None, None, None, false)
+        .launch_codex(&f.folder.to_string_lossy(), None, None, None, None, false, None)
         .await;
     assert!(launched.ok);
     let file = |name: &str, data: &[u8]| InputFile {
@@ -1187,4 +1187,149 @@ async fn a_chat_of_codex_is_started_from_gashos_screen_read_only_and_marked_in_t
     assert_eq!(s["profile"], "chat");
     assert_eq!(d.control_sessions()[0]["profile"], "chat");
     assert!(d.launched.chat_folders.contains(&folder));
+}
+
+// ---- an app-server for each account (4rtofl/Gasho.Epic#499) ----
+
+/// A saved account of Codex besides "home" (the default).
+const WORK: &str = "11111111-2222-3333-4444-555555555555";
+
+/// The fixture with `WORK` saved, whose `codex` answers with the app-server of the account its CODEX_HOME is: `work`
+/// for WORK's folder, the fixture's otherwise.
+fn with_work(f: &Fixture) -> FakeAppServer {
+    let work = FakeAppServer::start(f.tmp.path().join("work.sock"));
+    work.handle("thread/start", |p, _| {
+        Ok(json!({ "thread": { "id": "thread-w", "cwd": p["cwd"], "status": { "type": "idle" } }, "model": "gpt-test" }))
+    });
+    let dir = f.tmp.path();
+    std::fs::create_dir_all(dir.join("accounts/codex").join(WORK)).unwrap();
+    let saved = json!({ "codex": { "default": "home", "accounts": [WORK] } });
+    std::fs::write(dir.join("accounts.json"), saved.to_string()).unwrap();
+    let codex = dir.join("codex");
+    std::fs::write(
+        &codex,
+        format!(
+            "#!/bin/sh\ncase \"$1\" in\n--version) echo 'codex-cli 0.170.0';;\nlogin) echo 'Logged in using ChatGPT' >&2;;\napp-server) case \"$CODEX_HOME\" in *{WORK}) echo '{}';; *) echo '{}';; esac;;\nesac\n",
+            json!({ "status": "started", "socketPath": work.socket }),
+            json!({ "status": "started", "socketPath": f.server.socket }),
+        ),
+    )
+    .unwrap();
+    work
+}
+
+fn last_capabilities(seen: &[Value]) -> Value {
+    seen.iter()
+        .rev()
+        .find(|m| m["type"] == "capabilities")
+        .cloned()
+        .unwrap_or_default()
+}
+
+#[tokio::test]
+async fn while_codex_account_servers_is_enabled_a_session_of_codex_runs_with_the_account_asked_for_and_a_switch_stops_nothing()
+ {
+    let f = Fixture::new();
+    let work = with_work(&f);
+    let (d, mut sent) = f.daemon();
+    let mut seen = Vec::new();
+    let folder = f.folder.to_string_lossy().into_owned();
+    let launch = |id: &str, account: Option<&str>| HubToDaemon::SessionLaunch {
+        request_id: id.into(),
+        cwd: folder.clone(),
+        name: None,
+        trust: Some(true),
+        agent: Some(AgentKind::Codex),
+        effort: None,
+        model: None,
+        profile: None,
+        account: account.map(String::from),
+    };
+
+    // Off: no account is taken, and the capabilities do not offer one.
+    d.emit_capabilities();
+    sent_now(&mut sent, &mut seen);
+    assert_eq!(last_capabilities(&seen).get("canPickCodexAccount"), None);
+    let r = ask(&d, &mut sent, &mut seen, launch("off", Some(WORK))).await;
+    assert!(r["error"].as_str().unwrap().contains("codex-account-servers"), "{r}");
+    assert!(work.called("thread/start").is_empty());
+
+    d.on_hub_message(HubToDaemon::Beta {
+        enabled: vec!["codex-account-servers".into(), "account-usage".into()],
+    });
+    sent_now(&mut sent, &mut seen);
+    assert_eq!(last_capabilities(&seen)["canPickCodexAccount"], true);
+    let r = ask(&d, &mut sent, &mut seen, launch("nope", Some("nope"))).await;
+    assert_eq!(r["ok"], false);
+
+    let r = ask(&d, &mut sent, &mut seen, launch("work", Some(WORK))).await;
+    assert_eq!(r, json!({ "ok": true, "sessionId": "thread-w" }));
+    let r = ask(&d, &mut sent, &mut seen, launch("home", None)).await;
+    assert_eq!(r, json!({ "ok": true, "sessionId": THREAD }));
+    assert_eq!(
+        (f.server.called("thread/start").len(), work.called("thread/start").len()),
+        (1, 1)
+    );
+    d.emit_sessions();
+    sent_now(&mut sent, &mut seen);
+    let listed = last_sessions(&seen);
+    let account_of = |id: &str| listed.iter().find(|s| s["sessionId"] == id).unwrap()["account"].clone();
+    assert_eq!(
+        (account_of("thread-w"), account_of(THREAD)),
+        (json!(WORK), json!("home"))
+    );
+
+    // The usage of an account is read on its app-server while one runs.
+    work.handle("account/rateLimits/read", |_, _| {
+        Ok(json!({ "rateLimits": { "limitId": "codex", "primary": { "usedPercent": 70 }, "planType": "pro" } }))
+    });
+    let read = work.called("account/rateLimits/read").len();
+    d.on_hub_message(HubToDaemon::UsageGet {
+        agent: Some(gasho_protocol::UsageAgent::Codex),
+        account: Some(WORK.into()),
+    });
+    let end = tokio::time::Instant::now() + Duration::from_secs(10);
+    let usage = loop {
+        sent_now(&mut sent, &mut seen);
+        if let Some(u) = seen.iter().find(|m| m["type"] == "usage" && m["account"] == WORK) {
+            break u.clone();
+        }
+        assert!(tokio::time::Instant::now() < end, "no usage");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    };
+    assert_eq!(usage["codex"]["primary"]["percent"], 70.0);
+    assert_eq!(work.called("account/rateLimits/read").len(), read + 1);
+
+    // Switching the default starts no app-server again.
+    let r = ask(
+        &d,
+        &mut sent,
+        &mut seen,
+        HubToDaemon::AccountDefaultSet {
+            request_id: "default".into(),
+            agent: AgentKind::Codex,
+            account: WORK.into(),
+        },
+    )
+    .await;
+    assert_eq!(r, json!({ "ok": true, "stoppedTurns": 0 }));
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!((f.server.clients(), work.clients()), (1, 1));
+    assert!(f.server.called("thread/resume").is_empty());
+
+    // An account a session runs with is logged out only with force.
+    let r = ask(
+        &d,
+        &mut sent,
+        &mut seen,
+        HubToDaemon::AccountLogout {
+            request_id: "logout".into(),
+            agent: AgentKind::Codex,
+            account: WORK.into(),
+            force: None,
+        },
+    )
+    .await;
+    assert_eq!(r["inUse"], json!(["thread-w"]));
+    assert_eq!(r["ok"], false);
 }

@@ -18,13 +18,14 @@ use crate::log;
 /// list) is enabled only while every gasho-daemon connected says its id. The id of a feature that this version does
 /// not run is not said: the Gasho server would take it as there. A Beta feature of gasho-daemon adds its id here, with
 /// the code that runs it.
-pub(crate) const KNOWN: [&str; 6] = [
+pub(crate) const KNOWN: [&str; 7] = [
     SESSION_PAGING,
     GITHUB_AUTOMATIONS,
     CLONE_PALETTE,
     KANBAN_PLUGIN_CHAT,
     ACCOUNT_USAGE,
     SESSION_ACCOUNTS,
+    CODEX_ACCOUNT_SERVERS,
 ];
 
 /// The session screen that shows a conversation a turn at a time (Gasho.Hub's docs/session-paging.md): the sessions
@@ -52,6 +53,11 @@ pub(crate) const ACCOUNT_USAGE: &str = "account-usage";
 /// session.resume take an `account`, a session wakes and forks with the account it was started with, an account in use
 /// is logged out only with `force`, and the capabilities say canPickAccount.
 pub(crate) const SESSION_ACCOUNTS: &str = "session-accounts";
+
+/// An app-server of Codex for each account in use, and choosing the account of each session of Codex
+/// (4rtofl/Gasho.Epic#499): session.launch, session.fork and session.resume take an `account` for Codex too, switching
+/// the default stops no turn, the app-servers stop with gasho-daemon, and the capabilities say canPickCodexAccount.
+pub(crate) const CODEX_ACCOUNT_SERVERS: &str = "codex-account-servers";
 
 /// The ids this gasho-daemon says it knows (KNOWN), and those enabled for it, as the Gasho server last told.
 pub(crate) struct BetaFeatures {
@@ -157,7 +163,8 @@ mod tests {
                 "clone-palette",
                 "kanban-plugin-chat",
                 "account-usage",
-                "session-accounts"
+                "session-accounts",
+                "codex-account-servers"
             ])
         );
 

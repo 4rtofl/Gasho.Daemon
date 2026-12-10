@@ -201,8 +201,8 @@ impl Daemon {
     }
 
     /// The usage limits of `agent`'s account `account` (account-usage): when neither is given, those of Claude Code's
-    /// default account, as before. Codex's are read on the sessions' app-server when it runs with that account, else on
-    /// one of its own.
+    /// default account, as before. Codex's are read on the app-server of that account when the sessions have one
+    /// running, else on one of its own.
     async fn usage_of(&self, agent: Option<UsageAgent>, account: Option<&str>) -> Result<Limits, String> {
         if (agent.is_some() || account.is_some()) && !self.beta_enabled(beta::ACCOUNT_USAGE) {
             return Err(NO_ACCOUNT_USAGE.into());
@@ -221,12 +221,7 @@ impl Daemon {
             let env = self.accounts.env(agent, id);
             return self.reading.plan_usage.read(id, env).await.map(Limits::Claude);
         }
-        let shared = if id == default {
-            self.codex.read_limits_now().await
-        } else {
-            None
-        };
-        let answer = match shared {
+        let answer = match self.codex.read_limits_now(id).await {
             Some(answer) => answer,
             None => self.accounts.read_codex_limits(id).await,
         }

@@ -709,7 +709,7 @@ impl Daemon {
 
     /// `effort` is the level as the agent names it: one of Claude Code's (checked already), or one Codex checks against
     /// its model. `profile`: a chat (chat.rs) of Claude Code or Codex; a session started in a chat's folder is one too.
-    /// `account`: the account of Claude Code to start with (Daemon::account_to_start); the default when None.
+    /// `account`: the account of Claude Code (of Codex) to start with (Daemon::account_to_start); the default when None.
     #[allow(clippy::too_many_arguments)]
     pub async fn launch_with_profile(
         self: &Arc<Self>,
@@ -745,7 +745,7 @@ impl Daemon {
                 error(CODEX_NO_CHROME)
             } else {
                 let defaults = self.l().agent_defaults.lock().unwrap().codex.clone();
-                self.launch_codex(cwd, name, effort, defaults.as_ref(), launched_by, chat)
+                self.launch_codex(cwd, name, effort, defaults.as_ref(), launched_by, chat, Some(account))
                     .await
             };
         }
@@ -3168,14 +3168,19 @@ impl Daemon {
         v
     }
 
-    /// The sessions of Codex as the Gasho server is told them: a parent by the id it has now (parent_now).
+    /// The sessions of Codex as the Gasho server is told them: a parent by the id it has now (parent_now), and their
+    /// accounts only while they pick them.
     pub fn codex_view(&self) -> Vec<SessionInfo> {
         let sessions = self.codex.sessions();
+        let picks = self.codex_picks_accounts();
         let mg = self.managed();
         sessions
             .into_iter()
             .map(|mut i| {
                 i.launched_by = i.launched_by.map(|lb| parent_now(&mg, &lb));
+                if !picks {
+                    i.account = None;
+                }
                 i
             })
             .collect()

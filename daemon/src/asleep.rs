@@ -985,10 +985,12 @@ impl Daemon {
         account: Option<&str>,
     ) -> CommandResult {
         if self.codex.has(session_id) {
-            if let Err(e) = self.account_to_start(Some(AgentKind::Codex), account, None) {
-                return error(e);
-            }
-            return self.fork_codex(session_id, name, chrome).await;
+            let account =
+                match self.account_to_start(Some(AgentKind::Codex), account, self.codex.account_of(session_id)) {
+                    Ok(a) => a,
+                    Err(e) => return error(e),
+                };
+            return self.fork_codex(session_id, name, chrome, Some(account)).await;
         }
         if self.antigravity.has(session_id) {
             return self.fork_antigravity();
@@ -1169,9 +1171,14 @@ impl Daemon {
             }
             return self.wake_asked(session_id);
         }
-        // Only Claude Code's sessions pick their accounts.
+        // A session of Codex goes on with its account; Antigravity's sessions pick none.
+        let agent = if self.codex.has(session_id) {
+            Some(AgentKind::Codex)
+        } else {
+            Some(AgentKind::Antigravity)
+        };
         if (self.codex.has(session_id) || self.antigravity.has(session_id))
-            && let Err(e) = self.account_to_start(Some(AgentKind::Codex), account, None)
+            && let Err(e) = self.account_to_start(agent, account, None)
         {
             return error(e);
         }
@@ -1187,14 +1194,18 @@ impl Daemon {
         let open = self.state.lock().unwrap().tracked.contains_key(session_id);
         let file = find_transcript(&self.cfg.claude_dir, session_id).await;
         if file.is_none() && !open {
-            if let Err(e) = self.account_to_start(Some(AgentKind::Codex), account, None) {
-                return error(e);
-            }
+            let picked = match account {
+                Some(_) => match self.account_to_start(Some(AgentKind::Codex), account, None) {
+                    Ok(a) => Some(a),
+                    Err(e) => return error(e),
+                },
+                None => None,
+            };
             // Antigravity's conversations are those agy listed last (session/list); the rest may be Codex's.
             if let Some(r) = self.resume_antigravity(session_id).await {
                 return r;
             }
-            return self.resume_codex(session_id).await;
+            return self.resume_codex(session_id, picked).await;
         }
         if !self.state.lock().unwrap().can_launch {
             return error(NO_TERMINAL);
