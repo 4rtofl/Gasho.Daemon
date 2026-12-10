@@ -609,6 +609,7 @@ pub fn repo_info() -> DaemonUpdateInfo {
 
 fn result(ok: bool, error: Option<String>) -> CommandResult {
     CommandResult {
+        automation_runs: None,
         changes: None,
         conflict: None,
         ended: None,

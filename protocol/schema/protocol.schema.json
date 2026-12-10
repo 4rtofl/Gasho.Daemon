@@ -262,6 +262,335 @@
       ],
       "type": "object"
     },
+    "Automation": {
+      "additionalProperties": false,
+      "description": "An automation: when its trigger happens, gasho-daemon starts a session in its folder and sends it its prompt.",
+      "properties": {
+        "activeSince": {
+          "$ref": "#/definitions/Int",
+          "description": "Only the events from this time on start it: when it was added, changed or resumed."
+        },
+        "createdAt": {
+          "$ref": "#/definitions/Int"
+        },
+        "enabled": {
+          "description": "false: paused.",
+          "type": "boolean"
+        },
+        "error": {
+          "description": "Why GitHub could not be read for it the last time; absent once it is read.",
+          "type": "string"
+        },
+        "folder": {
+          "$ref": "#/definitions/AutomationFolder"
+        },
+        "id": {
+          "type": "string"
+        },
+        "lastRunAt": {
+          "$ref": "#/definitions/Int",
+          "description": "When it last started a session or let an event pass."
+        },
+        "name": {
+          "description": "1 to 80 characters, one of a kind on its working server.",
+          "type": "string"
+        },
+        "prompt": {
+          "description": "The text sent: {number}, {repo}, {branch}, {url}, {author} and {title} are filled in with the event's.",
+          "type": "string"
+        },
+        "trigger": {
+          "$ref": "#/definitions/AutomationTrigger"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "trigger",
+        "folder",
+        "prompt",
+        "enabled",
+        "createdAt",
+        "activeSince"
+      ],
+      "type": "object"
+    },
+    "AutomationChecksConclusion": {
+      "enum": [
+        "success",
+        "failure"
+      ],
+      "type": "string"
+    },
+    "AutomationCommentOn": {
+      "enum": [
+        "issue",
+        "pr"
+      ],
+      "type": "string"
+    },
+    "AutomationDay": {
+      "enum": [
+        "sun",
+        "mon",
+        "tue",
+        "wed",
+        "thu",
+        "fri",
+        "sat"
+      ],
+      "type": "string"
+    },
+    "AutomationEvent": {
+      "additionalProperties": false,
+      "description": "The event that ran an automation.",
+      "properties": {
+        "at": {
+          "$ref": "#/definitions/Int",
+          "description": "When it happened: a review's or comment's submission, the end of the last check, the time of a schedule."
+        },
+        "author": {
+          "description": "Who reviewed or commented.",
+          "type": "string"
+        },
+        "branch": {
+          "description": "The pull request's branch.",
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/definitions/AutomationEventKind"
+        },
+        "number": {
+          "$ref": "#/definitions/Int",
+          "description": "The pull request's (or the issue's, for a comment)."
+        },
+        "repo": {
+          "type": "string"
+        },
+        "state": {
+          "description": "A review's verdict (AutomationReviewState), or how the checks ended (AutomationChecksConclusion).",
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "url": {
+          "description": "The review's, comment's or pull request's page on GitHub.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "at"
+      ],
+      "type": "object"
+    },
+    "AutomationEventKind": {
+      "enum": [
+        "review",
+        "checks",
+        "comment",
+        "schedule"
+      ],
+      "type": "string"
+    },
+    "AutomationFolder": {
+      "anyOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "const": "worktree",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "path": {
+              "type": "string"
+            },
+            "type": {
+              "const": "path",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "path"
+          ],
+          "type": "object"
+        }
+      ],
+      "description": "Where an automation starts its session: the worktree that has the pull request's branch checked out, among those of the repositories registered with the working server (MachineInfo.repos); or the folder `path`."
+    },
+    "AutomationReviewState": {
+      "enum": [
+        "approved",
+        "changes_requested",
+        "commented"
+      ],
+      "type": "string"
+    },
+    "AutomationRun": {
+      "additionalProperties": false,
+      "description": "What an event of an automation started, or why it started nothing.",
+      "properties": {
+        "at": {
+          "$ref": "#/definitions/Int"
+        },
+        "automationId": {
+          "type": "string"
+        },
+        "cwd": {
+          "description": "The folder the session was started in.",
+          "type": "string"
+        },
+        "error": {
+          "description": "What went wrong, or why there is no worktree.",
+          "type": "string"
+        },
+        "event": {
+          "$ref": "#/definitions/AutomationEvent"
+        },
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "description": "The automation's name then.",
+          "type": "string"
+        },
+        "sessionId": {
+          "description": "The session started.",
+          "type": "string"
+        },
+        "skipped": {
+          "$ref": "#/definitions/AutomationSkip"
+        }
+      },
+      "required": [
+        "id",
+        "automationId",
+        "name",
+        "at",
+        "event"
+      ],
+      "type": "object"
+    },
+    "AutomationSkip": {
+      "description": "Why an automation did not start a session: no worktree has the pull request's branch checked out, the day's limit of sessions started was reached, or the launch failed (`error`).",
+      "enum": [
+        "noWorktree",
+        "dailyLimit",
+        "launchFailed"
+      ],
+      "type": "string"
+    },
+    "AutomationTrigger": {
+      "anyOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "author": {
+              "type": "string"
+            },
+            "body": {
+              "type": "string"
+            },
+            "repo": {
+              "type": "string"
+            },
+            "state": {
+              "$ref": "#/definitions/AutomationReviewState"
+            },
+            "type": {
+              "const": "review",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "repo"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "conclusion": {
+              "$ref": "#/definitions/AutomationChecksConclusion"
+            },
+            "repo": {
+              "type": "string"
+            },
+            "type": {
+              "const": "checks",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "repo"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "author": {
+              "type": "string"
+            },
+            "body": {
+              "type": "string"
+            },
+            "on": {
+              "$ref": "#/definitions/AutomationCommentOn"
+            },
+            "repo": {
+              "type": "string"
+            },
+            "type": {
+              "const": "comment",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "repo"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "at": {
+              "type": "string"
+            },
+            "days": {
+              "items": {
+                "$ref": "#/definitions/AutomationDay"
+              },
+              "type": "array"
+            },
+            "type": {
+              "const": "schedule",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "at"
+          ],
+          "type": "object"
+        }
+      ],
+      "description": "What starts an automation's session: an event on GitHub, or a time (Gasho.Hub's docs/automations.md). `repo`: the repository on GitHub (\"owner/name\"). `author`: by this login only. `body`: whose text has this in it, as written."
+    },
     "BackgroundTask": {
       "additionalProperties": false,
       "description": "Work that Claude Code runs in the background for a session (a tool called with `run_in_background`, a monitor, a subagent, a workflow). It runs on after Claude's turn has ended, until it finishes or is stopped.",
@@ -353,6 +682,13 @@
     "CommandResult": {
       "additionalProperties": false,
       "properties": {
+        "automationRuns": {
+          "description": "automation.runs: the records, the latest first.",
+          "items": {
+            "$ref": "#/definitions/AutomationRun"
+          },
+          "type": "array"
+        },
         "changes": {
           "$ref": "#/definitions/WorktreeChanges",
           "description": "worktree.remove without `force`: not removed because of these."
@@ -707,6 +1043,10 @@
               },
               "type": "array"
             },
+            "canAutomations": {
+              "description": "Answers automation.set and automation.runs.",
+              "type": "boolean"
+            },
             "canCancelInput": {
               "description": "Answers session.cancelInput.",
               "type": "boolean"
@@ -837,6 +1177,26 @@
           "required": [
             "type",
             "repos"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "automations": {
+              "items": {
+                "$ref": "#/definitions/Automation"
+              },
+              "type": "array"
+            },
+            "type": {
+              "const": "automations",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "automations"
           ],
           "type": "object"
         },
@@ -2757,6 +3117,54 @@
           "required": [
             "account",
             "agent",
+            "requestId",
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "id": {
+              "type": "string"
+            },
+            "requestId": {
+              "type": "string"
+            },
+            "type": {
+              "const": "automation.set",
+              "type": "string"
+            }
+          },
+          "required": [
+            "enabled",
+            "id",
+            "requestId",
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "limit": {
+              "$ref": "#/definitions/Int"
+            },
+            "requestId": {
+              "type": "string"
+            },
+            "type": {
+              "const": "automation.runs",
+              "type": "string"
+            }
+          },
+          "required": [
             "requestId",
             "type"
           ],
