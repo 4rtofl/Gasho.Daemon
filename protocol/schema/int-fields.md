@@ -112,13 +112,13 @@ Gasho の main（91a86d8、2026-11-30）の `packages/protocol/src/index.ts` で
 | 行 | 型.フィールド | 根拠 | 箇所 |
 |---|---|---|---|
 | 1652 | ClientToHub heading.move.delta | `-1` か `1`。gasho-hub がそれ以外を断る（4rtofl/Gasho.Hub#99） | Gasho.Hub go/internal/relay/headings.go |
-| 842 | Automation.createdAt | `now_ms()`（ms） | daemon/src/automations.rs |
-| 844 | Automation.activeSince | `now_ms()`（ms） | 同上 |
-| 846 | Automation.lastRunAt | 記録の `at`（`now_ms()`） | 同上 |
-| 857 | AutomationEvent.at | GitHub の時刻（ISO 8601）を ms に直した値か、決まった時刻を `mktime` で ms にした値 | daemon/src/automations/github.rs・schedule.rs |
-| 860 | AutomationEvent.number | GitHub の PR・Issue の `number`（GraphQL の `Int!`） | daemon/src/automations/github.rs |
-| 884 | AutomationRun.at | `now_ms()`（ms） | daemon/src/automations.rs |
-| 2088 | SessionCommand automation.runs.limit | 画面の値。gasho-hub が 1〜500 の整数のほかを断る | Gasho.Hub go/internal/relay/check.go |
+| 904 | Automation.createdAt | `now_ms()`（ms） | daemon/src/automations.rs |
+| 906 | Automation.activeSince | `now_ms()`（ms） | 同上 |
+| 908 | Automation.lastRunAt | 記録の `at`（`now_ms()`） | 同上 |
+| 919 | AutomationEvent.at | GitHub の時刻（ISO 8601）を ms に直した値か、決まった時刻を `mktime` で ms にした値 | daemon/src/automations/github.rs・schedule.rs |
+| 922 | AutomationEvent.number | GitHub の PR・Issue の `number`（GraphQL の `Int!`） | daemon/src/automations/github.rs |
+| 946 | AutomationRun.at | `now_ms()`（ms） | daemon/src/automations.rs |
+| 2166 | SessionCommand automation.runs.limit | 画面の値。gasho-hub が 1〜500 の整数のほかを断る | Gasho.Hub go/internal/relay/check.go |
 
 ## gasho-hub が付ける（2 か所、#149）
 
@@ -128,6 +128,12 @@ gasho-daemon は送らない。gasho-hub（Go、4rtofl/Gasho.Hub#103）が作る
 |---|---|---|---|
 | 212 | SessionWork.startedAt | `now()`（int64 の ms） | Gasho.Hub go/internal/relay/sessions.go の withWork |
 | 217 | SessionWork.outputTokens | そのときの `tokens.output` を `safeInteger` で確かめた値。Codex で tokens が無ければ 0 | 同上 |
+
+## やりとりの一覧（1 か所、4rtofl/Gasho.Epic#312）
+
+| 行 | 型.フィールド | 根拠 | 箇所 |
+|---|---|---|---|
+| 512 | TranscriptTurn.index | 読んだ entry の数（`starts.len()`）か、切り替えの記録の添字 | daemon/src/transcript.rs の TranscriptTail::read、daemon/src/turns.rs |
 
 ## 印を付けなかった `percent` について
 

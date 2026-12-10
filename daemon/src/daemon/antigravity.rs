@@ -222,6 +222,7 @@ impl Daemon {
                 session_id,
                 before,
                 limit,
+                ..
             } if self.antigravity.has(&session_id) => {
                 let (entries, start, total, error) = self.antigravity.page(&session_id, before.map(|b| b.0), limit.0);
                 self.hub.send(DaemonToHub::TranscriptPage {
@@ -231,6 +232,7 @@ impl Daemon {
                     start: Int(start),
                     total: Int(total),
                     error,
+                    turns: None,
                 });
             }
             H::SessionSkills { request_id, session_id } if self.antigravity.has(&session_id) => {

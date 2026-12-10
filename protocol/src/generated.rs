@@ -2432,9 +2432,37 @@ impl ::std::convert::TryFrom<::std::string::String> for DaemonPluginStatusState 
 ///        "total": {
 ///          "$ref": "#/definitions/Int"
 ///        },
+///        "turns": {
+///          "description": "All the turns of the conversation, oldest first: when transcript.get asked for them (turns), and the Beta feature session-paging is enabled.",
+///          "type": "array",
+///          "items": {
+///            "$ref": "#/definitions/TranscriptTurn"
+///          }
+///        },
 ///        "type": {
 ///          "type": "string",
 ///          "const": "transcript.page"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "sessionId",
+///        "turn",
+///        "type"
+///      ],
+///      "properties": {
+///        "sessionId": {
+///          "type": "string"
+///        },
+///        "turn": {
+///          "$ref": "#/definitions/TranscriptTurn"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "transcript.turn"
 ///        }
 ///      },
 ///      "additionalProperties": false
@@ -2481,6 +2509,10 @@ impl ::std::convert::TryFrom<::std::string::String> for DaemonPluginStatusState 
 ///        },
 ///        "canAutomations": {
 ///          "description": "Answers automation.set and automation.runs.",
+///          "type": "boolean"
+///        },
+///        "canCancelInput": {
+///          "description": "Answers session.cancelInput.",
 ///          "type": "boolean"
 ///        },
 ///        "canEnd": {
@@ -3017,6 +3049,15 @@ pub enum DaemonToHub {
         session_id: ::std::string::String,
         start: crate::int::Int,
         total: crate::int::Int,
+        ///All the turns of the conversation, oldest first: when transcript.get asked for them (turns), and the Beta feature session-paging is enabled.
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        turns: ::std::option::Option<::std::vec::Vec<TranscriptTurn>>,
+    },
+    #[serde(rename = "transcript.turn")]
+    TranscriptTurn {
+        #[serde(rename = "sessionId")]
+        session_id: ::std::string::String,
+        turn: TranscriptTurn,
     },
     #[serde(rename = "hook")]
     Hook { event: HookEvent },
@@ -3042,6 +3083,13 @@ pub enum DaemonToHub {
             skip_serializing_if = "::std::option::Option::is_none"
         )]
         can_automations: ::std::option::Option<bool>,
+        ///Answers session.cancelInput.
+        #[serde(
+            rename = "canCancelInput",
+            default,
+            skip_serializing_if = "::std::option::Option::is_none"
+        )]
+        can_cancel_input: ::std::option::Option<bool>,
         ///Answers session.end.
         #[serde(rename = "canEnd", default, skip_serializing_if = "::std::option::Option::is_none")]
         can_end: ::std::option::Option<bool>,
@@ -4954,6 +5002,9 @@ impl ::std::convert::From<&HookEvent> for HookEvent {
 ///        "sessionId": {
 ///          "type": "string"
 ///        },
+///        "turns": {
+///          "type": "boolean"
+///        },
 ///        "type": {
 ///          "type": "string",
 ///          "const": "transcript.get"
@@ -5269,6 +5320,31 @@ impl ::std::convert::From<&HookEvent> for HookEvent {
 ///        "type": {
 ///          "type": "string",
 ///          "const": "session.interrupt"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "inputId",
+///        "requestId",
+///        "sessionId",
+///        "type"
+///      ],
+///      "properties": {
+///        "inputId": {
+///          "type": "string"
+///        },
+///        "requestId": {
+///          "type": "string"
+///        },
+///        "sessionId": {
+///          "type": "string"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "session.cancelInput"
 ///        }
 ///      },
 ///      "additionalProperties": false
@@ -6071,6 +6147,8 @@ pub enum HubToDaemon {
         request_id: ::std::string::String,
         #[serde(rename = "sessionId")]
         session_id: ::std::string::String,
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        turns: ::std::option::Option<bool>,
     },
     #[serde(rename = "git.graph.get")]
     GitGraphGet {
@@ -6186,6 +6264,15 @@ pub enum HubToDaemon {
     },
     #[serde(rename = "session.interrupt")]
     SessionInterrupt {
+        #[serde(rename = "requestId")]
+        request_id: ::std::string::String,
+        #[serde(rename = "sessionId")]
+        session_id: ::std::string::String,
+    },
+    #[serde(rename = "session.cancelInput")]
+    SessionCancelInput {
+        #[serde(rename = "inputId")]
+        input_id: ::std::string::String,
         #[serde(rename = "requestId")]
         request_id: ::std::string::String,
         #[serde(rename = "sessionId")]
@@ -8194,6 +8281,13 @@ impl ::std::convert::From<&SentFiles> for SentFiles {
 ///      "description": "The profile the session was started with (session.launch's `profile`); absent for an ordinary session. It stays with the session when it hibernates and comes back, is opened again (session.resume), forked, and when gasho-daemon restarts.",
 ///      "$ref": "#/definitions/SessionProfile"
 ///    },
+///    "queuedInputs": {
+///      "description": "The inputs waiting (those pendingInputs counts), oldest first: sessions started from Gasho, from a gasho-daemon with the Beta feature session-paging enabled (Gasho.Hub's docs/session-paging.md).",
+///      "type": "array",
+///      "items": {
+///        "$ref": "#/definitions/WaitingInput"
+///      }
+///    },
 ///    "rcMode": {
 ///      "$ref": "#/definitions/RcMode"
 ///    },
@@ -8370,6 +8464,13 @@ pub struct SessionInfo {
     ///The profile the session was started with (session.launch's `profile`); absent for an ordinary session. It stays with the session when it hibernates and comes back, is opened again (session.resume), forked, and when gasho-daemon restarts.
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub profile: ::std::option::Option<SessionProfile>,
+    ///The inputs waiting (those pendingInputs counts), oldest first: sessions started from Gasho, from a gasho-daemon with the Beta feature session-paging enabled (Gasho.Hub's docs/session-paging.md).
+    #[serde(
+        rename = "queuedInputs",
+        default,
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub queued_inputs: ::std::option::Option<::std::vec::Vec<WaitingInput>>,
     #[serde(rename = "rcMode")]
     pub rc_mode: RcMode,
     ///Repositories inside the folder, when the folder is not in a repository but holds some (a workspace of repos).
@@ -9676,6 +9777,10 @@ impl ::std::convert::From<&Self> for TranscriptBlock {
 ///    "isSidechain": {
 ///      "type": "boolean"
 ///    },
+///    "queued": {
+///      "description": "A message the person sent while Claude worked, which Claude took in before that work ended (Claude Code's queued_command): more of the same turn, not a new one.",
+///      "type": "boolean"
+///    },
 ///    "role": {
 ///      "type": "string",
 ///      "enum": [
@@ -9711,6 +9816,9 @@ pub struct TranscriptEntry {
         skip_serializing_if = "::std::option::Option::is_none"
     )]
     pub is_sidechain: ::std::option::Option<bool>,
+    ///A message the person sent while Claude worked, which Claude took in before that work ended (Claude Code's queued_command): more of the same turn, not a new one.
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub queued: ::std::option::Option<bool>,
     pub role: TranscriptEntryRole,
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub ts: ::std::option::Option<::std::string::String>,
@@ -9859,6 +9967,274 @@ impl ::std::convert::TryFrom<::std::string::String> for TranscriptEntryRole {
         value.parse()
     }
 }
+///A turn of a conversation: one instruction of the person's, and what came of it until the next (the Beta feature session-paging).
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "A turn of a conversation: one instruction of the person's, and what came of it until the next (the Beta feature session-paging).",
+///  "type": "object",
+///  "required": [
+///    "index",
+///    "prompt",
+///    "uuid"
+///  ],
+///  "properties": {
+///    "answer": {
+///      "description": "The first sentence of its last reply, its first 120 characters; absent while there is none.",
+///      "type": "string"
+///    },
+///    "endTs": {
+///      "description": "When its last entry was written.",
+///      "type": "string"
+///    },
+///    "index": {
+///      "description": "The index of the entry it starts at, as TranscriptPage counts: the instruction, or the notes of a model or effort switch typed just before it.",
+///      "$ref": "#/definitions/Int"
+///    },
+///    "prompt": {
+///      "description": "The instruction, its first 300 characters: a slash command as noted (\"/compact\"), a shell command with its \"!\".",
+///      "type": "string"
+///    },
+///    "title": {
+///      "description": "Its title, made once its work was done.",
+///      "$ref": "#/definitions/TurnTitle"
+///    },
+///    "ts": {
+///      "description": "When the instruction was written.",
+///      "type": "string"
+///    },
+///    "uuid": {
+///      "description": "The uuid of the instruction's entry; its title goes with it.",
+///      "type": "string"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct TranscriptTurn {
+    ///The first sentence of its last reply, its first 120 characters; absent while there is none.
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub answer: ::std::option::Option<::std::string::String>,
+    ///When its last entry was written.
+    #[serde(rename = "endTs", default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub end_ts: ::std::option::Option<::std::string::String>,
+    ///The index of the entry it starts at, as TranscriptPage counts: the instruction, or the notes of a model or effort switch typed just before it.
+    pub index: crate::int::Int,
+    ///The instruction, its first 300 characters: a slash command as noted ("/compact"), a shell command with its "!".
+    pub prompt: ::std::string::String,
+    ///Its title, made once its work was done.
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub title: ::std::option::Option<TurnTitle>,
+    ///When the instruction was written.
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub ts: ::std::option::Option<::std::string::String>,
+    ///The uuid of the instruction's entry; its title goes with it.
+    pub uuid: ::std::string::String,
+}
+impl ::std::convert::From<&TranscriptTurn> for TranscriptTurn {
+    fn from(value: &TranscriptTurn) -> Self {
+        value.clone()
+    }
+}
+///The title of a turn, made once its work was done.
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "The title of a turn, made once its work was done.",
+///  "type": "object",
+///  "required": [
+///    "by",
+///    "state",
+///    "text"
+///  ],
+///  "properties": {
+///    "by": {
+///      "description": "haiku: made from the reply by Claude Code's Haiku. mark: taken from the ✅, ⏳ or ❓ the reply's first line began with.",
+///      "type": "string",
+///      "enum": [
+///        "haiku",
+///        "mark"
+///      ]
+///    },
+///    "state": {
+///      "description": "done: the work is done. ask: Claude asks the person something. progress: work goes on (the reply's \"⏳ 途中:\").",
+///      "type": "string",
+///      "enum": [
+///        "done",
+///        "ask",
+///        "progress"
+///      ]
+///    },
+///    "text": {
+///      "description": "Some 20 characters.",
+///      "type": "string"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct TurnTitle {
+    ///haiku: made from the reply by Claude Code's Haiku. mark: taken from the ✅, ⏳ or ❓ the reply's first line began with.
+    pub by: TurnTitleBy,
+    ///done: the work is done. ask: Claude asks the person something. progress: work goes on (the reply's "⏳ 途中:").
+    pub state: TurnTitleState,
+    ///Some 20 characters.
+    pub text: ::std::string::String,
+}
+impl ::std::convert::From<&TurnTitle> for TurnTitle {
+    fn from(value: &TurnTitle) -> Self {
+        value.clone()
+    }
+}
+///haiku: made from the reply by Claude Code's Haiku. mark: taken from the ✅, ⏳ or ❓ the reply's first line began with.
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "haiku: made from the reply by Claude Code's Haiku. mark: taken from the ✅, ⏳ or ❓ the reply's first line began with.",
+///  "type": "string",
+///  "enum": [
+///    "haiku",
+///    "mark"
+///  ]
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub enum TurnTitleBy {
+    #[serde(rename = "haiku")]
+    Haiku,
+    #[serde(rename = "mark")]
+    Mark,
+    /// A value this version does not know (sent by a newer peer): read, never written.
+    #[serde(other, skip_serializing)]
+    Unrecognized,
+}
+impl ::std::convert::From<&Self> for TurnTitleBy {
+    fn from(value: &TurnTitleBy) -> Self {
+        value.clone()
+    }
+}
+impl ::std::fmt::Display for TurnTitleBy {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Haiku => f.write_str("haiku"),
+            Self::Mark => f.write_str("mark"),
+            Self::Unrecognized => "<unrecognized>".fmt(f),
+        }
+    }
+}
+impl ::std::str::FromStr for TurnTitleBy {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "haiku" => Ok(Self::Haiku),
+            "mark" => Ok(Self::Mark),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for TurnTitleBy {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<&::std::string::String> for TurnTitleBy {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for TurnTitleBy {
+    type Error = self::error::ConversionError;
+    fn try_from(value: ::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+///done: the work is done. ask: Claude asks the person something. progress: work goes on (the reply's "⏳ 途中:").
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "done: the work is done. ask: Claude asks the person something. progress: work goes on (the reply's \"⏳ 途中:\").",
+///  "type": "string",
+///  "enum": [
+///    "done",
+///    "ask",
+///    "progress"
+///  ]
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub enum TurnTitleState {
+    #[serde(rename = "done")]
+    Done,
+    #[serde(rename = "ask")]
+    Ask,
+    #[serde(rename = "progress")]
+    Progress,
+    /// A value this version does not know (sent by a newer peer): read, never written.
+    #[serde(other, skip_serializing)]
+    Unrecognized,
+}
+impl ::std::convert::From<&Self> for TurnTitleState {
+    fn from(value: &TurnTitleState) -> Self {
+        value.clone()
+    }
+}
+impl ::std::fmt::Display for TurnTitleState {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Done => f.write_str("done"),
+            Self::Ask => f.write_str("ask"),
+            Self::Progress => f.write_str("progress"),
+            Self::Unrecognized => "<unrecognized>".fmt(f),
+        }
+    }
+}
+impl ::std::str::FromStr for TurnTitleState {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "done" => Ok(Self::Done),
+            "ask" => Ok(Self::Ask),
+            "progress" => Ok(Self::Progress),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for TurnTitleState {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<&::std::string::String> for TurnTitleState {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for TurnTitleState {
+    type Error = self::error::ConversionError;
+    fn try_from(value: ::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
 ///A usage limit of the Claude.ai plan: the share of it used, and when it starts again.
 ///
 /// <details><summary>JSON schema</summary>
@@ -9895,6 +10271,62 @@ pub struct UsageWindow {
 }
 impl ::std::convert::From<&UsageWindow> for UsageWindow {
     fn from(value: &UsageWindow) -> Self {
+        value.clone()
+    }
+}
+///An input sent but not typed into Claude Code yet (SessionInfo.queuedInputs).
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "An input sent but not typed into Claude Code yet (SessionInfo.queuedInputs).",
+///  "type": "object",
+///  "required": [
+///    "id",
+///    "next",
+///    "text"
+///  ],
+///  "properties": {
+///    "files": {
+///      "description": "The names of the files sent with it.",
+///      "type": "array",
+///      "items": {
+///        "type": "string"
+///      }
+///    },
+///    "id": {
+///      "description": "What session.cancelInput takes.",
+///      "type": "string"
+///    },
+///    "next": {
+///      "description": "Typed once the session's work is done, as an instruction of its own (a slash or shell command, or an input that switches the model or the effort level). False: typed into the work going on once Claude Code can take it (after a confirmation is answered), and read by Claude as more of that work.",
+///      "type": "boolean"
+///    },
+///    "text": {
+///      "description": "What was sent, its first 500 characters.",
+///      "type": "string"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct WaitingInput {
+    ///The names of the files sent with it.
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub files: ::std::option::Option<::std::vec::Vec<::std::string::String>>,
+    ///What session.cancelInput takes.
+    pub id: ::std::string::String,
+    ///Typed once the session's work is done, as an instruction of its own (a slash or shell command, or an input that switches the model or the effort level). False: typed into the work going on once Claude Code can take it (after a confirmation is answered), and read by Claude as more of that work.
+    pub next: bool,
+    ///What was sent, its first 500 characters.
+    pub text: ::std::string::String,
+}
+impl ::std::convert::From<&WaitingInput> for WaitingInput {
+    fn from(value: &WaitingInput) -> Self {
         value.clone()
     }
 }

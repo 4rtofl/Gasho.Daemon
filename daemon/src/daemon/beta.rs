@@ -18,7 +18,11 @@ use crate::log;
 /// list) is enabled only while every gasho-daemon connected says its id. The id of a feature that this version does
 /// not run is not said: the Gasho server would take it as there. A Beta feature of gasho-daemon adds its id here, with
 /// the code that runs it.
-pub(crate) const KNOWN: [&str; 1] = [GITHUB_AUTOMATIONS];
+pub(crate) const KNOWN: [&str; 2] = [SESSION_PAGING, GITHUB_AUTOMATIONS];
+
+/// The session screen that shows a conversation a turn at a time (Gasho.Hub's docs/session-paging.md): the sessions
+/// say the inputs waiting, a page of a transcript its turns, and a turn that ends gets a title.
+pub(crate) const SESSION_PAGING: &str = "session-paging";
 
 /// The automations that start sessions on GitHub's events (automations.rs; Gasho.Hub's docs/automations.md): they
 /// read GitHub and start sessions, and their list and runs are told, only while it is enabled.
@@ -88,6 +92,8 @@ impl Daemon {
                 "Beta features enabled: {}",
                 if said.is_empty() { "none" } else { &said }
             );
+            // What the sessions say depends on them (session-paging's inputs waiting).
+            self.emit_sessions();
             // The list of automations is told while their feature is enabled.
             self.emit_automations();
         }
@@ -118,7 +124,7 @@ mod tests {
         d.emit_capabilities();
         assert_eq!(
             last_of(&mut sent, "capabilities")["betaFeatures"],
-            json!(["github-automations"])
+            json!(["session-paging", "github-automations"])
         );
 
         // One that knows a Beta feature says its id, and says it again once connected again.

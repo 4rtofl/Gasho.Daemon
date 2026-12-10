@@ -965,6 +965,13 @@
             "total": {
               "$ref": "#/definitions/Int"
             },
+            "turns": {
+              "description": "All the turns of the conversation, oldest first: when transcript.get asked for them (turns), and the Beta feature session-paging is enabled.",
+              "items": {
+                "$ref": "#/definitions/TranscriptTurn"
+              },
+              "type": "array"
+            },
             "type": {
               "const": "transcript.page",
               "type": "string"
@@ -977,6 +984,27 @@
             "start",
             "total",
             "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "sessionId": {
+              "type": "string"
+            },
+            "turn": {
+              "$ref": "#/definitions/TranscriptTurn"
+            },
+            "type": {
+              "const": "transcript.turn",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "sessionId",
+            "turn"
           ],
           "type": "object"
         },
@@ -1017,6 +1045,10 @@
             },
             "canAutomations": {
               "description": "Answers automation.set and automation.runs.",
+              "type": "boolean"
+            },
+            "canCancelInput": {
+              "description": "Answers session.cancelInput.",
               "type": "boolean"
             },
             "canEnd": {
@@ -2279,6 +2311,9 @@
             "sessionId": {
               "type": "string"
             },
+            "turns": {
+              "type": "boolean"
+            },
             "type": {
               "const": "transcript.get",
               "type": "string"
@@ -2598,6 +2633,31 @@
             }
           },
           "required": [
+            "requestId",
+            "sessionId",
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "inputId": {
+              "type": "string"
+            },
+            "requestId": {
+              "type": "string"
+            },
+            "sessionId": {
+              "type": "string"
+            },
+            "type": {
+              "const": "session.cancelInput",
+              "type": "string"
+            }
+          },
+          "required": [
+            "inputId",
             "requestId",
             "sessionId",
             "type"
@@ -4100,6 +4160,13 @@
           "$ref": "#/definitions/SessionProfile",
           "description": "The profile the session was started with (session.launch's `profile`); absent for an ordinary session. It stays with the session when it hibernates and comes back, is opened again (session.resume), forked, and when gasho-daemon restarts."
         },
+        "queuedInputs": {
+          "description": "The inputs waiting (those pendingInputs counts), oldest first: sessions started from Gasho, from a gasho-daemon with the Beta feature session-paging enabled (Gasho.Hub's docs/session-paging.md).",
+          "items": {
+            "$ref": "#/definitions/WaitingInput"
+          },
+          "type": "array"
+        },
         "rcMode": {
           "$ref": "#/definitions/RcMode"
         },
@@ -4738,6 +4805,10 @@
         "isSidechain": {
           "type": "boolean"
         },
+        "queued": {
+          "description": "A message the person sent while Claude worked, which Claude took in before that work ended (Claude Code's queued_command): more of the same turn, not a new one.",
+          "type": "boolean"
+        },
         "role": {
           "enum": [
             "user",
@@ -4760,6 +4831,79 @@
       ],
       "type": "object"
     },
+    "TranscriptTurn": {
+      "additionalProperties": false,
+      "description": "A turn of a conversation: one instruction of the person's, and what came of it until the next (the Beta feature session-paging).",
+      "properties": {
+        "answer": {
+          "description": "The first sentence of its last reply, its first 120 characters; absent while there is none.",
+          "type": "string"
+        },
+        "endTs": {
+          "description": "When its last entry was written.",
+          "type": "string"
+        },
+        "index": {
+          "$ref": "#/definitions/Int",
+          "description": "The index of the entry it starts at, as TranscriptPage counts: the instruction, or the notes of a model or effort switch typed just before it."
+        },
+        "prompt": {
+          "description": "The instruction, its first 300 characters: a slash command as noted (\"/compact\"), a shell command with its \"!\".",
+          "type": "string"
+        },
+        "title": {
+          "$ref": "#/definitions/TurnTitle",
+          "description": "Its title, made once its work was done."
+        },
+        "ts": {
+          "description": "When the instruction was written.",
+          "type": "string"
+        },
+        "uuid": {
+          "description": "The uuid of the instruction's entry; its title goes with it.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "index",
+        "uuid",
+        "prompt"
+      ],
+      "type": "object"
+    },
+    "TurnTitle": {
+      "additionalProperties": false,
+      "description": "The title of a turn, made once its work was done.",
+      "properties": {
+        "by": {
+          "description": "haiku: made from the reply by Claude Code's Haiku. mark: taken from the ✅, ⏳ or ❓ the reply's first line began with.",
+          "enum": [
+            "haiku",
+            "mark"
+          ],
+          "type": "string"
+        },
+        "state": {
+          "description": "done: the work is done. ask: Claude asks the person something. progress: work goes on (the reply's \"⏳ 途中:\").",
+          "enum": [
+            "done",
+            "ask",
+            "progress"
+          ],
+          "type": "string"
+        },
+        "text": {
+          "description": "Some 20 characters.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "text",
+        "state",
+        "by"
+      ],
+      "type": "object"
+    },
     "UsageWindow": {
       "additionalProperties": false,
       "description": "A usage limit of the Claude.ai plan: the share of it used, and when it starts again.",
@@ -4776,6 +4920,37 @@
       "required": [
         "percent",
         "resetsAt"
+      ],
+      "type": "object"
+    },
+    "WaitingInput": {
+      "additionalProperties": false,
+      "description": "An input sent but not typed into Claude Code yet (SessionInfo.queuedInputs).",
+      "properties": {
+        "files": {
+          "description": "The names of the files sent with it.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "id": {
+          "description": "What session.cancelInput takes.",
+          "type": "string"
+        },
+        "next": {
+          "description": "Typed once the session's work is done, as an instruction of its own (a slash or shell command, or an input that switches the model or the effort level). False: typed into the work going on once Claude Code can take it (after a confirmation is answered), and read by Claude as more of that work.",
+          "type": "boolean"
+        },
+        "text": {
+          "description": "What was sent, its first 500 characters.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "text",
+        "next"
       ],
       "type": "object"
     },
