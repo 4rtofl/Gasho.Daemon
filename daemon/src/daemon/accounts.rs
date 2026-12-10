@@ -1,6 +1,6 @@
 // What the Gasho server asks of the accounts (4rtofl/Gasho.Daemon#132): logging in, typing Claude Code's code, giving a
 // login up, logging out and switching the default. The accounts themselves are accounts.rs's; here the daemon follows a
-// change of the default: Claude Code's usage limits are read with the new one, and Codex's app-server starts again.
+// change of the default: Codex's app-server starts again with the new one.
 use std::sync::Arc;
 
 use gasho_protocol::{CommandResult, DaemonToHub, HubToDaemon, Int};
@@ -100,8 +100,8 @@ impl Daemon {
         None
     }
 
-    /// Follows a change of `agent`'s login (`changed`): Claude Code's usage limits are those of the new default, and
-    /// Codex's app-server starts again with it (giving how many of its turns stopped). Its state is read again.
+    /// Follows a change of `agent`'s login (`changed`): Codex's app-server starts again with the new default (giving how
+    /// many of its turns stopped). Its state is read again.
     fn default_changed(
         self: &Arc<Self>,
         agent: Agent,
@@ -114,7 +114,6 @@ impl Daemon {
             }
             match agent {
                 Agent::Claude => {
-                    d.reading.plan_usage.set_env(d.accounts.default_env(Agent::Claude));
                     spawn(&d, |d| async move { d.refresh_claude().await });
                     None
                 }

@@ -2595,6 +2595,10 @@ impl ::std::convert::TryFrom<::std::string::String> for DaemonPluginStatusState 
 ///          "description": "Answers account.login.start, account.login.code, account.login.cancel, account.logout, account.default.set.",
 ///          "type": "boolean"
 ///        },
+///        "canReadAccountUsage": {
+///          "description": "Answers usage.get with agent and account (the Beta feature account-usage is enabled).",
+///          "type": "boolean"
+///        },
 ///        "canReadUsage": {
 ///          "description": "Answers usage.get.",
 ///          "type": "boolean"
@@ -2951,6 +2955,15 @@ impl ::std::convert::TryFrom<::std::string::String> for DaemonPluginStatusState 
 ///        "type"
 ///      ],
 ///      "properties": {
+///        "account": {
+///          "type": "string"
+///        },
+///        "agent": {
+///          "$ref": "#/definitions/UsageAgent"
+///        },
+///        "codex": {
+///          "$ref": "#/definitions/CodexLimits"
+///        },
 ///        "error": {
 ///          "type": "string"
 ///        },
@@ -3184,6 +3197,13 @@ pub enum DaemonToHub {
             skip_serializing_if = "::std::option::Option::is_none"
         )]
         can_manage_accounts: ::std::option::Option<bool>,
+        ///Answers usage.get with agent and account (the Beta feature account-usage is enabled).
+        #[serde(
+            rename = "canReadAccountUsage",
+            default,
+            skip_serializing_if = "::std::option::Option::is_none"
+        )]
+        can_read_account_usage: ::std::option::Option<bool>,
         ///Answers usage.get.
         #[serde(
             rename = "canReadUsage",
@@ -3339,6 +3359,12 @@ pub enum DaemonToHub {
     },
     #[serde(rename = "usage")]
     Usage {
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        account: ::std::option::Option<::std::string::String>,
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        agent: ::std::option::Option<UsageAgent>,
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        codex: ::std::option::Option<CodexLimits>,
         #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
         error: ::std::option::Option<::std::string::String>,
         #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
@@ -6050,6 +6076,12 @@ impl ::std::convert::From<&HookEvent> for HookEvent {
 ///        "type"
 ///      ],
 ///      "properties": {
+///        "account": {
+///          "type": "string"
+///        },
+///        "agent": {
+///          "$ref": "#/definitions/UsageAgent"
+///        },
 ///        "type": {
 ///          "type": "string",
 ///          "const": "usage.get"
@@ -6582,7 +6614,12 @@ pub enum HubToDaemon {
         result: CommandResult,
     },
     #[serde(rename = "usage.get")]
-    UsageGet,
+    UsageGet {
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        account: ::std::option::Option<::std::string::String>,
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        agent: ::std::option::Option<UsageAgent>,
+    },
     #[serde(rename = "terminal.open")]
     TerminalOpen {
         cols: crate::int::Int,
@@ -7465,6 +7502,10 @@ impl ::std::convert::TryFrom<::std::string::String> for PlanMode {
 ///    "models"
 ///  ],
 ///  "properties": {
+///    "account": {
+///      "description": "The account of Claude Code they were read with (an id of MachineAccounts' claude: \"home\" or one added from Gasho). Absent from an older gasho-daemon: the default account.",
+///      "type": "string"
+///    },
 ///    "at": {
 ///      "description": "When they were read (ms since the epoch, the working server's clock).",
 ///      "$ref": "#/definitions/Int"
@@ -7516,6 +7557,9 @@ impl ::std::convert::TryFrom<::std::string::String> for PlanMode {
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct PlanUsage {
+    ///The account of Claude Code they were read with (an id of MachineAccounts' claude: "home" or one added from Gasho). Absent from an older gasho-daemon: the default account.
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub account: ::std::option::Option<::std::string::String>,
     ///When they were read (ms since the epoch, the working server's clock).
     pub at: crate::int::Int,
     ///false: get_usage cannot read them with the working server's Claude Code login: it does not use a Claude.ai plan (an API key and the like), or its token may not read the account's usage (claude setup-token).
@@ -10331,6 +10375,73 @@ impl ::std::convert::TryFrom<&::std::string::String> for TurnTitleState {
     }
 }
 impl ::std::convert::TryFrom<::std::string::String> for TurnTitleState {
+    type Error = self::error::ConversionError;
+    fn try_from(value: ::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+///The agents whose accounts' usage limits usage.get reads.
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "The agents whose accounts' usage limits usage.get reads.",
+///  "type": "string",
+///  "enum": [
+///    "claude",
+///    "codex"
+///  ]
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub enum UsageAgent {
+    #[serde(rename = "claude")]
+    Claude,
+    #[serde(rename = "codex")]
+    Codex,
+    /// A value this version does not know (sent by a newer peer): read, never written.
+    #[serde(other, skip_serializing)]
+    Unrecognized,
+}
+impl ::std::convert::From<&Self> for UsageAgent {
+    fn from(value: &UsageAgent) -> Self {
+        value.clone()
+    }
+}
+impl ::std::fmt::Display for UsageAgent {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Claude => f.write_str("claude"),
+            Self::Codex => f.write_str("codex"),
+            Self::Unrecognized => "<unrecognized>".fmt(f),
+        }
+    }
+}
+impl ::std::str::FromStr for UsageAgent {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "claude" => Ok(Self::Claude),
+            "codex" => Ok(Self::Codex),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for UsageAgent {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<&::std::string::String> for UsageAgent {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for UsageAgent {
     type Error = self::error::ConversionError;
     fn try_from(value: ::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
         value.parse()

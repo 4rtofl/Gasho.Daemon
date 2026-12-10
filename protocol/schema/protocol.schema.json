@@ -1105,6 +1105,10 @@
               "description": "Answers account.login.start, account.login.code, account.login.cancel, account.logout, account.default.set.",
               "type": "boolean"
             },
+            "canReadAccountUsage": {
+              "description": "Answers usage.get with agent and account (the Beta feature account-usage is enabled).",
+              "type": "boolean"
+            },
             "canReadUsage": {
               "description": "Answers usage.get.",
               "type": "boolean"
@@ -1463,6 +1467,15 @@
         {
           "additionalProperties": false,
           "properties": {
+            "account": {
+              "type": "string"
+            },
+            "agent": {
+              "$ref": "#/definitions/UsageAgent"
+            },
+            "codex": {
+              "$ref": "#/definitions/CodexLimits"
+            },
             "error": {
               "type": "string"
             },
@@ -3329,6 +3342,12 @@
         {
           "additionalProperties": false,
           "properties": {
+            "account": {
+              "type": "string"
+            },
+            "agent": {
+              "$ref": "#/definitions/UsageAgent"
+            },
             "type": {
               "const": "usage.get",
               "type": "string"
@@ -3822,6 +3841,10 @@
       "additionalProperties": false,
       "description": "The Claude.ai plan's usage limits, as gasho-daemon read them with Claude Code's get_usage (as its /usage does). Unlike PlanLimits, they hold the weekly limits of single models (Fable, …). They are the account's: the same for every session that uses the working server's Claude Code login.",
       "properties": {
+        "account": {
+          "description": "The account of Claude Code they were read with (an id of MachineAccounts' claude: \"home\" or one added from Gasho). Absent from an older gasho-daemon: the default account.",
+          "type": "string"
+        },
         "at": {
           "$ref": "#/definitions/Int",
           "description": "When they were read (ms since the epoch, the working server's clock)."
@@ -4959,6 +4982,14 @@
         "by"
       ],
       "type": "object"
+    },
+    "UsageAgent": {
+      "description": "The agents whose accounts' usage limits usage.get reads.",
+      "enum": [
+        "claude",
+        "codex"
+      ],
+      "type": "string"
     },
     "UsageWindow": {
       "additionalProperties": false,

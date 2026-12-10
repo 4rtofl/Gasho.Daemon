@@ -2071,6 +2071,17 @@ impl CodexSessions {
         self.take_read_limits(connection, answer.ok());
     }
 
+    /// account/rateLimits/read on the app-server the sessions are connected to, the default account's (usage.get); None
+    /// while there is no connection, which this does not open.
+    pub async fn read_limits_now(&self) -> Option<Result<Value, String>> {
+        let rpc = self.lock().rpc.clone().filter(|r| r.open())?;
+        Some(
+            rpc.request("account/rateLimits/read", Value::Null)
+                .await
+                .map_err(|e| e.to_string()),
+        )
+    }
+
     /// The answer to account/rateLimits/read on the connection numbered `connection` (None when it failed). It is
     /// left out when it comes from an older connection, and gives only the plan once account/rateLimits/updated told
     /// the limits after it was sent; otherwise the limits are what it tells, none when it tells none.

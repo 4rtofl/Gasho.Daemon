@@ -6,6 +6,7 @@
 // It runs in a folder of its own inside the plugins' data folder, where gasho-daemon does not take a Claude Code for a
 // session. get_usage is experimental: only the fields read here are relied on, and an answer without them is "could
 // not read", so that the screen falls back to what the status line reported.
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
@@ -94,6 +95,7 @@ pub fn usage_of(stdout: &str, now: i64) -> Result<PlanUsage, String> {
                 seven_day: None,
                 seven_day_sonnet: None,
                 models: Vec::new(),
+                account: None,
             });
         }
         let rl = match field("rate_limits") {
@@ -135,6 +137,7 @@ pub fn usage_of(stdout: &str, now: i64) -> Result<PlanUsage, String> {
             seven_day,
             seven_day_sonnet,
             models,
+            account: None,
         });
     }
     Err("使用量の上限を読めませんでした（Claude Code が get_usage に答えませんでした）。".into())
@@ -339,21 +342,20 @@ struct ReaderState {
     runs: u64,
 }
 
-/// Reads the limits at most once every KEEP_MS: asks that come while Claude Code is being asked get the same answer,
-/// so that several browsers do not start several Claude Codes.
+/// Reads the limits of each account at most once every KEEP_MS: asks that come while Claude Code is being asked get the
+/// same answer, so that several browsers do not start several Claude Codes.
 pub struct PlanUsageReader {
     /// The time now, in ms (the tests set it).
     now: fn() -> i64,
     claude: String,
     /// Where Claude Code runs: a folder gasho-daemon does not list sessions of.
     dir: PathBuf,
-    state: Mutex<ReaderState>,
+    /// By account id (accounts.rs).
+    state: Mutex<HashMap<String, ReaderState>>,
     /// How long Claude Code may take to answer (`RUN`).
     run: Duration,
     /// Set when gasho-daemon stops: a read under way, and any later one, ends at once and Claude Code is stopped.
     stopped: watch::Sender<bool>,
-    /// What Claude Code runs with besides gasho-daemon's environment: the default account's CLAUDE_CONFIG_DIR.
-    env: Mutex<Vec<(String, String)>>,
 }
 
 impl PlanUsageReader {
@@ -362,30 +364,19 @@ impl PlanUsageReader {
             now: now_ms,
             claude,
             dir,
-            state: Mutex::new(ReaderState::default()),
+            state: Mutex::new(HashMap::new()),
             run: RUN,
             stopped: watch::channel(false).0,
-            env: Mutex::new(Vec::new()),
         }
     }
 
-    /// Reads the limits of another account from now on (the default changed): those known are of the one before.
-    pub fn set_env(&self, env: Vec<(String, String)>) {
-        let mut e = self.env.lock().unwrap();
-        if *e != env {
-            *e = env;
-            // A read under way is of the account before: it is not kept.
-            let mut s = self.state.lock().unwrap();
-            s.last = None;
-            s.running = None;
-        }
-    }
-
-    /// The limits, or why they could not be read (in words for the person).
-    pub async fn read(&self) -> Result<PlanUsage, String> {
+    /// The limits of the account `account`, read with Claude Code run with `env` besides gasho-daemon's environment
+    /// (the account's CLAUDE_CONFIG_DIR), or why they could not be read (in words for the person).
+    pub async fn read(&self, account: &str, env: Vec<(String, String)>) -> Result<PlanUsage, String> {
         let now = self.now;
         let (run, fut) = {
-            let mut s = self.state.lock().unwrap();
+            let mut all = self.state.lock().unwrap();
+            let s = all.entry(account.to_string()).or_default();
             if let Some(last) = &s.last
                 && now() - last.at.0 < KEEP_MS
             {
@@ -395,12 +386,12 @@ impl PlanUsageReader {
                 Some((run, fut)) => (*run, fut.clone()),
                 None => {
                     s.runs += 1;
-                    let (claude, dir, run, stopped, env) = (
+                    let (claude, dir, run, stopped, account) = (
                         self.claude.clone(),
                         self.dir.clone(),
                         self.run,
                         self.stopped.subscribe(),
-                        self.env.lock().unwrap().clone(),
+                        account.to_string(),
                     );
                     let fut = async move {
                         tokio::fs::create_dir_all(&dir).await.map_err(|e| {
@@ -409,7 +400,10 @@ impl PlanUsageReader {
                         })?;
                         let asked = ask_claude(&claude, &dir, &env, run, stopped).await;
                         match asked.answer {
-                            Some(answer) => usage_of(&answer, now()),
+                            Some(answer) => usage_of(&answer, now()).map(|u| PlanUsage {
+                                account: Some(account),
+                                ..u
+                            }),
                             None => Err(failure(&asked)),
                         }
                     }
@@ -421,7 +415,8 @@ impl PlanUsageReader {
             }
         };
         let r = fut.await;
-        let mut s = self.state.lock().unwrap();
+        let mut all = self.state.lock().unwrap();
+        let s = all.entry(account.to_string()).or_default();
         if s.running.as_ref().is_some_and(|(n, _)| *n == run) {
             s.running = None;
             if let Ok(u) = &r {
@@ -606,7 +601,7 @@ mod tests {
         let r = Arc::new(r);
         let reading = tokio::spawn({
             let r = r.clone();
-            async move { r.read().await }
+            async move { r.read("home", Vec::new()).await }
         });
         let child = pid_in(dir.path().join("child")).await;
         let pid = pid_in(dir.path().join("pid")).await;
@@ -623,7 +618,7 @@ mod tests {
         // A read after the stop starts no Claude Code that would stay.
         std::fs::remove_file(dir.path().join("pid")).unwrap();
         assert_eq!(
-            r.read().await.unwrap_err(),
+            r.read("home", Vec::new()).await.unwrap_err(),
             "使用量の上限を、時間内に読めませんでした。"
         );
     }
@@ -645,15 +640,15 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
         let r = PlanUsageReader::new(script.to_string_lossy().into(), dir.path().join("_usage"));
-        let (a, b) = tokio::join!(r.read(), r.read());
+        let (a, b) = tokio::join!(r.read("home", Vec::new()), r.read("home", Vec::new()));
         assert_eq!(a.unwrap().seven_day.map(|w| w.percent), Some(9.0));
         assert!(b.is_ok());
         // Kept for a while.
-        r.read().await.unwrap();
+        r.read("home", Vec::new()).await.unwrap();
         assert_eq!(std::fs::read_to_string(&count).unwrap(), "x\n");
         let missing = PlanUsageReader::new("/nonexistent/claude".into(), dir.path().join("_usage"));
         assert_eq!(
-            missing.read().await.unwrap_err(),
+            missing.read("home", Vec::new()).await.unwrap_err(),
             "Claude Code が見つかりません（gasho-daemon の GASHO_CLAUDE_BIN）。"
         );
     }
@@ -730,6 +725,7 @@ mod tests {
                 seven_day: None,
                 seven_day_sonnet: None,
                 models: Vec::new(),
+                account: None,
             })
         );
 
@@ -784,7 +780,7 @@ mod tests {
         std::fs::write(
             &script,
             format!(
-                "#!/bin/sh\npwd >> '{}'\nread a\nread b\nsleep 0.1\necho '{}'\n",
+                "#!/bin/sh\necho \"$(pwd) ${{CLAUDE_CONFIG_DIR:-home}}\" >> '{}'\nread a\nread b\nsleep 0.1\necho '{}'\n",
                 tmp.join("runs").display(),
                 usage_answer()
             ),
@@ -803,18 +799,30 @@ mod tests {
         let mut reader = PlanUsageReader::new(script.to_string_lossy().into(), dir.clone());
         reader.now = || CLOCK.load(SeqCst);
 
-        let (a, b) = tokio::join!(reader.read(), reader.read());
+        let home = || reader.read("home", Vec::new());
+        let (a, b) = tokio::join!(home(), home());
         let a = a.unwrap();
         assert_eq!(b, Ok(a.clone()));
-        assert_eq!(runs(), [dir.to_string_lossy()]);
+        assert_eq!(runs(), [format!("{} home", dir.display())]);
         assert_eq!(a.at, Int(1_000_000));
+        assert_eq!(a.account.as_deref(), Some("home"));
 
         CLOCK.fetch_add(KEEP_MS - 1, SeqCst);
-        assert_eq!(reader.read().await, Ok(a.clone()));
+        assert_eq!(home().await, Ok(a.clone()));
         assert_eq!(runs().len(), 1);
-        CLOCK.fetch_add(2, SeqCst);
-        let again = reader.read().await.unwrap();
+
+        // Another account is read with its own CLAUDE_CONFIG_DIR, and kept apart: the one of home stays.
+        let env = vec![("CLAUDE_CONFIG_DIR".to_string(), "/accounts/b".to_string())];
+        let b = reader.read("b", env.clone()).await.unwrap();
+        assert_eq!(b.account.as_deref(), Some("b"));
+        assert_eq!(runs()[1], format!("{} /accounts/b", dir.display()));
+        assert_eq!(home().await, Ok(a.clone()));
+        assert_eq!(reader.read("b", env).await, Ok(b));
         assert_eq!(runs().len(), 2);
+
+        CLOCK.fetch_add(2, SeqCst);
+        let again = home().await.unwrap();
+        assert_eq!(runs().len(), 3);
         assert_eq!(again.at, Int(1_000_000 + KEEP_MS + 1));
     }
 }

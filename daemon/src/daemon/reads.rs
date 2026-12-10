@@ -1,22 +1,35 @@
 // What the Gasho screen reads of a session (the parts of daemon.ts that #3 moves): a page of its conversation, the
 // git graph of its repository, the folders and files of its folder (and a text file written back), the files Claude
-// sent in it and those the user attached to it, the skills its Claude Code takes, and the plan's usage limits.
+// sent in it and those the user attached to it, the skills its Claude Code takes, and the plan's usage limits (those of
+// each saved account while the Beta feature account-usage is enabled).
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
 
-use gasho_protocol::{CommandResult, DaemonToHub, GitHubRepo, HubToDaemon, SessionRepo};
+use gasho_protocol::{
+    CodexLimits, CommandResult, DaemonToHub, GitHubRepo, HubToDaemon, PlanUsage, SessionRepo, UsageAgent,
+};
 
-use super::{Daemon, GITHUB_CACHE, REPOS_CACHE, failed, fresh, spawn};
+use super::{Daemon, GITHUB_CACHE, REPOS_CACHE, beta, failed, fresh, spawn};
+use crate::accounts::Agent;
+use crate::codex_limits::{limits_of, snapshot_of_read};
 use crate::files::{list_dir, read_file_at, write_file_at};
 use crate::git::{github_repo_of, nested_repos};
 use crate::git_graph::read_git_graph;
 use crate::log;
 use crate::media::{MediaFailed, attached_file, read_media_part};
 use crate::skills::{SkillPlaces, list_skills};
-use crate::util::home_dir;
+use crate::util::{home_dir, now_ms};
 
 const NO_SESSION: &str = "このセッションは見つかりません。";
+const NO_ACCOUNT_USAGE: &str =
+    "アカウントごとの使用量は、Beta 機能「アカウントごとの使用量」が有効なときだけ読めます。";
+
+/// The usage limits usage.get read: Claude Code's, or Codex's.
+enum Limits {
+    Claude(PlanUsage),
+    Codex(CodexLimits),
+}
 
 fn ok() -> CommandResult {
     CommandResult {
@@ -133,21 +146,22 @@ impl Daemon {
                 };
                 d.hub.send(reply);
             }),
-            H::UsageGet => spawn(self, |d| async move {
-                let m = match d.reading.plan_usage.read().await {
-                    Ok(usage) => DaemonToHub::Usage {
-                        usage: Some(usage),
-                        error: None,
-                    },
+            H::UsageGet { agent, account } => spawn(self, move |d| async move {
+                let (usage, codex, error) = match d.usage_of(agent, account.as_deref()).await {
+                    Ok(Limits::Claude(u)) => (Some(u), None, None),
+                    Ok(Limits::Codex(l)) => (None, Some(l), None),
                     Err(error) => {
                         log!("could not read the plan's usage limits {error}");
-                        DaemonToHub::Usage {
-                            usage: None,
-                            error: Some(error),
-                        }
+                        (None, None, Some(error))
                     }
                 };
-                d.hub.send(m);
+                d.hub.send(DaemonToHub::Usage {
+                    agent,
+                    account,
+                    usage,
+                    codex,
+                    error,
+                });
             }),
             H::SessionSkills { request_id, session_id } => spawn(self, move |d| async move {
                 let result = d.skills(&session_id).await;
@@ -184,6 +198,47 @@ impl Daemon {
             m => return Some(m),
         }
         None
+    }
+
+    /// The usage limits of `agent`'s account `account` (account-usage): when neither is given, those of Claude Code's
+    /// default account, as before. Codex's are read on the sessions' app-server when it runs with that account, else on
+    /// one of its own.
+    async fn usage_of(&self, agent: Option<UsageAgent>, account: Option<&str>) -> Result<Limits, String> {
+        if (agent.is_some() || account.is_some()) && !self.beta_enabled(beta::ACCOUNT_USAGE) {
+            return Err(NO_ACCOUNT_USAGE.into());
+        }
+        let agent = match agent {
+            None | Some(UsageAgent::Claude) => Agent::Claude,
+            Some(UsageAgent::Codex) => Agent::Codex,
+            Some(UsageAgent::Unrecognized) => return Err("この種類のエージェントの使用量は読めません。".into()),
+        };
+        let default = self.accounts.default_id(agent);
+        let id = account.unwrap_or(&default);
+        if !self.accounts.has(agent, id) {
+            return Err("このアカウントは保存されていません。".into());
+        }
+        if agent == Agent::Claude {
+            let env = self.accounts.env(agent, id);
+            return self.reading.plan_usage.read(id, env).await.map(Limits::Claude);
+        }
+        let shared = if id == default {
+            self.codex.read_limits_now().await
+        } else {
+            None
+        };
+        let answer = match shared {
+            Some(answer) => answer,
+            None => self.accounts.read_codex_limits(id).await,
+        }
+        .map_err(|e| {
+            log!("Codex did not tell the usage limits of the account {id} {e}");
+            "Codex の使用量の上限を読めませんでした。".to_string()
+        })?;
+        limits_of(snapshot_of_read(&answer), None, now_ms())
+            .map(Limits::Codex)
+            .ok_or_else(|| {
+                "このアカウントの Codex は、使用量の上限を伝えませんでした（API キーでのログインなど）。".into()
+            })
     }
 
     /// The folder of a session this daemon knows, of either agent.
@@ -299,5 +354,147 @@ impl Daemon {
             skills: Some(skills),
             ..ok()
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::unix::fs::PermissionsExt;
+    use std::sync::Arc;
+
+    use gasho_protocol::{HubToDaemon, UsageAgent};
+    use serde_json::{Value, json};
+
+    use super::super::trial::tests::{last_of, make};
+    use crate::accounts::{Accounts, AccountsOptions};
+    use crate::plan_usage::PlanUsageReader;
+
+    const CLAUDE_ID: &str = "00000000-0000-4000-8000-00000000000c";
+    const CODEX_ID: &str = "00000000-0000-4000-8000-00000000000d";
+
+    fn script(path: &std::path::Path, text: &str) -> String {
+        std::fs::write(path, text).unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        path.to_string_lossy().into_owned()
+    }
+
+    type Sent = tokio::sync::mpsc::UnboundedReceiver<String>;
+
+    /// The next usage the daemon sends.
+    async fn usage(sent: &mut Sent) -> Value {
+        loop {
+            let m: Value = serde_json::from_str(&sent.recv().await.unwrap()).unwrap();
+            if m["type"] == "usage" {
+                return m;
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn usage_get_reads_the_limits_of_the_account_it_names_only_while_account_usage_is_enabled() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        // An account of each agent besides home.
+        std::fs::write(
+            root.join("accounts.json"),
+            json!({
+                "claude": { "default": "home", "accounts": [CLAUDE_ID] },
+                "codex": { "default": "home", "accounts": [CODEX_ID] },
+            })
+            .to_string(),
+        )
+        .unwrap();
+        for (agent, id) in [("claude", CLAUDE_ID), ("codex", CODEX_ID)] {
+            std::fs::create_dir_all(root.join("accounts").join(agent).join(id)).unwrap();
+        }
+        // Claude Code's get_usage answers 10 for home (no CLAUDE_CONFIG_DIR) and 20 for another account; Codex's
+        // app-server 30 for home and 40 for another (CODEX_HOME).
+        let claude = script(
+            &root.join("claude"),
+            r#"#!/bin/sh
+read a; read b
+p=10; [ -n "$CLAUDE_CONFIG_DIR" ] && p=20
+echo '{"type":"control_response","response":{"subtype":"success","request_id":"usage","response":{"rate_limits":{"seven_day":{"utilization":'$p'}}}}}'
+"#,
+        );
+        let codex_home = root.join("codex-home");
+        std::fs::create_dir_all(&codex_home).unwrap();
+        let codex = script(
+            &root.join("codex"),
+            &format!(
+                r#"#!/bin/sh
+p=40; [ "$CODEX_HOME" = '{}' ] && p=30
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/^{{"id":\([0-9]*\),.*/\1/p')
+  case "$line" in
+    *'"method":"account/rateLimits/read"'*) echo "{{\"id\":$id,\"result\":{{\"rateLimits\":{{\"primary\":{{\"usedPercent\":$p}}}}}}}}";;
+    *) [ -n "$id" ] && echo "{{\"id\":$id,\"result\":{{}}}}";;
+  esac
+done
+"#,
+                codex_home.display()
+            ),
+        );
+        let (d, mut sent) = make(root);
+        let mut d = Arc::into_inner(d).expect("the only Arc of the daemon");
+        d.reading.plan_usage = PlanUsageReader::new(claude.clone(), root.join("_usage"));
+        d.accounts = Accounts::load(AccountsOptions {
+            state_dir: root.to_path_buf(),
+            claude_home: root.join("claude-dir"),
+            codex_home: Some(codex_home),
+            claude_bin: claude,
+            codex_bin: codex,
+            changed: Arc::new(|| {}),
+        });
+        let d = Arc::new(d);
+        let ask = async |sent: &mut Sent, agent: Option<UsageAgent>, account: Option<&str>| {
+            d.on_hub_message(HubToDaemon::UsageGet {
+                agent,
+                account: account.map(String::from),
+            });
+            usage(sent).await
+        };
+
+        // Without an agent or an account: the default account of Claude Code, as before, whatever the Beta feature.
+        let m = ask(&mut sent, None, None).await;
+        assert_eq!(m["usage"]["sevenDay"]["percent"], json!(10.0));
+        assert_eq!(m["usage"]["account"], json!("home"));
+        assert!(m.get("agent").is_none() && m.get("account").is_none() && m.get("error").is_none());
+
+        // Off (Stable, or turned Off): an account is not read, and the capabilities do not say it can be.
+        d.emit_capabilities();
+        assert!(last_of(&mut sent, "capabilities").get("canReadAccountUsage").is_none());
+        let m = ask(&mut sent, Some(UsageAgent::Claude), Some(CLAUDE_ID)).await;
+        assert!(m["error"].as_str().unwrap().contains("Beta 機能"));
+        assert!(m.get("usage").is_none());
+        assert_eq!((&m["agent"], &m["account"]), (&json!("claude"), &json!(CLAUDE_ID)));
+
+        d.on_hub_message(HubToDaemon::Beta {
+            enabled: vec![super::beta::ACCOUNT_USAGE.into()],
+        });
+        assert_eq!(last_of(&mut sent, "capabilities")["canReadAccountUsage"], json!(true));
+
+        let m = ask(&mut sent, Some(UsageAgent::Claude), Some(CLAUDE_ID)).await;
+        assert_eq!(m["usage"]["sevenDay"]["percent"], json!(20.0));
+        assert_eq!(m["usage"]["account"], json!(CLAUDE_ID));
+        assert_eq!((&m["agent"], &m["account"]), (&json!("claude"), &json!(CLAUDE_ID)));
+        // Each account's is kept apart.
+        assert_eq!(
+            ask(&mut sent, None, None).await["usage"]["sevenDay"]["percent"],
+            json!(10.0)
+        );
+
+        // Codex's, from an app-server of its own for the account (the sessions' app-server is not running).
+        let m = ask(&mut sent, Some(UsageAgent::Codex), Some(CODEX_ID)).await;
+        assert_eq!(m["codex"]["primary"]["percent"], json!(40.0));
+        assert!(m.get("usage").is_none() && m.get("error").is_none());
+        assert_eq!((&m["agent"], &m["account"]), (&json!("codex"), &json!(CODEX_ID)));
+        let m = ask(&mut sent, Some(UsageAgent::Codex), None).await;
+        assert_eq!(m["codex"]["primary"]["percent"], json!(30.0));
+        assert!(m.get("account").is_none());
+
+        // An account that is not saved is not read.
+        let m = ask(&mut sent, Some(UsageAgent::Codex), Some(CLAUDE_ID)).await;
+        assert_eq!(m["error"], json!("このアカウントは保存されていません。"));
     }
 }

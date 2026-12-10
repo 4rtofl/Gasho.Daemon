@@ -66,7 +66,8 @@ fn claude_calls(t: &Setup) -> Vec<String> {
         .collect()
 }
 
-/// A fake `codex`: its app-server on stdio answers initialize and account/read (auth.json with an email address), and
+/// A fake `codex`: its app-server on stdio answers initialize, account/read (auth.json with an email address),
+/// account/rateLimits/read without params (the share used in the file `used`, no limits without it), and
 /// a device code login, which ends once the file `approve` is in `dir` (writing a database of its own beside auth.json,
 /// as Codex does); `logout` takes auth.json away.
 fn fake_codex(dir: &Path, home: &Path) -> String {
@@ -90,6 +91,12 @@ app-server)
           echo db > "$H/state_5.sqlite"
           echo '{{"email":"codex@example.com"}}' > "$H/auth.json"
           echo '{{"method":"account/login/completed","params":{{"loginId":"L1","success":true,"error":null}}}}' ) & ;;
+      *'"method":"account/rateLimits/read","params":null'*)
+        if [ -f "$H/used" ]; then
+          echo "{{\"id\":$id,\"result\":{{\"rateLimits\":{{\"limitId\":\"codex\",\"primary\":{{\"usedPercent\":$(cat "$H/used")}},\"planType\":\"plus\"}}}}}}"
+        else
+          echo "{{\"id\":$id,\"result\":{{\"rateLimits\":{{\"primary\":null,\"secondary\":null}}}}}}"
+        fi;;
       *'"method":"account/login/cancel"'*) echo "{{\"id\":$id,\"result\":{{\"status\":\"canceled\"}}}}";;
       *'"method":"account/read"'*)
         if [ -f "$H/auth.json" ]; then
@@ -511,4 +518,28 @@ async fn the_folders_of_logins_gasho_daemon_stopped_during_are_taken_away_at_its
     t.reload();
     assert!(!stray.exists());
     assert!(other.exists());
+}
+
+#[tokio::test]
+async fn the_usage_limits_of_a_codex_account_are_read_with_its_own_codex_home() {
+    let t = Setup::new();
+    let id = "00000000-0000-4000-8000-000000000001";
+    std::fs::write(
+        t.path("state/accounts.json"),
+        json!({ "codex": { "default": "home", "accounts": [id] } }).to_string(),
+    )
+    .unwrap();
+    let other = t.path("state/accounts/codex").join(id);
+    std::fs::create_dir_all(&other).unwrap();
+    let accounts = t.reload();
+    std::fs::write(t.path("codex-home/used"), "12").unwrap();
+    std::fs::write(other.join("used"), "34").unwrap();
+
+    let used = |r: Value| r["rateLimits"]["primary"]["usedPercent"].clone();
+    assert_eq!(used(accounts.read_codex_limits(HOME).await.unwrap()), json!(12));
+    assert_eq!(used(accounts.read_codex_limits(id).await.unwrap()), json!(34));
+    std::fs::remove_file(other.join("used")).unwrap();
+    assert_eq!(used(accounts.read_codex_limits(id).await.unwrap()), Value::Null);
+    assert!(accounts.has(Agent::Codex, id));
+    assert!(!accounts.has(Agent::Claude, id));
 }
