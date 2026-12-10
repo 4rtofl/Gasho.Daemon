@@ -6,7 +6,7 @@ Gasho.Daemon で作業するエージェント（Claude Code・Codex など）�
 
 ## Issue
 
-- Issue は、利用者に頼まれたときだけ、Gasho.Epic にテンプレートの形で立てます。各リポジトリには立てません。各リポジトリでの作業は、トリアージの bot が Gasho.Epic の Issue の sub-issue として立てます。作業は、その sub-issue で行います
+- Issue は、利用者に頼まれたときだけ、Gasho.Epic にテンプレートの形で立てます。各リポジトリには、Gasho.Epic の Issue につながない Issue を立てません。各リポジトリでの作業は、取りかかる人（エージェントも含む）が、そのリポジトリに sub-issue を立て、Gasho.Epic の親の Issue につなぎます。作業は、その sub-issue で行います
 - 取りかかるときは、作業を始める前に、作業する sub-issue に自分を Assign し、Status を「In progress」にします。親の Issue（Gasho.Epic の Issue）も、最初の sub-issue に取りかかるときに、同じようにします
 
 ```sh
