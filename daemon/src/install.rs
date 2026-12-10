@@ -40,6 +40,9 @@ pub struct Layout {
     pub rollback_file: PathBuf,
     /// Why the version on trial ended: { message, at }.
     pub last_error_file: PathBuf,
+    /// On macOS, the copy of current's gasho-daemon that the service runs, at a path that stays across versions
+    /// (place_service_copy).
+    pub service_copy: PathBuf,
 }
 
 /// The layout under GASHO_DAEMON_HOME, else under $XDG_DATA_HOME/gasho/daemon (~/.local/share/gasho/daemon).
@@ -66,6 +69,7 @@ pub fn layout_in(root: &Path) -> Layout {
         trial_file: at("trial.json"),
         rollback_file: at("rollback.json"),
         last_error_file: at("last-error.json"),
+        service_copy: at(PROGRAM),
     }
 }
 
@@ -177,9 +181,60 @@ pub fn this_program() -> PathBuf {
         .unwrap_or_default()
 }
 
-/// How this program was installed.
+/// How this program was installed. The service's copy (place_service_copy) is the version it was copied from: this
+/// one.
 pub fn this_install(layout: &Layout) -> Install {
-    install_of(&this_program(), &versions_dirs(layout))
+    let program = this_program();
+    if is_service_copy(&program, layout) {
+        return Install::Managed {
+            version: crate::daemon::DAEMON_VERSION.into(),
+        };
+    }
+    install_of(&program, &versions_dirs(layout))
+}
+
+/// Whether the program at `program` (its real path) is the service's copy of the layout.
+pub fn is_service_copy(program: &Path, layout: &Layout) -> bool {
+    program == layout.service_copy || std::fs::canonicalize(&layout.service_copy).is_ok_and(|c| c == program)
+}
+
+/// The gasho-daemon whose folder has this program's gasho-terminal-host and claude-plugin/: this program's real path,
+/// or for the service's copy, which has nothing beside it, its version's in `versions` (a session's terminal runs from
+/// there, and Updater::prune keeps the versions processes run from).
+pub fn this_release_program() -> PathBuf {
+    let program = std::env::current_exe()
+        .map(|e| std::fs::canonicalize(&e).unwrap_or(e))
+        .unwrap_or_default();
+    let layout = layout_of();
+    if !is_service_copy(&program, &layout) {
+        return program;
+    }
+    let binary = binary_in(&version_dir(&layout, crate::daemon::DAEMON_VERSION));
+    std::fs::canonicalize(&binary).unwrap_or(binary)
+}
+
+/// macOS keeps what the user allowed gasho-daemon (the Documents folder and the like: TCC) by the path of the program
+/// the service runs and by its designated requirement. A release's requirement is the same in every version (one
+/// certificate and identifier, scripts/sign.ts), but each version lies in a folder of its own, so the service runs a
+/// copy at a path that stays (Layout::service_copy): at each of its starts, the gasho-daemon it was started as
+/// (current's) puts a copy of itself there and runs it instead (main.rs). Whoever switched `current` (an update, a
+/// version on trial that went back, the TypeScript one), the copy is then of the version it links to. Returns the copy
+/// to run, None when `program` (its real path) is the copy already.
+pub fn place_service_copy(program: &Path, layout: &Layout) -> std::io::Result<Option<PathBuf>> {
+    if is_service_copy(program, layout) {
+        return Ok(None);
+    }
+    let copy = &layout.service_copy;
+    let mut tmp = copy.clone().into_os_string();
+    tmp.push(format!(".{}", std::process::id()));
+    let tmp = PathBuf::from(tmp);
+    // A new file renamed over the old one: macOS kills a process whose program is written over in place.
+    std::fs::copy(program, &tmp)
+        .and_then(|_| std::fs::rename(&tmp, copy))
+        .inspect_err(|_| {
+            let _ = std::fs::remove_file(&tmp);
+        })?;
+    Ok(Some(copy.clone()))
 }
 
 /// The command to type for gasho-daemon, in messages ("… register", "… run"): the link `gasho-daemon install` puts in
@@ -279,6 +334,26 @@ mod tests {
             binary_in(&version_dir(&l, "1.0.0")),
             Path::new("/h/.local/share/gasho/daemon/versions/1.0.0/gasho-daemon")
         );
+        assert_eq!(l.service_copy, Path::new("/h/.local/share/gasho/daemon/gasho-daemon"));
+    }
+
+    #[test]
+    fn the_services_copy_is_told_by_its_real_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let real = dir.path().join("real");
+        std::fs::create_dir(&real).unwrap();
+        // GASHO_DAEMON_HOME through a link: the program's path is the real one.
+        let link = dir.path().join("link");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let l = layout_in(&link);
+        let version = binary_in(&version_dir(&l, "1.54.0"));
+        std::fs::create_dir_all(version.parent().unwrap()).unwrap();
+        std::fs::write(&version, "#!/bin/sh\n").unwrap();
+        let version = std::fs::canonicalize(&version).unwrap();
+        let copy = place_service_copy(&version, &l).unwrap().unwrap();
+        assert!(is_service_copy(&std::fs::canonicalize(&copy).unwrap(), &l));
+        assert!(is_service_copy(&l.service_copy, &l));
+        assert!(!is_service_copy(&version, &l));
     }
 
     #[test]

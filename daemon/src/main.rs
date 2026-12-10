@@ -422,6 +422,30 @@ async fn install_release(args: &[String], layout: &Layout) -> Result<ExitCode, S
     Ok(code)
 }
 
+/// On macOS, the service's gasho-daemon runs from its copy at a path that stays across versions, for macOS to keep what
+/// the user allowed it (install::place_service_copy). Before the trial (start_on_trial): a start counted before it would
+/// be counted again by the copy, and taken for a failure. Returns only when it cannot (then it runs from its version's
+/// folder, as before).
+fn run_from_service_copy(layout: &Layout) {
+    use std::os::unix::process::CommandExt;
+    match install::place_service_copy(&this_program(), layout) {
+        Ok(None) => {}
+        Ok(Some(copy)) => {
+            let e = std::process::Command::new(&copy)
+                .args(std::env::args_os().skip(1))
+                .exec();
+            log!(
+                "could not run {}: {e}; running from the version's folder",
+                copy.display()
+            );
+        }
+        Err(e) => log!(
+            "could not copy gasho-daemon to {}: {e}; running from the version's folder",
+            layout.service_copy.display()
+        ),
+    }
+}
+
 /// `run`: the trial first (see the top of this file), then the daemon. A stop by the service manager, kill or Ctrl+C
 /// is taken from before the start is counted, so that one right after it is not taken for a failure.
 fn run_daemon(install: &Install, layout: &Layout) -> Result<ExitCode, String> {
@@ -558,7 +582,13 @@ fn main() -> ExitCode {
             Ok(ExitCode::SUCCESS)
         })(),
         "install" => runtime().and_then(|rt| rt.block_on(install_release(&args[1..], &layout))),
-        "run" => run_daemon(&install, &layout),
+        "run" => {
+            if cfg!(target_os = "macos") && matches!(install, Install::Managed { .. }) && self_update::run_as_service()
+            {
+                run_from_service_copy(&layout);
+            }
+            run_daemon(&install, &layout)
+        }
         "doctor" => (|| {
             let checks = runtime()?.block_on(doctor_checks(&command, &lasting_program(&install, &layout)))?;
             println!("{}", setup::format_checks(&checks, DAEMON_VERSION));

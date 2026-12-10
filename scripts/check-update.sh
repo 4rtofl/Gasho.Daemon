@@ -8,6 +8,8 @@
 #   - update without a version: to the latest release (the second), confirmed after its trial (0); current, the link in
 #     ~/.local/bin and the service's gasho-daemon say it; it has the links through which the TypeScript one reaches it
 #   - update to the first again: switched to without downloading it (0)
+#   - after each, the service runs from the copy of current's gasho-daemon at a path that stays across versions
+#     (place_service_copy in daemon/src/install.rs), on macOS
 #
 #   sh scripts/check-update.sh <releases> <from> <to>
 #
@@ -38,6 +40,15 @@ bin=$HOME/.local/bin/gasho-daemon
 case $(uname -s) in Darwin) platform=darwin ;; *) platform=$(uname -s | tr '[:upper:]' '[:lower:]') ;; esac
 case $(uname -m) in x86_64) arch=x64 ;; aarch64 | arm64) arch=arm64 ;; *) arch=$(uname -m) ;; esac
 machine=$platform-$arch
+
+# On macOS, the service runs a copy of versions/<version>/gasho-daemon at $root/gasho-daemon.
+runs_copy_of() {
+  [ "$(uname -s)" = Darwin ] || return 0
+  cmp -s "$root/gasho-daemon" "$root/versions/$1/gasho-daemon" || fail "$root/gasho-daemon is not a copy of versions/$1/gasho-daemon"
+  pid=$(launchctl print "gui/$(id -u)/local.gasho.daemon" | sed -n 's/^[[:space:]]*pid = //p')
+  runs=$(ps -ww -o args= -p "$pid")
+  [ "$runs" = "$root/gasho-daemon run" ] || fail "the service runs $runs, not $root/gasho-daemon run"
+}
 
 work=$(mktemp -d)
 server=
@@ -73,6 +84,7 @@ until "$bin" session list >/dev/null 2>&1; do
   [ "$i" -lt 30 ] || fail "the service's gasho-daemon does not answer on its control socket"
   sleep 1
 done
+runs_copy_of "$from"
 
 echo "--- a release that does not match"
 set +e
@@ -95,10 +107,12 @@ echo "--- update to the latest"
 [ -z "$(find "$root/versions" -mindepth 1 -maxdepth 1 -name '.*')" ] || fail "something is left hidden in versions/"
 grep -q "GET /assets/$to/" "$work/server.log" || fail "the tarball of $to was not downloaded through the redirects"
 "$bin" session list >/dev/null || fail "gasho-daemon session list does not reach $to"
+runs_copy_of "$to"
 
 echo "--- back to $from"
 asked=$(wc -l <"$work/server.log")
 "$bin" update "$from" || fail "update to $from failed"
 [ "$(readlink "$root/current")" = "versions/$from" ] || fail "current links to $(readlink "$root/current"), not versions/$from"
 [ "$(wc -l <"$work/server.log")" -eq "$asked" ] || fail "$from was downloaded again: $(tail -n +"$((asked + 1))" "$work/server.log")"
+runs_copy_of "$from"
 echo "✓ gasho-daemon $from updated itself to $to and back"

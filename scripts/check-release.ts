@@ -6,6 +6,8 @@
 //   - install.sh has the version and the SHA-256 of each tarball of manifest.json, and is scripts/install.sh with them
 //   - the tarball of this machine, unpacked, runs: `gasho-daemon version` says the version, and
 //     `gasho-terminal-host --version` works
+//   - on macOS, gasho-daemon's designated requirement (`codesign -d -r-`) is said; with GASHO_SIGNING_REQUIRED=1 (CI),
+//     it must be the identifier and a certificate (sign.ts), the same in every version
 //
 //   node scripts/check-release.ts [dir]      dir: dist/release by default
 import { execFileSync } from "node:child_process";
@@ -13,6 +15,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { RELEASE_TARGETS } from "./native.ts";
+import { DESIGNATED_RE, designated, IDENTIFIER } from "./sign.ts";
 import { CONTENTS, daemonVersion, INSTALL_SH, INSTALL_TEMPLATE, installScript, MANIFEST, OUT, readInstallScript, readManifest, sha256, tarballName } from "./pack.ts";
 
 function check(dir: string): void {
@@ -68,6 +71,11 @@ function check(dir: string): void {
       const host = execFileSync(path.join(into, "gasho-terminal-host"), ["--version"], { encoding: "utf8" }).trim();
       console.log(`${here}: gasho-terminal-host --version: ${host}`);
       if (!fs.existsSync(path.join(into, "claude-plugin/.claude-plugin/plugin.json"))) problems.push(`${here}: claude-plugin/.claude-plugin/plugin.json is not there`);
+      if (process.platform === "darwin") {
+        const requirement = designated(path.join(into, "gasho-daemon"));
+        console.log(`${here}: gasho-daemon ${requirement ?? "has no designated requirement"}`);
+        if (process.env.GASHO_SIGNING_REQUIRED === "1" && !DESIGNATED_RE.test(requirement ?? "")) problems.push(`${here}: gasho-daemon is not signed with a certificate and the identifier ${IDENTIFIER}`);
+      }
     } finally {
       fs.rmSync(into, { recursive: true, force: true });
     }
