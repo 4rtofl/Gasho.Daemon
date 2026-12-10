@@ -96,10 +96,14 @@ jobs:
       # cores.
       - name: test
         run: cargo test --workspace --locked -- --test-threads=16
-      # Node.js only for scripts/native.ts and next-release.ts.
+      # Node.js only for scripts/native.ts, next-release.ts and sign.ts.
       - uses: actions/setup-node@v4
         with:
           node-version: 24
+      # A certificate made here signs the build as the release signs its own (scripts/sign.ts), for the job tarball to
+      # check: the releases' certificate is a secret of the release alone.
+      - name: a certificate to sign with
+        run: node scripts/sign.ts key "$RUNNER_TEMP/signing" --name "Gasho Daemon (CI)" --env >>"$GITHUB_ENV"
       # Both builds spend most of their time on gasho-daemon alone (lto, codegen-units = 1), on one core: side by side,
       # the next version takes no longer than the release. It builds into a target/ of its own, since cargo builds one
       # thing at a time in each.
@@ -107,7 +111,8 @@ jobs:
         run: |
           node scripts/native.ts darwin-arm64 &
           native=$!
-          CARGO_TARGET_DIR="$PWD/target/next" node scripts/next-release.ts --platform darwin-arm64 --out dist/next &
+          # Not signed: sign.ts changes the keychain search list while it signs, so two at once would undo each other's.
+          GASHO_SIGNING_P12= CARGO_TARGET_DIR="$PWD/target/next" node scripts/next-release.ts --platform darwin-arm64 --out dist/next &
           next=$!
           failed=0
           wait "$native" || failed=1
@@ -195,9 +200,11 @@ jobs:
         with:
           name: release
           path: dist/release
+      # On macOS, gasho-daemon must be signed with a certificate and the identifier (the job darwin signed it).
       - run: node scripts/check-release.ts
         env:
           GASHO_NATIVE_REQUIRED: "1"
+          GASHO_SIGNING_REQUIRED: "1"
 
   # install.sh of the release, as a working server runs it (scripts/check-install.sh): from a folder laid out as
   # gasho.4rtofl.org/daemon/ is, into the runner's own home. A tarball that does not match changes nothing; the release

@@ -10,6 +10,9 @@
 # A release has gasho-daemon-darwin-arm64.tar.gz, gasho-daemon-linux-x64.tar.gz, manifest.json and install.sh with the
 # version and the SHA-256 of each tarball written into it (scripts/pack.ts),
 # and the provenance of each tarball (artifact attestations: gh attestation verify <tarball> -R 4rtofl/Gasho.Daemon).
+# darwin-arm64's gasho-daemon is signed with the certificate in the Actions secrets DAEMON_SIGNING_P12 and
+# DAEMON_SIGNING_PASSWORD (scripts/sign.ts), for macOS to keep what the user allowed it across versions. Without them it
+# is released all the same, as the linker signed it (ad hoc), with a warning.
 # While the Actions variable DAEMON_PRERELEASE is true, it is a pre-release. What it needs (the Worker) is in README.md.
 #
 # The plan job reads the gitlink and decides what to release, the native job builds both programs on a runner of each
@@ -67,6 +70,9 @@ jobs:
     runs-on: ${{ matrix.runner }}
     env:
       PLAN: ${{ needs.plan.outputs.plan }}
+      # scripts/native.ts signs darwin-arm64's gasho-daemon with them (README.md「署名」).
+      GASHO_SIGNING_P12: ${{ matrix.platform == 'darwin-arm64' && secrets.DAEMON_SIGNING_P12 || '' }}
+      GASHO_SIGNING_PASSWORD: ${{ matrix.platform == 'darwin-arm64' && secrets.DAEMON_SIGNING_PASSWORD || '' }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -75,6 +81,8 @@ jobs:
         with:
           node-version: 24
       - run: node scripts/release.ts apply
+      - if: matrix.platform == 'darwin-arm64' && env.GASHO_SIGNING_P12 == ''
+        run: echo "::warning title=gasho-daemon is not signed::The Actions secret DAEMON_SIGNING_P12 is not set, so darwin-arm64's gasho-daemon is released signed ad hoc, and macOS asks again for the folders it reads after the update to it (README.md, 署名)."
       # The static build for Linux links with musl.
       - if: matrix.platform == 'linux-x64'
         run: sudo apt-get update && sudo apt-get install -y musl-tools

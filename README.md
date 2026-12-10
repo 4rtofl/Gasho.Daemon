@@ -14,7 +14,7 @@ Gasho の gasho-daemon（Claude Code のセッションを起動し、Gasho サ�
 | `protocol/` | Gasho の protocol の Rust の型（`gasho-protocol`）。TypeScript の protocol から作る。4rtofl/Gasho.Hub#2 のあとで Gasho.Hub に移す（`protocol/README.md`） |
 | `protogen/` | protocol の JSON Schema から Rust の型を作る道具。`protocol/` と一緒に Gasho.Hub に移す |
 | `claude-plugin/` | gasho-daemon が起動するセッションに `--plugin-dir` で読ませるスキル。4rtofl/Gasho の `apps/daemon/claude-plugin`（8720bef）の写しに、自動処理を作るスキル（`manage-gasho-automations`）を足したもの |
-| `scripts/` | リリースのファイル（tarball・`manifest.json`・`install.sh`）を作る処理（`native.ts`・`pack.ts`、install.sh のひな形 `install.sh`）と確かめる処理（`check-release.ts`・`check-install.sh`・`install.test.ts`）、更新を確かめる道具（`serve-releases.ts`・`next-release.ts`・`check-update.sh`）、GitHub Releases への公開の処理（`release.ts`） |
+| `scripts/` | リリースのファイル（tarball・`manifest.json`・`install.sh`）を作る処理（`native.ts`・`pack.ts`、install.sh のひな形 `install.sh`、Mac の gasho-daemon の署名 `sign.ts`）と確かめる処理（`check-release.ts`・`check-install.sh`・`install.test.ts`）、更新を確かめる道具（`serve-releases.ts`・`next-release.ts`・`check-update.sh`）、GitHub Releases への公開の処理（`release.ts`） |
 | `docs/` | 入れ方（`install.md`） |
 
 `terminal-host/` は、4rtofl/Gasho の `apps/daemon/terminal-host` から履歴ごと移したものです。Rust 版に切り替えるまでは、配っている gasho-daemon は Gasho の側をビルドして使います。Gasho の側を直したときは、ここにも同じ直しを入れます。
@@ -45,7 +45,7 @@ Rust の gasho-daemon は 1.0.0 から、このリポジトリの GitHub Release
 
 | ファイル | 中身 |
 |---|---|
-| `gasho-daemon-darwin-arm64.tar.gz`・`gasho-daemon-linux-x64.tar.gz` | `gasho-daemon`・`gasho-terminal-host`・`claude-plugin/` が、展開すると一番上に平らに並ぶ（上にフォルダーは無い）。Linux は musl で静的にリンク。gasho-daemon は gasho-terminal-host と `claude-plugin/` を自分と同じフォルダーに探す |
+| `gasho-daemon-darwin-arm64.tar.gz`・`gasho-daemon-linux-x64.tar.gz` | `gasho-daemon`・`gasho-terminal-host`・`claude-plugin/` が、展開すると一番上に平らに並ぶ（上にフォルダーは無い）。Linux は musl で静的にリンク。darwin-arm64 の gasho-daemon は、リリースの証明書で署名する（下の「署名」）。gasho-daemon は gasho-terminal-host と `claude-plugin/` を自分と同じフォルダーに探す |
 | `manifest.json` | `{ "version": "1.0.0", "platforms": { "linux-x64": { "file": "gasho-daemon-linux-x64.tar.gz", "sha256": "…", "size": … }, … } }`。gasho-daemon の更新（#26）が、取った tarball をこれで確かめる |
 | `install.sh` | `scripts/install.sh` に、その版と各 tarball の SHA-256 を書き込んだもの（`pack.ts` の `installScript`）。このマシンの tarball を取って確かめ、展開した `gasho-daemon install` を流す（[docs/install.md](docs/install.md)） |
 
@@ -65,11 +65,22 @@ node scripts/pack.ts                 # dist/release に tarball・manifest.json�
 node scripts/check-release.ts        # manifest.json・install.sh の SHA-256・大きさと tarball の中身を確かめ、このマシンの分を展開して流す
 ```
 
-CI の `native`・`package`・`tarball` の job が、Mac と Linux の分を作って tarball・`manifest.json`・`install.sh` にし、それぞれのマシンで `check-release.ts` を流します（展開した `gasho-daemon version` が `DAEMON_VERSION` を返し、`gasho-terminal-host --version` が動く）。`install.sh` の job は、それぞれのマシンで `scripts/*.test.ts` と、runner のホームに install.sh で入れる `scripts/check-install.sh` を流します（SHA-256 が合わない tarball では何も変えずに止まる。Mac では、つながらない Gasho サーバーへの登録を置いて、launchd が起動した daemon に `gasho-daemon session list` が届くまで）。
+CI の `native`・`package`・`tarball` の job が、Mac と Linux の分を作って tarball・`manifest.json`・`install.sh` にし、それぞれのマシンで `check-release.ts` を流します（展開した `gasho-daemon version` が `DAEMON_VERSION` を返し、`gasho-terminal-host --version` が動く。Mac では、gasho-daemon の署名の条件が識別子と証明書になっている）。CI は、その場で作った証明書で署名します。`install.sh` の job は、それぞれのマシンで `scripts/*.test.ts` と、runner のホームに install.sh で入れる `scripts/check-install.sh` を流します（SHA-256 が合わない tarball では何も変えずに止まる。Mac では、つながらない Gasho サーバーへの登録を置いて、launchd が起動した daemon に `gasho-daemon session list` が届き、その daemon が下の「署名」の写しから動いているまで）。
+
+### 署名
+
+macOS は、gasho-daemon に許したフォルダーへのアクセス（書類・ダウンロードなど。TCC）を、動かすプログラムの場所と、その署名の条件（designated requirement）で覚えます。リンカーが付ける ad-hoc 署名の条件は中身のハッシュなので、更新のたびに確認が出直します（4rtofl/Gasho.Epic#349）。そこで次の 2 つをそろえ、どの版でも同じプログラムとみなされるようにします。
+
+- 署名: リリースの darwin-arm64 の gasho-daemon を、リリースの証明書（自分で作ったコード署名用の証明書。Apple の Developer ID ではない）と、決まった識別子 `org.4rtofl.gasho-daemon` で署名する（`scripts/sign.ts`。`native.ts` が呼ぶ）。`codesign -d -r- gasho-daemon` の条件は `identifier "org.4rtofl.gasho-daemon" and certificate leaf = H"<証明書の SHA-1>"` になる。gasho-terminal-host は gasho-daemon の子として動き、macOS は gasho-daemon に聞くので、署名しない
+- 場所: 常駐の仕組みが起動した gasho-daemon（`current/gasho-daemon`）は、`run` の最初、試しの期間の扱いより前に、自分を `~/.local/share/gasho/daemon/gasho-daemon`（`GASHO_DAEMON_HOME` の下）に写し、そこから起動し直す（`install.rs` の `place_service_copy`。Mac だけ）。写しは起動のたびに作り直す（別のファイルに写してから名前を変える）ので、更新でも、試しの期間に前の版へ戻ったときも、TS 版や前の 1.x が `current` を切り替えたときも、`current` の版の写しが動く。写しから動いている gasho-daemon は、gasho-terminal-host と `claude-plugin/` を、自分の版の `versions/<版>/` に探す。写せなかったときは、今までどおり版のフォルダーから動く
+
+launchd の設定ファイルは変えません。launchd は設定ファイルを読み込み直すまで前の設定で起動するので、設定を変える形にすると、すでに入っている Mac では install.sh を流し直すまで効かないためです。この形なら、この版へ 1 度更新したあとから効きます。版のフォルダーから写しへ移る 1 回目と、証明書を作り直したあとの 1 回目は、確認が出ます。
+
+リリースの証明書は Actions の secret（`DAEMON_SIGNING_P12`・`DAEMON_SIGNING_PASSWORD`）に入れます（下の「公開に要る設定」）。secret が無いときは、darwin-arm64 の gasho-daemon を ad-hoc 署名のまま公開し、`release.yml` が warning を出します。秘密鍵を持つ人は、利用者の許可を受け継ぐプログラムに署名できるので、secret のほかには残さず、作ったファイルは安全な場所に移すか消します。
 
 ### service と更新
 
-`gasho-daemon install`（install.sh が流す。[docs/install.md](docs/install.md)）は、リリースを `~/.local/share/gasho/daemon/versions/<版>/`（`GASHO_DAEMON_HOME`）に tarball と同じ平らな形で置き、`current` と `~/.local/bin/gasho-daemon` をそこに向けて、常駐の設定ファイルを書きます。`/bin/sh` が、`current/gasho-daemon` があればそれを、無ければ TS 版の `node current/node_modules/@4rtofl/gasho-daemon/lib/cli.js` を `run` で起動するので、Rust 版と TS 版のどちらに `current` を切り替えても、同じファイルで起動します（`install.rs` の `SERVICE_SCRIPT`）。`current`・`update.json`・`trial.json`・`rollback.json`・`last-error.json` は TS 版と同じ形で読み書きします。
+`gasho-daemon install`（install.sh が流す。[docs/install.md](docs/install.md)）は、リリースを `~/.local/share/gasho/daemon/versions/<版>/`（`GASHO_DAEMON_HOME`）に tarball と同じ平らな形で置き、`current` と `~/.local/bin/gasho-daemon` をそこに向けて、常駐の設定ファイルを書きます。Mac では、常駐の仕組みが起動した gasho-daemon が、`~/.local/share/gasho/daemon/gasho-daemon` に自分を写して起動し直します（上の「署名」）。`/bin/sh` が、`current/gasho-daemon` があればそれを、無ければ TS 版の `node current/node_modules/@4rtofl/gasho-daemon/lib/cli.js` を `run` で起動するので、Rust 版と TS 版のどちらに `current` を切り替えても、同じファイルで起動します（`install.rs` の `SERVICE_SCRIPT`）。`current`・`update.json`・`trial.json`・`rollback.json`・`last-error.json` は TS 版と同じ形で読み書きします。
 
 - 別の版（TS 版の 0.x、前の 1.x）が入っているときは、更新と同じ形で引き継ぎ（`trial.json` を書いて `current` を切り替え、起動し直す）、試しの期間の結果を待って出す。戻ったときは 1、待つあいだに結果が出なければ 2 で終わる
 - 切り替えの前に TS 版が起動したセッションのスキルのため、`versions/<版>/node_modules/@4rtofl/gasho-daemon/bin/gasho-daemon` に `gasho-daemon` へのリンクを置く。TS 版に戻したとき、TS 版が Rust 版を入っている版と見るように、`versions/<版>/node_modules/@4rtofl/gasho-daemon/native/<マシン>/gasho-daemon` にも置く（全部のマシンが切り替わってしばらくしたら外す）
@@ -129,4 +140,11 @@ Beta 機能 `github-automations` が有効な間、1 分おきに `gh api graphq
 公開に要る設定：
 
 - Actions の変数 `DAEMON_PRERELEASE` を `true` にする（release-trigger に足す前に）
+- Actions の secret `DAEMON_SIGNING_P12`（リリースの証明書と秘密鍵の .p12 を base64 にしたもの）と `DAEMON_SIGNING_PASSWORD`（その .p12 のパスワード）を入れる（上の「署名」）。証明書は 1 度だけ作り、作り直さない（作り直すと、利用者の Mac で 1 回確認が出直す）。Mac で次を流す（`openssl` は Mac の標準のものでも Homebrew のものでもよい）
+
+  ```sh
+  node scripts/sign.ts key ~/gasho-daemon-signing   # 証明書（100 年）・signing.p12・password を作る
+  base64 -i ~/gasho-daemon-signing/signing.p12 | gh secret set DAEMON_SIGNING_P12 -R 4rtofl/Gasho.Daemon
+  gh secret set DAEMON_SIGNING_PASSWORD -R 4rtofl/Gasho.Daemon < ~/gasho-daemon-signing/password
+  ```
 - 4rtofl/Gasho の `infra/release-trigger` の `DISPATCHES` に、このリポジトリの `release.yml` を足し、トークンに Gasho.Daemon の Actions の Read and write を足す

@@ -8,7 +8,9 @@
 #     take it for installed), `current`,
 #     ~/.local/bin/gasho-daemon, the service's file; `gasho-daemon version` through the link says the version
 #   - with a registration in ~/.config/gasho/daemon.json (written before by the caller), the service runs: its hook
-#     server answers and `gasho-daemon session list` reaches it through its control socket
+#     server answers and `gasho-daemon session list` reaches it through its control socket. On macOS it runs from the
+#     copy of current's gasho-daemon at a path that stays across versions (place_service_copy in daemon/src/install.rs);
+#     elsewhere there is no copy
 #
 #   sh scripts/check-install.sh [dist/release]
 set -eu
@@ -82,5 +84,13 @@ if [ -f "${GASHO_DAEMON_CONFIG:-$HOME/.config/gasho/daemon.json}" ]; then
     sleep 1
   done
   "$HOME/.local/bin/gasho-daemon" session list || fail "gasho-daemon session list does not reach the service's gasho-daemon"
+  if [ "$(uname -s)" = Darwin ]; then
+    cmp -s "$root/gasho-daemon" "$root/versions/$version/gasho-daemon" || fail "$root/gasho-daemon is not a copy of versions/$version/gasho-daemon"
+    pid=$(launchctl print "gui/$(id -u)/local.gasho.daemon" | sed -n 's/^[[:space:]]*pid = //p')
+    runs=$(ps -ww -o args= -p "$pid")
+    [ "$runs" = "$root/gasho-daemon run" ] || fail "the service runs $runs, not $root/gasho-daemon run"
+  else
+    [ ! -e "$root/gasho-daemon" ] || fail "$root/gasho-daemon is there: only macOS runs a copy"
+  fi
   echo "✓ the service runs gasho-daemon $version"
 fi
