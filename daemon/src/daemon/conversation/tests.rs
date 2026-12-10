@@ -797,3 +797,33 @@ async fn with_session_paging_a_page_has_the_turns_of_the_whole_conversation_and_
     assert_eq!(turns[2]["title"]["text"], "b をした");
     assert_eq!(turns[1]["title"], Value::Null);
 }
+
+// 4rtofl/Gasho.Epic#312
+#[tokio::test]
+async fn with_session_paging_a_page_of_a_conversation_without_a_transcript_yet_has_no_turns() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let (d, mut sent) = daemon(dir);
+    d.state
+        .lock()
+        .unwrap()
+        .tracked
+        .insert("s1".into(), new_session_for_tests("s1", &dir.to_string_lossy()));
+    d.follow("s1", ClaudeState::default()).await;
+    d.on_hub_message(HubToDaemon::Beta {
+        enabled: vec!["session-paging".into()],
+    });
+    d.on_hub_message(HubToDaemon::TranscriptGet {
+        request_id: "r".into(),
+        session_id: "s1".into(),
+        before: None,
+        limit: Int(80),
+        turns: Some(true),
+    });
+    let page = first_of(&mut sent, &["transcript.page"])
+        .await
+        .remove("transcript.page")
+        .unwrap();
+    // A list, empty: the screen pages the conversation, and its first turn, told once written, joins the list.
+    assert_eq!(page["turns"], json!([]));
+}

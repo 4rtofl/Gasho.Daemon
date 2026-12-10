@@ -396,8 +396,19 @@ impl Daemon {
             error,
             turns: None,
         };
-        // The turns are told only to a screen of session-paging, which asks for them; an empty conversation has none.
+        // The turns are told only to a screen of session-paging, which asks for them.
         let turns = turns && self.beta_enabled(SESSION_PAGING);
+        // A conversation without a transcript yet (a session just started) has no turn: an empty list, which the screen
+        // pages and adds the turns told later to. Without one, it would show the conversation as a whole.
+        let empty = || DaemonToHub::TranscriptPage {
+            request_id: request_id.clone(),
+            session_id: session_id.clone(),
+            entries: Vec::new(),
+            start: Int(0),
+            total: Int(0),
+            error: None,
+            turns: turns.then(Vec::new),
+        };
         // A session whose conversation is not followed yet may be one the first refresh has not reached: answered now,
         // it would be not found, or empty.
         if self.reading.get(&session_id).is_none() {
@@ -409,14 +420,14 @@ impl Daemon {
             return;
         }
         let Some(shared) = self.reading.get(&session_id) else {
-            self.hub.send(reply(Vec::new(), 0, 0, None));
+            self.hub.send(empty());
             return;
         };
         // Waits for the first read of the transcript.
         let c = shared.lock().await;
         let Some(tail) = c.tail.as_ref() else {
             // A new session has no transcript until its first message; that is an empty conversation, not an error.
-            self.hub.send(reply(Vec::new(), 0, 0, None));
+            self.hub.send(empty());
             return;
         };
         let m = match tail.page(before.map(|b| b.0), limit.0).await {
