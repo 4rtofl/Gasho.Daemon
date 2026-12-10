@@ -272,6 +272,37 @@ pub async fn doctor(o: &DoctorInput<'_>) -> Vec<Check> {
     checks
 }
 
+/// Whether the state folder, its accounts' folders and accounts.json are their owner's alone (4rtofl/Gasho.Epic#497):
+/// gasho-daemon narrows them at each start, so what is still wide is what it could not narrow.
+pub fn modes_check(state_dir: &Path) -> Check {
+    let wide = crate::accounts::too_wide(state_dir);
+    if wide.is_empty() {
+        return check(
+            Level::Ok,
+            "アカウントの保護",
+            "state のフォルダーとアカウントは持ち主だけが読めます",
+            None,
+        );
+    }
+    let listed: Vec<String> = wide
+        .iter()
+        .map(|w| format!("{}（{:o}）", w.path.display(), w.mode))
+        .collect();
+    let fixes: Vec<String> = wide
+        .iter()
+        .map(|w| format!("chmod {:o} '{}'", w.want, w.path.display()))
+        .collect();
+    check(
+        Level::Warn,
+        "アカウントの保護",
+        format!("ほかの利用者も読めます: {}", listed.join("、")),
+        Some(format!(
+            "アカウントのログインが、このマシンのほかの利用者から読めます。持ち主で {} を流してください",
+            fixes.join("; ")
+        )),
+    )
+}
+
 /// Whether Claude Code's settings (the text of `file`) send its hooks to the hook server on `port`, in the form that
 /// reaches it from a session with Claude Code's sandbox on, and by a program that is there: `program`, the one `hooks
 /// install` would write now. One that is gone (a build removed, a clone moved) fails every hook, unseen.

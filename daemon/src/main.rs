@@ -529,6 +529,7 @@ async fn doctor_checks(command: &str, hooks_program: &Path) -> Result<Vec<setup:
         hooks_program,
     };
     let mut checks = setup::doctor(&input).await;
+    checks.push(setup::modes_check(&state_dir()));
     let agy_bin = std::env::var("GASHO_AGY_BIN")
         .ok()
         .filter(|s| !s.is_empty())

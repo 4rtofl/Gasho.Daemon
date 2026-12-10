@@ -137,3 +137,54 @@ impl Daemon {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use gasho_protocol::{AgentStatus, HubToDaemon};
+
+    use super::super::trial::tests::{last_of, make};
+    use crate::machine::ClaudeInfo;
+
+    const SECRET: &str = "sk-ant-oat01-GashoTestSecretToken";
+    const ID: &str = "0f8fad5b-d9cb-469f-a165-70867728950e";
+
+    #[tokio::test]
+    async fn the_capabilities_and_a_commands_result_hold_neither_a_login_file_nor_the_code_sent() {
+        let dir = tempfile::tempdir().unwrap();
+        let account = dir.path().join("accounts/claude").join(ID);
+        std::fs::create_dir_all(&account).unwrap();
+        std::fs::create_dir_all(dir.path().join("claude-dir")).unwrap();
+        let login = format!(r#"{{"accessToken":"{SECRET}"}}"#);
+        std::fs::write(account.join(".credentials.json"), &login).unwrap();
+        std::fs::write(dir.path().join("claude-dir/.credentials.json"), &login).unwrap();
+        std::fs::write(
+            dir.path().join("accounts.json"),
+            format!(r#"{{"claude":{{"default":"{ID}","accounts":["{ID}"]}}}}"#),
+        )
+        .unwrap();
+        let (d, mut sent) = make(dir.path());
+        d.state.lock().unwrap().claude = Some(ClaudeInfo {
+            status: AgentStatus::Available,
+            subscription_type: None,
+            version: None,
+        });
+        d.emit_capabilities();
+        let capabilities = last_of(&mut sent, "capabilities").to_string();
+        assert!(capabilities.contains(ID), "{capabilities}");
+        assert!(!capabilities.contains(SECRET), "{capabilities}");
+
+        d.on_hub_message(HubToDaemon::AccountLoginCode {
+            request_id: "r".into(),
+            login_id: "gone".into(),
+            code: "c0de-typed-by-the-person".into(),
+        });
+        let result = loop {
+            let m: serde_json::Value = serde_json::from_str(&sent.recv().await.unwrap()).unwrap();
+            if m["type"] == "command.result" && m["requestId"] == "r" {
+                break m["result"].to_string();
+            }
+        };
+        assert!(result.contains("\"ok\":false"), "{result}");
+        assert!(!result.contains("c0de") && !result.contains(SECRET), "{result}");
+    }
+}

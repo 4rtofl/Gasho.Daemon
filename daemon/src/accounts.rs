@@ -13,6 +13,7 @@
 // The list and the default are kept in accounts.json; an account's email address and plan are read from the CLI each
 // time.
 use std::collections::HashMap;
+use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -20,17 +21,20 @@ use std::time::Duration;
 use gasho_protocol::{AccountLogin, AgentAccount, AgentAccounts, AgentKind, AgentStatus, Int, MachineAccounts};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use tokio::io::AsyncWriteExt;
 use tokio::sync::oneshot;
 
 use crate::log;
 use crate::managed::{own_clean_env, random_uuid};
 use crate::util::{Run, now_ms, run};
 
+mod guard;
 mod pty;
 mod stdio_rpc;
 #[cfg(test)]
 mod tests;
 
+pub use guard::{redacted, too_wide};
 use pty::PtyChild;
 use stdio_rpc::StdioRpc;
 
@@ -378,6 +382,7 @@ impl Accounts {
     /// The accounts kept in accounts.json, without the folders of accounts it does not list (a login gasho-daemon
     /// stopped during).
     pub fn load(o: AccountsOptions) -> Arc<Accounts> {
+        guard::narrow(&o.state_dir);
         let file = o.state_dir.join("accounts.json");
         let saved = match std::fs::read_to_string(&file) {
             Ok(text) => match serde_json::from_str::<Saved>(&text) {
@@ -528,7 +533,7 @@ impl Accounts {
             Agent::Codex => match codex_read(&self.o.codex_bin, &env, "account/read", json!({})).await {
                 Ok(answer) => codex_state_of(&answer),
                 Err(e) => {
-                    log!("could not read Codex's account {id} {e}");
+                    log!("could not read Codex's account {id} {}", redacted(&e));
                     AccountState::UNKNOWN
                 }
             },
@@ -573,7 +578,19 @@ impl Accounts {
         };
         let file = self.o.state_dir.join("accounts.json");
         let tmp = self.o.state_dir.join("accounts.json.tmp");
-        tokio::fs::write(&tmp, format!("{text}\n"))
+        let written = async {
+            let mut f = tokio::fs::OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(true)
+                .mode(0o600)
+                .open(&tmp)
+                .await?;
+            f.write_all(format!("{text}\n").as_bytes()).await?;
+            // One left by an older gasho-daemon keeps its mode when opened.
+            tokio::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600)).await
+        };
+        written
             .await
             .map_err(|e| format!("cannot write {} {e}", tmp.display()))?;
         tokio::fs::rename(&tmp, &file)
@@ -618,13 +635,13 @@ impl Accounts {
         if let Err(e) = command(bin, args, &env, COMMAND_TIMEOUT).await {
             // A folder of Gasho's is taken away all the same: its login goes with it.
             if id == HOME {
-                log!("could not log {} out {}", agent.label(), e.message);
+                log!("could not log {} out {}", agent.label(), redacted(&e.message));
                 return Err(format!("{} からログアウトできませんでした。", agent.label()));
             }
             log!(
                 "{} did not log {id} out; its folder is taken away {}",
                 agent.label(),
-                e.message
+                redacted(&e.message)
             );
         }
         let was_default = self.default_id(agent) == id;
@@ -672,12 +689,14 @@ impl Accounts {
         }
         let id = random_uuid();
         let dir = self.dir(agent, &id);
-        std::fs::create_dir_all(&dir).map_err(|e| {
-            log!("cannot make {} {e}", dir.display());
-            "アカウントのフォルダーを作れませんでした。".to_string()
-        })?;
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&dir)
+            .map_err(|e| {
+                log!("cannot make {} {e}", dir.display());
+                "アカウントのフォルダーを作れませんでした。".to_string()
+            })?;
         let env = self.env(agent, &id);
         let login_id = random_uuid();
         let started = match agent {
@@ -847,10 +866,7 @@ impl Accounts {
         .flatten();
         let Some(url) = url else {
             child.kill();
-            log!(
-                "claude auth login gave no URL: {}",
-                last_line(&without_escapes(&child.output()))
-            );
+            log!("claude auth login gave no URL: {}", said(&child.output(), None));
             return Err("Claude Code がログインの URL を出しませんでした。".into());
         };
         Ok(Started::Claude(
@@ -908,8 +924,10 @@ impl Accounts {
                 }
             },
             Ok(Some(_)) => {
-                let said = last_line(&without_escapes(&child.output()));
-                log!("claude auth login ended without logging in: {said}");
+                log!(
+                    "claude auth login ended without logging in: {}",
+                    said(&child.output(), Some(code))
+                );
                 let e = "ログインできませんでした。もう一度ログインを始めてください。";
                 self.login_failed(Agent::Claude, login_id, e, true);
                 Err(e.into())
@@ -942,7 +960,10 @@ impl Accounts {
         let s = |k: &str| answer.get(k).and_then(Value::as_str).map(str::to_string);
         let (Some(codex_login), Some(url), Some(user_code)) = (s("loginId"), s("verificationUrl"), s("userCode"))
         else {
-            log!("Codex's account/login/start gave no device code: {answer}");
+            log!(
+                "Codex's account/login/start gave no device code: {}",
+                redacted(&answer.to_string())
+            );
             return Err("Codex がログインの URL を出しませんでした。".into());
         };
         Ok(Started::Codex(
@@ -983,7 +1004,7 @@ impl Accounts {
                     return Ok(());
                 }
                 let why = params.get("error").and_then(Value::as_str).unwrap_or("");
-                log!("Codex's login failed {why}");
+                log!("Codex's login failed {}", redacted(why));
                 return Err("Codex にログインできませんでした。".to_string());
             }
         };
@@ -1006,6 +1027,17 @@ impl Accounts {
             self.login_failed(Agent::Codex, &login_id, &e, true);
         }
     }
+}
+
+/// What a login's CLI said last, as it may be logged: its terminal echoes the code typed (`code`), which goes with the
+/// URL's query and whatever looks like a code.
+fn said(output: &str, code: Option<&str>) -> String {
+    let text = without_escapes(output);
+    let text = match code {
+        Some(code) => text.replace(code, "…"),
+        None => text,
+    };
+    redacted(&last_line(&text))
 }
 
 /// The last line with something on it.
