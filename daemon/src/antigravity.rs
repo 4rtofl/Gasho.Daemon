@@ -405,6 +405,7 @@ impl Session {
             is_sidechain: None,
             queued: None,
             role,
+            stop_blocked: None,
             ts: Some(iso_time(now_ms())),
             uuid: random_uuid(),
         };

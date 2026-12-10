@@ -859,6 +859,7 @@ fn entry(
         compaction: None,
         interrupted: None,
         queued: None,
+        stop_blocked: None,
     }
 }
 
@@ -981,6 +982,22 @@ pub fn parse_record(rec: &Value, meta: &mut TranscriptMeta) -> Option<Transcript
         meta.background.notices(&message_text(rec));
     }
     if is_true(rec, "isMeta") {
+        // A Stop hook kept Claude from ending its turn, and Claude went on: the pages of session-paging show the
+        // answer before it. Claude Code passes Claude what the hook said in this message however the hook blocked; a
+        // hook_blocking_error is recorded only for a "block" decision, not for exit code 2. Another hook's block
+        // (PreToolUse, SubagentStop, ...) does not part the answers.
+        if kind == "user" && !side && message_text(rec).starts_with("Stop hook feedback:") {
+            return Some(TranscriptEntry {
+                stop_blocked: Some(true),
+                ..entry(
+                    s(rec, "uuid").unwrap_or(""),
+                    s(rec, "timestamp"),
+                    TranscriptEntryRole::System,
+                    Vec::new(),
+                    side,
+                )
+            });
+        }
         return None;
     }
     if let Some(branch) = s(rec, "gitBranch").filter(|b| !b.is_empty()) {
@@ -2050,6 +2067,56 @@ mod tests {
                 queued("x", json!({"kind": "human"}), true),
                 &mut TranscriptMeta::default()
             ),
+            Value::Null
+        );
+    }
+
+    #[test]
+    fn where_a_stop_hook_kept_claude_going_is_an_entry_with_no_blocks_and_other_hooks_blocks_are_not() {
+        let feedback = |uuid: &str, said: &str, side: bool| {
+            json!({
+                "type": "user",
+                "uuid": uuid,
+                "timestamp": "2026-12-10T12:28:07.427Z",
+                "isSidechain": side,
+                "isMeta": true,
+                "message": {"role": "user", "content": format!("Stop hook feedback:\n{said}")},
+            })
+        };
+        let blocked = |event: &str| {
+            json!({
+                "type": "attachment",
+                "uuid": "h1",
+                "attachment": {"type": "hook_blocking_error", "hookName": event, "hookEvent": event, "blockingError": {"blockingError": "KB に保存してから終わること", "command": "command hook 15"}},
+            })
+        };
+        let summary = |uuid: &str| json!({"type": "system", "subtype": "stop_hook_summary", "uuid": uuid, "hookCount": 2, "hookErrors": ["KB に保存してから終わること"], "preventedContinuation": false});
+        let said = |uuid: &str, text: &str| json!({"type": "assistant", "uuid": uuid, "message": {"content": [{"type": "text", "text": text}]}});
+        // As Claude Code records a Stop hook's "block" decision: what the hook said (a meta message), the block, and a
+        // summary of the hooks run. For a hook that exits with 2, the same without the block.
+        let (entries, _) = parse(&[
+            said("a1", "✅ 完了: 直しました"),
+            feedback("m1", "KB に保存してから終わること", false),
+            blocked("Stop"),
+            summary("s1"),
+            said("a2", "KB に保存しました"),
+            feedback("m2", "[command hook 19]: README.md を読み直してから終わること", false),
+            summary("s2"),
+            said("a3", "読み直しました"),
+        ]);
+        assert_eq!(
+            entries.iter().map(|e| e.uuid.as_str()).collect::<Vec<_>>(),
+            ["a1", "m1", "a2", "m2", "a3"]
+        );
+        assert_eq!(
+            serde_json::to_value(&entries[1]).unwrap(),
+            json!({"uuid": "m1", "ts": "2026-12-10T12:28:07.427Z", "role": "system", "blocks": [], "isSidechain": false, "stopBlocked": true})
+        );
+        let mut meta = TranscriptMeta::default();
+        assert_eq!(one(blocked("PreToolUse"), &mut meta), Value::Null);
+        // A Stop hook's feedback in a subagent's sidechain is not the session's turn.
+        assert_eq!(
+            one(feedback("m3", "KB に保存してから終わること", true), &mut meta),
             Value::Null
         );
     }

@@ -219,6 +219,7 @@ fn entry(uuid: String, ts: Option<String>, role: TranscriptEntryRole, blocks: Ve
         is_sidechain: None,
         queued: None,
         role,
+        stop_blocked: None,
         ts,
         uuid,
     }
