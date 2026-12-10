@@ -309,6 +309,7 @@ pub(crate) fn new_session(row: &AgentRow) -> SessionInfo {
 fn failed(error: &str) -> CommandResult {
     CommandResult {
         changes: None,
+        cloneable: None,
         conflict: None,
         ended: None,
         error: Some(error.to_string()),
@@ -1319,6 +1320,7 @@ impl Daemon {
             can_follow_hub: Some(self.cfg.server.is_some()),
             can_launch: s.can_launch,
             can_list_skills: Some(true),
+            can_list_cloneable: Some(true),
             can_read_usage: Some(true),
             can_terminal: Some(s.can_launch),
             can_remove_worktree: Some(true),
@@ -1447,6 +1449,7 @@ impl Daemon {
             // Answered by on_asleep_message.
             H::FolderCreate { .. }
             | H::RepoClone { .. }
+            | H::RepoCloneable { .. }
             | H::RepoRegister { .. }
             | H::RepoUnregister { .. }
             | H::SessionFork { .. }

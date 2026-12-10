@@ -884,6 +884,53 @@ impl ::std::convert::TryFrom<::std::string::String> for BackgroundTaskKind {
         value.parse()
     }
 }
+///A GitHub repository that repo.clone can clone (repo.cloneable).
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "A GitHub repository that repo.clone can clone (repo.cloneable).",
+///  "type": "object",
+///  "required": [
+///    "name",
+///    "owner"
+///  ],
+///  "properties": {
+///    "description": {
+///      "type": "string"
+///    },
+///    "language": {
+///      "description": "Its main language, as GitHub names it (\"TypeScript\").",
+///      "type": "string"
+///    },
+///    "name": {
+///      "type": "string"
+///    },
+///    "owner": {
+///      "type": "string"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct CloneableRepo {
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub description: ::std::option::Option<::std::string::String>,
+    ///Its main language, as GitHub names it ("TypeScript").
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub language: ::std::option::Option<::std::string::String>,
+    pub name: ::std::string::String,
+    pub owner: ::std::string::String,
+}
+impl ::std::convert::From<&CloneableRepo> for CloneableRepo {
+    fn from(value: &CloneableRepo) -> Self {
+        value.clone()
+    }
+}
 ///A usage limit of the plan Codex uses: the share of it used, how long its window is, and when it starts again.
 ///
 /// <details><summary>JSON schema</summary>
@@ -995,6 +1042,13 @@ impl ::std::convert::From<&CodexLimits> for CodexLimits {
 ///      "description": "worktree.remove without `force`: not removed because of these.",
 ///      "$ref": "#/definitions/WorktreeChanges"
 ///    },
+///    "cloneable": {
+///      "description": "repo.cloneable: the repositories, the latest pushed first.",
+///      "type": "array",
+///      "items": {
+///        "$ref": "#/definitions/CloneableRepo"
+///      }
+///    },
 ///    "conflict": {
 ///      "description": "file.write with `baseHash`: the file changed after it was read (by Claude, or anyone else), so it was not written.",
 ///      "type": "boolean"
@@ -1085,6 +1139,9 @@ pub struct CommandResult {
     ///worktree.remove without `force`: not removed because of these.
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub changes: ::std::option::Option<WorktreeChanges>,
+    ///repo.cloneable: the repositories, the latest pushed first.
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub cloneable: ::std::option::Option<::std::vec::Vec<CloneableRepo>>,
     ///file.write with `baseHash`: the file changed after it was read (by Claude, or anyone else), so it was not written.
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub conflict: ::std::option::Option<bool>,
@@ -1597,6 +1654,10 @@ impl ::std::convert::TryFrom<::std::string::String> for DaemonPluginStatusState 
 ///          "type": "boolean"
 ///        },
 ///        "canLaunch": {
+///          "type": "boolean"
+///        },
+///        "canListCloneable": {
+///          "description": "Answers repo.cloneable.",
 ///          "type": "boolean"
 ///        },
 ///        "canListSkills": {
@@ -2148,6 +2209,13 @@ pub enum DaemonToHub {
         can_follow_hub: ::std::option::Option<bool>,
         #[serde(rename = "canLaunch")]
         can_launch: bool,
+        ///Answers repo.cloneable.
+        #[serde(
+            rename = "canListCloneable",
+            default,
+            skip_serializing_if = "::std::option::Option::is_none"
+        )]
+        can_list_cloneable: ::std::option::Option<bool>,
         ///Answers session.skills.
         #[serde(
             rename = "canListSkills",
@@ -4301,6 +4369,23 @@ impl ::std::convert::From<&HookEvent> for HookEvent {
 ///      "type": "object",
 ///      "required": [
 ///        "requestId",
+///        "type"
+///      ],
+///      "properties": {
+///        "requestId": {
+///          "type": "string"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "repo.cloneable"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "requestId",
 ///        "sessionId",
 ///        "text",
 ///        "type"
@@ -5224,6 +5309,11 @@ pub enum HubToDaemon {
     #[serde(rename = "repo.unregister")]
     RepoUnregister {
         path: ::std::string::String,
+        #[serde(rename = "requestId")]
+        request_id: ::std::string::String,
+    },
+    #[serde(rename = "repo.cloneable")]
+    RepoCloneable {
         #[serde(rename = "requestId")]
         request_id: ::std::string::String,
     },

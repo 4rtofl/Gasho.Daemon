@@ -1,14 +1,18 @@
 // Folders made from the Gasho screen before a session starts in them (folders.ts): a new folder, or a GitHub
 // repository cloned with the working server's GitHub CLI (`gh repo clone`, with gh's own login, so Gasho never handles
-// a GitHub token). Both are made inside a folder the person picked, and nothing that is already there is touched.
+// a GitHub token). Both are made inside a folder the person picked, and nothing that is already there is touched. The
+// repositories gh can clone are listed with the same login (repo.cloneable).
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex};
 use std::time::Duration;
 
+use gasho_protocol::CloneableRepo;
 use regex::Regex;
+use serde_json::Value;
 use tokio::io::AsyncReadExt;
 
+use crate::github::{ExecCode, ExecError, exec};
 use crate::util::{js_len, resolve};
 
 /// How long a clone may take before it is stopped.
@@ -281,10 +285,57 @@ fn signal_name(sig: i32) -> String {
     }
 }
 
+const NO_GH: &str =
+    "この working server に GitHub CLI（gh）がありません。gh を入れて、gh auth login でログインしてください。";
+
+/// gh's error output says that it is not logged in.
+fn gh_logged_out(text: &str) -> Option<String> {
+    re!(r"(?i)gh auth login|not logged in|GH_TOKEN").is_match(text).then(|| {
+        "この working server の GitHub CLI（gh）がログインしていません。working server で gh auth login を実行してください。".into()
+    })
+}
+
+/// gh's error output says that GitHub could not be reached.
+fn github_unreachable(text: &str) -> Option<String> {
+    re!(r"(?i)Could not resolve host|unable to access|Connection timed out|Network is unreachable|Connection refused")
+        .is_match(text)
+        .then(|| "GitHub につなげませんでした。working server のネットワークを確かめてください。".into())
+}
+
+/// The last line of gh's error output that says something (not the progress of a clone), else `fallback`: at most the
+/// first 300 UTF-16 units, as JavaScript slices.
+fn last_said(text: &str, fallback: &str) -> String {
+    let noise = re!(r"^(Cloning into|remote:|Receiving objects|Resolving deltas|Updating files)");
+    let last = re!(r"[\r\n]+")
+        .split(text)
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !noise.is_match(l))
+        .collect::<Vec<_>>()
+        .pop()
+        .map(String::from);
+    let why = last.unwrap_or_else(|| {
+        if fallback.is_empty() {
+            "原因が分かりません".into()
+        } else {
+            fallback.into()
+        }
+    });
+    let mut out = String::new();
+    let mut units = 0;
+    for c in why.chars() {
+        if units + c.len_utf16() > 300 {
+            break;
+        }
+        units += c.len_utf16();
+        out.push(c);
+    }
+    out
+}
+
 /// Why a clone failed, for the person who asked for it.
 pub fn clone_error(e: &RunError, timeout: Duration) -> String {
     if e.code.as_deref() == Some("ENOENT") {
-        return "この working server に GitHub CLI（gh）がありません。gh を入れて、gh auth login でログインしてください。".into();
+        return NO_GH.into();
     }
     if e.timed_out {
         return format!(
@@ -293,8 +344,8 @@ pub fn clone_error(e: &RunError, timeout: Duration) -> String {
         );
     }
     let text = &e.stderr;
-    if re!(r"(?i)gh auth login|not logged in|GH_TOKEN").is_match(text) {
-        return "この working server の GitHub CLI（gh）がログインしていません。working server で gh auth login を実行してください。".into();
+    if let Some(m) = gh_logged_out(text) {
+        return m;
     }
     if re!(r"(?i)Could not resolve to a Repository|HTTP 404|repository .*not found|Repository not found").is_match(text)
     {
@@ -306,39 +357,81 @@ pub fn clone_error(e: &RunError, timeout: Duration) -> String {
     if re!(r"(?i)Host key verification failed|Permission denied \(publickey").is_match(text) {
         return "SSH で GitHub につなげませんでした。gh が SSH で clone する設定（git_protocol が ssh）のときは、working server に SSH の鍵と known_hosts の設定が要ります。gh config set git_protocol https で、HTTPS に切り替えることもできます。".into();
     }
-    if re!(
-        r"(?i)Could not resolve host|unable to access|Connection timed out|Network is unreachable|Connection refused"
+    if let Some(m) = github_unreachable(text) {
+        return m;
+    }
+    format!("clone できませんでした：{}", last_said(text, &e.message))
+}
+
+/// How many pages of repositories repo.cloneable reads at most (100 a page, the most GitHub's GraphQL API gives), and
+/// how long each may take. Past 300 the list is cut: a repository that is not in it can still be typed.
+const CLONEABLE_PAGES: usize = 3;
+pub const CLONEABLE_TIMEOUT: Duration = Duration::from_secs(20);
+const CLONEABLE_BUFFER: usize = 4 * 1024 * 1024;
+
+/// The account's repositories, those it collaborates on and those of its organizations: what `gh repo list` gives one
+/// owner at a time, in one list.
+const CLONEABLE_QUERY: &str = "query($after: String) { viewer { repositories(first: 100, after: $after, \
+     ownerAffiliations: [OWNER, COLLABORATOR, ORGANIZATION_MEMBER], orderBy: {field: PUSHED_AT, direction: DESC}) { \
+     pageInfo { hasNextPage endCursor } nodes { name owner { login } description primaryLanguage { name } } } } }";
+
+/// The GitHub repositories that `gh repo clone` can clone with gh's login (repo.cloneable), the latest pushed first,
+/// with GitHub's GraphQL API (`gh api graphql`), or why they cannot be read.
+pub async fn cloneable_repos(gh: &str, timeout: Duration) -> Result<Vec<CloneableRepo>, String> {
+    let mut repos = Vec::new();
+    let mut after: Option<String> = None;
+    for _ in 0..CLONEABLE_PAGES {
+        let mut args = vec![
+            "api".to_string(),
+            "graphql".into(),
+            "-f".into(),
+            format!("query={CLONEABLE_QUERY}"),
+        ];
+        if let Some(a) = &after {
+            args.extend(["-f".into(), format!("after={a}")]);
+        }
+        let out = exec(gh, &args, timeout, CLONEABLE_BUFFER)
+            .await
+            .map_err(|e| cloneable_error(&e))?;
+        let page: Value = serde_json::from_str(&out.stdout).map_err(|_| {
+            "GitHub のリポジトリの一覧を読めませんでした：gh の答えが JSON ではありません。".to_string()
+        })?;
+        let list = &page["data"]["viewer"]["repositories"];
+        let Some(nodes) = list["nodes"].as_array() else {
+            return Err("GitHub のリポジトリの一覧を読めませんでした：gh の答えに一覧がありません。".into());
+        };
+        repos.extend(nodes.iter().filter_map(|n| {
+            let text = |v: &Value| v.as_str().filter(|s| !s.is_empty()).map(String::from);
+            Some(CloneableRepo {
+                owner: text(&n["owner"]["login"])?,
+                name: text(&n["name"])?,
+                description: text(&n["description"]),
+                language: text(&n["primaryLanguage"]["name"]),
+            })
+        }));
+        match list["pageInfo"]["endCursor"].as_str() {
+            Some(cursor) if list["pageInfo"]["hasNextPage"] == Value::Bool(true) => after = Some(cursor.into()),
+            _ => break,
+        }
+    }
+    Ok(repos)
+}
+
+/// Why the repositories could not be read, for the person who opened the list.
+fn cloneable_error(e: &ExecError) -> String {
+    if e.code == Some(ExecCode::Name("ENOENT".into())) {
+        return NO_GH.into();
+    }
+    if e.killed == Some(true) {
+        return "GitHub のリポジトリの一覧を、時間内に読めませんでした。".into();
+    }
+    if let Some(m) = gh_logged_out(&e.stderr).or_else(|| github_unreachable(&e.stderr)) {
+        return m;
+    }
+    format!(
+        "GitHub のリポジトリの一覧を読めませんでした：{}",
+        last_said(&e.stderr, &e.message)
     )
-    .is_match(text)
-    {
-        return "GitHub につなげませんでした。working server のネットワークを確かめてください。".into();
-    }
-    let noise = re!(r"^(Cloning into|remote:|Receiving objects|Resolving deltas|Updating files)");
-    let last = re!(r"[\r\n]+")
-        .split(text)
-        .map(str::trim)
-        .filter(|l| !l.is_empty() && !noise.is_match(l))
-        .collect::<Vec<_>>()
-        .pop()
-        .map(String::from);
-    let why = last.unwrap_or_else(|| {
-        if e.message.is_empty() {
-            "原因が分かりません".into()
-        } else {
-            e.message.clone()
-        }
-    });
-    // The first 300 UTF-16 units, as JavaScript slices.
-    let mut out = String::new();
-    let mut units = 0;
-    for c in why.chars() {
-        if units + c.len_utf16() > 300 {
-            break;
-        }
-        units += c.len_utf16();
-        out.push(c);
-    }
-    format!("clone できませんでした：{out}")
 }
 
 #[cfg(test)]
@@ -561,5 +654,121 @@ mod tests {
             with("Cloning into 'x'...\nfatal: something odd\n")
                 .contains("clone できませんでした：fatal: something odd")
         );
+    }
+    #[tokio::test]
+    async fn the_repositories_gh_can_clone_are_read_a_page_at_a_time_the_latest_pushed_first() {
+        let (_t, dir) = tmp();
+        let page = |nodes: &str, next: Option<&str>| {
+            let info = match next {
+                Some(c) => format!(r#"{{"hasNextPage":true,"endCursor":"{c}"}}"#),
+                None => r#"{"hasNextPage":false,"endCursor":"last"}"#.into(),
+            };
+            format!(r#"{{"data":{{"viewer":{{"repositories":{{"pageInfo":{info},"nodes":[{nodes}]}}}}}}}}"#)
+        };
+        let first = page(
+            r#"{"name":"Gasho.Web","owner":{"login":"4rtofl"},"description":"画面","primaryLanguage":{"name":"TypeScript"}},
+               {"name":"notes","owner":{"login":"me"},"description":null,"primaryLanguage":null},
+               {"name":"broken","owner":null}"#,
+            Some("c1"),
+        );
+        let second = page(
+            r#"{"name":"cli","owner":{"login":"cli"},"description":"","primaryLanguage":{"name":"Go"}}"#,
+            None,
+        );
+        let body =
+            format!("case \"$*\" in *after=c1*) echo '{second}' ;; *after=*) exit 9 ;; *) echo '{first}' ;; esac");
+        let (gh, log) = fake_gh(&dir, "gh", &body);
+        let repos = cloneable_repos(&gh, CLONEABLE_TIMEOUT).await.unwrap();
+        let named = |owner: &str, name: &str, description: Option<&str>, language: Option<&str>| CloneableRepo {
+            owner: owner.into(),
+            name: name.into(),
+            description: description.map(String::from),
+            language: language.map(String::from),
+        };
+        // One without an owner is left out; an empty description is none.
+        assert_eq!(
+            repos,
+            [
+                named("4rtofl", "Gasho.Web", Some("画面"), Some("TypeScript")),
+                named("me", "notes", None, None),
+                named("cli", "cli", None, Some("Go")),
+            ]
+        );
+        let asked: Vec<String> = std::fs::read_to_string(log)
+            .unwrap()
+            .lines()
+            .filter(|l| l.starts_with("api graphql"))
+            .map(String::from)
+            .collect();
+        assert_eq!(asked.len(), 2);
+        assert!(asked[0].contains("ownerAffiliations: [OWNER, COLLABORATOR, ORGANIZATION_MEMBER]"));
+        assert!(asked[0].contains("orderBy: {field: PUSHED_AT, direction: DESC}"));
+        assert!(!asked[0].contains("after="));
+        assert!(asked[1].ends_with("-f after=c1"));
+
+        // A list longer than three pages is cut there.
+        let (endless, log) = fake_gh(&dir, "gh-endless", &format!("echo '{}'", page("", Some("more"))));
+        assert_eq!(cloneable_repos(&endless, CLONEABLE_TIMEOUT).await, Ok(vec![]));
+        assert_eq!(
+            std::fs::read_to_string(log)
+                .unwrap()
+                .lines()
+                .filter(|l| l.starts_with("api graphql"))
+                .count(),
+            3
+        );
+    }
+
+    #[tokio::test]
+    async fn listing_the_repositories_says_why_it_cannot_no_gh_not_logged_in_too_slow_an_answer_it_cannot_read() {
+        let (_t, dir) = tmp();
+        let listed = async |gh: &str, timeout| cloneable_repos(gh, timeout).await.err().unwrap_or_default();
+        let no_gh = dir.join("no-gh").to_string_lossy().into_owned();
+        assert!(
+            listed(&no_gh, CLONEABLE_TIMEOUT)
+                .await
+                .contains("GitHub CLI（gh）がありません")
+        );
+        let (logged_out, _) = fake_gh(
+            &dir,
+            "lo",
+            "echo 'To get started with GitHub CLI, please run:  gh auth login' >&2; exit 4",
+        );
+        assert!(
+            listed(&logged_out, CLONEABLE_TIMEOUT)
+                .await
+                .contains("ログインしていません")
+        );
+        let (offline, _) = fake_gh(
+            &dir,
+            "off",
+            "echo 'error connecting to api.github.com' >&2; echo 'dial tcp: lookup api.github.com: Could not resolve host' >&2; exit 1",
+        );
+        assert!(
+            listed(&offline, CLONEABLE_TIMEOUT)
+                .await
+                .contains("GitHub につなげませんでした")
+        );
+        let (slow, _) = fake_gh(&dir, "gh-slow", "sleep 30");
+        let started = std::time::Instant::now();
+        assert!(
+            listed(&slow, Duration::from_millis(300))
+                .await
+                .contains("時間内に読めませんでした")
+        );
+        assert!(started.elapsed() < Duration::from_secs(5), "gh was stopped");
+        let (odd, _) = fake_gh(&dir, "odd", "echo 'gh: Something went wrong (HTTP 502)' >&2; exit 1");
+        assert_eq!(
+            listed(&odd, CLONEABLE_TIMEOUT).await,
+            "GitHub のリポジトリの一覧を読めませんでした：gh: Something went wrong (HTTP 502)"
+        );
+        let (not_json, _) = fake_gh(&dir, "nj", "echo 'not json'");
+        assert!(
+            listed(&not_json, CLONEABLE_TIMEOUT)
+                .await
+                .contains("JSON ではありません")
+        );
+        let (no_list, _) = fake_gh(&dir, "nl", r#"echo '{"data":null,"errors":[{"message":"x"}]}'"#);
+        assert!(listed(&no_list, CLONEABLE_TIMEOUT).await.contains("一覧がありません"));
     }
 }

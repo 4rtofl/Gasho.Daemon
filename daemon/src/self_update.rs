@@ -610,6 +610,7 @@ pub fn repo_info() -> DaemonUpdateInfo {
 fn result(ok: bool, error: Option<String>) -> CommandResult {
     CommandResult {
         changes: None,
+        cloneable: None,
         conflict: None,
         ended: None,
         error,

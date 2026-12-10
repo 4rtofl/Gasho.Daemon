@@ -204,6 +204,7 @@ impl Launched {
 pub fn result(ok: bool) -> CommandResult {
     CommandResult {
         changes: None,
+        cloneable: None,
         conflict: None,
         ended: None,
         error: None,
