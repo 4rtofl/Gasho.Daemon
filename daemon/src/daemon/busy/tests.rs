@@ -259,6 +259,9 @@ struct Typing {
     lose_enter: bool,
     /// A model (picker row) that has no xHigh: ←/→ skip it.
     no_xhigh: Option<usize>,
+    /// The picker is drawn as Claude Code 2.1.345 draws it in a 50-column pane: wrapped descriptions, and the key help
+    /// in lowercase ("s to use this session only · enter to save · esc to cancel").
+    picker_2_1_345: bool,
     submitted: Vec<String>,
     events: Vec<String>,
     /// A tool call that starts as a text is pasted (its PreToolUse waits on the hold), and whether it was still
@@ -290,6 +293,7 @@ impl Typing {
             enter_delay: Duration::ZERO,
             lose_enter: false,
             no_xhigh: None,
+            picker_2_1_345: false,
             submitted: Vec::new(),
             events: Vec::new(),
             on_paste: None,
@@ -417,6 +421,52 @@ impl Typing {
     }
 }
 
+impl Typing {
+    /// The /model picker under its rule, as Claude Code 2.1.345 draws it in a 50-column pane
+    /// (4rtofl/Gasho.Daemon#195).
+    fn picker_2_1_345_lines(&self) -> Vec<String> {
+        const DETAILS: [&[&str]; 5] = [
+            &["Sonnet 5.5"],
+            &["For complex work", "and everyday", "tasks"],
+            &["For your toughest", "challenges"],
+            &["Most efficient", "for simpler tasks"],
+            &["Fastest for quick", "answers"],
+        ];
+        let mut lines = vec![
+            "  Select model".to_string(),
+            "  Your pick is the default for new sessions. For".into(),
+            "  other models, use --model.".into(),
+            String::new(),
+        ];
+        for (i, details) in DETAILS.iter().enumerate() {
+            let label = if i == 0 {
+                "Default (recommend…"
+            } else {
+                model_label(i)
+            };
+            let row = format!(
+                "  {} {}.  {label}{}",
+                if i == self.cursor { "❯" } else { " " },
+                i + 1,
+                if i == self.model { " ✔" } else { "" }
+            );
+            lines.push(format!("{row:<29}{}", details[0]));
+            lines.extend(details[1..].iter().map(|d| format!("{:29}{d}", "")));
+        }
+        lines.extend([
+            "    ▸   More models".to_string(),
+            String::new(),
+            "  Best for everyday, complex tasks".into(),
+            String::new(),
+            format!("  ◐ {} effort ←/→ to adjust", EFFORTS[self.picker_effort]),
+            String::new(),
+            "  s to use this session only · enter to save ·".into(),
+            "  esc to cancel".into(),
+        ]);
+        lines
+    }
+}
+
 impl Fake for Typing {
     fn key(&mut self, key: &str) {
         self.queue.push_back(Key::Key(key.into()));
@@ -457,6 +507,10 @@ impl Fake for Typing {
             return lines.join("\n");
         }
         lines.push("▔".repeat(50));
+        if self.picker_2_1_345 {
+            lines.extend(self.picker_2_1_345_lines());
+            return lines.join("\n");
+        }
         lines.push("   Select model".into());
         for (i, m) in MODELS.iter().enumerate() {
             let mut parts = m.split("  ");
@@ -541,6 +595,30 @@ fn when_model_is_taken_late_nothing_is_typed_behind_it_the_next_try_closes_the_l
         assert_eq!(submitted(&c), ["はいと言って"]);
         assert!(c.0.lock().unwrap().events.is_empty());
         assert_eq!(d.managed().pending(SID), 0);
+    });
+}
+
+#[test]
+fn the_model_and_effort_are_switched_in_the_picker_of_2_1_345_with_its_lowercase_key_help() {
+    rt().block_on(async {
+        let f = Fixture::new();
+        let mut t = Typing::new();
+        t.picker_2_1_345 = true;
+        let c = fake(t);
+        let d = typing(&f, c.clone(), "idle");
+        let mut out = InputOutcome::default();
+        assert!(
+            d.switch_model("z", SID, Some(SessionModel::Haiku), Some(EffortLevel::Low), &mut out)
+                .await
+                .is_ok()
+        );
+        assert!(out.warnings.is_empty(), "{:?}", out.warnings);
+        assert!(out.unapplied.is_empty());
+        let s = c.0.lock().unwrap();
+        assert_eq!(model_label(s.model), "Haiku 5.5");
+        assert_eq!(EFFORTS[s.effort], "Low");
+        assert!(!s.picker);
+        assert!(s.events.is_empty(), "{:?}", s.events);
     });
 }
 
