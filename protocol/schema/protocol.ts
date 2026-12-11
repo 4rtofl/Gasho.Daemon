@@ -210,6 +210,14 @@ export interface SessionInfo {
    */
   launchedBy?: SessionParent;
   /**
+   * The agent ended its turn to go on later by itself, and said so (`gasho-daemon session wait --for … --then …`):
+   * what it waits for and what it does then. Cleared when the session's next turn starts (an input of the person's, or
+   * a notification the agent goes on with). A session of Codex or Antigravity: taken from the command it ran, which may
+   * have failed in its sandbox. Only while the Beta feature activity-while-working is enabled; absent otherwise, and
+   * from a gasho-daemon before it was added.
+   */
+  awaiting?: SessionAwaiting;
+  /**
    * The profile the session was started with (session.launch's `profile`); absent for an ordinary session. It stays
    * with the session when it hibernates and comes back, is opened again (session.resume), forked, and when
    * gasho-daemon restarts.
@@ -242,6 +250,16 @@ export interface SessionParent {
   sessionId: string;
   /** The parent's folder when it started the session. */
   cwd: string;
+}
+
+/** What a session waits for before it goes on by itself (SessionInfo.awaiting). */
+export interface SessionAwaiting {
+  /** What the agent waits for (`--for`). */
+  for: string;
+  /** What it does once that has come (`--then`). */
+  then: string;
+  /** When it said so (ms). */
+  at: Int;
 }
 
 /** A permission Claude Code asks for before using a tool. */

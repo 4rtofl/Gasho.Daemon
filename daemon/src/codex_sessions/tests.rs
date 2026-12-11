@@ -50,6 +50,8 @@ struct Setup {
     appended: Arc<Mutex<Vec<TranscriptEntry>>>,
     /// What each thread used per day, as last told.
     days: Arc<Mutex<IndexMap<String, IndexMap<String, i64>>>>,
+    /// The commands the agent began to run: (the thread, the command).
+    commands: Arc<Mutex<Vec<(String, String)>>>,
     file: PathBuf,
     folder: Arc<FolderRead>,
 }
@@ -66,6 +68,7 @@ impl Setup {
             events: Arc::default(),
             appended: Arc::default(),
             days: Arc::default(),
+            commands: Arc::default(),
             file,
             folder: Arc::default(),
         };
@@ -85,6 +88,8 @@ impl Setup {
         });
         let days = self.days.clone();
         o.counted_days = Arc::new(move |id| days.lock().unwrap().get(id).cloned().unwrap_or_default());
+        let commands = self.commands.clone();
+        o.command = Arc::new(move |id, c| commands.lock().unwrap().push((id.into(), c.into())));
         CodexSessions::new(o)
     }
 
@@ -133,7 +138,7 @@ fn options(file: &Path, socket: &Path, folder: &Arc<FolderRead>) -> CodexOptions
     CodexOptions {
         file: file.to_path_buf(),
         version: "0.0.0".into(),
-        instructions: "RULE".into(),
+        instructions: Arc::new(|| "RULE".into()),
         start_server: Arc::new(move |_| {
             let socket = socket.clone();
             Box::pin(async move { Ok(crate::codex::CodexServer { socket, started: false }) })
@@ -158,6 +163,7 @@ fn options(file: &Path, socket: &Path, folder: &Arc<FolderRead>) -> CodexOptions
         changed: Arc::new(|| {}),
         event: Arc::new(|_| {}),
         append: Arc::new(|_, _| {}),
+        command: Arc::new(|_, _| {}),
         models_changed: Arc::new(|| {}),
         tokens: Arc::new(|_, _| {}),
         counted_days: Arc::new(|_| IndexMap::new()),
@@ -961,6 +967,12 @@ async fn the_start_and_end_of_a_tool_are_told_as_claude_codes_hooks_tell_them() 
         json!({ "item": { "type": "agentMessage", "id": "m1", "text": "済み" } }),
     );
     until("the message", 5000, || t.appended().contains(&"m1".to_string())).await;
+    // The agent's command, without the shell Codex wraps it in, is told as it begins (gasho-daemon reads
+    // `gasho-daemon session wait` from it); the person's is not.
+    assert_eq!(
+        *t.commands.lock().unwrap(),
+        [(THREAD.to_string(), "ls -la".to_string())]
+    );
     assert_eq!(
         told(&t),
         [

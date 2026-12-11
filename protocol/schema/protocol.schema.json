@@ -4152,6 +4152,30 @@
       ],
       "type": "object"
     },
+    "SessionAwaiting": {
+      "additionalProperties": false,
+      "description": "What a session waits for before it goes on by itself (SessionInfo.awaiting).",
+      "properties": {
+        "at": {
+          "$ref": "#/definitions/Int",
+          "description": "When it said so (ms)."
+        },
+        "for": {
+          "description": "What the agent waits for (`--for`).",
+          "type": "string"
+        },
+        "then": {
+          "description": "What it does once that has come (`--then`).",
+          "type": "string"
+        }
+      },
+      "required": [
+        "for",
+        "then",
+        "at"
+      ],
+      "type": "object"
+    },
     "SessionInfo": {
       "additionalProperties": false,
       "properties": {
@@ -4166,6 +4190,10 @@
         "agentEffort": {
           "description": "A session of an agent that lists its models (AgentInfo.models): the effort level it uses, as the agent names it.",
           "type": "string"
+        },
+        "awaiting": {
+          "$ref": "#/definitions/SessionAwaiting",
+          "description": "The agent ended its turn to go on later by itself, and said so (`gasho-daemon session wait --for … --then …`): what it waits for and what it does then. Cleared when the session's next turn starts (an input of the person's, or a notification the agent goes on with). A session of Codex or Antigravity: taken from the command it ran, which may have failed in its sandbox. Only while the Beta feature activity-while-working is enabled; absent otherwise, and from a gasho-daemon before it was added."
         },
         "background": {
           "description": "Work Claude Code runs in the background for the session, oldest first, as its transcript records it; absent when none runs, and from a gasho-daemon that does not read it. Sessions started from Gasho can stop it (`session.stopTask`).",

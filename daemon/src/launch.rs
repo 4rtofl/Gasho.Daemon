@@ -25,7 +25,7 @@ use crate::claude_tmp::{
 };
 use crate::control::{Handler, control_socket_of, failure, start_control_server};
 use crate::daemon::Daemon;
-use crate::daemon::beta::SESSION_PAGING;
+use crate::daemon::beta::{ACTIVITY_WHILE_WORKING, SESSION_PAGING};
 use crate::daemon::busy::SwitchError;
 use crate::git::worktree_of;
 use crate::log;
@@ -942,7 +942,8 @@ impl Daemon {
             // A chat has no tool to work in a worktree with, nor the Skill tool.
             args.extend(crate::chat::claude_chat_args());
         } else {
-            args.extend(agent_worktree_args(self.l().plugin_dir.as_deref()));
+            let waits = self.beta_enabled(ACTIVITY_WHILE_WORKING);
+            args.extend(agent_worktree_args(self.l().plugin_dir.as_deref(), waits));
         }
         let pid = match self
             .l()
@@ -3064,6 +3065,13 @@ impl Daemon {
                 )
                 .await,
             ),
+            "session.wait" => {
+                let id = s("sessionId").unwrap_or_default();
+                match self.set_awaiting(&id, &s("for").unwrap_or_default(), &s("then").unwrap_or_default()) {
+                    Ok(()) => json!({ "ok": true }),
+                    Err(e) => failure(&e),
+                }
+            }
             "session.list" => {
                 self.refresh_wait().await;
                 json!({ "ok": true, "sessions": self.control_sessions() })
@@ -3245,6 +3253,9 @@ impl Daemon {
                 if let Some(lb) = &m.launched_by {
                     o.insert("launchedBy".into(), json!(parent_now(&mg, lb).session_id));
                 }
+                if let Some(a) = self.awaiting_of(&m.session_id) {
+                    o.insert("awaiting".into(), json!(a));
+                }
                 Value::Object(o)
             })
             .chain(
@@ -3284,6 +3295,9 @@ impl Daemon {
                         }
                         if let Some(p) = &s.profile {
                             o.insert("profile".into(), json!(crate::chat::word_of(p)));
+                        }
+                        if let Some(a) = self.awaiting_of(&s.session_id) {
+                            o.insert("awaiting".into(), json!(a));
                         }
                         Value::Object(o)
                     }),

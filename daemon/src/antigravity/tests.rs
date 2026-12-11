@@ -25,6 +25,8 @@ struct Setup {
     events: Arc<Mutex<Vec<HookEvent>>>,
     appended: Arc<Mutex<Vec<TranscriptEntry>>>,
     logged_out: Arc<AtomicUsize>,
+    /// The commands the agent began to run: (the session, the command).
+    commands: Arc<Mutex<Vec<(String, String)>>>,
     file: PathBuf,
     cwd: String,
 }
@@ -43,6 +45,7 @@ impl Setup {
             events: Arc::default(),
             appended: Arc::default(),
             logged_out: Arc::default(),
+            commands: Arc::default(),
         };
         s.sessions = s.make();
         s
@@ -52,15 +55,17 @@ impl Setup {
     fn make(&self) -> Arc<AgySessions> {
         let agy = self.agy.clone();
         let (events, appended, logged_out) = (self.events.clone(), self.appended.clone(), self.logged_out.clone());
+        let commands = self.commands.clone();
         AgySessions::new(AgyOptions {
             file: self.file.clone(),
             version: "1.23.0".into(),
-            instructions: "worktree のルール".into(),
+            instructions: Arc::new(|| "worktree のルール".into()),
             start: Arc::new(move |_cwd, handler| Ok(agy.connect(handler))),
             describe: Arc::new(|_| Box::pin(async { Some(Folder::default()) })),
             changed: Arc::new(|| {}),
             event: Arc::new(move |e| events.lock().unwrap().push(e)),
             append: Arc::new(move |_, entries| appended.lock().unwrap().extend(entries)),
+            command: Arc::new(move |id, c| commands.lock().unwrap().push((id.into(), c.into()))),
             logged_out: Arc::new(move || {
                 logged_out.fetch_add(1, Ordering::SeqCst);
             }),
@@ -118,12 +123,13 @@ fn blank() -> AgyOptions {
     AgyOptions {
         file: PathBuf::new(),
         version: String::new(),
-        instructions: String::new(),
+        instructions: Arc::new(String::new),
         start: Arc::new(|_, _| Err("none".into())),
         describe: Arc::new(|_| Box::pin(async { None })),
         changed: Arc::new(|| {}),
         event: Arc::new(|_| {}),
         append: Arc::new(|_, _| {}),
+        command: Arc::new(|_, _| {}),
         logged_out: Arc::new(|| {}),
         models_changed: Arc::new(|| {}),
     }
@@ -235,6 +241,8 @@ async fn a_permission_is_allowed_once_or_denied_once_and_always_is_refused() {
     assert_eq!(req.summary.as_deref(), Some("touch x.txt"));
     assert!(req.always.is_none());
     assert!(req.input.contains("\"CommandLine\": \"touch x.txt\""));
+    // The command is told once, as it begins (gasho-daemon reads `gasho-daemon session wait` from it).
+    assert_eq!(*s.commands.lock().unwrap(), [(id.clone(), "touch x.txt".to_string())]);
     let notified = s.events.lock().unwrap().last().cloned().unwrap();
     assert_eq!(notified.event, "Notification");
     assert_eq!(notified.notification_type.as_deref(), Some("permission_prompt"));

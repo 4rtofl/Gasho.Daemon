@@ -11,6 +11,7 @@ mod accounts;
 mod answering;
 pub(crate) mod antigravity;
 pub(crate) mod automations;
+mod awaiting;
 pub(crate) mod beta;
 pub(crate) mod busy;
 pub(crate) mod codex;
@@ -223,6 +224,8 @@ pub struct Daemon {
     pub(crate) accounts: Arc<crate::accounts::Accounts>,
     /// The Beta features enabled for this gasho-daemon, as the Gasho server tells (beta.rs).
     beta: beta::BetaFeatures,
+    /// What the sessions wait for before they go on by themselves (awaiting.rs).
+    awaiting: awaiting::Awaiting,
     /// The automations that start sessions on GitHub's events (automations.rs, 4rtofl/Gasho.Epic#251).
     pub(crate) automations: automations::Automations,
 }
@@ -306,6 +309,7 @@ pub(crate) fn new_session(row: &AgentRow) -> SessionInfo {
         tokens: None,
         ultracode: None,
         waiting_for: None,
+        awaiting: None,
         work: None,
         worktree: None,
     }
@@ -415,6 +419,7 @@ impl Daemon {
             shells,
             accounts,
             beta: beta::BetaFeatures::default(),
+            awaiting: awaiting::Awaiting::default(),
             automations,
         });
         let _ = me.set(Arc::downgrade(&d));
@@ -710,6 +715,9 @@ impl Daemon {
             return;
         };
         self.read_after_hook(&ev.event, &ev.session_id);
+        if ev.event == "UserPromptSubmit" {
+            self.turn_started(&ev.session_id);
+        }
         if ev.event == "Stop" {
             self.title_turn(&ev.session_id, payload);
         }
@@ -1129,6 +1137,7 @@ impl Daemon {
         self.with_permission_requests(&mut sessions);
         sessions.extend(self.codex_view());
         sessions.extend(self.antigravity_view());
+        self.with_awaiting(&mut sessions);
         let mut s = self.state.lock().unwrap();
         sessions.sort_by_key(|i| std::cmp::Reverse(i.last_activity_at.map_or(0, |a| a.0)));
         let Ok(json) = serde_json::to_string(&sessions) else {
