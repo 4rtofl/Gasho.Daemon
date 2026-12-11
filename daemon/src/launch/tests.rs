@@ -95,6 +95,27 @@ impl Fixture {
         (d, sent)
     }
 
+    /// A daemon as `daemon` gives, that knows the program of Gasho's MCP server, with reply-visuals enabled if `on`.
+    fn daemon_with_visuals(
+        &self,
+        terminals: Arc<dyn SessionTerminal>,
+        on: bool,
+    ) -> (Arc<Daemon>, tokio::sync::mpsc::UnboundedReceiver<String>) {
+        let mut launched = Launched::new(terminals, self.dir.join("managed.json"), HOST.into(), None);
+        launched.enter_wait = Duration::from_millis(400);
+        launched.mcp_program = Some("/opt/gasho/current/gasho-daemon".into());
+        let (hub, sent) = crate::hub_client::connected();
+        let d = Daemon::new(self.config(), launched, hub);
+        d.state.lock().unwrap().can_launch = true;
+        if on {
+            d.on_hub_message(gasho_protocol::HubToDaemon::Beta {
+                enabled: vec![crate::daemon::beta::REPLY_VISUALS.into()],
+            });
+        }
+        d.start_refreshing();
+        (d, sent)
+    }
+
     fn write_agents(&self, rows: Value) {
         std::fs::write(&self.agents, rows.to_string()).unwrap();
     }
@@ -581,7 +602,7 @@ fn a_chat_of_claude_code_starts_with_web_tools_only_and_is_marked_saved_and_its_
         assert_eq!(r.session_id.as_deref(), Some(SID), "{r:?}");
         let args = fake.started.lock().unwrap()[0].args.clone();
         assert_eq!(args[0], "--remote-control=天気");
-        for a in crate::chat::claude_chat_args() {
+        for a in crate::chat::claude_chat_args(None) {
             assert!(args.contains(&a), "{a} in {args:?}");
         }
         // No plugin with the skill to start sessions, no rule about worktrees.
@@ -3105,5 +3126,67 @@ fn without_an_account_asked_for_a_session_starts_with_the_default_as_before_and_
         );
         assert!(!fake.started.lock().unwrap()[0].env.contains_key("CLAUDE_CONFIG_DIR"));
         assert_eq!(d.managed().get(SID).unwrap().account.as_deref(), Some("home"));
+    });
+}
+
+// The Beta feature reply-visuals, read when a session starts: Claude Code is given Gasho's MCP server, its two tools
+// allowed, and the paragraph on the figures of a reply; Off, it starts as before.
+#[test]
+fn claude_code_gets_gashos_mcp_server_and_the_paragraph_only_while_reply_visuals_is_enabled() {
+    rt().block_on(async {
+        let mcp_config =
+            r#"--mcp-config={"mcpServers":{"gasho":{"command":"/opt/gasho/current/gasho-daemon","args":["mcp"]}}}"#;
+        let tools = "--allowedTools=mcp__gasho__visual_guide,mcp__gasho__visual_check";
+        let prompt_of = |args: &[String]| {
+            let at = args.iter().position(|a| a == "--append-system-prompt").unwrap();
+            args[at + 1].clone()
+        };
+        let mut prompts = Vec::new();
+        for on in [false, true] {
+            let f = fixture();
+            let fake = Arc::new(FakeStart::new(&f));
+            let (d, _) = f.daemon_with_visuals(fake.clone(), on);
+            assert!(
+                d.launch(&folder_of(&f), Some("plain"), true, None, false, None, None, None)
+                    .await
+                    .ok
+            );
+            let args = fake.started.lock().unwrap()[0].args.clone();
+            assert_eq!(args.iter().any(|a| a == mcp_config), on, "{args:?}");
+            assert_eq!(args.iter().any(|a| a == tools), on, "{args:?}");
+            assert!(!args.iter().any(|a| a == "--strict-mcp-config"));
+            prompts.push(prompt_of(&args));
+        }
+        assert!(!prompts[0].contains("gasho-ui"));
+        assert_eq!(prompts[1], format!("{}{}", prompts[0], crate::visuals::RULE_TEXT));
+
+        // A chat: Gasho's server alone, with its tools and the paragraph.
+        let f = fixture();
+        let fake = Arc::new(FakeStart::new(&f));
+        let (d, _) = f.daemon_with_visuals(fake.clone(), true);
+        let r = d
+            .launch_with_profile(
+                &folder_of(&f),
+                Some("天気"),
+                true,
+                Some(AgentKind::Claude),
+                false,
+                None,
+                None,
+                None,
+                Some(SessionProfile::Chat),
+                None,
+            )
+            .await;
+        assert_eq!(r.session_id.as_deref(), Some(SID), "{r:?}");
+        let args = fake.started.lock().unwrap()[0].args.clone();
+        let mcp = crate::session_args::GashoMcp {
+            program: "/opt/gasho/current/gasho-daemon".into(),
+        };
+        for a in crate::chat::claude_chat_args(Some(&mcp)) {
+            assert!(args.contains(&a), "{a} in {args:?}");
+        }
+        assert_eq!(prompt_of(&args), crate::visuals::RULE_TEXT);
+        assert!(!args.iter().any(|a| a == "--plugin-dir"));
     });
 }

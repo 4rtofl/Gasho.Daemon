@@ -558,7 +558,7 @@ fn a_restart_of_gasho_daemon_keeps_a_hibernated_session_and_its_conversation_can
 /// Whether Claude Code was started as a chat: with the tools WebSearch and WebFetch only and no MCP server, and
 /// without the plugin and the rule about worktrees.
 fn started_as_chat(args: &[String]) -> bool {
-    let chat = crate::chat::claude_chat_args();
+    let chat = crate::chat::claude_chat_args(None);
     chat.iter().all(|a| args.contains(a))
         && !args
             .iter()

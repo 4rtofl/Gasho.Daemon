@@ -13,20 +13,37 @@ use gasho_protocol::SessionProfile;
 use serde_json::{Value, json};
 
 use crate::log;
+use crate::session_args::GashoMcp;
 
 /// The tools a chat of Claude Code has: web search and fetching, allowed without asking. The words are given with "=":
 /// these options take a list, and would take the next argument for one of their tools.
 pub const CLAUDE_CHAT_TOOLS: &str = "WebSearch,WebFetch";
 
 /// The arguments that make a Claude Code a chat: only the tools CLAUDE_CHAT_TOOLS (no Bash, no file tools, no Skill
-/// nor Agent), allowed without a question, and no MCP server (`--strict-mcp-config` without `--mcp-config`: neither the
-/// person's, nor the folder's, nor the plugins', nor those of claude.ai).
-pub fn claude_chat_args() -> Vec<String> {
-    vec![
+/// nor Agent), allowed without a question, and no MCP server (`--strict-mcp-config`: neither the person's, nor the
+/// folder's, nor the plugins', nor those of claude.ai) but Gasho's when it is given `visuals` (the Beta feature
+/// reply-visuals), with its tools allowed too and the paragraph of the rule on the figures of a reply.
+pub fn claude_chat_args(visuals: Option<&GashoMcp>) -> Vec<String> {
+    let Some(mcp) = visuals else {
+        return vec![
+            format!("--tools={CLAUDE_CHAT_TOOLS}"),
+            format!("--allowedTools={CLAUDE_CHAT_TOOLS}"),
+            "--strict-mcp-config".into(),
+        ];
+    };
+    // `--allowedTools` once, with every tool: GashoMcp::claude_args' is left out.
+    let mut args = vec![
         format!("--tools={CLAUDE_CHAT_TOOLS}"),
-        format!("--allowedTools={CLAUDE_CHAT_TOOLS}"),
+        format!(
+            "--allowedTools={CLAUDE_CHAT_TOOLS},{}",
+            crate::mcp::claude_tool_names().join(",")
+        ),
         "--strict-mcp-config".into(),
-    ]
+    ];
+    args.extend(mcp.claude_args().into_iter().filter(|a| a.starts_with("--mcp-config=")));
+    args.push("--append-system-prompt".into());
+    args.push(crate::visuals::RULE_TEXT.into());
+    args
 }
 
 /// The text typed into a chat of Claude Code for a message (`body`, trimmed): one that starts with "!" is pasted after a
@@ -158,11 +175,31 @@ mod tests {
     #[test]
     fn a_chat_of_claude_code_has_web_search_and_fetching_only_and_no_mcp_server() {
         assert_eq!(
-            claude_chat_args(),
+            claude_chat_args(None),
             [
                 "--tools=WebSearch,WebFetch",
                 "--allowedTools=WebSearch,WebFetch",
                 "--strict-mcp-config"
+            ]
+        );
+    }
+
+    // With reply-visuals enabled, a chat has Gasho's MCP server alone (still --strict-mcp-config), its tools allowed
+    // with the web's, and the paragraph on the figures of a reply.
+    #[test]
+    fn a_chat_of_claude_code_has_gashos_mcp_server_alone_while_reply_visuals_is_enabled() {
+        let mcp = GashoMcp {
+            program: "/opt/gasho/gasho-daemon".into(),
+        };
+        assert_eq!(
+            claude_chat_args(Some(&mcp)),
+            [
+                "--tools=WebSearch,WebFetch",
+                "--allowedTools=WebSearch,WebFetch,mcp__gasho__visual_guide,mcp__gasho__visual_check",
+                "--strict-mcp-config",
+                r#"--mcp-config={"mcpServers":{"gasho":{"command":"/opt/gasho/gasho-daemon","args":["mcp"]}}}"#,
+                "--append-system-prompt",
+                crate::visuals::RULE_TEXT,
             ]
         );
     }

@@ -48,6 +48,7 @@ mod js;
 mod launch;
 mod machine;
 mod managed;
+mod mcp;
 mod media;
 mod mock_agents;
 mod models;
@@ -74,6 +75,7 @@ mod turn_titles;
 mod turns;
 mod update_cli;
 mod util;
+mod visuals;
 mod worktrees;
 
 use std::io::{Read, Write};
@@ -126,6 +128,8 @@ fn usage(command: &str) -> String {
 {WORKTREE_USAGE}
 {AUTOMATION_USAGE}
 {UPDATE_USAGE}
+  mcp                                              serve Gasho's MCP server on stdio (visual_guide, visual_check);
+                                                   the sessions are given it while reply-visuals is enabled
   version                                          print the version
 
 The registration is stored in {} (GASHO_DAEMON_CONFIG to change).
@@ -505,7 +509,10 @@ fn run_daemon(install: &Install, layout: &Layout) -> Result<ExitCode, String> {
                 home.display()
             );
         }
-        let launched = launched(&cfg);
+        let mut launched = launched(&cfg);
+        // The sessions run Gasho's MCP server by the program that stays across updates.
+        let mcp_program = lasting_program(install, layout);
+        launched.mcp_program = (!mcp_program.as_os_str().is_empty()).then_some(mcp_program);
         let service_file = setup::service_file(&home_dir()).filter(|_| matches!(install, Install::Managed { .. }));
         let update = UpdateSetup {
             install: install.clone(),
@@ -846,6 +853,8 @@ fn main() -> ExitCode {
             let code = runtime()?.block_on(update_command(&args[1..], &io))?;
             Ok(ExitCode::from(code))
         })(),
+        // Gasho's MCP server on stdio, which the sessions are given while reply-visuals is enabled (mcp.rs).
+        "mcp" => Ok(ExitCode::from(mcp::main() as u8)),
         // A mock agent, which gasho-daemon runs in place of an agent's CLI when the mocks are on (mock_agents.rs).
         "mock-agent" => Ok(ExitCode::from(mock_agents::main(&args[1..]).clamp(0, 255) as u8)),
         "version" | "--version" => {
