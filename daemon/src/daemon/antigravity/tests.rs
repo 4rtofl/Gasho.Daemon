@@ -569,3 +569,79 @@ async fn once_a_session_of_agy_has_run_its_models_are_listed_its_defaults_taken_
     })
     .await;
 }
+
+/// A session.launch of the Gasho server of a chat of Antigravity in `cwd`.
+fn chat_launch(request_id: &str, cwd: &str) -> HubToDaemon {
+    serde_json::from_value(json!({
+        "type": "session.launch", "requestId": request_id, "cwd": cwd, "agent": "antigravity", "profile": "chat",
+    }))
+    .unwrap()
+}
+
+#[tokio::test]
+async fn a_chat_of_antigravity_starts_only_while_just_chat_pickers_is_enabled_which_its_operations_say() {
+    let f = Fixture::new();
+    let (d, mut sent) = f.daemon(Some(AgentStatus::Available));
+    let mut seen = Vec::new();
+    d.emit_capabilities();
+    sent_now(&mut sent, &mut seen);
+    assert_eq!(
+        antigravity_told(&seen).unwrap()["operations"],
+        json!(["effort", "files", "skills"])
+    );
+
+    // Not enabled: refused as before, and nothing is started or written.
+    let r = ask(&d, &mut sent, &mut seen, chat_launch("off", &f.folder)).await;
+    assert_eq!(r["ok"], json!(false), "{r}");
+    assert_eq!(r["error"], json!(super::AGY_NO_CHAT));
+    assert_eq!(f.agy.world.lock().unwrap().started, 0);
+    assert!(!Path::new(&f.folder).join(".agents").exists());
+
+    // Enabled: the operations say chat, and a chat starts.
+    d.on_beta(vec![crate::daemon::beta::JUST_CHAT_PICKERS.into()]);
+    sent_now(&mut sent, &mut seen);
+    assert_eq!(
+        antigravity_told(&seen).unwrap()["operations"],
+        json!(["effort", "files", "skills", "chat"])
+    );
+    let r = ask(&d, &mut sent, &mut seen, chat_launch("on", &f.folder)).await;
+    assert_eq!(r["ok"], json!(true), "{r}");
+    let id = r["sessionId"].as_str().unwrap().to_string();
+    let (cwd, args) = f.agy.world.lock().unwrap().starts.last().unwrap().clone();
+    assert_eq!(cwd, f.folder);
+    assert_eq!(args, crate::chat::agy_chat_args());
+    // Its agent and its hook are in its folder, before agy starts.
+    let folder = Path::new(&f.folder).join(".agents");
+    let agent = std::fs::read_to_string(folder.join("agents").join("gasho-chat.md")).unwrap();
+    assert_eq!(agent, crate::chat::agy_chat_agent());
+    let hooks: Value = serde_json::from_str(&std::fs::read_to_string(folder.join("hooks.json")).unwrap()).unwrap();
+    assert_eq!(hooks, crate::chat::agy_chat_hooks(&super::agy_hook_program()));
+    assert_eq!(f.agy.conversation(&id).unwrap().append, None);
+    until(|| {
+        sent_now(&mut sent, &mut seen);
+        last_sessions(&seen)
+            .iter()
+            .any(|s| s["sessionId"] == json!(id) && s["profile"] == json!("chat"))
+    })
+    .await;
+
+    // The folder is a chat's from now on: a session started there without the profile is a chat too.
+    let r = d
+        .on_control(json!({ "op": "session.launch", "cwd": f.folder, "agent": "antigravity" }))
+        .await;
+    assert_eq!(r["ok"], json!(true), "{r}");
+    assert_eq!(
+        f.agy.world.lock().unwrap().starts.last().unwrap().1,
+        crate::chat::agy_chat_args()
+    );
+
+    // Turned off again: a chat already started goes on as one, and no new one starts.
+    d.on_beta(vec![]);
+    sent_now(&mut sent, &mut seen);
+    assert_eq!(
+        antigravity_told(&seen).unwrap()["operations"],
+        json!(["model", "effort", "files", "skills"])
+    );
+    let r = ask(&d, &mut sent, &mut seen, chat_launch("off-again", &f.folder)).await;
+    assert_eq!(r["error"], json!(super::AGY_NO_CHAT));
+}

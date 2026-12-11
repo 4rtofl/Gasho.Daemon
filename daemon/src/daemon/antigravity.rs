@@ -11,7 +11,7 @@ use gasho_protocol::{
     InputFile, Int, PastConversation, SessionWire, SessionWireReposItem, SwitchField,
 };
 
-use super::beta::{ACTIVITY_WHILE_WORKING, REPLY_VISUALS};
+use super::beta::{ACTIVITY_WHILE_WORKING, JUST_CHAT_PICKERS, REPLY_VISUALS};
 use super::{Daemon, every, spawn};
 use crate::acp_rpc::AcpRpc;
 use crate::antigravity::{AgyImage, AgyInput, AgyOptions, AgySessions, AgySwitch, LOGIN};
@@ -34,15 +34,22 @@ const MAX_INPUT: usize = 20_000;
 /// session/fork has not been tried with the real agy.
 const AGY_OPERATIONS: [AgentOperation; 3] = [AgentOperation::Effort, AgentOperation::Files, AgentOperation::Skills];
 
-/// What a session of Antigravity can do: AGY_OPERATIONS, and switch the model once agy's models are known (a session
-/// of it has run on this working server).
-pub(super) fn agy_operations(models: Option<&[AgentModel]>) -> Vec<AgentOperation> {
+/// What a session of Antigravity can do: AGY_OPERATIONS, switch the model once agy's models are known (a session of it
+/// has run on this working server), and be started as a chat (`chat`: while the Beta feature just-chat-pickers is
+/// enabled).
+pub(super) fn agy_operations(models: Option<&[AgentModel]>, chat: bool) -> Vec<AgentOperation> {
     let mut ops = AGY_OPERATIONS.to_vec();
     if models.is_some_and(|m| !m.is_empty()) {
         ops.insert(0, AgentOperation::Model);
     }
+    if chat {
+        ops.push(AgentOperation::Chat);
+    }
     ops
 }
+
+/// Why a session of Antigravity is not started as a chat while just-chat-pickers is not enabled.
+pub(crate) const AGY_NO_CHAT: &str = "Antigravity のセッションは、チャットとしては起動できません。";
 const AGY_NO_TASKS: &str = "Antigravity のセッションには、バックグラウンドの作業の一覧がありません。";
 const AGY_NO_FORK: &str = "Antigravity のセッションは、フォークできません。";
 const NOT_INSTALLED: &str = "この working server には Antigravity CLI（agy）が入っていません。https://antigravity.google/ の手順で入れてください。";
@@ -91,8 +98,16 @@ pub(super) fn antigravity_parts(
             let daemon = daemon.clone();
             Arc::new(move || daemon().is_some_and(|d| d.beta_enabled(REPLY_VISUALS)))
         },
-        // `agy acp`, as the person installed it: nothing else is passed to it.
-        start: Arc::new(move |cwd, handler| {
+        // `agy acp`, as the person installed it: nothing else is passed to it but, for a chat, its agent (chat.rs),
+        // written into the folder first. A chat is not started without it.
+        start: Arc::new(move |cwd, chat, handler| {
+            let args = if chat {
+                crate::chat::prepare_agy_chat(Path::new(cwd), &agy_hook_program())
+                    .map_err(|e| format!("チャットの設定をフォルダーに書けませんでした：{e}"))?;
+                crate::chat::agy_chat_args()
+            } else {
+                vec!["acp".to_string()]
+            };
             #[cfg(test)]
             if let Some(fake) = TEST_AGY
                 .lock()
@@ -101,12 +116,13 @@ pub(super) fn antigravity_parts(
                 .find(|(b, _)| *b == bin)
                 .map(|(_, f)| f.clone())
             {
-                return Ok(fake.connect(handler));
+                return Ok(fake.connect_in(cwd, &args, handler));
             }
             // Its hooks inherit it: Gasho's hook asks about writes outside the session's folder only in its sessions.
             let mut env: Vec<(String, String)> = own_clean_env().into_iter().collect();
             env.push((crate::agy_hooks::SESSION_ENV.into(), "1".into()));
-            AcpRpc::spawn(&bin, &["acp"], cwd, &env, handler)
+            let words: Vec<&str> = args.iter().map(String::as_str).collect();
+            AcpRpc::spawn(&bin, &words, cwd, &env, handler)
         }),
         describe: {
             let daemon = daemon.clone();
@@ -329,7 +345,12 @@ impl Daemon {
         effort: Option<&str>,
         defaults: Option<&AgentDefault>,
         launched_by: Option<&str>,
+        chat: bool,
     ) -> CommandResult {
+        // A chat only while its Beta feature is enabled; one already started goes on as a chat whatever it is.
+        if chat && !self.beta_enabled(JUST_CHAT_PICKERS) {
+            return error(AGY_NO_CHAT);
+        }
         let dir = crate::util::resolve(Path::new(cwd));
         if !tokio::fs::metadata(&dir).await.is_ok_and(|m| m.is_dir()) {
             return error(format!("フォルダーがありません：{}", dir.display()));
@@ -357,11 +378,17 @@ impl Daemon {
         let hooked = self.ensure_agy_hook().await;
         match self
             .antigravity
-            .start(&dir, checked.as_deref(), effort, defaults, parent)
+            .start(&dir, checked.as_deref(), effort, defaults, parent, chat)
             .await
         {
             Ok((session_id, warning)) => {
-                log!("started Antigravity's session {session_id} in {dir}");
+                log!(
+                    "started Antigravity's session {session_id} in {dir}{}",
+                    if chat { " as a chat" } else { "" }
+                );
+                if chat {
+                    self.launched.chat_folders.add(&dir);
+                }
                 let warning = match (hooked, warning) {
                     (Some(h), Some(w)) => Some(format!("{w}\n{h}")),
                     (h, w) => w.or(h),
@@ -403,7 +430,12 @@ impl Daemon {
         if !self.antigravity_available() {
             return None;
         }
-        match self.antigravity.reopen(session_id).await {
+        let folders = &self.launched.chat_folders;
+        match self
+            .antigravity
+            .reopen(session_id, &|cwd: &str| folders.contains(cwd))
+            .await
+        {
             Ok(id) => {
                 log!("opened Antigravity's conversation {id} again");
                 Some(CommandResult {

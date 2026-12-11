@@ -17,7 +17,7 @@ use futures_util::future::Shared;
 use gasho_protocol::{
     AgentDefault, AgentKind, AgentModel, AskedOption, AskedQuestion, CommandResult, ContextWindow, EffortLevel,
     HookEvent, Int, PastConversation, PermissionDecision, PermissionRequestInfo, QuestionAnswer, SessionInfo,
-    SessionInfoHibernation, SessionParent, SessionStatus, SkillInfo, TranscriptBlock, TranscriptEntry,
+    SessionInfoHibernation, SessionParent, SessionProfile, SessionStatus, SkillInfo, TranscriptBlock, TranscriptEntry,
     TranscriptEntryRole,
 };
 use serde::{Deserialize, Serialize};
@@ -93,8 +93,9 @@ pub struct AgyImage {
     pub data: String,
 }
 
-/// Starts `agy acp` in a folder, connected to a handler.
-pub type Start = Arc<dyn Fn(&str, Handler) -> Result<Arc<AcpRpc>, String> + Send + Sync>;
+/// Starts `agy acp` in a folder, connected to a handler; `true`: as a chat (chat.rs: its agent and hook written into the
+/// folder first).
+pub type Start = Arc<dyn Fn(&str, bool, Handler) -> Result<Arc<AcpRpc>, String> + Send + Sync>;
 
 /// What the daemon gives the sessions.
 pub struct AgyOptions {
@@ -112,7 +113,7 @@ pub struct AgyOptions {
     /// feature reply-visuals). A conversation keeps what it was started with: agy is given the server again when it is
     /// opened again (session/load and session/resume forget it), as agy keeps the rule.
     pub reply_visuals: Arc<dyn Fn() -> bool + Send + Sync>,
-    /// Starts `agy acp` in a folder, connected to `handler`.
+    /// Starts `agy acp` in a folder, connected to `handler`, as a chat or not.
     pub start: Start,
     pub describe: Arc<dyn Fn(String) -> BoxFuture<'static, Option<Folder>> + Send + Sync>,
     pub changed: Arc<dyn Fn() + Send + Sync>,
@@ -279,6 +280,9 @@ struct Saved {
     /// The model agy last said the session runs on (its id), set again after agy forgets it as the level is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     model: Option<String>,
+    /// The profile it was started with (chat.rs), as saved: agy is started as a chat each time it starts again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    profile: Option<String>,
     #[serde(default)]
     entries: Vec<TranscriptEntry>,
     /// Inputs not sent yet.
@@ -367,6 +371,7 @@ impl Session {
         s.info.name = s.saved.name.clone();
         s.info.title = s.saved.title.clone().or_else(|| s.saved.name.clone());
         s.info.launched_by = s.saved.launched_by.clone();
+        s.info.profile = crate::chat::profile_of(s.saved.profile.as_deref());
         // Until agy says its configOptions (when the session starts again), the model and level kept stand for them.
         s.info.model = s.saved.model.clone();
         s.info.agent_effort = s.saved.level.clone();
@@ -837,13 +842,16 @@ impl AgySessions {
         effort: Option<&str>,
         parent: Option<SessionParent>,
     ) -> Result<String, String> {
-        self.start(cwd, name, effort, None, parent).await.map(|(id, _)| id)
+        self.start(cwd, name, effort, None, parent, false)
+            .await
+            .map(|(id, _)| id)
     }
 
     /// Starts a session in `cwd`: a process of agy, and a new conversation of it, with the rule of the sessions Gasho
     /// starts. It runs on the model of `defaults` (agent.defaults) when agy offers it, at the thinking level nearest to
     /// `effort` (one of Claude Code's), else to the default one. Returns the session's id, and a warning when a default
-    /// was left out or the model or the thinking level could not be set.
+    /// was left out or the model or the thinking level could not be set. `chat`: a chat (chat.rs), which has the web
+    /// only and is started without the rule of the sessions Gasho starts (it can do nothing the rule is about).
     pub async fn start(
         self: &Arc<Self>,
         cwd: &str,
@@ -851,6 +859,7 @@ impl AgySessions {
         effort: Option<&str>,
         defaults: Option<&AgentDefault>,
         parent: Option<SessionParent>,
+        chat: bool,
     ) -> Result<(String, Option<String>), String> {
         if let Some(e) = effort
             && e.parse::<EffortLevel>().is_err()
@@ -860,8 +869,9 @@ impl AgySessions {
             ));
         }
         // Gasho's MCP server and the rule on the figures of a reply, as reply-visuals is now: the session keeps them.
-        let visuals = self.o.mcp.is_some() && (self.o.reply_visuals)();
-        let rpc = (self.o.start)(cwd, self.handler())?;
+        // A chat has the web only, so it has neither.
+        let visuals = !chat && self.o.mcp.is_some() && (self.o.reply_visuals)();
+        let rpc = (self.o.start)(cwd, chat, self.handler())?;
         // Closed unless the session is added (also when the launch is given up on).
         let closing = CloseOnDrop::new(&rpc);
         // agy says nothing before it is asked: what it says from initialize on is kept until the session is added.
@@ -874,7 +884,11 @@ impl AgySessions {
                 .await
                 .map_err(|e| message_of(&e))?;
             let mut params = json!({ "cwd": cwd, "mcpServers": self.mcp_servers(visuals) });
-            let instructions = (self.o.instructions)(visuals);
+            let instructions = if chat {
+                String::new()
+            } else {
+                (self.o.instructions)(visuals)
+            };
             if !instructions.is_empty() {
                 params["_meta"] = json!({ "antigravity": { "systemPrompt": { "append": instructions } } });
             }
@@ -908,6 +922,7 @@ impl AgySessions {
             launched_at: now,
             last_activity_at: now,
             launched_by: parent,
+            profile: chat.then(|| crate::chat::word_of(&SessionProfile::Chat).to_string()),
             visuals,
             ..Saved::default()
         };
@@ -1148,15 +1163,21 @@ impl AgySessions {
     }
 
     async fn open(self: &Arc<Self>, id: &str, serial: u64) -> Result<(), String> {
-        let (cwd, fresh, visuals) = {
+        let (cwd, fresh, chat, visuals) = {
             let mut inner = self.lock();
             let s = inner.session(id, serial).ok_or(NO_SESSION)?;
-            (s.info.cwd.clone(), s.saved.entries.is_empty(), s.saved.visuals)
+            (
+                s.info.cwd.clone(),
+                s.saved.entries.is_empty(),
+                s.saved.profile.is_some(),
+                s.saved.visuals,
+            )
         };
         if !tokio::fs::metadata(&cwd).await.is_ok_and(|m| m.is_dir()) {
             return self.failed_to_open(id, serial, format!("会話のフォルダーがありません：{cwd}"));
         }
-        let rpc = match (self.o.start)(&cwd, self.handler()) {
+        // A chat starts again as a chat: with its agent and hook, written into its folder again.
+        let rpc = match (self.o.start)(&cwd, chat, self.handler()) {
             Ok(r) => r,
             Err(e) => return self.failed_to_open(id, serial, e),
         };
@@ -2067,7 +2088,8 @@ impl AgySessions {
         } else {
             "/"
         };
-        let rpc = (self.o.start)(cwd, Arc::new(|_: &Arc<AcpRpc>, _| {}))?;
+        // Only listed: no conversation goes on in it.
+        let rpc = (self.o.start)(cwd, false, Arc::new(|_: &Arc<AcpRpc>, _| {}))?;
         // Closed also when the listing is given up on (its future dropped by a timeout).
         let _closing = CloseOnDrop::new(&rpc);
         let listed = async {
@@ -2099,8 +2121,13 @@ impl AgySessions {
         listed.map_err(|e| message_of(&e))
     }
 
-    /// Opens a past conversation of agy again (one of `history`'s) as a session: loads it, with what was said.
-    pub async fn reopen(self: &Arc<Self>, id: &str) -> Result<String, String> {
+    /// Opens a past conversation of agy again (one of `history`'s) as a session: loads it, with what was said. One of a
+    /// folder `chat_folder` says is a chat's (chat::ChatFolders) is opened again as a chat.
+    pub async fn reopen(
+        self: &Arc<Self>,
+        id: &str,
+        chat_folder: &(dyn Fn(&str) -> bool + Sync),
+    ) -> Result<String, String> {
         if self.has(id) {
             self.wake(id);
             return Ok(id.into());
@@ -2115,9 +2142,12 @@ impl AgySessions {
         };
         let cwd = str_at(&found, "cwd").unwrap_or("").to_string();
         let title = str_at(&found, "title").map(String::from);
+        // A conversation of a chat's folder comes back as a chat, never with every tool.
+        let chat = !cwd.is_empty() && chat_folder(&cwd);
         let now = now_ms();
         let saved = Saved {
             session_id: id.into(),
+            profile: chat.then(|| crate::chat::word_of(&SessionProfile::Chat).to_string()),
             cwd,
             name: title.as_deref().and_then(title_name),
             title: title.clone(),

@@ -95,6 +95,8 @@ pub(crate) struct World {
     /// The processes started, and those still running.
     pub started: usize,
     pub running: usize,
+    /// The folder and the words of each process started with `connect_in`, in order.
+    pub starts: Vec<(String, Vec<String>)>,
     /// Every message received, in the order received.
     pub received: Vec<Value>,
     pub conversations: IndexMap<String, FakeConversation>,
@@ -133,6 +135,12 @@ impl FakeAgy {
                 ..World::default()
             })),
         }
+    }
+
+    /// Starts a process of the stand-in in `cwd` with `args` (as `agy` would be), and connects to it.
+    pub fn connect_in(&self, cwd: &str, args: &[String], handler: Handler) -> Arc<AcpRpc> {
+        self.world.lock().unwrap().starts.push((cwd.into(), args.to_vec()));
+        self.connect(handler)
     }
 
     /// Starts a process of the stand-in, and connects to it.

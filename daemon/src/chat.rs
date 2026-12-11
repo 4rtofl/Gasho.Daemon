@@ -1,6 +1,15 @@
 // Sessions started with the profile "chat" (SessionProfile; the plugin Just Chat, 4rtofl/Gasho.Epic#176): a
 // conversation that belongs to no folder, in an empty folder of its own, whose agent may search the web and fetch from
-// it, and nothing else. What a chat is started with is here: Claude Code's arguments and Codex's thread settings.
+// it, and nothing else. What a chat is started with is here: Claude Code's arguments, Codex's thread settings, and
+// Antigravity's agent and hook.
+//
+// Antigravity (agy 1.5.29) has no option of ACP to take tools away. A chat of it runs as an agent of its own,
+// AGY_CHAT_AGENT, defined in the chat's folder (`.agents/agents/`, where agy finds the agents of a workspace) and
+// chosen with `agy acp --agent`: its `tools` are AGY_CHAT_TOOLS only (agy gives an agent the tools it lists), and it
+// takes none of the person's MCP servers. A hook of the same folder (`.agents/hooks.json`, PreToolUse of every tool)
+// refuses any other tool all the same (agy_hooks::decide_chat). Both are written each time agy starts there (a launch,
+// waking it, opening it again), so that a chat never runs without them. The folder is the chat's own, which nothing
+// else uses; its agent cannot write into it.
 //
 // A session keeps its profile in its record (managed.json, codex-threads.json). Its folder is remembered too
 // (chat-folders.json beside managed.json): a conversation whose record is gone (its Claude Code ended, say) is opened
@@ -69,6 +78,68 @@ pub fn codex_chat_params(params: &mut Value) {
         params["config"] = json!({});
     }
     params["config"]["web_search"] = json!("live");
+}
+
+/// The tools a chat of Antigravity has, by agy's names: searching the web, which reads its pages too. agy 1.5.29's CLI
+/// has no read_url_content (its agents do not get it when they list it, and agy warns that a tool it does not have may
+/// stop the agent); agy itself takes Claude Code's WebSearch and WebFetch for search_web.
+pub const AGY_CHAT_TOOLS: [&str; 1] = ["search_web"];
+
+/// The name of the agent of agy that a chat of Antigravity runs as (`agy acp --agent`).
+pub const AGY_CHAT_AGENT: &str = "gasho-chat";
+
+/// The name of the hook of a chat's folder in its hooks file.
+const AGY_CHAT_HOOK: &str = "gasho-chat";
+
+/// The words `agy acp` is started with for a chat.
+pub fn agy_chat_args() -> Vec<String> {
+    vec!["acp".into(), "--agent".into(), AGY_CHAT_AGENT.into()]
+}
+
+/// The definition of AGY_CHAT_AGENT (a markdown file with YAML front matter; its body is the agent's prompt): the main
+/// agent, never a subagent, with AGY_CHAT_TOOLS only and no MCP server of the person's.
+pub fn agy_chat_agent() -> String {
+    format!(
+        "---\n\
+         name: {AGY_CHAT_AGENT}\n\
+         description: Gasho's chat. It searches the web and reads web pages, and does nothing else.\n\
+         mainAgent: true\n\
+         subagent: false\n\
+         inheritMcp: false\n\
+         tools: [{}]\n\
+         ---\n\
+         You are a chat assistant in Gasho's Just Chat. Answer the person's questions in the language they write in.\n\
+         \n\
+         You can search the web and read its pages (search_web), and nothing else: you cannot read, \
+         write or list files, run commands, start other agents, or use any other tool. When a question needs \
+         something you cannot do, say so and answer from what you know and what the web says.\n",
+        AGY_CHAT_TOOLS.join(", ")
+    )
+}
+
+/// The hooks file of a chat's folder: `program antigravity-hook chat` before every tool call.
+pub fn agy_chat_hooks(program: &Path) -> Value {
+    let mut words = vec![program.to_string_lossy().into_owned()];
+    words.extend(crate::agy_hooks::HOOK_WORDS.iter().map(|w| w.to_string()));
+    words.push(crate::agy_hooks::CHAT_WORD.into());
+    json!({
+        AGY_CHAT_HOOK: {
+            "PreToolUse": [{
+                "matcher": "*",
+                "hooks": [{ "type": "command", "command": crate::session_args::command_of(&words), "timeout": 10 }]
+            }]
+        }
+    })
+}
+
+/// Writes the agent and the hook of a chat of Antigravity into its folder `dir` (`.agents/agents/` and
+/// `.agents/hooks.json`), over what is there; `program` is the gasho-daemon the hook runs.
+pub fn prepare_agy_chat(dir: &Path, program: &Path) -> std::io::Result<()> {
+    let agents = dir.join(".agents").join("agents");
+    std::fs::create_dir_all(&agents)?;
+    write_private(&agents.join(format!("{AGY_CHAT_AGENT}.md")), &agy_chat_agent())?;
+    let hooks = serde_json::to_string_pretty(&agy_chat_hooks(program)).unwrap_or_default();
+    write_private(&dir.join(".agents").join("hooks.json"), &format!("{hooks}\n"))
 }
 
 /// The profile a saved record names. A profile this version does not know (saved by a newer one) is taken for a chat:
@@ -229,6 +300,56 @@ mod tests {
         let mut p = json!({ "threadId": "t" });
         codex_chat_params(&mut p);
         assert_eq!(p["config"], json!({ "web_search": "live" }));
+    }
+
+    #[test]
+    fn a_chat_of_antigravity_runs_as_its_agent_with_web_search_and_fetching_only_and_no_mcp_server() {
+        assert_eq!(agy_chat_args(), ["acp", "--agent", "gasho-chat"]);
+        let agent = agy_chat_agent();
+        let (front, body) = agent
+            .strip_prefix("---\n")
+            .and_then(|a| a.split_once("\n---\n"))
+            .unwrap();
+        let lines: Vec<&str> = front.lines().collect();
+        assert_eq!(lines[0], "name: gasho-chat");
+        assert!(lines.contains(&"mainAgent: true"), "{front}");
+        assert!(lines.contains(&"subagent: false"), "{front}");
+        assert!(lines.contains(&"inheritMcp: false"), "{front}");
+        assert!(lines.contains(&"tools: [search_web]"), "{front}");
+        assert!(body.contains("nothing else"), "{body}");
+    }
+
+    #[test]
+    fn the_hook_of_a_chats_folder_runs_gasho_daemon_before_every_tool_call() {
+        let hooks = agy_chat_hooks(Path::new("/opt/gasho daemon/gasho-daemon"));
+        assert_eq!(
+            hooks,
+            json!({ "gasho-chat": { "PreToolUse": [{
+                "matcher": "*",
+                "hooks": [{ "type": "command", "command": "'/opt/gasho daemon/gasho-daemon' 'antigravity-hook' 'chat'", "timeout": 10 }]
+            }] } })
+        );
+    }
+
+    #[test]
+    fn the_agent_and_the_hook_are_written_into_a_chats_folder_over_what_is_there() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let agents = dir.path().join(".agents").join("agents");
+        std::fs::create_dir_all(&agents).unwrap();
+        std::fs::write(
+            agents.join("gasho-chat.md"),
+            "---\nname: gasho-chat\ntools: [run_command]\n---\n",
+        )
+        .unwrap();
+        prepare_agy_chat(dir.path(), Path::new("/g/gasho-daemon")).unwrap();
+        let file = agents.join("gasho-chat.md");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), agy_chat_agent());
+        assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
+        let hooks: Value =
+            serde_json::from_str(&std::fs::read_to_string(dir.path().join(".agents").join("hooks.json")).unwrap())
+                .unwrap();
+        assert_eq!(hooks, agy_chat_hooks(Path::new("/g/gasho-daemon")));
     }
 
     #[test]

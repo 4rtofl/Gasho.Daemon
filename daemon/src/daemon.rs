@@ -1314,6 +1314,7 @@ impl Daemon {
         }
         let codex_models = self.codex.models();
         let agy_models = self.antigravity.models();
+        let agy_chat = self.beta_enabled(beta::JUST_CHAT_PICKERS);
         let s = self.state.lock().unwrap();
         let pro = s.claude.as_ref().and_then(|c| c.subscription_type.as_deref()) == Some("pro");
         let models = s.models.as_ref().map(|m| {
@@ -1334,7 +1335,7 @@ impl Daemon {
             }),
             antigravity: s.antigravity.as_ref().map(|a| AgentInfo {
                 can_launch: Some(true),
-                operations: Some(antigravity::agy_operations(agy_models.as_deref())),
+                operations: Some(antigravity::agy_operations(agy_models.as_deref(), agy_chat)),
                 models: agy_models,
                 ..a.clone()
             }),
