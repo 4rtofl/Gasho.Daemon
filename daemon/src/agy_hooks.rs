@@ -39,8 +39,7 @@ const TIMEOUT: u64 = 10;
 /// Why the write is asked about: agy sends it no further than its log (it does not reach the client).
 const OUTSIDE: &str = "Gasho: このファイルは、セッションのフォルダーの外にあります。";
 /// Why a chat's tool call is refused (said to the agent).
-const CHAT_ONLY: &str =
-    "Gasho: このチャットでは、Web の検索（search_web）と Web からの取得（read_url_content）のほかの道具は使えません。";
+const CHAT_ONLY: &str = "Gasho: このチャットでは、Web の検索と取得（search_web）のほかの道具は使えません。";
 const NO_PATH: &str = "Gasho: 書き込むファイルのパスが分かりません。";
 
 /// agy's global hooks file under `home`.

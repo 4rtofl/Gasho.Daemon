@@ -329,10 +329,9 @@ fn the_hook_of_a_chat_allows_searching_and_reading_the_web_and_denies_every_othe
             "toolCall": { "id": "call_1", "name": tool, "args": { "Url": "https://example.com", "Query": "天気" } },
         })
     };
-    for tool in ["search_web", "read_url_content"] {
-        assert_eq!(decide_chat(Some(&web(tool))), json!({ "decision": "allow" }), "{tool}");
-    }
+    assert_eq!(decide_chat(Some(&web("search_web"))), json!({ "decision": "allow" }));
     for tool in [
+        "read_url_content",
         "run_command",
         "read_file",
         "view_file",

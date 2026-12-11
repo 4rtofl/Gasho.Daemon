@@ -63,8 +63,10 @@ pub fn codex_chat_params(params: &mut Value) {
     params["config"]["web_search"] = json!("live");
 }
 
-/// The tools a chat of Antigravity has, by agy's names: searching the web and reading a page of it.
-pub const AGY_CHAT_TOOLS: [&str; 2] = ["search_web", "read_url_content"];
+/// The tools a chat of Antigravity has, by agy's names: searching the web, which reads its pages too. agy 1.5.29's CLI
+/// has no read_url_content (its agents do not get it when they list it, and agy warns that a tool it does not have may
+/// stop the agent); agy itself takes Claude Code's WebSearch and WebFetch for search_web.
+pub const AGY_CHAT_TOOLS: [&str; 1] = ["search_web"];
 
 /// The name of the agent of agy that a chat of Antigravity runs as (`agy acp --agent`).
 pub const AGY_CHAT_AGENT: &str = "gasho-chat";
@@ -91,7 +93,7 @@ pub fn agy_chat_agent() -> String {
          ---\n\
          You are a chat assistant in Gasho's Just Chat. Answer the person's questions in the language they write in.\n\
          \n\
-         You can search the web (search_web) and read web pages (read_url_content), and nothing else: you cannot read, \
+         You can search the web and read its pages (search_web), and nothing else: you cannot read, \
          write or list files, run commands, start other agents, or use any other tool. When a question needs \
          something you cannot do, say so and answer from what you know and what the web says.\n",
         AGY_CHAT_TOOLS.join(", ")
@@ -276,7 +278,7 @@ mod tests {
         assert!(lines.contains(&"mainAgent: true"), "{front}");
         assert!(lines.contains(&"subagent: false"), "{front}");
         assert!(lines.contains(&"inheritMcp: false"), "{front}");
-        assert!(lines.contains(&"tools: [search_web, read_url_content]"), "{front}");
+        assert!(lines.contains(&"tools: [search_web]"), "{front}");
         assert!(body.contains("nothing else"), "{body}");
     }
 
