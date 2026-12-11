@@ -33,7 +33,7 @@ use crate::util::js_len;
 /// old for its daemon part. Raised with the SDK, also when only its web part changed; when the SDK's daemon part
 /// (daemon.ts, host.ts) changes, what changed is done here first. CI fails when this is older than the SDK's
 /// (scripts/check-plugin-api.ts).
-pub const PLUGIN_API: &str = "1.29";
+pub const PLUGIN_API: &str = "1.30";
 /// Calls a plugin runs at once; more wait.
 const MAX_CONCURRENT: usize = 8;
 /// A daemon part that ends this many times within the window is not started again (until it is changed).

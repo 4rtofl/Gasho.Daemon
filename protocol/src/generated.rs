@@ -479,13 +479,13 @@ impl ::std::convert::From<&AgentModel> for AgentModel {
         value.clone()
     }
 }
-///What a session of an agent can do besides talking: switch the model, the effort level and ultracode, carry files, be forked, list its work in the background, offer skills after "/", and run shell commands after "!".
+///What a session of an agent can do besides talking: switch the model, the effort level and ultracode, carry files, be forked, list its work in the background, offer skills after "/", and run shell commands after "!". chat: its sessions can be started as chats (session.launch's `profile: "chat"`), for an agent whose chats are told by this rather than by MachineInfo.profiles (Antigravity's, 4rtofl/Gasho.Epic#649).
 ///
 /// <details><summary>JSON schema</summary>
 ///
 /// ```json
 ///{
-///  "description": "What a session of an agent can do besides talking: switch the model, the effort level and ultracode, carry files, be forked, list its work in the background, offer skills after \"/\", and run shell commands after \"!\".",
+///  "description": "What a session of an agent can do besides talking: switch the model, the effort level and ultracode, carry files, be forked, list its work in the background, offer skills after \"/\", and run shell commands after \"!\". chat: its sessions can be started as chats (session.launch's `profile: \"chat\"`), for an agent whose chats are told by this rather than by MachineInfo.profiles (Antigravity's, 4rtofl/Gasho.Epic#649).",
 ///  "type": "string",
 ///  "enum": [
 ///    "model",
@@ -495,7 +495,8 @@ impl ::std::convert::From<&AgentModel> for AgentModel {
 ///    "fork",
 ///    "background",
 ///    "skills",
-///    "shell"
+///    "shell",
+///    "chat"
 ///  ]
 ///}
 /// ```
@@ -518,6 +519,8 @@ pub enum AgentOperation {
     Skills,
     #[serde(rename = "shell")]
     Shell,
+    #[serde(rename = "chat")]
+    Chat,
     /// A value this version does not know (sent by a newer peer): read, never written.
     #[serde(other, skip_serializing)]
     Unrecognized,
@@ -538,6 +541,7 @@ impl ::std::fmt::Display for AgentOperation {
             Self::Background => f.write_str("background"),
             Self::Skills => f.write_str("skills"),
             Self::Shell => f.write_str("shell"),
+            Self::Chat => f.write_str("chat"),
             Self::Unrecognized => "<unrecognized>".fmt(f),
         }
     }
@@ -554,6 +558,7 @@ impl ::std::str::FromStr for AgentOperation {
             "background" => Ok(Self::Background),
             "skills" => Ok(Self::Skills),
             "shell" => Ok(Self::Shell),
+            "chat" => Ok(Self::Chat),
             _ => Err("invalid value".into()),
         }
     }
