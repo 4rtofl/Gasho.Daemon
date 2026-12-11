@@ -301,6 +301,58 @@ fn model_picker_options_reads_the_picker_of_2_1_345_with_its_lowercase_key_help(
     assert!(dialog_open(PICKER_2_1_345));
 }
 
+/// The whole screen of 4rtofl/Gasho.Daemon#195 (Claude Code 2.1.345, 50 columns): the Default row cut short, with the
+/// cursor and the check on it.
+const PICKER_2_1_345_DEFAULT: &str = "
+           Claude Code v2.1.345
+ ▐▛███▛█   Opus 5.5 with medium effort
+▝▜██████▀  Claude Ultra
+ ▝▝   ▝▝   ~/…/scratchpad/switch-test
+
+
+
+▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
+  Select model
+  Your pick is the default for new sessions. For
+  other models, use --model.
+
+  ❯ 1.  Default (recommend… ✔  Opus 5.5
+    2.  Opus 5.5               For complex work
+                               and everyday
+                               tasks
+    3.  Fable 5.2              For your toughest
+                               challenges
+    4.  Sonnet 5.5             Most efficient
+                               for simpler tasks
+    5.  Haiku 5.5              Fastest for quick
+                               answers
+    ▸   More models
+
+  Best for everyday, complex tasks
+
+  ◐ Medium effort (default) ←/→ to adjust
+
+  s to use this session only · enter to save ·
+  esc to cancel";
+
+#[test]
+fn model_picker_options_reads_the_five_models_of_the_2_1_345_picker_with_default_cut_short() {
+    let options = model_picker_options(PICKER_2_1_345_DEFAULT);
+    assert_eq!(
+        options.iter().map(|o| o.label.as_str()).collect::<Vec<_>>(),
+        [
+            "Default (recommend…",
+            "Opus 5.5",
+            "Fable 5.2",
+            "Sonnet 5.5",
+            "Haiku 5.5"
+        ]
+    );
+    assert!(options[0].cursor && options[0].current);
+    assert_eq!(options[0].detail.as_deref(), Some("Opus 5.5"));
+    assert!(dialog_open(PICKER_2_1_345_DEFAULT));
+}
+
 #[test]
 fn the_model_picker_is_read_only_at_the_bottom_of_the_screen_not_where_the_conversation_quotes_one() {
     let options = model_picker_options(PICKER_DEFAULT_SONNET);
@@ -590,6 +642,12 @@ fn resume_this_conversation_is_the_question_when_resuming_asked_of_a_running_ses
     assert!(resume_question_open(&question));
     assert!(dialog_open(&question));
     assert_eq!(typed_in_box(&plain_screen(&question)), None);
+    // The key help in lowercase, as 2.1.345 writes other key help, is read the same.
+    let lowercase = question.replace("Enter to confirm · Esc to resume", "enter to confirm · esc to resume");
+    assert!(resume_question_open(&lowercase));
+    assert!(!resume_question_open(
+        &lowercase.replace("esc to resume", "esc to dismiss")
+    ));
     // Asked of a running session, Esc only dismisses it; that one is answered with "Resume" (idle_resume_question).
     assert!(!resume_question_open(
         &question.replace("Esc to resume", "Esc to dismiss")
@@ -638,6 +696,11 @@ pub(crate) fn resume_screen(on_resume: bool, numbered: bool, esc: &str) -> Strin
 fn asked_of_a_running_session_the_question_is_read_with_its_cursor_and_asked_when_resuming_it_is_answered_with_esc() {
     // As Claude Code 2.1.337 asks a session that has sat idle: no numbers on the choices, and Esc only dismisses it.
     let idle = resume_screen(true, false, "dismiss");
+    let lowercase = idle.replace("Enter to confirm · Esc to dismiss", "enter to confirm · esc to dismiss");
+    assert_eq!(
+        idle_resume_question(&lowercase),
+        Some(IdleResumeQuestion { on_resume: true })
+    );
     assert_eq!(
         idle_resume_question(&idle),
         Some(IdleResumeQuestion { on_resume: true })

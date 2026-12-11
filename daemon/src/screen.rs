@@ -244,7 +244,7 @@ pub fn resume_question_open(screen: &str) -> bool {
     at_bottom(
         screen,
         regex!(
-            r"This session is .+? old and .+? tokens\..*Resume full ?session|This conversation has been inactive for .+? tokens long\..*Esc to resume"
+            r"This session is .+? old and .+? tokens\..*Resume full ?session|This conversation has been inactive for .+? tokens long\..*(?i:Esc to resume)"
         ),
         20,
     )
@@ -266,7 +266,7 @@ pub fn idle_resume_question(screen: &str) -> Option<IdleResumeQuestion> {
     if prompt_box_at_bottom(&lines)
         || !at_bottom(
             screen,
-            regex!(r"This conversation has been inactive for .+? tokens long\..*Esc to dismiss"),
+            regex!(r"This conversation has been inactive for .+? tokens long\..*(?i:Esc to dismiss)"),
             20,
         )
     {
