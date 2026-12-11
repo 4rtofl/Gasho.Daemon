@@ -319,3 +319,42 @@ fn a_hooks_file_that_is_not_an_object_is_left_alone() {
         Changed::Written { .. }
     ));
 }
+
+#[test]
+fn the_hook_of_a_chat_allows_searching_and_reading_the_web_and_denies_every_other_tool() {
+    let web = |tool: &str| {
+        json!({
+            "hookEventName": "PreToolUse",
+            "cwd": "/chat",
+            "toolCall": { "id": "call_1", "name": tool, "args": { "Url": "https://example.com", "Query": "天気" } },
+        })
+    };
+    for tool in ["search_web", "read_url_content"] {
+        assert_eq!(decide_chat(Some(&web(tool))), json!({ "decision": "allow" }), "{tool}");
+    }
+    for tool in [
+        "run_command",
+        "read_file",
+        "view_file",
+        "write_file",
+        "edit_file",
+        "list_dir",
+        "grep_search",
+        "invoke_subagent",
+        "mcp_tool",
+        "browser_subagent",
+        "search_web_extra",
+        "",
+    ] {
+        let answer = decide_chat(Some(&web(tool)));
+        assert_eq!(answer["decision"], "deny", "{tool}");
+        assert_eq!(answer["reason"], CHAT_ONLY);
+    }
+    // Nothing read, or no tool's name: denied.
+    assert_eq!(decide_chat(None)["decision"], "deny");
+    assert_eq!(
+        decide_chat(Some(&json!({ "toolCall": { "name": 3 } })))["decision"],
+        "deny"
+    );
+    assert_eq!(decide_chat(Some(&json!("search_web")))["decision"], "deny");
+}

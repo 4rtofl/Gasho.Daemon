@@ -708,7 +708,8 @@ impl Daemon {
     }
 
     /// `effort` is the level as the agent names it: one of Claude Code's (checked already), or one Codex checks against
-    /// its model. `profile`: a chat (chat.rs) of Claude Code or Codex; a session started in a chat's folder is one too.
+    /// its model. `profile`: a chat (chat.rs) of Claude Code, Codex or Antigravity (Antigravity's while the Beta feature
+    /// just-chat-pickers is enabled); a session started in a chat's folder is one too.
     /// `account`: the account of Claude Code (of Codex) to start with (Daemon::account_to_start); the default when None.
     #[allow(clippy::too_many_arguments)]
     pub async fn launch_with_profile(
@@ -749,16 +750,13 @@ impl Daemon {
                     .await
             };
         }
-        if chat && agent == Some(AgentKind::Antigravity) {
-            return error("Antigravity のセッションは、チャットとしては起動できません。");
-        }
         if agent == Some(AgentKind::Antigravity) {
             return if chrome {
                 error("Antigravity のセッションは、Claude in Chrome つきでは起動できません。")
             } else {
                 // Claude Code's models are not agy's: a launch's `model` is left, as Codex's is.
                 let defaults = self.l().agent_defaults.lock().unwrap().antigravity.clone();
-                self.launch_antigravity(cwd, name, effort, defaults.as_ref(), launched_by)
+                self.launch_antigravity(cwd, name, effort, defaults.as_ref(), launched_by, chat)
                     .await
             };
         }

@@ -712,9 +712,20 @@ export type AgentStatus = "available" | "loginRequired" | "unknown";
 
 /**
  * What a session of an agent can do besides talking: switch the model, the effort level and ultracode, carry files, be
- * forked, list its work in the background, offer skills after "/", and run shell commands after "!".
+ * forked, list its work in the background, offer skills after "/", and run shell commands after "!". chat: gasho-daemon
+ * starts it as a chat (session.launch's profile "chat"); said of Antigravity under the Beta feature just-chat-pickers
+ * (4rtofl/Gasho.Epic#649).
  */
-export type AgentOperation = "model" | "effort" | "ultracode" | "files" | "fork" | "background" | "skills" | "shell";
+export type AgentOperation =
+  | "model"
+  | "effort"
+  | "ultracode"
+  | "files"
+  | "fork"
+  | "background"
+  | "skills"
+  | "shell"
+  | "chat";
 
 /** An agent installed on a working server. */
 export interface AgentInfo {

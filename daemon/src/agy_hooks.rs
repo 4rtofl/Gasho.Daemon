@@ -38,6 +38,9 @@ pub const OFF_FILE: &str = "antigravity-hooks-off";
 const TIMEOUT: u64 = 10;
 /// Why the write is asked about: agy sends it no further than its log (it does not reach the client).
 const OUTSIDE: &str = "Gasho: このファイルは、セッションのフォルダーの外にあります。";
+/// Why a chat's tool call is refused (said to the agent).
+const CHAT_ONLY: &str =
+    "Gasho: このチャットでは、Web の検索（search_web）と Web からの取得（read_url_content）のほかの道具は使えません。";
 const NO_PATH: &str = "Gasho: 書き込むファイルのパスが分かりません。";
 
 /// agy's global hooks file under `home`.
@@ -61,15 +64,25 @@ pub fn shown(file: &Path) -> String {
     }
 }
 
+/// The word after HOOK_WORDS of the hook of a chat's folder (chat.rs): only the web is let through.
+pub const CHAT_WORD: &str = "chat";
+
 /// `antigravity-hook`: answers agy's PreToolUse (on the standard input) on the standard output. It always answers and
 /// ends well, whatever it reads: agy lets the call through when its hook fails. Nothing of the environment is written.
+/// `antigravity-hook chat` is the hook of a chat's folder (decide_chat).
 pub fn hook_main() {
     let mut input = Vec::new();
     let _ = std::io::stdin().read_to_end(&mut input);
     let input = serde_json::from_slice::<Value>(&input).ok();
-    let gasho = std::env::var_os(SESSION_ENV).is_some_and(|v| !v.is_empty());
+    let chat = std::env::args().nth(HOOK_WORDS.len() + 1).as_deref() == Some(CHAT_WORD);
+    let answer = if chat {
+        decide_chat(input.as_ref())
+    } else {
+        let gasho = std::env::var_os(SESSION_ENV).is_some_and(|v| !v.is_empty());
+        decide(input.as_ref(), gasho)
+    };
     let mut out = std::io::stdout();
-    let _ = writeln!(out, "{}", decide(input.as_ref(), gasho));
+    let _ = writeln!(out, "{answer}");
     let _ = out.flush();
 }
 
@@ -109,6 +122,18 @@ pub fn decide(input: Option<&Value>, gasho: bool) -> Value {
                 json!({ "decision": "force_ask", "reason": OUTSIDE })
             }
         }
+    }
+}
+
+/// What the hook of a chat's folder answers agy for a tool call: the tools of a chat (chat::AGY_CHAT_TOOLS) are allowed
+/// without asking, as a chat of Claude Code allows WebSearch and WebFetch; any other call is refused, as is one whose
+/// tool cannot be read. agy's own agent of the chat has no other tool already: this stops one all the same.
+pub fn decide_chat(input: Option<&Value>) -> Value {
+    let tool = input.and_then(|i| i.pointer("/toolCall/name")).and_then(Value::as_str);
+    if tool.is_some_and(|t| crate::chat::AGY_CHAT_TOOLS.contains(&t)) {
+        json!({ "decision": "allow" })
+    } else {
+        json!({ "decision": "deny", "reason": CHAT_ONLY })
     }
 }
 

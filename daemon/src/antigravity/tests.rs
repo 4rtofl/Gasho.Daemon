@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use gasho_protocol::{
     AgentDefault, EffortLevel, HookEvent, Int, PermissionDecision, QuestionAnswer, SessionInfo, SessionInfoHibernation,
-    SessionStatus, TranscriptBlock, TranscriptEntry, TranscriptEntryRole,
+    SessionProfile, SessionStatus, TranscriptBlock, TranscriptEntry, TranscriptEntryRole,
 };
 use serde_json::{Value, json};
 use tokio::sync::Notify;
@@ -60,7 +60,13 @@ impl Setup {
             file: self.file.clone(),
             version: "1.23.0".into(),
             instructions: Arc::new(|| "worktree のルール".into()),
-            start: Arc::new(move |_cwd, handler| Ok(agy.connect(handler))),
+            start: Arc::new(move |cwd, chat, handler| {
+                let mut args = vec!["acp".to_string()];
+                if chat {
+                    args.extend(["--agent".to_string(), crate::chat::AGY_CHAT_AGENT.to_string()]);
+                }
+                Ok(agy.connect_in(cwd, &args, handler))
+            }),
             describe: Arc::new(|_| Box::pin(async { Some(Folder::default()) })),
             changed: Arc::new(|| {}),
             event: Arc::new(move |e| events.lock().unwrap().push(e)),
@@ -124,7 +130,7 @@ fn blank() -> AgyOptions {
         file: PathBuf::new(),
         version: String::new(),
         instructions: Arc::new(String::new),
-        start: Arc::new(|_, _| Err("none".into())),
+        start: Arc::new(|_, _, _| Err("none".into())),
         describe: Arc::new(|_| Box::pin(async { None })),
         changed: Arc::new(|| {}),
         event: Arc::new(|_| {}),
@@ -624,7 +630,11 @@ async fn past_conversations_are_listed_by_agy_and_one_is_opened_again_with_what_
     assert!(past.iter().all(|p| p.session_id != open));
 
     s.appended.lock().unwrap().clear();
-    let id = s.sessions.reopen("11111111-1111-4111-8111-111111111111").await.unwrap();
+    let id = s
+        .sessions
+        .reopen("11111111-1111-4111-8111-111111111111", &|_| false)
+        .await
+        .unwrap();
     assert_eq!(s.agy.received("session/load").len(), 1);
     assert_eq!(
         s.texts(&id),
@@ -634,7 +644,12 @@ async fn past_conversations_are_listed_by_agy_and_one_is_opened_again_with_what_
     let appended: Vec<_> = s.appended.lock().unwrap().iter().map(|e| e.role).collect();
     assert_eq!(appended, [User, Assistant]);
     assert_eq!(s.info(&id).name.as_deref(), Some("前の会話"));
-    assert!(s.sessions.reopen("33333333-3333-4333-8333-333333333333").await.is_err());
+    assert!(
+        s.sessions
+            .reopen("33333333-3333-4333-8333-333333333333", &|_| false)
+            .await
+            .is_err()
+    );
 }
 
 #[test]
@@ -823,7 +838,7 @@ async fn an_agy_that_ends_right_after_starting_a_conversation_is_kept_as_hiberna
     let mut o = blank();
     o.file = s.file.clone();
     o.describe = Arc::new(|_| Box::pin(async { Some(Folder::default()) }));
-    o.start = Arc::new(|_, handler| {
+    o.start = Arc::new(|_, _, handler| {
         let (client, agent) = tokio::io::duplex(1 << 16);
         let (client_read, client_write) = tokio::io::split(client);
         let (agent_read, mut agent_write) = tokio::io::split(agent);
@@ -1176,7 +1191,7 @@ async fn after_session_resume_and_session_load_the_model_is_set_again_before_the
     };
     let (loaded, warning) = s
         .sessions
-        .start(&s.cwd, None, None, Some(&defaults), None)
+        .start(&s.cwd, None, None, Some(&defaults), None, false)
         .await
         .unwrap();
     assert_eq!(warning, None);
@@ -1244,7 +1259,12 @@ async fn a_session_starts_on_the_defaults_agy_offers_and_says_why_it_leaves_out_
         };
         let sessions = s.sessions.clone();
         let cwd = s.cwd.clone();
-        async move { sessions.start(&cwd, None, asked, Some(&defaults), None).await.unwrap() }
+        async move {
+            sessions
+                .start(&cwd, None, asked, Some(&defaults), None, false)
+                .await
+                .unwrap()
+        }
     };
     let (id, warning) = start("claude-sonnet-5-5", "medium", None).await;
     assert_eq!(warning, None);
@@ -1267,4 +1287,82 @@ async fn a_session_starts_on_the_defaults_agy_offers_and_says_why_it_leaves_out_
     );
     let c = s.agy.conversation(&id).unwrap();
     assert_eq!((c.model.as_str(), c.level.as_str()), ("gemini-4-neon", "high"));
+}
+
+/// The words of the last process of agy started.
+fn last_start(s: &Setup) -> Vec<String> {
+    s.agy.world.lock().unwrap().starts.last().unwrap().1.clone()
+}
+
+const CHAT_START: [&str; 3] = ["acp", "--agent", crate::chat::AGY_CHAT_AGENT];
+
+#[tokio::test]
+async fn a_chat_starts_agy_with_its_agent_and_without_gashos_rule_and_starts_it_so_again_after_hibernating_and_a_restart()
+ {
+    let s = Setup::new();
+    let (id, _) = s.sessions.start(&s.cwd, None, None, None, None, true).await.unwrap();
+    assert_eq!(last_start(&s), CHAT_START);
+    assert_eq!(s.info(&id).profile, Some(SessionProfile::Chat));
+    // The rule of the sessions Gasho starts is about worktrees and work: a chat has none of it.
+    assert_eq!(s.agy.conversation(&id).unwrap().append, None);
+    s.sessions.input(&id, said("天気は？"), &AgySwitch::default()).await;
+    s.idle(&id).await;
+
+    // Woken from hibernating: agy is started as a chat again.
+    s.sessions.hibernate_idle(0).await;
+    until(|| s.agy.world.lock().unwrap().running == 0).await;
+    s.sessions.input(&id, said("明日は？"), &AgySwitch::default()).await;
+    until(|| s.texts(&id).len() == 4).await;
+    assert_eq!(s.agy.received("session/resume").len(), 1);
+    assert_eq!(last_start(&s), CHAT_START);
+
+    // gasho-daemon starts again: the record keeps the profile, and agy is started as a chat again.
+    until(|| std::fs::read_to_string(&s.file).is_ok_and(|t| t.contains("\"profile\":\"chat\""))).await;
+    let again = s.make();
+    again.load().await;
+    let info = again.sessions().into_iter().find(|i| i.session_id == id).unwrap();
+    assert_eq!(info.profile, Some(SessionProfile::Chat));
+    let started = s.agy.world.lock().unwrap().started;
+    again.input(&id, said("週末は？"), &AgySwitch::default()).await;
+    until(|| s.agy.world.lock().unwrap().started == started + 1).await;
+    assert_eq!(last_start(&s), CHAT_START);
+
+    // An ordinary session is not a chat, and starts agy as it is.
+    let other = s.launch().await;
+    assert_eq!(last_start(&s), ["acp"]);
+    assert_eq!(s.info(&other).profile, None);
+    assert!(s.agy.conversation(&other).unwrap().append.is_some());
+}
+
+#[tokio::test]
+async fn a_past_conversation_of_a_chats_folder_is_opened_again_as_a_chat_and_one_of_another_folder_is_not() {
+    let s = Setup::new();
+    s.agy.keep(
+        "11111111-1111-4111-8111-111111111111",
+        &s.cwd,
+        "チャット",
+        vec![("user", "質問"), ("agent", "答え")],
+    );
+    s.agy.keep(
+        "22222222-2222-4222-8222-222222222222",
+        &s.cwd,
+        "作業",
+        vec![("user", "質問"), ("agent", "答え")],
+    );
+    assert_eq!(s.sessions.history(&s.cwd, false).await.len(), 2);
+    let cwd = s.cwd.clone();
+    let id = s
+        .sessions
+        .reopen("11111111-1111-4111-8111-111111111111", &move |c| c == cwd)
+        .await
+        .unwrap();
+    assert_eq!(last_start(&s), CHAT_START);
+    assert_eq!(s.info(&id).profile, Some(SessionProfile::Chat));
+    let id = s
+        .sessions
+        .reopen("22222222-2222-4222-8222-222222222222", &|_| false)
+        .await
+        .unwrap();
+    assert_eq!(last_start(&s), ["acp"]);
+    assert_eq!(s.info(&id).profile, None);
 }

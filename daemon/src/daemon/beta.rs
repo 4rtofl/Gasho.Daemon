@@ -18,7 +18,7 @@ use crate::log;
 /// list) is enabled only while every gasho-daemon connected says its id. The id of a feature that this version does
 /// not run is not said: the Gasho server would take it as there. A Beta feature of gasho-daemon adds its id here, with
 /// the code that runs it.
-pub(crate) const KNOWN: [&str; 8] = [
+pub(crate) const KNOWN: [&str; 9] = [
     SESSION_PAGING,
     GITHUB_AUTOMATIONS,
     CLONE_PALETTE,
@@ -27,6 +27,7 @@ pub(crate) const KNOWN: [&str; 8] = [
     SESSION_ACCOUNTS,
     CODEX_ACCOUNT_SERVERS,
     ACTIVITY_WHILE_WORKING,
+    JUST_CHAT_PICKERS,
 ];
 
 /// The session screen that shows a conversation a turn at a time (Gasho.Hub's docs/session-paging.md): the sessions
@@ -64,6 +65,11 @@ pub(crate) const CODEX_ACCOUNT_SERVERS: &str = "codex-account-servers";
 /// sessions Gasho starts are told to run `gasho-daemon session wait` when they end a turn to go on later by
 /// themselves, and the sessions say what they wait for (awaiting.rs).
 pub(crate) const ACTIVITY_WHILE_WORKING: &str = "activity-while-working";
+
+/// Choosing the model and the effort in a plugin's message box, and Antigravity's chats (4rtofl/Gasho.Epic#649):
+/// session.launch starts a session of Antigravity as a chat (profile "chat", chat.rs), and Antigravity's operations
+/// say `chat`, only while it is enabled.
+pub(crate) const JUST_CHAT_PICKERS: &str = "just-chat-pickers";
 
 /// The ids this gasho-daemon says it knows (KNOWN), and those enabled for it, as the Gasho server last told.
 pub(crate) struct BetaFeatures {
@@ -171,7 +177,8 @@ mod tests {
                 "account-usage",
                 "session-accounts",
                 "codex-account-servers",
-                "activity-while-working"
+                "activity-while-working",
+                "just-chat-pickers"
             ])
         );
 
