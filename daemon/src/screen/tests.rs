@@ -258,6 +258,49 @@ pub(crate) const PICKER_DEFAULT_SONNET: &str = "▔▔▔▔▔▔▔▔▔▔�
    Enter to set as default · s to use this
    session only · Esc to cancel";
 
+/// The /model picker as Claude Code 2.1.345 draws it in a 50-column pane: the key help is in lowercase, and "enter to
+/// save" stands where "Enter to set as default" stood.
+const PICKER_2_1_345: &str = "❯ /model
+▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
+  Select model
+  Your pick is the default for new sessions. For
+  other models, use --model.
+
+    1.  Default (recommended)  Opus 5.5
+    2.  Opus 5.5               For complex work
+                               and everyday
+                               tasks
+    3.  Fable 5.2              For your toughest
+                               challenges
+    4.  Sonnet 5.5             Most efficient
+                               for simpler tasks
+  ❯ 5.  Haiku 5.5 ✔            Fastest for quick
+                               answers
+    ▸   More models
+
+
+  ◐ Medium effort (default) ←/→ to adjust
+
+  s to use this session only · enter to save ·
+  esc to cancel";
+
+#[test]
+fn model_picker_options_reads_the_picker_of_2_1_345_with_its_lowercase_key_help() {
+    let options = model_picker_options(PICKER_2_1_345);
+    assert_eq!(
+        options.iter().map(|o| o.label.as_str()).collect::<Vec<_>>(),
+        [
+            "Default (recommended)",
+            "Opus 5.5",
+            "Fable 5.2",
+            "Sonnet 5.5",
+            "Haiku 5.5"
+        ]
+    );
+    assert!(options[4].cursor && options[4].current);
+    assert!(dialog_open(PICKER_2_1_345));
+}
+
 #[test]
 fn the_model_picker_is_read_only_at_the_bottom_of_the_screen_not_where_the_conversation_quotes_one() {
     let options = model_picker_options(PICKER_DEFAULT_SONNET);
@@ -424,6 +467,37 @@ fn the_offer_to_set_up_auto_mode_above_the_prompt_box_is_closed_with_esc_and_onl
     assert!(!auto_mode_offer_open(&other));
     assert_eq!(notice_key(&other), None);
     assert_eq!(notice_key(&screen_with(&["❯ "])), None);
+}
+
+#[test]
+fn the_offer_to_set_up_auto_mode_is_found_with_the_lowercase_key_help_of_2_1_345() {
+    // As Claude Code 2.1.345 draws it (4rtofl/Gasho.Epic#590): the key help is in lowercase.
+    let offer = screen_with(&["❯ "]).replace(
+        "● はい",
+        &[
+            "● はい",
+            RULE,
+            "  Teach auto mode about your environment?",
+            "",
+            "  Auto mode works better when it knows your",
+            "  environment. Takes about a minute.",
+            "",
+            "  ❯ 1. Yes",
+            "    2. Not now",
+            "    3. Don't show again",
+            "",
+            "  enter to confirm · esc to cancel",
+        ]
+        .join("\n"),
+    );
+    assert!(auto_mode_offer_open(&offer));
+    assert_eq!(notice_key(&offer), Some("Esc"));
+    let quoted = screen_with(&["❯ "]).replace(
+        "● はい",
+        "● 「Teach auto mode about your environment?」が出ます。\n  enter to confirm · esc to cancel と出ます。\n✻ Churned for 1s",
+    );
+    assert!(!auto_mode_offer_open(&quoted));
+    assert_eq!(notice_key(&quoted), None);
 }
 
 #[test]
@@ -991,6 +1065,17 @@ fn question_dialog_finds_claudes_question_on_the_screens_of_2_1_325_and_2_1_339(
     );
     assert_eq!(
         question_dialog(QUESTION_2_1_339),
+        Some(QuestionDialog {
+            question: Some("好きな色は？".into())
+        })
+    );
+    // 2.1.345 writes the key help in lowercase.
+    let lowercase = QUESTION_2_1_339.replace(
+        "  Enter to select · Esc to cancel",
+        "  ↑/↓ to navigate · enter to select · esc to cancel",
+    );
+    assert_eq!(
+        question_dialog(&lowercase),
         Some(QuestionDialog {
             question: Some("好きな色は？".into())
         })

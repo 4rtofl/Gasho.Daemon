@@ -181,9 +181,9 @@ const ENDED_STATES: [&str; 8] = [
 ];
 
 /// Claude Code's list of background tasks (or the view of one), when it is at the bottom of the screen. The list's
-/// hints end in "Esc to close"; what comes before changes with the version and with the row the cursor is on, so only
-/// that end is looked for, under the list's heading ("Background") right below the top edge of its panel ("▔▔▔…" in
-/// 2.1.331, "───…" in 2.1.325). One task's view ends in "← to go back · … to close".
+/// hints end in "Esc to close" ("esc to close" in 2.1.345); what comes before changes with the version and with the row
+/// the cursor is on, so only that end is looked for, under the list's heading ("Background") right below the top edge
+/// of its panel ("▔▔▔…" in 2.1.331, "───…" in 2.1.325). One task's view ends in "← to go back · … to close".
 pub fn tasks_dialog(screen: &str) -> Option<TasksDialog> {
     let lines = screen_lines(screen);
     let mut end = lines.len();
@@ -194,7 +194,7 @@ pub fn tasks_dialog(screen: &str) -> Option<TasksDialog> {
     if regex!(r"← to go back\b.*\bto close\b").is_match(&tail) {
         return Some(TasksDialog::Details);
     }
-    if !regex!(r"\bEsc to close$").is_match(&tail) {
+    if !regex!(r"(?i)\bEsc to close$").is_match(&tail) {
         return None;
     }
     // The list runs from its heading ("Background"), right under the top edge of its panel, down to the hints.
