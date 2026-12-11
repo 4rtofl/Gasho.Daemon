@@ -373,9 +373,16 @@ impl Daemon {
             &hub,
             launched.terminals.clone(),
             launched.plugin_dir.as_deref(),
+            launched.mcp_program.as_deref(),
             &me,
         );
-        let antigravity = antigravity::antigravity_parts(&cfg, &hub, launched.plugin_dir.as_deref(), &me);
+        let antigravity = antigravity::antigravity_parts(
+            &cfg,
+            &hub,
+            launched.plugin_dir.as_deref(),
+            launched.mcp_program.as_deref(),
+            &me,
+        );
         let shells = crate::shells::Shells::new(
             cfg.state_dir.join("shells"),
             crate::managed::own_clean_env(),

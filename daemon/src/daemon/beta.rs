@@ -13,12 +13,13 @@ use tokio::sync::watch;
 
 use super::Daemon;
 use crate::log;
+use crate::session_args::GashoMcp;
 
 /// The ids of the Beta features this gasho-daemon knows. A feature that needs gasho-daemon (requires.daemon in the
 /// list) is enabled only while every gasho-daemon connected says its id. The id of a feature that this version does
 /// not run is not said: the Gasho server would take it as there. A Beta feature of gasho-daemon adds its id here, with
 /// the code that runs it.
-pub(crate) const KNOWN: [&str; 9] = [
+pub(crate) const KNOWN: [&str; 10] = [
     SESSION_PAGING,
     GITHUB_AUTOMATIONS,
     CLONE_PALETTE,
@@ -28,6 +29,7 @@ pub(crate) const KNOWN: [&str; 9] = [
     CODEX_ACCOUNT_SERVERS,
     ACTIVITY_WHILE_WORKING,
     JUST_CHAT_PICKERS,
+    REPLY_VISUALS,
 ];
 
 /// The session screen that shows a conversation a turn at a time (Gasho.Hub's docs/session-paging.md): the sessions
@@ -70,6 +72,11 @@ pub(crate) const ACTIVITY_WHILE_WORKING: &str = "activity-while-working";
 /// session.launch starts a session of Antigravity as a chat (profile "chat", chat.rs), and Antigravity's operations
 /// say `chat`, only while it is enabled.
 pub(crate) const JUST_CHAT_PICKERS: &str = "just-chat-pickers";
+
+/// The figures in a reply (4rtofl/Gasho.Epic#647; visuals.rs): the sessions Gasho starts are given its MCP server
+/// (`gasho-daemon mcp`, with visual_guide and visual_check) and a paragraph of the rule on gasho-ui blocks. Read when a
+/// session starts: one that runs keeps what it was started with.
+pub(crate) const REPLY_VISUALS: &str = "reply-visuals";
 
 /// The ids this gasho-daemon says it knows (KNOWN), and those enabled for it, as the Gasho server last told.
 pub(crate) struct BetaFeatures {
@@ -119,6 +126,16 @@ impl Daemon {
     /// Whether the Beta feature of this id is enabled for this gasho-daemon (see BetaFeatures::enabled).
     pub(crate) fn beta_enabled(&self, id: &str) -> bool {
         self.beta.enabled(id)
+    }
+
+    /// Gasho's MCP server, for a session that starts now: while reply-visuals is enabled, and the program that runs it
+    /// is known.
+    pub(crate) fn gasho_mcp(&self) -> Option<GashoMcp> {
+        if !self.beta_enabled(REPLY_VISUALS) {
+            return None;
+        }
+        let program = self.l().mcp_program.clone()?;
+        Some(GashoMcp { program })
     }
 
     /// The ids that the capabilities say.
@@ -178,7 +195,8 @@ mod tests {
                 "session-accounts",
                 "codex-account-servers",
                 "activity-while-working",
-                "just-chat-pickers"
+                "just-chat-pickers",
+                "reply-visuals"
             ])
         );
 

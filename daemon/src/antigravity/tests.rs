@@ -1,6 +1,6 @@
 // Antigravity's sessions, against the stand-in for `agy acp` (acp_rpc/tests.rs): never the real agy.
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -29,6 +29,8 @@ struct Setup {
     commands: Arc<Mutex<Vec<(String, String)>>>,
     file: PathBuf,
     cwd: String,
+    /// The Beta feature reply-visuals, as the sessions started now see it.
+    visuals: Arc<AtomicBool>,
 }
 
 impl Setup {
@@ -46,6 +48,7 @@ impl Setup {
             appended: Arc::default(),
             logged_out: Arc::default(),
             commands: Arc::default(),
+            visuals: Arc::default(),
         };
         s.sessions = s.make();
         s
@@ -56,10 +59,21 @@ impl Setup {
         let agy = self.agy.clone();
         let (events, appended, logged_out) = (self.events.clone(), self.appended.clone(), self.logged_out.clone());
         let commands = self.commands.clone();
+        let visuals = self.visuals.clone();
         AgySessions::new(AgyOptions {
             file: self.file.clone(),
             version: "1.23.0".into(),
-            instructions: Arc::new(|| "worktree のルール".into()),
+            instructions: Arc::new(|visuals| {
+                if visuals {
+                    "worktree のルール＋図".into()
+                } else {
+                    "worktree のルール".into()
+                }
+            }),
+            mcp: Some(crate::session_args::GashoMcp {
+                program: "/opt/gasho/current/gasho-daemon".into(),
+            }),
+            reply_visuals: Arc::new(move || visuals.load(Ordering::SeqCst)),
             start: Arc::new(move |cwd, chat, handler| {
                 let mut args = vec!["acp".to_string()];
                 if chat {
@@ -129,7 +143,9 @@ fn blank() -> AgyOptions {
     AgyOptions {
         file: PathBuf::new(),
         version: String::new(),
-        instructions: Arc::new(String::new),
+        instructions: Arc::new(|_| String::new()),
+        mcp: None,
+        reply_visuals: Arc::new(|| false),
         start: Arc::new(|_, _, _| Err("none".into())),
         describe: Arc::new(|_| Box::pin(async { None })),
         changed: Arc::new(|| {}),
@@ -1365,4 +1381,46 @@ async fn a_past_conversation_of_a_chats_folder_is_opened_again_as_a_chat_and_one
         .unwrap();
     assert_eq!(last_start(&s), ["acp"]);
     assert_eq!(s.info(&id).profile, None);
+}
+
+// The Beta feature reply-visuals: a conversation started while it is enabled is given Gasho's MCP server and the
+// paragraph on the figures of a reply, and is given the server again when it is opened again (agy keeps the rule).
+#[tokio::test]
+async fn a_conversation_started_while_reply_visuals_is_enabled_has_gashos_mcp_server_also_when_opened_again() {
+    let s = Setup::new();
+    let off = s.launch().await;
+    let gasho = json!([{ "name": "gasho", "command": "/opt/gasho/current/gasho-daemon", "args": ["mcp"], "env": [] }]);
+    let new = s.agy.received("session/new");
+    assert_eq!(new[0]["params"]["mcpServers"], json!([]));
+    assert_eq!(
+        new[0]["params"]["_meta"]["antigravity"]["systemPrompt"]["append"],
+        "worktree のルール"
+    );
+
+    s.visuals.store(true, Ordering::SeqCst);
+    let on = s.launch().await;
+    let new = s.agy.received("session/new");
+    assert_eq!(new[1]["params"]["mcpServers"], gasho);
+    assert_eq!(
+        new[1]["params"]["_meta"]["antigravity"]["systemPrompt"]["append"],
+        "worktree のルール＋図"
+    );
+    let kept: Value = serde_json::from_str(&std::fs::read_to_string(&s.file).unwrap()).unwrap();
+    let visuals_of =
+        |id: &str| kept.as_array().unwrap().iter().find(|k| k["sessionId"] == id).unwrap()["visuals"].clone();
+    assert_eq!(visuals_of(&on), json!(true));
+    assert_eq!(visuals_of(&off), Value::Null);
+
+    // Turned Off meanwhile: each is opened again as it was started.
+    s.visuals.store(false, Ordering::SeqCst);
+    s.sessions.hibernate_idle(0).await;
+    until(|| s.agy.world.lock().unwrap().running == 0).await;
+    s.sessions.wake(&on);
+    until(|| s.info(&on).hibernation.is_none()).await;
+    s.sessions.wake(&off);
+    until(|| s.info(&off).hibernation.is_none()).await;
+    let opened = s.agy.received("session/load");
+    let of = |id: &str| opened.iter().find(|m| m["params"]["sessionId"] == id).unwrap()["params"]["mcpServers"].clone();
+    assert_eq!(of(&on), gasho);
+    assert_eq!(of(&off), json!([]));
 }

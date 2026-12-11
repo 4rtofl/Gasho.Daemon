@@ -76,7 +76,7 @@ pub fn number_to_string(x: f64) -> String {
     format!("{sign}{body}")
 }
 
-fn number_json(n: &serde_json::Number) -> String {
+pub(crate) fn number_json(n: &serde_json::Number) -> String {
     if n.is_i64() || n.is_u64() {
         return n.to_string();
     }
@@ -94,7 +94,8 @@ fn index_key(k: &str) -> Option<u32> {
         .map(|n| n as u32)
 }
 
-fn quote(s: &str, out: &mut String) {
+/// `JSON.stringify(s)` of a string, added to `out`.
+pub(crate) fn quote(s: &str, out: &mut String) {
     out.push('"');
     for c in s.chars() {
         match c {
@@ -110,6 +111,19 @@ fn quote(s: &str, out: &mut String) {
         }
     }
     out.push('"');
+}
+
+/// The entries of an object in the order JavaScript gives them (`Object.keys`, `Object.entries`): the array indexes
+/// first, by their values, then the other keys in their order.
+pub(crate) fn entries(o: &serde_json::Map<String, Value>) -> Vec<(&String, &Value)> {
+    let mut indexes: Vec<(u32, &String, &Value)> =
+        o.iter().filter_map(|(k, v)| index_key(k).map(|i| (i, k, v))).collect();
+    indexes.sort_by_key(|(i, _, _)| *i);
+    indexes
+        .into_iter()
+        .map(|(_, k, v)| (k, v))
+        .chain(o.iter().filter(|(k, _)| index_key(k).is_none()))
+        .collect()
 }
 
 fn write(v: &Value, out: &mut String) {

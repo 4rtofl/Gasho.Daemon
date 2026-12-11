@@ -154,6 +154,9 @@ pub struct Launched {
     native_host: PathBuf,
     /// The plugin the sessions are started with (its skills, which session.skills lists too).
     pub plugin_dir: Option<PathBuf>,
+    /// The gasho-daemon that runs Gasho's MCP server for the sessions (session_args::GashoMcp): the one that stays
+    /// across updates. None when it is not known (the tests): the sessions are then started without it.
+    pub mcp_program: Option<PathBuf>,
     /// How long the prompt box may take to let go of a text after Enter.
     pub enter_wait: Duration,
     /// How long a Claude Code started outside Gasho may take to end after SIGTERM (see end).
@@ -193,6 +196,7 @@ impl Launched {
             session_commands: OnceCell::new(),
             native_host,
             plugin_dir,
+            mcp_program: None,
             enter_wait: ENTER_WAIT,
             end_wait: REMOVE_WAIT,
             asleep: crate::asleep::Asleep::default(),
@@ -936,12 +940,18 @@ impl Daemon {
         let mut args = vec![format!("--remote-control={rc_name}")];
         args.extend(claude_args.iter().cloned());
         args.extend(status_args);
+        // Gasho's MCP server and the rule on the figures of a reply, as reply-visuals is now: the session keeps them.
+        let visuals = self.gasho_mcp();
         if o.chat {
             // A chat has no tool to work in a worktree with, nor the Skill tool.
-            args.extend(crate::chat::claude_chat_args());
+            args.extend(crate::chat::claude_chat_args(visuals.as_ref()));
         } else {
             let waits = self.beta_enabled(ACTIVITY_WHILE_WORKING);
-            args.extend(agent_worktree_args(self.l().plugin_dir.as_deref(), waits));
+            args.extend(agent_worktree_args(
+                self.l().plugin_dir.as_deref(),
+                waits,
+                visuals.as_ref(),
+            ));
         }
         let pid = match self
             .l()

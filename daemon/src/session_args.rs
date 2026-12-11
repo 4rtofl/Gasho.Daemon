@@ -44,14 +44,20 @@ const WAIT_RULE: &str = "ターンを終えるときに、後で自分から作�
 /// it from reaching gasho-daemon, which reads the command itself.
 const WAIT_AS_IS: &str = "このコマンドは、承認を求めずに（サンドボックスの外で実行する承認も求めずに）そのまま実行する。失敗しても、実行したことは Gasho に伝わるので、やり直さない。ほかのコマンドと `&&`・`;`・`|` などでつながず、`cd` も前に付けず、それだけを 1 つのコマンドとして実行する。";
 
+/// The paragraph on the figures of a reply (visuals::RULE_TEXT), for a session given Gasho's MCP server (GashoMcp).
+fn visuals_rule(visuals: bool) -> &'static str {
+    if visuals { crate::visuals::RULE_TEXT } else { "" }
+}
+
 /// The rule of the sessions of Claude Code that Gasho starts, appended to the system prompt: what to do instead of a
-/// subagent in a worktree, and, with `waits` (the Beta feature activity-while-working), when to run
-/// `gasho-daemon session wait`.
-pub fn system_prompt(waits: bool) -> String {
+/// subagent in a worktree, with `waits` (the Beta feature activity-while-working) when to run
+/// `gasho-daemon session wait`, and with `visuals` (the Beta feature reply-visuals) when to put a figure in a reply.
+pub fn system_prompt(waits: bool, visuals: bool) -> String {
     let instead = format!("{LAUNCH_INSTEAD}手順はスキル {LAUNCH_SKILL} にある（{LAUNCH_STEPS}）。");
     let wait = if waits { WAIT_RULE } else { "" };
+    let visuals = visuals_rule(visuals);
     format!(
-        "{STARTED_BY_GASHO}worktree で作業するとき、また作業を worktree に分けて任せるときは、Agent ツールの isolation: \"worktree\" の Subagent や EnterWorktree を使わず、{instead}「Subagent でやって」と頼まれても、worktree を使う作業はこの形にする（これらは hook で止められる）。worktree を使わない Subagent（Explore などの調べもの）はそのまま使ってよい。{wait}"
+        "{STARTED_BY_GASHO}worktree で作業するとき、また作業を worktree に分けて任せるときは、Agent ツールの isolation: \"worktree\" の Subagent や EnterWorktree を使わず、{instead}「Subagent でやって」と頼まれても、worktree を使う作業はこの形にする（これらは hook で止められる）。worktree を使わない Subagent（Explore などの調べもの）はそのまま使ってよい。{wait}{visuals}"
     )
 }
 
@@ -61,7 +67,7 @@ pub fn system_prompt(waits: bool) -> String {
 /// `session launch` alone, written out whole, and without a rule to allow it from then on. An approval "from now on"
 /// is a prefix rule kept for every thread of Codex, and `session send` (whose "!" runs a shell), `session remove` and
 /// `worktree remove` outside the sandbox would let a thread get round its sandbox and its approvals.
-pub fn codex_instructions(plugin_dir: Option<&Path>, waits: bool) -> String {
+pub fn codex_instructions(plugin_dir: Option<&Path>, waits: bool, visuals: bool) -> String {
     let skill = match plugin_dir {
         Some(dir) => {
             let file = dir.join("skills").join("launch-gasho-session").join("SKILL.md");
@@ -77,15 +83,16 @@ pub fn codex_instructions(plugin_dir: Option<&Path>, waits: bool) -> String {
     } else {
         String::new()
     };
+    let visuals = visuals_rule(visuals);
     format!(
-        "{STARTED_BY_GASHO}worktree で作業するとき、また作業を worktree に分けて任せるときは、subagent にその worktree で作業させず、{LAUNCH_INSTEAD}手順は、{LAUNCH_STEPS}。{skill}{CODEX_LAUNCH_ONLY}「subagent でやって」と頼まれても、worktree を使う作業はこの形にする。worktree を使わない subagent はそのまま使ってよい。{wait}"
+        "{STARTED_BY_GASHO}worktree で作業するとき、また作業を worktree に分けて任せるときは、subagent にその worktree で作業させず、{LAUNCH_INSTEAD}手順は、{LAUNCH_STEPS}。{skill}{CODEX_LAUNCH_ONLY}「subagent でやって」と頼まれても、worktree を使う作業はこの形にする。worktree を使わない subagent はそのまま使ってよい。{wait}{visuals}"
     )
 }
 
 /// The same rule for the conversations of Antigravity that Gasho starts (`_meta.antigravity.systemPrompt.append` of
 /// session/new, which agy keeps after session/resume). agy has neither the plugin nor the hook either; it asks before it
 /// runs any command, so the person approves `gasho-daemon session launch` as any other.
-pub fn antigravity_instructions(plugin_dir: Option<&Path>, waits: bool) -> String {
+pub fn antigravity_instructions(plugin_dir: Option<&Path>, waits: bool, visuals: bool) -> String {
     let skill = match plugin_dir {
         Some(dir) => {
             let file = dir.join("skills").join("launch-gasho-session").join("SKILL.md");
@@ -101,8 +108,9 @@ pub fn antigravity_instructions(plugin_dir: Option<&Path>, waits: bool) -> Strin
     } else {
         String::new()
     };
+    let visuals = visuals_rule(visuals);
     format!(
-        "{STARTED_BY_GASHO}worktree で作業するとき、また作業を worktree に分けて任せるときは、subagent にその worktree で作業させず、{LAUNCH_INSTEAD}手順は、{LAUNCH_STEPS}。{skill}「subagent でやって」と頼まれても、worktree を使う作業はこの形にする。worktree を使わない subagent はそのまま使ってよい。{wait}"
+        "{STARTED_BY_GASHO}worktree で作業するとき、また作業を worktree に分けて任せるときは、subagent にその worktree で作業させず、{LAUNCH_INSTEAD}手順は、{LAUNCH_STEPS}。{skill}「subagent でやって」と頼まれても、worktree を使う作業はこの形にする。worktree を使わない subagent はそのまま使ってよい。{wait}{visuals}"
     )
 }
 
@@ -281,17 +289,65 @@ pub fn plugin_dir() -> Option<PathBuf> {
         .find(|d| d.is_dir())
 }
 
-/// The arguments that give a session the plugin and the rule (the hook goes with the status line's `--settings`);
-/// `waits` as for system_prompt.
-pub fn agent_worktree_args(plugin_dir: Option<&Path>, waits: bool) -> Vec<String> {
+/// The arguments that give a session the plugin and the rule (the hook goes with the status line's `--settings`), and
+/// Gasho's MCP server when it is given `visuals` (the Beta feature reply-visuals); `waits` as for system_prompt.
+pub fn agent_worktree_args(plugin_dir: Option<&Path>, waits: bool, visuals: Option<&GashoMcp>) -> Vec<String> {
     let mut args = Vec::new();
     if let Some(dir) = plugin_dir {
         args.push("--plugin-dir".into());
         args.push(dir.to_string_lossy().into_owned());
     }
     args.push("--append-system-prompt".into());
-    args.push(system_prompt(waits));
+    args.push(system_prompt(waits, visuals.is_some()));
+    if let Some(mcp) = visuals {
+        args.extend(mcp.claude_args());
+    }
     args
+}
+
+/// Gasho's MCP server (`gasho-daemon mcp`, mcp.rs), which the sessions are given while the Beta feature reply-visuals
+/// is enabled: run by the program that stays across updates (install::lasting_program, `current`'s gasho-daemon for an
+/// installed version), as a session may outlive the version that started it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct GashoMcp {
+    pub program: PathBuf,
+}
+
+impl GashoMcp {
+    fn command(&self) -> String {
+        self.program.to_string_lossy().into_owned()
+    }
+
+    /// Its entry in Claude Code's `--mcp-config` and in Codex's `mcp_servers`.
+    fn stdio(&self) -> Value {
+        json!({ "command": self.command(), "args": [crate::mcp::COMMAND] })
+    }
+
+    /// The arguments of Claude Code: the server, added to the person's (or alone, with `--strict-mcp-config`), and
+    /// its tools allowed without asking. The words are given with "=": these options take a list, and would take the
+    /// next argument for one of theirs.
+    pub fn claude_args(&self) -> Vec<String> {
+        let config = json!({ "mcpServers": { crate::mcp::SERVER_NAME: self.stdio() } });
+        vec![
+            format!("--mcp-config={config}"),
+            format!("--allowedTools={}", crate::mcp::claude_tool_names().join(",")),
+        ]
+    }
+
+    /// Adds the server to a thread's `config` (thread/start, thread/resume, thread/fork of Codex's app-server), as
+    /// `mcp_servers.gasho`: a key of the config with dots is a path in it, as `codex -c` takes it, so the person's
+    /// servers stay.
+    pub fn add_to_codex(&self, params: &mut Value) {
+        if !params.get("config").is_some_and(Value::is_object) {
+            params["config"] = json!({});
+        }
+        params["config"][format!("mcp_servers.{}", crate::mcp::SERVER_NAME)] = self.stdio();
+    }
+
+    /// Its entry in `mcpServers` of ACP's session/new, session/load and session/resume (Antigravity).
+    pub fn acp(&self) -> Value {
+        json!({ "name": crate::mcp::SERVER_NAME, "command": self.command(), "args": [crate::mcp::COMMAND], "env": [] })
+    }
 }
 
 #[cfg(test)]
@@ -417,7 +473,7 @@ mod tests {
             Value::Object(hooks),
             json!({ "PreToolUse": [{ "matcher": "Agent|Task|EnterWorktree", "hooks": [{ "type": "command", "command": "'/x/gasho-terminal-host' 'worktree-guard-hook'", "timeout": 10 }] }] })
         );
-        let args = agent_worktree_args(Some(Path::new("/pkg/claude-plugin")), false);
+        let args = agent_worktree_args(Some(Path::new("/pkg/claude-plugin")), false, None);
         assert_eq!(
             args[..3],
             ["--plugin-dir", "/pkg/claude-plugin", "--append-system-prompt"]
@@ -425,13 +481,13 @@ mod tests {
         assert!(args[3].contains("gasho:launch-gasho-session"));
         // agent-worktrees.test.ts:16
         assert!(args[3].contains("gasho-daemon session launch"));
-        assert_eq!(agent_worktree_args(None, false)[0], "--append-system-prompt");
+        assert_eq!(agent_worktree_args(None, false, None)[0], "--append-system-prompt");
         // Codex's threads get the rule with the skill's file, and run gasho-daemon outside the sandbox.
-        let codex = codex_instructions(Some(Path::new("/pkg/claude-plugin")), false);
+        let codex = codex_instructions(Some(Path::new("/pkg/claude-plugin")), false, false);
         assert!(codex.contains("/pkg/claude-plugin/skills/launch-gasho-session/SKILL.md"));
         assert!(codex.contains("gasho-daemon session launch"));
         assert!(codex.contains("サンドボックスの外で実行する承認を求めてよいのは、セッションを起動する `gasho-daemon session launch --cwd <worktree> --name <名前> --trust --prompt-file <指示文>` だけ"));
-        assert!(!codex_instructions(None, false).contains("SKILL.md"));
+        assert!(!codex_instructions(None, false, false).contains("SKILL.md"));
     }
 
     // The Beta feature activity-while-working: every agent is told when to run `gasho-daemon session wait`, Codex and
@@ -439,23 +495,80 @@ mod tests {
     #[test]
     fn the_rule_says_when_to_run_session_wait_only_while_the_beta_feature_is_enabled() {
         let wait = "`gasho-daemon session wait --for <何を待つか> --then <終わったら何をするか>`";
-        let claude = system_prompt(true);
+        let claude = system_prompt(true, false);
         assert!(claude.contains(wait));
         assert!(claude.contains("頼まれた作業を終えたとき、利用者の答えや指示を待つときは実行しない"));
         assert!(!claude.contains("承認を求めずに"));
-        assert_eq!(agent_worktree_args(None, true)[1], claude);
+        assert_eq!(agent_worktree_args(None, true, None)[1], claude);
         let plugin = Some(Path::new("/pkg/claude-plugin"));
-        for other in [codex_instructions(plugin, true), antigravity_instructions(plugin, true)] {
+        for other in [
+            codex_instructions(plugin, true, false),
+            antigravity_instructions(plugin, true, false),
+        ] {
             assert!(other.contains(wait));
             assert!(other.contains("承認を求めずに（サンドボックスの外で実行する承認も求めずに）そのまま実行する"));
         }
         for off in [
-            system_prompt(false),
-            codex_instructions(plugin, false),
-            antigravity_instructions(plugin, false),
+            system_prompt(false, false),
+            codex_instructions(plugin, false, false),
+            antigravity_instructions(plugin, false, false),
         ] {
             assert!(!off.contains("session wait"));
         }
+    }
+
+    // The Beta feature reply-visuals: Claude Code is given Gasho's MCP server, its tools allowed, and the paragraph on
+    // the figures of a reply; Codex and Antigravity the paragraph (their servers go with their threads). Off, nothing
+    // of it: the arguments and the rule as they were.
+    #[test]
+    fn the_sessions_get_gashos_mcp_server_and_the_paragraph_on_figures_only_while_reply_visuals_is_enabled() {
+        let mcp = GashoMcp {
+            program: "/h/.local/share/gasho/daemon/current/gasho-daemon".into(),
+        };
+        let plugin = Some(Path::new("/pkg/claude-plugin"));
+        let off = agent_worktree_args(plugin, true, None);
+        let on = agent_worktree_args(plugin, true, Some(&mcp));
+        assert_eq!(off.len(), 4);
+        assert_eq!(on[..3], off[..3]);
+        assert_eq!(on[3], format!("{}{}", off[3], crate::visuals::RULE_TEXT));
+        assert_eq!(
+            on[4..],
+            [
+                r#"--mcp-config={"mcpServers":{"gasho":{"command":"/h/.local/share/gasho/daemon/current/gasho-daemon","args":["mcp"]}}}"#,
+                "--allowedTools=mcp__gasho__visual_guide,mcp__gasho__visual_check",
+            ]
+        );
+        assert!(!off.iter().any(|a| a.contains("mcp") || a.contains("gasho-ui")));
+        for (on, off) in [
+            (system_prompt(false, true), system_prompt(false, false)),
+            (
+                codex_instructions(plugin, true, true),
+                codex_instructions(plugin, true, false),
+            ),
+            (
+                antigravity_instructions(plugin, false, true),
+                antigravity_instructions(plugin, false, false),
+            ),
+        ] {
+            assert_eq!(on, format!("{off}{}", crate::visuals::RULE_TEXT));
+            assert!(!off.contains("visual_check"));
+        }
+
+        // Codex: a key with dots, so that the person's servers stay; the settings already there stay too.
+        let mut params = json!({ "cwd": "/w", "config": { "web_search": "live" } });
+        mcp.add_to_codex(&mut params);
+        assert_eq!(
+            params["config"],
+            json!({ "web_search": "live", "mcp_servers.gasho": { "command": "/h/.local/share/gasho/daemon/current/gasho-daemon", "args": ["mcp"] } })
+        );
+        let mut params = json!({ "cwd": "/w" });
+        mcp.add_to_codex(&mut params);
+        assert_eq!(params["config"]["mcp_servers.gasho"]["args"], json!(["mcp"]));
+        // Antigravity: an entry of ACP's mcpServers.
+        assert_eq!(
+            mcp.acp(),
+            json!({ "name": "gasho", "command": "/h/.local/share/gasho/daemon/current/gasho-daemon", "args": ["mcp"], "env": [] })
+        );
     }
 
     // Outside the sandbox, a thread of Codex runs `session launch` alone, written out whole, with no rule to allow
@@ -463,7 +576,7 @@ mod tests {
     // it get round its sandbox and approvals (4rtofl/Gasho.Daemon#117's review).
     #[test]
     fn codex_asks_to_run_outside_its_sandbox_only_the_launch_of_a_session_written_out_whole() {
-        let codex = codex_instructions(Some(Path::new("/pkg/claude-plugin")), false);
+        let codex = codex_instructions(Some(Path::new("/pkg/claude-plugin")), false, false);
         // No longer: the whole of `gasho-daemon session` and `gasho-daemon worktree`, and `session send` for SendMessage.
         assert!(!codex.contains("`gasho-daemon session` と `gasho-daemon worktree` のコマンドは"));
         assert!(!codex.contains("SendMessage の代わりに"));
