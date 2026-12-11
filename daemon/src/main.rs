@@ -49,6 +49,7 @@ mod launch;
 mod machine;
 mod managed;
 mod media;
+mod mock_agents;
 mod models;
 mod permissions;
 mod plan_usage;
@@ -489,7 +490,21 @@ fn run_daemon(install: &Install, layout: &Layout) -> Result<ExitCode, String> {
             e
         };
         let creds = load_credentials(&credentials_path()).map_err(failed)?;
-        let cfg = load_config(&creds).map_err(failed)?;
+        let mut cfg = load_config(&creds).map_err(failed)?;
+        // The mock agents in place of the real ones, when asked for (mock_agents.rs).
+        let args: Vec<String> = std::env::args().skip(1).collect();
+        if mock_agents::enabled(std::env::var(mock_agents::ENABLE_ENV).ok().as_deref(), &args) {
+            let folder = std::env::var(mock_agents::FOLDER_ENV)
+                .ok()
+                .filter(|f| !f.is_empty())
+                .unwrap_or_else(|| home_dir().to_string_lossy().into_owned());
+            let program = lasting_program(install, layout);
+            let home = mock_agents::prepare(&mut cfg, &program, &folder).map_err(failed)?;
+            log!(
+                "mock agents are on: Claude Code, Codex and Antigravity are mocks in {}; their samples are in {folder}",
+                home.display()
+            );
+        }
         let launched = launched(&cfg);
         let service_file = setup::service_file(&home_dir()).filter(|_| matches!(install, Install::Managed { .. }));
         let update = UpdateSetup {
@@ -831,6 +846,8 @@ fn main() -> ExitCode {
             let code = runtime()?.block_on(update_command(&args[1..], &io))?;
             Ok(ExitCode::from(code))
         })(),
+        // A mock agent, which gasho-daemon runs in place of an agent's CLI when the mocks are on (mock_agents.rs).
+        "mock-agent" => Ok(ExitCode::from(mock_agents::main(&args[1..]).clamp(0, 255) as u8)),
         "version" | "--version" => {
             println!("{DAEMON_VERSION}");
             Ok(ExitCode::SUCCESS)

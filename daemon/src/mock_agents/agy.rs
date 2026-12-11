@@ -1,0 +1,710 @@
+// The mock of Antigravity's CLI (`gasho-daemon mock-agent agy …`, mock_agents.rs): `agy --version`, `agy models`, and
+// `agy acp`, which speaks the Agent Client Protocol on its standard input and output as agy does (acp_rpc.rs,
+// antigravity.rs). Its conversations are files of its own (scenario::Store) in agy/ of the mocks' folder, which
+// session/load plays back; it reads nothing of a real agy.
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use serde_json::{Value, json};
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
+use tokio::sync::{mpsc, oneshot};
+
+use super::scenario::{self, Conversation, Event, Outcome, Step, Store, Turn};
+use crate::managed::random_uuid;
+use crate::util::{iso_time, now_ms};
+
+pub const VERSION: &str = "1.5.26";
+const MODEL: &str = "gemini-4-mock";
+const LEVELS: [&str; 3] = ["low", "medium", "high"];
+
+/// Where the mock keeps its conversations.
+pub fn store() -> Option<Store> {
+    super::mock_home().map(|h| store_in(h.join("agy")))
+}
+
+pub fn store_in(dir: PathBuf) -> Store {
+    Store::new(dir.join("sessions"))
+}
+
+pub fn main(args: &[String]) -> i32 {
+    match args.first().map(String::as_str) {
+        Some("--version" | "-v") => {
+            println!("agy {VERSION} (mock)");
+            0
+        }
+        Some("models") => {
+            println!("{MODEL}");
+            0
+        }
+        Some("acp") => {
+            let Some(store) = store() else {
+                eprintln!("the mock of agy has no folder (GASHO_MOCK_HOME)");
+                return 1;
+            };
+            let rt = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
+                Ok(rt) => rt,
+                Err(e) => {
+                    eprintln!("{e}");
+                    return 1;
+                }
+            };
+            use std::os::fd::FromRawFd;
+            // SAFETY: the standard input and output stay open for the life of this process, and nothing else here
+            // reads or writes them.
+            let (input, output) = unsafe { (std::fs::File::from_raw_fd(0), std::fs::File::from_raw_fd(1)) };
+            let (input, output) = (tokio::fs::File::from_std(input), tokio::fs::File::from_std(output));
+            rt.block_on(serve(input, output, store));
+            rt.shutdown_timeout(Duration::from_millis(100));
+            0
+        }
+        _ => {
+            eprintln!("the mock of agy does not know: {}", args.join(" "));
+            2
+        }
+    }
+}
+
+/// What a prompt that runs is told: go on, stop (session/cancel), or stop because another prompt came.
+const RUN: u8 = 0;
+const CANCELLED: u8 = 1;
+const OVERTAKEN: u8 = 2;
+
+struct Session {
+    model: String,
+    level: String,
+    running: Option<Arc<AtomicU8>>,
+}
+
+struct Agent {
+    out: mpsc::UnboundedSender<String>,
+    waiting: Mutex<HashMap<String, oneshot::Sender<Value>>>,
+    next: AtomicU64,
+    sessions: Mutex<HashMap<String, Session>>,
+    store: Store,
+    writing: Mutex<()>,
+}
+
+/// Speaks ACP on `read` and `write` until `read` ends.
+pub async fn serve<R, W>(read: R, mut write: W, store: Store)
+where
+    R: AsyncRead + Unpin + Send + 'static,
+    W: AsyncWrite + Unpin + Send + 'static,
+{
+    let (tx, mut rx) = mpsc::unbounded_channel::<String>();
+    let writer = tokio::spawn(async move {
+        while let Some(line) = rx.recv().await {
+            if write.write_all(line.as_bytes()).await.is_err() || write.flush().await.is_err() {
+                break;
+            }
+        }
+    });
+    let agent = Arc::new(Agent {
+        out: tx,
+        waiting: Mutex::new(HashMap::new()),
+        next: AtomicU64::new(1),
+        sessions: Mutex::new(HashMap::new()),
+        store,
+        writing: Mutex::new(()),
+    });
+    let mut lines = BufReader::new(read).lines();
+    while let Ok(Some(line)) = lines.next_line().await {
+        let Ok(v) = serde_json::from_str::<Value>(&line) else {
+            continue;
+        };
+        let method = v.get("method").and_then(Value::as_str).map(String::from);
+        let params = v.get("params").cloned().unwrap_or(Value::Null);
+        match (v.get("id").cloned(), method) {
+            (Some(id), Some(method)) => {
+                let agent = agent.clone();
+                tokio::spawn(async move {
+                    let answer = match agent.answer(&method, &params).await {
+                        Ok(result) => json!({ "jsonrpc": "2.0", "id": id, "result": result }),
+                        Err((code, message)) => {
+                            json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": message } })
+                        }
+                    };
+                    agent.send(&answer);
+                });
+            }
+            (None, Some(method)) if method == "session/cancel" => {
+                if let Some(id) = params.get("sessionId").and_then(Value::as_str)
+                    && let Some(run) = agent.sessions.lock().unwrap().get(id).and_then(|s| s.running.clone())
+                {
+                    run.store(CANCELLED, Ordering::SeqCst);
+                }
+            }
+            (Some(id), None) => {
+                let key = match &id {
+                    Value::String(s) => s.clone(),
+                    other => other.to_string(),
+                };
+                if let Some(w) = agent.waiting.lock().unwrap().remove(&key) {
+                    let _ = w.send(v.get("result").cloned().unwrap_or(Value::Null));
+                }
+            }
+            _ => {}
+        }
+    }
+    // The input closed: agy ends then, also with a prompt still running.
+    drop(agent);
+    let _ = tokio::time::timeout(Duration::from_millis(500), writer).await;
+}
+
+type Answer = Result<Value, (i64, String)>;
+
+impl Agent {
+    fn send(&self, v: &Value) {
+        let _ = self.out.send(format!("{v}\n"));
+    }
+
+    fn update(&self, session: &str, update: Value) {
+        self.send(&json!({
+            "jsonrpc": "2.0", "method": "session/update", "params": { "sessionId": session, "update": update },
+        }));
+    }
+
+    async fn ask(&self, method: &str, params: Value) -> Option<Value> {
+        let id = self.next.fetch_add(1, Ordering::SeqCst).to_string();
+        let (tx, rx) = oneshot::channel();
+        self.waiting.lock().unwrap().insert(id.clone(), tx);
+        self.send(&json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }));
+        rx.await.ok()
+    }
+
+    fn config_options(&self, session: &str) -> Value {
+        let (model, level) = self
+            .sessions
+            .lock()
+            .unwrap()
+            .get(session)
+            .map(|s| (s.model.clone(), s.level.clone()))
+            .unwrap_or_else(|| (MODEL.into(), "medium".into()));
+        let levels: Vec<Value> = LEVELS
+            .iter()
+            .map(|l| json!({ "value": l, "name": format!("{}{}", l[..1].to_uppercase(), &l[1..]) }))
+            .collect();
+        json!([
+            { "id": "model", "name": "Model", "category": "model", "type": "select", "currentValue": model,
+              "options": [{ "value": MODEL, "name": "Gemini 4 (mock)" }] },
+            { "id": "thought_level", "name": "Thinking Level", "category": "thought_level", "type": "select",
+              "currentValue": level, "options": levels },
+        ])
+    }
+
+    fn open(&self, c: &Conversation) {
+        self.sessions.lock().unwrap().insert(
+            c.id.clone(),
+            Session {
+                model: c.model.clone().unwrap_or_else(|| MODEL.into()),
+                level: c.effort.clone().unwrap_or_else(|| "medium".into()),
+                running: None,
+            },
+        );
+    }
+
+    fn commands(&self, session: &str) {
+        self.update(
+            session,
+            json!({ "sessionUpdate": "available_commands_update", "availableCommands": [
+                { "name": "help", "description": "Show help (mock)" },
+            ]}),
+        );
+    }
+
+    fn save_turn(&self, session: &str, turn: &Turn) {
+        let _w = self.writing.lock().unwrap();
+        let Some(mut c) = self.store.load(session) else { return };
+        match c.turns.iter_mut().find(|t| t.id == turn.id) {
+            Some(t) => *t = turn.clone(),
+            None => c.turns.push(turn.clone()),
+        }
+        c.updated_ms = now_ms();
+        if c.name.is_none() {
+            c.name = Some(scenario::clip(&turn.prompt, 40));
+        }
+        let _ = self.store.save(&c);
+    }
+
+    async fn answer(self: &Arc<Self>, method: &str, p: &Value) -> Answer {
+        let s = |k: &str| p.get(k).and_then(Value::as_str);
+        let session = || {
+            s("sessionId")
+                .map(String::from)
+                .ok_or((-32602, "no sessionId".to_string()))
+        };
+        match method {
+            "initialize" => Ok(json!({
+                "protocolVersion": 1,
+                "agentCapabilities": {
+                    "loadSession": true,
+                    "sessionCapabilities": { "resume": {}, "list": {} },
+                    "promptCapabilities": { "image": true, "embeddedContext": false },
+                },
+                "authMethods": [],
+                "agentInfo": { "name": "agy-mock", "title": "Antigravity (mock)", "version": VERSION },
+            })),
+            "session/new" => {
+                let cwd = s("cwd").unwrap_or("/");
+                let c = Conversation::new(&random_uuid(), cwd, now_ms());
+                self.store.save(&c).map_err(|e| (-32603, e))?;
+                self.open(&c);
+                let agent = self.clone();
+                let id = c.id.clone();
+                // After the answer, as agy says it.
+                tokio::spawn(async move {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                    agent.commands(&id);
+                });
+                Ok(json!({ "sessionId": c.id, "configOptions": self.config_options(&c.id) }))
+            }
+            "session/resume" => {
+                let id = session()?;
+                let c = match self.store.load(&id) {
+                    Some(c) => c,
+                    // gasho-daemon has the conversation, the mock lost it: it goes on with an empty one.
+                    None => {
+                        let c = Conversation::new(&id, s("cwd").unwrap_or("/"), now_ms());
+                        self.store.save(&c).map_err(|e| (-32603, e))?;
+                        c
+                    }
+                };
+                self.open(&c);
+                Ok(json!({ "configOptions": self.config_options(&id) }))
+            }
+            "session/load" => {
+                let id = session()?;
+                let c = self
+                    .store
+                    .load(&id)
+                    .ok_or((-32002, format!("Session not found: {id}")))?;
+                self.open(&c);
+                self.replay(&c);
+                Ok(json!({ "configOptions": self.config_options(&id) }))
+            }
+            "session/set_config_option" => {
+                let id = session()?;
+                let value = s("value").unwrap_or_default().to_string();
+                {
+                    let mut sessions = self.sessions.lock().unwrap();
+                    let sess = sessions.get_mut(&id).ok_or((-32002, "no such session".to_string()))?;
+                    match s("configId") {
+                        Some("model") => sess.model = value.clone(),
+                        Some("thought_level") => sess.level = value.clone(),
+                        _ => return Err((-32602, "no such option".into())),
+                    }
+                }
+                let (model, level) = {
+                    let sessions = self.sessions.lock().unwrap();
+                    let sess = &sessions[&id];
+                    (sess.model.clone(), sess.level.clone())
+                };
+                {
+                    let _w = self.writing.lock().unwrap();
+                    if let Some(mut c) = self.store.load(&id) {
+                        c.model = Some(model);
+                        c.effort = Some(level);
+                        let _ = self.store.save(&c);
+                    }
+                }
+                Ok(json!({ "configOptions": self.config_options(&id) }))
+            }
+            "session/list" => {
+                let cwd = s("cwd");
+                let sessions: Vec<Value> = self
+                    .store
+                    .all()
+                    .into_iter()
+                    .filter(|c| cwd.is_none_or(|w| c.cwd == w))
+                    .map(|c| {
+                        json!({
+                            "sessionId": c.id, "cwd": c.cwd,
+                            "title": c.name.clone().unwrap_or_else(|| c.preview()),
+                            "updatedAt": iso_time(c.updated_ms),
+                        })
+                    })
+                    .collect();
+                Ok(json!({ "sessions": sessions }))
+            }
+            "session/close" => {
+                if let Some(id) = s("sessionId") {
+                    self.sessions.lock().unwrap().remove(id);
+                }
+                Ok(json!({}))
+            }
+            "session/prompt" => {
+                let id = session()?;
+                let prompt: String = p
+                    .get("prompt")
+                    .and_then(Value::as_array)
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(|b| b.get("text").and_then(Value::as_str))
+                            .collect::<Vec<_>>()
+                            .join("\n")
+                    })
+                    .unwrap_or_default();
+                let run = Arc::new(AtomicU8::new(RUN));
+                {
+                    let mut sessions = self.sessions.lock().unwrap();
+                    let sess = sessions.get_mut(&id).ok_or((-32002, "no such session".to_string()))?;
+                    if let Some(before) = sess.running.replace(run.clone()) {
+                        before.store(OVERTAKEN, Ordering::SeqCst);
+                    }
+                }
+                let r = self.run(&id, &prompt, &run).await;
+                let mut sessions = self.sessions.lock().unwrap();
+                if let Some(sess) = sessions.get_mut(&id)
+                    && sess.running.as_ref().is_some_and(|r| Arc::ptr_eq(r, &run))
+                {
+                    sess.running = None;
+                }
+                r
+            }
+            _ => Err((-32601, "Method not found".into())),
+        }
+    }
+
+    fn replay(&self, c: &Conversation) {
+        for t in &c.turns {
+            self.update(
+                &c.id,
+                json!({ "sessionUpdate": "user_message_chunk", "content": { "type": "text", "text": t.prompt } }),
+            );
+            for e in &t.events {
+                match e {
+                    Event::Text { text, .. } => self.update(
+                        &c.id,
+                        json!({ "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": text } }),
+                    ),
+                    Event::Command {
+                        id,
+                        command,
+                        output,
+                        status,
+                    } => {
+                        self.update(&c.id, tool_call(id, command, "pending"));
+                        self.update(&c.id, tool_done(id, command, output, status == "completed"));
+                    }
+                }
+            }
+            if let Some(e) = &t.error {
+                self.update(
+                    &c.id,
+                    json!({ "sessionUpdate": "agent_message_chunk",
+                            "content": { "type": "text", "text": format!("（エラーで止まりました：{e}）") } }),
+                );
+            }
+        }
+    }
+
+    /// A prompt's turn; its answer is the prompt's result.
+    async fn run(self: &Arc<Self>, session: &str, prompt: &str, run: &AtomicU8) -> Answer {
+        let n = self.store.load(session).map_or(0, |c| c.turns.len());
+        let (steps, usage) = scenario::reply_to(prompt, n);
+        let mut turn = Turn {
+            id: format!("turn-{}", &random_uuid()[..8]),
+            prompt: prompt.into(),
+            events: Vec::new(),
+            outcome: Outcome::InProgress,
+            error: None,
+            usage,
+            started_ms: now_ms(),
+            completed_ms: None,
+        };
+        self.save_turn(session, &turn);
+        if n == 0 {
+            self.update(
+                session,
+                json!({ "sessionUpdate": "session_info_update", "title": scenario::clip(prompt, 40) }),
+            );
+        }
+        let pace = scenario::pace();
+        let stopped = || run.load(Ordering::SeqCst) != RUN;
+        let mut failure = None;
+        for step in steps {
+            tokio::time::sleep(pace).await;
+            if stopped() {
+                break;
+            }
+            let id = format!("{}-{}", turn.id, turn.events.len());
+            match step {
+                Step::Text(text) => {
+                    for piece in scenario::pieces(&text) {
+                        self.update(
+                            session,
+                            json!({ "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": piece } }),
+                        );
+                        tokio::time::sleep(pace / 3).await;
+                    }
+                    turn.events.push(Event::Text { id, text });
+                }
+                Step::Command { command, output, ask } => {
+                    self.update(session, tool_call(&id, &command, "pending"));
+                    let mut allowed = true;
+                    if ask {
+                        let call = tool_call(&id, &command, "pending");
+                        let asked = json!({
+                            "sessionId": session, "toolCall": call,
+                            "options": [
+                                { "optionId": "allow", "name": "Allow", "kind": "allow_once" },
+                                { "optionId": "deny", "name": "Deny", "kind": "reject_once" },
+                            ],
+                        });
+                        let answer = self.ask("session/request_permission", asked).await;
+                        allowed = answer
+                            .as_ref()
+                            .and_then(|a| a.pointer("/outcome/optionId"))
+                            .and_then(Value::as_str)
+                            == Some("allow");
+                    }
+                    let shown = if allowed { output } else { String::new() };
+                    self.update(session, tool_done(&id, &command, &shown, allowed));
+                    turn.events.push(Event::Command {
+                        id,
+                        command,
+                        output: shown,
+                        status: if allowed { "completed" } else { "failed" }.into(),
+                    });
+                    if !allowed {
+                        let id = format!("{}-{}", turn.id, turn.events.len());
+                        self.update(
+                            session,
+                            json!({ "sessionUpdate": "agent_message_chunk",
+                                    "content": { "type": "text", "text": scenario::DECLINED_TEXT } }),
+                        );
+                        turn.events.push(Event::Text {
+                            id,
+                            text: scenario::DECLINED_TEXT.into(),
+                        });
+                        break;
+                    }
+                }
+                Step::Fail(m) => {
+                    failure = Some(m);
+                    break;
+                }
+            }
+            self.save_turn(session, &turn);
+        }
+        let total = self.store.load(session).map_or(0, |c| c.context()).max(usage.total());
+        self.update(
+            session,
+            json!({ "sessionUpdate": "usage_update", "used": total, "size": scenario::CONTEXT_WINDOW }),
+        );
+        turn.completed_ms = Some(now_ms());
+        let state = run.load(Ordering::SeqCst);
+        turn.outcome = match (&failure, state) {
+            (Some(_), _) => Outcome::Failed,
+            (_, CANCELLED) => Outcome::Interrupted,
+            _ => Outcome::Completed,
+        };
+        turn.error = failure.clone();
+        self.save_turn(session, &turn);
+        if let Some(m) = failure {
+            return Err((-32603, m));
+        }
+        let reason = if state == CANCELLED { "cancelled" } else { "end_turn" };
+        Ok(json!({
+            "stopReason": reason,
+            "usage": { "inputTokens": usage.input, "outputTokens": usage.output,
+                       "cachedReadTokens": usage.cache_read, "totalTokens": usage.total() },
+        }))
+    }
+}
+
+fn tool_call(id: &str, command: &str, status: &str) -> Value {
+    json!({
+        "sessionUpdate": "tool_call", "toolCallId": id, "name": "run_command", "title": command, "kind": "execute",
+        "status": status, "rawInput": { "CommandLine": command },
+    })
+}
+
+fn tool_done(id: &str, command: &str, output: &str, ok: bool) -> Value {
+    let text = if ok {
+        format!("Command exited with code 0.\n{output}")
+    } else {
+        "The user denied this command.".to_string()
+    };
+    json!({
+        "sessionUpdate": "tool_call_update", "toolCallId": id, "name": "run_command", "title": command,
+        "kind": "execute", "status": if ok { "completed" } else { "failed" },
+        "rawInput": { "CommandLine": command },
+        "content": [{ "type": "content", "content": { "type": "text", "text": text.trim_end() } }],
+        "rawOutput": { "exit_code": if ok { 0 } else { 1 } },
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::acp_rpc::{AcpRpc, Handler, Incoming};
+
+    type Heard = Arc<Mutex<Vec<(String, Value)>>>;
+
+    /// The mock on a pair of pipes, and gasho-daemon's connection to it, which allows every command (or none).
+    fn connected(allow: bool) -> (tempfile::TempDir, Arc<AcpRpc>, Heard) {
+        let dir = tempfile::tempdir().unwrap();
+        let (ours, theirs) = tokio::io::duplex(1 << 20);
+        let (their_read, their_write) = tokio::io::split(theirs);
+        tokio::spawn(serve(their_read, their_write, store_in(dir.path().into())));
+        let heard: Heard = Arc::default();
+        let h = heard.clone();
+        let handler: Handler = Arc::new(move |rpc, incoming| match incoming {
+            Incoming::Notification { method, params } => h.lock().unwrap().push((method, Value::Object(params))),
+            Incoming::Request { id, method, params } => {
+                h.lock().unwrap().push((method, Value::Object(params)));
+                let option = if allow { "allow" } else { "deny" };
+                rpc.respond(&id, json!({ "outcome": { "outcome": "selected", "optionId": option } }));
+            }
+            Incoming::Closed => {}
+        });
+        let (our_read, our_write) = tokio::io::split(ours);
+        let rpc = AcpRpc::over(our_read, our_write, handler);
+        (dir, rpc, heard)
+    }
+
+    fn kinds(heard: &Heard) -> Vec<String> {
+        heard
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(m, _)| m == "session/update")
+            .map(|(_, p)| p["update"]["sessionUpdate"].as_str().unwrap_or("").to_string())
+            .collect()
+    }
+
+    const T: Option<Duration> = Some(Duration::from_secs(5));
+
+    #[tokio::test]
+    async fn a_prompt_streams_its_answer_runs_a_command_reports_the_context_and_ends_its_turn() {
+        let (_dir, rpc, heard) = connected(true);
+        let init = rpc
+            .request("initialize", json!({ "protocolVersion": 1 }), T)
+            .await
+            .unwrap();
+        assert_eq!(init["agentCapabilities"]["loadSession"], true);
+        let s = rpc
+            .request("session/new", json!({ "cwd": "/w", "mcpServers": [] }), T)
+            .await
+            .unwrap();
+        let id = s["sessionId"].as_str().unwrap().to_string();
+        assert!(
+            s["configOptions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|o| o["category"] == "thought_level")
+        );
+        let r = rpc
+            .request(
+                "session/prompt",
+                json!({ "sessionId": id, "prompt": [{ "type": "text", "text": "こんにちは" }] }),
+                T,
+            )
+            .await
+            .unwrap();
+        assert_eq!(r["stopReason"], "end_turn");
+        let k = kinds(&heard);
+        for want in [
+            "session_info_update",
+            "agent_message_chunk",
+            "tool_call",
+            "tool_call_update",
+            "usage_update",
+        ] {
+            assert!(k.contains(&want.to_string()), "{want} in {k:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_refused_command_is_not_run_and_an_error_fails_the_prompt() {
+        let (_dir, rpc, heard) = connected(false);
+        let s = rpc.request("session/new", json!({ "cwd": "/w" }), T).await.unwrap();
+        let id = s["sessionId"].as_str().unwrap().to_string();
+        let r = rpc
+            .request(
+                "session/prompt",
+                json!({ "sessionId": id, "prompt": [{ "type": "text", "text": "許可して" }] }),
+                T,
+            )
+            .await
+            .unwrap();
+        assert_eq!(r["stopReason"], "end_turn");
+        let h = heard.lock().unwrap().clone();
+        let asked = h.iter().find(|(m, _)| m == "session/request_permission").unwrap();
+        assert_eq!(asked.1["toolCall"]["rawInput"]["CommandLine"], scenario::ASKED_COMMAND);
+        assert!(h.iter().any(|(_, p)| p["update"]["status"] == "failed"));
+        let e = rpc
+            .request(
+                "session/prompt",
+                json!({ "sessionId": id, "prompt": [{ "type": "text", "text": "エラー" }] }),
+                T,
+            )
+            .await
+            .unwrap_err();
+        assert!(e.to_string().contains(scenario::FAIL_MESSAGE), "{e}");
+    }
+
+    #[tokio::test]
+    async fn it_ends_when_its_input_closes_also_while_it_waits_for_an_answer() {
+        let dir = tempfile::tempdir().unwrap();
+        let (ours, theirs) = tokio::io::duplex(1 << 16);
+        let (their_read, their_write) = tokio::io::split(theirs);
+        let served = tokio::spawn(serve(their_read, their_write, store_in(dir.path().into())));
+        let (our_read, mut our_write) = tokio::io::split(ours);
+        let mut lines = BufReader::new(our_read).lines();
+        our_write
+            .write_all(b"{\"id\":1,\"method\":\"session/new\",\"params\":{\"cwd\":\"/w\"}}\n")
+            .await
+            .unwrap();
+        let answer: Value = serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
+        let id = answer["result"]["sessionId"].as_str().unwrap().to_string();
+        let prompt = json!({ "id": 2, "method": "session/prompt",
+                             "params": { "sessionId": id, "prompt": [{ "type": "text", "text": "許可" }] } });
+        our_write.write_all(format!("{prompt}\n").as_bytes()).await.unwrap();
+        // Until it asks; the question is never answered.
+        while let Ok(Some(line)) = lines.next_line().await {
+            if line.contains("session/request_permission") {
+                break;
+            }
+        }
+        drop(our_write);
+        drop(lines);
+        tokio::time::timeout(Duration::from_secs(3), served)
+            .await
+            .unwrap()
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn the_sample_conversation_is_listed_and_played_back_by_session_load() {
+        let (dir, rpc, heard) = connected(true);
+        store_in(dir.path().into())
+            .save(&scenario::sample_conversation("sample-agy", "/w", now_ms()))
+            .unwrap();
+        let list = rpc.request("session/list", json!({}), T).await.unwrap();
+        assert_eq!(list["sessions"][0]["sessionId"], "sample-agy");
+        assert_eq!(list["sessions"][0]["title"], scenario::SAMPLE_TITLE);
+        rpc.request(
+            "session/load",
+            json!({ "sessionId": "sample-agy", "cwd": "/w", "mcpServers": [] }),
+            T,
+        )
+        .await
+        .unwrap();
+        let k = kinds(&heard);
+        assert_eq!(k.iter().filter(|k| *k == "user_message_chunk").count(), 3);
+        assert!(k.contains(&"tool_call_update".to_string()));
+        let missing = rpc
+            .request("session/load", json!({ "sessionId": "nope", "cwd": "/w" }), T)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(missing, crate::acp_rpc::RpcError::Failed { code: Some(-32002), .. }),
+            "{missing:?}"
+        );
+    }
+}
