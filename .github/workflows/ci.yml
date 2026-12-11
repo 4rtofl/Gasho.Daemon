@@ -44,7 +44,8 @@ jobs:
         working-directory: infra/install
 
   # The protocol's Rust types are made from its TypeScript and kept in the repository (protocol/README.md): made again
-  # here, they must be the same. The other jobs build what is kept, without Node.js.
+  # here, they must be the same. The other jobs build what is kept, without Node.js. Beside them, the plugin API this
+  # gasho-daemon says it runs must not be older than the plugin SDK's on Gasho.Web's main (scripts/check-plugin-api.ts).
   protocol:
     name: protocol
     runs-on: ubuntu-latest
@@ -58,6 +59,8 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: protocol/generate.sh
       - run: git diff --exit-code -- protocol
+      - name: the plugin API is not older than the SDK's
+        run: node scripts/check-plugin-api.ts
 
   check:
     name: ${{ matrix.command }} (linux-x64)
