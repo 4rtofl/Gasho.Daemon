@@ -1,0 +1,969 @@
+// The mock of Codex's CLI (`gasho-daemon mock-agent codex …`, mock_agents.rs): what gasho-daemon runs of `codex`, and
+// the app-server that `codex app-server daemon start` leaves running, which speaks JSON-RPC over a WebSocket on a Unix
+// socket as Codex's does (codex_rpc.rs, codex_sessions.rs). Its threads are files of its own (scenario::Store) in codex/
+// of the mocks' folder; it reads and writes nothing of a real Codex.
+use std::collections::HashMap;
+use std::io::{BufRead, Write};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use futures_util::{SinkExt, StreamExt};
+use serde_json::{Value, json};
+use tokio::net::{UnixListener, UnixStream};
+use tokio::sync::{mpsc, oneshot};
+use tokio_tungstenite::tungstenite::Message;
+
+use super::scenario::{self, Conversation, Event, Outcome, Step, Store, Turn, Usage};
+use crate::managed::random_uuid;
+use crate::util::now_ms;
+
+pub const VERSION: &str = "codex-cli 0.170.0";
+const MODEL: &str = "gpt-5.5-codex-mock";
+const SOCKET_DIR: &str = "app-server-control";
+const SOCKET: &str = "app-server-control.sock";
+const PID_FILE: &str = "mock-app-server.pid";
+
+/// The mock's CODEX_HOME: codex/ in the mocks' folder, always. CODEX_HOME is not followed: an account's folder links
+/// to the real ~/.codex (docs/accounts.md), which the mock must not write into.
+pub fn home() -> Option<PathBuf> {
+    super::mock_home().map(|h| h.join("codex"))
+}
+
+/// Where the threads of the mock under `home` are kept.
+pub fn store_of(home: &Path) -> Store {
+    Store::new(home.join("mock-threads"))
+}
+
+pub fn main(args: &[String]) -> i32 {
+    let words: Vec<&str> = args.iter().map(String::as_str).collect();
+    match words.as_slice() {
+        ["--version"] | ["-V"] => {
+            println!("{VERSION}");
+            0
+        }
+        ["login", "status", ..] => {
+            eprintln!("Logged in using ChatGPT (mock)");
+            0
+        }
+        ["logout", ..] => {
+            eprintln!("Logged out (mock)");
+            0
+        }
+        ["app-server"] => stdio_app_server(),
+        ["app-server", "daemon", "start", ..] => daemon_start(),
+        ["app-server", "daemon", "stop", ..] => daemon_stop(),
+        ["app-server", "serve", home, socket] => serve(Path::new(home), Path::new(socket)),
+        _ => {
+            eprintln!("the mock of codex does not know: {}", words.join(" "));
+            2
+        }
+    }
+}
+
+fn now_s() -> i64 {
+    now_ms() / 1000
+}
+
+fn rate_limits() -> Value {
+    let now = now_s();
+    json!({
+        "limitId": "codex", "limitName": null,
+        "primary": { "usedPercent": 12, "windowDurationMins": 300, "resetsAt": now + 3 * 3600 },
+        "secondary": { "usedPercent": 40, "windowDurationMins": 10080, "resetsAt": now + 3 * 86400 },
+        "credits": null, "planType": "plus",
+    })
+}
+
+fn rate_limits_read() -> Value {
+    let snap = rate_limits();
+    json!({ "rateLimits": snap, "rateLimitsByLimitId": { "codex": snap } })
+}
+
+fn account() -> Value {
+    json!({ "account": { "type": "chatgpt", "email": "mock@example.invalid", "planType": "plus" }, "requiresOpenaiAuth": false })
+}
+
+/// `codex app-server` on stdio: what gasho-daemon reads of an account (accounts/stdio_rpc.rs).
+fn stdio_app_server() -> i32 {
+    let stdin = std::io::stdin();
+    let mut out = std::io::stdout();
+    for line in stdin.lock().lines() {
+        let Ok(line) = line else { break };
+        let Ok(v) = serde_json::from_str::<Value>(&line) else {
+            continue;
+        };
+        let (Some(id), Some(method)) = (v.get("id"), v.get("method").and_then(Value::as_str)) else {
+            continue;
+        };
+        let answer = match method {
+            "initialize" => json!({ "id": id, "result": { "userAgent": "codex-mock" } }),
+            "account/read" => json!({ "id": id, "result": account() }),
+            "account/rateLimits/read" => json!({ "id": id, "result": rate_limits_read() }),
+            _ => json!({ "id": id, "error": { "code": -32601, "message": format!("the mock does not do {method}") } }),
+        };
+        if writeln!(out, "{answer}").and_then(|_| out.flush()).is_err() {
+            break;
+        }
+    }
+    0
+}
+
+/// Where the app-server of `home` listens: in it as Codex's does, or, when that path is too long for a Unix socket
+/// (108 bytes), in a folder of its own under XDG_RUNTIME_DIR (else /tmp) named after `home`.
+fn socket_of(home: &Path) -> PathBuf {
+    let socket = home.join(SOCKET_DIR).join(SOCKET);
+    if socket.as_os_str().len() <= 100 {
+        return socket;
+    }
+    // FNV-1a of the folder, for a short name that stays the same.
+    let hash = home
+        .as_os_str()
+        .as_encoded_bytes()
+        .iter()
+        .fold(0xcbf29ce484222325u64, |h, b| {
+            (h ^ u64::from(*b)).wrapping_mul(0x100000001b3)
+        });
+    let base = std::env::var_os("XDG_RUNTIME_DIR")
+        .filter(|d| !d.is_empty())
+        .map_or_else(|| PathBuf::from("/tmp"), PathBuf::from);
+    base.join(format!("gasho-mock-codex-{hash:016x}")).join(SOCKET)
+}
+
+/// `codex app-server daemon start`: starts the app-server apart from this process unless it runs, and says where its
+/// socket is, as a line of JSON.
+fn daemon_start() -> i32 {
+    let Some(home) = home() else {
+        eprintln!("the mock of codex has no CODEX_HOME");
+        return 1;
+    };
+    let socket = socket_of(&home);
+    if std::os::unix::net::UnixStream::connect(&socket).is_ok() {
+        println!("{}", json!({ "status": "alreadyRunning", "socketPath": socket }));
+        return 0;
+    }
+    let exe = match std::env::current_exe() {
+        Ok(e) => e,
+        Err(e) => {
+            eprintln!("{e}");
+            return 1;
+        }
+    };
+    use std::os::unix::process::CommandExt;
+    let started = std::process::Command::new(exe)
+        .args(["mock-agent", "codex", "app-server", "serve"])
+        .arg(&home)
+        .arg(&socket)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .process_group(0)
+        .spawn();
+    if let Err(e) = started {
+        eprintln!("could not start the mock app-server: {e}");
+        return 1;
+    }
+    for _ in 0..100 {
+        if std::os::unix::net::UnixStream::connect(&socket).is_ok() {
+            println!("{}", json!({ "status": "started", "socketPath": socket }));
+            return 0;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    eprintln!("the mock app-server did not open {}", socket.display());
+    1
+}
+
+/// `codex app-server daemon stop`.
+fn daemon_stop() -> i32 {
+    let Some(home) = home() else { return 0 };
+    let dir = home.join(SOCKET_DIR);
+    let socket = socket_of(&home);
+    if let Some(pid) = std::fs::read_to_string(dir.join(PID_FILE))
+        .ok()
+        .and_then(|p| p.trim().parse::<i32>().ok())
+    {
+        // SAFETY: kill(2) only sends a signal.
+        unsafe {
+            libc::kill(pid, libc::SIGTERM);
+        }
+    }
+    let _ = std::fs::remove_file(dir.join(PID_FILE));
+    let _ = std::fs::remove_file(&socket);
+    // The folder of its own a socket of a long path got (socket_of).
+    if let Some(own) = socket.parent().filter(|d| !d.starts_with(&home)) {
+        let _ = std::fs::remove_dir(own);
+    }
+    println!("{}", json!({ "status": "stopped" }));
+    0
+}
+
+fn serve(home: &Path, socket: &Path) -> i32 {
+    let rt = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
+        Ok(rt) => rt,
+        Err(e) => {
+            eprintln!("{e}");
+            return 1;
+        }
+    };
+    match rt.block_on(listen(home, socket)) {
+        Ok(()) => 0,
+        Err(e) => {
+            eprintln!("{e}");
+            1
+        }
+    }
+}
+
+async fn listen(home: &Path, socket: &Path) -> Result<(), String> {
+    let dir = socket.parent().ok_or("no folder for the socket")?;
+    for d in [dir, &home.join(SOCKET_DIR)] {
+        std::fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?;
+    }
+    let _ = std::fs::remove_file(socket);
+    let listener = UnixListener::bind(socket).map_err(|e| format!("{}: {e}", socket.display()))?;
+    let _ = std::fs::write(home.join(SOCKET_DIR).join(PID_FILE), std::process::id().to_string());
+    let server = Server::new(store_of(home));
+    serve_on(listener, server).await;
+    Ok(())
+}
+
+/// Answers every connection on `listener`.
+pub async fn serve_on(listener: UnixListener, server: Arc<Server>) {
+    while let Ok((stream, _)) = listener.accept().await {
+        let server = server.clone();
+        tokio::spawn(async move { server.connection(stream).await });
+    }
+}
+
+pub struct Conn {
+    tx: mpsc::UnboundedSender<String>,
+    waiting: Mutex<HashMap<u64, oneshot::Sender<Value>>>,
+    next: AtomicU64,
+}
+
+impl Conn {
+    fn send(&self, v: &Value) {
+        let _ = self.tx.send(v.to_string());
+    }
+
+    /// Asks the client, and gives its answer (its result, or its error as `{"error": …}`); None when the connection
+    /// ended first.
+    async fn ask(&self, method: &str, params: Value) -> Option<Value> {
+        let id = self.next.fetch_add(1, Ordering::SeqCst);
+        let (tx, rx) = oneshot::channel();
+        self.waiting.lock().unwrap().insert(id, tx);
+        self.send(&json!({ "id": id, "method": method, "params": params }));
+        rx.await.ok()
+    }
+}
+
+struct Running {
+    turn: String,
+    cancel: Arc<AtomicBool>,
+}
+
+pub struct Server {
+    store: Store,
+    /// One writer at a time to the store.
+    writing: Mutex<()>,
+    conns: Mutex<HashMap<u64, Arc<Conn>>>,
+    next_conn: AtomicU64,
+    running: Mutex<HashMap<String, Running>>,
+}
+
+type Answer = Result<Value, (i64, String)>;
+
+fn failed(message: impl Into<String>) -> (i64, String) {
+    (-32600, message.into())
+}
+
+impl Server {
+    pub fn new(store: Store) -> Arc<Server> {
+        Arc::new(Server {
+            store,
+            writing: Mutex::new(()),
+            conns: Mutex::new(HashMap::new()),
+            next_conn: AtomicU64::new(1),
+            running: Mutex::new(HashMap::new()),
+        })
+    }
+
+    async fn connection(self: Arc<Self>, stream: UnixStream) {
+        let Ok(ws) = tokio_tungstenite::accept_async(stream).await else {
+            return;
+        };
+        let (mut write, mut read) = ws.split();
+        let (tx, mut rx) = mpsc::unbounded_channel::<String>();
+        let conn = Arc::new(Conn {
+            tx,
+            waiting: Mutex::new(HashMap::new()),
+            next: AtomicU64::new(1),
+        });
+        let n = self.next_conn.fetch_add(1, Ordering::SeqCst);
+        self.conns.lock().unwrap().insert(n, conn.clone());
+        let writer = tokio::spawn(async move {
+            while let Some(text) = rx.recv().await {
+                if write.send(Message::text(text)).await.is_err() {
+                    break;
+                }
+            }
+        });
+        while let Some(Ok(frame)) = read.next().await {
+            let Message::Text(text) = frame else { continue };
+            let Ok(v) = serde_json::from_str::<Value>(text.as_str()) else {
+                continue;
+            };
+            let method = v.get("method").and_then(Value::as_str).map(String::from);
+            match (v.get("id").cloned(), method) {
+                (Some(id), Some(method)) => {
+                    let params = v.get("params").cloned().unwrap_or(Value::Null);
+                    let answer = match self.answer(&method, &params, &conn) {
+                        Ok(result) => json!({ "id": id, "result": result }),
+                        Err((code, message)) => json!({ "id": id, "error": { "code": code, "message": message } }),
+                    };
+                    conn.send(&answer);
+                }
+                (Some(id), None) => {
+                    let Some(id) = id.as_u64() else { continue };
+                    if let Some(w) = conn.waiting.lock().unwrap().remove(&id) {
+                        let r = match v.get("error").filter(|e| !e.is_null()) {
+                            Some(e) => json!({ "error": e }),
+                            None => v.get("result").cloned().unwrap_or(Value::Null),
+                        };
+                        let _ = w.send(r);
+                    }
+                }
+                _ => {}
+            }
+        }
+        self.conns.lock().unwrap().remove(&n);
+        conn.waiting.lock().unwrap().clear();
+        writer.abort();
+    }
+
+    fn notify(&self, method: &str, params: Value) {
+        let v = json!({ "method": method, "params": params });
+        for c in self.conns.lock().unwrap().values() {
+            c.send(&v);
+        }
+    }
+
+    fn load(&self, id: &str) -> Result<Conversation, (i64, String)> {
+        self.store
+            .load(id)
+            .ok_or_else(|| failed(format!("no rollout found for thread id {id}")))
+    }
+
+    fn update(&self, id: &str, f: impl FnOnce(&mut Conversation)) -> Option<Conversation> {
+        let _w = self.writing.lock().unwrap();
+        let mut c = self.store.load(id)?;
+        f(&mut c);
+        c.updated_ms = now_ms();
+        let _ = self.store.save(&c);
+        Some(c)
+    }
+
+    fn busy(&self, id: &str) -> bool {
+        self.running.lock().unwrap().contains_key(id)
+    }
+
+    fn thread(&self, c: &Conversation) -> Value {
+        let status = if self.busy(&c.id) {
+            json!({ "type": "active", "activeFlags": [] })
+        } else {
+            json!({ "type": "idle" })
+        };
+        json!({
+            "id": c.id, "cwd": c.cwd, "name": c.name, "preview": c.preview(),
+            "createdAt": c.created_ms / 1000, "updatedAt": c.updated_ms / 1000,
+            "status": status, "modelProvider": "openai", "source": "appServer", "ephemeral": false, "path": null,
+            "turns": [],
+        })
+    }
+
+    fn opened(&self, c: &Conversation) -> Value {
+        json!({
+            "thread": self.thread(c),
+            "model": c.model.clone().unwrap_or_else(|| MODEL.into()),
+            "reasoningEffort": c.effort.clone().unwrap_or_else(|| "medium".into()),
+            "cwd": c.cwd,
+        })
+    }
+
+    fn answer(self: &Arc<Self>, method: &str, p: &Value, conn: &Arc<Conn>) -> Answer {
+        let s = |k: &str| p.get(k).and_then(Value::as_str);
+        let thread_id = || s("threadId").ok_or_else(|| failed("no threadId"));
+        match method {
+            "initialize" => Ok(json!({ "userAgent": "codex-mock" })),
+            "config/read" => Ok(json!({ "config": { "model": MODEL } })),
+            "model/list" => Ok(json!({ "data": [{
+                "id": MODEL, "model": MODEL, "displayName": "GPT-5.5 Codex (mock)", "description": "The mock's only model",
+                "supportedReasoningEfforts": [
+                    { "reasoningEffort": "low" }, { "reasoningEffort": "medium" }, { "reasoningEffort": "high" }],
+                "defaultReasoningEffort": "medium", "isDefault": true, "hidden": false,
+            }], "nextCursor": null })),
+            "account/read" => Ok(account()),
+            "account/rateLimits/read" => Ok(rate_limits_read()),
+            "skills/list" => Ok(json!({ "data": [] })),
+            "thread/start" => {
+                let cwd = s("cwd").map(String::from).unwrap_or_else(|| "/".into());
+                let mut c = Conversation::new(&random_uuid(), &cwd, now_ms());
+                c.model = s("model").map(String::from);
+                c.effort = p
+                    .pointer("/config/model_reasoning_effort")
+                    .and_then(Value::as_str)
+                    .map(String::from);
+                self.store.save(&c).map_err(failed)?;
+                Ok(self.opened(&c))
+            }
+            "thread/resume" | "thread/read" => {
+                let c = self.load(thread_id()?)?;
+                Ok(self.opened(&c))
+            }
+            "thread/fork" => {
+                let mut c = self.load(thread_id()?)?;
+                c.id = random_uuid();
+                c.name = None;
+                c.created_ms = now_ms();
+                c.updated_ms = c.created_ms;
+                // The turns go with the fork, as Codex copies the rollout.
+                self.store.save(&c).map_err(failed)?;
+                Ok(self.opened(&c))
+            }
+            "thread/name/set" => {
+                let id = thread_id()?;
+                let name = s("name").map(String::from);
+                self.update(id, |c| c.name = name.clone())
+                    .ok_or_else(|| failed("no such thread"))?;
+                self.notify("thread/name/updated", json!({ "threadId": id, "threadName": name }));
+                Ok(json!({}))
+            }
+            "thread/unsubscribe" | "thread/shellCommand" | "thread/compact/start" => Ok(json!({})),
+            "thread/list" => {
+                let cwd = s("cwd");
+                let limit = p.get("limit").and_then(Value::as_u64).unwrap_or(50) as usize;
+                let from = s("cursor").and_then(|c| c.parse::<usize>().ok()).unwrap_or(0);
+                let all: Vec<Conversation> = self
+                    .store
+                    .all()
+                    .into_iter()
+                    .filter(|c| cwd.is_none_or(|w| c.cwd == w))
+                    .collect();
+                let page: Vec<Value> = all.iter().skip(from).take(limit).map(|c| self.thread(c)).collect();
+                let next = (from + limit < all.len()).then(|| (from + limit).to_string());
+                Ok(json!({ "data": page, "nextCursor": next }))
+            }
+            "thread/turns/list" => {
+                let c = self.load(thread_id()?)?;
+                let desc = s("sortDirection") == Some("desc");
+                let with_items = matches!(s("itemsView"), Some("summary" | "full"));
+                let limit = p.get("limit").and_then(Value::as_u64).unwrap_or(100) as usize;
+                let from = s("cursor").and_then(|c| c.parse::<usize>().ok()).unwrap_or(0);
+                let mut turns: Vec<&Turn> = c.turns.iter().collect();
+                if desc {
+                    turns.reverse();
+                }
+                let page: Vec<Value> = turns
+                    .iter()
+                    .skip(from)
+                    .take(limit)
+                    .map(|t| turn_json(t, &c.cwd, with_items))
+                    .collect();
+                let next = (from + limit < turns.len()).then(|| (from + limit).to_string());
+                Ok(json!({ "data": page, "nextCursor": next }))
+            }
+            "thread/items/list" => {
+                let c = self.load(thread_id()?)?;
+                let limit = p.get("limit").and_then(Value::as_u64).unwrap_or(200) as usize;
+                let from = s("cursor").and_then(|c| c.parse::<usize>().ok()).unwrap_or(0);
+                let all: Vec<Value> = c
+                    .turns
+                    .iter()
+                    .flat_map(|t| {
+                        items_of(t, &c.cwd)
+                            .into_iter()
+                            .map(|item| json!({ "turnId": t.id, "item": item }))
+                    })
+                    .collect();
+                let page: Vec<Value> = all.iter().skip(from).take(limit).cloned().collect();
+                let next = (from + limit < all.len()).then(|| (from + limit).to_string());
+                Ok(json!({ "data": page, "nextCursor": next }))
+            }
+            "turn/start" => {
+                let id = thread_id()?.to_string();
+                let c = self.load(&id)?;
+                if self.busy(&id) {
+                    return Err(failed("a turn is running"));
+                }
+                let prompt: String = p
+                    .get("input")
+                    .and_then(Value::as_array)
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(|i| i.get("text").and_then(Value::as_str))
+                            .collect::<Vec<_>>()
+                            .join("\n")
+                    })
+                    .unwrap_or_default();
+                let turn = format!("turn-{}", &random_uuid()[..8]);
+                let cancel = Arc::new(AtomicBool::new(false));
+                self.running.lock().unwrap().insert(
+                    id.clone(),
+                    Running {
+                        turn: turn.clone(),
+                        cancel: cancel.clone(),
+                    },
+                );
+                let (server, conn, t) = (self.clone(), conn.clone(), turn.clone());
+                let n = c.turns.len();
+                tokio::spawn(async move { server.run_turn(conn, id, t, prompt, n, cancel).await });
+                Ok(json!({ "turn": { "id": turn, "status": "inProgress", "items": [], "error": null } }))
+            }
+            "turn/interrupt" => {
+                let id = thread_id()?;
+                if let Some(r) = self.running.lock().unwrap().get(id)
+                    && s("turnId").is_none_or(|t| t == r.turn)
+                {
+                    r.cancel.store(true, Ordering::SeqCst);
+                }
+                Ok(json!({}))
+            }
+            _ => Err((-32601, format!("the mock does not do {method}"))),
+        }
+    }
+
+    fn status(&self, thread: &str, status: Value) {
+        self.notify("thread/status/changed", json!({ "threadId": thread, "status": status }));
+    }
+
+    fn save_turn(&self, thread: &str, turn: &Turn) {
+        self.update(thread, |c| match c.turns.iter_mut().find(|t| t.id == turn.id) {
+            Some(t) => *t = turn.clone(),
+            None => c.turns.push(turn.clone()),
+        });
+    }
+
+    async fn run_turn(
+        self: Arc<Self>,
+        conn: Arc<Conn>,
+        thread: String,
+        turn_id: String,
+        prompt: String,
+        n: usize,
+        cancel: Arc<AtomicBool>,
+    ) {
+        let cwd = self.store.load(&thread).map(|c| c.cwd).unwrap_or_default();
+        let (steps, usage) = scenario::reply_to(&prompt, n);
+        let mut turn = Turn {
+            id: turn_id.clone(),
+            prompt: prompt.clone(),
+            events: Vec::new(),
+            outcome: Outcome::InProgress,
+            error: None,
+            usage,
+            started_ms: now_ms(),
+            completed_ms: None,
+        };
+        self.save_turn(&thread, &turn);
+        self.status(&thread, json!({ "type": "active", "activeFlags": [] }));
+        self.notify(
+            "turn/started",
+            json!({ "threadId": thread, "turn": { "id": turn_id, "status": "inProgress", "items": [], "error": null } }),
+        );
+        let user = user_item(&turn);
+        self.notify(
+            "item/started",
+            json!({ "threadId": thread, "turnId": turn_id, "item": user }),
+        );
+        self.notify(
+            "item/completed",
+            json!({ "threadId": thread, "turnId": turn_id, "item": user }),
+        );
+        let pace = scenario::pace();
+        let item = |turn: &Turn| format!("{}-{}", turn.id, turn.events.len());
+        let mut outcome = Outcome::Completed;
+        for step in steps {
+            tokio::time::sleep(pace).await;
+            if cancel.load(Ordering::SeqCst) {
+                outcome = Outcome::Interrupted;
+                break;
+            }
+            match step {
+                Step::Text(text) => {
+                    let id = item(&turn);
+                    let started = json!({ "type": "agentMessage", "id": id, "text": "" });
+                    self.notify(
+                        "item/started",
+                        json!({ "threadId": thread, "turnId": turn_id, "item": started }),
+                    );
+                    for piece in scenario::pieces(&text) {
+                        self.notify(
+                            "item/agentMessage/delta",
+                            json!({ "threadId": thread, "turnId": turn_id, "itemId": id, "delta": piece }),
+                        );
+                        tokio::time::sleep(pace / 3).await;
+                    }
+                    turn.events.push(Event::Text { id, text });
+                    let done = items_of(&turn, &cwd).pop();
+                    self.notify(
+                        "item/completed",
+                        json!({ "threadId": thread, "turnId": turn_id, "item": done }),
+                    );
+                }
+                Step::Command { command, output, ask } => {
+                    let id = item(&turn);
+                    let running = command_item(&id, &command, &cwd, "", "inProgress");
+                    self.notify(
+                        "item/started",
+                        json!({ "threadId": thread, "turnId": turn_id, "item": running }),
+                    );
+                    let mut status = "completed";
+                    if ask {
+                        self.status(
+                            &thread,
+                            json!({ "type": "active", "activeFlags": ["waitingOnApproval"] }),
+                        );
+                        let asked = json!({
+                            "threadId": thread, "turnId": turn_id, "itemId": id, "command": command, "cwd": cwd,
+                            "reason": "見本のファイルを作ります（モック）",
+                            "availableDecisions": ["accept", "acceptForSession", "decline", "cancel"],
+                        });
+                        let answer = tokio::select! {
+                            a = conn.ask("item/commandExecution/requestApproval", asked) => a,
+                            _ = until(&cancel) => None,
+                        };
+                        self.status(&thread, json!({ "type": "active", "activeFlags": [] }));
+                        let allowed = answer.as_ref().and_then(|a| a.get("decision")).is_some_and(|d| {
+                            d.as_str().is_some_and(|d| d == "accept" || d == "acceptForSession") || d.is_object()
+                        });
+                        if !allowed {
+                            status = "declined";
+                        }
+                    }
+                    let shown = if status == "completed" {
+                        output.clone()
+                    } else {
+                        String::new()
+                    };
+                    turn.events.push(Event::Command {
+                        id: id.clone(),
+                        command,
+                        output: shown,
+                        status: status.into(),
+                    });
+                    let done = items_of(&turn, &cwd).pop();
+                    self.notify(
+                        "item/completed",
+                        json!({ "threadId": thread, "turnId": turn_id, "item": done }),
+                    );
+                    if cancel.load(Ordering::SeqCst) {
+                        outcome = Outcome::Interrupted;
+                        break;
+                    }
+                    if status == "declined" {
+                        let id = item(&turn);
+                        turn.events.push(Event::Text {
+                            id,
+                            text: scenario::DECLINED_TEXT.into(),
+                        });
+                        let done = items_of(&turn, &cwd).pop();
+                        self.notify(
+                            "item/completed",
+                            json!({ "threadId": thread, "turnId": turn_id, "item": done }),
+                        );
+                        break;
+                    }
+                }
+                Step::Fail(message) => {
+                    self.notify(
+                        "error",
+                        json!({ "threadId": thread, "turnId": turn_id, "willRetry": false, "error": { "message": message } }),
+                    );
+                    turn.error = Some(message);
+                    outcome = Outcome::Failed;
+                    break;
+                }
+            }
+            self.save_turn(&thread, &turn);
+        }
+        turn.outcome = outcome;
+        turn.completed_ms = Some(now_ms());
+        self.save_turn(&thread, &turn);
+        let total = self.store.load(&thread).map(|c| c.tokens()).unwrap_or(turn.usage);
+        self.notify(
+            "thread/tokenUsage/updated",
+            json!({ "threadId": thread, "turnId": turn_id, "tokenUsage": {
+                "total": token_json(&total), "last": token_json(&turn.usage),
+                "modelContextWindow": scenario::CONTEXT_WINDOW,
+            }}),
+        );
+        self.notify("account/rateLimits/updated", json!({ "rateLimits": rate_limits() }));
+        self.running.lock().unwrap().remove(&thread);
+        self.notify(
+            "turn/completed",
+            json!({ "threadId": thread, "turn": turn_json(&turn, &cwd, false) }),
+        );
+        self.status(&thread, json!({ "type": "idle" }));
+    }
+}
+
+/// Resolves once `flag` is set.
+async fn until(flag: &AtomicBool) {
+    while !flag.load(Ordering::SeqCst) {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+fn token_json(u: &Usage) -> Value {
+    json!({
+        "totalTokens": u.total(), "inputTokens": u.input + u.cache_read, "cachedInputTokens": u.cache_read,
+        "outputTokens": u.output, "reasoningOutputTokens": 0,
+    })
+}
+
+fn outcome_word(o: &Outcome) -> &'static str {
+    match o {
+        Outcome::InProgress => "inProgress",
+        Outcome::Completed => "completed",
+        Outcome::Failed => "failed",
+        Outcome::Interrupted => "interrupted",
+    }
+}
+
+fn turn_json(t: &Turn, cwd: &str, with_items: bool) -> Value {
+    json!({
+        "id": t.id, "status": outcome_word(&t.outcome),
+        "error": t.error.as_ref().map(|m| json!({ "message": m })),
+        "startedAt": t.started_ms / 1000, "completedAt": t.completed_ms.map(|m| m / 1000),
+        "items": if with_items { items_of(t, cwd) } else { Vec::new() },
+    })
+}
+
+fn user_item(t: &Turn) -> Value {
+    json!({
+        "type": "userMessage", "id": format!("{}-user", t.id), "startedAtMs": t.started_ms,
+        "content": [{ "type": "text", "text": t.prompt, "text_elements": [] }],
+    })
+}
+
+fn command_item(id: &str, command: &str, cwd: &str, output: &str, status: &str) -> Value {
+    let done = status != "inProgress";
+    json!({
+        "type": "commandExecution", "id": id, "command": format!("/bin/bash -lc '{command}'"), "cwd": cwd,
+        "processId": null, "source": "agent", "status": status,
+        "commandActions": [{ "type": "unknown", "command": command }],
+        "aggregatedOutput": if done { Value::String(output.into()) } else { Value::Null },
+        "exitCode": if status == "completed" { json!(0) } else { Value::Null },
+        "durationMs": if done { json!(40) } else { Value::Null },
+    })
+}
+
+/// A turn's items, as Codex lists them.
+fn items_of(t: &Turn, cwd: &str) -> Vec<Value> {
+    let mut items = vec![user_item(t)];
+    for e in &t.events {
+        items.push(match e {
+            Event::Text { id, text } => json!({ "type": "agentMessage", "id": id, "text": text }),
+            Event::Command {
+                id,
+                command,
+                output,
+                status,
+            } => command_item(id, command, cwd, output, status),
+        });
+    }
+    items
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::codex_rpc::{CodexRpc, Handler, Incoming};
+
+    type Heard = Arc<Mutex<Vec<(String, Value)>>>;
+
+    /// A server of the mock on a socket in a new folder, and a connection to it as gasho-daemon's, which allows
+    /// every command (or none) and keeps what it heard.
+    async fn connected(allow: bool) -> (tempfile::TempDir, Arc<CodexRpc>, Heard) {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("s.sock");
+        let listener = UnixListener::bind(&socket).unwrap();
+        tokio::spawn(serve_on(listener, Server::new(store_of(dir.path()))));
+        let heard: Heard = Arc::default();
+        let h = heard.clone();
+        let handler: Handler = Arc::new(move |rpc, incoming| match incoming {
+            Incoming::Notification { method, params } => h.lock().unwrap().push((method, Value::Object(params))),
+            Incoming::Request { id, method, params } => {
+                h.lock().unwrap().push((method, Value::Object(params)));
+                rpc.respond(&id, json!({ "decision": if allow { "accept" } else { "decline" } }));
+            }
+            Incoming::Closed => {}
+        });
+        let rpc = CodexRpc::connect(socket.to_str().unwrap(), "1", handler).await.unwrap();
+        (dir, rpc, heard)
+    }
+
+    async fn idle_after(heard: &Heard, n: usize) {
+        for _ in 0..200 {
+            let idles = heard
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|(m, p)| m == "thread/status/changed" && p["status"]["type"] == "idle")
+                .count();
+            if idles >= n {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        panic!("the turn did not end: {:?}", heard.lock().unwrap());
+    }
+
+    fn methods(heard: &Heard) -> Vec<String> {
+        heard.lock().unwrap().iter().map(|(m, _)| m.clone()).collect()
+    }
+
+    #[tokio::test]
+    async fn a_turn_streams_its_answer_runs_a_command_counts_its_tokens_and_ends_idle() {
+        let (_dir, rpc, heard) = connected(true).await;
+        let t = rpc.request("thread/start", json!({ "cwd": "/w" })).await.unwrap();
+        let id = t["thread"]["id"].as_str().unwrap().to_string();
+        assert_eq!(t["thread"]["status"]["type"], "idle");
+        let started = rpc
+            .request(
+                "turn/start",
+                json!({ "threadId": id, "input": [{ "type": "text", "text": "こんにちは" }] }),
+            )
+            .await
+            .unwrap();
+        assert!(started["turn"]["id"].is_string());
+        idle_after(&heard, 1).await;
+        let m = methods(&heard);
+        for want in [
+            "turn/started",
+            "item/agentMessage/delta",
+            "item/completed",
+            "thread/tokenUsage/updated",
+            "turn/completed",
+        ] {
+            assert!(m.contains(&want.to_string()), "{want} in {m:?}");
+        }
+        let items = rpc
+            .request("thread/items/list", json!({ "threadId": id }))
+            .await
+            .unwrap();
+        let types: Vec<&str> = items["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|i| i["item"]["type"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            types,
+            ["userMessage", "agentMessage", "commandExecution", "agentMessage"]
+        );
+        let turns = rpc
+            .request("thread/turns/list", json!({ "threadId": id, "sortDirection": "asc" }))
+            .await
+            .unwrap();
+        assert_eq!(turns["data"][0]["status"], "completed");
+    }
+
+    #[tokio::test]
+    async fn a_command_that_asks_waits_for_the_answer_and_a_refusal_ends_the_turn_without_it() {
+        let (_dir, rpc, heard) = connected(false).await;
+        let t = rpc.request("thread/start", json!({ "cwd": "/w" })).await.unwrap();
+        let id = t["thread"]["id"].as_str().unwrap().to_string();
+        rpc.request(
+            "turn/start",
+            json!({ "threadId": id, "input": [{ "type": "text", "text": "許可を求めて" }] }),
+        )
+        .await
+        .unwrap();
+        idle_after(&heard, 1).await;
+        let h = heard.lock().unwrap().clone();
+        let asked = h
+            .iter()
+            .find(|(m, _)| m == "item/commandExecution/requestApproval")
+            .unwrap();
+        assert_eq!(asked.1["command"], scenario::ASKED_COMMAND);
+        assert!(
+            h.iter().any(
+                |(m, p)| m == "thread/status/changed" && p["status"]["activeFlags"] == json!(["waitingOnApproval"])
+            )
+        );
+        let declined = h
+            .iter()
+            .any(|(m, p)| m == "item/completed" && p["item"]["status"] == "declined");
+        assert!(declined);
+        let last_text = h
+            .iter()
+            .rev()
+            .find(|(m, p)| m == "item/completed" && p["item"]["type"] == "agentMessage")
+            .unwrap();
+        assert_eq!(last_text.1["item"]["text"], scenario::DECLINED_TEXT);
+    }
+
+    #[tokio::test]
+    async fn an_error_fails_the_turn_with_its_message() {
+        let (_dir, rpc, heard) = connected(true).await;
+        let t = rpc.request("thread/start", json!({ "cwd": "/w" })).await.unwrap();
+        let id = t["thread"]["id"].as_str().unwrap().to_string();
+        rpc.request(
+            "turn/start",
+            json!({ "threadId": id, "input": [{ "type": "text", "text": "エラーを" }] }),
+        )
+        .await
+        .unwrap();
+        idle_after(&heard, 1).await;
+        let h = heard.lock().unwrap().clone();
+        let done = h.iter().find(|(m, _)| m == "turn/completed").unwrap();
+        assert_eq!(done.1["turn"]["status"], "failed");
+        assert_eq!(done.1["turn"]["error"]["message"], scenario::FAIL_MESSAGE);
+    }
+
+    #[tokio::test]
+    async fn the_sample_conversation_is_listed_for_its_folder_and_read_back_whole() {
+        let (dir, rpc, _heard) = connected(true).await;
+        store_of(dir.path())
+            .save(&scenario::sample_conversation("sample-codex", "/w", now_ms()))
+            .unwrap();
+        let list = rpc
+            .request("thread/list", json!({ "cwd": "/w", "limit": 50 }))
+            .await
+            .unwrap();
+        assert_eq!(list["data"][0]["id"], "sample-codex");
+        assert_eq!(list["data"][0]["name"], scenario::SAMPLE_TITLE);
+        let other = rpc
+            .request("thread/list", json!({ "cwd": "/x", "limit": 50 }))
+            .await
+            .unwrap();
+        assert_eq!(other["data"], json!([]));
+        let resumed = rpc
+            .request(
+                "thread/resume",
+                json!({ "threadId": "sample-codex", "excludeTurns": true }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resumed["thread"]["cwd"], "/w");
+        let turns = rpc
+            .request(
+                "thread/turns/list",
+                json!({ "threadId": "sample-codex", "sortDirection": "asc", "limit": 100 }),
+            )
+            .await
+            .unwrap();
+        let statuses: Vec<&str> = turns["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["status"].as_str().unwrap())
+            .collect();
+        assert_eq!(statuses, ["completed", "completed", "failed"]);
+        let missing = rpc.request("thread/resume", json!({ "threadId": "nope" })).await;
+        assert!(missing.unwrap_err().to_string().contains("no rollout found"));
+    }
+}
