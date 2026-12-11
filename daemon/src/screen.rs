@@ -153,9 +153,9 @@ pub fn at_bottom(screen: &str, re: &Regex, n: usize) -> bool {
 }
 
 /// Claude's question (AskUserQuestion) in Claude Code's own dialog at the bottom of the screen, found by its key help
-/// ("Enter to select · … · Esc to cancel") under a question's heading ("☐ 版の番号" in 2.1.325, "Ask · 好きな色" in
-/// 2.1.339), or by its last choice "Chat about this" (2.1.325). `question`: the first line of its question, as far as
-/// the screen shows it.
+/// ("Enter to select · … · Esc to cancel", in lowercase from 2.1.345) under a question's heading ("☐ 版の番号" in 2.1.325,
+/// "Ask · 好きな色" in 2.1.339), or by its last choice "Chat about this" (2.1.325). `question`: the first line of its
+/// question, as far as the screen shows it.
 #[derive(Debug, PartialEq)]
 pub struct QuestionDialog {
     pub question: Option<String>,
@@ -168,7 +168,7 @@ const QUESTION_LINES: usize = 30;
 pub fn question_dialog(screen: &str) -> Option<QuestionDialog> {
     let lines = bottom_lines(screen, QUESTION_LINES);
     let chat = at_bottom(screen, regex!(r"Chat about this"), 12);
-    let keys = at_bottom(screen, regex!(r"Enter to select\b.*\bEsc to cancel"), 3);
+    let keys = at_bottom(screen, regex!(r"(?i)Enter to select\b.*\bEsc to cancel"), 3);
     let heading = lines
         .iter()
         .rposition(|l| regex!(r"^\s*(?:[☐☒✔]\s|Ask · )").is_match(l));
@@ -434,15 +434,15 @@ pub fn survey_open(screen: &str) -> bool {
 }
 
 /// Claude Code's offer to set up auto mode, drawn right above the prompt box while the box stays shown ("Teach auto
-/// mode about your environment?" / … / "Enter to confirm · Esc to cancel"). It takes the keys while it is shown; Esc
-/// answers it like "Not now".
+/// mode about your environment?" / … / "Enter to confirm · Esc to cancel", in lowercase from 2.1.345). It takes the
+/// keys while it is shown; Esc answers it like "Not now".
 pub fn auto_mode_offer_open(screen: &str) -> bool {
     let lines = screen_lines(screen);
     let Some((top, _)) = prompt_box(&lines) else {
         return false;
     };
     let above: Vec<&str> = lines[..top].iter().copied().filter(|l| !l.trim().is_empty()).collect();
-    if !regex!(r"Enter to confirm · Esc to cancel").is_match(above.last().copied().unwrap_or("")) {
+    if !regex!(r"(?i)Enter to confirm · Esc to cancel").is_match(above.last().copied().unwrap_or("")) {
         return false;
     }
     // The offer's own lines: up to the rule drawn above it.
@@ -452,7 +452,7 @@ pub fn auto_mode_offer_open(screen: &str) -> bool {
         .map_or(0, |r| r + 1);
     above[from..]
         .iter()
-        .any(|l| regex!(r"Teach auto mode about your environment\?").is_match(l))
+        .any(|l| regex!(r"(?i)Teach auto mode about your environment\?").is_match(l))
 }
 
 /// The key that closes what is drawn right above the prompt box and takes the keys while the box is still shown: "0"
@@ -537,9 +537,10 @@ pub fn prompt_box_lines(screen: &str) -> Option<Vec<String>> {
     Some(lines[top + 1..bottom].iter().map(|l| l.to_string()).collect())
 }
 
-/// The lines of the /model picker between its title ("Select model") and its key help ("Enter to set as default · s
-/// to use this session only · Esc to cancel"). Only the last title counts, and nothing but the rest of the key help
-/// may follow it: the conversation above can quote a picker. None when the picker is not open.
+/// The lines of the /model picker between its title ("Select model") and its key help ("Enter to set as default · s to
+/// use this session only · Esc to cancel"; "… · enter to save · esc to cancel" in 2.1.345). Only the last title counts,
+/// and nothing but the rest of the key help may follow it: the conversation above can quote a picker. None when the
+/// picker is not open.
 pub(crate) fn picker_lines(screen: &str) -> Option<Vec<&str>> {
     let lines = screen_lines(screen);
     let start = lines
@@ -549,7 +550,7 @@ pub(crate) fn picker_lines(screen: &str) -> Option<Vec<&str>> {
         + 1
         + lines[start + 1..]
             .iter()
-            .position(|l| regex!(r"Enter to set as default|Esc to cancel").is_match(l))?;
+            .position(|l| regex!(r"(?i)Enter to set as default|Esc to cancel").is_match(l))?;
     if lines[end + 1..].iter().filter(|l| !l.is_empty()).count() > 3 {
         return None;
     }

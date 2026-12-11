@@ -365,6 +365,36 @@ fn the_list_of_background_tasks_of_claude_code_2_1_331() {
 }
 
 #[test]
+fn the_list_of_background_tasks_of_claude_code_2_1_345_with_its_lowercase_hints() {
+    let panel = "▔".repeat(50);
+    let lines = |l: &[&str]| l.join("\n");
+    let (summary, rows, _) = list(&lines(&[
+        &panel,
+        "  Background",
+        "  1 shell",
+        "",
+        "  ❯ ● sleep 300   running",
+        "",
+        "      Earlier in this session (0)",
+        "",
+        "  ↑/↓ to navigate · x to stop · enter to view · esc to close",
+    ]));
+    assert_eq!(summary, "1 shell");
+    assert_eq!(rows, [row("sleep 300", "running", true, "1 shell")]);
+    let details = lines(&[
+        &panel,
+        "  Start a background sleep for 300 seconds",
+        "  shell",
+        "",
+        "  Status:   running",
+        "  Command:  sleep 300",
+        "",
+        "  ← to go back · x to stop · enter/space to close · esc to close",
+    ]);
+    assert_eq!(tasks_dialog(&details), Some(TasksDialog::Details));
+}
+
+#[test]
 fn the_item_for_the_background_tasks_has_the_keys_when_it_is_reversed_down_can_go_to_the_row_of_subagents_instead() {
     let prompt = |footer: &str, more: &[&str]| {
         let mut l = vec![
@@ -443,6 +473,13 @@ fn the_model_picker_gives_the_effort_level_only_from_the_picker_at_the_bottom() 
         Some(EffortLevel::High)
     );
     assert_eq!(picker_effort("     session only with medium effort"), None);
+    // 2.1.345 writes the key help in lowercase.
+    assert_eq!(
+        picker_effort(
+            "  Select model\n  ◐ Medium effort (default) ←/→ to adjust\n\n  s to use this session only · enter to save ·\n  esc to cancel"
+        ),
+        Some(EffortLevel::Medium)
+    );
     // Without its key help at the bottom, it is not the picker.
     assert_eq!(picker_effort("   Select model\n   ● High effort ←/→ to adjust"), None);
     assert_eq!(
