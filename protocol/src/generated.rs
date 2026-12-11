@@ -8589,7 +8589,7 @@ impl ::std::convert::From<&SessionAwaiting> for SessionAwaiting {
 ///      "type": "string"
 ///    },
 ///    "work": {
-///      "description": "While the session is at work (busy, or waiting for an answer: the same work goes on), when that work started and the tokens the session had written then; absent out of work. Added by gasho-hub (1.28 and later), not sent by gasho-daemon. Gasho.Hub docs/sessions.md.",
+///      "description": "While the session is at work (busy, or waiting for an answer: the same work goes on), when that work started and the tokens the session had written then; absent out of work. Added by gasho-hub (1.27.1 and later), not sent by gasho-daemon. Gasho.Hub docs/sessions.md.",
 ///      "$ref": "#/definitions/SessionWork"
 ///    },
 ///    "worktree": {
@@ -8764,7 +8764,7 @@ pub struct SessionInfo {
         skip_serializing_if = "::std::option::Option::is_none"
     )]
     pub waiting_for: ::std::option::Option<::std::string::String>,
-    ///While the session is at work (busy, or waiting for an answer: the same work goes on), when that work started and the tokens the session had written then; absent out of work. Added by gasho-hub (1.28 and later), not sent by gasho-daemon. Gasho.Hub docs/sessions.md.
+    ///While the session is at work (busy, or waiting for an answer: the same work goes on), when that work started and the tokens the session had written then; absent out of work. Added by gasho-hub (1.27.1 and later), not sent by gasho-daemon. Gasho.Hub docs/sessions.md.
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub work: ::std::option::Option<SessionWork>,
     ///Absent when the folder is not in a repository.

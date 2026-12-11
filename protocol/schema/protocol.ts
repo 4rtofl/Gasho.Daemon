@@ -225,7 +225,7 @@ export interface SessionInfo {
   profile?: SessionProfile;
   /**
    * While the session is at work (busy, or waiting for an answer: the same work goes on), when that work started and
-   * the tokens the session had written then; absent out of work. Added by gasho-hub (1.28 and later), not sent by
+   * the tokens the session had written then; absent out of work. Added by gasho-hub (1.27.1 and later), not sent by
    * gasho-daemon. Gasho.Hub docs/sessions.md.
    */
   work?: SessionWork;
