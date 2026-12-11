@@ -479,13 +479,13 @@ impl ::std::convert::From<&AgentModel> for AgentModel {
         value.clone()
     }
 }
-///What a session of an agent can do besides talking: switch the model, the effort level and ultracode, carry files, be forked, list its work in the background, offer skills after "/", and run shell commands after "!". chat: gasho-daemon starts it as a chat (session.launch's profile "chat"); said of Antigravity under the Beta feature just-chat-pickers (4rtofl/Gasho.Epic#649).
+///What a session of an agent can do besides talking: switch the model, the effort level and ultracode, carry files, be forked, list its work in the background, offer skills after "/", and run shell commands after "!". chat: its sessions can be started as chats (session.launch's `profile: "chat"`), for an agent whose chats are told by this rather than by MachineInfo.profiles (Antigravity's, 4rtofl/Gasho.Epic#649).
 ///
 /// <details><summary>JSON schema</summary>
 ///
 /// ```json
 ///{
-///  "description": "What a session of an agent can do besides talking: switch the model, the effort level and ultracode, carry files, be forked, list its work in the background, offer skills after \"/\", and run shell commands after \"!\". chat: gasho-daemon starts it as a chat (session.launch's profile \"chat\"); said of Antigravity under the Beta feature just-chat-pickers (4rtofl/Gasho.Epic#649).",
+///  "description": "What a session of an agent can do besides talking: switch the model, the effort level and ultracode, carry files, be forked, list its work in the background, offer skills after \"/\", and run shell commands after \"!\". chat: its sessions can be started as chats (session.launch's `profile: \"chat\"`), for an agent whose chats are told by this rather than by MachineInfo.profiles (Antigravity's, 4rtofl/Gasho.Epic#649).",
 ///  "type": "string",
 ///  "enum": [
 ///    "model",
