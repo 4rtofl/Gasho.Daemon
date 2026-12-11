@@ -1,0 +1,156 @@
+// Gasho's MCP server as an agent speaks to it: initialize, the notification after it, tools/list and tools/call.
+use serde_json::{Value, json};
+
+use super::{answer_line, serve};
+
+fn ask(msg: Value) -> Value {
+    answer_line(&msg.to_string()).expect("an answer")
+}
+
+fn call(tool: &str, arguments: Value) -> Value {
+    let a = ask(
+        json!({ "jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": { "name": tool, "arguments": arguments } }),
+    );
+    assert_eq!(a["id"], 3);
+    a["result"].clone()
+}
+
+#[test]
+fn it_says_its_tools_and_answers_in_the_version_of_mcp_the_client_asks_for() {
+    let a = ask(json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+        "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": { "name": "claude-code", "version": "2.1.345" }
+    } }));
+    assert_eq!(a["jsonrpc"], "2.0");
+    assert_eq!(a["id"], 1);
+    assert_eq!(a["result"]["protocolVersion"], "2025-06-18");
+    assert_eq!(a["result"]["capabilities"], json!({ "tools": {} }));
+    assert_eq!(a["result"]["serverInfo"]["name"], "gasho");
+    assert_eq!(a["result"]["instructions"], crate::visuals::RULE_TEXT);
+    // A version it does not know: its newest.
+    let a = ask(
+        json!({ "jsonrpc": "2.0", "id": "x", "method": "initialize", "params": { "protocolVersion": "1999-01-01" } }),
+    );
+    assert_eq!(a["id"], "x");
+    assert_eq!(a["result"]["protocolVersion"], "2025-11-25");
+    // Notifications get no answer.
+    assert_eq!(
+        answer_line(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#),
+        None
+    );
+    assert_eq!(answer_line("  "), None);
+    assert_eq!(
+        ask(json!({ "jsonrpc": "2.0", "id": 2, "method": "ping" }))["result"],
+        json!({})
+    );
+
+    let tools = ask(json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" }))["result"]["tools"].clone();
+    let names: Vec<&str> = tools
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["visual_guide", "visual_check"]);
+    assert_eq!(tools[1]["inputSchema"]["required"], json!(["block"]));
+    assert_eq!(tools[0]["inputSchema"]["properties"]["about"]["type"], "string");
+    for t in tools.as_array().unwrap() {
+        assert_eq!(t["annotations"]["readOnlyHint"], true);
+    }
+}
+
+#[test]
+fn visual_check_answers_the_errors_and_warnings_with_their_places_and_the_block_to_place() {
+    // A fixture with an error and a warning: the place of each.
+    let broken = r#"{ "component": "funnel-chart", "title": "流れ", "stages": [{ "label": "Issue", "value": "12" }, { "label": "PR", "value": 5 }] }"#;
+    let r = call("visual_check", json!({ "block": broken }));
+    assert_eq!(r["isError"], false);
+    let text = r["content"][0]["text"].as_str().unwrap();
+    assert!(text.starts_with("置けません。誤りが 1 件あります。"), "{text}");
+    assert!(
+        text.contains("誤り：\n- `stages[0].value`：数を文字列で書いています（引用符を外す）"),
+        "{text}"
+    );
+    assert!(text.contains("警告：\n- `source`："), "{text}");
+    assert!(!text.contains("```gasho-ui"));
+    assert_eq!(r["structuredContent"]["ok"], false);
+    assert_eq!(r["structuredContent"]["errors"][0]["path"], "stages[0].value");
+    assert!(r["structuredContent"].get("block").is_none());
+
+    // Fenced, and right: the block to place, with the warnings.
+    let right = "```gasho-ui\n{ \"component\": \"funnel-chart\", \"title\": \"流れ\", \"stages\": [{ \"label\": \"Issue\", \"value\": 12 }, { \"label\": \"PR\", \"value\": 5 }] }\n```";
+    let r = call("visual_check", json!({ "block": right }));
+    let text = r["content"][0]["text"].as_str().unwrap();
+    assert!(text.starts_with("置けますが、警告が 1 件あります。"), "{text}");
+    let block = r["structuredContent"]["block"].as_str().unwrap();
+    assert!(block.starts_with("```gasho-ui\n{\n  \"v\": 1,"), "{block}");
+    assert!(text.ends_with(&format!("返答には、次のブロックをそのまま置きます。\n\n{block}")));
+
+    // Unreadable JSON: the whole block is the place.
+    let text = call("visual_check", json!({ "block": "{ \"component\": " }))["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(text.contains("- （全体）：JSON として読めません："), "{text}");
+
+    // No block: said, as an error of the call.
+    let r = call("visual_check", json!({}));
+    assert_eq!(r["isError"], true);
+}
+
+#[test]
+fn visual_guide_answers_with_the_catalog_or_one_component() {
+    let all = call("visual_guide", json!({}));
+    assert_eq!(all["isError"], false);
+    assert_eq!(all["content"][0]["text"], crate::visuals::guide(None));
+    let one = call("visual_guide", json!({ "about": "funnel-chart" }));
+    assert_eq!(one["content"][0]["text"], crate::visuals::guide(Some("funnel-chart")));
+    // Without arguments at all.
+    let a = ask(json!({ "jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": { "name": "visual_guide" } }));
+    assert_eq!(a["result"]["content"][0]["text"], crate::visuals::guide(None));
+}
+
+#[test]
+fn what_it_does_not_know_is_an_error_of_json_rpc() {
+    let a = ask(json!({ "jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": { "name": "draw" } }));
+    assert_eq!(a["error"]["code"], -32602);
+    let a = ask(json!({ "jsonrpc": "2.0", "id": 6, "method": "resources/list" }));
+    assert_eq!(a["error"]["code"], -32601);
+    let a = answer_line("{ not json").unwrap();
+    assert_eq!(
+        a,
+        json!({ "jsonrpc": "2.0", "id": null, "error": { "code": -32700, "message": "Parse error" } })
+    );
+    // A batch: an answer for each request.
+    let a = answer_line(
+        r#"[{"jsonrpc":"2.0","id":7,"method":"ping"},{"jsonrpc":"2.0","method":"notifications/initialized"}]"#,
+    )
+    .unwrap();
+    assert_eq!(a, json!([{ "jsonrpc": "2.0", "id": 7, "result": {} }]));
+}
+
+#[test]
+fn it_serves_a_line_for_each_message_until_its_input_ends() {
+    let input = [
+        json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "protocolVersion": "2025-06-18" } }),
+        json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }),
+        json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" }),
+        json!({ "jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": { "name": "visual_check", "arguments": { "block": "{}" } } }),
+    ]
+    .map(|m| m.to_string())
+    .join("\n");
+    let mut out = Vec::new();
+    serve(input.as_bytes(), &mut out).unwrap();
+    let lines: Vec<Value> = String::from_utf8(out)
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(
+        lines.iter().map(|l| l["id"].clone()).collect::<Vec<_>>(),
+        [json!(1), json!(2), json!(3)]
+    );
+    assert_eq!(
+        lines[2]["result"]["structuredContent"]["errors"][0]["path"],
+        "component"
+    );
+}

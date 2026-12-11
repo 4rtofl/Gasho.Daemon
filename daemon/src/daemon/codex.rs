@@ -12,7 +12,7 @@ use gasho_protocol::{
     PastConversation, SessionWire, SessionWireReposItem, SwitchField,
 };
 
-use super::beta::ACTIVITY_WHILE_WORKING;
+use super::beta::{ACTIVITY_WHILE_WORKING, REPLY_VISUALS};
 use super::{Daemon, every, spawn};
 use crate::codex::{start_codex_server, stop_codex_server};
 use crate::codex_sessions::{CodexInput, CodexOptions, CodexSessions, Folder, NOTHING_SAID, ThreadStarted};
@@ -22,6 +22,7 @@ use crate::hub_client::Hub;
 use crate::launch::{InputFrom, Switches, error, result};
 use crate::log;
 use crate::managed::{fork_name, own_clean_env, random_uuid, session_name, shell_input_problem};
+use crate::session_args::GashoMcp;
 use crate::session_args::codex_instructions;
 use crate::terminal::SessionTerminal;
 use crate::util::js_len;
@@ -49,6 +50,7 @@ pub(super) fn codex_parts(
     hub: &Hub,
     terminals: Arc<dyn SessionTerminal>,
     plugin_dir: Option<&Path>,
+    mcp_program: Option<&Path>,
     me: &Arc<OnceLock<Weak<Daemon>>>,
 ) -> Arc<CodexSessions> {
     let daemon = {
@@ -63,10 +65,17 @@ pub(super) fn codex_parts(
         version: super::DAEMON_VERSION.into(),
         instructions: {
             let (daemon, plugin_dir) = (daemon.clone(), plugin_dir.map(Path::to_path_buf));
-            Arc::new(move || {
+            Arc::new(move |visuals| {
                 let waits = daemon().is_some_and(|d| d.beta_enabled(ACTIVITY_WHILE_WORKING));
-                codex_instructions(plugin_dir.as_deref(), waits)
+                codex_instructions(plugin_dir.as_deref(), waits, visuals)
             })
+        },
+        mcp: mcp_program.map(|p| GashoMcp {
+            program: p.to_path_buf(),
+        }),
+        reply_visuals: {
+            let daemon = daemon.clone();
+            Arc::new(move || daemon().is_some_and(|d| d.beta_enabled(REPLY_VISUALS)))
         },
         // Started outside gasho-daemon's service, if it does not run: a restart here must not stop its turns.
         start_server: {

@@ -1,0 +1,210 @@
+// The figures in a reply (the Beta feature reply-visuals, 4rtofl/Gasho.Epic#647): an agent places a ```gasho-ui block,
+// whose content is JSON, in the Markdown of its reply, and Gasho's screens draw it. gasho-daemon gives the agents what
+// they need to write a right block: the rule (RULE_TEXT, in the rule of the sessions it starts) and two tools of its
+// MCP server (mcp.rs), visual_guide (guide: which component, and its shape) and visual_check (check.rs).
+//
+// The catalog and the rule are the prototype's spec.ts.
+pub mod check;
+#[cfg(test)]
+mod tests;
+
+pub use check::{check_visual, unfence};
+
+/// The language of the block's fence.
+pub const VISUAL_LANG: &str = "gasho-ui";
+
+/// The most bytes of a block's JSON: a larger block is refused by visual_check and not drawn by the screens.
+pub const MAX_JSON_BYTES: usize = 64 * 1024;
+/// The most points of a block.
+pub const MAX_POINTS: usize = 2000;
+/// The most series of a block: as many as colors in the screens' list (no color is used twice).
+pub const MAX_SERIES: usize = 8;
+
+/// The paragraph added to the rule of every agent's sessions while reply-visuals is enabled.
+pub const RULE_TEXT: &str = "返答で、数の比較・推移・内訳・段階・分布を見せると伝わりやすいときは、文中に gasho-ui のコードブロック（中身は JSON）を置くと、Gasho の画面が図にする。どの図を使うかと形は MCP の visual_guide で調べ、置く前に visual_check に通して、返ってきたブロックを置く。数は、コマンドやファイルで確かめた値だけを使う。数が 3 つ以下なら文で書く。図の色や位置で指さず、読み取ってほしいことは文にも書く。";
+
+/// The components a reply cannot use, and why.
+const NOT_IN_REPLIES: [(&str, &str); 2] = [
+    (
+        "live-line-chart",
+        "値を流し続けるデータ源が要るので、返答では使えません（段階 3 で別に設計）。過去のデータなら interactive-area-chart を使います。",
+    ),
+    (
+        "pull-to-refresh",
+        "引っ張って取り直す操作の部品で、データを見せる部品ではありません。",
+    ),
+];
+
+/// Why a reply cannot use this component, if it cannot.
+pub fn not_in_replies(component: &str) -> Option<&'static str> {
+    NOT_IN_REPLIES
+        .iter()
+        .find(|(id, _)| *id == component)
+        .map(|(_, why)| *why)
+}
+
+/// A component, as visual_guide tells it: what it shows, when to use it and when not, and its shape.
+pub struct CatalogEntry {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub shows: &'static str,
+    pub when: &'static str,
+    pub not: &'static str,
+    pub shape: &'static str,
+}
+
+pub const CATALOG: [CatalogEntry; 9] = [
+    CatalogEntry {
+        id: "stat-card",
+        name: "Stat Card",
+        shows: "答えの中心になる数（1〜4 個）と、その増減",
+        when: "結論が数のとき。前の期間との差や推移があると、増減のピルと小さな線が付く。",
+        not: "内訳や多くの項目の比較（→ bar-chart・donut-chart）。5 個以上は表のほうが読みやすい。",
+        shape: r#"{ "stats": [{ "label", "value", "trend"?, "previous"?, "goodWhen"?, "period"? }] }"#,
+    },
+    CatalogEntry {
+        id: "bar-chart",
+        name: "Bar Chart",
+        shows: "項目ごとの量の比較（stacked なら合計と内訳）",
+        when: "リポジトリ・月・エージェントなど、区切られた項目の量を比べるとき。",
+        not: "負の値（0 として描かれる）。項目が 24 を超える（ラベルが間引かれる）。割合だけを見せたい（→ donut-chart）。",
+        shape: r#"{ "variant"?: "grouped" | "stacked", "series": [{ "key", "label" }], "data": [{ "label", "<key>": 数 }] }"#,
+    },
+    CatalogEntry {
+        id: "donut-chart",
+        name: "Donut Chart",
+        shows: "全体の中の割合（上限に対する使用量なら semi）",
+        when: "合計に意味があり、項目が 5 個までの内訳。",
+        not: "項目が多い・値が近い（→ bar-chart）。推移。負の値。合計に意味がない（複数回答）。",
+        shape: r#"{ "variant"?: "donut" | "semi", "data": [{ "label", "value" }] }"#,
+    },
+    CatalogEntry {
+        id: "interactive-area-chart",
+        name: "Interactive Area Chart",
+        shows: "1 つの量の推移を、期間を切り替えて",
+        when: "1 つの量の推移を、7D・30D・1Y などの粒度で行き来して見せるとき。増えると悪い量（所要時間・費用）は goodWhen を down にする。",
+        not: "複数の系列の比較（系列は 1 つだけ）。期間の切替が要らない（→ stat-card の小さな線）。",
+        shape: r#"{ "ranges": { "<期間>": [{ "date": "YYYY-MM-DD", "value" }] }, "defaultRange"?, "goodWhen"? }"#,
+    },
+    CatalogEntry {
+        id: "funnel-chart",
+        name: "Funnel Chart",
+        shows: "段階を進むごとの減り方",
+        when: "各段階が前の段階の一部で、数が減っていく流れ（Issue → PR → マージ）。",
+        not: "順序のない項目（→ bar-chart）。途中で数が増える流れ。時間の推移。",
+        shape: r#"{ "stages": [{ "label", "value" }] }（進む順に）"#,
+    },
+    CatalogEntry {
+        id: "activity-heatmap",
+        name: "Activity Heatmap",
+        shows: "日ごとの多い少ない（暦）",
+        when: "長い期間の日ごとのムラ・習慣・空白を見せるとき（コミット、セッション、トークン）。",
+        not: "正確な値の比較（色は数段しかない）。期間が数日しかない。",
+        shape: r#"{ "unit": "コミット", "days": [{ "date": "YYYY-MM-DD", "value" }] }"#,
+    },
+    CatalogEntry {
+        id: "traffic-card",
+        name: "Traffic Card",
+        shows: "時間ごとの合計と、その出どころの内訳",
+        when: "日ごと・週ごとの合計と、出どころ（チャネル・エージェント）別の内訳を一緒に見せるとき。",
+        not: "内訳のない推移（→ interactive-area-chart）。出どころが 5 を超える。横軸が時間でない（→ bar-chart の stacked）。",
+        shape: r#"{ "channels": [{ "id", "label" }], "ranges": [{ "id", "label", "points": [{ "label", "values": { "<id>": 数 } }] }] }"#,
+    },
+    CatalogEntry {
+        id: "earnings",
+        name: "Earnings",
+        shows: "金額の合計・推移・出どころ",
+        when: "お金の合計と推移と内訳を 1 枚で見せるとき。費用なら goodWhen を down にする。",
+        not: "金額でない値（表記は通貨に固定）。内訳のない 1 つの数（→ stat-card）。",
+        shape: r#"{ "currency"?, "goodWhen"?, "periods": [{ "id", "label", "previous"?, "trend": [数], "sources": [{ "id", "label", "amount", "change"? }] }] }"#,
+    },
+    CatalogEntry {
+        id: "candlestick-chart",
+        name: "Candlestick Chart",
+        shows: "価格の値動き（始値・高値・安値・終値・出来高）",
+        when: "株価・暗号資産・為替など、OHLC に意味があるデータ。",
+        not: "OHLC を持たないふつうの推移（→ interactive-area-chart）。金融でないデータ。",
+        shape: r#"{ "symbol", "name"?, "currency"?, "bars": [{ "time": "YYYY-MM-DD", "open", "high", "low", "close", "volume"? }] }"#,
+    },
+];
+
+/// The shape every block shares.
+const COMMON_SHAPE: &str = r#"```gasho-ui
+{ "v": 1, "component": "<部品>", "title"?, "caption"?, "source"?, "format"?, …部品ごとの項目 }
+```
+- v：形の版。1（省けば 1）
+- component：部品の名前
+- title：題。caption：題の下の補足（期間など）。source：数の出どころ（コマンド、ファイル、URL）。図の下に出る
+- format：数の表記。{ "style"?: "number" | "percent" | "currency" | "duration", "unit"?: "件"（8 文字まで）, "currency"?: "JPY"（ISO 4217。style が currency のとき。既定は JPY）, "digits"?: 0〜6, "compact"?: true }。percent は 42 を 42% と書く（0.42 ではなく 42 を渡す）。duration は秒で渡す。unit は style を省いたとき（number）に付く。stat-card の各項目にも format を置ける
+- goodWhen（stat-card・earnings・interactive-area-chart）：増えたときに良いか。"up"・"down"・"neither"（earnings は up・down）。費用や所要時間、失敗の数は "down"
+- 日付は "YYYY-MM-DD" で書く"#;
+
+/// The limits and the rules of every block.
+fn rules() -> String {
+    format!(
+        "## 上限\n\
+         - JSON は {} KB まで、点は {MAX_POINTS} 個まで\n\
+         - 系列（棒の系列・ドーナツの項目・出どころ）は {MAX_SERIES} 個まで。小さいものは「その他」にまとめる\n\
+         \n\
+         ## 決まり\n\
+         - 色は選べない。画面が決まった色の並びから、系列の順に塗る。色や位置で指さず、読み取ってほしいことは文にも書く\n\
+         - 数は、コマンドやファイルで確かめた値だけを使う。source に出どころを書く\n\
+         - 数が 3 つ以下なら、図にせず文で書く\n\
+         - JSON だけを書く（関数・コメント・最後の要素の後ろの「,」は書けない）\n\
+         - 置く前に visual_check に通し、返ってきたブロックをそのまま置く\n\
+         - 返答では使えない部品：{}",
+        MAX_JSON_BYTES / 1024,
+        NOT_IN_REPLIES.iter().map(|(id, _)| *id).collect::<Vec<_>>().join("・")
+    )
+}
+
+fn entry_text(e: &CatalogEntry) -> String {
+    format!(
+        "### {}（{}）\n- 見せるもの：{}\n- 使う場面：{}\n- 使わない場面：{}\n- 形：{}",
+        e.id, e.name, e.shows, e.when, e.not, e.shape
+    )
+}
+
+/// The component that `about` names (its id or its name, in any case), if it names one.
+fn named(about: &str) -> Option<&'static CatalogEntry> {
+    let key = crate::js::trim(about).to_lowercase().replace([' ', '_'], "-");
+    CATALOG
+        .iter()
+        .find(|e| e.id == key || e.name.to_lowercase().replace(' ', "-") == key)
+}
+
+/// What visual_guide says, given a component's name or what is to be shown (`about`), or nothing: the component's
+/// entry when `about` names one, else every component, with the shape they share, the limits and the rules.
+pub fn guide(about: Option<&str>) -> String {
+    let about = about.map(crate::js::trim).filter(|a| !a.is_empty());
+    let mut out = String::new();
+    match about {
+        Some(a) if named(a).is_some() => {
+            let e = named(a).unwrap_or(&CATALOG[0]);
+            out.push_str(&format!("# 部品 {}\n\n{}\n", e.id, entry_text(e)));
+        }
+        Some(a) if not_in_replies(a).is_some() => {
+            out.push_str(&format!(
+                "# {a} は返答で使えません\n\n{}\n\n# 使える部品\n\n",
+                not_in_replies(a).unwrap_or_default()
+            ));
+            out.push_str(&catalog_text());
+        }
+        Some(a) => {
+            out.push_str(&format!(
+                "# 見せたいもの：{a}\n\n見せたいものに合う部品を、下の「見せるもの・使う場面・使わない場面」から選ぶ。合うものが無ければ、文か Markdown の表で書く。\n\n"
+            ));
+            out.push_str(&catalog_text());
+        }
+        None => {
+            out.push_str("# 使える部品\n\n");
+            out.push_str(&catalog_text());
+        }
+    }
+    out.push_str(&format!("\n## 共通の形\n\n{COMMON_SHAPE}\n\n{}\n", rules()));
+    out
+}
+
+fn catalog_text() -> String {
+    CATALOG.iter().map(entry_text).collect::<Vec<_>>().join("\n\n") + "\n"
+}
