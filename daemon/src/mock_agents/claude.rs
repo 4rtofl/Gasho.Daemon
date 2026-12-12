@@ -1417,6 +1417,35 @@ mod tests {
     }
 
     #[test]
+    fn the_box_is_read_under_the_figures_whatever_part_of_their_json_is_on_the_screen() {
+        let (steps, _) = scenario::reply_to("図を見せて", 0);
+        let [Step::Text(text)] = &steps[..] else {
+            panic!("{steps:?}")
+        };
+        let mut t = tui();
+        t.busy = true;
+        let mut written = String::from("⏺ ");
+        for piece in scenario::pieces(text) {
+            written.push_str(&piece);
+            t.lines = written.split('\n').map(String::from).collect();
+            let screen = screen_of(&t);
+            assert_eq!(screen.plain.lines().count(), 50);
+            assert!(
+                screen
+                    .plain
+                    .lines()
+                    .all(|l| l.chars().map(width_of).sum::<usize>() <= 50)
+            );
+            assert!(prompt_box_lines(&screen.plain).is_some());
+            assert_eq!(typed_in_box(&screen).as_deref(), Some(""));
+            assert!(crate::dialogs::permission_dialog(&screen.plain).is_none());
+            t.input = "次の文".into();
+            assert!(prompt_holds(&screen_of(&t), "次の文"));
+            t.input.clear();
+        }
+    }
+
+    #[test]
     fn what_is_typed_shows_in_the_box_and_a_long_paste_as_pasted_text() {
         let mut t = tui();
         t.input = "こんにちは、モックのエージェント".into();

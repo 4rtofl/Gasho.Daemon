@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 pub const ASK_WORDS: [&str; 3] = ["許可", "permission", "approve"];
 pub const FAIL_WORDS: [&str; 2] = ["エラー", "error"];
 pub const LONG_WORDS: [&str; 3] = ["長い", "long", "markdown"];
+pub const FIGURE_WORDS: [&str; 3] = ["図", "visual", "gasho-ui"];
 
 /// The command the script asks to run: nothing runs it, the mock only says it did.
 pub const ASKED_COMMAND: &str = "touch gasho-mock.txt";
@@ -75,6 +76,8 @@ pub fn reply_to(text: &str, n: usize) -> (Vec<Step>, Usage) {
         ]
     } else if has(&LONG_WORDS) {
         vec![Step::Text(LONG_TEXT.into())]
+    } else if has(&FIGURE_WORDS) {
+        vec![Step::Text(FIGURES_TEXT.trim_end().into())]
     } else {
         vec![
             Step::Text(format!("「{quoted}」を受け取りました。フォルダーの中を見てみます。")),
@@ -107,7 +110,8 @@ const DEFAULT_TEXT: &str = "これはモックのエージェントの返事で�
 文に次の言葉を入れると、筋書きが変わります。\n\n\
 - 「許可」：コマンドの実行の許可を求める\n\
 - 「エラー」：ターンをエラーで止める\n\
-- 「長い」：表やコードを含む長い返事を、少しずつ書く";
+- 「長い」：表やコードを含む長い返事を、少しずつ書く\n\
+- 「図」：返答で使える図（gasho-ui）を 1 つずつ並べる";
 
 const LONG_TEXT: &str = "長い返事の見本です。少しずつ書いていきます。\n\n\
 ## 表\n\n\
@@ -126,10 +130,16 @@ fn main() {\n    println!(\"モックの見本です\");\n}\n\
 3. 使用量が増える\n\n\
 以上で、長い返事の見本は終わりです。";
 
-/// The messages of the sample conversation, in order: a plain answer, a command that was allowed, and an error.
-pub const SAMPLE_PROMPTS: [&str; 3] = [
+/// Every component of a gasho-ui block (visuals::CATALOG) with made-up numbers, each block as visual_check gives it,
+/// then one of a wrong shape: how the screens show what they cannot draw.
+const FIGURES_TEXT: &str = include_str!("figures.md");
+
+/// The messages of the sample conversation, in order: a plain answer, a command that was allowed, the figures, and an
+/// error.
+pub const SAMPLE_PROMPTS: [&str; 4] = [
     "このフォルダーに何があるか見てください",
     "見本のファイルを作ってください（許可を求めて）",
+    "返答で使える図を見せてください",
     "エラーになる場合も見せてください",
 ];
 
@@ -147,13 +157,24 @@ pub fn clip(text: &str, max: usize) -> String {
     s
 }
 
-/// A text in the pieces that are written one after another (streaming): about 3 lines or 24 characters each.
+/// The characters of a piece, and the most pieces a text is cut into.
+const PIECE_CHARS: usize = 24;
+const MAX_PIECES: usize = 240;
+
+/// A text in the pieces that are written one after another (streaming): about 3 lines or 24 characters each. A text too
+/// long for MAX_PIECES of them (the figures) is cut into larger ones, whatever their lines, to be written in about 12
+/// seconds (the mocks wait a third of pace() after each).
 pub fn pieces(text: &str) -> Vec<String> {
+    let chars: Vec<char> = text.chars().collect();
+    if chars.len() > PIECE_CHARS * MAX_PIECES {
+        let size = chars.len().div_ceil(MAX_PIECES);
+        return chars.chunks(size).map(|c| c.iter().collect()).collect();
+    }
     let mut out = Vec::new();
     let mut cur = String::new();
-    for c in text.chars() {
+    for c in chars {
         cur.push(c);
-        if (c == '\n' && cur.matches('\n').count() >= 3) || cur.chars().count() >= 24 {
+        if (c == '\n' && cur.matches('\n').count() >= 3) || cur.chars().count() >= PIECE_CHARS {
             out.push(std::mem::take(&mut cur));
         }
     }
@@ -316,7 +337,7 @@ pub fn sample_conversation(id: &str, cwd: &str, now: i64) -> Conversation {
         cwd: cwd.into(),
         name: Some(SAMPLE_TITLE.into()),
         created_ms: start,
-        updated_ms: start + 3 * 60_000,
+        updated_ms: start + turns.len() as i64 * 60_000,
         model: None,
         effort: None,
         turns,
@@ -373,6 +394,7 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::visuals::{CATALOG, VISUAL_LANG, check_visual};
 
     #[test]
     fn the_words_of_a_message_choose_its_script() {
@@ -382,9 +404,52 @@ mod tests {
         assert!(matches!(steps.last(), Some(Step::Fail(m)) if m == FAIL_MESSAGE));
         let (steps, _) = reply_to("長い返事を", 0);
         assert_eq!(steps, vec![Step::Text(LONG_TEXT.into())]);
+        for text in ["図を見せて", "Show me the VISUALS", "gasho-ui のブロックを"] {
+            assert_eq!(
+                reply_to(text, 0).0,
+                vec![Step::Text(FIGURES_TEXT.trim_end().into())],
+                "{text}"
+            );
+        }
+        // The words that were there before come first.
+        let (steps, _) = reply_to("長い返事で、図も", 0);
+        assert_eq!(steps, vec![Step::Text(LONG_TEXT.into())]);
         let (steps, _) = reply_to("こんにちは", 0);
         assert!(matches!(&steps[1], Step::Command { command, ask: false, .. } if command == LISTED_COMMAND));
-        assert!(matches!(&steps[2], Step::Text(t) if t.contains("「許可」")));
+        assert!(matches!(&steps[2], Step::Text(t) if t.contains("「許可」") && t.contains("「図」")));
+    }
+
+    /// The JSON of each gasho-ui block of `text`, in order.
+    fn blocks(text: &str) -> Vec<&str> {
+        text.split(&format!("```{VISUAL_LANG}\n"))
+            .skip(1)
+            .map(|rest| rest.split_once("\n```").expect("a closed block").0)
+            .collect()
+    }
+
+    #[test]
+    fn the_figures_are_every_component_of_the_catalog_as_visual_check_gives_them_and_a_last_one_it_refuses() {
+        let all = blocks(FIGURES_TEXT);
+        let (wrong, right) = all.split_last().unwrap();
+        let mut shown = Vec::new();
+        for json in right {
+            let r = check_visual(json);
+            assert!(r.ok && r.warnings.is_empty(), "{:?} {:?}\n{json}", r.errors, r.warnings);
+            assert_eq!(r.block, Some(format!("```{VISUAL_LANG}\n{json}\n```")));
+            // The numbers are made up, and each figure says so.
+            let v: serde_json::Value = serde_json::from_str(json).unwrap();
+            assert!(v["source"].as_str().unwrap().contains("見本"), "{json}");
+            shown.extend(r.component);
+        }
+        // A component added to the catalog needs its figure here (figures.md).
+        let mut known: Vec<&str> = CATALOG.iter().map(|e| e.id).collect();
+        known.sort();
+        shown.sort();
+        assert_eq!(shown, known);
+        let r = check_visual(wrong);
+        assert!(!r.ok && !r.errors.is_empty());
+        // The daemon cuts a text of 40,000 characters (MAX_TEXT of transcript.rs and codex_map.rs).
+        assert!(FIGURES_TEXT.chars().count() < 40_000);
     }
 
     #[test]
@@ -398,18 +463,24 @@ mod tests {
         let p = pieces(LONG_TEXT);
         assert!(p.len() > 5);
         assert_eq!(p.concat(), LONG_TEXT);
+        assert!(p.iter().all(|p| p.chars().count() <= PIECE_CHARS));
+        // The figures, many times longer, in pieces enough to see a block half written, yet not for minutes.
+        let p = pieces(FIGURES_TEXT);
+        assert!((200..=MAX_PIECES).contains(&p.len()), "{}", p.len());
+        assert_eq!(p.concat(), FIGURES_TEXT);
     }
 
     #[test]
-    fn the_sample_conversation_has_a_plain_answer_an_allowed_command_and_an_error() {
+    fn the_sample_conversation_has_a_plain_answer_an_allowed_command_the_figures_and_an_error() {
         let c = sample_conversation("s1", "/w", 10_000_000);
-        assert_eq!(c.turns.len(), 3);
+        assert_eq!(c.turns.len(), 4);
         assert_eq!(c.turns[0].outcome, Outcome::Completed);
         assert!(c.turns[1].events.iter().any(
             |e| matches!(e, Event::Command { command, status, .. } if command == ASKED_COMMAND && status == "completed")
         ));
-        assert_eq!(c.turns[2].outcome, Outcome::Failed);
-        assert_eq!(c.turns[2].error.as_deref(), Some(FAIL_MESSAGE));
+        assert!(matches!(&c.turns[2].events[..], [Event::Text { text, .. }] if text == FIGURES_TEXT.trim_end()));
+        assert_eq!(c.turns[3].outcome, Outcome::Failed);
+        assert_eq!(c.turns[3].error.as_deref(), Some(FAIL_MESSAGE));
         assert_eq!(c.name.as_deref(), Some(SAMPLE_TITLE));
     }
 

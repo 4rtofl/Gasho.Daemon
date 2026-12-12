@@ -696,7 +696,7 @@ mod tests {
         .await
         .unwrap();
         let k = kinds(&heard);
-        assert_eq!(k.iter().filter(|k| *k == "user_message_chunk").count(), 3);
+        assert_eq!(k.iter().filter(|k| *k == "user_message_chunk").count(), 4);
         assert!(k.contains(&"tool_call_update".to_string()));
         let missing = rpc
             .request("session/load", json!({ "sessionId": "nope", "cwd": "/w" }), T)
