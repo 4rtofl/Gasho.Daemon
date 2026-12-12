@@ -962,7 +962,7 @@ mod tests {
             .iter()
             .map(|t| t["status"].as_str().unwrap())
             .collect();
-        assert_eq!(statuses, ["completed", "completed", "failed"]);
+        assert_eq!(statuses, ["completed", "completed", "completed", "failed"]);
         let missing = rpc.request("thread/resume", json!({ "threadId": "nope" })).await;
         assert!(missing.unwrap_err().to_string().contains("no rollout found"));
     }
