@@ -938,6 +938,13 @@ export type AutomationTrigger =
   | { type: "checks"; repo: string; conclusion?: AutomationChecksConclusion }
   /** A comment on an issue or a pull request (its conversation, not a review's). `on`: on these only. */
   | { type: "comment"; repo: string; on?: AutomationCommentOn; author?: string; body?: string }
+  /**
+   * A review requested of a person on a pull request, or requested again (each request is an event of its own; one of
+   * a team is not). `reviewer`: of this login only ("@me": the one gh is logged in as on the working server).
+   * `author`: on the pull requests opened by this login only. Run only while the Beta feature
+   * review-request-automations is enabled too.
+   */
+  | { type: "reviewRequest"; repo: string; reviewer?: string; author?: string }
   /** Every day at `at` ("HH:MM", the working server's local time), or on the days `days` only. */
   | { type: "schedule"; at: string; days?: AutomationDay[] };
 
@@ -961,6 +968,8 @@ export interface Automation {
   folder: AutomationFolder;
   /** The text sent: {number}, {repo}, {branch}, {url}, {author} and {title} are filled in with the event's. */
   prompt: string;
+  /** true: its session is started with Claude in Chrome (session.launch's `chrome`); absent when it is not. */
+  chrome?: boolean;
   /** false: paused. */
   enabled: boolean;
   createdAt: Int;
@@ -972,12 +981,15 @@ export interface Automation {
   error?: string;
 }
 
-export type AutomationEventKind = "review" | "checks" | "comment" | "schedule";
+export type AutomationEventKind = "review" | "checks" | "comment" | "schedule" | "reviewRequest";
 
 /** The event that ran an automation. */
 export interface AutomationEvent {
   kind: AutomationEventKind;
-  /** When it happened: a review's or comment's submission, the end of the last check, the time of a schedule. */
+  /**
+   * When it happened: a review's or comment's submission, the end of the last check, the time of a schedule, a review's
+   * request.
+   */
   at: Int;
   repo?: string;
   /** The pull request's (or the issue's, for a comment). */
@@ -985,8 +997,10 @@ export interface AutomationEvent {
   title?: string;
   /** The review's, comment's or pull request's page on GitHub. */
   url?: string;
-  /** Who reviewed or commented. */
+  /** Who reviewed or commented; for a review requested, who opened the pull request. */
   author?: string;
+  /** Of whom a review was requested (reviewRequest). */
+  reviewer?: string;
   /** A review's verdict (AutomationReviewState), or how the checks ended (AutomationChecksConclusion). */
   state?: string;
   /** The pull request's branch. */

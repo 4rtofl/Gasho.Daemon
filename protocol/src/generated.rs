@@ -827,6 +827,10 @@ impl ::std::convert::From<&AskedQuestion> for AskedQuestion {
 ///      "description": "Only the events from this time on start it: when it was added, changed or resumed.",
 ///      "$ref": "#/definitions/Int"
 ///    },
+///    "chrome": {
+///      "description": "true: its session is started with Claude in Chrome (session.launch's `chrome`); absent when it is not.",
+///      "type": "boolean"
+///    },
 ///    "createdAt": {
 ///      "$ref": "#/definitions/Int"
 ///    },
@@ -870,6 +874,9 @@ pub struct Automation {
     ///Only the events from this time on start it: when it was added, changed or resumed.
     #[serde(rename = "activeSince")]
     pub active_since: crate::int::Int,
+    ///true: its session is started with Claude in Chrome (session.launch's `chrome`); absent when it is not.
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub chrome: ::std::option::Option<bool>,
     #[serde(rename = "createdAt")]
     pub created_at: crate::int::Int,
     ///false: paused.
@@ -1134,11 +1141,11 @@ impl ::std::convert::TryFrom<::std::string::String> for AutomationDay {
 ///  ],
 ///  "properties": {
 ///    "at": {
-///      "description": "When it happened: a review's or comment's submission, the end of the last check, the time of a schedule.",
+///      "description": "When it happened: a review's or comment's submission, the end of the last check, the time of a schedule, a review's request.",
 ///      "$ref": "#/definitions/Int"
 ///    },
 ///    "author": {
-///      "description": "Who reviewed or commented.",
+///      "description": "Who reviewed or commented; for a review requested, who opened the pull request.",
 ///      "type": "string"
 ///    },
 ///    "branch": {
@@ -1153,6 +1160,10 @@ impl ::std::convert::TryFrom<::std::string::String> for AutomationDay {
 ///      "$ref": "#/definitions/Int"
 ///    },
 ///    "repo": {
+///      "type": "string"
+///    },
+///    "reviewer": {
+///      "description": "Of whom a review was requested (reviewRequest).",
 ///      "type": "string"
 ///    },
 ///    "state": {
@@ -1174,9 +1185,9 @@ impl ::std::convert::TryFrom<::std::string::String> for AutomationDay {
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct AutomationEvent {
-    ///When it happened: a review's or comment's submission, the end of the last check, the time of a schedule.
+    ///When it happened: a review's or comment's submission, the end of the last check, the time of a schedule, a review's request.
     pub at: crate::int::Int,
-    ///Who reviewed or commented.
+    ///Who reviewed or commented; for a review requested, who opened the pull request.
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub author: ::std::option::Option<::std::string::String>,
     ///The pull request's branch.
@@ -1188,6 +1199,9 @@ pub struct AutomationEvent {
     pub number: ::std::option::Option<crate::int::Int>,
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub repo: ::std::option::Option<::std::string::String>,
+    ///Of whom a review was requested (reviewRequest).
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub reviewer: ::std::option::Option<::std::string::String>,
     ///A review's verdict (AutomationReviewState), or how the checks ended (AutomationChecksConclusion).
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub state: ::std::option::Option<::std::string::String>,
@@ -1213,7 +1227,8 @@ impl ::std::convert::From<&AutomationEvent> for AutomationEvent {
 ///    "review",
 ///    "checks",
 ///    "comment",
-///    "schedule"
+///    "schedule",
+///    "reviewRequest"
 ///  ]
 ///}
 /// ```
@@ -1228,6 +1243,8 @@ pub enum AutomationEventKind {
     Comment,
     #[serde(rename = "schedule")]
     Schedule,
+    #[serde(rename = "reviewRequest")]
+    ReviewRequest,
     /// A value this version does not know (sent by a newer peer): read, never written.
     #[serde(other, skip_serializing)]
     Unrecognized,
@@ -1244,6 +1261,7 @@ impl ::std::fmt::Display for AutomationEventKind {
             Self::Checks => f.write_str("checks"),
             Self::Comment => f.write_str("comment"),
             Self::Schedule => f.write_str("schedule"),
+            Self::ReviewRequest => f.write_str("reviewRequest"),
             Self::Unrecognized => "<unrecognized>".fmt(f),
         }
     }
@@ -1256,6 +1274,7 @@ impl ::std::str::FromStr for AutomationEventKind {
             "checks" => Ok(Self::Checks),
             "comment" => Ok(Self::Comment),
             "schedule" => Ok(Self::Schedule),
+            "reviewRequest" => Ok(Self::ReviewRequest),
             _ => Err("invalid value".into()),
         }
     }
@@ -1645,6 +1664,29 @@ impl ::std::convert::TryFrom<::std::string::String> for AutomationSkip {
 ///    {
 ///      "type": "object",
 ///      "required": [
+///        "repo",
+///        "type"
+///      ],
+///      "properties": {
+///        "author": {
+///          "type": "string"
+///        },
+///        "repo": {
+///          "type": "string"
+///        },
+///        "reviewer": {
+///          "type": "string"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "reviewRequest"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
 ///        "at",
 ///        "type"
 ///      ],
@@ -1697,6 +1739,14 @@ pub enum AutomationTrigger {
         #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
         on: ::std::option::Option<AutomationCommentOn>,
         repo: ::std::string::String,
+    },
+    #[serde(rename = "reviewRequest")]
+    ReviewRequest {
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        author: ::std::option::Option<::std::string::String>,
+        repo: ::std::string::String,
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        reviewer: ::std::option::Option<::std::string::String>,
     },
     #[serde(rename = "schedule")]
     Schedule {

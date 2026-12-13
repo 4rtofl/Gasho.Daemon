@@ -1,6 +1,6 @@
 // Reads the events of a repository on GitHub with gh's GraphQL (with gh's own login): the reviews and comments of the
-// issues and pull requests updated since a time, and the checks of the open pull requests' head commits. One call of gh
-// for a repository each time.
+// issues and pull requests updated since a time, the reviews requested of people on those pull requests, and the checks
+// of the open pull requests' head commits. One call of gh for a repository each time.
 use std::time::Duration;
 
 use serde_json::Value;
@@ -13,7 +13,8 @@ const PAGE: usize = 50;
 const TIMEOUT: Duration = Duration::from_secs(60);
 const MAX_OUTPUT: usize = 32 * 1024 * 1024;
 
-const QUERY: &str = "query($updated: String!, $open: String!, $withUpdated: Boolean!, $withOpen: Boolean!) {
+const QUERY: &str = "query($updated: String!, $open: String!, $withUpdated: Boolean!, $withOpen: Boolean!, $withRequests: Boolean!) {
+  viewer @include(if: $withRequests) { login }
   updated: search(query: $updated, type: ISSUE, first: 50) @include(if: $withUpdated) {
     nodes {
       __typename
@@ -21,6 +22,10 @@ const QUERY: &str = "query($updated: String!, $open: String!, $withUpdated: Bool
         number title url updatedAt headRefName isCrossRepository
         reviews(last: 20) { nodes { id url state body submittedAt author { login } } }
         comments(last: 20) { nodes { id url body createdAt author { login } } }
+        author @include(if: $withRequests) { login }
+        timelineItems(itemTypes: [REVIEW_REQUESTED_EVENT], last: 20) @include(if: $withRequests) {
+          nodes { ... on ReviewRequestedEvent { id createdAt requestedReviewer { __typename ... on User { login } } } }
+        }
       }
       ... on Issue {
         number title url updatedAt
@@ -55,9 +60,19 @@ fn search_time(ms: i64) -> String {
     format!("{}Z", &iso[..19])
 }
 
-/// The arguments of gh for a read of `repo`: the updates since `since` (when `updates`), the open pull requests'
-/// checks (when `checks`).
-pub fn args(repo: &str, since: i64, updates: bool, checks: bool) -> Vec<String> {
+/// What a read of a repository reads.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Wants {
+    /// The issues and pull requests updated: their reviews and comments.
+    pub updates: bool,
+    /// The open pull requests' checks.
+    pub checks: bool,
+    /// The reviews requested on the pull requests updated, and who gh is logged in as (also reads the updates).
+    pub requests: bool,
+}
+
+/// The arguments of gh for a read of `repo` from `since`, of what `wants` says.
+pub fn args(repo: &str, since: i64, wants: Wants) -> Vec<String> {
     let s = |x: &str| x.to_string();
     vec![
         s("api"),
@@ -69,15 +84,17 @@ pub fn args(repo: &str, since: i64, updates: bool, checks: bool) -> Vec<String> 
         s("-f"),
         format!("open=repo:{repo} is:pr is:open sort:updated-desc"),
         s("-F"),
-        format!("withUpdated={updates}"),
+        format!("withUpdated={}", wants.updates || wants.requests),
         s("-F"),
-        format!("withOpen={checks}"),
+        format!("withOpen={}", wants.checks),
+        s("-F"),
+        format!("withRequests={}", wants.requests),
     ]
 }
 
 /// Reads `repo` with gh (`gh`: its path), from `since`; `now` is when the read began.
-pub async fn read(gh: &str, repo: &str, since: i64, now: i64, updates: bool, checks: bool) -> Result<Read, String> {
-    let out = crate::github::exec(gh, &args(repo, since, updates, checks), TIMEOUT, MAX_OUTPUT)
+pub async fn read(gh: &str, repo: &str, since: i64, now: i64, wants: Wants) -> Result<Read, String> {
+    let out = crate::github::exec(gh, &args(repo, since, wants), TIMEOUT, MAX_OUTPUT)
         .await
         .map_err(|e| {
             let said = e.stderr.trim();
@@ -115,6 +132,7 @@ fn ms_at(v: &Value, k: &str) -> Option<i64> {
 /// The events in what GitHub answered (`data`) for `repo`; `now` is when the read began.
 pub fn read_of(data: &Value, repo: &str, now: i64) -> Read {
     let mut events = Vec::new();
+    let viewer = data.get("viewer").and_then(|v| string_at(v, "login"));
     let updated: Vec<&Value> = nodes(data.get("updated")).collect();
     for n in &updated {
         let pr = str_at(n, "__typename") == Some("PullRequest");
@@ -159,6 +177,22 @@ pub fn read_of(data: &Value, repo: &str, now: i64) -> Read {
                 url: string_at(c, "url").or(base.url.clone()),
                 author: c.get("author").and_then(|a| string_at(a, "login")),
                 body: string_at(c, "body"),
+                ..base.clone()
+            });
+        }
+        // A review requested of a person (one of a team has no login), each time it is requested.
+        for q in nodes(n.get("timelineItems")) {
+            let reviewer = q.get("requestedReviewer").and_then(|r| string_at(r, "login"));
+            let (Some(id), Some(at), Some(reviewer)) = (str_at(q, "id"), ms_at(q, "createdAt"), reviewer) else {
+                continue;
+            };
+            events.push(Event {
+                key: format!("review-request:{id}"),
+                kind: Kind::ReviewRequest,
+                at,
+                author: n.get("author").and_then(|a| string_at(a, "login")),
+                reviewer: Some(reviewer),
+                viewer: viewer.clone(),
                 ..base.clone()
             });
         }

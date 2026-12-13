@@ -7,7 +7,7 @@ use gasho_protocol::{AutomationSkip, GitHubRepo, HubToDaemon, Int, RegisteredRep
 use serde_json::{Value, json};
 
 use super::super::Daemon;
-use super::super::beta::GITHUB_AUTOMATIONS;
+use super::super::beta::{GITHUB_AUTOMATIONS, REVIEW_REQUEST_AUTOMATIONS};
 use super::super::trial::tests::{last_of, make};
 use crate::automations::DAILY_LIMIT;
 use crate::util::{iso_time, now_ms};
@@ -93,7 +93,39 @@ fn triage() -> Value {
 }
 
 fn started(d: &Daemon) -> Vec<(String, String, String)> {
+    started_with_chrome(d)
+        .into_iter()
+        .map(|(c, n, p, _)| (c, n, p))
+        .collect()
+}
+
+fn started_with_chrome(d: &Daemon) -> Vec<super::Started> {
     d.automations.started.lock().unwrap().clone().unwrap()
+}
+
+/// A pull request updated, opened by `author`, with these reviews requested ((id, of whom, when)); gh is logged in as
+/// "me".
+fn pr_with_requests(number: i64, author: &str, requests: &[(&str, &str, i64)]) -> Value {
+    let nodes: Vec<Value> = requests
+        .iter()
+        .map(|(id, who, at)| {
+            json!({ "id": id, "createdAt": iso_time(*at), "requestedReviewer": { "__typename": "User", "login": who } })
+        })
+        .collect();
+    json!({ "viewer": { "login": "me" }, "updated": { "nodes": [{
+        "__typename": "PullRequest", "number": number, "title": "Epic", "url": format!("https://github.com/O/R/pull/{number}"),
+        "updatedAt": iso_time(now_ms()), "headRefName": "feat/1", "isCrossRepository": false, "author": { "login": author },
+        "reviews": { "nodes": [] }, "comments": { "nodes": [] }, "timelineItems": { "nodes": nodes },
+    }] } })
+}
+
+fn epic_review(chrome: bool) -> Value {
+    let mut a = json!({ "name": "epic-review", "trigger": { "type": "reviewRequest", "repo": "o/r", "reviewer": "@me" },
+        "folder": { "type": "path", "path": "/" }, "prompt": "/epic-review {number} {author}" });
+    if chrome {
+        a["chrome"] = json!(true);
+    }
+    a
 }
 
 fn runs(d: &Daemon) -> Vec<gasho_protocol::AutomationRun> {
@@ -409,4 +441,137 @@ async fn checks_that_end_again_on_the_same_commit_do_not_start_a_session_again_d
     d.look_at_automations().await;
     assert!(started(&d).is_empty());
     assert!(runs(&d).is_empty());
+}
+
+#[tokio::test]
+async fn a_review_requested_of_me_starts_a_session_once_for_each_request_with_claude_in_chrome() {
+    let dir = tempfile::tempdir().unwrap();
+    let (d, _) = daemon(dir.path(), false);
+    d.on_beta(vec![GITHUB_AUTOMATIONS.into(), REVIEW_REQUEST_AUTOMATIONS.into()]);
+    let a = add(&d, epic_review(true)).await;
+    assert_eq!(a["chrome"], true);
+    assert_eq!(a["trigger"]["reviewer"], "@me");
+    let soon = now_ms() + 1000;
+    answer(dir.path(), pr_with_requests(5, "bot", &[("RR1", "me", soon)]));
+    d.look_at_automations().await;
+    assert_eq!(
+        started_with_chrome(&d),
+        [(
+            "/".to_string(),
+            "epic-review #5".to_string(),
+            "/epic-review 5 bot".to_string(),
+            true
+        )]
+    );
+    let calls = std::fs::read_to_string(dir.path().join("gh-calls")).unwrap();
+    assert!(calls.contains("withRequests=true"), "{calls}");
+    let r = runs(&d);
+    assert_eq!(
+        (
+            r[0].event.kind,
+            r[0].event.reviewer.as_deref(),
+            r[0].event.author.as_deref()
+        ),
+        (
+            gasho_protocol::AutomationEventKind::ReviewRequest,
+            Some("me"),
+            Some("bot")
+        )
+    );
+
+    // The same request read again: nothing more. Requested again: once more.
+    d.look_at_automations().await;
+    assert_eq!(started(&d).len(), 1);
+    answer(
+        dir.path(),
+        pr_with_requests(5, "bot", &[("RR1", "me", soon), ("RR2", "me", soon + 1)]),
+    );
+    d.look_at_automations().await;
+    assert_eq!(started(&d).len(), 2);
+    d.look_at_automations().await;
+    assert_eq!(started(&d).len(), 2);
+}
+
+#[tokio::test]
+async fn a_review_requested_of_another_or_on_another_ones_pull_request_starts_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let (d, _) = daemon(dir.path(), false);
+    d.on_beta(vec![GITHUB_AUTOMATIONS.into(), REVIEW_REQUEST_AUTOMATIONS.into()]);
+    let mut a = epic_review(false);
+    a["trigger"]["author"] = json!("bot");
+    add(&d, a).await;
+    let soon = now_ms() + 1000;
+    answer(dir.path(), pr_with_requests(5, "bot", &[("RR1", "other", soon)]));
+    d.look_at_automations().await;
+    answer(dir.path(), pr_with_requests(6, "person", &[("RR2", "me", soon)]));
+    d.look_at_automations().await;
+    assert!(started(&d).is_empty() && runs(&d).is_empty());
+    // One that matches, without --chrome: started without Claude in Chrome.
+    answer(dir.path(), pr_with_requests(7, "bot", &[("RR3", "me", soon)]));
+    d.look_at_automations().await;
+    assert!(!started_with_chrome(&d)[0].3);
+}
+
+#[tokio::test]
+async fn a_review_requested_starts_nothing_while_review_request_automations_is_not_enabled() {
+    let dir = tempfile::tempdir().unwrap();
+    let (d, _) = daemon(dir.path(), false);
+    add(&d, epic_review(true)).await;
+    add(&d, triage()).await;
+    let list = d.on_automation_control("automation.list", &json!({})).await;
+    assert_eq!(
+        (list["active"].clone(), list["reviewRequestActive"].clone()),
+        (json!(true), json!(false))
+    );
+    let soon = now_ms() + 1000;
+    answer(dir.path(), pr_with_requests(5, "bot", &[("RR1", "me", soon)]));
+    d.look_at_automations().await;
+    assert!(started(&d).is_empty() && runs(&d).is_empty());
+    // The reviews requested are not read for it.
+    let calls = std::fs::read_to_string(dir.path().join("gh-calls")).unwrap();
+    assert!(calls.contains("withRequests=false"), "{calls}");
+
+    // Enabled: it starts on the request.
+    d.on_beta(vec![GITHUB_AUTOMATIONS.into(), REVIEW_REQUEST_AUTOMATIONS.into()]);
+    let list = d.on_automation_control("automation.list", &json!({})).await;
+    assert_eq!(list["reviewRequestActive"], true);
+    d.look_at_automations().await;
+    assert_eq!(started(&d).len(), 1);
+
+    // Without github-automations, nothing runs at all.
+    let dir = tempfile::tempdir().unwrap();
+    let (d, _) = daemon(dir.path(), true);
+    d.on_beta(vec![REVIEW_REQUEST_AUTOMATIONS.into()]);
+    add(&d, epic_review(false)).await;
+    answer(
+        dir.path(),
+        pr_with_requests(5, "bot", &[("RR1", "me", now_ms() + 1000)]),
+    );
+    d.look_at_automations().await;
+    assert!(started(&d).is_empty());
+}
+
+#[tokio::test]
+async fn claude_in_chrome_is_put_on_and_taken_off_an_automation() {
+    let dir = tempfile::tempdir().unwrap();
+    let (d, _) = daemon(dir.path(), false);
+    let a = add(&d, triage()).await;
+    assert!(a.get("chrome").is_none());
+    let id = a["id"].as_str().unwrap().to_string();
+    let mut on = triage();
+    on["chrome"] = json!(true);
+    let r = d
+        .on_automation_control("automation.update", &json!({ "id": id, "automation": on }))
+        .await;
+    assert_eq!(r["automation"]["chrome"], true, "{r}");
+    let r = d
+        .on_automation_control("automation.update", &json!({ "id": id, "automation": triage() }))
+        .await;
+    assert!(r["automation"].get("chrome").is_none(), "{r}");
+    let mut wrong = triage();
+    wrong["chrome"] = json!("yes");
+    let r = d
+        .on_automation_control("automation.add", &json!({ "automation": wrong }))
+        .await;
+    assert_eq!(r["ok"], false);
 }

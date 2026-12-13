@@ -147,3 +147,66 @@ async fn pause_resume_remove_and_runs_ask_the_daemon() {
         ]
     );
 }
+
+#[tokio::test]
+async fn add_and_edit_make_an_automation_of_a_review_requested_and_put_claude_in_chrome_on_and_off() {
+    let d = daemon(json!({ "ok": true, "active": true, "reviewRequestActive": false, "automations": [] }));
+    let a = args(
+        "add --name epic-review --on review-request --repo o/e --reviewer @me --author bot --cwd e --chrome --prompt /epic-review",
+    );
+    automation_command(&a, &io(&d)).await.unwrap();
+    assert_eq!(
+        asked(&d, "automation.add")["automation"],
+        json!({ "name": "epic-review", "folder": { "type": "path", "path": "/here/e" }, "prompt": "/epic-review", "chrome": true,
+            "trigger": { "type": "reviewRequest", "repo": "o/e", "reviewer": "@me", "author": "bot" } })
+    );
+    // No automation of review-request is in the list the made-up daemon gives: nothing said.
+    assert!(d.notes.borrow().is_empty());
+
+    let epic = json!({ "id": "a2", "name": "epic-review", "folder": { "type": "path", "path": "/e" }, "prompt": "p", "chrome": true,
+        "trigger": { "type": "reviewRequest", "repo": "o/e", "reviewer": "@me" } });
+    // Listed while review-request-automations is not enabled: said on stderr.
+    let d = daemon(json!({ "ok": true, "active": true, "reviewRequestActive": false, "automations": [epic.clone()] }));
+    automation_command(&args("list"), &io(&d)).await.unwrap();
+    assert!(d.notes.borrow()[0].contains("review-request-automations"));
+
+    // Changed: the same event keeps its conditions and Claude in Chrome unless told.
+    let d = daemon(json!({ "ok": true, "active": true, "reviewRequestActive": true, "automations": [epic.clone()] }));
+    automation_command(&args("edit a2 --author bot"), &io(&d))
+        .await
+        .unwrap();
+    let r = asked(&d, "automation.update")["automation"].clone();
+    assert_eq!(
+        (r["trigger"].clone(), r["chrome"].clone()),
+        (
+            json!({ "type": "reviewRequest", "repo": "o/e", "reviewer": "@me", "author": "bot" }),
+            json!(true)
+        )
+    );
+    assert!(d.notes.borrow().is_empty());
+    let d = daemon(json!({ "ok": true, "active": true, "reviewRequestActive": true, "automations": [epic] }));
+    automation_command(&args("edit epic-review --chrome=false"), &io(&d))
+        .await
+        .unwrap();
+    let r = asked(&d, "automation.update")["automation"].clone();
+    assert!(r.get("chrome").is_none(), "{r}");
+    assert_eq!(r["trigger"]["type"], "reviewRequest");
+
+    let d = daemon(json!({ "ok": true, "active": true, "automations": [triage()] }));
+    automation_command(&args("edit triage --chrome"), &io(&d))
+        .await
+        .unwrap();
+    assert_eq!(asked(&d, "automation.update")["automation"]["chrome"], true);
+
+    for wrong in [
+        "add --name t --on review-request --state approved --worktree --prompt p",
+        "add --name t --on review --reviewer me --worktree --prompt p",
+        "add --name t --on review --chrome=yes --worktree --prompt p",
+        "add --name t --on review --chrome --chrome --worktree --prompt p",
+        "pause t --chrome",
+    ] {
+        let d = daemon(json!({ "ok": true, "active": true, "automations": [] }));
+        assert!(automation_command(&args(wrong), &io(&d)).await.is_err(), "{wrong}");
+        assert!(d.asked.borrow().iter().all(|r| r["op"] == "automation.list"), "{wrong}");
+    }
+}

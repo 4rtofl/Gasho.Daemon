@@ -19,7 +19,7 @@ use crate::session_args::{GashoMcp, Tools};
 /// list) is enabled only while every gasho-daemon connected says its id. The id of a feature that this version does
 /// not run is not said: the Gasho server would take it as there. A Beta feature of gasho-daemon adds its id here, with
 /// the code that runs it.
-pub(crate) const KNOWN: [&str; 12] = [
+pub(crate) const KNOWN: [&str; 13] = [
     SESSION_PAGING,
     GITHUB_AUTOMATIONS,
     CLONE_PALETTE,
@@ -32,6 +32,7 @@ pub(crate) const KNOWN: [&str; 12] = [
     REPLY_VISUALS,
     WORK_STEPS,
     API_ACCOUNTS,
+    REVIEW_REQUEST_AUTOMATIONS,
 ];
 
 /// The session screen that shows a conversation a turn at a time (Gasho.Hub's docs/session-paging.md): the sessions
@@ -89,6 +90,11 @@ pub(crate) const WORK_STEPS: &str = "work-steps";
 /// session-accounts is enabled too: the capabilities list them, and a session starts, wakes and forks with one. While it
 /// is not, `gasho-daemon account` still adds, lists and removes them, and a session that runs with one keeps it.
 pub(crate) const API_ACCOUNTS: &str = "api-accounts";
+
+/// The automations that start on a review requested on a pull request (4rtofl/Gasho.Epic#730; automations.rs), only
+/// while github-automations is enabled too: while it is not, they are kept and listed (automation.list's
+/// reviewRequestActive is false) but read nothing and start nothing.
+pub(crate) const REVIEW_REQUEST_AUTOMATIONS: &str = "review-request-automations";
 
 /// The ids this gasho-daemon says it knows (KNOWN), and those enabled for it, as the Gasho server last told.
 pub(crate) struct BetaFeatures {
@@ -219,7 +225,8 @@ mod tests {
                 "just-chat-pickers",
                 "reply-visuals",
                 "work-steps",
-                "api-accounts"
+                "api-accounts",
+                "review-request-automations"
             ])
         );
 
