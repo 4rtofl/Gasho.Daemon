@@ -1,0 +1,1795 @@
+{
+  "replies": [
+    {
+      "prompt": "許可をください",
+      "n": 0,
+      "steps": [
+        {
+          "text": "「許可をください」ですね。ファイルを作るので、コマンドの実行の許可を求めます。"
+        },
+        {
+          "command": "touch gasho-mock.txt",
+          "output": "",
+          "ask": true
+        },
+        {
+          "text": "gasho-mock.txt を作りました（モックなので、実際には何も実行していません）。"
+        }
+      ],
+      "usage": {
+        "input": 19,
+        "output": 144,
+        "cacheRead": 12000,
+        "cacheCreation": 1500
+      }
+    },
+    {
+      "prompt": "許可をください",
+      "n": 3,
+      "steps": [
+        {
+          "text": "「許可をください」ですね。ファイルを作るので、コマンドの実行の許可を求めます。"
+        },
+        {
+          "command": "touch gasho-mock.txt",
+          "output": "",
+          "ask": true
+        },
+        {
+          "text": "gasho-mock.txt を作りました（モックなので、実際には何も実行していません）。"
+        }
+      ],
+      "usage": {
+        "input": 19,
+        "output": 144,
+        "cacheRead": 21000,
+        "cacheCreation": 1500
+      }
+    },
+    {
+      "prompt": "Show me an ERROR",
+      "n": 0,
+      "steps": [
+        {
+          "text": "「Show me an ERROR」を受け取りました。このあと、筋書きどおりにエラーで止まります。"
+        },
+        {
+          "fail": "モックのエラーです：筋書きどおりにターンを失敗させました。"
+        }
+      ],
+      "usage": {
+        "input": 28,
+        "output": 109,
+        "cacheRead": 12000,
+        "cacheCreation": 1500
+      }
+    },
+    {
+      "prompt": "Show me an ERROR",
+      "n": 3,
+      "steps": [
+        {
+          "text": "「Show me an ERROR」を受け取りました。このあと、筋書きどおりにエラーで止まります。"
+        },
+        {
+          "fail": "モックのエラーです：筋書きどおりにターンを失敗させました。"
+        }
+      ],
+      "usage": {
+        "input": 28,
+        "output": 109,
+        "cacheRead": 21000,
+        "cacheCreation": 1500
+      }
+    },
+    {
+      "prompt": "長い返事を",
+      "n": 0,
+      "steps": [
+        {
+          "text": "長い返事の見本です。少しずつ書いていきます。\n\n## 表\n\n| 部品 | 役目 |\n| --- | --- |\n| daemon | エージェントを動かす |\n| hub | daemon と画面をつなぐ |\n| web | 会話の画面 |\n\n## コード\n\n```rust\nfn main() {\n    println!(\"モックの見本です\");\n}\n```\n\n## 箇条書き\n\n1. 送った文が届く\n2. 返事が少しずつ出る\n3. 使用量が増える\n\n以上で、長い返事の見本は終わりです。"
+        }
+      ],
+      "usage": {
+        "input": 17,
+        "output": 286,
+        "cacheRead": 12000,
+        "cacheCreation": 1500
+      }
+    },
+    {
+      "prompt": "長い返事を",
+      "n": 3,
+      "steps": [
+        {
+          "text": "長い返事の見本です。少しずつ書いていきます。\n\n## 表\n\n| 部品 | 役目 |\n| --- | --- |\n| daemon | エージェントを動かす |\n| hub | daemon と画面をつなぐ |\n| web | 会話の画面 |\n\n## コード\n\n```rust\nfn main() {\n    println!(\"モックの見本です\");\n}\n```\n\n## 箇条書き\n\n1. 送った文が届く\n2. 返事が少しずつ出る\n3. 使用量が増える\n\n以上で、長い返事の見本は終わりです。"
+        }
+      ],
+      "usage": {
+        "input": 17,
+        "output": 286,
+        "cacheRead": 21000,
+        "cacheCreation": 1500
+      }
+    },
+    {
+      "prompt": "図を見せて",
+      "n": 0,
+      "steps": [
+        {
+          "text": "<figures.md>"
+        }
+      ],
+      "usage": {
+        "input": 17,
+        "output": 29503,
+        "cacheRead": 12000,
+        "cacheCreation": 1500
+      }
+    },
+    {
+      "prompt": "図を見せて",
+      "n": 3,
+      "steps": [
+        {
+          "text": "<figures.md>"
+        }
+      ],
+      "usage": {
+        "input": 17,
+        "output": 29503,
+        "cacheRead": 21000,
+        "cacheCreation": 1500
+      }
+    },
+    {
+      "prompt": "Show me the VISUALS",
+      "n": 0,
+      "steps": [
+        {
+          "text": "<figures.md>"
+        }
+      ],
+      "usage": {
+        "input": 31,
+        "output": 29503,
+        "cacheRead": 12000,
+        "cacheCreation": 1500
+      }
+    },
+    {
+      "prompt": "Show me the VISUALS",
+      "n": 3,
+      "steps": [
+        {
+          "text": "<figures.md>"
+        }
+      ],
+      "usage": {
+        "input": 31,
+        "output": 29503,
+        "cacheRead": 21000,
+        "cacheCreation": 1500
+      }
+    },
+    {
+      "prompt": "gasho-ui のブロックを",
+      "n": 0,
+      "steps": [
+        {
+          "text": "<figures.md>"
+        }
+      ],
+      "usage": {
+        "input": 27,
+        "output": 29503,
+        "cacheRead": 12000,
+        "cacheCreation": 1500
+      }
+    },
+    {
+      "prompt": "gasho-ui のブロックを",
+      "n": 3,
+      "steps": [
+        {
+          "text": "<figures.md>"
+        }
+      ],
+      "usage": {
+        "input": 27,
+        "output": 29503,
+        "cacheRead": 21000,
+        "cacheCreation": 1500
+      }
+    },
+    {
+      "prompt": "長い返事で、図も",
+      "n": 0,
+      "steps": [
+        {
+          "text": "長い返事の見本です。少しずつ書いていきます。\n\n## 表\n\n| 部品 | 役目 |\n| --- | --- |\n| daemon | エージェントを動かす |\n| hub | daemon と画面をつなぐ |\n| web | 会話の画面 |\n\n## コード\n\n```rust\nfn main() {\n    println!(\"モックの見本です\");\n}\n```\n\n## 箇条書き\n\n1. 送った文が届く\n2. 返事が少しずつ出る\n3. 使用量が増える\n\n以上で、長い返事の見本は終わりです。"
+        }
+      ],
+      "usage": {
+        "input": 20,
+        "output": 286,
+        "cacheRead": 12000,
+        "cacheCreation": 1500
+      }
+    },
+    {
+      "prompt": "長い返事で、図も",
+      "n": 3,
+      "steps": [
+        {
+          "text": "長い返事の見本です。少しずつ書いていきます。\n\n## 表\n\n| 部品 | 役目 |\n| --- | --- |\n| daemon | エージェントを動かす |\n| hub | daemon と画面をつなぐ |\n| web | 会話の画面 |\n\n## コード\n\n```rust\nfn main() {\n    println!(\"モックの見本です\");\n}\n```\n\n## 箇条書き\n\n1. 送った文が届く\n2. 返事が少しずつ出る\n3. 使用量が増える\n\n以上で、長い返事の見本は終わりです。"
+        }
+      ],
+      "usage": {
+        "input": 20,
+        "output": 286,
+        "cacheRead": 21000,
+        "cacheCreation": 1500
+      }
+    },
+    {
+      "prompt": "こんにちは",
+      "n": 0,
+      "steps": [
+        {
+          "text": "「こんにちは」を受け取りました。フォルダーの中を見てみます。"
+        },
+        {
+          "command": "ls",
+          "output": "README.md\nsrc\ntests",
+          "ask": false
+        },
+        {
+          "text": "これはモックのエージェントの返事です。AI は呼んでいません。\n\n入力欄で「/」を打つと、モックのシナリオ（/mock:…）を選べます。\n\n文に次の言葉を入れても、筋書きが変わります。\n\n- 「許可」：コマンドの実行の許可を求める\n- 「エラー」：ターンをエラーで止める\n- 「長い」：表やコードを含む長い返事を、少しずつ書く\n- 「図」：返答で使える図（gasho-ui）を 1 つずつ並べる\n- 「工程」：工程を set_steps で書きながら、工程ごとにコマンドを実行する"
+        }
+      ],
+      "usage": {
+        "input": 17,
+        "output": 330,
+        "cacheRead": 12000,
+        "cacheCreation": 1500
+      }
+    },
+    {
+      "prompt": "こんにちは",
+      "n": 3,
+      "steps": [
+        {
+          "text": "「こんにちは」を受け取りました。フォルダーの中を見てみます。"
+        },
+        {
+          "command": "ls",
+          "output": "README.md\nsrc\ntests",
+          "ask": false
+        },
+        {
+          "text": "これはモックのエージェントの返事です。AI は呼んでいません。\n\n入力欄で「/」を打つと、モックのシナリオ（/mock:…）を選べます。\n\n文に次の言葉を入れても、筋書きが変わります。\n\n- 「許可」：コマンドの実行の許可を求める\n- 「エラー」：ターンをエラーで止める\n- 「長い」：表やコードを含む長い返事を、少しずつ書く\n- 「図」：返答で使える図（gasho-ui）を 1 つずつ並べる\n- 「工程」：工程を set_steps で書きながら、工程ごとにコマンドを実行する"
+        }
+      ],
+      "usage": {
+        "input": 17,
+        "output": 330,
+        "cacheRead": 21000,
+        "cacheCreation": 1500
+      }
+    },
+    {
+      "prompt": "工程に分けて",
+      "n": 0,
+      "steps": [
+        {
+          "text": "「工程に分けて」ですね。工程に分けて進めます。"
+        },
+        {
+          "tool": "set_steps",
+          "input": {
+            "steps": [
+              {
+                "title": "フォルダーの中を見る",
+                "status": "in_progress"
+              },
+              {
+                "title": "README を読む",
+                "status": "pending"
+              },
+              {
+                "title": "わかったことをまとめる",
+                "status": "pending"
+              }
+            ]
+          },
+          "output": "工程を受けました（3 件中 0 件完了）。今の工程：フォルダーの中を見る。"
+        },
+        {
+          "command": "ls",
+          "output": "README.md\nsrc\ntests",
+          "ask": false
+        },
+        {
+          "tool": "set_steps",
+          "input": {
+            "steps": [
+              {
+                "title": "フォルダーの中を見る",
+                "status": "completed"
+              },
+              {
+                "title": "README を読む",
+                "status": "in_progress"
+              },
+              {
+                "title": "わかったことをまとめる",
+                "status": "pending"
+              }
+            ]
+          },
+          "output": "工程を受けました（3 件中 1 件完了）。今の工程：README を読む。"
+        },
+        {
+          "command": "cat README.md",
+          "output": "# 見本\n\nモックの見本のフォルダーです。",
+          "ask": false
+        },
+        {
+          "tool": "set_steps",
+          "input": {
+            "steps": [
+              {
+                "title": "フォルダーの中を見る",
+                "status": "completed"
+              },
+              {
+                "title": "README を読む",
+                "status": "completed"
+              },
+              {
+                "title": "わかったことをまとめる",
+                "status": "in_progress"
+              }
+            ]
+          },
+          "output": "工程を受けました（3 件中 2 件完了）。今の工程：わかったことをまとめる。"
+        },
+        {
+          "tool": "set_steps",
+          "input": {
+            "steps": [
+              {
+                "title": "フォルダーの中を見る",
+                "status": "completed"
+              },
+              {
+                "title": "README を読む",
+                "status": "completed"
+              },
+              {
+                "title": "わかったことをまとめる",
+                "status": "completed"
+              }
+            ]
+          },
+          "output": "工程を受けました（3 件中 3 件完了）。すべての工程が終わりました。"
+        },
+        {
+          "text": "工程を終えました（モックなので、実際には何も実行していません）。\n\n- フォルダーには README.md・src・tests がある\n- README.md は、見本のフォルダーだと書いている"
+        }
+      ],
+      "usage": {
+        "input": 18,
+        "output": 280,
+        "cacheRead": 12000,
+        "cacheCreation": 1500
+      }
+    },
+    {
+      "prompt": "工程に分けて",
+      "n": 3,
+      "steps": [
+        {
+          "text": "「工程に分けて」ですね。工程に分けて進めます。"
+        },
+        {
+          "tool": "set_steps",
+          "input": {
+            "steps": [
+              {
+                "title": "フォルダーの中を見る",
+                "status": "in_progress"
+              },
+              {
+                "title": "README を読む",
+                "status": "pending"
+              },
+              {
+                "title": "わかったことをまとめる",
+                "status": "pending"
+              }
+            ]
+          },
+          "output": "工程を受けました（3 件中 0 件完了）。今の工程：フォルダーの中を見る。"
+        },
+        {
+          "command": "ls",
+          "output": "README.md\nsrc\ntests",
+          "ask": false
+        },
+        {
+          "tool": "set_steps",
+          "input": {
+            "steps": [
+              {
+                "title": "フォルダーの中を見る",
+                "status": "completed"
+              },
+              {
+                "title": "README を読む",
+                "status": "in_progress"
+              },
+              {
+                "title": "わかったことをまとめる",
+                "status": "pending"
+              }
+            ]
+          },
+          "output": "工程を受けました（3 件中 1 件完了）。今の工程：README を読む。"
+        },
+        {
+          "command": "cat README.md",
+          "output": "# 見本\n\nモックの見本のフォルダーです。",
+          "ask": false
+        },
+        {
+          "tool": "set_steps",
+          "input": {
+            "steps": [
+              {
+                "title": "フォルダーの中を見る",
+                "status": "completed"
+              },
+              {
+                "title": "README を読む",
+                "status": "completed"
+              },
+              {
+                "title": "わかったことをまとめる",
+                "status": "in_progress"
+              }
+            ]
+          },
+          "output": "工程を受けました（3 件中 2 件完了）。今の工程：わかったことをまとめる。"
+        },
+        {
+          "tool": "set_steps",
+          "input": {
+            "steps": [
+              {
+                "title": "フォルダーの中を見る",
+                "status": "completed"
+              },
+              {
+                "title": "README を読む",
+                "status": "completed"
+              },
+              {
+                "title": "わかったことをまとめる",
+                "status": "completed"
+              }
+            ]
+          },
+          "output": "工程を受けました（3 件中 3 件完了）。すべての工程が終わりました。"
+        },
+        {
+          "text": "工程を終えました（モックなので、実際には何も実行していません）。\n\n- フォルダーには README.md・src・tests がある\n- README.md は、見本のフォルダーだと書いている"
+        }
+      ],
+      "usage": {
+        "input": 18,
+        "output": 280,
+        "cacheRead": 21000,
+        "cacheCreation": 1500
+      }
+    },
+    {
+      "prompt": "Use STEPS",
+      "n": 0,
+      "steps": [
+        {
+          "text": "「Use STEPS」ですね。工程に分けて進めます。"
+        },
+        {
+          "tool": "set_steps",
+          "input": {
+            "steps": [
+              {
+                "title": "フォルダーの中を見る",
+                "status": "in_progress"
+              },
+              {
+                "title": "README を読む",
+                "status": "pending"
+              },
+              {
+                "title": "わかったことをまとめる",
+                "status": "pending"
+              }
+            ]
+          },
+          "output": "工程を受けました（3 件中 0 件完了）。今の工程：フォルダーの中を見る。"
+        },
+        {
+          "command": "ls",
+          "output": "README.md\nsrc\ntests",
+          "ask": false
+        },
+        {
+          "tool": "set_steps",
+          "input": {
+            "steps": [
+              {
+                "title": "フォルダーの中を見る",
+                "status": "completed"
+              },
+              {
+                "title": "README を読む",
+                "status": "in_progress"
+              },
+              {
+                "title": "わかったことをまとめる",
+                "status": "pending"
+              }
+            ]
+          },
+          "output": "工程を受けました（3 件中 1 件完了）。今の工程：README を読む。"
+        },
+        {
+          "command": "cat README.md",
+          "output": "# 見本\n\nモックの見本のフォルダーです。",
+          "ask": false
+        },
+        {
+          "tool": "set_steps",
+          "input": {
+            "steps": [
+              {
+                "title": "フォルダーの中を見る",
+                "status": "completed"
+              },
+              {
+                "title": "README を読む",
+                "status": "completed"
+              },
+              {
+                "title": "わかったことをまとめる",
+                "status": "in_progress"
+              }
+            ]
+          },
+          "output": "工程を受けました（3 件中 2 件完了）。今の工程：わかったことをまとめる。"
+        },
+        {
+          "tool": "set_steps",
+          "input": {
+            "steps": [
+              {
+                "title": "フォルダーの中を見る",
+                "status": "completed"
+              },
+              {
+                "title": "README を読む",
+                "status": "completed"
+              },
+              {
+                "title": "わかったことをまとめる",
+                "status": "completed"
+              }
+            ]
+          },
+          "output": "工程を受けました（3 件中 3 件完了）。すべての工程が終わりました。"
+        },
+        {
+          "text": "工程を終えました（モックなので、実際には何も実行していません）。\n\n- フォルダーには README.md・src・tests がある\n- README.md は、見本のフォルダーだと書いている"
+        }
+      ],
+      "usage": {
+        "input": 21,
+        "output": 283,
+        "cacheRead": 12000,
+        "cacheCreation": 1500
+      }
+    },
+    {
+      "prompt": "Use STEPS",
+      "n": 3,
+      "steps": [
+        {
+          "text": "「Use STEPS」ですね。工程に分けて進めます。"
+        },
+        {
+          "tool": "set_steps",
+          "input": {
+            "steps": [
+              {
+                "title": "フォルダーの中を見る",
+                "status": "in_progress"
+              },
+              {
+                "title": "README を読む",
+                "status": "pending"
+              },
+              {
+                "title": "わかったことをまとめる",
+                "status": "pending"
+              }
+            ]
+          },
+          "output": "工程を受けました（3 件中 0 件完了）。今の工程：フォルダーの中を見る。"
+        },
+        {
+          "command": "ls",
+          "output": "README.md\nsrc\ntests",
+          "ask": false
+        },
+        {
+          "tool": "set_steps",
+          "input": {
+            "steps": [
+              {
+                "title": "フォルダーの中を見る",
+                "status": "completed"
+              },
+              {
+                "title": "README を読む",
+                "status": "in_progress"
+              },
+              {
+                "title": "わかったことをまとめる",
+                "status": "pending"
+              }
+            ]
+          },
+          "output": "工程を受けました（3 件中 1 件完了）。今の工程：README を読む。"
+        },
+        {
+          "command": "cat README.md",
+          "output": "# 見本\n\nモックの見本のフォルダーです。",
+          "ask": false
+        },
+        {
+          "tool": "set_steps",
+          "input": {
+            "steps": [
+              {
+                "title": "フォルダーの中を見る",
+                "status": "completed"
+              },
+              {
+                "title": "README を読む",
+                "status": "completed"
+              },
+              {
+                "title": "わかったことをまとめる",
+                "status": "in_progress"
+              }
+            ]
+          },
+          "output": "工程を受けました（3 件中 2 件完了）。今の工程：わかったことをまとめる。"
+        },
+        {
+          "tool": "set_steps",
+          "input": {
+            "steps": [
+              {
+                "title": "フォルダーの中を見る",
+                "status": "completed"
+              },
+              {
+                "title": "README を読む",
+                "status": "completed"
+              },
+              {
+                "title": "わかったことをまとめる",
+                "status": "completed"
+              }
+            ]
+          },
+          "output": "工程を受けました（3 件中 3 件完了）。すべての工程が終わりました。"
+        },
+        {
+          "text": "工程を終えました（モックなので、実際には何も実行していません）。\n\n- フォルダーには README.md・src・tests がある\n- README.md は、見本のフォルダーだと書いている"
+        }
+      ],
+      "usage": {
+        "input": 21,
+        "output": 283,
+        "cacheRead": 21000,
+        "cacheCreation": 1500
+      }
+    },
+    {
+      "prompt": "stepper を見せて",
+      "n": 0,
+      "steps": [
+        {
+          "text": "「stepper を見せて」ですね。工程に分けて進めます。"
+        },
+        {
+          "tool": "set_steps",
+          "input": {
+            "steps": [
+              {
+                "title": "フォルダーの中を見る",
+                "status": "in_progress"
+              },
+              {
+                "title": "README を読む",
+                "status": "pending"
+              },
+              {
+                "title": "わかったことをまとめる",
+                "status": "pending"
+              }
+            ]
+          },
+          "output": "工程を受けました（3 件中 0 件完了）。今の工程：フォルダーの中を見る。"
+        },
+        {
+          "command": "ls",
+          "output": "README.md\nsrc\ntests",
+          "ask": false
+        },
+        {
+          "tool": "set_steps",
+          "input": {
+            "steps": [
+              {
+                "title": "フォルダーの中を見る",
+                "status": "completed"
+              },
+              {
+                "title": "README を読む",
+                "status": "in_progress"
+              },
+              {
+                "title": "わかったことをまとめる",
+                "status": "pending"
+              }
+            ]
+          },
+          "output": "工程を受けました（3 件中 1 件完了）。今の工程：README を読む。"
+        },
+        {
+          "command": "cat README.md",
+          "output": "# 見本\n\nモックの見本のフォルダーです。",
+          "ask": false
+        },
+        {
+          "tool": "set_steps",
+          "input": {
+            "steps": [
+              {
+                "title": "フォルダーの中を見る",
+                "status": "completed"
+              },
+              {
+                "title": "README を読む",
+                "status": "completed"
+              },
+              {
+                "title": "わかったことをまとめる",
+                "status": "in_progress"
+              }
+            ]
+          },
+          "output": "工程を受けました（3 件中 2 件完了）。今の工程：わかったことをまとめる。"
+        },
+        {
+          "tool": "set_steps",
+          "input": {
+            "steps": [
+              {
+                "title": "フォルダーの中を見る",
+                "status": "completed"
+              },
+              {
+                "title": "README を読む",
+                "status": "completed"
+              },
+              {
+                "title": "わかったことをまとめる",
+                "status": "completed"
+              }
+            ]
+          },
+          "output": "工程を受けました（3 件中 3 件完了）。すべての工程が終わりました。"
+        },
+        {
+          "text": "工程を終えました（モックなので、実際には何も実行していません）。\n\n- フォルダーには README.md・src・tests がある\n- README.md は、見本のフォルダーだと書いている"
+        }
+      ],
+      "usage": {
+        "input": 24,
+        "output": 286,
+        "cacheRead": 12000,
+        "cacheCreation": 1500
+      }
+    },
+    {
+      "prompt": "stepper を見せて",
+      "n": 3,
+      "steps": [
+        {
+          "text": "「stepper を見せて」ですね。工程に分けて進めます。"
+        },
+        {
+          "tool": "set_steps",
+          "input": {
+            "steps": [
+              {
+                "title": "フォルダーの中を見る",
+                "status": "in_progress"
+              },
+              {
+                "title": "README を読む",
+                "status": "pending"
+              },
+              {
+                "title": "わかったことをまとめる",
+                "status": "pending"
+              }
+            ]
+          },
+          "output": "工程を受けました（3 件中 0 件完了）。今の工程：フォルダーの中を見る。"
+        },
+        {
+          "command": "ls",
+          "output": "README.md\nsrc\ntests",
+          "ask": false
+        },
+        {
+          "tool": "set_steps",
+          "input": {
+            "steps": [
+              {
+                "title": "フォルダーの中を見る",
+                "status": "completed"
+              },
+              {
+                "title": "README を読む",
+                "status": "in_progress"
+              },
+              {
+                "title": "わかったことをまとめる",
+                "status": "pending"
+              }
+            ]
+          },
+          "output": "工程を受けました（3 件中 1 件完了）。今の工程：README を読む。"
+        },
+        {
+          "command": "cat README.md",
+          "output": "# 見本\n\nモックの見本のフォルダーです。",
+          "ask": false
+        },
+        {
+          "tool": "set_steps",
+          "input": {
+            "steps": [
+              {
+                "title": "フォルダーの中を見る",
+                "status": "completed"
+              },
+              {
+                "title": "README を読む",
+                "status": "completed"
+              },
+              {
+                "title": "わかったことをまとめる",
+                "status": "in_progress"
+              }
+            ]
+          },
+          "output": "工程を受けました（3 件中 2 件完了）。今の工程：わかったことをまとめる。"
+        },
+        {
+          "tool": "set_steps",
+          "input": {
+            "steps": [
+              {
+                "title": "フォルダーの中を見る",
+                "status": "completed"
+              },
+              {
+                "title": "README を読む",
+                "status": "completed"
+              },
+              {
+                "title": "わかったことをまとめる",
+                "status": "completed"
+              }
+            ]
+          },
+          "output": "工程を受けました（3 件中 3 件完了）。すべての工程が終わりました。"
+        },
+        {
+          "text": "工程を終えました（モックなので、実際には何も実行していません）。\n\n- フォルダーには README.md・src・tests がある\n- README.md は、見本のフォルダーだと書いている"
+        }
+      ],
+      "usage": {
+        "input": 24,
+        "output": 286,
+        "cacheRead": 21000,
+        "cacheCreation": 1500
+      }
+    },
+    {
+      "prompt": "PERMISSION and error",
+      "n": 0,
+      "steps": [
+        {
+          "text": "「PERMISSION and error」ですね。ファイルを作るので、コマンドの実行の許可を求めます。"
+        },
+        {
+          "command": "touch gasho-mock.txt",
+          "output": "",
+          "ask": true
+        },
+        {
+          "text": "gasho-mock.txt を作りました（モックなので、実際には何も実行していません）。"
+        }
+      ],
+      "usage": {
+        "input": 32,
+        "output": 157,
+        "cacheRead": 12000,
+        "cacheCreation": 1500
+      }
+    },
+    {
+      "prompt": "PERMISSION and error",
+      "n": 3,
+      "steps": [
+        {
+          "text": "「PERMISSION and error」ですね。ファイルを作るので、コマンドの実行の許可を求めます。"
+        },
+        {
+          "command": "touch gasho-mock.txt",
+          "output": "",
+          "ask": true
+        },
+        {
+          "text": "gasho-mock.txt を作りました（モックなので、実際には何も実行していません）。"
+        }
+      ],
+      "usage": {
+        "input": 32,
+        "output": 157,
+        "cacheRead": 21000,
+        "cacheCreation": 1500
+      }
+    },
+    {
+      "prompt": "markdown",
+      "n": 0,
+      "steps": [
+        {
+          "text": "長い返事の見本です。少しずつ書いていきます。\n\n## 表\n\n| 部品 | 役目 |\n| --- | --- |\n| daemon | エージェントを動かす |\n| hub | daemon と画面をつなぐ |\n| web | 会話の画面 |\n\n## コード\n\n```rust\nfn main() {\n    println!(\"モックの見本です\");\n}\n```\n\n## 箇条書き\n\n1. 送った文が届く\n2. 返事が少しずつ出る\n3. 使用量が増える\n\n以上で、長い返事の見本は終わりです。"
+        }
+      ],
+      "usage": {
+        "input": 20,
+        "output": 286,
+        "cacheRead": 12000,
+        "cacheCreation": 1500
+      }
+    },
+    {
+      "prompt": "markdown",
+      "n": 3,
+      "steps": [
+        {
+          "text": "長い返事の見本です。少しずつ書いていきます。\n\n## 表\n\n| 部品 | 役目 |\n| --- | --- |\n| daemon | エージェントを動かす |\n| hub | daemon と画面をつなぐ |\n| web | 会話の画面 |\n\n## コード\n\n```rust\nfn main() {\n    println!(\"モックの見本です\");\n}\n```\n\n## 箇条書き\n\n1. 送った文が届く\n2. 返事が少しずつ出る\n3. 使用量が増える\n\n以上で、長い返事の見本は終わりです。"
+        }
+      ],
+      "usage": {
+        "input": 20,
+        "output": 286,
+        "cacheRead": 21000,
+        "cacheCreation": 1500
+      }
+    },
+    {
+      "prompt": "approve",
+      "n": 0,
+      "steps": [
+        {
+          "text": "「approve」ですね。ファイルを作るので、コマンドの実行の許可を求めます。"
+        },
+        {
+          "command": "touch gasho-mock.txt",
+          "output": "",
+          "ask": true
+        },
+        {
+          "text": "gasho-mock.txt を作りました（モックなので、実際には何も実行していません）。"
+        }
+      ],
+      "usage": {
+        "input": 19,
+        "output": 144,
+        "cacheRead": 12000,
+        "cacheCreation": 1500
+      }
+    },
+    {
+      "prompt": "approve",
+      "n": 3,
+      "steps": [
+        {
+          "text": "「approve」ですね。ファイルを作るので、コマンドの実行の許可を求めます。"
+        },
+        {
+          "command": "touch gasho-mock.txt",
+          "output": "",
+          "ask": true
+        },
+        {
+          "text": "gasho-mock.txt を作りました（モックなので、実際には何も実行していません）。"
+        }
+      ],
+      "usage": {
+        "input": 19,
+        "output": 144,
+        "cacheRead": 21000,
+        "cacheCreation": 1500
+      }
+    },
+    {
+      "prompt": "このフォルダーに何があるか見てください",
+      "n": 0,
+      "steps": [
+        {
+          "text": "「このフォルダーに何があるか見てください」を受け取りました。フォルダーの中を見てみます。"
+        },
+        {
+          "command": "ls",
+          "output": "README.md\nsrc\ntests",
+          "ask": false
+        },
+        {
+          "text": "これはモックのエージェントの返事です。AI は呼んでいません。\n\n入力欄で「/」を打つと、モックのシナリオ（/mock:…）を選べます。\n\n文に次の言葉を入れても、筋書きが変わります。\n\n- 「許可」：コマンドの実行の許可を求める\n- 「エラー」：ターンをエラーで止める\n- 「長い」：表やコードを含む長い返事を、少しずつ書く\n- 「図」：返答で使える図（gasho-ui）を 1 つずつ並べる\n- 「工程」：工程を set_steps で書きながら、工程ごとにコマンドを実行する"
+        }
+      ],
+      "usage": {
+        "input": 31,
+        "output": 344,
+        "cacheRead": 12000,
+        "cacheCreation": 1500
+      }
+    },
+    {
+      "prompt": "このフォルダーに何があるか見てください",
+      "n": 3,
+      "steps": [
+        {
+          "text": "「このフォルダーに何があるか見てください」を受け取りました。フォルダーの中を見てみます。"
+        },
+        {
+          "command": "ls",
+          "output": "README.md\nsrc\ntests",
+          "ask": false
+        },
+        {
+          "text": "これはモックのエージェントの返事です。AI は呼んでいません。\n\n入力欄で「/」を打つと、モックのシナリオ（/mock:…）を選べます。\n\n文に次の言葉を入れても、筋書きが変わります。\n\n- 「許可」：コマンドの実行の許可を求める\n- 「エラー」：ターンをエラーで止める\n- 「長い」：表やコードを含む長い返事を、少しずつ書く\n- 「図」：返答で使える図（gasho-ui）を 1 つずつ並べる\n- 「工程」：工程を set_steps で書きながら、工程ごとにコマンドを実行する"
+        }
+      ],
+      "usage": {
+        "input": 31,
+        "output": 344,
+        "cacheRead": 21000,
+        "cacheCreation": 1500
+      }
+    },
+    {
+      "prompt": "見本のファイルを作ってください（許可を求めて）",
+      "n": 0,
+      "steps": [
+        {
+          "text": "「見本のファイルを作ってください（許可を求めて）」ですね。ファイルを作るので、コマンドの実行の許可を求めます。"
+        },
+        {
+          "command": "touch gasho-mock.txt",
+          "output": "",
+          "ask": true
+        },
+        {
+          "text": "gasho-mock.txt を作りました（モックなので、実際には何も実行していません）。"
+        }
+      ],
+      "usage": {
+        "input": 35,
+        "output": 160,
+        "cacheRead": 12000,
+        "cacheCreation": 1500
+      }
+    },
+    {
+      "prompt": "見本のファイルを作ってください（許可を求めて）",
+      "n": 3,
+      "steps": [
+        {
+          "text": "「見本のファイルを作ってください（許可を求めて）」ですね。ファイルを作るので、コマンドの実行の許可を求めます。"
+        },
+        {
+          "command": "touch gasho-mock.txt",
+          "output": "",
+          "ask": true
+        },
+        {
+          "text": "gasho-mock.txt を作りました（モックなので、実際には何も実行していません）。"
+        }
+      ],
+      "usage": {
+        "input": 35,
+        "output": 160,
+        "cacheRead": 21000,
+        "cacheCreation": 1500
+      }
+    },
+    {
+      "prompt": "返答で使える図を見せてください",
+      "n": 0,
+      "steps": [
+        {
+          "text": "<figures.md>"
+        }
+      ],
+      "usage": {
+        "input": 27,
+        "output": 29503,
+        "cacheRead": 12000,
+        "cacheCreation": 1500
+      }
+    },
+    {
+      "prompt": "返答で使える図を見せてください",
+      "n": 3,
+      "steps": [
+        {
+          "text": "<figures.md>"
+        }
+      ],
+      "usage": {
+        "input": 27,
+        "output": 29503,
+        "cacheRead": 21000,
+        "cacheCreation": 1500
+      }
+    },
+    {
+      "prompt": "工程に分けて、このフォルダーを調べてください",
+      "n": 0,
+      "steps": [
+        {
+          "text": "「工程に分けて、このフォルダーを調べてください」ですね。工程に分けて進めます。"
+        },
+        {
+          "tool": "set_steps",
+          "input": {
+            "steps": [
+              {
+                "title": "フォルダーの中を見る",
+                "status": "in_progress"
+              },
+              {
+                "title": "README を読む",
+                "status": "pending"
+              },
+              {
+                "title": "わかったことをまとめる",
+                "status": "pending"
+              }
+            ]
+          },
+          "output": "工程を受けました（3 件中 0 件完了）。今の工程：フォルダーの中を見る。"
+        },
+        {
+          "command": "ls",
+          "output": "README.md\nsrc\ntests",
+          "ask": false
+        },
+        {
+          "tool": "set_steps",
+          "input": {
+            "steps": [
+              {
+                "title": "フォルダーの中を見る",
+                "status": "completed"
+              },
+              {
+                "title": "README を読む",
+                "status": "in_progress"
+              },
+              {
+                "title": "わかったことをまとめる",
+                "status": "pending"
+              }
+            ]
+          },
+          "output": "工程を受けました（3 件中 1 件完了）。今の工程：README を読む。"
+        },
+        {
+          "command": "cat README.md",
+          "output": "# 見本\n\nモックの見本のフォルダーです。",
+          "ask": false
+        },
+        {
+          "tool": "set_steps",
+          "input": {
+            "steps": [
+              {
+                "title": "フォルダーの中を見る",
+                "status": "completed"
+              },
+              {
+                "title": "README を読む",
+                "status": "completed"
+              },
+              {
+                "title": "わかったことをまとめる",
+                "status": "in_progress"
+              }
+            ]
+          },
+          "output": "工程を受けました（3 件中 2 件完了）。今の工程：わかったことをまとめる。"
+        },
+        {
+          "tool": "set_steps",
+          "input": {
+            "steps": [
+              {
+                "title": "フォルダーの中を見る",
+                "status": "completed"
+              },
+              {
+                "title": "README を読む",
+                "status": "completed"
+              },
+              {
+                "title": "わかったことをまとめる",
+                "status": "completed"
+              }
+            ]
+          },
+          "output": "工程を受けました（3 件中 3 件完了）。すべての工程が終わりました。"
+        },
+        {
+          "text": "工程を終えました（モックなので、実際には何も実行していません）。\n\n- フォルダーには README.md・src・tests がある\n- README.md は、見本のフォルダーだと書いている"
+        }
+      ],
+      "usage": {
+        "input": 34,
+        "output": 296,
+        "cacheRead": 12000,
+        "cacheCreation": 1500
+      }
+    },
+    {
+      "prompt": "工程に分けて、このフォルダーを調べてください",
+      "n": 3,
+      "steps": [
+        {
+          "text": "「工程に分けて、このフォルダーを調べてください」ですね。工程に分けて進めます。"
+        },
+        {
+          "tool": "set_steps",
+          "input": {
+            "steps": [
+              {
+                "title": "フォルダーの中を見る",
+                "status": "in_progress"
+              },
+              {
+                "title": "README を読む",
+                "status": "pending"
+              },
+              {
+                "title": "わかったことをまとめる",
+                "status": "pending"
+              }
+            ]
+          },
+          "output": "工程を受けました（3 件中 0 件完了）。今の工程：フォルダーの中を見る。"
+        },
+        {
+          "command": "ls",
+          "output": "README.md\nsrc\ntests",
+          "ask": false
+        },
+        {
+          "tool": "set_steps",
+          "input": {
+            "steps": [
+              {
+                "title": "フォルダーの中を見る",
+                "status": "completed"
+              },
+              {
+                "title": "README を読む",
+                "status": "in_progress"
+              },
+              {
+                "title": "わかったことをまとめる",
+                "status": "pending"
+              }
+            ]
+          },
+          "output": "工程を受けました（3 件中 1 件完了）。今の工程：README を読む。"
+        },
+        {
+          "command": "cat README.md",
+          "output": "# 見本\n\nモックの見本のフォルダーです。",
+          "ask": false
+        },
+        {
+          "tool": "set_steps",
+          "input": {
+            "steps": [
+              {
+                "title": "フォルダーの中を見る",
+                "status": "completed"
+              },
+              {
+                "title": "README を読む",
+                "status": "completed"
+              },
+              {
+                "title": "わかったことをまとめる",
+                "status": "in_progress"
+              }
+            ]
+          },
+          "output": "工程を受けました（3 件中 2 件完了）。今の工程：わかったことをまとめる。"
+        },
+        {
+          "tool": "set_steps",
+          "input": {
+            "steps": [
+              {
+                "title": "フォルダーの中を見る",
+                "status": "completed"
+              },
+              {
+                "title": "README を読む",
+                "status": "completed"
+              },
+              {
+                "title": "わかったことをまとめる",
+                "status": "completed"
+              }
+            ]
+          },
+          "output": "工程を受けました（3 件中 3 件完了）。すべての工程が終わりました。"
+        },
+        {
+          "text": "工程を終えました（モックなので、実際には何も実行していません）。\n\n- フォルダーには README.md・src・tests がある\n- README.md は、見本のフォルダーだと書いている"
+        }
+      ],
+      "usage": {
+        "input": 34,
+        "output": 296,
+        "cacheRead": 21000,
+        "cacheCreation": 1500
+      }
+    },
+    {
+      "prompt": "エラーになる場合も見せてください",
+      "n": 0,
+      "steps": [
+        {
+          "text": "「エラーになる場合も見せてください」を受け取りました。このあと、筋書きどおりにエラーで止まります。"
+        },
+        {
+          "fail": "モックのエラーです：筋書きどおりにターンを失敗させました。"
+        }
+      ],
+      "usage": {
+        "input": 28,
+        "output": 109,
+        "cacheRead": 12000,
+        "cacheCreation": 1500
+      }
+    },
+    {
+      "prompt": "エラーになる場合も見せてください",
+      "n": 3,
+      "steps": [
+        {
+          "text": "「エラーになる場合も見せてください」を受け取りました。このあと、筋書きどおりにエラーで止まります。"
+        },
+        {
+          "fail": "モックのエラーです：筋書きどおりにターンを失敗させました。"
+        }
+      ],
+      "usage": {
+        "input": 28,
+        "output": 109,
+        "cacheRead": 21000,
+        "cacheCreation": 1500
+      }
+    },
+    {
+      "prompt": "とても長い文です。とても長い文です。とても長い文です。とても長い文です。とても長い文です。",
+      "n": 0,
+      "steps": [
+        {
+          "text": "長い返事の見本です。少しずつ書いていきます。\n\n## 表\n\n| 部品 | 役目 |\n| --- | --- |\n| daemon | エージェントを動かす |\n| hub | daemon と画面をつなぐ |\n| web | 会話の画面 |\n\n## コード\n\n```rust\nfn main() {\n    println!(\"モックの見本です\");\n}\n```\n\n## 箇条書き\n\n1. 送った文が届く\n2. 返事が少しずつ出る\n3. 使用量が増える\n\n以上で、長い返事の見本は終わりです。"
+        }
+      ],
+      "usage": {
+        "input": 57,
+        "output": 286,
+        "cacheRead": 12000,
+        "cacheCreation": 1500
+      }
+    },
+    {
+      "prompt": "とても長い文です。とても長い文です。とても長い文です。とても長い文です。とても長い文です。",
+      "n": 3,
+      "steps": [
+        {
+          "text": "長い返事の見本です。少しずつ書いていきます。\n\n## 表\n\n| 部品 | 役目 |\n| --- | --- |\n| daemon | エージェントを動かす |\n| hub | daemon と画面をつなぐ |\n| web | 会話の画面 |\n\n## コード\n\n```rust\nfn main() {\n    println!(\"モックの見本です\");\n}\n```\n\n## 箇条書き\n\n1. 送った文が届く\n2. 返事が少しずつ出る\n3. 使用量が増える\n\n以上で、長い返事の見本は終わりです。"
+        }
+      ],
+      "usage": {
+        "input": 57,
+        "output": 286,
+        "cacheRead": 21000,
+        "cacheCreation": 1500
+      }
+    },
+    {
+      "prompt": "  空白の\n  多い   文  ",
+      "n": 0,
+      "steps": [
+        {
+          "text": "「空白の 多い 文」を受け取りました。フォルダーの中を見てみます。"
+        },
+        {
+          "command": "ls",
+          "output": "README.md\nsrc\ntests",
+          "ask": false
+        },
+        {
+          "text": "これはモックのエージェントの返事です。AI は呼んでいません。\n\n入力欄で「/」を打つと、モックのシナリオ（/mock:…）を選べます。\n\n文に次の言葉を入れても、筋書きが変わります。\n\n- 「許可」：コマンドの実行の許可を求める\n- 「エラー」：ターンをエラーで止める\n- 「長い」：表やコードを含む長い返事を、少しずつ書く\n- 「図」：返答で使える図（gasho-ui）を 1 つずつ並べる\n- 「工程」：工程を set_steps で書きながら、工程ごとにコマンドを実行する"
+        }
+      ],
+      "usage": {
+        "input": 28,
+        "output": 333,
+        "cacheRead": 12000,
+        "cacheCreation": 1500
+      }
+    },
+    {
+      "prompt": "  空白の\n  多い   文  ",
+      "n": 3,
+      "steps": [
+        {
+          "text": "「空白の 多い 文」を受け取りました。フォルダーの中を見てみます。"
+        },
+        {
+          "command": "ls",
+          "output": "README.md\nsrc\ntests",
+          "ask": false
+        },
+        {
+          "text": "これはモックのエージェントの返事です。AI は呼んでいません。\n\n入力欄で「/」を打つと、モックのシナリオ（/mock:…）を選べます。\n\n文に次の言葉を入れても、筋書きが変わります。\n\n- 「許可」：コマンドの実行の許可を求める\n- 「エラー」：ターンをエラーで止める\n- 「長い」：表やコードを含む長い返事を、少しずつ書く\n- 「図」：返答で使える図（gasho-ui）を 1 つずつ並べる\n- 「工程」：工程を set_steps で書きながら、工程ごとにコマンドを実行する"
+        }
+      ],
+      "usage": {
+        "input": 28,
+        "output": 333,
+        "cacheRead": 21000,
+        "cacheCreation": 1500
+      }
+    },
+    {
+      "prompt": "/help",
+      "n": 0,
+      "steps": [
+        {
+          "text": "「/help」を受け取りました。フォルダーの中を見てみます。"
+        },
+        {
+          "command": "ls",
+          "output": "README.md\nsrc\ntests",
+          "ask": false
+        },
+        {
+          "text": "これはモックのエージェントの返事です。AI は呼んでいません。\n\n入力欄で「/」を打つと、モックのシナリオ（/mock:…）を選べます。\n\n文に次の言葉を入れても、筋書きが変わります。\n\n- 「許可」：コマンドの実行の許可を求める\n- 「エラー」：ターンをエラーで止める\n- 「長い」：表やコードを含む長い返事を、少しずつ書く\n- 「図」：返答で使える図（gasho-ui）を 1 つずつ並べる\n- 「工程」：工程を set_steps で書きながら、工程ごとにコマンドを実行する"
+        }
+      ],
+      "usage": {
+        "input": 17,
+        "output": 330,
+        "cacheRead": 12000,
+        "cacheCreation": 1500
+      }
+    },
+    {
+      "prompt": "/help",
+      "n": 3,
+      "steps": [
+        {
+          "text": "「/help」を受け取りました。フォルダーの中を見てみます。"
+        },
+        {
+          "command": "ls",
+          "output": "README.md\nsrc\ntests",
+          "ask": false
+        },
+        {
+          "text": "これはモックのエージェントの返事です。AI は呼んでいません。\n\n入力欄で「/」を打つと、モックのシナリオ（/mock:…）を選べます。\n\n文に次の言葉を入れても、筋書きが変わります。\n\n- 「許可」：コマンドの実行の許可を求める\n- 「エラー」：ターンをエラーで止める\n- 「長い」：表やコードを含む長い返事を、少しずつ書く\n- 「図」：返答で使える図（gasho-ui）を 1 つずつ並べる\n- 「工程」：工程を set_steps で書きながら、工程ごとにコマンドを実行する"
+        }
+      ],
+      "usage": {
+        "input": 17,
+        "output": 330,
+        "cacheRead": 21000,
+        "cacheCreation": 1500
+      }
+    }
+  ],
+  "sample": {
+    "id": "s1",
+    "cwd": "/w",
+    "name": "モックの見本の会話",
+    "createdMs": 6400000,
+    "updatedMs": 6700000,
+    "model": null,
+    "effort": null,
+    "turns": [
+      {
+        "id": "sample-turn-1",
+        "prompt": "このフォルダーに何があるか見てください",
+        "events": [
+          {
+            "kind": "text",
+            "id": "sample-turn-1-0",
+            "text": "「このフォルダーに何があるか見てください」を受け取りました。フォルダーの中を見てみます。"
+          },
+          {
+            "kind": "command",
+            "id": "sample-turn-1-1",
+            "command": "ls",
+            "output": "README.md\nsrc\ntests",
+            "status": "completed"
+          },
+          {
+            "kind": "text",
+            "id": "sample-turn-1-2",
+            "text": "これはモックのエージェントの返事です。AI は呼んでいません。\n\n入力欄で「/」を打つと、モックのシナリオ（/mock:…）を選べます。\n\n文に次の言葉を入れても、筋書きが変わります。\n\n- 「許可」：コマンドの実行の許可を求める\n- 「エラー」：ターンをエラーで止める\n- 「長い」：表やコードを含む長い返事を、少しずつ書く\n- 「図」：返答で使える図（gasho-ui）を 1 つずつ並べる\n- 「工程」：工程を set_steps で書きながら、工程ごとにコマンドを実行する"
+          }
+        ],
+        "outcome": "completed",
+        "error": null,
+        "usage": {
+          "input": 31,
+          "output": 344,
+          "cacheRead": 12000,
+          "cacheCreation": 1500
+        },
+        "startedMs": 6400000,
+        "completedMs": 6404000
+      },
+      {
+        "id": "sample-turn-2",
+        "prompt": "見本のファイルを作ってください（許可を求めて）",
+        "events": [
+          {
+            "kind": "text",
+            "id": "sample-turn-2-0",
+            "text": "「見本のファイルを作ってください（許可を求めて）」ですね。ファイルを作るので、コマンドの実行の許可を求めます。"
+          },
+          {
+            "kind": "command",
+            "id": "sample-turn-2-1",
+            "command": "touch gasho-mock.txt",
+            "output": "",
+            "status": "completed"
+          },
+          {
+            "kind": "text",
+            "id": "sample-turn-2-2",
+            "text": "gasho-mock.txt を作りました（モックなので、実際には何も実行していません）。"
+          }
+        ],
+        "outcome": "completed",
+        "error": null,
+        "usage": {
+          "input": 35,
+          "output": 160,
+          "cacheRead": 15000,
+          "cacheCreation": 1500
+        },
+        "startedMs": 6460000,
+        "completedMs": 6464000
+      },
+      {
+        "id": "sample-turn-3",
+        "prompt": "返答で使える図を見せてください",
+        "events": [
+          {
+            "kind": "text",
+            "id": "sample-turn-3-0",
+            "text": "<figures.md>"
+          }
+        ],
+        "outcome": "completed",
+        "error": null,
+        "usage": {
+          "input": 27,
+          "output": 29503,
+          "cacheRead": 18000,
+          "cacheCreation": 1500
+        },
+        "startedMs": 6520000,
+        "completedMs": 6524000
+      },
+      {
+        "id": "sample-turn-4",
+        "prompt": "工程に分けて、このフォルダーを調べてください",
+        "events": [
+          {
+            "kind": "text",
+            "id": "sample-turn-4-0",
+            "text": "「工程に分けて、このフォルダーを調べてください」ですね。工程に分けて進めます。"
+          },
+          {
+            "kind": "tool",
+            "id": "sample-turn-4-1",
+            "name": "set_steps",
+            "input": {
+              "steps": [
+                {
+                  "title": "フォルダーの中を見る",
+                  "status": "in_progress"
+                },
+                {
+                  "title": "README を読む",
+                  "status": "pending"
+                },
+                {
+                  "title": "わかったことをまとめる",
+                  "status": "pending"
+                }
+              ]
+            },
+            "output": "工程を受けました（3 件中 0 件完了）。今の工程：フォルダーの中を見る。"
+          },
+          {
+            "kind": "command",
+            "id": "sample-turn-4-2",
+            "command": "ls",
+            "output": "README.md\nsrc\ntests",
+            "status": "completed"
+          },
+          {
+            "kind": "tool",
+            "id": "sample-turn-4-3",
+            "name": "set_steps",
+            "input": {
+              "steps": [
+                {
+                  "title": "フォルダーの中を見る",
+                  "status": "completed"
+                },
+                {
+                  "title": "README を読む",
+                  "status": "in_progress"
+                },
+                {
+                  "title": "わかったことをまとめる",
+                  "status": "pending"
+                }
+              ]
+            },
+            "output": "工程を受けました（3 件中 1 件完了）。今の工程：README を読む。"
+          },
+          {
+            "kind": "command",
+            "id": "sample-turn-4-4",
+            "command": "cat README.md",
+            "output": "# 見本\n\nモックの見本のフォルダーです。",
+            "status": "completed"
+          },
+          {
+            "kind": "tool",
+            "id": "sample-turn-4-5",
+            "name": "set_steps",
+            "input": {
+              "steps": [
+                {
+                  "title": "フォルダーの中を見る",
+                  "status": "completed"
+                },
+                {
+                  "title": "README を読む",
+                  "status": "completed"
+                },
+                {
+                  "title": "わかったことをまとめる",
+                  "status": "in_progress"
+                }
+              ]
+            },
+            "output": "工程を受けました（3 件中 2 件完了）。今の工程：わかったことをまとめる。"
+          },
+          {
+            "kind": "tool",
+            "id": "sample-turn-4-6",
+            "name": "set_steps",
+            "input": {
+              "steps": [
+                {
+                  "title": "フォルダーの中を見る",
+                  "status": "completed"
+                },
+                {
+                  "title": "README を読む",
+                  "status": "completed"
+                },
+                {
+                  "title": "わかったことをまとめる",
+                  "status": "completed"
+                }
+              ]
+            },
+            "output": "工程を受けました（3 件中 3 件完了）。すべての工程が終わりました。"
+          },
+          {
+            "kind": "text",
+            "id": "sample-turn-4-7",
+            "text": "工程を終えました（モックなので、実際には何も実行していません）。\n\n- フォルダーには README.md・src・tests がある\n- README.md は、見本のフォルダーだと書いている"
+          }
+        ],
+        "outcome": "completed",
+        "error": null,
+        "usage": {
+          "input": 34,
+          "output": 296,
+          "cacheRead": 21000,
+          "cacheCreation": 1500
+        },
+        "startedMs": 6580000,
+        "completedMs": 6584000
+      },
+      {
+        "id": "sample-turn-5",
+        "prompt": "エラーになる場合も見せてください",
+        "events": [
+          {
+            "kind": "text",
+            "id": "sample-turn-5-0",
+            "text": "「エラーになる場合も見せてください」を受け取りました。このあと、筋書きどおりにエラーで止まります。"
+          }
+        ],
+        "outcome": "failed",
+        "error": "モックのエラーです：筋書きどおりにターンを失敗させました。",
+        "usage": {
+          "input": 28,
+          "output": 109,
+          "cacheRead": 24000,
+          "cacheCreation": 1500
+        },
+        "startedMs": 6640000,
+        "completedMs": 6644000
+      }
+    ]
+  }
+}

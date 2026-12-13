@@ -206,12 +206,7 @@ impl Agent {
     }
 
     fn commands(&self, session: &str) {
-        self.update(
-            session,
-            json!({ "sessionUpdate": "available_commands_update", "availableCommands": [
-                { "name": "help", "description": "Show help (mock)" },
-            ]}),
-        );
+        self.update(session, commands_update(scenario::all()));
     }
 
     fn save_turn(&self, session: &str, turn: &Turn) {
@@ -412,7 +407,7 @@ impl Agent {
     /// A prompt's turn; its answer is the prompt's result.
     async fn run(self: &Arc<Self>, session: &str, prompt: &str, run: &AtomicU8) -> Answer {
         let n = self.store.load(session).map_or(0, |c| c.turns.len());
-        let (steps, usage) = scenario::reply_to(prompt, n);
+        let (steps, usage) = scenario::reply_to(prompt, None, n, scenario::Agent::Antigravity);
         let mut turn = Turn {
             id: format!("turn-{}", &random_uuid()[..8]),
             prompt: prompt.into(),
@@ -570,6 +565,17 @@ fn tool_done(id: &str, command: &str, output: &str, ok: bool) -> Value {
     })
 }
 
+/// The commands "/" offers: agy's help, then the scenarios that Antigravity offers, named as "/" lists them.
+fn commands_update(scenarios: &scenario::Scenarios) -> Value {
+    let mut commands = vec![json!({ "name": "help", "description": "Show help (mock)" })];
+    commands.extend(
+        scenarios
+            .offered(scenario::Agent::Antigravity)
+            .map(|s| json!({ "name": s.command(), "description": s.listed() })),
+    );
+    json!({ "sessionUpdate": "available_commands_update", "availableCommands": commands })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -668,7 +674,10 @@ mod tests {
         assert_eq!(r["stopReason"], "end_turn");
         let h = heard.lock().unwrap().clone();
         let asked = h.iter().find(|(m, _)| m == "session/request_permission").unwrap();
-        assert_eq!(asked.1["toolCall"]["rawInput"]["CommandLine"], scenario::ASKED_COMMAND);
+        assert_eq!(
+            asked.1["toolCall"]["rawInput"]["CommandLine"],
+            scenario::testing::asked_command()
+        );
         assert!(h.iter().any(|(_, p)| p["update"]["status"] == "failed"));
         let e = rpc
             .request(
@@ -678,7 +687,7 @@ mod tests {
             )
             .await
             .unwrap_err();
-        assert!(e.to_string().contains(scenario::FAIL_MESSAGE), "{e}");
+        assert!(e.to_string().contains(&scenario::testing::fail_message()), "{e}");
     }
 
     #[tokio::test]
@@ -716,7 +725,12 @@ mod tests {
     async fn the_sample_conversation_is_listed_and_played_back_by_session_load() {
         let (dir, rpc, heard) = connected(true);
         store_in(dir.path().into())
-            .save(&scenario::sample_conversation("sample-agy", "/w", now_ms()))
+            .save(&scenario::sample_conversation(
+                "sample-agy",
+                "/w",
+                now_ms(),
+                scenario::Agent::Antigravity,
+            ))
             .unwrap();
         let list = rpc.request("session/list", json!({}), T).await.unwrap();
         assert_eq!(list["sessions"][0]["sessionId"], "sample-agy");
@@ -745,7 +759,7 @@ mod tests {
     // its input.
     #[test]
     fn set_steps_is_a_tool_call_named_as_agy_names_the_tools_of_an_mcp_server() {
-        let input = scenario::steps_input(1);
+        let input = scenario::testing::set_steps_input(1);
         let Some(gasho_protocol::TranscriptBlock::ToolUse {
             name,
             input: shown,
@@ -761,5 +775,56 @@ mod tests {
         let done = mcp_call("c1", "set_steps", &input, Some("工程を受けました"));
         assert_eq!(done["sessionUpdate"], "tool_call_update");
         assert_eq!(done["status"], "completed");
+    }
+
+    // "/" lists the scenarios that Antigravity offers after a session starts, as gasho-daemon reads them, and the one
+    // chosen, sent as its text, runs. A file added to the scenarios is listed where it is offered only.
+    #[tokio::test]
+    async fn the_slash_lists_the_scenarios_of_antigravity_and_one_chosen_runs() {
+        let (_dir, rpc, heard) = connected(true);
+        let s = rpc.request("session/new", json!({ "cwd": "/w" }), T).await.unwrap();
+        let id = s["sessionId"].as_str().unwrap().to_string();
+        let mut update = None;
+        for _ in 0..100 {
+            update = heard
+                .lock()
+                .unwrap()
+                .iter()
+                .find(|(_, p)| p["update"]["sessionUpdate"] == "available_commands_update")
+                .map(|(_, p)| p["update"].clone());
+            if update.is_some() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let listed = crate::antigravity::commands_of(&update.expect("the commands"));
+        let want: Vec<(String, Option<String>)> = scenario::all()
+            .offered(scenario::Agent::Antigravity)
+            .map(|s| (s.command(), Some(s.listed())))
+            .collect();
+        let got: Vec<(String, Option<String>)> = listed.into_iter().map(|s| (s.name, s.description)).collect();
+        assert_eq!(got[0].0, "help");
+        assert_eq!(got[1..], want[..]);
+        assert!(
+            got.iter()
+                .any(|(n, d)| n == "mock:error" && d.as_deref() == Some("エラー：ターンをエラーで止める"))
+        );
+        // What the box has once one is chosen (Gasho.Web's prompt-input.tsx), sent as its text (antigravity.rs).
+        let e = rpc
+            .request(
+                "session/prompt",
+                json!({ "sessionId": id, "prompt": [{ "type": "text", "text": "/mock:error " }] }),
+                T,
+            )
+            .await
+            .unwrap_err();
+        assert!(e.to_string().contains(&scenario::testing::fail_message()), "{e}");
+        let added = scenario::testing::with(&[scenario::testing::ADDED]);
+        let names: Vec<String> = crate::antigravity::commands_of(&commands_update(&added))
+            .into_iter()
+            .map(|s| s.name)
+            .collect();
+        assert!(!names.contains(&"mock:hello".to_string()), "{names:?}");
+        assert_eq!(names.len(), 1 + 6);
     }
 }

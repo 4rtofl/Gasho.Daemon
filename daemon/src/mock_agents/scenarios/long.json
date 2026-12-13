@@ -1,0 +1,21 @@
+{
+  "id": "long",
+  "name": "長い",
+  "description": "表やコードを含む長い返事を、少しずつ書く",
+  "agents": [
+    "claude",
+    "codex",
+    "antigravity"
+  ],
+  "order": 30,
+  "words": [
+    "長い",
+    "long",
+    "markdown"
+  ],
+  "steps": [
+    {
+      "text_file": "long.md"
+    }
+  ]
+}

@@ -1,0 +1,112 @@
+{
+  "id": "steps",
+  "name": "工程",
+  "description": "工程を set_steps で書きながら、工程ごとにコマンドを実行する",
+  "agents": [
+    "claude",
+    "codex",
+    "antigravity"
+  ],
+  "order": 50,
+  "words": [
+    "工程",
+    "steps",
+    "stepper"
+  ],
+  "sample": {
+    "order": 4,
+    "prompt": "工程に分けて、このフォルダーを調べてください"
+  },
+  "steps": [
+    {
+      "text": "「{quoted}」ですね。工程に分けて進めます。"
+    },
+    {
+      "tool": "set_steps",
+      "input": {
+        "steps": [
+          {
+            "title": "フォルダーの中を見る",
+            "status": "in_progress"
+          },
+          {
+            "title": "README を読む",
+            "status": "pending"
+          },
+          {
+            "title": "わかったことをまとめる",
+            "status": "pending"
+          }
+        ]
+      }
+    },
+    {
+      "command": "ls",
+      "output": "README.md\nsrc\ntests"
+    },
+    {
+      "tool": "set_steps",
+      "input": {
+        "steps": [
+          {
+            "title": "フォルダーの中を見る",
+            "status": "completed"
+          },
+          {
+            "title": "README を読む",
+            "status": "in_progress"
+          },
+          {
+            "title": "わかったことをまとめる",
+            "status": "pending"
+          }
+        ]
+      }
+    },
+    {
+      "command": "cat README.md",
+      "output": "# 見本\n\nモックの見本のフォルダーです。"
+    },
+    {
+      "tool": "set_steps",
+      "input": {
+        "steps": [
+          {
+            "title": "フォルダーの中を見る",
+            "status": "completed"
+          },
+          {
+            "title": "README を読む",
+            "status": "completed"
+          },
+          {
+            "title": "わかったことをまとめる",
+            "status": "in_progress"
+          }
+        ]
+      }
+    },
+    {
+      "tool": "set_steps",
+      "input": {
+        "steps": [
+          {
+            "title": "フォルダーの中を見る",
+            "status": "completed"
+          },
+          {
+            "title": "README を読む",
+            "status": "completed"
+          },
+          {
+            "title": "わかったことをまとめる",
+            "status": "completed"
+          }
+        ]
+      }
+    },
+    {
+      "text": "工程を終えました（モックなので、実際には何も実行していません）。\n\n- フォルダーには README.md・src・tests がある\n- README.md は、見本のフォルダーだと書いている"
+    }
+  ]
+}

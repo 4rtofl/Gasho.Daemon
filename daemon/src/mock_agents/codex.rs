@@ -15,7 +15,7 @@ use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::{mpsc, oneshot};
 use tokio_tungstenite::tungstenite::Message;
 
-use super::scenario::{self, Conversation, Event, Outcome, Step, Store, Turn, Usage};
+use super::scenario::{self, Agent, Conversation, Event, Outcome, Step, Store, Turn, Usage};
 use crate::managed::random_uuid;
 use crate::util::now_ms;
 
@@ -406,7 +406,7 @@ impl Server {
             }], "nextCursor": null })),
             "account/read" => Ok(account()),
             "account/rateLimits/read" => Ok(rate_limits_read()),
-            "skills/list" => Ok(json!({ "data": [] })),
+            "skills/list" => Ok(skills_list(scenario::all(), p)),
             "thread/start" => {
                 let cwd = s("cwd").map(String::from).unwrap_or_else(|| "/".into());
                 let mut c = Conversation::new(&random_uuid(), &cwd, now_ms());
@@ -507,6 +507,16 @@ impl Server {
                             .join("\n")
                     })
                     .unwrap_or_default();
+                // The skill "/" named, as gasho-daemon gives it with the text (codex_map.rs, skill_input).
+                let skill = p
+                    .get("input")
+                    .and_then(Value::as_array)
+                    .and_then(|a| {
+                        a.iter()
+                            .find(|i| i.get("type").and_then(Value::as_str) == Some("skill"))
+                    })
+                    .and_then(|i| i.get("name").and_then(Value::as_str))
+                    .map(String::from);
                 let turn = format!("turn-{}", &random_uuid()[..8]);
                 let cancel = Arc::new(AtomicBool::new(false));
                 self.running.lock().unwrap().insert(
@@ -518,7 +528,7 @@ impl Server {
                 );
                 let (server, conn, t) = (self.clone(), conn.clone(), turn.clone());
                 let n = c.turns.len();
-                tokio::spawn(async move { server.run_turn(conn, id, t, prompt, n, cancel).await });
+                tokio::spawn(async move { server.run_turn(conn, id, t, (prompt, skill), n, cancel).await });
                 Ok(json!({ "turn": { "id": turn, "status": "inProgress", "items": [], "error": null } }))
             }
             "turn/interrupt" => {
@@ -550,12 +560,13 @@ impl Server {
         conn: Arc<Conn>,
         thread: String,
         turn_id: String,
-        prompt: String,
+        // The message, and the skill "/" named with it.
+        (prompt, skill): (String, Option<String>),
         n: usize,
         cancel: Arc<AtomicBool>,
     ) {
         let cwd = self.store.load(&thread).map(|c| c.cwd).unwrap_or_default();
-        let (steps, usage) = scenario::reply_to(&prompt, n);
+        let (steps, usage) = scenario::reply_to(&prompt, skill.as_deref(), n, Agent::Codex);
         let mut turn = Turn {
             id: turn_id.clone(),
             prompt: prompt.clone(),
@@ -814,6 +825,20 @@ fn items_of(t: &Turn, cwd: &str) -> Vec<Value> {
     items
 }
 
+/// What skills/list answers: the scenarios that Codex offers, as skills of the first folder asked for, named as "/"
+/// lists them. Their files are not Codex's: nothing reads them.
+fn skills_list(scenarios: &scenario::Scenarios, p: &Value) -> Value {
+    let cwd = p.pointer("/cwds/0").and_then(Value::as_str).unwrap_or("/");
+    let skills: Vec<Value> = scenarios
+        .offered(Agent::Codex)
+        .map(|s| {
+            json!({ "name": s.command(), "description": s.listed(), "shortDescription": s.listed(),
+                    "path": format!("mock-agents/scenarios/{}.json", s.id), "scope": "user", "enabled": true })
+        })
+        .collect();
+    json!({ "data": [{ "cwd": cwd, "skills": skills, "errors": [] }] })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -925,7 +950,7 @@ mod tests {
             .iter()
             .find(|(m, _)| m == "item/commandExecution/requestApproval")
             .unwrap();
-        assert_eq!(asked.1["command"], scenario::ASKED_COMMAND);
+        assert_eq!(asked.1["command"], scenario::testing::asked_command());
         assert!(
             h.iter().any(
                 |(m, p)| m == "thread/status/changed" && p["status"]["activeFlags"] == json!(["waitingOnApproval"])
@@ -958,14 +983,19 @@ mod tests {
         let h = heard.lock().unwrap().clone();
         let done = h.iter().find(|(m, _)| m == "turn/completed").unwrap();
         assert_eq!(done.1["turn"]["status"], "failed");
-        assert_eq!(done.1["turn"]["error"]["message"], scenario::FAIL_MESSAGE);
+        assert_eq!(done.1["turn"]["error"]["message"], scenario::testing::fail_message());
     }
 
     #[tokio::test]
     async fn the_sample_conversation_is_listed_for_its_folder_and_read_back_whole() {
         let (dir, rpc, _heard) = connected(true).await;
         store_of(dir.path())
-            .save(&scenario::sample_conversation("sample-codex", "/w", now_ms()))
+            .save(&scenario::sample_conversation(
+                "sample-codex",
+                "/w",
+                now_ms(),
+                Agent::Codex,
+            ))
             .unwrap();
         let list = rpc
             .request("thread/list", json!({ "cwd": "/w", "limit": 50 }))
@@ -1008,7 +1038,7 @@ mod tests {
     // mcp__gasho__set_steps, with the list as its input.
     #[test]
     fn set_steps_is_a_call_of_gashos_mcp_server_that_gasho_daemon_names_as_claude_code_does() {
-        let turn = scenario::sample_turn("工程に分けて", 0, "t1", 0);
+        let turn = scenario::sample_turn("工程に分けて", 0, "t1", 0, Agent::Codex);
         let calls: Vec<Value> = items_of(&turn, "/w")
             .into_iter()
             .filter(|i| i["type"] == "mcpToolCall")
@@ -1016,12 +1046,67 @@ mod tests {
         assert_eq!(calls.len(), 4);
         let call = crate::codex_map::tool_of(&calls[0]).unwrap();
         assert_eq!(call.name, "mcp__gasho__set_steps");
-        assert_eq!(call.input, scenario::steps_input(0));
+        assert_eq!(call.input, scenario::testing::set_steps_input(0));
         assert_eq!(calls[0]["status"], "completed");
         assert_eq!(
             calls[0]["result"]["content"][0]["text"],
-            crate::steps::answer(&scenario::steps_input(0)).0
+            crate::steps::answer(&scenario::testing::set_steps_input(0)).0
         );
         assert_eq!(mcp_item("i", "set_steps", &json!({}), None)["status"], "inProgress");
+    }
+
+    // "/" lists the scenarios that Codex offers, as gasho-daemon reads skills/list, with their names and descriptions;
+    // a file added to the scenarios is listed too.
+    #[test]
+    fn skills_list_gives_the_scenarios_of_codex_as_gasho_daemon_lists_them() {
+        let scenarios = scenario::testing::with(&[scenario::testing::ADDED]);
+        let listed = skills_list(&scenarios, &json!({ "cwds": ["/w"] }));
+        assert_eq!(listed["data"][0]["cwd"], "/w");
+        let got: Vec<(String, Option<String>)> = crate::codex_map::skills_of(&listed)
+            .into_iter()
+            .map(|s| (s.name, s.description))
+            .collect();
+        // compact comes first, as Codex's own.
+        assert_eq!(got[0].0, "compact");
+        let mut want: Vec<(String, Option<String>)> = scenarios
+            .offered(Agent::Codex)
+            .map(|s| (s.command(), Some(s.listed())))
+            .collect();
+        want.sort();
+        assert_eq!(got[1..], want[..]);
+        assert!(got.iter().any(|(n, _)| n == "mock:hello"));
+    }
+
+    // A scenario chosen from "/" goes to turn/start as gasho-daemon sends it: its text as typed, and the skill.
+    #[tokio::test]
+    async fn a_scenario_chosen_from_the_slash_runs_with_the_skill_that_gasho_daemon_gives_turn_start() {
+        let (_dir, rpc, heard) = connected(true).await;
+        let t = rpc.request("thread/start", json!({ "cwd": "/w" })).await.unwrap();
+        let id = t["thread"]["id"].as_str().unwrap().to_string();
+        let listed = rpc.request("skills/list", json!({ "cwds": ["/w"] })).await.unwrap();
+        let text = "/mock:error";
+        let name = crate::codex_map::slash_name(text).unwrap();
+        let path = crate::codex_map::skill_path(&listed, name).unwrap();
+        let input = crate::codex_map::skill_input(text, &[], name, path);
+        rpc.request("turn/start", json!({ "threadId": id, "input": input }))
+            .await
+            .unwrap();
+        idle_after(&heard, 1).await;
+        let h = heard.lock().unwrap().clone();
+        let done = h.iter().find(|(m, _)| m == "turn/completed").unwrap();
+        assert_eq!(done.1["turn"]["error"]["message"], scenario::testing::fail_message());
+        // The skill chooses, whatever the text says.
+        let input = crate::codex_map::skill_input("長い返事を", &[], "mock:error", path);
+        rpc.request("turn/start", json!({ "threadId": id, "input": input }))
+            .await
+            .unwrap();
+        idle_after(&heard, 2).await;
+        let failed = heard
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(m, p)| m == "turn/completed" && p["turn"]["status"] == "failed")
+            .count();
+        assert_eq!(failed, 2);
     }
 }

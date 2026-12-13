@@ -1,0 +1,28 @@
+{
+  "id": "plain",
+  "name": "ふつう",
+  "description": "受け取った文を引いて返事を書き、コマンド（ls）を実行する",
+  "agents": [
+    "claude",
+    "codex",
+    "antigravity"
+  ],
+  "order": 0,
+  "fallback": true,
+  "sample": {
+    "order": 1,
+    "prompt": "このフォルダーに何があるか見てください"
+  },
+  "steps": [
+    {
+      "text": "「{quoted}」を受け取りました。フォルダーの中を見てみます。"
+    },
+    {
+      "command": "ls",
+      "output": "README.md\nsrc\ntests"
+    },
+    {
+      "text": "これはモックのエージェントの返事です。AI は呼んでいません。\n\n入力欄で「/」を打つと、モックのシナリオ（/mock:…）を選べます。\n\n文に次の言葉を入れても、筋書きが変わります。\n\n{words}"
+    }
+  ]
+}

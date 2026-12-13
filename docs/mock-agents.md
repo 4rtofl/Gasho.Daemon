@@ -29,28 +29,93 @@ gasho-daemon が起動するたびに、3 種のエージェントそれぞれ�
 
 - 見本のフォルダー（`GASHO_MOCK_AGENTS_FOLDER`）の「過去の会話」に、題「モックの見本の会話」で 3 つ並びます
 - 開くと、その会話のセッションになり、そのまま続けて話せます
-- 中身は 5 往復です。ふつうの返事とコマンドの実行、許可を求めて実行したコマンド、図（`gasho-ui`）の入った返事、工程（`set_steps`）を書きながら進めたターン、エラーで止まったターン
+- 中身は、シナリオのファイルの `sample` から作ります。今は 5 往復です。ふつうの返事とコマンドの実行、許可を求めて実行したコマンド、図（`gasho-ui`）の入った返事、工程（`set_steps`）を書きながら進めたターン、エラーで止まったターン
 
 新しく起動したセッションは、空で始まります。
 
-## 筋書き
+## シナリオ
 
-送った文の言葉で、返し方が決まります（`daemon/src/mock_agents/scenario.rs`）。同じ文には、いつも同じ返事をします。いくつもの言葉が入っているときは、表の上のものが優先です。
+モックの返し方は、シナリオで決まります。シナリオは `daemon/src/mock_agents/scenarios/` の JSON のファイルで、1 つのシナリオに 1 つです。ビルドのときに、このフォルダーのファイルをすべて gasho-daemon に埋め込みます（`daemon/build.rs`）。同じ文には、いつも同じ返事をします。
 
-| 文に入れる言葉 | 返し方 |
-|---|---|
-| `許可`・`permission`・`approve` | コマンド（`touch gasho-mock.txt`）の実行の許可を求める。許可すると「作りました」と返し、拒否すると実行せずに止める |
-| `エラー`・`error` | 少し返事を書いたあと、ターンをエラーで止める |
-| `長い`・`long`・`markdown` | 表・コード・箇条書きを含む長い返事を、少しずつ書く |
-| `図`・`visual`・`gasho-ui` | 返答で使える部品の図（`gasho-ui` のブロック）を、短い説明の文と交えて、部品ごとに 1 つずつ、1 通で書く。最後に、形の誤ったブロックを 1 つ置く。数は作り物 |
-| `工程`・`steps`・`stepper` | 工程を 3 つに分け、取りかかる前に Gasho の MCP の `set_steps` で工程を書く。工程ごとにコマンド（`ls`・`cat README.md`）を実行し、工程を始めるたびに `set_steps` を送り直し、全部終えた一覧を送ってから、まとめの返事を書く |
-| どれも無い | 受け取った文を引いて返事を書き、コマンド（`ls`）を実行し、言葉の一覧を返す |
+### 選び方
+
+送った文は、次の順でシナリオを選びます。
+
+1. 入力欄で「/」を打つと、そのエージェントに出すシナリオが `/mock:<id>` の名前で、「名前：説明」つきで並びます。選んで送ると、そのシナリオを動かします
+2. 「/」から選んでいない文は、`words` の言葉で選びます。いくつもの言葉が入っているときは、`order` の小さいシナリオが優先です（大文字と小文字は区別しません）
+3. どれにも当たらない文には、`fallback` のシナリオ（ふつう）で答えます。ふつうの返事には、「/」で選べることと、言葉の一覧を書きます
+
+| 「/」の名前 | 名前 | 文に入れる言葉 | 返し方 |
+|---|---|---|---|
+| `/mock:plain` | ふつう | （どれも無い） | 受け取った文を引いて返事を書き、コマンド（`ls`）を実行し、「/」と言葉の一覧を返す |
+| `/mock:ask` | 許可 | `許可`・`permission`・`approve` | コマンド（`touch gasho-mock.txt`）の実行の許可を求める。許可すると「作りました」と返し、拒否すると実行せずに止める |
+| `/mock:error` | エラー | `エラー`・`error` | 少し返事を書いたあと、ターンをエラーで止める |
+| `/mock:long` | 長い | `長い`・`long`・`markdown` | 表・コード・箇条書きを含む長い返事を、少しずつ書く |
+| `/mock:figures` | 図 | `図`・`visual`・`gasho-ui` | 返答で使える部品の図（`gasho-ui` のブロック）を、短い説明の文と交えて、部品ごとに 1 つずつ、1 通で書く。最後に、形の誤ったブロックを 1 つ置く。数は作り物 |
+| `/mock:steps` | 工程 | `工程`・`steps`・`stepper` | 工程を 3 つに分け、取りかかる前に Gasho の MCP の `set_steps` で工程を書く。工程ごとにコマンド（`ls`・`cat README.md`）を実行し、工程を始めるたびに `set_steps` を送り直し、全部終えた一覧を送ってから、まとめの返事を書く |
+
+「/」の一覧は、エージェントごとに、本物と同じ口で出します。gasho-daemon は、本物のときと同じに読みます。
+
+| エージェント | 一覧 | 選んで送ったもの |
+|---|---|---|
+| Claude Code | gasho-daemon の起動のたびに、モックのフォルダーの `mock-agents/claude/commands/mock/<id>.md` に、コマンドのファイルを書き直す | 端末に打たれた `/mock:<id>` |
+| Codex | app-server の `skills/list` が、スキルとして返す | `turn/start` の文と、スキル（`type: "skill"`） |
+| Antigravity | ACP の `available_commands_update` が、`help` のあとに返す | `/mock:<id>` の文 |
+
+### ファイルの書き方
+
+ファイルの名前は `<id>.json` です。
+
+```json
+{
+  "id": "ask",
+  "name": "許可",
+  "description": "コマンドの実行の許可を求める",
+  "agents": ["claude", "codex", "antigravity"],
+  "order": 10,
+  "words": ["許可", "permission", "approve"],
+  "sample": { "order": 2, "prompt": "見本のファイルを作ってください（許可を求めて）" },
+  "steps": [
+    { "text": "「{quoted}」ですね。ファイルを作るので、コマンドの実行の許可を求めます。" },
+    { "command": "touch gasho-mock.txt", "ask": true },
+    { "text": "gasho-mock.txt を作りました（モックなので、実際には何も実行していません）。" }
+  ]
+}
+```
+
+| 鍵 | 要るか | 意味 |
+|---|---|---|
+| `id` | 要る | 英小文字・数字・`-`。ファイルの名前と同じにする。「/」の名前は `mock:<id>` |
+| `name` | 要る | 短い名前。「/」の説明の頭に出す |
+| `description` | 要る | 何をするか。「/」の説明と、ふつうの返事の言葉の一覧に出す |
+| `agents` | 要る | 出すエージェント（`claude`・`codex`・`antigravity`）。無いエージェントでは、「/」の一覧にも、言葉の一覧にも出さず、選んでも動かない |
+| `order` | 要る | 一覧と、言葉で選ぶときの順。小さいほうが先 |
+| `words` | 無くてよい | 選ぶ言葉。小文字で書く |
+| `fallback` | 無くてよい | `true` にした 1 つのシナリオが、どれにも当たらない文に答える。どのエージェントにも出し、`words` は持たない |
+| `sample` | 無くてよい | 見本の会話に入れるときの順（`order`）と、送った文（`prompt`） |
+| `steps` | 要る | 歩みの並び（下の表） |
+
+### 歩みの種類
+
+歩みは、種類の鍵を 1 つだけ持つオブジェクトです。知らない種類や鍵があると、読めません。
+
+| 種類の鍵 | ほかの鍵 | すること |
+|---|---|---|
+| `text` | | 文を少しずつ書く。`{quoted}` は送った文（40 字まで）、`{words}` はそのエージェントで選べる言葉の一覧になる |
+| `text_file` | | `scenarios/` のファイル（`.md` など）の中身を、`text` と同じに書く。長い文はこちらに置く |
+| `command` | `output`・`ask` | コマンドを実行したことにして、`output` を出力として返す。`ask` が `true` なら、先に実行の許可を求め、拒否されたら止める |
+| `tool` | `input` | Gasho の MCP の道具（今は `set_steps`）を、`input` で呼んだことにする。答えは、Gasho の MCP のサーバーと同じ |
+| `fail` | | ターンを、この文のエラーで止める。最後の歩みにだけ置ける |
+
+今ある種類だけのシナリオは、ファイルを 1 つ足すだけで、「/」の一覧に並び、動きます。形の誤ったファイル、知らない種類や鍵、無い `text_file`、`set_steps` が受けない `input` があると、`cargo test` が落ちます（`daemon/src/mock_agents/scenario.rs` の試験）。新しい種類は、`scenario.rs` の `Step` と `KINDS` に足し、各エージェントのモック（`claude.rs`・`codex.rs`・`agy.rs`）に、その見せ方を書きます。
+
+### 見せ方
 
 返事は少しずつ書きます（Claude Code は端末の画面に、Codex は `item/agentMessage/delta` で、Antigravity は `agent_message_chunk` で）。使用量（トークン、コンテキスト、プランの上限）も、ターンごとに決まった値を報告します。
 
-図の返事は約 29,000 字あるので、ほかの返事より大きく切って、12 秒ほどで書き終えます（`GASHO_MOCK_AGENTS_DELAY_MS` が既定のとき）。gasho-daemon は、書き終えた返事だけを画面に送るので、会話の画面には、書き終えてから図がまとめて出ます（途中の JSON が見えるのは、Claude Code の端末だけです）。中身は `daemon/src/mock_agents/figures.md` で、返答で使える部品（`daemon/src/visuals.rs` の `CATALOG`）を足したら、その図も足します（足さないと試験が落ちます）。画面が図にするのは、Beta 機能 `reply-visuals` が有効なときだけで、無効ならコードブロックのまま出ます。
+図の返事は約 29,000 字あるので、ほかの返事より大きく切って、12 秒ほどで書き終えます（`GASHO_MOCK_AGENTS_DELAY_MS` が既定のとき）。gasho-daemon は、書き終えた返事だけを画面に送るので、会話の画面には、書き終えてから図がまとめて出ます（途中の JSON が見えるのは、Claude Code の端末だけです）。中身は `daemon/src/mock_agents/scenarios/figures.md` で、返答で使える部品（`daemon/src/visuals.rs` の `CATALOG`）を足したら、その図も足します（足さないと試験が落ちます）。画面が図にするのは、Beta 機能 `reply-visuals` が有効なときだけで、無効ならコードブロックのまま出ます。
 
-工程の筋書きの `set_steps` は、Gasho の MCP のサーバーを起動せずに、モックが呼んだことにして、サーバーと同じ答え（`daemon/src/steps.rs`）を書きます。会話の記録での名前は、Claude Code が `mcp__gasho__set_steps`、Codex が `mcpToolCall`（server `gasho`、tool `set_steps`。gasho-daemon は `mcp__gasho__set_steps` と読む）、Antigravity が `mcp_gasho_set_steps` です。Antigravity の名前は、本物の agy で確かめていません（agy の本体にある `mcp_%s_%s` からの推し量り）。画面が工程として出すのは、Beta 機能 `work-steps` と `activity-while-working` が有効なときだけです。
+`set_steps` の歩みは、Gasho の MCP のサーバーを起動せずに、モックが呼んだことにして、サーバーと同じ答え（`daemon/src/steps.rs`）を書きます。会話の記録での名前は、Claude Code が `mcp__gasho__set_steps`、Codex が `mcpToolCall`（server `gasho`、tool `set_steps`。gasho-daemon は `mcp__gasho__set_steps` と読む）、Antigravity が `mcp_gasho_set_steps` です。Antigravity の名前は、本物の agy で確かめていません（agy の本体にある `mcp_%s_%s` からの推し量り）。画面が工程として出すのは、Beta 機能 `work-steps` と `activity-while-working` が有効なときだけです。
 
 モックは、コマンドを実際には実行しません。ファイルも作りません。
 
@@ -73,7 +138,7 @@ gasho-daemon が起動するたびに、3 種のエージェントそれぞれ�
 | 場所 | 中身 |
 |---|---|
 | `mock-agents/bin/` | モックを起動する `claude`・`codex`・`agy`。起動のたびに書き直す |
-| `mock-agents/claude/` | Claude Code のフォルダーの代わり（gasho-daemon の `GASHO_CLAUDE_DIR` もここを向く）。gasho-daemon の hook を入れた `settings.json` も置く |
+| `mock-agents/claude/` | Claude Code のフォルダーの代わり（gasho-daemon の `GASHO_CLAUDE_DIR` もここを向く）。gasho-daemon の hook を入れた `settings.json` と、シナリオのコマンドのファイル（`commands/mock/`。起動のたびに書き直す）も置く |
 | `mock-agents/codex/` | Codex の会話（`mock-threads/`）と app-server の socket |
 | `mock-agents/agy/` | Antigravity の会話（`sessions/`） |
 | `mock-agents/agy-hooks.json` | agy の hook のファイルの代わり |
@@ -82,5 +147,5 @@ Codex の socket のパスが Unix socket の長さ（108 バイト）を超え�
 
 ### できないこと
 
-- AI に頼む操作（モデルの切り替えのピッカー、`/compact` など、Claude Code のスラッシュコマンド）は、モックでは何もしません
+- AI に頼む操作（モデルの切り替えのピッカー、`/compact` など、Claude Code のスラッシュコマンド）は、モックでは何もしません。「/」のコマンドで動くのは、シナリオ（`/mock:<id>`）と、`/rename`・`/exit` だけです
 - アカウントを足しても、モックはいつも同じフォルダーを使います（アカウントのフォルダーは本物の `~/.claude`・`~/.codex` へのリンクを持つため、従いません）

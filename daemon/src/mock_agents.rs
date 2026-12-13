@@ -3,7 +3,8 @@
 // calling an AI, without logins and without the network. The mocks are this program itself (`gasho-daemon mock-agent
 // claude|codex|agy …`): each speaks what gasho-daemon reads of the real CLI (a terminal and Claude Code's folder, the
 // app-server's WebSocket, ACP), so the daemon's own code for each agent runs as with the real ones; nothing of it
-// changes for the mocks. They answer by a fixed script (mock_agents/scenario.rs).
+// changes for the mocks. They answer by the scenarios of mock_agents/scenarios/ (mock_agents/scenario.rs), which "/"
+// lists in each agent.
 //
 // What is turned on writes only under mock-agents/ in the state folder: the commands gasho-daemon runs for the agents
 // (bin/), Claude Code's folder (claude/, where the hooks are put), Codex's (codex/), Antigravity's (agy/) and agy's
@@ -98,16 +99,19 @@ pub fn prepare(cfg: &mut DaemonConfig, program: &Path, folder: &str) -> Result<P
     std::fs::create_dir_all(&sessions).map_err(|e| format!("{}: {e}", sessions.display()))?;
     cfg.agy_hooks_file = home.join("agy-hooks.json");
     crate::hooks::install_hooks(&cfg.claude_dir.join("settings.json"), program, cfg.hook_port)?;
+    // "/" lists the scenarios of Claude Code from its folder; Codex's and Antigravity's mocks answer with theirs.
+    claude::write_commands(&cfg.claude_dir, scenario::all())?;
     put_samples(&home, folder)?;
     Ok(home)
 }
 
 /// Puts the sample conversations back in the mocks' folder `home`, for `folder`.
 pub fn put_samples(home: &Path, folder: &str) -> Result<(), String> {
+    use scenario::{Agent, sample_conversation};
     let now = crate::util::now_ms();
     claude::write_sample(&home.join("claude"), folder, SAMPLE_CLAUDE)?;
-    codex::store_of(&home.join("codex")).save(&scenario::sample_conversation(SAMPLE_CODEX, folder, now))?;
-    agy::store_in(home.join("agy")).save(&scenario::sample_conversation(SAMPLE_AGY, folder, now))?;
+    codex::store_of(&home.join("codex")).save(&sample_conversation(SAMPLE_CODEX, folder, now, Agent::Codex))?;
+    agy::store_in(home.join("agy")).save(&sample_conversation(SAMPLE_AGY, folder, now, Agent::Antigravity))?;
     Ok(())
 }
 

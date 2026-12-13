@@ -1,0 +1,25 @@
+{
+  "id": "figures",
+  "name": "図",
+  "description": "返答で使える図（gasho-ui）を 1 つずつ並べる",
+  "agents": [
+    "claude",
+    "codex",
+    "antigravity"
+  ],
+  "order": 40,
+  "words": [
+    "図",
+    "visual",
+    "gasho-ui"
+  ],
+  "sample": {
+    "order": 3,
+    "prompt": "返答で使える図を見せてください"
+  },
+  "steps": [
+    {
+      "text_file": "figures.md"
+    }
+  ]
+}
