@@ -531,8 +531,8 @@ impl Agent {
                     };
                     answer = Some(given);
                 }
-                // Only Claude Code's scenarios plan (scenario.rs).
-                Step::Plan(_) => {}
+                // Only Claude Code's and Codex's scenarios (scenario.rs): Antigravity's agy shows none of these.
+                Step::Plan(_) | Step::SendFile { .. } | Step::Background(_) | Step::Subagent(_) => {}
                 Step::Tool { name, input, output } => {
                     self.update(session, mcp_call(&id, &name, &input, None));
                     self.update(session, mcp_call(&id, &name, &input, Some(&output)));

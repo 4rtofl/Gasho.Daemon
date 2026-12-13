@@ -14,6 +14,14 @@ use serde_json::{Map, Value, json};
 /// The files of scenarios/, by name, as build.rs embeds them.
 pub const FILES: &[(&str, &str)] = include!(concat!(env!("OUT_DIR"), "/mock_scenarios.rs"));
 
+/// The sample files of samples/ that a step SendFile sends, by name, as build.rs embeds them.
+pub const SAMPLES: &[(&str, &[u8])] = include!(concat!(env!("OUT_DIR"), "/mock_samples.rs"));
+
+/// The bytes of the sample file `name`.
+pub fn sample(name: &str) -> Option<&'static [u8]> {
+    SAMPLES.iter().find(|(n, _)| *n == name).map(|(_, b)| *b)
+}
+
 /// What "/" lists a scenario as: this and its id.
 pub const PREFIX: &str = "mock:";
 
@@ -24,6 +32,11 @@ pub const DECLINED_TEXT: &str = "わかりました。コマンドは実行し�
 /// refused with a message: the turn ends there.
 pub const UNANSWERED_TEXT: &str = "わかりました。答えをいただけなかったので、ここで止めます。";
 pub const PLAN_REFUSED_TEXT: &str = "わかりました。計画は進めずに、ここで止めます。";
+
+/// What the agent says once work it left in the background has ended (Claude Code is told so, and answers).
+pub fn ended_text(title: &str) -> String {
+    format!("バックグラウンドの「{title}」が終わりました。")
+}
 
 /// What the text of a step is replaced in: the message (cut to 40 characters), and the words that choose the
 /// scenarios of the agent, a line each. A text after a question also has ANSWER replaced, as the mock runs, with what
@@ -50,9 +63,48 @@ pub enum Step {
     /// A plan to approve (Claude Code's ExitPlanMode; only Claude Code's scenarios): approved, the turn goes on;
     /// refused, it stops.
     Plan(String),
+    /// Sample files of samples/ (SAMPLES), sent to the person (Claude Code's SendUserFile; only Claude Code's
+    /// scenarios). The mock puts them in its folder first.
+    SendFile {
+        files: Vec<String>,
+        caption: Option<String>,
+    },
+    /// A command started in the background, which runs on after the turn and then ends with `output` (ended_text).
+    /// `description` names it in the list of the work in the background, else its command does.
+    Background(Background),
+    /// A subagent (Claude Code's Agent; only Claude Code's scenarios), whose own conversation is written aside: it is
+    /// given `prompt` and answers `result`. In the background, it runs on after the turn, as a command does.
+    Subagent(Subagent),
     /// The turn fails with this message.
     Fail(String),
 }
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Background {
+    pub command: String,
+    pub output: String,
+    pub description: Option<String>,
+}
+
+impl Background {
+    /// What the list of the work in the background calls it.
+    pub fn title(&self) -> &str {
+        self.description.as_deref().unwrap_or(&self.command)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Subagent {
+    pub description: String,
+    /// What kind of subagent it is (Agent's subagent_type).
+    pub kind: String,
+    pub prompt: String,
+    pub result: String,
+    pub background: bool,
+}
+
+/// The kind of a subagent a step does not name.
+pub const SUBAGENT_KIND: &str = "general-purpose";
 
 /// A question that a step asks, with its options, one of which is picked (or something else written).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -73,7 +125,7 @@ pub struct Choice {
 }
 
 /// The kinds of the steps of a file: the key that names the kind, and the other keys the step may have.
-const KINDS: [(&str, &[&str]); 8] = [
+const KINDS: [(&str, &[&str]); 11] = [
     ("text", &[]),
     ("text_file", &[]),
     ("command", &["output", "ask"]),
@@ -81,8 +133,14 @@ const KINDS: [(&str, &[&str]); 8] = [
     ("wait", &["then"]),
     ("question", &["header", "options"]),
     ("plan", &[]),
+    ("send_file", &["caption"]),
+    ("background", &["output", "description"]),
+    ("subagent", &["type", "prompt", "result", "in_background"]),
     ("fail", &[]),
 ];
+
+/// The kinds of steps only Claude Code shows: a scenario that has one is offered by Claude Code only.
+const CLAUDE_ONLY: [&str; 3] = ["plan", "send_file", "subagent"];
 
 /// How many options a question has: as Claude Code's AskUserQuestion takes them.
 const OPTIONS: std::ops::RangeInclusive<usize> = 2..=4;
@@ -228,6 +286,18 @@ fn step_of(step: &Map<String, Value>, files: &[(&str, &str)]) -> Result<Step, St
         }
     };
     let text = |key: &str| string(key).map(Option::unwrap_or_default);
+    let flag = |key: &str| match step.get(key) {
+        None => Ok(false),
+        Some(Value::Bool(b)) => Ok(*b),
+        Some(v) => Err(format!("{key} は true か false です：{v}")),
+    };
+    let needed = |key: &str| -> Result<String, String> {
+        let t = text(key)?;
+        if t.trim().is_empty() {
+            return Err(format!("{kind} の歩みには、空でない {key} が要ります"));
+        }
+        Ok(t)
+    };
     Ok(match kind {
         "text" => Step::Text(text("text")?),
         "text_file" => {
@@ -239,11 +309,7 @@ fn step_of(step: &Map<String, Value>, files: &[(&str, &str)]) -> Result<Step, St
         "command" => Step::Command {
             command: text("command")?,
             output: text("output")?,
-            ask: match step.get("ask") {
-                None => false,
-                Some(Value::Bool(b)) => *b,
-                Some(v) => return Err(format!("ask は true か false です：{v}")),
-            },
+            ask: flag("ask")?,
         },
         "tool" => {
             let name = text("tool")?;
@@ -282,8 +348,50 @@ fn step_of(step: &Map<String, Value>, files: &[(&str, &str)]) -> Result<Step, St
             }
             Step::Plan(plan)
         }
+        "send_file" => {
+            let files: Vec<String> = serde_json::from_value(step["send_file"].clone())
+                .map_err(|_| "send_file は、samples/ のファイルの名前の並びです".to_string())?;
+            if files.is_empty() {
+                return Err("send_file には、送るファイルが要ります".into());
+            }
+            if let Some(f) = files.iter().find(|f| sample(f).is_none()) {
+                return Err(format!("send_file の {f} が samples/ にありません"));
+            }
+            let caption = string("caption")?.filter(|c| !c.trim().is_empty());
+            Step::SendFile { files, caption }
+        }
+        "background" => Step::Background(Background {
+            command: needed("background")?,
+            output: text("output")?,
+            description: string("description")?.filter(|d| !d.trim().is_empty()),
+        }),
+        "subagent" => Step::Subagent(Subagent {
+            description: needed("subagent")?,
+            kind: string("type")?
+                .filter(|t| !t.trim().is_empty())
+                .unwrap_or_else(|| SUBAGENT_KIND.into()),
+            prompt: needed("prompt")?,
+            result: needed("result")?,
+            background: flag("in_background")?,
+        }),
         "fail" => Step::Fail(text("fail")?),
         _ => unreachable!("a kind of KINDS"),
+    })
+}
+
+/// The kind of a step, as its file names it; None for a text.
+fn kind_of(step: &Step) -> Option<&'static str> {
+    Some(match step {
+        Step::Text(_) => return None,
+        Step::Command { .. } => "command",
+        Step::Tool { .. } => "tool",
+        Step::Wait { .. } => "wait",
+        Step::Question(_) => "question",
+        Step::Plan(_) => "plan",
+        Step::SendFile { .. } => "send_file",
+        Step::Background(_) => "background",
+        Step::Subagent(_) => "subagent",
+        Step::Fail(_) => "fail",
     })
 }
 
@@ -331,12 +439,32 @@ fn scenario_of(name: &str, text: &str, files: &[(&str, &str)]) -> Result<Scenari
             "{ANSWER} は、question の歩みより後の文にだけ書けます（steps[{i}]）"
         ));
     }
-    if steps.iter().any(|s| matches!(s, Step::Plan(_))) && f.agents != [Agent::Claude] {
-        return Err("plan の歩みは Claude Code だけが見せるので、agents は [\"claude\"] にします".into());
+    if let Some(kind) = steps.iter().filter_map(kind_of).find(|k| CLAUDE_ONLY.contains(k))
+        && f.agents != [Agent::Claude]
+    {
+        return Err(format!(
+            "{kind} の歩みは Claude Code だけが見せるので、agents は [\"claude\"] にします"
+        ));
     }
-    let waits = |s: &Step| matches!(s, Step::Wait { .. } | Step::Question(_) | Step::Plan(_));
-    if f.sample.is_some() && steps.iter().any(waits) {
-        return Err("wait・question・plan の歩みは、動いているところを見るものなので、sample に入れません".into());
+    if steps.iter().any(|s| matches!(s, Step::Background(_))) && f.agents.contains(&Agent::Antigravity) {
+        return Err("background の歩みは、Antigravity が見せないので、agents に antigravity を入れません".into());
+    }
+    let live = |s: &Step| {
+        matches!(
+            s,
+            Step::Wait { .. }
+                | Step::Question(_)
+                | Step::Plan(_)
+                | Step::SendFile { .. }
+                | Step::Background(_)
+                | Step::Subagent(_)
+        )
+    };
+    if f.sample.is_some() && steps.iter().any(live) {
+        return Err(
+            "wait・question・plan・send_file・background・subagent の歩みは、動いているところを見るものなので、sample に入れません"
+                .into(),
+        );
     }
     Ok(Scenario {
         id: f.id,
@@ -378,6 +506,7 @@ impl Scenarios {
         self.0.iter().filter(move |s| s.offered_to(agent))
     }
 
+    #[cfg(test)]
     pub fn get(&self, id: &str) -> Option<&Scenario> {
         self.0.iter().find(|s| s.id == id)
     }
@@ -386,25 +515,60 @@ impl Scenarios {
         self.0.iter().find(|s| s.fallback).expect("one fallback (load)")
     }
 
-    /// The scenario that answers `text` in `agent`: the one it names after "/" (or `skill`, the skill Codex was given
-    /// with it), else the first whose words it has, else the fallback.
-    pub fn choose(&self, text: &str, skill: Option<&str>, agent: Agent) -> &Scenario {
+    /// What `text` (or `skill`, the skill Codex was given with it) names after "/" as a scenario of `agent`
+    /// (`/mock:<id>`); None when it names none.
+    fn named(&self, text: &str, skill: Option<&str>, agent: Agent) -> Option<Named<'_>> {
         let slash = text
             .trim_start()
             .strip_prefix('/')
             .and_then(|t| t.split_whitespace().next());
-        let named = skill
-            .or(slash)
-            .and_then(|n| n.strip_prefix(PREFIX))
-            .and_then(|id| self.get(id))
-            .filter(|s| s.offered_to(agent));
-        if let Some(s) = named {
+        let name = skill.or(slash).filter(|n| n.starts_with(PREFIX))?;
+        let id = &name[PREFIX.len()..];
+        if let Some(s) = self.offered(agent).find(|s| s.id == id) {
+            return Some(Named::One(s));
+        }
+        // The head of an id, typed and sent before "/" put the whole in the box, when it is that of one only.
+        let starting: Vec<&Scenario> = self
+            .offered(agent)
+            .filter(|s| !id.is_empty() && s.id.starts_with(id))
+            .collect();
+        Some(match starting[..] {
+            [s] => Named::One(s),
+            _ => Named::Unknown {
+                name: name.to_string(),
+                several: starting.len() > 1,
+            },
+        })
+    }
+
+    /// The scenario that answers `text` in `agent`: the one it names after "/" (or `skill`, the skill Codex was given
+    /// with it; the head of its id will do), else the first whose words it has, else the fallback.
+    pub fn choose(&self, text: &str, skill: Option<&str>, agent: Agent) -> &Scenario {
+        if let Some(Named::One(s)) = self.named(text, skill, agent) {
             return s;
         }
         let lower = text.to_lowercase();
         self.offered(agent)
             .find(|s| s.words.iter().any(|w| lower.contains(w.as_str())))
             .unwrap_or_else(|| self.fallback())
+    }
+
+    /// What the agent says to a `/mock:…` that names no scenario of `agent` (`name`): that there is none (or more than
+    /// one with that head), and the scenarios it offers, as "/" lists them.
+    fn unknown(&self, name: &str, several: bool, agent: Agent) -> String {
+        let first = if several {
+            format!("「/{name}」で始まるシナリオが、いくつかあります。")
+        } else {
+            format!("「/{name}」というシナリオはありません。")
+        };
+        let list: Vec<String> = self
+            .offered(agent)
+            .map(|s| format!("- `/{}`（{}）：{}", s.command(), s.name, s.description))
+            .collect();
+        format!(
+            "{first}選べるシナリオは次のとおりです。入力欄で「/」を打つと並ぶので、そこから選んでください。\n\n{}",
+            list.join("\n")
+        )
     }
 
     /// The words that choose the scenarios of `agent`, as the fallback lists them: the first of each, and what it does.
@@ -435,22 +599,36 @@ impl Scenarios {
                 other => other.clone(),
             })
             .collect();
-        let chars = text.chars().count() as u64;
-        let said: u64 = steps
-            .iter()
-            .map(|s| match s {
-                Step::Text(t) => t.chars().count() as u64,
-                _ => 20,
-            })
-            .sum();
-        let usage = Usage {
-            input: 12 + chars,
-            output: 40 + said,
-            cache_read: 12_000 + 3_000 * n as u64,
-            cache_creation: 1_500,
-        };
+        let usage = usage_of(text, &steps, n);
         (steps, usage)
     }
+}
+
+/// The tokens a turn counts that answers `text` with `steps`, after `n` turns.
+fn usage_of(text: &str, steps: &[Step], n: usize) -> Usage {
+    let said: u64 = steps
+        .iter()
+        .map(|s| match s {
+            Step::Text(t) => t.chars().count() as u64,
+            _ => 20,
+        })
+        .sum();
+    Usage {
+        input: 12 + text.chars().count() as u64,
+        output: 40 + said,
+        cache_read: 12_000 + 3_000 * n as u64,
+        cache_creation: 1_500,
+    }
+}
+
+/// What a `/mock:…` names.
+enum Named<'a> {
+    One(&'a Scenario),
+    /// No scenario, or several with that head.
+    Unknown {
+        name: String,
+        several: bool,
+    },
 }
 
 /// The tokens a turn counts.
@@ -476,6 +654,11 @@ pub const CONTEXT_WINDOW: u64 = 200_000;
 /// tokens it counts. `n` is how many turns came before.
 pub fn reply_to(text: &str, skill: Option<&str>, n: usize, agent: Agent) -> (Vec<Step>, Usage) {
     let all = all();
+    if let Some(Named::Unknown { name, several }) = all.named(text, skill, agent) {
+        let steps = vec![Step::Text(all.unknown(&name, several, agent))];
+        let usage = usage_of(text, &steps, n);
+        return (steps, usage);
+    }
     all.answer(all.choose(text, skill, agent), text, n, agent)
 }
 
@@ -530,6 +713,15 @@ pub fn pace() -> std::time::Duration {
         .and_then(|v| v.trim().parse::<u64>().ok())
         .unwrap_or(150);
     std::time::Duration::from_millis(ms)
+}
+
+/// How long work left in the background runs on after the turn (each after the one before): 20 times pace(), 3
+/// seconds with the default. In tests, long enough to see it listed while it runs.
+pub fn background_time() -> std::time::Duration {
+    if cfg!(test) {
+        return std::time::Duration::from_millis(400);
+    }
+    pace() * 20
 }
 
 /// What happened in a turn, as the mocks of Codex and Antigravity keep it to give it back (their conversations
@@ -667,7 +859,8 @@ fn turn_of(prompt: &str, (steps, usage): (Vec<Step>, Usage), id: &str, at: i64) 
                     answer: answer.clone(),
                 });
             }
-            Step::Plan(_) => {}
+            // Not in a sample (scenario_of).
+            Step::Plan(_) | Step::SendFile { .. } | Step::Background(_) | Step::Subagent(_) => {}
             Step::Command { command, output, .. } => events.push(Event::Command {
                 id,
                 command,
@@ -839,7 +1032,7 @@ pub mod testing {
     pub const ADDED: (&str, &str) = (
         "hello.json",
         r#"{ "id": "hello", "name": "あいさつ", "description": "あいさつを返す", "agents": ["claude", "codex"],
-             "order": 90, "words": ["こんばんは"],
+             "order": 900, "words": ["こんばんは"],
              "steps": [{ "text": "「{quoted}」、こんばんは。" }, { "command": "date", "output": "Sun Dec 13" },
                        { "text": "以上です。" }] }"#,
     );
@@ -851,8 +1044,19 @@ mod tests {
     use super::*;
     use crate::visuals::{CATALOG, VISUAL_LANG, check_visual};
 
-    const IDS: [&str; 9] = [
-        "plain", "ask", "error", "long", "figures", "steps", "wait", "question", "plan",
+    const IDS: [&str; 12] = [
+        "plain",
+        "ask",
+        "error",
+        "long",
+        "figures",
+        "steps",
+        "wait",
+        "question",
+        "plan",
+        "files",
+        "background",
+        "subagent",
     ];
 
     fn figures() -> &'static str {
@@ -870,11 +1074,16 @@ mod tests {
         assert_eq!(FILES.iter().map(|(n, _)| n.to_string()).collect::<Vec<_>>(), on_disk);
         let ids: Vec<&str> = all().0.iter().map(|s| s.id.as_str()).collect();
         assert_eq!(ids, IDS);
-        // The plan only in Claude Code.
-        assert_eq!(all().offered(Agent::Claude).count(), 9);
-        assert_eq!(all().offered(Agent::Codex).count(), 8);
+        // The plan, the files and the subagents only in Claude Code; the work in the background in Claude Code and
+        // Codex.
+        assert_eq!(all().offered(Agent::Claude).count(), 12);
+        assert_eq!(all().offered(Agent::Codex).count(), 9);
         assert_eq!(all().offered(Agent::Antigravity).count(), 8);
-        assert!(!all().offered(Agent::Codex).any(|s| s.id == "plan"));
+        for id in ["plan", "files", "subagent"] {
+            assert!(!all().offered(Agent::Codex).any(|s| s.id == id), "{id}");
+        }
+        assert!(all().offered(Agent::Codex).any(|s| s.id == "background"));
+        assert!(!all().offered(Agent::Antigravity).any(|s| s.id == "background"));
     }
 
     /// Why `files`, with the scenarios of scenarios/ but the one of the same name, are not scenarios.
@@ -923,6 +1132,34 @@ mod tests {
             ),
             (
                 one("x", r#", "sample": { "order": 9, "prompt": "p" }, "steps": [{ "wait": "a", "then": "b" }]"#),
+                "sample",
+            ),
+            (one("x", r#", "steps": [{ "send_file": [] }]"#), "send_file"),
+            (one("x", r#", "steps": [{ "send_file": "gasho-mock-sample.png" }]"#), "send_file"),
+            (one("x", r#", "steps": [{ "send_file": ["nope.png"] }]"#), "nope.png"),
+            (one("x", r#", "steps": [{ "send_file": ["gasho-mock-sample.png"], "display": "a" }]"#), "display"),
+            (
+                r#"{ "id": "x", "name": "名", "description": "説明", "agents": ["claude", "codex"], "order": 1, "steps": [{ "send_file": ["gasho-mock-sample.png"] }] }"#.into(),
+                "send_file",
+            ),
+            (one("x", r#", "steps": [{ "background": " " }]"#), "background"),
+            (one("x", r#", "steps": [{ "background": "a", "seconds": 3 }]"#), "seconds"),
+            (
+                r#"{ "id": "x", "name": "名", "description": "説明", "agents": ["claude", "antigravity"], "order": 1, "steps": [{ "background": "a" }] }"#.into(),
+                "antigravity",
+            ),
+            (one("x", r#", "steps": [{ "subagent": "a", "prompt": "p" }]"#), "result"),
+            (one("x", r#", "steps": [{ "subagent": "a", "result": "r" }]"#), "prompt"),
+            (
+                one("x", r#", "steps": [{ "subagent": "a", "prompt": "p", "result": "r", "in_background": 1 }]"#),
+                "in_background",
+            ),
+            (
+                r#"{ "id": "x", "name": "名", "description": "説明", "agents": ["codex"], "order": 1, "steps": [{ "subagent": "a", "prompt": "p", "result": "r" }] }"#.into(),
+                "subagent",
+            ),
+            (
+                one("x", r#", "sample": { "order": 9, "prompt": "p" }, "steps": [{ "background": "a" }]"#),
                 "sample",
             ),
             (one("x", r#", "steps": [{ "text": "a", "fail": "b" }]"#), "ちょうど 1 つ"),
@@ -1013,6 +1250,65 @@ mod tests {
         assert_eq!(all().choose("話の中の /mock:ask", None, Agent::Claude).id, "plain");
     }
 
+    // The head of an id, typed and sent before "/" put the whole in the box (Gasho.Web sends with Enter while its list
+    // is open), runs the scenario when it is that of one only, of those the agent offers.
+    #[test]
+    fn the_head_of_an_id_runs_the_one_scenario_it_begins() {
+        for agent in Agent::ALL {
+            assert_eq!(all().choose("/mock:as", None, agent).id, "ask");
+            assert_eq!(all().choose("/mock:qu 何か", None, agent).id, "question");
+            let (steps, _) = reply_to("/mock:as", None, 0, agent);
+            assert!(matches!(&steps[1], Step::Command { ask: true, .. }), "{steps:?}");
+        }
+        // "s": steps and subagent in Claude Code; steps only in Codex, where there is no subagent.
+        assert_eq!(all().choose("/mock:s", None, Agent::Codex).id, "steps");
+        assert_eq!(all().choose("/mock:s", None, Agent::Claude).id, "plain");
+        assert_eq!(all().choose("/mock:pla", None, Agent::Claude).id, "plain");
+        assert_eq!(all().choose("/mock:plan", None, Agent::Claude).id, "plan");
+        assert_eq!(all().choose("/mock:pla", None, Agent::Codex).id, "plain");
+        assert_eq!(all().choose("/mock:p", None, Agent::Codex).id, "plain");
+        assert_eq!(all().choose("/mock:b", Some("mock:b"), Agent::Codex).id, "background");
+    }
+
+    // A /mock:… that names no scenario of the agent (or the head of more than one) is told so, with the scenarios the
+    // agent offers, as "/" lists them: never the fallback's answer.
+    #[test]
+    fn a_mock_command_that_names_no_scenario_gets_the_list_of_those_the_agent_offers() {
+        for agent in Agent::ALL {
+            let several = match agent {
+                Agent::Claude => ("/mock:p", "「/mock:p」で始まるシナリオが、いくつかあります。"),
+                _ => ("/mock:w-", "「/mock:w-」というシナリオはありません。"),
+            };
+            for (text, first) in [
+                ("/mock:nope", "「/mock:nope」というシナリオはありません。"),
+                ("/mock:", "「/mock:」というシナリオはありません。"),
+                several,
+                ("  /mock:zz 長い 許可", "「/mock:zz」というシナリオはありません。"),
+            ] {
+                let (steps, usage) = reply_to(text, None, 0, agent);
+                let [Step::Text(said)] = &steps[..] else {
+                    panic!("{steps:?}")
+                };
+                assert!(said.starts_with(first), "{agent:?} {text}\n{said}");
+                let listed: Vec<&str> = said.lines().filter(|l| l.starts_with("- `/mock:")).collect();
+                let want: Vec<String> = all()
+                    .offered(agent)
+                    .map(|s| format!("- `/{}`（{}）：{}", s.command(), s.name, s.description))
+                    .collect();
+                assert_eq!(listed, want, "{agent:?}");
+                assert!(usage.output > 40);
+            }
+        }
+        // Not where it is not offered: the plan is none of Codex's.
+        let (steps, _) = reply_to("/mock:plan", None, 0, Agent::Codex);
+        assert!(
+            matches!(&steps[..], [Step::Text(t)] if t.starts_with("「/mock:plan」というシナリオはありません。") && !t.contains("/mock:plan`"))
+        );
+        // Not a /mock:…: as before.
+        let (steps, _) = reply_to("/ask", None, 0, Agent::Claude);
+        assert!(matches!(&steps[1], Step::Command { command, .. } if command == "ls"));
+    }
+
     /// The answers and the sample conversation as `replies.json` keeps them, the figures as "<figures.md>".
     fn hide(v: &mut Value) {
         match v {
@@ -1031,6 +1327,10 @@ mod tests {
             Step::Wait { waits_for, then } => json!({ "wait": waits_for, "then": then }),
             Step::Question(q) => json!({ "question": q }),
             Step::Plan(p) => json!({ "plan": p }),
+            Step::SendFile { files, caption } => json!({ "send_file": files, "caption": caption }),
+            Step::Background(b) => json!({ "background": b.command, "output": b.output, "description": b.description }),
+            Step::Subagent(a) => json!({ "subagent": a.description, "type": a.kind, "prompt": a.prompt,
+                                         "result": a.result, "in_background": a.background }),
             Step::Fail(m) => json!({ "fail": m }),
         }
     }

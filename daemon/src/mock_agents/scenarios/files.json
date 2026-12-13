@@ -1,0 +1,33 @@
+{
+  "id": "files",
+  "name": "ファイル・画像を送る",
+  "description": "見本の画像・動画・ファイルを SendUserFile で送り、会話の中に出す",
+  "agents": [
+    "claude"
+  ],
+  "order": 90,
+  "steps": [
+    {
+      "text": "「{quoted}」ですね。見本の画像と動画を送ります。"
+    },
+    {
+      "send_file": [
+        "gasho-mock-sample.png",
+        "gasho-mock-sample.mp4"
+      ],
+      "caption": "見本の画像と動画（モックが置いたファイルです）"
+    },
+    {
+      "text": "ほかのファイルも送ります。名前で出るので、ダウンロードして開けます。"
+    },
+    {
+      "send_file": [
+        "gasho-mock-sample.csv",
+        "gasho-mock-notes.txt"
+      ]
+    },
+    {
+      "text": "送りました（モックなので、ファイルの中身に意味はありません）。"
+    }
+  ]
+}
