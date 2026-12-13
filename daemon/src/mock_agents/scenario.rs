@@ -1136,11 +1136,12 @@ mod tests {
     }
 
     // The scenario of the images: the PNG written in the session's folder before the text, then a text with it, an
-    // image of the web at a commit, and one of a file that is not there. Chosen before the figures, as 画像 has 図.
+    // image of the web at a commit, and one of a file that is not there. Its order is before the figures': a message
+    // with the words of both chooses it.
     #[test]
     fn the_images_are_a_png_written_in_the_folder_one_of_the_web_and_one_not_there() {
         for agent in Agent::ALL {
-            for text in ["画像を見せて", "Show me an IMAGE", "/mock:images"] {
+            for text in ["画像を見せて", "Show me an IMAGE", "/mock:images", "図と画像"] {
                 let (steps, _) = reply_to(text, None, 0, agent);
                 let [Step::Image(rel), Step::Text(t)] = &steps[..] else {
                     panic!("{agent:?} {text}: {steps:?}");
