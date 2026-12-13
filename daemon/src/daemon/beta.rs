@@ -19,7 +19,7 @@ use crate::session_args::{GashoMcp, Tools};
 /// list) is enabled only while every gasho-daemon connected says its id. The id of a feature that this version does
 /// not run is not said: the Gasho server would take it as there. A Beta feature of gasho-daemon adds its id here, with
 /// the code that runs it.
-pub(crate) const KNOWN: [&str; 11] = [
+pub(crate) const KNOWN: [&str; 12] = [
     SESSION_PAGING,
     GITHUB_AUTOMATIONS,
     CLONE_PALETTE,
@@ -31,6 +31,7 @@ pub(crate) const KNOWN: [&str; 11] = [
     JUST_CHAT_PICKERS,
     REPLY_VISUALS,
     WORK_STEPS,
+    API_ACCOUNTS,
 ];
 
 /// The session screen that shows a conversation a turn at a time (Gasho.Hub's docs/session-paging.md): the sessions
@@ -83,6 +84,11 @@ pub(crate) const REPLY_VISUALS: &str = "reply-visuals";
 /// with set_steps, and a paragraph of the rule on writing the steps with it. Read when a session starts, as
 /// reply-visuals is.
 pub(crate) const WORK_STEPS: &str = "work-steps";
+
+/// The API connections as accounts of Claude Code (4rtofl/Gasho.Epic#715; accounts/api.rs), only while
+/// session-accounts is enabled too: the capabilities list them, and a session starts, wakes and forks with one. While it
+/// is not, `gasho-daemon account` still adds, lists and removes them, and a session that runs with one keeps it.
+pub(crate) const API_ACCOUNTS: &str = "api-accounts";
 
 /// The ids this gasho-daemon says it knows (KNOWN), and those enabled for it, as the Gasho server last told.
 pub(crate) struct BetaFeatures {
@@ -212,7 +218,8 @@ mod tests {
                 "activity-while-working",
                 "just-chat-pickers",
                 "reply-visuals",
-                "work-steps"
+                "work-steps",
+                "api-accounts"
             ])
         );
 

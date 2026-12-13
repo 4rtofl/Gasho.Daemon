@@ -217,6 +217,10 @@ impl Daemon {
         if !self.accounts.has(agent, id) {
             return Err("このアカウントは保存されていません。".into());
         }
+        // Its API has no plan of claude.ai to read.
+        if self.accounts.is_api(id) {
+            return Err("API 接続には、プランの使用量がありません。".into());
+        }
         if agent == Agent::Claude {
             let env = self.accounts.env(agent, id);
             return self.reading.plan_usage.read(id, env).await.map(Limits::Claude);

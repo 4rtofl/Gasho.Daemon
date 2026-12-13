@@ -347,10 +347,20 @@ impl Daemon {
     /// Saves managed.json as save_managed does, and tells whether that worked.
     pub async fn try_save_managed(&self) -> std::io::Result<()> {
         let _one = self.l().save_lock.lock().await;
-        let (file, text) = {
+        let (file, text, ran) = {
             let m = self.managed();
-            (m.file.clone(), m.saved_text())
+            // A session's earlier conversations (before /clear) first: one may be a session of its own by now.
+            let earlier = m.all().flat_map(|s| {
+                s.previous_ids
+                    .iter()
+                    .flatten()
+                    .map(|id| (id.clone(), s.account.clone()))
+            });
+            let now = m.all().map(|s| (s.session_id.clone(), s.account.clone()));
+            let ran: Vec<_> = earlier.chain(now).collect();
+            (m.file.clone(), m.saved_text(), ran)
         };
+        self.accounts.note_conversations(ran);
         let write = || -> std::io::Result<()> {
             use std::os::unix::fs::DirBuilderExt;
             if let Some(dir) = file.parent() {
@@ -3105,6 +3115,7 @@ impl Daemon {
                     .await
             }
             o if o.starts_with("automation.") => self.on_automation_control(o, &req).await,
+            o if o.starts_with("account.") => self.on_account_control(o, &req).await,
             _ => failure(&format!("unknown op: {op}")),
         }
     }

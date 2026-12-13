@@ -8,7 +8,7 @@ use crate::log;
 
 /// The mode of the state folder and of every folder under accounts/.
 const DIR_MODE: u32 = 0o700;
-/// The mode of accounts.json.
+/// The mode of accounts.json and of the API connections' keys.
 const FILE_MODE: u32 = 0o600;
 
 /// A file or folder that others than its owner may reach.
@@ -19,8 +19,8 @@ pub struct TooWide {
     pub want: u32,
 }
 
-/// What of the state folder is wider than it should be: itself, accounts.json and the folders under accounts/ (without
-/// following the links to "home", which are the person's own).
+/// What of the state folder is wider than it should be: itself, accounts.json, the folders under accounts/ (without
+/// following the links to "home", which are the person's own) and the API connections' keys.
 pub fn too_wide(state_dir: &Path) -> Vec<TooWide> {
     let mut guarded = vec![
         (state_dir.to_path_buf(), DIR_MODE),
@@ -40,6 +40,15 @@ pub fn too_wide(state_dir: &Path) -> Vec<TooWide> {
             );
         }
         guarded.push((dir, DIR_MODE));
+    }
+    // The keys of the API connections (api.rs).
+    if let Ok(entries) = std::fs::read_dir(state_dir.join("accounts/api-keys")) {
+        guarded.extend(
+            entries
+                .flatten()
+                .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
+                .map(|e| (e.path(), FILE_MODE)),
+        );
     }
     guarded
         .into_iter()

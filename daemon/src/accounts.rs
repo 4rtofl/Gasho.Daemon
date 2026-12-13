@@ -12,13 +12,18 @@
 // their conversations where gasho-daemon reads them. A link is added for an entry "home" gains each time a session starts.
 // The list and the default are kept in accounts.json; an account's email address and plan are read from the CLI each
 // time.
-use std::collections::HashMap;
+//
+// An account of Claude Code may also be an API connection (api.rs): a folder of its own as above, without a login,
+// whose sessions reach the API at its URL with its key.
+use std::collections::{BTreeMap, HashMap};
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use gasho_protocol::{AccountLogin, AgentAccount, AgentAccounts, AgentKind, AgentStatus, Int, MachineAccounts};
+use gasho_protocol::{
+    AccountLogin, AgentAccount, AgentAccountApi, AgentAccounts, AgentKind, AgentStatus, Int, MachineAccounts,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::io::AsyncWriteExt;
@@ -28,12 +33,14 @@ use crate::log;
 use crate::managed::{own_clean_env, random_uuid};
 use crate::util::{Run, now_ms, run};
 
+mod api;
 mod guard;
 mod pty;
 mod stdio_rpc;
 #[cfg(test)]
 mod tests;
 
+pub use api::{ApiConn, OTHER_LOGINS, is_api_env, key_of};
 pub use guard::{redacted, too_wide};
 use pty::PtyChild;
 use stdio_rpc::StdioRpc;
@@ -56,11 +63,17 @@ const COMMAND_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// What Claude Code's sessions of an account keep apart from "home": its login.
 const CLAUDE_OWN: [&str; 2] = [".credentials.json", ".claude.json"];
+/// The folders of "home" where gasho-daemon reads Claude Code's conversations and running sessions.
+const CLAUDE_READ: [&str; 2] = ["projects", "sessions"];
 /// What Codex's sessions of an account keep apart from "home": its login, and the socket of its app-server.
 const CODEX_OWN: [&str; 2] = ["auth.json", "app-server-control"];
 
+/// Where Accounts::api_conversations is kept, in the state folder.
+const API_CONVERSATIONS: &str = "accounts/api-conversations.json";
+
 const NO_LOGIN: &str = "このログインは終わっています。もう一度ログインを始めてください。";
 const NO_ACCOUNT: &str = "このアカウントは保存されていません。";
+const NO_SAVE: &str = "アカウントの設定を保存できませんでした。";
 
 /// The agents whose accounts are saved.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -121,6 +134,9 @@ pub struct SavedAgent {
     pub default: String,
     #[serde(default)]
     pub accounts: Vec<String>,
+    /// The accounts among `accounts` that are API connections (Claude Code's only), by id.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub api: BTreeMap<String, ApiConn>,
 }
 
 impl Default for SavedAgent {
@@ -128,6 +144,7 @@ impl Default for SavedAgent {
         SavedAgent {
             default: HOME.into(),
             accounts: Vec::new(),
+            api: BTreeMap::new(),
         }
     }
 }
@@ -159,7 +176,10 @@ impl Saved {
                 }
             }
             a.accounts = seen;
-            if a.default != HOME && !a.accounts.contains(&a.default) {
+            let accounts = &a.accounts;
+            a.api
+                .retain(|id, conn| agent == Agent::Claude && accounts.contains(id) && conn.is_valid());
+            if a.default != HOME && (!a.accounts.contains(&a.default) || a.api.contains_key(&a.default)) {
                 a.default = HOME.into();
             }
         }
@@ -374,6 +394,9 @@ pub struct Accounts {
     saved: Mutex<Saved>,
     states: Mutex<HashMap<(Agent, String), AccountState>>,
     logins: Mutex<HashMap<Agent, Login>>,
+    /// The API connection each conversation last ran with, by its session id, also once its session was removed: opened
+    /// again, it goes on there and is not sent to the default account. Kept in accounts/api-conversations.json.
+    api_conversations: Mutex<BTreeMap<String, String>>,
     /// One change of accounts.json at a time.
     saving: tokio::sync::Mutex<()>,
 }
@@ -394,8 +417,16 @@ impl Accounts {
             },
             Err(_) => Saved::default(),
         };
+        let conversations = std::fs::read_to_string(o.state_dir.join(API_CONVERSATIONS))
+            .ok()
+            .and_then(|text| {
+                serde_json::from_str(&text)
+                    .map_err(|e| log!("cannot read {API_CONVERSATIONS} {e}"))
+                    .ok()
+            });
         let me = Arc::new(Accounts {
             o,
+            api_conversations: Mutex::new(conversations.unwrap_or_default()),
             saved: Mutex::new(saved),
             states: Mutex::new(HashMap::new()),
             logins: Mutex::new(HashMap::new()),
@@ -413,7 +444,64 @@ impl Accounts {
                 }
             }
         }
+        // The keys of API connections no longer saved.
+        let api: Vec<String> = me.saved.lock().unwrap().claude.api.keys().cloned().collect();
+        if let Ok(entries) = std::fs::read_dir(me.keys_dir()) {
+            for entry in entries.flatten() {
+                if !api.iter().any(|id| entry.file_name() == id.as_str()) {
+                    let _ = std::fs::remove_file(entry.path());
+                }
+            }
+        }
         me
+    }
+
+    /// Where the keys of the API connections are kept, a file each.
+    fn keys_dir(&self) -> PathBuf {
+        self.o.state_dir.join("accounts").join("api-keys")
+    }
+
+    fn key_file(&self, id: &str) -> PathBuf {
+        self.keys_dir().join(id)
+    }
+
+    /// The API connection `id` is, if it is one.
+    pub fn api(&self, id: &str) -> Option<ApiConn> {
+        self.saved.lock().unwrap().claude.api.get(id).cloned()
+    }
+
+    /// Whether `id` is an API connection saved here.
+    pub fn is_api(&self, id: &str) -> bool {
+        self.saved.lock().unwrap().claude.api.contains_key(id)
+    }
+
+    /// The API connection the conversation `session_id` last ran with, while that is saved.
+    pub fn api_of_conversation(&self, session_id: &str) -> Option<String> {
+        let id = self.api_conversations.lock().unwrap().get(session_id).cloned();
+        id.filter(|id| self.is_api(id))
+    }
+
+    /// Remembers which of the conversations `ran` (session ids, each with its account) run with an API connection.
+    pub fn note_conversations(&self, ran: Vec<(String, Option<String>)>) {
+        let mut known = self.api_conversations.lock().unwrap();
+        let before = known.clone();
+        for (session_id, account) in ran {
+            match account.filter(|a| self.is_api(a)) {
+                Some(a) => known.insert(session_id, a),
+                None => known.remove(&session_id),
+            };
+        }
+        known.retain(|_, a| self.is_api(a));
+        if *known == before {
+            return;
+        }
+        let file = self.o.state_dir.join(API_CONVERSATIONS);
+        let tmp = file.with_extension("json.tmp");
+        let written = crate::terminal::write_private(&tmp, &format!("{}\n", json!(*known)))
+            .and_then(|()| std::fs::rename(&tmp, &file));
+        if let Err(e) = written {
+            log!("could not save {} {e}", file.display());
+        }
     }
 
     fn root(&self, agent: Agent) -> PathBuf {
@@ -444,7 +532,16 @@ impl Accounts {
     pub fn env(&self, agent: Agent, id: &str) -> Vec<(String, String)> {
         if id != HOME {
             let dir = self.dir(agent, id).to_string_lossy().into_owned();
-            return vec![(agent.variable().into(), dir)];
+            let mut env = vec![(agent.variable().into(), dir)];
+            if let Some(conn) = self.api(id).filter(|_| agent == Agent::Claude) {
+                // Without its key, Claude Code asks for a login: it is never given another's.
+                let key = api::read_key(&self.key_file(id)).unwrap_or_else(|| {
+                    log!("cannot read the API key of {id}; its sessions start without one");
+                    String::new()
+                });
+                env.extend(conn.env(&key).into_iter().filter(|(_, v)| !v.is_empty()));
+            }
+            return env;
         }
         match (agent, &self.o.codex_home) {
             (Agent::Codex, Some(home)) => vec![("CODEX_HOME".into(), home.to_string_lossy().into_owned())],
@@ -466,6 +563,15 @@ impl Accounts {
     pub fn prepare(&self, agent: Agent, id: &str) -> Vec<(String, String)> {
         if id != HOME {
             let dir = self.dir(agent, id);
+            if agent == Agent::Claude {
+                // Where Claude Code never ran with "home", it would make these in the account's folder instead of "home"'s.
+                for name in CLAUDE_READ {
+                    let shared = self.home_dir(agent).join(name);
+                    if let Err(e) = std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&shared) {
+                        log!("cannot make {} {e}", shared.display());
+                    }
+                }
+            }
             if let Err(e) = link_shared(&self.home_dir(agent), &dir, agent.own()) {
                 log!(
                     "cannot link {} into {} {e}",
@@ -499,26 +605,41 @@ impl Accounts {
             .collect()
     }
 
-    /// The accounts of `claude` and `codex` (those installed), as told to the Gasho server.
-    pub fn machine(&self, claude: bool, codex: bool) -> MachineAccounts {
+    /// The accounts of `claude` and `codex` (those installed), as told to the Gasho server; the API connections only
+    /// with `api` (the Beta feature api-accounts), without their URLs.
+    pub fn machine(&self, claude: bool, codex: bool, api: bool) -> MachineAccounts {
         let of = |agent: Agent| {
             let default = self.default_id(agent);
             let states = self.states.lock().unwrap();
             let accounts = self
                 .ids(agent)
                 .into_iter()
-                .map(|id| {
+                .filter_map(|id| {
+                    if let Some(conn) = self.api(&id).filter(|_| agent == Agent::Claude) {
+                        return api.then_some(AgentAccount {
+                            api: Some(AgentAccountApi {
+                                model: conn.model,
+                                name: conn.name,
+                            }),
+                            default: false,
+                            email: None,
+                            id,
+                            plan: None,
+                            status: AgentStatus::Available,
+                        });
+                    }
                     let st = states
                         .get(&(agent, id.clone()))
                         .cloned()
                         .unwrap_or(AccountState::UNKNOWN);
-                    AgentAccount {
+                    Some(AgentAccount {
+                        api: None,
                         default: id == default,
                         email: st.email,
                         id,
                         plan: st.plan,
                         status: st.status,
-                    }
+                    })
                 })
                 .collect();
             let login = self.logins.lock().unwrap().get(&agent).map(|l| l.shown.clone());
@@ -559,7 +680,8 @@ impl Accounts {
 
     /// Reads every account of `agent` again; tells whether what is told of them changed.
     pub async fn refresh(&self, agent: Agent) -> bool {
-        let ids = self.ids(agent);
+        // An API connection has no login to read.
+        let ids = self.ids(agent).into_iter().filter(|id| !self.is_api(id));
         let mut read = Vec::new();
         for id in ids {
             let st = self.read_state(agent, &id).await;
@@ -617,6 +739,10 @@ impl Accounts {
         if !self.ids(agent).iter().any(|i| i == id) {
             return Err(NO_ACCOUNT.into());
         }
+        // What runs with the default (the plan's usage, Claude Code's state) needs a login of claude.ai.
+        if self.is_api(id) {
+            return Err("API 接続は、既定のアカウントにできません。".into());
+        }
         if self.default_id(agent) == id {
             return Ok(false);
         }
@@ -624,7 +750,7 @@ impl Accounts {
             .await
             .map_err(|e| {
                 log!("{e}");
-                "アカウントの設定を保存できませんでした。".to_string()
+                NO_SAVE.to_string()
             })?;
         log!("the default account of {} is now {id}", agent.label());
         self.changed();
@@ -636,6 +762,12 @@ impl Accounts {
     pub async fn logout(&self, agent: Agent, id: &str) -> Result<bool, String> {
         if !self.ids(agent).iter().any(|i| i == id) {
             return Err(NO_ACCOUNT.into());
+        }
+        // Forced, a logout would forget one that sessions use: `account remove` refuses that.
+        if self.is_api(id) {
+            return Err(format!(
+                "API 接続はログアウトできません。working server で gasho-daemon account remove {id} を使って消してください。"
+            ));
         }
         let env = self.env(agent, id);
         let (bin, args): (&str, &[&str]) = match agent {
@@ -686,6 +818,72 @@ impl Accounts {
         log!("logged {} out of {id}", agent.label());
         self.changed();
         Ok(was_default && id != HOME)
+    }
+
+    /// Saves an API connection with its key: a folder of its own, given to its sessions as CLAUDE_CONFIG_DIR, that links
+    /// to every entry of "home" but the login. Gives its id.
+    pub async fn add_api(&self, conn: ApiConn, key: &str) -> Result<String, String> {
+        if self.ids(Agent::Claude).len() >= MAX_ACCOUNTS {
+            return Err(format!("保存できるアカウントは {MAX_ACCOUNTS} 個までです。"));
+        }
+        let id = random_uuid();
+        let dir = self.dir(Agent::Claude, &id);
+        let key_file = self.key_file(&id);
+        let made = (|| {
+            std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&dir)?;
+            // Claude Code asks a folder without it to go through its first start (the theme, the login).
+            crate::terminal::write_private(&dir.join(".claude.json"), "{\"hasCompletedOnboarding\":true}\n")?;
+            link_shared(&self.home_dir(Agent::Claude), &dir, Agent::Claude.own())?;
+            api::write_key(&key_file, key)
+        })();
+        if let Err(e) = made {
+            log!("cannot make the folder {} of an API connection {e}", dir.display());
+            let _ = std::fs::remove_dir_all(&dir);
+            let _ = std::fs::remove_file(&key_file);
+            return Err("API 接続のフォルダーを用意できませんでした。".into());
+        }
+        let saved = self
+            .save(|s| {
+                s.claude.accounts.push(id.clone());
+                s.claude.api.insert(id.clone(), conn);
+            })
+            .await;
+        if let Err(e) = saved {
+            log!("{e}");
+            let _ = std::fs::remove_dir_all(&dir);
+            let _ = std::fs::remove_file(&key_file);
+            return Err(NO_SAVE.into());
+        }
+        log!("saved an API connection of Claude Code ({id})");
+        self.changed();
+        Ok(id)
+    }
+
+    /// Forgets an API connection, with its folder and its key.
+    pub async fn remove_api(&self, id: &str) -> Result<(), String> {
+        if !self.is_api(id) {
+            return Err("その API 接続は保存されていません。".into());
+        }
+        self.save(|s| {
+            s.claude.accounts.retain(|i| i != id);
+            s.claude.api.remove(id);
+        })
+        .await
+        .map_err(|e| {
+            log!("{e}");
+            NO_SAVE.to_string()
+        })?;
+        let dir = self.dir(Agent::Claude, id);
+        if let Err(e) = tokio::fs::remove_dir_all(&dir).await {
+            log!("cannot remove {} {e}", dir.display());
+        }
+        let key_file = self.key_file(id);
+        if let Err(e) = tokio::fs::remove_file(&key_file).await {
+            log!("cannot remove {} {e}", key_file.display());
+        }
+        log!("removed the API connection {id}");
+        self.changed();
+        Ok(())
     }
 
     /// Starts logging a new account in: gives the login once the CLI has given the URL to open.
