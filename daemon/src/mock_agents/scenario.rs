@@ -20,10 +20,17 @@ pub const PREFIX: &str = "mock:";
 /// What the agent says when the command it asked for is refused.
 pub const DECLINED_TEXT: &str = "わかりました。コマンドは実行しませんでした。";
 
+/// What the agent says when its question is not answered (refused, or answered with nothing), and when its plan is
+/// refused with a message: the turn ends there.
+pub const UNANSWERED_TEXT: &str = "わかりました。答えをいただけなかったので、ここで止めます。";
+pub const PLAN_REFUSED_TEXT: &str = "わかりました。計画は進めずに、ここで止めます。";
+
 /// What the text of a step is replaced in: the message (cut to 40 characters), and the words that choose the
-/// scenarios of the agent, a line each.
+/// scenarios of the agent, a line each. A text after a question also has ANSWER replaced, as the mock runs, with what
+/// was answered.
 const QUOTED: &str = "{quoted}";
 const WORDS: &str = "{words}";
+const ANSWER: &str = "{answer}";
 
 /// One thing the agent does in a turn.
 #[derive(Clone, Debug, PartialEq)]
@@ -34,18 +41,71 @@ pub enum Step {
     Command { command: String, output: String, ask: bool },
     /// A tool of Gasho's MCP server (TOOLS), called with `input`, which answers `output`.
     Tool { name: String, input: Value, output: String },
+    /// `gasho-daemon session wait --for … --then …` (wait_command), run as the agent of a session Gasho started runs
+    /// it: the turn is to go on later by itself (daemon/awaiting.rs).
+    Wait { waits_for: String, then: String },
+    /// A question with options, waited on: the texts after it have ANSWER replaced with the answer (answered). Not
+    /// answered, the turn ends (UNANSWERED_TEXT).
+    Question(Question),
+    /// A plan to approve (Claude Code's ExitPlanMode; only Claude Code's scenarios): approved, the turn goes on;
+    /// refused, it stops.
+    Plan(String),
     /// The turn fails with this message.
     Fail(String),
 }
 
+/// A question that a step asks, with its options, one of which is picked (or something else written).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Question {
+    /// A short heading: Claude Code's dialog and Gasho's card show it above the question.
+    pub header: String,
+    pub question: String,
+    pub options: Vec<Choice>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Choice {
+    pub label: String,
+    #[serde(default)]
+    pub description: String,
+}
+
 /// The kinds of the steps of a file: the key that names the kind, and the other keys the step may have.
-const KINDS: [(&str, &[&str]); 5] = [
+const KINDS: [(&str, &[&str]); 8] = [
     ("text", &[]),
     ("text_file", &[]),
     ("command", &["output", "ask"]),
     ("tool", &["input"]),
+    ("wait", &["then"]),
+    ("question", &["header", "options"]),
+    ("plan", &[]),
     ("fail", &[]),
 ];
+
+/// How many options a question has: as Claude Code's AskUserQuestion takes them.
+const OPTIONS: std::ops::RangeInclusive<usize> = 2..=4;
+
+/// The command of a step Wait, as an agent writes it.
+pub fn wait_command(waits_for: &str, then: &str) -> String {
+    shlex::try_join(["gasho-daemon", "session", "wait", "--for", waits_for, "--then", then])
+        .expect("no NUL in a text of a file")
+}
+
+/// What `gasho-daemon session wait` prints for the session `session_id` (control.rs).
+pub fn wait_output(session_id: &str, waits_for: &str, then: &str) -> String {
+    serde_json::to_string_pretty(&json!({ "sessionId": session_id, "for": waits_for, "then": then }))
+        .unwrap_or_default()
+}
+
+/// A text after a question, with what was answered to it.
+pub fn answered(text: &str, answer: Option<&str>) -> String {
+    match answer {
+        Some(a) => text.replace(ANSWER, a),
+        None => text.to_string(),
+    }
+}
 
 /// The tools of Gasho's MCP server that a step can call, and what the server answers to their input, or why it
 /// refuses it.
@@ -191,6 +251,37 @@ fn step_of(step: &Map<String, Value>, files: &[(&str, &str)]) -> Result<Step, St
             let output = tool_answer(&name, &input).map_err(|e| format!("{name} の歩み：{e}"))?;
             Step::Tool { name, input, output }
         }
+        "wait" => {
+            let (waits_for, then) = (text("wait")?, text("then")?);
+            if waits_for.trim().is_empty() || then.trim().is_empty() {
+                return Err("wait の歩みには、待つもの（wait）と、終わったらすること（then）が要ります".into());
+            }
+            Step::Wait { waits_for, then }
+        }
+        "question" => {
+            let q: Question =
+                serde_json::from_value(Value::Object(step.clone())).map_err(|e| format!("question の歩み：{e}"))?;
+            if q.question.trim().is_empty() || q.header.trim().is_empty() {
+                return Err("question の歩みには、質問（question）と見出し（header）が要ります".into());
+            }
+            let labels: Vec<&str> = q.options.iter().map(|o| o.label.trim()).collect();
+            let repeated = (1..labels.len()).any(|i| labels[..i].contains(&labels[i]));
+            if !OPTIONS.contains(&labels.len()) || labels.iter().any(|l| l.is_empty()) || repeated {
+                return Err(format!(
+                    "question の options は {}〜{} 個で、label は空でなく、重ねずに書きます",
+                    OPTIONS.start(),
+                    OPTIONS.end()
+                ));
+            }
+            Step::Question(q)
+        }
+        "plan" => {
+            let plan = text("plan")?;
+            if plan.trim().is_empty() {
+                return Err("plan の歩みには、計画の文が要ります".into());
+            }
+            Step::Plan(plan)
+        }
         "fail" => Step::Fail(text("fail")?),
         _ => unreachable!("a kind of KINDS"),
     })
@@ -229,6 +320,23 @@ fn scenario_of(name: &str, text: &str, files: &[(&str, &str)]) -> Result<Scenari
     }
     if steps[..steps.len() - 1].iter().any(|s| matches!(s, Step::Fail(_))) {
         return Err("fail の歩みは、最後にだけ置けます".into());
+    }
+    let asked = steps.iter().position(|s| matches!(s, Step::Question(_)));
+    if let Some(i) = steps
+        .iter()
+        .position(|s| matches!(s, Step::Text(t) if t.contains(ANSWER)))
+        && asked.is_none_or(|q| q > i)
+    {
+        return Err(format!(
+            "{ANSWER} は、question の歩みより後の文にだけ書けます（steps[{i}]）"
+        ));
+    }
+    if steps.iter().any(|s| matches!(s, Step::Plan(_))) && f.agents != [Agent::Claude] {
+        return Err("plan の歩みは Claude Code だけが見せるので、agents は [\"claude\"] にします".into());
+    }
+    let waits = |s: &Step| matches!(s, Step::Wait { .. } | Step::Question(_) | Step::Plan(_));
+    if f.sample.is_some() && steps.iter().any(waits) {
+        return Err("wait・question・plan の歩みは、動いているところを見るものなので、sample に入れません".into());
     }
     Ok(Scenario {
         id: f.id,
@@ -447,6 +555,12 @@ pub enum Event {
         input: Value,
         output: String,
     },
+    /// A question (Step::Question), and what was answered to it; None when it was not.
+    Question {
+        id: String,
+        question: Question,
+        answer: Option<String>,
+    },
 }
 
 /// How a turn ended.
@@ -525,15 +639,35 @@ impl Conversation {
     }
 }
 
-/// A turn as it went with these steps: every command allowed.
+/// A turn as it went with these steps: every command allowed, every question answered with its first option, every
+/// plan approved.
 fn turn_of(prompt: &str, (steps, usage): (Vec<Step>, Usage), id: &str, at: i64) -> Turn {
     let mut events = Vec::new();
     let mut outcome = Outcome::Completed;
     let mut error = None;
+    let mut answer = None;
     for (i, step) in steps.into_iter().enumerate() {
         let id = format!("{id}-{i}");
         match step {
-            Step::Text(text) => events.push(Event::Text { id, text }),
+            Step::Text(text) => events.push(Event::Text {
+                id,
+                text: answered(&text, answer.as_deref()),
+            }),
+            Step::Wait { waits_for, then } => events.push(Event::Command {
+                id: id.clone(),
+                command: wait_command(&waits_for, &then),
+                output: wait_output(&id, &waits_for, &then),
+                status: "completed".into(),
+            }),
+            Step::Question(question) => {
+                answer = question.options.first().map(|o| o.label.clone());
+                events.push(Event::Question {
+                    id,
+                    question,
+                    answer: answer.clone(),
+                });
+            }
+            Step::Plan(_) => {}
             Step::Command { command, output, .. } => events.push(Event::Command {
                 id,
                 command,
@@ -705,7 +839,7 @@ pub mod testing {
     pub const ADDED: (&str, &str) = (
         "hello.json",
         r#"{ "id": "hello", "name": "あいさつ", "description": "あいさつを返す", "agents": ["claude", "codex"],
-             "order": 60, "words": ["こんばんは"],
+             "order": 90, "words": ["こんばんは"],
              "steps": [{ "text": "「{quoted}」、こんばんは。" }, { "command": "date", "output": "Sun Dec 13" },
                        { "text": "以上です。" }] }"#,
     );
@@ -717,7 +851,9 @@ mod tests {
     use super::*;
     use crate::visuals::{CATALOG, VISUAL_LANG, check_visual};
 
-    const IDS: [&str; 6] = ["plain", "ask", "error", "long", "figures", "steps"];
+    const IDS: [&str; 9] = [
+        "plain", "ask", "error", "long", "figures", "steps", "wait", "question", "plan",
+    ];
 
     fn figures() -> &'static str {
         file("figures.md").trim_end()
@@ -734,9 +870,11 @@ mod tests {
         assert_eq!(FILES.iter().map(|(n, _)| n.to_string()).collect::<Vec<_>>(), on_disk);
         let ids: Vec<&str> = all().0.iter().map(|s| s.id.as_str()).collect();
         assert_eq!(ids, IDS);
-        for agent in Agent::ALL {
-            assert_eq!(all().offered(agent).count(), 6);
-        }
+        // The plan only in Claude Code.
+        assert_eq!(all().offered(Agent::Claude).count(), 9);
+        assert_eq!(all().offered(Agent::Codex).count(), 8);
+        assert_eq!(all().offered(Agent::Antigravity).count(), 8);
+        assert!(!all().offered(Agent::Codex).any(|s| s.id == "plan"));
     }
 
     /// Why `files`, with the scenarios of scenarios/ but the one of the same name, are not scenarios.
@@ -750,6 +888,13 @@ mod tests {
         Scenarios::load(&files).expect_err("refused")
     }
 
+    /// Questions of a step: of two options, and wrong ones.
+    const Q2: &str = r#"{ "question": "?", "header": "h", "options": [{ "label": "a" }, { "label": "b" }] }"#;
+    const Q1: &str = r#"{ "question": "?", "header": "h", "options": [{ "label": "a" }] }"#;
+    const QSAME: &str = r#"{ "question": "?", "header": "h", "options": [{ "label": "a" }, { "label": " a" }] }"#;
+    const QCOLOUR: &str =
+        r#"{ "question": "?", "header": "h", "options": [{ "label": "a", "colour": 1 }, { "label": "b" }] }"#;
+
     fn one(id: &str, rest: &str) -> String {
         format!(r#"{{ "id": "{id}", "name": "名", "description": "説明", "agents": ["claude"], "order": 1{rest} }}"#)
     }
@@ -757,7 +902,29 @@ mod tests {
     #[test]
     fn a_file_of_a_wrong_shape_or_with_a_kind_of_step_not_known_is_refused() {
         let cases: Vec<(String, &str)> = vec![
-            (one("x", r#", "steps": [{ "wait": 3 }]"#), "種類"),
+            (one("x", r#", "steps": [{ "sleep": 3 }]"#), "種類"),
+            (one("x", r#", "steps": [{ "wait": "CI" }]"#), "then"),
+            (one("x", r#", "steps": [{ "wait": "CI", "then": " " }]"#), "then"),
+            (one("x", r#", "steps": [{ "wait": 3, "then": "b" }]"#), "文字列"),
+            (one("x", &format!(r#", "steps": [{Q1}]"#)), "options"),
+            (one("x", &format!(r#", "steps": [{QSAME}]"#)), "options"),
+            (one("x", &format!(r#", "steps": [{QCOLOUR}]"#)), "colour"),
+            (one("x", r#", "steps": [{ "question": "?", "options": [] }]"#), "header"),
+            (one("x", &format!(r#", "steps": [{{ "text": "{{answer}}" }}, {Q2}]"#)), "{answer}"),
+            (one("x", r#", "steps": [{ "text": "{answer}" }]"#), "{answer}"),
+            (one("x", r#", "steps": [{ "plan": "" }]"#), "plan"),
+            (
+                r#"{ "id": "x", "name": "名", "description": "説明", "agents": ["claude", "codex"], "order": 1, "steps": [{ "plan": "p" }] }"#.into(),
+                "plan",
+            ),
+            (
+                one("x", &format!(r#", "sample": {{ "order": 9, "prompt": "p" }}, "steps": [{Q2}]"#)),
+                "sample",
+            ),
+            (
+                one("x", r#", "sample": { "order": 9, "prompt": "p" }, "steps": [{ "wait": "a", "then": "b" }]"#),
+                "sample",
+            ),
             (one("x", r#", "steps": [{ "text": "a", "fail": "b" }]"#), "ちょうど 1 つ"),
             (one("x", r#", "steps": [{ "command": "ls", "outptu": "" }]"#), "outptu"),
             (one("x", r#", "steps": [{ "command": "ls", "ask": "yes" }]"#), "ask"),
@@ -829,13 +996,16 @@ mod tests {
     #[test]
     fn a_scenario_named_after_the_slash_or_by_the_skill_of_codex_runs_before_the_words() {
         for agent in Agent::ALL {
-            for id in IDS {
+            for id in IDS.into_iter().filter(|id| all().get(id).unwrap().offered_to(agent)) {
                 let text = format!("/mock:{id}");
                 assert_eq!(all().choose(&text, None, agent).id, id, "{text}");
                 assert_eq!(all().choose(&format!("  {text} 長い 許可"), None, agent).id, id);
             }
         }
         assert_eq!(all().choose("/mock:long", Some("mock:steps"), Agent::Codex).id, "steps");
+        // Not where it is not offered.
+        assert_eq!(all().choose("/mock:plan", None, Agent::Codex).id, "plain");
+        assert_eq!(all().choose("/mock:plan", None, Agent::Antigravity).id, "plain");
         // Without the prefix, or not a scenario: the words choose, else the fallback.
         assert_eq!(all().choose("/long", None, Agent::Claude).id, "long");
         assert_eq!(all().choose("/ask", None, Agent::Claude).id, "plain");
@@ -858,6 +1028,9 @@ mod tests {
             Step::Text(t) => json!({ "text": t }),
             Step::Command { command, output, ask } => json!({ "command": command, "output": output, "ask": ask }),
             Step::Tool { name, input, output } => json!({ "tool": name, "input": input, "output": output }),
+            Step::Wait { waits_for, then } => json!({ "wait": waits_for, "then": then }),
+            Step::Question(q) => json!({ "question": q }),
+            Step::Plan(p) => json!({ "plan": p }),
             Step::Fail(m) => json!({ "fail": m }),
         }
     }
@@ -926,7 +1099,7 @@ mod tests {
                 Step::Text(_) => "text",
                 Step::Command { .. } => "command",
                 Step::Tool { .. } => "set_steps",
-                Step::Fail(_) => "fail",
+                _ => "other",
             })
             .collect();
         assert_eq!(
@@ -988,6 +1161,62 @@ mod tests {
         assert!(!r.ok && !r.errors.is_empty());
         // The daemon cuts a text of 40,000 characters (MAX_TEXT of transcript.rs and codex_map.rs).
         assert!(figures().chars().count() < 40_000);
+    }
+
+    // The scenarios that wait are chosen from "/" only: they have no words, so the fallback lists none of them, and its
+    // answer is as it was.
+    #[test]
+    fn the_scenarios_that_wait_are_chosen_from_the_slash_and_say_what_was_answered() {
+        for id in ["wait", "question", "plan"] {
+            let s = all().get(id).unwrap();
+            assert!(s.words.is_empty() && s.sample.is_none(), "{id}");
+        }
+        let kind = |s: &Step| match s {
+            Step::Text(_) => "text",
+            Step::Command { .. } => "command",
+            Step::Wait { .. } => "wait",
+            Step::Question(_) => "question",
+            Step::Plan(_) => "plan",
+            _ => "other",
+        };
+        for agent in Agent::ALL {
+            // A command, the wait, then a long text of many lines and a list, which ends the turn.
+            let (steps, _) = reply_to("/mock:wait", None, 0, agent);
+            assert_eq!(
+                steps.iter().map(kind).collect::<Vec<_>>(),
+                ["text", "command", "wait", "text"]
+            );
+            let Some(Step::Text(last)) = steps.last() else { panic!() };
+            assert!(last.lines().count() >= 10 && last.lines().filter(|l| l.starts_with("- ")).count() >= 3);
+            // The texts after the question quote what was answered.
+            let (steps, _) = reply_to("/mock:question", None, 0, agent);
+            let at = steps.iter().position(|s| matches!(s, Step::Question(_))).unwrap();
+            for s in &steps[at + 1..] {
+                if let Step::Text(t) = s {
+                    assert!(t.contains(ANSWER), "{t}");
+                    assert!(answered(t, Some("表")).contains("「表」"), "{t}");
+                }
+            }
+        }
+        let (steps, _) = reply_to("/mock:plan", None, 0, Agent::Claude);
+        assert_eq!(
+            steps.iter().map(kind).collect::<Vec<_>>(),
+            ["text", "plan", "text", "command", "text"]
+        );
+        // The command of the wait is one that its text cannot break.
+        let c = wait_command("CI 'の' 結果", "直す \"すぐ\"");
+        assert_eq!(
+            shlex::split(&c).unwrap(),
+            [
+                "gasho-daemon",
+                "session",
+                "wait",
+                "--for",
+                "CI 'の' 結果",
+                "--then",
+                "直す \"すぐ\""
+            ]
+        );
     }
 
     #[test]

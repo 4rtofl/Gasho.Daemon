@@ -393,6 +393,12 @@ pub struct SessionCliIo<'a> {
     pub poll: Duration,
 }
 
+/// What `gasho-daemon session wait` asks of the daemon for the session `session_id` (also the mock of Claude Code's,
+/// which runs it as Claude Code would; mock_agents/claude.rs).
+pub fn wait_request(session_id: &str, waits_for: &str, then: &str) -> Value {
+    json!({ "op": "session.wait", "sessionId": session_id, "for": waits_for, "then": then })
+}
+
 /// The session that runs a command, from its environment (`var`): Claude Code's (CLAUDE_CODE_SESSION_ID), or the
 /// thread of Codex's (CODEX_THREAD_ID, which Codex gives the commands it runs).
 pub fn caller_session_id(var: impl Fn(&str) -> Option<String>) -> Option<String> {
@@ -700,7 +706,7 @@ pub async fn session_command(args: &[String], io: &SessionCliIo<'_>) -> Result<(
                 .ok_or("session wait is run by a session's agent: neither CLAUDE_CODE_SESSION_ID nor CODEX_THREAD_ID names one")?;
             let waits_for = opt(args, "--for")?.ok_or("session wait needs --for TEXT")?;
             let then = opt(args, "--then")?.ok_or("session wait needs --then TEXT")?;
-            call(json!({ "op": "session.wait", "sessionId": session_id, "for": waits_for, "then": then })).await?;
+            call(wait_request(session_id, waits_for, then)).await?;
             output.insert("sessionId".into(), json!(session_id));
             output.insert("for".into(), json!(waits_for));
             output.insert("then".into(), json!(then));

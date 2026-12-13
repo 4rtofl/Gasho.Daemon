@@ -53,6 +53,11 @@ gasho-daemon が起動するたびに、3 種のエージェントそれぞれ�
 | `/mock:long` | 長い | `長い`・`long`・`markdown` | 表・コード・箇条書きを含む長い返事を、少しずつ書く |
 | `/mock:figures` | 図 | `図`・`visual`・`gasho-ui` | 返答で使える部品の図（`gasho-ui` のブロック）を、短い説明の文と交えて、部品ごとに 1 つずつ、1 通で書く。最後に、形の誤ったブロックを 1 つ置く。数は作り物 |
 | `/mock:steps` | 工程 | `工程`・`steps`・`stepper` | 工程を 3 つに分け、取りかかる前に Gasho の MCP の `set_steps` で工程を書く。工程ごとにコマンド（`ls`・`cat README.md`）を実行し、工程を始めるたびに `set_steps` を送り直し、全部終えた一覧を送ってから、まとめの返事を書く |
+| `/mock:wait` | 待つあいだ | （「/」からだけ） | コマンド（`gh workflow run ci.yml`）を実行したあと、`gasho-daemon session wait --for … --then …` で待つ状態になり、長い本文（見出しと箇条書き）を書いてターンを終える |
+| `/mock:question` | 質問 | （「/」からだけ） | 選択肢のある質問（まとめ方：表・箇条書き・文章）を出して答えを待つ。答えると、その答えを引いて続ける。断ると止める |
+| `/mock:plan` | 計画の承認 | （「/」からだけ。Claude Code だけ） | 計画を出して承認を求める。承認すると続け、断ると止める |
+
+待つあいだ・質問・計画の承認は、そのときに動いているところを見るものなので、言葉を持たず、ふつうの返事の言葉の一覧にも出しません。見本の会話にも入れません。
 
 「/」の一覧は、エージェントごとに、本物と同じ口で出します。gasho-daemon は、本物のときと同じに読みます。
 
@@ -105,9 +110,14 @@ gasho-daemon が起動するたびに、3 種のエージェントそれぞれ�
 | `text_file` | | `scenarios/` のファイル（`.md` など）の中身を、`text` と同じに書く。長い文はこちらに置く |
 | `command` | `output`・`ask` | コマンドを実行したことにして、`output` を出力として返す。`ask` が `true` なら、先に実行の許可を求め、拒否されたら止める |
 | `tool` | `input` | Gasho の MCP の道具（今は `set_steps`）を、`input` で呼んだことにする。答えは、Gasho の MCP のサーバーと同じ |
+| `wait` | `then` | `gasho-daemon session wait --for <wait> --then <then>` を実行して、待つ状態になる（下の「待つ・質問・計画の承認」）。どちらも空でない文 |
+| `question` | `header`・`options` | 質問（`question`）を、見出し（`header`）と選択肢（`options`。`label` と `description` のオブジェクトを 2〜4 個）で出し、答えを待つ。後の `text` の `{answer}` が、答え（選んだ `label` と書いた文）になる。答えがないと、そこで止める |
+| `plan` | | 計画の文（Markdown）を出し、承認を待つ。承認されると続け、断られると止める。`agents` が `["claude"]` のシナリオにだけ置ける |
 | `fail` | | ターンを、この文のエラーで止める。最後の歩みにだけ置ける |
 
-今ある種類だけのシナリオは、ファイルを 1 つ足すだけで、「/」の一覧に並び、動きます。形の誤ったファイル、知らない種類や鍵、無い `text_file`、`set_steps` が受けない `input` があると、`cargo test` が落ちます（`daemon/src/mock_agents/scenario.rs` の試験）。新しい種類は、`scenario.rs` の `Step` と `KINDS` に足し、各エージェントのモック（`claude.rs`・`codex.rs`・`agy.rs`）に、その見せ方を書きます。
+`{answer}` は、`question` より後の `text` にだけ書けます。`wait`・`question`・`plan` は、`sample` のあるシナリオには置けません。
+
+今ある種類だけのシナリオは、ファイルを 1 つ足すだけで、「/」の一覧に並び、動きます。形の誤ったファイル、知らない種類や鍵、無い `text_file`、`set_steps` が受けない `input`、選択肢の数の誤った `question`、Claude Code のほかにも出す `plan` があると、`cargo test` が落ちます（`daemon/src/mock_agents/scenario.rs` の試験）。新しい種類は、`scenario.rs` の `Step` と `KINDS` に足し、各エージェントのモック（`claude.rs`・`codex.rs`・`agy.rs`）に、その見せ方を書きます。
 
 ### 見せ方
 
@@ -117,7 +127,22 @@ gasho-daemon が起動するたびに、3 種のエージェントそれぞれ�
 
 `set_steps` の歩みは、Gasho の MCP のサーバーを起動せずに、モックが呼んだことにして、サーバーと同じ答え（`daemon/src/steps.rs`）を書きます。会話の記録での名前は、Claude Code が `mcp__gasho__set_steps`、Codex が `mcpToolCall`（server `gasho`、tool `set_steps`。gasho-daemon は `mcp__gasho__set_steps` と読む）、Antigravity が `mcp_gasho_set_steps` です。Antigravity の名前は、本物の agy で確かめていません（agy の本体にある `mcp_%s_%s` からの推し量り）。画面が工程として出すのは、Beta 機能 `work-steps` と `activity-while-working` が有効なときだけです。
 
-モックは、コマンドを実際には実行しません。ファイルも作りません。
+### 待つ・質問・計画の承認
+
+どれも、gasho-daemon が本物のエージェントから読むのと同じ口で伝えます。gasho-daemon の本物向けの処理は、モックのために変えていません。
+
+| 歩み | Claude Code | Codex | Antigravity |
+|---|---|---|---|
+| `wait` | Bash で `gasho-daemon session wait …` を実行したことにして、gasho-daemon の control socket に `session.wait` を、セッションの id（本物の `CLAUDE_CODE_SESSION_ID`）で送る。送る先は、モックを動かす gasho-daemon の state のフォルダー（`mock-agents/` の親）の `control.sock` | そのコマンドの `commandExecution` | そのコマンドの `run_command` の `tool_call` |
+| `question` | `AskUserQuestion`。PermissionRequest の hook と、端末の質問のダイアログ。答えは hook の `updatedInput`（または端末のキー） | `item/tool/requestUserInput`（スレッドは `waitingOnUserInput`） | `ask_question` の `tool_call` と、その form（`elicitation/create`） |
+| `plan` | `ExitPlanMode`。PermissionRequest の hook と、端末の計画のダイアログ | — | — |
+
+- 待つ状態が「いまの様子」に出るのは、Beta 機能 `activity-while-working` が有効なときだけです。無効なとき、Claude Code のモックの `gasho-daemon session wait` は、本物と同じく gasho-daemon に断られ、Bash の結果がエラーになります（ターンは続きます）。Codex と Antigravity は、gasho-daemon がコマンドから読むので、コマンドは成功したことにします
+- 待つ状態は、次のターンが始まると消えます（`daemon/src/daemon/awaiting.rs`）
+- 質問を Gasho で断ると、Claude Code は止まります（`[Request interrupted by user for tool use]`）。言葉を添えて断ったとき、Codex と Antigravity で断ったときは、「答えをいただけなかったので、ここで止めます」と書いて終えます
+- 計画を Gasho で断ると、Claude Code は止まります。言葉を添えて断ったときは、「計画は進めずに、ここで止めます」と書いて終えます
+
+モックは、コマンドを実際には実行しません。ファイルも作りません。動かすのは、Claude Code の `gasho-daemon session wait` が control socket に送る `session.wait` だけです。
 
 ## 作り
 

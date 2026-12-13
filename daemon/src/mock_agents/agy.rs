@@ -392,6 +392,16 @@ impl Agent {
                         self.update(&c.id, mcp_call(id, name, input, None));
                         self.update(&c.id, mcp_call(id, name, input, Some(output)));
                     }
+                    Event::Question { id, question, answer } => {
+                        let call = question_call(id, question);
+                        self.update(&c.id, call.clone());
+                        let said = format!(
+                            "「{}」→「{}」",
+                            question.question,
+                            answer.as_deref().unwrap_or("答えませんでした")
+                        );
+                        self.update(&c.id, question_done(call, Some(&said)));
+                    }
                 }
             }
             if let Some(e) = &t.error {
@@ -428,6 +438,15 @@ impl Agent {
         let pace = scenario::pace();
         let stopped = || run.load(Ordering::SeqCst) != RUN;
         let mut failure = None;
+        let mut answer: Option<String> = None;
+        let declined = |turn: &mut Turn, text: &str| {
+            let id = format!("{}-{}", turn.id, turn.events.len());
+            self.update(
+                session,
+                json!({ "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": text } }),
+            );
+            turn.events.push(Event::Text { id, text: text.into() });
+        };
         for step in steps {
             tokio::time::sleep(pace).await;
             if stopped() {
@@ -436,6 +455,7 @@ impl Agent {
             let id = format!("{}-{}", turn.id, turn.events.len());
             match step {
                 Step::Text(text) => {
+                    let text = scenario::answered(&text, answer.as_deref());
                     for piece in scenario::pieces(&text) {
                         self.update(
                             session,
@@ -473,19 +493,46 @@ impl Agent {
                         status: if allowed { "completed" } else { "failed" }.into(),
                     });
                     if !allowed {
-                        let id = format!("{}-{}", turn.id, turn.events.len());
-                        self.update(
-                            session,
-                            json!({ "sessionUpdate": "agent_message_chunk",
-                                    "content": { "type": "text", "text": scenario::DECLINED_TEXT } }),
-                        );
-                        turn.events.push(Event::Text {
-                            id,
-                            text: scenario::DECLINED_TEXT.into(),
-                        });
+                        declined(&mut turn, scenario::DECLINED_TEXT);
                         break;
                     }
                 }
+                Step::Wait { waits_for, then } => {
+                    // Run as any command: gasho-daemon reads what the session waits for from the command itself
+                    // (daemon/awaiting.rs), as agy gives its commands no id of the conversation.
+                    let command = scenario::wait_command(&waits_for, &then);
+                    let output = scenario::wait_output(session, &waits_for, &then);
+                    self.update(session, tool_call(&id, &command, "pending"));
+                    self.update(session, tool_done(&id, &command, &output, true));
+                    turn.events.push(Event::Command {
+                        id,
+                        command,
+                        output,
+                        status: "completed".into(),
+                    });
+                }
+                Step::Question(question) => {
+                    let call = question_call(&id, &question);
+                    self.update(session, call.clone());
+                    let replied = self
+                        .ask("elicitation/create", question_form(session, &id, &question))
+                        .await;
+                    // agy ends ask_question with nothing in its result (antigravity.rs records the answer in it).
+                    self.update(session, question_done(call, None));
+                    let given = replied.as_ref().and_then(|r| answer_of(r, &question));
+                    turn.events.push(Event::Question {
+                        id,
+                        question,
+                        answer: given.clone(),
+                    });
+                    let Some(given) = given else {
+                        declined(&mut turn, scenario::UNANSWERED_TEXT);
+                        break;
+                    };
+                    answer = Some(given);
+                }
+                // Only Claude Code's scenarios plan (scenario.rs).
+                Step::Plan(_) => {}
                 Step::Tool { name, input, output } => {
                     self.update(session, mcp_call(&id, &name, &input, None));
                     self.update(session, mcp_call(&id, &name, &input, Some(&output)));
@@ -543,7 +590,72 @@ fn mcp_call(id: &str, tool: &str, input: &Value, output: Option<&str>) -> Value 
     call
 }
 
-fn tool_call(id: &str, command: &str, status: &str) -> Value {
+/// agy's ask_question, as it calls it (one question, its options' labels), still running.
+fn question_call(id: &str, q: &scenario::Question) -> Value {
+    let labels: Vec<&str> = q.options.iter().map(|o| o.label.as_str()).collect();
+    let asked = json!({ "questions": [{ "is_multi_select": false, "options": labels, "question": q.question }] });
+    json!({
+        "sessionUpdate": "tool_call", "toolCallId": id, "name": "ask_question", "status": "in_progress",
+        "kind": "other", "title": "Run ask_question", "rawInput": asked, "args": asked,
+    })
+}
+
+/// ask_question ended; agy says nothing in its result, a conversation played back says the answer (`said`).
+fn question_done(mut call: Value, said: Option<&str>) -> Value {
+    call["sessionUpdate"] = json!("tool_call_update");
+    call["status"] = json!("completed");
+    if let Some(t) = said {
+        call["content"] = json!([{ "type": "content", "content": { "type": "text", "text": t } }]);
+    }
+    call
+}
+
+/// The key of the question in agy's form, and of its free answer.
+const QUESTION_KEY: &str = "q1";
+const OTHER_KEY: &str = "q1_other";
+
+/// What agy asks of the question of its call `call` (elicitation/create): a form, an option's value its number.
+fn question_form(session: &str, call: &str, q: &scenario::Question) -> Value {
+    let one_of: Vec<Value> = q
+        .options
+        .iter()
+        .enumerate()
+        .map(|(i, o)| json!({ "const": (i + 1).to_string(), "title": o.label }))
+        .collect();
+    json!({
+        "sessionId": session, "toolCallId": call, "mode": "form", "message": "The agent has a question.",
+        "requestedSchema": { "type": "object", "properties": {
+            QUESTION_KEY: { "type": "string", "title": q.question, "oneOf": one_of },
+            OTHER_KEY: { "type": "string", "title": "Other",
+                         "description": format!("Optional free-form answer to: {}", q.question) },
+        } },
+    })
+}
+
+/// What the reply to the form answers (antigravity.rs, reply_of): the option picked and what was written, joined;
+/// None when it was declined or says nothing.
+fn answer_of(reply: &Value, q: &scenario::Question) -> Option<String> {
+    if reply.get("action").and_then(Value::as_str) != Some("accept") {
+        return None;
+    }
+    let content = reply.get("content")?;
+    let picked = content
+        .get(QUESTION_KEY)
+        .and_then(Value::as_str)
+        .and_then(|v| v.parse::<usize>().ok())
+        .and_then(|n| q.options.get(n.checked_sub(1)?))
+        .map(|o| o.label.clone());
+    let written = content
+        .get(OTHER_KEY)
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+        .map(String::from);
+    let said: Vec<String> = picked.into_iter().chain(written).collect();
+    (!said.is_empty()).then(|| said.join("、"))
+}
+
+pub(crate) fn tool_call(id: &str, command: &str, status: &str) -> Value {
     json!({
         "sessionUpdate": "tool_call", "toolCallId": id, "name": "run_command", "title": command, "kind": "execute",
         "status": status, "rawInput": { "CommandLine": command },
@@ -585,6 +697,16 @@ mod tests {
 
     /// The mock on a pair of pipes, and gasho-daemon's connection to it, which allows every command (or none).
     fn connected(allow: bool) -> (tempfile::TempDir, Arc<AcpRpc>, Heard) {
+        connected_with(move |_, _| {
+            let option = if allow { "allow" } else { "deny" };
+            json!({ "outcome": { "outcome": "selected", "optionId": option } })
+        })
+    }
+
+    /// As connected, with `respond` answering each request (its method and params).
+    fn connected_with(
+        respond: impl Fn(&str, &serde_json::Map<String, Value>) -> Value + Send + Sync + 'static,
+    ) -> (tempfile::TempDir, Arc<AcpRpc>, Heard) {
         let dir = tempfile::tempdir().unwrap();
         let (ours, theirs) = tokio::io::duplex(1 << 20);
         let (their_read, their_write) = tokio::io::split(theirs);
@@ -594,9 +716,9 @@ mod tests {
         let handler: Handler = Arc::new(move |rpc, incoming| match incoming {
             Incoming::Notification { method, params } => h.lock().unwrap().push((method, Value::Object(params))),
             Incoming::Request { id, method, params } => {
+                let answer = respond(&method, &params);
                 h.lock().unwrap().push((method, Value::Object(params)));
-                let option = if allow { "allow" } else { "deny" };
-                rpc.respond(&id, json!({ "outcome": { "outcome": "selected", "optionId": option } }));
+                rpc.respond(&id, answer);
             }
             Incoming::Closed => {}
         });
@@ -825,6 +947,112 @@ mod tests {
             .map(|s| s.name)
             .collect();
         assert!(!names.contains(&"mock:hello".to_string()), "{names:?}");
-        assert_eq!(names.len(), 1 + 6);
+        assert_eq!(names.len(), 1 + 8);
+    }
+
+    /// A session of the mock, and a prompt of `text` in it, to its end; the text it wrote.
+    async fn prompted(rpc: &AcpRpc, heard: &Heard, text: &str) -> (String, String) {
+        let s = rpc.request("session/new", json!({ "cwd": "/w" }), T).await.unwrap();
+        let id = s["sessionId"].as_str().unwrap().to_string();
+        let r = rpc
+            .request(
+                "session/prompt",
+                json!({ "sessionId": id, "prompt": [{ "type": "text", "text": text }] }),
+                T,
+            )
+            .await
+            .unwrap();
+        assert_eq!(r["stopReason"], "end_turn");
+        let written: String = heard
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(_, p)| p["update"]["sessionUpdate"] == "agent_message_chunk")
+            .map(|(_, p)| p["update"]["content"]["text"].as_str().unwrap())
+            .collect();
+        (id, written)
+    }
+
+    // The question is ask_question and its form (elicitation/create): gasho-daemon shows it as Gasho's card of a
+    // question, and its answer (as gasho-daemon gives it) is what the prompt goes on with; declined, it ends there.
+    #[tokio::test]
+    async fn the_question_is_asked_as_a_form_shown_as_gashos_card_and_its_answer_is_quoted_after_it() {
+        use gasho_protocol::PermissionDecision::{Allow, Deny};
+        for decision in [Allow, Deny] {
+            let cards: Arc<Mutex<Vec<gasho_protocol::PermissionRequestInfo>>> = Arc::default();
+            let c = cards.clone();
+            let (_dir, rpc, heard) = connected_with(move |method, params| {
+                assert_eq!(method, "elicitation/create");
+                let (info, ask) = crate::antigravity::question_of(params).expect("a question Gasho shows");
+                c.lock().unwrap().push(info);
+                let answers = [gasho_protocol::QuestionAnswer {
+                    picked: vec![gasho_protocol::Int(0)],
+                    text: Some("急ぎで".into()),
+                }];
+                crate::antigravity::reply_of(&ask, decision, Some(&answers)).unwrap()
+            });
+            let (_, written) = prompted(&rpc, &heard, "/mock:question ").await;
+            let card = cards.lock().unwrap()[0].clone();
+            assert_eq!(card.tool_name, "AskUserQuestion");
+            let q = &card.questions.unwrap()[0];
+            assert_eq!(q.question, "調べたことを、どの形でまとめますか？");
+            let labels: Vec<&str> = q.options.iter().map(|o| o.label.as_str()).collect();
+            assert_eq!(labels, ["表", "箇条書き", "文章"]);
+            // The form is asked of the call of ask_question that gasho-daemon finds running.
+            let h = heard.lock().unwrap().clone();
+            let call = h.iter().find(|(_, p)| p["update"]["name"] == "ask_question").unwrap();
+            let form = h.iter().find(|(m, _)| m == "elicitation/create").unwrap();
+            assert_eq!(call.1["update"]["toolCallId"], form.1["toolCallId"]);
+            assert!(
+                h.iter()
+                    .any(|(_, p)| p["update"]["name"] == "ask_question" && p["update"]["status"] == "completed")
+            );
+            if decision == Allow {
+                assert!(written.contains("「表、急ぎで」でまとめます。"), "{written}");
+            } else {
+                assert!(written.ends_with(scenario::UNANSWERED_TEXT), "{written}");
+                assert!(!written.contains("でまとめます"));
+            }
+        }
+    }
+
+    // The wait is run_command of `gasho-daemon session wait`, which gasho-daemon reads as the command's line
+    // (antigravity.rs) and takes as what the session waits for (daemon/awaiting.rs); then the long text.
+    #[tokio::test]
+    async fn the_wait_is_a_command_that_gasho_daemon_reads_as_session_wait() {
+        let (_dir, rpc, heard) = connected(true);
+        let (_, written) = prompted(&rpc, &heard, "/mock:wait ").await;
+        let waits: Vec<(String, String)> = heard
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(_, p)| p["update"]["sessionUpdate"] == "tool_call")
+            .filter_map(|(_, p)| crate::antigravity::command_line(&p["update"]))
+            .filter_map(|c| crate::daemon::awaiting::wait_of_command(&c))
+            .collect();
+        assert_eq!(
+            waits,
+            [(
+                "CI（ci.yml）の結果".to_string(),
+                "落ちたら直して push し直す".to_string()
+            )]
+        );
+        assert!(
+            written.lines().filter(|l| l.starts_with("- ")).count() >= 3,
+            "{written}"
+        );
+    }
+
+    // A question answered is played back by session/load with its answer as the result of ask_question.
+    #[test]
+    fn a_question_played_back_says_its_answer() {
+        let q = scenario::Question {
+            header: "h".into(),
+            question: "どれ？".into(),
+            options: vec![],
+        };
+        let done = question_done(question_call("c1", &q), Some("「どれ？」→「A」"));
+        assert_eq!(done["status"], "completed");
+        assert_eq!(done["content"][0]["content"]["text"], "「どれ？」→「A」");
     }
 }

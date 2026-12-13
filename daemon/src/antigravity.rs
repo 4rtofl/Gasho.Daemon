@@ -247,7 +247,7 @@ struct Pending {
 }
 
 #[derive(Clone, Debug)]
-enum Ask {
+pub(crate) enum Ask {
     /// session/request_permission: the options to allow once and to reject once.
     Permission {
         allow: Option<String>,
@@ -632,7 +632,7 @@ fn result_text(update: &Value) -> String {
 }
 
 /// The command a tool's call runs: run_command's CommandLine.
-fn command_line(update: &Value) -> Option<String> {
+pub(crate) fn command_line(update: &Value) -> Option<String> {
     let input = update.get("rawInput").or_else(|| update.get("args"))?;
     str_at(input, "CommandLine").map(String::from)
 }
@@ -2243,7 +2243,7 @@ fn permission_of(params: &Map<String, Value>) -> Option<(PermissionRequestInfo, 
 
 /// A question agy asks (elicitation/create, a form): each property with options is a question; "<key>_other" is the
 /// free answer to "<key>".
-fn question_of(params: &Map<String, Value>) -> Option<(PermissionRequestInfo, Ask)> {
+pub(crate) fn question_of(params: &Map<String, Value>) -> Option<(PermissionRequestInfo, Ask)> {
     if params.get("mode").and_then(Value::as_str).is_some_and(|m| m != "form") {
         return None;
     }
@@ -2315,7 +2315,11 @@ fn question_of(params: &Map<String, Value>) -> Option<(PermissionRequestInfo, As
     Some((info, Ask::Question(keys)))
 }
 
-fn reply_of(ask: &Ask, decision: PermissionDecision, answers: Option<&[QuestionAnswer]>) -> Result<Value, String> {
+pub(crate) fn reply_of(
+    ask: &Ask,
+    decision: PermissionDecision,
+    answers: Option<&[QuestionAnswer]>,
+) -> Result<Value, String> {
     use PermissionDecision as D;
     match ask {
         Ask::Permission { allow, deny } => {

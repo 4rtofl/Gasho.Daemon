@@ -1,0 +1,44 @@
+{
+  "id": "question",
+  "name": "質問",
+  "description": "選択肢のある質問を出し、答えを引いて続ける",
+  "agents": [
+    "claude",
+    "codex",
+    "antigravity"
+  ],
+  "order": 70,
+  "steps": [
+    {
+      "text": "「{quoted}」ですね。まとめ方を決めたいので、質問します。"
+    },
+    {
+      "question": "調べたことを、どの形でまとめますか？",
+      "header": "まとめ方",
+      "options": [
+        {
+          "label": "表",
+          "description": "項目ごとに、表に並べる"
+        },
+        {
+          "label": "箇条書き",
+          "description": "短い文を、行ごとに並べる"
+        },
+        {
+          "label": "文章",
+          "description": "段落に分けて書く"
+        }
+      ]
+    },
+    {
+      "text": "「{answer}」でまとめます。先に、フォルダーの中を見ます。"
+    },
+    {
+      "command": "ls",
+      "output": "README.md\nsrc\ntests"
+    },
+    {
+      "text": "「{answer}」でまとめました（モックなので、中身は見本です）。\n\n- フォルダーには README.md・src・tests がある\n- 答え：{answer}"
+    }
+  ]
+}

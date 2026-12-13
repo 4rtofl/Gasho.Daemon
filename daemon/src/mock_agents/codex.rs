@@ -595,6 +595,7 @@ impl Server {
         let pace = scenario::pace();
         let item = |turn: &Turn| format!("{}-{}", turn.id, turn.events.len());
         let mut outcome = Outcome::Completed;
+        let mut answer: Option<String> = None;
         for step in steps {
             tokio::time::sleep(pace).await;
             if cancel.load(Ordering::SeqCst) {
@@ -603,6 +604,7 @@ impl Server {
             }
             match step {
                 Step::Text(text) => {
+                    let text = scenario::answered(&text, answer.as_deref());
                     let id = item(&turn);
                     let started = json!({ "type": "agentMessage", "id": id, "text": "" });
                     self.notify(
@@ -687,6 +689,68 @@ impl Server {
                         break;
                     }
                 }
+                Step::Wait { waits_for, then } => {
+                    // Run as any command: gasho-daemon reads what the session waits for from the command itself
+                    // (daemon/awaiting.rs), as Codex's sandbox keeps the control socket from it.
+                    let id = item(&turn);
+                    let command = scenario::wait_command(&waits_for, &then);
+                    let running = command_item(&id, &command, &cwd, "", "inProgress");
+                    self.notify(
+                        "item/started",
+                        json!({ "threadId": thread, "turnId": turn_id, "item": running }),
+                    );
+                    turn.events.push(Event::Command {
+                        id,
+                        command,
+                        output: scenario::wait_output(&thread, &waits_for, &then),
+                        status: "completed".into(),
+                    });
+                    let done = items_of(&turn, &cwd).pop();
+                    self.notify(
+                        "item/completed",
+                        json!({ "threadId": thread, "turnId": turn_id, "item": done }),
+                    );
+                }
+                Step::Question(question) => {
+                    let id = item(&turn);
+                    self.status(
+                        &thread,
+                        json!({ "type": "active", "activeFlags": ["waitingOnUserInput"] }),
+                    );
+                    let asked = json!({ "threadId": thread, "turnId": turn_id, "itemId": id,
+                                        "questions": [question_json(&question)] });
+                    let replied = tokio::select! {
+                        a = conn.ask("item/tool/requestUserInput", asked) => a,
+                        _ = until(&cancel) => None,
+                    };
+                    self.status(&thread, json!({ "type": "active", "activeFlags": [] }));
+                    let given = replied.as_ref().and_then(answer_of);
+                    turn.events.push(Event::Question {
+                        id,
+                        question,
+                        answer: given.clone(),
+                    });
+                    if cancel.load(Ordering::SeqCst) {
+                        outcome = Outcome::Interrupted;
+                        break;
+                    }
+                    let Some(given) = given else {
+                        let id = item(&turn);
+                        turn.events.push(Event::Text {
+                            id,
+                            text: scenario::UNANSWERED_TEXT.into(),
+                        });
+                        let done = items_of(&turn, &cwd).pop();
+                        self.notify(
+                            "item/completed",
+                            json!({ "threadId": thread, "turnId": turn_id, "item": done }),
+                        );
+                        break;
+                    };
+                    answer = Some(given);
+                }
+                // Only Claude Code's scenarios plan (scenario.rs).
+                Step::Plan(_) => {}
                 Step::Tool { name, input, output } => {
                     let id = item(&turn);
                     let running = mcp_item(&id, &name, &input, None);
@@ -778,10 +842,26 @@ fn user_item(t: &Turn) -> Value {
     })
 }
 
-fn command_item(id: &str, command: &str, cwd: &str, output: &str, status: &str) -> Value {
+/// A command as Codex runs it, with a shell: in single quotes, or in double quotes when it has one
+/// (codex_map.rs, unwrapped).
+fn wrapped(command: &str) -> String {
+    if !command.contains('\'') {
+        return format!("/bin/bash -lc '{command}'");
+    }
+    let mut quoted = String::new();
+    for c in command.chars() {
+        if matches!(c, '"' | '\\' | '$' | '`') {
+            quoted.push('\\');
+        }
+        quoted.push(c);
+    }
+    format!("/bin/bash -lc \"{quoted}\"")
+}
+
+pub(crate) fn command_item(id: &str, command: &str, cwd: &str, output: &str, status: &str) -> Value {
     let done = status != "inProgress";
     json!({
-        "type": "commandExecution", "id": id, "command": format!("/bin/bash -lc '{command}'"), "cwd": cwd,
+        "type": "commandExecution", "id": id, "command": wrapped(command), "cwd": cwd,
         "processId": null, "source": "agent", "status": status,
         "commandActions": [{ "type": "unknown", "command": command }],
         "aggregatedOutput": if done { Value::String(output.into()) } else { Value::Null },
@@ -802,11 +882,39 @@ fn mcp_item(id: &str, tool: &str, input: &Value, output: Option<&str>) -> Value 
     })
 }
 
-/// A turn's items, as Codex lists them.
+/// A question of requestUserInput, as Codex asks it: one, with an answer of the person's own besides the options.
+fn question_json(q: &scenario::Question) -> Value {
+    let options: Vec<Value> = q
+        .options
+        .iter()
+        .map(|o| json!({ "label": o.label, "description": o.description }))
+        .collect();
+    json!({ "id": QUESTION_ID, "header": q.header, "question": q.question, "isOther": true, "isSecret": false,
+            "options": options })
+}
+
+const QUESTION_ID: &str = "q1";
+
+/// What the reply to requestUserInput answers (codex_map.rs, reply_of): what was picked and written, joined; None
+/// when nothing was (a refusal answers nothing).
+fn answer_of(reply: &Value) -> Option<String> {
+    let said: Vec<&str> = reply
+        .pointer(&format!("/answers/{QUESTION_ID}/answers"))?
+        .as_array()?
+        .iter()
+        .filter_map(Value::as_str)
+        .map(str::trim)
+        .filter(|a| !a.is_empty())
+        .collect();
+    (!said.is_empty()).then(|| said.join(", "))
+}
+
+/// A turn's items, as Codex lists them. A question is none: Codex keeps no item of it.
 fn items_of(t: &Turn, cwd: &str) -> Vec<Value> {
     let mut items = vec![user_item(t)];
     for e in &t.events {
         items.push(match e {
+            Event::Question { .. } => continue,
             Event::Text { id, text } => json!({ "type": "agentMessage", "id": id, "text": text }),
             Event::Command {
                 id,
@@ -849,6 +957,13 @@ mod tests {
     /// A server of the mock on a socket in a new folder, and a connection to it as gasho-daemon's, which allows
     /// every command (or none) and keeps what it heard.
     async fn connected(allow: bool) -> (tempfile::TempDir, Arc<CodexRpc>, Heard) {
+        connected_with(move |_, _, _| json!({ "decision": if allow { "accept" } else { "decline" } })).await
+    }
+
+    /// As connected, with `respond` answering each request (its id, method and params).
+    async fn connected_with(
+        respond: impl Fn(&Value, &str, &serde_json::Map<String, Value>) -> Value + Send + Sync + 'static,
+    ) -> (tempfile::TempDir, Arc<CodexRpc>, Heard) {
         let dir = tempfile::tempdir().unwrap();
         let socket = dir.path().join("s.sock");
         let listener = UnixListener::bind(&socket).unwrap();
@@ -858,8 +973,9 @@ mod tests {
         let handler: Handler = Arc::new(move |rpc, incoming| match incoming {
             Incoming::Notification { method, params } => h.lock().unwrap().push((method, Value::Object(params))),
             Incoming::Request { id, method, params } => {
+                let answer = respond(&id, &method, &params);
                 h.lock().unwrap().push((method, Value::Object(params)));
-                rpc.respond(&id, json!({ "decision": if allow { "accept" } else { "decline" } }));
+                rpc.respond(&id, answer);
             }
             Incoming::Closed => {}
         });
@@ -1108,5 +1224,116 @@ mod tests {
             .filter(|(m, p)| m == "turn/completed" && p["turn"]["status"] == "failed")
             .count();
         assert_eq!(failed, 2);
+    }
+
+    /// A thread of the mock, and a turn of `text` in it, to its end; what was heard.
+    async fn turn_of(rpc: &CodexRpc, heard: &Heard, text: &str) -> String {
+        let t = rpc.request("thread/start", json!({ "cwd": "/w" })).await.unwrap();
+        let id = t["thread"]["id"].as_str().unwrap().to_string();
+        rpc.request(
+            "turn/start",
+            json!({ "threadId": id, "input": [{ "type": "text", "text": text }] }),
+        )
+        .await
+        .unwrap();
+        idle_after(heard, 1).await;
+        id
+    }
+
+    fn texts(heard: &Heard) -> Vec<String> {
+        heard
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(m, p)| m == "item/completed" && p["item"]["type"] == "agentMessage")
+            .map(|(_, p)| p["item"]["text"].as_str().unwrap().to_string())
+            .collect()
+    }
+
+    // The question is item/tool/requestUserInput: gasho-daemon shows it as Gasho's card of a question, and its answer
+    // (as gasho-daemon gives it) is what the turn goes on with; refused, the turn ends there.
+    #[tokio::test]
+    async fn the_question_is_requested_as_user_input_shown_as_gashos_card_and_its_answer_is_quoted_after_it() {
+        use gasho_protocol::PermissionDecision::{Allow, Deny};
+        for decision in [Allow, Deny] {
+            let cards: Arc<Mutex<Vec<gasho_protocol::PermissionRequestInfo>>> = Arc::default();
+            let c = cards.clone();
+            let (_dir, rpc, heard) = connected_with(move |id, method, params| {
+                let r = crate::codex_map::request_of(id, method, params, None, 0).expect("a request Gasho shows");
+                c.lock().unwrap().push(r.info.clone());
+                let answers = [gasho_protocol::QuestionAnswer {
+                    picked: vec![gasho_protocol::Int(2)],
+                    text: None,
+                }];
+                crate::codex_map::reply_of(&r, decision, Some(&answers)).unwrap()
+            })
+            .await;
+            turn_of(&rpc, &heard, "/mock:question").await;
+            let card = cards.lock().unwrap()[0].clone();
+            assert_eq!(card.tool_name, "AskUserQuestion");
+            let q = &card.questions.unwrap()[0];
+            assert_eq!(q.question, "調べたことを、どの形でまとめますか？");
+            assert_eq!(q.header.as_deref(), Some("まとめ方"));
+            assert_eq!(q.options.len(), 3);
+            assert!(
+                heard.lock().unwrap().iter().any(|(m, p)| m == "thread/status/changed"
+                    && p["status"]["activeFlags"] == json!(["waitingOnUserInput"]))
+            );
+            let t = texts(&heard);
+            if decision == Allow {
+                assert!(t[1].starts_with("「文章」でまとめます。"), "{t:?}");
+                assert!(t.last().unwrap().contains("答え：文章"), "{t:?}");
+            } else {
+                assert_eq!(t.last().unwrap(), scenario::UNANSWERED_TEXT);
+                assert_eq!(t.len(), 2);
+            }
+        }
+    }
+
+    // The wait is a commandExecution of `gasho-daemon session wait`, which gasho-daemon reads as the command the agent
+    // wrote (codex_sessions.rs) and takes as what the session waits for (daemon/awaiting.rs); then the long text.
+    #[tokio::test]
+    async fn the_wait_is_a_command_that_gasho_daemon_reads_as_session_wait() {
+        let (_dir, rpc, heard) = connected(true).await;
+        let thread = turn_of(&rpc, &heard, "/mock:wait").await;
+        let h = heard.lock().unwrap().clone();
+        let waits: Vec<(String, String)> = h
+            .iter()
+            .filter(|(m, p)| m == "item/started" && p["item"]["type"] == "commandExecution")
+            .filter_map(|(_, p)| crate::codex_sessions::command_of(&p["item"]))
+            .filter_map(|c| crate::daemon::awaiting::wait_of_command(&c))
+            .collect();
+        assert_eq!(
+            waits,
+            [(
+                "CI（ci.yml）の結果".to_string(),
+                "落ちたら直して push し直す".to_string()
+            )]
+        );
+        let done = h
+            .iter()
+            .find(|(m, p)| {
+                m == "item/completed"
+                    && p["item"]["command"]
+                        .as_str()
+                        .is_some_and(|c| c.contains("session wait"))
+            })
+            .unwrap();
+        assert_eq!(done.1["item"]["status"], "completed");
+        assert!(done.1["item"]["aggregatedOutput"].as_str().unwrap().contains(&thread));
+        let last = texts(&heard).pop().unwrap();
+        assert!(last.lines().filter(|l| l.starts_with("- ")).count() >= 3, "{last}");
+    }
+
+    // A command with a quote is wrapped as Codex wraps it, and read back whole.
+    #[test]
+    fn a_command_is_wrapped_as_codex_wraps_it_and_unwrapped_whole() {
+        for c in [
+            "ls",
+            "gasho-daemon session wait --for 'a b' --then \"c\"",
+            "echo '$HOME' `x` \\",
+        ] {
+            assert_eq!(crate::codex_map::unwrapped(&wrapped(c)).as_deref(), Some(c), "{c}");
+        }
     }
 }
