@@ -1,0 +1,32 @@
+{
+  "id": "ask",
+  "name": "許可",
+  "description": "コマンドの実行の許可を求める",
+  "agents": [
+    "claude",
+    "codex",
+    "antigravity"
+  ],
+  "order": 10,
+  "words": [
+    "許可",
+    "permission",
+    "approve"
+  ],
+  "sample": {
+    "order": 2,
+    "prompt": "見本のファイルを作ってください（許可を求めて）"
+  },
+  "steps": [
+    {
+      "text": "「{quoted}」ですね。ファイルを作るので、コマンドの実行の許可を求めます。"
+    },
+    {
+      "command": "touch gasho-mock.txt",
+      "ask": true
+    },
+    {
+      "text": "gasho-mock.txt を作りました（モックなので、実際には何も実行していません）。"
+    }
+  ]
+}

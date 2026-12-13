@@ -1695,22 +1695,7 @@ impl AgySessions {
                         changed = true;
                     }
                 }
-                "available_commands_update" => {
-                    s.commands = update
-                        .get("availableCommands")
-                        .and_then(Value::as_array)
-                        .map(|a| {
-                            a.iter()
-                                .filter_map(|c| {
-                                    Some(SkillInfo {
-                                        name: str_at(c, "name")?.to_string(),
-                                        description: str_at(c, "description").map(|d| clip(d, MAX_SUMMARY)),
-                                    })
-                                })
-                                .collect()
-                        })
-                        .unwrap_or_default();
-                }
+                "available_commands_update" => s.commands = commands_of(update),
                 "config_option_update" => {
                     let config = update.get("configOptions").unwrap_or(&Value::Null);
                     let fresh = without_levels(&s.config);
@@ -2450,6 +2435,24 @@ fn file_uri(path: &str) -> String {
         }
     }
     uri
+}
+
+/// What "/" offers, from an available_commands_update: the commands agy listed, by name.
+pub fn commands_of(update: &Value) -> Vec<SkillInfo> {
+    update
+        .get("availableCommands")
+        .and_then(Value::as_array)
+        .map(|a| {
+            a.iter()
+                .filter_map(|c| {
+                    Some(SkillInfo {
+                        name: str_at(c, "name")?.to_string(),
+                        description: str_at(c, "description").map(|d| clip(d, MAX_SUMMARY)),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 // ---- finding agy ----

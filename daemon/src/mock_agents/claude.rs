@@ -15,7 +15,7 @@ use std::time::Duration;
 
 use serde_json::{Map, Value, json};
 
-use super::scenario::{self, Step, Usage};
+use super::scenario::{self, Agent, Step, Usage};
 use crate::history::project_dir_name;
 use crate::managed::random_uuid;
 use crate::util::{iso_time, now_ms};
@@ -356,7 +356,7 @@ pub fn write_sample(dir: &Path, cwd: &str, session_id: &str) -> Result<(), Strin
     let _ = std::fs::remove_file(&file);
     let (model, _) = model_of(None);
     let mut t = Transcript::new(file.clone(), session_id, cwd, &model);
-    let c = scenario::sample_conversation(session_id, cwd, now_ms());
+    let c = scenario::sample_conversation(session_id, cwd, now_ms(), Agent::Claude);
     t.title(scenario::SAMPLE_TITLE, c.created_ms);
     let mut cost = 0.0;
     for turn in &c.turns {
@@ -400,6 +400,37 @@ pub fn write_sample(dir: &Path, cwd: &str, session_id: &str) -> Result<(), Strin
         let _ = f.set_modified(mtime);
     }
     Ok(())
+}
+
+/// The folder of the mock's commands of the scenarios, in Claude Code's folder `dir`: "/" lists mock/<id>.md as
+/// /mock:<id> (skills.rs).
+fn commands_dir(dir: &Path) -> PathBuf {
+    dir.join("commands").join(scenario::PREFIX.trim_end_matches(':'))
+}
+
+/// Writes a command file for each scenario that Claude Code offers into Claude Code's folder `dir`, in place of those
+/// there, so that "/" lists them with their descriptions.
+pub fn write_commands(dir: &Path, scenarios: &scenario::Scenarios) -> Result<(), String> {
+    let folder = commands_dir(dir);
+    if folder.exists() {
+        std::fs::remove_dir_all(&folder).map_err(|e| format!("{}: {e}", folder.display()))?;
+    }
+    std::fs::create_dir_all(&folder).map_err(|e| format!("{}: {e}", folder.display()))?;
+    for s in scenarios.offered(Agent::Claude) {
+        let file = folder.join(format!("{}.md", s.id));
+        let text = format!(
+            "---\ndescription: {}\n---\nモックのシナリオ「{}」を動かします（gasho-daemon のモックのエージェント。起動のたびに書き直します）。\n",
+            Value::String(s.listed()),
+            s.name
+        );
+        std::fs::write(&file, text).map_err(|e| format!("{}: {e}", file.display()))?;
+    }
+    Ok(())
+}
+
+/// Whether a command typed after "/" is a turn of the mock: a scenario's (/mock:<id>), which runs as a message.
+fn runs_a_scenario(name: &str) -> bool {
+    name.starts_with(scenario::PREFIX)
 }
 
 /// The name Claude Code gives a tool of Gasho's MCP server: mcp__gasho__<tool>.
@@ -928,7 +959,7 @@ impl Session {
             *turns += 1;
             *turns - 1
         };
-        let (steps, usage) = scenario::reply_to(prompt, n);
+        let (steps, usage) = scenario::reply_to(prompt, None, n, Agent::Claude);
         self.transcript.lock().unwrap().user(prompt, now_ms());
         self.ui.say(format!("\n> {}", prompt.replace('\n', "\n  ")));
         self.hook("UserPromptSubmit", None, json!({ "prompt": prompt }));
@@ -1357,6 +1388,10 @@ fn submit(session: &Arc<Session>, queue: &Mutex<VecDeque<String>>, work: &mpsc::
     if let Some(command) = text.strip_prefix('/') {
         let (name, arg) = command.split_once(char::is_whitespace).unwrap_or((command, ""));
         match name {
+            _ if runs_a_scenario(name) => {
+                queue.lock().unwrap().push_back(text.to_string());
+                let _ = work.send(());
+            }
             "exit" | "quit" => return true,
             "rename" | "name" if !arg.trim().is_empty() => {
                 let title = arg.trim();
@@ -1461,7 +1496,7 @@ mod tests {
 
     #[test]
     fn the_box_is_read_under_the_figures_whatever_part_of_their_json_is_on_the_screen() {
-        let (steps, _) = scenario::reply_to("図を見せて", 0);
+        let (steps, _) = scenario::reply_to("図を見せて", None, 0, Agent::Claude);
         let [Step::Text(text)] = &steps[..] else {
             panic!("{steps:?}")
         };
@@ -1502,7 +1537,7 @@ mod tests {
         let mut t = tui();
         let (tx, _rx) = mpsc::channel();
         t.dialog = Some(Dialog {
-            command: scenario::ASKED_COMMAND.into(),
+            command: scenario::testing::asked_command(),
             selected: 0,
             answer: tx,
         });
@@ -1513,7 +1548,11 @@ mod tests {
         let text = crate::dialogs::permission_dialog_text(&s).unwrap();
         assert!(text.top);
         assert_eq!(text.lines[0].trim(), "Bash command");
-        assert!(text.lines.iter().any(|l| l.trim() == scenario::ASKED_COMMAND));
+        assert!(
+            text.lines
+                .iter()
+                .any(|l| l.trim() == scenario::testing::asked_command())
+        );
         assert!(at_bottom(&s, crate::screen::permission_prompt_re(), 15));
     }
 
@@ -1606,10 +1645,66 @@ mod tests {
     // The script of the steps: set_steps as Claude Code names a tool of Gasho's MCP server.
     #[test]
     fn set_steps_is_named_as_claude_code_names_a_tool_of_gashos_mcp_server() {
-        let input = scenario::steps_input(0);
+        let input = scenario::testing::set_steps_input(0);
         assert_eq!(
             mcp_use("toolu_1", "set_steps", &input),
             json!({ "type": "tool_use", "id": "toolu_1", "name": "mcp__gasho__set_steps", "input": input })
+        );
+    }
+
+    // "/" lists the scenarios that Claude Code offers, as gasho-daemon reads the commands of Claude Code's folder, with
+    // their names and descriptions; what it puts in the box for one, typed, runs that scenario. A file added to the
+    // scenarios is listed too, and runs.
+    #[tokio::test]
+    async fn the_slash_lists_the_scenarios_of_claude_code_and_one_typed_from_it_runs() {
+        let dir = tempfile::tempdir().unwrap();
+        let claude = dir.path().join("claude");
+        let cwd = dir.path().join("w");
+        std::fs::create_dir_all(&cwd).unwrap();
+        // One left from before, of a scenario that is no more.
+        std::fs::create_dir_all(commands_dir(&claude)).unwrap();
+        std::fs::write(commands_dir(&claude).join("gone.md"), "Gone\n").unwrap();
+        let scenarios = scenario::testing::with(&[scenario::testing::ADDED]);
+        write_commands(&claude, &scenarios).unwrap();
+        let listed = crate::skills::list_skills(&crate::skills::SkillPlaces {
+            claude_dir: claude.clone(),
+            claude_json: dir.path().join(".claude.json"),
+            cwd,
+            worktree: None,
+            plugin_dirs: Vec::new(),
+        })
+        .await;
+        let mut want: Vec<(String, Option<String>)> = scenarios
+            .offered(Agent::Claude)
+            .map(|s| (s.command(), Some(s.listed())))
+            .collect();
+        want.sort();
+        let got: Vec<(String, Option<String>)> = listed.into_iter().map(|s| (s.name, s.description)).collect();
+        assert_eq!(got, want);
+        assert!(
+            got.iter()
+                .any(|(n, d)| n == "mock:ask" && d.as_deref() == Some("許可：コマンドの実行の許可を求める"))
+        );
+        assert!(got.iter().any(|(n, _)| n == "mock:hello"));
+        for (name, _) in &got {
+            // What the box has once it is chosen (Gasho.Web's prompt-input.tsx), as Enter takes it.
+            let typed = format!("/{name} ");
+            let typed = typed.trim();
+            let command = typed.strip_prefix('/').unwrap();
+            assert!(runs_a_scenario(command), "{typed}");
+            assert_eq!(scenarios.choose(typed, None, Agent::Claude).command(), *name);
+        }
+        assert!(!runs_a_scenario("rename"));
+        // Written again with the scenarios as they are, the added one is gone.
+        write_commands(&claude, scenario::all()).unwrap();
+        let mut files: Vec<String> = std::fs::read_dir(commands_dir(&claude))
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        files.sort();
+        assert_eq!(
+            files,
+            ["ask.md", "error.md", "figures.md", "long.md", "plain.md", "steps.md"]
         );
     }
 }

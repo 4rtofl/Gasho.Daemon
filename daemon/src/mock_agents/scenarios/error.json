@@ -1,0 +1,27 @@
+{
+  "id": "error",
+  "name": "エラー",
+  "description": "ターンをエラーで止める",
+  "agents": [
+    "claude",
+    "codex",
+    "antigravity"
+  ],
+  "order": 20,
+  "words": [
+    "エラー",
+    "error"
+  ],
+  "sample": {
+    "order": 5,
+    "prompt": "エラーになる場合も見せてください"
+  },
+  "steps": [
+    {
+      "text": "「{quoted}」を受け取りました。このあと、筋書きどおりにエラーで止まります。"
+    },
+    {
+      "fail": "モックのエラーです：筋書きどおりにターンを失敗させました。"
+    }
+  ]
+}

@@ -1,31 +1,29 @@
-// The script the mock agents follow (mock_agents.rs), the same for Claude Code, Codex and Antigravity: what they answer
-// a message with, and the sample conversation that is put back at each start of the daemon. No AI is asked: the
-// answer depends only on the words of the message.
+// The scenarios the mock agents follow (mock_agents.rs), the same for Claude Code, Codex and Antigravity: what they
+// answer a message with, and the sample conversation that is put back at each start of the daemon. No AI is asked.
+//
+// A scenario is a file of scenarios/ (docs/mock-agents.md), embedded by build.rs: its id, name and description, the
+// agents that offer it, the words that choose it, and its steps. "/" offers it as /mock:<id>, and a message that names
+// it there runs it; else the words of the message choose one, and the fallback answers the rest. What is written here
+// is only the kinds of the steps (Step) and what they read from a file; each mock shows them as its agent does
+// (claude.rs, codex.rs, agy.rs).
+use std::sync::OnceLock;
+
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
-/// The words that choose a script, as the default answer lists them.
-pub const ASK_WORDS: [&str; 3] = ["許可", "permission", "approve"];
-pub const FAIL_WORDS: [&str; 2] = ["エラー", "error"];
-pub const LONG_WORDS: [&str; 3] = ["長い", "long", "markdown"];
-pub const FIGURE_WORDS: [&str; 3] = ["図", "visual", "gasho-ui"];
-pub const STEPS_WORDS: [&str; 3] = ["工程", "steps", "stepper"];
+/// The files of scenarios/, by name, as build.rs embeds them.
+pub const FILES: &[(&str, &str)] = include!(concat!(env!("OUT_DIR"), "/mock_scenarios.rs"));
 
-/// The tool of Gasho's MCP server that the script of the steps calls (mcp.rs), on the server `gasho`.
-pub const SET_STEPS: &str = crate::mcp::SET_STEPS;
-/// The commands the script of the steps runs, one in each step that is not the last.
-pub const READ_COMMAND: &str = "cat README.md";
-const READ_OUTPUT: &str = "# 見本\n\nモックの見本のフォルダーです。";
-
-/// The command the script asks to run: nothing runs it, the mock only says it did.
-pub const ASKED_COMMAND: &str = "touch gasho-mock.txt";
-pub const LISTED_COMMAND: &str = "ls";
-const LISTED_OUTPUT: &str = "README.md\nsrc\ntests";
+/// What "/" lists a scenario as: this and its id.
+pub const PREFIX: &str = "mock:";
 
 /// What the agent says when the command it asked for is refused.
 pub const DECLINED_TEXT: &str = "わかりました。コマンドは実行しませんでした。";
-/// What a failed turn says.
-pub const FAIL_MESSAGE: &str = "モックのエラーです：筋書きどおりにターンを失敗させました。";
+
+/// What the text of a step is replaced in: the message (cut to 40 characters), and the words that choose the
+/// scenarios of the agent, a line each.
+const QUOTED: &str = "{quoted}";
+const WORDS: &str = "{words}";
 
 /// One thing the agent does in a turn.
 #[derive(Clone, Debug, PartialEq)]
@@ -34,10 +32,317 @@ pub enum Step {
     Text(String),
     /// A command, run (as the mock says) without asking, or once it is allowed.
     Command { command: String, output: String, ask: bool },
-    /// A tool of Gasho's MCP server (SET_STEPS), called with `input`, which answers `output`.
+    /// A tool of Gasho's MCP server (TOOLS), called with `input`, which answers `output`.
     Tool { name: String, input: Value, output: String },
     /// The turn fails with this message.
     Fail(String),
+}
+
+/// The kinds of the steps of a file: the key that names the kind, and the other keys the step may have.
+const KINDS: [(&str, &[&str]); 5] = [
+    ("text", &[]),
+    ("text_file", &[]),
+    ("command", &["output", "ask"]),
+    ("tool", &["input"]),
+    ("fail", &[]),
+];
+
+/// The tools of Gasho's MCP server that a step can call, and what the server answers to their input, or why it
+/// refuses it.
+fn tool_answer(name: &str, input: &Value) -> Result<String, String> {
+    match name {
+        crate::mcp::SET_STEPS => match crate::steps::check(input) {
+            Ok(_) => Ok(crate::steps::answer(input).0),
+            Err(e) => Err(e.join(" ")),
+        },
+        _ => Err(format!("Gasho の MCP に {name} という道具はありません")),
+    }
+}
+
+/// The agents a scenario is offered to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Agent {
+    Claude,
+    Codex,
+    Antigravity,
+}
+
+impl Agent {
+    pub const ALL: [Agent; 3] = [Agent::Claude, Agent::Codex, Agent::Antigravity];
+}
+
+/// A turn of the sample conversation: in which place, and the message it answers.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Sample {
+    pub order: i64,
+    pub prompt: String,
+}
+
+/// A file of a scenario as written.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ScenarioFile {
+    id: String,
+    name: String,
+    description: String,
+    agents: Vec<Agent>,
+    order: i64,
+    #[serde(default)]
+    fallback: bool,
+    #[serde(default)]
+    words: Vec<String>,
+    #[serde(default)]
+    sample: Option<Sample>,
+    steps: Vec<Map<String, Value>>,
+}
+
+/// A scenario, read and checked.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Scenario {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub agents: Vec<Agent>,
+    /// Where it is in the lists and among the words: the smaller first.
+    pub order: i64,
+    /// What answers a message that chooses no other.
+    pub fallback: bool,
+    pub words: Vec<String>,
+    pub sample: Option<Sample>,
+    /// Their texts before QUOTED and WORDS are replaced.
+    pub steps: Vec<Step>,
+}
+
+impl Scenario {
+    pub fn offered_to(&self, agent: Agent) -> bool {
+        self.agents.contains(&agent)
+    }
+
+    /// What "/" lists it as.
+    pub fn command(&self) -> String {
+        format!("{PREFIX}{}", self.id)
+    }
+
+    /// Its description in the list of "/": its name, then what it does.
+    pub fn listed(&self) -> String {
+        format!("{}：{}", self.name, self.description)
+    }
+}
+
+/// The scenarios, in their order.
+#[derive(Debug)]
+pub struct Scenarios(Vec<Scenario>);
+
+/// The scenarios of FILES, read once. They are checked by the tests, which fail on a file that is not one.
+pub fn all() -> &'static Scenarios {
+    static ALL: OnceLock<Scenarios> = OnceLock::new();
+    ALL.get_or_init(|| Scenarios::load(FILES).unwrap_or_else(|e| panic!("the mock agents' scenarios: {e}")))
+}
+
+/// A step as a file writes it; `files` are those of scenarios/, for `text_file`.
+fn step_of(step: &Map<String, Value>, files: &[(&str, &str)]) -> Result<Step, String> {
+    let named: Vec<&str> = KINDS
+        .iter()
+        .map(|(k, _)| *k)
+        .filter(|k| step.contains_key(*k))
+        .collect();
+    let [kind] = named[..] else {
+        let kinds: Vec<&str> = KINDS.iter().map(|(k, _)| *k).collect();
+        return Err(format!(
+            "歩みには、種類（{}）の鍵がちょうど 1 つ要ります：{}",
+            kinds.join("・"),
+            Value::Object(step.clone())
+        ));
+    };
+    let more = KINDS.iter().find(|(k, _)| *k == kind).map_or(&[][..], |(_, m)| *m);
+    if let Some(k) = step.keys().find(|k| k.as_str() != kind && !more.contains(&k.as_str())) {
+        return Err(format!("{kind} の歩みに、知らない鍵 {k} があります"));
+    }
+    let string = |key: &str| -> Result<Option<String>, String> {
+        match step.get(key) {
+            None => Ok(None),
+            Some(Value::String(s)) => Ok(Some(s.clone())),
+            Some(v) => Err(format!("{key} は文字列です：{v}")),
+        }
+    };
+    let text = |key: &str| string(key).map(Option::unwrap_or_default);
+    Ok(match kind {
+        "text" => Step::Text(text("text")?),
+        "text_file" => {
+            let name = text("text_file")?;
+            let found = files.iter().find(|(n, _)| *n == name && !n.ends_with(".json"));
+            let (_, body) = found.ok_or_else(|| format!("text_file の {name} が scenarios/ にありません"))?;
+            Step::Text(body.trim_end().to_string())
+        }
+        "command" => Step::Command {
+            command: text("command")?,
+            output: text("output")?,
+            ask: match step.get("ask") {
+                None => false,
+                Some(Value::Bool(b)) => *b,
+                Some(v) => return Err(format!("ask は true か false です：{v}")),
+            },
+        },
+        "tool" => {
+            let name = text("tool")?;
+            let input = step.get("input").cloned().unwrap_or_else(|| json!({}));
+            let output = tool_answer(&name, &input).map_err(|e| format!("{name} の歩み：{e}"))?;
+            Step::Tool { name, input, output }
+        }
+        "fail" => Step::Fail(text("fail")?),
+        _ => unreachable!("a kind of KINDS"),
+    })
+}
+
+/// A scenario of the file `name`, among `files`.
+fn scenario_of(name: &str, text: &str, files: &[(&str, &str)]) -> Result<Scenario, String> {
+    let f: ScenarioFile = serde_json::from_str(text).map_err(|e| e.to_string())?;
+    let valid = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-';
+    if f.id.is_empty() || !f.id.chars().all(valid) {
+        return Err(format!("id は英小文字・数字・- です：{}", f.id));
+    }
+    if name != format!("{}.json", f.id) {
+        return Err(format!("ファイルの名前は、id の {}.json です", f.id));
+    }
+    if f.name.trim().is_empty() || f.description.trim().is_empty() {
+        return Err("name と description が要ります".into());
+    }
+    if f.agents.is_empty() || (1..f.agents.len()).any(|i| f.agents[..i].contains(&f.agents[i])) {
+        return Err("agents には、出すエージェントを 1 つ以上、重ねずに書きます".into());
+    }
+    if let Some(w) = f.words.iter().find(|w| w.is_empty() || w.to_lowercase() != **w) {
+        return Err(format!("words は、空でない小文字の言葉です：{w:?}"));
+    }
+    if f.fallback && !f.words.is_empty() {
+        return Err("fallback のシナリオは、言葉では選ばないので、words を持ちません".into());
+    }
+    let steps = f
+        .steps
+        .iter()
+        .enumerate()
+        .map(|(i, s)| step_of(s, files).map_err(|e| format!("steps[{i}]：{e}")))
+        .collect::<Result<Vec<Step>, String>>()?;
+    if steps.is_empty() {
+        return Err("steps が要ります".into());
+    }
+    if steps[..steps.len() - 1].iter().any(|s| matches!(s, Step::Fail(_))) {
+        return Err("fail の歩みは、最後にだけ置けます".into());
+    }
+    Ok(Scenario {
+        id: f.id,
+        name: f.name,
+        description: f.description,
+        agents: f.agents,
+        order: f.order,
+        fallback: f.fallback,
+        words: f.words,
+        sample: f.sample,
+        steps,
+    })
+}
+
+impl Scenarios {
+    /// The scenarios of `files` (each `<id>.json`; the others are the texts a step names), or why one is not.
+    pub fn load(files: &[(&str, &str)]) -> Result<Scenarios, String> {
+        let mut out = Vec::new();
+        for (name, text) in files.iter().filter(|(n, _)| n.ends_with(".json")) {
+            out.push(scenario_of(name, text, files).map_err(|e| format!("{name}: {e}"))?);
+        }
+        out.sort_by(|a, b| (a.order, &a.id).cmp(&(b.order, &b.id)));
+        let fallbacks: Vec<&Scenario> = out.iter().filter(|s| s.fallback).collect();
+        match fallbacks[..] {
+            [f] if Agent::ALL.iter().all(|a| f.offered_to(*a)) => {}
+            [f] => {
+                return Err(format!(
+                    "{}.json: fallback のシナリオは、どのエージェントにも出します",
+                    f.id
+                ));
+            }
+            _ => return Err("fallback のシナリオが、ちょうど 1 つ要ります".into()),
+        }
+        Ok(Scenarios(out))
+    }
+
+    /// The scenarios `agent` offers, in their order.
+    pub fn offered(&self, agent: Agent) -> impl Iterator<Item = &Scenario> {
+        self.0.iter().filter(move |s| s.offered_to(agent))
+    }
+
+    pub fn get(&self, id: &str) -> Option<&Scenario> {
+        self.0.iter().find(|s| s.id == id)
+    }
+
+    fn fallback(&self) -> &Scenario {
+        self.0.iter().find(|s| s.fallback).expect("one fallback (load)")
+    }
+
+    /// The scenario that answers `text` in `agent`: the one it names after "/" (or `skill`, the skill Codex was given
+    /// with it), else the first whose words it has, else the fallback.
+    pub fn choose(&self, text: &str, skill: Option<&str>, agent: Agent) -> &Scenario {
+        let slash = text
+            .trim_start()
+            .strip_prefix('/')
+            .and_then(|t| t.split_whitespace().next());
+        let named = skill
+            .or(slash)
+            .and_then(|n| n.strip_prefix(PREFIX))
+            .and_then(|id| self.get(id))
+            .filter(|s| s.offered_to(agent));
+        if let Some(s) = named {
+            return s;
+        }
+        let lower = text.to_lowercase();
+        self.offered(agent)
+            .find(|s| s.words.iter().any(|w| lower.contains(w.as_str())))
+            .unwrap_or_else(|| self.fallback())
+    }
+
+    /// The words that choose the scenarios of `agent`, as the fallback lists them: the first of each, and what it does.
+    fn words(&self, agent: Agent) -> String {
+        self.offered(agent)
+            .filter_map(|s| Some(format!("- 「{}」：{}", s.words.first()?, s.description)))
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    /// The steps of `s` for the message `text`, and the tokens the turn counts. `n` is how many turns came before, so
+    /// the context grows from turn to turn.
+    pub fn answer(&self, s: &Scenario, text: &str, n: usize, agent: Agent) -> (Vec<Step>, Usage) {
+        let quoted = clip(text.trim(), 40);
+        let fill = |t: &str| {
+            let t = t.replace(QUOTED, &quoted);
+            if t.contains(WORDS) {
+                t.replace(WORDS, &self.words(agent))
+            } else {
+                t
+            }
+        };
+        let steps: Vec<Step> = s
+            .steps
+            .iter()
+            .map(|step| match step {
+                Step::Text(t) => Step::Text(fill(t)),
+                other => other.clone(),
+            })
+            .collect();
+        let chars = text.chars().count() as u64;
+        let said: u64 = steps
+            .iter()
+            .map(|s| match s {
+                Step::Text(t) => t.chars().count() as u64,
+                _ => 20,
+            })
+            .sum();
+        let usage = Usage {
+            input: 12 + chars,
+            output: 40 + said,
+            cache_read: 12_000 + 3_000 * n as u64,
+            cache_creation: 1_500,
+        };
+        (steps, usage)
+    }
 }
 
 /// The tokens a turn counts.
@@ -59,161 +364,12 @@ impl Usage {
 /// The size of the context window the mocks report.
 pub const CONTEXT_WINDOW: u64 = 200_000;
 
-/// The answer to a message: the turn's steps and the tokens it counts. `n` is how many turns came before, so the
-/// context grows from turn to turn.
-pub fn reply_to(text: &str, n: usize) -> (Vec<Step>, Usage) {
-    let lower = text.to_lowercase();
-    let has = |words: &[&str]| words.iter().any(|w| lower.contains(w));
-    let quoted = clip(text.trim(), 40);
-    let steps = if has(&ASK_WORDS) {
-        vec![
-            Step::Text(format!(
-                "「{quoted}」ですね。ファイルを作るので、コマンドの実行の許可を求めます。"
-            )),
-            Step::Command {
-                command: ASKED_COMMAND.into(),
-                output: String::new(),
-                ask: true,
-            },
-            Step::Text("gasho-mock.txt を作りました（モックなので、実際には何も実行していません）。".into()),
-        ]
-    } else if has(&FAIL_WORDS) {
-        vec![
-            Step::Text(format!(
-                "「{quoted}」を受け取りました。このあと、筋書きどおりにエラーで止まります。"
-            )),
-            Step::Fail(FAIL_MESSAGE.into()),
-        ]
-    } else if has(&LONG_WORDS) {
-        vec![Step::Text(LONG_TEXT.into())]
-    } else if has(&FIGURE_WORDS) {
-        vec![Step::Text(FIGURES_TEXT.trim_end().into())]
-    } else if has(&STEPS_WORDS) {
-        steps_script(&quoted)
-    } else {
-        vec![
-            Step::Text(format!("「{quoted}」を受け取りました。フォルダーの中を見てみます。")),
-            Step::Command {
-                command: LISTED_COMMAND.into(),
-                output: LISTED_OUTPUT.into(),
-                ask: false,
-            },
-            Step::Text(DEFAULT_TEXT.into()),
-        ]
-    };
-    let chars = text.chars().count() as u64;
-    let said: u64 = steps
-        .iter()
-        .map(|s| match s {
-            Step::Text(t) => t.chars().count() as u64,
-            _ => 20,
-        })
-        .sum();
-    let usage = Usage {
-        input: 12 + chars,
-        output: 40 + said,
-        cache_read: 12_000 + 3_000 * n as u64,
-        cache_creation: 1_500,
-    };
-    (steps, usage)
+/// The answer of `agent` to a message (with `skill`, the skill Codex was given with it): the turn's steps and the
+/// tokens it counts. `n` is how many turns came before.
+pub fn reply_to(text: &str, skill: Option<&str>, n: usize, agent: Agent) -> (Vec<Step>, Usage) {
+    let all = all();
+    all.answer(all.choose(text, skill, agent), text, n, agent)
 }
-
-/// The titles of the steps of the script of the steps.
-pub const STEP_TITLES: [&str; 3] = ["フォルダーの中を見る", "README を読む", "わかったことをまとめる"];
-
-/// The list of steps that set_steps is given when `done` of STEP_TITLES are done, and the next is at work.
-pub fn steps_input(done: usize) -> Value {
-    let steps: Vec<Value> = STEP_TITLES
-        .iter()
-        .enumerate()
-        .map(|(i, title)| {
-            let status = match i.cmp(&done) {
-                std::cmp::Ordering::Less => "completed",
-                std::cmp::Ordering::Equal => "in_progress",
-                std::cmp::Ordering::Greater => "pending",
-            };
-            json!({ "title": title, "status": status })
-        })
-        .collect();
-    json!({ "steps": steps })
-}
-
-/// set_steps with the steps when `done` of them are done, answered as Gasho's MCP server answers.
-fn set_steps(done: usize) -> Step {
-    let input = steps_input(done);
-    let output = crate::steps::answer(&input).0;
-    Step::Tool {
-        name: SET_STEPS.into(),
-        input,
-        output,
-    }
-}
-
-/// The script of the steps (the Beta feature work-steps): the steps written with set_steps before the work, and again
-/// as each step starts, a command in each, and the steps all done before the last words.
-fn steps_script(quoted: &str) -> Vec<Step> {
-    vec![
-        Step::Text(format!("「{quoted}」ですね。工程に分けて進めます。")),
-        set_steps(0),
-        Step::Command {
-            command: LISTED_COMMAND.into(),
-            output: LISTED_OUTPUT.into(),
-            ask: false,
-        },
-        set_steps(1),
-        Step::Command {
-            command: READ_COMMAND.into(),
-            output: READ_OUTPUT.into(),
-            ask: false,
-        },
-        set_steps(2),
-        set_steps(STEP_TITLES.len()),
-        Step::Text(STEPS_TEXT.into()),
-    ]
-}
-
-const STEPS_TEXT: &str = "工程を終えました（モックなので、実際には何も実行していません）。\n\n\
-- フォルダーには README.md・src・tests がある\n\
-- README.md は、見本のフォルダーだと書いている";
-
-const DEFAULT_TEXT: &str = "これはモックのエージェントの返事です。AI は呼んでいません。\n\n\
-文に次の言葉を入れると、筋書きが変わります。\n\n\
-- 「許可」：コマンドの実行の許可を求める\n\
-- 「エラー」：ターンをエラーで止める\n\
-- 「長い」：表やコードを含む長い返事を、少しずつ書く\n\
-- 「図」：返答で使える図（gasho-ui）を 1 つずつ並べる\n\
-- 「工程」：工程を set_steps で書きながら、工程ごとにコマンドを実行する";
-
-const LONG_TEXT: &str = "長い返事の見本です。少しずつ書いていきます。\n\n\
-## 表\n\n\
-| 部品 | 役目 |\n\
-| --- | --- |\n\
-| daemon | エージェントを動かす |\n\
-| hub | daemon と画面をつなぐ |\n\
-| web | 会話の画面 |\n\n\
-## コード\n\n\
-```rust\n\
-fn main() {\n    println!(\"モックの見本です\");\n}\n\
-```\n\n\
-## 箇条書き\n\n\
-1. 送った文が届く\n\
-2. 返事が少しずつ出る\n\
-3. 使用量が増える\n\n\
-以上で、長い返事の見本は終わりです。";
-
-/// Every component of a gasho-ui block (visuals::CATALOG) with made-up numbers, each block as visual_check gives it,
-/// then one of a wrong shape: how the screens show what they cannot draw.
-const FIGURES_TEXT: &str = include_str!("figures.md");
-
-/// The messages of the sample conversation, in order: a plain answer, a command that was allowed, the figures, the
-/// steps, and an error.
-pub const SAMPLE_PROMPTS: [&str; 5] = [
-    "このフォルダーに何があるか見てください",
-    "見本のファイルを作ってください（許可を求めて）",
-    "返答で使える図を見せてください",
-    "工程に分けて、このフォルダーを調べてください",
-    "エラーになる場合も見せてください",
-];
 
 /// The sample conversation's title.
 pub const SAMPLE_TITLE: &str = "モックの見本の会話";
@@ -369,9 +525,8 @@ impl Conversation {
     }
 }
 
-/// A turn of the sample conversation as it went: every command allowed.
-pub fn sample_turn(prompt: &str, n: usize, id: &str, at: i64) -> Turn {
-    let (steps, usage) = reply_to(prompt, n);
+/// A turn as it went with these steps: every command allowed.
+fn turn_of(prompt: &str, (steps, usage): (Vec<Step>, Usage), id: &str, at: i64) -> Turn {
     let mut events = Vec::new();
     let mut outcome = Outcome::Completed;
     let mut error = None;
@@ -409,13 +564,34 @@ pub fn sample_turn(prompt: &str, n: usize, id: &str, at: i64) -> Turn {
     }
 }
 
-/// The sample conversation for a mock of Codex or Antigravity: `id`, in `cwd`, as if it ended an hour before `now`.
-pub fn sample_conversation(id: &str, cwd: &str, now: i64) -> Conversation {
+/// The turn of `agent` that answers `prompt`, as it went: every command allowed.
+#[cfg(test)]
+pub fn sample_turn(prompt: &str, n: usize, id: &str, at: i64, agent: Agent) -> Turn {
+    turn_of(prompt, reply_to(prompt, None, n, agent), id, at)
+}
+
+/// The sample conversation for a mock of `agent`: `id`, in `cwd`, as if it ended an hour before `now`. Its turns are
+/// the samples of the scenarios `agent` offers, in their order.
+pub fn sample_conversation(id: &str, cwd: &str, now: i64, agent: Agent) -> Conversation {
     let start = now - 3_600_000;
-    let turns: Vec<Turn> = SAMPLE_PROMPTS
+    let all = all();
+    let mut samples: Vec<(&Scenario, &Sample)> = all
+        .offered(agent)
+        .filter_map(|s| Some((s, s.sample.as_ref()?)))
+        .collect();
+    samples.sort_by_key(|(_, sample)| sample.order);
+    let turns: Vec<Turn> = samples
         .iter()
         .enumerate()
-        .map(|(n, p)| sample_turn(p, n, &format!("sample-turn-{}", n + 1), start + n as i64 * 60_000))
+        .map(|(n, (s, sample))| {
+            let answer = all.answer(s, &sample.prompt, n, agent);
+            turn_of(
+                &sample.prompt,
+                answer,
+                &format!("sample-turn-{}", n + 1),
+                start + n as i64 * 60_000,
+            )
+        })
         .collect();
     Conversation {
         id: id.into(),
@@ -476,50 +652,274 @@ impl Store {
     }
 }
 
+/// What the tests of the mocks read of the scenarios.
+#[cfg(test)]
+pub mod testing {
+    use super::*;
+
+    /// The text of the file `name` of scenarios/.
+    pub fn file(name: &str) -> &'static str {
+        FILES.iter().find(|(n, _)| *n == name).expect(name).1
+    }
+
+    /// The command the scenario "ask" asks to run.
+    pub fn asked_command() -> String {
+        let steps = &all().get("ask").unwrap().steps;
+        steps
+            .iter()
+            .find_map(|s| match s {
+                Step::Command { command, ask: true, .. } => Some(command.clone()),
+                _ => None,
+            })
+            .unwrap()
+    }
+
+    /// What the turn of the scenario "error" fails with.
+    pub fn fail_message() -> String {
+        match all().get("error").unwrap().steps.last() {
+            Some(Step::Fail(m)) => m.clone(),
+            s => panic!("{s:?}"),
+        }
+    }
+
+    /// The input of the `i`th set_steps of the scenario "steps".
+    pub fn set_steps_input(i: usize) -> Value {
+        let steps = &all().get("steps").unwrap().steps;
+        steps
+            .iter()
+            .filter_map(|s| match s {
+                Step::Tool { input, .. } => Some(input.clone()),
+                _ => None,
+            })
+            .nth(i)
+            .unwrap()
+    }
+
+    /// The scenarios of scenarios/ and `more` files.
+    pub fn with(more: &[(&'static str, &'static str)]) -> Scenarios {
+        let files: Vec<(&str, &str)> = FILES.iter().chain(more).copied().collect();
+        Scenarios::load(&files).unwrap()
+    }
+
+    /// A scenario of a file added to scenarios/, of the kinds of steps there are, offered by Claude Code and Codex.
+    pub const ADDED: (&str, &str) = (
+        "hello.json",
+        r#"{ "id": "hello", "name": "あいさつ", "description": "あいさつを返す", "agents": ["claude", "codex"],
+             "order": 60, "words": ["こんばんは"],
+             "steps": [{ "text": "「{quoted}」、こんばんは。" }, { "command": "date", "output": "Sun Dec 13" },
+                       { "text": "以上です。" }] }"#,
+    );
+}
+
 #[cfg(test)]
 mod tests {
+    use super::testing::*;
     use super::*;
     use crate::visuals::{CATALOG, VISUAL_LANG, check_visual};
 
+    const IDS: [&str; 6] = ["plain", "ask", "error", "long", "figures", "steps"];
+
+    fn figures() -> &'static str {
+        file("figures.md").trim_end()
+    }
+
     #[test]
-    fn the_words_of_a_message_choose_its_script() {
-        let (steps, _) = reply_to("許可をください", 0);
-        assert!(steps.iter().any(|s| matches!(s, Step::Command { ask: true, .. })));
-        let (steps, _) = reply_to("Show me an ERROR", 0);
-        assert!(matches!(steps.last(), Some(Step::Fail(m)) if m == FAIL_MESSAGE));
-        let (steps, _) = reply_to("長い返事を", 0);
-        assert_eq!(steps, vec![Step::Text(LONG_TEXT.into())]);
-        for text in ["図を見せて", "Show me the VISUALS", "gasho-ui のブロックを"] {
-            assert_eq!(
-                reply_to(text, 0).0,
-                vec![Step::Text(FIGURES_TEXT.trim_end().into())],
-                "{text}"
-            );
+    fn every_file_of_the_folder_is_embedded_and_read_as_a_scenario() {
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/src/mock_agents/scenarios");
+        let mut on_disk: Vec<String> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        on_disk.sort();
+        assert_eq!(FILES.iter().map(|(n, _)| n.to_string()).collect::<Vec<_>>(), on_disk);
+        let ids: Vec<&str> = all().0.iter().map(|s| s.id.as_str()).collect();
+        assert_eq!(ids, IDS);
+        for agent in Agent::ALL {
+            assert_eq!(all().offered(agent).count(), 6);
         }
-        // The words that were there before come first.
-        let (steps, _) = reply_to("長い返事で、図も", 0);
-        assert_eq!(steps, vec![Step::Text(LONG_TEXT.into())]);
-        let (steps, _) = reply_to("こんにちは", 0);
-        assert!(matches!(&steps[1], Step::Command { command, ask: false, .. } if command == LISTED_COMMAND));
+    }
+
+    /// Why `files`, with the scenarios of scenarios/ but the one of the same name, are not scenarios.
+    fn refused(more: &[(&str, &str)]) -> String {
+        let mut files: Vec<(&str, &str)> = FILES
+            .iter()
+            .filter(|(n, _)| !more.iter().any(|(m, _)| m == n))
+            .copied()
+            .collect();
+        files.extend(more);
+        Scenarios::load(&files).expect_err("refused")
+    }
+
+    fn one(id: &str, rest: &str) -> String {
+        format!(r#"{{ "id": "{id}", "name": "名", "description": "説明", "agents": ["claude"], "order": 1{rest} }}"#)
+    }
+
+    #[test]
+    fn a_file_of_a_wrong_shape_or_with_a_kind_of_step_not_known_is_refused() {
+        let cases: Vec<(String, &str)> = vec![
+            (one("x", r#", "steps": [{ "wait": 3 }]"#), "種類"),
+            (one("x", r#", "steps": [{ "text": "a", "fail": "b" }]"#), "ちょうど 1 つ"),
+            (one("x", r#", "steps": [{ "command": "ls", "outptu": "" }]"#), "outptu"),
+            (one("x", r#", "steps": [{ "command": "ls", "ask": "yes" }]"#), "ask"),
+            (one("x", r#", "steps": [{ "text": 3 }]"#), "文字列"),
+            (one("x", r#", "steps": [{ "text_file": "nope.md" }]"#), "nope.md"),
+            (one("x", r#", "steps": [{ "text_file": "plain.json" }]"#), "plain.json"),
+            (one("x", r#", "steps": [{ "tool": "nope" }]"#), "nope"),
+            (one("x", r#", "steps": [{ "tool": "set_steps", "input": {} }]"#), "set_steps"),
+            (one("x", r#", "steps": [{ "fail": "a" }, { "text": "b" }]"#), "最後"),
+            (one("x", r#", "steps": []"#), "steps"),
+            (one("x", r#", "steps": [{ "text": "a" }], "colour": 1"#), "colour"),
+            (one("x", r#", "steps": [{ "text": "a" }], "words": ["Hello"]"#), "小文字"),
+            (one("x", r#""#), "steps"),
+            (
+                r#"{ "id": "x", "name": "名", "description": "説明", "agents": ["gemini"], "order": 1, "steps": [{ "text": "a" }] }"#.into(),
+                "gemini",
+            ),
+            (
+                r#"{ "id": "x", "name": "名", "description": "説明", "agents": [], "order": 1, "steps": [{ "text": "a" }] }"#.into(),
+                "agents",
+            ),
+            (
+                r#"{ "id": "x", "name": "", "description": "説明", "agents": ["codex"], "order": 1, "steps": [{ "text": "a" }] }"#.into(),
+                "name",
+            ),
+            ("not json".into(), "x.json"),
+        ];
+        for (text, said) in &cases {
+            let e = refused(&[("x.json", text)]);
+            assert!(e.starts_with("x.json: ") && e.contains(said), "{text}\n{e}");
+        }
+        // The file is named after its id.
+        assert!(refused(&[("y.json", &one("x", r#", "steps": [{ "text": "a" }]"#))]).contains("x.json"));
+        // One fallback, offered to every agent.
+        let e = refused(&[("x.json", &one("x", r#", "fallback": true, "steps": [{ "text": "a" }]"#))]);
+        assert!(e.contains("ちょうど 1 つ"), "{e}");
+        let plain = file("plain.json").replace("\n    \"codex\",", "");
+        let e = refused(&[("plain.json", &plain)]);
+        assert!(e.contains("どのエージェント"), "{e}");
+    }
+
+    #[test]
+    fn a_scenario_of_the_kinds_of_steps_there_are_is_added_with_its_file_and_runs_where_it_is_offered() {
+        let s = with(&[ADDED]);
+        let listed: Vec<&str> = s.offered(Agent::Claude).map(|s| s.id.as_str()).collect();
+        assert_eq!(listed.last(), Some(&"hello"));
+        assert!(s.offered(Agent::Codex).any(|s| s.id == "hello"));
+        assert!(!s.offered(Agent::Antigravity).any(|s| s.id == "hello"));
+        for text in ["/mock:hello", "こんばんは"] {
+            let hello = s.choose(text, None, Agent::Claude);
+            assert_eq!(hello.id, "hello", "{text}");
+            let (steps, _) = s.answer(hello, text, 0, Agent::Claude);
+            assert_eq!(steps[0], Step::Text(format!("「{text}」、こんばんは。")));
+            assert!(matches!(&steps[1], Step::Command { command, ask: false, .. } if command == "date"));
+        }
+        // Not where it is not offered; nor are its words listed there.
+        assert_eq!(s.choose("/mock:hello", None, Agent::Antigravity).id, "plain");
+        let (steps, _) = s.answer(s.choose("やあ", None, Agent::Codex), "やあ", 0, Agent::Codex);
+        assert!(matches!(&steps[2], Step::Text(t) if t.contains("「こんばんは」：あいさつを返す")));
+        let (steps, _) = s.answer(
+            s.choose("やあ", None, Agent::Antigravity),
+            "やあ",
+            0,
+            Agent::Antigravity,
+        );
+        assert!(matches!(&steps[2], Step::Text(t) if !t.contains("こんばんは")));
+    }
+
+    #[test]
+    fn a_scenario_named_after_the_slash_or_by_the_skill_of_codex_runs_before_the_words() {
+        for agent in Agent::ALL {
+            for id in IDS {
+                let text = format!("/mock:{id}");
+                assert_eq!(all().choose(&text, None, agent).id, id, "{text}");
+                assert_eq!(all().choose(&format!("  {text} 長い 許可"), None, agent).id, id);
+            }
+        }
+        assert_eq!(all().choose("/mock:long", Some("mock:steps"), Agent::Codex).id, "steps");
+        // Without the prefix, or not a scenario: the words choose, else the fallback.
+        assert_eq!(all().choose("/long", None, Agent::Claude).id, "long");
+        assert_eq!(all().choose("/ask", None, Agent::Claude).id, "plain");
+        assert_eq!(all().choose("/mock:nope", None, Agent::Claude).id, "plain");
+        assert_eq!(all().choose("話の中の /mock:ask", None, Agent::Claude).id, "plain");
+    }
+
+    /// The answers and the sample conversation as `replies.json` keeps them, the figures as "<figures.md>".
+    fn hide(v: &mut Value) {
+        match v {
+            Value::String(s) if s == figures() => *s = "<figures.md>".into(),
+            Value::Array(a) => a.iter_mut().for_each(hide),
+            Value::Object(o) => o.values_mut().for_each(hide),
+            _ => {}
+        }
+    }
+
+    fn step_json(s: &Step) -> Value {
+        match s {
+            Step::Text(t) => json!({ "text": t }),
+            Step::Command { command, output, ask } => json!({ "command": command, "output": output, "ask": ask }),
+            Step::Tool { name, input, output } => json!({ "tool": name, "input": input, "output": output }),
+            Step::Fail(m) => json!({ "fail": m }),
+        }
+    }
+
+    // The answers to messages with the words, and the sample conversation, as they were before the scenarios were files
+    // (testdata/replies.json), but the line of the fallback that tells of "/".
+    #[test]
+    fn the_answers_by_the_words_and_the_sample_conversation_are_as_they_were() {
+        let kept: Value = serde_json::from_str(include_str!("testdata/replies.json")).unwrap();
+        for agent in Agent::ALL {
+            for r in kept["replies"].as_array().unwrap() {
+                let (prompt, n) = (r["prompt"].as_str().unwrap(), r["n"].as_u64().unwrap() as usize);
+                let (steps, usage) = reply_to(prompt, None, n, agent);
+                let mut got = json!({ "prompt": prompt, "n": n,
+                                      "steps": steps.iter().map(step_json).collect::<Vec<_>>(), "usage": usage });
+                hide(&mut got);
+                assert_eq!(&got, r, "{agent:?} {prompt}");
+            }
+            let mut sample = serde_json::to_value(sample_conversation("s1", "/w", 10_000_000, agent)).unwrap();
+            hide(&mut sample);
+            assert_eq!(sample, kept["sample"], "{agent:?}");
+        }
+    }
+
+    #[test]
+    fn the_words_of_a_message_choose_its_scenario_and_the_fallback_tells_of_the_slash_and_the_words() {
+        let reply = |t: &str| reply_to(t, None, 0, Agent::Claude).0;
+        assert!(
+            reply("許可をください")
+                .iter()
+                .any(|s| matches!(s, Step::Command { ask: true, .. }))
+        );
+        assert!(matches!(reply("Show me an ERROR").last(), Some(Step::Fail(m)) if *m == fail_message()));
+        let long = vec![Step::Text(file("long.md").trim_end().into())];
+        assert_eq!(reply("長い返事を"), long);
+        for text in ["図を見せて", "Show me the VISUALS", "gasho-ui のブロックを"] {
+            assert_eq!(reply(text), vec![Step::Text(figures().into())], "{text}");
+        }
+        // The first in their order comes first.
+        assert_eq!(reply("長い返事で、図も"), long);
+        let steps = reply("こんにちは");
+        assert!(matches!(&steps[1], Step::Command { command, ask: false, .. } if command == "ls"));
+        assert!(matches!(&steps[2], Step::Text(t) if t.contains("「/」") && t.contains("/mock:")));
         assert!(
             matches!(&steps[2], Step::Text(t) if t.contains("「許可」") && t.contains("「図」") && t.contains("「工程」"))
         );
     }
 
-    // The script of the steps: set_steps before the work and as each step starts, a command in each step, the steps
+    // The scenario of the steps: set_steps before the work and as each step starts, a command in each step, the steps
     // all done before the last words; each list one that set_steps takes, as Gasho's MCP server answers it.
     #[test]
     fn the_steps_are_written_with_set_steps_before_the_work_and_as_each_step_starts() {
         for text in ["工程に分けて", "Use STEPS", "stepper を見せて"] {
             assert!(
-                reply_to(text, 0)
+                reply_to(text, None, 0, Agent::Codex)
                     .0
                     .iter()
-                    .any(|s| matches!(s, Step::Tool { name, .. } if name == SET_STEPS)),
+                    .any(|s| matches!(s, Step::Tool { name, .. } if name == crate::mcp::SET_STEPS)),
                 "{text}"
             );
         }
-        let (steps, _) = reply_to("工程に分けて調べて", 0);
+        let (steps, _) = reply_to("工程に分けて調べて", None, 0, Agent::Codex);
         let kinds: Vec<&str> = steps
             .iter()
             .map(|s| match s {
@@ -548,7 +948,7 @@ mod tests {
                 Step::Tool { input, output, .. } => {
                     let taken = crate::steps::check(input).unwrap();
                     assert_eq!(*output, crate::steps::answer(input).0);
-                    assert_eq!(taken.count, STEP_TITLES.len());
+                    assert_eq!(taken.count, 3);
                     Some(taken.completed)
                 }
                 _ => None,
@@ -567,7 +967,7 @@ mod tests {
 
     #[test]
     fn the_figures_are_every_component_of_the_catalog_as_visual_check_gives_them_and_a_last_one_it_refuses() {
-        let all = blocks(FIGURES_TEXT);
+        let all = blocks(figures());
         let (wrong, right) = all.split_last().unwrap();
         let mut shown = Vec::new();
         for json in right {
@@ -579,7 +979,7 @@ mod tests {
             assert!(v["source"].as_str().unwrap().contains("見本"), "{json}");
             shown.extend(r.component);
         }
-        // A component added to the catalog needs its figure here (figures.md).
+        // A component added to the catalog needs its figure here (scenarios/figures.md).
         let mut known: Vec<&str> = CATALOG.iter().map(|e| e.id).collect();
         known.sort();
         shown.sort();
@@ -587,54 +987,60 @@ mod tests {
         let r = check_visual(wrong);
         assert!(!r.ok && !r.errors.is_empty());
         // The daemon cuts a text of 40,000 characters (MAX_TEXT of transcript.rs and codex_map.rs).
-        assert!(FIGURES_TEXT.chars().count() < 40_000);
+        assert!(figures().chars().count() < 40_000);
     }
 
     #[test]
     fn the_same_message_gets_the_same_answer_and_the_context_grows_turn_by_turn() {
-        assert_eq!(reply_to("やあ", 1), reply_to("やあ", 1));
-        assert!(reply_to("やあ", 2).1.total() > reply_to("やあ", 1).1.total());
+        let reply = |n| reply_to("やあ", None, n, Agent::Antigravity);
+        assert_eq!(reply(1), reply(1));
+        assert!(reply(2).1.total() > reply(1).1.total());
     }
 
     #[test]
     fn a_text_is_written_in_pieces_that_make_it_whole() {
-        let p = pieces(LONG_TEXT);
+        let long = file("long.md").trim_end();
+        let p = pieces(long);
         assert!(p.len() > 5);
-        assert_eq!(p.concat(), LONG_TEXT);
+        assert_eq!(p.concat(), long);
         assert!(p.iter().all(|p| p.chars().count() <= PIECE_CHARS));
         // The figures, many times longer, in pieces enough to see a block half written, yet not for minutes.
-        let p = pieces(FIGURES_TEXT);
+        let p = pieces(figures());
         assert!((200..=MAX_PIECES).contains(&p.len()), "{}", p.len());
-        assert_eq!(p.concat(), FIGURES_TEXT);
+        assert_eq!(p.concat(), figures());
     }
 
     #[test]
     fn the_sample_conversation_has_a_plain_answer_an_allowed_command_the_figures_the_steps_and_an_error() {
-        let c = sample_conversation("s1", "/w", 10_000_000);
+        let c = sample_conversation("s1", "/w", 10_000_000, Agent::Claude);
         assert_eq!(c.turns.len(), 5);
         assert_eq!(c.turns[0].outcome, Outcome::Completed);
         assert!(c.turns[1].events.iter().any(
-            |e| matches!(e, Event::Command { command, status, .. } if command == ASKED_COMMAND && status == "completed")
+            |e| matches!(e, Event::Command { command, status, .. } if *command == asked_command() && status == "completed")
         ));
-        assert!(matches!(&c.turns[2].events[..], [Event::Text { text, .. }] if text == FIGURES_TEXT.trim_end()));
+        assert!(matches!(&c.turns[2].events[..], [Event::Text { text, .. }] if text == figures()));
         assert_eq!(
             c.turns[3]
                 .events
                 .iter()
-                .filter(|e| matches!(e, Event::Tool { name, .. } if name == SET_STEPS))
+                .filter(|e| matches!(e, Event::Tool { name, .. } if name == crate::mcp::SET_STEPS))
                 .count(),
             4
         );
         assert_eq!(c.turns[4].outcome, Outcome::Failed);
-        assert_eq!(c.turns[4].error.as_deref(), Some(FAIL_MESSAGE));
+        assert_eq!(c.turns[4].error, Some(fail_message()));
         assert_eq!(c.name.as_deref(), Some(SAMPLE_TITLE));
+        // Each sample is answered as its words choose.
+        for t in &c.turns {
+            assert_eq!(t.events, sample_turn(&t.prompt, 0, &t.id, 0, Agent::Claude).events);
+        }
     }
 
     #[test]
     fn a_store_keeps_a_conversation_by_its_id_and_refuses_an_id_that_is_a_path() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::new(dir.path());
-        let c = sample_conversation("abc-1", "/w", 10_000_000);
+        let c = sample_conversation("abc-1", "/w", 10_000_000, Agent::Codex);
         store.save(&c).unwrap();
         assert_eq!(store.load("abc-1"), Some(c.clone()));
         assert_eq!(store.all(), vec![c]);
