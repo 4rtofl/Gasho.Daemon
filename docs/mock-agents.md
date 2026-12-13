@@ -53,6 +53,7 @@ gasho-daemon が起動するたびに、3 種のエージェントそれぞれ�
 | `/mock:ask` | 許可 | `許可`・`permission`・`approve` | コマンド（`touch gasho-mock.txt`）の実行の許可を求める。許可すると「作りました」と返し、拒否すると実行せずに止める |
 | `/mock:error` | エラー | `エラー`・`error` | 少し返事を書いたあと、ターンをエラーで止める |
 | `/mock:long` | 長い | `長い`・`long`・`markdown` | 表・コード・箇条書きを含む長い返事を、少しずつ書く |
+| `/mock:images` | 本文の画像 | `画像`・`image` | Beta 機能 `reply-images` を確かめる。返事を書く前に、小さな PNG（4 色の帯を市松の枠が囲む、192 × 120）をセッションのフォルダーの `gasho-mock/mock-image.png` に書く。そのあと、短い説明の文と交えて、Markdown の画像を 3 つ書く：書いた PNG（相対パス）、Web の画像（Gasho.Web のアイコンを、コミットを指した raw.githubusercontent.com の URL で）、無いファイル（`gasho-mock/missing-image.png`）。`SendUserFile` では送らない（送るのは「ファイル・画像を送る」） |
 | `/mock:figures` | 図 | `図`・`visual`・`gasho-ui` | 返答で使える部品の図（`gasho-ui` のブロック）を、短い説明の文と交えて、部品ごとに 1 つずつ、1 通で書く。最後に、形の誤ったブロックを 1 つ置く。数は作り物 |
 | `/mock:steps` | 工程 | `工程`・`steps`・`stepper` | 工程を 3 つに分け、取りかかる前に Gasho の MCP の `set_steps` で工程を書く。工程ごとにコマンド（`ls`・`cat README.md`）を実行し、工程を始めるたびに `set_steps` を送り直し、全部終えた一覧を送ってから、まとめの返事を書く |
 | `/mock:wait` | 待つあいだ | （「/」からだけ） | コマンド（`gh workflow run ci.yml`）を実行したあと、`gasho-daemon session wait --for … --then …` で待つ状態になり、長い本文（見出しと箇条書き）を書いてターンを終える |
@@ -121,9 +122,10 @@ gasho-daemon が起動するたびに、3 種のエージェントそれぞれ�
 | `send_file` | `caption` | `samples/` のファイル（名前の並び）を、見出し（`caption`。無くてよい）をつけて送る。`agents` が `["claude"]` のシナリオにだけ置ける |
 | `background` | `output`・`description` | コマンドをバックグラウンドで始める。ターンは待たずに進み、ターンが終わってから少しして（`GASHO_MOCK_AGENTS_DELAY_MS` の 20 倍。既定で 3 秒。いくつもあれば 1 つずつ）、`output` を出して終わる。`description` は、バックグラウンドの一覧での名前（無ければコマンド）。Antigravity に出すシナリオには置けない |
 | `subagent` | `type`・`prompt`・`result`・`in_background` | サブエージェント（説明は `subagent`、種類は `type`。既定は `general-purpose`）に `prompt` を渡し、`result` を答えさせる。ターンは、終わるまで待つ。`in_background` が `true` なら、待たずに進み、`background` と同じく、ターンが終わってから少しして終わる。`agents` が `["claude"]` のシナリオにだけ置ける |
+| `image` | | モックの PNG（`daemon/src/mock_agents/mock-image.png`）を、セッションのフォルダーの中のこの相対パス（`.png`）に、フォルダーも作って書く。画面には何も出さない。書けなくても、ターンは続ける |
 | `fail` | | ターンを、この文のエラーで止める。最後の歩みにだけ置ける |
 
-`{answer}` は、`question` より後の `text` にだけ書けます。`wait`・`question`・`plan`・`send_file`・`background`・`subagent` は、`sample` のあるシナリオには置けません。
+`{answer}` は、`question` より後の `text` にだけ書けます。`wait`・`question`・`plan`・`send_file`・`background`・`subagent`・`image` は、`sample` のあるシナリオには置けません。
 
 `send_file` で送れるのは、`daemon/src/mock_agents/samples/` のファイルです。ビルドのときに、このフォルダーのファイルをすべて gasho-daemon に埋め込みます（`daemon/build.rs`）。今は、画像（`gasho-mock-sample.png`）、動画（`gasho-mock-sample.mp4`。2 秒）、表（`gasho-mock-sample.csv`）、文（`gasho-mock-notes.txt`）です。画像と動画は、モックのために描いたものです。
 
@@ -168,7 +170,13 @@ gasho-daemon が起動するたびに、3 種のエージェントそれぞれ�
 
 Claude Code のモックは、同じ出来事に当たる hook を、本物と同じく同時に走らせます。PermissionRequest では、決めた答えが 1 つ届いた時点で進めます。`AskUserQuestion` には、設定のファイルの `gasho-daemon hooks relay` と、`--settings` の `gasho-terminal-host question-hook` の 2 つが当たり、gasho-daemon は、同時に届いた 2 つを 1 枚のカードにまとめ、答えを両方に返します（`permissions.rs` の `PermissionRequests::add`）。
 
-モックは、コマンドを実際には実行しません。ファイルは、送る見本のファイルのほかは作りません。外に働きかけるのは、Claude Code の `gasho-daemon session wait` が control socket に送る `session.wait` だけです。
+モックは、コマンドを実際には実行しません。ファイルは、送る見本のファイルと、`image` の歩みの PNG のほかは作りません。外に働きかけるのは、Claude Code の `gasho-daemon session wait` が control socket に送る `session.wait` だけです。
+
+### 画像
+
+本文の画像の返事は、Beta 機能 `reply-images` を確かめるためのものです。本文に Markdown で書いた画像を、画面がその場に出すかを見ます。ファイルとして送る画像（`SendUserFile`）は、「ファイル・画像を送る」（`/mock:files`）で確かめます。`reply-images` が有効なとき、画面は本文の画像を、セッションのフォルダーの中のものはファイルのパネルと同じ `file.get` で、http・https のものはそのまま読みます。読めない画像は「画像：…」のリンクに戻します。そのため、3 つの画像は、画面では順に、書いた PNG・Gasho のアイコン・リンクに出ます。無効なときは、3 つともリンクのままです。
+
+本文の画像のシナリオの `order`（35）は、図（40）より前にしています。「図と画像」のように両方の言葉が入った文では、本文の画像のシナリオを選びます。「/」の一覧でも、図の前に並びます。
 
 ## 作り
 
@@ -184,7 +192,7 @@ Claude Code のモックは、同じ出来事に当たる hook を、本物と�
 
 ### 書く場所
 
-モックが書くのは、state のフォルダーの `mock-agents/` の下だけです。本物の `~/.claude`・`~/.codex`・`~/.gemini` は読みも書きもしません。
+モックが書くのは、state のフォルダーの `mock-agents/` の下と、本文の画像のシナリオの PNG（セッションのフォルダーの `gasho-mock/mock-image.png`）だけです。本物の `~/.claude`・`~/.codex`・`~/.gemini` は読みも書きもしません。
 
 | 場所 | 中身 |
 |---|---|

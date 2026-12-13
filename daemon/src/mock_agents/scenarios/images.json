@@ -1,0 +1,23 @@
+{
+  "id": "images",
+  "name": "本文の画像",
+  "description": "本文に Markdown で画像（フォルダーに書いた PNG・Web の画像・読めない画像）を書く。Beta 機能 reply-images を確かめる",
+  "agents": [
+    "claude",
+    "codex",
+    "antigravity"
+  ],
+  "order": 35,
+  "words": [
+    "画像",
+    "image"
+  ],
+  "steps": [
+    {
+      "image": "gasho-mock/mock-image.png"
+    },
+    {
+      "text_file": "images.md"
+    }
+  ]
+}

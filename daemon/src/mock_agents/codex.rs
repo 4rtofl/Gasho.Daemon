@@ -770,6 +770,9 @@ impl Server {
                 }
                 // Only Claude Code's scenarios (scenario.rs).
                 Step::Plan(_) | Step::SendFile { .. } | Step::Subagent(_) => {}
+                Step::Image(rel) => {
+                    let _ = scenario::write_image(&cwd, &rel);
+                }
                 Step::Tool { name, input, output } => {
                     let id = item(&turn);
                     let running = mcp_item(&id, &name, &input, None);
@@ -1346,6 +1349,29 @@ mod tests {
                 assert_eq!(t.len(), 2);
             }
         }
+    }
+
+    // The images: the PNG written in the thread's folder before the text that shows it, and nothing shown of it.
+    #[tokio::test]
+    async fn the_images_write_the_png_in_the_folder_of_the_thread_before_the_text() {
+        let (dir, rpc, heard) = connected(true).await;
+        let work = dir.path().join("work");
+        std::fs::create_dir(&work).unwrap();
+        let t = rpc.request("thread/start", json!({ "cwd": work })).await.unwrap();
+        let id = t["thread"]["id"].as_str().unwrap().to_string();
+        rpc.request(
+            "turn/start",
+            json!({ "threadId": id, "input": [{ "type": "text", "text": "画像を見せて" }] }),
+        )
+        .await
+        .unwrap();
+        idle_after(&heard, 1).await;
+        assert_eq!(
+            std::fs::read(work.join("gasho-mock/mock-image.png")).unwrap(),
+            scenario::IMAGE
+        );
+        let t = texts(&heard);
+        assert!(matches!(&t[..], [one] if one.contains("![モックが書いた 4 色の帯の画像](gasho-mock/mock-image.png)")));
     }
 
     // The wait is a commandExecution of `gasho-daemon session wait`, which gasho-daemon reads as the command the agent

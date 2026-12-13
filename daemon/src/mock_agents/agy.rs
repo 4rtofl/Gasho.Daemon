@@ -533,6 +533,10 @@ impl Agent {
                 }
                 // Only Claude Code's and Codex's scenarios (scenario.rs): Antigravity's agy shows none of these.
                 Step::Plan(_) | Step::SendFile { .. } | Step::Background(_) | Step::Subagent(_) => {}
+                Step::Image(rel) => {
+                    let cwd = self.store.load(session).map(|c| c.cwd).unwrap_or_default();
+                    let _ = scenario::write_image(&cwd, &rel);
+                }
                 Step::Tool { name, input, output } => {
                     self.update(session, mcp_call(&id, &name, &input, None));
                     self.update(session, mcp_call(&id, &name, &input, Some(&output)));
@@ -947,7 +951,7 @@ mod tests {
             .map(|s| s.name)
             .collect();
         assert!(!names.contains(&"mock:hello".to_string()), "{names:?}");
-        assert_eq!(names.len(), 1 + 8);
+        assert_eq!(names.len(), 1 + 9);
     }
 
     /// A session of the mock, and a prompt of `text` in it, to its end; the text it wrote.
@@ -1014,6 +1018,47 @@ mod tests {
                 assert!(!written.contains("でまとめます"));
             }
         }
+    }
+
+    // The images: the PNG written in the session's folder before the text that shows it, and nothing shown of it.
+    #[tokio::test]
+    async fn the_images_write_the_png_in_the_folder_of_the_session_before_the_text() {
+        let (dir, rpc, heard) = connected(true);
+        let work = dir.path().join("work");
+        std::fs::create_dir(&work).unwrap();
+        let s = rpc.request("session/new", json!({ "cwd": work }), T).await.unwrap();
+        let id = s["sessionId"].as_str().unwrap().to_string();
+        let r = rpc
+            .request(
+                "session/prompt",
+                json!({ "sessionId": id, "prompt": [{ "type": "text", "text": "画像を見せて" }] }),
+                T,
+            )
+            .await
+            .unwrap();
+        assert_eq!(r["stopReason"], "end_turn");
+        assert_eq!(
+            std::fs::read(work.join("gasho-mock/mock-image.png")).unwrap(),
+            scenario::IMAGE
+        );
+        let updates: Vec<Value> = heard
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(_, p)| p["update"]["sessionUpdate"].clone())
+            .collect();
+        assert!(!updates.iter().any(|u| u == "tool_call"), "{updates:?}");
+        let written: String = heard
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(_, p)| p["update"]["sessionUpdate"] == "agent_message_chunk")
+            .map(|(_, p)| p["update"]["content"]["text"].as_str().unwrap())
+            .collect();
+        assert!(
+            written.contains("![無い画像](gasho-mock/missing-image.png)"),
+            "{written}"
+        );
     }
 
     // The wait is run_command of `gasho-daemon session wait`, which gasho-daemon reads as the command's line
