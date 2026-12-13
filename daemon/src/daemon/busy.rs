@@ -677,7 +677,10 @@ impl Daemon {
         else {
             give_up!("モデルの選択画面を開けませんでした。");
         };
-        self.remember_models(&opened.plain).await;
+        // An API connection's picker names its own model for every one of Claude's.
+        if !self.runs_on_api(session_id) {
+            self.remember_models(&opened.plain).await;
+        }
         let options = model_picker_options(&opened.plain);
         let cursor_at = options.iter().position(|o| o.cursor);
         let mut target = cursor_at;

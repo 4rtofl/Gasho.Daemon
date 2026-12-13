@@ -204,6 +204,7 @@ impl Daemon {
                         && mg.pending(&m.session_id) == 0
                         && !flushing.contains(&m.terminal)
                         && !unanswered.contains(&m.terminal)
+                        && !m.account.as_deref().is_some_and(|a| self.accounts.is_api(a))
                 })
                 .map(|m| (m.session_id.clone(), m.terminal.clone(), m.pid.0, m.name.clone()))
         };

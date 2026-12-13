@@ -352,3 +352,40 @@ fn a_terminal_that_refuses_a_request_answers_what_is_not_json_or_hangs_up_says_s
         assert!(!t.dir.join("dead.json").exists());
     });
 }
+
+// 4rtofl/Gasho.Epic#715: a session of an API connection has its key in its environment.
+#[test]
+fn a_terminals_environment_reaches_its_program_through_a_file_only_its_owner_reads_never_through_the_arguments() {
+    let Some(host) = built_host() else { return };
+    rt().block_on(async {
+        const KEY: &str = "sk-gasho-test-key-not-real";
+        let dir = tempfile::tempdir().unwrap();
+        let (bin, log) = fake_systemd_run(dir.path());
+        let state = dir.path().join("state");
+        let t = Terminals::new(&state, env_with(&bin, &log, &[]), host, true);
+        let mut start = shell(
+            "gasho-api-0009",
+            r#"[ "${#ANTHROPIC_AUTH_TOKEN}" = 26 ] && echo key-given; exec cat"#,
+        );
+        start.env.insert("ANTHROPIC_AUTH_TOKEN".into(), KEY.into());
+        t.start_terminal(start).await.unwrap();
+        until("the program to see its key", || async {
+            let s = t.screen_of("gasho-api-0009").await.ok()?;
+            s.plain.contains("key-given").then_some(())
+        })
+        .await;
+        // Not in systemd-run's arguments (nor the host's, which follow them), nor in the terminal's log.
+        let c = calls(&log);
+        assert!(c.iter().all(|c| !c.contains(KEY)), "{c:?}");
+        let log_file = t.dir.join("gasho-api-0009.log");
+        let logged = std::fs::read_to_string(&log_file).unwrap_or_default();
+        assert!(!logged.contains(KEY), "{logged}");
+        // In the file the host reads, which only its owner can read, in a folder only its owner can enter.
+        let config = t.dir.join("gasho-api-0009.json");
+        assert!(std::fs::read_to_string(&config).unwrap().contains(KEY));
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&config), 0o600);
+        assert_eq!(mode(&t.dir), 0o700);
+        t.kill_terminal("gasho-api-0009").await;
+    });
+}

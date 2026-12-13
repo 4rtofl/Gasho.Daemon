@@ -107,6 +107,23 @@ impl ::std::convert::From<&AccountLogin> for AccountLogin {
 ///    "status"
 ///  ],
 ///  "properties": {
+///    "api": {
+///      "description": "An API connection's (4rtofl/Gasho.Epic#715): what it is called (1 to 64 characters) and the model it runs (1 to 200), neither with control characters, as it was added on the working server (`gasho-daemon account add-api`). Only such an account of Claude Code has it, while the Beta feature api-accounts is enabled: its status is \"available\", it has no email nor plan, and it is never the default. Its URL and API key stay on the working server.",
+///      "type": "object",
+///      "required": [
+///        "model",
+///        "name"
+///      ],
+///      "properties": {
+///        "model": {
+///          "type": "string"
+///        },
+///        "name": {
+///          "type": "string"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
 ///    "default": {
 ///      "description": "The working server's default: the sessions started from now on use it. Sessions already running keep theirs.",
 ///      "type": "boolean"
@@ -135,6 +152,8 @@ impl ::std::convert::From<&AccountLogin> for AccountLogin {
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct AgentAccount {
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub api: ::std::option::Option<AgentAccountApi>,
     ///The working server's default: the sessions started from now on use it. Sessions already running keep theirs.
     pub default: bool,
     ///The account's email address, when the agent tells it.
@@ -150,6 +169,41 @@ pub struct AgentAccount {
 }
 impl ::std::convert::From<&AgentAccount> for AgentAccount {
     fn from(value: &AgentAccount) -> Self {
+        value.clone()
+    }
+}
+///An API connection's (4rtofl/Gasho.Epic#715): what it is called (1 to 64 characters) and the model it runs (1 to 200), neither with control characters, as it was added on the working server (`gasho-daemon account add-api`). Only such an account of Claude Code has it, while the Beta feature api-accounts is enabled: its status is "available", it has no email nor plan, and it is never the default. Its URL and API key stay on the working server.
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "An API connection's (4rtofl/Gasho.Epic#715): what it is called (1 to 64 characters) and the model it runs (1 to 200), neither with control characters, as it was added on the working server (`gasho-daemon account add-api`). Only such an account of Claude Code has it, while the Beta feature api-accounts is enabled: its status is \"available\", it has no email nor plan, and it is never the default. Its URL and API key stay on the working server.",
+///  "type": "object",
+///  "required": [
+///    "model",
+///    "name"
+///  ],
+///  "properties": {
+///    "model": {
+///      "type": "string"
+///    },
+///    "name": {
+///      "type": "string"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct AgentAccountApi {
+    pub model: ::std::string::String,
+    pub name: ::std::string::String,
+}
+impl ::std::convert::From<&AgentAccountApi> for AgentAccountApi {
+    fn from(value: &AgentAccountApi) -> Self {
         value.clone()
     }
 }

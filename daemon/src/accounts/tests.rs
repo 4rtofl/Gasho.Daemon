@@ -184,7 +184,7 @@ impl Setup {
     }
 
     fn listed(&self, agent: Agent) -> AgentAccounts {
-        let m = self.accounts.machine(true, true);
+        let m = self.accounts.machine(true, true, true);
         match agent {
             Agent::Claude => m.claude.unwrap(),
             Agent::Codex => m.codex.unwrap(),
@@ -336,6 +336,7 @@ async fn home_is_the_login_there_was_before_and_starts_without_a_folder_of_its_o
     assert_eq!(
         claude.accounts,
         [AgentAccount {
+            api: None,
             default: true,
             email: Some("home@example.com".into()),
             id: HOME.into(),
@@ -559,7 +560,7 @@ async fn what_is_told_of_the_accounts_never_holds_what_their_login_files_hold() 
     .await;
     t.accounts.refresh(Agent::Claude).await;
     t.accounts.refresh(Agent::Codex).await;
-    let machine = t.accounts.machine(true, true);
+    let machine = t.accounts.machine(true, true, true);
     told.push(serde_json::to_string(&machine).unwrap());
     let claude = &machine.claude.unwrap().accounts[1];
     let codex = &machine.codex.unwrap().accounts[1];
@@ -622,4 +623,252 @@ async fn the_usage_limits_of_a_codex_account_are_read_with_its_own_codex_home() 
     assert_eq!(used(accounts.read_codex_limits(id).await.unwrap()), Value::Null);
     assert!(accounts.has(Agent::Codex, id));
     assert!(!accounts.has(Agent::Claude, id));
+}
+
+/// A key made up for the tests: no real one is ever used.
+const API_KEY: &str = "sk-gasho-test-api-key-not-real";
+const API_URL: &str = "https://api.example.com/anthropic";
+
+fn api_conn(tokens: Option<u64>) -> ApiConn {
+    ApiConn::checked("Local Qwen", API_URL, "qwen3-coder", tokens).unwrap()
+}
+
+/// Every file under `dir` (without following links) that holds `text`.
+fn files_holding(dir: &Path, text: &str) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    let mut folders = vec![dir.to_path_buf()];
+    while let Some(d) = folders.pop() {
+        for e in std::fs::read_dir(&d).into_iter().flatten().flatten() {
+            let t = e.file_type().unwrap();
+            if t.is_dir() {
+                folders.push(e.path());
+            } else if t.is_file() && std::fs::read_to_string(e.path()).is_ok_and(|s| s.contains(text)) {
+                found.push(e.path());
+            }
+        }
+    }
+    found
+}
+
+fn mode(p: &Path) -> u32 {
+    std::fs::symlink_metadata(p).unwrap().permissions().mode() & 0o777
+}
+
+#[tokio::test]
+async fn an_api_connection_is_saved_with_its_key_readable_by_its_owner_only_and_runs_with_its_url_key_and_model() {
+    let t = Setup::new();
+    // Home's login, which the API connection's folder must never take.
+    std::fs::write(
+        t.path("claude-home/.credentials.json"),
+        format!(r#"{{"accessToken":"{SECRET}"}}"#),
+    )
+    .unwrap();
+    std::fs::create_dir_all(t.path("claude-home/projects")).unwrap();
+    let id = t.accounts.add_api(api_conn(Some(32768)), API_KEY).await.unwrap();
+    assert!(is_account_id(&id));
+    assert!(t.accounts.is_api(&id));
+    let dir = t.path("state/accounts/claude").join(&id);
+    let key = t.path("state/accounts/api-keys").join(&id);
+
+    // Its folder has a .claude.json of its own, past Claude Code's first start, and links to the rest of home's.
+    assert_eq!(mode(&dir), 0o700);
+    assert!(std::fs::symlink_metadata(dir.join(".credentials.json")).is_err());
+    let own: Value = serde_json::from_str(&std::fs::read_to_string(dir.join(".claude.json")).unwrap()).unwrap();
+    assert_eq!(own, json!({ "hasCompletedOnboarding": true }));
+    assert_eq!(
+        std::fs::read_link(dir.join("projects")).unwrap(),
+        t.path("claude-home/projects")
+    );
+    // Its key is in one file, which only its owner can read; accounts.json has its URL, not its key.
+    assert_eq!(mode(&key), 0o600);
+    assert_eq!(mode(&t.path("state/accounts/api-keys")), 0o700);
+    assert_eq!(files_holding(&t.path("state"), API_KEY), std::slice::from_ref(&key));
+    assert!(too_wide(&t.path("state")).is_empty());
+
+    // Its sessions run with its folder, URL, key and model for every model Claude Code picks by itself.
+    let env: HashMap<String, String> = t.accounts.prepare(Agent::Claude, &id).into_iter().collect();
+    let model = Some("qwen3-coder");
+    for (k, v) in [
+        ("CLAUDE_CONFIG_DIR", Some(&*dir.to_string_lossy())),
+        ("ANTHROPIC_BASE_URL", Some(API_URL)),
+        ("ANTHROPIC_AUTH_TOKEN", Some(API_KEY)),
+        ("ANTHROPIC_MODEL", model),
+        ("ANTHROPIC_DEFAULT_OPUS_MODEL", model),
+        ("ANTHROPIC_DEFAULT_SONNET_MODEL", model),
+        ("ANTHROPIC_DEFAULT_HAIKU_MODEL", model),
+        ("ANTHROPIC_DEFAULT_FABLE_MODEL", model),
+        ("CLAUDE_CODE_MAX_CONTEXT_TOKENS", Some("32768")),
+        ("CLAUDE_CODE_AUTO_COMPACT_WINDOW", Some("32768")),
+        ("ANTHROPIC_API_KEY", None),
+    ] {
+        assert_eq!(env.get(k).map(String::as_str), v, "{k}");
+    }
+    // Without a context window, nothing says one.
+    let other = t.accounts.add_api(api_conn(None), API_KEY).await.unwrap();
+    let env = t.accounts.env(Agent::Claude, &other);
+    assert!(!env.iter().any(|(k, _)| k.starts_with("CLAUDE_CODE_")), "{env:?}");
+    // The other accounts get nothing of it.
+    assert!(t.accounts.env(Agent::Claude, HOME).is_empty());
+
+    // Told to the Gasho server by its name and model only while api-accounts is enabled, never with its URL nor key;
+    // its login is not read with the CLI.
+    assert!(t.accounts.refresh(Agent::Claude).await);
+    assert!(
+        !claude_calls(&t).iter().any(|c| c.contains(&id)),
+        "{:?}",
+        claude_calls(&t)
+    );
+    let told = serde_json::to_string(&t.accounts.machine(true, true, true)).unwrap();
+    assert!(
+        told.contains(&id) && told.contains("Local Qwen") && told.contains("qwen3-coder"),
+        "{told}"
+    );
+    assert!(!told.contains(API_KEY) && !told.contains("api.example.com"), "{told}");
+    let shown = t
+        .listed(Agent::Claude)
+        .accounts
+        .into_iter()
+        .find(|a| a.id == id)
+        .unwrap();
+    assert_eq!(
+        (shown.status, shown.default, shown.email, shown.plan),
+        (AgentStatus::Available, false, None, None)
+    );
+    let off = serde_json::to_string(&t.accounts.machine(true, true, false)).unwrap();
+    assert!(!off.contains(&id) && !off.contains("Local Qwen"), "{off}");
+
+    // Never the default, never logged out (only `gasho-daemon account remove` forgets it).
+    assert!(
+        t.accounts
+            .set_default(Agent::Claude, &id)
+            .await
+            .unwrap_err()
+            .contains("既定")
+    );
+    assert_eq!(t.accounts.default_id(Agent::Claude), HOME);
+    assert!(
+        t.accounts
+            .logout(Agent::Claude, &id)
+            .await
+            .unwrap_err()
+            .contains("account remove")
+    );
+    assert!(t.accounts.is_api(&id));
+
+    // Kept across a restart.
+    let again = t.reload();
+    assert_eq!(again.api(&id), Some(api_conn(Some(32768))));
+    assert_eq!(again.env(Agent::Claude, &id), t.accounts.env(Agent::Claude, &id));
+}
+
+#[tokio::test]
+async fn removing_an_api_connection_leaves_neither_its_folder_nor_its_key() {
+    let t = Setup::new();
+    let id = t.accounts.add_api(api_conn(None), API_KEY).await.unwrap();
+    let before = t.changes.load(Ordering::SeqCst);
+    t.accounts.remove_api(&id).await.unwrap();
+    assert!(t.changes.load(Ordering::SeqCst) > before);
+    assert!(!t.accounts.has(Agent::Claude, &id));
+    assert!(!t.path("state/accounts/claude").join(&id).exists());
+    assert!(files_holding(&t.path("state"), API_KEY).is_empty());
+    assert!(t.accounts.remove_api(&id).await.is_err());
+    assert!(t.accounts.remove_api(HOME).await.is_err());
+
+    // A key whose connection is not saved (gasho-daemon stopped while saving it) is taken away at the start.
+    let stray = t.path("state/accounts/api-keys/0f8fad5b-d9cb-469f-a165-70867728950e");
+    std::fs::write(&stray, API_KEY).unwrap();
+    t.reload();
+    assert!(!stray.exists());
+}
+
+#[tokio::test]
+async fn a_key_file_others_can_read_is_narrowed_at_the_start() {
+    let t = Setup::new();
+    let id = t.accounts.add_api(api_conn(None), API_KEY).await.unwrap();
+    let key = t.path("state/accounts/api-keys").join(&id);
+    std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o644)).unwrap();
+    assert_eq!(too_wide(&t.path("state"))[0].path, key);
+    t.reload();
+    assert_eq!(mode(&key), 0o600);
+}
+
+#[test]
+fn a_file_read_keeps_only_api_connections_that_are_listed_valid_and_not_the_default() {
+    let id = "0f8fad5b-d9cb-469f-a165-70867728950e";
+    let gone = "1f8fad5b-d9cb-469f-a165-70867728950e";
+    let bad = "2f8fad5b-d9cb-469f-a165-70867728950e";
+    let conn = json!({ "name": "L", "url": API_URL, "model": "m" });
+    let saved: Saved = serde_json::from_value(json!({
+        "claude": { "default": id, "accounts": [id, bad], "api": {
+            id: conn, gone: conn, bad: { "name": "L", "url": "ftp://example.com", "model": "m" } } },
+        "codex": { "default": "home", "api": { id: conn } }
+    }))
+    .unwrap();
+    let s = saved.cleaned();
+    assert_eq!(s.claude.api.keys().collect::<Vec<_>>(), [id]);
+    assert_eq!(s.claude.default, HOME);
+    assert!(s.codex.api.is_empty());
+    // Without API connections, accounts.json is written as before.
+    assert_eq!(
+        serde_json::to_value(Saved::default()).unwrap()["claude"],
+        json!({ "default": "home", "accounts": [] })
+    );
+}
+
+#[test]
+fn an_api_connection_s_url_is_https_or_http_to_a_near_address_without_a_user_and_its_texts_are_short() {
+    for ok in [
+        "https://api.example.com",
+        "https://api.example.com:8443/v1?x=1",
+        "http://localhost:8080",
+        "http://127.0.0.1:11434",
+        "http://[::1]:8080/",
+        "http://10.1.2.3",
+        "http://172.16.0.9",
+        "http://192.168.1.20:8000/anthropic",
+        "http://100.101.102.103:8080",
+        "http://[fd7a:115c:a1e0::1]:8080",
+        "http://gpu.tail1234.ts.net:8080",
+    ] {
+        assert_eq!(api::url_of(ok).as_deref(), Ok(ok), "{ok}");
+    }
+    for bad in [
+        "http://api.example.com",
+        "http://8.8.8.8",
+        "http://100.128.0.1",
+        "http://172.32.0.1",
+        "https://user:pass@api.example.com",
+        "https://user@api.example.com",
+        "http://user:pass@localhost:8080",
+        "ftp://api.example.com",
+        "api.example.com",
+        "https://",
+        "https://api.example.com:port",
+        "https://api.example.com/a b",
+        "https://bad_host!/",
+    ] {
+        assert!(api::url_of(bad).is_err(), "{bad}");
+    }
+    // A refusal never shows a password.
+    for bad in [
+        "ftp://u:secret-pass@x",
+        "https://u:secret-pass@x y",
+        "https://u:secret-pass@x",
+    ] {
+        assert!(!api::url_of(bad).unwrap_err().contains("secret-pass"), "{bad}");
+    }
+
+    let ok = |name: &str, model: &str, tokens| ApiConn::checked(name, API_URL, model, tokens).is_ok();
+    assert!(ok(&"名".repeat(64), &"m".repeat(200), Some(1)));
+    assert!(!ok(&"名".repeat(65), "m", None));
+    assert!(!ok("", "m", None));
+    assert!(!ok("L", &"m".repeat(201), None));
+    assert!(!ok("L\u{7}", "m", None));
+    assert!(!ok("L", "m", Some(0)));
+    assert!(!ok("L", "m", Some(api::MAX_CONTEXT_TOKENS + 1)));
+
+    assert_eq!(key_of("  sk-abc\n").as_deref(), Ok("sk-abc"));
+    assert!(key_of("\n").is_err());
+    assert!(key_of("sk a").is_err());
+    assert!(key_of("sk\u{1b}a").is_err());
 }

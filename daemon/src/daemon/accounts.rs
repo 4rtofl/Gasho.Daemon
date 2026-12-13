@@ -6,13 +6,19 @@
 // (4rtofl/Gasho.Epic#498): the one it was started with (ManagedSession::account), which what runs for it uses too.
 // While codex-account-servers is, so does each session of Codex (4rtofl/Gasho.Epic#499), in the app-server of its
 // account (codex_sessions.rs): switching the default then starts nothing again.
+//
+// While api-accounts is enabled too, an account of Claude Code may be an API connection (4rtofl/Gasho.Epic#715),
+// which `gasho-daemon account` adds and removes through the control socket. A session that runs with one keeps it
+// whatever the Beta features: what runs for it reaches the same API, and it never goes on with another account.
 use std::sync::Arc;
 
 use gasho_protocol::{AgentKind, CommandResult, DaemonToHub, HubToDaemon, Int};
+use serde_json::{Value, json};
 
-use super::beta::{CODEX_ACCOUNT_SERVERS, SESSION_ACCOUNTS};
+use super::beta::{API_ACCOUNTS, CODEX_ACCOUNT_SERVERS, SESSION_ACCOUNTS};
 use super::{Daemon, spawn};
-use crate::accounts::Agent;
+use crate::accounts::{Agent, ApiConn, key_of};
+use crate::control::failure;
 use crate::launch::{error, result};
 use crate::log;
 use crate::sessions::{AgentRow, list_agents};
@@ -23,6 +29,8 @@ const NO_PICK_CODEX: &str = "この gasho-daemon では、Codex のセッショ�
 const NO_PICK_HERE: &str = "このエージェントのセッションでは、アカウントを選べません。";
 const UNKNOWN_ACCOUNT: &str = "そのアカウントは、この working server に保存されていません。";
 const IN_USE: &str = "このアカウントを使っているセッションがあります。";
+/// A session asked to start, wake or fork with an API connection while api-accounts is not enabled.
+const API_OFF: &str = "API 接続は、Beta 機能 api-accounts と session-accounts が有効なときだけ使えます。";
 
 impl Daemon {
     /// Answers account.*; gives back the rest.
@@ -71,7 +79,10 @@ impl Daemon {
                 force,
             } => spawn(self, move |d| async move {
                 let in_use = match Agent::of(agent) {
-                    Some(Agent::Claude) if force != Some(true) => d.sessions_with_account(&account),
+                    // An API connection refuses to be logged out (accounts.rs) before it is looked at.
+                    Some(Agent::Claude) if force != Some(true) && !d.accounts.is_api(&account) => {
+                        d.sessions_with_account(&account)
+                    }
                     Some(Agent::Codex) if force != Some(true) && d.codex_picks_accounts() => {
                         d.codex.sessions_with_account(&account)
                     }
@@ -195,6 +206,19 @@ impl Daemon {
         self.beta_enabled(SESSION_ACCOUNTS)
     }
 
+    /// Whether sessions of Claude Code may start with an API connection (the Beta features api-accounts and
+    /// session-accounts).
+    pub(crate) fn api_accounts_on(&self) -> bool {
+        self.beta_enabled(API_ACCOUNTS) && self.picks_accounts()
+    }
+
+    /// Whether the session `session_id` (one Gasho started, also by an id it had before /clear) runs with an API
+    /// connection.
+    pub(crate) fn runs_on_api(&self, session_id: &str) -> bool {
+        let own = self.managed().find(session_id).and_then(|m| m.account.clone());
+        own.is_some_and(|a| self.accounts.is_api(&a))
+    }
+
     /// Whether sessions of Codex pick their accounts, each account in use having an app-server of its own (the Beta
     /// feature codex-account-servers).
     pub(crate) fn codex_picks_accounts(&self) -> bool {
@@ -204,11 +228,16 @@ impl Daemon {
     /// The account of Claude Code the session `session_id` (also by an id it had before /clear) runs with, while
     /// sessions pick their accounts: the one it was started with while that is saved, else the default. None while they
     /// do not: what runs for it goes on as before (with the default account, or gasho-daemon's own environment).
+    /// One that runs with an API connection: that one, whatever the Beta features, so that what runs for it never sends
+    /// its conversation elsewhere.
     pub(crate) fn claude_account_of(&self, session_id: &str) -> Option<String> {
+        let own = self.managed().find(session_id).and_then(|m| m.account.clone());
+        if let Some(api) = own.as_ref().filter(|a| self.accounts.is_api(a)) {
+            return Some(api.clone());
+        }
         if !self.picks_accounts() {
             return None;
         }
-        let own = self.managed().find(session_id).and_then(|m| m.account.clone());
         Some(
             own.filter(|a| self.accounts.has(Agent::Claude, a))
                 .unwrap_or_else(|| self.accounts.default_id(Agent::Claude)),
@@ -226,8 +255,11 @@ impl Daemon {
     ) -> Result<String, String> {
         let codex = agent == Some(AgentKind::Codex);
         let of = if codex { Agent::Codex } else { Agent::Claude };
+        // Never the default in place of an API connection.
+        let api_off = |id: &str| !codex && self.accounts.is_api(id) && !self.api_accounts_on();
         let Some(asked) = asked else {
-            return Ok(otherwise.unwrap_or_else(|| self.accounts.default_id(of)));
+            let id = otherwise.unwrap_or_else(|| self.accounts.default_id(of));
+            return if api_off(&id) { Err(API_OFF.into()) } else { Ok(id) };
         };
         if codex && !self.codex_picks_accounts() {
             return Err(NO_PICK_CODEX.into());
@@ -240,6 +272,9 @@ impl Daemon {
         }
         if !self.accounts.has(of, asked) {
             return Err(UNKNOWN_ACCOUNT.into());
+        }
+        if api_off(asked) {
+            return Err(API_OFF.into());
         }
         Ok(asked.to_string())
     }
@@ -263,15 +298,100 @@ impl Daemon {
     }
 
     /// The sessions started from Gasho, running or hibernated, that run with Claude Code's account `account`, while
-    /// sessions pick their accounts.
-    fn sessions_with_account(&self, account: &str) -> Vec<String> {
-        if !self.picks_accounts() {
+    /// sessions pick their accounts; with an API connection, always.
+    pub(crate) fn sessions_with_account(&self, account: &str) -> Vec<String> {
+        if !self.picks_accounts() && !self.accounts.is_api(account) {
             return Vec::new();
         }
         self.managed()
             .all()
             .filter(|m| m.account.as_deref() == Some(account))
             .map(|m| m.session_id.clone())
+            .collect()
+    }
+}
+
+impl Daemon {
+    /// `gasho-daemon account` from the control socket: adds, lists and removes the API connections, whatever the Beta
+    /// features (an API key saved stays to be seen and removed); they are used only while api-accounts is enabled.
+    /// Neither the URL nor the key is logged or answered.
+    pub(crate) async fn on_account_control(self: &Arc<Self>, op: &str, req: &Value) -> Value {
+        let s = |k: &str| req.get(k).and_then(Value::as_str).unwrap_or_default();
+        let active = self.api_accounts_on();
+        match op {
+            "account.list" => json!({ "ok": true, "accounts": self.listed_accounts() }),
+            "account.add-api" => {
+                log!("account.add-api from the control socket");
+                let tokens = req.get("contextTokens").and_then(Value::as_u64);
+                let checked = ApiConn::checked(s("name"), s("url"), s("model"), tokens)
+                    .and_then(|conn| Ok((conn, key_of(s("key"))?)));
+                let (conn, key) = match checked {
+                    Ok(c) => c,
+                    Err(e) => return failure(&e),
+                };
+                match self.accounts.add_api(conn, &key).await {
+                    Ok(id) => {
+                        let account = self.listed_accounts().into_iter().find(|a| a["id"] == id.as_str());
+                        json!({ "ok": true, "id": id, "active": active, "account": account })
+                    }
+                    Err(e) => failure(&e),
+                }
+            }
+            "account.remove" => {
+                let id = s("id");
+                if !self.accounts.is_api(id) {
+                    return failure(
+                        "その id の API 接続は保存されていません（Claude Code と Codex のアカウントは、Gasho の画面からログアウトします）。",
+                    );
+                }
+                log!("account.remove of {id} from the control socket");
+                let in_use = self.sessions_with_account(id);
+                if !in_use.is_empty() {
+                    let named: Vec<String> = in_use.iter().map(|i| format!("  {}", self.session_label(i))).collect();
+                    let sessions: Vec<Value> = in_use
+                        .iter()
+                        .map(|i| {
+                            let name = self.managed().get(i).map(|m| m.name.clone()).unwrap_or_default();
+                            json!({ "sessionId": i, "name": name })
+                        })
+                        .collect();
+                    let mut v = failure(&format!(
+                        "この API 接続を使っているセッション（休止中も含む）があるため、消せません。\n{}\n先にこれらのセッションを終えてください（gasho-daemon session remove <セッションの id>）。休止中のセッションは、Gasho の画面から別のアカウントを選んで再開すれば、この API 接続から外れます。そのあと、もう一度消してください。",
+                        named.join("\n")
+                    ));
+                    v["inUse"] = json!(sessions);
+                    return v;
+                }
+                match self.accounts.remove_api(id).await {
+                    Ok(()) => json!({ "ok": true, "id": id }),
+                    Err(e) => failure(&e),
+                }
+            }
+            _ => failure(&format!("unknown op: {op}")),
+        }
+    }
+
+    /// Claude Code's accounts as `gasho-daemon account list` prints them: the API connections with their models and
+    /// whether they are used now (`active`), without their URLs and keys.
+    fn listed_accounts(&self) -> Vec<Value> {
+        let active = self.api_accounts_on();
+        let Some(claude) = self.accounts.machine(true, false, true).claude else {
+            return Vec::new();
+        };
+        claude
+            .accounts
+            .into_iter()
+            .map(|a| {
+                let conn = self.accounts.api(&a.id);
+                let mut v = serde_json::to_value(a).unwrap_or_default();
+                if let Some(conn) = conn {
+                    if let Some(n) = conn.context_tokens {
+                        v["api"]["contextTokens"] = json!(n);
+                    }
+                    v["active"] = json!(active);
+                }
+                v
+            })
             .collect()
     }
 }
@@ -324,5 +444,40 @@ mod tests {
         };
         assert!(result.contains("\"ok\":false"), "{result}");
         assert!(!result.contains("c0de") && !result.contains(SECRET), "{result}");
+    }
+
+    // 4rtofl/Gasho.Epic#715
+    #[tokio::test]
+    async fn the_capabilities_tell_an_api_connection_by_its_name_and_model_only_while_api_accounts_is_enabled() {
+        const KEY: &str = "sk-gasho-test-key-not-real";
+        let dir = tempfile::tempdir().unwrap();
+        let (d, mut sent) = make(dir.path());
+        d.state.lock().unwrap().claude = Some(ClaudeInfo {
+            status: AgentStatus::Available,
+            subscription_type: None,
+            version: None,
+        });
+        let conn = crate::accounts::ApiConn::checked("Local", "https://api.example.com", "qwen", Some(32768)).unwrap();
+        let id = d.accounts.add_api(conn, KEY).await.unwrap();
+        let mut told = |enabled: &[&str]| {
+            d.on_hub_message(HubToDaemon::Beta {
+                enabled: enabled.iter().map(|e| e.to_string()).collect(),
+            });
+            d.emit_capabilities();
+            last_of(&mut sent, "capabilities")["accounts"]["claude"]["accounts"].clone()
+        };
+        for off in [&[][..], &["api-accounts"], &["session-accounts"]] {
+            let accounts = told(off);
+            assert_eq!(accounts.as_array().unwrap().len(), 1, "{off:?} {accounts}");
+            assert_eq!(accounts[0]["id"], "home");
+        }
+        let accounts = told(&["api-accounts", "session-accounts"]);
+        assert_eq!(
+            accounts[1],
+            serde_json::json!({ "id": id, "status": "available", "default": false,
+                "api": { "name": "Local", "model": "qwen" } })
+        );
+        let text = accounts.to_string();
+        assert!(!text.contains(KEY) && !text.contains("api.example.com"), "{text}");
     }
 }

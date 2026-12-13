@@ -11,6 +11,7 @@
 // reaches the network, it counts its start in trial.json, or goes back to the version before and ends with 75 when it
 // started before without being confirmed. The TypeScript gasho-daemon goes back to a Rust one, and the other way, only
 // because both do this (4rtofl/Gasho.Daemon#8).
+mod account_cli;
 mod accounts;
 mod acp_rpc;
 mod agy_hooks;
@@ -84,6 +85,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 
+use crate::account_cli::{ACCOUNT_USAGE, AccountCliIo, account_command};
 use crate::automation_cli::{AUTOMATION_USAGE, AutomationCliIo, automation_command};
 use crate::config::{credentials_path, load_config, load_credentials, register, save_credentials};
 use crate::control::{
@@ -128,6 +130,7 @@ fn usage(command: &str) -> String {
 {SESSION_USAGE}
 {WORKTREE_USAGE}
 {AUTOMATION_USAGE}
+{ACCOUNT_USAGE}
 {UPDATE_USAGE}
   mcp                                              serve Gasho's MCP server on stdio (visual_guide, visual_check);
                                                    the sessions are given it while reply-visuals is enabled
@@ -824,6 +827,26 @@ fn main() -> ExitCode {
                 }),
             };
             runtime()?.block_on(automation_command(&args[1..], &io))?;
+            Ok(ExitCode::SUCCESS)
+        })(),
+        "account" => (|| {
+            let socket = control_socket_of(&state_dir());
+            let io = AccountCliIo {
+                request: Box::new(|req| {
+                    let socket = socket.clone();
+                    boxed(async move { control_request(&socket, &req, REQUEST_WAIT).await })
+                }),
+                read_file: Box::new(|f| std::fs::read_to_string(f).map_err(|e| format!("{f}: {e}"))),
+                read_stdin: Box::new(|_| {
+                    let mut text = String::new();
+                    std::io::Read::read_to_string(&mut std::io::stdin(), &mut text)
+                        .map(|_| text)
+                        .map_err(|e| e.to_string())
+                }),
+                out: Box::new(|s| println!("{s}")),
+                note: Box::new(|s| eprintln!("{s}")),
+            };
+            runtime()?.block_on(account_command(&args[1..], &io))?;
             Ok(ExitCode::SUCCESS)
         })(),
         "update" => (|| {

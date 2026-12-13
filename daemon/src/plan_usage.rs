@@ -209,6 +209,21 @@ pub(crate) struct Ask<'a> {
     pub is_answer: fn(&str) -> bool,
 }
 
+/// Claude Code with gasho-daemon's environment and an account's `env`.
+fn claude_command(claude: &str, env: &[(String, String)]) -> Command {
+    let mut c = Command::new(claude);
+    // The default account's login, as the sessions have it (not gasho-daemon's own CLAUDE_CONFIG_DIR).
+    c.env_remove("CLAUDE_CONFIG_DIR");
+    // An API connection's (a turn's title): gasho-daemon's own login would go to its URL.
+    if crate::accounts::is_api_env(env) {
+        for k in crate::accounts::OTHER_LOGINS {
+            c.env_remove(k);
+        }
+    }
+    c.envs(env.iter().map(|(k, v)| (k, v)));
+    c
+}
+
 /// Runs Claude Code with `ask.input` on its stdin and gives its answer as soon as it prints it: it takes seconds more
 /// to end, which it does by itself once it has answered (its stdin is closed). Its process group gets SIGTERM, then
 /// SIGKILL, if it still runs `run` after its start, or when the reader is stopped (`stopped`); the answer is then
@@ -221,12 +236,9 @@ pub(crate) async fn run_claude(
     run: Duration,
     mut stopped: watch::Receiver<bool>,
 ) -> Asked {
-    let mut c = Command::new(claude);
+    let mut c = claude_command(claude, env);
     c.args(ask.args)
         .current_dir(cwd)
-        // The default account's login, as the sessions have it (not gasho-daemon's own CLAUDE_CONFIG_DIR).
-        .env_remove("CLAUDE_CONFIG_DIR")
-        .envs(env.iter().map(|(k, v)| (k, v)))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -571,6 +583,37 @@ mod tests {
             assert!(tokio::time::Instant::now() < end, "still running: {pids:?}");
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
+    }
+
+    // 4rtofl/Gasho.Epic#715
+    #[test]
+    fn an_api_connection_s_claude_code_takes_none_of_gasho_daemon_s_own_logins() {
+        let given = |env: &[(&str, &str)]| {
+            let env: Vec<(String, String)> = env.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+            let c = claude_command("claude", &env);
+            c.as_std()
+                .get_envs()
+                .map(|(k, v)| {
+                    (
+                        k.to_string_lossy().into_owned(),
+                        v.map(|v| v.to_string_lossy().into_owned()),
+                    )
+                })
+                .collect::<HashMap<_, _>>()
+        };
+        let api = given(&[
+            ("CLAUDE_CONFIG_DIR", "/s/accounts/claude/a"),
+            ("ANTHROPIC_BASE_URL", "https://api.example.com"),
+            ("ANTHROPIC_AUTH_TOKEN", "sk-gasho-test"),
+        ]);
+        assert_eq!(api["ANTHROPIC_API_KEY"], None);
+        assert_eq!(api["CLAUDE_CODE_OAUTH_TOKEN"], None);
+        assert_eq!(api["CLAUDE_CONFIG_DIR"].as_deref(), Some("/s/accounts/claude/a"));
+        assert_eq!(api["ANTHROPIC_AUTH_TOKEN"].as_deref(), Some("sk-gasho-test"));
+        // Another account's goes on as before.
+        let other = given(&[("CLAUDE_CONFIG_DIR", "/s/accounts/claude/b")]);
+        assert!(!other.contains_key("ANTHROPIC_API_KEY") && !other.contains_key("CLAUDE_CODE_OAUTH_TOKEN"));
+        assert_eq!(given(&[])["CLAUDE_CONFIG_DIR"], None);
     }
 
     #[tokio::test]

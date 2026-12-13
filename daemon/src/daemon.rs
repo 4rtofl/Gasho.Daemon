@@ -1346,7 +1346,9 @@ impl Daemon {
                 ..c.clone()
             }),
         };
-        let accounts = self.accounts.machine(s.claude.is_some(), s.codex.is_some());
+        let accounts = self
+            .accounts
+            .machine(s.claude.is_some(), s.codex.is_some(), self.api_accounts_on());
         let m = DaemonToHub::Capabilities {
             accounts: Some(accounts),
             beta_features: Some(self.beta_known()),

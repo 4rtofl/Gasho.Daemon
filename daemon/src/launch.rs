@@ -3105,6 +3105,7 @@ impl Daemon {
                     .await
             }
             o if o.starts_with("automation.") => self.on_automation_control(o, &req).await,
+            o if o.starts_with("account.") => self.on_account_control(o, &req).await,
             _ => failure(&format!("unknown op: {op}")),
         }
     }

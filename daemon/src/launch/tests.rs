@@ -2929,7 +2929,7 @@ fn a_session_starts_with_the_default_account_its_claude_config_dir_linking_to_th
             f.claude_dir.join("sessions")
         );
         // The capabilities tell the accounts, the default among them.
-        let accounts = d.accounts.machine(true, false).claude.unwrap().accounts;
+        let accounts = d.accounts.machine(true, false, false).claude.unwrap().accounts;
         let ids: Vec<(&str, bool)> = accounts.iter().map(|a| (a.id.as_str(), a.default)).collect();
         assert_eq!(ids, [("home", false), (id, true)]);
     });
@@ -3259,5 +3259,159 @@ fn claude_code_gets_set_steps_and_the_paragraph_only_while_work_steps_is_enabled
         for env in [off_env, steps_env, both_env] {
             assert!(!env.contains_key("CLAUDE_CODE_ENABLE_TODO_TOOLS"), "{env:?}");
         }
+    });
+}
+
+// 4rtofl/Gasho.Epic#715
+#[test]
+fn an_api_connection_added_from_the_control_socket_starts_sessions_with_its_api_only_while_enabled_and_stays_while_used()
+ {
+    rt().block_on(async {
+        const KEY: &str = "sk-gasho-test-key-not-real";
+        const URL: &str = "https://api.example.com/anthropic";
+        let f = fixture();
+        let fake = Arc::new(FakeStart::new(&f));
+        let (d, mut sent) = f.daemon(fake.clone());
+        let folder = folder_of(&f);
+        let control = |req: Value| {
+            let d = d.clone();
+            async move { d.on_control(crate::control::parse_request(&req).unwrap()).await }
+        };
+        let launch = |account: Option<String>| {
+            let d = d.clone();
+            let folder = folder.clone();
+            async move {
+                d.launch_with_profile(
+                    &folder,
+                    Some("api"),
+                    true,
+                    None,
+                    false,
+                    None,
+                    None,
+                    None,
+                    None,
+                    account.as_deref(),
+                )
+                .await
+            }
+        };
+        let reply = async |sent: &mut tokio::sync::mpsc::UnboundedReceiver<String>, id: &str| loop {
+            let v: Value = serde_json::from_str(&sent.recv().await.unwrap()).unwrap();
+            if v["type"] == "command.result" && v["requestId"] == id {
+                break v["result"].clone();
+            }
+        };
+        let add =
+            |url: &str| json!({ "op": "account.add-api", "name": "Local", "url": url, "model": "qwen", "key": KEY });
+
+        // Added while the Beta features are off: not told, not used, listed as such.
+        let refused = control(add("http://api.example.com")).await;
+        assert_eq!(refused["ok"], false, "{refused}");
+        let added = control(add(URL)).await;
+        assert_eq!(added["ok"], true, "{added}");
+        assert_eq!(added["active"], false);
+        let id = added["id"].as_str().unwrap().to_string();
+        let listed = control(json!({ "op": "account.list" })).await;
+        let api = listed["accounts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|a| a["id"] == id.as_str())
+            .unwrap();
+        assert_eq!(api["api"], json!({ "name": "Local", "model": "qwen" }));
+        assert_eq!(api["active"], false);
+        for answer in [&refused, &added, &listed] {
+            let text = answer.to_string();
+            assert!(!text.contains(KEY) && !text.contains("api.example.com"), "{text}");
+        }
+
+        // Not started with it until api-accounts and session-accounts are both enabled.
+        assert!(launch(Some(id.clone())).await.error.is_some());
+        d.on_hub_message(HubToDaemon::Beta {
+            enabled: vec!["session-accounts".into()],
+        });
+        assert!(launch(Some(id.clone())).await.error.unwrap().contains("api-accounts"));
+        assert!(fake.started.lock().unwrap().is_empty());
+        d.on_hub_message(HubToDaemon::Beta {
+            enabled: vec!["session-accounts".into(), "api-accounts".into()],
+        });
+
+        // Started with it: its API in its environment, neither the URL nor the key in its arguments.
+        let r = launch(Some(id.clone())).await;
+        assert_eq!(r.session_id.as_deref(), Some(SID), "{r:?}");
+        let started = fake.started.lock().unwrap()[0].clone();
+        assert_eq!(started.env.get("ANTHROPIC_BASE_URL").map(String::as_str), Some(URL));
+        assert_eq!(started.env.get("ANTHROPIC_AUTH_TOKEN").map(String::as_str), Some(KEY));
+        assert_eq!(started.env.get("ANTHROPIC_MODEL").map(String::as_str), Some("qwen"));
+        assert!(started.env.get("ANTHROPIC_API_KEY").is_none());
+        assert!(
+            !started
+                .args
+                .iter()
+                .any(|a| a.contains(KEY) || a.contains("api.example.com")),
+            "{:?}",
+            started.args
+        );
+        assert!(d.runs_on_api(SID));
+        assert_eq!(d.claude_account_of(SID).as_deref(), Some(id.as_str()));
+
+        // In use, it is neither removed nor logged out (forced or not), and never made the default.
+        let r = control(json!({ "op": "account.remove", "id": id })).await;
+        assert_eq!(r["ok"], false);
+        assert_eq!(r["inUse"], json!([{ "sessionId": SID, "name": "api" }]));
+        assert!(r["error"].as_str().unwrap().contains("session remove"), "{r}");
+        for force in [None, Some(true)] {
+            d.on_hub_message(HubToDaemon::AccountLogout {
+                request_id: "out".into(),
+                agent: AgentKind::Claude,
+                account: id.clone(),
+                force,
+            });
+            let r = reply(&mut sent, "out").await;
+            assert_eq!(r["ok"], false, "{r}");
+            assert!(r["error"].as_str().unwrap().contains("account remove"), "{r}");
+        }
+        d.on_hub_message(HubToDaemon::AccountDefaultSet {
+            request_id: "default".into(),
+            agent: AgentKind::Claude,
+            account: id.clone(),
+        });
+        assert_eq!(reply(&mut sent, "default").await["ok"], false);
+        assert_eq!(d.accounts.default_id(crate::accounts::Agent::Claude), "home");
+        // Its API has no plan to read the usage of.
+        d.on_hub_message(HubToDaemon::Beta {
+            enabled: vec!["session-accounts".into(), "api-accounts".into(), "account-usage".into()],
+        });
+        d.on_hub_message(HubToDaemon::UsageGet {
+            agent: None,
+            account: Some(id.clone()),
+        });
+        let usage = loop {
+            let v: Value = serde_json::from_str(&sent.recv().await.unwrap()).unwrap();
+            if v["type"] == "usage" {
+                break v;
+            }
+        };
+        assert!(usage["error"].as_str().unwrap().contains("API 接続"), "{usage}");
+        assert!(d.accounts.is_api(&id));
+
+        // A session started without an account gets nothing of it.
+        d.managed().remove(SID);
+        let r = launch(None).await;
+        assert!(r.ok, "{r:?}");
+        let plain = fake.started.lock().unwrap()[1].clone();
+        assert!(
+            !plain.env.keys().any(|k| k.starts_with("ANTHROPIC_")),
+            "{:?}",
+            plain.env
+        );
+
+        // Once no session runs with it, it goes with its key.
+        assert!(d.sessions_with_account(&id).is_empty());
+        let r = control(json!({ "op": "account.remove", "id": id })).await;
+        assert_eq!(r["ok"], true, "{r}");
+        assert!(!d.accounts.has(crate::accounts::Agent::Claude, &id));
+        assert!(!f.dir.join("accounts/api-keys").join(&id).exists());
     });
 }

@@ -1,6 +1,7 @@
 // The daemon's local control socket (control.ts): a Unix socket in its state folder (0600, so only the user who runs
 // it), through which `gasho-daemon session …` and `gasho-daemon worktree …` start sessions, type into them, list and
-// remove them, remove worktrees, and `gasho-daemon update` updates it, without the Gasho server. One line of JSON per request, one line of JSON back,
+// remove them, remove worktrees, `gasho-daemon account` adds and removes API connections, and `gasho-daemon update`
+// updates it, without the Gasho server. One line of JSON per request, one line of JSON back,
 // then the connection closes. What it does is what the same commands from the Gasho server do: nothing of its own.
 // Naming a worktree is the exception: the Gasho server keeps the names, and the daemon asks it.
 // Requests and answers are handled as JSON, in the form control.ts gives them.
@@ -235,6 +236,23 @@ pub fn parse_request(v: &Value) -> Result<Value, String> {
             if let Some(n) = name {
                 put("name", json!(n));
             }
+        }
+        "account.list" => put("op", json!(op)),
+        "account.add-api" => {
+            put("op", json!(op));
+            for k in ["name", "url", "model", "key"] {
+                put(k, json!(s(k, false)?));
+            }
+            match r.get("contextTokens") {
+                None => {}
+                Some(n) if n.as_u64().is_some() => put("contextTokens", n.clone()),
+                Some(_) => return Err("contextTokens must be a whole number".into()),
+            }
+        }
+        "account.remove" => {
+            let id = s("id", false)?;
+            put("op", json!(op));
+            put("id", json!(id));
         }
         "automation.list" => put("op", json!(op)),
         "automation.add" | "automation.update" => {
