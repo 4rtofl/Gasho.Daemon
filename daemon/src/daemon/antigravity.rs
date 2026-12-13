@@ -11,7 +11,7 @@ use gasho_protocol::{
     InputFile, Int, PastConversation, SessionWire, SessionWireReposItem, SwitchField,
 };
 
-use super::beta::{ACTIVITY_WHILE_WORKING, JUST_CHAT_PICKERS, REPLY_VISUALS};
+use super::beta::{ACTIVITY_WHILE_WORKING, JUST_CHAT_PICKERS};
 use super::{Daemon, every, spawn};
 use crate::acp_rpc::AcpRpc;
 use crate::antigravity::{AgyImage, AgyInput, AgyOptions, AgySessions, AgySwitch, LOGIN};
@@ -22,8 +22,8 @@ use crate::hub_client::Hub;
 use crate::launch::{InputFrom, Switches, error, result};
 use crate::log;
 use crate::managed::{own_clean_env, session_name};
-use crate::session_args::GashoMcp;
 use crate::session_args::antigravity_instructions;
+use crate::session_args::{GashoMcp, Tools};
 use crate::util::js_len;
 
 /// How often the repository, branch and worktree of Antigravity's sessions are read again.
@@ -86,17 +86,18 @@ pub(super) fn antigravity_parts(
         version: super::DAEMON_VERSION.into(),
         instructions: {
             let (daemon, plugin_dir) = (daemon.clone(), plugin_dir.map(Path::to_path_buf));
-            Arc::new(move |visuals| {
+            Arc::new(move |tools| {
                 let waits = daemon().is_some_and(|d| d.beta_enabled(ACTIVITY_WHILE_WORKING));
-                antigravity_instructions(plugin_dir.as_deref(), waits, visuals)
+                antigravity_instructions(plugin_dir.as_deref(), waits, tools)
             })
         },
         mcp: mcp_program.map(|p| GashoMcp {
             program: p.to_path_buf(),
+            tools: Tools::default(),
         }),
-        reply_visuals: {
+        mcp_tools: {
             let daemon = daemon.clone();
-            Arc::new(move || daemon().is_some_and(|d| d.beta_enabled(REPLY_VISUALS)))
+            Arc::new(move || daemon().map(|d| d.mcp_tools()).unwrap_or_default())
         },
         // `agy acp`, as the person installed it: nothing else is passed to it but, for a chat, its agent (chat.rs),
         // written into the folder first. A chat is not started without it.

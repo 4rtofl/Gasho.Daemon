@@ -13,13 +13,13 @@ use tokio::sync::watch;
 
 use super::Daemon;
 use crate::log;
-use crate::session_args::GashoMcp;
+use crate::session_args::{GashoMcp, Tools};
 
 /// The ids of the Beta features this gasho-daemon knows. A feature that needs gasho-daemon (requires.daemon in the
 /// list) is enabled only while every gasho-daemon connected says its id. The id of a feature that this version does
 /// not run is not said: the Gasho server would take it as there. A Beta feature of gasho-daemon adds its id here, with
 /// the code that runs it.
-pub(crate) const KNOWN: [&str; 10] = [
+pub(crate) const KNOWN: [&str; 11] = [
     SESSION_PAGING,
     GITHUB_AUTOMATIONS,
     CLONE_PALETTE,
@@ -30,6 +30,7 @@ pub(crate) const KNOWN: [&str; 10] = [
     ACTIVITY_WHILE_WORKING,
     JUST_CHAT_PICKERS,
     REPLY_VISUALS,
+    WORK_STEPS,
 ];
 
 /// The session screen that shows a conversation a turn at a time (Gasho.Hub's docs/session-paging.md): the sessions
@@ -77,6 +78,11 @@ pub(crate) const JUST_CHAT_PICKERS: &str = "just-chat-pickers";
 /// (`gasho-daemon mcp`, with visual_guide and visual_check) and a paragraph of the rule on gasho-ui blocks. Read when a
 /// session starts: one that runs keeps what it was started with.
 pub(crate) const REPLY_VISUALS: &str = "reply-visuals";
+
+/// The steps of a piece of work (4rtofl/Gasho.Epic#702; steps.rs): the sessions Gasho starts are given its MCP server
+/// with set_steps, and a paragraph of the rule on writing the steps with it. Read when a session starts, as
+/// reply-visuals is.
+pub(crate) const WORK_STEPS: &str = "work-steps";
 
 /// The ids this gasho-daemon says it knows (KNOWN), and those enabled for it, as the Gasho server last told.
 pub(crate) struct BetaFeatures {
@@ -128,14 +134,23 @@ impl Daemon {
         self.beta.enabled(id)
     }
 
-    /// Gasho's MCP server, for a session that starts now: while reply-visuals is enabled, and the program that runs it
-    /// is known.
+    /// The tools of Gasho's MCP server that a session started now is given: those of the Beta features enabled.
+    pub(crate) fn mcp_tools(&self) -> Tools {
+        Tools {
+            visuals: self.beta_enabled(REPLY_VISUALS),
+            steps: self.beta_enabled(WORK_STEPS),
+        }
+    }
+
+    /// Gasho's MCP server, for a session that starts now: while reply-visuals or work-steps is enabled, with the tools
+    /// of those enabled, and when the program that runs it is known.
     pub(crate) fn gasho_mcp(&self) -> Option<GashoMcp> {
-        if !self.beta_enabled(REPLY_VISUALS) {
+        let tools = self.mcp_tools();
+        if !tools.any() {
             return None;
         }
         let program = self.l().mcp_program.clone()?;
-        Some(GashoMcp { program })
+        Some(GashoMcp { program, tools })
     }
 
     /// The ids that the capabilities say.
@@ -196,7 +211,8 @@ mod tests {
                 "codex-account-servers",
                 "activity-while-working",
                 "just-chat-pickers",
-                "reply-visuals"
+                "reply-visuals",
+                "work-steps"
             ])
         );
 

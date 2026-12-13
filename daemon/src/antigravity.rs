@@ -30,7 +30,7 @@ use crate::dialogs::title_name;
 use crate::launch::{error, result};
 use crate::log;
 use crate::managed::random_uuid;
-use crate::session_args::GashoMcp;
+use crate::session_args::{GashoMcp, Tools};
 use crate::terminal::BoxFuture;
 use crate::util::{clip, iso_time, now_ms};
 
@@ -104,15 +104,15 @@ pub struct AgyOptions {
     /// gasho-daemon's version, told in initialize.
     pub version: String,
     /// The rule a conversation is started with (`_meta.antigravity.systemPrompt.append` of session/new), as it is when
-    /// the conversation starts: it depends on the Beta features enabled, and on whether the conversation is given
-    /// Gasho's MCP server.
-    pub instructions: Arc<dyn Fn(bool) -> String + Send + Sync>,
+    /// the conversation starts: it depends on the Beta features enabled, and on the tools of Gasho's MCP server the
+    /// conversation is given.
+    pub instructions: Arc<dyn Fn(Tools) -> String + Send + Sync>,
     /// Gasho's MCP server (`gasho-daemon mcp`), when the program that runs it is known.
     pub mcp: Option<GashoMcp>,
-    /// Whether a conversation started now is given Gasho's MCP server, and the rule on the figures of a reply (the Beta
-    /// feature reply-visuals). A conversation keeps what it was started with: agy is given the server again when it is
-    /// opened again (session/load and session/resume forget it), as agy keeps the rule.
-    pub reply_visuals: Arc<dyn Fn() -> bool + Send + Sync>,
+    /// The tools of Gasho's MCP server that a conversation started now is given, with the paragraphs of the rule on them
+    /// (the Beta features reply-visuals and work-steps). A conversation keeps what it was started with: agy is given
+    /// the server again when it is opened again (session/load and session/resume forget it), as agy keeps the rule.
+    pub mcp_tools: Arc<dyn Fn() -> Tools + Send + Sync>,
     /// Starts `agy acp` in a folder, connected to `handler`, as a chat or not.
     pub start: Start,
     pub describe: Arc<dyn Fn(String) -> BoxFuture<'static, Option<Folder>> + Send + Sync>,
@@ -288,9 +288,9 @@ struct Saved {
     /// Inputs not sent yet.
     #[serde(default, skip_serializing_if = "VecDeque::is_empty")]
     queue: VecDeque<AgyInput>,
-    /// Started with Gasho's MCP server (AgyOptions::reply_visuals).
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    visuals: bool,
+    /// The tools of Gasho's MCP server it was started with (AgyOptions::mcp_tools): `visuals` and `steps`.
+    #[serde(flatten)]
+    tools: Tools,
 }
 
 type Opening = Shared<BoxFuture<'static, Result<(), String>>>;
@@ -638,7 +638,7 @@ fn command_line(update: &Value) -> Option<String> {
 }
 
 /// A tool's call as the conversation shows it.
-fn tool_use(update: &Value) -> Option<TranscriptBlock> {
+pub(crate) fn tool_use(update: &Value) -> Option<TranscriptBlock> {
     let id = str_at(update, "toolCallId")?;
     let title = str_at(update, "title").unwrap_or("");
     let name = str_at(update, "name").filter(|n| !n.is_empty()).unwrap_or(title);
@@ -868,9 +868,12 @@ impl AgySessions {
                 "この Effort は選べません：{e}（low・medium・high・xhigh・max のどれか）"
             ));
         }
-        // Gasho's MCP server and the rule on the figures of a reply, as reply-visuals is now: the session keeps them.
+        // Gasho's MCP server and the rule on its tools, as reply-visuals and work-steps are now: the session keeps them.
         // A chat has the web only, so it has neither.
-        let visuals = !chat && self.o.mcp.is_some() && (self.o.reply_visuals)();
+        let tools = match &self.o.mcp {
+            Some(_) if !chat => (self.o.mcp_tools)(),
+            _ => Tools::default(),
+        };
         let rpc = (self.o.start)(cwd, chat, self.handler())?;
         // Closed unless the session is added (also when the launch is given up on).
         let closing = CloseOnDrop::new(&rpc);
@@ -883,11 +886,11 @@ impl AgySessions {
             rpc.request("initialize", hello(&self.o.version), Some(OPEN_TIMEOUT))
                 .await
                 .map_err(|e| message_of(&e))?;
-            let mut params = json!({ "cwd": cwd, "mcpServers": self.mcp_servers(visuals) });
+            let mut params = json!({ "cwd": cwd, "mcpServers": self.mcp_servers(tools) });
             let instructions = if chat {
                 String::new()
             } else {
-                (self.o.instructions)(visuals)
+                (self.o.instructions)(tools)
             };
             if !instructions.is_empty() {
                 params["_meta"] = json!({ "antigravity": { "systemPrompt": { "append": instructions } } });
@@ -923,7 +926,7 @@ impl AgySessions {
             last_activity_at: now,
             launched_by: parent,
             profile: chat.then(|| crate::chat::word_of(&SessionProfile::Chat).to_string()),
-            visuals,
+            tools,
             ..Saved::default()
         };
         let config = opened.get("configOptions").unwrap_or(&Value::Null);
@@ -1154,23 +1157,23 @@ impl AgySessions {
         r
     }
 
-    /// `mcpServers` of session/new, session/load and session/resume: Gasho's MCP server for a session that has it.
-    fn mcp_servers(&self, visuals: bool) -> Value {
-        match self.o.mcp.as_ref().filter(|_| visuals) {
+    /// `mcpServers` of session/new, session/load and session/resume: Gasho's MCP server with the session's tools.
+    fn mcp_servers(&self, tools: Tools) -> Value {
+        match self.o.mcp.as_ref().and_then(|m| m.with(tools)) {
             Some(mcp) => json!([mcp.acp()]),
             None => json!([]),
         }
     }
 
     async fn open(self: &Arc<Self>, id: &str, serial: u64) -> Result<(), String> {
-        let (cwd, fresh, chat, visuals) = {
+        let (cwd, fresh, chat, tools) = {
             let mut inner = self.lock();
             let s = inner.session(id, serial).ok_or(NO_SESSION)?;
             (
                 s.info.cwd.clone(),
                 s.saved.entries.is_empty(),
                 s.saved.profile.is_some(),
-                s.saved.visuals,
+                s.saved.tools,
             )
         };
         if !tokio::fs::metadata(&cwd).await.is_ok_and(|m| m.is_dir()) {
@@ -1213,7 +1216,7 @@ impl AgySessions {
             {
                 s.replay = Some(fresh);
             }
-            let params = json!({ "sessionId": id, "cwd": cwd, "mcpServers": self.mcp_servers(visuals) });
+            let params = json!({ "sessionId": id, "cwd": cwd, "mcpServers": self.mcp_servers(tools) });
             rpc.request(method, params, Some(OPEN_TIMEOUT)).await.map_err(|e| {
                 if matches!(e, RpcError::Failed { code: Some(-32000), .. }) {
                     (self.o.logged_out)();

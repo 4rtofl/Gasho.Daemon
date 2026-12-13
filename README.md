@@ -127,7 +127,17 @@ Beta 機能 `reply-visuals`（4rtofl/Gasho.Epic#647）が有効な間に起動�
 - `visual_check` の判定と場所は、試作の `check.ts` の見本（`daemon/tests/fixtures/visuals/check.json`）と揃える。Gasho.Web の形の検査も同じ見本に揃える
 - つなぎ方：Claude Code は `--mcp-config=`（`gasho` のサーバー）と `--allowedTools=`（2 つの道具）。Just Chat は `--strict-mcp-config` のまま `gasho` だけを足す。Codex は thread の `config` の `mcp_servers.gasho`（点を含む鍵なので、利用者のサーバーは残る）。Antigravity は `session/new` の `mcpServers`
 - サーバーは、更新で消えない gasho-daemon（install.sh で入れた版なら `current/gasho-daemon`、clone から作ったものはそれ自身）で動かす
-- On・Off は、セッションを起動するときに読む。動いているセッションは、起動したときのまま。Codex の thread と Antigravity の会話は、つないだかを記録に持ち（`visuals`）、読み直すとき（休止からの再開、daemon の再起動、Codex の複製）にも同じサーバーを渡す
+- On・Off は、セッションを起動するときに読む。動いているセッションは、起動したときのまま。Codex の thread と Antigravity の会話は、渡した道具を記録に持ち（`visuals`・`steps`）、読み直すとき（休止からの再開、daemon の再起動、Codex の複製）にも同じサーバーを渡す
+- 渡す道具は `--tools` で絞る（`gasho-daemon mcp --tools visuals,steps`）。`visuals` は `visual_guide`・`visual_check`、`steps` は下の `set_steps`。`--tools` の無い `gasho-daemon mcp`（この前に起動したセッション）は、`visuals` だけを出す
+
+### 作業の工程の道具 set_steps（#211）
+
+Beta 機能 `work-steps`（4rtofl/Gasho.Epic#702）が有効な間に起動するセッションに、同じ MCP のサーバーを道具 `set_steps` つきでつなぎ、決まりの文に段落（`steps.rs` の `RULE_TEXT`）を足します。`reply-visuals` と両方が有効なら、道具も段落も両方です。サーバーを渡すのは、どちらかが有効なとき。Claude Code（Just Chat を含む）・Codex（チャットを含む）・Antigravity（チャットを除く）の渡し方は、上の図と同じです。
+
+- 入力：`{ "steps": [{ "title": 文字列, "status": "pending" | "in_progress" | "completed" }] }`。毎回、工程の一覧をまるごと受ける
+- 断るもの（道具の誤り、`isError`）：`steps` が配列でない・空、`title` が空か無い、知らない `status`、`in_progress` が 2 つ以上。理由を、項目の場所（`steps[1].status` など）つきで返す
+- 状態は持たない。画面（Gasho.Web）は、会話の記録にある `set_steps` の呼び出しの入力から工程を組み立てる。記録での名前は、Claude Code と Codex が `mcp__gasho__set_steps`（Codex は `mcpToolCall` を gasho-daemon がこの名前にする）、Antigravity は agy が付ける名前のまま（本物では確かめていない。モックは `mcp_gasho_set_steps`）
+- Claude Code に `CLAUDE_CODE_ENABLE_TODO_TOOLS` は付けない（Claude Code の TaskCreate と 2 重にしない）
 
 ### 公開
 

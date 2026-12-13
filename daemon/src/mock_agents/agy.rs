@@ -388,6 +388,15 @@ impl Agent {
                         self.update(&c.id, tool_call(id, command, "pending"));
                         self.update(&c.id, tool_done(id, command, output, status == "completed"));
                     }
+                    Event::Tool {
+                        id,
+                        name,
+                        input,
+                        output,
+                    } => {
+                        self.update(&c.id, mcp_call(id, name, input, None));
+                        self.update(&c.id, mcp_call(id, name, input, Some(output)));
+                    }
                 }
             }
             if let Some(e) = &t.error {
@@ -482,6 +491,16 @@ impl Agent {
                         break;
                     }
                 }
+                Step::Tool { name, input, output } => {
+                    self.update(session, mcp_call(&id, &name, &input, None));
+                    self.update(session, mcp_call(&id, &name, &input, Some(&output)));
+                    turn.events.push(Event::Tool {
+                        id,
+                        name,
+                        input,
+                        output,
+                    });
+                }
                 Step::Fail(m) => {
                     failure = Some(m);
                     break;
@@ -513,6 +532,20 @@ impl Agent {
                        "cachedReadTokens": usage.cache_read, "totalTokens": usage.total() },
         }))
     }
+}
+
+/// A call of a tool of Gasho's MCP server, pending until it has `output`. agy's own shape of it is not known (no call
+/// was seen): it is named as agy's binary names MCP tools (mcp_<server>_<tool>), with the tool's name as its title.
+fn mcp_call(id: &str, tool: &str, input: &Value, output: Option<&str>) -> Value {
+    let mut call = json!({
+        "sessionUpdate": if output.is_some() { "tool_call_update" } else { "tool_call" }, "toolCallId": id,
+        "name": format!("mcp_{}_{tool}", crate::mcp::SERVER_NAME), "title": tool, "kind": "other",
+        "status": if output.is_some() { "completed" } else { "pending" }, "rawInput": input,
+    });
+    if let Some(o) = output {
+        call["content"] = json!([{ "type": "content", "content": { "type": "text", "text": o } }]);
+    }
+    call
 }
 
 fn tool_call(id: &str, command: &str, status: &str) -> Value {
@@ -696,7 +729,7 @@ mod tests {
         .await
         .unwrap();
         let k = kinds(&heard);
-        assert_eq!(k.iter().filter(|k| *k == "user_message_chunk").count(), 4);
+        assert_eq!(k.iter().filter(|k| *k == "user_message_chunk").count(), 5);
         assert!(k.contains(&"tool_call_update".to_string()));
         let missing = rpc
             .request("session/load", json!({ "sessionId": "nope", "cwd": "/w" }), T)
@@ -706,5 +739,27 @@ mod tests {
             matches!(missing, crate::acp_rpc::RpcError::Failed { code: Some(-32002), .. }),
             "{missing:?}"
         );
+    }
+
+    // The script of the steps: set_steps as a tool call that gasho-daemon names mcp_gasho_set_steps, with the list as
+    // its input.
+    #[test]
+    fn set_steps_is_a_tool_call_named_as_agy_names_the_tools_of_an_mcp_server() {
+        let input = scenario::steps_input(1);
+        let Some(gasho_protocol::TranscriptBlock::ToolUse {
+            name,
+            input: shown,
+            summary,
+            ..
+        }) = crate::antigravity::tool_use(&mcp_call("c1", "set_steps", &input, None))
+        else {
+            panic!("a tool use");
+        };
+        assert_eq!(name, "mcp_gasho_set_steps");
+        assert_eq!(summary.as_deref(), Some("set_steps"));
+        assert_eq!(serde_json::from_str::<Value>(&shown).unwrap(), input);
+        let done = mcp_call("c1", "set_steps", &input, Some("工程を受けました"));
+        assert_eq!(done["sessionUpdate"], "tool_call_update");
+        assert_eq!(done["status"], "completed");
     }
 }

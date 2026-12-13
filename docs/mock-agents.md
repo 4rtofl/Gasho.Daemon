@@ -29,7 +29,7 @@ gasho-daemon が起動するたびに、3 種のエージェントそれぞれ�
 
 - 見本のフォルダー（`GASHO_MOCK_AGENTS_FOLDER`）の「過去の会話」に、題「モックの見本の会話」で 3 つ並びます
 - 開くと、その会話のセッションになり、そのまま続けて話せます
-- 中身は 4 往復です。ふつうの返事とコマンドの実行、許可を求めて実行したコマンド、図（`gasho-ui`）の入った返事、エラーで止まったターン
+- 中身は 5 往復です。ふつうの返事とコマンドの実行、許可を求めて実行したコマンド、図（`gasho-ui`）の入った返事、工程（`set_steps`）を書きながら進めたターン、エラーで止まったターン
 
 新しく起動したセッションは、空で始まります。
 
@@ -43,11 +43,14 @@ gasho-daemon が起動するたびに、3 種のエージェントそれぞれ�
 | `エラー`・`error` | 少し返事を書いたあと、ターンをエラーで止める |
 | `長い`・`long`・`markdown` | 表・コード・箇条書きを含む長い返事を、少しずつ書く |
 | `図`・`visual`・`gasho-ui` | 返答で使える部品の図（`gasho-ui` のブロック）を、短い説明の文と交えて、部品ごとに 1 つずつ、1 通で書く。最後に、形の誤ったブロックを 1 つ置く。数は作り物 |
+| `工程`・`steps`・`stepper` | 工程を 3 つに分け、取りかかる前に Gasho の MCP の `set_steps` で工程を書く。工程ごとにコマンド（`ls`・`cat README.md`）を実行し、工程を始めるたびに `set_steps` を送り直し、全部終えた一覧を送ってから、まとめの返事を書く |
 | どれも無い | 受け取った文を引いて返事を書き、コマンド（`ls`）を実行し、言葉の一覧を返す |
 
 返事は少しずつ書きます（Claude Code は端末の画面に、Codex は `item/agentMessage/delta` で、Antigravity は `agent_message_chunk` で）。使用量（トークン、コンテキスト、プランの上限）も、ターンごとに決まった値を報告します。
 
 図の返事は約 29,000 字あるので、ほかの返事より大きく切って、12 秒ほどで書き終えます（`GASHO_MOCK_AGENTS_DELAY_MS` が既定のとき）。gasho-daemon は、書き終えた返事だけを画面に送るので、会話の画面には、書き終えてから図がまとめて出ます（途中の JSON が見えるのは、Claude Code の端末だけです）。中身は `daemon/src/mock_agents/figures.md` で、返答で使える部品（`daemon/src/visuals.rs` の `CATALOG`）を足したら、その図も足します（足さないと試験が落ちます）。画面が図にするのは、Beta 機能 `reply-visuals` が有効なときだけで、無効ならコードブロックのまま出ます。
+
+工程の筋書きの `set_steps` は、Gasho の MCP のサーバーを起動せずに、モックが呼んだことにして、サーバーと同じ答え（`daemon/src/steps.rs`）を書きます。会話の記録での名前は、Claude Code が `mcp__gasho__set_steps`、Codex が `mcpToolCall`（server `gasho`、tool `set_steps`。gasho-daemon は `mcp__gasho__set_steps` と読む）、Antigravity が `mcp_gasho_set_steps` です。Antigravity の名前は、本物の agy で確かめていません（agy の本体にある `mcp_%s_%s` からの推し量り）。画面が工程として出すのは、Beta 機能 `work-steps` と `activity-while-working` が有効なときだけです。
 
 モックは、コマンドを実際には実行しません。ファイルも作りません。
 

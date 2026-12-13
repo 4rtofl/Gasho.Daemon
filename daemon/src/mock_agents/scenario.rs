@@ -2,12 +2,20 @@
 // a message with, and the sample conversation that is put back at each start of the daemon. No AI is asked: the
 // answer depends only on the words of the message.
 use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
 
 /// The words that choose a script, as the default answer lists them.
 pub const ASK_WORDS: [&str; 3] = ["許可", "permission", "approve"];
 pub const FAIL_WORDS: [&str; 2] = ["エラー", "error"];
 pub const LONG_WORDS: [&str; 3] = ["長い", "long", "markdown"];
 pub const FIGURE_WORDS: [&str; 3] = ["図", "visual", "gasho-ui"];
+pub const STEPS_WORDS: [&str; 3] = ["工程", "steps", "stepper"];
+
+/// The tool of Gasho's MCP server that the script of the steps calls (mcp.rs), on the server `gasho`.
+pub const SET_STEPS: &str = crate::mcp::SET_STEPS;
+/// The commands the script of the steps runs, one in each step that is not the last.
+pub const READ_COMMAND: &str = "cat README.md";
+const READ_OUTPUT: &str = "# 見本\n\nモックの見本のフォルダーです。";
 
 /// The command the script asks to run: nothing runs it, the mock only says it did.
 pub const ASKED_COMMAND: &str = "touch gasho-mock.txt";
@@ -26,6 +34,8 @@ pub enum Step {
     Text(String),
     /// A command, run (as the mock says) without asking, or once it is allowed.
     Command { command: String, output: String, ask: bool },
+    /// A tool of Gasho's MCP server (SET_STEPS), called with `input`, which answers `output`.
+    Tool { name: String, input: Value, output: String },
     /// The turn fails with this message.
     Fail(String),
 }
@@ -78,6 +88,8 @@ pub fn reply_to(text: &str, n: usize) -> (Vec<Step>, Usage) {
         vec![Step::Text(LONG_TEXT.into())]
     } else if has(&FIGURE_WORDS) {
         vec![Step::Text(FIGURES_TEXT.trim_end().into())]
+    } else if has(&STEPS_WORDS) {
+        steps_script(&quoted)
     } else {
         vec![
             Step::Text(format!("「{quoted}」を受け取りました。フォルダーの中を見てみます。")),
@@ -106,12 +118,71 @@ pub fn reply_to(text: &str, n: usize) -> (Vec<Step>, Usage) {
     (steps, usage)
 }
 
+/// The titles of the steps of the script of the steps.
+pub const STEP_TITLES: [&str; 3] = ["フォルダーの中を見る", "README を読む", "わかったことをまとめる"];
+
+/// The list of steps that set_steps is given when `done` of STEP_TITLES are done, and the next is at work.
+pub fn steps_input(done: usize) -> Value {
+    let steps: Vec<Value> = STEP_TITLES
+        .iter()
+        .enumerate()
+        .map(|(i, title)| {
+            let status = match i.cmp(&done) {
+                std::cmp::Ordering::Less => "completed",
+                std::cmp::Ordering::Equal => "in_progress",
+                std::cmp::Ordering::Greater => "pending",
+            };
+            json!({ "title": title, "status": status })
+        })
+        .collect();
+    json!({ "steps": steps })
+}
+
+/// set_steps with the steps when `done` of them are done, answered as Gasho's MCP server answers.
+fn set_steps(done: usize) -> Step {
+    let input = steps_input(done);
+    let output = crate::steps::answer(&input).0;
+    Step::Tool {
+        name: SET_STEPS.into(),
+        input,
+        output,
+    }
+}
+
+/// The script of the steps (the Beta feature work-steps): the steps written with set_steps before the work, and again
+/// as each step starts, a command in each, and the steps all done before the last words.
+fn steps_script(quoted: &str) -> Vec<Step> {
+    vec![
+        Step::Text(format!("「{quoted}」ですね。工程に分けて進めます。")),
+        set_steps(0),
+        Step::Command {
+            command: LISTED_COMMAND.into(),
+            output: LISTED_OUTPUT.into(),
+            ask: false,
+        },
+        set_steps(1),
+        Step::Command {
+            command: READ_COMMAND.into(),
+            output: READ_OUTPUT.into(),
+            ask: false,
+        },
+        set_steps(2),
+        set_steps(STEP_TITLES.len()),
+        Step::Text(STEPS_TEXT.into()),
+    ]
+}
+
+const STEPS_TEXT: &str = "工程を終えました（モックなので、実際には何も実行していません）。\n\n\
+- フォルダーには README.md・src・tests がある\n\
+- README.md は、見本のフォルダーだと書いている";
+
 const DEFAULT_TEXT: &str = "これはモックのエージェントの返事です。AI は呼んでいません。\n\n\
 文に次の言葉を入れると、筋書きが変わります。\n\n\
 - 「許可」：コマンドの実行の許可を求める\n\
 - 「エラー」：ターンをエラーで止める\n\
 - 「長い」：表やコードを含む長い返事を、少しずつ書く\n\
-- 「図」：返答で使える図（gasho-ui）を 1 つずつ並べる";
+- 「図」：返答で使える図（gasho-ui）を 1 つずつ並べる\n\
+- 「工程」：工程を set_steps で書きながら、工程ごとにコマンドを実行する";
 
 const LONG_TEXT: &str = "長い返事の見本です。少しずつ書いていきます。\n\n\
 ## 表\n\n\
@@ -134,12 +205,13 @@ fn main() {\n    println!(\"モックの見本です\");\n}\n\
 /// then one of a wrong shape: how the screens show what they cannot draw.
 const FIGURES_TEXT: &str = include_str!("figures.md");
 
-/// The messages of the sample conversation, in order: a plain answer, a command that was allowed, the figures, and an
-/// error.
-pub const SAMPLE_PROMPTS: [&str; 4] = [
+/// The messages of the sample conversation, in order: a plain answer, a command that was allowed, the figures, the
+/// steps, and an error.
+pub const SAMPLE_PROMPTS: [&str; 5] = [
     "このフォルダーに何があるか見てください",
     "見本のファイルを作ってください（許可を求めて）",
     "返答で使える図を見せてください",
+    "工程に分けて、このフォルダーを調べてください",
     "エラーになる場合も見せてください",
 ];
 
@@ -211,6 +283,13 @@ pub enum Event {
         output: String,
         /// completed, failed or declined.
         status: String,
+    },
+    /// A tool of Gasho's MCP server (Step::Tool).
+    Tool {
+        id: String,
+        name: String,
+        input: Value,
+        output: String,
     },
 }
 
@@ -305,6 +384,12 @@ pub fn sample_turn(prompt: &str, n: usize, id: &str, at: i64) -> Turn {
                 command,
                 output,
                 status: "completed".into(),
+            }),
+            Step::Tool { name, input, output } => events.push(Event::Tool {
+                id,
+                name,
+                input,
+                output,
             }),
             Step::Fail(m) => {
                 outcome = Outcome::Failed;
@@ -416,7 +501,60 @@ mod tests {
         assert_eq!(steps, vec![Step::Text(LONG_TEXT.into())]);
         let (steps, _) = reply_to("こんにちは", 0);
         assert!(matches!(&steps[1], Step::Command { command, ask: false, .. } if command == LISTED_COMMAND));
-        assert!(matches!(&steps[2], Step::Text(t) if t.contains("「許可」") && t.contains("「図」")));
+        assert!(
+            matches!(&steps[2], Step::Text(t) if t.contains("「許可」") && t.contains("「図」") && t.contains("「工程」"))
+        );
+    }
+
+    // The script of the steps: set_steps before the work and as each step starts, a command in each step, the steps
+    // all done before the last words; each list one that set_steps takes, as Gasho's MCP server answers it.
+    #[test]
+    fn the_steps_are_written_with_set_steps_before_the_work_and_as_each_step_starts() {
+        for text in ["工程に分けて", "Use STEPS", "stepper を見せて"] {
+            assert!(
+                reply_to(text, 0)
+                    .0
+                    .iter()
+                    .any(|s| matches!(s, Step::Tool { name, .. } if name == SET_STEPS)),
+                "{text}"
+            );
+        }
+        let (steps, _) = reply_to("工程に分けて調べて", 0);
+        let kinds: Vec<&str> = steps
+            .iter()
+            .map(|s| match s {
+                Step::Text(_) => "text",
+                Step::Command { .. } => "command",
+                Step::Tool { .. } => "set_steps",
+                Step::Fail(_) => "fail",
+            })
+            .collect();
+        assert_eq!(
+            kinds,
+            [
+                "text",
+                "set_steps",
+                "command",
+                "set_steps",
+                "command",
+                "set_steps",
+                "set_steps",
+                "text"
+            ]
+        );
+        let done: Vec<usize> = steps
+            .iter()
+            .filter_map(|s| match s {
+                Step::Tool { input, output, .. } => {
+                    let taken = crate::steps::check(input).unwrap();
+                    assert_eq!(*output, crate::steps::answer(input).0);
+                    assert_eq!(taken.count, STEP_TITLES.len());
+                    Some(taken.completed)
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(done, [0, 1, 2, 3]);
     }
 
     /// The JSON of each gasho-ui block of `text`, in order.
@@ -471,16 +609,24 @@ mod tests {
     }
 
     #[test]
-    fn the_sample_conversation_has_a_plain_answer_an_allowed_command_the_figures_and_an_error() {
+    fn the_sample_conversation_has_a_plain_answer_an_allowed_command_the_figures_the_steps_and_an_error() {
         let c = sample_conversation("s1", "/w", 10_000_000);
-        assert_eq!(c.turns.len(), 4);
+        assert_eq!(c.turns.len(), 5);
         assert_eq!(c.turns[0].outcome, Outcome::Completed);
         assert!(c.turns[1].events.iter().any(
             |e| matches!(e, Event::Command { command, status, .. } if command == ASKED_COMMAND && status == "completed")
         ));
         assert!(matches!(&c.turns[2].events[..], [Event::Text { text, .. }] if text == FIGURES_TEXT.trim_end()));
-        assert_eq!(c.turns[3].outcome, Outcome::Failed);
-        assert_eq!(c.turns[3].error.as_deref(), Some(FAIL_MESSAGE));
+        assert_eq!(
+            c.turns[3]
+                .events
+                .iter()
+                .filter(|e| matches!(e, Event::Tool { name, .. } if name == SET_STEPS))
+                .count(),
+            4
+        );
+        assert_eq!(c.turns[4].outcome, Outcome::Failed);
+        assert_eq!(c.turns[4].error.as_deref(), Some(FAIL_MESSAGE));
         assert_eq!(c.name.as_deref(), Some(SAMPLE_TITLE));
     }
 

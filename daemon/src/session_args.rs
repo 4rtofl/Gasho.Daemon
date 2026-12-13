@@ -17,6 +17,7 @@ use indexmap::IndexMap;
 use serde_json::{Map, Value, json};
 
 use crate::log;
+pub use crate::mcp::Tools;
 use crate::util::{Run, run};
 
 /// The variables the relay reads: where to send, the hook server's secret, and the user's own status line command.
@@ -44,20 +45,16 @@ const WAIT_RULE: &str = "ターンを終えるときに、後で自分から作�
 /// it from reaching gasho-daemon, which reads the command itself.
 const WAIT_AS_IS: &str = "このコマンドは、承認を求めずに（サンドボックスの外で実行する承認も求めずに）そのまま実行する。失敗しても、実行したことは Gasho に伝わるので、やり直さない。ほかのコマンドと `&&`・`;`・`|` などでつながず、`cd` も前に付けず、それだけを 1 つのコマンドとして実行する。";
 
-/// The paragraph on the figures of a reply (visuals::RULE_TEXT), for a session given Gasho's MCP server (GashoMcp).
-fn visuals_rule(visuals: bool) -> &'static str {
-    if visuals { crate::visuals::RULE_TEXT } else { "" }
-}
-
 /// The rule of the sessions of Claude Code that Gasho starts, appended to the system prompt: what to do instead of a
 /// subagent in a worktree, with `waits` (the Beta feature activity-while-working) when to run
-/// `gasho-daemon session wait`, and with `visuals` (the Beta feature reply-visuals) when to put a figure in a reply.
-pub fn system_prompt(waits: bool, visuals: bool) -> String {
+/// `gasho-daemon session wait`, and the paragraphs on the tools of Gasho's MCP server it is given (`tools`, by the
+/// Beta features reply-visuals and work-steps): when to put a figure in a reply, and when to write the steps.
+pub fn system_prompt(waits: bool, tools: Tools) -> String {
     let instead = format!("{LAUNCH_INSTEAD}手順はスキル {LAUNCH_SKILL} にある（{LAUNCH_STEPS}）。");
     let wait = if waits { WAIT_RULE } else { "" };
-    let visuals = visuals_rule(visuals);
+    let tools = tools.rule();
     format!(
-        "{STARTED_BY_GASHO}worktree で作業するとき、また作業を worktree に分けて任せるときは、Agent ツールの isolation: \"worktree\" の Subagent や EnterWorktree を使わず、{instead}「Subagent でやって」と頼まれても、worktree を使う作業はこの形にする（これらは hook で止められる）。worktree を使わない Subagent（Explore などの調べもの）はそのまま使ってよい。{wait}{visuals}"
+        "{STARTED_BY_GASHO}worktree で作業するとき、また作業を worktree に分けて任せるときは、Agent ツールの isolation: \"worktree\" の Subagent や EnterWorktree を使わず、{instead}「Subagent でやって」と頼まれても、worktree を使う作業はこの形にする（これらは hook で止められる）。worktree を使わない Subagent（Explore などの調べもの）はそのまま使ってよい。{wait}{tools}"
     )
 }
 
@@ -67,7 +64,7 @@ pub fn system_prompt(waits: bool, visuals: bool) -> String {
 /// `session launch` alone, written out whole, and without a rule to allow it from then on. An approval "from now on"
 /// is a prefix rule kept for every thread of Codex, and `session send` (whose "!" runs a shell), `session remove` and
 /// `worktree remove` outside the sandbox would let a thread get round its sandbox and its approvals.
-pub fn codex_instructions(plugin_dir: Option<&Path>, waits: bool, visuals: bool) -> String {
+pub fn codex_instructions(plugin_dir: Option<&Path>, waits: bool, tools: Tools) -> String {
     let skill = match plugin_dir {
         Some(dir) => {
             let file = dir.join("skills").join("launch-gasho-session").join("SKILL.md");
@@ -83,16 +80,16 @@ pub fn codex_instructions(plugin_dir: Option<&Path>, waits: bool, visuals: bool)
     } else {
         String::new()
     };
-    let visuals = visuals_rule(visuals);
+    let tools = tools.rule();
     format!(
-        "{STARTED_BY_GASHO}worktree で作業するとき、また作業を worktree に分けて任せるときは、subagent にその worktree で作業させず、{LAUNCH_INSTEAD}手順は、{LAUNCH_STEPS}。{skill}{CODEX_LAUNCH_ONLY}「subagent でやって」と頼まれても、worktree を使う作業はこの形にする。worktree を使わない subagent はそのまま使ってよい。{wait}{visuals}"
+        "{STARTED_BY_GASHO}worktree で作業するとき、また作業を worktree に分けて任せるときは、subagent にその worktree で作業させず、{LAUNCH_INSTEAD}手順は、{LAUNCH_STEPS}。{skill}{CODEX_LAUNCH_ONLY}「subagent でやって」と頼まれても、worktree を使う作業はこの形にする。worktree を使わない subagent はそのまま使ってよい。{wait}{tools}"
     )
 }
 
 /// The same rule for the conversations of Antigravity that Gasho starts (`_meta.antigravity.systemPrompt.append` of
 /// session/new, which agy keeps after session/resume). agy has neither the plugin nor the hook either; it asks before it
 /// runs any command, so the person approves `gasho-daemon session launch` as any other.
-pub fn antigravity_instructions(plugin_dir: Option<&Path>, waits: bool, visuals: bool) -> String {
+pub fn antigravity_instructions(plugin_dir: Option<&Path>, waits: bool, tools: Tools) -> String {
     let skill = match plugin_dir {
         Some(dir) => {
             let file = dir.join("skills").join("launch-gasho-session").join("SKILL.md");
@@ -108,9 +105,9 @@ pub fn antigravity_instructions(plugin_dir: Option<&Path>, waits: bool, visuals:
     } else {
         String::new()
     };
-    let visuals = visuals_rule(visuals);
+    let tools = tools.rule();
     format!(
-        "{STARTED_BY_GASHO}worktree で作業するとき、また作業を worktree に分けて任せるときは、subagent にその worktree で作業させず、{LAUNCH_INSTEAD}手順は、{LAUNCH_STEPS}。{skill}「subagent でやって」と頼まれても、worktree を使う作業はこの形にする。worktree を使わない subagent はそのまま使ってよい。{wait}{visuals}"
+        "{STARTED_BY_GASHO}worktree で作業するとき、また作業を worktree に分けて任せるときは、subagent にその worktree で作業させず、{LAUNCH_INSTEAD}手順は、{LAUNCH_STEPS}。{skill}「subagent でやって」と頼まれても、worktree を使う作業はこの形にする。worktree を使わない subagent はそのまま使ってよい。{wait}{tools}"
     )
 }
 
@@ -290,37 +287,53 @@ pub fn plugin_dir() -> Option<PathBuf> {
 }
 
 /// The arguments that give a session the plugin and the rule (the hook goes with the status line's `--settings`), and
-/// Gasho's MCP server when it is given `visuals` (the Beta feature reply-visuals); `waits` as for system_prompt.
-pub fn agent_worktree_args(plugin_dir: Option<&Path>, waits: bool, visuals: Option<&GashoMcp>) -> Vec<String> {
+/// Gasho's MCP server when it is given `mcp` (the Beta features reply-visuals and work-steps); `waits` as for
+/// system_prompt.
+pub fn agent_worktree_args(plugin_dir: Option<&Path>, waits: bool, mcp: Option<&GashoMcp>) -> Vec<String> {
     let mut args = Vec::new();
     if let Some(dir) = plugin_dir {
         args.push("--plugin-dir".into());
         args.push(dir.to_string_lossy().into_owned());
     }
     args.push("--append-system-prompt".into());
-    args.push(system_prompt(waits, visuals.is_some()));
-    if let Some(mcp) = visuals {
+    args.push(system_prompt(waits, mcp.map_or_else(Tools::default, |m| m.tools)));
+    if let Some(mcp) = mcp {
         args.extend(mcp.claude_args());
     }
     args
 }
 
 /// Gasho's MCP server (`gasho-daemon mcp`, mcp.rs), which the sessions are given while the Beta feature reply-visuals
-/// is enabled: run by the program that stays across updates (install::lasting_program, `current`'s gasho-daemon for an
-/// installed version), as a session may outlive the version that started it.
+/// or work-steps is enabled, with the tools of those enabled (`tools`): run by the program that stays across updates
+/// (install::lasting_program, `current`'s gasho-daemon for an installed version), as a session may outlive the version
+/// that started it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct GashoMcp {
     pub program: PathBuf,
+    pub tools: Tools,
 }
 
 impl GashoMcp {
+    /// The server with `tools`: none when there is no tool to give.
+    pub fn with(&self, tools: Tools) -> Option<GashoMcp> {
+        tools.any().then(|| GashoMcp {
+            program: self.program.clone(),
+            tools,
+        })
+    }
+
     fn command(&self) -> String {
         self.program.to_string_lossy().into_owned()
     }
 
+    /// The words after the program: `mcp --tools visuals,steps`.
+    fn args(&self) -> Value {
+        json!([crate::mcp::COMMAND, crate::mcp::TOOLS_OPTION, self.tools.words()])
+    }
+
     /// Its entry in Claude Code's `--mcp-config` and in Codex's `mcp_servers`.
     fn stdio(&self) -> Value {
-        json!({ "command": self.command(), "args": [crate::mcp::COMMAND] })
+        json!({ "command": self.command(), "args": self.args() })
     }
 
     /// The arguments of Claude Code: the server, added to the person's (or alone, with `--strict-mcp-config`), and
@@ -330,7 +343,7 @@ impl GashoMcp {
         let config = json!({ "mcpServers": { crate::mcp::SERVER_NAME: self.stdio() } });
         vec![
             format!("--mcp-config={config}"),
-            format!("--allowedTools={}", crate::mcp::claude_tool_names().join(",")),
+            format!("--allowedTools={}", self.tools.claude_tool_names().join(",")),
         ]
     }
 
@@ -346,13 +359,30 @@ impl GashoMcp {
 
     /// Its entry in `mcpServers` of ACP's session/new, session/load and session/resume (Antigravity).
     pub fn acp(&self) -> Value {
-        json!({ "name": crate::mcp::SERVER_NAME, "command": self.command(), "args": [crate::mcp::COMMAND], "env": [] })
+        json!({ "name": crate::mcp::SERVER_NAME, "command": self.command(), "args": self.args(), "env": [] })
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const NONE: Tools = Tools {
+        visuals: false,
+        steps: false,
+    };
+    const VISUALS: Tools = Tools {
+        visuals: true,
+        steps: false,
+    };
+    const STEPS: Tools = Tools {
+        visuals: false,
+        steps: true,
+    };
+    const BOTH: Tools = Tools {
+        visuals: true,
+        steps: true,
+    };
 
     #[test]
     fn user_status_line_takes_the_folders_local_settings_then_its_shared_ones_then_the_users() {
@@ -483,11 +513,11 @@ mod tests {
         assert!(args[3].contains("gasho-daemon session launch"));
         assert_eq!(agent_worktree_args(None, false, None)[0], "--append-system-prompt");
         // Codex's threads get the rule with the skill's file, and run gasho-daemon outside the sandbox.
-        let codex = codex_instructions(Some(Path::new("/pkg/claude-plugin")), false, false);
+        let codex = codex_instructions(Some(Path::new("/pkg/claude-plugin")), false, NONE);
         assert!(codex.contains("/pkg/claude-plugin/skills/launch-gasho-session/SKILL.md"));
         assert!(codex.contains("gasho-daemon session launch"));
         assert!(codex.contains("サンドボックスの外で実行する承認を求めてよいのは、セッションを起動する `gasho-daemon session launch --cwd <worktree> --name <名前> --trust --prompt-file <指示文>` だけ"));
-        assert!(!codex_instructions(None, false, false).contains("SKILL.md"));
+        assert!(!codex_instructions(None, false, NONE).contains("SKILL.md"));
     }
 
     // The Beta feature activity-while-working: every agent is told when to run `gasho-daemon session wait`, Codex and
@@ -495,23 +525,23 @@ mod tests {
     #[test]
     fn the_rule_says_when_to_run_session_wait_only_while_the_beta_feature_is_enabled() {
         let wait = "`gasho-daemon session wait --for <何を待つか> --then <終わったら何をするか>`";
-        let claude = system_prompt(true, false);
+        let claude = system_prompt(true, NONE);
         assert!(claude.contains(wait));
         assert!(claude.contains("頼まれた作業を終えたとき、利用者の答えや指示を待つときは実行しない"));
         assert!(!claude.contains("承認を求めずに"));
         assert_eq!(agent_worktree_args(None, true, None)[1], claude);
         let plugin = Some(Path::new("/pkg/claude-plugin"));
         for other in [
-            codex_instructions(plugin, true, false),
-            antigravity_instructions(plugin, true, false),
+            codex_instructions(plugin, true, NONE),
+            antigravity_instructions(plugin, true, NONE),
         ] {
             assert!(other.contains(wait));
             assert!(other.contains("承認を求めずに（サンドボックスの外で実行する承認も求めずに）そのまま実行する"));
         }
         for off in [
-            system_prompt(false, false),
-            codex_instructions(plugin, false, false),
-            antigravity_instructions(plugin, false, false),
+            system_prompt(false, NONE),
+            codex_instructions(plugin, false, NONE),
+            antigravity_instructions(plugin, false, NONE),
         ] {
             assert!(!off.contains("session wait"));
         }
@@ -524,6 +554,7 @@ mod tests {
     fn the_sessions_get_gashos_mcp_server_and_the_paragraph_on_figures_only_while_reply_visuals_is_enabled() {
         let mcp = GashoMcp {
             program: "/h/.local/share/gasho/daemon/current/gasho-daemon".into(),
+            tools: VISUALS,
         };
         let plugin = Some(Path::new("/pkg/claude-plugin"));
         let off = agent_worktree_args(plugin, true, None);
@@ -534,20 +565,20 @@ mod tests {
         assert_eq!(
             on[4..],
             [
-                r#"--mcp-config={"mcpServers":{"gasho":{"command":"/h/.local/share/gasho/daemon/current/gasho-daemon","args":["mcp"]}}}"#,
+                r#"--mcp-config={"mcpServers":{"gasho":{"command":"/h/.local/share/gasho/daemon/current/gasho-daemon","args":["mcp","--tools","visuals"]}}}"#,
                 "--allowedTools=mcp__gasho__visual_guide,mcp__gasho__visual_check",
             ]
         );
         assert!(!off.iter().any(|a| a.contains("mcp") || a.contains("gasho-ui")));
         for (on, off) in [
-            (system_prompt(false, true), system_prompt(false, false)),
+            (system_prompt(false, VISUALS), system_prompt(false, NONE)),
             (
-                codex_instructions(plugin, true, true),
-                codex_instructions(plugin, true, false),
+                codex_instructions(plugin, true, VISUALS),
+                codex_instructions(plugin, true, NONE),
             ),
             (
-                antigravity_instructions(plugin, false, true),
-                antigravity_instructions(plugin, false, false),
+                antigravity_instructions(plugin, false, VISUALS),
+                antigravity_instructions(plugin, false, NONE),
             ),
         ] {
             assert_eq!(on, format!("{off}{}", crate::visuals::RULE_TEXT));
@@ -559,15 +590,18 @@ mod tests {
         mcp.add_to_codex(&mut params);
         assert_eq!(
             params["config"],
-            json!({ "web_search": "live", "mcp_servers.gasho": { "command": "/h/.local/share/gasho/daemon/current/gasho-daemon", "args": ["mcp"] } })
+            json!({ "web_search": "live", "mcp_servers.gasho": { "command": "/h/.local/share/gasho/daemon/current/gasho-daemon", "args": ["mcp", "--tools", "visuals"] } })
         );
         let mut params = json!({ "cwd": "/w" });
         mcp.add_to_codex(&mut params);
-        assert_eq!(params["config"]["mcp_servers.gasho"]["args"], json!(["mcp"]));
+        assert_eq!(
+            params["config"]["mcp_servers.gasho"]["args"],
+            json!(["mcp", "--tools", "visuals"])
+        );
         // Antigravity: an entry of ACP's mcpServers.
         assert_eq!(
             mcp.acp(),
-            json!({ "name": "gasho", "command": "/h/.local/share/gasho/daemon/current/gasho-daemon", "args": ["mcp"], "env": [] })
+            json!({ "name": "gasho", "command": "/h/.local/share/gasho/daemon/current/gasho-daemon", "args": ["mcp", "--tools", "visuals"], "env": [] })
         );
     }
 
@@ -576,7 +610,7 @@ mod tests {
     // it get round its sandbox and approvals (4rtofl/Gasho.Daemon#117's review).
     #[test]
     fn codex_asks_to_run_outside_its_sandbox_only_the_launch_of_a_session_written_out_whole() {
-        let codex = codex_instructions(Some(Path::new("/pkg/claude-plugin")), false, false);
+        let codex = codex_instructions(Some(Path::new("/pkg/claude-plugin")), false, NONE);
         // No longer: the whole of `gasho-daemon session` and `gasho-daemon worktree`, and `session send` for SendMessage.
         assert!(!codex.contains("`gasho-daemon session` と `gasho-daemon worktree` のコマンドは"));
         assert!(!codex.contains("SendMessage の代わりに"));
@@ -596,5 +630,72 @@ mod tests {
         assert!(codex.contains("引数を省かずに書き"));
         assert!(codex.contains("シェルの変数や展開を使わず"));
         assert!(codex.contains("規則（prefix_rule）は付けない"));
+    }
+
+    // The Beta feature work-steps: the paragraph on the steps, after the figures' when both are on, for every agent;
+    // Gasho's MCP server with set_steps alone, or with every tool. reply-visuals alone: neither of them.
+    #[test]
+    fn the_sessions_get_set_steps_and_the_paragraph_on_the_steps_only_while_work_steps_is_enabled() {
+        let plugin = Some(Path::new("/pkg/claude-plugin"));
+        for (with, without) in [
+            (system_prompt(true, STEPS), system_prompt(true, NONE)),
+            (
+                codex_instructions(plugin, true, STEPS),
+                codex_instructions(plugin, true, NONE),
+            ),
+            (
+                antigravity_instructions(plugin, false, STEPS),
+                antigravity_instructions(plugin, false, NONE),
+            ),
+        ] {
+            assert_eq!(with, format!("{without}{}", crate::steps::RULE_TEXT));
+            assert!(!without.contains("set_steps"));
+        }
+        for both in [
+            system_prompt(false, BOTH),
+            codex_instructions(plugin, false, BOTH),
+            antigravity_instructions(plugin, true, BOTH),
+        ] {
+            assert!(both.ends_with(&format!("{}{}", crate::visuals::RULE_TEXT, crate::steps::RULE_TEXT)));
+        }
+        for visuals in [
+            system_prompt(false, VISUALS),
+            codex_instructions(plugin, false, VISUALS),
+        ] {
+            assert!(!visuals.contains("set_steps"));
+        }
+        assert!(crate::steps::RULE_TEXT.contains("update_plan"));
+        assert!(crate::steps::RULE_TEXT.contains("TaskCreate"));
+
+        let program = "/h/.local/share/gasho/daemon/current/gasho-daemon";
+        let base = GashoMcp {
+            program: program.into(),
+            tools: NONE,
+        };
+        assert_eq!(base.with(NONE), None);
+        let steps = base.with(STEPS).unwrap();
+        assert_eq!(
+            steps.claude_args(),
+            [
+                format!(
+                    r#"--mcp-config={{"mcpServers":{{"gasho":{{"command":"{program}","args":["mcp","--tools","steps"]}}}}}}"#
+                ),
+                "--allowedTools=mcp__gasho__set_steps".to_string(),
+            ]
+        );
+        assert_eq!(steps.acp()["args"], json!(["mcp", "--tools", "steps"]));
+        let both = base.with(BOTH).unwrap();
+        let mut params = json!({});
+        both.add_to_codex(&mut params);
+        assert_eq!(
+            params["config"]["mcp_servers.gasho"]["args"],
+            json!(["mcp", "--tools", "visuals,steps"])
+        );
+        assert_eq!(
+            both.claude_args()[1],
+            "--allowedTools=mcp__gasho__visual_guide,mcp__gasho__visual_check,mcp__gasho__set_steps"
+        );
+        let args = agent_worktree_args(plugin, false, Some(&steps));
+        assert_eq!(args[3], system_prompt(false, STEPS));
     }
 }

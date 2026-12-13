@@ -1,33 +1,132 @@
 // `gasho-daemon mcp`: Gasho's MCP server, on stdio (JSON-RPC, one message a line). The sessions Gasho starts are given
-// it while the Beta feature reply-visuals is enabled (session_args.rs), with two tools for the figures of a reply
-// (visuals.rs): visual_guide and visual_check. It reads nothing but its input and keeps nothing: an agent starts it,
-// and it ends with its input.
+// it while the Beta feature reply-visuals or work-steps is enabled (session_args.rs), with the tools of those enabled
+// (`--tools`, Tools): visual_guide and visual_check for the figures of a reply (visuals.rs), set_steps for the steps
+// of a piece of work (steps.rs). It reads nothing but its input and keeps nothing: an agent starts it, and it ends
+// with its input.
 use std::io::{BufRead, Write};
 
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::daemon::DAEMON_VERSION;
-use crate::visuals;
+use crate::{steps, visuals};
 
-/// The server's name: the agents call its tools mcp__gasho__visual_guide and mcp__gasho__visual_check (Claude Code).
+/// The server's name: the agents call its tools mcp__gasho__visual_guide and so on (Claude Code).
 pub const SERVER_NAME: &str = "gasho";
 /// The word after the program that starts it.
 pub const COMMAND: &str = "mcp";
+/// The option that names the tools it serves (Tools::words).
+pub const TOOLS_OPTION: &str = "--tools";
 pub const VISUAL_GUIDE: &str = "visual_guide";
 pub const VISUAL_CHECK: &str = "visual_check";
+pub const SET_STEPS: &str = "set_steps";
+
+/// The tools a session is given, by the Beta features enabled when it starts: the figures of a reply (reply-visuals)
+/// and the steps of a piece of work (work-steps). A session keeps what it was started with.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Tools {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub visuals: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub steps: bool,
+}
+
+impl Tools {
+    /// Whether there is any: a session given none is not given the server.
+    pub fn any(self) -> bool {
+        self.visuals || self.steps
+    }
+
+    /// The words of `--tools` ("visuals,steps").
+    pub fn words(self) -> String {
+        let mut w = Vec::new();
+        if self.visuals {
+            w.push("visuals");
+        }
+        if self.steps {
+            w.push("steps");
+        }
+        w.join(",")
+    }
+
+    /// The tools that `gasho-daemon mcp` is started with: those `--tools` names (a word it does not know is left
+    /// out), and without the option the figures' alone, as the sessions started before it was are.
+    pub fn of_args(args: &[String]) -> Tools {
+        let mut words = None;
+        let mut it = args.iter();
+        while let Some(a) = it.next() {
+            if let Some(w) = a.strip_prefix("--tools=") {
+                words = Some(w.to_string());
+            } else if a == TOOLS_OPTION {
+                words = Some(it.next().cloned().unwrap_or_default());
+            }
+        }
+        let Some(words) = words else {
+            return Tools {
+                visuals: true,
+                steps: false,
+            };
+        };
+        let has = |name: &str| words.split(',').any(|w| w.trim() == name);
+        Tools {
+            visuals: has("visuals"),
+            steps: has("steps"),
+        }
+    }
+
+    /// The names of its tools on the server.
+    fn names(self) -> Vec<&'static str> {
+        let mut n = Vec::new();
+        if self.visuals {
+            n.extend([VISUAL_GUIDE, VISUAL_CHECK]);
+        }
+        if self.steps {
+            n.push(SET_STEPS);
+        }
+        n
+    }
+
+    /// The names Claude Code gives its tools (mcp__<server>__<tool>): allowed without asking.
+    pub fn claude_tool_names(self) -> Vec<String> {
+        self.names()
+            .into_iter()
+            .map(|t| format!("mcp__{SERVER_NAME}__{t}"))
+            .collect()
+    }
+
+    /// The paragraphs of the rule on its tools: the figures' (visuals::RULE_TEXT), then the steps'
+    /// (steps::RULE_TEXT).
+    pub fn rule(self) -> String {
+        let mut r = String::new();
+        if self.visuals {
+            r.push_str(visuals::RULE_TEXT);
+        }
+        if self.steps {
+            r.push_str(steps::RULE_TEXT);
+        }
+        r
+    }
+}
 
 /// The versions of MCP this server speaks, the newest first: it answers in the one the client asks for, else the
 /// newest.
 const PROTOCOL_VERSIONS: [&str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 
-/// The names Claude Code gives the tools (mcp__<server>__<tool>): allowed without asking.
-pub fn claude_tool_names() -> [String; 2] {
-    [VISUAL_GUIDE, VISUAL_CHECK].map(|t| format!("mcp__{SERVER_NAME}__{t}"))
+/// The tools it serves, as tools/list says them.
+fn tools(on: Tools) -> Value {
+    let mut list = Vec::new();
+    if on.visuals {
+        list.extend(visual_tools());
+    }
+    if on.steps {
+        list.push(steps::tool(SET_STEPS));
+    }
+    Value::Array(list)
 }
 
-fn tools() -> Value {
-    json!([
-        {
+fn visual_tools() -> [Value; 2] {
+    [
+        json!({
             "name": VISUAL_GUIDE,
             "title": "図の部品と形を調べる",
             "description": "返答に置く gasho-ui のブロック（Gasho の画面が図にする）の部品の一覧と、各部品の見せるもの・使う場面・使わない場面・形、共通の形（v・component・title・caption・source・format）、上限、決まりを返す。about に部品の名前（bar-chart など）を渡すとその部品を、見せたいもの（「リポジトリ別の内訳」など）を渡すと選ぶための一覧を返す。",
@@ -41,8 +140,8 @@ fn tools() -> Value {
                 }
             },
             "annotations": { "readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false }
-        },
-        {
+        }),
+        json!({
             "name": VISUAL_CHECK,
             "title": "図のブロックを検査する",
             "description": "gasho-ui のブロックの中身（JSON）を検査し、誤り（置けない）と警告（置けるが勧めない）を項目の場所つきで返す。誤りが無ければ、整えたブロック（gasho-ui のフェンスで囲んだもの）を返すので、それをそのまま返答に置く。",
@@ -57,8 +156,8 @@ fn tools() -> Value {
                 "required": ["block"]
             },
             "annotations": { "readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false }
-        }
-    ])
+        }),
+    ]
 }
 
 fn text_result(text: String, is_error: bool) -> Value {
@@ -111,10 +210,17 @@ pub fn check_answer(block: &str) -> Value {
     answer
 }
 
-fn call(params: &Value) -> Result<Value, (i64, String)> {
+fn call(on: Tools, params: &Value) -> Result<Value, (i64, String)> {
     let name = params.get("name").and_then(Value::as_str).unwrap_or_default();
     let args = params.get("arguments").cloned().unwrap_or(json!({}));
+    if !on.names().contains(&name) {
+        return Err((-32602, format!("Unknown tool: {name}")));
+    }
     match name {
+        SET_STEPS => {
+            let (text, is_error) = steps::answer(&args);
+            Ok(text_result(text, is_error))
+        }
         VISUAL_GUIDE => {
             let about = args.get("about").and_then(Value::as_str);
             Ok(text_result(visuals::guide(about), false))
@@ -130,8 +236,9 @@ fn call(params: &Value) -> Result<Value, (i64, String)> {
     }
 }
 
-/// The answer to one message: None for a notification, and for an answer to a request of ours (none is sent).
-pub fn handle(msg: &Value) -> Option<Value> {
+/// The answer to one message, from a server with the tools `on`: None for a notification, and for an answer to a
+/// request of ours (none is sent).
+pub fn handle(on: Tools, msg: &Value) -> Option<Value> {
     let Some(o) = msg.as_object() else {
         return Some(error(Value::Null, -32600, "Invalid Request"));
     };
@@ -151,12 +258,12 @@ pub fn handle(msg: &Value) -> Option<Value> {
                 "protocolVersion": version,
                 "capabilities": { "tools": {} },
                 "serverInfo": { "name": SERVER_NAME, "title": "Gasho", "version": DAEMON_VERSION },
-                "instructions": visuals::RULE_TEXT,
+                "instructions": on.rule(),
             }))
         }
         "ping" => Ok(json!({})),
-        "tools/list" => Ok(json!({ "tools": tools() })),
-        "tools/call" => call(&params),
+        "tools/list" => Ok(json!({ "tools": tools(on) })),
+        "tools/call" => call(on, &params),
         _ => Err((-32601, format!("Method not found: {method}"))),
     };
     Some(match result {
@@ -170,7 +277,7 @@ fn error(id: Value, code: i64, message: &str) -> Value {
 }
 
 /// The answer to a line of input: a message, or a batch of them.
-pub fn answer_line(line: &str) -> Option<Value> {
+pub fn answer_line(on: Tools, line: &str) -> Option<Value> {
     let line = line.trim();
     if line.is_empty() {
         return None;
@@ -178,17 +285,17 @@ pub fn answer_line(line: &str) -> Option<Value> {
     match serde_json::from_str::<Value>(line) {
         Err(_) => Some(error(Value::Null, -32700, "Parse error")),
         Ok(Value::Array(batch)) => {
-            let answers: Vec<Value> = batch.iter().filter_map(handle).collect();
+            let answers: Vec<Value> = batch.iter().filter_map(|m| handle(on, m)).collect();
             (!answers.is_empty()).then_some(Value::Array(answers))
         }
-        Ok(msg) => handle(&msg),
+        Ok(msg) => handle(on, &msg),
     }
 }
 
-/// Serves `input` until it ends, answering on `output`.
-pub fn serve(input: impl BufRead, mut output: impl Write) -> std::io::Result<()> {
+/// Serves the tools `on` on `input` until it ends, answering on `output`.
+pub fn serve(on: Tools, input: impl BufRead, mut output: impl Write) -> std::io::Result<()> {
     for line in input.lines() {
-        if let Some(answer) = answer_line(&line?) {
+        if let Some(answer) = answer_line(on, &line?) {
             writeln!(output, "{answer}")?;
             output.flush()?;
         }
@@ -196,9 +303,9 @@ pub fn serve(input: impl BufRead, mut output: impl Write) -> std::io::Result<()>
     Ok(())
 }
 
-/// `gasho-daemon mcp`.
-pub fn main() -> i32 {
-    match serve(std::io::stdin().lock(), std::io::stdout().lock()) {
+/// `gasho-daemon mcp [--tools visuals,steps]`.
+pub fn main(args: &[String]) -> i32 {
+    match serve(Tools::of_args(args), std::io::stdin().lock(), std::io::stdout().lock()) {
         Ok(()) => 0,
         Err(e) => {
             eprintln!("gasho-daemon mcp: {e}");

@@ -30,10 +30,10 @@ pub const CLAUDE_CHAT_TOOLS: &str = "WebSearch,WebFetch";
 
 /// The arguments that make a Claude Code a chat: only the tools CLAUDE_CHAT_TOOLS (no Bash, no file tools, no Skill
 /// nor Agent), allowed without a question, and no MCP server (`--strict-mcp-config`: neither the person's, nor the
-/// folder's, nor the plugins', nor those of claude.ai) but Gasho's when it is given `visuals` (the Beta feature
-/// reply-visuals), with its tools allowed too and the paragraph of the rule on the figures of a reply.
-pub fn claude_chat_args(visuals: Option<&GashoMcp>) -> Vec<String> {
-    let Some(mcp) = visuals else {
+/// folder's, nor the plugins', nor those of claude.ai) but Gasho's when it is given `mcp` (the Beta features
+/// reply-visuals and work-steps), with its tools allowed too and the paragraphs of the rule on them.
+pub fn claude_chat_args(mcp: Option<&GashoMcp>) -> Vec<String> {
+    let Some(mcp) = mcp else {
         return vec![
             format!("--tools={CLAUDE_CHAT_TOOLS}"),
             format!("--allowedTools={CLAUDE_CHAT_TOOLS}"),
@@ -45,13 +45,13 @@ pub fn claude_chat_args(visuals: Option<&GashoMcp>) -> Vec<String> {
         format!("--tools={CLAUDE_CHAT_TOOLS}"),
         format!(
             "--allowedTools={CLAUDE_CHAT_TOOLS},{}",
-            crate::mcp::claude_tool_names().join(",")
+            mcp.tools.claude_tool_names().join(",")
         ),
         "--strict-mcp-config".into(),
     ];
     args.extend(mcp.claude_args().into_iter().filter(|a| a.starts_with("--mcp-config=")));
     args.push("--append-system-prompt".into());
-    args.push(crate::visuals::RULE_TEXT.into());
+    args.push(mcp.tools.rule());
     args
 }
 
@@ -261,6 +261,10 @@ mod tests {
     fn a_chat_of_claude_code_has_gashos_mcp_server_alone_while_reply_visuals_is_enabled() {
         let mcp = GashoMcp {
             program: "/opt/gasho/gasho-daemon".into(),
+            tools: crate::mcp::Tools {
+                visuals: true,
+                steps: false,
+            },
         };
         assert_eq!(
             claude_chat_args(Some(&mcp)),
@@ -268,10 +272,39 @@ mod tests {
                 "--tools=WebSearch,WebFetch",
                 "--allowedTools=WebSearch,WebFetch,mcp__gasho__visual_guide,mcp__gasho__visual_check",
                 "--strict-mcp-config",
-                r#"--mcp-config={"mcpServers":{"gasho":{"command":"/opt/gasho/gasho-daemon","args":["mcp"]}}}"#,
+                r#"--mcp-config={"mcpServers":{"gasho":{"command":"/opt/gasho/gasho-daemon","args":["mcp","--tools","visuals"]}}}"#,
                 "--append-system-prompt",
                 crate::visuals::RULE_TEXT,
             ]
+        );
+    }
+
+    // With work-steps enabled, a chat has set_steps and the paragraph on the steps; with reply-visuals too, both.
+    #[test]
+    fn a_chat_of_claude_code_has_set_steps_while_work_steps_is_enabled() {
+        let tools = |visuals, steps| GashoMcp {
+            program: "/opt/gasho/gasho-daemon".into(),
+            tools: crate::mcp::Tools { visuals, steps },
+        };
+        assert_eq!(
+            claude_chat_args(Some(&tools(false, true))),
+            [
+                "--tools=WebSearch,WebFetch",
+                "--allowedTools=WebSearch,WebFetch,mcp__gasho__set_steps",
+                "--strict-mcp-config",
+                r#"--mcp-config={"mcpServers":{"gasho":{"command":"/opt/gasho/gasho-daemon","args":["mcp","--tools","steps"]}}}"#,
+                "--append-system-prompt",
+                crate::steps::RULE_TEXT,
+            ]
+        );
+        let both = claude_chat_args(Some(&tools(true, true)));
+        assert_eq!(
+            both[1],
+            "--allowedTools=WebSearch,WebFetch,mcp__gasho__visual_guide,mcp__gasho__visual_check,mcp__gasho__set_steps"
+        );
+        assert_eq!(
+            both[5],
+            format!("{}{}", crate::visuals::RULE_TEXT, crate::steps::RULE_TEXT)
         );
     }
 
