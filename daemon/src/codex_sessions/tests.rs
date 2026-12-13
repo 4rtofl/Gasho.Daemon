@@ -14,6 +14,7 @@ use tokio::sync::Notify;
 
 use super::{CodexInput, CodexOptions, CodexSessions, Folder, NOTHING_SAID, name_line};
 use crate::codex_rpc::tests::{FakeAppServer, THREAD, until};
+use crate::session_args::Tools;
 use crate::util::now_ms;
 
 /// The account a thread runs with when none is asked for.
@@ -56,6 +57,8 @@ struct Setup {
     folder: Arc<FolderRead>,
     /// The Beta feature reply-visuals, as the threads started now see it.
     visuals: Arc<AtomicBool>,
+    /// The Beta feature work-steps, likewise.
+    steps: Arc<AtomicBool>,
 }
 
 impl Setup {
@@ -74,6 +77,7 @@ impl Setup {
             file,
             folder: Arc::default(),
             visuals: Arc::default(),
+            steps: Arc::default(),
         };
         s.sessions = s.make();
         s
@@ -93,8 +97,11 @@ impl Setup {
         o.counted_days = Arc::new(move |id| days.lock().unwrap().get(id).cloned().unwrap_or_default());
         let commands = self.commands.clone();
         o.command = Arc::new(move |id, c| commands.lock().unwrap().push((id.into(), c.into())));
-        let visuals = self.visuals.clone();
-        o.reply_visuals = Arc::new(move || visuals.load(Ordering::SeqCst));
+        let (visuals, steps) = (self.visuals.clone(), self.steps.clone());
+        o.mcp_tools = Arc::new(move || Tools {
+            visuals: visuals.load(Ordering::SeqCst),
+            steps: steps.load(Ordering::SeqCst),
+        });
         CodexSessions::new(o)
     }
 
@@ -143,11 +150,21 @@ fn options(file: &Path, socket: &Path, folder: &Arc<FolderRead>) -> CodexOptions
     CodexOptions {
         file: file.to_path_buf(),
         version: "0.0.0".into(),
-        instructions: Arc::new(|visuals| if visuals { "RULE+VISUALS".into() } else { "RULE".into() }),
+        instructions: Arc::new(|tools: Tools| {
+            let mut rule = "RULE".to_string();
+            if tools.visuals {
+                rule.push_str("+VISUALS");
+            }
+            if tools.steps {
+                rule.push_str("+STEPS");
+            }
+            rule
+        }),
         mcp: Some(crate::session_args::GashoMcp {
             program: "/opt/gasho/current/gasho-daemon".into(),
+            tools: Tools::default(),
         }),
-        reply_visuals: Arc::new(|| false),
+        mcp_tools: Arc::new(Tools::default),
         start_server: Arc::new(move |_| {
             let socket = socket.clone();
             Box::pin(async move { Ok(crate::codex::CodexServer { socket, started: false }) })
@@ -2946,12 +2963,18 @@ async fn a_thread_in_a_chats_folder_is_opened_again_as_a_chat_and_never_with_the
 
 // ---- reply-visuals (visuals.rs) ----
 
-/// Gasho's MCP server in a thread's config, as the tests' options give it.
-fn with_gasho_mcp(mut params: Value) -> Value {
+/// Gasho's MCP server in a thread's config, as the tests' options give it, with the figures' tools.
+fn with_gasho_mcp(params: Value) -> Value {
+    with_gasho_tools(params, "visuals")
+}
+
+/// The same, with the tools `tools` (the words of `--tools`).
+fn with_gasho_tools(mut params: Value, tools: &str) -> Value {
     if !params.get("config").is_some_and(Value::is_object) {
         params["config"] = json!({});
     }
-    params["config"]["mcp_servers.gasho"] = json!({ "command": "/opt/gasho/current/gasho-daemon", "args": ["mcp"] });
+    params["config"]["mcp_servers.gasho"] =
+        json!({ "command": "/opt/gasho/current/gasho-daemon", "args": ["mcp", "--tools", tools] });
     params
 }
 
@@ -3010,5 +3033,73 @@ async fn a_chat_started_while_reply_visuals_is_enabled_has_gashos_mcp_server_and
     );
     let mut expected = with_gasho_mcp(with_chat(json!({ "cwd": "/chat" })));
     expected["developerInstructions"] = json!(format!("日本語で答える。\n\n{}", crate::visuals::RULE_TEXT));
+    assert_eq!(t.server.called("thread/start")[0], expected);
+}
+
+// ---- work-steps (steps.rs) ----
+
+#[tokio::test]
+async fn a_thread_started_while_work_steps_is_enabled_has_set_steps_and_the_paragraph_and_keeps_them() {
+    let t = Setup::new();
+    t.steps.store(true, Ordering::SeqCst);
+    t.launch().await;
+    assert_eq!(
+        t.server.called("thread/start")[0],
+        with_gasho_tools(
+            json!({ "cwd": "/work", "developerInstructions": "RULE+STEPS" }),
+            "steps"
+        )
+    );
+    assert_eq!(kept(&t)[0]["steps"], true);
+    assert!(kept(&t)[0].get("visuals").is_none());
+    // Turned Off meanwhile: loaded again and forked with set_steps still.
+    t.steps.store(false, Ordering::SeqCst);
+    t.sessions.input(THREAD, said("最初の発言")).await;
+    finish_turn(&t, "turn-1").await;
+    t.sessions.hibernate_idle(0).await;
+    t.server.drop_clients();
+    let again = t.make();
+    again.load().await;
+    assert_eq!(again.input(THREAD, said("続き")).await.queued, Some(true));
+    until("loaded again", 5000, || t.server.called("thread/resume").len() == 1).await;
+    assert_eq!(
+        t.server.called("thread/resume")[0],
+        with_gasho_tools(json!({ "threadId": THREAD, "excludeTurns": true }), "steps")
+    );
+    assert_eq!(again.fork(THREAD, "コピー", None).await.as_deref(), Ok("fork-1"));
+    assert_eq!(
+        t.server.called("thread/fork")[0],
+        with_gasho_tools(json!({ "threadId": THREAD, "excludeTurns": true }), "steps")
+    );
+
+    // Both: every tool, and both paragraphs.
+    let both = Setup::new();
+    both.visuals.store(true, Ordering::SeqCst);
+    both.steps.store(true, Ordering::SeqCst);
+    both.launch().await;
+    assert_eq!(
+        both.server.called("thread/start")[0],
+        with_gasho_tools(
+            json!({ "cwd": "/work", "developerInstructions": "RULE+VISUALS+STEPS" }),
+            "visuals,steps"
+        )
+    );
+}
+
+#[tokio::test]
+async fn a_chat_started_while_work_steps_is_enabled_has_set_steps_and_its_paragraph_alone() {
+    let t = Setup::new();
+    t.steps.store(true, Ordering::SeqCst);
+    t.server.handle("config/read", |_, _| {
+        Ok(json!({ "config": { "developer_instructions": "日本語で答える。" }, "origins": {} }))
+    });
+    assert!(
+        t.sessions
+            .launch("/chat", None, None, None, None, true, None)
+            .await
+            .is_ok()
+    );
+    let mut expected = with_gasho_tools(with_chat(json!({ "cwd": "/chat" })), "steps");
+    expected["developerInstructions"] = json!(format!("日本語で答える。\n\n{}", crate::steps::RULE_TEXT));
     assert_eq!(t.server.called("thread/start")[0], expected);
 }

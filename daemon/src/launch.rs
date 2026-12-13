@@ -940,18 +940,14 @@ impl Daemon {
         let mut args = vec![format!("--remote-control={rc_name}")];
         args.extend(claude_args.iter().cloned());
         args.extend(status_args);
-        // Gasho's MCP server and the rule on the figures of a reply, as reply-visuals is now: the session keeps them.
-        let visuals = self.gasho_mcp();
+        // Gasho's MCP server and the rule on its tools, as reply-visuals and work-steps are now: the session keeps them.
+        let mcp = self.gasho_mcp();
         if o.chat {
             // A chat has no tool to work in a worktree with, nor the Skill tool.
-            args.extend(crate::chat::claude_chat_args(visuals.as_ref()));
+            args.extend(crate::chat::claude_chat_args(mcp.as_ref()));
         } else {
             let waits = self.beta_enabled(ACTIVITY_WHILE_WORKING);
-            args.extend(agent_worktree_args(
-                self.l().plugin_dir.as_deref(),
-                waits,
-                visuals.as_ref(),
-            ));
+            args.extend(agent_worktree_args(self.l().plugin_dir.as_deref(), waits, mcp.as_ref()));
         }
         let pid = match self
             .l()

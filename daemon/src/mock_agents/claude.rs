@@ -376,6 +376,16 @@ pub fn write_sample(dir: &Path, cwd: &str, session_id: &str) -> Result<(), Strin
                     t.assistant(&message_id, bash_use(&tool, command), &turn.usage, at);
                     t.tool_result(&tool, output, false, at + 200);
                 }
+                scenario::Event::Tool {
+                    id,
+                    name,
+                    input,
+                    output,
+                } => {
+                    let tool = format!("toolu_mock_{}", id.replace('-', "_"));
+                    t.assistant(&message_id, mcp_use(&tool, name, input), &turn.usage, at);
+                    t.tool_result(&tool, output, false, at + 200);
+                }
             }
         }
         if let Some(e) = &turn.error {
@@ -390,6 +400,15 @@ pub fn write_sample(dir: &Path, cwd: &str, session_id: &str) -> Result<(), Strin
         let _ = f.set_modified(mtime);
     }
     Ok(())
+}
+
+/// The name Claude Code gives a tool of Gasho's MCP server: mcp__gasho__<tool>.
+fn mcp_name(tool: &str) -> String {
+    format!("mcp__{}__{tool}", crate::mcp::SERVER_NAME)
+}
+
+fn mcp_use(tool_id: &str, tool: &str, input: &Value) -> Value {
+    json!({ "type": "tool_use", "id": tool_id, "name": mcp_name(tool), "input": input })
 }
 
 fn bash_use(tool_id: &str, command: &str) -> Value {
@@ -995,6 +1014,30 @@ impl Session {
                                 "tool_response": { "stdout": output, "stderr": "", "interrupted": false } }),
                     );
                 }
+                Step::Tool { name, input, output } => {
+                    let tool_id = format!("toolu_mock_{}", &random_uuid()[..12].replace('-', ""));
+                    let tool_name = mcp_name(&name);
+                    self.transcript.lock().unwrap().assistant(
+                        &message_id,
+                        mcp_use(&tool_id, &name, &input),
+                        &usage,
+                        now_ms(),
+                    );
+                    self.ui.say(format!("⏺ gasho - {name} (MCP)"));
+                    let call = json!({ "tool_name": tool_name, "tool_input": input, "tool_use_id": tool_id });
+                    self.hook("PreToolUse", Some(&tool_name), call);
+                    self.transcript
+                        .lock()
+                        .unwrap()
+                        .tool_result(&tool_id, &output, false, now_ms());
+                    self.ui.say(format!("  ⎿  {output}"));
+                    self.hook(
+                        "PostToolUse",
+                        Some(&tool_name),
+                        json!({ "tool_name": tool_name, "tool_input": input, "tool_use_id": tool_id,
+                                "tool_response": [{ "type": "text", "text": output }] }),
+                    );
+                }
                 Step::Fail(m) => {
                     self.transcript.lock().unwrap().api_error(&m, now_ms());
                     self.ui.say(format!("⎿  API Error: {m}"));
@@ -1553,8 +1596,20 @@ mod tests {
         assert_eq!(past[0].title.as_deref(), Some(scenario::SAMPLE_TITLE));
         let file = transcript_file(dir.path(), "/w", "00000000-0000-4000-8000-00000000c1a0");
         let text = std::fs::read_to_string(&file).unwrap();
-        assert_eq!(text.matches(r#""type":"tool_use""#).count(), 2);
+        // ls and touch, then the steps' two commands and their four set_steps.
+        assert_eq!(text.matches(r#""type":"tool_use""#).count(), 8);
+        assert_eq!(text.matches(r#""name":"mcp__gasho__set_steps""#).count(), 4);
         assert!(text.contains("isApiErrorMessage"));
         assert!(text.contains(r#""cache_read_input_tokens""#));
+    }
+
+    // The script of the steps: set_steps as Claude Code names a tool of Gasho's MCP server.
+    #[test]
+    fn set_steps_is_named_as_claude_code_names_a_tool_of_gashos_mcp_server() {
+        let input = scenario::steps_input(0);
+        assert_eq!(
+            mcp_use("toolu_1", "set_steps", &input),
+            json!({ "type": "tool_use", "id": "toolu_1", "name": "mcp__gasho__set_steps", "input": input })
+        );
     }
 }

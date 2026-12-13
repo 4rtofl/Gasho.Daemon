@@ -676,6 +676,25 @@ impl Server {
                         break;
                     }
                 }
+                Step::Tool { name, input, output } => {
+                    let id = item(&turn);
+                    let running = mcp_item(&id, &name, &input, None);
+                    self.notify(
+                        "item/started",
+                        json!({ "threadId": thread, "turnId": turn_id, "item": running }),
+                    );
+                    turn.events.push(Event::Tool {
+                        id,
+                        name,
+                        input,
+                        output,
+                    });
+                    let done = items_of(&turn, &cwd).pop();
+                    self.notify(
+                        "item/completed",
+                        json!({ "threadId": thread, "turnId": turn_id, "item": done }),
+                    );
+                }
                 Step::Fail(message) => {
                     self.notify(
                         "error",
@@ -760,6 +779,18 @@ fn command_item(id: &str, command: &str, cwd: &str, output: &str, status: &str) 
     })
 }
 
+/// A call of a tool of Gasho's MCP server, as Codex gives it (mcpToolCall): in progress until it has `output`.
+fn mcp_item(id: &str, tool: &str, input: &Value, output: Option<&str>) -> Value {
+    json!({
+        "type": "mcpToolCall", "id": id, "server": crate::mcp::SERVER_NAME, "tool": tool,
+        "status": if output.is_some() { "completed" } else { "inProgress" },
+        "arguments": input,
+        "result": output.map(|o| json!({ "content": [{ "type": "text", "text": o }], "structuredContent": null })),
+        "error": null,
+        "durationMs": if output.is_some() { json!(5) } else { Value::Null },
+    })
+}
+
 /// A turn's items, as Codex lists them.
 fn items_of(t: &Turn, cwd: &str) -> Vec<Value> {
     let mut items = vec![user_item(t)];
@@ -772,6 +803,12 @@ fn items_of(t: &Turn, cwd: &str) -> Vec<Value> {
                 output,
                 status,
             } => command_item(id, command, cwd, output, status),
+            Event::Tool {
+                id,
+                name,
+                input,
+                output,
+            } => mcp_item(id, name, input, Some(output)),
         });
     }
     items
@@ -962,8 +999,29 @@ mod tests {
             .iter()
             .map(|t| t["status"].as_str().unwrap())
             .collect();
-        assert_eq!(statuses, ["completed", "completed", "completed", "failed"]);
+        assert_eq!(statuses, ["completed", "completed", "completed", "completed", "failed"]);
         let missing = rpc.request("thread/resume", json!({ "threadId": "nope" })).await;
         assert!(missing.unwrap_err().to_string().contains("no rollout found"));
+    }
+
+    // The script of the steps: set_steps is an mcpToolCall of the server gasho, which gasho-daemon names
+    // mcp__gasho__set_steps, with the list as its input.
+    #[test]
+    fn set_steps_is_a_call_of_gashos_mcp_server_that_gasho_daemon_names_as_claude_code_does() {
+        let turn = scenario::sample_turn("工程に分けて", 0, "t1", 0);
+        let calls: Vec<Value> = items_of(&turn, "/w")
+            .into_iter()
+            .filter(|i| i["type"] == "mcpToolCall")
+            .collect();
+        assert_eq!(calls.len(), 4);
+        let call = crate::codex_map::tool_of(&calls[0]).unwrap();
+        assert_eq!(call.name, "mcp__gasho__set_steps");
+        assert_eq!(call.input, scenario::steps_input(0));
+        assert_eq!(calls[0]["status"], "completed");
+        assert_eq!(
+            calls[0]["result"]["content"][0]["text"],
+            crate::steps::answer(&scenario::steps_input(0)).0
+        );
+        assert_eq!(mcp_item("i", "set_steps", &json!({}), None)["status"], "inProgress");
     }
 }

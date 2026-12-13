@@ -1,10 +1,20 @@
 // Gasho's MCP server as an agent speaks to it: initialize, the notification after it, tools/list and tools/call.
 use serde_json::{Value, json};
 
-use super::{answer_line, serve};
+use super::{Tools, answer_line, serve};
+
+/// The server as the sessions started before `--tools` run it: the figures' tools alone.
+const VISUALS: Tools = Tools {
+    visuals: true,
+    steps: false,
+};
 
 fn ask(msg: Value) -> Value {
-    answer_line(&msg.to_string()).expect("an answer")
+    ask_of(VISUALS, msg)
+}
+
+fn ask_of(on: Tools, msg: Value) -> Value {
+    answer_line(on, &msg.to_string()).expect("an answer")
 }
 
 fn call(tool: &str, arguments: Value) -> Value {
@@ -34,10 +44,10 @@ fn it_says_its_tools_and_answers_in_the_version_of_mcp_the_client_asks_for() {
     assert_eq!(a["result"]["protocolVersion"], "2025-11-25");
     // Notifications get no answer.
     assert_eq!(
-        answer_line(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#),
+        answer_line(VISUALS, r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#),
         None
     );
-    assert_eq!(answer_line("  "), None);
+    assert_eq!(answer_line(VISUALS, "  "), None);
     assert_eq!(
         ask(json!({ "jsonrpc": "2.0", "id": 2, "method": "ping" }))["result"],
         json!({})
@@ -115,13 +125,14 @@ fn what_it_does_not_know_is_an_error_of_json_rpc() {
     assert_eq!(a["error"]["code"], -32602);
     let a = ask(json!({ "jsonrpc": "2.0", "id": 6, "method": "resources/list" }));
     assert_eq!(a["error"]["code"], -32601);
-    let a = answer_line("{ not json").unwrap();
+    let a = answer_line(VISUALS, "{ not json").unwrap();
     assert_eq!(
         a,
         json!({ "jsonrpc": "2.0", "id": null, "error": { "code": -32700, "message": "Parse error" } })
     );
     // A batch: an answer for each request.
     let a = answer_line(
+        VISUALS,
         r#"[{"jsonrpc":"2.0","id":7,"method":"ping"},{"jsonrpc":"2.0","method":"notifications/initialized"}]"#,
     )
     .unwrap();
@@ -139,7 +150,7 @@ fn it_serves_a_line_for_each_message_until_its_input_ends() {
     .map(|m| m.to_string())
     .join("\n");
     let mut out = Vec::new();
-    serve(input.as_bytes(), &mut out).unwrap();
+    serve(VISUALS, input.as_bytes(), &mut out).unwrap();
     let lines: Vec<Value> = String::from_utf8(out)
         .unwrap()
         .lines()
@@ -152,5 +163,105 @@ fn it_serves_a_line_for_each_message_until_its_input_ends() {
     assert_eq!(
         lines[2]["result"]["structuredContent"]["errors"][0]["path"],
         "component"
+    );
+}
+
+#[test]
+fn the_tools_it_serves_are_those_tools_names_and_the_figures_alone_without_it() {
+    let args = |a: &[&str]| a.iter().map(|w| w.to_string()).collect::<Vec<_>>();
+    assert_eq!(Tools::of_args(&[]), VISUALS);
+    let steps = Tools {
+        visuals: false,
+        steps: true,
+    };
+    let both = Tools {
+        visuals: true,
+        steps: true,
+    };
+    assert_eq!(Tools::of_args(&args(&["--tools", "steps"])), steps);
+    assert_eq!(Tools::of_args(&args(&["--tools=visuals,steps"])), both);
+    assert_eq!(Tools::of_args(&args(&["--tools", "steps,later"])), steps);
+    assert_eq!(Tools::of_args(&args(&["--tools", ""])), Tools::default());
+    assert_eq!(both.words(), "visuals,steps");
+    assert_eq!(Tools::of_args(&args(&["--tools", &both.words()])), both);
+
+    let names = |on: Tools| {
+        let tools = ask_of(on, json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }))["result"]["tools"].clone();
+        tools
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["name"].as_str().unwrap().to_string())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(names(steps), ["set_steps"]);
+    assert_eq!(names(both), ["visual_guide", "visual_check", "set_steps"]);
+    let instructions = |on: Tools| {
+        ask_of(
+            on,
+            json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} }),
+        )["result"]["instructions"]
+            .clone()
+    };
+    assert_eq!(instructions(steps), crate::steps::RULE_TEXT);
+    assert_eq!(
+        instructions(both),
+        format!("{}{}", crate::visuals::RULE_TEXT, crate::steps::RULE_TEXT)
+    );
+    // A tool it does not serve is not known: set_steps without steps, the figures' without visuals.
+    let call = |on: Tools, name: &str| {
+        ask_of(
+            on,
+            json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": { "name": name, "arguments": {} } }),
+        )
+    };
+    assert_eq!(call(VISUALS, "set_steps")["error"]["code"], -32602);
+    assert_eq!(call(steps, "visual_guide")["error"]["code"], -32602);
+}
+
+#[test]
+fn set_steps_takes_a_right_list_and_refuses_the_others_as_an_error_of_the_tool() {
+    let on = Tools {
+        visuals: false,
+        steps: true,
+    };
+    let call = |steps: Value| {
+        ask_of(
+            on,
+            json!({ "jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": { "name": "set_steps", "arguments": { "steps": steps } } }),
+        )["result"]
+            .clone()
+    };
+    let r = call(json!([
+        { "title": "読む", "status": "completed" },
+        { "title": "書く", "status": "in_progress" },
+        { "title": "確かめる", "status": "pending" }
+    ]));
+    assert_eq!(r["isError"], false);
+    assert_eq!(
+        r["content"][0]["text"],
+        "工程を受けました（3 件中 1 件完了）。今の工程：書く。"
+    );
+    for (steps, reason) in [
+        (
+            json!([{ "title": "読む", "status": "in_progress" }, { "title": "書く", "status": "in_progress" }]),
+            "in_progress の工程が 2 つあります",
+        ),
+        (json!([{ "title": "", "status": "pending" }]), "工程の名前が空です"),
+        (
+            json!([{ "title": "読む", "status": "doing" }]),
+            "知らない状態です（doing）",
+        ),
+    ] {
+        let r = call(steps);
+        assert_eq!(r["isError"], true);
+        let text = r["content"][0]["text"].as_str().unwrap();
+        assert!(text.contains(reason), "{text}");
+    }
+    let tool = &ask_of(on, json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }))["result"]["tools"][0];
+    assert_eq!(tool["inputSchema"]["required"], json!(["steps"]));
+    assert_eq!(
+        tool["inputSchema"]["properties"]["steps"]["items"]["properties"]["status"]["enum"],
+        json!(["pending", "in_progress", "completed"])
     );
 }

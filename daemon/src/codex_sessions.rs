@@ -38,7 +38,7 @@ use crate::codex_tokens::{ThreadUsage, context_of, usage_of_breakdown};
 use crate::dialogs::title_name;
 use crate::launch::{error, result};
 use crate::log;
-use crate::session_args::GashoMcp;
+use crate::session_args::{GashoMcp, Tools};
 use crate::terminal::BoxFuture;
 use crate::transcript::{MAX_TASK_TITLE, first_command, first_line};
 use crate::util::now_ms;
@@ -109,13 +109,14 @@ pub struct CodexOptions {
     /// gasho-daemon's version, told to the app-server.
     pub version: String,
     /// The rule a thread is started with (session_args::codex_instructions), after the person's own, as it is when the
-    /// thread starts: it depends on the Beta features enabled, and on whether the thread is given Gasho's MCP server.
-    pub instructions: Arc<dyn Fn(bool) -> String + Send + Sync>,
+    /// thread starts: it depends on the Beta features enabled, and on the tools of Gasho's MCP server it is given.
+    pub instructions: Arc<dyn Fn(Tools) -> String + Send + Sync>,
     /// Gasho's MCP server (`gasho-daemon mcp`), when the program that runs it is known.
     pub mcp: Option<GashoMcp>,
-    /// Whether a thread started now is given Gasho's MCP server, and the rule on the figures of a reply (the Beta
-    /// feature reply-visuals). A thread keeps what it was started with: when it is loaded again, and in its forks.
-    pub reply_visuals: Arc<dyn Fn() -> bool + Send + Sync>,
+    /// The tools of Gasho's MCP server that a thread started now is given, with the paragraphs of the rule on them (the
+    /// Beta features reply-visuals and work-steps). A thread keeps what it was started with: when it is loaded again,
+    /// and in its forks.
+    pub mcp_tools: Arc<dyn Fn() -> Tools + Send + Sync>,
     /// Starts the app-server of an account (accounts.rs's id) if it does not run; gives its socket, and whether it was
     /// started then.
     pub start_server: StartServer,
@@ -204,9 +205,9 @@ struct Thread {
     sending: bool,
     /// Started without a name: it is named after its first message, as Codex names no thread itself.
     auto_name: bool,
-    /// Started with Gasho's MCP server (CodexOptions::reply_visuals): it is given the server again when it is loaded
-    /// again.
-    visuals: bool,
+    /// The tools of Gasho's MCP server it was started with (CodexOptions::mcp_tools): it is given the server again when
+    /// it is loaded again.
+    tools: Tools,
     /// Codex keeps a conversation for it (it has had a message): only such a thread can be loaded again once the
     /// app-server has unloaded it.
     materialized: bool,
@@ -689,7 +690,10 @@ impl CodexSessions {
                         t.info.launched_by = parent;
                         t.info.profile = crate::chat::profile_of(str_at(s, "profile"));
                         t.auto_name = s.get("autoName").and_then(Value::as_bool) == Some(true);
-                        t.visuals = s.get("visuals").and_then(Value::as_bool) == Some(true);
+                        t.tools = Tools {
+                            visuals: s.get("visuals").and_then(Value::as_bool) == Some(true),
+                            steps: s.get("steps").and_then(Value::as_bool) == Some(true),
+                        };
                         t.hibernated = s
                             .get("hibernated")
                             .and_then(|h| h.get("at"))
@@ -859,18 +863,19 @@ impl CodexSessions {
         if let Some(e) = effort.or(default_effort) {
             params["config"] = json!({ "model_reasoning_effort": e });
         }
-        // Gasho's MCP server and the rule on the figures of a reply, as reply-visuals is now: the thread keeps them.
-        let visuals = self.o.mcp.as_ref().filter(|_| (self.o.reply_visuals)());
+        // Gasho's MCP server and the rule on its tools, as reply-visuals and work-steps are now: the thread keeps them.
+        let mcp = self.o.mcp.as_ref().and_then(|m| m.with((self.o.mcp_tools)()));
+        let tools = mcp.as_ref().map_or_else(Tools::default, |m| m.tools);
         let rule = if chat {
             crate::chat::codex_chat_params(&mut params);
-            visuals.map(|_| crate::visuals::RULE_TEXT.to_string())
+            tools.any().then(|| tools.rule())
         } else {
-            Some((self.o.instructions)(visuals.is_some()))
+            Some((self.o.instructions)(tools))
         };
         if let Some(d) = rule.and_then(|rule| self.developer_instructions(cwd, &config, &rule)) {
             params["developerInstructions"] = json!(d);
         }
-        if let Some(mcp) = visuals {
+        if let Some(mcp) = &mcp {
             mcp.add_to_codex(&mut params);
         }
         let r = rpc.request("thread/start", params).await.map_err(|e| e.to_string())?;
@@ -885,7 +890,7 @@ impl CodexSessions {
                 ThreadUsage::started(),
                 launched_by,
                 chat,
-                visuals.is_some(),
+                tools,
                 &account,
             )
             .await?;
@@ -913,12 +918,12 @@ impl CodexSessions {
         };
         // A copy of a chat is a chat too; a copy of a thread with Gasho's MCP server has it too, as it has its rule.
         let chat = self.is_chat(source);
-        let visuals = self.has_visuals(source);
+        let tools = self.tools_of(source);
         let mut params = json!({ "threadId": source, "excludeTurns": true });
         if chat {
             crate::chat::codex_chat_params(&mut params);
         }
-        self.add_mcp(visuals, &mut params);
+        self.add_mcp(tools, &mut params);
         let r = match rpc.request("thread/fork", params).await {
             Ok(r) => r,
             Err(e) if is_rpc_failure(&e, "no rollout found") => return Err(NOTHING_SAID.into()),
@@ -935,7 +940,7 @@ impl CodexSessions {
             usage,
             None,
             chat,
-            visuals,
+            tools,
             &account,
         )
         .await
@@ -1006,7 +1011,7 @@ impl CodexSessions {
             usage,
             None,
             chat,
-            false,
+            Tools::default(),
             &account,
         )
         .await
@@ -1308,7 +1313,7 @@ impl CodexSessions {
 
     /// Adds the thread that `answer` (of `method`) gives to Gasho's sessions, in `cwd`, named `name` (in Codex too
     /// when `tell_codex`), counting its tokens from `usage`, with `launched_by` as its parent; a chat when `chat`, with
-    /// Gasho's MCP server when `visuals`. It runs with `account`, whose app-server `rpc` is.
+    /// Gasho's MCP server with `tools`. It runs with `account`, whose app-server `rpc` is.
     #[allow(clippy::too_many_arguments)]
     async fn adopt(
         self: &Arc<Self>,
@@ -1321,7 +1326,7 @@ impl CodexSessions {
         usage: ThreadUsage,
         launched_by: Option<SessionParent>,
         chat: bool,
-        visuals: bool,
+        tools: Tools,
         account: &str,
     ) -> Result<String, String> {
         let thread = answer.get("thread").cloned().unwrap_or(Value::Null);
@@ -1345,7 +1350,7 @@ impl CodexSessions {
                 t.apply_thread(&thread, answer);
                 t.info.launched_by = launched_by;
                 t.info.profile = chat.then_some(SessionProfile::Chat);
-                t.visuals = visuals;
+                t.tools = tools;
                 t.usage = Some(usage);
             }
             serial
@@ -1364,14 +1369,17 @@ impl CodexSessions {
         Ok(thread_id)
     }
 
-    /// Whether the thread was started with Gasho's MCP server.
-    fn has_visuals(&self, session_id: &str) -> bool {
-        self.lock().threads.get(session_id).is_some_and(|t| t.visuals)
+    /// The tools of Gasho's MCP server the thread was started with.
+    fn tools_of(&self, session_id: &str) -> Tools {
+        self.lock()
+            .threads
+            .get(session_id)
+            .map_or_else(Tools::default, |t| t.tools)
     }
 
-    /// Gives the params of thread/start, thread/resume or thread/fork Gasho's MCP server, for a thread that has it.
-    fn add_mcp(&self, visuals: bool, params: &mut Value) {
-        if let Some(mcp) = self.o.mcp.as_ref().filter(|_| visuals) {
+    /// Gives the params of thread/resume or thread/fork Gasho's MCP server, with the tools of the thread.
+    fn add_mcp(&self, tools: Tools, params: &mut Value) {
+        if let Some(mcp) = self.o.mcp.as_ref().and_then(|m| m.with(tools)) {
             mcp.add_to_codex(params);
         }
     }
@@ -2123,7 +2131,7 @@ impl CodexSessions {
         if self.is_chat(id) {
             crate::chat::codex_chat_params(&mut params);
         }
-        self.add_mcp(self.has_visuals(id), &mut params);
+        self.add_mcp(self.tools_of(id), &mut params);
         let r = rpc.request("thread/resume", params).await?;
         let thread = r.get("thread").cloned().unwrap_or(Value::Null);
         let (active, named) = {
@@ -2960,8 +2968,11 @@ impl CodexSessions {
                 if t.auto_name {
                     o.insert("autoName".into(), json!(true));
                 }
-                if t.visuals {
+                if t.tools.visuals {
                     o.insert("visuals".into(), json!(true));
+                }
+                if t.tools.steps {
+                    o.insert("steps".into(), json!(true));
                 }
                 if let Some(p) = &t.info.profile {
                     o.insert("profile".into(), json!(crate::chat::word_of(p)));
@@ -3219,7 +3230,7 @@ fn add(inner: &mut Inner, id: &str, cwd: &str, name: Option<String>, launched_at
         queue: VecDeque::new(),
         sending: false,
         auto_name: false,
-        visuals: false,
+        tools: Tools::default(),
         materialized: false,
         hibernated: None,
         leaving: false,

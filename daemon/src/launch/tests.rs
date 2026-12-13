@@ -101,15 +101,25 @@ impl Fixture {
         terminals: Arc<dyn SessionTerminal>,
         on: bool,
     ) -> (Arc<Daemon>, tokio::sync::mpsc::UnboundedReceiver<String>) {
+        let ids: &[&str] = if on { &[crate::daemon::beta::REPLY_VISUALS] } else { &[] };
+        self.daemon_with_beta(terminals, ids)
+    }
+
+    /// A daemon as `daemon` gives, that knows the program of Gasho's MCP server, with the Beta features `ids` enabled.
+    fn daemon_with_beta(
+        &self,
+        terminals: Arc<dyn SessionTerminal>,
+        ids: &[&str],
+    ) -> (Arc<Daemon>, tokio::sync::mpsc::UnboundedReceiver<String>) {
         let mut launched = Launched::new(terminals, self.dir.join("managed.json"), HOST.into(), None);
         launched.enter_wait = Duration::from_millis(400);
         launched.mcp_program = Some("/opt/gasho/current/gasho-daemon".into());
         let (hub, sent) = crate::hub_client::connected();
         let d = Daemon::new(self.config(), launched, hub);
         d.state.lock().unwrap().can_launch = true;
-        if on {
+        if !ids.is_empty() {
             d.on_hub_message(gasho_protocol::HubToDaemon::Beta {
-                enabled: vec![crate::daemon::beta::REPLY_VISUALS.into()],
+                enabled: ids.iter().map(|id| (*id).to_string()).collect(),
             });
         }
         d.start_refreshing();
@@ -3135,7 +3145,7 @@ fn without_an_account_asked_for_a_session_starts_with_the_default_as_before_and_
 fn claude_code_gets_gashos_mcp_server_and_the_paragraph_only_while_reply_visuals_is_enabled() {
     rt().block_on(async {
         let mcp_config =
-            r#"--mcp-config={"mcpServers":{"gasho":{"command":"/opt/gasho/current/gasho-daemon","args":["mcp"]}}}"#;
+            r#"--mcp-config={"mcpServers":{"gasho":{"command":"/opt/gasho/current/gasho-daemon","args":["mcp","--tools","visuals"]}}}"#;
         let tools = "--allowedTools=mcp__gasho__visual_guide,mcp__gasho__visual_check";
         let prompt_of = |args: &[String]| {
             let at = args.iter().position(|a| a == "--append-system-prompt").unwrap();
@@ -3182,11 +3192,72 @@ fn claude_code_gets_gashos_mcp_server_and_the_paragraph_only_while_reply_visuals
         let args = fake.started.lock().unwrap()[0].args.clone();
         let mcp = crate::session_args::GashoMcp {
             program: "/opt/gasho/current/gasho-daemon".into(),
+            tools: crate::session_args::Tools {
+                visuals: true,
+                steps: false,
+            },
         };
         for a in crate::chat::claude_chat_args(Some(&mcp)) {
             assert!(args.contains(&a), "{a} in {args:?}");
         }
         assert_eq!(prompt_of(&args), crate::visuals::RULE_TEXT);
         assert!(!args.iter().any(|a| a == "--plugin-dir"));
+    });
+}
+
+// The Beta feature work-steps, read when a session starts: Claude Code is given Gasho's MCP server with set_steps,
+// allowed, and the paragraph on the steps; with reply-visuals too, every tool and both paragraphs; reply-visuals alone,
+// neither set_steps nor its paragraph. Never CLAUDE_CODE_ENABLE_TODO_TOOLS: the steps are not written twice.
+#[test]
+fn claude_code_gets_set_steps_and_the_paragraph_only_while_work_steps_is_enabled() {
+    use crate::daemon::beta::{REPLY_VISUALS, WORK_STEPS};
+    rt().block_on(async {
+        let config = |tools: &str| {
+            format!(
+                r#"--mcp-config={{"mcpServers":{{"gasho":{{"command":"/opt/gasho/current/gasho-daemon","args":["mcp","--tools","{tools}"]}}}}}}"#
+            )
+        };
+        let prompt_of = |args: &[String]| {
+            let at = args.iter().position(|a| a == "--append-system-prompt").unwrap();
+            args[at + 1].clone()
+        };
+        let started = |ids: &'static [&'static str]| {
+            let f = fixture();
+            async move {
+                let fake = Arc::new(FakeStart::new(&f));
+                let (d, _) = f.daemon_with_beta(fake.clone(), ids);
+                assert!(
+                    d.launch(&folder_of(&f), Some("plain"), true, None, false, None, None, None)
+                        .await
+                        .ok
+                );
+                let s = fake.started.lock().unwrap()[0].clone();
+                (s.args, s.env)
+            }
+        };
+        let (off, off_env) = started(&[]).await;
+        let (steps, steps_env) = started(&[WORK_STEPS]).await;
+        let (visuals, _) = started(&[REPLY_VISUALS]).await;
+        let (both, both_env) = started(&[REPLY_VISUALS, WORK_STEPS]).await;
+
+        assert!(!off.iter().any(|a| a.starts_with("--mcp-config")), "{off:?}");
+        assert!(!prompt_of(&off).contains("set_steps"));
+        assert!(steps.contains(&config("steps")), "{steps:?}");
+        assert!(steps.contains(&"--allowedTools=mcp__gasho__set_steps".to_string()), "{steps:?}");
+        assert_eq!(prompt_of(&steps), format!("{}{}", prompt_of(&off), crate::steps::RULE_TEXT));
+        assert!(visuals.contains(&config("visuals")), "{visuals:?}");
+        assert!(!visuals.iter().any(|a| a.contains("set_steps")), "{visuals:?}");
+        assert!(!prompt_of(&visuals).contains("set_steps"));
+        assert!(both.contains(&config("visuals,steps")), "{both:?}");
+        assert!(both.contains(
+            &"--allowedTools=mcp__gasho__visual_guide,mcp__gasho__visual_check,mcp__gasho__set_steps".to_string()
+        ));
+        assert_eq!(
+            prompt_of(&both),
+            format!("{}{}{}", prompt_of(&off), crate::visuals::RULE_TEXT, crate::steps::RULE_TEXT)
+        );
+        for env in [off_env, steps_env, both_env] {
+            assert!(!env.contains_key("CLAUDE_CODE_ENABLE_TODO_TOOLS"), "{env:?}");
+        }
     });
 }

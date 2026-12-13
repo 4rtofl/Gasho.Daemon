@@ -17,6 +17,7 @@ use super::{
 };
 use crate::acp_rpc::tests::{FakeAgy, until};
 use crate::codex_sessions::Folder;
+use crate::session_args::Tools;
 
 struct Setup {
     _dir: tempfile::TempDir,
@@ -31,6 +32,8 @@ struct Setup {
     cwd: String,
     /// The Beta feature reply-visuals, as the sessions started now see it.
     visuals: Arc<AtomicBool>,
+    /// The Beta feature work-steps, likewise.
+    steps: Arc<AtomicBool>,
 }
 
 impl Setup {
@@ -49,6 +52,7 @@ impl Setup {
             logged_out: Arc::default(),
             commands: Arc::default(),
             visuals: Arc::default(),
+            steps: Arc::default(),
         };
         s.sessions = s.make();
         s
@@ -59,21 +63,28 @@ impl Setup {
         let agy = self.agy.clone();
         let (events, appended, logged_out) = (self.events.clone(), self.appended.clone(), self.logged_out.clone());
         let commands = self.commands.clone();
-        let visuals = self.visuals.clone();
+        let (visuals, steps) = (self.visuals.clone(), self.steps.clone());
         AgySessions::new(AgyOptions {
             file: self.file.clone(),
             version: "1.23.0".into(),
-            instructions: Arc::new(|visuals| {
-                if visuals {
-                    "worktree のルール＋図".into()
-                } else {
-                    "worktree のルール".into()
+            instructions: Arc::new(|tools: Tools| {
+                let mut rule = "worktree のルール".to_string();
+                if tools.visuals {
+                    rule.push_str("＋図");
                 }
+                if tools.steps {
+                    rule.push_str("＋工程");
+                }
+                rule
             }),
             mcp: Some(crate::session_args::GashoMcp {
                 program: "/opt/gasho/current/gasho-daemon".into(),
+                tools: Tools::default(),
             }),
-            reply_visuals: Arc::new(move || visuals.load(Ordering::SeqCst)),
+            mcp_tools: Arc::new(move || Tools {
+                visuals: visuals.load(Ordering::SeqCst),
+                steps: steps.load(Ordering::SeqCst),
+            }),
             start: Arc::new(move |cwd, chat, handler| {
                 let mut args = vec!["acp".to_string()];
                 if chat {
@@ -145,7 +156,7 @@ fn blank() -> AgyOptions {
         version: String::new(),
         instructions: Arc::new(|_| String::new()),
         mcp: None,
-        reply_visuals: Arc::new(|| false),
+        mcp_tools: Arc::new(Tools::default),
         start: Arc::new(|_, _, _| Err("none".into())),
         describe: Arc::new(|_| Box::pin(async { None })),
         changed: Arc::new(|| {}),
@@ -1389,7 +1400,7 @@ async fn a_past_conversation_of_a_chats_folder_is_opened_again_as_a_chat_and_one
 async fn a_conversation_started_while_reply_visuals_is_enabled_has_gashos_mcp_server_also_when_opened_again() {
     let s = Setup::new();
     let off = s.launch().await;
-    let gasho = json!([{ "name": "gasho", "command": "/opt/gasho/current/gasho-daemon", "args": ["mcp"], "env": [] }]);
+    let gasho = json!([{ "name": "gasho", "command": "/opt/gasho/current/gasho-daemon", "args": ["mcp", "--tools", "visuals"], "env": [] }]);
     let new = s.agy.received("session/new");
     assert_eq!(new[0]["params"]["mcpServers"], json!([]));
     assert_eq!(
@@ -1423,4 +1434,60 @@ async fn a_conversation_started_while_reply_visuals_is_enabled_has_gashos_mcp_se
     let of = |id: &str| opened.iter().find(|m| m["params"]["sessionId"] == id).unwrap()["params"]["mcpServers"].clone();
     assert_eq!(of(&on), gasho);
     assert_eq!(of(&off), json!([]));
+}
+
+// The Beta feature work-steps: a conversation started while it is enabled is given Gasho's MCP server with set_steps
+// alone and the paragraph on the steps; with reply-visuals too, with all its tools. It keeps them when it is opened
+// again, also once work-steps is Off. A chat has neither.
+#[tokio::test]
+async fn a_conversation_started_while_work_steps_is_enabled_has_set_steps_and_keeps_it_when_opened_again() {
+    let s = Setup::new();
+    let server = |tools: &str| json!([{ "name": "gasho", "command": "/opt/gasho/current/gasho-daemon", "args": ["mcp", "--tools", tools], "env": [] }]);
+    s.steps.store(true, Ordering::SeqCst);
+    let steps = s.launch().await;
+    s.visuals.store(true, Ordering::SeqCst);
+    let both = s.launch().await;
+    let new = s.agy.received("session/new");
+    let rule = |i: usize| new[i]["params"]["_meta"]["antigravity"]["systemPrompt"]["append"].clone();
+    assert_eq!(new[0]["params"]["mcpServers"], server("steps"));
+    assert_eq!(rule(0), "worktree のルール＋工程");
+    assert_eq!(new[1]["params"]["mcpServers"], server("visuals,steps"));
+    assert_eq!(rule(1), "worktree のルール＋図＋工程");
+    let kept: Value = serde_json::from_str(&std::fs::read_to_string(&s.file).unwrap()).unwrap();
+    let of = |id: &str| {
+        kept.as_array()
+            .unwrap()
+            .iter()
+            .find(|k| k["sessionId"] == id)
+            .unwrap()
+            .clone()
+    };
+    assert_eq!(
+        (of(&steps)["steps"].clone(), of(&steps)["visuals"].clone()),
+        (json!(true), Value::Null)
+    );
+    assert_eq!(
+        (of(&both)["steps"].clone(), of(&both)["visuals"].clone()),
+        (json!(true), json!(true))
+    );
+    let (chat, _) = s.sessions.start(&s.cwd, None, None, None, None, true).await.unwrap();
+    assert_eq!(s.agy.received("session/new")[2]["params"]["mcpServers"], json!([]));
+    let kept: Value = serde_json::from_str(&std::fs::read_to_string(&s.file).unwrap()).unwrap();
+    let chat = kept
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|k| k["sessionId"] == chat)
+        .unwrap();
+    assert!(chat.get("steps").is_none() && chat.get("visuals").is_none());
+
+    s.steps.store(false, Ordering::SeqCst);
+    s.visuals.store(false, Ordering::SeqCst);
+    s.sessions.hibernate_idle(0).await;
+    until(|| s.agy.world.lock().unwrap().running == 0).await;
+    s.sessions.wake(&steps);
+    until(|| s.info(&steps).hibernation.is_none()).await;
+    let opened = s.agy.received("session/load");
+    let opened = opened.iter().find(|m| m["params"]["sessionId"] == steps).unwrap();
+    assert_eq!(opened["params"]["mcpServers"], server("steps"));
 }
