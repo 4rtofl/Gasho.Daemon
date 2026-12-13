@@ -180,6 +180,52 @@ mod tests {
         assert!(d.control_sessions()[0].get("awaiting").is_none());
     }
 
+    // The mocks (mock_agents/) say what they wait for as the real agents do: Claude Code's on the control socket
+    // (session.wait, as `gasho-daemon session wait` sends it), Codex's and agy's with the command as gasho-daemon reads
+    // it from their commandExecution and tool_call. Each is shown, until the next turn starts.
+    #[tokio::test]
+    async fn what_the_mocks_wait_for_is_shown_as_what_the_real_agents_wait_for() {
+        use crate::mock_agents::scenario::{self, Agent, Step};
+        let dir = tempfile::tempdir().unwrap();
+        let (d, _sent) = make(dir.path());
+        d.managed().add(ManagedSession::new("s1", "t", 1, "/w", "s1"));
+        d.on_beta(vec![ACTIVITY_WHILE_WORKING.into()]);
+        let shown = |d: &super::Daemon| {
+            let mut one = [new_session_for_tests("s1", "/w")];
+            d.with_awaiting(&mut one);
+            one[0].awaiting.clone().map(|a| (a.for_, a.then))
+        };
+        let mut seen = 0;
+        for agent in Agent::ALL {
+            for s in scenario::all().offered(agent) {
+                for step in &s.steps {
+                    let Step::Wait { waits_for, then } = step else { continue };
+                    let command = scenario::wait_command(waits_for, then);
+                    match agent {
+                        Agent::Claude => {
+                            let r = d.on_control(crate::control::wait_request("s1", waits_for, then)).await;
+                            assert_eq!(r, json!({ "ok": true }));
+                        }
+                        Agent::Codex => {
+                            let item = crate::mock_agents::codex::command_item("i1", &command, "/w", "", "inProgress");
+                            d.command_started("s1", &crate::codex_sessions::command_of(&item).unwrap());
+                        }
+                        Agent::Antigravity => {
+                            let call = crate::mock_agents::agy::tool_call("c1", &command, "pending");
+                            d.command_started("s1", &crate::antigravity::command_line(&call).unwrap());
+                        }
+                    }
+                    assert_eq!(shown(&d), pair(waits_for, then), "{agent:?} {}", s.id);
+                    d.turn_started("s1");
+                    assert_eq!(shown(&d), None);
+                    seen += 1;
+                }
+            }
+        }
+        // The scenario "wait", in each agent.
+        assert_eq!(seen, 3);
+    }
+
     fn pair(a: &str, b: &str) -> Option<(String, String)> {
         Some((a.into(), b.into()))
     }

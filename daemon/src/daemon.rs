@@ -11,7 +11,7 @@ mod accounts;
 mod answering;
 pub(crate) mod antigravity;
 pub(crate) mod automations;
-mod awaiting;
+pub(crate) mod awaiting;
 pub(crate) mod beta;
 pub(crate) mod busy;
 pub(crate) mod codex;

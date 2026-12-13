@@ -1,0 +1,27 @@
+{
+  "id": "wait",
+  "name": "待つあいだ",
+  "description": "コマンドを実行したあと gasho-daemon session wait で待つ状態になり、長い本文を書いてターンを終える",
+  "agents": [
+    "claude",
+    "codex",
+    "antigravity"
+  ],
+  "order": 60,
+  "steps": [
+    {
+      "text": "「{quoted}」ですね。CI を走らせて、終わるのを待ちます。"
+    },
+    {
+      "command": "gh workflow run ci.yml",
+      "output": "✓ Created workflow_dispatch event for ci.yml at main"
+    },
+    {
+      "wait": "CI（ci.yml）の結果",
+      "then": "落ちたら直して push し直す"
+    },
+    {
+      "text_file": "wait.md"
+    }
+  ]
+}

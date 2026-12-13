@@ -287,12 +287,21 @@ impl Transcript {
     }
 
     pub fn tool_result(&mut self, tool_id: &str, output: &str, error: bool, at: i64) {
+        let kept = if error {
+            Value::String(format!("Error: {output}"))
+        } else {
+            json!({ "stdout": output, "stderr": "", "interrupted": false, "isImage": false })
+        };
+        self.tool_result_kept(tool_id, output, error, kept, at);
+    }
+
+    /// A tool's result, with what Claude Code keeps of it (`toolUseResult`), which is the tool's own.
+    pub fn tool_result_kept(&mut self, tool_id: &str, output: &str, error: bool, kept: Value, at: i64) {
         let r = json!({
             "type": "user",
             "message": { "role": "user", "content": [
                 { "type": "tool_result", "tool_use_id": tool_id, "content": output, "is_error": error }] },
-            "toolUseResult": if error { Value::String(format!("Error: {output}")) }
-                             else { json!({ "stdout": output, "stderr": "", "interrupted": false, "isImage": false }) },
+            "toolUseResult": kept,
         });
         self.write(Self::obj(r), at);
     }
@@ -386,6 +395,8 @@ pub fn write_sample(dir: &Path, cwd: &str, session_id: &str) -> Result<(), Strin
                     t.assistant(&message_id, mcp_use(&tool, name, input), &turn.usage, at);
                     t.tool_result(&tool, output, false, at + 200);
                 }
+                // A sample has no question (scenario.rs).
+                scenario::Event::Question { .. } => {}
             }
         }
         if let Some(e) = &turn.error {
@@ -446,6 +457,57 @@ fn bash_use(tool_id: &str, command: &str) -> Value {
     json!({ "type": "tool_use", "id": tool_id, "name": "Bash",
             "input": { "command": command, "description": "モックのコマンド" } })
 }
+
+/// Claude Code's tools that ask the person for more than a yes (permissions.rs).
+const ASK_USER_QUESTION: &str = "AskUserQuestion";
+const EXIT_PLAN_MODE: &str = "ExitPlanMode";
+
+/// AskUserQuestion's input for a question, as Claude writes it: one question, one option picked.
+pub fn question_input(q: &scenario::Question) -> Value {
+    let options: Vec<Value> = q
+        .options
+        .iter()
+        .map(|o| json!({ "label": o.label, "description": o.description }))
+        .collect();
+    json!({ "questions": [{ "question": q.question, "header": q.header, "options": options, "multiSelect": false }] })
+}
+
+/// What answers the question of AskUserQuestion's `input` (with its answers, as the PermissionRequest hook gives it
+/// back in updatedInput; permissions.rs).
+pub fn answer_of(input: &Value, q: &scenario::Question) -> Option<String> {
+    input
+        .pointer("/answers")
+        .and_then(|a| a.get(&q.question))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|a| !a.is_empty())
+        .map(String::from)
+}
+
+/// AskUserQuestion's input with `answer`, as Claude Code makes it when the question is answered in its dialog.
+fn with_answer(q: &scenario::Question, answer: &str) -> Value {
+    let mut input = question_input(q);
+    input["answers"] = json!({ q.question.as_str(): answer });
+    input
+}
+
+/// What Claude is told of its question answered (the tool's result), as Claude Code says it.
+fn answered_text(q: &scenario::Question, answer: &str) -> String {
+    format!(
+        "User has answered your questions: \"{}\"=\"{answer}\". You can now continue with the user's answers in mind.",
+        q.question
+    )
+}
+
+/// What Claude is told of its plan approved, as Claude Code says it.
+fn approved_text(plan: &str) -> String {
+    format!(
+        "User has approved your plan. You can now start coding. Start with updating your todo list if applicable\n\n## Approved Plan:\n{plan}"
+    )
+}
+
+/// What Claude is told of a tool refused without a message.
+const REFUSED: &str = "The user doesn't want to proceed with this tool use. The tool use was rejected.";
 
 // ---- The hooks and the status line ----
 
@@ -517,14 +579,16 @@ pub fn run_command(command: &str, input: &Value, timeout: Duration) -> Option<St
     }
 }
 
-/// What a PermissionRequest hook decided: Some(true) allow, Some(false) deny (with whether to stop the turn), None
-/// when it said nothing.
-pub fn decision_of(output: &str) -> Option<(bool, bool)> {
+/// What a PermissionRequest hook decided; None when it said nothing.
+pub fn decision_of(output: &str) -> Option<Answer> {
     let v: Value = serde_json::from_str(output.trim()).ok()?;
     let d = v.pointer("/hookSpecificOutput/decision")?;
     match d.get("behavior").and_then(Value::as_str)? {
-        "allow" => Some((true, false)),
-        "deny" => Some((false, d.get("interrupt").and_then(Value::as_bool).unwrap_or(false))),
+        "allow" => Some(Answer::Allow(d.get("updatedInput").cloned())),
+        "deny" => Some(Answer::Deny {
+            stop: d.get("interrupt").and_then(Value::as_bool).unwrap_or(false),
+            message: d.get("message").and_then(Value::as_str).map(String::from),
+        }),
         _ => None,
     }
 }
@@ -571,25 +635,135 @@ fn size() -> (usize, usize) {
     }
 }
 
-/// The permission dialog the screen shows.
+/// A dialog the screen shows: what it asks, the choice under the cursor, and where its answer goes.
 struct Dialog {
-    command: String,
+    asked: Asked,
     selected: usize,
     answer: mpsc::Sender<Answer>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum Answer {
-    Allow,
-    /// Refused; true stops the turn.
-    Deny(bool),
+/// What a dialog asks.
+#[derive(Clone, Debug, PartialEq)]
+enum Asked {
+    /// To run a command (the permission dialog).
+    Command(String),
+    /// Claude's question (AskUserQuestion).
+    Question(scenario::Question),
+    /// To approve a plan (ExitPlanMode).
+    Plan(String),
 }
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Answer {
+    /// Allowed, with the tool input to go on with when it is given back (AskUserQuestion's, with its answers).
+    Allow(Option<Value>),
+    /// Refused: `stop` ends the turn; else Claude is told `message` and goes on.
+    Deny { stop: bool, message: Option<String> },
+}
+
+const STOP: Answer = Answer::Deny {
+    stop: true,
+    message: None,
+};
 
 const CHOICES: [&str; 3] = [
     "Yes",
     "Yes, and don't ask again for this command",
     "No, and tell Claude what to do differently (esc)",
 ];
+
+const PLAN_CHOICES: [&str; 3] = [
+    "Yes, and auto-accept edits",
+    "Yes, manually approve edits",
+    "No, keep planning",
+];
+
+/// The most lines of a plan the dialog shows: its choices stay on the screen.
+const PLAN_LINES: usize = 12;
+
+impl Dialog {
+    /// Its choices, in order.
+    fn choices(&self) -> Vec<String> {
+        match &self.asked {
+            Asked::Command(_) => CHOICES.map(String::from).to_vec(),
+            Asked::Question(q) => q.options.iter().map(|o| o.label.clone()).collect(),
+            Asked::Plan(_) => PLAN_CHOICES.map(String::from).to_vec(),
+        }
+    }
+
+    /// The answer of the `i`th choice.
+    fn choose(&self, i: usize) -> Answer {
+        match &self.asked {
+            Asked::Command(_) | Asked::Plan(_) if i < 2 => Answer::Allow(None),
+            Asked::Question(q) => match q.options.get(i) {
+                Some(o) => Answer::Allow(Some(with_answer(q, &o.label))),
+                None => STOP,
+            },
+            _ => STOP,
+        }
+    }
+
+    /// Its lines at the bottom of a screen `w` columns wide.
+    fn lines(&self, w: usize) -> Vec<String> {
+        let rule = "─".repeat(w.saturating_sub(1).max(8));
+        let mut out = vec![rule];
+        let choices = |out: &mut Vec<String>, descriptions: &[&str]| {
+            for (i, c) in self.choices().iter().enumerate() {
+                let mark = if i == self.selected { "❯" } else { " " };
+                out.push(format!(" {mark} {}. {c}", i + 1));
+                if let Some(d) = descriptions.get(i).filter(|d| !d.is_empty()) {
+                    out.extend(wrap(d, w.saturating_sub(7)).into_iter().map(|l| format!("      {l}")));
+                }
+            }
+        };
+        match &self.asked {
+            Asked::Command(command) => {
+                let dashes = "╌".repeat(w.saturating_sub(1).max(8));
+                out.push(" Bash command".into());
+                out.push(dashes.clone());
+                for l in wrap(command, w.saturating_sub(4)) {
+                    out.push(format!("   {l}"));
+                }
+                out.push(dashes);
+                out.push(" Do you want to proceed?".into());
+                choices(&mut out, &[]);
+                out.push(String::new());
+                out.push(" Esc to cancel".into());
+            }
+            // As Claude Code 2.1.345 draws it (screen.rs, question_dialog): the heading, the question, the options.
+            Asked::Question(q) => {
+                out.push(format!(" ☐ {}", q.header));
+                out.push(String::new());
+                for l in q.question.lines().flat_map(|l| wrap(l, w.saturating_sub(2))) {
+                    out.push(format!(" {l}"));
+                }
+                out.push(String::new());
+                let descriptions: Vec<&str> = q.options.iter().map(|o| o.description.as_str()).collect();
+                choices(&mut out, &descriptions);
+                out.push(String::new());
+                out.push(" Enter to select · ↑/↓ to navigate · Esc to cancel".into());
+            }
+            Asked::Plan(plan) => {
+                out.push(" Ready to code?".into());
+                out.push(String::new());
+                out.push(" Here is Claude's plan:".into());
+                let shown: Vec<String> = plan.lines().flat_map(|l| wrap(l, w.saturating_sub(4))).collect();
+                for l in shown.iter().take(PLAN_LINES) {
+                    out.push(format!("   {l}"));
+                }
+                if shown.len() > PLAN_LINES {
+                    out.push("   …".into());
+                }
+                out.push(String::new());
+                out.push(" Would you like to proceed?".into());
+                choices(&mut out, &[]);
+                out.push(String::new());
+                out.push(" Esc to cancel".into());
+            }
+        }
+        out
+    }
+}
 
 /// What the screen shows.
 struct Tui {
@@ -606,21 +780,7 @@ impl Tui {
         let rule = "─".repeat(w.saturating_sub(1).max(8));
         let mut bottom: Vec<String> = Vec::new();
         if let Some(d) = &self.dialog {
-            let dashes = "╌".repeat(w.saturating_sub(1).max(8));
-            bottom.push(rule.clone());
-            bottom.push(" Bash command".into());
-            bottom.push(dashes.clone());
-            for l in wrap(&d.command, w.saturating_sub(4)) {
-                bottom.push(format!("   {l}"));
-            }
-            bottom.push(dashes);
-            bottom.push(" Do you want to proceed?".into());
-            for (i, c) in CHOICES.iter().enumerate() {
-                let mark = if i == d.selected { "❯" } else { " " };
-                bottom.push(format!(" {mark} {}. {c}", i + 1));
-            }
-            bottom.push(String::new());
-            bottom.push(" Esc to cancel".into());
+            bottom.extend(d.lines(w));
         } else {
             // Claude Code shows "<effort> · /effort" there only for a while after a change, which the mock makes none.
             bottom.push(if self.busy {
@@ -678,6 +838,10 @@ struct Ui {
 
 impl Ui {
     fn draw(&self) {
+        // The tests' turns draw nowhere: the standard output is the test runner's.
+        if cfg!(test) {
+            return;
+        }
         let tui = self.tui.lock().unwrap();
         let (w, h) = size();
         let mut s = String::from("\x1b[?25l");
@@ -887,9 +1051,53 @@ struct Session {
     turns: Mutex<usize>,
     cost: Mutex<f64>,
     tokens: Mutex<Usage>,
+    /// The control socket of the gasho-daemon that runs the mock (that of its state folder, which holds the mocks'
+    /// folder), where `gasho-daemon session wait` says what the session waits for.
+    control: Option<PathBuf>,
+}
+
+/// The control socket of the gasho-daemon whose mocks' folder is `home` (mock_agents.rs, prepare).
+pub fn control_socket(home: &Path) -> Option<PathBuf> {
+    home.parent().map(crate::control::control_socket_of)
+}
+
+/// Sends `req` to the control socket `file` as `gasho-daemon session …` does, and gives its answer.
+fn control_request(file: &Path, req: &Value) -> Result<Value, String> {
+    use std::os::unix::net::UnixStream;
+    let mut c =
+        UnixStream::connect(file).map_err(|e| format!("gasho-daemon is not running: {}: {e}", file.display()))?;
+    let wait = Some(Duration::from_secs(10));
+    let _ = c.set_read_timeout(wait);
+    let _ = c.set_write_timeout(wait);
+    c.write_all(format!("{req}\n").as_bytes()).map_err(|e| e.to_string())?;
+    let mut line = String::new();
+    std::io::BufReader::new(c)
+        .read_line(&mut line)
+        .map_err(|e| e.to_string())?;
+    serde_json::from_str(&line).map_err(|_| format!("a bad answer from {}", file.display()))
 }
 
 impl Session {
+    /// `gasho-daemon session wait --for … --then …`, as Claude Code runs it in the session: the control socket is told
+    /// what it waits for, with the session's id (CLAUDE_CODE_SESSION_ID; control.rs). What the command prints, or why
+    /// it failed.
+    fn tell_wait(&self, waits_for: &str, then: &str) -> Result<String, String> {
+        let file = self
+            .control
+            .as_ref()
+            .ok_or("gasho-daemon is not running: no control socket")?;
+        let answer = control_request(file, &crate::control::wait_request(&self.session_id, waits_for, then))?;
+        if answer.get("ok") == Some(&Value::Bool(true)) {
+            Ok(scenario::wait_output(&self.session_id, waits_for, then))
+        } else {
+            Err(answer
+                .get("error")
+                .and_then(Value::as_str)
+                .unwrap_or("gasho-daemon refused session wait")
+                .to_string())
+        }
+    }
+
     fn hook_input(&self, event: &str) -> Map<String, Value> {
         let mut m = Map::new();
         m.insert("session_id".into(), self.session_id.clone().into());
@@ -966,15 +1174,28 @@ impl Session {
         let message_id = format!("msg_mock_{}", &random_uuid()[..12]);
         let pace = scenario::pace();
         let mut last_text = String::new();
+        let mut answer: Option<String> = None;
         let mut ended = Ended::Done;
+        let say = |text: &str, last_text: &mut String| {
+            self.ui.say(format!("⏺ {text}"));
+            self.transcript.lock().unwrap().assistant(
+                &message_id,
+                json!({ "type": "text", "text": text }),
+                &usage,
+                now_ms(),
+            );
+            *last_text = text.into();
+        };
         for step in steps {
             std::thread::sleep(pace);
             if self.cancel.load(Ordering::SeqCst) {
                 ended = Ended::Interrupted;
                 break;
             }
+            let tool_id = format!("toolu_mock_{}", &random_uuid()[..12].replace('-', ""));
             match step {
                 Step::Text(text) => {
+                    let text = scenario::answered(&text, answer.as_deref());
                     self.ui.say("⏺ ");
                     for piece in scenario::pieces(&text) {
                         self.ui.add(&piece);
@@ -989,7 +1210,6 @@ impl Session {
                     last_text = text;
                 }
                 Step::Command { command, output, ask } => {
-                    let tool_id = format!("toolu_mock_{}", &random_uuid()[..12].replace('-', ""));
                     let input = json!({ "command": command, "description": "モックのコマンド" });
                     self.transcript.lock().unwrap().assistant(
                         &message_id,
@@ -1001,29 +1221,20 @@ impl Session {
                     let call = json!({ "tool_name": "Bash", "tool_input": input, "tool_use_id": tool_id });
                     self.hook("PreToolUse", Some("Bash"), call.clone());
                     if ask {
-                        match self.ask(&command, &call) {
-                            Answer::Allow => {}
-                            Answer::Deny(stop) => {
-                                let said =
-                                    "The user doesn't want to proceed with this tool use. The tool use was rejected.";
+                        match self.ask(Asked::Command(command.clone()), "Bash", &call) {
+                            Answer::Allow(_) => {}
+                            Answer::Deny { stop, .. } => {
                                 self.transcript
                                     .lock()
                                     .unwrap()
-                                    .tool_result(&tool_id, said, true, now_ms());
+                                    .tool_result(&tool_id, REFUSED, true, now_ms());
                                 self.ui.say("  ⎿  拒否されました");
                                 if stop {
                                     ended = Ended::Refused;
                                     break;
                                 }
                                 std::thread::sleep(pace);
-                                self.ui.say(format!("⏺ {}", scenario::DECLINED_TEXT));
-                                self.transcript.lock().unwrap().assistant(
-                                    &message_id,
-                                    json!({ "type": "text", "text": scenario::DECLINED_TEXT }),
-                                    &usage,
-                                    now_ms(),
-                                );
-                                last_text = scenario::DECLINED_TEXT.into();
+                                say(scenario::DECLINED_TEXT, &mut last_text);
                                 break;
                             }
                         }
@@ -1045,8 +1256,138 @@ impl Session {
                                 "tool_response": { "stdout": output, "stderr": "", "interrupted": false } }),
                     );
                 }
+                Step::Wait { waits_for, then } => {
+                    let command = scenario::wait_command(&waits_for, &then);
+                    let input = json!({ "command": command, "description": "モックのコマンド" });
+                    self.transcript.lock().unwrap().assistant(
+                        &message_id,
+                        bash_use(&tool_id, &command),
+                        &usage,
+                        now_ms(),
+                    );
+                    self.ui.say(format!("⏺ Bash({command})"));
+                    let call = json!({ "tool_name": "Bash", "tool_input": input, "tool_use_id": tool_id });
+                    self.hook("PreToolUse", Some("Bash"), call.clone());
+                    // The one command the mock runs as Claude Code would: it tells the daemon what the session waits for.
+                    match self.tell_wait(&waits_for, &then) {
+                        Ok(output) => {
+                            self.transcript
+                                .lock()
+                                .unwrap()
+                                .tool_result(&tool_id, &output, false, now_ms());
+                            self.ui.say(format!("  ⎿  {}", output.lines().next().unwrap_or("")));
+                            let mut done = call;
+                            done["tool_response"] = json!({ "stdout": output, "stderr": "", "interrupted": false });
+                            self.hook("PostToolUse", Some("Bash"), done);
+                        }
+                        Err(e) => {
+                            let said = format!("Exit code 1\n{e}");
+                            self.transcript
+                                .lock()
+                                .unwrap()
+                                .tool_result(&tool_id, &said, true, now_ms());
+                            self.ui.say(format!("  ⎿  Error: {e}"));
+                            let mut failed = call;
+                            failed["error"] = said.into();
+                            self.hook("PostToolUseFailure", Some("Bash"), failed);
+                        }
+                    }
+                }
+                Step::Question(q) => {
+                    let input = question_input(&q);
+                    self.transcript.lock().unwrap().assistant(
+                        &message_id,
+                        json!({ "type": "tool_use", "id": tool_id, "name": ASK_USER_QUESTION, "input": input }),
+                        &usage,
+                        now_ms(),
+                    );
+                    self.ui.say(format!("⏺ {}", q.question));
+                    let call = json!({ "tool_name": ASK_USER_QUESTION, "tool_input": input, "tool_use_id": tool_id });
+                    self.hook("PreToolUse", Some(ASK_USER_QUESTION), call.clone());
+                    let given = match self.ask(Asked::Question(q.clone()), ASK_USER_QUESTION, &call) {
+                        Answer::Allow(given) => given.and_then(|i| answer_of(&i, &q).map(|a| (i, a))),
+                        Answer::Deny { stop: true, .. } => {
+                            self.transcript
+                                .lock()
+                                .unwrap()
+                                .tool_result(&tool_id, REFUSED, true, now_ms());
+                            ended = Ended::Refused;
+                            break;
+                        }
+                        Answer::Deny { message, .. } => {
+                            let said = message.unwrap_or_else(|| REFUSED.into());
+                            self.transcript
+                                .lock()
+                                .unwrap()
+                                .tool_result(&tool_id, &said, true, now_ms());
+                            None
+                        }
+                    };
+                    let Some((given, a)) = given else {
+                        std::thread::sleep(pace);
+                        say(scenario::UNANSWERED_TEXT, &mut last_text);
+                        break;
+                    };
+                    let kept = json!({ "questions": input["questions"], "answers": given["answers"] });
+                    let said = answered_text(&q, &a);
+                    self.transcript
+                        .lock()
+                        .unwrap()
+                        .tool_result_kept(&tool_id, &said, false, kept.clone(), now_ms());
+                    self.ui.say(format!("  ⎿  · {} → {a}", q.question));
+                    let mut done = call;
+                    done["tool_input"] = given;
+                    done["tool_response"] = kept;
+                    self.hook("PostToolUse", Some(ASK_USER_QUESTION), done);
+                    answer = Some(a);
+                }
+                Step::Plan(plan) => {
+                    let input = json!({ "plan": plan });
+                    self.transcript.lock().unwrap().assistant(
+                        &message_id,
+                        json!({ "type": "tool_use", "id": tool_id, "name": EXIT_PLAN_MODE, "input": input }),
+                        &usage,
+                        now_ms(),
+                    );
+                    self.ui.say("⏺ 計画を書きました。承認を待ちます。");
+                    let call = json!({ "tool_name": EXIT_PLAN_MODE, "tool_input": input, "tool_use_id": tool_id });
+                    self.hook("PreToolUse", Some(EXIT_PLAN_MODE), call.clone());
+                    match self.ask(Asked::Plan(plan.clone()), EXIT_PLAN_MODE, &call) {
+                        Answer::Allow(_) => {}
+                        Answer::Deny { stop, message } => {
+                            let said = message.filter(|_| !stop).unwrap_or_else(|| REFUSED.into());
+                            self.transcript
+                                .lock()
+                                .unwrap()
+                                .tool_result(&tool_id, &said, true, now_ms());
+                            self.ui.say("  ⎿  計画は承認されませんでした");
+                            if stop {
+                                ended = Ended::Refused;
+                            } else {
+                                std::thread::sleep(pace);
+                                say(scenario::PLAN_REFUSED_TEXT, &mut last_text);
+                            }
+                            break;
+                        }
+                    }
+                    let kept = json!({ "plan": plan, "isAgent": false, "filePath": null });
+                    self.transcript.lock().unwrap().tool_result_kept(
+                        &tool_id,
+                        &approved_text(&plan),
+                        false,
+                        kept.clone(),
+                        now_ms(),
+                    );
+                    self.ui.say("  ⎿  計画が承認されました");
+                    // Claude Code's PostToolUse of ExitPlanMode carries no input (permissions.rs, call_key).
+                    self.hook(
+                        "PostToolUse",
+                        Some(EXIT_PLAN_MODE),
+                        json!({ "tool_name": EXIT_PLAN_MODE, "tool_input": {}, "tool_use_id": tool_id,
+                                "tool_response": kept }),
+                    );
+                }
                 Step::Tool { name, input, output } => {
-                    let tool_id = format!("toolu_mock_{}", &random_uuid()[..12].replace('-', ""));
                     let tool_name = mcp_name(&name);
                     self.transcript.lock().unwrap().assistant(
                         &message_id,
@@ -1110,29 +1451,32 @@ impl Session {
         self.status("idle", None);
     }
 
-    /// Asks whether to run `command`: the dialog on the screen and the PermissionRequest hooks, whichever answers
-    /// first. A hook that says nothing leaves the dialog to the keys.
-    fn ask(self: &Arc<Self>, command: &str, call: &Value) -> Answer {
+    /// Asks the person (`asked`, for the call of `tool`): the dialog on the screen and the PermissionRequest hooks,
+    /// whichever answers first. A hook that says nothing leaves the dialog to the keys.
+    fn ask(self: &Arc<Self>, asked: Asked, tool: &str, call: &Value) -> Answer {
         let (tx, rx) = mpsc::channel();
         self.status("waiting", Some("permission prompt"));
+        let command = matches!(asked, Asked::Command(_));
         self.ui.with(|t| {
             t.dialog = Some(Dialog {
-                command: command.into(),
+                asked,
                 selected: 0,
                 answer: tx.clone(),
             })
         });
         {
-            let (me, call, tx) = (self.clone(), call.clone(), tx.clone());
+            let (me, call, tx, tool) = (self.clone(), call.clone(), tx.clone(), tool.to_string());
             std::thread::spawn(move || {
                 let mut more = call;
-                more["permission_suggestions"] = json!([{
-                    "type": "addRules", "rules": [{ "toolName": "Bash", "ruleContent": "touch:*" }],
-                    "behavior": "allow", "destination": "localSettings",
-                }]);
-                for out in me.hook("PermissionRequest", Some("Bash"), more) {
-                    if let Some((allow, stop)) = decision_of(&out) {
-                        let _ = tx.send(if allow { Answer::Allow } else { Answer::Deny(stop) });
+                if command {
+                    more["permission_suggestions"] = json!([{
+                        "type": "addRules", "rules": [{ "toolName": "Bash", "ruleContent": "touch:*" }],
+                        "behavior": "allow", "destination": "localSettings",
+                    }]);
+                }
+                for out in me.hook("PermissionRequest", Some(&tool), more) {
+                    if let Some(a) = decision_of(&out) {
+                        let _ = tx.send(a);
                         return;
                     }
                 }
@@ -1142,9 +1486,9 @@ impl Session {
         let answer = loop {
             match rx.recv_timeout(Duration::from_millis(100)) {
                 Ok(a) => break a,
-                Err(RecvTimeoutError::Timeout) if self.cancel.load(Ordering::SeqCst) => break Answer::Deny(true),
+                Err(RecvTimeoutError::Timeout) if self.cancel.load(Ordering::SeqCst) => break STOP,
                 Err(RecvTimeoutError::Timeout) => {}
-                Err(RecvTimeoutError::Disconnected) => break Answer::Deny(true),
+                Err(RecvTimeoutError::Disconnected) => break STOP,
             }
         };
         self.ui.with(|t| t.dialog = None);
@@ -1259,6 +1603,7 @@ fn interactive(dir: &Path, args: &Args) -> Result<(), String> {
         turns: Mutex::new(turns),
         cost: Mutex::new(0.0),
         tokens: Mutex::new(Usage::default()),
+        control: super::mock_home().as_deref().and_then(control_socket),
     });
     session.report_status();
 
@@ -1329,23 +1674,22 @@ fn on_key(session: &Arc<Session>, queue: &Mutex<VecDeque<String>>, work: &mpsc::
     let ui = &session.ui;
     let mut tui = ui.tui.lock().unwrap();
     if let Some(d) = &mut tui.dialog {
+        let count = d.choices().len();
         let answer = match key {
             Key::Up => {
                 d.selected = d.selected.saturating_sub(1);
                 None
             }
             Key::Down => {
-                d.selected = (d.selected + 1).min(CHOICES.len() - 1);
+                d.selected = (d.selected + 1).min(count - 1);
                 None
             }
-            Key::Enter => Some(if d.selected < 2 {
-                Answer::Allow
-            } else {
-                Answer::Deny(true)
-            }),
-            Key::Esc => Some(Answer::Deny(true)),
-            Key::Text(t) if t == "1" || t == "2" => Some(Answer::Allow),
-            Key::Text(t) if t == "3" => Some(Answer::Deny(true)),
+            Key::Enter => Some(d.choose(d.selected)),
+            Key::Esc => Some(STOP),
+            Key::Text(t) => match t.parse::<usize>() {
+                Ok(n) if (1..=count).contains(&n) => Some(d.choose(n - 1)),
+                _ => None,
+            },
             _ => None,
         };
         if let Some(a) = answer {
@@ -1442,10 +1786,13 @@ fn shown_lines(file: &Path) -> Vec<String> {
                             let t = b.get("text").and_then(Value::as_str).unwrap_or("");
                             out.extend(format!("⏺ {t}").split('\n').map(String::from));
                         }
-                        Some("tool_use") => {
-                            let c = b.pointer("/input/command").and_then(Value::as_str).unwrap_or("");
-                            out.push(format!("⏺ Bash({c})"));
-                        }
+                        Some("tool_use") => match b.get("name").and_then(Value::as_str) {
+                            Some("Bash") | None => {
+                                let c = b.pointer("/input/command").and_then(Value::as_str).unwrap_or("");
+                                out.push(format!("⏺ Bash({c})"));
+                            }
+                            Some(name) => out.push(format!("⏺ {name}")),
+                        },
                         _ => {}
                     }
                 }
@@ -1537,7 +1884,7 @@ mod tests {
         let mut t = tui();
         let (tx, _rx) = mpsc::channel();
         t.dialog = Some(Dialog {
-            command: scenario::testing::asked_command(),
+            asked: Asked::Command(scenario::testing::asked_command()),
             selected: 0,
             answer: tx,
         });
@@ -1611,11 +1958,22 @@ mod tests {
             decision_of(
                 r#"{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"allow"}}}"#
             ),
-            Some((true, false))
+            Some(Answer::Allow(None))
         );
         assert_eq!(
             decision_of(r#"{"hookSpecificOutput":{"decision":{"behavior":"deny","interrupt":true}}}"#),
-            Some((false, true))
+            Some(STOP)
+        );
+        assert_eq!(
+            decision_of(r#"{"hookSpecificOutput":{"decision":{"behavior":"allow","updatedInput":{"a":1}}}}"#),
+            Some(Answer::Allow(Some(json!({ "a": 1 }))))
+        );
+        assert_eq!(
+            decision_of(r#"{"hookSpecificOutput":{"decision":{"behavior":"deny","message":"m","interrupt":false}}}"#),
+            Some(Answer::Deny {
+                stop: false,
+                message: Some("m".into())
+            })
         );
         assert_eq!(decision_of(""), None);
         assert_eq!(
@@ -1704,7 +2062,333 @@ mod tests {
         files.sort();
         assert_eq!(
             files,
-            ["ask.md", "error.md", "figures.md", "long.md", "plain.md", "steps.md"]
+            [
+                "ask.md",
+                "error.md",
+                "figures.md",
+                "long.md",
+                "plain.md",
+                "plan.md",
+                "question.md",
+                "steps.md",
+                "wait.md"
+            ]
         );
+    }
+
+    // ---- The turns that wait: the wait, Claude's question and the plan ----
+
+    const SID: &str = "00000000-0000-4000-8000-0000000000aa";
+
+    /// A session of the mock in `dir`, whose PermissionRequest hook keeps what it is given in hook-input.json and
+    /// prints hook-answer.json; `control` is its control socket.
+    fn session_in(dir: &Path, control: Option<PathBuf>) -> Arc<Session> {
+        let hook = format!("cat > '{0}/hook-input.json'; cat '{0}/hook-answer.json'", dir.display());
+        let settings =
+            vec![json!({ "hooks": { "PermissionRequest": [{ "hooks": [{ "type": "command", "command": hook }] }] } })];
+        Arc::new(Session {
+            ui: Arc::new(Ui { tui: Mutex::new(tui()) }),
+            registry: Mutex::new(Registry {
+                file: dir.join("1.json"),
+                base: Map::new(),
+            }),
+            transcript: Mutex::new(Transcript::new(dir.join("t.jsonl"), SID, "/w", "claude-opus-5-5")),
+            settings,
+            status_line: None,
+            session_id: SID.into(),
+            cwd: "/w".into(),
+            model_name: "Opus 5.5".into(),
+            cancel: AtomicBool::new(false),
+            turns: Mutex::new(0),
+            cost: Mutex::new(0.0),
+            tokens: Mutex::new(Usage::default()),
+            control,
+        })
+    }
+
+    /// The transcript's records.
+    fn records(dir: &Path) -> Vec<Value> {
+        std::fs::read_to_string(dir.join("t.jsonl"))
+            .unwrap()
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect()
+    }
+
+    /// The texts Claude wrote, in order.
+    fn said(dir: &Path) -> Vec<String> {
+        records(dir)
+            .iter()
+            .filter(|r| r["type"] == "assistant")
+            .filter_map(|r| {
+                r.pointer("/message/content/0/text")
+                    .and_then(Value::as_str)
+                    .map(String::from)
+            })
+            .collect()
+    }
+
+    /// The results of the tools, in order: (content, is_error).
+    fn results(dir: &Path) -> Vec<(String, bool)> {
+        records(dir)
+            .iter()
+            .filter_map(|r| {
+                let b = r.pointer("/message/content/0").filter(|b| b["type"] == "tool_result")?;
+                Some((b["content"].as_str()?.to_string(), b["is_error"].as_bool()?))
+            })
+            .collect()
+    }
+
+    /// What Gasho answers a PermissionRequest of `tool` with `input` (permissions.rs), as its hook prints it: the
+    /// request is read as gasho-daemon reads Claude Code's, then answered. Also the request as Gasho's card shows it.
+    fn gasho_answers(
+        tool: &str,
+        input: &Value,
+        decision: gasho_protocol::PermissionDecision,
+        details: crate::permissions::AnswerDetails,
+    ) -> (String, gasho_protocol::PermissionRequestInfo) {
+        let mut held = crate::permissions::PermissionRequests::default();
+        let (tx, mut rx) = tokio::sync::oneshot::channel();
+        let payload = json!({ "hook_event_name": "PermissionRequest", "session_id": SID, "tool_name": tool,
+                              "tool_input": input });
+        let (id, _) = held.add(&payload, tx, 0);
+        let card = held.of(SID).unwrap().remove(0);
+        held.answer(SID, &id.unwrap(), decision, details).unwrap();
+        (rx.try_recv().unwrap().unwrap().to_string(), card)
+    }
+
+    fn picked(i: i64) -> crate::permissions::AnswerDetails {
+        crate::permissions::AnswerDetails {
+            answers: Some(vec![gasho_protocol::QuestionAnswer {
+                picked: vec![gasho_protocol::Int(i)],
+                text: None,
+            }]),
+            ..Default::default()
+        }
+    }
+
+    fn question() -> scenario::Question {
+        match scenario::all()
+            .get("question")
+            .unwrap()
+            .steps
+            .iter()
+            .find(|s| matches!(s, Step::Question(_)))
+        {
+            Some(Step::Question(q)) => q.clone(),
+            s => panic!("{s:?}"),
+        }
+    }
+
+    // The question is AskUserQuestion: its PermissionRequest is Gasho's card of the question, and Gasho's answer (in
+    // updatedInput) is what the turn goes on with.
+    #[test]
+    fn claudes_question_is_asked_through_the_hook_as_gashos_card_and_its_answer_is_quoted_after_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let q = question();
+        let (answer, card) = gasho_answers(
+            ASK_USER_QUESTION,
+            &question_input(&q),
+            gasho_protocol::PermissionDecision::Allow,
+            picked(1),
+        );
+        let asked = card.questions.unwrap();
+        assert_eq!(asked[0].question, q.question);
+        assert_eq!(asked[0].header.as_deref(), Some(q.header.as_str()));
+        let labels: Vec<&str> = asked[0].options.iter().map(|o| o.label.as_str()).collect();
+        assert_eq!(labels, ["表", "箇条書き", "文章"]);
+        std::fs::write(dir.path().join("hook-answer.json"), answer).unwrap();
+        let s = session_in(dir.path(), None);
+        s.run_turn("/mock:question");
+        // The hook was given the call as Claude Code gives it.
+        let given: Value =
+            serde_json::from_str(&std::fs::read_to_string(dir.path().join("hook-input.json")).unwrap()).unwrap();
+        assert_eq!(given["tool_name"], ASK_USER_QUESTION);
+        assert_eq!(given["tool_input"], question_input(&q));
+        assert_eq!(given["session_id"], SID);
+        let texts = said(dir.path());
+        assert!(texts[1].starts_with("「箇条書き」でまとめます。"), "{texts:?}");
+        assert!(texts.last().unwrap().contains("答え：箇条書き"), "{texts:?}");
+        assert!(results(dir.path())[0].0.contains("=\"箇条書き\""));
+        // gasho-daemon reads the question from the transcript, and then its answer.
+        let r = records(dir.path());
+        let used = r
+            .iter()
+            .find(|r| r.pointer("/message/content/0/name") == Some(&json!(ASK_USER_QUESTION)))
+            .unwrap();
+        assert_eq!(used["message"]["content"][0]["input"], question_input(&q));
+        let kept = r
+            .iter()
+            .find_map(|r| r.get("toolUseResult").filter(|k| k.get("answers").is_some()))
+            .unwrap();
+        assert_eq!(kept["answers"][&q.question], "箇条書き");
+    }
+
+    // Refused in Gasho (deny, which stops the turn), the question stops the turn; refused with a message, the turn
+    // ends with the words of a question not answered.
+    #[test]
+    fn claudes_question_refused_stops_the_turn() {
+        let q = question();
+        let dir = tempfile::tempdir().unwrap();
+        let (answer, _) = gasho_answers(
+            ASK_USER_QUESTION,
+            &question_input(&q),
+            gasho_protocol::PermissionDecision::Deny,
+            Default::default(),
+        );
+        std::fs::write(dir.path().join("hook-answer.json"), answer).unwrap();
+        session_in(dir.path(), None).run_turn("/mock:question");
+        assert_eq!(said(dir.path()).len(), 1);
+        let last = records(dir.path()).pop().unwrap();
+        assert_eq!(last["message"]["content"], "[Request interrupted by user for tool use]");
+
+        let dir = tempfile::tempdir().unwrap();
+        let (answer, _) = gasho_answers(
+            ASK_USER_QUESTION,
+            &question_input(&q),
+            gasho_protocol::PermissionDecision::Deny,
+            crate::permissions::AnswerDetails {
+                message: Some("あとで決めます".into()),
+                ..Default::default()
+            },
+        );
+        std::fs::write(dir.path().join("hook-answer.json"), answer).unwrap();
+        session_in(dir.path(), None).run_turn("/mock:question");
+        assert_eq!(said(dir.path()).last().unwrap(), scenario::UNANSWERED_TEXT);
+        assert!(results(dir.path())[0].0.contains("あとで決めます"));
+    }
+
+    // The plan is ExitPlanMode: its PermissionRequest is Gasho's card of the plan. Approved, the turn goes on; refused,
+    // it stops.
+    #[test]
+    fn the_plan_is_approved_through_the_hook_as_gashos_card_and_a_refusal_stops_the_turn() {
+        let plan = match scenario::all()
+            .get("plan")
+            .unwrap()
+            .steps
+            .iter()
+            .find(|s| matches!(s, Step::Plan(_)))
+        {
+            Some(Step::Plan(p)) => p.clone(),
+            s => panic!("{s:?}"),
+        };
+        let input = json!({ "plan": plan });
+        use gasho_protocol::PermissionDecision::{Allow, Deny};
+        for (decision, message, last) in [
+            (Allow, None, "計画どおりに終えました"),
+            (Deny, None, "[Request interrupted by user for tool use]"),
+            (Deny, Some("やめておきます"), scenario::PLAN_REFUSED_TEXT),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let details = crate::permissions::AnswerDetails {
+                message: message.map(String::from),
+                ..Default::default()
+            };
+            let (answer, card) = gasho_answers(EXIT_PLAN_MODE, &input, decision, details);
+            assert_eq!(card.plan.as_deref(), Some(plan.as_str()));
+            assert_eq!(card.summary.as_deref(), Some("見本の計画"));
+            std::fs::write(dir.path().join("hook-answer.json"), answer).unwrap();
+            session_in(dir.path(), None).run_turn("/mock:plan");
+            let given: Value =
+                serde_json::from_str(&std::fs::read_to_string(dir.path().join("hook-input.json")).unwrap()).unwrap();
+            assert_eq!(given["tool_name"], EXIT_PLAN_MODE);
+            assert_eq!(given["tool_input"], input);
+            let r = records(dir.path());
+            let shown = match r.last().unwrap()["type"].as_str() {
+                Some("user") => r.last().unwrap()["message"]["content"].as_str().unwrap().to_string(),
+                _ => said(dir.path()).pop().unwrap(),
+            };
+            assert!(shown.starts_with(last), "{decision:?} {shown}");
+        }
+    }
+
+    // The wait is `gasho-daemon session wait`, run as Claude Code runs it: a Bash call, whose run tells the control
+    // socket session.wait with the session's id (control.rs). Then the long text, and the turn ends.
+    #[test]
+    fn the_wait_tells_the_control_socket_with_the_sessions_id_and_the_turn_ends_with_the_long_text() {
+        use std::os::unix::net::UnixListener;
+        for ok in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            let socket = dir.path().join("control.sock");
+            let listener = UnixListener::bind(&socket).unwrap();
+            let heard = std::thread::spawn(move || {
+                let (mut c, _) = listener.accept().unwrap();
+                let mut line = String::new();
+                std::io::BufReader::new(c.try_clone().unwrap())
+                    .read_line(&mut line)
+                    .unwrap();
+                let answer = if ok {
+                    json!({ "ok": true })
+                } else {
+                    json!({ "ok": false, "error": "not enabled" })
+                };
+                c.write_all(format!("{answer}\n").as_bytes()).unwrap();
+                serde_json::from_str::<Value>(&line).unwrap()
+            });
+            session_in(dir.path(), Some(socket)).run_turn("/mock:wait");
+            let (waits_for, then) = match scenario::all().get("wait").unwrap().steps.iter().find_map(|s| match s {
+                Step::Wait { waits_for, then } => Some((waits_for.clone(), then.clone())),
+                _ => None,
+            }) {
+                Some(w) => w,
+                None => panic!("a wait"),
+            };
+            assert_eq!(
+                heard.join().unwrap(),
+                crate::control::wait_request(SID, &waits_for, &then)
+            );
+            let r = records(dir.path());
+            let commands: Vec<&str> = r
+                .iter()
+                .filter_map(|r| r.pointer("/message/content/0/input/command").and_then(Value::as_str))
+                .collect();
+            assert_eq!(commands[1], scenario::wait_command(&waits_for, &then));
+            let (result, error) = results(dir.path())[1].clone();
+            if ok {
+                assert_eq!((result, error), (scenario::wait_output(SID, &waits_for, &then), false));
+            } else {
+                assert!(error && result.contains("not enabled"), "{result}");
+            }
+            let last = said(dir.path()).pop().unwrap();
+            assert!(last.lines().filter(|l| l.starts_with("- ")).count() >= 3, "{last}");
+        }
+        // With no control socket, the command fails as it does without a gasho-daemon.
+        let dir = tempfile::tempdir().unwrap();
+        session_in(dir.path(), None).run_turn("/mock:wait");
+        assert!(results(dir.path())[1].1);
+    }
+
+    // Claude Code's dialog of a question and of a plan, as gasho-daemon reads the screen: the question is one, the
+    // plan's choices are not a permission's; the keys pick an option.
+    #[test]
+    fn the_dialogs_of_the_question_and_the_plan_are_read_as_claude_codes_and_the_keys_answer_them() {
+        let q = question();
+        let mut t = tui();
+        let (tx, rx) = mpsc::channel();
+        t.dialog = Some(Dialog {
+            asked: Asked::Question(q.clone()),
+            selected: 0,
+            answer: tx.clone(),
+        });
+        let s = screen_of(&t).plain;
+        let found = crate::screen::question_dialog(&s).unwrap();
+        assert_eq!(found.question.as_deref(), Some(q.question.as_str()));
+        assert!(crate::dialogs::permission_dialog(&s).is_none());
+        let d = t.dialog.as_ref().unwrap();
+        assert_eq!(d.choose(2), Answer::Allow(Some(with_answer(&q, "文章"))));
+        assert_eq!(answer_of(&with_answer(&q, "文章"), &q).as_deref(), Some("文章"));
+        t.dialog = Some(Dialog {
+            asked: Asked::Plan("# 計画\n".repeat(40)),
+            selected: 0,
+            answer: tx,
+        });
+        let s = screen_of(&t).plain;
+        assert!(crate::dialogs::permission_dialog(&s).is_none());
+        assert!(s.contains("❯ 1. Yes, and auto-accept edits"));
+        assert!(s.contains("3. No, keep planning"));
+        let d = t.dialog.as_ref().unwrap();
+        assert_eq!(d.choose(0), Answer::Allow(None));
+        assert_eq!(d.choose(2), STOP);
+        drop(rx);
     }
 }

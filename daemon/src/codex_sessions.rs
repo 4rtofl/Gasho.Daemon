@@ -398,7 +398,7 @@ fn agent_tool(item: &Value) -> Option<ToolCall> {
 }
 
 /// The command an agent's commandExecution runs, as the agent wrote it (without the shell Codex wraps it in).
-fn command_of(item: &Value) -> Option<String> {
+pub(crate) fn command_of(item: &Value) -> Option<String> {
     if str_at(item, "type") != Some("commandExecution") || str_at(item, "source") == Some("userShell") {
         return None;
     }
