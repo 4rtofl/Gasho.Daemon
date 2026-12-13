@@ -1341,6 +1341,9 @@ impl Session {
                     self.hook("PostToolUse", Some(ASK_USER_QUESTION), done);
                     answer = Some(a);
                 }
+                Step::Image(rel) => {
+                    let _ = scenario::write_image(&self.cwd, &rel);
+                }
                 Step::Plan(plan) => {
                     let input = json!({ "plan": plan });
                     self.transcript.lock().unwrap().assistant(
@@ -2066,6 +2069,7 @@ mod tests {
                 "ask.md",
                 "error.md",
                 "figures.md",
+                "images.md",
                 "long.md",
                 "plain.md",
                 "plan.md",
@@ -2083,6 +2087,11 @@ mod tests {
     /// A session of the mock in `dir`, whose PermissionRequest hook keeps what it is given in hook-input.json and
     /// prints hook-answer.json; `control` is its control socket.
     fn session_in(dir: &Path, control: Option<PathBuf>) -> Arc<Session> {
+        session_at(dir, control, "/w")
+    }
+
+    /// As session_in, in the folder `cwd`.
+    fn session_at(dir: &Path, control: Option<PathBuf>, cwd: &str) -> Arc<Session> {
         let hook = format!("cat > '{0}/hook-input.json'; cat '{0}/hook-answer.json'", dir.display());
         let settings =
             vec![json!({ "hooks": { "PermissionRequest": [{ "hooks": [{ "type": "command", "command": hook }] }] } })];
@@ -2092,11 +2101,11 @@ mod tests {
                 file: dir.join("1.json"),
                 base: Map::new(),
             }),
-            transcript: Mutex::new(Transcript::new(dir.join("t.jsonl"), SID, "/w", "claude-opus-5-5")),
+            transcript: Mutex::new(Transcript::new(dir.join("t.jsonl"), SID, cwd, "claude-opus-5-5")),
             settings,
             status_line: None,
             session_id: SID.into(),
-            cwd: "/w".into(),
+            cwd: cwd.into(),
             model_name: "Opus 5.5".into(),
             cancel: AtomicBool::new(false),
             turns: Mutex::new(0),
@@ -2356,6 +2365,25 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         session_in(dir.path(), None).run_turn("/mock:wait");
         assert!(results(dir.path())[1].1);
+    }
+
+    // The images: the PNG written in the session's folder before the text that shows it, and no tool shown for it.
+    #[test]
+    fn the_images_write_the_png_in_the_folder_of_the_session_before_the_text() {
+        let dir = tempfile::tempdir().unwrap();
+        let work = dir.path().join("work");
+        std::fs::create_dir(&work).unwrap();
+        session_at(dir.path(), None, work.to_str().unwrap()).run_turn("画像を見せて");
+        assert_eq!(
+            std::fs::read(work.join("gasho-mock/mock-image.png")).unwrap(),
+            scenario::IMAGE
+        );
+        assert!(results(dir.path()).is_empty());
+        let said = said(dir.path());
+        assert!(
+            matches!(&said[..], [one] if one.contains("![無い画像](gasho-mock/missing-image.png)")),
+            "{said:?}"
+        );
     }
 
     // Claude Code's dialog of a question and of a plan, as gasho-daemon reads the screen: the question is one, the

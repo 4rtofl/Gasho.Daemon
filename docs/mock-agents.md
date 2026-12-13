@@ -51,6 +51,7 @@ gasho-daemon が起動するたびに、3 種のエージェントそれぞれ�
 | `/mock:ask` | 許可 | `許可`・`permission`・`approve` | コマンド（`touch gasho-mock.txt`）の実行の許可を求める。許可すると「作りました」と返し、拒否すると実行せずに止める |
 | `/mock:error` | エラー | `エラー`・`error` | 少し返事を書いたあと、ターンをエラーで止める |
 | `/mock:long` | 長い | `長い`・`long`・`markdown` | 表・コード・箇条書きを含む長い返事を、少しずつ書く |
+| `/mock:images` | 画像 | `画像`・`image` | 返事を書く前に、小さな PNG（4 色の帯を市松の枠が囲む、192 × 120）をセッションのフォルダーの `gasho-mock/mock-image.png` に書く。そのあと、短い説明の文と交えて、Markdown の画像を 3 つ書く：書いた PNG（相対パス）、Web の画像（Gasho.Web のアイコンを、コミットを指した raw.githubusercontent.com の URL で）、無いファイル（`gasho-mock/missing-image.png`） |
 | `/mock:figures` | 図 | `図`・`visual`・`gasho-ui` | 返答で使える部品の図（`gasho-ui` のブロック）を、短い説明の文と交えて、部品ごとに 1 つずつ、1 通で書く。最後に、形の誤ったブロックを 1 つ置く。数は作り物 |
 | `/mock:steps` | 工程 | `工程`・`steps`・`stepper` | 工程を 3 つに分け、取りかかる前に Gasho の MCP の `set_steps` で工程を書く。工程ごとにコマンド（`ls`・`cat README.md`）を実行し、工程を始めるたびに `set_steps` を送り直し、全部終えた一覧を送ってから、まとめの返事を書く |
 | `/mock:wait` | 待つあいだ | （「/」からだけ） | コマンド（`gh workflow run ci.yml`）を実行したあと、`gasho-daemon session wait --for … --then …` で待つ状態になり、長い本文（見出しと箇条書き）を書いてターンを終える |
@@ -113,9 +114,10 @@ gasho-daemon が起動するたびに、3 種のエージェントそれぞれ�
 | `wait` | `then` | `gasho-daemon session wait --for <wait> --then <then>` を実行して、待つ状態になる（下の「待つ・質問・計画の承認」）。どちらも空でない文 |
 | `question` | `header`・`options` | 質問（`question`）を、見出し（`header`）と選択肢（`options`。`label` と `description` のオブジェクトを 2〜4 個）で出し、答えを待つ。後の `text` の `{answer}` が、答え（選んだ `label` と書いた文）になる。答えがないと、そこで止める |
 | `plan` | | 計画の文（Markdown）を出し、承認を待つ。承認されると続け、断られると止める。`agents` が `["claude"]` のシナリオにだけ置ける |
+| `image` | | モックの PNG（`daemon/src/mock_agents/mock-image.png`）を、セッションのフォルダーの中のこの相対パス（`.png`）に、フォルダーも作って書く。画面には何も出さない。書けなくても、ターンは続ける |
 | `fail` | | ターンを、この文のエラーで止める。最後の歩みにだけ置ける |
 
-`{answer}` は、`question` より後の `text` にだけ書けます。`wait`・`question`・`plan` は、`sample` のあるシナリオには置けません。
+`{answer}` は、`question` より後の `text` にだけ書けます。`wait`・`question`・`plan`・`image` は、`sample` のあるシナリオには置けません。
 
 今ある種類だけのシナリオは、ファイルを 1 つ足すだけで、「/」の一覧に並び、動きます。形の誤ったファイル、知らない種類や鍵、無い `text_file`、`set_steps` が受けない `input`、選択肢の数の誤った `question`、Claude Code のほかにも出す `plan` があると、`cargo test` が落ちます（`daemon/src/mock_agents/scenario.rs` の試験）。新しい種類は、`scenario.rs` の `Step` と `KINDS` に足し、各エージェントのモック（`claude.rs`・`codex.rs`・`agy.rs`）に、その見せ方を書きます。
 
@@ -142,7 +144,13 @@ gasho-daemon が起動するたびに、3 種のエージェントそれぞれ�
 - 質問を Gasho で断ると、Claude Code は止まります（`[Request interrupted by user for tool use]`）。言葉を添えて断ったとき、Codex と Antigravity で断ったときは、「答えをいただけなかったので、ここで止めます」と書いて終えます
 - 計画を Gasho で断ると、Claude Code は止まります。言葉を添えて断ったときは、「計画は進めずに、ここで止めます」と書いて終えます
 
-モックは、コマンドを実際には実行しません。ファイルも作りません。動かすのは、Claude Code の `gasho-daemon session wait` が control socket に送る `session.wait` だけです。
+モックは、コマンドを実際には実行しません。動かすのは、Claude Code の `gasho-daemon session wait` が control socket に送る `session.wait` だけです。ファイルは、`image` の歩みの PNG だけを書きます。
+
+### 画像
+
+画像の返事は、Beta 機能 `reply-images` を確かめるためのものです。`reply-images` が有効なとき、画面は本文の画像を、セッションのフォルダーの中のものはファイルのパネルと同じ `file.get` で、http・https のものはそのまま読みます。読めない画像は「画像：…」のリンクに戻します。そのため、3 つの画像は、画面では順に、書いた PNG・Gasho のアイコン・リンクに出ます。無効なときは、3 つともリンクのままです。
+
+「図」の言葉は「画像」の中にもあるので、画像のシナリオの `order`（35）は、図（40）より前にしています。
 
 ## 作り
 
@@ -158,7 +166,7 @@ gasho-daemon が起動するたびに、3 種のエージェントそれぞれ�
 
 ### 書く場所
 
-モックが書くのは、state のフォルダーの `mock-agents/` の下だけです。本物の `~/.claude`・`~/.codex`・`~/.gemini` は読みも書きもしません。
+モックが書くのは、state のフォルダーの `mock-agents/` の下と、画像のシナリオの PNG（セッションのフォルダーの `gasho-mock/mock-image.png`）だけです。本物の `~/.claude`・`~/.codex`・`~/.gemini` は読みも書きもしません。
 
 | 場所 | 中身 |
 |---|---|

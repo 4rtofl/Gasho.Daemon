@@ -50,6 +50,8 @@ pub enum Step {
     /// A plan to approve (Claude Code's ExitPlanMode; only Claude Code's scenarios): approved, the turn goes on;
     /// refused, it stops.
     Plan(String),
+    /// IMAGE written at this path of the session's folder (write_image), before a text shows it. Not shown.
+    Image(String),
     /// The turn fails with this message.
     Fail(String),
 }
@@ -73,7 +75,7 @@ pub struct Choice {
 }
 
 /// The kinds of the steps of a file: the key that names the kind, and the other keys the step may have.
-const KINDS: [(&str, &[&str]); 8] = [
+const KINDS: [(&str, &[&str]); 9] = [
     ("text", &[]),
     ("text_file", &[]),
     ("command", &["output", "ask"]),
@@ -81,6 +83,7 @@ const KINDS: [(&str, &[&str]); 8] = [
     ("wait", &["then"]),
     ("question", &["header", "options"]),
     ("plan", &[]),
+    ("image", &[]),
     ("fail", &[]),
 ];
 
@@ -105,6 +108,22 @@ pub fn answered(text: &str, answer: Option<&str>) -> String {
         Some(a) => text.replace(ANSWER, a),
         None => text.to_string(),
     }
+}
+
+/// The PNG that a step Image writes: bars of four colours in a checked frame, 192 × 120.
+pub const IMAGE: &[u8] = include_bytes!("mock-image.png");
+
+/// Writes IMAGE at `rel` in the session's folder `cwd`, making the folders it needs. A mock writes it and goes on even
+/// if it cannot: the screen then shows the image as a link.
+pub fn write_image(cwd: &str, rel: &str) -> Result<(), String> {
+    if !std::path::Path::new(cwd).is_absolute() {
+        return Err(format!("the session's folder is not known: {cwd:?}"));
+    }
+    let file = std::path::Path::new(cwd).join(rel);
+    if let Some(dir) = file.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    }
+    std::fs::write(&file, IMAGE).map_err(|e| format!("{}: {e}", file.display()))
 }
 
 /// The tools of Gasho's MCP server that a step can call, and what the server answers to their input, or why it
@@ -282,6 +301,16 @@ fn step_of(step: &Map<String, Value>, files: &[(&str, &str)]) -> Result<Step, St
             }
             Step::Plan(plan)
         }
+        "image" => {
+            let rel = text("image")?;
+            let parts_ok = !rel.starts_with('/') && rel.split('/').all(|p| !p.is_empty() && p != "." && p != "..");
+            if !parts_ok || !rel.ends_with(".png") {
+                return Err(format!(
+                    "image の歩みには、セッションのフォルダーの中の .png の相対パスを書きます：{rel:?}"
+                ));
+            }
+            Step::Image(rel)
+        }
         "fail" => Step::Fail(text("fail")?),
         _ => unreachable!("a kind of KINDS"),
     })
@@ -334,9 +363,16 @@ fn scenario_of(name: &str, text: &str, files: &[(&str, &str)]) -> Result<Scenari
     if steps.iter().any(|s| matches!(s, Step::Plan(_))) && f.agents != [Agent::Claude] {
         return Err("plan の歩みは Claude Code だけが見せるので、agents は [\"claude\"] にします".into());
     }
-    let waits = |s: &Step| matches!(s, Step::Wait { .. } | Step::Question(_) | Step::Plan(_));
-    if f.sample.is_some() && steps.iter().any(waits) {
-        return Err("wait・question・plan の歩みは、動いているところを見るものなので、sample に入れません".into());
+    let live_only = |s: &Step| {
+        matches!(
+            s,
+            Step::Wait { .. } | Step::Question(_) | Step::Plan(_) | Step::Image(_)
+        )
+    };
+    if f.sample.is_some() && steps.iter().any(live_only) {
+        return Err(
+            "wait・question・plan・image の歩みは、動いているところを見るものなので、sample に入れません".into(),
+        );
     }
     Ok(Scenario {
         id: f.id,
@@ -667,7 +703,8 @@ fn turn_of(prompt: &str, (steps, usage): (Vec<Step>, Usage), id: &str, at: i64) 
                     answer: answer.clone(),
                 });
             }
-            Step::Plan(_) => {}
+            // Not in the sample (scenario_of): it writes a file, and shows nothing.
+            Step::Plan(_) | Step::Image(_) => {}
             Step::Command { command, output, .. } => events.push(Event::Command {
                 id,
                 command,
@@ -851,8 +888,8 @@ mod tests {
     use super::*;
     use crate::visuals::{CATALOG, VISUAL_LANG, check_visual};
 
-    const IDS: [&str; 9] = [
-        "plain", "ask", "error", "long", "figures", "steps", "wait", "question", "plan",
+    const IDS: [&str; 10] = [
+        "plain", "ask", "error", "long", "images", "figures", "steps", "wait", "question", "plan",
     ];
 
     fn figures() -> &'static str {
@@ -871,9 +908,9 @@ mod tests {
         let ids: Vec<&str> = all().0.iter().map(|s| s.id.as_str()).collect();
         assert_eq!(ids, IDS);
         // The plan only in Claude Code.
-        assert_eq!(all().offered(Agent::Claude).count(), 9);
-        assert_eq!(all().offered(Agent::Codex).count(), 8);
-        assert_eq!(all().offered(Agent::Antigravity).count(), 8);
+        assert_eq!(all().offered(Agent::Claude).count(), 10);
+        assert_eq!(all().offered(Agent::Codex).count(), 9);
+        assert_eq!(all().offered(Agent::Antigravity).count(), 9);
         assert!(!all().offered(Agent::Codex).any(|s| s.id == "plan"));
     }
 
@@ -925,6 +962,15 @@ mod tests {
                 one("x", r#", "sample": { "order": 9, "prompt": "p" }, "steps": [{ "wait": "a", "then": "b" }]"#),
                 "sample",
             ),
+            (
+                one("x", r#", "sample": { "order": 9, "prompt": "p" }, "steps": [{ "image": "a.png" }]"#),
+                "sample",
+            ),
+            (one("x", r#", "steps": [{ "image": "/tmp/a.png" }]"#), "image"),
+            (one("x", r#", "steps": [{ "image": "../a.png" }]"#), "image"),
+            (one("x", r#", "steps": [{ "image": "a//b.png" }]"#), "image"),
+            (one("x", r#", "steps": [{ "image": "a.txt" }]"#), "image"),
+            (one("x", r#", "steps": [{ "image": "a.png", "alt": "b" }]"#), "alt"),
             (one("x", r#", "steps": [{ "text": "a", "fail": "b" }]"#), "ちょうど 1 つ"),
             (one("x", r#", "steps": [{ "command": "ls", "outptu": "" }]"#), "outptu"),
             (one("x", r#", "steps": [{ "command": "ls", "ask": "yes" }]"#), "ask"),
@@ -1031,6 +1077,7 @@ mod tests {
             Step::Wait { waits_for, then } => json!({ "wait": waits_for, "then": then }),
             Step::Question(q) => json!({ "question": q }),
             Step::Plan(p) => json!({ "plan": p }),
+            Step::Image(rel) => json!({ "image": rel }),
             Step::Fail(m) => json!({ "fail": m }),
         }
     }
@@ -1077,6 +1124,61 @@ mod tests {
         assert!(
             matches!(&steps[2], Step::Text(t) if t.contains("「許可」") && t.contains("「図」") && t.contains("「工程」"))
         );
+        assert!(matches!(&steps[2], Step::Text(t) if t.contains("「画像」")));
+    }
+
+    /// The images of a text: what each `![…](…)` points to.
+    fn images(text: &str) -> Vec<&str> {
+        text.split("![")
+            .skip(1)
+            .filter_map(|r| r.split_once("](")?.1.split_once(')').map(|(p, _)| p))
+            .collect()
+    }
+
+    // The scenario of the images: the PNG written in the session's folder before the text, then a text with it, an
+    // image of the web at a commit, and one of a file that is not there. Chosen before the figures, as 画像 has 図.
+    #[test]
+    fn the_images_are_a_png_written_in_the_folder_one_of_the_web_and_one_not_there() {
+        for agent in Agent::ALL {
+            for text in ["画像を見せて", "Show me an IMAGE", "/mock:images"] {
+                let (steps, _) = reply_to(text, None, 0, agent);
+                let [Step::Image(rel), Step::Text(t)] = &steps[..] else {
+                    panic!("{agent:?} {text}: {steps:?}");
+                };
+                assert_eq!(rel, "gasho-mock/mock-image.png");
+                let found = images(t);
+                assert_eq!(found.len(), 3, "{t}");
+                assert_eq!(found[0], rel);
+                assert!(
+                    found[1].starts_with("https://raw.githubusercontent.com/4rtofl/Gasho.Web/")
+                        && found[1]
+                            .split('/')
+                            .nth(5)
+                            .is_some_and(|sha| sha.len() == 40 && sha.chars().all(|c| c.is_ascii_hexdigit())),
+                    "{}",
+                    found[1]
+                );
+                assert_eq!(found[2], "gasho-mock/missing-image.png");
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let cwd = dir.path().to_str().unwrap();
+        write_image(cwd, "gasho-mock/mock-image.png").unwrap();
+        let png = std::fs::read(dir.path().join("gasho-mock/mock-image.png")).unwrap();
+        assert_eq!(png, IMAGE);
+        // A PNG of 192 × 120: its signature, then IHDR with the width and the height.
+        assert!(png.starts_with(b"\x89PNG\r\n\x1a\n") && &png[12..16] == b"IHDR");
+        assert_eq!(u32::from_be_bytes(png[16..20].try_into().unwrap()), 192);
+        assert_eq!(u32::from_be_bytes(png[20..24].try_into().unwrap()), 120);
+        assert!(png.ends_with(&[0, 0, 0, 0, b'I', b'E', b'N', b'D', 0xAE, 0x42, 0x60, 0x82]));
+        // The one not there is not written.
+        assert!(!dir.path().join("gasho-mock/missing-image.png").exists());
+        // Not known, or not a folder: refused, and the mock goes on.
+        assert!(write_image("", "gasho-mock/mock-image.png").is_err());
+        let file = dir.path().join("a-file");
+        std::fs::write(&file, "").unwrap();
+        assert!(write_image(file.to_str().unwrap(), "gasho-mock/mock-image.png").is_err());
     }
 
     // The scenario of the steps: set_steps before the work and as each step starts, a command in each step, the steps

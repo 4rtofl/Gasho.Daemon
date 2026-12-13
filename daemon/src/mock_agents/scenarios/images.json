@@ -1,0 +1,23 @@
+{
+  "id": "images",
+  "name": "画像",
+  "description": "本文に画像（フォルダーの中に書いた PNG・Web の画像・読めない画像）を書く",
+  "agents": [
+    "claude",
+    "codex",
+    "antigravity"
+  ],
+  "order": 35,
+  "words": [
+    "画像",
+    "image"
+  ],
+  "steps": [
+    {
+      "image": "gasho-mock/mock-image.png"
+    },
+    {
+      "text_file": "images.md"
+    }
+  ]
+}
