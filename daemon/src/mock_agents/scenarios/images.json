@@ -1,7 +1,7 @@
 {
   "id": "images",
-  "name": "画像",
-  "description": "本文に画像（フォルダーの中に書いた PNG・Web の画像・読めない画像）を書く",
+  "name": "本文の画像",
+  "description": "本文に Markdown で画像（フォルダーに書いた PNG・Web の画像・読めない画像）を書く。Beta 機能 reply-images を確かめる",
   "agents": [
     "claude",
     "codex",

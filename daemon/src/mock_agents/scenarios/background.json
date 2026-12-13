@@ -1,0 +1,28 @@
+{
+  "id": "background",
+  "name": "バックグラウンドの作業",
+  "description": "コマンドをバックグラウンドで動かしてターンを終え、少しして終える",
+  "agents": [
+    "claude",
+    "codex"
+  ],
+  "order": 100,
+  "steps": [
+    {
+      "text": "「{quoted}」ですね。試験とビルドを、バックグラウンドで動かします。"
+    },
+    {
+      "background": "npm test",
+      "description": "試験を流す",
+      "output": "Tests: 128 passed, 128 total"
+    },
+    {
+      "background": "npm run build",
+      "description": "ビルドする",
+      "output": "Build finished in 12.4s"
+    },
+    {
+      "text": "どちらもバックグラウンドで動いています。終わったら知らせます（モックなので、実際には何も実行していません）。"
+    }
+  ]
+}

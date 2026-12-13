@@ -596,6 +596,8 @@ impl Server {
         let item = |turn: &Turn| format!("{}-{}", turn.id, turn.events.len());
         let mut outcome = Outcome::Completed;
         let mut answer: Option<String> = None;
+        // The commands left running in the background, by their item's id.
+        let mut left: Vec<(String, scenario::Background)> = Vec::new();
         for step in steps {
             tokio::time::sleep(pace).await;
             if cancel.load(Ordering::SeqCst) {
@@ -749,8 +751,25 @@ impl Server {
                     };
                     answer = Some(given);
                 }
-                // Only Claude Code's scenarios plan (scenario.rs).
-                Step::Plan(_) => {}
+                Step::Background(b) => {
+                    // A command the turn does not wait for: its item has no end in the turn, and gasho-daemon lists
+                    // it in the background once the turn has ended (codex_sessions.rs, on_turn_end), until its end.
+                    let id = item(&turn);
+                    let running = command_item(&id, &b.command, &cwd, "", "inProgress");
+                    self.notify(
+                        "item/started",
+                        json!({ "threadId": thread, "turnId": turn_id, "item": running }),
+                    );
+                    turn.events.push(Event::Command {
+                        id: id.clone(),
+                        command: b.command.clone(),
+                        output: String::new(),
+                        status: "inProgress".into(),
+                    });
+                    left.push((id, b));
+                }
+                // Only Claude Code's scenarios (scenario.rs).
+                Step::Plan(_) | Step::SendFile { .. } | Step::Subagent(_) => {}
                 Step::Image(rel) => {
                     let _ = scenario::write_image(&cwd, &rel);
                 }
@@ -803,6 +822,45 @@ impl Server {
             json!({ "threadId": thread, "turn": turn_json(&turn, &cwd, false) }),
         );
         self.status(&thread, json!({ "type": "idle" }));
+        if !left.is_empty() {
+            tokio::spawn(self.end_background(thread, turn_id, cwd, left));
+        }
+    }
+
+    /// Ends the commands that a turn left running in the background, one after another, each after
+    /// background_time(): their items end, as Codex ends them once their turn has ended.
+    async fn end_background(
+        self: Arc<Self>,
+        thread: String,
+        turn_id: String,
+        cwd: String,
+        left: Vec<(String, scenario::Background)>,
+    ) {
+        for (id, b) in left {
+            tokio::time::sleep(scenario::background_time()).await;
+            self.update(&thread, |c| {
+                let events = c
+                    .turns
+                    .iter_mut()
+                    .filter(|t| t.id == turn_id)
+                    .flat_map(|t| t.events.iter_mut());
+                for e in events {
+                    if let Event::Command {
+                        id: i, output, status, ..
+                    } = e
+                        && *i == id
+                    {
+                        *output = b.output.clone();
+                        *status = "completed".into();
+                    }
+                }
+            });
+            let done = command_item(&id, &b.command, &cwd, &b.output, "completed");
+            self.notify(
+                "item/completed",
+                json!({ "threadId": thread, "turnId": turn_id, "item": done }),
+            );
+        }
     }
 }
 

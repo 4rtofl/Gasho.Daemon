@@ -214,6 +214,8 @@ pub struct Transcript {
     pub model: String,
     /// The effort Claude Code writes with each answer.
     pub effort: Option<String>,
+    /// The subagent whose conversation this is (a sidechain, beside the session's), by its id.
+    agent: Option<String>,
     last: Option<String>,
 }
 
@@ -225,7 +227,22 @@ impl Transcript {
             cwd: cwd.into(),
             model: model.into(),
             effort: None,
+            agent: None,
             last: None,
+        }
+    }
+
+    /// The conversation of the subagent `agent_id` of this session, as Claude Code keeps it beside the session's:
+    /// <project>/<session>/subagents/agent-<id>.jsonl (tokens.rs reads it).
+    pub fn sidechain(&self, agent_id: &str) -> Transcript {
+        Transcript {
+            file: self
+                .file
+                .with_extension("")
+                .join("subagents")
+                .join(format!("agent-{agent_id}.jsonl")),
+            agent: Some(agent_id.into()),
+            ..Transcript::new(PathBuf::new(), &self.session_id, &self.cwd, &self.model)
         }
     }
 
@@ -236,7 +253,10 @@ impl Transcript {
             "parentUuid".into(),
             self.last.clone().map_or(Value::Null, Value::String),
         );
-        line.insert("isSidechain".into(), false.into());
+        line.insert("isSidechain".into(), self.agent.is_some().into());
+        if let Some(a) = &self.agent {
+            line.insert("agentId".into(), a.clone().into());
+        }
         line.insert("userType".into(), "external".into());
         line.insert("cwd".into(), self.cwd.clone().into());
         line.insert("sessionId".into(), self.session_id.clone().into());
@@ -274,6 +294,13 @@ impl Transcript {
         if let Some(e) = &self.effort {
             r["effort"] = e.clone().into();
         }
+        self.write(Self::obj(r), at);
+    }
+
+    /// Claude Code's notice to Claude that work in the background has ended, as a message to it.
+    pub fn notice(&mut self, text: &str, at: i64) {
+        let r = json!({ "type": "user", "origin": { "kind": "task-notification" },
+                        "message": { "role": "user", "content": text } });
         self.write(Self::obj(r), at);
     }
 
@@ -461,6 +488,9 @@ fn bash_use(tool_id: &str, command: &str) -> Value {
 /// Claude Code's tools that ask the person for more than a yes (permissions.rs).
 const ASK_USER_QUESTION: &str = "AskUserQuestion";
 const EXIT_PLAN_MODE: &str = "ExitPlanMode";
+
+/// Claude Code's tool that starts a subagent.
+const AGENT: &str = "Agent";
 
 /// AskUserQuestion's input for a question, as Claude writes it: one question, one option picked.
 pub fn question_input(q: &scenario::Question) -> Value {
@@ -1054,6 +1084,49 @@ struct Session {
     /// The control socket of the gasho-daemon that runs the mock (that of its state folder, which holds the mocks'
     /// folder), where `gasho-daemon session wait` says what the session waits for.
     control: Option<PathBuf>,
+    /// Where the sample files that Claude sends are put (files/ in the mocks' folder).
+    files: Option<PathBuf>,
+    /// The work running in the background, in the order it started.
+    left: Mutex<Vec<Left>>,
+    /// Held by a turn, and by Claude's answer to a notice that work in the background has ended: one at a time.
+    turn: Mutex<()>,
+    /// The threads that end the work turns left in the background (the tests wait for them).
+    ending: Mutex<Vec<std::thread::JoinHandle<()>>>,
+}
+
+/// Work that a turn left running in the background: a command, or a subagent.
+#[derive(Clone, Debug)]
+enum Left {
+    Shell {
+        id: String,
+        tool_id: String,
+        background: scenario::Background,
+    },
+    Agent {
+        id: String,
+        tool_id: String,
+        subagent: scenario::Subagent,
+    },
+}
+
+impl Left {
+    fn id(&self) -> &str {
+        match self {
+            Left::Shell { id, .. } | Left::Agent { id, .. } => id,
+        }
+    }
+}
+
+/// An id of `n` lowercase letters and digits after `head`, as Claude Code names work in the background (b…) and
+/// subagents (a…).
+fn task_id(head: &str, n: usize) -> String {
+    let hex: String = random_uuid().chars().filter(char::is_ascii_alphanumeric).collect();
+    format!("{head}{}", &hex[..n])
+}
+
+/// What Claude is told of its files sent (SendUserFile's result).
+fn sent_text(n: usize) -> String {
+    format!("Sent {n} file(s) to the user.")
 }
 
 /// The control socket of the gasho-daemon whose mocks' folder is `home` (mock_agents.rs, prepare).
@@ -1117,17 +1190,29 @@ impl Session {
         m
     }
 
-    /// Runs the hooks of `event` one after another, and gives what each printed.
-    fn hook(&self, event: &str, tool: Option<&str>, more: Value) -> Vec<String> {
+    /// Starts the hooks of `event` all at once, as Claude Code runs the hooks that match: what each prints comes as it
+    /// ends, and the channel closes once all have.
+    fn start_hooks(&self, event: &str, tool: Option<&str>, more: Value) -> mpsc::Receiver<String> {
         let mut input = self.hook_input(event);
         if let Value::Object(m) = more {
             input.extend(m);
         }
         let input = Value::Object(input);
-        hooks_for(&self.settings, event, tool)
-            .into_iter()
-            .filter_map(|(command, timeout)| run_command(&command, &input, timeout))
-            .collect()
+        let (tx, rx) = mpsc::channel();
+        for (command, timeout) in hooks_for(&self.settings, event, tool) {
+            let (tx, input) = (tx.clone(), input.clone());
+            std::thread::spawn(move || {
+                if let Some(out) = run_command(&command, &input, timeout) {
+                    let _ = tx.send(out);
+                }
+            });
+        }
+        rx
+    }
+
+    /// Runs the hooks of `event`, all at once, and gives what each printed once all have ended.
+    fn hook(&self, event: &str, tool: Option<&str>, more: Value) -> Vec<String> {
+        self.start_hooks(event, tool, more).into_iter().collect()
     }
 
     fn status(&self, status: &str, waiting_for: Option<&str>) {
@@ -1159,6 +1244,7 @@ impl Session {
     }
 
     fn run_turn(self: &Arc<Self>, prompt: &str) {
+        let _turn = self.turn.lock().unwrap();
         self.cancel.store(false, Ordering::SeqCst);
         self.status("busy", None);
         self.ui.with(|t| t.busy = true);
@@ -1176,6 +1262,8 @@ impl Session {
         let mut last_text = String::new();
         let mut answer: Option<String> = None;
         let mut ended = Ended::Done;
+        // The work this turn leaves running in the background.
+        let mut started: Vec<Left> = Vec::new();
         let say = |text: &str, last_text: &mut String| {
             self.ui.say(format!("⏺ {text}"));
             self.transcript.lock().unwrap().assistant(
@@ -1413,6 +1501,141 @@ impl Session {
                                 "tool_response": [{ "type": "text", "text": output }] }),
                     );
                 }
+                Step::SendFile { files, caption } => {
+                    let paths = self.put_samples(&files);
+                    let mut input = json!({ "files": paths.as_ref().map_or_else(|_| files.clone(), Clone::clone),
+                                            "status": "normal" });
+                    if let Some(c) = &caption {
+                        input["caption"] = c.clone().into();
+                    }
+                    self.transcript.lock().unwrap().assistant(
+                        &message_id,
+                        json!({ "type": "tool_use", "id": tool_id, "name": crate::media::SEND_FILE_TOOL, "input": input }),
+                        &usage,
+                        now_ms(),
+                    );
+                    self.ui.say(format!("⏺ SendUserFile({})", files.join(", ")));
+                    let tool = crate::media::SEND_FILE_TOOL;
+                    let call = json!({ "tool_name": tool, "tool_input": input, "tool_use_id": tool_id });
+                    self.hook("PreToolUse", Some(tool), call.clone());
+                    match paths {
+                        Ok(paths) => {
+                            let said = sent_text(paths.len());
+                            self.transcript.lock().unwrap().tool_result_kept(
+                                &tool_id,
+                                &said,
+                                false,
+                                json!({ "files": paths }),
+                                now_ms(),
+                            );
+                            self.ui.say(format!("  ⎿  {said}"));
+                            let mut done = call;
+                            done["tool_response"] = json!({ "files": paths });
+                            self.hook("PostToolUse", Some(tool), done);
+                        }
+                        Err(e) => {
+                            self.transcript
+                                .lock()
+                                .unwrap()
+                                .tool_result(&tool_id, &e, true, now_ms());
+                            self.ui.say(format!("  ⎿  Error: {e}"));
+                            let mut failed = call;
+                            failed["error"] = e.into();
+                            self.hook("PostToolUseFailure", Some(tool), failed);
+                        }
+                    }
+                }
+                Step::Background(background) => {
+                    let id = task_id("b", 8);
+                    let mut input = json!({ "command": background.command, "run_in_background": true });
+                    if let Some(d) = &background.description {
+                        input["description"] = d.clone().into();
+                    }
+                    self.transcript.lock().unwrap().assistant(
+                        &message_id,
+                        json!({ "type": "tool_use", "id": tool_id, "name": "Bash", "input": input }),
+                        &usage,
+                        now_ms(),
+                    );
+                    self.ui.say(format!("⏺ Bash({})", background.command));
+                    let call = json!({ "tool_name": "Bash", "tool_input": input, "tool_use_id": tool_id });
+                    self.hook("PreToolUse", Some("Bash"), call.clone());
+                    let said = format!(
+                        "Command running in background with ID: {id}. Output is being written to: {}",
+                        self.output_file(&id)
+                    );
+                    let kept = json!({ "stdout": "", "stderr": "", "interrupted": false, "isImage": false,
+                                       "backgroundTaskId": id });
+                    self.transcript
+                        .lock()
+                        .unwrap()
+                        .tool_result_kept(&tool_id, &said, false, kept.clone(), now_ms());
+                    self.ui.say(format!("  ⎿  Running in the background ({id})"));
+                    let mut done = call;
+                    done["tool_response"] = kept;
+                    self.hook("PostToolUse", Some("Bash"), done);
+                    let left = Left::Shell {
+                        id,
+                        tool_id: tool_id.clone(),
+                        background,
+                    };
+                    self.left.lock().unwrap().push(left.clone());
+                    started.push(left);
+                }
+                Step::Subagent(subagent) => {
+                    let id = task_id("a", 16);
+                    let mut input = json!({ "description": subagent.description, "prompt": subagent.prompt,
+                                            "subagent_type": subagent.kind });
+                    if subagent.background {
+                        input["run_in_background"] = true.into();
+                    }
+                    self.transcript.lock().unwrap().assistant(
+                        &message_id,
+                        json!({ "type": "tool_use", "id": tool_id, "name": AGENT, "input": input }),
+                        &usage,
+                        now_ms(),
+                    );
+                    self.ui.say(format!("⏺ {AGENT}({})", subagent.description));
+                    let call = json!({ "tool_name": AGENT, "tool_input": input, "tool_use_id": tool_id });
+                    self.hook("PreToolUse", Some(AGENT), call.clone());
+                    let (said, kept) = if subagent.background {
+                        let said = format!(
+                            "Async agent launched successfully.\nagentId: {id} (This is an internal ID for your use, do not mention it to user.)\nThe agent is working in the background. You will be notified automatically when it completes."
+                        );
+                        let kept = json!({ "isAsync": true, "status": "async_launched", "agentId": id,
+                                           "description": subagent.description, "prompt": subagent.prompt });
+                        (said, kept)
+                    } else {
+                        // Its turn waits for it: the call is open while it works.
+                        self.run_subagent(&id, &subagent, &usage);
+                        let kept = json!({ "status": "completed", "prompt": subagent.prompt, "agentId": id,
+                                           "content": [{ "type": "text", "text": subagent.result }],
+                                           "totalDurationMs": 4000, "totalTokens": usage.total(),
+                                           "totalToolUseCount": 0, "usage": usage_json(&usage) });
+                        (subagent.result.clone(), kept)
+                    };
+                    self.transcript
+                        .lock()
+                        .unwrap()
+                        .tool_result_kept(&tool_id, &said, false, kept.clone(), now_ms());
+                    self.ui.say(if subagent.background {
+                        format!("  ⎿  Running in the background ({id})")
+                    } else {
+                        "  ⎿  Done".to_string()
+                    });
+                    let mut done = call;
+                    done["tool_response"] = kept;
+                    self.hook("PostToolUse", Some(AGENT), done);
+                    if subagent.background {
+                        let left = Left::Agent {
+                            id,
+                            tool_id: tool_id.clone(),
+                            subagent,
+                        };
+                        self.left.lock().unwrap().push(left.clone());
+                        started.push(left);
+                    }
+                }
                 Step::Fail(m) => {
                     self.transcript.lock().unwrap().api_error(&m, now_ms());
                     self.ui.say(format!("⎿  API Error: {m}"));
@@ -1451,7 +1674,145 @@ impl Session {
         }
         self.report_status();
         self.ui.with(|t| t.busy = false);
-        self.status("idle", None);
+        self.status(self.rest_status(), None);
+        if !started.is_empty() {
+            let me = self.clone();
+            let handle = std::thread::spawn(move || {
+                for left in started {
+                    std::thread::sleep(scenario::background_time());
+                    me.end_left(&left);
+                }
+            });
+            self.ending.lock().unwrap().push(handle);
+        }
+    }
+
+    /// Claude Code's state once a turn has ended: busy while subagents run on in the background, "shell" while only
+    /// commands do (which Gasho shows as idle; sessions.rs), else idle.
+    fn rest_status(&self) -> &'static str {
+        let left = self.left.lock().unwrap();
+        if left.iter().any(|l| matches!(l, Left::Agent { .. })) {
+            "busy"
+        } else if left.is_empty() {
+            "idle"
+        } else {
+            "shell"
+        }
+    }
+
+    /// Puts the sample files `names` (scenario::SAMPLES) where Claude sends them from, and gives their paths.
+    fn put_samples(&self, names: &[String]) -> Result<Vec<String>, String> {
+        let dir = self.files.as_ref().ok_or("the mock has no folder for its files")?;
+        std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        names
+            .iter()
+            .map(|name| {
+                let bytes = scenario::sample(name).ok_or_else(|| format!("no sample file {name}"))?;
+                let file = dir.join(name);
+                if std::fs::read(&file).ok().as_deref() != Some(bytes) {
+                    std::fs::write(&file, bytes).map_err(|e| format!("{}: {e}", file.display()))?;
+                }
+                Ok(file.to_string_lossy().into_owned())
+            })
+            .collect()
+    }
+
+    /// The file a command in the background writes its output to, as Claude Code tells Claude.
+    fn output_file(&self, id: &str) -> String {
+        let t = self.transcript.lock().unwrap();
+        t.file
+            .with_extension("")
+            .join("tasks")
+            .join(format!("{id}.output"))
+            .to_string_lossy()
+            .into_owned()
+    }
+
+    /// Writes the conversation of the subagent `agent_id`, a piece at a time: it is given its prompt, works, and
+    /// answers its result, which the SubagentStop hooks are told. `usage` is what each of its replies counts.
+    fn run_subagent(&self, agent_id: &str, s: &scenario::Subagent, usage: &Usage) {
+        let pace = scenario::pace();
+        let mut side = self.transcript.lock().unwrap().sidechain(agent_id);
+        side.user(&s.prompt, now_ms());
+        let message_id = format!("msg_mock_{}", &random_uuid()[..12]);
+        std::thread::sleep(pace * 3);
+        side.assistant(
+            &message_id,
+            json!({ "type": "text", "text": format!("{}を始めます。", s.description) }),
+            usage,
+            now_ms(),
+        );
+        std::thread::sleep(pace * 3);
+        side.assistant(
+            &message_id,
+            json!({ "type": "text", "text": s.result }),
+            usage,
+            now_ms(),
+        );
+        self.hook(
+            "SubagentStop",
+            None,
+            json!({ "stop_hook_active": false, "agent_id": agent_id, "agent_type": s.kind,
+                    "agent_transcript_path": side.file.to_string_lossy(), "last_assistant_message": s.result }),
+        );
+    }
+
+    /// Ends work that a turn left running in the background, as Claude Code does: its notice comes to Claude as a
+    /// message (the subagent's conversation ends first), and Claude answers it.
+    fn end_left(self: &Arc<Self>, left: &Left) {
+        let _turn = self.turn.lock().unwrap();
+        self.status("busy", None);
+        self.ui.with(|t| t.busy = true);
+        let usage = Usage {
+            input: 40,
+            output: 30,
+            cache_read: 12_000,
+            cache_creation: 0,
+        };
+        let (title, notice) = match left {
+            Left::Shell {
+                id,
+                tool_id,
+                background,
+            } => {
+                let title = background.title().to_string();
+                let notice = format!(
+                    "<task-notification>\n<task-id>{id}</task-id>\n<tool-use-id>{tool_id}</tool-use-id>\n<output-file>{}</output-file>\n<status>completed</status>\n<summary>Background command \"{title}\" completed (exit code 0)</summary>\n</task-notification>",
+                    self.output_file(id)
+                );
+                (title, notice)
+            }
+            Left::Agent { id, tool_id, subagent } => {
+                self.run_subagent(id, subagent, &usage);
+                let title = subagent.description.clone();
+                let notice = format!(
+                    "<task-notification>\n<task-id>{id}</task-id>\n<tool-use-id>{tool_id}</tool-use-id>\n<status>completed</status>\n<summary>Agent \"{title}\" completed</summary>\n<result>{}</result>\n</task-notification>",
+                    subagent.result
+                );
+                (title, notice)
+            }
+        };
+        self.left.lock().unwrap().retain(|l| l.id() != left.id());
+        self.transcript.lock().unwrap().notice(&notice, now_ms());
+        self.ui.say(format!("  ⎿  {title}: done"));
+        self.hook("UserPromptSubmit", None, json!({ "prompt": notice }));
+        std::thread::sleep(scenario::pace());
+        let text = scenario::ended_text(&title);
+        self.ui.say(format!("⏺ {text}"));
+        let message_id = format!("msg_mock_{}", &random_uuid()[..12]);
+        self.transcript.lock().unwrap().assistant(
+            &message_id,
+            json!({ "type": "text", "text": text }),
+            &usage,
+            now_ms(),
+        );
+        self.hook(
+            "Stop",
+            None,
+            json!({ "stop_hook_active": false, "last_assistant_message": text }),
+        );
+        self.ui.with(|t| t.busy = false);
+        self.status(self.rest_status(), None);
     }
 
     /// Asks the person (`asked`, for the call of `tool`): the dialog on the screen and the PermissionRequest hooks,
@@ -1477,7 +1838,9 @@ impl Session {
                         "behavior": "allow", "destination": "localSettings",
                     }]);
                 }
-                for out in me.hook("PermissionRequest", Some(&tool), more) {
+                // The first decision answers: the other hooks run on, and gasho-daemon answers them too (one card of a
+                // question that reached it twice; permissions.rs).
+                for out in me.start_hooks("PermissionRequest", Some(&tool), more) {
                     if let Some(a) = decision_of(&out) {
                         let _ = tx.send(a);
                         return;
@@ -1607,6 +1970,10 @@ fn interactive(dir: &Path, args: &Args) -> Result<(), String> {
         cost: Mutex::new(0.0),
         tokens: Mutex::new(Usage::default()),
         control: super::mock_home().as_deref().and_then(control_socket),
+        files: super::mock_home().map(|h| h.join("files")),
+        left: Mutex::default(),
+        turn: Mutex::default(),
+        ending: Mutex::default(),
     });
     session.report_status();
 
@@ -1804,6 +2171,56 @@ fn shown_lines(file: &Path) -> Vec<String> {
         }
     }
     out
+}
+
+/// Runs the turn that answers `prompt` in a session `session_id` in `cwd`, with no hooks, whose transcript is
+/// `transcript` and whose sample files go in `files`; then the work it left in the background, to its end.
+#[cfg(test)]
+pub fn run_for_tests(transcript: &Path, session_id: &str, cwd: &str, files: &Path, prompt: &str) {
+    let dir = transcript.parent().unwrap();
+    let s = Arc::new(Session {
+        ui: Arc::new(Ui {
+            tui: Mutex::new(Tui {
+                banner: Vec::new(),
+                lines: Vec::new(),
+                input: String::new(),
+                busy: false,
+                dialog: None,
+            }),
+        }),
+        registry: Mutex::new(Registry {
+            file: dir.join(format!("{session_id}.registry.json")),
+            base: Map::new(),
+        }),
+        transcript: Mutex::new(Transcript::new(transcript.into(), session_id, cwd, "claude-opus-5-5")),
+        settings: Vec::new(),
+        status_line: None,
+        session_id: session_id.into(),
+        cwd: cwd.into(),
+        model_name: "Opus 5.5".into(),
+        cancel: AtomicBool::new(false),
+        turns: Mutex::new(0),
+        cost: Mutex::new(0.0),
+        tokens: Mutex::new(Usage::default()),
+        control: None,
+        files: Some(files.into()),
+        left: Mutex::default(),
+        turn: Mutex::default(),
+        ending: Mutex::default(),
+    });
+    s.run_turn(prompt);
+    s.finish();
+}
+
+impl Session {
+    /// Waits for the work the turns left in the background to end.
+    #[cfg(test)]
+    fn finish(&self) {
+        let ending: Vec<_> = self.ending.lock().unwrap().drain(..).collect();
+        for h in ending {
+            h.join().unwrap();
+        }
+    }
 }
 
 #[cfg(test)]
@@ -2067,14 +2484,17 @@ mod tests {
             files,
             [
                 "ask.md",
+                "background.md",
                 "error.md",
                 "figures.md",
+                "files.md",
                 "images.md",
                 "long.md",
                 "plain.md",
                 "plan.md",
                 "question.md",
                 "steps.md",
+                "subagent.md",
                 "wait.md"
             ]
         );
@@ -2112,6 +2532,10 @@ mod tests {
             cost: Mutex::new(0.0),
             tokens: Mutex::new(Usage::default()),
             control,
+            files: Some(dir.join("files")),
+            left: Mutex::default(),
+            turn: Mutex::default(),
+            ending: Mutex::default(),
         })
     }
 
@@ -2418,5 +2842,274 @@ mod tests {
         assert_eq!(d.choose(0), Answer::Allow(None));
         assert_eq!(d.choose(2), STOP);
         drop(rx);
+    }
+
+    // ---- Files sent, work in the background, subagents ----
+
+    /// The entries gasho-daemon makes of the records `r` (transcript.rs, parse_record), and what it knows after them.
+    fn parsed(r: &[Value]) -> (Vec<gasho_protocol::TranscriptEntry>, crate::transcript::TranscriptMeta) {
+        let mut meta = crate::transcript::TranscriptMeta::default();
+        let entries = r
+            .iter()
+            .filter_map(|r| crate::transcript::parse_record(r, &mut meta))
+            .collect();
+        (entries, meta)
+    }
+
+    /// Where the first record whose content holds a notice of Claude Code's is.
+    fn first_notice(r: &[Value]) -> usize {
+        r.iter()
+            .position(|r| r["origin"]["kind"] == "task-notification")
+            .expect("a notice")
+    }
+
+    // The files are SendUserFile's: put by the mock in its folder, and read by gasho-daemon as the files sent, each
+    // shown as what it is (images, a video, other files) and read whole as the Gasho screen asks for them.
+    #[tokio::test]
+    async fn the_files_are_sent_with_send_user_file_from_the_mocks_folder_shown_as_what_they_are_and_read_whole() {
+        use gasho_protocol::{SentFileKind, TranscriptBlock};
+        let dir = tempfile::tempdir().unwrap();
+        session_in(dir.path(), None).run_turn("/mock:files");
+        let (entries, meta) = parsed(&records(dir.path()));
+        let sent: Vec<gasho_protocol::SentFiles> = entries
+            .iter()
+            .flat_map(|e| e.blocks.iter())
+            .filter_map(|b| match b {
+                TranscriptBlock::ToolUse { sent: Some(s), .. } => Some(s.clone()),
+                _ => None,
+            })
+            .collect();
+        let kinds: Vec<Vec<SentFileKind>> = sent.iter().map(|s| s.files.iter().map(|f| f.kind).collect()).collect();
+        use SentFileKind::{File, Image, Video};
+        assert_eq!(kinds, [vec![Image, Video], vec![File, File]]);
+        assert_eq!(
+            sent[0].caption.as_deref(),
+            Some("見本の画像と動画（モックが置いたファイルです）")
+        );
+        let files = dir.path().join("files");
+        let paths: Vec<String> = sent
+            .iter()
+            .flat_map(|s| s.files.iter().map(|f| f.path.clone()))
+            .collect();
+        assert_eq!(
+            meta.sent_files.unwrap().into_iter().collect::<Vec<_>>(),
+            paths,
+            "the only files the screen may read"
+        );
+        for (path, mime) in paths.iter().zip([
+            "image/png",
+            "video/mp4",
+            "application/octet-stream",
+            "application/octet-stream",
+        ]) {
+            let name = Path::new(path).file_name().unwrap().to_string_lossy().into_owned();
+            assert_eq!(Path::new(path), files.join(&name));
+            let part = crate::media::read_media_part(
+                path,
+                gasho_protocol::Int(0),
+                gasho_protocol::Int(crate::media::MAX_MEDIA_PART),
+            )
+            .await
+            .unwrap();
+            use base64::Engine;
+            let bytes = base64::engine::general_purpose::STANDARD.decode(&part.data).unwrap();
+            assert_eq!(bytes, scenario::sample(&name).unwrap(), "{name}");
+            assert_eq!(part.mime, mime, "{name}");
+        }
+        // Sent again, the files are the same ones, written over.
+        session_in(dir.path(), None).run_turn("/mock:files");
+        assert_eq!(std::fs::read_dir(&files).unwrap().count(), 4);
+    }
+
+    // The commands in the background are Bash with run_in_background: gasho-daemon lists each from its result while
+    // Claude Code says only commands run ("shell"), and takes it as ended at Claude Code's notice, which Claude answers.
+    #[test]
+    fn the_commands_in_the_background_are_listed_from_their_results_until_claude_codes_notices_that_they_ended() {
+        use crate::transcript::{ClaudeState, running_tasks};
+        let dir = tempfile::tempdir().unwrap();
+        let s = session_in(dir.path(), None);
+        s.run_turn("/mock:background");
+        s.finish();
+        assert_eq!(s.rest_status(), "idle");
+        let r = records(dir.path());
+        let (_, meta) = parsed(&r[..first_notice(&r)]);
+        let listed = meta.background.list();
+        let shown: Vec<(gasho_protocol::BackgroundTaskKind, &str, Option<&str>)> = listed
+            .iter()
+            .map(|t| (t.kind, t.title.as_str(), t.command.as_deref()))
+            .collect();
+        use gasho_protocol::BackgroundTaskKind::Shell;
+        assert_eq!(
+            shown,
+            [
+                (Shell, "試験を流す", Some("npm test")),
+                (Shell, "ビルドする", Some("npm run build"))
+            ]
+        );
+        let shell = ClaudeState {
+            status: Some("shell".into()),
+            at: None,
+        };
+        assert_eq!(running_tasks(&listed, &shell, None).len(), 2);
+        // Each notice ends its command, and is a note of the conversation, not something the person said.
+        let (entries, meta) = parsed(&r);
+        assert!(meta.background.list().is_empty());
+        let notes: Vec<String> = entries
+            .iter()
+            .filter(|e| e.role == gasho_protocol::TranscriptEntryRole::System)
+            .filter_map(|e| match e.blocks.first() {
+                Some(gasho_protocol::TranscriptBlock::Text { text }) => Some(text.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            notes,
+            [
+                "Background command \"試験を流す\" completed (exit code 0)",
+                "Background command \"ビルドする\" completed (exit code 0)"
+            ]
+        );
+        let texts = said(dir.path());
+        assert_eq!(
+            texts[texts.len() - 2..],
+            [scenario::ended_text("試験を流す"), scenario::ended_text("ビルドする")]
+        );
+    }
+
+    // A subagent is Agent: its own conversation is written aside (a sidechain, whose tokens are the session's too), its
+    // call is open while it works, and one in the background is listed until Claude Code's notice that it ended.
+    #[tokio::test]
+    async fn a_subagents_conversation_is_written_aside_and_one_in_the_background_is_listed_until_it_ends() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = session_in(dir.path(), None);
+        s.run_turn("/mock:subagent");
+        s.finish();
+        assert_eq!(s.rest_status(), "idle");
+        let r = records(dir.path());
+        let calls: Vec<usize> = r
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| r.pointer("/message/content/0/name") == Some(&json!(AGENT)))
+            .map(|(i, _)| i)
+            .collect();
+        assert_eq!(calls.len(), 2);
+        // While the first works, its call is open (the screen shows it at work).
+        let (_, meta) = parsed(&r[..=calls[0]]);
+        let open = meta.open_calls.unwrap();
+        assert_eq!(open.last().unwrap().name, AGENT);
+        assert_eq!(open.last().unwrap().input["description"], "README を読む");
+        let (_, meta) = parsed(&r[..calls[1]]);
+        assert!(meta.open_calls.unwrap_or_default().is_empty());
+        assert!(
+            meta.background.list().is_empty(),
+            "a subagent that ran in the turn started nothing"
+        );
+        // The one in the background, until the notice.
+        let (_, meta) = parsed(&r[..first_notice(&r)]);
+        let listed = meta.background.list();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].kind, gasho_protocol::BackgroundTaskKind::Agent);
+        assert_eq!(listed[0].title, "試験の書き方を調べる");
+        let (_, meta) = parsed(&r);
+        assert!(meta.background.list().is_empty());
+        // Their conversations, beside the session's, as Claude Code keeps them.
+        let ids: Vec<String> = r
+            .iter()
+            .filter_map(|r| r["toolUseResult"]["agentId"].as_str().map(String::from))
+            .collect();
+        assert_eq!(ids.len(), 2);
+        for (id, (prompt, result)) in ids.iter().zip([
+            ("README.md を読んで", "- 見本のリポジトリです"),
+            ("tests の中を見て", "- 試験は tests の下に"),
+        ]) {
+            let file = dir.path().join("t").join("subagents").join(format!("agent-{id}.jsonl"));
+            let side: Vec<Value> = std::fs::read_to_string(&file)
+                .unwrap()
+                .lines()
+                .map(|l| serde_json::from_str(l).unwrap())
+                .collect();
+            assert!(
+                side.iter()
+                    .all(|r| r["isSidechain"] == true && r["agentId"] == id.as_str() && r["sessionId"] == SID)
+            );
+            let (entries, _) = parsed(&side);
+            assert!(entries.iter().all(|e| e.is_sidechain == Some(true)));
+            assert!(side[0]["message"]["content"].as_str().unwrap().starts_with(prompt));
+            let last = side.last().unwrap()["message"]["content"][0]["text"].as_str().unwrap();
+            assert!(last.starts_with(result), "{last}");
+        }
+        // The tokens of the session count its subagents' replies.
+        let mut with = crate::tokens::TokenCounter::new(dir.path().join("t.jsonl"), None);
+        with.update().await;
+        let alone = tempfile::tempdir().unwrap();
+        std::fs::copy(dir.path().join("t.jsonl"), alone.path().join("t.jsonl")).unwrap();
+        let mut without = crate::tokens::TokenCounter::new(alone.path().join("t.jsonl"), None);
+        without.update().await;
+        assert!(with.totals().output > without.totals().output);
+        let texts = said(dir.path());
+        assert_eq!(texts.last().unwrap(), &scenario::ended_text("試験の書き方を調べる"));
+    }
+
+    // Claude's question reaches Gasho through two PermissionRequest hooks: gasho-daemon's relay in the settings file,
+    // and the terminal host's question hook in --settings. Claude Code runs them at once, so gasho-daemon makes one card
+    // of the two (permissions.rs, add), and its one answer goes to both; the turn goes on at the first.
+    #[test]
+    fn claudes_question_through_two_hooks_at_once_is_one_card_of_gasho_and_one_answer_goes_on() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path().to_path_buf();
+        let hook = |n: u32| {
+            format!(
+                "cat > '{0}/in-{n}.json'; while [ ! -f '{0}/out-{n}.json' ]; do sleep 0.02; done; cat '{0}/out-{n}.json'",
+                d.display()
+            )
+        };
+        let mut s = Arc::try_unwrap(session_in(&d, None)).ok().unwrap();
+        s.settings = vec![
+            json!({ "hooks": { "PermissionRequest": [{ "hooks": [{ "type": "command", "command": hook(1), "timeout": 3600 }] }] } }),
+            json!({ "hooks": { "PermissionRequest": [{ "matcher": ASK_USER_QUESTION,
+                                                        "hooks": [{ "type": "command", "command": hook(2), "timeout": 3600 }] }] } }),
+        ];
+        let s = Arc::new(s);
+        let turn = {
+            let s = s.clone();
+            std::thread::spawn(move || s.run_turn("/mock:question"))
+        };
+        // Both run before either is answered.
+        let given = |n: u32| -> Option<Value> {
+            serde_json::from_str(&std::fs::read_to_string(d.join(format!("in-{n}.json"))).ok()?).ok()
+        };
+        let start = std::time::Instant::now();
+        while given(1).is_none() || given(2).is_none() {
+            assert!(
+                start.elapsed() < Duration::from_secs(10),
+                "the two hooks did not run at once"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        // As gasho-daemon holds them: one card, whose one answer goes to both.
+        let mut held = crate::permissions::PermissionRequests::default();
+        let mut replies = Vec::new();
+        for n in [1, 2] {
+            let mut payload = given(n).unwrap();
+            payload["hook_event_name"] = "PermissionRequest".into();
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            held.add(&payload, tx, 0);
+            replies.push(rx);
+        }
+        let cards = held.of(SID).unwrap();
+        assert_eq!(cards.len(), 1);
+        held.answer(SID, &cards[0].id, gasho_protocol::PermissionDecision::Allow, picked(0))
+            .unwrap();
+        let answers: Vec<String> = replies
+            .iter_mut()
+            .map(|r| r.try_recv().unwrap().unwrap().to_string())
+            .collect();
+        assert_eq!(answers[0], answers[1]);
+        // The first hook's answer is enough: the turn goes on while the other has not yet printed it.
+        std::fs::write(d.join("out-1.json"), &answers[0]).unwrap();
+        turn.join().unwrap();
+        let texts = said(&d);
+        assert!(texts[1].starts_with("「表」でまとめます。"), "{texts:?}");
+        std::fs::write(d.join("out-2.json"), &answers[1]).unwrap();
     }
 }

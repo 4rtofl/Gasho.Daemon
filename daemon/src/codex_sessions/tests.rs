@@ -1019,6 +1019,42 @@ async fn the_start_and_end_of_a_tool_are_told_as_claude_codes_hooks_tell_them() 
     );
 }
 
+// The mock of Codex (mock_agents/codex.rs) leaves the commands of its scenario "background" running when its turn
+// ends, as Codex does: they are listed in the background, then each ends (4rtofl/Gasho.Daemon#216).
+#[tokio::test]
+async fn the_mock_of_codexs_commands_in_the_background_are_listed_until_they_end() {
+    use crate::mock_agents::codex::{Server, serve_on, store_of};
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("m.sock");
+    let listener = tokio::net::UnixListener::bind(&socket).unwrap();
+    tokio::spawn(serve_on(listener, Server::new(store_of(dir.path()))));
+    let sessions = CodexSessions::new(options(&dir.path().join("t.json"), &socket, &Default::default()));
+    let thread = sessions
+        .launch("/work", None, None, None, None, false, None)
+        .await
+        .unwrap()
+        .thread_id;
+    assert!(sessions.input(&thread, said("/mock:background")).await.ok);
+    let info = || Setup::info_of(&sessions);
+    until("both listed", 10_000, || {
+        info().background.is_some_and(|b| b.len() == 2)
+    })
+    .await;
+    let listed = info().background.unwrap();
+    let shown: Vec<(BackgroundTaskKind, &str)> = listed.iter().map(|t| (t.kind, t.title.as_str())).collect();
+    assert_eq!(
+        shown,
+        [
+            (BackgroundTaskKind::Shell, "npm test"),
+            (BackgroundTaskKind::Shell, "npm run build")
+        ]
+    );
+    assert_eq!(info().status, SessionStatus::Idle);
+    until("one left", 10_000, || info().background.is_some_and(|b| b.len() == 1)).await;
+    assert_eq!(info().background.unwrap()[0].title, "npm run build");
+    until("none left", 10_000, || info().background.is_none()).await;
+}
+
 #[tokio::test]
 async fn a_command_still_running_when_its_turn_ends_is_listed_in_the_background_until_it_ends() {
     let t = Setup::new();

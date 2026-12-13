@@ -531,8 +531,8 @@ impl Agent {
                     };
                     answer = Some(given);
                 }
-                // Only Claude Code's scenarios plan (scenario.rs).
-                Step::Plan(_) => {}
+                // Only Claude Code's and Codex's scenarios (scenario.rs): Antigravity's agy shows none of these.
+                Step::Plan(_) | Step::SendFile { .. } | Step::Background(_) | Step::Subagent(_) => {}
                 Step::Image(rel) => {
                     let cwd = self.store.load(session).map(|c| c.cwd).unwrap_or_default();
                     let _ = scenario::write_image(&cwd, &rel);
