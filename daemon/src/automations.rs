@@ -37,7 +37,8 @@ const MAX_PROMPT: usize = 20_000;
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Event {
     /// The same event has the same key, read again or not: "review:<id>", "comment:<id>",
-    /// "checks:<repo>#<number>@<commit>:<state>", "schedule:<ms>".
+    /// "checks:<repo>#<number>@<commit>:<state>", "schedule:<ms>", "review-request:<id>" (a request made again is
+    /// another).
     pub key: String,
     pub kind: Kind,
     pub at: i64,
@@ -45,7 +46,12 @@ pub struct Event {
     pub number: Option<i64>,
     pub title: Option<String>,
     pub url: Option<String>,
+    /// Who reviewed or commented; for a review requested, who opened the pull request.
     pub author: Option<String>,
+    /// Of whom a review was requested (its login).
+    pub reviewer: Option<String>,
+    /// Who gh is logged in as, when the event was read: what a reviewer "@me" is.
+    pub viewer: Option<String>,
     /// A review's verdict, the checks' conclusion ("success", "failure").
     pub state: Option<String>,
     pub branch: Option<String>,
@@ -64,6 +70,7 @@ pub enum Kind {
     Checks,
     Comment,
     Schedule,
+    ReviewRequest,
 }
 
 impl Event {
@@ -74,6 +81,7 @@ impl Event {
                 Kind::Checks => AutomationEventKind::Checks,
                 Kind::Comment => AutomationEventKind::Comment,
                 Kind::Schedule => AutomationEventKind::Schedule,
+                Kind::ReviewRequest => AutomationEventKind::ReviewRequest,
             },
             at: Int(self.at),
             repo: self.repo.clone(),
@@ -81,6 +89,7 @@ impl Event {
             title: self.title.clone(),
             url: self.url.clone(),
             author: self.author.clone(),
+            reviewer: self.reviewer.clone(),
             state: self.state.clone(),
             branch: self.branch.clone(),
         }
@@ -92,7 +101,8 @@ pub fn repo_of(t: &AutomationTrigger) -> Option<&str> {
     match t {
         AutomationTrigger::Review { repo, .. }
         | AutomationTrigger::Checks { repo, .. }
-        | AutomationTrigger::Comment { repo, .. } => Some(repo),
+        | AutomationTrigger::Comment { repo, .. }
+        | AutomationTrigger::ReviewRequest { repo, .. } => Some(repo),
         AutomationTrigger::Schedule { .. } | AutomationTrigger::Unrecognized => None,
     }
 }
@@ -100,6 +110,9 @@ pub fn repo_of(t: &AutomationTrigger) -> Option<&str> {
 fn same(a: &str, b: &str) -> bool {
     a.eq_ignore_ascii_case(b)
 }
+
+/// The login "@me" stands for: the one gh is logged in as.
+pub const ME: &str = "@me";
 
 /// Whether the event is one the trigger starts on (its time left aside).
 pub fn matches(t: &AutomationTrigger, e: &Event) -> bool {
@@ -142,6 +155,17 @@ pub fn matches(t: &AutomationTrigger, e: &Event) -> bool {
                 && body(b)
                 && on.is_none_or(|on| (on == AutomationCommentOn::Pr) == e.pr)
         }
+        AutomationTrigger::ReviewRequest {
+            repo: r,
+            reviewer,
+            author: a,
+        } => {
+            let reviewer = reviewer.as_deref().is_none_or(|who| {
+                let who = if same(who, ME) { e.viewer.as_deref() } else { Some(who) };
+                who.is_some_and(|who| e.reviewer.as_deref().is_some_and(|x| same(x, who)))
+            });
+            e.kind == Kind::ReviewRequest && repo(r) && author(a) && reviewer
+        }
         AutomationTrigger::Schedule { .. } | AutomationTrigger::Unrecognized => false,
     }
 }
@@ -166,7 +190,9 @@ pub fn conclusion_word(c: AutomationChecksConclusion) -> &'static str {
 /// Whether the trigger's event is always of a pull request: one whose branch a worktree can have checked out.
 fn of_pull_requests(t: &AutomationTrigger) -> bool {
     match t {
-        AutomationTrigger::Review { .. } | AutomationTrigger::Checks { .. } => true,
+        AutomationTrigger::Review { .. }
+        | AutomationTrigger::Checks { .. }
+        | AutomationTrigger::ReviewRequest { .. } => true,
         AutomationTrigger::Comment { on, .. } => *on == Some(AutomationCommentOn::Pr),
         AutomationTrigger::Schedule { .. } | AutomationTrigger::Unrecognized => false,
     }
@@ -278,6 +304,18 @@ pub fn check(name: &str, trigger: &AutomationTrigger, folder: &AutomationFolder,
                 ));
             }
         }
+        AutomationTrigger::ReviewRequest { reviewer, author, .. } => {
+            if !filter_ok(reviewer) || !filter_ok(author) {
+                return Some(format!(
+                    "頼まれた人と PR を立てた人は、改行の無い 1〜{MAX_FILTER} 文字にしてください。"
+                ));
+            }
+            if reviewer.as_deref().is_some_and(|r| r.contains('/')) {
+                return Some(
+                    "チームへのレビューの依頼では起動できません。頼まれた人の login を指定してください。".into(),
+                );
+            }
+        }
         AutomationTrigger::Schedule { at, days } => {
             if schedule::clock_of(at).is_none() {
                 return Some(format!("時刻は HH:MM（00:00〜23:59）で指定してください：{at}"));
@@ -296,7 +334,7 @@ pub fn check(name: &str, trigger: &AutomationTrigger, folder: &AutomationFolder,
     match folder {
         AutomationFolder::Worktree if !of_pull_requests(trigger) => {
             return Some(
-                "PR のブランチの worktree で起動できるのは、レビュー・CI・PR のコメントの自動処理だけです。フォルダーを指定してください。"
+                "PR のブランチの worktree で起動できるのは、レビュー・CI・PR のコメント・レビューの依頼の自動処理だけです。フォルダーを指定してください。"
                     .into(),
             );
         }

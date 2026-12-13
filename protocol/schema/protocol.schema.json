@@ -288,6 +288,10 @@
           "$ref": "#/definitions/Int",
           "description": "Only the events from this time on start it: when it was added, changed or resumed."
         },
+        "chrome": {
+          "description": "true: its session is started with Claude in Chrome (session.launch's `chrome`); absent when it is not.",
+          "type": "boolean"
+        },
         "createdAt": {
           "$ref": "#/definitions/Int"
         },
@@ -365,10 +369,10 @@
       "properties": {
         "at": {
           "$ref": "#/definitions/Int",
-          "description": "When it happened: a review's or comment's submission, the end of the last check, the time of a schedule."
+          "description": "When it happened: a review's or comment's submission, the end of the last check, the time of a schedule, a review's request."
         },
         "author": {
-          "description": "Who reviewed or commented.",
+          "description": "Who reviewed or commented; for a review requested, who opened the pull request.",
           "type": "string"
         },
         "branch": {
@@ -383,6 +387,10 @@
           "description": "The pull request's (or the issue's, for a comment)."
         },
         "repo": {
+          "type": "string"
+        },
+        "reviewer": {
+          "description": "Of whom a review was requested (reviewRequest).",
           "type": "string"
         },
         "state": {
@@ -408,7 +416,8 @@
         "review",
         "checks",
         "comment",
-        "schedule"
+        "schedule",
+        "reviewRequest"
       ],
       "type": "string"
     },
@@ -574,6 +583,29 @@
             },
             "type": {
               "const": "comment",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "repo"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "author": {
+              "type": "string"
+            },
+            "repo": {
+              "type": "string"
+            },
+            "reviewer": {
+              "type": "string"
+            },
+            "type": {
+              "const": "reviewRequest",
               "type": "string"
             }
           },

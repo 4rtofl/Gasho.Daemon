@@ -114,8 +114,9 @@ launchd の設定ファイルは変えません。launchd は設定ファイル�
 Beta 機能 `github-automations` が有効な間、1 分おきに `gh api graphql` で見張るリポジトリを読み、条件に合うレビュー・CI の終了・コメントと、過ぎた時刻ごとに、セッションを起動して文を送ります（`automations.rs`・`daemon/automations.rs`）。protocol と動きの決まりは 4rtofl/Gasho.Hub の `docs/automations.md` にあります。
 
 - 置き場：state のフォルダーの `automations.json`（定義）・`automation-runs.json`（記録。新しい 500 件）・`automation-events.json`（処理した出来事と、リポジトリごとに読んだ時刻）。出来事は、起動する前に処理済みとして書くので、途中で daemon が止まっても 2 度は起動しない
-- 起動：`session.launch` と同じ（Gasho サーバーの既定の effort とモデル）で、フォルダーの信頼の確認には答えない。PR のブランチが、知らない `.claude` の設定や hook を持ち込むことがあるため
+- 起動：`session.launch` と同じ（Gasho サーバーの既定の effort とモデル）で、フォルダーの信頼の確認には答えない。PR のブランチが、知らない `.claude` の設定や hook を持ち込むことがあるため。`chrome` の付いた自動処理（`--chrome`）は、Claude in Chrome つきで起動する
 - 作り方：`gasho-daemon automation add|edit|list|pause|resume|remove|runs`（control の `automation.*`）。会話からは `claude-plugin` のスキル `manage-gasho-automations` が使う。Beta 機能が無効でも登録はでき、`list` の `active` が `false` になる
+- レビューの依頼（`reviewRequest`、4rtofl/Gasho.Epic#730）：PR の timeline の `ReviewRequestedEvent` を読み、人への依頼ごとに 1 度起動する（頼み直しは別の出来事）。`--reviewer @me` は、見回りのたびに `gh` のログイン（`viewer`）と比べる。Beta 機能 `review-request-automations` も有効な間だけ読み、起動する。無効な間は `list` の `reviewRequestActive` が `false` になる
 
 `version` は通るのに `run` で試しのファイルを読む前に落ちる版は、service に起動され続けて（systemd は StartLimit で止まる）、前の版に戻りません。`run` の最初の部分を変えるときは、この前提を崩さないでください。
 

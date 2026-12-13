@@ -11,8 +11,9 @@ use crate::terminal::BoxFuture;
 
 pub const AUTOMATION_USAGE: &str = "  automation list                                  list the automations as JSON; active is false while the Beta feature
                                                    github-automations is not enabled for this gasho-daemon (they run
-                                                   only while it is)
-  automation add --name NAME --on EVENT [CONDITIONS] (--worktree | --cwd DIR) (--prompt TEXT | --prompt-file FILE | --prompt -)
+                                                   only while it is), reviewRequestActive while review-request-automations
+                                                   is not (those of review-request run only while both are)
+  automation add --name NAME --on EVENT [CONDITIONS] (--worktree | --cwd DIR) [--chrome] (--prompt TEXT | --prompt-file FILE | --prompt -)
                                                    add an automation: on EVENT, start a session in the worktree that has
                                                    the pull request's branch (--worktree) or in DIR, and send it the
                                                    prompt with {number}, {repo}, {branch}, {url}, {author} and {title}
@@ -21,10 +22,17 @@ pub const AUTOMATION_USAGE: &str = "  automation list                           
                                                      checks    [--conclusion success|failure]
                                                      comment   [--comment-on issue|pr] [--author LOGIN] [--body TEXT]
                                                      schedule  --at HH:MM [--days sun,mon,tue,wed,thu,fri,sat]
+                                                     review-request [--reviewer LOGIN|@me] [--author LOGIN]
                                                    --repo OWNER/NAME: the repository on GitHub (default: the current
-                                                   folder's). --body: the text has it in it. Prints it as JSON
+                                                   folder's). --body: the text has it in it. review-request: a review
+                                                   requested of a person on a pull request, each time it is requested
+                                                   (not of a team); --reviewer: of whom (@me: the one gh is logged in
+                                                   as), --author: who opened the pull request. --chrome starts the
+                                                   session with Claude in Chrome (as session launch --chrome). Prints
+                                                   it as JSON
   automation edit <ID|NAME> [OPTIONS]              change what the options of add say (an empty value takes a condition
-                                                   away); it starts on the events from then on
+                                                   away, --chrome=false takes Claude in Chrome away); it starts on the
+                                                   events from then on
   automation pause <ID|NAME>                       pause it: it starts nothing until resumed
   automation resume <ID|NAME>                      resume it: it starts on the events from then on
   automation remove <ID|NAME>                      remove it (its runs stay)
@@ -44,10 +52,11 @@ pub struct AutomationCliIo<'a> {
     pub here_repo: Box<dyn Fn() -> BoxFuture<'a, Option<String>> + 'a>,
 }
 
-const VALUED: [&str; 14] = [
+const VALUED: [&str; 15] = [
     "--name",
     "--on",
     "--repo",
+    "--reviewer",
     "--author",
     "--state",
     "--body",
@@ -66,6 +75,8 @@ const VALUED: [&str; 14] = [
 struct Opts {
     values: Map<String, Value>,
     worktree: bool,
+    /// --chrome (true), --chrome=true or --chrome=false; None when not given.
+    chrome: Option<bool>,
     words: Vec<String>,
 }
 
@@ -77,6 +88,15 @@ impl Opts {
             let a = &args[i];
             if a == "--worktree" {
                 o.worktree = true;
+            } else if let Some(v) = a.strip_prefix("--chrome") {
+                let v = match v {
+                    "" | "=true" => true,
+                    "=false" => false,
+                    _ => return Err(format!("--chrome takes no value but =true or =false, not {a}")),
+                };
+                if o.chrome.replace(v).is_some() {
+                    return Err("--chrome is given twice".into());
+                }
             } else if VALUED.contains(&a.as_str()) {
                 let Some(v) = args.get(i + 1) else {
                     return Err(format!("{a} needs a value"));
@@ -111,20 +131,47 @@ fn conditions(on: &str) -> Option<&'static [(&'static str, &'static str)]> {
         "checks" => &[("conclusion", "conclusion")],
         "comment" => &[("comment-on", "on"), ("author", "author"), ("body", "body")],
         "schedule" => &[("at", "at"), ("days", "days")],
+        "review-request" => &[("reviewer", "reviewer"), ("author", "author")],
         _ => return None,
     })
 }
 
-const CONDITIONS: [&str; 7] = ["author", "state", "body", "conclusion", "comment-on", "at", "days"];
+const CONDITIONS: [&str; 8] = [
+    "author",
+    "reviewer",
+    "state",
+    "body",
+    "conclusion",
+    "comment-on",
+    "at",
+    "days",
+];
+
+const EVENTS: &str = "review, checks, comment, schedule or review-request";
+
+/// The trigger's type in the protocol for the word of --on, and back.
+fn type_of(on: &str) -> &str {
+    match on {
+        "review-request" => "reviewRequest",
+        on => on,
+    }
+}
+
+fn on_of(t: &str) -> &str {
+    match t {
+        "reviewRequest" => "review-request",
+        t => t,
+    }
+}
 
 /// The trigger the options make: from `old` (an automation's, when it is changed) with what they say over it.
 async fn trigger_of(o: &Opts, old: Option<&Value>, io: &AutomationCliIo<'_>) -> Result<Value, String> {
     let old_type = old.and_then(|t| t.get("type")).and_then(Value::as_str);
     let on = o
         .get("on")
-        .or(old_type)
-        .ok_or("--on is needed (review, checks, comment or schedule)")?;
-    let fields = conditions(on).ok_or_else(|| format!("--on must be review, checks, comment or schedule, not {on}"))?;
+        .or(old_type.map(on_of))
+        .ok_or_else(|| format!("--on is needed ({EVENTS})"))?;
+    let fields = conditions(on).ok_or_else(|| format!("--on must be {EVENTS}, not {on}"))?;
     for c in CONDITIONS {
         if o.values.contains_key(c) && !fields.iter().any(|(opt, _)| *opt == c) {
             return Err(format!("--{c} is not a condition of {on}"));
@@ -132,10 +179,10 @@ async fn trigger_of(o: &Opts, old: Option<&Value>, io: &AutomationCliIo<'_>) -> 
     }
     // The same event keeps its conditions; another starts without them.
     let mut t = match old {
-        Some(Value::Object(t)) if old_type == Some(on) => t.clone(),
+        Some(Value::Object(t)) if old_type == Some(type_of(on)) => t.clone(),
         _ => Map::new(),
     };
-    t.insert("type".into(), json!(on));
+    t.insert("type".into(), json!(type_of(on)));
     for (opt, field) in fields {
         match o.get(opt) {
             None => {}
@@ -219,6 +266,15 @@ pub async fn automation_command(args: &[String], io: &AutomationCliIo<'_>) -> Re
                 "The Beta feature github-automations is not enabled for this gasho-daemon: the automations do not run until it is (turn it on in Gasho's \"Beta 機能\").",
             );
         }
+        let review_requests = r
+            .get("automations")
+            .and_then(Value::as_array)
+            .is_some_and(|l| l.iter().any(|a| a["trigger"]["type"] == "reviewRequest"));
+        if review_requests && r.get("reviewRequestActive") == Some(&Value::Bool(false)) {
+            (io.note)(
+                "The Beta feature review-request-automations is not enabled for this gasho-daemon: the automations of review-request do not run until it is (turn it on in Gasho's \"Beta 機能\").",
+            );
+        }
         Ok::<Value, String>(r)
     };
     let (sub, rest) = match args.split_first() {
@@ -236,7 +292,7 @@ pub async fn automation_command(args: &[String], io: &AutomationCliIo<'_>) -> Re
         }
     };
     let only_target = |o: &Opts| -> Result<(), String> {
-        if o.values.is_empty() && !o.worktree {
+        if o.values.is_empty() && !o.worktree && o.chrome.is_none() {
             Ok(())
         } else {
             Err(usage())
@@ -244,7 +300,7 @@ pub async fn automation_command(args: &[String], io: &AutomationCliIo<'_>) -> Re
     };
     let shown = match sub {
         "list" => {
-            if !o.words.is_empty() || !o.values.is_empty() {
+            if !o.words.is_empty() || !o.values.is_empty() || o.worktree || o.chrome.is_some() {
                 return Err(usage());
             }
             list().await?
@@ -258,7 +314,10 @@ pub async fn automation_command(args: &[String], io: &AutomationCliIo<'_>) -> Re
             let prompt =
                 prompt_of(&o, io)?.ok_or("give the prompt (--prompt TEXT, --prompt-file FILE or --prompt -)")?;
             let trigger = trigger_of(&o, None, io).await?;
-            let a = json!({ "name": name, "trigger": trigger, "folder": folder, "prompt": prompt });
+            let mut a = json!({ "name": name, "trigger": trigger, "folder": folder, "prompt": prompt });
+            if o.chrome == Some(true) {
+                a["chrome"] = json!(true);
+            }
             let r = call(json!({ "op": "automation.add", "automation": a })).await?;
             // Says (on stderr) when the automations do not run yet.
             list().await?;
@@ -288,12 +347,18 @@ pub async fn automation_command(args: &[String], io: &AutomationCliIo<'_>) -> Re
             } else {
                 old.get("trigger").cloned().unwrap_or_default()
             };
-            let a = json!({
+            let chrome = o
+                .chrome
+                .unwrap_or_else(|| old.get("chrome") == Some(&Value::Bool(true)));
+            let mut a = json!({
                 "name": o.get("name").map_or_else(|| old.get("name").cloned().unwrap_or_default(), |n| json!(n)),
                 "trigger": trigger,
                 "folder": folder_of(&o, io)?.unwrap_or_else(|| old.get("folder").cloned().unwrap_or_default()),
                 "prompt": prompt_of(&o, io)?.map_or_else(|| old.get("prompt").cloned().unwrap_or_default(), |p| json!(p)),
             });
+            if chrome {
+                a["chrome"] = json!(true);
+            }
             let id = old.get("id").cloned().unwrap_or_default();
             let r = call(json!({ "op": "automation.update", "id": id, "automation": a })).await?;
             r.get("automation").cloned().unwrap_or_default()
@@ -309,7 +374,7 @@ pub async fn automation_command(args: &[String], io: &AutomationCliIo<'_>) -> Re
             r.get("removed").cloned().unwrap_or_default()
         }
         "runs" => {
-            if o.words.len() > 1 || o.worktree || o.values.keys().any(|k| k != "limit") {
+            if o.words.len() > 1 || o.worktree || o.chrome.is_some() || o.values.keys().any(|k| k != "limit") {
                 return Err(usage());
             }
             let mut req = json!({ "op": "automation.runs" });

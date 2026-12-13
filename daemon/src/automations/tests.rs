@@ -22,7 +22,133 @@ fn review_event() -> Event {
         body: Some("判定: ❌ Reject".into()),
         pr: true,
         fork: false,
+        ..Event::default()
     }
+}
+
+fn request_event(reviewer: &str, author: &str) -> Event {
+    Event {
+        key: "review-request:RR1".into(),
+        kind: Kind::ReviewRequest,
+        at: 1,
+        repo: Some("O/R".into()),
+        number: Some(12),
+        author: Some(author.into()),
+        reviewer: Some(reviewer.into()),
+        viewer: Some("Me".into()),
+        branch: Some("epic/730".into()),
+        pr: true,
+        ..Event::default()
+    }
+}
+
+#[test]
+fn a_review_requested_matches_by_whom_it_is_requested_of_and_who_opened_the_pull_request() {
+    let t = |v: serde_json::Value| {
+        let mut o = json!({ "type": "reviewRequest", "repo": "o/r" });
+        o.as_object_mut().unwrap().extend(v.as_object().unwrap().clone());
+        trigger(o)
+    };
+    let e = request_event("me", "gasho-bot[bot]");
+    assert!(matches(&t(json!({})), &e));
+    // @me is the one gh is logged in as when it is read.
+    assert!(matches(&t(json!({ "reviewer": "@me" })), &e));
+    assert!(matches(&t(json!({ "reviewer": "ME", "author": "Gasho-Bot[bot]" })), &e));
+    assert!(!matches(&t(json!({ "reviewer": "@me" })), &request_event("other", "x")));
+    assert!(!matches(&t(json!({ "reviewer": "other" })), &e));
+    assert!(!matches(&t(json!({ "author": "someone" })), &e));
+    // Not known who gh is logged in as: not of @me.
+    let unknown = Event {
+        viewer: None,
+        ..e.clone()
+    };
+    assert!(!matches(&t(json!({ "reviewer": "@me" })), &unknown));
+    // Another repository, another kind of event.
+    assert!(!matches(
+        &trigger(json!({ "type": "reviewRequest", "repo": "o/x" })),
+        &e
+    ));
+    assert!(!matches(&t(json!({})), &review_event()));
+    assert!(!matches(&trigger(json!({ "type": "review", "repo": "o/r" })), &e));
+    assert_eq!(e.protocol().kind, AutomationEventKind::ReviewRequest);
+    assert_eq!(e.protocol().reviewer.as_deref(), Some("me"));
+
+    // Checked: no team, no line breaks; a worktree and {branch} are of its pull request.
+    let wt = AutomationFolder::Worktree;
+    assert_eq!(
+        check(
+            "n",
+            &t(json!({ "reviewer": "@me" })),
+            &wt,
+            "/epic-review {number} {branch}"
+        ),
+        None
+    );
+    assert!(
+        check("n", &t(json!({ "reviewer": "o/team" })), &wt, "p")
+            .unwrap()
+            .contains("チーム")
+    );
+    assert!(check("n", &t(json!({ "author": "a\nb" })), &wt, "p").is_some());
+    assert!(check("n", &t(json!({ "reviewer": "" })), &wt, "p").is_some());
+}
+
+#[test]
+fn the_reviews_requested_of_people_are_read_each_time_they_are_requested() {
+    let data = json!({
+        "viewer": { "login": "me" },
+        "updated": { "nodes": [
+            { "__typename": "PullRequest", "number": 5, "title": "Epic", "url": "https://github.com/O/R/pull/5", "updatedAt": "2026-12-10T01:00:00Z",
+              "headRefName": "epic/730", "isCrossRepository": false, "author": { "login": "bot" },
+              "reviews": { "nodes": [] }, "comments": { "nodes": [] },
+              "timelineItems": { "nodes": [
+                { "id": "RR1", "createdAt": "2026-12-10T00:50:00Z", "requestedReviewer": { "__typename": "User", "login": "me" } },
+                { "id": "RR2", "createdAt": "2026-12-10T00:51:00Z", "requestedReviewer": { "__typename": "Team" } },
+                { "id": "RR3", "createdAt": "2026-12-10T00:59:00Z", "requestedReviewer": { "__typename": "User", "login": "me" } },
+              ] } },
+        ] },
+    });
+    let read = github::read_of(&data, "O/R", 9);
+    let got: Vec<_> = read
+        .events
+        .iter()
+        .map(|e| {
+            (
+                e.key.as_str(),
+                e.kind,
+                e.reviewer.as_deref(),
+                e.author.as_deref(),
+                e.viewer.as_deref(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        got,
+        [
+            (
+                "review-request:RR1",
+                Kind::ReviewRequest,
+                Some("me"),
+                Some("bot"),
+                Some("me")
+            ),
+            (
+                "review-request:RR3",
+                Kind::ReviewRequest,
+                Some("me"),
+                Some("bot"),
+                Some("me")
+            ),
+        ]
+    );
+    assert_eq!(
+        (
+            read.events[0].branch.as_deref(),
+            read.events[0].number,
+            read.events[0].pr
+        ),
+        (Some("epic/730"), Some(5), true)
+    );
 }
 
 #[test]
@@ -208,9 +334,21 @@ fn githubs_answer_gives_the_submitted_reviews_the_comments_and_the_ended_checks(
 
 #[test]
 fn a_read_of_github_asks_for_what_its_automations_need() {
-    let args = github::args("o/r", 1_796_697_175_123, true, false);
+    let wants = github::Wants {
+        updates: true,
+        ..Default::default()
+    };
+    let args = github::args("o/r", 1_796_697_175_123, wants);
     assert!(args.contains(&"updated=repo:o/r updated:>=2026-12-08T02:32:55Z sort:updated-asc".to_string()));
     assert!(args.contains(&"withUpdated=true".to_string()) && args.contains(&"withOpen=false".to_string()));
+    assert!(args.contains(&"withRequests=false".to_string()));
+    // The reviews requested are of the pull requests updated.
+    let wants = github::Wants {
+        requests: true,
+        ..Default::default()
+    };
+    let args = github::args("o/r", 1_796_697_175_123, wants);
+    assert!(args.contains(&"withUpdated=true".to_string()) && args.contains(&"withRequests=true".to_string()));
 }
 
 /// The local time of `ms`: hours, minutes, and the day of the week (0 is Sunday).

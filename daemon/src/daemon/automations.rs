@@ -1,5 +1,5 @@
 // Runs the automations (4rtofl/Gasho.Epic#251; Gasho.Hub's docs/automations.md) while the Beta feature
-// github-automations is enabled: every minute, reads GitHub for the repositories they watch and looks at the times of
+// github-automations is enabled (those of a review requested, while review-request-automations is too): every minute, reads GitHub for the repositories they watch and looks at the times of
 // those of a schedule, and for each event not done with yet, starts a session in its folder and sends the prompt. Also
 // answers the Gasho server (automation.set, automation.runs) and the control socket (`gasho-daemon automation`), and
 // tells the Gasho server the list.
@@ -15,7 +15,7 @@ use gasho_protocol::{
 use serde_json::{Value, json};
 
 use super::Daemon;
-use super::beta::GITHUB_AUTOMATIONS;
+use super::beta::{GITHUB_AUTOMATIONS, REVIEW_REQUEST_AUTOMATIONS};
 use crate::automations::{
     DAILY_LIMIT, Event, Events, KEPT_MS, Kind, OVERLAP_MS, Store, check, fill, github, matches, repo_of, schedule,
 };
@@ -39,10 +39,14 @@ pub(crate) struct Automations {
     looking: AtomicBool,
     /// The list as last sent to the Gasho server: the same is not sent again.
     sent: Mutex<String>,
-    /// The tests' stand-in for starting a session: what would have been started (folder, name, prompt).
+    /// The tests' stand-in for starting a session: what would have been started (folder, name, prompt, chrome).
     #[cfg(test)]
-    started: Mutex<Option<Vec<(String, String, String)>>>,
+    started: Mutex<Option<Vec<Started>>>,
 }
+
+/// A session the tests' stand-in would have started: folder, name, prompt, and whether with Claude in Chrome.
+#[cfg(test)]
+pub(crate) type Started = (String, String, String, bool);
 
 impl Automations {
     pub(crate) fn load(state_dir: &std::path::Path) -> Automations {
@@ -54,6 +58,15 @@ impl Automations {
             started: Mutex::new(None),
         }
     }
+}
+
+/// An automation's definition, as automation.add and automation.update give it.
+struct Definition {
+    name: String,
+    trigger: AutomationTrigger,
+    folder: AutomationFolder,
+    prompt: String,
+    chrome: Option<bool>,
 }
 
 /// An event that starts an automation.
@@ -69,6 +82,16 @@ impl Daemon {
 
     fn automations_on(&self) -> bool {
         self.beta_enabled(GITHUB_AUTOMATIONS)
+    }
+
+    /// Whether those of a review requested run (besides automations_on).
+    fn review_requests_on(&self) -> bool {
+        self.beta_enabled(REVIEW_REQUEST_AUTOMATIONS)
+    }
+
+    /// Whether the automation runs while the Beta features are as they are now (automations_on aside).
+    fn runs_now(&self, a: &Automation) -> bool {
+        a.enabled && (!matches!(a.trigger, AutomationTrigger::ReviewRequest { .. }) || self.review_requests_on())
     }
 
     /// Tells the Gasho server the list, while the Beta feature is enabled and it has changed since it was last told.
@@ -115,7 +138,11 @@ impl Daemon {
         let (automations, read) = {
             let s = self.store();
             (
-                s.automations.iter().filter(|a| a.enabled).cloned().collect::<Vec<_>>(),
+                s.automations
+                    .iter()
+                    .filter(|a| self.runs_now(a))
+                    .cloned()
+                    .collect::<Vec<_>>(),
                 s.events.read.clone(),
             )
         };
@@ -148,14 +175,14 @@ impl Daemon {
                 .copied()
                 .unwrap_or_else(|| list.iter().map(|a| a.active_since.0).min().unwrap_or(now))
                 - OVERLAP_MS;
-            let updates = list
-                .iter()
-                .any(|a| !matches!(a.trigger, AutomationTrigger::Checks { .. }));
-            let checks = list
-                .iter()
-                .any(|a| matches!(a.trigger, AutomationTrigger::Checks { .. }));
+            let has = |f: fn(&AutomationTrigger) -> bool| list.iter().any(|a| f(&a.trigger));
+            let wants = github::Wants {
+                updates: has(|t| matches!(t, AutomationTrigger::Review { .. } | AutomationTrigger::Comment { .. })),
+                checks: has(|t| matches!(t, AutomationTrigger::Checks { .. })),
+                requests: has(|t| matches!(t, AutomationTrigger::ReviewRequest { .. })),
+            };
             let name = repo_of(&list[0].trigger).unwrap_or(&repo).to_string();
-            match github::read(&self.cfg.gh_bin, &name, since, now, updates, checks).await {
+            match github::read(&self.cfg.gh_bin, &name, since, now, wants).await {
                 Ok(r) => {
                     // Reviews and comments as far back as the events done with are kept (KEPT_MS): those of the issues
                     // and pull requests after a whole page are older than where the read went on from. The checks
@@ -224,7 +251,7 @@ impl Daemon {
             let Some(a) = s
                 .automations
                 .iter()
-                .find(|a| a.id == due.automation && a.enabled && due.event.at >= a.active_since.0)
+                .find(|a| a.id == due.automation && self.runs_now(a) && due.event.at >= a.active_since.0)
                 .cloned()
             else {
                 return;
@@ -269,7 +296,12 @@ impl Daemon {
                     };
                     let name: String = name.chars().take(60).collect();
                     match self
-                        .start_automation_session(&cwd, &name, &fill(&automation.prompt, e))
+                        .start_automation_session(
+                            &cwd,
+                            &name,
+                            &fill(&automation.prompt, e),
+                            automation.chrome == Some(true),
+                        )
                         .await
                     {
                         Ok((id, warning)) => {
@@ -339,22 +371,25 @@ impl Daemon {
     }
 
     /// Starts a session in `cwd` as `gasho-daemon session launch` does (the Gasho server's default effort level and
-    /// model), without answering Claude Code's question whether to trust the folder (a pull request's branch may
+    /// model; with Claude in Chrome when `chrome`), without answering Claude Code's question whether to trust the folder (a pull request's branch may
     /// bring settings of its own), and sends the prompt. The session's id, and what went wrong with the prompt.
     async fn start_automation_session(
         self: &Arc<Self>,
         cwd: &str,
         name: &str,
         prompt: &str,
+        chrome: bool,
     ) -> Result<(String, Option<String>), String> {
         #[cfg(test)]
         if let Some(started) = self.automations.started.lock().unwrap().as_mut() {
-            started.push((cwd.into(), name.into(), prompt.into()));
+            started.push((cwd.into(), name.into(), prompt.into(), chrome));
             return Ok((format!("s{}", started.len()), None));
         }
-        let r = self
-            .on_control(json!({ "op": "session.launch", "cwd": cwd, "name": name }))
-            .await;
+        let mut launch = json!({ "op": "session.launch", "cwd": cwd, "name": name });
+        if chrome {
+            launch["chrome"] = json!(true);
+        }
+        let r = self.on_control(launch).await;
         let id = match r.get("sessionId").and_then(Value::as_str) {
             Some(id) if r.get("ok") == Some(&Value::Bool(true)) => id.to_string(),
             _ => {
@@ -455,6 +490,7 @@ impl Daemon {
                 Ok(json!({
                     "automations": st.automations,
                     "active": self.automations_on(),
+                    "reviewRequestActive": self.review_requests_on(),
                     "dailyLimit": DAILY_LIMIT,
                     "startedToday": st.started_since(schedule::midnight(now)),
                 }))
@@ -513,8 +549,8 @@ impl Daemon {
         }
     }
 
-    /// The definition's fields (name, trigger, folder, prompt), checked: a folder must be there.
-    async fn definition_of(v: &Value) -> Result<(String, AutomationTrigger, AutomationFolder, String), String> {
+    /// The definition's fields (name, trigger, folder, prompt, chrome), checked: a folder must be there.
+    async fn definition_of(v: &Value) -> Result<Definition, String> {
         let name = v.get("name").and_then(Value::as_str).unwrap_or_default().to_string();
         let prompt = v.get("prompt").and_then(Value::as_str).unwrap_or_default().to_string();
         let trigger: AutomationTrigger = serde_json::from_value(v.get("trigger").cloned().unwrap_or_default())
@@ -529,11 +565,28 @@ impl Daemon {
         {
             return Err(format!("フォルダーがありません：{p}"));
         }
-        Ok((name, trigger, folder, prompt))
+        let chrome = match v.get("chrome") {
+            None | Some(Value::Null) | Some(Value::Bool(false)) => None,
+            Some(Value::Bool(true)) => Some(true),
+            Some(_) => return Err("chrome は true か false です。".into()),
+        };
+        Ok(Definition {
+            name,
+            trigger,
+            folder,
+            prompt,
+            chrome,
+        })
     }
 
     async fn add_automation(&self, v: &Value) -> Result<Value, String> {
-        let (name, trigger, folder, prompt) = Self::definition_of(v).await?;
+        let Definition {
+            name,
+            trigger,
+            folder,
+            prompt,
+            chrome,
+        } = Self::definition_of(v).await?;
         let now = now_ms();
         let a = Automation {
             id: random_hex(4),
@@ -541,6 +594,7 @@ impl Daemon {
             trigger,
             folder,
             prompt,
+            chrome,
             enabled: v.get("enabled") != Some(&Value::Bool(false)),
             created_at: Int(now),
             active_since: Int(now),
@@ -562,7 +616,13 @@ impl Daemon {
 
     /// Changes an automation's definition: it starts on the events from now on only, as a new one does.
     async fn update_automation(&self, id: &str, v: &Value) -> Result<Value, String> {
-        let (name, trigger, folder, prompt) = Self::definition_of(v).await?;
+        let Definition {
+            name,
+            trigger,
+            folder,
+            prompt,
+            chrome,
+        } = Self::definition_of(v).await?;
         let a = {
             let mut s = self.store();
             let i = s.find(id).ok_or(NO_SUCH)?;
@@ -574,6 +634,7 @@ impl Daemon {
             a.trigger = trigger;
             a.folder = folder;
             a.prompt = prompt;
+            a.chrome = chrome;
             a.active_since = Int(now_ms());
             a.error = None;
             let a = a.clone();
