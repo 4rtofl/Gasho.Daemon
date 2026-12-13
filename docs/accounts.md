@@ -19,6 +19,7 @@ gasho-daemon は、working server に Claude Code と Codex のアカウント�
 | `accounts/claude/<id>/` | そのアカウントの `CLAUDE_CONFIG_DIR`。自分のものは `.credentials.json`（Claude Code のログイン。Linux では平文、macOS では Keychain の、`CLAUDE_CONFIG_DIR` ごとの項目）と `.claude.json`。ほかは `~/.claude` へのリンク | 0700 |
 | `accounts/claude/<id>/`（API 接続） | その API 接続の `CLAUDE_CONFIG_DIR`。自分のものは `.claude.json`（初回の設定を済ませたしるしだけ）。`.credentials.json` は無く、`~/.claude` のものもリンクしない。ほかは `~/.claude` へのリンク | 0700 |
 | `accounts/api-keys/<id>` | API 接続の API キー（平文、1 行）。`accounts.json` には、名前・URL・モデル名・コンテキストのトークン数を入れ、キーは入れない | 0600（フォルダーは 0700） |
+| `accounts/api-conversations.json` | API 接続で動いた会話の id と、その API 接続の id。Gasho から消したあとに開き直した会話を、既定のアカウントへ送らないため | 0600 |
 | `terminals/<名前>.json` | セッションの端末の設定。API 接続のセッションでは、環境の `ANTHROPIC_AUTH_TOKEN` にキーが入る。セッションが終わると消える | 0600（フォルダーは 0700） |
 | `accounts/codex/<id>/` | そのアカウントの `CODEX_HOME`。自分のものは `auth.json`（Codex のログイン、平文）と app-server のソケット。ほかは `~/.codex` へのリンク | 0700 |
 | `~/.claude`・`~/.codex` | アカウント `home`（Gasho より前からのログイン）。CLI が作り、モードも CLI に任せる | CLI のまま |

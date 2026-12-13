@@ -1934,3 +1934,54 @@ fn a_hibernated_session_of_an_api_connection_never_wakes_with_the_default_and_wa
         assert_eq!(s.d.managed().get(FORK).unwrap().account.as_deref(), Some(api.as_str()));
     });
 }
+
+#[test]
+fn a_conversation_of_an_api_connection_is_opened_again_with_it_after_its_session_was_removed() {
+    rt().block_on(async {
+        let s = setup().await;
+        let api = api_account(&s.d).await;
+        let on = || HubToDaemon::Beta {
+            enabled: vec!["session-accounts".into(), "api-accounts".into()],
+        };
+        s.d.on_hub_message(on());
+        let old = "55555555-2222-3333-4444-777777777777";
+        let project = s
+            .claude_dir
+            .join("projects")
+            .join(crate::history::project_dir_name(&s.folder));
+        std::fs::create_dir_all(&project).unwrap();
+        std::fs::write(
+            project.join(format!("{old}.jsonl")),
+            format!(
+                "{}\n",
+                json!({ "type": "user", "cwd": s.folder, "message": { "role": "user", "content": "前の作業" } })
+            ),
+        )
+        .unwrap();
+        *s.term.listed_as.lock().unwrap() = old.into();
+        let r = s.d.resume(old, Some(&api)).await;
+        assert!(r.ok, "{r:?}");
+        s.term.agents(json!([]));
+        assert!(s.d.remove(old).await.ok);
+        s.d.refresh_wait().await;
+        assert!(s.d.managed().get(old).is_none());
+
+        // Not with the default in its place while the API connections are off.
+        s.d.on_hub_message(HubToDaemon::Beta {
+            enabled: vec!["session-accounts".into()],
+        });
+        assert!(s.d.resume(old, None).await.error.unwrap().contains("api-accounts"));
+        s.d.on_hub_message(on());
+        let r = s.d.resume(old, None).await;
+        assert!(r.ok, "{r:?}");
+        assert_eq!(base_url(&s, 1).as_deref(), Some("https://api.example.com"));
+
+        // Once it ran with another account, that is its last; and one no longer saved is none.
+        s.d.accounts.note_conversations(vec![(old.into(), Some("home".into()))]);
+        assert_eq!(s.d.accounts.api_of_conversation(old), None);
+        s.d.accounts.note_conversations(vec![(old.into(), Some(api.clone()))]);
+        assert_eq!(s.d.accounts.api_of_conversation(old), Some(api.clone()));
+        s.d.accounts.remove_api(&api).await.unwrap();
+        assert_eq!(s.d.accounts.api_of_conversation(old), None);
+    });
+}

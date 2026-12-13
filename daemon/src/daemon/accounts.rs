@@ -228,10 +228,11 @@ impl Daemon {
     /// The account of Claude Code the session `session_id` (also by an id it had before /clear) runs with, while
     /// sessions pick their accounts: the one it was started with while that is saved, else the default. None while they
     /// do not: what runs for it goes on as before (with the default account, or gasho-daemon's own environment).
-    /// One that runs with an API connection: that one, whatever the Beta features, so that what runs for it never sends
-    /// its conversation elsewhere.
+    /// One that runs with an API connection, or ran with it before it was removed from Gasho: that one, whatever the Beta
+    /// features, so that what runs for it never sends its conversation elsewhere.
     pub(crate) fn claude_account_of(&self, session_id: &str) -> Option<String> {
         let own = self.managed().find(session_id).and_then(|m| m.account.clone());
+        let own = own.or_else(|| self.accounts.api_of_conversation(session_id));
         if let Some(api) = own.as_ref().filter(|a| self.accounts.is_api(a)) {
             return Some(api.clone());
         }

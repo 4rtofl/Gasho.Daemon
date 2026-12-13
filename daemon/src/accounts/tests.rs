@@ -756,9 +756,27 @@ async fn an_api_connection_is_saved_with_its_key_readable_by_its_owner_only_and_
     assert!(t.accounts.is_api(&id));
 
     // Kept across a restart.
+    t.accounts
+        .note_conversations(vec![("a conversation".into(), Some(id.clone()))]);
+    assert_eq!(mode(&t.path("state/accounts/api-conversations.json")), 0o600);
     let again = t.reload();
+    assert_eq!(again.api_of_conversation("a conversation").as_ref(), Some(&id));
     assert_eq!(again.api(&id), Some(api_conn(Some(32768))));
     assert_eq!(again.env(Agent::Claude, &id), t.accounts.env(Agent::Claude, &id));
+}
+
+#[tokio::test]
+async fn an_account_shares_its_conversations_also_where_claude_code_never_ran_with_home() {
+    let t = Setup::new();
+    std::fs::remove_dir(t.path("claude-home/projects")).unwrap();
+    let id = t.accounts.add_api(api_conn(None), API_KEY).await.unwrap();
+    t.accounts.prepare(Agent::Claude, &id);
+    let dir = t.path("state/accounts/claude").join(&id);
+    for name in ["projects", "sessions"] {
+        let home = t.path("claude-home").join(name);
+        assert_eq!(mode(&home), 0o700);
+        assert_eq!(std::fs::read_link(dir.join(name)).unwrap(), home);
+    }
 }
 
 #[tokio::test]

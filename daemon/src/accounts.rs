@@ -63,8 +63,13 @@ const COMMAND_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// What Claude Code's sessions of an account keep apart from "home": its login.
 const CLAUDE_OWN: [&str; 2] = [".credentials.json", ".claude.json"];
+/// The folders of "home" where gasho-daemon reads Claude Code's conversations and running sessions.
+const CLAUDE_READ: [&str; 2] = ["projects", "sessions"];
 /// What Codex's sessions of an account keep apart from "home": its login, and the socket of its app-server.
 const CODEX_OWN: [&str; 2] = ["auth.json", "app-server-control"];
+
+/// Where Accounts::api_conversations is kept, in the state folder.
+const API_CONVERSATIONS: &str = "accounts/api-conversations.json";
 
 const NO_LOGIN: &str = "このログインは終わっています。もう一度ログインを始めてください。";
 const NO_ACCOUNT: &str = "このアカウントは保存されていません。";
@@ -389,6 +394,9 @@ pub struct Accounts {
     saved: Mutex<Saved>,
     states: Mutex<HashMap<(Agent, String), AccountState>>,
     logins: Mutex<HashMap<Agent, Login>>,
+    /// The API connection each conversation last ran with, by its session id, also once its session was removed: opened
+    /// again, it goes on there and is not sent to the default account. Kept in accounts/api-conversations.json.
+    api_conversations: Mutex<BTreeMap<String, String>>,
     /// One change of accounts.json at a time.
     saving: tokio::sync::Mutex<()>,
 }
@@ -409,8 +417,16 @@ impl Accounts {
             },
             Err(_) => Saved::default(),
         };
+        let conversations = std::fs::read_to_string(o.state_dir.join(API_CONVERSATIONS))
+            .ok()
+            .and_then(|text| {
+                serde_json::from_str(&text)
+                    .map_err(|e| log!("cannot read {API_CONVERSATIONS} {e}"))
+                    .ok()
+            });
         let me = Arc::new(Accounts {
             o,
+            api_conversations: Mutex::new(conversations.unwrap_or_default()),
             saved: Mutex::new(saved),
             states: Mutex::new(HashMap::new()),
             logins: Mutex::new(HashMap::new()),
@@ -457,6 +473,35 @@ impl Accounts {
     /// Whether `id` is an API connection saved here.
     pub fn is_api(&self, id: &str) -> bool {
         self.saved.lock().unwrap().claude.api.contains_key(id)
+    }
+
+    /// The API connection the conversation `session_id` last ran with, while that is saved.
+    pub fn api_of_conversation(&self, session_id: &str) -> Option<String> {
+        let id = self.api_conversations.lock().unwrap().get(session_id).cloned();
+        id.filter(|id| self.is_api(id))
+    }
+
+    /// Remembers which of the conversations `ran` (session ids, each with its account) run with an API connection.
+    pub fn note_conversations(&self, ran: Vec<(String, Option<String>)>) {
+        let mut known = self.api_conversations.lock().unwrap();
+        let before = known.clone();
+        for (session_id, account) in ran {
+            match account.filter(|a| self.is_api(a)) {
+                Some(a) => known.insert(session_id, a),
+                None => known.remove(&session_id),
+            };
+        }
+        known.retain(|_, a| self.is_api(a));
+        if *known == before {
+            return;
+        }
+        let file = self.o.state_dir.join(API_CONVERSATIONS);
+        let tmp = file.with_extension("json.tmp");
+        let written = crate::terminal::write_private(&tmp, &format!("{}\n", json!(*known)))
+            .and_then(|()| std::fs::rename(&tmp, &file));
+        if let Err(e) = written {
+            log!("could not save {} {e}", file.display());
+        }
     }
 
     fn root(&self, agent: Agent) -> PathBuf {
@@ -518,6 +563,15 @@ impl Accounts {
     pub fn prepare(&self, agent: Agent, id: &str) -> Vec<(String, String)> {
         if id != HOME {
             let dir = self.dir(agent, id);
+            if agent == Agent::Claude {
+                // Where Claude Code never ran with "home", it would make these in the account's folder instead of "home"'s.
+                for name in CLAUDE_READ {
+                    let shared = self.home_dir(agent).join(name);
+                    if let Err(e) = std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&shared) {
+                        log!("cannot make {} {e}", shared.display());
+                    }
+                }
+            }
             if let Err(e) = link_shared(&self.home_dir(agent), &dir, agent.own()) {
                 log!(
                     "cannot link {} into {} {e}",
