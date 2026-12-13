@@ -42,6 +42,8 @@ gasho-daemon が起動するたびに、3 種のエージェントそれぞれ�
 送った文は、次の順でシナリオを選びます。
 
 1. 入力欄で「/」を打つと、そのエージェントに出すシナリオが `/mock:<id>` の名前で、「名前：説明」つきで並びます。選んで送ると、そのシナリオを動かします
+   - id の頭だけ（例：`/mock:as`）でも、そのエージェントのシナリオの 1 つだけに当たるなら、そのシナリオを動かします。Gasho.Web の入力欄は、「/」の一覧が開いていても Enter で送る（候補は Tab か矢印キーで選ぶ）ので、途中まで打った名前がそのまま届くことがあるためです
+   - `/mock:` で始まり、どのシナリオにも当たらない文（いくつものシナリオの頭に当たる文も）には、「そのシナリオはありません」と書き、そのエージェントで選べるシナリオの一覧（`/mock:<id>`・名前・説明）を返します。言葉では選びません
 2. 「/」から選んでいない文は、`words` の言葉で選びます。いくつもの言葉が入っているときは、`order` の小さいシナリオが優先です（大文字と小文字は区別しません）
 3. どれにも当たらない文には、`fallback` のシナリオ（ふつう）で答えます。ふつうの返事には、「/」で選べることと、言葉の一覧を書きます
 
@@ -56,8 +58,11 @@ gasho-daemon が起動するたびに、3 種のエージェントそれぞれ�
 | `/mock:wait` | 待つあいだ | （「/」からだけ） | コマンド（`gh workflow run ci.yml`）を実行したあと、`gasho-daemon session wait --for … --then …` で待つ状態になり、長い本文（見出しと箇条書き）を書いてターンを終える |
 | `/mock:question` | 質問 | （「/」からだけ） | 選択肢のある質問（まとめ方：表・箇条書き・文章）を出して答えを待つ。答えると、その答えを引いて続ける。断ると止める |
 | `/mock:plan` | 計画の承認 | （「/」からだけ。Claude Code だけ） | 計画を出して承認を求める。承認すると続け、断ると止める |
+| `/mock:files` | ファイル・画像を送る | （「/」からだけ。Claude Code だけ） | 見本の画像と動画を送り、続けて表（CSV）と文（テキスト）のファイルを送る |
+| `/mock:background` | バックグラウンドの作業 | （「/」からだけ。Claude Code と Codex） | コマンド（`npm test`・`npm run build`）をバックグラウンドで始めてターンを終え、少しして 1 つずつ終える |
+| `/mock:subagent` | サブエージェント | （「/」からだけ。Claude Code だけ） | サブエージェントに README を読ませて待ち、もう 1 つをバックグラウンドで動かしてターンを終え、少しして終える |
 
-待つあいだ・質問・計画の承認は、そのときに動いているところを見るものなので、言葉を持たず、ふつうの返事の言葉の一覧にも出しません。見本の会話にも入れません。
+待つあいだ・質問・計画の承認・ファイルを送る・バックグラウンドの作業・サブエージェントは、そのときに動いているところを見るものなので、言葉を持たず、ふつうの返事の言葉の一覧にも出しません。見本の会話にも入れません。
 
 「/」の一覧は、エージェントごとに、本物と同じ口で出します。gasho-daemon は、本物のときと同じに読みます。
 
@@ -113,11 +118,16 @@ gasho-daemon が起動するたびに、3 種のエージェントそれぞれ�
 | `wait` | `then` | `gasho-daemon session wait --for <wait> --then <then>` を実行して、待つ状態になる（下の「待つ・質問・計画の承認」）。どちらも空でない文 |
 | `question` | `header`・`options` | 質問（`question`）を、見出し（`header`）と選択肢（`options`。`label` と `description` のオブジェクトを 2〜4 個）で出し、答えを待つ。後の `text` の `{answer}` が、答え（選んだ `label` と書いた文）になる。答えがないと、そこで止める |
 | `plan` | | 計画の文（Markdown）を出し、承認を待つ。承認されると続け、断られると止める。`agents` が `["claude"]` のシナリオにだけ置ける |
+| `send_file` | `caption` | `samples/` のファイル（名前の並び）を、見出し（`caption`。無くてよい）をつけて送る。`agents` が `["claude"]` のシナリオにだけ置ける |
+| `background` | `output`・`description` | コマンドをバックグラウンドで始める。ターンは待たずに進み、ターンが終わってから少しして（`GASHO_MOCK_AGENTS_DELAY_MS` の 20 倍。既定で 3 秒。いくつもあれば 1 つずつ）、`output` を出して終わる。`description` は、バックグラウンドの一覧での名前（無ければコマンド）。Antigravity に出すシナリオには置けない |
+| `subagent` | `type`・`prompt`・`result`・`in_background` | サブエージェント（説明は `subagent`、種類は `type`。既定は `general-purpose`）に `prompt` を渡し、`result` を答えさせる。ターンは、終わるまで待つ。`in_background` が `true` なら、待たずに進み、`background` と同じく、ターンが終わってから少しして終わる。`agents` が `["claude"]` のシナリオにだけ置ける |
 | `fail` | | ターンを、この文のエラーで止める。最後の歩みにだけ置ける |
 
-`{answer}` は、`question` より後の `text` にだけ書けます。`wait`・`question`・`plan` は、`sample` のあるシナリオには置けません。
+`{answer}` は、`question` より後の `text` にだけ書けます。`wait`・`question`・`plan`・`send_file`・`background`・`subagent` は、`sample` のあるシナリオには置けません。
 
-今ある種類だけのシナリオは、ファイルを 1 つ足すだけで、「/」の一覧に並び、動きます。形の誤ったファイル、知らない種類や鍵、無い `text_file`、`set_steps` が受けない `input`、選択肢の数の誤った `question`、Claude Code のほかにも出す `plan` があると、`cargo test` が落ちます（`daemon/src/mock_agents/scenario.rs` の試験）。新しい種類は、`scenario.rs` の `Step` と `KINDS` に足し、各エージェントのモック（`claude.rs`・`codex.rs`・`agy.rs`）に、その見せ方を書きます。
+`send_file` で送れるのは、`daemon/src/mock_agents/samples/` のファイルです。ビルドのときに、このフォルダーのファイルをすべて gasho-daemon に埋め込みます（`daemon/build.rs`）。今は、画像（`gasho-mock-sample.png`）、動画（`gasho-mock-sample.mp4`。2 秒）、表（`gasho-mock-sample.csv`）、文（`gasho-mock-notes.txt`）です。画像と動画は、モックのために描いたものです。
+
+今ある種類だけのシナリオは、ファイルを 1 つ足すだけで、「/」の一覧に並び、動きます。形の誤ったファイル、知らない種類や鍵、無い `text_file`、`set_steps` が受けない `input`、選択肢の数の誤った `question`、Claude Code のほかにも出す `plan` があると、`cargo test` が落ちます（`daemon/src/mock_agents/scenario.rs` の試験）。`samples/` に無い `send_file` のファイル、`background` を置いた Antigravity のシナリオ、Claude Code のほかにも出す `send_file`・`subagent` でも落ちます。新しい種類は、`scenario.rs` の `Step` と `KINDS` に足し、各エージェントのモック（`claude.rs`・`codex.rs`・`agy.rs`）に、その見せ方を書きます。
 
 ### 見せ方
 
@@ -142,7 +152,23 @@ gasho-daemon が起動するたびに、3 種のエージェントそれぞれ�
 - 質問を Gasho で断ると、Claude Code は止まります（`[Request interrupted by user for tool use]`）。言葉を添えて断ったとき、Codex と Antigravity で断ったときは、「答えをいただけなかったので、ここで止めます」と書いて終えます
 - 計画を Gasho で断ると、Claude Code は止まります。言葉を添えて断ったときは、「計画は進めずに、ここで止めます」と書いて終えます
 
-モックは、コマンドを実際には実行しません。ファイルも作りません。動かすのは、Claude Code の `gasho-daemon session wait` が control socket に送る `session.wait` だけです。
+### ファイルを送る・バックグラウンドの作業・サブエージェント
+
+これらも、gasho-daemon が本物のエージェントから読むのと同じ口で伝えます。本物向けの処理は、モックのために変えていません。
+
+| 歩み | Claude Code | Codex |
+|---|---|---|
+| `send_file` | `SendUserFile`（`files` は、モックが置いたファイルの絶対パス）。gasho-daemon は、送ったファイルとして会話に出し（画像と動画は中身を、ほかは名前を）、media.get で読ませる | — |
+| `background` | Bash の `run_in_background`。結果の `backgroundTaskId` で、gasho-daemon がバックグラウンドの一覧に出す。終わると、本物と同じく `<task-notification>` を Claude への文（`origin` が `task-notification`）として書き、Claude が「バックグラウンドの「…」が終わりました。」と答える。そのあいだの Claude Code の状態（`sessions/<pid>.json`）は、コマンドだけが動いていれば `shell`、サブエージェントが動いていれば `busy` | `commandExecution` を始め、ターンのうちには終えない。gasho-daemon は、ターンが終わっても動いているコマンドとして一覧に出す。ターンのあとで `item/completed` を送って終える |
+| `subagent` | `Agent`。サブエージェントの会話を、本物と同じく `projects/<フォルダー>/<セッション>/subagents/agent-<id>.jsonl` に、`isSidechain: true` で書き、`SubagentStop` の hook を走らせる。待つあいだは、呼び出しが結果の無いまま開いている。バックグラウンドのときは、結果が `async_launched` で、一覧に出て、終わると `<task-notification>` を書く | — |
+
+見本のファイルは、モックのフォルダーの `files/` に、送るときに置きます（同じものを書き直します）。
+
+### hook
+
+Claude Code のモックは、同じ出来事に当たる hook を、本物と同じく同時に走らせます。PermissionRequest では、決めた答えが 1 つ届いた時点で進めます。`AskUserQuestion` には、設定のファイルの `gasho-daemon hooks relay` と、`--settings` の `gasho-terminal-host question-hook` の 2 つが当たり、gasho-daemon は、同時に届いた 2 つを 1 枚のカードにまとめ、答えを両方に返します（`permissions.rs` の `PermissionRequests::add`）。
+
+モックは、コマンドを実際には実行しません。ファイルは、送る見本のファイルのほかは作りません。外に働きかけるのは、Claude Code の `gasho-daemon session wait` が control socket に送る `session.wait` だけです。
 
 ## 作り
 
@@ -163,6 +189,7 @@ gasho-daemon が起動するたびに、3 種のエージェントそれぞれ�
 | 場所 | 中身 |
 |---|---|
 | `mock-agents/bin/` | モックを起動する `claude`・`codex`・`agy`。起動のたびに書き直す |
+| `mock-agents/files/` | 送る見本のファイル（`send_file`） |
 | `mock-agents/claude/` | Claude Code のフォルダーの代わり（gasho-daemon の `GASHO_CLAUDE_DIR` もここを向く）。gasho-daemon の hook を入れた `settings.json` と、シナリオのコマンドのファイル（`commands/mock/`。起動のたびに書き直す）も置く |
 | `mock-agents/codex/` | Codex の会話（`mock-threads/`）と app-server の socket |
 | `mock-agents/agy/` | Antigravity の会話（`sessions/`） |

@@ -483,6 +483,45 @@ async fn any_file_claude_sent_is_read_whole_and_no_other() {
     );
 }
 
+// The mock of Claude Code (mock_agents/claude.rs) sends its sample files as Claude Code does: the files it put in
+// its folder are read whole by media.get, and no other file of that folder (4rtofl/Gasho.Daemon#216).
+#[tokio::test]
+async fn the_files_the_mock_of_claude_code_sends_are_read_whole_and_no_other() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let projects = dir.join("claude").join("projects").join("p");
+    std::fs::create_dir_all(&projects).unwrap();
+    let work = dir.join("work");
+    std::fs::create_dir_all(&work).unwrap();
+    let work_s = work.to_string_lossy().into_owned();
+    let files = dir.join("mock-agents").join("files");
+    crate::mock_agents::claude::run_for_tests(&projects.join("s1.jsonl"), "s1", &work_s, &files, "/mock:files");
+    std::fs::write(files.join("other.txt"), b"x").unwrap();
+
+    let (d, mut sent) = daemon(dir);
+    d.state
+        .lock()
+        .unwrap()
+        .tracked
+        .insert("s1".into(), new_session_for_tests("s1", &work_s));
+    d.follow("s1", ClaudeState::default()).await;
+    let samples = crate::mock_agents::scenario::SAMPLES;
+    assert_eq!(samples.len(), 4);
+    for (name, bytes) in samples {
+        let path = files.join(name).to_string_lossy().into_owned();
+        let (mime, got) = whole_of(&d, &mut sent, &path).await;
+        let want = match crate::media::extname(name) {
+            ".png" => "image/png",
+            ".mp4" => "video/mp4",
+            _ => "application/octet-stream",
+        };
+        assert_eq!(mime, want, "{name}");
+        assert!(got == *bytes, "{name}: the bytes differ");
+    }
+    let m = media_of(&d, &mut sent, &files.join("other.txt").to_string_lossy(), 0).await;
+    assert_eq!(m["media"], Value::Null);
+}
+
 // 4rtofl/Gasho.Daemon#133
 #[tokio::test]
 async fn a_file_attached_in_the_conversation_is_read_from_the_sessions_attachment_folders_only() {
