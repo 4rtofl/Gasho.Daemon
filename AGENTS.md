@@ -26,6 +26,18 @@ gh api graphql \
 - コミットには、エージェントの trailer を付けます（Claude Code なら `Co-Authored-By:` と `Claude-Session:`）
 - 自分ではマージしません。マージは、自動マージか人が行います
 
+## UI/UX の Epic の PR を見張る
+
+- 親の Issue に `ui-ux` があり、Gasho.Epic の Epic の PR（`epic/<親の番号>`）に `review:ui-ux` が付いたら、sub PR がすべてマージされたあとも作業を終えず、監視のタスクで Approve を待ちます。待つのは、親の Issue を立てた人以外の Org の人の Approve が付き、`epic-acceptance` が通るまでです
+- Approve が付いたら、続けて、Epic の PR がマージされたか（`state` が `MERGED`）を監視のタスクで確かめます
+- マージされずに止まったとき（必須のチェックが落ちた、`hold` が付いた、PR が閉じられた、Approve が外れた）は、理由を調べて利用者に知らせます
+- 待つあいだは、通知や監視のタスクで待ち、短い間隔で問い合わせ続けません
+- sub-issue がすべて Gasho.GPUI にある親は、Approve を待たずに進む扱い（[Gasho.Epic#677](https://github.com/4rtofl/Gasho.Epic/issues/677)）なので、マージの確認だけをします
+
+```sh
+gh pr view <番号> -R 4rtofl/Gasho.Epic --json state,reviewDecision,labels,statusCheckRollup
+```
+
 ## 貢献の流れを変えるとき
 
 - 貢献の流れ（Issue のテンプレートとラベル、Status、ブランチと PR の書き方、自動マージ、Epic の PR のレビュー、リリース、ルールセットと必須のチェック、手元で確かめるコマンド）を変える作業では、Gasho.Epic の CONTRIBUTING.md も、同じ親の Issue の中で直します。直すのは、Gasho.Epic の sub-issue です。同じ親に、それを受け持つ Gasho.Epic の sub-issue が無ければ、利用者に知らせます
