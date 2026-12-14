@@ -759,7 +759,7 @@ fn sent_of(sent: &mut UnboundedReceiver<String>, kinds: &[&str]) -> Vec<Value> {
 
 // 4rtofl/Gasho.Epic#312
 #[tokio::test(start_paused = true)]
-async fn with_session_paging_a_page_has_the_turns_of_the_whole_conversation_and_each_is_told_as_it_begins_and_ends() {
+async fn a_page_has_the_turns_of_the_whole_conversation_and_each_is_told_as_it_begins_and_ends() {
     let tmp = tempfile::tempdir().unwrap();
     let (d, mut sent, write) = following_s1(tmp.path()).await;
     let get = |d: &Arc<Daemon>| {
@@ -775,17 +775,14 @@ async fn with_session_paging_a_page_has_the_turns_of_the_whole_conversation_and_
         first_of(sent, &["transcript.page"]).await["transcript.page"].clone()
     };
 
-    // Off, a page has no turns, and none is told.
-    get(&d);
-    assert_eq!(page(&mut sent).await["turns"], Value::Null);
+    // Also before the Gasho server tells any Beta feature (Stable): the turn that begins is told.
     write("a");
     d.on_hook(&json!({"hook_event_name": "UserPromptSubmit", "session_id": "s1", "cwd": "/w"}));
     tokio::time::sleep(Duration::from_millis(201)).await;
-    assert!(sent_of(&mut sent, &["transcript.turn"]).is_empty());
+    let told = sent_of(&mut sent, &["transcript.turn"]);
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert_eq!(told[0]["turn"]["uuid"], "a");
 
-    d.on_hub_message(HubToDaemon::Beta {
-        enabled: vec!["session-paging".into()],
-    });
     // A page of one entry has them all.
     get(&d);
     let turns = page(&mut sent).await["turns"].clone();
@@ -839,7 +836,7 @@ async fn with_session_paging_a_page_has_the_turns_of_the_whole_conversation_and_
 
 // 4rtofl/Gasho.Epic#312
 #[tokio::test]
-async fn with_session_paging_a_page_of_a_conversation_without_a_transcript_yet_has_no_turns() {
+async fn a_page_of_a_conversation_without_a_transcript_yet_has_no_turns() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();
     let (d, mut sent) = daemon(dir);
@@ -849,9 +846,6 @@ async fn with_session_paging_a_page_of_a_conversation_without_a_transcript_yet_h
         .tracked
         .insert("s1".into(), new_session_for_tests("s1", &dir.to_string_lossy()));
     d.follow("s1", ClaudeState::default()).await;
-    d.on_hub_message(HubToDaemon::Beta {
-        enabled: vec!["session-paging".into()],
-    });
     d.on_hub_message(HubToDaemon::TranscriptGet {
         request_id: "r".into(),
         session_id: "s1".into(),

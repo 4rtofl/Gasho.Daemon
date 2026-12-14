@@ -11,7 +11,6 @@ struct Daemon {
     answer: Value,
     asked: RefCell<Vec<Value>>,
     out: RefCell<Vec<String>>,
-    notes: RefCell<Vec<String>>,
 }
 
 fn daemon(answer: Value) -> Daemon {
@@ -19,7 +18,6 @@ fn daemon(answer: Value) -> Daemon {
         answer,
         asked: RefCell::new(Vec::new()),
         out: RefCell::new(Vec::new()),
-        notes: RefCell::new(Vec::new()),
     }
 }
 
@@ -36,7 +34,6 @@ fn io(d: &Daemon) -> AccountCliIo<'_> {
         }),
         read_stdin: Box::new(|_| Ok(format!("{KEY}\n"))),
         out: Box::new(move |s| d.out.borrow_mut().push(s.to_string())),
-        note: Box::new(move |s| d.notes.borrow_mut().push(s.to_string())),
     }
 }
 
@@ -46,8 +43,8 @@ fn args(s: &str) -> Vec<String> {
 
 #[tokio::test]
 async fn add_api_sends_the_key_read_from_a_file_or_standard_input_and_prints_the_account_without_it() {
-    let account = json!({ "id": "a1", "api": { "name": "Local", "model": "qwen" }, "active": false });
-    let d = daemon(json!({ "ok": true, "id": "a1", "active": false, "account": account }));
+    let account = json!({ "id": "a1", "api": { "name": "Local", "model": "qwen" }, "active": true });
+    let d = daemon(json!({ "ok": true, "id": "a1", "active": true, "account": account }));
     let a = args(&format!(
         "add-api --name Local --url {URL} --model qwen --context-tokens 32768 --key-file /keys/k"
     ));
@@ -58,8 +55,6 @@ async fn add_api_sends_the_key_read_from_a_file_or_standard_input_and_prints_the
             "contextTokens": 32768 })
     );
     assert_eq!(serde_json::from_str::<Value>(&d.out.borrow()[0]).unwrap(), account);
-    // Not used until the Beta features are enabled: said on stderr.
-    assert!(d.notes.borrow()[0].contains("api-accounts"));
 
     let d = daemon(json!({ "ok": true, "id": "a1", "active": true, "account": account }));
     account_command(
@@ -69,7 +64,6 @@ async fn add_api_sends_the_key_read_from_a_file_or_standard_input_and_prints_the
     .await
     .unwrap();
     assert_eq!(d.asked.borrow()[0]["key"], format!("{KEY}\n"));
-    assert!(d.notes.borrow().is_empty());
 }
 
 #[tokio::test]
@@ -91,17 +85,16 @@ async fn add_api_never_takes_the_key_as_an_argument_and_needs_exactly_one_way_to
 }
 
 #[tokio::test]
-async fn list_prints_the_accounts_and_says_when_the_api_connections_are_not_used() {
+async fn list_prints_the_accounts() {
     let accounts = json!([
         { "id": "home", "default": true, "status": "available" },
         { "id": "a1", "default": false, "status": "available", "api": { "name": "Local", "model": "qwen" },
-            "active": false }
+            "active": true }
     ]);
     let d = daemon(json!({ "ok": true, "accounts": accounts }));
     account_command(&args("list"), &io(&d)).await.unwrap();
     assert_eq!(d.asked.borrow()[0], json!({ "op": "account.list" }));
     assert_eq!(serde_json::from_str::<Value>(&d.out.borrow()[0]).unwrap(), accounts);
-    assert!(d.notes.borrow()[0].contains("session-accounts"));
 }
 
 #[tokio::test]

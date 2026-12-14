@@ -12,7 +12,6 @@ use gasho_protocol::{
     PastConversation, SessionWire, SessionWireReposItem, SwitchField,
 };
 
-use super::beta::ACTIVITY_WHILE_WORKING;
 use super::{Daemon, every, spawn};
 use crate::codex::{start_codex_server, stop_codex_server};
 use crate::codex_sessions::{CodexInput, CodexOptions, CodexSessions, Folder, NOTHING_SAID, ThreadStarted};
@@ -64,11 +63,8 @@ pub(super) fn codex_parts(
         file: cfg.state_dir.join("codex-threads.json"),
         version: super::DAEMON_VERSION.into(),
         instructions: {
-            let (daemon, plugin_dir) = (daemon.clone(), plugin_dir.map(Path::to_path_buf));
-            Arc::new(move |tools| {
-                let waits = daemon().is_some_and(|d| d.beta_enabled(ACTIVITY_WHILE_WORKING));
-                codex_instructions(plugin_dir.as_deref(), waits, tools)
-            })
+            let plugin_dir = plugin_dir.map(Path::to_path_buf);
+            Arc::new(move |tools| codex_instructions(plugin_dir.as_deref(), tools))
         },
         mcp: mcp_program.map(|p| GashoMcp {
             program: p.to_path_buf(),

@@ -184,7 +184,7 @@ impl Setup {
     }
 
     fn listed(&self, agent: Agent) -> AgentAccounts {
-        let m = self.accounts.machine(true, true, true);
+        let m = self.accounts.machine(true, true);
         match agent {
             Agent::Claude => m.claude.unwrap(),
             Agent::Codex => m.codex.unwrap(),
@@ -560,7 +560,7 @@ async fn what_is_told_of_the_accounts_never_holds_what_their_login_files_hold() 
     .await;
     t.accounts.refresh(Agent::Claude).await;
     t.accounts.refresh(Agent::Codex).await;
-    let machine = t.accounts.machine(true, true, true);
+    let machine = t.accounts.machine(true, true);
     told.push(serde_json::to_string(&machine).unwrap());
     let claude = &machine.claude.unwrap().accounts[1];
     let codex = &machine.codex.unwrap().accounts[1];
@@ -710,7 +710,7 @@ async fn an_api_connection_is_saved_with_its_key_readable_by_its_owner_only_and_
     // The other accounts get nothing of it.
     assert!(t.accounts.env(Agent::Claude, HOME).is_empty());
 
-    // Told to the Gasho server by its name and model only while api-accounts is enabled, never with its URL nor key;
+    // Told to the Gasho server by its name and model, never with its URL nor key;
     // its login is not read with the CLI.
     assert!(t.accounts.refresh(Agent::Claude).await);
     assert!(
@@ -718,7 +718,7 @@ async fn an_api_connection_is_saved_with_its_key_readable_by_its_owner_only_and_
         "{:?}",
         claude_calls(&t)
     );
-    let told = serde_json::to_string(&t.accounts.machine(true, true, true)).unwrap();
+    let told = serde_json::to_string(&t.accounts.machine(true, true)).unwrap();
     assert!(
         told.contains(&id) && told.contains("Local Qwen") && told.contains("qwen3-coder"),
         "{told}"
@@ -734,8 +734,6 @@ async fn an_api_connection_is_saved_with_its_key_readable_by_its_owner_only_and_
         (shown.status, shown.default, shown.email, shown.plan),
         (AgentStatus::Available, false, None, None)
     );
-    let off = serde_json::to_string(&t.accounts.machine(true, true, false)).unwrap();
-    assert!(!off.contains(&id) && !off.contains("Local Qwen"), "{off}");
 
     // Never the default, never logged out (only `gasho-daemon account remove` forgets it).
     assert!(

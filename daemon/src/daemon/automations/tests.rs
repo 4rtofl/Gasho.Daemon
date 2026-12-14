@@ -7,7 +7,6 @@ use gasho_protocol::{AutomationSkip, GitHubRepo, HubToDaemon, Int, RegisteredRep
 use serde_json::{Value, json};
 
 use super::super::Daemon;
-use super::super::beta::{GITHUB_AUTOMATIONS, REVIEW_REQUEST_AUTOMATIONS};
 use super::super::trial::tests::{last_of, make};
 use crate::automations::DAILY_LIMIT;
 use crate::util::{iso_time, now_ms};
@@ -15,8 +14,8 @@ use crate::util::{iso_time, now_ms};
 type Sent = tokio::sync::mpsc::UnboundedReceiver<String>;
 
 /// A daemon of the state folder `dir`, whose gh prints `dir/answer.json`, with the repository o/r registered (its
-/// worktree /w/1 has the branch feat/1), and the Beta feature enabled unless `off`.
-fn daemon(dir: &Path, off: bool) -> (Arc<Daemon>, Sent) {
+/// worktree /w/1 has the branch feat/1).
+fn daemon(dir: &Path) -> (Arc<Daemon>, Sent) {
     let gh = dir.join("gh");
     if !gh.exists() {
         std::fs::write(
@@ -53,11 +52,7 @@ fn daemon(dir: &Path, off: bool) -> (Arc<Daemon>, Sent) {
         ],
         error: None,
     }];
-    let d = Arc::new(d);
-    if !off {
-        d.on_beta(vec![GITHUB_AUTOMATIONS.into()]);
-    }
-    (d, sent)
+    (Arc::new(d), sent)
 }
 
 /// What gh answers from now on: `data` of its GraphQL.
@@ -135,7 +130,7 @@ fn runs(d: &Daemon) -> Vec<gasho_protocol::AutomationRun> {
 #[tokio::test]
 async fn a_review_that_matches_starts_a_session_in_its_pull_requests_worktree_once_also_after_a_restart() {
     let dir = tempfile::tempdir().unwrap();
-    let (d, _) = daemon(dir.path(), false);
+    let (d, _) = daemon(dir.path());
     add(&d, triage()).await;
     let soon = now_ms() + 1000;
     answer(
@@ -165,7 +160,7 @@ async fn a_review_that_matches_starts_a_session_in_its_pull_requests_worktree_on
     d.look_at_automations().await;
     assert_eq!(started(&d).len(), 1);
     drop(d);
-    let (d, _) = daemon(dir.path(), false);
+    let (d, _) = daemon(dir.path());
     d.look_at_automations().await;
     assert!(started(&d).is_empty());
     let r = runs(&d);
@@ -181,7 +176,7 @@ async fn a_review_that_matches_starts_a_session_in_its_pull_requests_worktree_on
 #[tokio::test]
 async fn a_review_given_while_gasho_daemon_was_stopped_starts_a_session_once_it_runs() {
     let dir = tempfile::tempdir().unwrap();
-    let (d, _) = daemon(dir.path(), false);
+    let (d, _) = daemon(dir.path());
     add(&d, triage()).await;
     d.look_at_automations().await;
     drop(d);
@@ -190,7 +185,7 @@ async fn a_review_given_while_gasho_daemon_was_stopped_starts_a_session_once_it_
         dir.path(),
         pr_with_reviews(12, "feat/1", json!([review("R3", "判定: ❌ Reject", now_ms() + 1000)])),
     );
-    let (d, _) = daemon(dir.path(), false);
+    let (d, _) = daemon(dir.path());
     d.look_at_automations().await;
     assert_eq!(started(&d).len(), 1);
 }
@@ -198,7 +193,7 @@ async fn a_review_given_while_gasho_daemon_was_stopped_starts_a_session_once_it_
 #[tokio::test]
 async fn an_event_without_a_worktree_or_over_the_days_limit_is_let_pass_and_recorded() {
     let dir = tempfile::tempdir().unwrap();
-    let (d, _) = daemon(dir.path(), false);
+    let (d, _) = daemon(dir.path());
     add(&d, triage()).await;
     let soon = now_ms() + 1000;
     answer(
@@ -235,7 +230,7 @@ async fn an_event_without_a_worktree_or_over_the_days_limit_is_let_pass_and_reco
 #[tokio::test]
 async fn a_paused_automation_starts_nothing_and_resumed_starts_on_later_events_only() {
     let dir = tempfile::tempdir().unwrap();
-    let (d, mut sent) = daemon(dir.path(), false);
+    let (d, mut sent) = daemon(dir.path());
     let a = add(&d, triage()).await;
     let id = a["id"].as_str().unwrap().to_string();
     d.on_hub_message(HubToDaemon::AutomationSet {
@@ -263,34 +258,21 @@ async fn a_paused_automation_starts_nothing_and_resumed_starts_on_later_events_o
 }
 
 #[tokio::test]
-async fn nothing_runs_nor_is_told_while_the_beta_feature_is_not_enabled() {
+async fn the_list_is_told_and_the_gasho_servers_requests_are_answered_whatever_the_beta_features() {
     let dir = tempfile::tempdir().unwrap();
-    let (d, mut sent) = daemon(dir.path(), true);
-    // The CLI adds one all the same: it says the automations are not active.
+    let (d, mut sent) = daemon(dir.path());
     add(&d, triage()).await;
     let list = d.on_automation_control("automation.list", &json!({})).await;
     assert_eq!(
         (list["active"].clone(), list["automations"].as_array().unwrap().len()),
-        (json!(false), 1)
+        (json!(true), 1)
     );
     answer(
         dir.path(),
         pr_with_reviews(12, "feat/1", json!([review("R7", "判定: ❌ Reject", now_ms() + 1000)])),
     );
-    d.look_at_automations().await;
-    assert!(started(&d).is_empty());
-    assert!(!dir.path().join("gh-calls").exists());
-    assert_eq!(last_of(&mut sent, "automations"), Value::Null);
-    d.on_hub_message(HubToDaemon::AutomationRuns {
-        request_id: "r".into(),
-        id: None,
-        limit: None,
-    });
-    let r = last_of(&mut sent, "command.result");
-    assert_eq!(r["result"]["error"], super::NOT_ENABLED);
-
-    // Enabled: the list is told, and the Gasho server's requests are answered.
-    d.on_beta(vec![GITHUB_AUTOMATIONS.into()]);
+    // No Beta feature told (Stable): the list is told all the same, and the Gasho server's requests answered.
+    d.on_hub_message(HubToDaemon::Beta { enabled: vec![] });
     let told = last_of(&mut sent, "automations");
     assert_eq!(told["automations"][0]["name"], "triage");
     d.look_at_automations().await;
@@ -307,7 +289,7 @@ async fn nothing_runs_nor_is_told_while_the_beta_feature_is_not_enabled() {
 #[tokio::test]
 async fn a_schedule_runs_once_for_the_last_time_passed_in_its_folder() {
     let dir = tempfile::tempdir().unwrap();
-    let (d, _) = daemon(dir.path(), false);
+    let (d, _) = daemon(dir.path());
     let folder = dir.path().to_string_lossy().into_owned();
     add(
         &d,
@@ -330,7 +312,7 @@ async fn a_schedule_runs_once_for_the_last_time_passed_in_its_folder() {
 #[tokio::test]
 async fn a_session_that_cannot_start_is_recorded_with_why() {
     let dir = tempfile::tempdir().unwrap();
-    let (d, _) = daemon(dir.path(), false);
+    let (d, _) = daemon(dir.path());
     // The real start: this daemon cannot make terminals.
     *d.automations.started.lock().unwrap() = None;
     add(&d, triage()).await;
@@ -350,7 +332,7 @@ async fn a_session_that_cannot_start_is_recorded_with_why() {
 #[tokio::test]
 async fn an_error_of_github_is_told_on_the_automation_and_the_read_is_done_again() {
     let dir = tempfile::tempdir().unwrap();
-    let (d, mut sent) = daemon(dir.path(), false);
+    let (d, mut sent) = daemon(dir.path());
     add(&d, triage()).await;
     std::fs::write(
         dir.path().join("answer.json"),
@@ -377,7 +359,7 @@ async fn an_error_of_github_is_told_on_the_automation_and_the_read_is_done_again
 #[tokio::test]
 async fn a_review_on_a_pull_request_after_a_whole_page_starts_a_session_once() {
     let dir = tempfile::tempdir().unwrap();
-    let (d, _) = daemon(dir.path(), false);
+    let (d, _) = daemon(dir.path());
     add(&d, triage()).await;
     // Made an hour ago; the events are of the last 50 minutes, as after gasho-daemon was stopped.
     let t0 = now_ms() - 50 * 60_000;
@@ -411,7 +393,7 @@ async fn a_review_on_a_pull_request_after_a_whole_page_starts_a_session_once() {
 #[tokio::test]
 async fn checks_that_end_again_on_the_same_commit_do_not_start_a_session_again_days_after() {
     let dir = tempfile::tempdir().unwrap();
-    let (d, _) = daemon(dir.path(), false);
+    let (d, _) = daemon(dir.path());
     let a = add(
         &d,
         json!({ "name": "ci", "trigger": { "type": "checks", "repo": "o/r", "conclusion": "failure" },
@@ -446,8 +428,7 @@ async fn checks_that_end_again_on_the_same_commit_do_not_start_a_session_again_d
 #[tokio::test]
 async fn a_review_requested_of_me_starts_a_session_once_for_each_request_with_claude_in_chrome() {
     let dir = tempfile::tempdir().unwrap();
-    let (d, _) = daemon(dir.path(), false);
-    d.on_beta(vec![GITHUB_AUTOMATIONS.into(), REVIEW_REQUEST_AUTOMATIONS.into()]);
+    let (d, _) = daemon(dir.path());
     let a = add(&d, epic_review(true)).await;
     assert_eq!(a["chrome"], true);
     assert_eq!(a["trigger"]["reviewer"], "@me");
@@ -495,8 +476,7 @@ async fn a_review_requested_of_me_starts_a_session_once_for_each_request_with_cl
 #[tokio::test]
 async fn a_review_requested_of_another_or_on_another_ones_pull_request_starts_nothing() {
     let dir = tempfile::tempdir().unwrap();
-    let (d, _) = daemon(dir.path(), false);
-    d.on_beta(vec![GITHUB_AUTOMATIONS.into(), REVIEW_REQUEST_AUTOMATIONS.into()]);
+    let (d, _) = daemon(dir.path());
     let mut a = epic_review(false);
     a["trigger"]["author"] = json!("bot");
     add(&d, a).await;
@@ -513,48 +493,30 @@ async fn a_review_requested_of_another_or_on_another_ones_pull_request_starts_no
 }
 
 #[tokio::test]
-async fn a_review_requested_starts_nothing_while_review_request_automations_is_not_enabled() {
+async fn the_reviews_requested_are_read_only_for_an_automation_of_a_review_requested() {
     let dir = tempfile::tempdir().unwrap();
-    let (d, _) = daemon(dir.path(), false);
-    add(&d, epic_review(true)).await;
+    let (d, _) = daemon(dir.path());
     add(&d, triage()).await;
     let list = d.on_automation_control("automation.list", &json!({})).await;
-    assert_eq!(
-        (list["active"].clone(), list["reviewRequestActive"].clone()),
-        (json!(true), json!(false))
-    );
+    assert_eq!(list["reviewRequestActive"], true);
     let soon = now_ms() + 1000;
     answer(dir.path(), pr_with_requests(5, "bot", &[("RR1", "me", soon)]));
     d.look_at_automations().await;
     assert!(started(&d).is_empty() && runs(&d).is_empty());
-    // The reviews requested are not read for it.
     let calls = std::fs::read_to_string(dir.path().join("gh-calls")).unwrap();
     assert!(calls.contains("withRequests=false"), "{calls}");
 
-    // Enabled: it starts on the request.
-    d.on_beta(vec![GITHUB_AUTOMATIONS.into(), REVIEW_REQUEST_AUTOMATIONS.into()]);
-    let list = d.on_automation_control("automation.list", &json!({})).await;
-    assert_eq!(list["reviewRequestActive"], true);
+    add(&d, epic_review(true)).await;
     d.look_at_automations().await;
     assert_eq!(started(&d).len(), 1);
-
-    // Without github-automations, nothing runs at all.
-    let dir = tempfile::tempdir().unwrap();
-    let (d, _) = daemon(dir.path(), true);
-    d.on_beta(vec![REVIEW_REQUEST_AUTOMATIONS.into()]);
-    add(&d, epic_review(false)).await;
-    answer(
-        dir.path(),
-        pr_with_requests(5, "bot", &[("RR1", "me", now_ms() + 1000)]),
-    );
-    d.look_at_automations().await;
-    assert!(started(&d).is_empty());
+    let calls = std::fs::read_to_string(dir.path().join("gh-calls")).unwrap();
+    assert!(calls.contains("withRequests=true"), "{calls}");
 }
 
 #[tokio::test]
 async fn claude_in_chrome_is_put_on_and_taken_off_an_automation() {
     let dir = tempfile::tempdir().unwrap();
-    let (d, _) = daemon(dir.path(), false);
+    let (d, _) = daemon(dir.path());
     let a = add(&d, triage()).await;
     assert!(a.get("chrome").is_none());
     let id = a["id"].as_str().unwrap().to_string();

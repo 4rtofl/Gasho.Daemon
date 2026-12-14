@@ -1,7 +1,7 @@
 // What the Gasho screen reads of a session (the parts of daemon.ts that #3 moves): a page of its conversation, the
 // git graph of its repository, the folders and files of its folder (and a text file written back), the files Claude
 // sent in it and those the user attached to it, the skills its Claude Code takes, and the plan's usage limits (those of
-// each saved account while the Beta feature account-usage is enabled).
+// each saved account).
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
@@ -10,7 +10,7 @@ use gasho_protocol::{
     CodexLimits, CommandResult, DaemonToHub, GitHubRepo, HubToDaemon, PlanUsage, SessionRepo, UsageAgent,
 };
 
-use super::{Daemon, GITHUB_CACHE, REPOS_CACHE, beta, failed, fresh, spawn};
+use super::{Daemon, GITHUB_CACHE, REPOS_CACHE, failed, fresh, spawn};
 use crate::accounts::Agent;
 use crate::codex_limits::{limits_of, snapshot_of_read};
 use crate::files::{list_dir, read_file_at, write_file_at};
@@ -22,8 +22,6 @@ use crate::skills::{SkillPlaces, list_skills};
 use crate::util::{home_dir, now_ms};
 
 const NO_SESSION: &str = "このセッションは見つかりません。";
-const NO_ACCOUNT_USAGE: &str =
-    "アカウントごとの使用量は、Beta 機能「アカウントごとの使用量」が有効なときだけ読めます。";
 
 /// The usage limits usage.get read: Claude Code's, or Codex's.
 enum Limits {
@@ -204,9 +202,6 @@ impl Daemon {
     /// default account, as before. Codex's are read on the app-server of that account when the sessions have one
     /// running, else on one of its own.
     async fn usage_of(&self, agent: Option<UsageAgent>, account: Option<&str>) -> Result<Limits, String> {
-        if (agent.is_some() || account.is_some()) && !self.beta_enabled(beta::ACCOUNT_USAGE) {
-            return Err(NO_ACCOUNT_USAGE.into());
-        }
         let agent = match agent {
             None | Some(UsageAgent::Claude) => Agent::Claude,
             Some(UsageAgent::Codex) => Agent::Codex,
@@ -458,23 +453,14 @@ done
             usage(sent).await
         };
 
-        // Without an agent or an account: the default account of Claude Code, as before, whatever the Beta feature.
+        // Without an agent or an account: the default account of Claude Code.
         let m = ask(&mut sent, None, None).await;
         assert_eq!(m["usage"]["sevenDay"]["percent"], json!(10.0));
         assert_eq!(m["usage"]["account"], json!("home"));
         assert!(m.get("agent").is_none() && m.get("account").is_none() && m.get("error").is_none());
 
-        // Off (Stable, or turned Off): an account is not read, and the capabilities do not say it can be.
+        // The capabilities say an account's can be read.
         d.emit_capabilities();
-        assert!(last_of(&mut sent, "capabilities").get("canReadAccountUsage").is_none());
-        let m = ask(&mut sent, Some(UsageAgent::Claude), Some(CLAUDE_ID)).await;
-        assert!(m["error"].as_str().unwrap().contains("Beta 機能"));
-        assert!(m.get("usage").is_none());
-        assert_eq!((&m["agent"], &m["account"]), (&json!("claude"), &json!(CLAUDE_ID)));
-
-        d.on_hub_message(HubToDaemon::Beta {
-            enabled: vec![super::beta::ACCOUNT_USAGE.into()],
-        });
         assert_eq!(last_of(&mut sent, "capabilities")["canReadAccountUsage"], json!(true));
 
         let m = ask(&mut sent, Some(UsageAgent::Claude), Some(CLAUDE_ID)).await;

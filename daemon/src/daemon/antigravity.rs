@@ -11,7 +11,6 @@ use gasho_protocol::{
     InputFile, Int, PastConversation, SessionWire, SessionWireReposItem, SwitchField,
 };
 
-use super::beta::{ACTIVITY_WHILE_WORKING, JUST_CHAT_PICKERS};
 use super::{Daemon, every, spawn};
 use crate::acp_rpc::AcpRpc;
 use crate::antigravity::{AgyImage, AgyInput, AgyOptions, AgySessions, AgySwitch, LOGIN};
@@ -35,21 +34,16 @@ const MAX_INPUT: usize = 20_000;
 const AGY_OPERATIONS: [AgentOperation; 3] = [AgentOperation::Effort, AgentOperation::Files, AgentOperation::Skills];
 
 /// What a session of Antigravity can do: AGY_OPERATIONS, switch the model once agy's models are known (a session of it
-/// has run on this working server), and be started as a chat (`chat`: while the Beta feature just-chat-pickers is
-/// enabled).
-pub(super) fn agy_operations(models: Option<&[AgentModel]>, chat: bool) -> Vec<AgentOperation> {
+/// has run on this working server), and be started as a chat.
+pub(super) fn agy_operations(models: Option<&[AgentModel]>) -> Vec<AgentOperation> {
     let mut ops = AGY_OPERATIONS.to_vec();
     if models.is_some_and(|m| !m.is_empty()) {
         ops.insert(0, AgentOperation::Model);
     }
-    if chat {
-        ops.push(AgentOperation::Chat);
-    }
+    ops.push(AgentOperation::Chat);
     ops
 }
 
-/// Why a session of Antigravity is not started as a chat while just-chat-pickers is not enabled.
-pub(crate) const AGY_NO_CHAT: &str = "Antigravity のセッションは、チャットとしては起動できません。";
 const AGY_NO_TASKS: &str = "Antigravity のセッションには、バックグラウンドの作業の一覧がありません。";
 const AGY_NO_FORK: &str = "Antigravity のセッションは、フォークできません。";
 const NOT_INSTALLED: &str = "この working server には Antigravity CLI（agy）が入っていません。https://antigravity.google/ の手順で入れてください。";
@@ -85,11 +79,8 @@ pub(super) fn antigravity_parts(
         file: cfg.state_dir.join("antigravity-sessions.json"),
         version: super::DAEMON_VERSION.into(),
         instructions: {
-            let (daemon, plugin_dir) = (daemon.clone(), plugin_dir.map(Path::to_path_buf));
-            Arc::new(move |tools| {
-                let waits = daemon().is_some_and(|d| d.beta_enabled(ACTIVITY_WHILE_WORKING));
-                antigravity_instructions(plugin_dir.as_deref(), waits, tools)
-            })
+            let plugin_dir = plugin_dir.map(Path::to_path_buf);
+            Arc::new(move |tools| antigravity_instructions(plugin_dir.as_deref(), tools))
         },
         mcp: mcp_program.map(|p| GashoMcp {
             program: p.to_path_buf(),
@@ -348,10 +339,6 @@ impl Daemon {
         launched_by: Option<&str>,
         chat: bool,
     ) -> CommandResult {
-        // A chat only while its Beta feature is enabled; one already started goes on as a chat whatever it is.
-        if chat && !self.beta_enabled(JUST_CHAT_PICKERS) {
-            return error(AGY_NO_CHAT);
-        }
         let dir = crate::util::resolve(Path::new(cwd));
         if !tokio::fs::metadata(&dir).await.is_ok_and(|m| m.is_dir()) {
             return error(format!("フォルダーがありません：{}", dir.display()));

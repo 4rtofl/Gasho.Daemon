@@ -1889,9 +1889,10 @@ fn a_question_held_through_the_hook_is_shown_from_it_and_answered_with_the_answe
         }
         assert_eq!(requests(&d), None);
         assert!(c.0.lock().unwrap().keys.is_empty());
-        // A plugin's own Claude Code is no session of Gasho's: nothing is held for it.
+        // A plugin's own Claude Code (one Gasho did not start) is no session of Gasho's: nothing is held for it.
         let mut from_plugin = payload.clone();
         from_plugin["cwd"] = json!(f.dir.join("plugin-data").join("x").to_string_lossy());
+        from_plugin["session_id"] = json!("plugins-own");
         assert!(d.hold_hook(&from_plugin).is_none());
     });
 }

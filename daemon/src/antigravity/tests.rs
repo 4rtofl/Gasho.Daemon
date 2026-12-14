@@ -30,9 +30,9 @@ struct Setup {
     commands: Arc<Mutex<Vec<(String, String)>>>,
     file: PathBuf,
     cwd: String,
-    /// The Beta feature reply-visuals, as the sessions started now see it.
+    /// Whether the sessions started now are given the figures' tools.
     visuals: Arc<AtomicBool>,
-    /// The Beta feature work-steps, likewise.
+    /// Whether they are given set_steps, likewise.
     steps: Arc<AtomicBool>,
 }
 
@@ -1394,7 +1394,7 @@ async fn a_past_conversation_of_a_chats_folder_is_opened_again_as_a_chat_and_one
     assert_eq!(s.info(&id).profile, None);
 }
 
-// The Beta feature reply-visuals: a conversation started while it is enabled is given Gasho's MCP server and the
+// The figures' tools: a conversation started with them is given Gasho's MCP server and the
 // paragraph on the figures of a reply, and is given the server again when it is opened again (agy keeps the rule).
 #[tokio::test]
 async fn a_conversation_started_while_reply_visuals_is_enabled_has_gashos_mcp_server_also_when_opened_again() {
@@ -1436,9 +1436,9 @@ async fn a_conversation_started_while_reply_visuals_is_enabled_has_gashos_mcp_se
     assert_eq!(of(&off), json!([]));
 }
 
-// The Beta feature work-steps: a conversation started while it is enabled is given Gasho's MCP server with set_steps
-// alone and the paragraph on the steps; with reply-visuals too, with all its tools. It keeps them when it is opened
-// again, also once work-steps is Off. A chat has neither.
+// set_steps: a conversation started with it is given Gasho's MCP server with set_steps alone and the paragraph on the
+// steps; with the figures' tools too, with all its tools. It keeps them when it is opened again, also once the
+// conversations started then are not given it. A chat has neither.
 #[tokio::test]
 async fn a_conversation_started_while_work_steps_is_enabled_has_set_steps_and_keeps_it_when_opened_again() {
     let s = Setup::new();

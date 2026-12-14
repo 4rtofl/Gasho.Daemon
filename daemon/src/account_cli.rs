@@ -8,9 +8,7 @@ use crate::control::{ReadText, Request};
 
 pub const ACCOUNT_USAGE: &str =
     "  account list                                     list Claude Code's accounts as JSON: an API connection says its
-                                                   name and model, never its URL nor its key, and active: false while
-                                                   the Beta features api-accounts and session-accounts are not both
-                                                   enabled for this gasho-daemon (it is used only while they are)
+                                                   name and model, never its URL nor its key
   account add-api --name NAME --url URL --model MODEL [--context-tokens N] (--key-file FILE | --key-stdin)
                                                    save an API connection (an Anthropic-compatible API at URL, with the
                                                    API key read from FILE or standard input) as an account of Claude
@@ -26,8 +24,6 @@ pub struct AccountCliIo<'a> {
     pub read_file: ReadText<'a>,
     pub read_stdin: ReadText<'a>,
     pub out: Box<dyn Fn(&str) + 'a>,
-    /// Says what to know besides (stderr).
-    pub note: Box<dyn Fn(&str) + 'a>,
 }
 
 const VALUED: [&str; 5] = ["--name", "--url", "--model", "--context-tokens", "--key-file"];
@@ -35,8 +31,6 @@ const VALUED: [&str; 5] = ["--name", "--url", "--model", "--context-tokens", "--
 fn usage() -> String {
     format!("usage: gasho-daemon\n{ACCOUNT_USAGE}")
 }
-
-const INACTIVE: &str = "The Beta features api-accounts and session-accounts are not both enabled for this gasho-daemon: its API connections are not used until they are (turn them on in Gasho's \"Beta 機能\").";
 
 pub async fn account_command(args: &[String], io: &AccountCliIo<'_>) -> Result<(), String> {
     let call = |req: Value| async move {
@@ -89,14 +83,7 @@ pub async fn account_command(args: &[String], io: &AccountCliIo<'_>) -> Result<(
                 return Err(usage());
             }
             let r = call(json!({ "op": "account.list" })).await?;
-            let accounts = r.get("accounts").cloned().unwrap_or(json!([]));
-            let inactive = accounts
-                .as_array()
-                .is_some_and(|a| a.iter().any(|a| a.get("active") == Some(&Value::Bool(false))));
-            if inactive {
-                (io.note)(INACTIVE);
-            }
-            accounts
+            r.get("accounts").cloned().unwrap_or(json!([]))
         }
         "add-api" => {
             if !words.is_empty() {
@@ -118,9 +105,6 @@ pub async fn account_command(args: &[String], io: &AccountCliIo<'_>) -> Result<(
                 req["contextTokens"] = json!(n);
             }
             let r = call(req).await?;
-            if r.get("active") == Some(&Value::Bool(false)) {
-                (io.note)(INACTIVE);
-            }
             r.get("account").cloned().unwrap_or_else(|| json!({ "id": r["id"] }))
         }
         "remove" => {

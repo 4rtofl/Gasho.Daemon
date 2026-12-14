@@ -1,4 +1,4 @@
-// The figures in a reply (the Beta feature reply-visuals, 4rtofl/Gasho.Epic#647): an agent places a ```gasho-ui block,
+// The figures in a reply (4rtofl/Gasho.Epic#647): an agent places a ```gasho-ui block,
 // whose content is JSON, in the Markdown of its reply, and Gasho's screens draw it. gasho-daemon gives the agents what
 // they need to write a right block: the rule (RULE_TEXT, in the rule of the sessions it starts) and two tools of its
 // MCP server (mcp.rs), visual_guide (guide: which component, and its shape) and visual_check (check.rs).
@@ -20,7 +20,7 @@ pub const MAX_POINTS: usize = 2000;
 /// The most series of a block: as many as colors in the screens' list (no color is used twice).
 pub const MAX_SERIES: usize = 8;
 
-/// The paragraph added to the rule of every agent's sessions while reply-visuals is enabled.
+/// The paragraph added to the rule of every agent's sessions given Gasho's MCP server with the figures' tools.
 pub const RULE_TEXT: &str = "返答で、数の比較・推移・内訳・段階・分布を見せると伝わりやすいときは、文中に gasho-ui のコードブロック（中身は JSON）を置くと、Gasho の画面が図にする。どの図を使うかと形は MCP の visual_guide で調べ、置く前に visual_check に通して、返ってきたブロックを置く。数は、コマンドやファイルで確かめた値だけを使う。数が 3 つ以下なら文で書く。図の色や位置で指さず、読み取ってほしいことは文にも書く。";
 
 /// The components a reply cannot use, and why.

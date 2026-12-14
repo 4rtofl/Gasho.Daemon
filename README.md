@@ -111,29 +111,29 @@ launchd の設定ファイルは変えません。launchd は設定ファイル�
 
 ### GitHub の出来事で起動する自動処理（#157）
 
-Beta 機能 `github-automations` が有効な間、1 分おきに `gh api graphql` で見張るリポジトリを読み、条件に合うレビュー・CI の終了・コメントと、過ぎた時刻ごとに、セッションを起動して文を送ります（`automations.rs`・`daemon/automations.rs`）。protocol と動きの決まりは 4rtofl/Gasho.Hub の `docs/automations.md` にあります。
+1 分おきに `gh api graphql` で見張るリポジトリを読み、条件に合うレビュー・CI の終了・コメントと、過ぎた時刻ごとに、セッションを起動して文を送ります（`automations.rs`・`daemon/automations.rs`）。protocol と動きの決まりは 4rtofl/Gasho.Hub の `docs/automations.md` にあります。
 
 - 置き場：state のフォルダーの `automations.json`（定義）・`automation-runs.json`（記録。新しい 500 件）・`automation-events.json`（処理した出来事と、リポジトリごとに読んだ時刻）。出来事は、起動する前に処理済みとして書くので、途中で daemon が止まっても 2 度は起動しない
 - 起動：`session.launch` と同じ（Gasho サーバーの既定の effort とモデル）で、フォルダーの信頼の確認には答えない。PR のブランチが、知らない `.claude` の設定や hook を持ち込むことがあるため。`chrome` の付いた自動処理（`--chrome`）は、Claude in Chrome つきで起動する
-- 作り方：`gasho-daemon automation add|edit|list|pause|resume|remove|runs`（control の `automation.*`）。会話からは `claude-plugin` のスキル `manage-gasho-automations` が使う。Beta 機能が無効でも登録はでき、`list` の `active` が `false` になる
-- レビューの依頼（`reviewRequest`、4rtofl/Gasho.Epic#730）：PR の timeline の `ReviewRequestedEvent` を読み、人への依頼ごとに 1 度起動する（頼み直しは別の出来事）。`--reviewer @me` は、見回りのたびに `gh` のログイン（`viewer`）と比べる。Beta 機能 `review-request-automations` も有効な間だけ読み、起動する。無効な間は `list` の `reviewRequestActive` が `false` になる
+- 作り方：`gasho-daemon automation add|edit|list|pause|resume|remove|runs`（control の `automation.*`）。会話からは `claude-plugin` のスキル `manage-gasho-automations` が使う
+- レビューの依頼（`reviewRequest`、4rtofl/Gasho.Epic#730）：PR の timeline の `ReviewRequestedEvent` を読み、人への依頼ごとに 1 度起動する（頼み直しは別の出来事）。`--reviewer @me` は、見回りのたびに `gh` のログイン（`viewer`）と比べる。依頼は、`reviewRequest` の自動処理があるときだけ読む
 
 `version` は通るのに `run` で試しのファイルを読む前に落ちる版は、service に起動され続けて（systemd は StartLimit で止まる）、前の版に戻りません。`run` の最初の部分を変えるときは、この前提を崩さないでください。
 
 ### 返答の中の図の MCP のサーバー（#201）
 
-Beta 機能 `reply-visuals`（4rtofl/Gasho.Epic#647）が有効な間に起動するセッションに、Gasho の MCP のサーバー `gasho-daemon mcp`（stdio）をつなぎ、決まりの文に段落（`visuals.rs` の `RULE_TEXT`）を足します。エージェントは、返答の文中に `gasho-ui` のコードブロック（中身は JSON）を置き、Gasho の画面がそれを図にします。
+Gasho が起動するセッション（4rtofl/Gasho.Epic#647）に、Gasho の MCP のサーバー `gasho-daemon mcp`（stdio）をつなぎ、決まりの文に段落（`visuals.rs` の `RULE_TEXT`）を足します。エージェントは、返答の文中に `gasho-ui` のコードブロック（中身は JSON）を置き、Gasho の画面がそれを図にします。
 
 - 道具：`visual_guide`（部品の一覧と、見せるもの・使う場面・使わない場面・形、共通の形、上限、決まり。引数 `about` に部品の名前か見せたいもの）と `visual_check`（引数 `block` のブロックの誤りと警告を場所つきで返し、誤りが無ければ整えたブロックを返す。` ```gasho-ui ` のフェンスごと渡してもよい）
 - `visual_check` の判定と場所は、試作の `check.ts` の見本（`daemon/tests/fixtures/visuals/check.json`）と揃える。Gasho.Web の形の検査も同じ見本に揃える
 - つなぎ方：Claude Code は `--mcp-config=`（`gasho` のサーバー）と `--allowedTools=`（2 つの道具）。Just Chat は `--strict-mcp-config` のまま `gasho` だけを足す。Codex は thread の `config` の `mcp_servers.gasho`（点を含む鍵なので、利用者のサーバーは残る）。Antigravity は `session/new` の `mcpServers`
 - サーバーは、更新で消えない gasho-daemon（install.sh で入れた版なら `current/gasho-daemon`、clone から作ったものはそれ自身）で動かす
-- On・Off は、セッションを起動するときに読む。動いているセッションは、起動したときのまま。Codex の thread と Antigravity の会話は、渡した道具を記録に持ち（`visuals`・`steps`）、読み直すとき（休止からの再開、daemon の再起動、Codex の複製）にも同じサーバーを渡す
+- 渡す道具は、セッションを起動するときに決まる。動いているセッションは、起動したときのまま。Codex の thread と Antigravity の会話は、渡した道具を記録に持ち（`visuals`・`steps`）、読み直すとき（休止からの再開、daemon の再起動、Codex の複製）にも同じサーバーを渡す
 - 渡す道具は `--tools` で絞る（`gasho-daemon mcp --tools visuals,steps`）。`visuals` は `visual_guide`・`visual_check`、`steps` は下の `set_steps`。`--tools` の無い `gasho-daemon mcp`（この前に起動したセッション）は、`visuals` だけを出す
 
 ### 作業の工程の道具 set_steps（#211）
 
-Beta 機能 `work-steps`（4rtofl/Gasho.Epic#702）が有効な間に起動するセッションに、同じ MCP のサーバーを道具 `set_steps` つきでつなぎ、決まりの文に段落（`steps.rs` の `RULE_TEXT`）を足します。`reply-visuals` と両方が有効なら、道具も段落も両方です。サーバーを渡すのは、どちらかが有効なとき。Claude Code（Just Chat を含む）・Codex（チャットを含む）・Antigravity（チャットを除く）の渡し方は、上の図と同じです。
+Gasho が起動するセッション（4rtofl/Gasho.Epic#702）に、同じ MCP のサーバーを道具 `set_steps` つきでつなぎ、決まりの文に段落（`steps.rs` の `RULE_TEXT`）を足します。図の道具と段落も一緒です。サーバーを渡すのは、それを動かす gasho-daemon のプログラムが分かるとき。Claude Code（Just Chat を含む）・Codex（チャットを含む）・Antigravity（チャットを除く）の渡し方は、上の図と同じです。
 
 - 入力：`{ "steps": [{ "title": 文字列, "status": "pending" | "in_progress" | "completed" }] }`。毎回、工程の一覧をまるごと受ける
 - 断るもの（道具の誤り、`isError`）：`steps` が配列でない・空、`title` が空か無い、知らない `status`、`in_progress` が 2 つ以上。理由を、項目の場所（`steps[1].status` など）つきで返す

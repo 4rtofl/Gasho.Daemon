@@ -7,8 +7,6 @@ description: GitHub の出来事（PR へのレビュー、レビューの依頼
 
 自動処理は、gasho-daemon が 1 分おきに GitHub（`gh`）と時刻を見て、条件に合う出来事があると、決めたフォルダーでセッションを起動し、決めた文を送るもの。登録・変更・一覧・停止・削除は `gasho-daemon automation` でする。登録した自動処理と、起動したセッション・見送った出来事の記録は、Gasho の画面の「自動処理」に出る。
 
-自動処理は Beta 機能「GitHub の出来事で起動する自動処理」（`github-automations`）が有効なときだけ動く。出来事 `review-request` の自動処理は、さらに Beta 機能 `review-request-automations` も有効なときだけ動く。
-
 ## 1. gasho-daemon の呼び方を決める
 
 Bash の呼び出しをまたいでシェルの変数は残らないので、毎回同じ書き方で始める。
@@ -21,8 +19,6 @@ $GD automation list
 ```
 
 - `gasho-daemon is not running` と出たら daemon が止まっている。`usage:` に `automation` が無ければ daemon が古い。どちらも自分で起動・更新はせず、利用者に伝える（更新は Gasho の画面から行う）。
-- `list` の `active` が `false` のとき（stderr にも出る）は、Beta 機能が有効になっていない。登録はできるが動かないので、Gasho の設定の「Beta 機能」で「GitHub の出来事で起動する自動処理」を有効にするよう利用者に伝える。
-- `list` の `reviewRequestActive` が `false` のとき（`review-request` の自動処理があれば stderr にも出る）は、Beta 機能 `review-request-automations` が有効になっていない。`review-request` の自動処理は登録できるが動かないので、Gasho の設定の「Beta 機能」で有効にするよう利用者に伝える。
 - 別の state フォルダーで動かしている daemon に頼むときは、同じ `GASHO_DAEMON_CONFIG` を付けて呼ぶ。
 
 ## 2. 頼まれたことを、出来事・条件・フォルダー・送る文に分ける

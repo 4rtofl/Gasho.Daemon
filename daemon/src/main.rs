@@ -132,8 +132,8 @@ fn usage(command: &str) -> String {
 {AUTOMATION_USAGE}
 {ACCOUNT_USAGE}
 {UPDATE_USAGE}
-  mcp                                              serve Gasho's MCP server on stdio (visual_guide, visual_check);
-                                                   the sessions are given it while reply-visuals is enabled
+  mcp                                              serve Gasho's MCP server on stdio (visual_guide, visual_check,
+                                                   set_steps); the sessions Gasho starts are given it
   version                                          print the version
 
 The registration is stored in {} (GASHO_DAEMON_CONFIG to change).
@@ -817,7 +817,6 @@ fn main() -> ExitCode {
                         .map_err(|e| e.to_string())
                 }),
                 out: Box::new(|s| println!("{s}")),
-                note: Box::new(|s| eprintln!("{s}")),
                 resolve: Box::new(|p| util::resolve(Path::new(p)).to_string_lossy().into_owned()),
                 here_repo: Box::new(|| {
                     boxed(async {
@@ -844,7 +843,6 @@ fn main() -> ExitCode {
                         .map_err(|e| e.to_string())
                 }),
                 out: Box::new(|s| println!("{s}")),
-                note: Box::new(|s| eprintln!("{s}")),
             };
             runtime()?.block_on(account_command(&args[1..], &io))?;
             Ok(ExitCode::SUCCESS)
@@ -877,7 +875,7 @@ fn main() -> ExitCode {
             let code = runtime()?.block_on(update_command(&args[1..], &io))?;
             Ok(ExitCode::from(code))
         })(),
-        // Gasho's MCP server on stdio, which the sessions are given while reply-visuals or work-steps is enabled (mcp.rs).
+        // Gasho's MCP server on stdio, which the sessions Gasho starts are given (mcp.rs).
         "mcp" => Ok(ExitCode::from(mcp::main(&args[1..]) as u8)),
         // A mock agent, which gasho-daemon runs in place of an agent's CLI when the mocks are on (mock_agents.rs).
         "mock-agent" => Ok(ExitCode::from(mock_agents::main(&args[1..]).clamp(0, 255) as u8)),

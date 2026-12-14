@@ -1,6 +1,5 @@
-// Runs the automations (4rtofl/Gasho.Epic#251; Gasho.Hub's docs/automations.md) while the Beta feature
-// github-automations is enabled (those of a review requested, while review-request-automations is too): every minute, reads GitHub for the repositories they watch and looks at the times of
-// those of a schedule, and for each event not done with yet, starts a session in its folder and sends the prompt. Also
+// Runs the automations (4rtofl/Gasho.Epic#251; Gasho.Hub's docs/automations.md): every minute, reads GitHub for the
+// repositories they watch and looks at the times of those of a schedule, and for each event not done with yet, starts a session in its folder and sends the prompt. Also
 // answers the Gasho server (automation.set, automation.runs) and the control socket (`gasho-daemon automation`), and
 // tells the Gasho server the list.
 use std::collections::BTreeMap;
@@ -15,7 +14,6 @@ use gasho_protocol::{
 use serde_json::{Value, json};
 
 use super::Daemon;
-use super::beta::{GITHUB_AUTOMATIONS, REVIEW_REQUEST_AUTOMATIONS};
 use crate::automations::{
     DAILY_LIMIT, Event, Events, KEPT_MS, Kind, OVERLAP_MS, Store, check, fill, github, matches, repo_of, schedule,
 };
@@ -29,7 +27,6 @@ use crate::util::now_ms;
 pub(super) const AUTOMATIONS_EVERY: Duration = Duration::from_secs(60);
 /// The runs automation.runs gives when it does not say how many.
 const RUNS_DEFAULT: usize = 100;
-const NOT_ENABLED: &str = "自動処理は、Beta 機能「GitHub の出来事で起動する自動処理」が有効なときだけ使えます。";
 const NO_SUCH: &str = "その自動処理はありません。";
 
 /// The automations, as kept in the state folder, and what the daemon keeps of them while it runs.
@@ -80,23 +77,9 @@ impl Daemon {
         self.automations.store.lock().unwrap()
     }
 
-    fn automations_on(&self) -> bool {
-        self.beta_enabled(GITHUB_AUTOMATIONS)
-    }
-
-    /// Whether those of a review requested run (besides automations_on).
-    fn review_requests_on(&self) -> bool {
-        self.beta_enabled(REVIEW_REQUEST_AUTOMATIONS)
-    }
-
-    /// Whether the automation runs while the Beta features are as they are now (automations_on aside).
-    fn runs_now(&self, a: &Automation) -> bool {
-        a.enabled && (!matches!(a.trigger, AutomationTrigger::ReviewRequest { .. }) || self.review_requests_on())
-    }
-
-    /// Tells the Gasho server the list, while the Beta feature is enabled and it has changed since it was last told.
+    /// Tells the Gasho server the list, when it has changed since it was last told.
     pub(super) fn emit_automations(&self) {
-        if !self.automations_on() || !self.hub.connected() {
+        if !self.hub.connected() {
             return;
         }
         let automations = self.store().automations.clone();
@@ -113,16 +96,16 @@ impl Daemon {
         self.hub.send(DaemonToHub::Automations { automations });
     }
 
-    /// Connected again: the Gasho server is told the list again, once the feature is enabled.
+    /// Connected again: the Gasho server is told the list again.
     pub(super) fn automations_on_ready(&self) {
         self.automations.sent.lock().unwrap().clear();
     }
 
     // ---- reading GitHub and the times, and starting sessions ----
 
-    /// Looks at the events once: does nothing while the Beta feature is not enabled, nor while the last look goes on.
+    /// Looks at the events once: does nothing while the last look goes on.
     pub(super) async fn look_at_automations(self: &Arc<Self>) {
-        if !self.automations_on() || self.automations.looking.swap(true, Ordering::SeqCst) {
+        if self.automations.looking.swap(true, Ordering::SeqCst) {
             return;
         }
         let due = self.due_events(now_ms()).await;
@@ -138,11 +121,7 @@ impl Daemon {
         let (automations, read) = {
             let s = self.store();
             (
-                s.automations
-                    .iter()
-                    .filter(|a| self.runs_now(a))
-                    .cloned()
-                    .collect::<Vec<_>>(),
+                s.automations.iter().filter(|a| a.enabled).cloned().collect::<Vec<_>>(),
                 s.events.read.clone(),
             )
         };
@@ -251,7 +230,7 @@ impl Daemon {
             let Some(a) = s
                 .automations
                 .iter()
-                .find(|a| a.id == due.automation && self.runs_now(a) && due.event.at >= a.active_since.0)
+                .find(|a| a.id == due.automation && a.enabled && due.event.at >= a.active_since.0)
                 .cloned()
             else {
                 return;
@@ -431,23 +410,16 @@ impl Daemon {
                 id,
                 enabled,
             } => {
-                let r = if self.automations_on() {
-                    self.toggle_automation(&id, enabled)
-                        .map_or_else(error, |_| result(true))
-                } else {
-                    error(NOT_ENABLED)
-                };
+                let r = self
+                    .toggle_automation(&id, enabled)
+                    .map_or_else(error, |_| result(true));
                 (request_id, r)
             }
             HubToDaemon::AutomationRuns { request_id, id, limit } => {
-                let r = if self.automations_on() {
-                    let limit = limit.map_or(RUNS_DEFAULT, |l| l.0.clamp(1, 500) as usize);
-                    CommandResult {
-                        automation_runs: Some(self.store().runs_of(id.as_deref(), limit)),
-                        ..result(true)
-                    }
-                } else {
-                    error(NOT_ENABLED)
+                let limit = limit.map_or(RUNS_DEFAULT, |l| l.0.clamp(1, 500) as usize);
+                let r = CommandResult {
+                    automation_runs: Some(self.store().runs_of(id.as_deref(), limit)),
+                    ..result(true)
                 };
                 (request_id, r)
             }
@@ -489,8 +461,9 @@ impl Daemon {
                 let st = self.store();
                 Ok(json!({
                     "automations": st.automations,
-                    "active": self.automations_on(),
-                    "reviewRequestActive": self.review_requests_on(),
+                    // Always so now; said for the callers that read them (an older skill).
+                    "active": true,
+                    "reviewRequestActive": true,
                     "dailyLimit": DAILY_LIMIT,
                     "startedToday": st.started_since(schedule::midnight(now)),
                 }))
@@ -500,7 +473,6 @@ impl Daemon {
                 self.update_automation(&s("id"), req.get("automation").unwrap_or(&Value::Null))
                     .await
             }
-            // Also while the Beta feature is not enabled: only the file changes then.
             "automation.set" => self
                 .toggle_automation(&s("id"), req.get("enabled") == Some(&Value::Bool(true)))
                 .map(|a| json!({ "automation": a })),

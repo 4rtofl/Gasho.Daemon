@@ -104,13 +104,12 @@ pub struct AgyOptions {
     /// gasho-daemon's version, told in initialize.
     pub version: String,
     /// The rule a conversation is started with (`_meta.antigravity.systemPrompt.append` of session/new), as it is when
-    /// the conversation starts: it depends on the Beta features enabled, and on the tools of Gasho's MCP server the
-    /// conversation is given.
+    /// the conversation starts: it depends on the tools of Gasho's MCP server the conversation is given.
     pub instructions: Arc<dyn Fn(Tools) -> String + Send + Sync>,
     /// Gasho's MCP server (`gasho-daemon mcp`), when the program that runs it is known.
     pub mcp: Option<GashoMcp>,
-    /// The tools of Gasho's MCP server that a conversation started now is given, with the paragraphs of the rule on them
-    /// (the Beta features reply-visuals and work-steps). A conversation keeps what it was started with: agy is given
+    /// The tools of Gasho's MCP server that a conversation started now is given, with the paragraphs of the rule on them.
+    /// A conversation keeps what it was started with: agy is given
     /// the server again when it is opened again (session/load and session/resume forget it), as agy keeps the rule.
     pub mcp_tools: Arc<dyn Fn() -> Tools + Send + Sync>,
     /// Starts `agy acp` in a folder, connected to `handler`, as a chat or not.
@@ -868,7 +867,7 @@ impl AgySessions {
                 "この Effort は選べません：{e}（low・medium・high・xhigh・max のどれか）"
             ));
         }
-        // Gasho's MCP server and the rule on its tools, as reply-visuals and work-steps are now: the session keeps them.
+        // Gasho's MCP server and the rule on its tools: the session keeps them.
         // A chat has the web only, so it has neither.
         let tools = match &self.o.mcp {
             Some(_) if !chat => (self.o.mcp_tools)(),

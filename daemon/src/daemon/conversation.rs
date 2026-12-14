@@ -13,7 +13,6 @@ use indexmap::IndexMap;
 use serde_json::Value;
 
 use super::Daemon;
-use super::beta::SESSION_PAGING;
 use crate::claude_tmp::{session_of_tmp_file, uid};
 use crate::config::DaemonConfig;
 use crate::plan_usage::PlanUsageReader;
@@ -308,7 +307,6 @@ impl Daemon {
         let mut remembered = Vec::new();
         // What each transcript read says of the session's name (see after_tail).
         let mut naming = Vec::new();
-        let paging = self.beta_enabled(SESSION_PAGING);
         for (id, shared) in all {
             // One being opened (or read for a page) is looked at the next time.
             let Ok(mut guard) = shared.try_lock() else { continue };
@@ -335,7 +333,7 @@ impl Daemon {
                 .turns()
                 .get(turns_before.min(tail.turns().len())..)
                 .unwrap_or_default();
-            if paging && !began.is_empty() {
+            if !began.is_empty() {
                 for turn in self.titled(&id, began) {
                     hub.send(DaemonToHub::TranscriptTurn {
                         session_id: id.clone(),
@@ -396,8 +394,7 @@ impl Daemon {
             error,
             turns: None,
         };
-        // The turns are told only to a screen of session-paging, which asks for them.
-        let turns = turns && self.beta_enabled(SESSION_PAGING);
+        // The turns are told only to a screen that asks for them.
         // A conversation without a transcript yet (a session just started) has no turn: an empty list, which the screen
         // pages and adds the turns told later to. Without one, it would show the conversation as a whole.
         let empty = || DaemonToHub::TranscriptPage {
@@ -472,7 +469,7 @@ impl Daemon {
     /// A turn of a session started from Gasho ended (its Stop hook, with Claude's reply): its title is made, kept and
     /// told (session-paging).
     pub(super) fn title_turn(self: &Arc<Self>, session_id: &str, payload: &Value) {
-        if !self.beta_enabled(SESSION_PAGING) || !self.managed().has(session_id) {
+        if !self.managed().has(session_id) {
             return;
         }
         let reply = payload

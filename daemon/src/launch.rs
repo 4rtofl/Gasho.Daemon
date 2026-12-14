@@ -25,7 +25,6 @@ use crate::claude_tmp::{
 };
 use crate::control::{Handler, control_socket_of, failure, start_control_server};
 use crate::daemon::Daemon;
-use crate::daemon::beta::{ACTIVITY_WHILE_WORKING, SESSION_PAGING};
 use crate::daemon::busy::SwitchError;
 use crate::git::worktree_of;
 use crate::log;
@@ -722,8 +721,7 @@ impl Daemon {
     }
 
     /// `effort` is the level as the agent names it: one of Claude Code's (checked already), or one Codex checks against
-    /// its model. `profile`: a chat (chat.rs) of Claude Code, Codex or Antigravity (Antigravity's while the Beta feature
-    /// just-chat-pickers is enabled); a session started in a chat's folder is one too.
+    /// its model. `profile`: a chat (chat.rs) of Claude Code, Codex or Antigravity; a session started in a chat's folder is one too.
     /// `account`: the account of Claude Code (of Codex) to start with (Daemon::account_to_start); the default when None.
     #[allow(clippy::too_many_arguments)]
     pub async fn launch_with_profile(
@@ -950,14 +948,13 @@ impl Daemon {
         let mut args = vec![format!("--remote-control={rc_name}")];
         args.extend(claude_args.iter().cloned());
         args.extend(status_args);
-        // Gasho's MCP server and the rule on its tools, as reply-visuals and work-steps are now: the session keeps them.
+        // Gasho's MCP server and the rule on its tools: the session keeps them.
         let mcp = self.gasho_mcp();
         if o.chat {
             // A chat has no tool to work in a worktree with, nor the Skill tool.
             args.extend(crate::chat::claude_chat_args(mcp.as_ref()));
         } else {
-            let waits = self.beta_enabled(ACTIVITY_WHILE_WORKING);
-            args.extend(agent_worktree_args(self.l().plugin_dir.as_deref(), waits, mcp.as_ref()));
+            args.extend(agent_worktree_args(self.l().plugin_dir.as_deref(), mcp.as_ref()));
         }
         let pid = match self
             .l()
@@ -1268,14 +1265,9 @@ impl Daemon {
 
     // ---- typing into a session ----
 
-    /// Takes an input waiting off a session's queue (session.cancelInput, of session-paging), unless it is being typed
-    /// or was typed already: Claude Code may have it.
+    /// Takes an input waiting off a session's queue (session.cancelInput), unless it is being typed or was typed
+    /// already: Claude Code may have it.
     pub async fn cancel_input(self: &Arc<Self>, session_id: &str, input_id: &str) -> CommandResult {
-        if !self.beta_enabled(SESSION_PAGING) {
-            return error(
-                "送った指示の取り消しは、Beta 機能「やりとりを 1 件ずつめくるセッション画面」が有効なときだけ使えます。",
-            );
-        }
         let id = self.managed().find(session_id).map(|m| m.session_id.clone());
         let Some(id) = id else {
             return error("このセッションは Gasho から起動したものではないため、指示を取り消せません。");
@@ -2802,7 +2794,6 @@ impl Daemon {
     /// opened outside Gasho), and those it started carry what Gasho keeps of them.
     pub fn launched_view(&self, sessions: Vec<SessionInfo>) -> Vec<SessionInfo> {
         let own = self.l().own_pids.lock().unwrap().clone();
-        let paging = self.beta_enabled(SESSION_PAGING);
         let mg = self.managed();
         sessions
             .into_iter()
@@ -2816,21 +2807,17 @@ impl Daemon {
                 i.terminal = m.hibernated.is_none().then(|| m.terminal.clone());
                 let pending = mg.pending_inputs(&i.session_id);
                 i.pending_inputs = (pending > 0).then_some(Int(pending as i64));
-                if paging {
-                    let attachments = self.attachments_of(&i.session_id);
-                    i.queued_inputs = Some(
-                        mg.waiting(&i.session_id)
-                            .iter()
-                            .filter_map(|q| waiting_input(q, &attachments))
-                            .collect(),
-                    );
-                }
+                let attachments = self.attachments_of(&i.session_id);
+                i.queued_inputs = Some(
+                    mg.waiting(&i.session_id)
+                        .iter()
+                        .filter_map(|q| waiting_input(q, &attachments))
+                        .collect(),
+                );
                 i.previous_session_ids = m.previous_ids.clone();
                 i.launched_by = m.launched_by.as_ref().map(|lb| parent_now(&mg, lb));
                 i.profile = m.profile();
-                if self.picks_accounts() {
-                    i.account.clone_from(&m.account);
-                }
+                i.account.clone_from(&m.account);
                 if let Some(h) = &m.hibernated {
                     self.hibernated_info(&i.session_id.clone(), h, &mut i);
                 } else if pending > 0 && self.l().resume_blocked.lock().unwrap().contains(&m.terminal) {
@@ -3191,19 +3178,14 @@ impl Daemon {
         v
     }
 
-    /// The sessions of Codex as the Gasho server is told them: a parent by the id it has now (parent_now), and their
-    /// accounts only while they pick them.
+    /// The sessions of Codex as the Gasho server is told them: a parent by the id it has now (parent_now).
     pub fn codex_view(&self) -> Vec<SessionInfo> {
         let sessions = self.codex.sessions();
-        let picks = self.codex_picks_accounts();
         let mg = self.managed();
         sessions
             .into_iter()
             .map(|mut i| {
                 i.launched_by = i.launched_by.map(|lb| parent_now(&mg, &lb));
-                if !picks {
-                    i.account = None;
-                }
                 i
             })
             .collect()
@@ -3250,7 +3232,7 @@ impl Daemon {
                 if let Some(p) = m.profile() {
                     o.insert("profile".into(), json!(crate::chat::word_of(&p)));
                 }
-                if let Some(a) = m.account.as_ref().filter(|_| self.picks_accounts()) {
+                if let Some(a) = &m.account {
                     o.insert("account".into(), json!(a));
                 }
                 let status = info.map_or(SessionStatus::Unknown, |i| i.status);
