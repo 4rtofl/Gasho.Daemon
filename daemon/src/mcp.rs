@@ -1,6 +1,5 @@
 // `gasho-daemon mcp`: Gasho's MCP server, on stdio (JSON-RPC, one message a line). The sessions Gasho starts are given
-// it while the Beta feature reply-visuals or work-steps is enabled (session_args.rs), with the tools of those enabled
-// (`--tools`, Tools): visual_guide and visual_check for the figures of a reply (visuals.rs), set_steps for the steps
+// it (session_args.rs), with the tools it serves named (`--tools`, Tools): visual_guide and visual_check for the figures of a reply (visuals.rs), set_steps for the steps
 // of a piece of work (steps.rs). It reads nothing but its input and keeps nothing: an agent starts it, and it ends
 // with its input.
 use std::io::{BufRead, Write};
@@ -21,8 +20,8 @@ pub const VISUAL_GUIDE: &str = "visual_guide";
 pub const VISUAL_CHECK: &str = "visual_check";
 pub const SET_STEPS: &str = "set_steps";
 
-/// The tools a session is given, by the Beta features enabled when it starts: the figures of a reply (reply-visuals)
-/// and the steps of a piece of work (work-steps). A session keeps what it was started with.
+/// The tools a session is given: the figures of a reply and the steps of a piece of work. A session keeps what it was
+/// started with (one started by an older gasho-daemon may have fewer).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Tools {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -32,6 +31,12 @@ pub struct Tools {
 }
 
 impl Tools {
+    /// Every tool: what the sessions started now are given.
+    pub const ALL: Tools = Tools {
+        visuals: true,
+        steps: true,
+    };
+
     /// Whether there is any: a session given none is not given the server.
     pub fn any(self) -> bool {
         self.visuals || self.steps

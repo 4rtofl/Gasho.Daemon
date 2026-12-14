@@ -357,7 +357,7 @@ pub const SESSION_USAGE: &str = "  session launch --cwd DIR [--name NAME] [--age
                                                    whose Claude extension is signed in to the same account)
                                                    --account starts Claude Code with that saved account (its id, as
                                                    Gasho's account list has it: \"home\" or a UUID) in place of the
-                                                   default; only while the Beta feature session-accounts is enabled
+                                                   default
   session fork <NAME|ID> [--name NAME] [--chrome] [--prompt TEXT | --prompt-file FILE | --prompt -]
                                                    copy a session Gasho started, with its conversation so far, into a
                                                    new one in the same folder (as Gasho's fork does), and wait for it;
@@ -371,8 +371,7 @@ pub const SESSION_USAGE: &str = "  session launch --cwd DIR [--name NAME] [--age
                                                    what it waits for, and what it does then. Gasho's screen shows the
                                                    turn as still at work until the session's next turn starts. Not for a
                                                    turn that ends the work. Run from the session (its
-                                                   CLAUDE_CODE_SESSION_ID or CODEX_THREAD_ID names it); only while the
-                                                   Beta feature activity-while-working is enabled
+                                                   CLAUDE_CODE_SESSION_ID or CODEX_THREAD_ID names it)
   session list [--json]                            list the sessions Gasho started, with their agents; \"(folder
                                                    missing)\" (cwdMissing in JSON) marks one whose folder is gone
   session remove <NAME|ID>                         end a session Gasho started and take it away from Gasho (its

@@ -1784,17 +1784,10 @@ fn config_dir(s: &Setup, n: usize) -> Option<String> {
     s.term.t().started[n].env.get("CLAUDE_CONFIG_DIR").cloned()
 }
 
-fn pick_accounts(d: &Arc<Daemon>) {
-    d.on_hub_message(HubToDaemon::Beta {
-        enabled: vec!["session-accounts".into()],
-    });
-}
-
 #[test]
 fn a_hibernated_session_wakes_with_the_account_it_was_started_with_though_the_default_changed() {
     rt().block_on(async {
         let s = setup().await;
-        pick_accounts(&s.d);
         s.d.managed().get_mut(SID).unwrap().account = Some("home".into());
         s.d.hibernate_idle().await;
         s.term.agents(json!([]));
@@ -1815,7 +1808,6 @@ fn a_hibernated_session_wakes_with_the_account_it_was_started_with_though_the_de
 fn a_session_whose_account_was_logged_out_says_so_when_it_would_wake_and_wakes_with_another_picked() {
     rt().block_on(async {
         let mut s = setup().await;
-        pick_accounts(&s.d);
         s.d.managed().get_mut(SID).unwrap().account = Some("99999999-aaaa-4bbb-8ccc-dddddddddddd".into());
         s.d.hibernate_idle().await;
         s.term.agents(json!([]));
@@ -1837,25 +1829,9 @@ fn a_session_whose_account_was_logged_out_says_so_when_it_would_wake_and_wakes_w
 }
 
 #[test]
-fn without_session_accounts_a_hibernated_session_wakes_with_the_default_as_before() {
-    rt().block_on(async {
-        let s = setup().await;
-        s.d.managed().get_mut(SID).unwrap().account = Some(ACCOUNT.into());
-        s.d.hibernate_idle().await;
-        s.term.agents(json!([]));
-        s.d.refresh_wait().await;
-        assert!(s.d.wake_asked(SID).ok);
-        waking(&s.d).await;
-        assert!(s.d.managed().get(SID).unwrap().hibernated.is_none());
-        assert_eq!(config_dir(&s, 0), None);
-    });
-}
-
-#[test]
 fn a_fork_runs_with_its_sources_account_unless_another_is_picked() {
     rt().block_on(async {
         let s = setup().await;
-        pick_accounts(&s.d);
         s.d.managed().get_mut(SID).unwrap().account = Some(ACCOUNT.into());
         *s.term.listed_as.lock().unwrap() = FORK.into();
         let r = s.d.fork(SID, None, None, None).await;
@@ -1885,41 +1861,19 @@ fn base_url(s: &Setup, n: usize) -> Option<String> {
 }
 
 #[test]
-fn a_hibernated_session_of_an_api_connection_never_wakes_with_the_default_and_wakes_with_it_once_enabled() {
+fn a_hibernated_session_of_an_api_connection_wakes_and_forks_with_it() {
     rt().block_on(async {
-        let mut s = setup().await;
+        let s = setup().await;
         let api = api_account(&s.d).await;
         s.d.managed().get_mut(SID).unwrap().account = Some(api.clone());
         s.d.hibernate_idle().await;
         s.term.agents(json!([]));
         s.d.refresh_wait().await;
 
-        // Off (as session-accounts alone): it says why, and nothing starts with the default in its place.
-        for enabled in [vec![], vec!["session-accounts".to_string()]] {
-            s.d.on_hub_message(HubToDaemon::Beta { enabled });
-            assert!(s.d.wake_asked(SID).ok);
-            waking(&s.d).await;
-            let shown = s.shown().unwrap();
-            assert!(
-                shown["resumeError"].as_str().unwrap().contains("api-accounts"),
-                "{shown}"
-            );
-            assert!(s.term.t().started.is_empty());
-            assert!(
-                s.d.fork(SID, None, None, None)
-                    .await
-                    .error
-                    .unwrap()
-                    .contains("api-accounts")
-            );
-        }
-        // What runs for it keeps to its API meanwhile.
+        // What runs for it keeps to its API.
         assert_eq!(s.d.claude_account_of(SID).as_deref(), Some(api.as_str()));
         assert!(s.d.runs_on_api(SID));
 
-        s.d.on_hub_message(HubToDaemon::Beta {
-            enabled: vec!["session-accounts".into(), "api-accounts".into()],
-        });
         assert!(s.d.wake_asked(SID).ok);
         waking(&s.d).await;
         assert!(s.d.managed().get(SID).unwrap().hibernated.is_none());
@@ -1940,10 +1894,6 @@ fn a_conversation_of_an_api_connection_is_opened_again_with_it_after_its_session
     rt().block_on(async {
         let s = setup().await;
         let api = api_account(&s.d).await;
-        let on = || HubToDaemon::Beta {
-            enabled: vec!["session-accounts".into(), "api-accounts".into()],
-        };
-        s.d.on_hub_message(on());
         let old = "55555555-2222-3333-4444-777777777777";
         let project = s
             .claude_dir
@@ -1966,12 +1916,7 @@ fn a_conversation_of_an_api_connection_is_opened_again_with_it_after_its_session
         s.d.refresh_wait().await;
         assert!(s.d.managed().get(old).is_none());
 
-        // Not with the default in its place while the API connections are off.
-        s.d.on_hub_message(HubToDaemon::Beta {
-            enabled: vec!["session-accounts".into()],
-        });
-        assert!(s.d.resume(old, None).await.error.unwrap().contains("api-accounts"));
-        s.d.on_hub_message(on());
+        // Opened again without an account asked for: with it, never with the default in its place.
         let r = s.d.resume(old, None).await;
         assert!(r.ok, "{r:?}");
         assert_eq!(base_url(&s, 1).as_deref(), Some("https://api.example.com"));

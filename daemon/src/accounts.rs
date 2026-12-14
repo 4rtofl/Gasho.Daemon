@@ -605,18 +605,18 @@ impl Accounts {
             .collect()
     }
 
-    /// The accounts of `claude` and `codex` (those installed), as told to the Gasho server; the API connections only
-    /// with `api` (the Beta feature api-accounts), without their URLs.
-    pub fn machine(&self, claude: bool, codex: bool, api: bool) -> MachineAccounts {
+    /// The accounts of `claude` and `codex` (those installed), as told to the Gasho server; the API connections without
+    /// their URLs.
+    pub fn machine(&self, claude: bool, codex: bool) -> MachineAccounts {
         let of = |agent: Agent| {
             let default = self.default_id(agent);
             let states = self.states.lock().unwrap();
             let accounts = self
                 .ids(agent)
                 .into_iter()
-                .filter_map(|id| {
+                .map(|id| {
                     if let Some(conn) = self.api(&id).filter(|_| agent == Agent::Claude) {
-                        return api.then_some(AgentAccount {
+                        return AgentAccount {
                             api: Some(AgentAccountApi {
                                 model: conn.model,
                                 name: conn.name,
@@ -626,20 +626,20 @@ impl Accounts {
                             id,
                             plan: None,
                             status: AgentStatus::Available,
-                        });
+                        };
                     }
                     let st = states
                         .get(&(agent, id.clone()))
                         .cloned()
                         .unwrap_or(AccountState::UNKNOWN);
-                    Some(AgentAccount {
+                    AgentAccount {
                         api: None,
                         default: id == default,
                         email: st.email,
                         id,
                         plan: st.plan,
                         status: st.status,
-                    })
+                    }
                 })
                 .collect();
             let login = self.logins.lock().unwrap().get(&agent).map(|l| l.shown.clone());

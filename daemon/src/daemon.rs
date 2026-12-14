@@ -54,7 +54,6 @@ use crate::sessions::{
 };
 use crate::statusline::status_line_of;
 use crate::util::{home_dir, is_inside, now_ms};
-use beta::KANBAN_PLUGIN_CHAT;
 use conversation::{Reading, claude_state, registry_state};
 
 /// The version of this gasho-daemon, which the Gasho server is told: 1.y.z (the TypeScript one is 0.y.z; this one does
@@ -593,15 +592,13 @@ impl Daemon {
 
     /// Before gasho-daemon ends (exit in daemon.ts): the plan's usage is no longer read, the plugins' daemon parts stop
     /// (each runs its `stop`, killed after a few seconds: PluginRunner::stop_all), so that what they started, as a
-    /// command run from a panel, does not stay behind, and the tokens per day are saved. While sessions of Codex run
-    /// in their accounts' app-servers, those gasho-daemon started stop too.
+    /// command run from a panel, does not stay behind, and the tokens per day are saved. The app-servers of Codex that
+    /// gasho-daemon started for the accounts stop too.
     pub async fn exit(&self) {
         self.reading.plan_usage.stop();
         self.reading.turn_titles.stop();
         self.plugins.stop_all().await;
-        if self.codex_picks_accounts() {
-            self.codex.stop_all().await;
-        }
+        self.codex.stop_all().await;
         self.reading.token_days.lock().unwrap().save_now();
     }
 
@@ -688,6 +685,7 @@ impl Daemon {
         }
         self.emit_sessions();
         self.emit_capabilities();
+        self.emit_automations();
         self.emit_repos();
         self.emit_all_token_days();
         // Hook events kept while disconnected go after the sessions they are of.
@@ -699,12 +697,11 @@ impl Daemon {
     }
 
     /// Whether the Claude Code running `session_id` in `cwd` is one that a plugin's daemon part runs in its own folder
-    /// (in the plugins' data folder): no session of Gasho's, neither listed nor heard. With the Beta feature
-    /// KANBAN_PLUGIN_CHAT, one that Gasho started there (session.launch, or opened again; managed.json keeps it across
-    /// a restart) is one of Gasho's: a plugin's page talks with it about the files of its folder.
+    /// (in the plugins' data folder): no session of Gasho's, neither listed nor heard. One that Gasho started there
+    /// (session.launch, or opened again; managed.json keeps it across a restart) is one of Gasho's: a plugin's page
+    /// talks with it about the files of its folder (4rtofl/Gasho.Epic#351).
     pub(crate) fn runs_for_plugin(&self, cwd: &str, session_id: &str) -> bool {
-        is_inside(Path::new(cwd), &self.cfg.plugin_data_dir)
-            && !(self.beta_enabled(KANBAN_PLUGIN_CHAT) && self.managed().has(session_id))
+        is_inside(Path::new(cwd), &self.cfg.plugin_data_dir) && !self.managed().has(session_id)
     }
 
     /// Whether a hook comes from a Claude Code that a plugin's daemon part runs in its own folder (runs_for_plugin).
@@ -1314,7 +1311,6 @@ impl Daemon {
         }
         let codex_models = self.codex.models();
         let agy_models = self.antigravity.models();
-        let agy_chat = self.beta_enabled(beta::JUST_CHAT_PICKERS);
         let s = self.state.lock().unwrap();
         let pro = s.claude.as_ref().and_then(|c| c.subscription_type.as_deref()) == Some("pro");
         let models = s.models.as_ref().map(|m| {
@@ -1335,7 +1331,7 @@ impl Daemon {
             }),
             antigravity: s.antigravity.as_ref().map(|a| AgentInfo {
                 can_launch: Some(true),
-                operations: Some(antigravity::agy_operations(agy_models.as_deref(), agy_chat)),
+                operations: Some(antigravity::agy_operations(agy_models.as_deref())),
                 models: agy_models,
                 ..a.clone()
             }),
@@ -1346,17 +1342,15 @@ impl Daemon {
                 ..c.clone()
             }),
         };
-        let accounts = self
-            .accounts
-            .machine(s.claude.is_some(), s.codex.is_some(), self.api_accounts_on());
+        let accounts = self.accounts.machine(s.claude.is_some(), s.codex.is_some());
         let m = DaemonToHub::Capabilities {
             accounts: Some(accounts),
             beta_features: Some(self.beta_known()),
             can_automations: Some(true),
             can_manage_accounts: Some(true),
-            can_read_account_usage: self.beta_enabled(beta::ACCOUNT_USAGE).then_some(true),
-            can_pick_account: self.beta_enabled(beta::SESSION_ACCOUNTS).then_some(true),
-            can_pick_codex_account: self.beta_enabled(beta::CODEX_ACCOUNT_SERVERS).then_some(true),
+            can_read_account_usage: Some(true),
+            can_pick_account: Some(true),
+            can_pick_codex_account: Some(true),
             agents: Some(agents),
             can_end: Some(true),
             can_cancel_input: Some(true),

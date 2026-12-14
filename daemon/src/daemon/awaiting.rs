@@ -1,5 +1,4 @@
-// What a session waits for before it goes on by itself (SessionInfo.awaiting; 4rtofl/Gasho.Epic#548), for the Beta
-// feature activity-while-working. The agent says it with `gasho-daemon session wait --for … --then …` when it ends its
+// What a session waits for before it goes on by itself (SessionInfo.awaiting; 4rtofl/Gasho.Epic#548). The agent says it with `gasho-daemon session wait --for … --then …` when it ends its
 // turn to go on later by itself, and the screen then shows the turn as still at work, not as done. Gasho reads nothing
 // of what the agent wrote: only whether it said so.
 //
@@ -15,7 +14,6 @@ use std::sync::Mutex;
 use gasho_protocol::{Int, SessionAwaiting, SessionInfo};
 
 use super::Daemon;
-use super::beta::ACTIVITY_WHILE_WORKING;
 use crate::log;
 use crate::util::now_ms;
 
@@ -55,14 +53,9 @@ fn clipped(text: &str) -> String {
 }
 
 impl Daemon {
-    /// The session says what it waits for (session.wait, or the command of a session of Codex or agy). Refused while
-    /// the Beta feature is disabled, and for a session that Gasho did not start.
+    /// The session says what it waits for (session.wait, or the command of a session of Codex or agy). Refused for a
+    /// session that Gasho did not start.
     pub(crate) fn set_awaiting(&self, session_id: &str, waits_for: &str, then: &str) -> Result<(), String> {
-        if !self.beta_enabled(ACTIVITY_WHILE_WORKING) {
-            return Err(format!(
-                "the Beta feature {ACTIVITY_WHILE_WORKING} is not enabled: nothing is shown of the wait"
-            ));
-        }
         if waits_for.trim().is_empty() || then.trim().is_empty() {
             return Err("session wait needs --for and --then, neither empty".into());
         }
@@ -100,20 +93,16 @@ impl Daemon {
         }
     }
 
-    /// What the sessions wait for, as they are sent: none while the Beta feature is disabled.
+    /// What the sessions wait for, as they are sent.
     pub(crate) fn with_awaiting(&self, sessions: &mut [SessionInfo]) {
-        let on = self.beta_enabled(ACTIVITY_WHILE_WORKING);
         let awaiting = self.awaiting.0.lock().unwrap();
         for i in sessions.iter_mut() {
-            i.awaiting = on.then(|| awaiting.get(&i.session_id).cloned()).flatten();
+            i.awaiting = awaiting.get(&i.session_id).cloned();
         }
     }
 
     /// What the session waits for now (`gasho-daemon session list --json`).
     pub(crate) fn awaiting_of(&self, session_id: &str) -> Option<SessionAwaiting> {
-        if !self.beta_enabled(ACTIVITY_WHILE_WORKING) {
-            return None;
-        }
         self.awaiting.0.lock().unwrap().get(session_id).cloned()
     }
 }
@@ -122,15 +111,13 @@ impl Daemon {
 mod tests {
     use serde_json::json;
 
-    use super::super::beta::ACTIVITY_WHILE_WORKING;
     use super::super::new_session_for_tests;
     use super::super::trial::tests::make;
     use super::wait_of_command;
     use crate::managed::ManagedSession;
 
     #[tokio::test]
-    async fn a_session_that_says_what_it_waits_for_shows_it_until_its_next_turn_starts_while_the_beta_feature_is_enabled()
-     {
+    async fn a_session_that_says_what_it_waits_for_shows_it_until_its_next_turn_starts() {
         let dir = tempfile::tempdir().unwrap();
         let (d, _sent) = make(dir.path());
         d.managed().add(ManagedSession::new("s1", "t", 1, "/w", "s1"));
@@ -142,13 +129,7 @@ mod tests {
         };
         let pair = Some(("CI の結果".to_string(), "落ちたら直す".to_string()));
 
-        // Off (Stable): refused, and nothing is shown.
-        let r = d.on_control(wait.clone()).await;
-        assert_eq!(r["ok"], json!(false));
-        assert!(r["error"].as_str().unwrap().contains(ACTIVITY_WHILE_WORKING));
         assert_eq!(shown(&d), None);
-
-        d.on_beta(vec![ACTIVITY_WHILE_WORKING.into()]);
         assert_eq!(d.on_control(wait.clone()).await, json!({ "ok": true }));
         assert_eq!(shown(&d), pair);
         let listed = d.control_sessions();
@@ -173,11 +154,6 @@ mod tests {
         assert_eq!(shown(&d), None);
         d.command_started("s1", "gasho-daemon session wait --for 'CI の結果' --then 落ちたら直す");
         assert_eq!(shown(&d), pair);
-
-        // Disabled again: not shown, though kept until the next turn.
-        d.on_beta(vec![]);
-        assert_eq!(shown(&d), None);
-        assert!(d.control_sessions()[0].get("awaiting").is_none());
     }
 
     // The mocks (mock_agents/) say what they wait for as the real agents do: Claude Code's on the control socket
@@ -189,7 +165,6 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (d, _sent) = make(dir.path());
         d.managed().add(ManagedSession::new("s1", "t", 1, "/w", "s1"));
-        d.on_beta(vec![ACTIVITY_WHILE_WORKING.into()]);
         let shown = |d: &super::Daemon| {
             let mut one = [new_session_for_tests("s1", "/w")];
             d.with_awaiting(&mut one);

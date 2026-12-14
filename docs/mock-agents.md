@@ -53,7 +53,7 @@ gasho-daemon が起動するたびに、3 種のエージェントそれぞれ�
 | `/mock:ask` | 許可 | `許可`・`permission`・`approve` | コマンド（`touch gasho-mock.txt`）の実行の許可を求める。許可すると「作りました」と返し、拒否すると実行せずに止める |
 | `/mock:error` | エラー | `エラー`・`error` | 少し返事を書いたあと、ターンをエラーで止める |
 | `/mock:long` | 長い | `長い`・`long`・`markdown` | 表・コード・箇条書きを含む長い返事を、少しずつ書く |
-| `/mock:images` | 本文の画像 | `画像`・`image` | Beta 機能 `reply-images` を確かめる。返事を書く前に、小さな PNG（4 色の帯を市松の枠が囲む、192 × 120）をセッションのフォルダーの `gasho-mock/mock-image.png` に書く。そのあと、短い説明の文と交えて、Markdown の画像を 3 つ書く：書いた PNG（相対パス）、Web の画像（Gasho.Web のアイコンを、コミットを指した raw.githubusercontent.com の URL で）、無いファイル（`gasho-mock/missing-image.png`）。`SendUserFile` では送らない（送るのは「ファイル・画像を送る」） |
+| `/mock:images` | 本文の画像 | `画像`・`image` | 本文の画像を、画面がその場に出すかを確かめる。返事を書く前に、小さな PNG（4 色の帯を市松の枠が囲む、192 × 120）をセッションのフォルダーの `gasho-mock/mock-image.png` に書く。そのあと、短い説明の文と交えて、Markdown の画像を 3 つ書く：書いた PNG（相対パス）、Web の画像（Gasho.Web のアイコンを、コミットを指した raw.githubusercontent.com の URL で）、無いファイル（`gasho-mock/missing-image.png`）。`SendUserFile` では送らない（送るのは「ファイル・画像を送る」） |
 | `/mock:figures` | 図 | `図`・`visual`・`gasho-ui` | 返答で使える部品の図（`gasho-ui` のブロック）を、短い説明の文と交えて、部品ごとに 1 つずつ、1 通で書く。最後に、形の誤ったブロックを 1 つ置く。数は作り物 |
 | `/mock:steps` | 工程 | `工程`・`steps`・`stepper` | 工程を 3 つに分け、取りかかる前に Gasho の MCP の `set_steps` で工程を書く。工程ごとにコマンド（`ls`・`cat README.md`）を実行し、工程を始めるたびに `set_steps` を送り直し、全部終えた一覧を送ってから、まとめの返事を書く |
 | `/mock:wait` | 待つあいだ | （「/」からだけ） | コマンド（`gh workflow run ci.yml`）を実行したあと、`gasho-daemon session wait --for … --then …` で待つ状態になり、長い本文（見出しと箇条書き）を書いてターンを終える |
@@ -135,9 +135,9 @@ gasho-daemon が起動するたびに、3 種のエージェントそれぞれ�
 
 返事は少しずつ書きます（Claude Code は端末の画面に、Codex は `item/agentMessage/delta` で、Antigravity は `agent_message_chunk` で）。使用量（トークン、コンテキスト、プランの上限）も、ターンごとに決まった値を報告します。
 
-図の返事は約 29,000 字あるので、ほかの返事より大きく切って、12 秒ほどで書き終えます（`GASHO_MOCK_AGENTS_DELAY_MS` が既定のとき）。gasho-daemon は、書き終えた返事だけを画面に送るので、会話の画面には、書き終えてから図がまとめて出ます（途中の JSON が見えるのは、Claude Code の端末だけです）。中身は `daemon/src/mock_agents/scenarios/figures.md` で、返答で使える部品（`daemon/src/visuals.rs` の `CATALOG`）を足したら、その図も足します（足さないと試験が落ちます）。画面が図にするのは、Beta 機能 `reply-visuals` が有効なときだけで、無効ならコードブロックのまま出ます。
+図の返事は約 29,000 字あるので、ほかの返事より大きく切って、12 秒ほどで書き終えます（`GASHO_MOCK_AGENTS_DELAY_MS` が既定のとき）。gasho-daemon は、書き終えた返事だけを画面に送るので、会話の画面には、書き終えてから図がまとめて出ます（途中の JSON が見えるのは、Claude Code の端末だけです）。中身は `daemon/src/mock_agents/scenarios/figures.md` で、返答で使える部品（`daemon/src/visuals.rs` の `CATALOG`）を足したら、その図も足します（足さないと試験が落ちます）。
 
-`set_steps` の歩みは、Gasho の MCP のサーバーを起動せずに、モックが呼んだことにして、サーバーと同じ答え（`daemon/src/steps.rs`）を書きます。会話の記録での名前は、Claude Code が `mcp__gasho__set_steps`、Codex が `mcpToolCall`（server `gasho`、tool `set_steps`。gasho-daemon は `mcp__gasho__set_steps` と読む）、Antigravity が `mcp_gasho_set_steps` です。Antigravity の名前は、本物の agy で確かめていません（agy の本体にある `mcp_%s_%s` からの推し量り）。画面が工程として出すのは、Beta 機能 `work-steps` と `activity-while-working` が有効なときだけです。
+`set_steps` の歩みは、Gasho の MCP のサーバーを起動せずに、モックが呼んだことにして、サーバーと同じ答え（`daemon/src/steps.rs`）を書きます。会話の記録での名前は、Claude Code が `mcp__gasho__set_steps`、Codex が `mcpToolCall`（server `gasho`、tool `set_steps`。gasho-daemon は `mcp__gasho__set_steps` と読む）、Antigravity が `mcp_gasho_set_steps` です。Antigravity の名前は、本物の agy で確かめていません（agy の本体にある `mcp_%s_%s` からの推し量り）。
 
 ### 待つ・質問・計画の承認
 
@@ -149,7 +149,7 @@ gasho-daemon が起動するたびに、3 種のエージェントそれぞれ�
 | `question` | `AskUserQuestion`。PermissionRequest の hook と、端末の質問のダイアログ。答えは hook の `updatedInput`（または端末のキー） | `item/tool/requestUserInput`（スレッドは `waitingOnUserInput`） | `ask_question` の `tool_call` と、その form（`elicitation/create`） |
 | `plan` | `ExitPlanMode`。PermissionRequest の hook と、端末の計画のダイアログ | — | — |
 
-- 待つ状態が「いまの様子」に出るのは、Beta 機能 `activity-while-working` が有効なときだけです。無効なとき、Claude Code のモックの `gasho-daemon session wait` は、本物と同じく gasho-daemon に断られ、Bash の結果がエラーになります（ターンは続きます）。Codex と Antigravity は、gasho-daemon がコマンドから読むので、コマンドは成功したことにします
+- 待つ状態は「いまの様子」に出ます。Codex と Antigravity は、gasho-daemon がコマンドから読むので、コマンドは成功したことにします
 - 待つ状態は、次のターンが始まると消えます（`daemon/src/daemon/awaiting.rs`）
 - 質問を Gasho で断ると、Claude Code は止まります（`[Request interrupted by user for tool use]`）。言葉を添えて断ったとき、Codex と Antigravity で断ったときは、「答えをいただけなかったので、ここで止めます」と書いて終えます
 - 計画を Gasho で断ると、Claude Code は止まります。言葉を添えて断ったときは、「計画は進めずに、ここで止めます」と書いて終えます
@@ -174,7 +174,7 @@ Claude Code のモックは、同じ出来事に当たる hook を、本物と�
 
 ### 画像
 
-本文の画像の返事は、Beta 機能 `reply-images` を確かめるためのものです。本文に Markdown で書いた画像を、画面がその場に出すかを見ます。ファイルとして送る画像（`SendUserFile`）は、「ファイル・画像を送る」（`/mock:files`）で確かめます。`reply-images` が有効なとき、画面は本文の画像を、セッションのフォルダーの中のものはファイルのパネルと同じ `file.get` で、http・https のものはそのまま読みます。読めない画像は「画像：…」のリンクに戻します。そのため、3 つの画像は、画面では順に、書いた PNG・Gasho のアイコン・リンクに出ます。無効なときは、3 つともリンクのままです。
+本文の画像の返事は、本文に Markdown で書いた画像を、画面がその場に出すかを見るためのものです。ファイルとして送る画像（`SendUserFile`）は、「ファイル・画像を送る」（`/mock:files`）で確かめます。`reply-images` が有効なとき、画面は本文の画像を、セッションのフォルダーの中のものはファイルのパネルと同じ `file.get` で、http・https のものはそのまま読みます。読めない画像は「画像：…」のリンクに戻します。そのため、3 つの画像は、画面では順に、書いた PNG・Gasho のアイコン・リンクに出ます。無効なときは、3 つともリンクのままです。
 
 本文の画像のシナリオの `order`（35）は、図（40）より前にしています。「図と画像」のように両方の言葉が入った文では、本文の画像のシナリオを選びます。「/」の一覧でも、図の前に並びます。
 

@@ -9,10 +9,7 @@ use serde_json::{Map, Value, json};
 use crate::control::{ReadText, Request};
 use crate::terminal::BoxFuture;
 
-pub const AUTOMATION_USAGE: &str = "  automation list                                  list the automations as JSON; active is false while the Beta feature
-                                                   github-automations is not enabled for this gasho-daemon (they run
-                                                   only while it is), reviewRequestActive while review-request-automations
-                                                   is not (those of review-request run only while both are)
+pub const AUTOMATION_USAGE: &str = "  automation list                                  list the automations as JSON
   automation add --name NAME --on EVENT [CONDITIONS] (--worktree | --cwd DIR) [--chrome] (--prompt TEXT | --prompt-file FILE | --prompt -)
                                                    add an automation: on EVENT, start a session in the worktree that has
                                                    the pull request's branch (--worktree) or in DIR, and send it the
@@ -44,8 +41,6 @@ pub struct AutomationCliIo<'a> {
     pub read_file: ReadText<'a>,
     pub read_stdin: ReadText<'a>,
     pub out: Box<dyn Fn(&str) + 'a>,
-    /// Says what to know besides (stderr).
-    pub note: Box<dyn Fn(&str) + 'a>,
     /// A folder given as an absolute path (`path.resolve`).
     pub resolve: Box<dyn Fn(&str) -> String + 'a>,
     /// The GitHub repository ("owner/name") of the current folder, if it is in one.
@@ -260,20 +255,6 @@ pub async fn automation_command(args: &[String], io: &AutomationCliIo<'_>) -> Re
         let mut r = call(json!({ "op": "automation.list" })).await?;
         if let Some(o) = r.as_object_mut() {
             o.remove("ok");
-        }
-        if r.get("active") == Some(&Value::Bool(false)) {
-            (io.note)(
-                "The Beta feature github-automations is not enabled for this gasho-daemon: the automations do not run until it is (turn it on in Gasho's \"Beta 機能\").",
-            );
-        }
-        let review_requests = r
-            .get("automations")
-            .and_then(Value::as_array)
-            .is_some_and(|l| l.iter().any(|a| a["trigger"]["type"] == "reviewRequest"));
-        if review_requests && r.get("reviewRequestActive") == Some(&Value::Bool(false)) {
-            (io.note)(
-                "The Beta feature review-request-automations is not enabled for this gasho-daemon: the automations of review-request do not run until it is (turn it on in Gasho's \"Beta 機能\").",
-            );
         }
         Ok::<Value, String>(r)
     };

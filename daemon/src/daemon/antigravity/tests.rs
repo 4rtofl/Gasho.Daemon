@@ -171,11 +171,8 @@ async fn gasho_daemon_session_launch_agent_antigravity_starts_a_session_that_is_
     assert_eq!(r["ok"], json!(true), "{r}");
     let id = r["sessionId"].as_str().unwrap().to_string();
     // With the rule, pointing to the skill of the plugin Claude Code's sessions get.
-    let rule = crate::session_args::antigravity_instructions(
-        Some(&f.tmp.path().join("claude-plugin")),
-        false,
-        Default::default(),
-    );
+    let rule =
+        crate::session_args::antigravity_instructions(Some(&f.tmp.path().join("claude-plugin")), Default::default());
     assert_eq!(f.agy.conversation(&id).unwrap().append, Some(rule));
     assert_eq!(f.agy.conversation(&id).unwrap().level, "low");
     let listed = d.control_sessions();
@@ -230,7 +227,7 @@ async fn a_session_of_antigravity_is_started_answered_and_removed_as_from_gashos
     if let Some(c) = caps {
         assert_eq!(
             c["agents"]["antigravity"],
-            json!({ "status": "available", "version": "1.5.25", "canLaunch": true, "operations": ["effort", "files", "skills"] })
+            json!({ "status": "available", "version": "1.5.25", "canLaunch": true, "operations": ["effort", "files", "skills", "chat"] })
         );
     }
     let r = ask(
@@ -527,7 +524,7 @@ async fn once_a_session_of_agy_has_run_its_models_are_listed_its_defaults_taken_
     })
     .await;
     let agy = antigravity_told(&seen).unwrap();
-    assert_eq!(agy["operations"], json!(["model", "effort", "files", "skills"]));
+    assert_eq!(agy["operations"], json!(["model", "effort", "files", "skills", "chat"]));
     let models = agy["models"].as_array().unwrap();
     assert_eq!(models.len(), 8);
     assert_eq!(
@@ -583,26 +580,11 @@ fn chat_launch(request_id: &str, cwd: &str) -> HubToDaemon {
 }
 
 #[tokio::test]
-async fn a_chat_of_antigravity_starts_only_while_just_chat_pickers_is_enabled_which_its_operations_say() {
+async fn a_chat_of_antigravity_starts_which_its_operations_say() {
     let f = Fixture::new();
     let (d, mut sent) = f.daemon(Some(AgentStatus::Available));
     let mut seen = Vec::new();
     d.emit_capabilities();
-    sent_now(&mut sent, &mut seen);
-    assert_eq!(
-        antigravity_told(&seen).unwrap()["operations"],
-        json!(["effort", "files", "skills"])
-    );
-
-    // Not enabled: refused as before, and nothing is started or written.
-    let r = ask(&d, &mut sent, &mut seen, chat_launch("off", &f.folder)).await;
-    assert_eq!(r["ok"], json!(false), "{r}");
-    assert_eq!(r["error"], json!(super::AGY_NO_CHAT));
-    assert_eq!(f.agy.world.lock().unwrap().started, 0);
-    assert!(!Path::new(&f.folder).join(".agents").exists());
-
-    // Enabled: the operations say chat, and a chat starts.
-    d.on_beta(vec![crate::daemon::beta::JUST_CHAT_PICKERS.into()]);
     sent_now(&mut sent, &mut seen);
     assert_eq!(
         antigravity_told(&seen).unwrap()["operations"],
@@ -638,14 +620,4 @@ async fn a_chat_of_antigravity_starts_only_while_just_chat_pickers_is_enabled_wh
         f.agy.world.lock().unwrap().starts.last().unwrap().1,
         crate::chat::agy_chat_args()
     );
-
-    // Turned off again: a chat already started goes on as one, and no new one starts.
-    d.on_beta(vec![]);
-    sent_now(&mut sent, &mut seen);
-    assert_eq!(
-        antigravity_told(&seen).unwrap()["operations"],
-        json!(["model", "effort", "files", "skills"])
-    );
-    let r = ask(&d, &mut sent, &mut seen, chat_launch("off-again", &f.folder)).await;
-    assert_eq!(r["error"], json!(super::AGY_NO_CHAT));
 }

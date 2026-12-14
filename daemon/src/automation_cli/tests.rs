@@ -8,7 +8,6 @@ struct Daemon {
     list: Value,
     asked: RefCell<Vec<Value>>,
     out: RefCell<Vec<String>>,
-    notes: RefCell<Vec<String>>,
 }
 
 fn daemon(list: Value) -> Daemon {
@@ -16,7 +15,6 @@ fn daemon(list: Value) -> Daemon {
         list,
         asked: RefCell::new(Vec::new()),
         out: RefCell::new(Vec::new()),
-        notes: RefCell::new(Vec::new()),
     }
 }
 
@@ -34,7 +32,6 @@ fn io(d: &Daemon) -> AutomationCliIo<'_> {
         read_file: Box::new(|f| Ok(format!("file {f}"))),
         read_stdin: Box::new(|_| Ok("/auto-review-triage {number}\n".into())),
         out: Box::new(move |s| d.out.borrow_mut().push(s.to_string())),
-        note: Box::new(move |s| d.notes.borrow_mut().push(s.to_string())),
         resolve: Box::new(|p| format!("/here/{p}")),
         here_repo: Box::new(|| boxed(async { Some("o/here".to_string()) })),
     }
@@ -56,7 +53,7 @@ fn triage() -> Value {
 
 #[tokio::test]
 async fn add_makes_the_automation_of_the_options_with_the_current_folders_repository() {
-    let d = daemon(json!({ "ok": true, "active": false, "automations": [] }));
+    let d = daemon(json!({ "ok": true, "active": true, "automations": [] }));
     let a = args("add --name triage --on review --author approver --state changes_requested --worktree --prompt -");
     automation_command(&a, &io(&d)).await.unwrap();
     assert_eq!(
@@ -64,8 +61,6 @@ async fn add_makes_the_automation_of_the_options_with_the_current_folders_reposi
         json!({ "name": "triage", "folder": { "type": "worktree" }, "prompt": "/auto-review-triage {number}\n",
             "trigger": { "type": "review", "repo": "o/here", "author": "approver", "state": "changes_requested" } })
     );
-    // Not active: said on stderr, the automation printed.
-    assert!(d.notes.borrow()[0].contains("github-automations"));
     assert!(d.out.borrow()[0].contains("\"triage\""));
 
     let d = daemon(json!({ "ok": true, "active": true, "automations": [] }));
@@ -76,7 +71,6 @@ async fn add_makes_the_automation_of_the_options_with_the_current_folders_reposi
         json!({ "name": "m", "folder": { "type": "path", "path": "/here/w" }, "prompt": "file f",
             "trigger": { "type": "schedule", "at": "09:00", "days": ["mon", "fri"] } })
     );
-    assert!(d.notes.borrow().is_empty());
 }
 
 #[tokio::test]
@@ -150,7 +144,7 @@ async fn pause_resume_remove_and_runs_ask_the_daemon() {
 
 #[tokio::test]
 async fn add_and_edit_make_an_automation_of_a_review_requested_and_put_claude_in_chrome_on_and_off() {
-    let d = daemon(json!({ "ok": true, "active": true, "reviewRequestActive": false, "automations": [] }));
+    let d = daemon(json!({ "ok": true, "active": true, "reviewRequestActive": true, "automations": [] }));
     let a = args(
         "add --name epic-review --on review-request --repo o/e --reviewer @me --author bot --cwd e --chrome --prompt /epic-review",
     );
@@ -160,16 +154,9 @@ async fn add_and_edit_make_an_automation_of_a_review_requested_and_put_claude_in
         json!({ "name": "epic-review", "folder": { "type": "path", "path": "/here/e" }, "prompt": "/epic-review", "chrome": true,
             "trigger": { "type": "reviewRequest", "repo": "o/e", "reviewer": "@me", "author": "bot" } })
     );
-    // No automation of review-request is in the list the made-up daemon gives: nothing said.
-    assert!(d.notes.borrow().is_empty());
 
     let epic = json!({ "id": "a2", "name": "epic-review", "folder": { "type": "path", "path": "/e" }, "prompt": "p", "chrome": true,
         "trigger": { "type": "reviewRequest", "repo": "o/e", "reviewer": "@me" } });
-    // Listed while review-request-automations is not enabled: said on stderr.
-    let d = daemon(json!({ "ok": true, "active": true, "reviewRequestActive": false, "automations": [epic.clone()] }));
-    automation_command(&args("list"), &io(&d)).await.unwrap();
-    assert!(d.notes.borrow()[0].contains("review-request-automations"));
-
     // Changed: the same event keeps its conditions and Claude in Chrome unless told.
     let d = daemon(json!({ "ok": true, "active": true, "reviewRequestActive": true, "automations": [epic.clone()] }));
     automation_command(&args("edit a2 --author bot"), &io(&d))
@@ -183,7 +170,6 @@ async fn add_and_edit_make_an_automation_of_a_review_requested_and_put_claude_in
             json!(true)
         )
     );
-    assert!(d.notes.borrow().is_empty());
     let d = daemon(json!({ "ok": true, "active": true, "reviewRequestActive": true, "automations": [epic] }));
     automation_command(&args("edit epic-review --chrome=false"), &io(&d))
         .await

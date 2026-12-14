@@ -20,7 +20,6 @@ use tokio::time::Instant;
 
 use crate::codex_sessions::NOTHING_SAID;
 use crate::daemon::Daemon;
-use crate::daemon::beta::CLONE_PALETTE;
 use crate::daemon::busy::SwitchError;
 use crate::dialogs::title_name;
 use crate::folders::{CLONE_TIMEOUT, CLONEABLE_TIMEOUT, clone_repo, cloneable_repos, create_folder};
@@ -42,8 +41,6 @@ pub const HIBERNATE_CHECK: Duration = Duration::from_secs(60);
 /// A fork: how long Claude Code may take to show its prompt box once it runs, and then to write the copy's transcript.
 /// A hibernated session whose account was logged out (with force) meanwhile.
 const ACCOUNT_GONE: &str = "このセッションのアカウントは、ログアウトされて、もう保存されていません。アカウントを選んで再開するか、フォークしてください。";
-/// A hibernated session of an API connection, while api-accounts is not enabled.
-const API_OFF_WAKE: &str = "このセッションは API 接続で動いています。API 接続は、Beta 機能 api-accounts と session-accounts が有効なときだけ使えるため、再開できません。Beta 機能を有効にしてから再開してください。";
 const FORK_READY: Duration = Duration::from_secs(15);
 const FORK_TRANSCRIPT: Duration = Duration::from_secs(5);
 /// Why a hibernated session is not brought back while its conversation is open elsewhere (see hibernated_row).
@@ -198,11 +195,6 @@ impl Daemon {
             H::RepoCloneable { request_id } => (
                 request_id,
                 Box::pin(async move {
-                    if !d.beta_enabled(CLONE_PALETTE) {
-                        return error(
-                            "GitHub のリポジトリの一覧は、Beta 機能「1 本の入力欄で順に選ぶ clone の画面」が有効なときだけ出せます。",
-                        );
-                    }
                     match cloneable_repos(&d.cfg.gh_bin, CLONEABLE_TIMEOUT).await {
                         Ok(repos) => CommandResult {
                             cloneable: Some(repos),
@@ -774,12 +766,7 @@ impl Daemon {
         else {
             return asleep_result(session_id);
         };
-        // One that ran with an API connection never wakes with the default in its place.
-        if account.as_deref().is_some_and(|a| self.accounts.is_api(a)) && !self.api_accounts_on() {
-            return self.wake_failed(session_id, API_OFF_WAKE).await;
-        }
-        // The account it was started with, while sessions pick theirs; the default, as before, while they do not.
-        let account = account.filter(|_| self.picks_accounts());
+        // The account it was started with.
         if account
             .as_ref()
             .is_some_and(|a| !self.accounts.has(crate::accounts::Agent::Claude, a))

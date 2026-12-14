@@ -95,21 +95,10 @@ impl Fixture {
         (d, sent)
     }
 
-    /// A daemon as `daemon` gives, that knows the program of Gasho's MCP server, with reply-visuals enabled if `on`.
-    fn daemon_with_visuals(
+    /// A daemon as `daemon` gives, that knows the program of Gasho's MCP server.
+    fn daemon_with_mcp(
         &self,
         terminals: Arc<dyn SessionTerminal>,
-        on: bool,
-    ) -> (Arc<Daemon>, tokio::sync::mpsc::UnboundedReceiver<String>) {
-        let ids: &[&str] = if on { &[crate::daemon::beta::REPLY_VISUALS] } else { &[] };
-        self.daemon_with_beta(terminals, ids)
-    }
-
-    /// A daemon as `daemon` gives, that knows the program of Gasho's MCP server, with the Beta features `ids` enabled.
-    fn daemon_with_beta(
-        &self,
-        terminals: Arc<dyn SessionTerminal>,
-        ids: &[&str],
     ) -> (Arc<Daemon>, tokio::sync::mpsc::UnboundedReceiver<String>) {
         let mut launched = Launched::new(terminals, self.dir.join("managed.json"), HOST.into(), None);
         launched.enter_wait = Duration::from_millis(400);
@@ -117,11 +106,6 @@ impl Fixture {
         let (hub, sent) = crate::hub_client::connected();
         let d = Daemon::new(self.config(), launched, hub);
         d.state.lock().unwrap().can_launch = true;
-        if !ids.is_empty() {
-            d.on_hub_message(gasho_protocol::HubToDaemon::Beta {
-                enabled: ids.iter().map(|id| (*id).to_string()).collect(),
-            });
-        }
         d.start_refreshing();
         (d, sent)
     }
@@ -674,7 +658,7 @@ fn a_session_started_in_a_folder_a_chat_was_started_in_before_a_restart_is_a_cha
 }
 
 #[test]
-fn a_chat_is_never_started_with_claude_in_chrome_with_antigravity_or_with_a_profile_this_version_does_not_know() {
+fn a_chat_is_never_started_with_claude_in_chrome_or_with_a_profile_this_version_does_not_know() {
     rt().block_on(async {
         let f = fixture();
         let fake = Arc::new(FakeStart::new(&f));
@@ -700,8 +684,6 @@ fn a_chat_is_never_started_with_claude_in_chrome_with_antigravity_or_with_a_prof
         };
         let r = launch(None, true, SessionProfile::Chat).await;
         assert!(r.error.unwrap().contains("Claude in Chrome"));
-        let r = launch(Some(AgentKind::Antigravity), false, SessionProfile::Chat).await;
-        assert!(r.error.unwrap().contains("チャットとしては起動できません"));
         let r = launch(None, false, SessionProfile::Unrecognized).await;
         assert!(r.error.unwrap().contains("gasho-daemon を更新してください"));
         assert!(fake.started.lock().unwrap().is_empty());
@@ -956,10 +938,7 @@ fn after_a_restart_no_sessions_are_sent_before_the_first_refresh_has_ended_also_
 }
 
 #[test]
-fn in_the_plugins_data_folder_a_session_gasho_started_is_listed_and_heard_while_kanban_plugin_chat_is_enabled_and_a_plugins_own_claude_code_never_is()
- {
-    use crate::daemon::beta::KANBAN_PLUGIN_CHAT;
-    use gasho_protocol::HubToDaemon;
+fn in_the_plugins_data_folder_a_session_gasho_started_is_listed_and_heard_and_a_plugins_own_claude_code_never_is() {
     rt().block_on(async {
         let f = fixture();
         let (d, mut sent) = f.daemon(Arc::new(FakeStart::new(&f)));
@@ -978,23 +957,12 @@ fn in_the_plugins_data_folder_a_session_gasho_started_is_listed_and_heard_while_
                 .pop()
                 .map(|l| l.iter().map(|s| s["sessionId"].as_str().unwrap().to_owned()).collect::<Vec<_>>())
         };
-        let beta = |enabled: Vec<String>| d.on_hub_message(HubToDaemon::Beta { enabled });
 
-        // Off (Stable, or a Gasho server that does not tell): neither is a session of Gasho's.
-        d.refresh_wait().await;
-        assert_eq!(listed(&mut sent), Some(vec![]));
-        assert!(d.hold_hook(&hook("gasho")).is_none());
-
-        beta(vec![KANBAN_PLUGIN_CHAT.into()]);
+        // Also before the Gasho server tells any Beta feature (Stable).
         d.refresh_wait().await;
         assert_eq!(listed(&mut sent), Some(vec!["gasho".to_owned()]));
         assert!(d.hold_hook(&hook("gasho")).is_some());
         assert!(d.hold_hook(&hook("own")).is_none());
-
-        beta(vec![]);
-        d.refresh_wait().await;
-        assert_eq!(listed(&mut sent), Some(vec![]));
-        assert!(d.hold_hook(&hook("gasho")).is_none());
     });
 }
 
@@ -2646,7 +2614,7 @@ fn through_the_socket_a_launch_is_the_daemons_and_the_rename_and_the_prompt_wait
         let listed = d.control_sessions();
         assert_eq!(
             listed,
-            [json!({ "sessionId": SID, "name": "wt-3c", "gashoName": "impl-79", "cwd": folder_of(&f), "agent": "claude", "terminal": r["terminal"], "status": "busy", "pendingInputs": 2 })]
+            [json!({ "sessionId": SID, "name": "wt-3c", "gashoName": "impl-79", "cwd": folder_of(&f), "agent": "claude", "terminal": r["terminal"], "account": "home", "status": "busy", "pendingInputs": 2 })]
         );
         // Only sessions Gasho started take input, as from the Gasho server.
         let refused = control_request(
@@ -2929,7 +2897,7 @@ fn a_session_starts_with_the_default_account_its_claude_config_dir_linking_to_th
             f.claude_dir.join("sessions")
         );
         // The capabilities tell the accounts, the default among them.
-        let accounts = d.accounts.machine(true, false, false).claude.unwrap().accounts;
+        let accounts = d.accounts.machine(true, false).claude.unwrap().accounts;
         let ids: Vec<(&str, bool)> = accounts.iter().map(|a| (a.id.as_str(), a.default)).collect();
         assert_eq!(ids, [("home", false), (id, true)]);
     });
@@ -2937,7 +2905,7 @@ fn a_session_starts_with_the_default_account_its_claude_config_dir_linking_to_th
 
 // 4rtofl/Gasho.Epic#312
 #[test]
-fn with_session_paging_the_sessions_list_the_inputs_waiting_one_can_be_cancelled_and_the_first_is_typed_next() {
+fn the_sessions_list_the_inputs_waiting_one_can_be_cancelled_and_the_first_is_typed_next() {
     rt().block_on(async {
         let f = fixture();
         let c = FakeClaude::new();
@@ -2963,14 +2931,6 @@ fn with_session_paging_the_sessions_list_the_inputs_waiting_one_can_be_cancelled
         }
         assert!(c.submitted().is_empty());
 
-        // Off, they are not listed and none is cancelled.
-        assert_eq!(listed(&d), None);
-        assert!(d.cancel_input(SID, "b").await.error.unwrap().contains("Beta"));
-        assert_eq!(d.managed().pending(SID), 3);
-
-        d.on_hub_message(HubToDaemon::Beta {
-            enabled: vec!["session-paging".into()],
-        });
         let shown = |d: &Arc<Daemon>| {
             listed(d)
                 .unwrap()
@@ -3023,7 +2983,7 @@ fn saved_account(f: &Fixture) -> PathBuf {
 }
 
 #[test]
-fn while_sessions_pick_their_accounts_a_session_starts_with_the_account_asked_for_keeps_it_and_says_it() {
+fn a_session_starts_with_the_account_asked_for_keeps_it_and_says_it() {
     rt().block_on(async {
         let f = fixture();
         let dir = saved_account(&f);
@@ -3056,15 +3016,7 @@ fn while_sessions_pick_their_accounts_a_session_starts_with_the_account_asked_fo
             last["canPickAccount"].clone()
         };
 
-        // Off: no account is taken, and nothing starts.
-        assert_eq!(picks(&mut sent), Value::Null);
-        let e = launch(None, Some(ACCOUNT)).await.error.unwrap();
-        assert!(e.contains("session-accounts"), "{e}");
-        assert!(fake.started.lock().unwrap().is_empty());
-
-        d.on_hub_message(HubToDaemon::Beta {
-            enabled: vec!["session-accounts".into()],
-        });
+        // Also before the Gasho server tells any Beta feature (Stable).
         assert_eq!(picks(&mut sent), json!(true));
         assert!(
             launch(None, Some("nope"))
@@ -3111,14 +3063,6 @@ fn while_sessions_pick_their_accounts_a_session_starts_with_the_account_asked_fo
         assert_eq!(answer["ok"], false);
         assert_eq!(answer["inUse"], json!([SID]));
         assert!(dir.is_dir());
-
-        // Off again: it says no account, and what runs for it goes on as before.
-        d.on_hub_message(HubToDaemon::Beta { enabled: vec![] });
-        let info = d.launched_view(vec![crate::daemon::new_session_for_tests(SID, &folder)]);
-        assert_eq!(info[0].account, None);
-        assert!(d.control_sessions()[0].get("account").is_none());
-        assert_eq!(d.claude_account_of(SID), None);
-        assert!(d.claude_list_env(Some(ACCOUNT)).is_empty());
     });
 }
 
@@ -3139,41 +3083,50 @@ fn without_an_account_asked_for_a_session_starts_with_the_default_as_before_and_
     });
 }
 
-// The Beta feature reply-visuals, read when a session starts: Claude Code is given Gasho's MCP server, its two tools
-// allowed, and the paragraph on the figures of a reply; Off, it starts as before.
+// Read when a session starts: Claude Code is given Gasho's MCP server with every tool (the figures' and set_steps),
+// allowed, and the paragraphs on the figures of a reply and on the steps; without the program of the server (not
+// known), it starts as before. Never CLAUDE_CODE_ENABLE_TODO_TOOLS: the steps are not written twice.
 #[test]
-fn claude_code_gets_gashos_mcp_server_and_the_paragraph_only_while_reply_visuals_is_enabled() {
+fn claude_code_gets_gashos_mcp_server_with_every_tool_and_their_paragraphs() {
     rt().block_on(async {
         let mcp_config =
-            r#"--mcp-config={"mcpServers":{"gasho":{"command":"/opt/gasho/current/gasho-daemon","args":["mcp","--tools","visuals"]}}}"#;
-        let tools = "--allowedTools=mcp__gasho__visual_guide,mcp__gasho__visual_check";
+            r#"--mcp-config={"mcpServers":{"gasho":{"command":"/opt/gasho/current/gasho-daemon","args":["mcp","--tools","visuals,steps"]}}}"#;
+        let tools = "--allowedTools=mcp__gasho__visual_guide,mcp__gasho__visual_check,mcp__gasho__set_steps";
         let prompt_of = |args: &[String]| {
             let at = args.iter().position(|a| a == "--append-system-prompt").unwrap();
             args[at + 1].clone()
         };
         let mut prompts = Vec::new();
-        for on in [false, true] {
+        for with in [false, true] {
             let f = fixture();
             let fake = Arc::new(FakeStart::new(&f));
-            let (d, _) = f.daemon_with_visuals(fake.clone(), on);
+            let (d, _) = if with {
+                f.daemon_with_mcp(fake.clone())
+            } else {
+                f.daemon(fake.clone())
+            };
             assert!(
                 d.launch(&folder_of(&f), Some("plain"), true, None, false, None, None, None)
                     .await
                     .ok
             );
-            let args = fake.started.lock().unwrap()[0].args.clone();
-            assert_eq!(args.iter().any(|a| a == mcp_config), on, "{args:?}");
-            assert_eq!(args.iter().any(|a| a == tools), on, "{args:?}");
-            assert!(!args.iter().any(|a| a == "--strict-mcp-config"));
-            prompts.push(prompt_of(&args));
+            let s = fake.started.lock().unwrap()[0].clone();
+            assert_eq!(s.args.iter().any(|a| a == mcp_config), with, "{:?}", s.args);
+            assert_eq!(s.args.iter().any(|a| a == tools), with, "{:?}", s.args);
+            assert!(!s.args.iter().any(|a| a == "--strict-mcp-config"));
+            assert!(!s.env.contains_key("CLAUDE_CODE_ENABLE_TODO_TOOLS"), "{:?}", s.env);
+            prompts.push(prompt_of(&s.args));
         }
-        assert!(!prompts[0].contains("gasho-ui"));
-        assert_eq!(prompts[1], format!("{}{}", prompts[0], crate::visuals::RULE_TEXT));
+        assert!(!prompts[0].contains("gasho-ui") && !prompts[0].contains("set_steps"));
+        assert_eq!(
+            prompts[1],
+            format!("{}{}{}", prompts[0], crate::visuals::RULE_TEXT, crate::steps::RULE_TEXT)
+        );
 
-        // A chat: Gasho's server alone, with its tools and the paragraph.
+        // A chat: Gasho's server alone, with its tools and the paragraphs.
         let f = fixture();
         let fake = Arc::new(FakeStart::new(&f));
-        let (d, _) = f.daemon_with_visuals(fake.clone(), true);
+        let (d, _) = f.daemon_with_mcp(fake.clone());
         let r = d
             .launch_with_profile(
                 &folder_of(&f),
@@ -3192,80 +3145,22 @@ fn claude_code_gets_gashos_mcp_server_and_the_paragraph_only_while_reply_visuals
         let args = fake.started.lock().unwrap()[0].args.clone();
         let mcp = crate::session_args::GashoMcp {
             program: "/opt/gasho/current/gasho-daemon".into(),
-            tools: crate::session_args::Tools {
-                visuals: true,
-                steps: false,
-            },
+            tools: crate::session_args::Tools::ALL,
         };
         for a in crate::chat::claude_chat_args(Some(&mcp)) {
             assert!(args.contains(&a), "{a} in {args:?}");
         }
-        assert_eq!(prompt_of(&args), crate::visuals::RULE_TEXT);
-        assert!(!args.iter().any(|a| a == "--plugin-dir"));
-    });
-}
-
-// The Beta feature work-steps, read when a session starts: Claude Code is given Gasho's MCP server with set_steps,
-// allowed, and the paragraph on the steps; with reply-visuals too, every tool and both paragraphs; reply-visuals alone,
-// neither set_steps nor its paragraph. Never CLAUDE_CODE_ENABLE_TODO_TOOLS: the steps are not written twice.
-#[test]
-fn claude_code_gets_set_steps_and_the_paragraph_only_while_work_steps_is_enabled() {
-    use crate::daemon::beta::{REPLY_VISUALS, WORK_STEPS};
-    rt().block_on(async {
-        let config = |tools: &str| {
-            format!(
-                r#"--mcp-config={{"mcpServers":{{"gasho":{{"command":"/opt/gasho/current/gasho-daemon","args":["mcp","--tools","{tools}"]}}}}}}"#
-            )
-        };
-        let prompt_of = |args: &[String]| {
-            let at = args.iter().position(|a| a == "--append-system-prompt").unwrap();
-            args[at + 1].clone()
-        };
-        let started = |ids: &'static [&'static str]| {
-            let f = fixture();
-            async move {
-                let fake = Arc::new(FakeStart::new(&f));
-                let (d, _) = f.daemon_with_beta(fake.clone(), ids);
-                assert!(
-                    d.launch(&folder_of(&f), Some("plain"), true, None, false, None, None, None)
-                        .await
-                        .ok
-                );
-                let s = fake.started.lock().unwrap()[0].clone();
-                (s.args, s.env)
-            }
-        };
-        let (off, off_env) = started(&[]).await;
-        let (steps, steps_env) = started(&[WORK_STEPS]).await;
-        let (visuals, _) = started(&[REPLY_VISUALS]).await;
-        let (both, both_env) = started(&[REPLY_VISUALS, WORK_STEPS]).await;
-
-        assert!(!off.iter().any(|a| a.starts_with("--mcp-config")), "{off:?}");
-        assert!(!prompt_of(&off).contains("set_steps"));
-        assert!(steps.contains(&config("steps")), "{steps:?}");
-        assert!(steps.contains(&"--allowedTools=mcp__gasho__set_steps".to_string()), "{steps:?}");
-        assert_eq!(prompt_of(&steps), format!("{}{}", prompt_of(&off), crate::steps::RULE_TEXT));
-        assert!(visuals.contains(&config("visuals")), "{visuals:?}");
-        assert!(!visuals.iter().any(|a| a.contains("set_steps")), "{visuals:?}");
-        assert!(!prompt_of(&visuals).contains("set_steps"));
-        assert!(both.contains(&config("visuals,steps")), "{both:?}");
-        assert!(both.contains(
-            &"--allowedTools=mcp__gasho__visual_guide,mcp__gasho__visual_check,mcp__gasho__set_steps".to_string()
-        ));
         assert_eq!(
-            prompt_of(&both),
-            format!("{}{}{}", prompt_of(&off), crate::visuals::RULE_TEXT, crate::steps::RULE_TEXT)
+            prompt_of(&args),
+            format!("{}{}", crate::visuals::RULE_TEXT, crate::steps::RULE_TEXT)
         );
-        for env in [off_env, steps_env, both_env] {
-            assert!(!env.contains_key("CLAUDE_CODE_ENABLE_TODO_TOOLS"), "{env:?}");
-        }
+        assert!(!args.iter().any(|a| a == "--plugin-dir"));
     });
 }
 
 // 4rtofl/Gasho.Epic#715
 #[test]
-fn an_api_connection_added_from_the_control_socket_starts_sessions_with_its_api_only_while_enabled_and_stays_while_used()
- {
+fn an_api_connection_added_from_the_control_socket_starts_sessions_with_its_api_and_stays_while_used() {
     rt().block_on(async {
         const KEY: &str = "sk-gasho-test-key-not-real";
         const URL: &str = "https://api.example.com/anthropic";
@@ -3305,12 +3200,12 @@ fn an_api_connection_added_from_the_control_socket_starts_sessions_with_its_api_
         let add =
             |url: &str| json!({ "op": "account.add-api", "name": "Local", "url": url, "model": "qwen", "key": KEY });
 
-        // Added while the Beta features are off: not told, not used, listed as such.
+        // Added, also before the Gasho server tells any Beta feature (Stable): listed, never with its URL nor its key.
         let refused = control(add("http://api.example.com")).await;
         assert_eq!(refused["ok"], false, "{refused}");
         let added = control(add(URL)).await;
         assert_eq!(added["ok"], true, "{added}");
-        assert_eq!(added["active"], false);
+        assert_eq!(added["active"], true);
         let id = added["id"].as_str().unwrap().to_string();
         let listed = control(json!({ "op": "account.list" })).await;
         let api = listed["accounts"]
@@ -3320,22 +3215,11 @@ fn an_api_connection_added_from_the_control_socket_starts_sessions_with_its_api_
             .find(|a| a["id"] == id.as_str())
             .unwrap();
         assert_eq!(api["api"], json!({ "name": "Local", "model": "qwen" }));
-        assert_eq!(api["active"], false);
+        assert_eq!(api["active"], true);
         for answer in [&refused, &added, &listed] {
             let text = answer.to_string();
             assert!(!text.contains(KEY) && !text.contains("api.example.com"), "{text}");
         }
-
-        // Not started with it until api-accounts and session-accounts are both enabled.
-        assert!(launch(Some(id.clone())).await.error.is_some());
-        d.on_hub_message(HubToDaemon::Beta {
-            enabled: vec!["session-accounts".into()],
-        });
-        assert!(launch(Some(id.clone())).await.error.unwrap().contains("api-accounts"));
-        assert!(fake.started.lock().unwrap().is_empty());
-        d.on_hub_message(HubToDaemon::Beta {
-            enabled: vec!["session-accounts".into(), "api-accounts".into()],
-        });
 
         // Started with it: its API in its environment, neither the URL nor the key in its arguments.
         let r = launch(Some(id.clone())).await;
@@ -3380,9 +3264,6 @@ fn an_api_connection_added_from_the_control_socket_starts_sessions_with_its_api_
         assert_eq!(reply(&mut sent, "default").await["ok"], false);
         assert_eq!(d.accounts.default_id(crate::accounts::Agent::Claude), "home");
         // Its API has no plan to read the usage of.
-        d.on_hub_message(HubToDaemon::Beta {
-            enabled: vec!["session-accounts".into(), "api-accounts".into(), "account-usage".into()],
-        });
         d.on_hub_message(HubToDaemon::UsageGet {
             agent: None,
             account: Some(id.clone()),

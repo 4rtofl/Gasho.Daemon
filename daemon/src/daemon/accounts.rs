@@ -2,20 +2,18 @@
 // login up, logging out and switching the default. The accounts themselves are accounts.rs's; here the daemon follows a
 // change of the default: Codex's app-server starts again with the new one.
 //
-// While the Beta feature session-accounts is enabled, each session of Claude Code runs with an account of its own
-// (4rtofl/Gasho.Epic#498): the one it was started with (ManagedSession::account), which what runs for it uses too.
-// While codex-account-servers is, so does each session of Codex (4rtofl/Gasho.Epic#499), in the app-server of its
-// account (codex_sessions.rs): switching the default then starts nothing again.
+// Each session of Claude Code runs with an account of its own (4rtofl/Gasho.Epic#498): the one it was started with
+// (ManagedSession::account), which what runs for it uses too. So does each session of Codex (4rtofl/Gasho.Epic#499),
+// in the app-server of its account (codex_sessions.rs): switching the default starts nothing again.
 //
-// While api-accounts is enabled too, an account of Claude Code may be an API connection (4rtofl/Gasho.Epic#715),
-// which `gasho-daemon account` adds and removes through the control socket. A session that runs with one keeps it
-// whatever the Beta features: what runs for it reaches the same API, and it never goes on with another account.
+// An account of Claude Code may be an API connection (4rtofl/Gasho.Epic#715), which `gasho-daemon account` adds and
+// removes through the control socket. A session that runs with one keeps it: what runs for it reaches the same API,
+// and it never goes on with another account.
 use std::sync::Arc;
 
 use gasho_protocol::{AgentKind, CommandResult, DaemonToHub, HubToDaemon, Int};
 use serde_json::{Value, json};
 
-use super::beta::{API_ACCOUNTS, CODEX_ACCOUNT_SERVERS, SESSION_ACCOUNTS};
 use super::{Daemon, spawn};
 use crate::accounts::{Agent, ApiConn, key_of};
 use crate::control::failure;
@@ -24,13 +22,9 @@ use crate::log;
 use crate::sessions::{AgentRow, list_agents};
 
 const NO_AGENT: &str = "この種類のエージェントのアカウントは扱えません。";
-const NO_PICK: &str = "この gasho-daemon では、セッションのアカウントを選べません（Beta 機能 session-accounts が有効なときだけ選べます）。";
-const NO_PICK_CODEX: &str = "この gasho-daemon では、Codex のセッションのアカウントを選べません（Beta 機能 codex-account-servers が有効なときだけ選べます）。";
 const NO_PICK_HERE: &str = "このエージェントのセッションでは、アカウントを選べません。";
 const UNKNOWN_ACCOUNT: &str = "そのアカウントは、この working server に保存されていません。";
 const IN_USE: &str = "このアカウントを使っているセッションがあります。";
-/// A session asked to start, wake or fork with an API connection while api-accounts is not enabled.
-const API_OFF: &str = "API 接続は、Beta 機能 api-accounts と session-accounts が有効なときだけ使えます。";
 
 impl Daemon {
     /// Answers account.*; gives back the rest.
@@ -83,9 +77,7 @@ impl Daemon {
                     Some(Agent::Claude) if force != Some(true) && !d.accounts.is_api(&account) => {
                         d.sessions_with_account(&account)
                     }
-                    Some(Agent::Codex) if force != Some(true) && d.codex_picks_accounts() => {
-                        d.codex.sessions_with_account(&account)
-                    }
+                    Some(Agent::Codex) if force != Some(true) => d.codex.sessions_with_account(&account),
                     _ => Vec::new(),
                 };
                 let r = match Agent::of(agent) {
@@ -94,7 +86,7 @@ impl Daemon {
                         in_use: Some(in_use),
                         ..error(IN_USE)
                     },
-                    Some(Agent::Codex) if d.codex_picks_accounts() => d.log_codex_out(&account).await,
+                    Some(Agent::Codex) => d.log_codex_out(&account).await,
                     Some(agent) => match d.accounts.logout(agent, &account).await {
                         Ok(default_changed) => {
                             let stopped = d.default_changed(agent, default_changed).await;
@@ -154,17 +146,9 @@ impl Daemon {
                     None
                 }
                 // Each session goes on in its account's app-server: the new ones start with the new default.
-                Agent::Codex if d.codex_picks_accounts() => {
+                Agent::Codex => {
                     spawn(&d, |d| async move { d.refresh_codex().await });
                     Some(0)
-                }
-                Agent::Codex => {
-                    let stopped = d.codex.restart_server().await;
-                    if stopped > 0 {
-                        log!("{stopped} turns of Codex stopped as its account was switched");
-                    }
-                    spawn(&d, |d| async move { d.refresh_codex().await });
-                    Some(stopped)
                 }
             }
         }
@@ -201,17 +185,6 @@ impl Daemon {
         }
     }
 
-    /// Whether sessions of Claude Code pick their accounts (the Beta feature session-accounts).
-    pub(crate) fn picks_accounts(&self) -> bool {
-        self.beta_enabled(SESSION_ACCOUNTS)
-    }
-
-    /// Whether sessions of Claude Code may start with an API connection (the Beta features api-accounts and
-    /// session-accounts).
-    pub(crate) fn api_accounts_on(&self) -> bool {
-        self.beta_enabled(API_ACCOUNTS) && self.picks_accounts()
-    }
-
     /// Whether the session `session_id` (one Gasho started, also by an id it had before /clear) runs with an API
     /// connection.
     pub(crate) fn runs_on_api(&self, session_id: &str) -> bool {
@@ -219,25 +192,14 @@ impl Daemon {
         own.is_some_and(|a| self.accounts.is_api(&a))
     }
 
-    /// Whether sessions of Codex pick their accounts, each account in use having an app-server of its own (the Beta
-    /// feature codex-account-servers).
-    pub(crate) fn codex_picks_accounts(&self) -> bool {
-        self.beta_enabled(CODEX_ACCOUNT_SERVERS)
-    }
-
-    /// The account of Claude Code the session `session_id` (also by an id it had before /clear) runs with, while
-    /// sessions pick their accounts: the one it was started with while that is saved, else the default. None while they
-    /// do not: what runs for it goes on as before (with the default account, or gasho-daemon's own environment).
-    /// One that runs with an API connection, or ran with it before it was removed from Gasho: that one, whatever the Beta
-    /// features, so that what runs for it never sends its conversation elsewhere.
+    /// The account of Claude Code the session `session_id` (also by an id it had before /clear) runs with: the one it
+    /// was started with while that is saved, else the default. One that runs with an API connection, or ran with it
+    /// before it was removed from Gasho: that one, so that what runs for it never sends its conversation elsewhere.
     pub(crate) fn claude_account_of(&self, session_id: &str) -> Option<String> {
         let own = self.managed().find(session_id).and_then(|m| m.account.clone());
         let own = own.or_else(|| self.accounts.api_of_conversation(session_id));
         if let Some(api) = own.as_ref().filter(|a| self.accounts.is_api(a)) {
             return Some(api.clone());
-        }
-        if !self.picks_accounts() {
-            return None;
         }
         Some(
             own.filter(|a| self.accounts.has(Agent::Claude, a))
@@ -246,8 +208,7 @@ impl Daemon {
     }
 
     /// The account of Claude Code (of Codex, for `agent` Codex) a session starts with: `asked` (session.launch,
-    /// session.fork and session.resume's `account`, which only a gasho-daemon that picks the agent's accounts takes, of
-    /// an account it has), else `otherwise` (a fork's source's, a conversation's last), else the default.
+    /// session.fork and session.resume's `account`, of an account it has), else `otherwise` (a fork's source's, a conversation's last), else the default.
     pub(crate) fn account_to_start(
         &self,
         agent: Option<AgentKind>,
@@ -256,37 +217,21 @@ impl Daemon {
     ) -> Result<String, String> {
         let codex = agent == Some(AgentKind::Codex);
         let of = if codex { Agent::Codex } else { Agent::Claude };
-        // Never the default in place of an API connection.
-        let api_off = |id: &str| !codex && self.accounts.is_api(id) && !self.api_accounts_on();
         let Some(asked) = asked else {
-            let id = otherwise.unwrap_or_else(|| self.accounts.default_id(of));
-            return if api_off(&id) { Err(API_OFF.into()) } else { Ok(id) };
+            return Ok(otherwise.unwrap_or_else(|| self.accounts.default_id(of)));
         };
-        if codex && !self.codex_picks_accounts() {
-            return Err(NO_PICK_CODEX.into());
-        }
-        if !codex && !self.picks_accounts() {
-            return Err(NO_PICK.into());
-        }
         if !matches!(agent, None | Some(AgentKind::Claude | AgentKind::Codex)) {
             return Err(NO_PICK_HERE.into());
         }
         if !self.accounts.has(of, asked) {
             return Err(UNKNOWN_ACCOUNT.into());
         }
-        if api_off(asked) {
-            return Err(API_OFF.into());
-        }
         Ok(asked.to_string())
     }
 
     /// What `claude agents` runs with besides gasho-daemon's environment: the account `account` (while saved, else the
-    /// default) while sessions pick their accounts; nothing, as before, while they do not. Every account's folder links
-    /// to "home"'s sessions, so each lists them all.
+    /// default). Every account's folder links to "home"'s sessions, so each lists them all.
     pub(crate) fn claude_list_env(&self, account: Option<&str>) -> Vec<(String, String)> {
-        if !self.picks_accounts() {
-            return Vec::new();
-        }
         let id = account
             .filter(|a| self.accounts.has(Agent::Claude, a))
             .map_or_else(|| self.accounts.default_id(Agent::Claude), String::from);
@@ -298,12 +243,8 @@ impl Daemon {
         list_agents(&self.cfg.claude_bin, &self.claude_list_env(account)).await
     }
 
-    /// The sessions started from Gasho, running or hibernated, that run with Claude Code's account `account`, while
-    /// sessions pick their accounts; with an API connection, always.
+    /// The sessions started from Gasho, running or hibernated, that run with Claude Code's account `account`.
     pub(crate) fn sessions_with_account(&self, account: &str) -> Vec<String> {
-        if !self.picks_accounts() && !self.accounts.is_api(account) {
-            return Vec::new();
-        }
         self.managed()
             .all()
             .filter(|m| m.account.as_deref() == Some(account))
@@ -313,12 +254,10 @@ impl Daemon {
 }
 
 impl Daemon {
-    /// `gasho-daemon account` from the control socket: adds, lists and removes the API connections, whatever the Beta
-    /// features (an API key saved stays to be seen and removed); they are used only while api-accounts is enabled.
-    /// Neither the URL nor the key is logged or answered.
+    /// `gasho-daemon account` from the control socket: adds, lists and removes the API connections. Neither the URL nor
+    /// the key is logged or answered.
     pub(crate) async fn on_account_control(self: &Arc<Self>, op: &str, req: &Value) -> Value {
         let s = |k: &str| req.get(k).and_then(Value::as_str).unwrap_or_default();
-        let active = self.api_accounts_on();
         match op {
             "account.list" => json!({ "ok": true, "accounts": self.listed_accounts() }),
             "account.add-api" => {
@@ -333,7 +272,7 @@ impl Daemon {
                 match self.accounts.add_api(conn, &key).await {
                     Ok(id) => {
                         let account = self.listed_accounts().into_iter().find(|a| a["id"] == id.as_str());
-                        json!({ "ok": true, "id": id, "active": active, "account": account })
+                        json!({ "ok": true, "id": id, "active": true, "account": account })
                     }
                     Err(e) => failure(&e),
                 }
@@ -372,11 +311,10 @@ impl Daemon {
         }
     }
 
-    /// Claude Code's accounts as `gasho-daemon account list` prints them: the API connections with their models and
-    /// whether they are used now (`active`), without their URLs and keys.
+    /// Claude Code's accounts as `gasho-daemon account list` prints them: the API connections with their models (and
+    /// `active`, always true now, for the callers that read it), without their URLs and keys.
     fn listed_accounts(&self) -> Vec<Value> {
-        let active = self.api_accounts_on();
-        let Some(claude) = self.accounts.machine(true, false, true).claude else {
+        let Some(claude) = self.accounts.machine(true, false).claude else {
             return Vec::new();
         };
         claude
@@ -389,7 +327,7 @@ impl Daemon {
                     if let Some(n) = conn.context_tokens {
                         v["api"]["contextTokens"] = json!(n);
                     }
-                    v["active"] = json!(active);
+                    v["active"] = json!(true);
                 }
                 v
             })
@@ -449,7 +387,7 @@ mod tests {
 
     // 4rtofl/Gasho.Epic#715
     #[tokio::test]
-    async fn the_capabilities_tell_an_api_connection_by_its_name_and_model_only_while_api_accounts_is_enabled() {
+    async fn the_capabilities_tell_an_api_connection_by_its_name_and_model() {
         const KEY: &str = "sk-gasho-test-key-not-real";
         let dir = tempfile::tempdir().unwrap();
         let (d, mut sent) = make(dir.path());
@@ -460,19 +398,9 @@ mod tests {
         });
         let conn = crate::accounts::ApiConn::checked("Local", "https://api.example.com", "qwen", Some(32768)).unwrap();
         let id = d.accounts.add_api(conn, KEY).await.unwrap();
-        let mut told = |enabled: &[&str]| {
-            d.on_hub_message(HubToDaemon::Beta {
-                enabled: enabled.iter().map(|e| e.to_string()).collect(),
-            });
-            d.emit_capabilities();
-            last_of(&mut sent, "capabilities")["accounts"]["claude"]["accounts"].clone()
-        };
-        for off in [&[][..], &["api-accounts"], &["session-accounts"]] {
-            let accounts = told(off);
-            assert_eq!(accounts.as_array().unwrap().len(), 1, "{off:?} {accounts}");
-            assert_eq!(accounts[0]["id"], "home");
-        }
-        let accounts = told(&["api-accounts", "session-accounts"]);
+        d.emit_capabilities();
+        let accounts = last_of(&mut sent, "capabilities")["accounts"]["claude"]["accounts"].clone();
+        assert_eq!(accounts[0]["id"], "home");
         assert_eq!(
             accounts[1],
             serde_json::json!({ "id": id, "status": "available", "default": false,

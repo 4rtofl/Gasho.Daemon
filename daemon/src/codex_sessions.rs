@@ -6,8 +6,7 @@
 //
 // Each thread runs with an account of Codex (accounts.rs), and each account in use has an app-server of its own (its
 // CODEX_HOME's), with its connection and its usage limits (4rtofl/Gasho.Epic#499). A thread started without one asked
-// for runs with the default, as do all while the Beta feature codex-account-servers is off: switching the default then
-// moves them all to it (restart_server).
+// for runs with the default.
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -109,12 +108,12 @@ pub struct CodexOptions {
     /// gasho-daemon's version, told to the app-server.
     pub version: String,
     /// The rule a thread is started with (session_args::codex_instructions), after the person's own, as it is when the
-    /// thread starts: it depends on the Beta features enabled, and on the tools of Gasho's MCP server it is given.
+    /// thread starts: it depends on the tools of Gasho's MCP server it is given.
     pub instructions: Arc<dyn Fn(Tools) -> String + Send + Sync>,
     /// Gasho's MCP server (`gasho-daemon mcp`), when the program that runs it is known.
     pub mcp: Option<GashoMcp>,
-    /// The tools of Gasho's MCP server that a thread started now is given, with the paragraphs of the rule on them (the
-    /// Beta features reply-visuals and work-steps). A thread keeps what it was started with: when it is loaded again,
+    /// The tools of Gasho's MCP server that a thread started now is given, with the paragraphs of the rule on them. A
+    /// thread keeps what it was started with: when it is loaded again,
     /// and in its forks.
     pub mcp_tools: Arc<dyn Fn() -> Tools + Send + Sync>,
     /// Starts the app-server of an account (accounts.rs's id) if it does not run; gives its socket, and whether it was
@@ -483,8 +482,8 @@ struct Inner {
     list_failed_at: Option<i64>,
     /// Counts the connections opened, so that what an older one tells about the limits is left out.
     connection: u64,
-    /// The threads whose turn was under way when the app-server was started again with another account (see
-    /// restart_server): told so once loaded again, rather than only that they stopped.
+    /// The threads whose turn was under way when the app-server of their account was left (see leave): told so once
+    /// loaded again, rather than only that they stopped.
     switched: HashSet<String>,
 }
 
@@ -863,7 +862,7 @@ impl CodexSessions {
         if let Some(e) = effort.or(default_effort) {
             params["config"] = json!({ "model_reasoning_effort": e });
         }
-        // Gasho's MCP server and the rule on its tools, as reply-visuals and work-steps are now: the thread keeps them.
+        // Gasho's MCP server and the rule on its tools: the thread keeps them.
         let mcp = self.o.mcp.as_ref().and_then(|m| m.with((self.o.mcp_tools)()));
         let tools = mcp.as_ref().map_or_else(Tools::default, |m| m.tools);
         let rule = if chat {
@@ -1967,49 +1966,6 @@ impl CodexSessions {
             }
             Ok(rpc)
         })
-    }
-
-    /// Moves every thread to the account that is the default now (while the Beta feature codex-account-servers is
-    /// off): the connections are left, the app-servers gasho-daemon started are stopped, and the threads are loaded
-    /// again into the default's. Turns under way stop there; their threads are told so. Gives how many turns were
-    /// under way (a hibernated thread has none). Nothing is started when no session of Codex needs the app-server: the
-    /// next one that does starts it.
-    pub async fn restart_server(self: &Arc<Self>) -> usize {
-        let openings: Vec<Opening> = self.lock().servers.values().filter_map(|s| s.opening.clone()).collect();
-        for o in openings {
-            let _ = o.await;
-        }
-        let account = (self.o.default_account)();
-        let (left, active, moved) = {
-            let mut inner = self.lock();
-            let accounts: Vec<String> = inner.servers.keys().cloned().collect();
-            let mut active = 0;
-            let mut left = Vec::new();
-            for a in accounts {
-                let (rpc, stopping, n) = self.leave(&mut inner, &a);
-                active += n;
-                left.push((a, rpc, stopping));
-            }
-            let mut moved = false;
-            for t in inner.threads.values_mut().filter(|t| t.account != account) {
-                t.account.clone_from(&account);
-                moved = true;
-            }
-            (left, active, moved)
-        };
-        for (a, rpc, stopping) in left {
-            self.left(&a, rpc, stopping, "to start it again with another account")
-                .await;
-        }
-        if moved {
-            self.save().await;
-        }
-        self.changed();
-        let needed = self.lock().threads.values().any(Thread::needs_connection);
-        if needed {
-            self.connect_in_background(&account);
-        }
-        active
     }
 
     /// Reads the models Codex offers (model/list, as its own picker lists them), and tells when they changed. A
