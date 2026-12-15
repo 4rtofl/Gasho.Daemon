@@ -59,6 +59,39 @@ macro_rules! log {
 #[cfg(test)]
 pub static LOGGED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 
+/// The soft limit of open files that the daemon runs with. launchd starts a service with 256, and the pipes of the
+/// agents' commands started at once go past it now and then; setting it here raises it under a plist written before.
+const OPEN_FILES: libc::rlim_t = 4096;
+
+/// The soft limit of open files to set, from the soft and hard ones now: OPEN_FILES, within the hard one, and never
+/// lower than it is.
+fn raised_open_files(soft: libc::rlim_t, hard: libc::rlim_t) -> Option<libc::rlim_t> {
+    let to = OPEN_FILES.min(hard);
+    (to > soft).then_some(to)
+}
+
+/// Raises this process's soft limit of open files (what it starts inherits it): the limit before and after, or None
+/// when it is already that high.
+pub fn raise_open_files() -> Result<Option<(libc::rlim_t, libc::rlim_t)>, String> {
+    let mut l = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: getrlimit(2) and setrlimit(2) with a struct of ours.
+    if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut l) } != 0 {
+        return Err(std::io::Error::last_os_error().to_string());
+    }
+    let Some(to) = raised_open_files(l.rlim_cur, l.rlim_max) else {
+        return Ok(None);
+    };
+    let from = l.rlim_cur;
+    l.rlim_cur = to;
+    if unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &l) } != 0 {
+        return Err(std::io::Error::last_os_error().to_string());
+    }
+    Ok(Some((from, to)))
+}
+
 /// The length of a text as JavaScript counts it (UTF-16 code units).
 pub fn js_len(s: &str) -> usize {
     s.encode_utf16().count()
@@ -326,6 +359,14 @@ mod tests {
         assert_eq!(iso_time(0), "1970-01-01T00:00:00.000Z");
         assert_eq!(iso_time(1_764_581_400_123), "2025-12-01T09:30:00.123Z");
         assert_eq!(iso_time(951_782_400_000), "2000-02-29T00:00:00.000Z");
+    }
+
+    #[test]
+    fn raised_open_files_stays_within_the_hard_limit_and_never_lowers() {
+        assert_eq!(raised_open_files(256, libc::RLIM_INFINITY), Some(OPEN_FILES));
+        assert_eq!(raised_open_files(256, 1024), Some(1024));
+        assert_eq!(raised_open_files(OPEN_FILES, libc::RLIM_INFINITY), None);
+        assert_eq!(raised_open_files(65_536, libc::RLIM_INFINITY), None);
     }
 
     #[test]
