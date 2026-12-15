@@ -4,7 +4,9 @@
 
 // Antigravity's sessions in the daemon (4rtofl/Gasho.Daemon#97): finding agy, starting a session, opening a past
 // conversation again, and what the Gasho server asks of a session (its conversation, inputs, answers, stopping it).
-// The sessions themselves are antigravity.rs's; what agy cannot do is refused here.
+// The sessions themselves are antigravity.rs's; what agy cannot do is refused here. Qwen Code's sessions
+// (4rtofl/Gasho.Daemon#235) go the same way, as another AgySessions of their own flavor, while the Beta feature
+// qwen-code is enabled.
 use std::path::Path;
 use std::sync::{Arc, OnceLock, Weak};
 use std::time::Duration;
@@ -17,7 +19,7 @@ use gasho_protocol::{
 
 use super::{Daemon, every, spawn};
 use crate::acp_rpc::AcpRpc;
-use crate::antigravity::{AgyImage, AgyInput, AgyOptions, AgySessions, AgySwitch, LOGIN};
+use crate::antigravity::{AgyImage, AgyInput, AgyOptions, AgySessions, AgySwitch, Flavor, LOGIN, QWEN_LOGIN};
 use crate::codex_sessions::Folder;
 use crate::config::DaemonConfig;
 use crate::history::NO_RECORD;
@@ -25,8 +27,8 @@ use crate::hub_client::Hub;
 use crate::launch::{InputFrom, Switches, error, result};
 use crate::log;
 use crate::managed::{own_clean_env, session_name};
-use crate::session_args::antigravity_instructions;
 use crate::session_args::{GashoMcp, Tools};
+use crate::session_args::{antigravity_instructions, qwen_instructions};
 use crate::util::js_len;
 
 /// How often the repository, branch and worktree of Antigravity's sessions are read again.
@@ -48,11 +50,28 @@ pub(super) fn agy_operations(models: Option<&[AgentModel]>) -> Vec<AgentOperatio
     ops
 }
 
-const AGY_NO_TASKS: &str = "Antigravity のセッションには、バックグラウンドの作業の一覧がありません。";
-const AGY_NO_FORK: &str = "Antigravity のセッションは、フォークできません。";
+/// What a session of Qwen Code can do: switch its thinking level, carry files, offer its commands after "/", and switch
+/// the model once its models are known. It is not started as a chat: Qwen Code has no agent of its own with the web
+/// only, as agy has.
+pub(super) fn qwen_operations(models: Option<&[AgentModel]>) -> Vec<AgentOperation> {
+    let mut ops = AGY_OPERATIONS.to_vec();
+    if models.is_some_and(|m| !m.is_empty()) {
+        ops.insert(0, AgentOperation::Model);
+    }
+    ops
+}
+
+/// The Beta feature that Qwen Code's sessions run under.
+pub(crate) const QWEN_FEATURE: &str = "qwen-code";
+
 const NOT_INSTALLED: &str = "この working server には Antigravity CLI（agy）が入っていません。https://antigravity.google/ の手順で入れてください。";
 const UNKNOWN: &str =
     "Antigravity の状態を確かめられませんでした。working server の端末で agy models を実行して確かめてください。";
+const QWEN_NOT_INSTALLED: &str = "この working server には Qwen Code（qwen）が入っていません。working server の端末で npm install -g @qwen-code/qwen-code を実行して入れてください。";
+const QWEN_UNKNOWN: &str =
+    "Qwen Code の状態を確かめられませんでした。working server の端末で qwen --version を実行して確かめてください。";
+const QWEN_OFF: &str = "Qwen Code のセッションは、Beta 機能「Qwen Code」が On のときだけ起動できます。";
+const QWEN_NO_CHAT: &str = "Qwen Code のセッションは、チャットとしては起動できません。";
 
 /// The gasho-daemon the hook in agy's hooks file runs: one an update keeps (as `hooks install` writes).
 pub(crate) fn agy_hook_program() -> std::path::PathBuf {
@@ -65,9 +84,10 @@ pub(crate) fn agy_hook_program() -> std::path::PathBuf {
 pub(crate) static TEST_AGY: std::sync::Mutex<Vec<(String, crate::acp_rpc::tests::FakeAgy)>> =
     std::sync::Mutex::new(Vec::new());
 
-/// Antigravity's sessions, which reach the daemon (its folders, the Gasho server) through `me`. Their conversations
-/// are started with the rule that points to the skill in `plugin_dir`.
-pub(super) fn antigravity_parts(
+/// The sessions of a flavor's agent (Antigravity's or Qwen Code's), which reach the daemon (its folders, the Gasho
+/// server) through `me`. Their conversations are started with the rule that points to the skill in `plugin_dir`.
+pub(super) fn acp_parts(
+    flavor: &'static Flavor,
     cfg: &DaemonConfig,
     hub: &Hub,
     plugin_dir: Option<&Path>,
@@ -78,17 +98,33 @@ pub(super) fn antigravity_parts(
         let me = me.clone();
         move || me.get().and_then(Weak::upgrade)
     };
-    let bin = cfg.agy_bin.clone();
+    let qwen = flavor.kind == AgentKind::Qwen;
+    let bin = if qwen {
+        cfg.qwen_bin.clone()
+    } else {
+        cfg.agy_bin.clone()
+    };
     let account_env = {
         let daemon = daemon.clone();
         move |account: Option<&str>| daemon().map(|d| d.agy_env(account)).unwrap_or_default()
     };
     AgySessions::new(AgyOptions {
-        file: cfg.state_dir.join("antigravity-sessions.json"),
+        flavor,
+        file: cfg.state_dir.join(if qwen {
+            "qwen-sessions.json"
+        } else {
+            "antigravity-sessions.json"
+        }),
         version: super::DAEMON_VERSION.into(),
         instructions: {
             let plugin_dir = plugin_dir.map(Path::to_path_buf);
-            Arc::new(move |tools| antigravity_instructions(plugin_dir.as_deref(), tools))
+            Arc::new(move |tools| {
+                if qwen {
+                    qwen_instructions(plugin_dir.as_deref(), tools)
+                } else {
+                    antigravity_instructions(plugin_dir.as_deref(), tools)
+                }
+            })
         },
         mcp: mcp_program.map(|p| GashoMcp {
             program: p.to_path_buf(),
@@ -100,16 +136,22 @@ pub(super) fn antigravity_parts(
         },
         // `agy acp`, as the person installed it: nothing else is passed to it but, for a chat, its agent (chat.rs),
         // written into the folder first. A chat is not started without it. It runs with the session's account
-        // (accounts.rs): one added from Gasho as the HOME of its own.
-        start: Arc::new(move |cwd, chat, account, handler| {
-            let args = if chat {
+        // (accounts.rs): one added from Gasho as the HOME of its own. `qwen --acp`, with the rule (and no account).
+        start: Arc::new(move |cwd, chat, account, instructions, handler| {
+            let args = if qwen {
+                let mut args = vec!["--acp".to_string()];
+                if !instructions.is_empty() {
+                    args.extend(["--append-system-prompt".to_string(), instructions.to_string()]);
+                }
+                args
+            } else if chat {
                 crate::chat::prepare_agy_chat(Path::new(cwd), &agy_hook_program())
                     .map_err(|e| format!("チャットの設定をフォルダーに書けませんでした：{e}"))?;
                 crate::chat::agy_chat_args()
             } else {
                 vec!["acp".to_string()]
             };
-            let account_env = account_env(account);
+            let account_env = if qwen { Vec::new() } else { account_env(account) };
             #[cfg(test)]
             if let Some(fake) = TEST_AGY
                 .lock()
@@ -131,9 +173,11 @@ pub(super) fn antigravity_parts(
             // Its hooks inherit it: Gasho's hook asks about writes outside the session's folder only in its sessions.
             let mut env: Vec<(String, String)> = own_clean_env().into_iter().collect();
             env.extend(account_env);
-            env.push((crate::agy_hooks::SESSION_ENV.into(), "1".into()));
+            if !qwen {
+                env.push((crate::agy_hooks::SESSION_ENV.into(), "1".into()));
+            }
             let words: Vec<&str> = args.iter().map(String::as_str).collect();
-            AcpRpc::spawn(&bin, &words, cwd, &env, handler)
+            AcpRpc::spawn(flavor.name, &bin, &words, cwd, &env, handler)
         }),
         describe: {
             let daemon = daemon.clone();
@@ -186,7 +230,11 @@ pub(super) fn antigravity_parts(
             let daemon = daemon.clone();
             Arc::new(move |account| {
                 if let Some(d) = daemon() {
-                    d.antigravity_logged_out(account);
+                    if flavor.kind == AgentKind::Qwen {
+                        d.acp_logged_out(flavor);
+                    } else {
+                        d.antigravity_logged_out(account);
+                    }
                 }
             })
         },
@@ -219,14 +267,55 @@ fn image_type(file: &Path) -> Option<&'static str> {
 }
 
 impl Daemon {
-    /// Loads the sessions of Antigravity kept from before, and reads their folders again now and then.
+    /// The sessions of Antigravity and of Qwen Code.
+    fn acp_all(&self) -> [&Arc<AgySessions>; 2] {
+        [&self.antigravity, &self.qwen]
+    }
+
+    /// The sessions (Antigravity's or Qwen Code's) that have this session.
+    pub(crate) fn acp_of(&self, session_id: &str) -> Option<&Arc<AgySessions>> {
+        self.acp_all().into_iter().find(|a| a.has(session_id))
+    }
+
+    /// Whether the session is one of Antigravity's or Qwen Code's.
+    pub(crate) fn acp_has(&self, session_id: &str) -> bool {
+        self.acp_of(session_id).is_some()
+    }
+
+    /// Loads the sessions of Antigravity and Qwen Code kept from before, and reads their folders again now and then.
     pub(super) async fn start_antigravity(self: &Arc<Self>) {
         self.antigravity.load().await;
-        every(
-            self,
-            AGY_DETAILS,
-            |d| async move { d.antigravity.refresh_details().await },
-        );
+        self.qwen.load().await;
+        every(self, AGY_DETAILS, |d| async move {
+            tokio::join!(d.antigravity.refresh_details(), d.qwen.refresh_details());
+        });
+    }
+
+    /// Looks for Qwen Code while the Beta feature qwen-code is enabled (else it is not there), and tells the Gasho
+    /// server when what it found changed.
+    pub(super) async fn refresh_qwen(self: &Arc<Self>) {
+        let read = self.qwen_read.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+        let qwen = if self.beta_enabled(QWEN_FEATURE) {
+            crate::machine::detect_qwen(&self.cfg.qwen_bin).await
+        } else {
+            None
+        };
+        {
+            let mut s = self.state.lock().unwrap();
+            if read != self.qwen_read.load(std::sync::atomic::Ordering::SeqCst) || s.qwen == qwen {
+                return;
+            }
+            s.qwen = qwen.clone();
+        }
+        match qwen {
+            Some(q) => log!(
+                "Qwen Code {}: {}",
+                q.version.as_deref().unwrap_or("(version unknown)"),
+                q.status
+            ),
+            None => log!("Qwen Code is not installed, or its Beta feature is off"),
+        }
+        self.emit_capabilities();
     }
 
     /// Looks for agy, and tells the Gasho server when what it found changed. `check_login`: asks agy whether it is
@@ -283,23 +372,43 @@ impl Daemon {
             });
             return;
         }
+        self.acp_logged_out(&crate::antigravity::ANTIGRAVITY);
+    }
+
+    /// The agent said it is not logged in, or has no model (-32000): told at once, without asking it again.
+    fn acp_logged_out(&self, flavor: &Flavor) {
         {
             let mut s = self.state.lock().unwrap();
-            match s.antigravity.as_mut() {
+            let info = if flavor.kind == AgentKind::Qwen {
+                s.qwen.as_mut()
+            } else {
+                s.antigravity.as_mut()
+            };
+            match info {
                 Some(a) if a.status != AgentStatus::LoginRequired => a.status = AgentStatus::LoginRequired,
                 _ => return,
             }
         }
-        log!("Antigravity CLI is not logged in");
+        log!("{} is not logged in, or has no model", flavor.name);
         self.emit_capabilities();
     }
 
-    /// Whether agy can be used with the default account (that of the listings of past conversations).
-    fn antigravity_available(&self) -> bool {
-        self.state.lock().unwrap().antigravity.as_ref().map(|a| a.status) == Some(AgentStatus::Available)
+    /// The state of a flavor's agent, as last found.
+    fn acp_status(&self, flavor: &Flavor) -> Option<AgentStatus> {
+        let s = self.state.lock().unwrap();
+        let info = if flavor.kind == AgentKind::Qwen {
+            s.qwen.as_ref()
+        } else {
+            s.antigravity.as_ref()
+        };
+        info.map(|a| a.status)
     }
 
-    /// Answers what the Gasho server asks of a session of Antigravity; gives back the rest.
+    fn acp_available(&self, flavor: &Flavor) -> bool {
+        self.acp_status(flavor) == Some(AgentStatus::Available)
+    }
+
+    /// Answers what the Gasho server asks of a session of Antigravity or Qwen Code; gives back the rest.
     pub(super) fn on_antigravity_message(self: &Arc<Self>, m: HubToDaemon) -> Option<HubToDaemon> {
         use HubToDaemon as H;
         let reply = |d: &Daemon, request_id, result| d.hub.send(DaemonToHub::CommandResult { request_id, result });
@@ -310,8 +419,9 @@ impl Daemon {
                 before,
                 limit,
                 ..
-            } if self.antigravity.has(&session_id) => {
-                let (entries, start, total, error) = self.antigravity.page(&session_id, before.map(|b| b.0), limit.0);
+            } if self.acp_has(&session_id) => {
+                let acp = self.acp_of(&session_id)?;
+                let (entries, start, total, error) = acp.page(&session_id, before.map(|b| b.0), limit.0);
                 self.hub.send(DaemonToHub::TranscriptPage {
                     request_id,
                     session_id,
@@ -322,21 +432,33 @@ impl Daemon {
                     turns: None,
                 });
             }
-            H::SessionSkills { request_id, session_id } if self.antigravity.has(&session_id) => {
-                let r = self.antigravity.skills(&session_id);
+            H::SessionSkills { request_id, session_id } if self.acp_has(&session_id) => {
+                let r = self.acp_of(&session_id)?.skills(&session_id);
                 reply(self, request_id, r);
             }
-            H::SessionInterrupt { request_id, session_id } if self.antigravity.has(&session_id) => {
+            H::SessionInterrupt { request_id, session_id } if self.acp_has(&session_id) => {
                 spawn(self, move |d| async move {
-                    let r = d.antigravity.interrupt(&session_id).await;
+                    let Some(acp) = d.acp_of(&session_id).cloned() else {
+                        return;
+                    };
+                    let r = acp.interrupt(&session_id).await;
                     reply(&d, request_id, r);
                 })
             }
             H::SessionStopTask {
                 request_id, session_id, ..
-            } if self.antigravity.has(&session_id) => reply(self, request_id, error(AGY_NO_TASKS)),
-            H::SessionWake { request_id, session_id } if self.antigravity.has(&session_id) => {
-                self.antigravity.wake(&session_id);
+            } if self.acp_has(&session_id) => {
+                let name = self.acp_of(&session_id)?.flavor().name;
+                reply(
+                    self,
+                    request_id,
+                    error(format!(
+                        "{name} のセッションには、バックグラウンドの作業の一覧がありません。"
+                    )),
+                )
+            }
+            H::SessionWake { request_id, session_id } if self.acp_has(&session_id) => {
+                self.acp_of(&session_id)?.wake(&session_id);
                 reply(
                     self,
                     request_id,
@@ -353,10 +475,10 @@ impl Daemon {
                 decision,
                 answers,
                 ..
-            } if self.antigravity.has(&session_id) => {
-                let failed = self
-                    .antigravity
-                    .answer(&session_id, &permission_id, decision, answers.as_deref());
+            } if self.acp_has(&session_id) => {
+                let failed =
+                    self.acp_of(&session_id)?
+                        .answer(&session_id, &permission_id, decision, answers.as_deref());
                 reply(self, request_id, failed.map_or_else(|| result(true), error));
             }
             m => return Some(m),
@@ -378,18 +500,20 @@ impl Daemon {
     /// Starts a session of Antigravity in `cwd`, on the model of `defaults` (agent.defaults) that agy offers, at the
     /// thinking level nearest to `effort` if given, else to the default one (else agy's own). Says why it cannot when
     /// agy is not installed or not logged in, and how to mend it. `account`: the account of Antigravity to start with
-    /// (Daemon::account_to_start), kept while the accounts of Antigravity are managed.
+    /// (Daemon::account_to_start), kept while the accounts of Antigravity are managed. `flavor`: Qwen Code's, for a
+    /// session of it (only while its Beta feature is enabled, never as a chat, and with no account).
     #[allow(clippy::too_many_arguments)]
     pub(crate) async fn launch_antigravity(
         self: &Arc<Self>,
+        flavor: &'static Flavor,
         cwd: &str,
         name: Option<&str>,
         effort: Option<&str>,
-        defaults: Option<&AgentDefault>,
         launched_by: Option<&str>,
         chat: bool,
         account: Option<String>,
     ) -> CommandResult {
+        let defaults: Option<AgentDefault> = self.agent_default(flavor.kind);
         let dir = crate::util::resolve(Path::new(cwd));
         if !tokio::fs::metadata(&dir).await.is_ok_and(|m| m.is_dir()) {
             return error(format!("フォルダーがありません：{}", dir.display()));
@@ -401,14 +525,31 @@ impl Daemon {
             },
             None => None,
         };
-        let account = account.filter(|_| self.agy_accounts_on());
+        let qwen = flavor.kind == AgentKind::Qwen;
+        if qwen && !self.beta_enabled(QWEN_FEATURE) {
+            return error(QWEN_OFF);
+        }
+        if qwen && chat {
+            return error(QWEN_NO_CHAT);
+        }
+        let account = account.filter(|_| !qwen && self.agy_accounts_on());
         let picked = self.agy_account(account.as_deref());
-        if picked == self.agy_account(None) {
+        if qwen {
+            // Qwen Code says whether it has a model only when a session starts: it is tried then.
+            if self.acp_status(flavor).is_none_or(|s| s == AgentStatus::Unknown) {
+                self.refresh_qwen().await;
+            }
+            match self.acp_status(flavor) {
+                None => return error(QWEN_NOT_INSTALLED),
+                Some(AgentStatus::Available | AgentStatus::LoginRequired) => {}
+                Some(_) => return error(QWEN_UNKNOWN),
+            }
+        } else if picked == self.agy_account(None) {
             // It may have been installed or logged in to since it was last looked for.
-            if !self.antigravity_available() {
+            if !self.acp_available(flavor) {
                 self.refresh_antigravity(true).await;
             }
-            match self.state.lock().unwrap().antigravity.as_ref().map(|a| a.status) {
+            match self.acp_status(flavor) {
                 None => return error(NOT_INSTALLED),
                 Some(AgentStatus::LoginRequired) => return error(LOGIN),
                 Some(AgentStatus::Available) => {}
@@ -421,14 +562,14 @@ impl Daemon {
         let dir = dir.to_string_lossy().into_owned();
         let parent = launched_by.and_then(|id| self.parent_at(id));
         // Gasho's hook in agy's hooks file, before agy reads it for the new conversation.
-        let hooked = self.ensure_agy_hook().await;
-        match self
-            .antigravity
+        let hooked = if qwen { None } else { self.ensure_agy_hook().await };
+        let sessions = if qwen { &self.qwen } else { &self.antigravity };
+        match sessions
             .start(
                 &dir,
                 checked.as_deref(),
                 effort,
-                defaults,
+                defaults.as_ref(),
                 parent,
                 chat,
                 account.map(|_| picked),
@@ -437,7 +578,8 @@ impl Daemon {
         {
             Ok((session_id, warning)) => {
                 log!(
-                    "started Antigravity's session {session_id} in {dir}{}",
+                    "started {}'s session {session_id} in {dir}{}",
+                    flavor.name,
                     if chat { " as a chat" } else { "" }
                 );
                 if chat {
@@ -455,60 +597,72 @@ impl Daemon {
                 }
             }
             Err(e) => {
-                log!("could not start a session of Antigravity {e}");
-                if e == LOGIN {
+                log!("could not start a session of {} {e}", flavor.name);
+                if e == LOGIN || e == QWEN_LOGIN {
                     return error(e);
                 }
-                error(format!("Antigravity のセッションを起動できませんでした：{e}"))
+                error(format!("{} のセッションを起動できませんでした：{e}", flavor.name))
             }
         }
     }
 
-    pub(crate) fn fork_antigravity(&self) -> CommandResult {
-        error(AGY_NO_FORK)
+    pub(crate) fn fork_antigravity(&self, session_id: &str) -> CommandResult {
+        let name = self.acp_of(session_id).map_or("Antigravity", |a| a.flavor().name);
+        error(format!("{name} のセッションは、フォークできません。"))
     }
 
-    /// Antigravity's conversations among a folder's past conversations; none where agy cannot be used.
+    /// Antigravity's and Qwen Code's conversations among a folder's past conversations; none of an agent that cannot
+    /// be used.
     pub(crate) async fn antigravity_history(&self, folder: &str, subfolders: bool) -> Vec<PastConversation> {
-        if !self.antigravity_available() {
-            return Vec::new();
+        let mut all = Vec::new();
+        for acp in self.acp_all() {
+            if !self.acp_available(acp.flavor()) {
+                continue;
+            }
+            // The agent is started to list them: a listing that takes long leaves them out.
+            all.extend(
+                tokio::time::timeout(Duration::from_secs(8), acp.history(folder, subfolders))
+                    .await
+                    .unwrap_or_default(),
+            );
         }
-        // agy is started to list them: a listing that takes long leaves them out.
-        tokio::time::timeout(Duration::from_secs(8), self.antigravity.history(folder, subfolders))
-            .await
-            .unwrap_or_default()
+        all
     }
 
-    /// Opens a past conversation of Antigravity again; None when it is not one of agy's last listing. `account`: the
-    /// account of Antigravity it runs with (the default when None), kept while the accounts are managed.
+    /// Opens a past conversation of Antigravity or Qwen Code again; None when it is not one of their last listings.
+    /// `account`: the account of Antigravity it runs with (the default when None), kept while the accounts are managed.
     pub(crate) async fn resume_antigravity(
         self: &Arc<Self>,
         session_id: &str,
         account: Option<&str>,
     ) -> Option<CommandResult> {
-        if !self.antigravity_available() {
-            return None;
-        }
         let folders = &self.launched.chat_folders;
-        let account = self.agy_accounts_on().then(|| self.agy_account(account));
-        match self
-            .antigravity
-            .reopen(session_id, &|cwd: &str| folders.contains(cwd), account)
-            .await
-        {
-            Ok(id) => {
-                log!("opened Antigravity's conversation {id} again");
-                Some(CommandResult {
-                    session_id: Some(id),
-                    ..result(true)
-                })
+        for acp in self.acp_all() {
+            if !self.acp_available(acp.flavor()) {
+                continue;
             }
-            Err(e) if e == NO_RECORD => None,
-            Err(e) => {
-                log!("could not open Antigravity's conversation {session_id} again {e}");
-                Some(error(e))
+            let name = acp.flavor().name;
+            let account = (acp.flavor().kind == AgentKind::Antigravity && self.agy_accounts_on())
+                .then(|| self.agy_account(account));
+            match acp
+                .reopen(session_id, &|cwd: &str| folders.contains(cwd), account)
+                .await
+            {
+                Ok(id) => {
+                    log!("opened {name}'s conversation {id} again");
+                    return Some(CommandResult {
+                        session_id: Some(id),
+                        ..result(true)
+                    });
+                }
+                Err(e) if e == NO_RECORD => {}
+                Err(e) => {
+                    log!("could not open {name}'s conversation {session_id} again {e}");
+                    return Some(error(e));
+                }
             }
         }
+        None
     }
 
     /// An input to a session of Antigravity, with its files: images go as images, other files as links to them. It
@@ -574,7 +728,10 @@ impl Daemon {
                 .filter(|e| *e != gasho_protocol::EffortLevel::Unrecognized)
                 .map(|e| e.to_string()),
         };
-        let r = self.antigravity.input(session_id, input, &switch).await;
+        let Some(acp) = self.acp_of(session_id) else {
+            return error(crate::antigravity::NO_SESSION);
+        };
+        let r = acp.input(session_id, input, &switch).await;
         if r.ok && !unapplied.is_empty() {
             return CommandResult {
                 unapplied: Some(unapplied),
@@ -586,21 +743,22 @@ impl Daemon {
 
     pub(crate) async fn rename_antigravity(&self, session_id: &str, name: &str) -> CommandResult {
         match session_name(name) {
-            Ok(name) => self.antigravity.rename(session_id, &name).await,
+            Ok(name) => match self.acp_of(session_id) {
+                Some(acp) => acp.rename(session_id, &name).await,
+                None => error(crate::antigravity::NO_SESSION),
+            },
             Err(e) => error(e),
         }
     }
 
     /// A session of Antigravity as a plugin's call gets it (see plugin_session).
     pub(super) async fn antigravity_plugin_session(&self, session_id: &str) -> Option<SessionWire> {
-        let info = self
-            .antigravity
-            .sessions()
-            .into_iter()
-            .find(|s| s.session_id == session_id)?;
+        let acp = self.acp_of(session_id)?;
+        let agent = acp.flavor().kind;
+        let info = acp.sessions().into_iter().find(|s| s.session_id == session_id)?;
         let (_, repos, _) = self.folder_details(&info.cwd).await;
         Some(SessionWire {
-            agent: Some(AgentKind::Antigravity),
+            agent: Some(agent),
             cwd: info.cwd,
             git_branch: info.git_branch,
             github: info.github,

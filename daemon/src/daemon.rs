@@ -161,6 +161,7 @@ pub struct State {
     claude: Option<ClaudeInfo>,
     codex: Option<AgentInfo>,
     antigravity: Option<AgentInfo>,
+    qwen: Option<AgentInfo>,
     folders: Vec<String>,
     folder_repos: Vec<FolderRepo>,
     registered_repos: Vec<RegisteredRepo>,
@@ -200,6 +201,7 @@ pub struct Daemon {
     claude_read: AtomicU64,
     codex_read: AtomicU64,
     agy_read: AtomicU64,
+    qwen_read: AtomicU64,
     folder_repos_read: AtomicU64,
     repos_read: AtomicU64,
     /// The daemon parts of plugins (plugins.rs).
@@ -214,6 +216,8 @@ pub struct Daemon {
     pub codex: Arc<CodexSessions>,
     /// The sessions of Antigravity that Gasho started (#97).
     pub antigravity: Arc<crate::antigravity::AgySessions>,
+    /// The sessions of Qwen Code that Gasho started (4rtofl/Gasho.Daemon#235), while its Beta feature is enabled.
+    pub qwen: Arc<crate::antigravity::AgySessions>,
     /// Updates of gasho-daemon from Gasho (#8): set by `run`, as it was installed. Without it, as from a clone: Gasho
     /// cannot update it.
     pub(crate) updater: std::sync::OnceLock<Arc<Updater>>,
@@ -383,7 +387,16 @@ impl Daemon {
             launched.mcp_program.as_deref(),
             &me,
         );
-        let antigravity = antigravity::antigravity_parts(
+        let antigravity = antigravity::acp_parts(
+            &crate::antigravity::ANTIGRAVITY,
+            &cfg,
+            &hub,
+            launched.plugin_dir.as_deref(),
+            launched.mcp_program.as_deref(),
+            &me,
+        );
+        let qwen = antigravity::acp_parts(
+            &crate::antigravity::QWEN,
             &cfg,
             &hub,
             launched.plugin_dir.as_deref(),
@@ -409,6 +422,7 @@ impl Daemon {
         let d = Arc::new(Daemon {
             codex,
             antigravity,
+            qwen,
             plugins,
             hook_relay,
             hub,
@@ -425,6 +439,7 @@ impl Daemon {
             claude_read: AtomicU64::new(0),
             codex_read: AtomicU64::new(0),
             agy_read: AtomicU64::new(0),
+            qwen_read: AtomicU64::new(0),
             folder_repos_read: AtomicU64::new(0),
             repos_read: AtomicU64::new(0),
             updater: std::sync::OnceLock::new(),
@@ -501,7 +516,12 @@ impl Daemon {
         spawn(&d, |d| async move { d.refresh_codex().await });
         spawn(&d, |d| async move { d.refresh_antigravity(false).await });
         every(&d, AGENTS_REFRESH, |d| async move {
-            tokio::join!(d.refresh_claude(), d.refresh_codex(), d.refresh_antigravity(false));
+            tokio::join!(
+                d.refresh_claude(),
+                d.refresh_codex(),
+                d.refresh_antigravity(false),
+                d.refresh_qwen()
+            );
         });
         d.start_codex().await;
         d.start_antigravity().await;
@@ -617,7 +637,7 @@ impl Daemon {
         if self.codex.has(session_id) {
             return self.codex_plugin_session(session_id).await;
         }
-        if self.antigravity.has(session_id) {
+        if self.acp_has(session_id) {
             return self.antigravity_plugin_session(session_id).await;
         }
         let info = self.state.lock().unwrap().tracked.get(session_id).cloned()?;
@@ -1183,6 +1203,7 @@ impl Daemon {
             .map(|i| i.cwd.clone())
             .chain(self.codex.sessions().into_iter().map(|s| s.cwd))
             .chain(self.antigravity.sessions().into_iter().map(|s| s.cwd))
+            .chain(self.qwen.sessions().into_iter().map(|s| s.cwd))
             .collect();
         let folders = launchable_folders(&home_dir(), &cwds).await;
         // Not waited for (git runs in every folder), and read again also when the folders are the same: their
@@ -1323,6 +1344,7 @@ impl Daemon {
         }
         let codex_models = self.codex.models();
         let agy_models = self.antigravity.models();
+        let qwen_models = self.qwen.models();
         let s = self.state.lock().unwrap();
         let pro = s.claude.as_ref().and_then(|c| c.subscription_type.as_deref()) == Some("pro");
         let models = s.models.as_ref().map(|m| {
@@ -1352,6 +1374,13 @@ impl Daemon {
                 operations: Some(codex_operations(codex_models.as_deref())),
                 models: codex_models,
                 ..c.clone()
+            }),
+            // Found only while its Beta feature is enabled (refresh_qwen).
+            qwen: s.qwen.as_ref().map(|q| AgentInfo {
+                can_launch: Some(true),
+                operations: Some(antigravity::qwen_operations(qwen_models.as_deref())),
+                models: qwen_models,
+                ..q.clone()
             }),
         };
         let agy_accounts = self.agy_accounts_on().then_some(true);

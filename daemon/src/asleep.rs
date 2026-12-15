@@ -603,6 +603,7 @@ impl Daemon {
         }
         self.codex.hibernate_idle(after_ms).await;
         self.antigravity.hibernate_idle(after_ms).await;
+        self.qwen.hibernate_idle(after_ms).await;
         self.asleep().sweeping_idle.store(false, Ordering::SeqCst);
     }
 
@@ -1009,8 +1010,8 @@ impl Daemon {
                 };
             return self.fork_codex(session_id, name, chrome, Some(account)).await;
         }
-        if self.antigravity.has(session_id) {
-            return self.fork_antigravity();
+        if self.acp_has(session_id) {
+            return self.fork_antigravity(session_id);
         }
         let Some(source) = self.managed().get(session_id).cloned() else {
             return error(
@@ -1188,13 +1189,17 @@ impl Daemon {
             }
             return self.wake_asked(session_id);
         }
-        // A session of Codex goes on with its account; one of Antigravity too, or with the one asked for.
+        // A session of Codex goes on with its account; one of Antigravity too, or with the one asked for. Qwen Code's
+        // sessions pick none.
         let agent = if self.codex.has(session_id) {
             Some(AgentKind::Codex)
         } else {
-            Some(AgentKind::Antigravity)
+            Some(
+                self.acp_of(session_id)
+                    .map_or(AgentKind::Antigravity, |a| a.flavor().kind),
+            )
         };
-        if self.codex.has(session_id) || self.antigravity.has(session_id) {
+        if self.codex.has(session_id) || self.acp_has(session_id) {
             let picked = match self.account_to_start(agent, account, None) {
                 Ok(a) => a,
                 Err(e) => return error(e),
@@ -1211,8 +1216,8 @@ impl Daemon {
             self.codex.wake(session_id);
             return asleep_result(session_id);
         }
-        if self.antigravity.has(session_id) {
-            self.antigravity.wake(session_id);
+        if let Some(acp) = self.acp_of(session_id) {
+            acp.wake(session_id);
             return asleep_result(session_id);
         }
         let open = self.state.lock().unwrap().tracked.contains_key(session_id);

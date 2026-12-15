@@ -282,6 +282,23 @@ pub async fn detect_antigravity(
     })
 }
 
+/// Qwen Code here; none when it is not installed. `qwen --version` reads only its own files. Whether it has a model to
+/// use is not asked here (it has no command that tells without starting it): a session that starts says so (-32000).
+pub async fn detect_qwen(bin: &str) -> Option<AgentInfo> {
+    let (status, version) = match agent_command(bin, &["--version"], &[]).await {
+        Ok(out) => (AgentStatus::Available, crate::antigravity::agy_version_of(&out)),
+        Err(e) if e.not_found => return None,
+        Err(_) => (AgentStatus::Unknown, None),
+    };
+    Some(AgentInfo {
+        status,
+        version,
+        can_launch: None,
+        operations: None,
+        models: None,
+    })
+}
+
 /// Whether this machine can open a pseudo-terminal, which the sessions Gasho starts run in.
 pub fn terminal_works() -> bool {
     let (mut master, mut slave) = (0, 0);

@@ -91,6 +91,7 @@ impl Fixture {
             claude_bin: dir.join("no-claude").to_string_lossy().into_owned(),
             codex_bin: dir.join("codex").to_string_lossy().into_owned(),
             agy_bin: "/nonexistent/gasho-test-agy".into(),
+            qwen_bin: "/nonexistent/gasho-test-qwen".into(),
             agy_hooks_file: dir.join("agy-hooks.json"),
             agy_home: dir.join("agy-home"),
             codex_home: None,
@@ -664,6 +665,7 @@ async fn codex_starts_with_the_defaults_of_agent_defaults_from_the_screen_and_th
     });
     let defaults = |model: &str, effort: &str| HubToDaemon::AgentDefaults {
         defaults: AgentDefaults {
+            qwen: None,
             antigravity: None,
             claude: None,
             codex: Some(AgentDefault {

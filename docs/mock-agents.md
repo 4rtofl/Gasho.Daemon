@@ -205,7 +205,7 @@ Claude Code のモックは、同じ出来事に当たる hook を、本物と�
 
 ## 作り
 
-モックは gasho-daemon 自身の隠しサブコマンド `gasho-daemon mock-agent claude|codex|agy …` です。gasho-daemon は、state のフォルダーの `mock-agents/bin/` に、これを呼ぶ `claude`・`codex`・`agy` を書き、本物の代わりに起動します。
+モックは gasho-daemon 自身の隠しサブコマンド `gasho-daemon mock-agent claude|codex|agy|qwen …` です。gasho-daemon は、state のフォルダーの `mock-agents/bin/` に、これを呼ぶ `claude`・`codex`・`agy`・`qwen` を書き、本物の代わりに起動します。`qwen` は Antigravity のモック（`agy.rs`）が Qwen Code の設定の項目（「思考なし」のある `reasoning_effort`）で答えるもので、会話は `qwen/` に置きます。Beta 機能「Qwen Code」が On のときだけ使われます。見本の会話はありません。
 
 それぞれのモックは、gasho-daemon が本物の CLI から読むものと同じ口で答えます。そのため、gasho-daemon のエージェントごとの処理（端末の画面の読み取り、フック、app-server、ACP）は、本物のときと同じに動きます。
 

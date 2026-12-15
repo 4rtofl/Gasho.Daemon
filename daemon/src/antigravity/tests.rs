@@ -16,8 +16,9 @@ use serde_json::{Value, json};
 use tokio::sync::Notify;
 
 use super::{
-    AgyImage, AgyInput, AgyOptions, AgySessions, AgySwitch, Ask, LOGIN, NOT_WORKING, Opening, Session, agy_version_of,
-    level_for, ms_of_iso, question_of, reply_of,
+    ANTIGRAVITY, AgyImage, AgyInput, AgyOptions, AgySessions, AgySwitch, Ask, Flavor, KnownModel, LEVELS, LOGIN,
+    NOT_WORKING, Opening, QWEN, QWEN_LEVELS, Session, agy_version_of, learn, level_for, ms_of_iso, question_of,
+    reply_of,
 };
 use crate::acp_rpc::tests::{FakeAgy, until};
 use crate::codex_sessions::Folder;
@@ -38,6 +39,8 @@ struct Setup {
     visuals: Arc<AtomicBool>,
     /// Whether they are given set_steps, likewise.
     steps: Arc<AtomicBool>,
+    /// The agent the sessions run.
+    flavor: &'static Flavor,
 }
 
 impl Setup {
@@ -57,7 +60,16 @@ impl Setup {
             commands: Arc::default(),
             visuals: Arc::default(),
             steps: Arc::default(),
+            flavor: &ANTIGRAVITY,
         };
+        s.sessions = s.make();
+        s
+    }
+
+    /// The same, running Qwen Code's flavor.
+    fn qwen() -> Setup {
+        let mut s = Setup::new();
+        s.flavor = &QWEN;
         s.sessions = s.make();
         s
     }
@@ -69,6 +81,7 @@ impl Setup {
         let commands = self.commands.clone();
         let (visuals, steps) = (self.visuals.clone(), self.steps.clone());
         AgySessions::new(AgyOptions {
+            flavor: self.flavor,
             file: self.file.clone(),
             version: "1.23.0".into(),
             instructions: Arc::new(|tools: Tools| {
@@ -89,8 +102,11 @@ impl Setup {
                 visuals: visuals.load(Ordering::SeqCst),
                 steps: steps.load(Ordering::SeqCst),
             }),
-            start: Arc::new(move |cwd, chat, _account, handler| {
+            start: Arc::new(move |cwd, chat, _account, instructions, handler| {
                 let mut args = vec!["acp".to_string()];
+                if !instructions.is_empty() {
+                    args.extend(["--append-system-prompt".to_string(), instructions.to_string()]);
+                }
                 if chat {
                     args.extend(["--agent".to_string(), crate::chat::AGY_CHAT_AGENT.to_string()]);
                 }
@@ -156,12 +172,13 @@ impl Setup {
 
 fn blank() -> AgyOptions {
     AgyOptions {
+        flavor: &super::ANTIGRAVITY,
         file: PathBuf::new(),
         version: String::new(),
         instructions: Arc::new(|_| String::new()),
         mcp: None,
         mcp_tools: Arc::new(Tools::default),
-        start: Arc::new(|_, _, _, _| Err("none".into())),
+        start: Arc::new(|_, _, _, _, _| Err("none".into())),
         describe: Arc::new(|_| Box::pin(async { None })),
         changed: Arc::new(|| {}),
         event: Arc::new(|_| {}),
@@ -684,17 +701,90 @@ async fn past_conversations_are_listed_by_agy_and_one_is_opened_again_with_what_
 }
 
 #[test]
+fn qwen_code_turns_thinking_off_only_when_asked_by_name_and_never_shows_its_default_as_an_effort() {
+    let offered: Vec<String> = ["none", "low", "high", "xhigh"].map(String::from).to_vec();
+    assert_eq!(level_for(&QWEN_LEVELS, "none", &offered).as_deref(), Some("none"));
+    // An effort level of Claude Code's goes to the nearest level that thinks, never to "none".
+    assert_eq!(level_for(&QWEN_LEVELS, "medium", &offered).as_deref(), Some("low"));
+    assert_eq!(level_for(&QWEN_LEVELS, "low", &offered[2..]).as_deref(), Some("high"));
+    assert_eq!(level_for(&QWEN_LEVELS, "max", &offered).as_deref(), Some("xhigh"));
+    assert_eq!(level_for(&QWEN_LEVELS, "none", &offered[1..]), None);
+    // agy has no "none".
+    assert_eq!(level_for(&LEVELS, "none", &offered), None);
+
+    // A model whose provider default is not one of its levels: "default" is neither a level nor its default.
+    let config = json!([
+        { "id": "model", "category": "model", "currentValue": "qwen4", "options": [{ "value": "qwen4", "name": "Qwen4" }] },
+        { "id": "reasoning_effort", "category": "thought_level", "currentValue": "default", "options": [
+            { "value": "none" }, { "value": "default" }, { "value": "low" }, { "value": "high" }] },
+    ]);
+    let mut known = Vec::new();
+    assert!(learn(&mut known, &config, true));
+    let model = known[0].agent_model(&QWEN_LEVELS);
+    assert_eq!(model.efforts, ["none", "low", "high"]);
+    assert_eq!(model.default_effort, None);
+    let unknown = KnownModel {
+        id: "m".into(),
+        ..KnownModel::default()
+    };
+    assert_eq!(unknown.agent_model(&QWEN_LEVELS).efforts, QWEN_LEVELS);
+}
+
+#[test]
+fn qwen_code_s_shell_command_is_read_from_the_update_that_gives_its_input_not_from_the_call_it_prepares() {
+    // As Qwen Code 0.30.0 told `echo` run in its shell: first the call, being prepared, then its input.
+    let preparing = json!({ "sessionUpdate": "tool_call", "toolCallId": "c1", "status": "pending", "title": "Shell",
+        "kind": "execute", "rawInput": {}, "_meta": { "toolName": "run_shell_command", "phase": "preparing" } });
+    let given = json!({ "sessionUpdate": "tool_call_update", "toolCallId": "c1", "status": "in_progress",
+        "title": "Shell: echo hi (Say hi)", "kind": "execute",
+        "rawInput": { "command": "echo hi", "description": "Say hi" }, "_meta": { "toolName": "run_shell_command" } });
+    assert!(super::preparing(&preparing));
+    assert!(!super::preparing(&given));
+    assert_eq!(super::command_line(&preparing), None);
+    assert_eq!(super::command_line(&given).as_deref(), Some("echo hi"));
+    let Some(TranscriptBlock::ToolUse {
+        name, summary, input, ..
+    }) = super::tool_use(&given)
+    else {
+        panic!()
+    };
+    assert_eq!(name, "run_shell_command");
+    assert_eq!(summary.as_deref(), Some("Shell: echo hi (Say hi)"));
+    assert!(input.contains("echo hi"));
+    // Another tool's `command` is no command of a shell.
+    let other = json!({ "toolCallId": "c2", "rawInput": { "command": "x" }, "_meta": { "toolName": "web_fetch" } });
+    assert_eq!(super::command_line(&other), None);
+}
+
+#[tokio::test]
+async fn a_session_of_qwen_code_is_started_with_the_rule_as_an_argument_and_tells_its_agent() {
+    let s = Setup::qwen();
+    let id = s.launch().await;
+    let world = s.agy.world.lock().unwrap();
+    let (_, args) = world.starts.last().unwrap().clone();
+    let at = args
+        .iter()
+        .position(|a| a == "--append-system-prompt")
+        .expect("the rule");
+    assert_eq!(args[at + 1], "worktree のルール");
+    // Not in session/new's _meta, which only agy reads.
+    assert_eq!(world.conversations[&id].append, None);
+    drop(world);
+    assert_eq!(s.info(&id).agent, Some(gasho_protocol::AgentKind::Qwen));
+}
+
+#[test]
 fn levels_versions_and_times_are_read_as_agy_gives_them() {
     let all: Vec<String> = ["low", "medium", "high", "xhigh"].map(String::from).to_vec();
     // Nothing as low: the lowest it has.
-    assert_eq!(level_for("low", &all[2..]).as_deref(), Some("high"));
-    assert_eq!(level_for("low", &["fast".to_string()]), None);
+    assert_eq!(level_for(&LEVELS, "low", &all[2..]).as_deref(), Some("high"));
+    assert_eq!(level_for(&LEVELS, "low", &["fast".to_string()]), None);
     let three = &all[..3];
-    assert_eq!(level_for("max", &all).as_deref(), Some("xhigh"));
-    assert_eq!(level_for("max", three).as_deref(), Some("high"));
-    assert_eq!(level_for("xhigh", three).as_deref(), Some("high"));
-    assert_eq!(level_for("low", three).as_deref(), Some("low"));
-    assert_eq!(level_for("nonsense", three), None);
+    assert_eq!(level_for(&LEVELS, "max", &all).as_deref(), Some("xhigh"));
+    assert_eq!(level_for(&LEVELS, "max", three).as_deref(), Some("high"));
+    assert_eq!(level_for(&LEVELS, "xhigh", three).as_deref(), Some("high"));
+    assert_eq!(level_for(&LEVELS, "low", three).as_deref(), Some("low"));
+    assert_eq!(level_for(&LEVELS, "nonsense", three), None);
     assert_eq!(agy_version_of("1.5.25\n").as_deref(), Some("1.5.25"));
     assert_eq!(agy_version_of("Antigravity CLI 1.2.3").as_deref(), Some("1.2.3"));
     assert_eq!(agy_version_of("oops"), None);
@@ -869,7 +959,7 @@ async fn an_agy_that_ends_right_after_starting_a_conversation_is_kept_as_hiberna
     let mut o = blank();
     o.file = s.file.clone();
     o.describe = Arc::new(|_| Box::pin(async { Some(Folder::default()) }));
-    o.start = Arc::new(|_, _, _, handler| {
+    o.start = Arc::new(|_, _, _, _, handler| {
         let (client, agent) = tokio::io::duplex(1 << 16);
         let (client_read, client_write) = tokio::io::split(client);
         let (agent_read, mut agent_write) = tokio::io::split(agent);
@@ -944,7 +1034,10 @@ async fn a_session_removed_and_opened_again_while_an_input_switches_its_level_st
         let serial = inner.serial;
         let mut saved = old.saved.clone();
         saved.queue.clear();
-        inner.sessions.insert(id.clone(), Session::new(serial, saved));
+        inner.sessions.insert(
+            id.clone(),
+            Session::new(serial, saved, gasho_protocol::AgentKind::Antigravity),
+        );
     }
     gate.notify_one();
     first.await.expect("the input ends without a panic");

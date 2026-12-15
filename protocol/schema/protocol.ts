@@ -703,8 +703,11 @@ export interface MachineMemory {
   used: Int;
 }
 
-/** The coding agents Gasho knows. antigravity: Antigravity CLI (`agy acp`, the Agent Client Protocol). */
-export type AgentKind = "claude" | "codex" | "antigravity";
+/**
+ * The coding agents Gasho knows. antigravity: Antigravity CLI (`agy acp`, the Agent Client Protocol). qwen: Qwen Code
+ * (`qwen --acp`), only while the Beta feature qwen-code is enabled.
+ */
+export type AgentKind = "claude" | "codex" | "antigravity" | "qwen";
 
 /**
  * How a session is started, besides the agent. chat: a conversation that belongs to no folder (the plugin Just Chat,
