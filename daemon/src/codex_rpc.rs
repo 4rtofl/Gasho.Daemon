@@ -68,10 +68,27 @@ pub struct CodexRpc {
     closing: AtomicBool,
 }
 
+/// The longest path of a Unix socket that can be connected to (sun_path, less its terminating NUL).
+const SOCKET_PATH_MAX: usize = 107;
+
+/// The path to connect to the socket `socket` on. Under a long CODEX_HOME (a Gasho account's), Codex's app-server puts
+/// its socket in /tmp and leaves a link to it where it says its socket is: that path is too long to connect to, so
+/// the link's target is.
+fn reachable(socket: &str) -> std::path::PathBuf {
+    let path = std::path::PathBuf::from(socket);
+    if socket.len() <= SOCKET_PATH_MAX {
+        return path;
+    }
+    match std::fs::read_link(&path) {
+        Ok(target) => path.parent().map_or(target.clone(), |dir| dir.join(&target)),
+        Err(_) => path,
+    }
+}
+
 impl CodexRpc {
     /// Connects to the app-server on `socket` and introduces this client.
     pub async fn connect(socket: &str, version: &str, handler: Handler) -> Result<Arc<CodexRpc>, RpcError> {
-        let stream = UnixStream::connect(socket)
+        let stream = UnixStream::connect(reachable(socket))
             .await
             .map_err(|e| RpcError::Other(format!("connect {socket}: {e}")))?;
         let (ws, _) = tokio_tungstenite::client_async("ws://localhost/", stream)
