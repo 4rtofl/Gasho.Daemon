@@ -73,6 +73,9 @@ pub(super) struct Conversation {
     /// Sessions started from Gasho: the effort level last shown above the prompt box. Claude Code shows it only for a
     /// while, and the transcript records none before the first message.
     shown_effort: Option<EffortLevel>,
+    /// Sessions started (or brought back) from Gasho with `--effort`: that level, until the transcript or the screen
+    /// says one. Claude Code shows it nowhere before the first message once the line above the prompt box is gone.
+    launch_effort: Option<EffortLevel>,
     /// How many outputs of /fast in the transcript the session's `fast` was set from (TranscriptMeta::fast_records):
     /// the status line and the screen can tell of a later change, so a record already applied is not applied again.
     fast_applied: i64,
@@ -148,7 +151,7 @@ fn apply_meta(info: &mut SessionInfo, c: &mut Conversation) {
     info.cost_usd = meta.cost_usd;
     info.last_activity_at = meta.last_activity_at.map(Int);
     info.model = meta.model.clone().or_else(|| c.banner_model.clone());
-    info.effort = meta.effort.or(c.shown_effort);
+    info.effort = meta.effort.or(c.shown_effort).or(c.launch_effort);
     info.ultracode = meta.ultracode;
     if meta.fast_records != c.fast_applied {
         c.fast_applied = meta.fast_records;
@@ -635,6 +638,21 @@ impl Daemon {
             info.model = Some(b);
         }
         before != (info.effort, info.ultracode, info.fast, info.model.clone())
+    }
+
+    /// A session of Claude Code was started (or brought back) from Gasho with `--effort <effort>` (None: without it):
+    /// that is its effort level until its transcript or its screen says one. Returns whether the session changed.
+    pub(crate) async fn started_with_effort(&self, session_id: &str, effort: Option<EffortLevel>) -> bool {
+        let shared = self.conversation(session_id);
+        let mut c = shared.lock().await;
+        c.launch_effort = effort;
+        let mut s = self.state.lock().unwrap();
+        let Some(info) = s.tracked.get_mut(session_id) else {
+            return false;
+        };
+        let before = info.effort;
+        info.effort = c.meta.effort.or(c.shown_effort).or(c.launch_effort);
+        before != info.effort
     }
 
     /// A session started from Gasho was removed: what it wrote since it was last counted is counted, and the days saved.
