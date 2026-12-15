@@ -2483,7 +2483,7 @@ fn servers_of(mcp: Option<&GashoMcp>) -> Value {
 
 /// The option that allows a call of a tool of Gasho's MCP server once, when agy asks for one (its rawInput's
 /// ServerName is Gasho's): such a call is not asked for.
-fn gasho_tool_allowed(params: &Map<String, Value>) -> Option<String> {
+pub(crate) fn gasho_tool_allowed(params: &Map<String, Value>) -> Option<String> {
     let input = params.get("toolCall")?.get("rawInput")?;
     if str_at(input, "ServerName") != Some(crate::mcp::SERVER_NAME) {
         return None;

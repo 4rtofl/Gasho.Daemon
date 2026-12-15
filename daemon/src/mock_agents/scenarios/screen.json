@@ -1,0 +1,44 @@
+{
+  "id": "screen",
+  "name": "画面を見る",
+  "description": "仮の Senju の画面を、画面の道具で撮って拡大する。初めて見るときに確認のカードが出る（設定でチャネルを Beta にし、senju を On にしてから起動したセッションで）",
+  "agents": [
+    "claude",
+    "codex",
+    "antigravity"
+  ],
+  "order": 130,
+  "steps": [
+    {
+      "text": "「{quoted}」ですね。Gasho の画面の道具で、仮の Senju の画面を見ます。先に、端末の一覧を見ます。"
+    },
+    {
+      "screen": "screen_devices"
+    },
+    {
+      "text": "「モックの Senju（つながっている）」の画面を撮ります。このセッションで初めて見るときは、Gasho のアプリに確認のカードが出ます。"
+    },
+    {
+      "screen": "screen_screenshot",
+      "input": {
+        "device": "モックの Senju（つながっている）"
+      }
+    },
+    {
+      "text": "入力欄のあたりを拡大します。"
+    },
+    {
+      "screen": "screen_zoom",
+      "input": {
+        "device": "モックの Senju（つながっている）",
+        "x": 240,
+        "y": 200,
+        "width": 320,
+        "height": 200
+      }
+    },
+    {
+      "text": "画面を撮って、一部を拡大しました（モックなので、画面は作り物です）。確認に「このセッションのあいだ」で答えると、セッションのカードに画面の許可が出て、次からは聞かれません。"
+    }
+  ]
+}

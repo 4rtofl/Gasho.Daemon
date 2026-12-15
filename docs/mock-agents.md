@@ -28,6 +28,7 @@ echo GASHO_MOCK_AGENTS=1 >> ~/.config/gasho/daemon.env
 | `GASHO_MOCK_AGENTS` | モックを使う | 使わない |
 | `GASHO_MOCK_AGENTS_FOLDER` | 見本の会話を置くフォルダー | ホームのフォルダー |
 | `GASHO_MOCK_AGENTS_DELAY_MS` | 返事を少しずつ書くときの間（ミリ秒） | 150 |
+| `GASHO_MOCK_SENJU_HUB` | 仮の Senju の登録のコードを出す `gasho-hub` の場所（下の「仮の Senju」） | gasho-daemon のフォルダーの隣の `hub/gasho-hub` |
 
 ## 見本の会話
 
@@ -88,8 +89,11 @@ Reactions の画面（Beta 機能 `reactions`。4rtofl/Gasho.Epic#823）を確�
 | `/mock:background` | バックグラウンドの作業 | （「/」からだけ。Claude Code と Codex） | コマンド（`npm test`・`npm run build`）をバックグラウンドで始めてターンを終え、少しして 1 つずつ終える |
 | `/mock:subagent` | サブエージェント | （「/」からだけ。Claude Code だけ） | サブエージェントに README を読ませて待ち、もう 1 つをバックグラウンドで動かしてターンを終え、少しして終える |
 | `/mock:reaction` | Reaction を決める | （「/」からだけ。Claude Code だけ） | Reaction の会話で、`gasho-daemon automation edit <ID> --on schedule --at 09:00 --days mon,…,fri --cwd <見本のフォルダー> --prompt /cur` を実行して、その Reaction を平日の朝 9 時に動くものに決め（作りかけなら有効にし）、決めたことを表で返す。Reaction の会話でないと、そう書いて何もしない |
+| `/mock:screen` | 画面を見る | （「/」からだけ） | 画面の道具で、端末の一覧を見て（`screen_devices`）、仮の Senju「モックの Senju（つながっている）」の画面を撮り（`screen_screenshot`）、一部を拡大する（`screen_zoom`）。このセッションで初めて見るときは、確認のカード（見る）が出る |
+| `/mock:screen-operate` | 画面を操作する | （「/」からだけ） | 「モックの Senju（つながっている）」の画面を撮り、入力欄を押し（`screen_click`）、「こんにちは、Gasho」を打ち（`screen_type_text`）、「送る」のボタンを押す。初めて操作するときは、確認のカード（操作する）が出る。ほかのセッションがその端末の操作の許可を持っていると、カードは「このセッションに移す」になる |
+| `/mock:screen-refused` | 画面が使えないとき | （「/」からだけ） | 「モックの Senju（止まっている）」と「モックの Senju（人の操作が要る）」の画面を撮ろうとし、断られた理由を返す |
 
-待つあいだ・質問・計画の承認・ファイルを送る・バックグラウンドの作業・サブエージェント・Reaction を決めるは、そのときに動いているところを見るものなので、言葉を持たず、ふつうの返事の言葉の一覧にも出しません。見本の会話にも入れません。
+待つあいだ・質問・計画の承認・ファイルを送る・バックグラウンドの作業・サブエージェント・Reaction を決める・画面の 3 つは、そのときに動いているところを見るものなので、言葉を持たず、ふつうの返事の言葉の一覧にも出しません。見本の会話にも入れません。
 
 「/」の一覧は、エージェントごとに、本物と同じ口で出します。gasho-daemon は、本物のときと同じに読みます。
 
@@ -142,6 +146,7 @@ Reactions の画面（Beta 機能 `reactions`。4rtofl/Gasho.Epic#823）を確�
 | `text_file` | | `scenarios/` のファイル（`.md` など）の中身を、`text` と同じに書く。長い文はこちらに置く |
 | `command` | `output`・`ask` | コマンドを実行したことにして、`output` を出力として返す。`ask` が `true` なら、先に実行の許可を求め、拒否されたら止める |
 | `tool` | `input` | Gasho の MCP の道具（今は `set_steps`）を、`input` で呼んだことにする。答えは、Gasho の MCP のサーバーと同じ |
+| `screen` | `input`・`may_refuse` | 画面の道具（`screen_screenshot` など、`daemon/src/senju/tools.rs` の 10 個）を、`input` で本当に呼ぶ（下の「画面の道具と仮の Senju」）。答えを道具の答えとして見せる。セッションに画面の道具が無ければ、そう書いて止める。答えが誤り（断られた）なら、止める。`may_refuse` が `true` なら、断られても続ける |
 | `wait` | `then` | `gasho-daemon session wait --for <wait> --then <then>` を実行して、待つ状態になる（下の「待つ・質問・計画の承認」）。どちらも空でない文 |
 | `automation` | | セッションのフォルダー（`mock-agents/reactions/<ID>`）の Reaction に、`gasho-daemon automation edit <ID>` をこの引数の並びで実行する（下の「Reaction を決める」）。引数の `{folder}` は見本のフォルダーになる。`agents` が `["claude"]` のシナリオにだけ置ける |
 | `question` | `header`・`options` | 質問（`question`）を、見出し（`header`）と選択肢（`options`。`label` と `description` のオブジェクトを 2〜4 個）で出し、答えを待つ。後の `text` の `{answer}` が、答え（選んだ `label` と書いた文）になる。答えがないと、そこで止める |
@@ -152,11 +157,11 @@ Reactions の画面（Beta 機能 `reactions`。4rtofl/Gasho.Epic#823）を確�
 | `image` | | モックの PNG（`daemon/src/mock_agents/mock-image.png`）を、セッションのフォルダーの中のこの相対パス（`.png`）に、フォルダーも作って書く。画面には何も出さない。書けなくても、ターンは続ける |
 | `fail` | | ターンを、この文のエラーで止める。最後の歩みにだけ置ける |
 
-`{answer}` は、`question` より後の `text` にだけ書けます。`wait`・`automation`・`question`・`plan`・`send_file`・`background`・`subagent`・`image` は、`sample` のあるシナリオには置けません。
+`{answer}` は、`question` より後の `text` にだけ書けます。`wait`・`automation`・`question`・`plan`・`send_file`・`background`・`subagent`・`image`・`screen` は、`sample` のあるシナリオには置けません。
 
 `send_file` で送れるのは、`daemon/src/mock_agents/samples/` のファイルです。ビルドのときに、このフォルダーのファイルをすべて gasho-daemon に埋め込みます（`daemon/build.rs`）。今は、画像（`gasho-mock-sample.png`）、動画（`gasho-mock-sample.mp4`。2 秒）、表（`gasho-mock-sample.csv`）、文（`gasho-mock-notes.txt`）です。画像と動画は、モックのために描いたものです。
 
-今ある種類だけのシナリオは、ファイルを 1 つ足すだけで、「/」の一覧に並び、動きます。形の誤ったファイル、知らない種類や鍵、無い `text_file`、`set_steps` が受けない `input`、選択肢の数の誤った `question`、Claude Code のほかにも出す `plan` があると、`cargo test` が落ちます（`daemon/src/mock_agents/scenario.rs` の試験）。`samples/` に無い `send_file` のファイル、`background` を置いた Antigravity のシナリオ、Claude Code のほかにも出す `send_file`・`subagent`・`automation` でも落ちます。新しい種類は、`scenario.rs` の `Step` と `KINDS` に足し、各エージェントのモック（`claude.rs`・`codex.rs`・`agy.rs`）に、その見せ方を書きます。
+今ある種類だけのシナリオは、ファイルを 1 つ足すだけで、「/」の一覧に並び、動きます。形の誤ったファイル、知らない種類や鍵、無い `text_file`、`set_steps` が受けない `input`、画面の道具でない `screen` やその命令に読めない `input`、選択肢の数の誤った `question`、Claude Code のほかにも出す `plan` があると、`cargo test` が落ちます（`daemon/src/mock_agents/scenario.rs` の試験）。`samples/` に無い `send_file` のファイル、`background` を置いた Antigravity のシナリオ、Claude Code のほかにも出す `send_file`・`subagent`・`automation` でも落ちます。新しい種類は、`scenario.rs` の `Step` と `KINDS` に足し、各エージェントのモック（`claude.rs`・`codex.rs`・`agy.rs`）に、その見せ方を書きます。
 
 ### 見せ方
 
@@ -205,13 +210,67 @@ Reactions の画面（Beta 機能 `reactions`。4rtofl/Gasho.Epic#823）を確�
 
 Claude Code のモックは、同じ出来事に当たる hook を、本物と同じく同時に走らせます。PermissionRequest では、決めた答えが 1 つ届いた時点で進めます。`AskUserQuestion` には、設定のファイルの `gasho-daemon hooks relay` と、`--settings` の `gasho-terminal-host question-hook` の 2 つが当たり、gasho-daemon は、同時に届いた 2 つを 1 枚のカードにまとめ、答えを両方に返します（`permissions.rs` の `PermissionRequests::add`）。
 
-モックは、コマンドを実際には実行しません。ファイルは、送る見本のファイルと、`image` の歩みの PNG のほかは作りません。外に働きかけるのは、Claude Code の `gasho-daemon session wait` が control socket に送る `session.wait` と、`gasho-daemon automation edit` が送る `automation.list`・`automation.update` だけです。
+モックは、コマンドを実際には実行しません。ファイルは、送る見本のファイルと、`image` の歩みの PNG のほかは作りません。外に働きかけるのは、Claude Code の `gasho-daemon session wait` が control socket に送る `session.wait` と、`gasho-daemon automation edit` が送る `automation.list`・`automation.update`、3 つのエージェントの `screen` の歩みが送る `screen.call` だけです。
 
 ### 画像
 
 本文の画像の返事は、本文に Markdown で書いた画像を、画面がその場に出すかを見るためのものです。ファイルとして送る画像（`SendUserFile`）は、「ファイル・画像を送る」（`/mock:files`）で確かめます。`reply-images` が有効なとき、画面は本文の画像を、セッションのフォルダーの中のものはファイルのパネルと同じ `file.get` で、http・https のものはそのまま読みます。読めない画像は「画像：…」のリンクに戻します。そのため、3 つの画像は、画面では順に、書いた PNG・Gasho のアイコン・リンクに出ます。無効なときは、3 つともリンクのままです。
 
 本文の画像のシナリオの `order`（35）は、図（40）より前にしています。「図と画像」のように両方の言葉が入った文では、本文の画像のシナリオを選びます。「/」の一覧でも、図の前に並びます。
+
+### 画面の道具と仮の Senju
+
+画面のシナリオ（`/mock:screen`・`/mock:screen-operate`・`/mock:screen-refused`）は、Beta 機能 `senju`（4rtofl/Gasho.Epic#782）の画面、つまり問いのカード、セッションのカードの画面の許可、端末の画面の Senju の節を、検証ステージで触って確かめるためのものです（4rtofl/Gasho.Daemon#246）。
+
+#### 確かめる手順
+
+1. 設定で、チャネルを Beta にし、Beta 機能 `senju` を On にする。Gasho サーバーは、そのときだけ Senju を受けるので、そうすると仮の Senju がつながり、端末の一覧に 3 つ出ます
+2. 新しいセッションを起動する（画面の道具は、Senju が一覧にあるときに起動したセッションにだけ渡ります。それより前に起動したセッションには渡りません）
+3. 入力欄の「/」から、画面のシナリオを選ぶ
+4. 出た確認のカードに答える。「今回だけ」はその 1 回だけ、「このセッションのあいだ」はセッションが終わるまで許し、セッションのカードに画面の許可が出ます。「断る」と、このセッションでは聞き直さず、エージェントに理由が返ります。セッションのカードから許可をやめさせると、次の呼び出しで聞き直されます
+5. 「このセッションに移す」を見るには、セッションを 2 つ起動し、1 つ目で `/mock:screen-operate` に「このセッションのあいだ」で答えてから、2 つ目で `/mock:screen-operate` を選びます。確認のカードが「このセッションに移す」になり（「今回だけ」は出ない）、移すと 1 つ目の操作の許可は「見る」に下がります
+6. 端末の設定（使わせない・毎回聞く・見るのは聞かない・聞かずに操作させる）は、端末の画面の Senju の節で変えます。「見るのは聞かない」なら `/mock:screen` でカードが出ず、「使わせない」なら断られます
+
+仮の Senju が無い（下の「登録」ができなかった）とき、画面のシナリオを選ぶと、モックは「仮の Senju がありません（理由）」と書いて止まります。Senju はあっても、セッションに画面の道具が無いとき（Beta が Off、Senju が出る前に起動した）は、上の 1・2 を書いて止まります。
+
+#### 呼び方
+
+`screen` の歩みは、本物のエージェントと同じ道で呼びます。gasho-daemon は、画面の道具を渡すセッションに、Gasho の MCP のサーバー（`gasho-daemon mcp --tools …,screen`）を、セッションを見分ける鍵と control socket を環境変数（`GASHO_SCREEN_KEY`・`GASHO_SCREEN_SOCKET`）に入れて渡します（`daemon/src/session_args.rs`）。モックは、それを渡された所から読みます（`daemon/src/mock_agents/screen.rs`）。
+
+| エージェント | 読む所 | 呼び出しの見せ方 |
+|---|---|---|
+| Claude Code | `--mcp-config` の `gasho` | `mcp__gasho__screen_*` の `tool_use` と、答えの中身（画像は `source` の付いた `image`、文は `text`）の `tool_result`。断られたら `is_error` にし、`PostToolUseFailure` の hook を走らせる |
+| Codex | `thread/start`・`thread/resume`・`thread/fork` の `config` の `mcp_servers.gasho` | `mcpToolCall`（server `gasho`）。`result.content` は答えの中身のまま。断られたら `status` を `failed` にする（本物の Codex が `isError` の答えをどう見せるかは確かめていない） |
+| Antigravity | `session/new`・`session/load`・`session/resume` の `mcpServers` の `gasho` | `mcp_gasho_screen_*` の `tool_call`。本物の agy と同じく、呼ぶたびに `session/request_permission` を出し（`rawInput` に `ServerName: "gasho"`・`ToolName`）、gasho-daemon がそれを聞かずに許す（`daemon/src/antigravity.rs` の `gasho_tool_allowed`） |
+
+呼び出しそのものは、`gasho-daemon mcp` が呼ぶのと同じ関数（`daemon/src/senju/tools.rs` の `call_daemon`）で、control socket の `screen.call` に送ります。そこから先（`decide`、人への問い、Gasho サーバーへの `screen.request`、操作の記録）は、本物のときと同じです。モックだけの近道は 1 つで、`gasho-daemon mcp` を子のプロセスとして起動せず、その標準入出力（MCP の `tools/call`）を通らないことです。MCP のサーバーの処理は `daemon/src/mcp.rs` の試験で確かめているので、モックでは、モックの中から同じ関数を呼びます。
+
+呼び出しは、人の答えを待つあいだ、答えが返りません（最大で約 1 分。`ANSWER_WAIT`）。そのあいだ、セッションは動いているままです。
+
+#### 仮の Senju
+
+モックを有効にした gasho-daemon は、Gasho サーバーがこの機械にある（`127.0.0.1`・`localhost`・`[::1]`）ときだけ、自分のプロセスの中で、仮の Senju を 3 つ動かします（`daemon/src/mock_agents/senju.rs`）。どれも、本物の gasho-senju と同じ口で Gasho サーバーにつなぎます（Gasho.Hub の `docs/senju.md`）。そのため、端末の一覧、端末の設定（`senju.policy.set`）、Gasho サーバーの許可の記録と確かめは、本物のときと同じに動きます。
+
+| 名前 | 動いている机 | 状態 |
+|---|---|---|
+| モックの Senju（つながっている） | X11 | 使える。画面は 1 つ（`main`、1280 × 800） |
+| モックの Senju（止まっている） | macOS | 止めるスイッチが入っている（`stopped`） |
+| モックの Senju（人の操作が要る） | Windows | 人の操作を待っている（`needsHuman`：「ロック画面が出ています。…」） |
+
+- 状態は変わりません。端末の設定は、人が Gasho で変えたものです（既定は「毎回聞く」）
+- 「つながっている」は、自分の作り物の画面（窓、入力欄、「送る」のボタン、ポインター）を撮って返します。押すとポインターが動き、ボタンの上なら押した色になります。打つと入力欄に打った長さの帯が出ます。操作のあとは、`screenshot` が `false` でなければ、撮り直した画面を付けます。本物の画面には何もしません
+- 画面の外の座標や、`main` でない画面には、理由を付けて断ります
+- Gasho サーバーが Senju を受けないとき（close 4003：Beta が Off）は、3 秒おきにつなぎ直します。本物の gasho-senju よりずっと短い間です。設定でチャネルを Beta にしたら、すぐ一覧に出るようにするためです
+- 外された（close 4001）ら、登録し直します
+
+#### 登録
+
+本物の Senju は、人が Gasho で出した登録のコードで登録しますが、仮の Senju は、Gasho サーバーの CLI の `gasho-hub pair` でコードを出し、`POST /api/pair`（`kind: "senju"`）で登録します。登録した端末の id と token は、モックのフォルダーの `senju.json` に置き、次の起動からはそれでつなぎます。
+
+- `gasho-hub` は、`GASHO_MOCK_SENJU_HUB` があればそれ、無ければ gasho-daemon の実行ファイルのフォルダーの隣の `hub/gasho-hub` です。検証ステージ（Gasho.Epic の `infra/staging/container/entrypoint.sh`）が、gasho-daemon を `/opt/gasho/daemon/gasho-daemon`、gasho-hub を `/opt/gasho/hub/gasho-hub` に置くことに寄りかかっています
+- `gasho-hub pair` は、Gasho サーバーと同じ hub.db（`GASHO_DB`）を読みます。検証ステージでは、entrypoint が `GASHO_DB` を export しているので、gasho-daemon にも同じ値が渡ります
+- コードは、`gasho-hub pair` の出力の `registration code: <コード>` の行から読みます（Gasho.Hub の `go/internal/app/pair.go`）。この出力の形にも寄りかかっています
+- `gasho-hub` が見つからないとき、`pair` や登録が失敗したときは、ログに 1 行書き（`mock senju: …`）、仮の Senju なしで続けます。理由はモックのフォルダーの `senju-missing.txt` に書き、モックのエージェントが画面のシナリオで言います
 
 ## アカウントとログイン
 
@@ -262,6 +321,8 @@ Claude Code のモックは、同じ出来事に当たる hook を、本物と�
 | `mock-agents/automations.json`・`automation-runs.json`・`automation-events.json` | 自動処理（Reaction）と、その記録・見た出来事（state のフォルダーのものと同じ形。`daemon/src/automations.rs`）。本物のものとは分け、モックを有効にしているあいだは、本物の自動処理は読まず、動かさない。見本の Reaction とその記録（ID が `mock-`）は、起動のたびに置き直す |
 | `mock-agents/reactions/<ID>/` | Reaction の会話のセッションのフォルダー。Reaction を消すと消す |
 | `mock-agents/logged-out/` | ログアウトした `home`。起動のたびに消す |
+| `mock-agents/senju.json` | 仮の Senju の登録（名前・端末の id・token） |
+| `mock-agents/senju-missing.txt` | 仮の Senju が無い理由。仮の Senju がつながると消す |
 
 Codex の socket のパスが Unix socket の長さ（108 バイト）を超えるときは、`$XDG_RUNTIME_DIR/gasho-mock-codex-<ハッシュ>/` に置きます。
 

@@ -1,0 +1,33 @@
+{
+  "id": "screen-refused",
+  "name": "画面が使えないとき",
+  "description": "止まっている仮の Senju と、人の操作が要る仮の Senju の画面を撮ろうとして、断られた理由を返す（設定でチャネルを Beta にし、senju を On にしてから起動したセッションで）",
+  "agents": [
+    "claude",
+    "codex",
+    "antigravity"
+  ],
+  "order": 150,
+  "steps": [
+    {
+      "text": "「{quoted}」ですね。使えない状態の仮の Senju の画面を、撮ろうとしてみます。"
+    },
+    {
+      "screen": "screen_screenshot",
+      "input": {
+        "device": "モックの Senju（止まっている）"
+      },
+      "may_refuse": true
+    },
+    {
+      "screen": "screen_screenshot",
+      "input": {
+        "device": "モックの Senju（人の操作が要る）"
+      },
+      "may_refuse": true
+    },
+    {
+      "text": "どちらも断られました。止まっている端末は、利用者が止めるスイッチを戻すまで、人の操作が要る端末は、利用者がその機械で操作するまで、画面を使えません。同じ呼び出しは繰り返さず、利用者に伝えます（モック）。"
+    }
+  ]
+}
