@@ -1186,6 +1186,10 @@
               "description": "…and for Codex.",
               "type": "boolean"
             },
+            "canPinSessions": {
+              "description": "Answers session.pin.",
+              "type": "boolean"
+            },
             "canReadAccountUsage": {
               "description": "Answers usage.get with agent and account (the Beta feature account-usage is enabled).",
               "type": "boolean"
@@ -2865,6 +2869,31 @@
         {
           "additionalProperties": false,
           "properties": {
+            "pinned": {
+              "type": "boolean"
+            },
+            "requestId": {
+              "type": "string"
+            },
+            "sessionId": {
+              "type": "string"
+            },
+            "type": {
+              "const": "session.pin",
+              "type": "string"
+            }
+          },
+          "required": [
+            "pinned",
+            "requestId",
+            "sessionId",
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
             "account": {
               "type": "string"
             },
@@ -4381,6 +4410,10 @@
         },
         "pid": {
           "$ref": "#/definitions/Int"
+        },
+        "pinned": {
+          "description": "The session's tab is pinned (session.pin): the screens put it at the left end, with its status and its agent only. gasho-daemon keeps it across restarts, the same for every screen. Only while the Beta feature session-tab-pin is enabled; absent otherwise, when not pinned, and from a gasho-daemon before it was added.",
+          "type": "boolean"
         },
         "prLinks": {
           "items": {

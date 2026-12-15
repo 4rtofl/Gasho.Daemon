@@ -16,6 +16,7 @@ pub(crate) mod beta;
 pub(crate) mod busy;
 pub(crate) mod codex;
 mod conversation;
+pub(crate) mod pins;
 mod reads;
 mod stopping;
 mod trial;
@@ -309,6 +310,7 @@ pub(crate) fn new_session(row: &AgentRow) -> SessionInfo {
         ultracode: None,
         waiting_for: None,
         awaiting: None,
+        pinned: None,
         work: None,
         worktree: None,
     }
@@ -1145,6 +1147,7 @@ impl Daemon {
         sessions.extend(self.codex_view());
         sessions.extend(self.antigravity_view());
         self.with_awaiting(&mut sessions);
+        self.with_pins(&mut sessions);
         let mut s = self.state.lock().unwrap();
         sessions.sort_by_key(|i| std::cmp::Reverse(i.last_activity_at.map_or(0, |a| a.0)));
         let Ok(json) = serde_json::to_string(&sessions) else {
@@ -1364,6 +1367,7 @@ impl Daemon {
             can_pick_antigravity_account: agy_accounts,
             agents: Some(agents),
             can_end: Some(true),
+            can_pin_sessions: Some(true),
             can_cancel_input: Some(true),
             can_follow_hub: Some(self.cfg.server.is_some()),
             can_launch: s.can_launch,
@@ -1482,6 +1486,7 @@ impl Daemon {
             | H::SessionInput { request_id, .. }
             | H::SessionCancelInput { request_id, .. }
             | H::SessionRename { request_id, .. }
+            | H::SessionPin { request_id, .. }
             | H::SessionRemove { request_id, .. }
             | H::SessionEnd { request_id, .. }
             | H::WorktreeRemove { request_id, .. } => DaemonToHub::CommandResult {
