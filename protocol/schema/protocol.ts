@@ -976,7 +976,7 @@ export interface MachineInfo {
   canAutomations?: boolean;
   /**
    * Whether gasho-daemon answers automation.create, automation.edit, automation.remove, automation.run and
-   * automation.chat, and sends automation.run: the screens' Reactions (4rtofl/Gasho.Epic#823). Absent from an older one,
+   * automation.chat, and sends automationRun: the screens' Reactions (4rtofl/Gasho.Epic#823). Absent from an older one,
    * which answers automation.set and automation.runs only (canAutomations).
    */
   canReactions?: true;
