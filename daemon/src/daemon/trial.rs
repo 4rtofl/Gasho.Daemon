@@ -332,6 +332,8 @@ pub(super) mod tests {
             qwen_bin: "/nonexistent/gasho-test-qwen".into(),
             agy_hooks_file: dir.join("agy-hooks.json"),
             agy_home: dir.join("agy-home"),
+            codex_home: None,
+            accounts_dir: None,
             poll_interval_ms: 60_000,
             state_dir: dir.to_path_buf(),
             plugin_data_dir: dir.join("plugin-data"),

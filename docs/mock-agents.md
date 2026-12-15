@@ -6,7 +6,7 @@ SPDX-License-Identifier: MPL-2.0
 
 # エージェントのモック
 
-gasho-daemon は、Claude Code・Codex・Antigravity の代わりに、決まった筋書きで答えるモックを動かせます（4rtofl/Gasho.Daemon#197）。AI を呼ばず、ログインも API キーも要らず、外のネットワークに出ません。検証ステージ（4rtofl/Gasho.Epic#614）で、会話の画面（送信、返事、ツールの呼び出し、許可の確認、エラー、使用量）を触って確かめるためのものです。
+gasho-daemon は、Claude Code・Codex・Antigravity の代わりに、決まった筋書きで答えるモックを動かせます（4rtofl/Gasho.Daemon#197）。AI を呼ばず、ログインも API キーも要らず、外のネットワークに出ません。検証ステージ（4rtofl/Gasho.Epic#614）で、会話の画面（送信、返事、ツールの呼び出し、許可の確認、エラー、使用量）と、アカウントの一覧と登録（下の「アカウントとログイン」）を触って確かめるためのものです。
 
 Gasho の画面と Gasho サーバーからは、本物と同じ `claude`・`codex`・`antigravity` のエージェントに見えます。
 
@@ -184,6 +184,25 @@ Claude Code のモックは、同じ出来事に当たる hook を、本物と�
 
 本文の画像のシナリオの `order`（35）は、図（40）より前にしています。「図と画像」のように両方の言葉が入った文では、本文の画像のシナリオを選びます。「/」の一覧でも、図の前に並びます。
 
+## アカウントとログイン
+
+モックは、本物と同じ口でアカウントのログインに答えます（4rtofl/Gasho.Daemon#232、`daemon/src/mock_agents/login.rs`）。gasho-daemon のアカウントの処理（`daemon/src/accounts.rs`、`docs/accounts.md`）は、本物のときと同じに動くので、検証ステージで、アカウントの「＋」から Claude Code・Codex・Antigravity・API 接続を足し、「…」から既定にする・ログアウトするまでを触れます。Antigravity のアカウントと API 接続を画面から足せるのは、Beta 機能 `unified-accounts` が有効なときです（gasho-daemon の側で分けています。モックは分けません）。
+
+| エージェント | ログイン | 状態・ログアウト |
+|---|---|---|
+| Claude Code | `claude auth login`：URL を出し、`Paste code here if prompted >` でコードを待つ。6 文字より短いコードには `Invalid code` と書いて聞き直す（ログインは続く）。6 文字以上なら何でも通り、`Login successful.` で終える | `auth status --json`（ログインしていなければ `loggedIn: false` で 1 を返す）・`auth logout` |
+| Codex | app-server（stdio）の `account/login/start`（`chatgptDeviceCode`）：ページの URL とデバイスコード（`MOCK-…`）を返し、少しして（`GASHO_MOCK_AGENTS_DELAY_MS` の 40 倍。既定で 6 秒）、コードが入れられたことにして `account/login/completed` を送る。`account/login/cancel` で止める | `account/read`・`account/rateLimits/read`・`login status`・`logout` |
+| Antigravity | `agy login --no-browser`：URL を出し、`Paste the authorization code …` でコードを 1 回だけ待つ。6 文字より短いコードには `Error: token exchange failed …` と書いて、1 で終える（本物の agy と同じく、聞き直さない。gasho-daemon は「ログインできませんでした。もう一度ログインを始めてください。」を出す） | `login --status`（`Signed in as <メールアドレス> (Google OAuth).`）・`logout` |
+
+- ログインで開くページは `https://example.com/gasho-mock-login?agent=<claude|codex|agy>` です。本物のログインのページではありません。コードは、ページに関わらず、6 文字以上の文なら何でも通ります
+- 足したアカウントは、エージェントごとに足した順の番号で、`claude-1@example.com`・`codex-1@example.com`・`agy-1@example.com` のメールアドレスになります。プランは、Claude Code が `pro`・`team`・`max`、Codex が `pro`・`team`・`plus` の順に回ります。Antigravity は、本物と同じくプランを言いません
+- `home` は、いつも `mock@example.com`（Claude Code は `max`、Codex は `plus`）でログインしています。`home` をログアウトすると、gasho-daemon を起動し直すまで、ログインしていない状態になります
+- 使用量（Claude Code の `get_usage`、Codex の `account/rateLimits/read`）は、アカウントの番号から作った、アカウントごとの値です（`home` は今までと同じ 12%・40%）
+- アカウントは、gasho-daemon が渡すフォルダー（Claude Code の `CLAUDE_CONFIG_DIR`、Codex の `CODEX_HOME`、agy の `HOME`）で分けます。ログインは、本物の CLI と同じ所のファイル（`.credentials.json`・`auth.json`・`.gemini/antigravity-cli/antigravity-oauth-token`）に、作り物のメールアドレスとプランを書きます。トークンは書きません
+- そのフォルダーがモックのフォルダー（`mock-agents/`）の外なら、`home` とみなし、読みも書きもしません。本物の `~/.claude`・`~/.codex`・`~/.gemini` に触れないためです
+- モックを有効にすると、gasho-daemon は、アカウントの一覧（`accounts.json`・`accounts/`）を、本物のものと分けて `mock-agents/` に置きます。Codex と Antigravity の `home` も、`mock-agents/codex/` と `mock-agents/agy-home/` にします。アカウントのフォルダーは `home` の中へのリンクを持つので、どれもモックのフォルダーの中を指します。モックを有効にしていないときは、どれも変わりません
+- 会話は、どのアカウントでも、モックの同じ所（`claude/`・`codex/mock-threads/`・`agy/sessions/`）に書きます。本物でも、アカウントのフォルダーは `home` の会話へのリンクを持つので、同じに見えます。Codex の app-server は、アカウントごとに、そのアカウントのフォルダーの socket で動きます
+
 ## 作り
 
 モックは gasho-daemon 自身の隠しサブコマンド `gasho-daemon mock-agent claude|codex|agy|qwen …` です。gasho-daemon は、state のフォルダーの `mock-agents/bin/` に、これを呼ぶ `claude`・`codex`・`agy`・`qwen` を書き、本物の代わりに起動します。`qwen` は Antigravity のモック（`agy.rs`）が Qwen Code の設定の項目（「思考なし」のある `reasoning_effort`）で答えるもので、会話は `qwen/` に置きます。Beta 機能「Qwen Code」が On のときだけ使われます。見本の会話はありません。
@@ -192,13 +211,13 @@ Claude Code のモックは、同じ出来事に当たる hook を、本物と�
 
 | エージェント | モックが答える口 |
 |---|---|
-| Claude Code | セッションの端末に、本物と同じ形の画面（バナー、入力の箱、許可のダイアログ）を描く。`sessions/<pid>.json` と会話の記録（`projects/<フォルダー>/<id>.jsonl`）を書く。設定のフック（`hooks relay`）と `--settings` のステータス行を、本物と同じに走らせる。`--version`・`auth status`・`agents --json`・`-p` にも答える |
-| Codex | `--version`・`login status`、stdio の `app-server`、`app-server daemon start`・`stop`。daemon start は、Unix socket の上の WebSocket で JSON-RPC を話す app-server を、切り離して起動する |
-| Antigravity | `--version`・`models`、`acp`（ACP を標準入出力で話す）。`session/load` で、過去の会話を流し直す |
+| Claude Code | セッションの端末に、本物と同じ形の画面（バナー、入力の箱、許可のダイアログ）を描く。`sessions/<pid>.json` と会話の記録（`projects/<フォルダー>/<id>.jsonl`）を書く。設定のフック（`hooks relay`）と `--settings` のステータス行を、本物と同じに走らせる。`--version`・`auth status`・`auth login`・`auth logout`・`agents --json`・`-p` にも答える |
+| Codex | `--version`・`login status`・`logout`、stdio の `app-server`（アカウントの読み取りとログイン）、`app-server daemon start`・`stop`。daemon start は、Unix socket の上の WebSocket で JSON-RPC を話す app-server を、切り離して起動する |
+| Antigravity | `--version`・`models`・`login --no-browser`・`login --status`・`logout`、`acp`（ACP を標準入出力で話す）。`session/load` で、過去の会話を流し直す |
 
 ### 書く場所
 
-モックが書くのは、state のフォルダーの `mock-agents/` の下と、本文の画像のシナリオの PNG（セッションのフォルダーの `gasho-mock/mock-image.png`）だけです。本物の `~/.claude`・`~/.codex`・`~/.gemini` は読みも書きもしません。
+モックが書くのは、state のフォルダーの `mock-agents/` の下（モックで足したアカウントのフォルダーも、ここにある）と、本文の画像のシナリオの PNG（セッションのフォルダーの `gasho-mock/mock-image.png`）だけです。本物の `~/.claude`・`~/.codex`・`~/.gemini` は読みも書きもしません。
 
 | 場所 | 中身 |
 |---|---|
@@ -208,10 +227,15 @@ Claude Code のモックは、同じ出来事に当たる hook を、本物と�
 | `mock-agents/codex/` | Codex の会話（`mock-threads/`）と app-server の socket |
 | `mock-agents/agy/` | Antigravity の会話（`sessions/`） |
 | `mock-agents/agy-hooks.json` | agy の hook のファイルの代わり |
+| `mock-agents/agy-home/` | Antigravity の `home`（agy の `HOME` の代わり）。`.gemini/antigravity-cli/` を起動のたびに作る |
+| `mock-agents/accounts.json`・`mock-agents/accounts/` | モックで足したアカウント（`docs/accounts.md` の `accounts.json`・`accounts/` と同じ形）。本物のものとは分ける |
+| `mock-agents/logins.json` | 足したアカウントに付けた番号（エージェントごと） |
+| `mock-agents/logged-out/` | ログアウトした `home`。起動のたびに消す |
 
 Codex の socket のパスが Unix socket の長さ（108 バイト）を超えるときは、`$XDG_RUNTIME_DIR/gasho-mock-codex-<ハッシュ>/` に置きます。
 
 ### できないこと
 
 - AI に頼む操作（モデルの切り替えのピッカー、`/compact` など、Claude Code のスラッシュコマンド）は、モックでは何もしません。「/」のコマンドで動くのは、シナリオ（`/mock:<id>`）と、`/rename`・`/exit` だけです
-- アカウントを足しても、モックはいつも同じフォルダーを使います（アカウントのフォルダーは本物の `~/.claude`・`~/.codex` へのリンクを持つため、従いません）
+- ログインのページは無く、コードは確かめません（6 文字以上なら通る）。Codex のデバイスコードは、入れなくても、少しすると通ります
+- Claude Code の会話の中の使用量（ステータス行の上限）は、アカウントに関わらず同じ値です。アカウントごとに分かれるのは、アカウントの一覧で読む使用量だけです

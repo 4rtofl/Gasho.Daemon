@@ -5,9 +5,10 @@
 // The mock of Antigravity's CLI (`gasho-daemon mock-agent agy …`, mock_agents.rs): `agy --version`, `agy models`, and
 // `agy acp`, which speaks the Agent Client Protocol on its standard input and output as agy does (acp_rpc.rs,
 // antigravity.rs). Its conversations are files of its own (scenario::Store) in agy/ of the mocks' folder, which
-// session/load plays back; it reads nothing of a real agy. The same mock stands for Qwen Code (`gasho-daemon mock-agent
-// qwen …`: `qwen --version` and `qwen --acp`), with Qwen Code's configOptions (reasoning_effort, with "none") and its
-// conversations in qwen/.
+// session/load plays back, for every account; it reads nothing of a real agy. Also `agy login --no-browser`,
+// `login --status` and `logout`, for the account of its HOME (login.rs). The same mock stands for Qwen Code
+// (`gasho-daemon mock-agent qwen …`: `qwen --version` and `qwen --acp`), with Qwen Code's configOptions
+// (reasoning_effort, with "none") and its conversations in qwen/.
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
@@ -18,6 +19,7 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::sync::{mpsc, oneshot};
 
+use super::login::{self, Account, Cli};
 use super::scenario::{self, Conversation, Event, Outcome, Step, Store, Turn};
 use crate::managed::random_uuid;
 use crate::util::{iso_time, now_ms};
@@ -89,6 +91,33 @@ pub fn main(args: &[String]) -> i32 {
             println!("{MODEL}");
             0
         }
+        Some("login") if args.get(1).map(String::as_str) == Some("--status") => match current() {
+            Some(a) => {
+                let (said, code) = login_status(&a);
+                if code == 0 {
+                    println!("{said}");
+                } else {
+                    eprintln!("{said}");
+                }
+                code
+            }
+            None => no_folder(),
+        },
+        Some("login") => match current() {
+            Some(a) => login(&a, &mut std::io::stdin().lock(), &mut std::io::stdout()),
+            None => no_folder(),
+        },
+        Some("logout") => match current().map(|a| a.log_out()) {
+            Some(Ok(())) => {
+                println!("Signed out.");
+                0
+            }
+            Some(Err(e)) => {
+                eprintln!("Error: failed to remove saved credentials: {e}");
+                1
+            }
+            None => no_folder(),
+        },
         Some("acp") => {
             let Some(store) = store() else {
                 eprintln!("the mock of agy has no folder (GASHO_MOCK_HOME)");
@@ -99,6 +128,58 @@ pub fn main(args: &[String]) -> i32 {
         _ => {
             eprintln!("the mock of agy does not know: {}", args.join(" "));
             2
+        }
+    }
+}
+
+/// The account of the mock's HOME (login.rs): one of the mocks' accounts, else "home" (agy-home/ in the mocks'
+/// folder). A real ~/.gemini is never read nor written.
+fn current() -> Option<Account> {
+    Account::current(Cli::Agy)
+}
+
+fn no_folder() -> i32 {
+    eprintln!("the mock of agy has no folder (GASHO_MOCK_HOME)");
+    1
+}
+
+/// What `agy login --status` says, with its exit code: 1 when not signed in.
+fn login_status(account: &Account) -> (String, i32) {
+    match account.identity() {
+        Some(me) => (format!("Signed in as {} (Google OAuth).", me.email), 0),
+        None => ("Error: not signed in; run 'agy login' to sign in".into(), 1),
+    }
+}
+
+/// `agy login [--no-browser]` on its terminal, as agy's: the URL to open, then the code its page shows. A wrong one
+/// (shorter than a page's) ends the login, as agy does not ask again.
+fn login(account: &Account, input: &mut dyn std::io::BufRead, out: &mut dyn std::io::Write) -> i32 {
+    let _ = write!(
+        out,
+        "Open this URL in a browser to sign in with Google:\n\n  {}\n\nPaste the authorization code (or full callback URL) and press Enter:\n",
+        login::login_page(Cli::Agy)
+    )
+    .and_then(|()| out.flush());
+    let mut code = String::new();
+    if input.read_line(&mut code).unwrap_or(0) == 0 {
+        let _ = writeln!(out, "Error: login cancelled: no authorization code was entered");
+        return 1;
+    }
+    if !login::code_taken(&code) {
+        let _ = writeln!(
+            out,
+            "Error: token exchange failed: oauth2: \"invalid_grant\" \"Bad Request\""
+        );
+        return 1;
+    }
+    match account.log_in() {
+        Ok(me) => {
+            let _ = writeln!(out, "Signed in as {} (Google OAuth).", me.email);
+            0
+        }
+        Err(e) => {
+            let _ = writeln!(out, "Error: {e}");
+            1
         }
     }
 }
@@ -760,6 +841,43 @@ fn commands_update(scenarios: &scenario::Scenarios) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn login_takes_a_code_of_the_page_once_and_ends_on_a_short_one_as_agy_does() {
+        let t = tempfile::tempdir().unwrap();
+        let mocks = t.path().join("mock-agents");
+        let dir = mocks.join("accounts/antigravity/0f8fad5b-d9cb-469f-a165-70867728950e");
+        std::fs::create_dir_all(&dir).unwrap();
+        let account = Account::of(Cli::Agy, &mocks, Some(&dir));
+        let state = |a: &Account| {
+            let (said, code) = login_status(a);
+            crate::accounts::agy_state_of(&said, Some(code))
+        };
+        assert_eq!(state(&account).status, gasho_protocol::AgentStatus::LoginRequired);
+        let mut out = Vec::new();
+        assert_eq!(login(&account, &mut "abc\n".as_bytes(), &mut out), 1);
+        let out = String::from_utf8(out).unwrap();
+        assert_eq!(
+            crate::accounts::url_in(&out).as_deref(),
+            Some("https://example.com/gasho-mock-login?agent=agy")
+        );
+        assert_eq!(out.matches(crate::accounts::AGY_ASKS).count(), 1);
+        assert_eq!(account.identity(), None);
+        assert_eq!(login(&account, &mut "4/0AbCdEfGh\n".as_bytes(), &mut Vec::new()), 0);
+        let st = state(&account);
+        assert_eq!(st.status, gasho_protocol::AgentStatus::Available);
+        assert_eq!((st.email.as_deref(), st.plan), (Some("agy-1@example.com"), None));
+        // Where agy keeps its login under HOME, the only thing gasho-daemon keeps of what it wrote.
+        assert!(dir.join(login::AGY_TOKEN).is_file());
+        account.log_out().unwrap();
+        assert_eq!(state(&account).status, gasho_protocol::AgentStatus::LoginRequired);
+        // "home" is signed in as the mocks' own.
+        assert_eq!(
+            state(&Account::of(Cli::Agy, &mocks, None)).email.as_deref(),
+            Some(login::HOME_EMAIL)
+        );
+    }
+
     use crate::acp_rpc::{AcpRpc, Handler, Incoming};
 
     type Heard = Arc<Mutex<Vec<(String, Value)>>>;
