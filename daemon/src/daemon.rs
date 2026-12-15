@@ -307,6 +307,7 @@ pub(crate) fn new_session(row: &AgentRow) -> SessionInfo {
         terminal: None,
         tokens: None,
         ultracode: None,
+        fast: None,
         waiting_for: None,
         awaiting: None,
         work: None,

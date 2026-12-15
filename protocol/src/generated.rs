@@ -533,18 +533,19 @@ impl ::std::convert::From<&AgentModel> for AgentModel {
         value.clone()
     }
 }
-///What a session of an agent can do besides talking: switch the model, the effort level and ultracode, carry files, be forked, list its work in the background, offer skills after "/", and run shell commands after "!". chat: its sessions can be started as chats (session.launch's `profile: "chat"`), for an agent whose chats are told by this rather than by MachineInfo.profiles (Antigravity's, 4rtofl/Gasho.Epic#649).
+///What a session of an agent can do besides talking: switch the model, the effort level, ultracode and fast mode, carry files, be forked, list its work in the background, offer skills after "/", and run shell commands after "!". chat: its sessions can be started as chats (session.launch's `profile: "chat"`), for an agent whose chats are told by this rather than by MachineInfo.profiles (Antigravity's, 4rtofl/Gasho.Epic#649).
 ///
 /// <details><summary>JSON schema</summary>
 ///
 /// ```json
 ///{
-///  "description": "What a session of an agent can do besides talking: switch the model, the effort level and ultracode, carry files, be forked, list its work in the background, offer skills after \"/\", and run shell commands after \"!\". chat: its sessions can be started as chats (session.launch's `profile: \"chat\"`), for an agent whose chats are told by this rather than by MachineInfo.profiles (Antigravity's, 4rtofl/Gasho.Epic#649).",
+///  "description": "What a session of an agent can do besides talking: switch the model, the effort level, ultracode and fast mode, carry files, be forked, list its work in the background, offer skills after \"/\", and run shell commands after \"!\". chat: its sessions can be started as chats (session.launch's `profile: \"chat\"`), for an agent whose chats are told by this rather than by MachineInfo.profiles (Antigravity's, 4rtofl/Gasho.Epic#649).",
 ///  "type": "string",
 ///  "enum": [
 ///    "model",
 ///    "effort",
 ///    "ultracode",
+///    "fast",
 ///    "files",
 ///    "fork",
 ///    "background",
@@ -563,6 +564,8 @@ pub enum AgentOperation {
     Effort,
     #[serde(rename = "ultracode")]
     Ultracode,
+    #[serde(rename = "fast")]
+    Fast,
     #[serde(rename = "files")]
     Files,
     #[serde(rename = "fork")]
@@ -590,6 +593,7 @@ impl ::std::fmt::Display for AgentOperation {
             Self::Model => f.write_str("model"),
             Self::Effort => f.write_str("effort"),
             Self::Ultracode => f.write_str("ultracode"),
+            Self::Fast => f.write_str("fast"),
             Self::Files => f.write_str("files"),
             Self::Fork => f.write_str("fork"),
             Self::Background => f.write_str("background"),
@@ -607,6 +611,7 @@ impl ::std::str::FromStr for AgentOperation {
             "model" => Ok(Self::Model),
             "effort" => Ok(Self::Effort),
             "ultracode" => Ok(Self::Ultracode),
+            "fast" => Ok(Self::Fast),
             "files" => Ok(Self::Files),
             "fork" => Ok(Self::Fork),
             "background" => Ok(Self::Background),
@@ -5526,6 +5531,9 @@ impl ::std::convert::From<&HookEvent> for HookEvent {
 ///        "effort": {
 ///          "$ref": "#/definitions/EffortLevel"
 ///        },
+///        "fast": {
+///          "type": "boolean"
+///        },
 ///        "files": {
 ///          "type": "array",
 ///          "items": {
@@ -6525,6 +6533,8 @@ pub enum HubToDaemon {
         #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
         effort: ::std::option::Option<EffortLevel>,
         #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        fast: ::std::option::Option<bool>,
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
         files: ::std::option::Option<::std::vec::Vec<InputFile>>,
         #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
         model: ::std::option::Option<SessionModel>,
@@ -6831,6 +6841,7 @@ impl ::std::convert::From<&Self> for HubToDaemon {
 ///    "model",
 ///    "effort",
 ///    "ultracode",
+///    "fast",
 ///    "files"
 ///  ]
 ///}
@@ -6844,6 +6855,8 @@ pub enum InputFeature {
     Effort,
     #[serde(rename = "ultracode")]
     Ultracode,
+    #[serde(rename = "fast")]
+    Fast,
     #[serde(rename = "files")]
     Files,
     /// A value this version does not know (sent by a newer peer): read, never written.
@@ -6861,6 +6874,7 @@ impl ::std::fmt::Display for InputFeature {
             Self::Model => f.write_str("model"),
             Self::Effort => f.write_str("effort"),
             Self::Ultracode => f.write_str("ultracode"),
+            Self::Fast => f.write_str("fast"),
             Self::Files => f.write_str("files"),
             Self::Unrecognized => "<unrecognized>".fmt(f),
         }
@@ -6873,6 +6887,7 @@ impl ::std::str::FromStr for InputFeature {
             "model" => Ok(Self::Model),
             "effort" => Ok(Self::Effort),
             "ultracode" => Ok(Self::Ultracode),
+            "fast" => Ok(Self::Fast),
             "files" => Ok(Self::Files),
             _ => Err("invalid value".into()),
         }
@@ -8561,6 +8576,10 @@ impl ::std::convert::From<&SessionAwaiting> for SessionAwaiting {
 ///      "description": "Sessions started from Gasho: the effort level and ultracode as Claude Code shows them above the prompt.",
 ///      "$ref": "#/definitions/EffortLevel"
 ///    },
+///    "fast": {
+///      "description": "Sessions started from Gasho: whether Claude Code's fast mode is on, as its transcript (`/fast`'s \"Fast mode ON\"), its status line (`fast_mode`) or the `↯` beside its prompt tells. Gasho starts its sessions with fast mode off, and it stays this session's own (Claude Code's fastModePerSessionOptIn).",
+///      "type": "boolean"
+///    },
 ///    "gitBranch": {
 ///      "type": "string"
 ///    },
@@ -8755,6 +8774,9 @@ pub struct SessionInfo {
     ///Sessions started from Gasho: the effort level and ultracode as Claude Code shows them above the prompt.
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub effort: ::std::option::Option<EffortLevel>,
+    ///Sessions started from Gasho: whether Claude Code's fast mode is on, as its transcript (`/fast`'s "Fast mode ON"), its status line (`fast_mode`) or the `↯` beside its prompt tells. Gasho starts its sessions with fast mode off, and it stays this session's own (Claude Code's fastModePerSessionOptIn).
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub fast: ::std::option::Option<bool>,
     #[serde(
         rename = "gitBranch",
         default,
@@ -9512,18 +9534,19 @@ impl ::std::convert::From<&SkillInfo> for SkillInfo {
         value.clone()
     }
 }
-///What can be switched with an input, for this session only.
+///What can be switched with an input, for this session only. fast: Claude Code's fast mode (Fable 5.2, Opus 5.5 and Opus 5), which draws from usage credits.
 ///
 /// <details><summary>JSON schema</summary>
 ///
 /// ```json
 ///{
-///  "description": "What can be switched with an input, for this session only.",
+///  "description": "What can be switched with an input, for this session only. fast: Claude Code's fast mode (Fable 5.2, Opus 5.5 and Opus 5), which draws from usage credits.",
 ///  "type": "string",
 ///  "enum": [
 ///    "model",
 ///    "effort",
-///    "ultracode"
+///    "ultracode",
+///    "fast"
 ///  ]
 ///}
 /// ```
@@ -9536,6 +9559,8 @@ pub enum SwitchField {
     Effort,
     #[serde(rename = "ultracode")]
     Ultracode,
+    #[serde(rename = "fast")]
+    Fast,
     /// A value this version does not know (sent by a newer peer): read, never written.
     #[serde(other, skip_serializing)]
     Unrecognized,
@@ -9551,6 +9576,7 @@ impl ::std::fmt::Display for SwitchField {
             Self::Model => f.write_str("model"),
             Self::Effort => f.write_str("effort"),
             Self::Ultracode => f.write_str("ultracode"),
+            Self::Fast => f.write_str("fast"),
             Self::Unrecognized => "<unrecognized>".fmt(f),
         }
     }
@@ -9562,6 +9588,7 @@ impl ::std::str::FromStr for SwitchField {
             "model" => Ok(Self::Model),
             "effort" => Ok(Self::Effort),
             "ultracode" => Ok(Self::Ultracode),
+            "fast" => Ok(Self::Fast),
             _ => Err("invalid value".into()),
         }
     }

@@ -542,6 +542,7 @@ async fn once_a_session_of_agy_has_run_its_models_are_listed_its_defaults_taken_
         model: None,
         effort: None,
         ultracode: None,
+        fast: None,
         agent_model: model.map(String::from),
         agent_effort: effort.map(String::from),
         files: None,
