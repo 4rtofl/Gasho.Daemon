@@ -69,7 +69,7 @@ chmod +x "$dir/gasho-daemon" "$dir/gasho-terminal-host"
 ```
 
 - `gh workflow run` の直後は、run がまだ一覧に出ないことがあります。`run` が空なら、数秒おいて `gh run list` をもう一度流します
-- Artifact は実行の権限を持たないので、受け取ったら `chmod +x` します
+- Artifact は実行の権限を残すとは限らないので、受け取ったら `chmod +x` します
 - `gasho-daemon` は、`gasho-terminal-host` を同じフォルダーから探します。2 つを離さずに使います
 - `build.yml` を変えた PR では、`pull_request` でも走ります（必須のチェックではありません）。その PR の run からも、同じように `gh run download` で受け取れます
 

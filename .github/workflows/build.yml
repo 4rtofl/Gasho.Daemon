@@ -43,7 +43,8 @@ jobs:
           key: build-linux-x64
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: node scripts/native.ts linux-x64
-      # The programs at the top of the Artifact. An Artifact keeps no file modes: chmod +x them after gh run download.
+      # The programs at the top of the Artifact (with the source they were built from, as in native/). An Artifact is not
+      # sure to keep the file modes: chmod +x them after gh run download.
       - uses: actions/upload-artifact@v4
         with:
           name: build-linux-x64
