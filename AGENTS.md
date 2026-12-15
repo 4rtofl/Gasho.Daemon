@@ -34,7 +34,7 @@ gh api graphql \
 
 ## ビルドと試験
 
-- Rust のリポジトリ（Gasho.Daemon・Gasho.GPUI）では、`cargo build`・`cargo clippy`・`cargo test` を手元で流しません。手元で流すのは `cargo fmt --all --check` と `reuse lint` だけです。clippy と test は PR の CI に任せ、落ちたら `gh run view <run> --log-failed` で読んで直します。Gasho.Epic の submodule の中でも同じです
+- Gasho.Daemon・Gasho.GPUI（Rust）と Gasho.Mobile（Gradle・Xcode）では、ビルドと試験（`cargo build`・`cargo clippy`・`cargo test`、`./gradlew` のテストとビルド、`xcodebuild`）を手元で流しません。手元で流すのは、そのリポジトリの CONTRIBUTING.md の「手元で確かめる」にある軽い確かめ（`cargo fmt --all --check`・`reuse lint` など）だけです。ほかは PR の CI に任せ、落ちたら `gh run view <run> --log-failed` で読んで直します。Gasho.Epic の submodule の中でも同じです
 - 試す前にマージされたくないときは、Draft の PR で CI を回します。sub PR の自動マージは Draft を対象にしません
 - できたバイナリが要るとき（画面を撮る、動きを確かめる）は、手元でビルドせず、そのリポジトリの CONTRIBUTING.md の手順で GitHub Actions にビルドさせ、Artifact を `gh run download` で受け取ります
 - 利用者が手元でのビルドを頼んだときと、GitHub Actions が使えないときだけ、手元でビルドします
