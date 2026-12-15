@@ -2,8 +2,8 @@
 //
 // SPDX-License-Identifier: MPL-2.0
 
-// terminal.test.ts (4rtofl/Gasho 91a86d8): real pseudo-terminals and real host processes (gasho-terminal-host, where
-// it is built beside this test), with a shell in place of Claude Code. No claude, no zellij, no systemd (a fake
+// terminal.test.ts (4rtofl/Gasho.Legacy 91a86d8): real pseudo-terminals and real host processes (gasho-terminal-host,
+// where it is built beside this test), with a shell in place of Claude Code. No claude, no zellij, no systemd (a fake
 // systemd-run at most).
 use std::os::unix::fs::PermissionsExt;
 use std::time::Instant;

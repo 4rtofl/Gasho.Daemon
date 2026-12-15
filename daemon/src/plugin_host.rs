@@ -4,9 +4,9 @@
 
 // One process running one version of a plugin's daemon part (HostProcess of plugins.ts). The TypeScript gasho-daemon
 // forks its plugin-host, which imports daemon.js; this one runs daemon.js itself (`node daemon.js`), into which the
-// plugin SDK (1.32 on) builds what plugin-host does (4rtofl/Gasho#383). The two say ToHost and FromHost to each other,
-// one message per line of JSON, over a Unix socket the process has at fd 3. The process ends its plugin's `stop` when
-// the socket closes, so it also ends when gasho-daemon is gone.
+// plugin SDK (1.32 on) builds what plugin-host does (4rtofl/Gasho.Legacy#383). The two say ToHost and FromHost to each
+// other, one message per line of JSON, over a Unix socket the process has at fd 3. The process ends its plugin's `stop`
+// when the socket closes, so it also ends when gasho-daemon is gone.
 use std::collections::HashMap;
 use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};

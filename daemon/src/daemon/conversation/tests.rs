@@ -2,7 +2,7 @@
 //
 // SPDX-License-Identifier: MPL-2.0
 
-// transcript.test.ts (4rtofl/Gasho 8720bef), for what the daemon does with a session's transcript.
+// transcript.test.ts (4rtofl/Gasho.Legacy 8720bef), for what the daemon does with a session's transcript.
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::Arc;

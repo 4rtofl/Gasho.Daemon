@@ -2,9 +2,9 @@
 //
 // SPDX-License-Identifier: MPL-2.0
 
-// hibernate.test.ts and the fork and resume parts of launch.test.ts (4rtofl/Gasho 91a86d8): the daemon against a fake
-// terminal, a fake `claude agents` (a script that prints the agents in a file) and processes standing in for Claude
-// Code, which are signalled.
+// hibernate.test.ts and the fork and resume parts of launch.test.ts (4rtofl/Gasho.Legacy 91a86d8): the daemon against a
+// fake terminal, a fake `claude agents` (a script that prints the agents in a file) and processes standing in for
+// Claude Code, which are signalled.
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};

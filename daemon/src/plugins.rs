@@ -2,15 +2,15 @@
 //
 // SPDX-License-Identifier: MPL-2.0
 
-// The daemon parts of plugins on this working server (plugins.ts, docs/plugins.md of 4rtofl/Gasho). The Gasho server
-// says which plugins to run and which version of each ("plugins"); gasho-daemon asks it for the code it does not have
-// yet ("plugin.code.get"), keeps it in its cache, and runs each daemon part in a process of its own (plugin_host.rs).
-// Calls from the plugins' web parts come as "plugin.request" and are answered with "plugin.response". A new version is
-// started beside the old one and takes the calls once it is ready; the old one ends when its calls have (hot reload).
-// What runs is told to the Gasho server with "plugin.status", which also tells it that this gasho-daemon runs plugins
-// at all. What the daemon parts ask gh for (ctx.github) is run here, by one GitHubProxy for all of them (github.rs).
-// Their events for the web parts (ctx.emit) go to the Gasho server as "plugin.event", at most once a second for each
-// topic.
+// The daemon parts of plugins on this working server (plugins.ts, docs/plugins.md of 4rtofl/Gasho.Legacy). The Gasho
+// server says which plugins to run and which version of each ("plugins"); gasho-daemon asks it for the code it does not
+// have yet ("plugin.code.get"), keeps it in its cache, and runs each daemon part in a process of its own
+// (plugin_host.rs). Calls from the plugins' web parts come as "plugin.request" and are answered with "plugin.response".
+// A new version is started beside the old one and takes the calls once it is ready; the old one ends when its calls
+// have (hot reload). What runs is told to the Gasho server with "plugin.status", which also tells it that this
+// gasho-daemon runs plugins at all. What the daemon parts ask gh for (ctx.github) is run here, by one GitHubProxy for
+// all of them (github.rs). Their events for the web parts (ctx.emit) go to the Gasho server as "plugin.event", at most
+// once a second for each topic.
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};

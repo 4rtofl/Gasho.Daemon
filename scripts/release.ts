@@ -2,13 +2,13 @@
 //
 // SPDX-License-Identifier: MPL-2.0
 
-// Publishes gasho-daemon to the GitHub Releases of this repository, as 4rtofl/Gasho's scripts/release.ts did for the
-// TypeScript one on npm: the workflow .github/workflows/release.yml runs it. A release is made only from the commit the
-// main of 4rtofl/Gasho.Epic points its submodule Gasho.Daemon at (the gitlink: 4rtofl/Gasho.Epic#232), not from the head
-// of main here: a pull request merged into main is released once the Gasho.Epic pull request that moves the gitlink is
-// merged. The gitlink is read from the contents API of Gasho.Epic ($GASHO_GITLINK_URL reads another: an http(s) URL that
-// answers JSON with its .sha, or a file: URL of a file with the 40-digit sha or {"sha": "..."}); not reading it stops
-// the plan, as not reading the series does.
+// Publishes gasho-daemon to the GitHub Releases of this repository, as 4rtofl/Gasho.Legacy's scripts/release.ts did for
+// the TypeScript one on npm: the workflow .github/workflows/release.yml runs it. A release is made only from the commit
+// the main of 4rtofl/Gasho.Epic points its submodule Gasho.Daemon at (the gitlink: 4rtofl/Gasho.Epic#232), not from the
+// head of main here: a pull request merged into main is released once the Gasho.Epic pull request that moves the
+// gitlink is merged. The gitlink is read from the contents API of Gasho.Epic ($GASHO_GITLINK_URL reads another: an
+// http(s) URL that answers JSON with its .sha, or a file: URL of a file with the 40-digit sha or {"sha": "..."}); not
+// reading it stops the plan, as not reading the series does.
 //
 // gasho-daemon is released when what goes into it changed from its last tag (daemon-v<version>) to the gitlink, or when
 // the series went up (below). The last tag must be in the history of the gitlink: when it is not (while moving to this

@@ -501,8 +501,8 @@ fn service_install_writes_the_unit_where_systemd_or_launchd_reads_it_and_restart
 }
 
 // launchd.test.ts: the commands that replace the agent, run against a fake launchctl that behaves as the one in
-// 4rtofl/Gasho#87: bootout returns while the old agent is still registered, and bootstrap fails with 5 (Input/output
-// error) until launchd has let it go. This machine's launchd and systemd are not touched.
+// 4rtofl/Gasho.Legacy#87: bootout returns while the old agent is still registered, and bootstrap fails with 5
+// (Input/output error) until launchd has let it go. This machine's launchd and systemd are not touched.
 
 const FAKE_LAUNCHCTL: &str = r#"#!/bin/sh
 dir=$(dirname "$0")

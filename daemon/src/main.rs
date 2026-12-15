@@ -2,14 +2,15 @@
 //
 // SPDX-License-Identifier: MPL-2.0
 
-// gasho-daemon in Rust: what 4rtofl/Gasho's apps/daemon (TypeScript) does, moved part by part (4rtofl/Gasho.Daemon#11).
-// This version registers the working server, connects to the Gasho server, sends its sessions and passes on Claude
-// Code's hooks and status line reports (#2), reads the sessions' conversations, tokens, files and git (#3), and starts
-// sessions, types into them, renames, ends and removes them, with `gasho-daemon session`, `worktree` and `attach` (#4),
-// hibernates them and brings them back, forks them, opens past conversations again, reads the model names, and makes
-// folders and repositories (#5), runs the plugins' daemon parts (#7), is updated from Gasho and set up with `service`,
-// `doctor` and `hooks` (#8), is installed by install.sh with `install` (#25), and updates itself from the releases on
-// GitHub, from Gasho or with `update` (#26). It reads and writes the same files as the TypeScript one.
+// gasho-daemon in Rust: what 4rtofl/Gasho.Legacy's apps/daemon (TypeScript) does, moved part by part
+// (4rtofl/Gasho.Daemon#11). This version registers the working server, connects to the Gasho server, sends its sessions
+// and passes on Claude Code's hooks and status line reports (#2), reads the sessions' conversations, tokens, files and
+// git (#3), and starts sessions, types into them, renames, ends and removes them, with `gasho-daemon session`,
+// `worktree` and `attach` (#4), hibernates them and brings them back, forks them, opens past conversations again, reads
+// the model names, and makes folders and repositories (#5), runs the plugins' daemon parts (#7), is updated from Gasho
+// and set up with `service`, `doctor` and `hooks` (#8), is installed by install.sh with `install` (#25), and updates
+// itself from the releases on GitHub, from Gasho or with `update` (#26). It reads and writes the same files as the
+// TypeScript one.
 //
 // `run`, as the service after an update, deals with the trial first (self_update.rs): before it reads its settings or
 // reaches the network, it counts its start in trial.json, or goes back to the version before and ends with 75 when it

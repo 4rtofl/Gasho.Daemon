@@ -2,7 +2,7 @@
 //
 // SPDX-License-Identifier: MPL-2.0
 
-// The screens of background.test.ts, permission-dialog.test.ts and managed.test.ts (4rtofl/Gasho 91a86d8) that
+// The screens of background.test.ts, permission-dialog.test.ts and managed.test.ts (4rtofl/Gasho.Legacy 91a86d8) that
 // dialogs.rs reads.
 use super::*;
 use crate::screen::tests::PICKER_DEFAULT_SONNET;

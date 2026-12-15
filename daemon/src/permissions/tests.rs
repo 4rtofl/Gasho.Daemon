@@ -2,8 +2,8 @@
 //
 // SPDX-License-Identifier: MPL-2.0
 
-// permissions.test.ts and the part of permission-dialog.test.ts that tells which call a dialog is about (4rtofl/Gasho
-// 91a86d8).
+// permissions.test.ts and the part of permission-dialog.test.ts that tells which call a dialog is about
+// (4rtofl/Gasho.Legacy 91a86d8).
 use super::*;
 use crate::dialogs::permission_dialog_text;
 use crate::dialogs::tests::{COMMAND_CHOICES, FILE_CHOICES, FIRST, SECOND, bottom, dashes, dialog, rule};
