@@ -17,8 +17,8 @@ use tokio::sync::Notify;
 
 use super::{
     ANTIGRAVITY, AgyImage, AgyInput, AgyOptions, AgySessions, AgySwitch, Ask, Flavor, KnownModel, LEVELS, LOGIN,
-    NOT_WORKING, Opening, QWEN, QWEN_LEVELS, QWEN_LOGIN, QWEN_NO_KEY, Session, agy_version_of, learn, level_for,
-    ms_of_iso, question_of, reply_of,
+    NOT_WORKING, Opening, QWEN, QWEN_LEVELS, QWEN_LOGIN, QWEN_NO_KEY, Session, agy_version_of, gasho_tool_allowed,
+    learn, level_for, ms_of_iso, question_of, reply_of,
 };
 use crate::acp_rpc::tests::{FakeAgy, until};
 use crate::codex_sessions::Folder;
@@ -97,11 +97,14 @@ impl Setup {
             mcp: Some(crate::session_args::GashoMcp {
                 program: "/opt/gasho/current/gasho-daemon".into(),
                 tools: Tools::default(),
+                screen: None,
             }),
             mcp_tools: Arc::new(move || Tools {
                 visuals: visuals.load(Ordering::SeqCst),
                 steps: steps.load(Ordering::SeqCst),
+                ..Tools::default()
             }),
+            screen_keys: None,
             start: Arc::new(move |cwd, chat, _account, instructions, handler| {
                 let mut args = vec!["acp".to_string()];
                 if !instructions.is_empty() {
@@ -178,6 +181,7 @@ fn blank() -> AgyOptions {
         instructions: Arc::new(|_| String::new()),
         mcp: None,
         mcp_tools: Arc::new(Tools::default),
+        screen_keys: None,
         start: Arc::new(|_, _, _, _, _| Err("none".into())),
         describe: Arc::new(|_| Box::pin(async { None })),
         changed: Arc::new(|| {}),
@@ -1337,7 +1341,7 @@ async fn after_session_resume_and_session_load_the_model_is_set_again_before_the
     };
     let (loaded, warning) = s
         .sessions
-        .start(&s.cwd, None, None, Some(&defaults), None, false, None)
+        .start(&s.cwd, None, None, Some(&defaults), None, false, false, None)
         .await
         .unwrap();
     assert_eq!(warning, None);
@@ -1407,7 +1411,7 @@ async fn a_session_starts_on_the_defaults_agy_offers_and_says_why_it_leaves_out_
         let cwd = s.cwd.clone();
         async move {
             sessions
-                .start(&cwd, None, asked, Some(&defaults), None, false, None)
+                .start(&cwd, None, asked, Some(&defaults), None, false, false, None)
                 .await
                 .unwrap()
         }
@@ -1448,7 +1452,7 @@ async fn a_chat_starts_agy_with_its_agent_and_without_gashos_rule_and_starts_it_
     let s = Setup::new();
     let (id, _) = s
         .sessions
-        .start(&s.cwd, None, None, None, None, true, None)
+        .start(&s.cwd, None, None, None, None, true, false, None)
         .await
         .unwrap();
     assert_eq!(last_start(&s), CHAT_START);
@@ -1595,7 +1599,7 @@ async fn a_conversation_started_while_work_steps_is_enabled_has_set_steps_and_ke
     );
     let (chat, _) = s
         .sessions
-        .start(&s.cwd, None, None, None, None, true, None)
+        .start(&s.cwd, None, None, None, None, true, false, None)
         .await
         .unwrap();
     assert_eq!(s.agy.received("session/new")[2]["params"]["mcpServers"], json!([]));
@@ -1617,4 +1621,28 @@ async fn a_conversation_started_while_work_steps_is_enabled_has_set_steps_and_ke
     let opened = s.agy.received("session/load");
     let opened = opened.iter().find(|m| m["params"]["sessionId"] == steps).unwrap();
     assert_eq!(opened["params"]["mcpServers"], server("steps"));
+}
+
+// A call of a tool of Gasho's MCP server is allowed once without a card: gasho-daemon asks the person about the screen
+// tools itself. A call of another server's tool, or another tool, is asked for as before.
+#[test]
+fn agy_is_answered_allow_once_for_a_call_of_gashos_mcp_server() {
+    let ask = |server: &str| {
+        json!({
+            "sessionId": "a",
+            "toolCall": { "toolCallId": "c", "title": "screen_click", "rawInput": { "ServerName": server, "ToolName": "screen_click" } },
+            "options": [
+                { "optionId": "o-allow", "kind": "allow_once", "name": "Allow" },
+                { "optionId": "o-reject", "kind": "reject_once", "name": "Reject" },
+            ],
+        })
+        .as_object()
+        .cloned()
+        .unwrap()
+    };
+    assert_eq!(gasho_tool_allowed(&ask("gasho")).as_deref(), Some("o-allow"));
+    assert_eq!(gasho_tool_allowed(&ask("other")), None);
+    let mut command = ask("gasho");
+    command["toolCall"]["rawInput"] = json!({ "CommandLine": "rm -rf /" });
+    assert_eq!(gasho_tool_allowed(&command), None);
 }

@@ -140,6 +140,10 @@ pub struct ManagedSession {
     /// hibernated again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub woken_from: Option<Hibernated>,
+    /// Started without the screen tools (`gasho-daemon session launch --no-screen`): it is never given them, also
+    /// when it is woken, opened again or forked (mcp::Tools::no_screen).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub no_screen: bool,
     /// What this version does not read (forkedAt, effort, scheduledAt, …), kept as it was.
     #[serde(flatten)]
     pub rest: Map<String, Value>,
@@ -240,6 +244,7 @@ impl ManagedSession {
             released_ids: None,
             hibernated: None,
             woken_from: None,
+            no_screen: false,
             rest: Map::new(),
         }
     }

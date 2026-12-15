@@ -23,6 +23,7 @@ mod conversation;
 pub(crate) mod pins;
 mod reactions;
 mod reads;
+pub(crate) mod screen;
 mod stopping;
 mod trial;
 
@@ -239,6 +240,9 @@ pub struct Daemon {
     awaiting: awaiting::Awaiting,
     /// The automations that start sessions on GitHub's events (automations.rs, 4rtofl/Gasho.Epic#251).
     pub(crate) automations: automations::Automations,
+    /// The screen tools of the sessions: the Senjus, the grants and the sessions' keys (screen.rs, the Beta feature
+    /// senju).
+    pub(crate) screen: screen::ScreenTools,
 }
 
 /// A value of a field that `tracked` keeps as found in the folder (see `Daemon::cached`).
@@ -363,6 +367,7 @@ impl Daemon {
     pub fn new(cfg: DaemonConfig, launched: Launched, hub: Hub) -> Arc<Daemon> {
         let registered = RegisteredRepos::new(cfg.state_dir.join("repos.json"));
         let reading = Reading::new(&cfg);
+        let cfg_state_dir = cfg.state_dir.clone();
         reading.token_days.lock().unwrap().load();
         // The plugins reach the daemon (its sessions and folders) once it is made.
         let me = Arc::new(std::sync::OnceLock::new());
@@ -456,6 +461,7 @@ impl Daemon {
             beta: beta::BetaFeatures::default(),
             awaiting: awaiting::Awaiting::default(),
             automations,
+            screen: screen::ScreenTools::new(&cfg_state_dir),
         });
         let _ = me.set(Arc::downgrade(&d));
         d
@@ -1182,6 +1188,7 @@ impl Daemon {
         sessions.extend(self.antigravity_view());
         self.with_awaiting(&mut sessions);
         self.with_pins(&mut sessions);
+        self.with_screen(&mut sessions);
         let mut s = self.state.lock().unwrap();
         sessions.sort_by_key(|i| std::cmp::Reverse(i.last_activity_at.map_or(0, |a| a.0)));
         let Ok(json) = serde_json::to_string(&sessions) else {
@@ -1437,6 +1444,9 @@ impl Daemon {
 
     pub(crate) fn on_hub_message(self: &Arc<Self>, m: HubToDaemon) {
         use HubToDaemon as H;
+        // The screen tools (screen.rs) first: an answer to one of their questions is theirs, whichever agent the
+        // session runs.
+        let Some(m) = self.on_screen_message(m) else { return };
         // What is asked of Codex's sessions (codex.rs), what the screen reads of a session (reads.rs), and the
         // sessions Gasho starts (launch.rs).
         let Some(m) = self.on_account_message(m) else { return };
@@ -1573,8 +1583,7 @@ impl Daemon {
             | H::AutomationRemove { .. }
             | H::AutomationRun { .. }
             | H::AutomationChat { .. } => return,
-            // The screen tools of the Beta feature senju (4rtofl/Gasho.Epic#782) come later: until then, these are
-            // ignored as a type not known is.
+            // Answered by on_screen_message.
             H::ScreenResult { .. } | H::Senju { .. } | H::ScreenGrant { .. } | H::ScreenRevoke { .. } => return,
             // launch.defaults, agent.defaults and worktree.name.result are launch.rs's.
             H::Welcome

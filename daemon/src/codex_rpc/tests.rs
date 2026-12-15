@@ -325,3 +325,26 @@ async fn what_the_app_server_says_and_asks_is_heard_and_an_ended_connection_fail
     assert!(!rpc.open());
     assert!(matches!(rpc.request("x", json!({})).await, Err(RpcError::Closed(_))));
 }
+
+// Under a long CODEX_HOME, the app-server's socket is a link to one in /tmp (Codex puts it there): the link's target is
+// connected to. A short path, or a long one that is no link, is taken as it is.
+#[test]
+fn a_socket_path_too_long_to_connect_to_is_followed_to_the_link_codex_left() {
+    let dir = tempfile::tempdir().unwrap();
+    let deep = dir.path().join("a".repeat(60)).join("b".repeat(60));
+    std::fs::create_dir_all(&deep).unwrap();
+    let link = deep.join("app-server-control.sock");
+    std::os::unix::fs::symlink("/tmp/codex-daemon-1000/abc", &link).unwrap();
+    let link = link.to_str().unwrap();
+    assert!(link.len() > super::SOCKET_PATH_MAX);
+    assert_eq!(
+        super::reachable(link),
+        std::path::Path::new("/tmp/codex-daemon-1000/abc")
+    );
+    let missing = deep.join("none.sock");
+    assert_eq!(super::reachable(missing.to_str().unwrap()), missing);
+    assert_eq!(
+        super::reachable("/h/.codex/s.sock"),
+        std::path::Path::new("/h/.codex/s.sock")
+    );
+}

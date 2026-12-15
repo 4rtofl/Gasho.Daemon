@@ -67,6 +67,7 @@ mod release;
 mod repos;
 mod screen;
 mod self_update;
+mod senju;
 mod session_args;
 mod sessions;
 mod setup;

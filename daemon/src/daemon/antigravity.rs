@@ -131,11 +131,17 @@ pub(super) fn acp_parts(
         mcp: mcp_program.map(|p| GashoMcp {
             program: p.to_path_buf(),
             tools: Tools::default(),
+            screen: None,
         }),
         mcp_tools: {
             let daemon = daemon.clone();
             Arc::new(move || daemon().map(|d| d.mcp_tools()).unwrap_or_default())
         },
+        // The screen tools are Claude Code's, Codex's and Antigravity's (4rtofl/Gasho.Epic#782): Qwen Code asks for
+        // the calls of MCP servers in its own way, not tried with them.
+        screen_keys: (!qwen).then(|| {
+            Arc::new(super::screen::DaemonKeys(Arc::new(daemon.clone()))) as Arc<dyn crate::session_args::ScreenKeys>
+        }),
         // `agy acp`, as the person installed it: nothing else is passed to it but, for a chat, its agent (chat.rs),
         // written into the folder first. A chat is not started without it. It runs with the session's account
         // (accounts.rs): one added from Gasho as the HOME of its own. `qwen --acp`, with the rule (and no account).
@@ -513,6 +519,7 @@ impl Daemon {
         effort: Option<&str>,
         launched_by: Option<&str>,
         chat: bool,
+        no_screen: bool,
         account: Option<String>,
     ) -> CommandResult {
         let defaults: Option<AgentDefault> = self.agent_default(flavor.kind);
@@ -574,6 +581,7 @@ impl Daemon {
                 defaults.as_ref(),
                 parent,
                 chat,
+                no_screen,
                 account.map(|_| picked),
             )
             .await

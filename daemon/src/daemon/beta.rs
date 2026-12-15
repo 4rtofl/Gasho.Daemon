@@ -23,11 +23,12 @@ use crate::session_args::{GashoMcp, Tools};
 /// list) is enabled only while every gasho-daemon connected says its id. The id of a feature that this version does
 /// not run is not said: the Gasho server would take it as there. A Beta feature of gasho-daemon adds its id here, with
 /// the code that runs it. Those it had before are features of all (4rtofl/Gasho.Epic#750).
-pub(crate) const KNOWN: [&str; 4] = [
+pub(crate) const KNOWN: [&str; 5] = [
     UNIFIED_ACCOUNTS,
     super::antigravity::QWEN_FEATURE,
     SESSION_TAB_PIN,
     REACTIONS,
+    super::screen::SENJU,
 ];
 
 /// The accounts of Antigravity, and API connections added from Gasho (4rtofl/Gasho.Epic#777; daemon/accounts.rs).
@@ -91,9 +92,13 @@ impl Daemon {
         self.beta.enabled(id)
     }
 
-    /// The tools of Gasho's MCP server that a session started now is given: all of them.
+    /// The tools of Gasho's MCP server that a session started now is given: the figures' and the steps', and the
+    /// screen tools while the Beta feature senju is enabled and there is a Senju (screen_ready).
     pub(crate) fn mcp_tools(&self) -> Tools {
-        Tools::ALL
+        Tools {
+            screen: self.screen_ready(),
+            ..Tools::ALL
+        }
     }
 
     /// Gasho's MCP server, for a session that starts now, when the program that runs it is known.
@@ -102,6 +107,7 @@ impl Daemon {
         Some(GashoMcp {
             program,
             tools: self.mcp_tools(),
+            screen: None,
         })
     }
 
@@ -115,7 +121,12 @@ impl Daemon {
         let ids: BTreeSet<String> = enabled.into_iter().collect();
         let said = ids.iter().cloned().collect::<Vec<_>>().join(", ");
         let accounts_before = self.beta.enabled(UNIFIED_ACCOUNTS);
+        let senju_before = self.beta.enabled(super::screen::SENJU);
         if self.beta.set(ids) {
+            // Off: nothing of the screen tools is kept (their grants, questions and the Senjus).
+            if senju_before && !self.beta.enabled(super::screen::SENJU) {
+                self.screen_off();
+            }
             // The accounts of Antigravity are read once they are managed (and the default's login, as it is then).
             if self.beta.enabled(UNIFIED_ACCOUNTS) != accounts_before {
                 super::spawn(self, |d| async move { d.refresh_antigravity(true).await });
@@ -166,7 +177,7 @@ mod tests {
         let capabilities = last_of(&mut sent, "capabilities");
         assert_eq!(
             capabilities["betaFeatures"],
-            json!(["unified-accounts", "qwen-code", "session-tab-pin", "reactions"])
+            json!(["unified-accounts", "qwen-code", "session-tab-pin", "reactions", "senju"])
         );
         // What those said: always.
         for can in [
