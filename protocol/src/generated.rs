@@ -820,28 +820,29 @@ impl ::std::convert::From<&AskedQuestion> for AskedQuestion {
         value.clone()
     }
 }
-///An automation: when its trigger happens, gasho-daemon starts a session in its folder and sends it its prompt.
+///An automation: when its trigger happens, gasho-daemon starts a session in its folder and sends it its prompt. The screens call it a Reaction (4rtofl/Gasho.Epic#823).
 ///
 /// <details><summary>JSON schema</summary>
 ///
 /// ```json
 ///{
-///  "description": "An automation: when its trigger happens, gasho-daemon starts a session in its folder and sends it its prompt.",
+///  "description": "An automation: when its trigger happens, gasho-daemon starts a session in its folder and sends it its prompt. The screens call it a Reaction (4rtofl/Gasho.Epic#823).",
 ///  "type": "object",
 ///  "required": [
 ///    "activeSince",
 ///    "createdAt",
 ///    "enabled",
-///    "folder",
 ///    "id",
-///    "name",
-///    "prompt",
-///    "trigger"
+///    "name"
 ///  ],
 ///  "properties": {
 ///    "activeSince": {
 ///      "description": "Only the events from this time on start it: when it was added, changed or resumed.",
 ///      "$ref": "#/definitions/Int"
+///    },
+///    "chatSessionId": {
+///      "description": "The session of its conversation, a Claude Code's that gasho-daemon started (SessionInfo.automationId): told the automation's id, it changes this automation only, with the skill manage-gasho-automations. Made with it by automation.create, and by automation.chat for one that has none (those added with `gasho-daemon automation add`); automation.chat opens it again when it is gone (gasho-daemon or the working server restarted) and changes this id. The session may be gone while this says it.",
+///      "type": "string"
 ///    },
 ///    "chrome": {
 ///      "description": "true: its session is started with Claude in Chrome (session.launch's `chrome`); absent when it is not.",
@@ -849,6 +850,15 @@ impl ::std::convert::From<&AskedQuestion> for AskedQuestion {
 ///    },
 ///    "createdAt": {
 ///      "$ref": "#/definitions/Int"
+///    },
+///    "draft": {
+///      "description": "true: made from a screen (automation.create) and not defined yet: it has no `trigger`, `folder` nor `prompt`, and `enabled` is false. Its conversation defines it (`gasho-daemon automation edit` with `--on`): it is a draft no more, and enabled. Absent once it is defined, and for those added with `gasho-daemon automation add`.",
+///      "type": "boolean",
+///      "const": true
+///    },
+///    "emoji": {
+///      "description": "One emoji, shown in place of the name's initials: 1 to 32 UTF-16 code units without spaces nor control characters, one grapheme of an emoji (with its ZWJ sequences, variation selectors, skin tones, keycaps, tags and flags). Absent when none is chosen.",
+///      "type": "string"
 ///    },
 ///    "enabled": {
 ///      "description": "false: paused.",
@@ -859,6 +869,7 @@ impl ::std::convert::From<&AskedQuestion> for AskedQuestion {
 ///      "type": "string"
 ///    },
 ///    "folder": {
+///      "description": "Absent while it is a draft (only then).",
 ///      "$ref": "#/definitions/AutomationFolder"
 ///    },
 ///    "id": {
@@ -873,10 +884,11 @@ impl ::std::convert::From<&AskedQuestion> for AskedQuestion {
 ///      "type": "string"
 ///    },
 ///    "prompt": {
-///      "description": "The text sent: {number}, {repo}, {branch}, {url}, {author} and {title} are filled in with the event's.",
+///      "description": "The text sent: {number}, {repo}, {branch}, {url}, {author} and {title} are filled in with the event's (with nothing when it is run from a screen, automation.run). Absent while it is a draft (only then).",
 ///      "type": "string"
 ///    },
 ///    "trigger": {
+///      "description": "Absent while it is a draft (only then).",
 ///      "$ref": "#/definitions/AutomationTrigger"
 ///    }
 ///  },
@@ -890,17 +902,32 @@ pub struct Automation {
     ///Only the events from this time on start it: when it was added, changed or resumed.
     #[serde(rename = "activeSince")]
     pub active_since: crate::int::Int,
+    ///The session of its conversation, a Claude Code's that gasho-daemon started (SessionInfo.automationId): told the automation's id, it changes this automation only, with the skill manage-gasho-automations. Made with it by automation.create, and by automation.chat for one that has none (those added with `gasho-daemon automation add`); automation.chat opens it again when it is gone (gasho-daemon or the working server restarted) and changes this id. The session may be gone while this says it.
+    #[serde(
+        rename = "chatSessionId",
+        default,
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub chat_session_id: ::std::option::Option<::std::string::String>,
     ///true: its session is started with Claude in Chrome (session.launch's `chrome`); absent when it is not.
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub chrome: ::std::option::Option<bool>,
     #[serde(rename = "createdAt")]
     pub created_at: crate::int::Int,
+    ///true: made from a screen (automation.create) and not defined yet: it has no `trigger`, `folder` nor `prompt`, and `enabled` is false. Its conversation defines it (`gasho-daemon automation edit` with `--on`): it is a draft no more, and enabled. Absent once it is defined, and for those added with `gasho-daemon automation add`.
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub draft: ::std::option::Option<bool>,
+    ///One emoji, shown in place of the name's initials: 1 to 32 UTF-16 code units without spaces nor control characters, one grapheme of an emoji (with its ZWJ sequences, variation selectors, skin tones, keycaps, tags and flags). Absent when none is chosen.
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub emoji: ::std::option::Option<::std::string::String>,
     ///false: paused.
     pub enabled: bool,
     ///Why GitHub could not be read for it the last time; absent once it is read.
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub error: ::std::option::Option<::std::string::String>,
-    pub folder: AutomationFolder,
+    ///Absent while it is a draft (only then).
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub folder: ::std::option::Option<AutomationFolder>,
     pub id: ::std::string::String,
     ///When it last started a session or let an event pass.
     #[serde(
@@ -911,9 +938,12 @@ pub struct Automation {
     pub last_run_at: ::std::option::Option<crate::int::Int>,
     ///1 to 80 characters, one of a kind on its working server.
     pub name: ::std::string::String,
-    ///The text sent: {number}, {repo}, {branch}, {url}, {author} and {title} are filled in with the event's.
-    pub prompt: ::std::string::String,
-    pub trigger: AutomationTrigger,
+    ///The text sent: {number}, {repo}, {branch}, {url}, {author} and {title} are filled in with the event's (with nothing when it is run from a screen, automation.run). Absent while it is a draft (only then).
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub prompt: ::std::option::Option<::std::string::String>,
+    ///Absent while it is a draft (only then).
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub trigger: ::std::option::Option<AutomationTrigger>,
 }
 impl ::std::convert::From<&Automation> for Automation {
     fn from(value: &Automation) -> Self {
@@ -1232,19 +1262,21 @@ impl ::std::convert::From<&AutomationEvent> for AutomationEvent {
         value.clone()
     }
 }
-///`AutomationEventKind`
+///manual: run from a screen (automation.run), shown as such ("今すぐ動かした"); its event has `at` only.
 ///
 /// <details><summary>JSON schema</summary>
 ///
 /// ```json
 ///{
+///  "description": "manual: run from a screen (automation.run), shown as such (\"今すぐ動かした\"); its event has `at` only.",
 ///  "type": "string",
 ///  "enum": [
 ///    "review",
 ///    "checks",
 ///    "comment",
 ///    "schedule",
-///    "reviewRequest"
+///    "reviewRequest",
+///    "manual"
 ///  ]
 ///}
 /// ```
@@ -1261,6 +1293,8 @@ pub enum AutomationEventKind {
     Schedule,
     #[serde(rename = "reviewRequest")]
     ReviewRequest,
+    #[serde(rename = "manual")]
+    Manual,
     /// A value this version does not know (sent by a newer peer): read, never written.
     #[serde(other, skip_serializing)]
     Unrecognized,
@@ -1278,6 +1312,7 @@ impl ::std::fmt::Display for AutomationEventKind {
             Self::Comment => f.write_str("comment"),
             Self::Schedule => f.write_str("schedule"),
             Self::ReviewRequest => f.write_str("reviewRequest"),
+            Self::Manual => f.write_str("manual"),
             Self::Unrecognized => "<unrecognized>".fmt(f),
         }
     }
@@ -1291,6 +1326,7 @@ impl ::std::str::FromStr for AutomationEventKind {
             "comment" => Ok(Self::Comment),
             "schedule" => Ok(Self::Schedule),
             "reviewRequest" => Ok(Self::ReviewRequest),
+            "manual" => Ok(Self::Manual),
             _ => Err("invalid value".into()),
         }
     }
@@ -1475,6 +1511,10 @@ impl ::std::convert::TryFrom<::std::string::String> for AutomationReviewState {
 ///    "event": {
 ///      "$ref": "#/definitions/AutomationEvent"
 ///    },
+///    "finishedAt": {
+///      "description": "When the session's turn on the prompt ended (with `summary`), or when the session ended or was removed before it did (without one). Absent while it works, for a run that started nothing, and from an older gasho-daemon.",
+///      "$ref": "#/definitions/Int"
+///    },
 ///    "id": {
 ///      "type": "string"
 ///    },
@@ -1488,6 +1528,10 @@ impl ::std::convert::TryFrom<::std::string::String> for AutomationReviewState {
 ///    },
 ///    "skipped": {
 ///      "$ref": "#/definitions/AutomationSkip"
+///    },
+///    "summary": {
+///      "description": "The session's last reply to the prompt, as its turn ended (Claude Code's Stop): at most 4000 characters, cut with \"…\". Absent until then, when the reply had no text, for a run that started nothing, and from an older gasho-daemon.",
+///      "type": "string"
 ///    }
 ///  },
 ///  "additionalProperties": false
@@ -1507,6 +1551,13 @@ pub struct AutomationRun {
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub error: ::std::option::Option<::std::string::String>,
     pub event: AutomationEvent,
+    ///When the session's turn on the prompt ended (with `summary`), or when the session ended or was removed before it did (without one). Absent while it works, for a run that started nothing, and from an older gasho-daemon.
+    #[serde(
+        rename = "finishedAt",
+        default,
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub finished_at: ::std::option::Option<crate::int::Int>,
     pub id: ::std::string::String,
     ///The automation's name then.
     pub name: ::std::string::String,
@@ -1519,6 +1570,9 @@ pub struct AutomationRun {
     pub session_id: ::std::option::Option<::std::string::String>,
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub skipped: ::std::option::Option<AutomationSkip>,
+    ///The session's last reply to the prompt, as its turn ended (Claude Code's Stop): at most 4000 characters, cut with "…". Absent until then, when the reply had no text, for a run that started nothing, and from an older gasho-daemon.
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub summary: ::std::option::Option<::std::string::String>,
 }
 impl ::std::convert::From<&AutomationRun> for AutomationRun {
     fn from(value: &AutomationRun) -> Self {
@@ -2076,6 +2130,10 @@ impl ::std::convert::From<&CodexLimits> for CodexLimits {
 ///      "description": "account.api.add: the API connection added (its AgentAccount.id).",
 ///      "type": "string"
 ///    },
+///    "automationId": {
+///      "description": "automation.create: the automation made.",
+///      "type": "string"
+///    },
 ///    "automationRuns": {
 ///      "description": "automation.runs: the records, the latest first.",
 ///      "type": "array",
@@ -2145,7 +2203,7 @@ impl ::std::convert::From<&CodexLimits> for CodexLimits {
 ///      "type": "boolean"
 ///    },
 ///    "sessionId": {
-///      "description": "session.launch, session.fork, session.resume: the new session. session.input: whether the input waits for the session to become idle; session.rename: whether `/rename` does.",
+///      "description": "session.launch, session.fork, session.resume: the new session. automation.create, automation.chat: the session of the automation's conversation; automation.run: the session started. session.input: whether the input waits for the session to become idle; session.rename: whether `/rename` does.",
 ///      "type": "string"
 ///    },
 ///    "skills": {
@@ -2191,6 +2249,13 @@ pub struct CommandResult {
     ///account.api.add: the API connection added (its AgentAccount.id).
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub account: ::std::option::Option<::std::string::String>,
+    ///automation.create: the automation made.
+    #[serde(
+        rename = "automationId",
+        default,
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub automation_id: ::std::option::Option<::std::string::String>,
     ///automation.runs: the records, the latest first.
     #[serde(
         rename = "automationRuns",
@@ -2241,7 +2306,7 @@ pub struct CommandResult {
     pub path: ::std::option::Option<::std::string::String>,
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub queued: ::std::option::Option<bool>,
-    ///session.launch, session.fork, session.resume: the new session. session.input: whether the input waits for the session to become idle; session.rename: whether `/rename` does.
+    ///session.launch, session.fork, session.resume: the new session. automation.create, automation.chat: the session of the automation's conversation; automation.run: the session started. session.input: whether the input waits for the session to become idle; session.rename: whether `/rename` does.
     #[serde(
         rename = "sessionId",
         default,
@@ -2757,6 +2822,11 @@ impl ::std::convert::TryFrom<::std::string::String> for DaemonPluginStatusState 
 ///          "description": "…and for Codex.",
 ///          "type": "boolean"
 ///        },
+///        "canReactions": {
+///          "description": "Answers automation.create, automation.edit, automation.remove, automation.run and automation.chat.",
+///          "type": "boolean",
+///          "const": true
+///        },
 ///        "canReadAccountUsage": {
 ///          "description": "Answers usage.get with agent and account (the Beta feature account-usage is enabled).",
 ///          "type": "boolean"
@@ -2882,6 +2952,23 @@ impl ::std::convert::TryFrom<::std::string::String> for DaemonPluginStatusState 
 ///        "type": {
 ///          "type": "string",
 ///          "const": "automations"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "run",
+///        "type"
+///      ],
+///      "properties": {
+///        "run": {
+///          "$ref": "#/definitions/AutomationRun"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "automationRun"
 ///        }
 ///      },
 ///      "additionalProperties": false
@@ -3426,6 +3513,13 @@ pub enum DaemonToHub {
             skip_serializing_if = "::std::option::Option::is_none"
         )]
         can_pick_codex_account: ::std::option::Option<bool>,
+        ///Answers automation.create, automation.edit, automation.remove, automation.run and automation.chat.
+        #[serde(
+            rename = "canReactions",
+            default,
+            skip_serializing_if = "::std::option::Option::is_none"
+        )]
+        can_reactions: ::std::option::Option<bool>,
         ///Answers usage.get with agent and account (the Beta feature account-usage is enabled).
         #[serde(
             rename = "canReadAccountUsage",
@@ -3497,6 +3591,8 @@ pub enum DaemonToHub {
     Repos { repos: ::std::vec::Vec<RegisteredRepo> },
     #[serde(rename = "automations")]
     Automations { automations: ::std::vec::Vec<Automation> },
+    #[serde(rename = "automationRun")]
+    AutomationRun { run: AutomationRun },
     #[serde(rename = "git.graph")]
     GitGraph {
         #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
@@ -6269,6 +6365,123 @@ impl ::std::convert::From<&HookEvent> for HookEvent {
 ///    {
 ///      "type": "object",
 ///      "required": [
+///        "name",
+///        "requestId",
+///        "type"
+///      ],
+///      "properties": {
+///        "emoji": {
+///          "type": "string"
+///        },
+///        "name": {
+///          "type": "string"
+///        },
+///        "requestId": {
+///          "type": "string"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "automation.create"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "id",
+///        "requestId",
+///        "type"
+///      ],
+///      "properties": {
+///        "emoji": {
+///          "type": [
+///            "string",
+///            "null"
+///          ]
+///        },
+///        "id": {
+///          "type": "string"
+///        },
+///        "name": {
+///          "type": "string"
+///        },
+///        "requestId": {
+///          "type": "string"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "automation.edit"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "id",
+///        "requestId",
+///        "type"
+///      ],
+///      "properties": {
+///        "id": {
+///          "type": "string"
+///        },
+///        "requestId": {
+///          "type": "string"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "automation.remove"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "id",
+///        "requestId",
+///        "type"
+///      ],
+///      "properties": {
+///        "id": {
+///          "type": "string"
+///        },
+///        "requestId": {
+///          "type": "string"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "automation.run"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "id",
+///        "requestId",
+///        "type"
+///      ],
+///      "properties": {
+///        "id": {
+///          "type": "string"
+///        },
+///        "requestId": {
+///          "type": "string"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "automation.chat"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
 ///        "device",
 ///        "level",
 ///        "requestId",
@@ -6988,6 +7201,46 @@ pub enum HubToDaemon {
         id: ::std::option::Option<::std::string::String>,
         #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
         limit: ::std::option::Option<crate::int::Int>,
+        #[serde(rename = "requestId")]
+        request_id: ::std::string::String,
+    },
+    #[serde(rename = "automation.create")]
+    AutomationCreate {
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        emoji: ::std::option::Option<::std::string::String>,
+        name: ::std::string::String,
+        #[serde(rename = "requestId")]
+        request_id: ::std::string::String,
+    },
+    #[serde(rename = "automation.edit")]
+    AutomationEdit {
+        #[serde(
+            default,
+            deserialize_with = "crate::unknown::nullable",
+            skip_serializing_if = "::std::option::Option::is_none"
+        )]
+        emoji: ::std::option::Option<::std::option::Option<::std::string::String>>,
+        id: ::std::string::String,
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        name: ::std::option::Option<::std::string::String>,
+        #[serde(rename = "requestId")]
+        request_id: ::std::string::String,
+    },
+    #[serde(rename = "automation.remove")]
+    AutomationRemove {
+        id: ::std::string::String,
+        #[serde(rename = "requestId")]
+        request_id: ::std::string::String,
+    },
+    #[serde(rename = "automation.run")]
+    AutomationRun {
+        id: ::std::string::String,
+        #[serde(rename = "requestId")]
+        request_id: ::std::string::String,
+    },
+    #[serde(rename = "automation.chat")]
+    AutomationChat {
+        id: ::std::string::String,
         #[serde(rename = "requestId")]
         request_id: ::std::string::String,
     },
@@ -10330,6 +10583,10 @@ impl ::std::convert::From<&SessionAwaiting> for SessionAwaiting {
 ///      "description": "A session of an agent that lists its models (AgentInfo.models): the effort level it uses, as the agent names it.",
 ///      "type": "string"
 ///    },
+///    "automationId": {
+///      "description": "The automation whose conversation this session is (Automation.chatSessionId; a Reaction's, 4rtofl/Gasho.Epic#823): the screens show it in the Reactions, not on the home nor among the worktrees. It stays with the session when it hibernates and comes back, and when it is opened again (automation.chat). Absent for the rest, and from a gasho-daemon before it was added.",
+///      "type": "string"
+///    },
 ///    "awaiting": {
 ///      "description": "The agent ended its turn to go on later by itself, and said so (`gasho-daemon session wait --for … --then …`): what it waits for and what it does then. Cleared when the session's next turn starts (an input of the person's, or a notification the agent goes on with). A session of Codex or Antigravity: taken from the command it ran, which may have failed in its sandbox. Only while the Beta feature activity-while-working is enabled; absent otherwise, and from a gasho-daemon before it was added.",
 ///      "$ref": "#/definitions/SessionAwaiting"
@@ -10539,6 +10796,13 @@ pub struct SessionInfo {
         skip_serializing_if = "::std::option::Option::is_none"
     )]
     pub agent_effort: ::std::option::Option<::std::string::String>,
+    ///The automation whose conversation this session is (Automation.chatSessionId; a Reaction's, 4rtofl/Gasho.Epic#823): the screens show it in the Reactions, not on the home nor among the worktrees. It stays with the session when it hibernates and comes back, and when it is opened again (automation.chat). Absent for the rest, and from a gasho-daemon before it was added.
+    #[serde(
+        rename = "automationId",
+        default,
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub automation_id: ::std::option::Option<::std::string::String>,
     ///The agent ended its turn to go on later by itself, and said so (`gasho-daemon session wait --for … --then …`): what it waits for and what it does then. Cleared when the session's next turn starts (an input of the person's, or a notification the agent goes on with). A session of Codex or Antigravity: taken from the command it ran, which may have failed in its sandbox. Only while the Beta feature activity-while-working is enabled; absent otherwise, and from a gasho-daemon before it was added.
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub awaiting: ::std::option::Option<SessionAwaiting>,
