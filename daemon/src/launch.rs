@@ -1372,6 +1372,18 @@ impl Daemon {
     /// Takes an input waiting off a session's queue (session.cancelInput), unless it is being typed or was typed
     /// already: Claude Code may have it.
     pub async fn cancel_input(self: &Arc<Self>, session_id: &str, input_id: &str) -> CommandResult {
+        // Codex's and Antigravity's take it off their own queues: until it is being sent.
+        if self.codex.has(session_id) || self.acp_has(session_id) {
+            let taken = match self.acp_of(session_id) {
+                Some(acp) => acp.cancel_input(session_id, input_id).await,
+                None => self.codex.cancel_input(session_id, input_id).await,
+            };
+            if !taken {
+                return error("この指示は、もう送ったため取り消せません。");
+            }
+            log!("cancelled an input waiting for {session_id}");
+            return result(true);
+        }
         let id = self.managed().find(session_id).map(|m| m.session_id.clone());
         let Some(id) = id else {
             return error("このセッションは Gasho から起動したものではないため、指示を取り消せません。");
@@ -1414,11 +1426,13 @@ impl Daemon {
         from: InputFrom,
     ) -> CommandResult {
         if self.codex.has(session_id) {
-            return self.input_to_codex(session_id, text, &switches, &files, from).await;
+            return self
+                .input_to_codex(request_id, session_id, text, &switches, &files, from)
+                .await;
         }
         if self.acp_has(session_id) {
             return self
-                .input_to_antigravity(session_id, text, &switches, &files, from)
+                .input_to_antigravity(request_id, session_id, text, &switches, &files, from)
                 .await;
         }
         // By the session's id from here on: `session_id` can be one the session had before /clear, and /clear can give
@@ -3322,6 +3336,15 @@ impl Daemon {
             .into_iter()
             .map(|mut i| {
                 i.launched_by = i.launched_by.map(|lb| parent_now(&mg, &lb));
+                // Each is sent once the thread's turn has ended, and starts a turn of its own.
+                let attachments = self.attachments_of(&i.session_id);
+                i.queued_inputs = Some(
+                    self.codex
+                        .waiting(&i.session_id)
+                        .into_iter()
+                        .filter_map(|q| Some(waiting_of(q.id?, &q.text, &attachments, true)))
+                        .collect(),
+                );
                 i
             })
             .collect()
@@ -3474,31 +3497,41 @@ pub struct Switches {
 
 /// An input waiting as the screen lists it (session-paging), if it is one of the person's that can be cancelled: one
 /// asked for by a request, not gasho-daemon's own, and not the /rename that a new name types (the header shows that).
-/// The files sent with it are the @paths that `input` put after its text.
 fn waiting_input(q: &QueuedInput, attachments: &Path) -> Option<WaitingInput> {
-    let id = q.id.clone()?;
     if q.auto || is_rename(&q.text) {
         return None;
     }
+    Some(waiting_of(q.id.clone()?, &q.text, attachments, !q.while_busy))
+}
+
+/// An input waiting as the screen lists it: by the request that asked for it (`id`), with its text, and the files sent
+/// with it, the @paths of the session's folder of attachments (`attachments`) that the text ends with.
+pub(crate) fn waiting_of(id: String, text: &str, attachments: &Path, next: bool) -> WaitingInput {
     let dir = format!("@{}/", attachments.display());
-    let mut lines: Vec<&str> = q.text.trim_end().split('\n').collect();
+    let mut lines: Vec<&str> = text.trim_end().split('\n').collect();
     let mut files = Vec::new();
     while let Some(name) = lines.last().and_then(|l| l.strip_prefix(&dir)) {
-        // "<stamp>-<n>-<name>" (save_attachments).
-        files.push(name.splitn(3, '-').nth(2).unwrap_or(name).to_string());
+        files.push(attachment_name(name));
         lines.pop();
     }
     files.reverse();
-    Some(WaitingInput {
+    WaitingInput {
         id,
         text: crate::turns::head(crate::js::trim(&lines.join("\n")), WAITING_TEXT),
         files: (!files.is_empty()).then_some(files),
-        next: !q.while_busy,
-    })
+        next,
+    }
+}
+
+/// The name a file was sent under, from its name or path in a folder of attachments: "<stamp>-<n>-<name>"
+/// (save_attachments).
+pub(crate) fn attachment_name(path: &str) -> String {
+    let name = Path::new(path).file_name().and_then(|n| n.to_str()).unwrap_or(path);
+    name.splitn(3, '-').nth(2).unwrap_or(name).to_string()
 }
 
 /// How much of an input waiting the screen is told.
-const WAITING_TEXT: usize = 500;
+pub(crate) const WAITING_TEXT: usize = 500;
 
 impl Switches {
     /// The fields asked for.
