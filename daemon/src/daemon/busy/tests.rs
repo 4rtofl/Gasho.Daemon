@@ -183,6 +183,8 @@ impl Fixture {
             agy_bin: "/nonexistent/gasho-test-agy".into(),
             agy_hooks_file: self.dir.join("agy-hooks.json"),
             agy_home: self.dir.join("agy-home"),
+            codex_home: None,
+            accounts_dir: None,
             poll_interval_ms: 60_000,
             state_dir: self.dir.clone(),
             plugin_data_dir: self.dir.join("plugin-data"),
