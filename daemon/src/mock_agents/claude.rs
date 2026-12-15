@@ -237,6 +237,8 @@ pub struct Args {
     pub model: Option<String>,
     pub effort: Option<String>,
     pub settings: Option<Value>,
+    /// The screen tools of Gasho's MCP server in --mcp-config (mock_agents/screen.rs).
+    pub screen: Option<super::screen::ScreenEnv>,
 }
 
 impl Args {
@@ -264,6 +266,7 @@ impl Args {
             }
             i += 1;
         }
+        a.screen = super::screen::of_claude_args(args);
         a
     }
 }
@@ -396,6 +399,18 @@ impl Transcript {
         self.tool_result_kept(tool_id, output, error, kept, at);
     }
 
+    /// The result of a tool of an MCP server, as Claude Code keeps it: its content (texts and images), also as what it
+    /// keeps of it.
+    pub fn mcp_result(&mut self, tool_id: &str, content: Value, error: bool, at: i64) {
+        let r = json!({
+            "type": "user",
+            "message": { "role": "user", "content": [
+                { "type": "tool_result", "tool_use_id": tool_id, "content": content.clone(), "is_error": error }] },
+            "toolUseResult": content,
+        });
+        self.write(Self::obj(r), at);
+    }
+
     /// A tool's result, with what Claude Code keeps of it (`toolUseResult`), which is the tool's own.
     pub fn tool_result_kept(&mut self, tool_id: &str, output: &str, error: bool, kept: Value, at: i64) {
         let r = json!({
@@ -503,10 +518,11 @@ pub fn write_sample(dir: &Path, cwd: &str, session_id: &str) -> Result<(), Strin
                     name,
                     input,
                     output,
+                    error,
                 } => {
                     let tool = format!("toolu_mock_{}", id.replace('-', "_"));
                     t.assistant(&message_id, mcp_use(&tool, name, input), &turn.usage, at);
-                    t.tool_result(&tool, output, false, at + 200);
+                    t.tool_result(&tool, output, *error, at + 200);
                 }
                 // A sample has no question (scenario.rs).
                 scenario::Event::Question { .. } => {}
@@ -1195,6 +1211,8 @@ struct Session {
     turn: Mutex<()>,
     /// The threads that end the work turns left in the background (the tests wait for them).
     ending: Mutex<Vec<std::thread::JoinHandle<()>>>,
+    /// What gasho-daemon gave it for the screen tools (--mcp-config), when it did.
+    screen: Option<super::screen::ScreenEnv>,
 }
 
 /// Work that a turn left running in the background: a command, or a subagent.
@@ -1702,6 +1720,64 @@ impl Session {
                                 "tool_response": [{ "type": "text", "text": output }] }),
                     );
                 }
+                Step::Screen {
+                    tool,
+                    input,
+                    may_refuse,
+                } => {
+                    let tool_name = mcp_name(&tool);
+                    self.transcript.lock().unwrap().assistant(
+                        &message_id,
+                        mcp_use(&tool_id, &tool, &input),
+                        &usage,
+                        now_ms(),
+                    );
+                    self.ui.say(format!("⏺ gasho - {tool} (MCP)"));
+                    let call = json!({ "tool_name": tool_name, "tool_input": input, "tool_use_id": tool_id });
+                    self.hook("PreToolUse", Some(&tool_name), call);
+                    // As Claude Code calls it: the session waits for its answer (the person's, too).
+                    let Some(called) = super::screen::call(self.screen.as_ref(), &tool, &input) else {
+                        // Claude Code has no such tool: it was not given to the session.
+                        let said = format!("Error: No such tool available: {tool_name}");
+                        self.transcript
+                            .lock()
+                            .unwrap()
+                            .tool_result(&tool_id, &said, true, now_ms());
+                        self.ui.say(format!("  ⎿  {said}"));
+                        say(
+                            &super::screen::no_tools_text(super::mock_home().as_deref()),
+                            &mut last_text,
+                        );
+                        break;
+                    };
+                    let content = called.claude_content();
+                    self.transcript
+                        .lock()
+                        .unwrap()
+                        .mcp_result(&tool_id, content.clone(), called.error(), now_ms());
+                    for line in called.shown().lines() {
+                        self.ui.say(format!("  ⎿  {line}"));
+                    }
+                    if called.error() {
+                        self.hook(
+                            "PostToolUseFailure",
+                            Some(&tool_name),
+                            json!({ "tool_name": tool_name, "tool_input": input, "tool_use_id": tool_id,
+                                    "error": called.text() }),
+                        );
+                        if !may_refuse {
+                            say(super::screen::REFUSED_TEXT, &mut last_text);
+                            break;
+                        }
+                    } else {
+                        self.hook(
+                            "PostToolUse",
+                            Some(&tool_name),
+                            json!({ "tool_name": tool_name, "tool_input": input, "tool_use_id": tool_id,
+                                    "tool_response": content }),
+                        );
+                    }
+                }
                 Step::SendFile { files, caption } => {
                     let paths = self.put_samples(&files);
                     let mut input = json!({ "files": paths.as_ref().map_or_else(|_| files.clone(), Clone::clone),
@@ -2179,6 +2255,7 @@ fn interactive(dir: &Path, args: &Args) -> Result<(), String> {
         left: Mutex::default(),
         turn: Mutex::default(),
         ending: Mutex::default(),
+        screen: args.screen.clone(),
     });
     session.report_status();
 
@@ -2461,6 +2538,7 @@ pub fn run_for_tests(transcript: &Path, session_id: &str, cwd: &str, files: &Pat
         left: Mutex::default(),
         turn: Mutex::default(),
         ending: Mutex::default(),
+        screen: None,
     });
     s.run_turn(prompt);
     s.finish();
@@ -2808,6 +2886,9 @@ mod tests {
                 "plan.md",
                 "question.md",
                 "reaction.md",
+                "screen-operate.md",
+                "screen-refused.md",
+                "screen.md",
                 "steps.md",
                 "subagent.md",
                 "wait.md"
@@ -2853,6 +2934,7 @@ mod tests {
             left: Mutex::default(),
             turn: Mutex::default(),
             ending: Mutex::default(),
+            screen: None,
         })
     }
 
@@ -3545,5 +3627,118 @@ mod tests {
         let texts = said(&d);
         assert!(texts[1].starts_with("「表」でまとめます。"), "{texts:?}");
         std::fs::write(d.join("out-2.json"), &answers[1]).unwrap();
+    }
+
+    // ---- The screens (the Beta feature senju) ----
+
+    // Each screen tool goes to gasho-daemon's control socket with the key of --mcp-config, as `gasho-daemon mcp` sends
+    // it, and its answer is kept as Claude Code keeps an MCP tool's, its screenshot too: gasho-daemon reads it as a
+    // call of mcp__gasho__screen_* and its result. A refusal ends the turn; a session given no screen tools says so.
+    #[test]
+    fn the_screen_tools_go_to_the_control_socket_and_a_refusal_ends_the_turn() {
+        use super::super::screen::testing::{fake_daemon, refused_answer, shot_answer};
+        let devices =
+            json!({ "content": [{ "type": "text", "text": "- モックの Senju（つながっている）" }], "isError": false });
+        let d = fake_daemon(vec![devices, shot_answer(), shot_answer()]);
+        let dir = tempfile::tempdir().unwrap();
+        let s = Arc::new(Session {
+            screen: Some(d.env.clone()),
+            ..Arc::try_unwrap(session_in(dir.path(), None)).ok().unwrap()
+        });
+        s.run_turn("/mock:screen");
+        let tools: Vec<String> = d
+            .asked
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|a| a["tool"].as_str().unwrap().to_string())
+            .collect();
+        assert_eq!(tools, ["screen_devices", "screen_screenshot", "screen_zoom"]);
+        assert!(
+            d.asked
+                .lock()
+                .unwrap()
+                .iter()
+                .all(|a| a["op"] == "screen.call" && a["key"] == "key-1")
+        );
+        let r = records(dir.path());
+        let used: Vec<&str> = r
+            .iter()
+            .filter_map(|r| r.pointer("/message/content/0").filter(|b| b["type"] == "tool_use"))
+            .filter_map(|b| b["name"].as_str())
+            .collect();
+        assert_eq!(
+            used,
+            [
+                "mcp__gasho__screen_devices",
+                "mcp__gasho__screen_screenshot",
+                "mcp__gasho__screen_zoom"
+            ]
+        );
+        let shot = r
+            .iter()
+            .filter_map(|r| r.pointer("/message/content/0").filter(|b| b["type"] == "tool_result"))
+            .nth(1)
+            .unwrap();
+        assert_eq!(shot["content"][0]["source"]["media_type"], "image/png");
+        let (entries, _) = parsed(&r);
+        let shown = serde_json::to_string(&entries).unwrap();
+        assert!(
+            shown.contains("[image]\\nモックの Senju（つながっている）の画面"),
+            "{shown}"
+        );
+        assert!(
+            said(dir.path())
+                .pop()
+                .unwrap()
+                .starts_with("画面を撮って、一部を拡大しました")
+        );
+
+        // A refusal of the click: the turn ends there, and the type is not called.
+        let d = fake_daemon(vec![shot_answer(), refused_answer("利用者が断りました。")]);
+        let dir = tempfile::tempdir().unwrap();
+        let s = Arc::new(Session {
+            screen: Some(d.env.clone()),
+            ..Arc::try_unwrap(session_in(dir.path(), None)).ok().unwrap()
+        });
+        s.run_turn("/mock:screen-operate");
+        assert_eq!(d.asked.lock().unwrap().len(), 2);
+        let last = records(dir.path())
+            .into_iter()
+            .filter_map(|r| {
+                r.pointer("/message/content/0")
+                    .filter(|b| b["type"] == "tool_result")
+                    .cloned()
+            })
+            .next_back()
+            .unwrap();
+        assert_eq!(last["is_error"], true);
+        assert_eq!(last["content"][0]["text"], "利用者が断りました。");
+        assert_eq!(said(dir.path()).pop().unwrap(), super::super::screen::REFUSED_TEXT);
+
+        // Refusals that the scenario goes on after.
+        let d = fake_daemon(vec![
+            refused_answer("止まっています。"),
+            refused_answer("人の操作を待っています。"),
+        ]);
+        let dir = tempfile::tempdir().unwrap();
+        let s = Arc::new(Session {
+            screen: Some(d.env.clone()),
+            ..Arc::try_unwrap(session_in(dir.path(), None)).ok().unwrap()
+        });
+        s.run_turn("/mock:screen-refused");
+        assert_eq!(d.asked.lock().unwrap().len(), 2);
+        assert!(said(dir.path()).pop().unwrap().starts_with("どちらも断られました"));
+
+        // Without the screen tools: no call, and it says so.
+        let dir = tempfile::tempdir().unwrap();
+        session_in(dir.path(), None).run_turn("/mock:screen");
+        assert!(
+            said(dir.path())
+                .pop()
+                .unwrap()
+                .contains("Gasho の画面の道具がありません")
+        );
+        assert!(results(dir.path()).last().unwrap().1);
     }
 }

@@ -521,6 +521,8 @@ fn run_daemon(install: &Install, layout: &Layout) -> Result<ExitCode, String> {
                 "mock agents are on: Claude Code, Codex and Antigravity are mocks in {}; their samples are in {folder}",
                 home.display()
             );
+            // The mock Senjus, for the screen tools (mock_agents/senju.rs).
+            mock_agents::senju::start(home, creds.server.clone());
         }
         let mut launched = launched(&cfg);
         // The sessions run Gasho's MCP server by the program that stays across updates.

@@ -193,6 +193,8 @@ struct Session {
     model: String,
     level: String,
     running: Option<Arc<AtomicU8>>,
+    /// What gasho-daemon gave it for the screen tools (mcpServers of session/new, load, resume), when it did.
+    screen: Option<super::screen::ScreenEnv>,
 }
 
 struct Agent {
@@ -336,13 +338,15 @@ impl Agent {
         if self.qwen { "high" } else { "medium" }
     }
 
-    fn open(&self, c: &Conversation) {
+    /// Opens the conversation `c` with the params of session/new, load or resume (`p`).
+    fn open(&self, c: &Conversation, p: &Value) {
         self.sessions.lock().unwrap().insert(
             c.id.clone(),
             Session {
                 model: c.model.clone().unwrap_or_else(|| self.model().into()),
                 level: c.effort.clone().unwrap_or_else(|| self.default_level().into()),
                 running: None,
+                screen: super::screen::of_acp(p),
             },
         );
     }
@@ -391,7 +395,7 @@ impl Agent {
                 let cwd = s("cwd").unwrap_or("/");
                 let c = Conversation::new(&random_uuid(), cwd, now_ms());
                 self.store.save(&c).map_err(|e| (-32603, e))?;
-                self.open(&c);
+                self.open(&c, p);
                 let agent = self.clone();
                 let id = c.id.clone();
                 // After the answer, as agy says it.
@@ -412,7 +416,7 @@ impl Agent {
                         c
                     }
                 };
-                self.open(&c);
+                self.open(&c, p);
                 Ok(json!({ "configOptions": self.config_options(&id) }))
             }
             "session/load" => {
@@ -421,7 +425,7 @@ impl Agent {
                     .store
                     .load(&id)
                     .ok_or((-32002, format!("Session not found: {id}")))?;
-                self.open(&c);
+                self.open(&c, p);
                 self.replay(&c);
                 Ok(json!({ "configOptions": self.config_options(&id) }))
             }
@@ -534,9 +538,14 @@ impl Agent {
                         name,
                         input,
                         output,
+                        error,
                     } => {
                         self.update(&c.id, mcp_call(id, name, input, None));
-                        self.update(&c.id, mcp_call(id, name, input, Some(output)));
+                        let mut done = mcp_call(id, name, input, Some(output));
+                        if *error {
+                            done["status"] = json!("failed");
+                        }
+                        self.update(&c.id, done);
                     }
                     Event::Question { id, question, answer } => {
                         let call = question_call(id, question);
@@ -695,7 +704,80 @@ impl Agent {
                         name,
                         input,
                         output,
+                        error: false,
                     });
+                }
+                Step::Screen {
+                    tool,
+                    input,
+                    may_refuse,
+                } => {
+                    let env = self
+                        .sessions
+                        .lock()
+                        .unwrap()
+                        .get(session)
+                        .and_then(|s| s.screen.clone());
+                    if env.is_none() {
+                        // agy has no such tool: the session was not given it.
+                        declined(&mut turn, &super::screen::no_tools_text(super::mock_home().as_deref()));
+                        break;
+                    }
+                    let call = screen_call(&id, &tool, &input, None);
+                    self.update(session, call.clone());
+                    // agy asks for every call of a tool of an MCP server: gasho-daemon allows those of Gasho's
+                    // (antigravity.rs, gasho_tool_allowed), and the person is asked by gasho-daemon's own question.
+                    let asked = json!({
+                        "sessionId": session, "toolCall": call,
+                        "options": [
+                            { "optionId": "allow", "name": "Allow", "kind": "allow_once" },
+                            { "optionId": "deny", "name": "Deny", "kind": "reject_once" },
+                        ],
+                    });
+                    let allowed = self
+                        .ask("session/request_permission", asked)
+                        .await
+                        .as_ref()
+                        .and_then(|a| a.pointer("/outcome/optionId"))
+                        .and_then(Value::as_str)
+                        == Some("allow");
+                    if !allowed {
+                        let said = "The user denied this tool call.";
+                        let mut done = screen_call(&id, &tool, &input, Some(said));
+                        done["status"] = json!("failed");
+                        self.update(session, done);
+                        turn.events.push(Event::Tool {
+                            id,
+                            name: tool,
+                            input,
+                            output: said.into(),
+                            error: true,
+                        });
+                        declined(&mut turn, super::screen::REFUSED_TEXT);
+                        break;
+                    }
+                    let (t, i) = (tool.clone(), input.clone());
+                    let called = tokio::task::spawn_blocking(move || super::screen::call(env.as_ref(), &t, &i))
+                        .await
+                        .ok()
+                        .flatten();
+                    let Some(called) = called else { break };
+                    let mut done = screen_call(&id, &tool, &input, Some(&called.text()));
+                    if called.error() {
+                        done["status"] = json!("failed");
+                    }
+                    self.update(session, done);
+                    turn.events.push(Event::Tool {
+                        id,
+                        name: tool,
+                        input,
+                        output: called.text(),
+                        error: called.error(),
+                    });
+                    if called.error() && !may_refuse {
+                        declined(&mut turn, super::screen::REFUSED_TEXT);
+                        break;
+                    }
                 }
                 Step::Fail(m) => {
                     failure = Some(m);
@@ -728,6 +810,18 @@ impl Agent {
                        "cachedReadTokens": usage.cache_read, "totalTokens": usage.total() },
         }))
     }
+}
+
+/// A call of a screen tool, as mcp_call, with what agy puts in the rawInput of a call of an MCP server's tool (seen in
+/// the spike of 4rtofl/Gasho.Epic#782): the server's name (ServerName), which gasho-daemon allows without asking, and
+/// the tool's (ToolName).
+fn screen_call(id: &str, tool: &str, input: &Value, output: Option<&str>) -> Value {
+    let mut raw = input.as_object().cloned().unwrap_or_default();
+    raw.insert("ServerName".into(), json!(crate::mcp::SERVER_NAME));
+    raw.insert("ToolName".into(), json!(tool));
+    let mut call = mcp_call(id, tool, input, output);
+    call["rawInput"] = Value::Object(raw);
+    call
 }
 
 /// A call of a tool of Gasho's MCP server, pending until it has `output`. agy's own shape of it is not known (no call
@@ -1138,7 +1232,7 @@ mod tests {
             .map(|s| s.name)
             .collect();
         assert!(!names.contains(&"mock:hello".to_string()), "{names:?}");
-        assert_eq!(names.len(), 1 + 9);
+        assert_eq!(names.len(), 1 + 12);
     }
 
     /// A session of the mock, and a prompt of `text` in it, to its end; the text it wrote.
@@ -1286,5 +1380,91 @@ mod tests {
         let done = question_done(question_call("c1", &q), Some("「どれ？」→「A」"));
         assert_eq!(done["status"], "completed");
         assert_eq!(done["content"][0]["content"]["text"], "「どれ？」→「A」");
+    }
+
+    // The screens: a session given the screen tools in mcpServers (session/new) asks for each call as agy does for an
+    // MCP server's tool, which gasho-daemon allows for Gasho's (antigravity.rs, gasho_tool_allowed), then calls it over
+    // the control socket with its key. A refusal fails the call and ends the turn, except where the scenario goes on.
+    #[tokio::test]
+    async fn the_screen_tools_are_allowed_as_gashos_and_go_to_the_control_socket() {
+        use super::super::screen::testing::{fake_daemon, refused_answer, shot_answer};
+        let d = fake_daemon(vec![
+            json!({ "content": [{ "type": "text", "text": "一覧" }], "isError": false }),
+            shot_answer(),
+            shot_answer(),
+            refused_answer("止まっています。"),
+            refused_answer("人の操作を待っています。"),
+        ]);
+        let mcp = crate::session_args::GashoMcp {
+            program: "/g/gasho-daemon".into(),
+            tools: crate::mcp::Tools {
+                screen: true,
+                ..crate::mcp::Tools::ALL
+            },
+            screen: None,
+        }
+        .with_screen(d.env.key.clone(), d.env.socket.clone().into());
+        let (_dir, rpc, heard) = connected_with(|method, params| match method {
+            "session/request_permission" => match crate::antigravity::gasho_tool_allowed(params) {
+                Some(o) => json!({ "outcome": { "outcome": "selected", "optionId": o } }),
+                None => json!({ "outcome": { "outcome": "selected", "optionId": "deny" } }),
+            },
+            _ => json!({}),
+        });
+        let s = rpc
+            .request("session/new", json!({ "cwd": "/w", "mcpServers": [mcp.acp()] }), T)
+            .await
+            .unwrap();
+        let id = s["sessionId"].as_str().unwrap().to_string();
+        for scenario in ["/mock:screen", "/mock:screen-refused"] {
+            let r = rpc
+                .request(
+                    "session/prompt",
+                    json!({ "sessionId": id, "prompt": [{ "type": "text", "text": scenario }] }),
+                    T,
+                )
+                .await
+                .unwrap();
+            assert_eq!(r["stopReason"], "end_turn");
+        }
+        let asked: Vec<String> = d
+            .asked
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|a| a["tool"].as_str().unwrap().into())
+            .collect();
+        assert_eq!(
+            asked,
+            [
+                "screen_devices",
+                "screen_screenshot",
+                "screen_zoom",
+                "screen_screenshot",
+                "screen_screenshot"
+            ]
+        );
+        let h = heard.lock().unwrap().clone();
+        let permissions = h.iter().filter(|(m, _)| m == "session/request_permission").count();
+        assert_eq!(permissions, 5);
+        let failed: Vec<&Value> = h
+            .iter()
+            .filter(|(_, p)| p["update"]["sessionUpdate"] == "tool_call_update" && p["update"]["status"] == "failed")
+            .map(|(_, p)| &p["update"])
+            .collect();
+        assert_eq!(failed.len(), 2);
+        assert_eq!(failed[0]["name"], "mcp_gasho_screen_screenshot");
+        let written: String = h
+            .iter()
+            .filter(|(_, p)| p["update"]["sessionUpdate"] == "agent_message_chunk")
+            .map(|(_, p)| p["update"]["content"]["text"].as_str().unwrap())
+            .collect();
+        assert!(written.ends_with("利用者に伝えます（モック）。"), "{written}");
+
+        // A session given none says so.
+        let (_dir, rpc, heard) = connected(true);
+        let (_, written) = prompted(&rpc, &heard, "/mock:screen").await;
+        assert!(written.contains("Gasho の画面の道具がありません"), "{written}");
+        assert_eq!(d.asked.lock().unwrap().len(), 5);
     }
 }

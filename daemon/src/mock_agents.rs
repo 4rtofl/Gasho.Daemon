@@ -16,13 +16,17 @@
 // apart from the real ones. The mocks answer the logins of accounts (login.rs). At each start the sample conversations are put back there, one of each agent, with the same ids, for
 // the sample folder (GASHO_MOCK_AGENTS_FOLDER, else the home folder), where they are listed as past conversations.
 // The automations are kept there too (automations.json, …, reactions/), apart from the real ones, with the sample
-// Reactions put back at each start (reactions.rs).
+// Reactions put back at each start (reactions.rs). Three mock Senjus are registered with the Gasho server, when it is
+// on this machine, for the screen tools of the Beta feature senju (senju.rs); their registrations are kept in
+// senju.json.
 pub mod agy;
 pub mod claude;
 pub mod codex;
 pub mod login;
 pub mod reactions;
 pub mod scenario;
+pub mod screen;
+pub mod senju;
 
 use std::path::{Path, PathBuf};
 

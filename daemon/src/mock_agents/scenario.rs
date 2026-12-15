@@ -86,6 +86,16 @@ pub enum Step {
     /// A subagent (Claude Code's Agent; only Claude Code's scenarios), whose own conversation is written aside: it is
     /// given `prompt` and answers `result`. In the background, it runs on after the turn, as a command does.
     Subagent(Subagent),
+    /// A screen tool (senju::tools::NAMES) called with `input` as the agent calls a tool of Gasho's MCP server, by
+    /// what gasho-daemon gave the session for it (mock_agents/screen.rs): gasho-daemon decides it, asks the person
+    /// when it must, and sends it to the Senju. Its answer is shown as the tool's. A session given no screen tools
+    /// says so (screen::NO_TOOLS_TEXT), and the turn ends; so does a call refused (screen::REFUSED_TEXT), unless
+    /// `may_refuse`, which goes on.
+    Screen {
+        tool: String,
+        input: Value,
+        may_refuse: bool,
+    },
     /// The turn fails with this message.
     Fail(String),
 }
@@ -136,11 +146,12 @@ pub struct Choice {
 }
 
 /// The kinds of the steps of a file: the key that names the kind, and the other keys the step may have.
-const KINDS: [(&str, &[&str]); 13] = [
+const KINDS: [(&str, &[&str]); 14] = [
     ("text", &[]),
     ("text_file", &[]),
     ("command", &["output", "ask"]),
     ("tool", &["input"]),
+    ("screen", &["input", "may_refuse"]),
     ("wait", &["then"]),
     ("automation", &[]),
     ("question", &["header", "options"]),
@@ -370,6 +381,16 @@ fn step_of(step: &Map<String, Value>, files: &[(&str, &str)]) -> Result<Step, St
             let output = tool_answer(&name, &input).map_err(|e| format!("{name} の歩み：{e}"))?;
             Step::Tool { name, input, output }
         }
+        "screen" => {
+            let tool = text("screen")?;
+            let input = step.get("input").cloned().unwrap_or_else(|| json!({}));
+            super::screen::check(&tool, &input).map_err(|e| format!("{tool} の歩み：{e}"))?;
+            Step::Screen {
+                tool,
+                input,
+                may_refuse: flag("may_refuse")?,
+            }
+        }
         "wait" => {
             let (waits_for, then) = (text("wait")?, text("then")?);
             if waits_for.trim().is_empty() || then.trim().is_empty() {
@@ -456,6 +477,7 @@ fn kind_of(step: &Step) -> Option<&'static str> {
         Step::Text(_) => return None,
         Step::Command { .. } => "command",
         Step::Tool { .. } => "tool",
+        Step::Screen { .. } => "screen",
         Step::Wait { .. } => "wait",
         Step::Automation(_) => "automation",
         Step::Question(_) => "question",
@@ -533,11 +555,12 @@ fn scenario_of(name: &str, text: &str, files: &[(&str, &str)]) -> Result<Scenari
                 | Step::Background(_)
                 | Step::Subagent(_)
                 | Step::Image(_)
+                | Step::Screen { .. }
         )
     };
     if f.sample.is_some() && steps.iter().any(live) {
         return Err(
-            "wait・automation・question・plan・send_file・background・subagent・image の歩みは、動いているところを見るものなので、sample に入れません"
+            "wait・automation・question・plan・send_file・background・subagent・image・screen の歩みは、動いているところを見るものなので、sample に入れません"
                 .into(),
         );
     }
@@ -815,12 +838,15 @@ pub enum Event {
         /// completed, failed or declined.
         status: String,
     },
-    /// A tool of Gasho's MCP server (Step::Tool).
+    /// A tool of Gasho's MCP server (Step::Tool, Step::Screen), and its answer's text. `error`: it answered an error
+    /// (a screen tool refused).
     Tool {
         id: String,
         name: String,
         input: Value,
         output: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        error: bool,
     },
     /// A question (Step::Question), and what was answered to it; None when it was not.
     Question {
@@ -940,6 +966,7 @@ fn turn_of(prompt: &str, (steps, usage): (Vec<Step>, Usage), id: &str, at: i64) 
             | Step::Background(_)
             | Step::Subagent(_)
             | Step::Image(_)
+            | Step::Screen { .. }
             | Step::Automation(_) => {}
             Step::Command { command, output, .. } => events.push(Event::Command {
                 id,
@@ -952,6 +979,7 @@ fn turn_of(prompt: &str, (steps, usage): (Vec<Step>, Usage), id: &str, at: i64) 
                 name,
                 input,
                 output,
+                error: false,
             }),
             Step::Fail(m) => {
                 outcome = Outcome::Failed;
@@ -1124,7 +1152,7 @@ mod tests {
     use super::*;
     use crate::visuals::{CATALOG, VISUAL_LANG, check_visual};
 
-    const IDS: [&str; 14] = [
+    const IDS: [&str; 17] = [
         "plain",
         "ask",
         "error",
@@ -1139,6 +1167,9 @@ mod tests {
         "background",
         "subagent",
         "reaction",
+        "screen",
+        "screen-operate",
+        "screen-refused",
     ];
 
     fn figures() -> &'static str {
@@ -1158,9 +1189,9 @@ mod tests {
         assert_eq!(ids, IDS);
         // The plan, the files, the subagents and the Reactions only in Claude Code; the work in the background in
         // Claude Code and Codex.
-        assert_eq!(all().offered(Agent::Claude).count(), 14);
-        assert_eq!(all().offered(Agent::Codex).count(), 10);
-        assert_eq!(all().offered(Agent::Antigravity).count(), 9);
+        assert_eq!(all().offered(Agent::Claude).count(), 17);
+        assert_eq!(all().offered(Agent::Codex).count(), 13);
+        assert_eq!(all().offered(Agent::Antigravity).count(), 12);
         for id in ["plan", "files", "subagent", "reaction"] {
             assert!(!all().offered(Agent::Codex).any(|s| s.id == id), "{id}");
         }
@@ -1358,8 +1389,12 @@ mod tests {
             let (steps, _) = reply_to("/mock:as", None, 0, agent);
             assert!(matches!(&steps[1], Step::Command { ask: true, .. }), "{steps:?}");
         }
-        // "s": steps and subagent in Claude Code; steps only in Codex, where there is no subagent.
-        assert_eq!(all().choose("/mock:s", None, Agent::Codex).id, "steps");
+        // "st": the steps only; "su": the subagent, in Claude Code; "s": several (the steps, the screens', the
+        // subagent's).
+        assert_eq!(all().choose("/mock:st", None, Agent::Codex).id, "steps");
+        assert_eq!(all().choose("/mock:st", None, Agent::Claude).id, "steps");
+        assert_eq!(all().choose("/mock:su", None, Agent::Claude).id, "subagent");
+        assert_eq!(all().choose("/mock:s", None, Agent::Codex).id, "plain");
         assert_eq!(all().choose("/mock:s", None, Agent::Claude).id, "plain");
         assert_eq!(all().choose("/mock:pla", None, Agent::Claude).id, "plain");
         assert_eq!(all().choose("/mock:plan", None, Agent::Claude).id, "plan");
@@ -1422,6 +1457,11 @@ mod tests {
             Step::Text(t) => json!({ "text": t }),
             Step::Command { command, output, ask } => json!({ "command": command, "output": output, "ask": ask }),
             Step::Tool { name, input, output } => json!({ "tool": name, "input": input, "output": output }),
+            Step::Screen {
+                tool,
+                input,
+                may_refuse,
+            } => json!({ "screen": tool, "input": input, "may_refuse": may_refuse }),
             Step::Wait { waits_for, then } => json!({ "wait": waits_for, "then": then }),
             Step::Automation(args) => json!({ "automation": args }),
             Step::Question(q) => json!({ "question": q }),

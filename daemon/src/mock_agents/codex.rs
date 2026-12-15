@@ -380,6 +380,9 @@ pub struct Server {
     conns: Mutex<HashMap<u64, Arc<Conn>>>,
     next_conn: AtomicU64,
     running: Mutex<HashMap<String, Running>>,
+    /// What gasho-daemon gave each thread for the screen tools (mcp_servers.gasho of thread/start and
+    /// thread/resume), while the app-server runs.
+    screens: Mutex<HashMap<String, super::screen::ScreenEnv>>,
 }
 
 type Answer = Result<Value, (i64, String)>;
@@ -396,7 +399,17 @@ impl Server {
             conns: Mutex::new(HashMap::new()),
             next_conn: AtomicU64::new(1),
             running: Mutex::new(HashMap::new()),
+            screens: Mutex::default(),
         })
+    }
+
+    /// The thread `id` was given these for the screen tools (or none) when it was opened.
+    fn screen_for(&self, id: &str, p: &Value) {
+        let mut screens = self.screens.lock().unwrap();
+        match super::screen::of_codex(p) {
+            Some(env) => screens.insert(id.to_string(), env),
+            None => screens.remove(id),
+        };
     }
 
     async fn connection(self: Arc<Self>, stream: UnixStream) {
@@ -525,9 +538,15 @@ impl Server {
                     .and_then(Value::as_str)
                     .map(String::from);
                 self.store.save(&c).map_err(failed)?;
+                self.screen_for(&c.id, p);
                 Ok(self.opened(&c))
             }
-            "thread/resume" | "thread/read" => {
+            "thread/resume" => {
+                let c = self.load(thread_id()?)?;
+                self.screen_for(&c.id, p);
+                Ok(self.opened(&c))
+            }
+            "thread/read" => {
                 let c = self.load(thread_id()?)?;
                 Ok(self.opened(&c))
             }
@@ -539,6 +558,7 @@ impl Server {
                 c.updated_ms = c.created_ms;
                 // The turns go with the fork, as Codex copies the rollout.
                 self.store.save(&c).map_err(failed)?;
+                self.screen_for(&c.id, p);
                 Ok(self.opened(&c))
             }
             "thread/name/set" => {
@@ -894,12 +914,63 @@ impl Server {
                         name,
                         input,
                         output,
+                        error: false,
                     });
                     let done = items_of(&turn, &cwd).pop();
                     self.notify(
                         "item/completed",
                         json!({ "threadId": thread, "turnId": turn_id, "item": done }),
                     );
+                }
+                Step::Screen {
+                    tool,
+                    input,
+                    may_refuse,
+                } => {
+                    let env = self.screens.lock().unwrap().get(&thread).cloned();
+                    let ended = |turn: &mut Turn, text: &str| {
+                        let id = item(turn);
+                        turn.events.push(Event::Text { id, text: text.into() });
+                        let done = items_of(turn, &cwd).pop();
+                        self.notify(
+                            "item/completed",
+                            json!({ "threadId": thread, "turnId": turn_id, "item": done }),
+                        );
+                    };
+                    if env.is_none() {
+                        // Codex has no such tool: the thread was not given it.
+                        ended(&mut turn, &super::screen::no_tools_text(super::mock_home().as_deref()));
+                        break;
+                    }
+                    let id = item(&turn);
+                    let running = mcp_item(&id, &tool, &input, None);
+                    self.notify(
+                        "item/started",
+                        json!({ "threadId": thread, "turnId": turn_id, "item": running }),
+                    );
+                    // As Codex calls it: approved (default_tools_approval_mode), and waited for.
+                    let (t, i) = (tool.clone(), input.clone());
+                    let called = tokio::task::spawn_blocking(move || super::screen::call(env.as_ref(), &t, &i))
+                        .await
+                        .ok()
+                        .flatten();
+                    let Some(called) = called else { break };
+                    let done = screen_item(&id, &tool, &input, &called);
+                    turn.events.push(Event::Tool {
+                        id,
+                        name: tool,
+                        input,
+                        output: called.text(),
+                        error: called.error(),
+                    });
+                    self.notify(
+                        "item/completed",
+                        json!({ "threadId": thread, "turnId": turn_id, "item": done }),
+                    );
+                    if called.error() && !may_refuse {
+                        ended(&mut turn, super::screen::REFUSED_TEXT);
+                        break;
+                    }
                 }
                 Step::Fail(message) => {
                     self.notify(
@@ -1052,6 +1123,17 @@ fn mcp_item(id: &str, tool: &str, input: &Value, output: Option<&str>) -> Value 
     })
 }
 
+/// A call of a screen tool that ended, as Codex gives it: the content the server answered (its screenshot too), and
+/// failed when it answered an error.
+fn screen_item(id: &str, tool: &str, input: &Value, called: &super::screen::Called) -> Value {
+    let mut item = mcp_item(id, tool, input, Some(""));
+    item["result"] = json!({ "content": called.mcp_content(), "structuredContent": null });
+    if called.error() {
+        item["status"] = json!("failed");
+    }
+    item
+}
+
 /// A question of requestUserInput, as Codex asks it: one, with an answer of the person's own besides the options.
 fn question_json(q: &scenario::Question) -> Value {
     let options: Vec<Value> = q
@@ -1097,7 +1179,14 @@ fn items_of(t: &Turn, cwd: &str) -> Vec<Value> {
                 name,
                 input,
                 output,
-            } => mcp_item(id, name, input, Some(output)),
+                error,
+            } => {
+                let mut item = mcp_item(id, name, input, Some(output));
+                if *error {
+                    item["status"] = json!("failed");
+                }
+                item
+            }
         });
     }
     items
@@ -1641,5 +1730,85 @@ mod tests {
         ] {
             assert_eq!(crate::codex_map::unwrapped(&wrapped(c)).as_deref(), Some(c), "{c}");
         }
+    }
+
+    // The screens: a thread given the screen tools in mcp_servers.gasho (thread/start) calls them over gasho-daemon's
+    // control socket with its key, as mcpToolCall items with the answer's content; a refusal fails the item and ends
+    // the turn. A thread given none says so.
+    #[tokio::test]
+    async fn the_screen_tools_go_to_the_control_socket_as_mcp_tool_calls_and_a_refusal_ends_the_turn() {
+        use super::super::screen::testing::{fake_daemon, refused_answer, shot_answer};
+        let d = fake_daemon(vec![shot_answer(), refused_answer("利用者が断りました。")]);
+        let mcp = crate::session_args::GashoMcp {
+            program: "/g/gasho-daemon".into(),
+            tools: crate::mcp::Tools {
+                screen: true,
+                ..crate::mcp::Tools::ALL
+            },
+            screen: None,
+        }
+        .with_screen(d.env.key.clone(), d.env.socket.clone().into());
+        let (_dir, rpc, heard) = connected(true).await;
+        let mut start = json!({ "cwd": "/w" });
+        mcp.add_to_codex(&mut start);
+        let t = rpc.request("thread/start", start).await.unwrap();
+        let id = t["thread"]["id"].as_str().unwrap().to_string();
+        rpc.request(
+            "turn/start",
+            json!({ "threadId": id, "input": [{ "type": "text", "text": "/mock:screen-operate" }] }),
+        )
+        .await
+        .unwrap();
+        idle_after(&heard, 1).await;
+        let asked: Vec<String> = d
+            .asked
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|a| a["tool"].as_str().unwrap().into())
+            .collect();
+        assert_eq!(asked, ["screen_screenshot", "screen_click"]);
+        let h = heard.lock().unwrap().clone();
+        let calls: Vec<&Value> = h
+            .iter()
+            .filter(|(m, p)| m == "item/completed" && p["item"]["type"] == "mcpToolCall")
+            .map(|(_, p)| &p["item"])
+            .collect();
+        assert_eq!(calls[0]["tool"], "screen_screenshot");
+        assert_eq!(calls[0]["status"], "completed");
+        assert_eq!(calls[0]["result"]["content"][0]["type"], "image");
+        assert!(crate::codex_map::tool_failed(calls[1]));
+        let last = h
+            .iter()
+            .filter(|(m, p)| m == "item/completed" && p["item"]["type"] == "agentMessage")
+            .next_back()
+            .unwrap();
+        assert_eq!(last.1["item"]["text"], super::super::screen::REFUSED_TEXT);
+
+        // A thread given no screen tools.
+        let t = rpc.request("thread/start", json!({ "cwd": "/w" })).await.unwrap();
+        let other = t["thread"]["id"].as_str().unwrap().to_string();
+        rpc.request(
+            "turn/start",
+            json!({ "threadId": other, "input": [{ "type": "text", "text": "/mock:screen" }] }),
+        )
+        .await
+        .unwrap();
+        idle_after(&heard, 2).await;
+        assert_eq!(d.asked.lock().unwrap().len(), 2);
+        let h = heard.lock().unwrap().clone();
+        let last = h
+            .iter()
+            .filter(|(m, p)| {
+                m == "item/completed" && p["threadId"] == other.as_str() && p["item"]["type"] == "agentMessage"
+            })
+            .next_back()
+            .unwrap();
+        assert!(
+            last.1["item"]["text"]
+                .as_str()
+                .unwrap()
+                .contains("Gasho の画面の道具がありません")
+        );
     }
 }
