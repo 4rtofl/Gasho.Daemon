@@ -878,7 +878,7 @@ impl CodexSessions {
             tools = tools.without_screen();
         }
         let mcp = self.server(tools, None);
-        let tools = mcp.as_ref().map_or(tools, |m| m.tools);
+        let tools = mcp.as_ref().map_or_else(Tools::default, |m| m.tools);
         let rule = if chat {
             crate::chat::codex_chat_params(&mut params);
             tools.any().then(|| tools.rule())

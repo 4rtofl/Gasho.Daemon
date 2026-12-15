@@ -1080,7 +1080,7 @@ impl AgySessions {
         };
         // The key of the screen tools of this start: bound to the session once agy names it.
         let mcp = self.server(tools, None);
-        let tools = mcp.as_ref().map_or(tools, |m| m.tools);
+        let tools = mcp.as_ref().map_or_else(Tools::default, |m| m.tools);
         let instructions = if chat {
             String::new()
         } else {

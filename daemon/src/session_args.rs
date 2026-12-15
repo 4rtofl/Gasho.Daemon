@@ -791,4 +791,97 @@ mod tests {
         let args = agent_worktree_args(plugin, Some(&steps));
         assert_eq!(args[3], system_prompt(STEPS));
     }
+
+    // The screen tools (the Beta feature senju): none of the three agents asks for their calls, as gasho-daemon asks
+    // the person itself. Claude Code allows them (`--allowedTools`), Codex approves them with a timeout longer than a
+    // call takes, Antigravity is answered by gasho-daemon (antigravity.rs: gasho_tool_allowed). The server is given the
+    // key of this start and the control socket in its environment.
+    #[test]
+    fn the_screen_tools_are_not_asked_for_by_any_agent_and_their_server_gets_the_key() {
+        let screen = Tools {
+            screen: true,
+            ..Tools::ALL
+        };
+        let mcp = GashoMcp {
+            program: "/g/gasho-daemon".into(),
+            tools: screen,
+            screen: None,
+        }
+        .with_screen("the-key".into(), "/state/control.sock".into());
+        let claude = mcp.claude_args();
+        assert!(
+            claude[0].contains(r#""env":{"GASHO_SCREEN_KEY":"the-key","GASHO_SCREEN_SOCKET":"/state/control.sock"}"#),
+            "{}",
+            claude[0]
+        );
+        assert!(claude[0].contains(r#""args":["mcp","--tools","visuals,steps,screen"]"#));
+        let allowed = claude[1].strip_prefix("--allowedTools=").unwrap();
+        for t in crate::senju::tools::NAMES {
+            assert!(allowed.split(',').any(|a| a == format!("mcp__gasho__{t}")), "{t}");
+        }
+        let mut params = json!({});
+        mcp.add_to_codex(&mut params);
+        let server = &params["config"]["mcp_servers.gasho"];
+        assert_eq!(server["default_tools_approval_mode"], json!("approve"));
+        let timeout = server["tool_timeout_sec"].as_u64().unwrap();
+        // Longer than a question is waited for and the Gasho server waits for the Senju.
+        assert!(timeout > 60 + 30, "{timeout}");
+        assert_eq!(server["env"]["GASHO_SCREEN_KEY"], json!("the-key"));
+        assert_eq!(
+            mcp.acp()["env"],
+            json!([{ "name": "GASHO_SCREEN_KEY", "value": "the-key" }, { "name": "GASHO_SCREEN_SOCKET", "value": "/state/control.sock" }])
+        );
+        // The rule has their paragraph.
+        assert!(system_prompt(screen).ends_with(crate::senju::tools::RULE_TEXT));
+
+        // Without the screen tools: no key, nothing approved, as before.
+        let plain = GashoMcp {
+            program: "/g/gasho-daemon".into(),
+            tools: VISUALS,
+            screen: None,
+        }
+        .with_screen("k".into(), "/s".into());
+        assert!(plain.screen.is_none());
+        let mut params = json!({});
+        plain.add_to_codex(&mut params);
+        assert!(
+            params["config"]["mcp_servers.gasho"]
+                .get("default_tools_approval_mode")
+                .is_none()
+        );
+        assert!(plain.acp()["env"].as_array().unwrap().is_empty());
+
+        // for_start: a key of this start from the keys, bound at once when the session is known; none without keys.
+        struct Keys(std::sync::Mutex<Vec<(Option<String>, String)>>);
+        impl ScreenKeys for Keys {
+            fn make(&self, session: Option<&str>) -> Option<ScreenEnv> {
+                self.0.lock().unwrap().push((session.map(String::from), "made".into()));
+                Some(ScreenEnv {
+                    key: "made".into(),
+                    socket: "/s".into(),
+                })
+            }
+            fn bind(&self, _: &str, _: &str) {}
+        }
+        let keys = Keys(Default::default());
+        let base = GashoMcp {
+            program: "/g".into(),
+            tools: Tools::default(),
+            screen: None,
+        };
+        let m = base.for_start(screen, Some(&keys), Some("s-1")).unwrap();
+        assert_eq!(m.key(), Some("made"));
+        assert_eq!(keys.0.lock().unwrap()[0].0.as_deref(), Some("s-1"));
+        let m = base.for_start(screen, None, None).unwrap();
+        assert!(!m.tools.screen && m.key().is_none());
+        assert!(
+            base.for_start(screen.without_screen(), Some(&keys), None)
+                .unwrap()
+                .key()
+                .is_none()
+        );
+        // Started without them, a session is never given them again.
+        assert!(!screen.without_screen().again(screen).screen);
+        assert!(Tools::ALL.again(screen).screen);
+    }
 }
