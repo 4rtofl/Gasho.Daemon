@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
 // A connection to Codex's app-server (codex-rpc.ts): JSON-RPC over a WebSocket on its Unix socket.
 use std::collections::HashMap;
 use std::fmt;

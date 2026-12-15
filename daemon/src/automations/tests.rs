@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
 use gasho_protocol::{AutomationDay, AutomationFolder, AutomationTrigger};
 use serde_json::json;
 

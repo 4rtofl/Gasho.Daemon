@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
 // A stand-in for `agy acp` (Antigravity CLI 1.5.25), in this process: what it says has the shapes seen of the real one
 // (4rtofl/Gasho.Daemon#97's comments). Never the real agy: it is not to be run by tests. A connection to it is one
 // process of agy; what it keeps of its conversations (World) outlives the connection, as agy's files do.
@@ -760,7 +764,15 @@ async fn a_process_is_spawned_with_its_input_and_output_and_ends_once_its_input_
     let cwd = std::fs::canonicalize(dir.path()).unwrap();
     let (handler, heard) = hearing();
     let env = vec![("PATH".to_string(), std::env::var("PATH").unwrap_or_default())];
-    let rpc = AcpRpc::spawn(script.to_str().unwrap(), &["acp"], cwd.to_str().unwrap(), &env, handler).unwrap();
+    let rpc = AcpRpc::spawn(
+        "Antigravity",
+        script.to_str().unwrap(),
+        &["acp"],
+        cwd.to_str().unwrap(),
+        &env,
+        handler,
+    )
+    .unwrap();
     let init = rpc
         .request("initialize", json!({}), Some(Duration::from_secs(5)))
         .await
@@ -770,6 +782,6 @@ async fn a_process_is_spawned_with_its_input_and_output_and_ends_once_its_input_
     until(|| heard.lock().unwrap().contains(&Incoming::Closed)).await;
     until(|| cwd.join("ended").exists()).await;
 
-    let missing = AcpRpc::spawn("/nonexistent/agy", &["acp"], "/", &env, hearing().0).err();
+    let missing = AcpRpc::spawn("Antigravity", "/nonexistent/agy", &["acp"], "/", &env, hearing().0).err();
     assert_eq!(missing.as_deref(), Some("/nonexistent/agy が見つかりません。"));
 }

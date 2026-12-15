@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
 // Sessions started with the profile "chat" (SessionProfile; the plugin Just Chat, 4rtofl/Gasho.Epic#176): a
 // conversation that belongs to no folder, in an empty folder of its own, whose agent may search the web and fetch from
 // it, and nothing else. What a chat is started with is here: Claude Code's arguments, Codex's thread settings, and

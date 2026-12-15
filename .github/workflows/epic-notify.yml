@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: 2026 4rtofl
+#
+# SPDX-License-Identifier: MPL-2.0
+
 # 4rtofl/Gasho.Epic に、このリポジトリの Issue が立った・閉じた・開き直したことを知らせる（4rtofl/Gasho.Epic#13・#26）。
 # PR が main に入って sub-issue が閉じたときも、Issue の closed で知らせる。GitHub には、sub-issue を親につないだときに
 # 動くきっかけが無いので、bot が sub-issue を立てたときは、立ったこと（opened）で知らせる。Gasho.Epic の bot は、知らせを

@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
 // A connection to an agent of the Agent Client Protocol (ACP v1): JSON-RPC 2.0, one message per line, over the standard
 // input and output of the agent's process. Antigravity CLI's `agy acp` is the one Gasho runs (antigravity.rs). The
 // agent asks things of the client too (a permission, a question): such a request's id is the agent's own (a string
@@ -16,7 +20,6 @@ use crate::log;
 
 /// How long the process may take to end once its input is closed, before it is killed: agy ends in less than a second.
 const END_WAIT: Duration = Duration::from_secs(3);
-const CLOSED: &str = "Antigravity との接続が切れました。";
 
 /// What the agent says on its own.
 #[derive(Clone, Debug, PartialEq)]
@@ -46,6 +49,8 @@ pub struct AcpRpc {
     waiting: Mutex<HashMap<u64, Waiting>>,
     next_id: AtomicU64,
     ended: AtomicBool,
+    /// The agent's name, as the errors say it ("Antigravity").
+    name: &'static str,
 }
 
 impl AcpRpc {
@@ -53,6 +58,7 @@ impl AcpRpc {
     /// on its standard error is not read: agy logs there, also what does not matter (a warning that it has not read its
     /// login yet). The process ends when the connection is closed (its input closes), or is killed after END_WAIT.
     pub fn spawn(
+        name: &'static str,
         bin: &str,
         args: &[&str],
         cwd: &str,
@@ -91,7 +97,7 @@ impl AcpRpc {
                 }
             }
         });
-        Ok(Self::over_until(stdout, stdin, handler, Some(closed_tx)))
+        Ok(Self::over_until(name, stdout, stdin, handler, Some(closed_tx)))
     }
 
     /// Speaks ACP over `read` and `write` (the tests' stand-in, in this process).
@@ -101,10 +107,16 @@ impl AcpRpc {
         R: AsyncRead + Unpin + Send + 'static,
         W: AsyncWrite + Unpin + Send + 'static,
     {
-        Self::over_until(read, write, handler, None)
+        Self::over_until("Antigravity", read, write, handler, None)
     }
 
-    fn over_until<R, W>(read: R, mut write: W, handler: Handler, ended: Option<oneshot::Sender<()>>) -> Arc<AcpRpc>
+    fn over_until<R, W>(
+        name: &'static str,
+        read: R,
+        mut write: W,
+        handler: Handler,
+        ended: Option<oneshot::Sender<()>>,
+    ) -> Arc<AcpRpc>
     where
         R: AsyncRead + Unpin + Send + 'static,
         W: AsyncWrite + Unpin + Send + 'static,
@@ -115,6 +127,7 @@ impl AcpRpc {
             waiting: Mutex::new(HashMap::new()),
             next_id: AtomicU64::new(1),
             ended: AtomicBool::new(false),
+            name,
         });
         // Writes until the connection is closed; then the agent's input closes.
         tokio::spawn(async move {
@@ -154,7 +167,7 @@ impl AcpRpc {
             // Under the lock close() takes `waiting` with: closed before, it is not added; closed after, close() tells it.
             let mut waiting = self.waiting.lock().unwrap();
             if !self.open() {
-                return Err(RpcError::Closed(CLOSED.into()));
+                return Err(RpcError::Closed(self.closed()));
             }
             waiting.insert(id, tx);
         }
@@ -164,12 +177,19 @@ impl AcpRpc {
                 Ok(a) => a,
                 Err(_) => {
                     self.waiting.lock().unwrap().remove(&id);
-                    return Err(RpcError::Other(format!("Antigravity が {method} に答えませんでした。")));
+                    return Err(RpcError::Other(format!(
+                        "{} が {method} に答えませんでした。",
+                        self.name
+                    )));
                 }
             },
             None => rx.await,
         };
-        answer.unwrap_or_else(|_| Err(RpcError::Closed(CLOSED.into())))
+        answer.unwrap_or_else(|_| Err(RpcError::Closed(self.closed())))
+    }
+
+    fn closed(&self) -> String {
+        format!("{} との接続が切れました。", self.name)
     }
 
     pub fn notify(&self, method: &str, params: Value) {
@@ -190,7 +210,7 @@ impl AcpRpc {
         self.out.lock().unwrap().take();
         let waiting = std::mem::take(&mut *self.waiting.lock().unwrap());
         for (_, w) in waiting {
-            let _ = w.send(Err(RpcError::Closed(CLOSED.into())));
+            let _ = w.send(Err(RpcError::Closed(self.closed())));
         }
     }
 
@@ -236,8 +256,7 @@ impl AcpRpc {
                 message: e
                     .get("message")
                     .and_then(Value::as_str)
-                    .unwrap_or("Antigravity がエラーを返しました。")
-                    .to_string(),
+                    .map_or_else(|| format!("{} がエラーを返しました。", self.name), String::from),
                 code: e.get("code").and_then(Value::as_i64),
             }),
             None => Ok(m.get("result").cloned().unwrap_or(Value::Null)),

@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
 // Permission requests that Claude Code asks through the PermissionRequest hook (permissions.ts of 4rtofl/Gasho's
 // gasho-daemon). The hook's HTTP response is held until the request is answered in Gasho; Claude Code shows its own
 // dialog meanwhile, so the request can also be answered in the terminal or the official apps, and then Gasho lets go

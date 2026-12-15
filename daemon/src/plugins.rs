@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
 // The daemon parts of plugins on this working server (plugins.ts, docs/plugins.md of 4rtofl/Gasho). The Gasho server
 // says which plugins to run and which version of each ("plugins"); gasho-daemon asks it for the code it does not have
 // yet ("plugin.code.get"), keeps it in its cache, and runs each daemon part in a process of its own (plugin_host.rs).

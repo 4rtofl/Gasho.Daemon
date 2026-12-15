@@ -27,13 +27,13 @@ pub mod error {
         }
     }
 }
-///A login under way on a working server (account.login.start): the person opens `url` in their own browser. Claude Code then shows a code, typed into Gasho and sent with account.login.code; Codex (a device code) shows `userCode` to type on that page, and the login ends by itself.
+///A login under way on a working server (account.login.start): the person opens `url` in their own browser. Claude Code (and Antigravity: `agy login --no-browser`) then shows a code, typed into Gasho and sent with account.login.code; Codex (a device code) shows `userCode` to type on that page, and the login ends by itself.
 ///
 /// <details><summary>JSON schema</summary>
 ///
 /// ```json
 ///{
-///  "description": "A login under way on a working server (account.login.start): the person opens `url` in their own browser. Claude Code then shows a code, typed into Gasho and sent with account.login.code; Codex (a device code) shows `userCode` to type on that page, and the login ends by itself.",
+///  "description": "A login under way on a working server (account.login.start): the person opens `url` in their own browser. Claude Code (and Antigravity: `agy login --no-browser`) then shows a code, typed into Gasho and sent with account.login.code; Codex (a device code) shows `userCode` to type on that page, and the login ends by itself.",
 ///  "type": "object",
 ///  "required": [
 ///    "loginId",
@@ -50,7 +50,7 @@ pub mod error {
 ///      "type": "string"
 ///    },
 ///    "needsCode": {
-///      "description": "Claude Code: the code its page shows is to be sent with account.login.code.",
+///      "description": "Claude Code and Antigravity: the code its page shows is to be sent with account.login.code.",
 ///      "type": "boolean"
 ///    },
 ///    "startedAt": {
@@ -77,7 +77,7 @@ pub struct AccountLogin {
     pub error: ::std::option::Option<::std::string::String>,
     #[serde(rename = "loginId")]
     pub login_id: ::std::string::String,
-    ///Claude Code: the code its page shows is to be sent with account.login.code.
+    ///Claude Code and Antigravity: the code its page shows is to be sent with account.login.code.
     #[serde(rename = "needsCode")]
     pub needs_code: bool,
     ///When it started (ms since the epoch, the working server's clock); it is given up after 10 minutes.
@@ -133,7 +133,7 @@ impl ::std::convert::From<&AccountLogin> for AccountLogin {
 ///      "type": "string"
 ///    },
 ///    "id": {
-///      "description": "\"home\" for the login the agent had before Gasho saved accounts (~/.claude, ~/.codex), which is always listed; another for each account added from Gasho.",
+///      "description": "\"home\" for the login the agent had before Gasho saved accounts (~/.claude, ~/.codex, Antigravity's ~/.gemini), which is always listed; another for each account added from Gasho.",
 ///      "type": "string"
 ///    },
 ///    "plan": {
@@ -159,7 +159,7 @@ pub struct AgentAccount {
     ///The account's email address, when the agent tells it.
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub email: ::std::option::Option<::std::string::String>,
-    ///"home" for the login the agent had before Gasho saved accounts (~/.claude, ~/.codex), which is always listed; another for each account added from Gasho.
+    ///"home" for the login the agent had before Gasho saved accounts (~/.claude, ~/.codex, Antigravity's ~/.gemini), which is always listed; another for each account added from Gasho.
     pub id: ::std::string::String,
     ///Its plan as the agent names it (Claude Code's subscriptionType "pro", "max"; Codex's planType "plus", "pro").
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
@@ -303,6 +303,9 @@ impl ::std::default::Default for AgentDefault {
 ///    },
 ///    "codex": {
 ///      "$ref": "#/definitions/AgentDefault"
+///    },
+///    "qwen": {
+///      "$ref": "#/definitions/AgentDefault"
 ///    }
 ///  },
 ///  "additionalProperties": false
@@ -318,6 +321,8 @@ pub struct AgentDefaults {
     pub claude: ::std::option::Option<AgentDefault>,
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub codex: ::std::option::Option<AgentDefault>,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub qwen: ::std::option::Option<AgentDefault>,
 }
 impl ::std::convert::From<&AgentDefaults> for AgentDefaults {
     fn from(value: &AgentDefaults) -> Self {
@@ -330,6 +335,7 @@ impl ::std::default::Default for AgentDefaults {
             antigravity: Default::default(),
             claude: Default::default(),
             codex: Default::default(),
+            qwen: Default::default(),
         }
     }
 }
@@ -401,18 +407,19 @@ impl ::std::convert::From<&AgentInfo> for AgentInfo {
         value.clone()
     }
 }
-///The coding agents Gasho knows. antigravity: Antigravity CLI (`agy acp`, the Agent Client Protocol).
+///The coding agents Gasho knows. antigravity: Antigravity CLI (`agy acp`, the Agent Client Protocol). qwen: Qwen Code (`qwen --acp`), only while the Beta feature qwen-code is enabled.
 ///
 /// <details><summary>JSON schema</summary>
 ///
 /// ```json
 ///{
-///  "description": "The coding agents Gasho knows. antigravity: Antigravity CLI (`agy acp`, the Agent Client Protocol).",
+///  "description": "The coding agents Gasho knows. antigravity: Antigravity CLI (`agy acp`, the Agent Client Protocol). qwen: Qwen Code (`qwen --acp`), only while the Beta feature qwen-code is enabled.",
 ///  "type": "string",
 ///  "enum": [
 ///    "claude",
 ///    "codex",
-///    "antigravity"
+///    "antigravity",
+///    "qwen"
 ///  ]
 ///}
 /// ```
@@ -425,6 +432,8 @@ pub enum AgentKind {
     Codex,
     #[serde(rename = "antigravity")]
     Antigravity,
+    #[serde(rename = "qwen")]
+    Qwen,
     /// A value this version does not know (sent by a newer peer): read, never written.
     #[serde(other, skip_serializing)]
     Unrecognized,
@@ -440,6 +449,7 @@ impl ::std::fmt::Display for AgentKind {
             Self::Claude => f.write_str("claude"),
             Self::Codex => f.write_str("codex"),
             Self::Antigravity => f.write_str("antigravity"),
+            Self::Qwen => f.write_str("qwen"),
             Self::Unrecognized => "<unrecognized>".fmt(f),
         }
     }
@@ -451,6 +461,7 @@ impl ::std::str::FromStr for AgentKind {
             "claude" => Ok(Self::Claude),
             "codex" => Ok(Self::Codex),
             "antigravity" => Ok(Self::Antigravity),
+            "qwen" => Ok(Self::Qwen),
             _ => Err("invalid value".into()),
         }
     }
@@ -533,18 +544,19 @@ impl ::std::convert::From<&AgentModel> for AgentModel {
         value.clone()
     }
 }
-///What a session of an agent can do besides talking: switch the model, the effort level and ultracode, carry files, be forked, list its work in the background, offer skills after "/", and run shell commands after "!". chat: its sessions can be started as chats (session.launch's `profile: "chat"`), for an agent whose chats are told by this rather than by MachineInfo.profiles (Antigravity's, 4rtofl/Gasho.Epic#649).
+///What a session of an agent can do besides talking: switch the model, the effort level, ultracode and fast mode, carry files, be forked, list its work in the background, offer skills after "/", and run shell commands after "!". chat: its sessions can be started as chats (session.launch's `profile: "chat"`), for an agent whose chats are told by this rather than by MachineInfo.profiles (Antigravity's, 4rtofl/Gasho.Epic#649).
 ///
 /// <details><summary>JSON schema</summary>
 ///
 /// ```json
 ///{
-///  "description": "What a session of an agent can do besides talking: switch the model, the effort level and ultracode, carry files, be forked, list its work in the background, offer skills after \"/\", and run shell commands after \"!\". chat: its sessions can be started as chats (session.launch's `profile: \"chat\"`), for an agent whose chats are told by this rather than by MachineInfo.profiles (Antigravity's, 4rtofl/Gasho.Epic#649).",
+///  "description": "What a session of an agent can do besides talking: switch the model, the effort level, ultracode and fast mode, carry files, be forked, list its work in the background, offer skills after \"/\", and run shell commands after \"!\". chat: its sessions can be started as chats (session.launch's `profile: \"chat\"`), for an agent whose chats are told by this rather than by MachineInfo.profiles (Antigravity's, 4rtofl/Gasho.Epic#649).",
 ///  "type": "string",
 ///  "enum": [
 ///    "model",
 ///    "effort",
 ///    "ultracode",
+///    "fast",
 ///    "files",
 ///    "fork",
 ///    "background",
@@ -563,6 +575,8 @@ pub enum AgentOperation {
     Effort,
     #[serde(rename = "ultracode")]
     Ultracode,
+    #[serde(rename = "fast")]
+    Fast,
     #[serde(rename = "files")]
     Files,
     #[serde(rename = "fork")]
@@ -590,6 +604,7 @@ impl ::std::fmt::Display for AgentOperation {
             Self::Model => f.write_str("model"),
             Self::Effort => f.write_str("effort"),
             Self::Ultracode => f.write_str("ultracode"),
+            Self::Fast => f.write_str("fast"),
             Self::Files => f.write_str("files"),
             Self::Fork => f.write_str("fork"),
             Self::Background => f.write_str("background"),
@@ -607,6 +622,7 @@ impl ::std::str::FromStr for AgentOperation {
             "model" => Ok(Self::Model),
             "effort" => Ok(Self::Effort),
             "ultracode" => Ok(Self::Ultracode),
+            "fast" => Ok(Self::Fast),
             "files" => Ok(Self::Files),
             "fork" => Ok(Self::Fork),
             "background" => Ok(Self::Background),
@@ -2056,6 +2072,10 @@ impl ::std::convert::From<&CodexLimits> for CodexLimits {
 ///    "ok"
 ///  ],
 ///  "properties": {
+///    "account": {
+///      "description": "account.api.add: the API connection added (its AgentAccount.id).",
+///      "type": "string"
+///    },
 ///    "automationRuns": {
 ///      "description": "automation.runs: the records, the latest first.",
 ///      "type": "array",
@@ -2168,6 +2188,9 @@ impl ::std::convert::From<&CodexLimits> for CodexLimits {
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct CommandResult {
+    ///account.api.add: the API connection added (its AgentAccount.id).
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub account: ::std::option::Option<::std::string::String>,
     ///automation.runs: the records, the latest first.
     #[serde(
         rename = "automationRuns",
@@ -2683,6 +2706,10 @@ impl ::std::convert::TryFrom<::std::string::String> for DaemonPluginStatusState 
 ///            "type": "string"
 ///          }
 ///        },
+///        "canAddApiAccount": {
+///          "description": "Answers account.api.add.",
+///          "type": "boolean"
+///        },
 ///        "canAutomations": {
 ///          "description": "Answers automation.set and automation.runs.",
 ///          "type": "boolean"
@@ -2714,8 +2741,16 @@ impl ::std::convert::TryFrom<::std::string::String> for DaemonPluginStatusState 
 ///          "description": "Answers account.login.start, account.login.code, account.login.cancel, account.logout, account.default.set.",
 ///          "type": "boolean"
 ///        },
+///        "canManageAntigravityAccounts": {
+///          "description": "Answers account.* for agent \"antigravity\", and sends `accounts.antigravity`.",
+///          "type": "boolean"
+///        },
 ///        "canPickAccount": {
 ///          "description": "Takes session.launch, session.fork and session.resume's `account` for Claude Code.",
+///          "type": "boolean"
+///        },
+///        "canPickAntigravityAccount": {
+///          "description": "Takes session.launch, session.fork and session.resume's `account` for Antigravity.",
 ///          "type": "boolean"
 ///        },
 ///        "canPickCodexAccount": {
@@ -3309,6 +3344,13 @@ pub enum DaemonToHub {
             skip_serializing_if = "::std::option::Option::is_none"
         )]
         beta_features: ::std::option::Option<::std::vec::Vec<::std::string::String>>,
+        ///Answers account.api.add.
+        #[serde(
+            rename = "canAddApiAccount",
+            default,
+            skip_serializing_if = "::std::option::Option::is_none"
+        )]
+        can_add_api_account: ::std::option::Option<bool>,
         ///Answers automation.set and automation.runs.
         #[serde(
             rename = "canAutomations",
@@ -3356,6 +3398,13 @@ pub enum DaemonToHub {
             skip_serializing_if = "::std::option::Option::is_none"
         )]
         can_manage_accounts: ::std::option::Option<bool>,
+        ///Answers account.* for agent "antigravity", and sends `accounts.antigravity`.
+        #[serde(
+            rename = "canManageAntigravityAccounts",
+            default,
+            skip_serializing_if = "::std::option::Option::is_none"
+        )]
+        can_manage_antigravity_accounts: ::std::option::Option<bool>,
         ///Takes session.launch, session.fork and session.resume's `account` for Claude Code.
         #[serde(
             rename = "canPickAccount",
@@ -3363,6 +3412,13 @@ pub enum DaemonToHub {
             skip_serializing_if = "::std::option::Option::is_none"
         )]
         can_pick_account: ::std::option::Option<bool>,
+        ///Takes session.launch, session.fork and session.resume's `account` for Antigravity.
+        #[serde(
+            rename = "canPickAntigravityAccount",
+            default,
+            skip_serializing_if = "::std::option::Option::is_none"
+        )]
+        can_pick_antigravity_account: ::std::option::Option<bool>,
         ///…and for Codex.
         #[serde(
             rename = "canPickCodexAccount",
@@ -5578,6 +5634,9 @@ impl ::std::convert::From<&HookEvent> for HookEvent {
 ///        "effort": {
 ///          "$ref": "#/definitions/EffortLevel"
 ///        },
+///        "fast": {
+///          "type": "boolean"
+///        },
 ///        "files": {
 ///          "type": "array",
 ///          "items": {
@@ -6119,6 +6178,42 @@ impl ::std::convert::From<&HookEvent> for HookEvent {
 ///        "type": {
 ///          "type": "string",
 ///          "const": "account.default.set"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "key",
+///        "model",
+///        "name",
+///        "requestId",
+///        "type",
+///        "url"
+///      ],
+///      "properties": {
+///        "contextTokens": {
+///          "$ref": "#/definitions/Int"
+///        },
+///        "key": {
+///          "type": "string"
+///        },
+///        "model": {
+///          "type": "string"
+///        },
+///        "name": {
+///          "type": "string"
+///        },
+///        "requestId": {
+///          "type": "string"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "account.api.add"
+///        },
+///        "url": {
+///          "type": "string"
 ///        }
 ///      },
 ///      "additionalProperties": false
@@ -6672,6 +6767,8 @@ pub enum HubToDaemon {
         #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
         effort: ::std::option::Option<EffortLevel>,
         #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        fast: ::std::option::Option<bool>,
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
         files: ::std::option::Option<::std::vec::Vec<InputFile>>,
         #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
         model: ::std::option::Option<SessionModel>,
@@ -6862,6 +6959,21 @@ pub enum HubToDaemon {
         agent: AgentKind,
         #[serde(rename = "requestId")]
         request_id: ::std::string::String,
+    },
+    #[serde(rename = "account.api.add")]
+    AccountApiAdd {
+        #[serde(
+            rename = "contextTokens",
+            default,
+            skip_serializing_if = "::std::option::Option::is_none"
+        )]
+        context_tokens: ::std::option::Option<crate::int::Int>,
+        key: ::std::string::String,
+        model: ::std::string::String,
+        name: ::std::string::String,
+        #[serde(rename = "requestId")]
+        request_id: ::std::string::String,
+        url: ::std::string::String,
     },
     #[serde(rename = "automation.set")]
     AutomationSet {
@@ -7073,6 +7185,7 @@ impl ::std::convert::From<&Self> for HubToSenju {
 ///    "model",
 ///    "effort",
 ///    "ultracode",
+///    "fast",
 ///    "files"
 ///  ]
 ///}
@@ -7086,6 +7199,8 @@ pub enum InputFeature {
     Effort,
     #[serde(rename = "ultracode")]
     Ultracode,
+    #[serde(rename = "fast")]
+    Fast,
     #[serde(rename = "files")]
     Files,
     /// A value this version does not know (sent by a newer peer): read, never written.
@@ -7103,6 +7218,7 @@ impl ::std::fmt::Display for InputFeature {
             Self::Model => f.write_str("model"),
             Self::Effort => f.write_str("effort"),
             Self::Ultracode => f.write_str("ultracode"),
+            Self::Fast => f.write_str("fast"),
             Self::Files => f.write_str("files"),
             Self::Unrecognized => "<unrecognized>".fmt(f),
         }
@@ -7115,6 +7231,7 @@ impl ::std::str::FromStr for InputFeature {
             "model" => Ok(Self::Model),
             "effort" => Ok(Self::Effort),
             "ultracode" => Ok(Self::Ultracode),
+            "fast" => Ok(Self::Fast),
             "files" => Ok(Self::Files),
             _ => Err("invalid value".into()),
         }
@@ -7216,15 +7333,18 @@ impl ::std::convert::From<&LocalWire> for LocalWire {
         value.clone()
     }
 }
-///The accounts saved on a working server, by agent (one that is not installed is not listed). Only Claude Code and Codex have accounts here: Antigravity's are not managed.
+///The accounts saved on a working server, by agent (one that is not installed is not listed). Antigravity's are told by a gasho-daemon that manages them (canManageAntigravityAccounts), while the Beta feature unified-accounts is enabled.
 ///
 /// <details><summary>JSON schema</summary>
 ///
 /// ```json
 ///{
-///  "description": "The accounts saved on a working server, by agent (one that is not installed is not listed). Only Claude Code and Codex have accounts here: Antigravity's are not managed.",
+///  "description": "The accounts saved on a working server, by agent (one that is not installed is not listed). Antigravity's are told by a gasho-daemon that manages them (canManageAntigravityAccounts), while the Beta feature unified-accounts is enabled.",
 ///  "type": "object",
 ///  "properties": {
+///    "antigravity": {
+///      "$ref": "#/definitions/AgentAccounts"
+///    },
 ///    "claude": {
 ///      "$ref": "#/definitions/AgentAccounts"
 ///    },
@@ -7240,6 +7360,8 @@ impl ::std::convert::From<&LocalWire> for LocalWire {
 #[serde(deny_unknown_fields)]
 pub struct MachineAccounts {
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub antigravity: ::std::option::Option<AgentAccounts>,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub claude: ::std::option::Option<AgentAccounts>,
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub codex: ::std::option::Option<AgentAccounts>,
@@ -7252,6 +7374,7 @@ impl ::std::convert::From<&MachineAccounts> for MachineAccounts {
 impl ::std::default::Default for MachineAccounts {
     fn default() -> Self {
         Self {
+            antigravity: Default::default(),
             claude: Default::default(),
             codex: Default::default(),
         }
@@ -7274,6 +7397,9 @@ impl ::std::default::Default for MachineAccounts {
 ///    },
 ///    "codex": {
 ///      "$ref": "#/definitions/AgentInfo"
+///    },
+///    "qwen": {
+///      "$ref": "#/definitions/AgentInfo"
 ///    }
 ///  },
 ///  "additionalProperties": false
@@ -7289,6 +7415,8 @@ pub struct MachineAgents {
     pub claude: ::std::option::Option<AgentInfo>,
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub codex: ::std::option::Option<AgentInfo>,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub qwen: ::std::option::Option<AgentInfo>,
 }
 impl ::std::convert::From<&MachineAgents> for MachineAgents {
     fn from(value: &MachineAgents) -> Self {
@@ -7301,6 +7429,7 @@ impl ::std::default::Default for MachineAgents {
             antigravity: Default::default(),
             claude: Default::default(),
             codex: Default::default(),
+            qwen: Default::default(),
         }
     }
 }
@@ -10190,7 +10319,7 @@ impl ::std::convert::From<&SessionAwaiting> for SessionAwaiting {
 ///  ],
 ///  "properties": {
 ///    "account": {
-///      "description": "The agent's account the session runs with (AgentAccount.id), kept while it hibernates and wakes, and given to a fork and to a conversation opened again: sessions started from Gasho by a gasho-daemon that picks accounts (canPickAccount, canPickCodexAccount). Absent for the rest.",
+///      "description": "The agent's account the session runs with (AgentAccount.id), kept while it hibernates and wakes, and given to a fork and to a conversation opened again: sessions started from Gasho by a gasho-daemon that picks accounts (canPickAccount, canPickCodexAccount, canPickAntigravityAccount). Absent for the rest.",
 ///      "type": "string"
 ///    },
 ///    "agent": {
@@ -10233,6 +10362,10 @@ impl ::std::convert::From<&SessionAwaiting> for SessionAwaiting {
 ///    "effort": {
 ///      "description": "Sessions started from Gasho: the effort level and ultracode as Claude Code shows them above the prompt.",
 ///      "$ref": "#/definitions/EffortLevel"
+///    },
+///    "fast": {
+///      "description": "Sessions started from Gasho: whether Claude Code's fast mode is on, as its transcript (`/fast`'s \"Fast mode ON\"), its status line (`fast_mode`) or the `↯` beside its prompt tells. Gasho starts its sessions with fast mode off, and it stays this session's own (Claude Code's fastModePerSessionOptIn).",
+///      "type": "boolean"
 ///    },
 ///    "gitBranch": {
 ///      "type": "string"
@@ -10393,7 +10526,7 @@ impl ::std::convert::From<&SessionAwaiting> for SessionAwaiting {
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct SessionInfo {
-    ///The agent's account the session runs with (AgentAccount.id), kept while it hibernates and wakes, and given to a fork and to a conversation opened again: sessions started from Gasho by a gasho-daemon that picks accounts (canPickAccount, canPickCodexAccount). Absent for the rest.
+    ///The agent's account the session runs with (AgentAccount.id), kept while it hibernates and wakes, and given to a fork and to a conversation opened again: sessions started from Gasho by a gasho-daemon that picks accounts (canPickAccount, canPickCodexAccount, canPickAntigravityAccount). Absent for the rest.
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub account: ::std::option::Option<::std::string::String>,
     ///The agent that runs the session. Absent means Claude Code.
@@ -10435,6 +10568,9 @@ pub struct SessionInfo {
     ///Sessions started from Gasho: the effort level and ultracode as Claude Code shows them above the prompt.
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub effort: ::std::option::Option<EffortLevel>,
+    ///Sessions started from Gasho: whether Claude Code's fast mode is on, as its transcript (`/fast`'s "Fast mode ON"), its status line (`fast_mode`) or the `↯` beside its prompt tells. Gasho starts its sessions with fast mode off, and it stays this session's own (Claude Code's fastModePerSessionOptIn).
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub fast: ::std::option::Option<bool>,
     #[serde(
         rename = "gitBranch",
         default,
@@ -11199,18 +11335,19 @@ impl ::std::convert::From<&SkillInfo> for SkillInfo {
         value.clone()
     }
 }
-///What can be switched with an input, for this session only.
+///What can be switched with an input, for this session only. fast: Claude Code's fast mode (Fable 5.2, Opus 5.5 and Opus 5), which draws from usage credits.
 ///
 /// <details><summary>JSON schema</summary>
 ///
 /// ```json
 ///{
-///  "description": "What can be switched with an input, for this session only.",
+///  "description": "What can be switched with an input, for this session only. fast: Claude Code's fast mode (Fable 5.2, Opus 5.5 and Opus 5), which draws from usage credits.",
 ///  "type": "string",
 ///  "enum": [
 ///    "model",
 ///    "effort",
-///    "ultracode"
+///    "ultracode",
+///    "fast"
 ///  ]
 ///}
 /// ```
@@ -11223,6 +11360,8 @@ pub enum SwitchField {
     Effort,
     #[serde(rename = "ultracode")]
     Ultracode,
+    #[serde(rename = "fast")]
+    Fast,
     /// A value this version does not know (sent by a newer peer): read, never written.
     #[serde(other, skip_serializing)]
     Unrecognized,
@@ -11238,6 +11377,7 @@ impl ::std::fmt::Display for SwitchField {
             Self::Model => f.write_str("model"),
             Self::Effort => f.write_str("effort"),
             Self::Ultracode => f.write_str("ultracode"),
+            Self::Fast => f.write_str("fast"),
             Self::Unrecognized => "<unrecognized>".fmt(f),
         }
     }
@@ -11249,6 +11389,7 @@ impl ::std::str::FromStr for SwitchField {
             "model" => Ok(Self::Model),
             "effort" => Ok(Self::Effort),
             "ultracode" => Ok(Self::Ultracode),
+            "fast" => Ok(Self::Fast),
             _ => Err("invalid value".into()),
         }
     }

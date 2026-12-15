@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
 // `gasho-daemon account` against a made-up daemon that answers each request with `answer`.
 use std::cell::RefCell;
 

@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
 // The turns of a conversation, for the session screen that shows a turn at a time (Gasho.Hub's docs/session-paging.md): one
 // instruction of the person's, and what came of it until the next. They are found as the transcript is read, entry by
 // entry (TranscriptTail), so that the screen lists them all without loading the whole conversation.
@@ -10,9 +14,9 @@ use crate::util::js_len;
 const PROMPT_CHARS: usize = 300;
 const ANSWER_CHARS: usize = 120;
 
-/// The slash commands Gasho types just before an instruction that switches the model or the effort level: their notes
-/// begin the turn of the instruction that follows, not one of their own.
-const SWITCHES: [&str; 2] = ["/model", "/effort"];
+/// The slash commands Gasho types just before an instruction that switches the model, the effort level or fast mode:
+/// their notes begin the turn of the instruction that follows, not one of their own.
+const SWITCHES: [&str; 3] = ["/model", "/effort", "/fast"];
 
 /// The turns of a conversation, oldest first.
 #[derive(Debug, Default)]
@@ -281,6 +285,32 @@ mod tests {
             &["3"],
         );
         assert_eq!(shape(&turns).iter().map(|t| t.0).collect::<Vec<_>>(), [0, 4]);
+    }
+
+    #[test]
+    fn fast_mode_typed_before_an_instruction_begins_that_instructions_turn() {
+        // Gasho types /fast on (and /model before it) right before the text: one turn, from the first switch.
+        let turns = read(
+            &[
+                user("1", "a"),
+                reply("2", "b"),
+                note("3", "/model opus"),
+                note("4", "Set model to Opus 5.5 for this session only"),
+                note("5", "/fast on"),
+                note("6", "Fast mode ON"),
+                user("7", "急いで直して"),
+                reply("8", "直します"),
+            ],
+            &["3", "5"],
+        );
+        assert_eq!(
+            shape(&turns),
+            [
+                (0, "a".into(), "b".into()),
+                (2, "急いで直して".into(), "直します".into())
+            ]
+        );
+        assert_eq!(turns.list()[1].uuid, "7");
     }
 
     #[test]

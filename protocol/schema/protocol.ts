@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
 /** @asType integer */
 export type Int = number;
 
@@ -141,7 +145,7 @@ export interface SessionInfo {
   /**
    * The agent's account the session runs with (AgentAccount.id), kept while it hibernates and wakes, and given to a fork
    * and to a conversation opened again: sessions started from Gasho by a gasho-daemon that picks accounts
-   * (canPickAccount, canPickCodexAccount). Absent for the rest.
+   * (canPickAccount, canPickCodexAccount, canPickAntigravityAccount). Absent for the rest.
    */
   account?: string;
   /** Repositories inside the folder, when the folder is not in a repository but holds some (a workspace of repos). */
@@ -156,6 +160,12 @@ export interface SessionInfo {
   /** Sessions started from Gasho: the effort level and ultracode as Claude Code shows them above the prompt. */
   effort?: EffortLevel;
   ultracode?: boolean;
+  /**
+   * Sessions started from Gasho: whether Claude Code's fast mode is on, as its transcript (`/fast`'s "Fast mode ON"),
+   * its status line (`fast_mode`) or the `↯` beside its prompt tells. Gasho starts its sessions with fast mode off, and
+   * it stays this session's own (Claude Code's fastModePerSessionOptIn).
+   */
+  fast?: boolean;
   /** A session of an agent that lists its models (AgentInfo.models): the effort level it uses, as the agent names it. */
   agentEffort?: string;
   /**
@@ -715,8 +725,11 @@ export interface MachineMemory {
   used: Int;
 }
 
-/** The coding agents Gasho knows. antigravity: Antigravity CLI (`agy acp`, the Agent Client Protocol). */
-export type AgentKind = "claude" | "codex" | "antigravity";
+/**
+ * The coding agents Gasho knows. antigravity: Antigravity CLI (`agy acp`, the Agent Client Protocol). qwen: Qwen Code
+ * (`qwen --acp`), only while the Beta feature qwen-code is enabled.
+ */
+export type AgentKind = "claude" | "codex" | "antigravity" | "qwen";
 
 /**
  * How a session is started, besides the agent. chat: a conversation that belongs to no folder (the plugin Just Chat,
@@ -733,12 +746,12 @@ export type SessionProfile = "chat";
 export type AgentStatus = "available" | "loginRequired" | "unknown";
 
 /**
- * What a session of an agent can do besides talking: switch the model, the effort level and ultracode, carry files, be
+ * What a session of an agent can do besides talking: switch the model, the effort level, ultracode and fast mode, carry files, be
  * forked, list its work in the background, offer skills after "/", and run shell commands after "!". chat: its sessions
  * can be started as chats (session.launch's `profile: "chat"`), for an agent whose chats are told by this rather than by
  * MachineInfo.profiles (Antigravity's, 4rtofl/Gasho.Epic#649).
  */
-export type AgentOperation = "model" | "effort" | "ultracode" | "files" | "fork" | "background" | "skills" | "shell" | "chat";
+export type AgentOperation = "model" | "effort" | "ultracode" | "fast" | "files" | "fork" | "background" | "skills" | "shell" | "chat";
 
 /** An agent installed on a working server. */
 export interface AgentInfo {
@@ -790,8 +803,8 @@ export type AgentDefaults = Partial<Record<AgentKind, AgentDefault>>;
  */
 export interface AgentAccount {
   /**
-   * "home" for the login the agent had before Gasho saved accounts (~/.claude, ~/.codex), which is always listed;
-   * another for each account added from Gasho.
+   * "home" for the login the agent had before Gasho saved accounts (~/.claude, ~/.codex, Antigravity's ~/.gemini), which
+   * is always listed; another for each account added from Gasho.
    */
   id: string;
   /** available: logged in. loginRequired: logged out (only "home" stays listed so). unknown: it could not be told. */
@@ -813,15 +826,15 @@ export interface AgentAccount {
 
 /**
  * A login under way on a working server (account.login.start): the person opens `url` in their own browser. Claude
- * Code then shows a code, typed into Gasho and sent with account.login.code; Codex (a device code) shows `userCode` to
- * type on that page, and the login ends by itself.
+ * Code (and Antigravity: `agy login --no-browser`) then shows a code, typed into Gasho and sent with
+ * account.login.code; Codex (a device code) shows `userCode` to type on that page, and the login ends by itself.
  */
 export interface AccountLogin {
   loginId: string;
   url: string;
   /** Codex: the code to type on the page of `url`. */
   userCode?: string;
-  /** Claude Code: the code its page shows is to be sent with account.login.code. */
+  /** Claude Code and Antigravity: the code its page shows is to be sent with account.login.code. */
   needsCode: boolean;
   /** When it started (ms since the epoch, the working server's clock); it is given up after 10 minutes. */
   startedAt: Int;
@@ -839,12 +852,13 @@ export interface AgentAccounts {
 }
 
 /**
- * The accounts saved on a working server, by agent (one that is not installed is not listed). Only Claude Code and Codex
- * have accounts here: Antigravity's are not managed.
+ * The accounts saved on a working server, by agent (one that is not installed is not listed). Antigravity's are told
+ * by a gasho-daemon that manages them (canManageAntigravityAccounts), while the Beta feature unified-accounts is enabled.
  */
 export interface MachineAccounts {
   claude?: AgentAccounts;
   codex?: AgentAccounts;
+  antigravity?: AgentAccounts;
 }
 
 /** A working server: a machine that runs Claude Code and gasho-daemon. */
@@ -881,7 +895,8 @@ export interface MachineInfo {
   claudeSubscriptionType?: string;
   /**
    * What gasho-daemon can switch or carry with an input to a session started from Gasho. Absent for a gasho-daemon
-   * older than 0.6.0, which can switch the model and carry files, but not the effort level or ultracode.
+   * older than 0.6.0, which can switch the model and carry files, but not the effort level or ultracode. A gasho-daemon
+   * that does not list `fast` refuses a session.input that carries it, so send `fast` only when it is listed.
    */
   features?: InputFeature[];
   /** Whether gasho-daemon lists a folder's past conversations and opens one again (session.history, session.resume). */
@@ -915,6 +930,16 @@ export interface MachineInfo {
   canPickAccount?: boolean;
   /** …and a session of Codex (one app-server per account): while the Beta feature codex-account-servers is enabled for it. */
   canPickCodexAccount?: boolean;
+  /**
+   * Whether gasho-daemon saves several accounts of Antigravity too, and answers account.login.start, account.login.code,
+   * account.login.cancel, account.logout and account.default.set for agent "antigravity" (`accounts.antigravity`):
+   * while the Beta feature unified-accounts is enabled for it. Absent from an older one.
+   */
+  canManageAntigravityAccounts?: boolean;
+  /** …and starts a session of Antigravity with one of them (session.launch, session.fork and session.resume's `account`). */
+  canPickAntigravityAccount?: boolean;
+  /** Whether gasho-daemon adds an API connection sent from Gasho (account.api.add): while unified-accounts is enabled. */
+  canAddApiAccount?: boolean;
   /** The accounts saved on this working server (absent from a gasho-daemon that does not manage them). */
   accounts?: MachineAccounts;
   /** Whether gasho-daemon reads the usage limits of each saved account of Claude Code and Codex (usage.get's agent, account). */
@@ -1909,6 +1934,12 @@ export type DaemonToHub =
       canPickAccount?: boolean;
       /** …and for Codex. */
       canPickCodexAccount?: boolean;
+      /** Answers account.* for agent "antigravity", and sends `accounts.antigravity`. */
+      canManageAntigravityAccounts?: boolean;
+      /** Takes session.launch, session.fork and session.resume's `account` for Antigravity. */
+      canPickAntigravityAccount?: boolean;
+      /** Answers account.api.add. */
+      canAddApiAccount?: boolean;
       /** The accounts saved on the working server, and the logins under way (sent again when they change). */
       accounts?: MachineAccounts;
       /** Answers usage.get with agent and account (the Beta feature account-usage is enabled). */
@@ -2306,8 +2337,11 @@ export type SessionModel = "default" | "opus" | "fable" | "sonnet" | "haiku";
 /** Claude Code's effort levels, lowest first. */
 export type EffortLevel = "low" | "medium" | "high" | "xhigh" | "max";
 
-/** What can be switched with an input, for this session only. */
-export type SwitchField = "model" | "effort" | "ultracode";
+/**
+ * What can be switched with an input, for this session only. fast: Claude Code's fast mode (Fable 5.2, Opus 5.5 and
+ * Opus 5), which draws from usage credits.
+ */
+export type SwitchField = "model" | "effort" | "ultracode" | "fast";
 
 /** What gasho-daemon can do with an input besides typing it: switch these, and carry files. */
 export type InputFeature = SwitchField | "files";
@@ -2344,8 +2378,8 @@ export type SessionCommand =
   /**
    * `profile`: start it as such a session (SessionProfile); an ordinary session when absent. Only to a gasho-daemon
    * whose `profiles` has it: an older one would start an ordinary session. `account`: the agent's account to start with
-   * (AgentAccount.id), on a working server that can pick one (canPickAccount, canPickCodexAccount); the agent's default
-   * account when absent.
+   * (AgentAccount.id), on a working server that can pick one (canPickAccount, canPickCodexAccount,
+   * canPickAntigravityAccount); the agent's default account when absent.
    */
   | {
       type: "session.launch";
@@ -2381,7 +2415,10 @@ export type SessionCommand =
    */
   | { type: "repo.cloneable" }
   /**
-   * `model`, `effort`, `ultracode`: switch the session (for this session only) before the text is sent.
+   * `model`, `effort`, `ultracode`, `fast`: switch the session (for this session only) before the text is sent; the
+   * model first, then fast mode. `fast`: Claude Code's `/fast on|off`, refused (`unapplied`) for a model without fast
+   * mode (Sonnet, Haiku) and for agents other than Claude Code. While fast mode is on, Claude Code's auto mode cannot
+   * be used.
    * `files`: saved on the working server and mentioned at the end of the text (`@path`), so Claude reads them.
    * `agentModel`, `agentEffort`: for a session of an agent that lists its models (AgentInfo.models), one of them (its
    * `id`) and one of that model's `efforts`, for this reply and the next ones. One the list does not have is refused.
@@ -2393,6 +2430,7 @@ export type SessionCommand =
       model?: SessionModel;
       effort?: EffortLevel;
       ultracode?: boolean;
+      fast?: boolean;
       agentModel?: string;
       agentEffort?: string;
       files?: InputFile[];
@@ -2526,6 +2564,15 @@ export type SessionCommand =
    */
   | { type: "account.default.set"; agent: AgentKind; account: string }
   /**
+   * Adds an API connection (4rtofl/Gasho.Epic#715) as an account of Claude Code, as `gasho-daemon account add-api` does
+   * (canAddApiAccount): `name` 1 to 64 characters and `model` 1 to 200, neither with control characters; `url` https, or
+   * http to the working server itself, a private address or a Tailscale address, without a user name nor a password;
+   * `contextTokens` the model's context window; `key` its API key. The Gasho server keeps none of it, and never writes
+   * `key` in a log, an error or what it sends to other browsers; gasho-daemon keeps the key in a file only its user reads
+   * and never says it again. The result names the account added (`account`), listed with capabilities.
+   */
+  | { type: "account.api.add"; name: string; url: string; model: string; contextTokens?: Int; key: string }
+  /**
    * Pauses an automation (`enabled: false`) or resumes it (canAutomations). Resumed, it starts on the events from then
    * on only (Automation.activeSince).
    */
@@ -2600,6 +2647,8 @@ export interface CommandResult {
   login?: AccountLogin;
   /** account.default.set of Codex: how many turns of Codex's sessions under way stopped as its app-server started again. */
   stoppedTurns?: Int;
+  /** account.api.add: the API connection added (its AgentAccount.id). */
+  account?: string;
   /** account.logout without `force`: not logged out, because these sessions run with the account (their ids). */
   inUse?: string[];
   /** automation.runs: the records, the latest first. */

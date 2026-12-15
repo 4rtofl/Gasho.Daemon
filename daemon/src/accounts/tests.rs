@@ -1,4 +1,9 @@
-// The accounts with fakes of Claude Code's and Codex's CLIs: never the real ones, whose login is the person's.
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// The accounts with fakes of Claude Code's, Codex's and Antigravity's CLIs: never the real ones, whose login is the
+// person's.
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -122,6 +127,64 @@ esac
     file.to_string_lossy().into_owned()
 }
 
+/// What `agy login --no-browser` wrote to its terminal (agy 1.5.30), with a shorter URL.
+const AGY_LOGIN_OUTPUT: &str = "Open this URL in a browser to sign in with Google:\r\n\r\n  https://accounts.google.com/o/oauth2/auth?access_type=offline&code_challenge=abc&state=def\r\n\r\nPaste the authorization code (or full callback URL) and press Enter:\r\n";
+
+/// A fake `agy`: `login --no-browser` shows the URL and takes one code, which logs it in when it starts with "good"
+/// (into the login file under HOME, with cache/ and other entries beside it, as agy does) and else fails, as agy does;
+/// `login --status` and `logout` use the same file. `logout` fails unless it is told to keep the login in the file
+/// (as the real agy does where there is no keyring). Its HOME is that of an account's folder, or `home`.
+fn fake_agy(dir: &Path, home: &Path, accounts: &Path) -> String {
+    let file = dir.join("agy");
+    let script = format!(
+        r#"#!/bin/sh
+case "$HOME" in '{accounts}'/*) H="$HOME";; *) H='{home}';; esac
+T="$H/.gemini/antigravity-cli/antigravity-oauth-token"
+printf '%s %s|%s|%s\n' "$1" "$2" "$H" "${{AGY_CLI_FORCE_FILE_TOKEN_STORAGE-none}}" >> '{log}'
+case "$1 $2" in
+"login --no-browser")
+  printf '{prompt}'
+  IFS= read -r code || {{ echo 'Error: login cancelled: no authorization code was entered'; exit 1; }}
+  code=$(printf %s "$code" | tr -d '\r')
+  case "$code" in
+    good*) mkdir -p "$H/.gemini/antigravity-cli/cache" "$H/.gemini/antigravity-cli/log"
+      printf '{{"email":"%s","token":"{secret}"}}' "$code@example.com" > "$T"
+      echo '{{"onboardingComplete":true}}' > "$H/.gemini/antigravity-cli/cache/onboarding.json"
+      echo id > "$H/.gemini/antigravity-cli/installation_id"; exit 0;;
+    *) echo 'Error: token exchange failed: oauth2: "invalid_grant" "Bad Request"'; exit 1;;
+  esac;;
+"login --status")
+  if [ -f "$T" ]; then
+    echo "Signed in as $(sed 's/.*"email":"\([^"]*\)".*/\1/' "$T") (Google OAuth)."
+  else
+    echo "Error: not signed in; run 'agy login' to sign in" >&2; exit 1
+  fi;;
+"logout ")
+  if [ -n "$AGY_CLI_FORCE_FILE_TOKEN_STORAGE" ]; then rm -f "$T"; echo 'Signed out.'
+  else echo 'Error: failed to remove saved credentials: no keyring' >&2; exit 1; fi;;
+"--version ") echo '1.5.30';;
+esac
+"#,
+        accounts = accounts.display(),
+        home = home.display(),
+        log = dir.join("agy-calls.log").display(),
+        prompt = AGY_LOGIN_OUTPUT,
+        secret = SECRET
+    );
+    std::fs::write(&file, script).unwrap();
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+    file.to_string_lossy().into_owned()
+}
+
+/// What the fake `agy` was asked: "login --status|<its HOME>|<AGY_CLI_FORCE_FILE_TOKEN_STORAGE or none>".
+fn agy_calls(t: &Setup) -> Vec<String> {
+    std::fs::read_to_string(t.path("bin/agy-calls.log"))
+        .unwrap_or_default()
+        .lines()
+        .map(str::to_string)
+        .collect()
+}
+
 struct Setup {
     dir: tempfile::TempDir,
     accounts: Arc<Accounts>,
@@ -131,7 +194,13 @@ struct Setup {
 impl Setup {
     fn new() -> Setup {
         let dir = tempfile::tempdir().unwrap();
-        for d in ["state", "claude-home", "codex-home", "bin"] {
+        for d in [
+            "state",
+            "claude-home",
+            "codex-home",
+            "agy-home/.gemini/antigravity-cli/conversations",
+            "bin",
+        ] {
             std::fs::create_dir_all(dir.path().join(d)).unwrap();
         }
         // "home" of each is logged in, with the person's settings.
@@ -150,6 +219,16 @@ impl Setup {
         )
         .unwrap();
         std::fs::write(codex_home.join("config.toml"), "").unwrap();
+        // agy's "home" is the home folder: its login, its conversations, its settings, and the person's files.
+        let agy_home = dir.path().join("agy-home");
+        std::fs::write(
+            agy_home.join(".gemini/antigravity-cli/antigravity-oauth-token"),
+            format!(r#"{{"email":"agy-home@example.com","token":"{SECRET}"}}"#),
+        )
+        .unwrap();
+        std::fs::create_dir_all(agy_home.join(".gemini/antigravity-cli/cache")).unwrap();
+        std::fs::create_dir_all(agy_home.join(".gemini/config/skills")).unwrap();
+        std::fs::write(agy_home.join(".gitconfig"), "[user]\n").unwrap();
         let s = Setup {
             accounts: Accounts::load(Setup::options(dir.path(), Arc::default())),
             changes: Arc::default(),
@@ -167,8 +246,10 @@ impl Setup {
             state_dir: root.join("state"),
             claude_home: root.join("claude-home"),
             codex_home: Some(root.join("codex-home")),
+            agy_home: root.join("agy-home"),
             claude_bin: fake_claude(&bin, &root.join("claude-home")),
             codex_bin: fake_codex(&bin, &root.join("codex-home")),
+            agy_bin: fake_agy(&bin, &root.join("agy-home"), &root.join("state/accounts/antigravity")),
             changed: Arc::new(move || {
                 changes.fetch_add(1, Ordering::SeqCst);
             }),
@@ -184,10 +265,11 @@ impl Setup {
     }
 
     fn listed(&self, agent: Agent) -> AgentAccounts {
-        let m = self.accounts.machine(true, true);
+        let m = self.accounts.machine(true, true, true);
         match agent {
             Agent::Claude => m.claude.unwrap(),
             Agent::Codex => m.codex.unwrap(),
+            Agent::Antigravity => m.antigravity.unwrap(),
         }
     }
 }
@@ -560,7 +642,7 @@ async fn what_is_told_of_the_accounts_never_holds_what_their_login_files_hold() 
     .await;
     t.accounts.refresh(Agent::Claude).await;
     t.accounts.refresh(Agent::Codex).await;
-    let machine = t.accounts.machine(true, true);
+    let machine = t.accounts.machine(true, true, true);
     told.push(serde_json::to_string(&machine).unwrap());
     let claude = &machine.claude.unwrap().accounts[1];
     let codex = &machine.codex.unwrap().accounts[1];
@@ -718,7 +800,7 @@ async fn an_api_connection_is_saved_with_its_key_readable_by_its_owner_only_and_
         "{:?}",
         claude_calls(&t)
     );
-    let told = serde_json::to_string(&t.accounts.machine(true, true)).unwrap();
+    let told = serde_json::to_string(&t.accounts.machine(true, true, true)).unwrap();
     assert!(
         told.contains(&id) && told.contains("Local Qwen") && told.contains("qwen3-coder"),
         "{told}"
@@ -887,4 +969,165 @@ fn an_api_connection_s_url_is_https_or_http_to_a_near_address_without_a_user_and
     assert!(key_of("\n").is_err());
     assert!(key_of("sk a").is_err());
     assert!(key_of("sk\u{1b}a").is_err());
+}
+
+// ---- Antigravity (4rtofl/Gasho.Daemon#231) ----
+
+#[test]
+fn what_agy_login_status_says_keeps_only_its_login_and_email_address() {
+    assert_eq!(
+        agy_state_of("Signed in as a@example.com (Google OAuth).\n", Some(0)),
+        AccountState {
+            status: AgentStatus::Available,
+            email: Some("a@example.com".into()),
+            plan: None,
+        }
+    );
+    assert_eq!(agy_state_of("", Some(1)).status, AgentStatus::LoginRequired);
+    assert_eq!(agy_state_of("", None).status, AgentStatus::Unknown);
+    assert_eq!(agy_state_of("Signed in.\n", Some(0)).email, None);
+    assert_eq!(
+        url_in(AGY_LOGIN_OUTPUT).as_deref(),
+        Some("https://accounts.google.com/o/oauth2/auth?access_type=offline&code_challenge=abc&state=def")
+    );
+}
+
+/// Logs a new account of Antigravity in with the code `code`; its id.
+async fn log_agy_in(t: &Setup, code: &str) -> String {
+    let login = t.accounts.login_start(Agent::Antigravity).await.unwrap();
+    assert!(login.needs_code && login.user_code.is_none(), "{login:?}");
+    assert!(
+        login.url.starts_with("https://accounts.google.com/o/oauth2/auth?"),
+        "{}",
+        login.url
+    );
+    assert_eq!(
+        t.accounts.login_code(&login.login_id, code).await,
+        Ok(Agent::Antigravity)
+    );
+    let listed = t.listed(Agent::Antigravity);
+    listed.accounts.last().unwrap().id.clone()
+}
+
+#[tokio::test]
+async fn an_antigravity_login_saves_an_account_whose_home_links_to_everything_of_home_but_its_login() {
+    let t = Setup::new();
+    // "home" runs with the HOME gasho-daemon has, without anything of Gasho's.
+    assert!(t.accounts.prepare(Agent::Antigravity, HOME).is_empty());
+    let id = log_agy_in(&t, "good-one").await;
+    let dir = t.path("state/accounts/antigravity").join(&id);
+    let env = t.accounts.prepare(Agent::Antigravity, &id);
+    assert_eq!(
+        env,
+        [
+            ("HOME".to_string(), dir.to_string_lossy().into_owned()),
+            ("AGY_CLI_FORCE_FILE_TOKEN_STORAGE".to_string(), "1".to_string()),
+        ]
+    );
+    let cli = dir.join(".gemini/antigravity-cli");
+    // Its own: the login and cache/; what agy wrote besides them while logging in is gone, linked to home's instead.
+    assert!(
+        std::fs::symlink_metadata(cli.join("antigravity-oauth-token"))
+            .unwrap()
+            .is_file()
+    );
+    assert!(std::fs::symlink_metadata(cli.join("cache")).unwrap().is_dir());
+    assert!(std::fs::symlink_metadata(cli.join("log")).is_err());
+    assert!(std::fs::symlink_metadata(cli.join("installation_id")).is_err());
+    let home = t.path("agy-home");
+    assert_eq!(
+        std::fs::read_link(cli.join("conversations")).unwrap(),
+        home.join(".gemini/antigravity-cli/conversations")
+    );
+    assert_eq!(
+        std::fs::read_link(dir.join(".gemini/config")).unwrap(),
+        home.join(".gemini/config")
+    );
+    assert_eq!(
+        std::fs::read_link(dir.join(".gitconfig")).unwrap(),
+        home.join(".gitconfig")
+    );
+    // home's login is untouched.
+    assert!(
+        std::fs::read_to_string(home.join(".gemini/antigravity-cli/antigravity-oauth-token"))
+            .unwrap()
+            .contains("agy-home@")
+    );
+
+    assert!(t.accounts.refresh(Agent::Antigravity).await);
+    let listed = t.listed(Agent::Antigravity);
+    let emails: Vec<_> = listed
+        .accounts
+        .iter()
+        .map(|a| (a.id.as_str(), a.email.as_deref(), a.default))
+        .collect();
+    assert_eq!(
+        emails,
+        [
+            (HOME, Some("agy-home@example.com"), true),
+            (id.as_str(), Some("good-one@example.com"), false)
+        ]
+    );
+    // The login was asked in the account's own HOME, with its login kept in the file.
+    let calls = agy_calls(&t);
+    assert!(
+        calls.contains(&format!("login --no-browser|{}|1", dir.display())),
+        "{calls:?}"
+    );
+
+    // A second account; the default switches to it, and the new agy start with it.
+    let other = log_agy_in(&t, "good-two").await;
+    assert_ne!(other, id);
+    assert_eq!(t.accounts.set_default(Agent::Antigravity, &other).await, Ok(true));
+    assert_eq!(t.accounts.default_id(Agent::Antigravity), other);
+    assert_eq!(
+        t.accounts.default_env(Agent::Antigravity)[0].1,
+        t.path("state/accounts/antigravity").join(&other).to_string_lossy()
+    );
+    let saved = std::fs::read_to_string(t.path("state/accounts.json")).unwrap();
+    assert!(saved.contains("\"antigravity\""), "{saved}");
+    // Nothing told holds a login.
+    let told = serde_json::to_string(&t.accounts.machine(true, true, true)).unwrap();
+    assert!(!told.contains(SECRET), "{told}");
+}
+
+#[tokio::test]
+async fn an_antigravity_code_agy_does_not_take_ends_the_login_and_saves_nothing() {
+    let t = Setup::new();
+    let login = t.accounts.login_start(Agent::Antigravity).await.unwrap();
+    let r = t.accounts.login_code(&login.login_id, "bad-code-4/0AbCdEf").await;
+    assert!(r.is_err());
+    // agy does not ask again: the login has ended, and stays listed with why.
+    let listed = t.listed(Agent::Antigravity);
+    assert_eq!(listed.accounts.len(), 1);
+    assert!(listed.login.unwrap().error.is_some());
+    assert!(t.accounts.login_code(&login.login_id, "good").await.is_err());
+    t.accounts.login_cancel(&login.login_id).unwrap();
+    let left = std::fs::read_dir(t.path("state/accounts/antigravity")).unwrap().count();
+    assert_eq!(left, 0);
+}
+
+#[tokio::test]
+async fn logging_antigravity_out_forgets_an_added_account_and_logs_home_out_of_its_file() {
+    let t = Setup::new();
+    let id = log_agy_in(&t, "good-one").await;
+    t.accounts.set_default(Agent::Antigravity, &id).await.unwrap();
+    assert_eq!(t.accounts.logout(Agent::Antigravity, &id).await, Ok(true));
+    assert!(!t.path("state/accounts/antigravity").join(&id).exists());
+    assert_eq!(t.accounts.default_id(Agent::Antigravity), HOME);
+
+    // agy fails to log "home" out of a keyring there is not: it is logged out of its file then.
+    assert_eq!(t.accounts.logout(Agent::Antigravity, HOME).await, Ok(false));
+    assert!(
+        !t.path("agy-home/.gemini/antigravity-cli/antigravity-oauth-token")
+            .exists()
+    );
+    let calls = agy_calls(&t);
+    let home = t.path("agy-home");
+    assert!(calls.contains(&format!("logout |{}|none", home.display())), "{calls:?}");
+    assert!(calls.contains(&format!("logout |{}|1", home.display())), "{calls:?}");
+    assert_eq!(
+        t.listed(Agent::Antigravity).accounts[0].status,
+        AgentStatus::LoginRequired
+    );
 }

@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
 // A stand-in for gasho.4rtofl.org/daemon/ in the tests: an HTTP server on 127.0.0.1 that answers each path as told,
 // and releases made up for it, whose gasho-daemon is a shell script that prints its version. A tarball is reached as
 // the real one is: through two redirects (the Worker to GitHub, GitHub to its storage).

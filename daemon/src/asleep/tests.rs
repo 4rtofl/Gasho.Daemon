@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
 // hibernate.test.ts and the fork and resume parts of launch.test.ts (4rtofl/Gasho 91a86d8): the daemon against a fake
 // terminal, a fake `claude agents` (a script that prints the agents in a file) and processes standing in for Claude
 // Code, which are signalled.
@@ -52,12 +56,15 @@ fn claude_process() -> (i64, Arc<Mutex<Child>>) {
     (pid, c)
 }
 
-/// The terminal of the session: its prompt box, what was entered into it, and whether ultracode is on.
+/// The terminal of the session: its prompt box, what was entered into it, and whether ultracode and fast mode are on.
 #[derive(Default)]
 struct Term {
     typed: String,
     entered: Vec<String>,
     ultracode: bool,
+    /// Fast mode is on: `↯` under the box, out of auto mode; /fast is recorded in `transcript`, if any.
+    fast: bool,
+    transcript: Option<std::path::PathBuf>,
     viewers: i64,
     footer: String,
     killed: Vec<String>,
@@ -139,7 +146,11 @@ impl SessionTerminal for FakeTerm {
             top,
             format!("❯ {}", t.typed.replace('\n', "\n  ")),
             rule,
-            t.footer.clone(),
+            if t.fast {
+                "  ↯ ? for shortcuts".into()
+            } else {
+                t.footer.clone()
+            },
             String::new(),
         ]
         .join("\n");
@@ -155,6 +166,20 @@ impl SessionTerminal for FakeTerm {
                     let typed = std::mem::take(&mut t.typed);
                     if typed == "/effort ultracode on" {
                         t.ultracode = true;
+                    }
+                    if typed == "/fast on" {
+                        t.fast = true;
+                        if let Some(file) = &t.transcript {
+                            use std::io::Write;
+                            let mut out = std::fs::OpenOptions::new().append(true).open(file).unwrap();
+                            for content in [
+                                "<command-name>/fast</command-name>\n            <command-message>fast</command-message>\n            <command-args>on</command-args>",
+                                "<local-command-stdout>Fast mode ON</local-command-stdout>",
+                            ] {
+                                let r = json!({ "type": "user", "sessionId": SID, "message": { "role": "user", "content": content } });
+                                writeln!(out, "{r}").unwrap();
+                            }
+                        }
                     }
                     t.entered.push(typed);
                 }
@@ -246,7 +271,11 @@ fn make(
         claude_bin: claude.into(),
         codex_bin: "codex".into(),
         agy_bin: "/nonexistent/gasho-test-agy".into(),
+        qwen_bin: "/nonexistent/gasho-test-qwen".into(),
         agy_hooks_file: dir.join("agy-hooks.json"),
+        agy_home: dir.join("agy-home"),
+        codex_home: None,
+        accounts_dir: None,
         poll_interval_ms: 60_000,
         state_dir: dir.to_path_buf(),
         plugin_data_dir: dir.join("plugin-data"),
@@ -489,6 +518,44 @@ fn an_input_brings_the_session_back_as_it_was_and_is_typed_once_it_runs() {
         assert_eq!(terminal, s.term.t().started[0].name);
         s.d.refresh_wait().await;
         assert_eq!(s.shown().unwrap().get("hibernation"), None);
+    });
+}
+
+#[test]
+fn a_session_that_slept_with_fast_mode_on_comes_back_with_it_on_before_the_input() {
+    rt().block_on(async {
+        let mut s = setup().await;
+        // On a model with fast mode.
+        let file = s.claude_dir.join("projects").join("p").join(format!("{SID}.jsonl"));
+        {
+            use std::io::Write;
+            let old = crate::util::iso_time(now_ms() - 5 * HOUR);
+            let r = json!({ "type": "assistant", "uuid": "a2", "timestamp": old, "cwd": s.folder, "effort": "low", "message": { "role": "assistant", "model": "claude-opus-5-5", "content": [{ "type": "text", "text": "はい" }] } });
+            let mut out = std::fs::OpenOptions::new().append(true).open(&file).unwrap();
+            writeln!(out, "{r}").unwrap();
+        }
+        s.d.poll_tails().await;
+        s.term.t().transcript = Some(file);
+        s.d.state.lock().unwrap().tracked.get_mut(SID).unwrap().fast = Some(true);
+        s.d.hibernate_idle().await;
+        let h = s.d.managed().get(SID).unwrap().hibernated.clone().unwrap();
+        assert_eq!(h.fast, Some(true));
+        assert_eq!(s.shown().unwrap()["fast"], true);
+        s.term.agents(json!([]));
+        s.d.refresh_wait().await;
+        let r = input(&s.d, SID, "続きをお願いします").await;
+        assert!(r.ok);
+        waking(&s.d).await;
+        let term = s.term.clone();
+        until("the input was typed", || {
+            term.entered().iter().any(|e| e == "続きをお願いします")
+        })
+        .await;
+        let args = s.term.t().started[0].args.clone();
+        assert!(args.windows(2).any(|w| w == ["--model", "claude-opus-5-5"]), "{args:?}");
+        // Fast mode first (Gasho's sessions start with it off): the input goes out with the session as it was.
+        assert_eq!(s.term.entered(), ["/fast on", "続きをお願いします"]);
+        assert_eq!(s.d.state.lock().unwrap().tracked.get(SID).unwrap().fast, Some(true));
     });
 }
 

@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
 // Updates of gasho-daemon from Gasho (daemon.ts's Updater, the parts of 4rtofl/Gasho.Daemon#8): what the daemon tells
 // the updater (the inputs still to type, how to end) and the trial of a version an update started (serveOnTrial).
 //
@@ -175,7 +179,7 @@ impl Daemon {
             n += managed.pending_inputs(&m.session_id);
         }
         drop(managed);
-        n + self.codex.waiting_inputs() + self.antigravity.waiting_inputs()
+        n + self.codex.waiting_inputs() + self.antigravity.waiting_inputs() + self.qwen.waiting_inputs()
     }
 
     /// Before the daemon starts: on trial, a panic or a start that takes too long ends it with why. Not on trial, the
@@ -325,7 +329,11 @@ pub(super) mod tests {
             claude_bin: "claude".into(),
             codex_bin: "codex".into(),
             agy_bin: "/nonexistent/gasho-test-agy".into(),
+            qwen_bin: "/nonexistent/gasho-test-qwen".into(),
             agy_hooks_file: dir.join("agy-hooks.json"),
+            agy_home: dir.join("agy-home"),
+            codex_home: None,
+            accounts_dir: None,
             poll_interval_ms: 60_000,
             state_dir: dir.to_path_buf(),
             plugin_data_dir: dir.join("plugin-data"),
@@ -487,7 +495,7 @@ pub(super) mod tests {
         // gasho-daemon session launch --effort asks it whether session.launch takes an effort level.
         assert_eq!(
             status["launchOptions"],
-            serde_json::json!(["effort", "antigravity", "account"])
+            serde_json::json!(["effort", "antigravity", "account", "qwen"])
         );
         let started = d
             .on_control(serde_json::json!({ "op": "daemon.update", "version": DAEMON_VERSION }))

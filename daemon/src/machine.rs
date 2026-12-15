@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
 // What this working server has, for the Gasho server's screens: its memory (memory.ts), Claude Code and Codex
 // (claude-status.ts, codex.ts), whether it can start terminals, and the models as Claude Code's /model picker named
 // them last (models.json, written by the sessions Gasho types into).
@@ -229,11 +233,17 @@ pub async fn detect_codex(bin: &str, env: &[(String, String)]) -> Option<AgentIn
 }
 
 /// Antigravity CLI here; none when it is not installed. `agy --version` does not reach the network (it ends in about
-/// 0.14 s, and connects to no proxy), so it is run each time. agy has no command that tells its login: `agy models`
-/// exits with 0 once logged in and with 1 when not, but asks Google's servers, so it is run only when `check_login`, when
-/// the version changed, or when agy was not found logged in before (4rtofl/Gasho.Daemon#97).
-pub async fn detect_antigravity(bin: &str, before: Option<&AgentInfo>, check_login: bool) -> Option<AgentInfo> {
-    let version = match agent_command(bin, &["--version"], &[]).await {
+/// 0.14 s, and connects to no proxy), so it is run each time. Its login is told by `agy models`, which exits with 0 once
+/// logged in and with 1 when not, but asks Google's servers, so it is run only when `check_login`, when the version
+/// changed, or when agy was not found logged in before (4rtofl/Gasho.Daemon#97). `env`: the default account's
+/// (accounts.rs), whose login it tells.
+pub async fn detect_antigravity(
+    bin: &str,
+    env: &[(String, String)],
+    before: Option<&AgentInfo>,
+    check_login: bool,
+) -> Option<AgentInfo> {
+    let version = match agent_command(bin, &["--version"], env).await {
         Ok(out) => crate::antigravity::agy_version_of(&out),
         Err(e) if e.not_found => return None,
         Err(_) => {
@@ -250,18 +260,35 @@ pub async fn detect_antigravity(bin: &str, before: Option<&AgentInfo>, check_log
     let (status, version) = match known {
         Some(b) => (b.status, version),
         None => {
-            let status = match agent_command(bin, &["models"], &[]).await {
+            let status = match agent_command(bin, &["models"], env).await {
                 Ok(_) => AgentStatus::Available,
                 Err(e) if e.code == Some(1) => AgentStatus::LoginRequired,
                 Err(_) => AgentStatus::Unknown,
             };
             // agy may update itself while it runs agy models: its version is read again (--version asks no server).
-            let again = agent_command(bin, &["--version"], &[])
+            let again = agent_command(bin, &["--version"], env)
                 .await
                 .ok()
                 .and_then(|out| crate::antigravity::agy_version_of(&out));
             (status, again.or(version))
         }
+    };
+    Some(AgentInfo {
+        status,
+        version,
+        can_launch: None,
+        operations: None,
+        models: None,
+    })
+}
+
+/// Qwen Code here; none when it is not installed. `qwen --version` reads only its own files. Whether it has a model to
+/// use is not asked here (it has no command that tells without starting it): a session that starts says so (-32000).
+pub async fn detect_qwen(bin: &str) -> Option<AgentInfo> {
+    let (status, version) = match agent_command(bin, &["--version"], &[]).await {
+        Ok(out) => (AgentStatus::Available, crate::antigravity::agy_version_of(&out)),
+        Err(e) if e.not_found => return None,
+        Err(_) => (AgentStatus::Unknown, None),
     };
     Some(AgentInfo {
         status,

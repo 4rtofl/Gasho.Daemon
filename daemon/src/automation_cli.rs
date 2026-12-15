@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
 // `gasho-daemon automation` (4rtofl/Gasho.Epic#251): adds, changes, lists, pauses and removes the automations that
 // start a session on an event of GitHub or at a time (Gasho.Hub's docs/automations.md), through the control socket
 // (automation.*), so that the daemon that runs them takes the change at once. A conversation does it for the person:

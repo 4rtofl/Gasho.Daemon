@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
 // The figures in a reply (4rtofl/Gasho.Epic#647): an agent places a ```gasho-ui block,
 // whose content is JSON, in the Markdown of its reply, and Gasho's screens draw it. gasho-daemon gives the agents what
 // they need to write a right block: the rule (RULE_TEXT, in the rule of the sessions it starts) and two tools of its

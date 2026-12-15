@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
 // The shells of the sessions' folders, in terminals of browsers' panels (4rtofl/Gasho.Epic#84, #100): one login shell
 // per folder, run by gasho-terminal-host as the sessions' terminals are (terminal.rs), so that it outlives the panels,
 // the browsers and restarts of gasho-daemon. Their sockets are in the state folder's shells/, apart from the sessions'

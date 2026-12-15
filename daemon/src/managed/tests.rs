@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
 // managed.test.ts (4rtofl/Gasho 91a86d8), for what this version has of managed.ts.
 use super::*;
 
@@ -244,9 +248,19 @@ fn commands_that_would_change_the_defaults_of_every_new_session_are_refused() {
         "/model-review を実行して",
         "/effort-estimate この課題",
         "/model:fast",
+        "/faster",
+        "fast にして",
     ] {
         assert_eq!(refused_command(text), None, "{text}");
     }
+}
+
+#[test]
+fn fast_is_refused_with_or_without_on_and_off_and_pointed_to_the_tools_button() {
+    for text in ["/fast", "/fast on", "/fast off", " /FAST On ", "/fast\non"] {
+        assert_eq!(refused_command(text), Some(FAST_REFUSED), "{text}");
+    }
+    assert!(FAST_REFUSED.contains("ツールのボタン"));
 }
 
 #[test]

@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
 // Embeds the files of the mock agents' scenarios (src/mock_agents/scenarios/; docs/mock-agents.md tells how to write them):
 // every file of that folder, so that a scenario is added by adding its file. scenario.rs reads them as `FILES`. Also
 // the sample files that a scenario sends (src/mock_agents/samples/), as bytes: scenario.rs reads them as `SAMPLES`.

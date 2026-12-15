@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
 {
 	"$schema": "node_modules/wrangler/config-schema.json",
 	// gasho.4rtofl.org/daemon/ から、gasho-daemon のリリース（4rtofl/Gasho.Daemon の GitHub Releases）を返す。README.md を参照

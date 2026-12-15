@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
 // A session of Antigravity as the Gasho server and the control socket use it, against the stand-in for `agy acp`
 // (acp_rpc/tests.rs): never the real agy. Finding agy is tried with a stand-in `agy` script.
 use std::collections::HashSet;
@@ -83,7 +87,11 @@ impl Fixture {
             claude_bin: dir.join("no-claude").to_string_lossy().into_owned(),
             codex_bin: dir.join("no-codex").to_string_lossy().into_owned(),
             agy_bin: bin.into(),
+            qwen_bin: "/nonexistent/gasho-test-qwen".into(),
             agy_hooks_file: dir.join("agy-hooks.json"),
+            agy_home: dir.join("agy-home"),
+            codex_home: None,
+            accounts_dir: None,
             poll_interval_ms: 60_000,
             state_dir: dir.to_path_buf(),
             plugin_data_dir: dir.join("plugin-data"),
@@ -457,29 +465,31 @@ async fn agy_is_found_by_its_version_and_its_login_by_the_exit_code_of_agy_model
     let bin = bin.to_string_lossy().into_owned();
     let runs = || std::fs::read_to_string(&models).map(|t| t.lines().count()).unwrap_or(0);
 
-    let found = crate::machine::detect_antigravity(&bin, None, false).await.unwrap();
+    let found = crate::machine::detect_antigravity(&bin, &[], None, false)
+        .await
+        .unwrap();
     assert_eq!(
         (found.status, found.version.as_deref()),
         (AgentStatus::LoginRequired, Some("1.5.26"))
     );
     std::fs::write(&logged_in, "").unwrap();
-    let found = crate::machine::detect_antigravity(&bin, Some(&found), false)
+    let found = crate::machine::detect_antigravity(&bin, &[], Some(&found), false)
         .await
         .unwrap();
     assert_eq!(found.status, AgentStatus::Available);
     assert_eq!(runs(), 2);
     // Logged in, the same version: agy models is not run again, unless asked.
-    let again = crate::machine::detect_antigravity(&bin, Some(&found), false)
+    let again = crate::machine::detect_antigravity(&bin, &[], Some(&found), false)
         .await
         .unwrap();
     assert_eq!(again.status, AgentStatus::Available);
     assert_eq!(runs(), 2);
-    crate::machine::detect_antigravity(&bin, Some(&found), true)
+    crate::machine::detect_antigravity(&bin, &[], Some(&found), true)
         .await
         .unwrap();
     assert_eq!(runs(), 3);
     assert!(
-        crate::machine::detect_antigravity(&tmp.path().join("none").to_string_lossy(), None, false)
+        crate::machine::detect_antigravity(&tmp.path().join("none").to_string_lossy(), &[], None, false)
             .await
             .is_none()
     );
@@ -508,6 +518,7 @@ async fn once_a_session_of_agy_has_run_its_models_are_listed_its_defaults_taken_
             }),
             claude: None,
             codex: None,
+            qwen: None,
         },
     });
     let r = d
@@ -542,6 +553,7 @@ async fn once_a_session_of_agy_has_run_its_models_are_listed_its_defaults_taken_
         model: None,
         effort: None,
         ultracode: None,
+        fast: None,
         agent_model: model.map(String::from),
         agent_effort: effort.map(String::from),
         files: None,
@@ -562,6 +574,13 @@ async fn once_a_session_of_agy_has_run_its_models_are_listed_its_defaults_taken_
     assert_eq!(r, json!({ "ok": true }));
     let c = f.agy.conversation(&id).unwrap();
     assert_eq!((c.model.as_str(), c.level.as_str()), ("gemini-4-neon", "xhigh"));
+    // Fast mode is Claude Code's: the text goes, the switch is said to be left.
+    let mut fast = input("fast", None, None);
+    if let HubToDaemon::SessionInput { fast: f, .. } = &mut fast {
+        *f = Some(true);
+    }
+    let r = ask(&d, &mut sent, &mut seen, fast).await;
+    assert_eq!(r["unapplied"], json!(["fast"]));
     until(|| {
         sent_now(&mut sent, &mut seen);
         last_sessions(&seen)
@@ -620,4 +639,186 @@ async fn a_chat_of_antigravity_starts_which_its_operations_say() {
         f.agy.world.lock().unwrap().starts.last().unwrap().1,
         crate::chat::agy_chat_args()
     );
+}
+
+// ---- accounts (4rtofl/Gasho.Daemon#231) ----
+
+const AGY_A: &str = "0f8fad5b-d9cb-469f-a165-70867728950e";
+const AGY_B: &str = "7c9e6679-7425-40de-944b-e07fc1f90ae7";
+
+/// A daemon whose accounts of Antigravity are "home" (in `agy-home`) and the two saved, AGY_A and AGY_B, each with a
+/// login of its own; the stand-in is found logged in.
+fn with_agy_accounts(f: &Fixture) -> (Arc<Daemon>, UnboundedReceiver<String>) {
+    let dir = f.tmp.path();
+    // The daemon's agy_home.
+    let home = dir.join("agy-home");
+    std::fs::create_dir_all(home.join(".gemini/antigravity-cli/conversations")).unwrap();
+    std::fs::write(home.join(".gemini/antigravity-cli/antigravity-oauth-token"), "home's").unwrap();
+    for id in [AGY_A, AGY_B] {
+        let cli = dir
+            .join("accounts/antigravity")
+            .join(id)
+            .join(".gemini/antigravity-cli");
+        std::fs::create_dir_all(&cli).unwrap();
+        std::fs::write(cli.join("antigravity-oauth-token"), id).unwrap();
+    }
+    std::fs::write(
+        dir.join("accounts.json"),
+        format!(r#"{{"antigravity":{{"default":"home","accounts":["{AGY_A}","{AGY_B}"]}}}}"#),
+    )
+    .unwrap();
+    f.daemon(Some(AgentStatus::Available))
+}
+
+async fn launch(d: &Arc<Daemon>, sent: &mut UnboundedReceiver<String>, f: &Fixture, account: Option<&str>) -> Value {
+    let mut seen = Vec::new();
+    ask(
+        d,
+        sent,
+        &mut seen,
+        HubToDaemon::SessionLaunch {
+            request_id: format!("launch-{}", crate::managed::random_uuid()),
+            cwd: f.folder.clone(),
+            name: None,
+            trust: None,
+            agent: Some(AgentKind::Antigravity),
+            effort: None,
+            model: None,
+            profile: None,
+            account: account.map(String::from),
+        },
+    )
+    .await
+}
+
+/// The HOME the stand-in's last start was given: None for "home" (gasho-daemon's own).
+fn last_home(f: &Fixture) -> Option<String> {
+    let (_, args) = f.agy.world.lock().unwrap().starts.last().unwrap().clone();
+    args.iter().find_map(|a| a.strip_prefix("HOME=").map(String::from))
+}
+
+#[tokio::test]
+async fn while_unified_accounts_is_disabled_antigravity_s_accounts_are_neither_told_nor_used() {
+    let f = Fixture::new();
+    let (d, mut sent) = with_agy_accounts(&f);
+    let mut seen = Vec::new();
+    d.emit_capabilities();
+    sent_now(&mut sent, &mut seen);
+    let caps = seen.iter().rev().find(|m| m["type"] == "capabilities").unwrap().clone();
+    for k in [
+        "canManageAntigravityAccounts",
+        "canPickAntigravityAccount",
+        "canAddApiAccount",
+    ] {
+        assert!(caps.get(k).is_none(), "{k}: {caps}");
+    }
+    assert!(caps["accounts"].get("antigravity").is_none(), "{caps}");
+    // Its sessions run with "home", and no other can be asked for.
+    let r = launch(&d, &mut sent, &f, None).await;
+    assert_eq!(r["ok"], json!(true), "{r}");
+    assert_eq!(last_home(&f), None);
+    let r = launch(&d, &mut sent, &f, Some(AGY_A)).await;
+    assert_eq!(r["ok"], json!(false), "{r}");
+    let r = ask(
+        &d,
+        &mut sent,
+        &mut seen,
+        HubToDaemon::AccountLoginStart {
+            request_id: "login".into(),
+            agent: AgentKind::Antigravity,
+        },
+    )
+    .await;
+    assert_eq!(r["ok"], json!(false), "{r}");
+}
+
+#[tokio::test]
+async fn a_new_session_of_antigravity_starts_with_the_default_account_and_keeps_it() {
+    let f = Fixture::new();
+    let (d, mut sent) = with_agy_accounts(&f);
+    d.enable_beta(&[crate::daemon::beta::UNIFIED_ACCOUNTS]);
+    let mut seen = Vec::new();
+    d.emit_capabilities();
+    sent_now(&mut sent, &mut seen);
+    let caps = seen.iter().rev().find(|m| m["type"] == "capabilities").unwrap().clone();
+    for k in [
+        "canManageAntigravityAccounts",
+        "canPickAntigravityAccount",
+        "canAddApiAccount",
+    ] {
+        assert_eq!(caps[k], json!(true), "{k}: {caps}");
+    }
+    let listed: Vec<Value> = caps["accounts"]["antigravity"]["accounts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| a["id"].clone())
+        .collect();
+    assert_eq!(listed, [json!("home"), json!(AGY_A), json!(AGY_B)]);
+
+    let r = launch(&d, &mut sent, &f, None).await;
+    assert_eq!(r["ok"], json!(true), "{r}");
+    assert_eq!(last_home(&f), None);
+    let first = r["sessionId"].as_str().unwrap().to_string();
+
+    // The default switches to AGY_B: the next session starts in its HOME, linked to home's conversations.
+    assert_eq!(
+        d.accounts.set_default(crate::accounts::Agent::Antigravity, AGY_B).await,
+        Ok(true)
+    );
+    let r = launch(&d, &mut sent, &f, None).await;
+    assert_eq!(r["ok"], json!(true), "{r}");
+    let b = f.tmp.path().join("accounts/antigravity").join(AGY_B);
+    assert_eq!(last_home(&f).as_deref(), Some(b.to_str().unwrap()));
+    assert_eq!(
+        std::fs::read_link(b.join(".gemini/antigravity-cli/conversations")).unwrap(),
+        f.tmp.path().join("agy-home/.gemini/antigravity-cli/conversations")
+    );
+    let second = r["sessionId"].as_str().unwrap().to_string();
+    // …and one asked for starts with it.
+    let r = launch(&d, &mut sent, &f, Some(AGY_A)).await;
+    assert_eq!(r["ok"], json!(true), "{r}");
+    let a = f.tmp.path().join("accounts/antigravity").join(AGY_A);
+    assert_eq!(last_home(&f).as_deref(), Some(a.to_str().unwrap()));
+
+    // Each session says its account, and keeps it.
+    let infos = d.antigravity.sessions();
+    let of = |id: &str| infos.iter().find(|s| s.session_id == id).unwrap().account.clone();
+    assert_eq!(of(&first).as_deref(), Some("home"));
+    assert_eq!(of(&second).as_deref(), Some(AGY_B));
+    assert_eq!(d.antigravity.sessions_with_account(AGY_A).len(), 1);
+
+    // One that runs with an account is not logged out without `force`.
+    let r = ask(
+        &d,
+        &mut sent,
+        &mut seen,
+        HubToDaemon::AccountLogout {
+            request_id: "out".into(),
+            agent: AgentKind::Antigravity,
+            account: AGY_B.into(),
+            force: None,
+        },
+    )
+    .await;
+    assert_eq!(r["ok"], json!(false), "{r}");
+    assert_eq!(r["inUse"], json!([second]), "{r}");
+}
+
+#[tokio::test]
+async fn qwen_code_is_launched_only_while_its_beta_feature_is_enabled_and_says_when_it_is_missing() {
+    let f = Fixture::new();
+    let (d, _) = f.daemon(None);
+    let launch = |d: Arc<Daemon>, folder: String| async move {
+        d.launch(&folder, None, false, Some(AgentKind::Qwen), false, None, None, None)
+            .await
+    };
+    let r = launch(d.clone(), f.folder.clone()).await;
+    assert_eq!(r.error.as_deref(), Some(super::QWEN_OFF));
+
+    d.on_beta(vec![super::QWEN_FEATURE.into()]);
+    let r = launch(d.clone(), f.folder.clone()).await;
+    assert_eq!(r.error.as_deref(), Some(super::QWEN_NOT_INSTALLED));
+    // Nothing of it is told while it is not found.
+    assert!(d.state.lock().unwrap().qwen.is_none());
 }

@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
 // Receives Claude Code's hooks and the status line relay's reports on 127.0.0.1 (hooks.ts). Every hook is answered with
 // an empty 200 at once, except the ones the daemon holds (a PermissionRequest until it is answered, a PreToolUse while
 // a message is typed; see permissions.rs and tool_hold.rs). The hooks "hooks install" writes are commands, `hooks

@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
 // The mock of Codex's CLI (`gasho-daemon mock-agent codex …`, mock_agents.rs): what gasho-daemon runs of `codex`, and
 // the app-server that `codex app-server daemon start` leaves running, which speaks JSON-RPC over a WebSocket on a Unix
 // socket as Codex's does (codex_rpc.rs, codex_sessions.rs). Its threads are files of its own (scenario::Store) in codex/
@@ -15,6 +19,7 @@ use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::{mpsc, oneshot};
 use tokio_tungstenite::tungstenite::Message;
 
+use super::login::{self, Account, Cli, Identity};
 use super::scenario::{self, Agent, Conversation, Event, Outcome, Step, Store, Turn, Usage};
 use crate::managed::random_uuid;
 use crate::util::now_ms;
@@ -25,10 +30,29 @@ const SOCKET_DIR: &str = "app-server-control";
 const SOCKET: &str = "app-server-control.sock";
 const PID_FILE: &str = "mock-app-server.pid";
 
-/// The mock's CODEX_HOME: codex/ in the mocks' folder, always. CODEX_HOME is not followed: an account's folder links
-/// to the real ~/.codex (docs/accounts.md), which the mock must not write into.
+/// The mock's CODEX_HOME: codex/ in the mocks' folder, where its threads are kept for every account, as the folder of
+/// an account links to "home"'s threads. CODEX_HOME is followed only for an account's own (login.rs): its login and
+/// the socket of its app-server; a real ~/.codex is never read nor written.
 pub fn home() -> Option<PathBuf> {
     super::mock_home().map(|h| h.join("codex"))
+}
+
+/// The folder of the account the mock runs for: that of CODEX_HOME when it is one of the mocks' accounts, else home().
+fn own_home() -> Option<PathBuf> {
+    Account::current(Cli::Codex).map(|a| a.folder())
+}
+
+/// Who `account` is logged in as, if it is: "home" without the mocks' folder (in tests).
+fn me_of(account: Option<&Account>) -> Option<Identity> {
+    match account {
+        Some(a) => a.identity(),
+        None => Some(login::home_identity(Cli::Codex)),
+    }
+}
+
+/// Who the account the mock runs for (CODEX_HOME) is logged in as.
+fn me() -> Option<Identity> {
+    me_of(Account::current(Cli::Codex).as_ref())
 }
 
 /// Where the threads of the mock under `home` are kept.
@@ -43,14 +67,26 @@ pub fn main(args: &[String]) -> i32 {
             println!("{VERSION}");
             0
         }
-        ["login", "status", ..] => {
-            eprintln!("Logged in using ChatGPT (mock)");
-            0
-        }
-        ["logout", ..] => {
-            eprintln!("Logged out (mock)");
-            0
-        }
+        ["login", "status", ..] => match me() {
+            Some(_) => {
+                eprintln!("Logged in using ChatGPT (mock)");
+                0
+            }
+            None => {
+                eprintln!("Not logged in");
+                1
+            }
+        },
+        ["logout", ..] => match Account::current(Cli::Codex).map(|a| a.log_out()) {
+            Some(Err(e)) => {
+                eprintln!("{e}");
+                1
+            }
+            _ => {
+                eprintln!("Successfully logged out");
+                0
+            }
+        },
         ["app-server"] => stdio_app_server(),
         ["app-server", "daemon", "start", ..] => daemon_start(),
         ["app-server", "daemon", "stop", ..] => daemon_stop(),
@@ -67,29 +103,65 @@ fn now_s() -> i64 {
 }
 
 fn rate_limits() -> Value {
+    rate_limits_of(me())
+}
+
+fn rate_limits_of(me: Option<Identity>) -> Value {
+    let (five_hour, week) = me.as_ref().map_or((0, 0), Identity::used);
     let now = now_s();
     json!({
         "limitId": "codex", "limitName": null,
-        "primary": { "usedPercent": 12, "windowDurationMins": 300, "resetsAt": now + 3 * 3600 },
-        "secondary": { "usedPercent": 40, "windowDurationMins": 10080, "resetsAt": now + 3 * 86400 },
-        "credits": null, "planType": "plus",
+        "primary": { "usedPercent": five_hour, "windowDurationMins": 300, "resetsAt": now + 3 * 3600 },
+        "secondary": { "usedPercent": week, "windowDurationMins": 10080, "resetsAt": now + 3 * 86400 },
+        "credits": null, "planType": me.and_then(|m| m.plan),
     })
 }
 
-fn rate_limits_read() -> Value {
-    let snap = rate_limits();
+fn rate_limits_read(me: Option<Identity>) -> Value {
+    let snap = rate_limits_of(me);
     json!({ "rateLimits": snap, "rateLimitsByLimitId": { "codex": snap } })
 }
 
-fn account() -> Value {
-    json!({ "account": { "type": "chatgpt", "email": "mock@example.invalid", "planType": "plus" }, "requiresOpenaiAuth": false })
+fn account(me: Option<Identity>) -> Value {
+    match me {
+        Some(me) => json!({ "account": { "type": "chatgpt", "email": me.email, "planType": me.plan },
+                            "requiresOpenaiAuth": false }),
+        None => json!({ "account": null, "requiresOpenaiAuth": true }),
+    }
 }
 
-/// `codex app-server` on stdio: what gasho-daemon reads of an account (accounts/stdio_rpc.rs).
+/// How long a login with a device code waits before it ends by itself, as if the person had entered the code: 40
+/// times pace(), 6 seconds with the default.
+fn login_wait() -> Duration {
+    if cfg!(test) {
+        return Duration::from_millis(100);
+    }
+    scenario::pace() * 40
+}
+
+/// The device code a login shows, from its id.
+fn user_code(login: &str) -> String {
+    let hex: String = login.chars().filter(char::is_ascii_hexdigit).take(4).collect();
+    format!("MOCK-{}", hex.to_uppercase())
+}
+
+/// `codex app-server` on stdio: what gasho-daemon reads of an account and its login with a device code
+/// (accounts/stdio_rpc.rs), for the account of CODEX_HOME.
 fn stdio_app_server() -> i32 {
-    let stdin = std::io::stdin();
-    let mut out = std::io::stdout();
-    for line in stdin.lock().lines() {
+    let who = Account::current(Cli::Codex);
+    stdio_app_server_on(std::io::stdin().lock(), Arc::new(Mutex::new(std::io::stdout())), who);
+    0
+}
+
+/// The app-server on stdio, reading `input` and writing `out`, for the account `who` ("home" without one).
+fn stdio_app_server_on<W: Write + Send + 'static>(input: impl BufRead, out: Arc<Mutex<W>>, who: Option<Account>) {
+    let write = |out: &Mutex<W>, v: &Value| {
+        let mut o = out.lock().unwrap();
+        writeln!(o, "{v}").and_then(|_| o.flush()).is_ok()
+    };
+    // The logins under way, by id, each with whether it was given up.
+    let mut logins: HashMap<String, Arc<AtomicBool>> = HashMap::new();
+    for line in input.lines() {
         let Ok(line) = line else { break };
         let Ok(v) = serde_json::from_str::<Value>(&line) else {
             continue;
@@ -97,17 +169,53 @@ fn stdio_app_server() -> i32 {
         let (Some(id), Some(method)) = (v.get("id"), v.get("method").and_then(Value::as_str)) else {
             continue;
         };
+        let me = || me_of(who.as_ref());
         let answer = match method {
             "initialize" => json!({ "id": id, "result": { "userAgent": "codex-mock" } }),
-            "account/read" => json!({ "id": id, "result": account() }),
-            "account/rateLimits/read" => json!({ "id": id, "result": rate_limits_read() }),
+            "account/read" => json!({ "id": id, "result": account(me()) }),
+            "account/rateLimits/read" => json!({ "id": id, "result": rate_limits_read(me()) }),
+            "account/login/start" if v.pointer("/params/type").and_then(Value::as_str) == Some("chatgptDeviceCode") => {
+                let login = random_uuid();
+                let cancelled = Arc::new(AtomicBool::new(false));
+                logins.insert(login.clone(), cancelled.clone());
+                let answer = json!({ "id": id, "result": {
+                    "type": "chatgptDeviceCode", "loginId": login,
+                    "verificationUrl": login::login_page(Cli::Codex), "userCode": user_code(&login),
+                }});
+                if !write(&out, &answer) {
+                    break;
+                }
+                let (out, who) = (out.clone(), who.clone());
+                std::thread::spawn(move || {
+                    std::thread::sleep(login_wait());
+                    if cancelled.load(Ordering::SeqCst) {
+                        return;
+                    }
+                    let done = match who.map(|a| a.log_in()) {
+                        Some(Ok(_)) => json!({ "loginId": login, "success": true, "error": null }),
+                        Some(Err(e)) => json!({ "loginId": login, "success": false, "error": e }),
+                        None => json!({ "loginId": login, "success": false, "error": "the mock has no folder" }),
+                    };
+                    write(&out, &json!({ "method": "account/login/completed", "params": done }));
+                });
+                continue;
+            }
+            "account/login/cancel" => {
+                let login = v.pointer("/params/loginId").and_then(Value::as_str).unwrap_or("");
+                match logins.remove(login) {
+                    Some(cancelled) => {
+                        cancelled.store(true, Ordering::SeqCst);
+                        json!({ "id": id, "result": { "status": "canceled" } })
+                    }
+                    None => json!({ "id": id, "result": { "status": "notFound" } }),
+                }
+            }
             _ => json!({ "id": id, "error": { "code": -32601, "message": format!("the mock does not do {method}") } }),
         };
-        if writeln!(out, "{answer}").and_then(|_| out.flush()).is_err() {
+        if !write(&out, &answer) {
             break;
         }
     }
-    0
 }
 
 /// Where the app-server of `home` listens: in it as Codex's does, or, when that path is too long for a Unix socket
@@ -134,7 +242,7 @@ fn socket_of(home: &Path) -> PathBuf {
 /// `codex app-server daemon start`: starts the app-server apart from this process unless it runs, and says where its
 /// socket is, as a line of JSON.
 fn daemon_start() -> i32 {
-    let Some(home) = home() else {
+    let Some(home) = own_home() else {
         eprintln!("the mock of codex has no CODEX_HOME");
         return 1;
     };
@@ -177,7 +285,7 @@ fn daemon_start() -> i32 {
 
 /// `codex app-server daemon stop`.
 fn daemon_stop() -> i32 {
-    let Some(home) = home() else { return 0 };
+    let Some(home) = own_home() else { return 0 };
     let dir = home.join(SOCKET_DIR);
     let socket = socket_of(&home);
     if let Some(pid) = std::fs::read_to_string(dir.join(PID_FILE))
@@ -224,7 +332,8 @@ async fn listen(home: &Path, socket: &Path) -> Result<(), String> {
     let _ = std::fs::remove_file(socket);
     let listener = UnixListener::bind(socket).map_err(|e| format!("{}: {e}", socket.display()))?;
     let _ = std::fs::write(home.join(SOCKET_DIR).join(PID_FILE), std::process::id().to_string());
-    let server = Server::new(store_of(home));
+    // The threads are "home"'s for every account (home()).
+    let server = Server::new(store_of(&self::home().unwrap_or_else(|| home.to_path_buf())));
     serve_on(listener, server).await;
     Ok(())
 }
@@ -404,8 +513,8 @@ impl Server {
                     { "reasoningEffort": "low" }, { "reasoningEffort": "medium" }, { "reasoningEffort": "high" }],
                 "defaultReasoningEffort": "medium", "isDefault": true, "hidden": false,
             }], "nextCursor": null })),
-            "account/read" => Ok(account()),
-            "account/rateLimits/read" => Ok(rate_limits_read()),
+            "account/read" => Ok(account(me())),
+            "account/rateLimits/read" => Ok(rate_limits_read(me())),
             "skills/list" => Ok(skills_list(scenario::all(), p)),
             "thread/start" => {
                 let cwd = s("cwd").map(String::from).unwrap_or_else(|| "/".into());
@@ -1012,6 +1121,119 @@ fn skills_list(scenarios: &scenario::Scenarios, p: &Value) -> Value {
 mod tests {
     use super::*;
     use crate::codex_rpc::{CodexRpc, Handler, Incoming};
+
+    /// What the app-server on stdio answered to `lines`, after `wait`: a message a line.
+    fn stdio(lines: &str, who: Option<Account>, wait: Duration) -> Vec<Value> {
+        let out = Arc::new(Mutex::new(Vec::new()));
+        stdio_app_server_on(lines.as_bytes(), out.clone(), who);
+        std::thread::sleep(wait);
+        let text = String::from_utf8(out.lock().unwrap().clone()).unwrap();
+        text.lines().map(|l| serde_json::from_str(l).unwrap()).collect()
+    }
+
+    #[test]
+    fn a_login_with_a_device_code_ends_by_itself_and_logs_the_account_of_codex_home_in() {
+        let t = tempfile::tempdir().unwrap();
+        let mocks = t.path().join("mock-agents");
+        let dir = mocks.join("accounts/codex/0f8fad5b-d9cb-469f-a165-70867728950e");
+        std::fs::create_dir_all(&dir).unwrap();
+        let who = || Some(Account::of(Cli::Codex, &mocks, Some(&dir)));
+        let read = r#"{"id":1,"method":"account/read","params":{}}"#;
+        let before = stdio(read, who(), Duration::ZERO);
+        assert_eq!(
+            crate::accounts::codex_state_of(&before[0]["result"]).status,
+            gasho_protocol::AgentStatus::LoginRequired
+        );
+        let start = r#"{"id":2,"method":"account/login/start","params":{"type":"chatgptDeviceCode"}}"#;
+        let said = stdio(start, who(), login_wait() * 3);
+        let login = &said[0]["result"];
+        assert_eq!(
+            login["verificationUrl"],
+            "https://example.com/gasho-mock-login?agent=codex"
+        );
+        assert!(login["userCode"].as_str().unwrap().starts_with("MOCK-"));
+        assert_eq!(said[1]["method"], "account/login/completed");
+        assert_eq!(said[1]["params"]["loginId"], login["loginId"]);
+        assert_eq!(said[1]["params"]["success"], true);
+        let names: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name())
+            .collect();
+        assert_eq!(names, ["auth.json"]);
+        let after = stdio(
+            &format!(
+                "{read}\n{}",
+                r#"{"id":3,"method":"account/rateLimits/read","params":null}"#
+            ),
+            who(),
+            Duration::ZERO,
+        );
+        let st = crate::accounts::codex_state_of(&after[0]["result"]);
+        assert_eq!(st.status, gasho_protocol::AgentStatus::Available);
+        assert_eq!(
+            (st.email.as_deref(), st.plan.as_deref()),
+            (Some("codex-1@example.com"), Some("pro"))
+        );
+        // Its usage is its own, not "home"'s.
+        let home = rate_limits_of(Some(login::home_identity(Cli::Codex)));
+        assert_ne!(after[1]["result"]["rateLimits"]["primary"], home["primary"]);
+    }
+
+    #[test]
+    fn a_login_given_up_does_not_log_in() {
+        let t = tempfile::tempdir().unwrap();
+        let mocks = t.path().join("mock-agents");
+        let dir = mocks.join("accounts/codex/0f8fad5b-d9cb-469f-a165-70867728950e");
+        std::fs::create_dir_all(&dir).unwrap();
+        let account = Account::of(Cli::Codex, &mocks, Some(&dir));
+        // The id of the login is made in it: the one given up is that of a pipe that answers first.
+        let (tx, rx) = std::sync::mpsc::channel::<String>();
+        let out = Arc::new(Mutex::new(Vec::new()));
+        let reader = {
+            let (out, account) = (out.clone(), account.clone());
+            std::thread::spawn(move || {
+                let input = std::io::BufReader::new(Lines(rx, Vec::new()));
+                stdio_app_server_on(input, out, Some(account));
+            })
+        };
+        tx.send(r#"{"id":1,"method":"account/login/start","params":{"type":"chatgptDeviceCode"}}"#.into())
+            .unwrap();
+        let login = loop {
+            let text = String::from_utf8(out.lock().unwrap().clone()).unwrap();
+            if let Some(l) = text.lines().next() {
+                break serde_json::from_str::<Value>(l).unwrap()["result"]["loginId"].clone();
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        tx.send(json!({ "id": 2, "method": "account/login/cancel", "params": { "loginId": login } }).to_string())
+            .unwrap();
+        drop(tx);
+        reader.join().unwrap();
+        std::thread::sleep(login_wait() * 3);
+        let text = String::from_utf8(out.lock().unwrap().clone()).unwrap();
+        assert!(text.contains(r#""status":"canceled""#));
+        assert!(!text.contains("account/login/completed"));
+        assert_eq!(account.identity(), None);
+    }
+
+    /// Lines sent one by one, as a reader.
+    struct Lines(std::sync::mpsc::Receiver<String>, Vec<u8>);
+
+    impl std::io::Read for Lines {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            if self.1.is_empty() {
+                match self.0.recv() {
+                    Ok(l) => self.1 = format!("{l}\n").into_bytes(),
+                    Err(_) => return Ok(0),
+                }
+            }
+            let n = buf.len().min(self.1.len());
+            buf[..n].copy_from_slice(&self.1[..n]);
+            self.1.drain(..n);
+            Ok(n)
+        }
+    }
 
     type Heard = Arc<Mutex<Vec<(String, Value)>>>;
 

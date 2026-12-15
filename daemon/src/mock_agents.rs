@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
 // Mock agents (4rtofl/Gasho.Daemon#197): with GASHO_MOCK_AGENTS=1 (or `run --mock-agents`), gasho-daemon runs mocks of
 // Claude Code's, Codex's and Antigravity's CLIs in place of the real ones, to try the conversation's screens without
 // calling an AI, without logins and without the network. The mocks are this program itself (`gasho-daemon mock-agent
@@ -7,12 +11,14 @@
 // lists in each agent.
 //
 // What is turned on writes only under mock-agents/ in the state folder: the commands gasho-daemon runs for the agents
-// (bin/), Claude Code's folder (claude/, where the hooks are put), Codex's (codex/), Antigravity's (agy/) and agy's
-// hooks file. At each start the sample conversations are put back there, one of each agent, with the same ids, for
+// (bin/), Claude Code's folder (claude/, where the hooks are put), Codex's (codex/), Antigravity's (agy/, and agy-home/
+// for its home folder), agy's hooks file, and the accounts saved while the mocks are on (accounts.json, accounts/),
+// apart from the real ones. The mocks answer the logins of accounts (login.rs). At each start the sample conversations are put back there, one of each agent, with the same ids, for
 // the sample folder (GASHO_MOCK_AGENTS_FOLDER, else the home folder), where they are listed as past conversations.
 pub mod agy;
 pub mod claude;
 pub mod codex;
+pub mod login;
 pub mod scenario;
 
 use std::path::{Path, PathBuf};
@@ -48,8 +54,9 @@ pub fn main(args: &[String]) -> i32 {
         Some("claude") => claude::main(rest),
         Some("codex") => codex::main(rest),
         Some("agy") => agy::main(rest),
+        Some("qwen") => agy::qwen_main(rest),
         _ => {
-            eprintln!("usage: gasho-daemon mock-agent claude|codex|agy …");
+            eprintln!("usage: gasho-daemon mock-agent claude|codex|agy|qwen …");
             2
         }
     }
@@ -82,7 +89,7 @@ fn write_file(file: &Path, text: &str) -> Result<(), String> {
 pub fn prepare(cfg: &mut DaemonConfig, program: &Path, folder: &str) -> Result<PathBuf, String> {
     let home = cfg.state_dir.join("mock-agents");
     let bin = home.join("bin");
-    for agent in ["claude", "codex", "agy"] {
+    for agent in ["claude", "codex", "agy", "qwen"] {
         let file = bin.join(agent);
         write_file(&file, &command_text(program, &home, agent))?;
         use std::os::unix::fs::PermissionsExt;
@@ -93,7 +100,14 @@ pub fn prepare(cfg: &mut DaemonConfig, program: &Path, folder: &str) -> Result<P
     cfg.claude_bin = path(bin.join("claude"));
     cfg.codex_bin = path(bin.join("codex"));
     cfg.agy_bin = path(bin.join("agy"));
+    cfg.qwen_bin = path(bin.join("qwen"));
     cfg.claude_dir = home.join("claude");
+    // The accounts and the accounts' "home" are the mocks' own: their folders link to "home"'s entries, which must not
+    // be a real CLI's (login.rs).
+    cfg.codex_home = Some(home.join("codex"));
+    cfg.agy_home = home.join(login::AGY_HOME);
+    cfg.accounts_dir = Some(home.clone());
+    login::reset(&home)?;
     // gasho-daemon watches it from its start.
     let sessions = cfg.claude_dir.join("sessions");
     std::fs::create_dir_all(&sessions).map_err(|e| format!("{}: {e}", sessions.display()))?;
@@ -139,6 +153,59 @@ mod tests {
         assert!(t.starts_with("#!/bin/sh\n"));
         assert!(t.contains("GASHO_MOCK_HOME='/s/mock-agents'\nexport GASHO_MOCK_HOME\n"));
         assert!(t.ends_with("exec '/opt/it'\\''s/gasho-daemon' mock-agent codex \"$@\"\n"));
+    }
+
+    fn config(dir: &Path) -> DaemonConfig {
+        DaemonConfig {
+            hub_url: "ws://127.0.0.1:1".into(),
+            server: None,
+            machine_id: "m".into(),
+            token: "t".into(),
+            hook_port: 0,
+            hook_secret: None,
+            claude_dir: dir.join("home/.claude"),
+            claude_bin: "claude".into(),
+            codex_bin: "codex".into(),
+            agy_bin: "agy".into(),
+            qwen_bin: "qwen".into(),
+            agy_hooks_file: dir.join("home/.gemini/config/hooks.json"),
+            agy_home: dir.join("home"),
+            codex_home: None,
+            accounts_dir: None,
+            poll_interval_ms: 60_000,
+            state_dir: dir.join("state"),
+            plugin_data_dir: dir.join("plugin-data"),
+            plugin_cache_dir: dir.join("plugin-cache"),
+            run_plugins: false,
+            gh_bin: "gh".into(),
+            attachments_dir: dir.join("attachments"),
+            claude_tmp_dir: dir.join("claude-tmp"),
+            hibernate_after_ms: None,
+        }
+    }
+
+    #[test]
+    fn with_the_mocks_on_the_accounts_and_every_home_are_the_mocks_own_and_without_them_nothing_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = config(dir.path());
+        // Without the mocks: the accounts in the state folder, and the homes the person has.
+        assert_eq!(cfg.accounts_state_dir(), dir.path().join("state"));
+        assert_eq!(cfg.codex_home, None);
+        assert_eq!(cfg.agy_home, dir.path().join("home"));
+        // A logout of "home" before is forgotten at the start.
+        let home = dir.path().join("state/mock-agents");
+        std::fs::create_dir_all(home.join(login::LOGGED_OUT)).unwrap();
+        std::fs::write(home.join(login::LOGGED_OUT).join("claude"), "").unwrap();
+        let program = dir.path().join("gasho-daemon");
+        assert_eq!(prepare(&mut cfg, &program, "/w").unwrap(), home);
+        assert_eq!(cfg.accounts_state_dir(), home);
+        assert_eq!(cfg.claude_dir, home.join("claude"));
+        assert_eq!(cfg.codex_home, Some(home.join("codex")));
+        assert_eq!(cfg.agy_home, home.join(login::AGY_HOME));
+        assert!(cfg.agy_home.join(".gemini/antigravity-cli").is_dir());
+        assert!(!home.join(login::LOGGED_OUT).exists());
+        // Nothing of the person's homes was made.
+        assert!(!dir.path().join("home").exists());
     }
 
     #[test]

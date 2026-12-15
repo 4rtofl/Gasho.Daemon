@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
 // The PermissionRequest hook of the sessions gasho-daemon starts, for Claude's questions, in Rust: what
 // question-hook.ts in 4rtofl/Gasho's apps/daemon/src does (`gasho-terminal-host question-hook <url>`, with the question
 // as JSON on stdin). It passes that to gasho-daemon's hook server at `url`, waits until the question is answered in

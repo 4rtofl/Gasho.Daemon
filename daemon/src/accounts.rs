@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
 // The accounts of Claude Code and Codex saved on this working server (4rtofl/Gasho.Daemon#132): several of each, one of
 // them the default, which the sessions started from now on use. Logging in and out goes through the agents' own CLIs;
 // Gasho never handles a token, and tells the Gasho server only an account's email address, plan, whether it is logged in
@@ -15,6 +19,15 @@
 //
 // An account of Claude Code may also be an API connection (api.rs): a folder of its own as above, without a login,
 // whose sessions reach the API at its URL with its key.
+//
+// Antigravity's CLI (agy) has no variable for its folder: it keeps its login in ~/.gemini/antigravity-cli/ (4rtofl/
+// Gasho.Daemon#231). An account added from Gasho is a folder given to its agy as HOME, which holds a .gemini/ of its own
+// with an antigravity-cli/ of its own: there, only the login (antigravity-oauth-token) and cache/ (the account's state:
+// the sign-in method, the onboarding, its project) are its own. Every other entry is a link, at each of the three
+// levels, to the one of "home": ~/.gemini/antigravity-cli's (the conversations), ~/.gemini's (the settings, hooks,
+// skills) and the home folder's (what the session's commands read in ~). Its agy is also given
+// AGY_CLI_FORCE_FILE_TOKEN_STORAGE, so that it keeps the login in that file rather than in the OS's keyring (the
+// Keychain, the Secret Service), which is one for every HOME.
 use std::collections::{BTreeMap, HashMap};
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::{Path, PathBuf};
@@ -67,6 +80,21 @@ const CLAUDE_OWN: [&str; 2] = [".credentials.json", ".claude.json"];
 const CLAUDE_READ: [&str; 2] = ["projects", "sessions"];
 /// What Codex's sessions of an account keep apart from "home": its login, and the socket of its app-server.
 const CODEX_OWN: [&str; 2] = ["auth.json", "app-server-control"];
+/// Where agy keeps its login and state, under HOME.
+const AGY_DIR: &str = ".gemini/antigravity-cli";
+/// What agy's processes of an account keep apart from "home", at each level of its HOME: the home folder but .gemini,
+/// ~/.gemini but antigravity-cli, and of that its login and cache/.
+const AGY_LEVELS: [(&str, &[&str]); 3] = [
+    ("", &[".gemini"]),
+    (".gemini", &["antigravity-cli"]),
+    (AGY_DIR, &["antigravity-oauth-token", "cache"]),
+];
+/// What makes agy keep its login in a file under HOME, not in the OS's keyring.
+pub const AGY_FILE_TOKEN: (&str, &str) = ("AGY_CLI_FORCE_FILE_TOKEN_STORAGE", "1");
+/// What agy shows when it waits for the code its page shows.
+pub(crate) const AGY_ASKS: &str = "Paste the authorization code";
+/// What Claude Code shows when it waits for the code its page shows.
+pub(crate) const CLAUDE_ASKS: &str = "Paste code";
 
 /// Where Accounts::api_conversations is kept, in the state folder.
 const API_CONVERSATIONS: &str = "accounts/api-conversations.json";
@@ -80,13 +108,17 @@ const NO_SAVE: &str = "アカウントの設定を保存できませんでした
 pub enum Agent {
     Claude,
     Codex,
+    Antigravity,
 }
 
 impl Agent {
+    pub const ALL: [Agent; 3] = [Agent::Claude, Agent::Codex, Agent::Antigravity];
+
     pub fn of(kind: AgentKind) -> Option<Agent> {
         match kind {
             AgentKind::Claude => Some(Agent::Claude),
             AgentKind::Codex => Some(Agent::Codex),
+            AgentKind::Antigravity => Some(Agent::Antigravity),
             _ => None,
         }
     }
@@ -95,20 +127,25 @@ impl Agent {
         match self {
             Agent::Claude => "claude",
             Agent::Codex => "codex",
+            Agent::Antigravity => "antigravity",
         }
     }
 
-    fn label(self) -> &'static str {
+    pub fn label(self) -> &'static str {
         match self {
             Agent::Claude => "Claude Code",
             Agent::Codex => "Codex",
+            Agent::Antigravity => "Antigravity",
         }
     }
 
-    fn own(self) -> &'static [&'static str] {
+    /// The levels of an account's folder (relative to it and to "home"'s), each with what is its own there: every other
+    /// entry is a link to "home"'s.
+    fn levels(self) -> &'static [(&'static str, &'static [&'static str])] {
         match self {
-            Agent::Claude => &CLAUDE_OWN,
-            Agent::Codex => &CODEX_OWN,
+            Agent::Claude => &[("", &CLAUDE_OWN)],
+            Agent::Codex => &[("", &CODEX_OWN)],
+            Agent::Antigravity => &AGY_LEVELS,
         }
     }
 
@@ -116,6 +153,15 @@ impl Agent {
         match self {
             Agent::Claude => "CLAUDE_CONFIG_DIR",
             Agent::Codex => "CODEX_HOME",
+            Agent::Antigravity => "HOME",
+        }
+    }
+
+    /// What its page shows the CLI waiting for, when its login takes a code.
+    fn asks(self) -> &'static str {
+        match self {
+            Agent::Antigravity => AGY_ASKS,
+            _ => CLAUDE_ASKS,
         }
     }
 }
@@ -127,6 +173,8 @@ pub struct Saved {
     pub claude: SavedAgent,
     #[serde(default)]
     pub codex: SavedAgent,
+    #[serde(default)]
+    pub antigravity: SavedAgent,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -154,6 +202,7 @@ impl Saved {
         match agent {
             Agent::Claude => &self.claude,
             Agent::Codex => &self.codex,
+            Agent::Antigravity => &self.antigravity,
         }
     }
 
@@ -161,13 +210,14 @@ impl Saved {
         match agent {
             Agent::Claude => &mut self.claude,
             Agent::Codex => &mut self.codex,
+            Agent::Antigravity => &mut self.antigravity,
         }
     }
 
     /// What can be trusted of a file read: ids that name a folder of their own, each once, at most MAX_ACCOUNTS with
     /// "home", and a default among them.
     fn cleaned(mut self) -> Saved {
-        for agent in [Agent::Claude, Agent::Codex] {
+        for agent in Agent::ALL {
             let a = self.of_mut(agent);
             let mut seen = Vec::new();
             for id in std::mem::take(&mut a.accounts) {
@@ -261,6 +311,27 @@ pub fn codex_state_of(answer: &Value) -> AccountState {
     }
 }
 
+/// What `agy login --status` says of an account: "Signed in as <email> (Google OAuth)." and 0 when logged in, 1 when
+/// not. It tells no plan.
+pub fn agy_state_of(stdout: &str, code: Option<i32>) -> AccountState {
+    match code {
+        Some(0) => AccountState {
+            status: AgentStatus::Available,
+            email: email_of(stdout.lines().find_map(|l| {
+                let rest = l.trim().strip_prefix("Signed in as ")?;
+                Some(rest.split_whitespace().next().unwrap_or("").trim_end_matches('.'))
+            })),
+            plan: None,
+        },
+        Some(1) => AccountState {
+            status: AgentStatus::LoginRequired,
+            email: None,
+            plan: None,
+        },
+        _ => AccountState::UNKNOWN,
+    }
+}
+
 /// Picks the URL out of what a CLI wrote to its terminal: the first "https://…" of the text it shows, without its
 /// escape sequences (Claude Code writes the URL as a hyperlink, OSC 8, and in colour).
 pub fn url_in(output: &str) -> Option<String> {
@@ -339,9 +410,14 @@ pub fn link_shared(home: &Path, dir: &Path, own: &[&str]) -> std::io::Result<()>
 }
 
 /// Takes from `dir` all but the entries of `own`: what the CLI wrote there besides its login while logging in, which
-/// would hide the entries of "home".
+/// would hide the entries of "home". Nothing when `dir` is not there.
 pub fn keep_only(dir: &Path, own: &[&str]) -> std::io::Result<()> {
-    for entry in std::fs::read_dir(dir)?.flatten() {
+    let entries = match std::fs::read_dir(dir) {
+        Ok(e) => e,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e),
+    };
+    for entry in entries.flatten() {
         let name = entry.file_name();
         if own.iter().any(|o| name == *o) {
             continue;
@@ -356,9 +432,10 @@ pub fn keep_only(dir: &Path, own: &[&str]) -> std::io::Result<()> {
     Ok(())
 }
 
-/// A login whose CLI has given the URL: Claude Code's CLI waiting for the code, or Codex's app-server and its login.
+/// A login whose CLI has given the URL: Claude Code's or agy's CLI waiting for the code, or Codex's app-server and its
+/// login.
 enum Started {
-    Claude(AccountLogin, Arc<PtyChild>),
+    Pty(AccountLogin, Arc<PtyChild>),
     Codex(AccountLogin, Box<StdioRpc>, String),
 }
 
@@ -369,7 +446,7 @@ struct Login {
     /// The account's folder, to be saved once the login is over.
     id: String,
     dir: PathBuf,
-    /// Claude Code: its CLI, waiting for the code.
+    /// Claude Code, Antigravity: its CLI, waiting for the code.
     claude: Option<Arc<PtyChild>>,
     /// Codex: what ends the wait for its app-server.
     cancel: Option<oneshot::Sender<()>>,
@@ -383,8 +460,11 @@ pub struct AccountsOptions {
     pub claude_home: PathBuf,
     /// "home" of Codex: the CODEX_HOME gasho-daemon was given, if any (else ~/.codex, which Codex takes by itself).
     pub codex_home: Option<PathBuf>,
+    /// "home" of Antigravity: the home folder, which holds ~/.gemini (the HOME gasho-daemon has).
+    pub agy_home: PathBuf,
     pub claude_bin: String,
     pub codex_bin: String,
+    pub agy_bin: String,
     /// Called whenever what is told of the accounts changes.
     pub changed: Arc<dyn Fn() + Send + Sync>,
 }
@@ -432,7 +512,7 @@ impl Accounts {
             logins: Mutex::new(HashMap::new()),
             saving: tokio::sync::Mutex::new(()),
         });
-        for agent in [Agent::Claude, Agent::Codex] {
+        for agent in Agent::ALL {
             let listed = me.saved.lock().unwrap().of(agent).accounts.clone();
             let Ok(entries) = std::fs::read_dir(me.root(agent)) else {
                 continue;
@@ -517,6 +597,7 @@ impl Accounts {
                 .codex_home
                 .clone()
                 .unwrap_or_else(|| crate::util::home_dir().join(".codex")),
+            Agent::Antigravity => self.o.agy_home.clone(),
         }
     }
 
@@ -533,6 +614,9 @@ impl Accounts {
         if id != HOME {
             let dir = self.dir(agent, id).to_string_lossy().into_owned();
             let mut env = vec![(agent.variable().into(), dir)];
+            if agent == Agent::Antigravity {
+                env.push((AGY_FILE_TOKEN.0.into(), AGY_FILE_TOKEN.1.into()));
+            }
             if let Some(conn) = self.api(id).filter(|_| agent == Agent::Claude) {
                 // Without its key, Claude Code asks for a login: it is never given another's.
                 let key = api::read_key(&self.key_file(id)).unwrap_or_else(|| {
@@ -572,7 +656,7 @@ impl Accounts {
                     }
                 }
             }
-            if let Err(e) = link_shared(&self.home_dir(agent), &dir, agent.own()) {
+            if let Err(e) = self.link_home(agent, &dir) {
                 log!(
                     "cannot link {} into {} {e}",
                     self.home_dir(agent).display(),
@@ -583,6 +667,17 @@ impl Accounts {
         self.env(agent, id)
     }
 
+    /// Makes the folder `dir` of an account of `agent` hold a link to each entry of "home" but its own, at each level.
+    fn link_home(&self, agent: Agent, dir: &Path) -> std::io::Result<()> {
+        let home = self.home_dir(agent);
+        for (level, own) in agent.levels() {
+            let here = dir.join(level);
+            std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&here)?;
+            link_shared(&home.join(level), &here, own)?;
+        }
+        Ok(())
+    }
+
     /// The .claude.json of Claude Code's account `id`, which names the claude.ai account it is signed in with: that of
     /// "home" is beside the home folder, as Claude Code keeps it without CLAUDE_CONFIG_DIR.
     pub fn claude_json(&self, id: &str) -> PathBuf {
@@ -591,6 +686,12 @@ impl Accounts {
         } else {
             self.dir(Agent::Claude, id).join(".claude.json")
         }
+    }
+
+    /// The user's settings of Claude Code's account `id` (settings.json in its CLAUDE_CONFIG_DIR, in ~/.claude for
+    /// "home"; an account's own folder links it to that of "home").
+    pub fn claude_settings(&self, id: &str) -> PathBuf {
+        self.dir(Agent::Claude, id).join("settings.json")
     }
 
     /// Whether `id` is an account of `agent` saved here.
@@ -605,9 +706,9 @@ impl Accounts {
             .collect()
     }
 
-    /// The accounts of `claude` and `codex` (those installed), as told to the Gasho server; the API connections without
-    /// their URLs.
-    pub fn machine(&self, claude: bool, codex: bool) -> MachineAccounts {
+    /// The accounts of `claude`, `codex` and `antigravity` (those installed, and Antigravity's while they are managed), as
+    /// told to the Gasho server; the API connections without their URLs.
+    pub fn machine(&self, claude: bool, codex: bool, antigravity: bool) -> MachineAccounts {
         let of = |agent: Agent| {
             let default = self.default_id(agent);
             let states = self.states.lock().unwrap();
@@ -648,6 +749,7 @@ impl Accounts {
         MachineAccounts {
             claude: claude.then(|| of(Agent::Claude)),
             codex: codex.then(|| of(Agent::Codex)),
+            antigravity: antigravity.then(|| of(Agent::Antigravity)),
         }
     }
 
@@ -667,6 +769,10 @@ impl Accounts {
                     log!("could not read Codex's account {id} {}", redacted(&e));
                     AccountState::UNKNOWN
                 }
+            },
+            Agent::Antigravity => match command(&self.o.agy_bin, &["login", "--status"], &env, COMMAND_TIMEOUT).await {
+                Ok(out) => agy_state_of(&out, Some(0)),
+                Err(e) => agy_state_of(&e.stdout, e.code),
             },
         }
     }
@@ -773,8 +879,18 @@ impl Accounts {
         let (bin, args): (&str, &[&str]) = match agent {
             Agent::Claude => (&self.o.claude_bin, &["auth", "logout"]),
             Agent::Codex => (&self.o.codex_bin, &["logout"]),
+            Agent::Antigravity => (&self.o.agy_bin, &["logout"]),
         };
-        if let Err(e) = command(bin, args, &env, COMMAND_TIMEOUT).await {
+        let mut done = command(bin, args, &env, COMMAND_TIMEOUT).await;
+        // agy logs "home" out of the OS's keyring first, and fails where there is none even when its login is the file:
+        // then the file's is taken away.
+        if agent == Agent::Antigravity && id == HOME && done.is_err() {
+            let file_env = [(AGY_FILE_TOKEN.0.to_string(), AGY_FILE_TOKEN.1.to_string())];
+            if let Ok(out) = command(bin, args, &file_env, COMMAND_TIMEOUT).await {
+                done = Ok(out);
+            }
+        }
+        if let Err(e) = done {
             // A folder of Gasho's is taken away all the same: its login goes with it.
             if id == HOME {
                 log!("could not log {} out {}", agent.label(), redacted(&e.message));
@@ -833,7 +949,7 @@ impl Accounts {
             std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&dir)?;
             // Claude Code asks a folder without it to go through its first start (the theme, the login).
             crate::terminal::write_private(&dir.join(".claude.json"), "{\"hasCompletedOnboarding\":true}\n")?;
-            link_shared(&self.home_dir(Agent::Claude), &dir, Agent::Claude.own())?;
+            link_shared(&self.home_dir(Agent::Claude), &dir, &CLAUDE_OWN)?;
             api::write_key(&key_file, key)
         })();
         if let Err(e) = made {
@@ -910,9 +1026,10 @@ impl Accounts {
         let started = match agent {
             Agent::Claude => self.start_claude_login(&login_id, &env).await,
             Agent::Codex => self.start_codex_login(&login_id, &env).await,
+            Agent::Antigravity => self.start_agy_login(&login_id, &env).await,
         };
         let (shown, claude, codex) = match started {
-            Ok(Started::Claude(shown, child)) => (shown, Some(child), None),
+            Ok(Started::Pty(shown, child)) => (shown, Some(child), None),
             Ok(Started::Codex(shown, rpc, codex_login)) => (shown, None, Some((rpc, codex_login))),
             Err(e) => {
                 let _ = std::fs::remove_dir_all(&dir);
@@ -1000,9 +1117,11 @@ impl Accounts {
         if st.status != AgentStatus::Available {
             return Err(format!("{} にログインできませんでした。", agent.label()));
         }
-        let home = self.home_dir(agent);
-        keep_only(&dir, agent.own())
-            .and_then(|()| link_shared(&home, &dir, agent.own()))
+        agent
+            .levels()
+            .iter()
+            .try_for_each(|(level, own)| keep_only(&dir.join(level), own))
+            .and_then(|()| self.link_home(agent, &dir))
             .map_err(|e| {
                 log!("cannot make the folder {} of the account {e}", dir.display());
                 "アカウントのフォルダーを用意できませんでした。".to_string()
@@ -1055,29 +1174,13 @@ impl Accounts {
             "Claude Code のログインを始められませんでした。".to_string()
         })?;
         let child = Arc::new(child);
-        let url = tokio::time::timeout(URL_WAIT, async {
-            loop {
-                let seen = child.output();
-                if let Some(url) = url_in(&seen)
-                    && seen.contains("Paste code")
-                {
-                    return Some(url);
-                }
-                if child.exited().is_some() {
-                    return url_in(&child.output());
-                }
-                child.wait_output().await;
-            }
-        })
-        .await
-        .ok()
-        .flatten();
+        let url = wait_for_url(&child, Agent::Claude).await;
         let Some(url) = url else {
             child.kill();
             log!("claude auth login gave no URL: {}", said(&child.output(), None));
             return Err("Claude Code がログインの URL を出しませんでした。".into());
         };
-        Ok(Started::Claude(
+        Ok(Started::Pty(
             AccountLogin {
                 error: None,
                 login_id: login_id.into(),
@@ -1090,8 +1193,38 @@ impl Accounts {
         ))
     }
 
-    /// Types the code Claude Code's page showed into its CLI, and waits until the login ends, or the CLI asks again.
-    pub async fn login_code(&self, login_id: &str, code: &str) -> Result<(), String> {
+    /// `agy login --no-browser`, in the account's HOME: it shows the URL, then waits for the code its page shows.
+    async fn start_agy_login(&self, login_id: &str, env: &[(String, String)]) -> Result<Started, String> {
+        let mut all: Vec<(String, String)> = own_clean_env().into_iter().collect();
+        all.extend(env.iter().cloned());
+        all.push(("BROWSER".into(), "true".into()));
+        all.push(("NO_COLOR".into(), "1".into()));
+        let child = PtyChild::spawn(&self.o.agy_bin, &["login".into(), "--no-browser".into()], &all).map_err(|e| {
+            log!("cannot start {} login {e}", self.o.agy_bin);
+            "Antigravity のログインを始められませんでした。".to_string()
+        })?;
+        let child = Arc::new(child);
+        let Some(url) = wait_for_url(&child, Agent::Antigravity).await else {
+            child.kill();
+            log!("agy login gave no URL: {}", said(&child.output(), None));
+            return Err("Antigravity がログインの URL を出しませんでした。".into());
+        };
+        Ok(Started::Pty(
+            AccountLogin {
+                error: None,
+                login_id: login_id.into(),
+                needs_code: true,
+                started_at: Int(now_ms()),
+                url,
+                user_code: None,
+            },
+            child,
+        ))
+    }
+
+    /// Types the code Claude Code's (Antigravity's) page showed into its CLI, and waits until the login ends, or the CLI
+    /// asks again.
+    pub async fn login_code(&self, login_id: &str, code: &str) -> Result<Agent, String> {
         let code = code.trim();
         if code.is_empty() || code.len() > 1000 || code.chars().any(char::is_control) {
             return Err("コードが正しくありません。".into());
@@ -1102,12 +1235,14 @@ impl Accounts {
                 .values()
                 .find(|l| l.shown.login_id == login_id && !l.ended)
                 .ok_or_else(|| NO_LOGIN.to_string())?;
-            if l.agent != Agent::Claude {
+            if l.agent == Agent::Codex {
                 return Err("Codex のログインには、コードを送りません。".into());
             }
-            l.claude.clone().ok_or_else(|| NO_LOGIN.to_string())?
+            (l.agent, l.claude.clone().ok_or_else(|| NO_LOGIN.to_string())?)
         };
-        let asked = child.output().matches("Paste code").count();
+        let (agent, child) = child;
+        let asks = agent.asks();
+        let asked = child.output().matches(asks).count();
         child
             .write(format!("{code}\r").as_bytes())
             .map_err(|_| NO_LOGIN.to_string())?;
@@ -1116,7 +1251,7 @@ impl Accounts {
                 if let Some(code) = child.exited() {
                     return Some(code);
                 }
-                if child.output().matches("Paste code").count() > asked {
+                if child.output().matches(asks).count() > asked {
                     return None;
                 }
                 child.wait_output().await;
@@ -1124,30 +1259,32 @@ impl Accounts {
         })
         .await;
         match outcome {
-            Ok(Some(0)) => match self.keep_login(Agent::Claude, login_id).await {
-                Ok(()) => Ok(()),
+            Ok(Some(0)) => match self.keep_login(agent, login_id).await {
+                Ok(()) => Ok(agent),
                 Err(e) => {
-                    self.login_failed(Agent::Claude, login_id, &e, true);
+                    self.login_failed(agent, login_id, &e, true);
                     Err(e)
                 }
             },
             Ok(Some(_)) => {
                 log!(
-                    "claude auth login ended without logging in: {}",
+                    "the login of {} ended without logging in: {}",
+                    agent.label(),
                     said(&child.output(), Some(code))
                 );
+                // agy does not ask again after a code it did not take: the login is over.
                 let e = "ログインできませんでした。もう一度ログインを始めてください。";
-                self.login_failed(Agent::Claude, login_id, e, true);
+                self.login_failed(agent, login_id, e, true);
                 Err(e.into())
             }
             Ok(None) => {
                 let e = "コードが通りませんでした。ページのコードをもう一度送ってください。";
-                self.login_failed(Agent::Claude, login_id, e, false);
+                self.login_failed(agent, login_id, e, false);
                 Err(e.into())
             }
             Err(_) => {
                 let e = "時間内にログインが終わりませんでした。";
-                self.login_failed(Agent::Claude, login_id, e, false);
+                self.login_failed(agent, login_id, e, false);
                 Err(e.into())
             }
         }
@@ -1235,6 +1372,28 @@ impl Accounts {
             self.login_failed(Agent::Codex, &login_id, &e, true);
         }
     }
+}
+
+/// Waits for a login's CLI to show the URL to open and to ask for the code its page shows (`agent`'s words); the URL
+/// it showed before it ended, if it ended.
+async fn wait_for_url(child: &PtyChild, agent: Agent) -> Option<String> {
+    tokio::time::timeout(URL_WAIT, async {
+        loop {
+            let seen = child.output();
+            if let Some(url) = url_in(&seen)
+                && seen.contains(agent.asks())
+            {
+                return Some(url);
+            }
+            if child.exited().is_some() {
+                return url_in(&child.output());
+            }
+            child.wait_output().await;
+        }
+    })
+    .await
+    .ok()
+    .flatten()
 }
 
 /// What a login's CLI said last, as it may be logged: its terminal echoes the code typed (`code`), which goes with the

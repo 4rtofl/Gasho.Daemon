@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
 // What Codex's app-server says, in Gasho's terms (codex-map.test.ts).
 use super::*;
 

@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
 // What the sessions Gasho starts are started with, besides Claude Code's own options (statusline.ts and
 // agent-worktrees.ts):
 // - a status line command that relays the context window and the plan's limits to gasho-daemon (/statusline) and
@@ -82,11 +86,22 @@ pub fn codex_instructions(plugin_dir: Option<&Path>, tools: Tools) -> String {
 /// session/new, which agy keeps after session/resume). agy has neither the plugin nor the hook either; it asks before it
 /// runs any command, so the person approves `gasho-daemon session launch` as any other.
 pub fn antigravity_instructions(plugin_dir: Option<&Path>, tools: Tools) -> String {
+    acp_instructions("Antigravity", plugin_dir, tools)
+}
+
+/// The same rule for the conversations of Qwen Code that Gasho starts (its --append-system-prompt, given each time it
+/// starts). Qwen Code asks before it runs a command, as agy does.
+pub fn qwen_instructions(plugin_dir: Option<&Path>, tools: Tools) -> String {
+    acp_instructions("Qwen Code", plugin_dir, tools)
+}
+
+/// The rule of an agent over ACP (`agent`: its name), which has neither the plugin nor the hook.
+fn acp_instructions(agent: &str, plugin_dir: Option<&Path>, tools: Tools) -> String {
     let skill = match plugin_dir {
         Some(dir) => {
             let file = dir.join("skills").join("launch-gasho-session").join("SKILL.md");
             format!(
-                "詳しい手順は {} にある（Claude Code 向けに書いてある。Antigravity では、worktree を作って起動するところまでを使い、`$GD` の変数は使わない）。",
+                "詳しい手順は {} にある（Claude Code 向けに書いてある。{agent} では、worktree を作って起動するところまでを使い、`$GD` の変数は使わない）。",
                 file.display()
             )
         }

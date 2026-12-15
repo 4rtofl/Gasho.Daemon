@@ -1,3 +1,9 @@
+<!--
+SPDX-FileCopyrightText: 2026 4rtofl
+
+SPDX-License-Identifier: MPL-2.0
+-->
+
 # protocol の整数の印（`Int`）を付けた 84 か所の確かめ
 
 Gasho の main（91a86d8、2026-11-30）の `packages/protocol/src/index.ts` で、`number` のフィールドのうち、小数になりうるもの（`percent`・`costUSD`・設定の `min`/`max`/`step`/`default`）を除いた 84 か所（#2 で 83 か所、#3 で `SessionInfo.tokenHours` の時刻を足した）。#149 で、gasho-hub が付ける `SessionWork` の 2 か所を足した（末尾の節）。それぞれ、値を作っている TS のコードを追って確かめた。行番号は protocol のもの。パスは `apps/` か `packages/` から。

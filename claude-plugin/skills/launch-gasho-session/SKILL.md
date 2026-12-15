@@ -1,4 +1,8 @@
 ---
+# SPDX-FileCopyrightText: 2026 4rtofl
+#
+# SPDX-License-Identifier: MPL-2.0
+
 name: launch-gasho-session
 description: ワークツリーを作り、その中で Gasho のセッション（gasho-daemon が起動・管理する Claude Code）を立ち上げて、作業を指示する。「セッションを立ち上げて実装させて」「#79 を別セッションでやって」「ワークツリーを切って Issue を進めさせて」「並行で作業させて」「worktree で作業して」などと頼まれたとき、また Subagent を worktree で動かそうとしたとき（Agent の isolation "worktree" や EnterWorktree）に使う。起動と入力は `gasho-daemon session` サブコマンドに任せる。
 ---

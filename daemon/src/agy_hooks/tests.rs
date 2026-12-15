@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
 use super::*;
 
 /// A PreToolUse of agy as its hooks get it (4rtofl/Gasho.Daemon#97's check, agy 1.5.25): `tool` writing `path`, in

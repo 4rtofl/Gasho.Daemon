@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
 // Setting up gasho-daemon on a working server (setup.ts, node-path.ts): `doctor` checks what is in place, and
 // `service print` writes the file that keeps the daemon running (a systemd user service on Linux, a launchd agent on
 // macOS) with this machine's paths. /bin/sh starts `current`'s gasho-daemon if it has one, else Node.js on the

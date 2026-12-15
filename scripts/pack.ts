@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
 // Builds the files of a release of gasho-daemon (GitHub Releases of 4rtofl/Gasho.Daemon) in dist/release:
 //
 //   gasho-daemon-<platform>-<arch>.tar.gz   for each machine built in native/<platform>-<arch>/ (native.ts):

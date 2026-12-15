@@ -1,0 +1,17 @@
+version = 1
+
+# Files that cannot hold a comment, and files kept byte for byte as they are made or read: protogen's output, the
+# test fixtures and the mock agents' scenarios and samples.
+[[annotations]]
+path = [
+  "**/*.json",
+  "Cargo.lock",
+  "protocol/src/generated.rs",
+  "daemon/src/mock_agents/mock-image.png",
+  "daemon/src/mock_agents/samples/**",
+  "daemon/src/mock_agents/scenarios/**",
+  "daemon/src/mock_agents/testdata/**",
+  "daemon/tests/fixtures/**",
+]
+SPDX-FileCopyrightText = "2026 4rtofl"
+SPDX-License-Identifier = "MPL-2.0"

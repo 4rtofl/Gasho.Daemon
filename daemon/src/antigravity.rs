@@ -1,9 +1,16 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
 // The sessions of Antigravity that Gasho started (4rtofl/Gasho.Daemon#97). Each runs in a process of its own of the
 // unchanged `agy acp` (the Agent Client Protocol, acp_rpc.rs), started in the session's folder; agy logs in by itself,
 // and Gasho never reads its credentials. gasho-daemon keeps the sessions and what was said in them in
 // antigravity-sessions.json: agy cannot be asked for a conversation without loading it, and loading it gives back
 // neither its images nor its model. A session left alone, and every session after gasho-daemon restarts, has no
 // process ("hibernated"); its next input starts one and goes on with `session/resume`.
+//
+// The same code runs Qwen Code's sessions (`qwen --acp`, 4rtofl/Gasho.Daemon#235), told apart by their Flavor: what
+// differs between the two agents is said there, and nowhere else.
 //
 // What ACP has not, Gasho keeps by itself: a session's name (agy gives a title, kept as `title`), and removing a
 // session, which leaves its conversation with agy (as Codex's does). agy offers no "allow from now on".
@@ -47,15 +54,71 @@ const MAX_TOOL: usize = 2000;
 const MAX_SUMMARY: usize = 200;
 /// The thinking levels as agy names them, lowest first ("xhigh" is its "Extra").
 const LEVELS: [&str; 4] = ["low", "medium", "high", "xhigh"];
+/// Qwen Code's (its reasoning_effort), lowest first: "none" turns thinking off. Its "default" (the provider's own) is
+/// no level of these: Gasho shows no effort for it.
+const QWEN_LEVELS: [&str; 6] = ["none", "low", "medium", "high", "xhigh", "max"];
+/// The thinking level that turns thinking off: only asked for by name, never the nearest to an effort level.
+const NO_THINKING: &str = "none";
+/// Qwen Code's thinking level that stands for none of its own (the provider's default).
+const DEFAULT_LEVEL: &str = "default";
 
 pub const NO_SESSION: &str = "このセッションは見つかりません。";
 pub const NOT_WORKING: &str = "作業中ではありません。";
 /// What a session of Antigravity tells when agy is not logged in (session/new's -32000 "Authentication required").
 pub const LOGIN: &str =
     "Antigravity にログインしていません。working server の端末で agy acp --login を実行して、ログインしてください。";
-const DISCONNECTED: &str = "Antigravity との接続が切れました。";
+/// What a session of Qwen Code tells when Qwen Code has no model to use (session/new's -32000 "Authentication required").
+pub const QWEN_LOGIN: &str = "Qwen Code に使うモデルが設定されていません。working server の ~/.qwen/settings.json の modelProviders に、接続先とモデルを書いてください（書き方は gasho-daemon の docs/qwen-code.md）。";
 const NO_ALWAYS: &str = "Antigravity には「今後も許可」がありません。「許可」か「拒否」で答えてください。";
 const ANSWERED: &str = "この確認は、すでに答えが出ています。";
+
+/// What differs between the agents these sessions run over ACP: Antigravity CLI and Qwen Code.
+pub struct Flavor {
+    pub kind: AgentKind,
+    /// Its name for people, as the messages say it.
+    pub name: &'static str,
+    /// Its thinking levels, lowest first.
+    pub levels: &'static [&'static str],
+    /// What a session tells when the agent is not logged in (or, for Qwen Code, has no model): session/new's -32000.
+    pub login: &'static str,
+    /// The rule a conversation is started with goes in session/new's `_meta.antigravity.systemPrompt.append`, which
+    /// agy keeps after session/resume; else it is given to `start` each time the agent starts (Qwen Code's
+    /// --append-system-prompt).
+    pub prompt_in_meta: bool,
+}
+
+pub static ANTIGRAVITY: Flavor = Flavor {
+    kind: AgentKind::Antigravity,
+    name: "Antigravity",
+    levels: &LEVELS,
+    login: LOGIN,
+    prompt_in_meta: true,
+};
+
+pub static QWEN: Flavor = Flavor {
+    kind: AgentKind::Qwen,
+    name: "Qwen Code",
+    levels: &QWEN_LEVELS,
+    login: QWEN_LOGIN,
+    prompt_in_meta: false,
+};
+
+impl Flavor {
+    fn disconnected(&self) -> String {
+        format!("{} との接続が切れました。", self.name)
+    }
+
+    fn no_always(&self) -> String {
+        format!(
+            "{} には「今後も許可」がありません。「許可」か「拒否」で答えてください。",
+            self.name
+        )
+    }
+
+    fn levels(&self) -> Vec<String> {
+        self.levels.iter().map(|l| l.to_string()).collect()
+    }
+}
 
 /// An input to a session: its text, the images it sends (their data), and the files it names (their paths).
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
@@ -93,12 +156,18 @@ pub struct AgyImage {
     pub data: String,
 }
 
-/// Starts `agy acp` in a folder, connected to a handler; `true`: as a chat (chat.rs: its agent and hook written into the
-/// folder first).
-pub type Start = Arc<dyn Fn(&str, bool, Handler) -> Result<Arc<AcpRpc>, String> + Send + Sync>;
+/// Starts the agent (`agy acp`) in a folder, connected to a handler; `true`: as a chat (chat.rs: its agent and hook
+/// written into the folder first). With the account of Antigravity the session runs with (AgentAccount.id; the default
+/// when None). The text: the rule to start it with, for a flavor that takes it so (empty for none).
+pub type Start = Arc<dyn Fn(&str, bool, Option<&str>, &str, Handler) -> Result<Arc<AcpRpc>, String> + Send + Sync>;
+
+/// Told when agy said it is not logged in: with the account (None: the default) of the session it said it for.
+pub type LoggedOut = Arc<dyn Fn(Option<&str>) + Send + Sync>;
 
 /// What the daemon gives the sessions.
 pub struct AgyOptions {
+    /// The agent the sessions run.
+    pub flavor: &'static Flavor,
     /// Where the sessions are kept.
     pub file: PathBuf,
     /// gasho-daemon's version, told in initialize.
@@ -120,8 +189,8 @@ pub struct AgyOptions {
     pub append: Arc<dyn Fn(String, Vec<TranscriptEntry>) + Send + Sync>,
     /// A command that a session's agent began to run (run_command's CommandLine), as written: (the session, the command).
     pub command: crate::codex_sessions::CommandStarted,
-    /// agy said it is not logged in.
-    pub logged_out: Arc<dyn Fn() + Send + Sync>,
+    /// agy said it is not logged in: that of the account (None: the default) a session runs with.
+    pub logged_out: LoggedOut,
     /// The models agy offers changed (see models).
     pub models_changed: Arc<dyn Fn() + Send + Sync>,
 }
@@ -142,10 +211,13 @@ struct KnownModel {
 impl KnownModel {
     /// The model as Gasho lists it to switch to: the thinking levels of a model no session has run on yet are all of
     /// agy's, and what is asked of it goes to the nearest it has (level_for); one known to have none has none.
-    fn agent_model(&self) -> AgentModel {
-        let mut efforts = self.levels.clone().unwrap_or_else(|| LEVELS.map(String::from).to_vec());
+    fn agent_model(&self, levels: &[&str]) -> AgentModel {
+        let mut efforts = self
+            .levels
+            .clone()
+            .unwrap_or_else(|| levels.iter().map(|l| l.to_string()).collect());
         // Lowest first; a level Gasho does not know after those it does.
-        efforts.sort_by_key(|e| LEVELS.iter().position(|l| l == e).unwrap_or(LEVELS.len()));
+        efforts.sort_by_key(|e| levels.iter().position(|l| l == e).unwrap_or(levels.len()));
         AgentModel {
             id: self.id.clone(),
             name: if self.name.is_empty() {
@@ -188,11 +260,16 @@ fn learn(known: &mut Vec<KnownModel>, options: &Value, fresh: bool) -> bool {
     {
         match select_of(list, "thought_level") {
             Some((level, levels)) => {
+                let levels: Vec<String> = levels
+                    .into_iter()
+                    .map(|(v, _)| v)
+                    .filter(|v| v != DEFAULT_LEVEL)
+                    .collect();
                 if !levels.is_empty() {
-                    m.levels = Some(levels.into_iter().map(|(v, _)| v).collect());
+                    m.levels = Some(levels);
                 }
                 if fresh {
-                    m.default_level = Some(level);
+                    m.default_level = (level != DEFAULT_LEVEL).then_some(level);
                 }
             }
             None => {
@@ -290,6 +367,10 @@ struct Saved {
     /// The tools of Gasho's MCP server it was started with (AgyOptions::mcp_tools): `visuals` and `steps`.
     #[serde(flatten)]
     tools: Tools,
+    /// The account of Antigravity it runs with (4rtofl/Gasho.Daemon#231), while accounts of Antigravity are managed:
+    /// that of its start, kept while it hibernates and wakes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    account: Option<String>,
 }
 
 type Opening = Shared<BoxFuture<'static, Result<(), String>>>;
@@ -337,13 +418,13 @@ struct Session {
 }
 
 impl Session {
-    fn new(serial: u64, saved: Saved) -> Session {
+    fn new(serial: u64, saved: Saved, kind: AgentKind) -> Session {
         let info: SessionInfo = serde_json::from_value(json!({
-            "sessionId": saved.session_id, "agent": "antigravity", "cwd": saved.cwd, "status": "idle", "rcMode": "none",
+            "sessionId": saved.session_id, "agent": kind, "cwd": saved.cwd, "status": "idle", "rcMode": "none",
             "prLinks": [], "managed": true, "startedAt": saved.launched_at,
             "lastActivityAt": saved.last_activity_at.max(saved.launched_at),
         }))
-        .expect("a session of Antigravity");
+        .expect("a session of an agent over ACP");
         let mut s = Session {
             serial,
             saved,
@@ -370,6 +451,7 @@ impl Session {
         s.info.name = s.saved.name.clone();
         s.info.title = s.saved.title.clone().or_else(|| s.saved.name.clone());
         s.info.launched_by = s.saved.launched_by.clone();
+        s.info.account = s.saved.account.clone();
         s.info.profile = crate::chat::profile_of(s.saved.profile.as_deref());
         // Until agy says its configOptions (when the session starts again), the model and level kept stand for them.
         s.info.model = s.saved.model.clone();
@@ -453,7 +535,10 @@ impl Session {
         if remember {
             self.saved.model.clone_from(&self.info.model);
         }
-        let level = self.select("thought_level").map(|(current, _)| current);
+        let level = self
+            .select("thought_level")
+            .map(|(current, _)| current)
+            .filter(|l| l != DEFAULT_LEVEL);
         self.info.effort = level.as_deref().and_then(|l| l.parse::<EffortLevel>().ok());
         self.info.agent_effort = level;
     }
@@ -522,28 +607,32 @@ fn tool_ids(e: &TranscriptEntry) -> Vec<String> {
         .collect()
 }
 
-/// The thinking level of agy for an effort level: the same, or the highest it has below it ("max" asks for its
-/// highest).
-pub fn level_for(effort: &str, choices: &[String]) -> Option<String> {
+/// The thinking level of the agent (its `levels`) for an effort level: the same, or the highest it has below it
+/// ("max" asks for its highest). Turning thinking off is never the nearest: only asked for by its name.
+pub fn level_for(levels: &[&str], effort: &str, choices: &[String]) -> Option<String> {
+    if effort == NO_THINKING {
+        let off = levels.contains(&NO_THINKING) && choices.iter().any(|c| c == NO_THINKING);
+        return off.then(|| NO_THINKING.to_string());
+    }
     let wanted = if effort == "max" {
-        LEVELS.len() - 1
+        levels.len() - 1
     } else {
-        LEVELS.iter().position(|l| *l == effort)?
+        levels.iter().position(|l| *l == effort)?
     };
-    let has = |l: &&&str| choices.iter().any(|c| c == **l);
+    let has = |l: &&&str| **l != NO_THINKING && choices.iter().any(|c| c == **l);
     // The nearest below (or the same), else the lowest it has.
-    LEVELS[..=wanted]
+    levels[..=wanted]
         .iter()
         .rev()
         .find(has)
-        .or_else(|| LEVELS.iter().find(has))
+        .or_else(|| levels.iter().find(has))
         .map(|l| l.to_string())
 }
 
 /// Why an input cannot switch session `s` as `switch` asks: a model agy does not offer (as the session's configOptions
 /// list them, else as Gasho learnt them), or a level of agy's that the model does not have (any, for a model without
 /// thinking levels). A model whose levels are not known yet takes any of agy's, set as the nearest it has.
-fn switch_problem(s: &Session, known: &[KnownModel], switch: &AgySwitch) -> Option<&'static str> {
+fn switch_problem(flavor: &Flavor, s: &Session, known: &[KnownModel], switch: &AgySwitch) -> Option<String> {
     if switch.model.is_none() && switch.agent_effort.is_none() {
         return None;
     }
@@ -552,10 +641,16 @@ fn switch_problem(s: &Session, known: &[KnownModel], switch: &AgySwitch) -> Opti
         _ => known.iter().map(|m| m.id.clone()).collect(),
     };
     if listed.is_empty() {
-        return Some("Antigravity のモデルの一覧を読めていないため、モデルと Effort を切り替えられません。");
+        return Some(format!(
+            "{} のモデルの一覧を読めていないため、モデルと Effort を切り替えられません。",
+            flavor.name
+        ));
     }
     if switch.model.as_ref().is_some_and(|m| !listed.contains(m)) {
-        return Some("このモデルは、この working server の Antigravity にありません。");
+        return Some(format!(
+            "このモデルは、この working server の {} にありません。",
+            flavor.name
+        ));
     }
     let effort = switch.agent_effort.as_deref()?;
     // The model the level is for: the one asked for, or the session's.
@@ -571,8 +666,8 @@ fn switch_problem(s: &Session, known: &[KnownModel], switch: &AgySwitch) -> Opti
         Some(m) => known.iter().find(|k| k.id == m).and_then(|k| k.levels.clone()),
         None => None,
     }
-    .unwrap_or_else(|| LEVELS.map(String::from).to_vec());
-    (!levels.iter().any(|l| l == effort)).then_some("この Effort は、このモデルでは選べません。")
+    .unwrap_or_else(|| flavor.levels());
+    (!levels.iter().any(|l| l == effort)).then(|| "この Effort は、このモデルでは選べません。".to_string())
 }
 
 /// "2026-12-08T02:32:55Z" (or with a fraction, or an offset) as ms since the epoch.
@@ -630,17 +725,37 @@ fn result_text(update: &Value) -> String {
     clip(&parts.join("\n"), MAX_TOOL)
 }
 
-/// The command a tool's call runs: run_command's CommandLine.
+/// The command a tool's call runs: agy's run_command's CommandLine, or Qwen Code's run_shell_command's command.
 pub(crate) fn command_line(update: &Value) -> Option<String> {
     let input = update.get("rawInput").or_else(|| update.get("args"))?;
-    str_at(input, "CommandLine").map(String::from)
+    str_at(input, "CommandLine")
+        .or_else(|| {
+            (meta_tool(update) == Some("run_shell_command"))
+                .then(|| str_at(input, "command"))
+                .flatten()
+        })
+        .map(String::from)
+}
+
+/// The name Qwen Code gives a tool in its call's _meta (agy gives none).
+fn meta_tool(update: &Value) -> Option<&str> {
+    update.get("_meta").and_then(|m| str_at(m, "toolName"))
+}
+
+/// Whether the call is still being prepared, its input not yet given: Qwen Code first tells a call so (_meta.phase
+/// "preparing"), then gives its input in a tool_call_update.
+fn preparing(update: &Value) -> bool {
+    update.get("_meta").and_then(|m| str_at(m, "phase")) == Some("preparing")
 }
 
 /// A tool's call as the conversation shows it.
 pub(crate) fn tool_use(update: &Value) -> Option<TranscriptBlock> {
     let id = str_at(update, "toolCallId")?;
     let title = str_at(update, "title").unwrap_or("");
-    let name = str_at(update, "name").filter(|n| !n.is_empty()).unwrap_or(title);
+    let name = str_at(update, "name")
+        .filter(|n| !n.is_empty())
+        .or_else(|| meta_tool(update))
+        .unwrap_or(title);
     let input = update
         .get("rawInput")
         .or_else(|| update.get("args"))
@@ -670,11 +785,11 @@ fn hook_event(id: &str, cwd: &str, event: &str, summary: Option<String>, tool: O
 }
 
 /// What can be said of an error of agy: a login it asks for, a conversation it does not have, or its message.
-fn message_of(e: &RpcError) -> String {
+fn message_of(flavor: &Flavor, e: &RpcError) -> String {
     match e {
-        RpcError::Failed { code: Some(-32000), .. } => LOGIN.into(),
+        RpcError::Failed { code: Some(-32000), .. } => flavor.login.into(),
         RpcError::Failed { code: Some(-32002), .. } => {
-            "Antigravity にこの会話がありません（閉じられたか、消えました）。".into()
+            format!("{} にこの会話がありません（閉じられたか、消えました）。", flavor.name)
         }
         e => e.to_string(),
     }
@@ -724,13 +839,23 @@ impl AgySessions {
 
     /// Where agy's models are kept, beside the sessions.
     fn models_file(&self) -> PathBuf {
-        self.o.file.with_file_name("antigravity-models.json")
+        self.o.file.with_file_name(if self.o.flavor.kind == AgentKind::Qwen {
+            "qwen-models.json"
+        } else {
+            "antigravity-models.json"
+        })
     }
 
     /// The models agy offers to switch to, as its sessions told them; None until one has run on this working server.
     pub fn models(&self) -> Option<Vec<AgentModel>> {
         let inner = self.lock();
-        (!inner.models.is_empty()).then(|| inner.models.iter().map(KnownModel::agent_model).collect())
+        (!inner.models.is_empty()).then(|| {
+            inner
+                .models
+                .iter()
+                .map(|m| m.agent_model(self.o.flavor.levels))
+                .collect()
+        })
     }
 
     /// Loads the sessions kept: none of them runs agy until it is used.
@@ -764,7 +889,7 @@ impl AgySessions {
                     inner.serial += 1;
                     let serial = inner.serial;
                     let id = s.session_id.clone();
-                    let mut session = Session::new(serial, s);
+                    let mut session = Session::new(serial, s, self.o.flavor.kind);
                     // A model without thinking levels shows none (the level is kept for when it switches back).
                     let model = session.saved.model.as_deref();
                     if inner
@@ -784,7 +909,7 @@ impl AgySessions {
             self.describe(id, *serial).await;
         }
         if !ids.is_empty() {
-            log!("loaded {} sessions of Antigravity", ids.len());
+            log!("loaded {} sessions of {}", ids.len(), self.o.flavor.name);
             self.changed();
         }
         // Inputs kept from before are sent once their sessions start again.
@@ -795,12 +920,75 @@ impl AgySessions {
         }
     }
 
+    /// The agent the sessions run.
+    pub fn flavor(&self) -> &'static Flavor {
+        self.o.flavor
+    }
+
     pub fn has(&self, id: &str) -> bool {
         self.lock().sessions.contains_key(id)
     }
 
     pub fn cwd_of(&self, id: &str) -> Option<String> {
         self.lock().sessions.get(id).map(|s| s.info.cwd.clone())
+    }
+
+    /// The sessions, running or hibernated, that run with the account of Antigravity `account`.
+    pub fn sessions_with_account(&self, account: &str) -> Vec<String> {
+        self.lock()
+            .sessions
+            .values()
+            .filter(|s| s.saved.account.as_deref() == Some(account))
+            .map(|s| s.info.session_id.clone())
+            .collect()
+    }
+
+    /// Makes the session `id` run with `account` from its next start (refused while its agy runs with another).
+    pub async fn set_account(&self, id: &str, account: Option<String>) -> Result<(), String> {
+        {
+            let mut inner = self.lock();
+            let s = inner.sessions.get_mut(id).ok_or(NO_SESSION)?;
+            if s.saved.account == account {
+                return Ok(());
+            }
+            if s.rpc.is_some() || s.opening.is_some() {
+                return Err("動いているセッションは、アカウントを替えて再開できません。".into());
+            }
+            s.saved.account.clone_from(&account);
+            s.info.account = account;
+        }
+        self.save().await;
+        self.changed();
+        Ok(())
+    }
+
+    /// Moves the sessions of the account `from` (logged out) to `to`: their agy stops (each hibernates, its turn
+    /// stopped) and starts again with `to` when used. Gives how many turns stopped.
+    pub async fn move_account(&self, from: &str, to: Option<String>) -> usize {
+        let (stopped, closing) = {
+            let mut inner = self.lock();
+            let mut stopped = 0;
+            let mut closing = Vec::new();
+            for s in inner
+                .sessions
+                .values_mut()
+                .filter(|s| s.saved.account.as_deref() == Some(from))
+            {
+                if s.turn.is_some() {
+                    stopped += 1;
+                }
+                closing.extend(s.rpc.clone());
+                s.saved.account.clone_from(&to);
+                s.info.account.clone_from(&to);
+            }
+            (stopped, closing)
+        };
+        for rpc in closing {
+            rpc.close();
+        }
+        self.save().await;
+        self.changed();
+        stopped
     }
 
     /// The inputs still to be sent (an update waits for them).
@@ -841,7 +1029,7 @@ impl AgySessions {
         effort: Option<&str>,
         parent: Option<SessionParent>,
     ) -> Result<String, String> {
-        self.start(cwd, name, effort, None, parent, false)
+        self.start(cwd, name, effort, None, parent, false, None)
             .await
             .map(|(id, _)| id)
     }
@@ -851,6 +1039,8 @@ impl AgySessions {
     /// `effort` (one of Claude Code's), else to the default one. Returns the session's id, and a warning when a default
     /// was left out or the model or the thinking level could not be set. `chat`: a chat (chat.rs), which has the web
     /// only and is started without the rule of the sessions Gasho starts (it can do nothing the rule is about).
+    /// `account`: the account of Antigravity it runs with, kept (None: the default, not kept).
+    #[allow(clippy::too_many_arguments)]
     pub async fn start(
         self: &Arc<Self>,
         cwd: &str,
@@ -859,9 +1049,12 @@ impl AgySessions {
         defaults: Option<&AgentDefault>,
         parent: Option<SessionParent>,
         chat: bool,
+        account: Option<String>,
     ) -> Result<(String, Option<String>), String> {
+        let no_thinking = |e: &str| e == NO_THINKING && self.o.flavor.levels.contains(&NO_THINKING);
         if let Some(e) = effort
             && e.parse::<EffortLevel>().is_err()
+            && !no_thinking(e)
         {
             return Err(format!(
                 "この Effort は選べません：{e}（low・medium・high・xhigh・max のどれか）"
@@ -873,7 +1066,17 @@ impl AgySessions {
             Some(_) if !chat => (self.o.mcp_tools)(),
             _ => Tools::default(),
         };
-        let rpc = (self.o.start)(cwd, chat, self.handler())?;
+        let instructions = if chat {
+            String::new()
+        } else {
+            (self.o.instructions)(tools)
+        };
+        let given = if self.o.flavor.prompt_in_meta {
+            ""
+        } else {
+            &instructions
+        };
+        let rpc = (self.o.start)(cwd, chat, account.as_deref(), given, self.handler())?;
         // Closed unless the session is added (also when the launch is given up on).
         let closing = CloseOnDrop::new(&rpc);
         // agy says nothing before it is asked: what it says from initialize on is kept until the session is added.
@@ -884,29 +1087,24 @@ impl AgySessions {
         let opened = async {
             rpc.request("initialize", hello(&self.o.version), Some(OPEN_TIMEOUT))
                 .await
-                .map_err(|e| message_of(&e))?;
+                .map_err(|e| message_of(self.o.flavor, &e))?;
             let mut params = json!({ "cwd": cwd, "mcpServers": self.mcp_servers(tools) });
-            let instructions = if chat {
-                String::new()
-            } else {
-                (self.o.instructions)(tools)
-            };
-            if !instructions.is_empty() {
+            if self.o.flavor.prompt_in_meta && !instructions.is_empty() {
                 params["_meta"] = json!({ "antigravity": { "systemPrompt": { "append": instructions } } });
             }
             rpc.request("session/new", params, Some(OPEN_TIMEOUT))
                 .await
                 .map_err(|e| {
                     if matches!(e, RpcError::Failed { code: Some(-32000), .. }) {
-                        (self.o.logged_out)();
+                        (self.o.logged_out)(account.as_deref());
                     }
-                    message_of(&e)
+                    message_of(self.o.flavor, &e)
                 })
         }
         .await;
         let opened = opened.and_then(|o| match str_at(&o, "sessionId").filter(|s| !s.is_empty()) {
             Some(id) => Ok((id.to_string(), o)),
-            None => Err("Antigravity がセッションの ID を返しませんでした。".to_string()),
+            None => Err(format!("{} がセッションの ID を返しませんでした。", self.o.flavor.name)),
         });
         let (id, opened) = match opened {
             Ok(o) => o,
@@ -926,6 +1124,7 @@ impl AgySessions {
             launched_by: parent,
             profile: chat.then(|| crate::chat::word_of(&SessionProfile::Chat).to_string()),
             tools,
+            account,
             ..Saved::default()
         };
         let config = opened.get("configOptions").unwrap_or(&Value::Null);
@@ -935,7 +1134,7 @@ impl AgySessions {
             let heard = inner.forget_early(&rpc);
             inner.serial += 1;
             let serial = inner.serial;
-            let mut s = Session::new(serial, saved);
+            let mut s = Session::new(serial, saved, self.o.flavor.kind);
             s.apply_config(config, true);
             let offered: Vec<String> = s
                 .select("model")
@@ -963,7 +1162,8 @@ impl AgySessions {
             let listed = offered.iter().any(|o| o == m);
             if !listed {
                 why.push(format!(
-                    "既定のモデル「{m}」は、この working server の Antigravity にないため、使わずに起動しました。"
+                    "既定のモデル「{m}」は、この working server の {} にないため、使わずに起動しました。",
+                    self.o.flavor.name
                 ));
             }
             listed
@@ -971,10 +1171,11 @@ impl AgySessions {
         // An effort level asked for goes before the default one.
         let level = effort.or_else(|| {
             defaults.and_then(|d| d.effort.as_deref()).filter(|e| {
-                let known = level_for(e, &LEVELS.map(String::from)).is_some();
+                let known = level_for(self.o.flavor.levels, e, &self.o.flavor.levels()).is_some();
                 if !known {
                     why.push(format!(
-                        "既定の Effort「{e}」は、Antigravity の思考レベルにないため、使わずに起動しました。"
+                        "既定の Effort「{e}」は、{} の思考レベルにないため、使わずに起動しました。",
+                        self.o.flavor.name
                     ));
                 }
                 known
@@ -982,15 +1183,20 @@ impl AgySessions {
         });
         let (model_set, level_set) = self.switch(&id, serial, model, level, effort.is_some()).await;
         if let Err(e) = model_set {
-            log!("could not set the model of Antigravity's session {id} {e}");
+            log!("could not set the model of {}'s session {id} {e}", self.o.flavor.name);
             why.push(format!(
-                "モデルを設定できず、Antigravity の既定のモデルで起動しました：{e}"
+                "モデルを設定できず、{} の既定のモデルで起動しました：{e}",
+                self.o.flavor.name
             ));
         }
         if let Err(e) = level_set {
-            log!("could not set the thinking level of Antigravity's session {id} {e}");
+            log!(
+                "could not set the thinking level of {}'s session {id} {e}",
+                self.o.flavor.name
+            );
             why.push(format!(
-                "思考レベルを設定できず、Antigravity の既定のまま起動しました：{e}"
+                "思考レベルを設定できず、{} の既定のまま起動しました：{e}",
+                self.o.flavor.name
             ));
         }
         let warning = (!why.is_empty()).then(|| why.join("\n"));
@@ -1015,12 +1221,17 @@ impl AgySessions {
                 };
             };
             let values: Vec<String> = choices.into_iter().map(|(v, _)| v).collect();
-            let level = level_for(effort, &values).ok_or(format!("この思考レベルは選べません：{effort}"))?;
+            let level = level_for(self.o.flavor.levels, effort, &values)
+                .ok_or(format!("この思考レベルは選べません：{effort}"))?;
             s.saved.level = Some(level.clone());
             if current == level {
                 return Ok(());
             }
-            let rpc = s.rpc.clone().filter(|r| r.open()).ok_or(DISCONNECTED)?;
+            let rpc = s
+                .rpc
+                .clone()
+                .filter(|r| r.open())
+                .ok_or_else(|| self.o.flavor.disconnected())?;
             (
                 rpc,
                 s.config_id("thought_level").unwrap_or("thought_level".into()),
@@ -1034,7 +1245,7 @@ impl AgySessions {
                 Some(REQUEST_TIMEOUT),
             )
             .await
-            .map_err(|e| message_of(&e))?;
+            .map_err(|e| message_of(self.o.flavor, &e))?;
         self.take_config(id, serial, answer.get("configOptions").unwrap_or(&Value::Null), true);
         self.changed();
         Ok(())
@@ -1045,15 +1256,24 @@ impl AgySessions {
         let (rpc, config_id) = {
             let mut inner = self.lock();
             let s = inner.session(id, serial).ok_or(NO_SESSION)?;
-            let (current, choices) = s.select("model").ok_or("Antigravity にモデルの設定がありません。")?;
+            let (current, choices) = s
+                .select("model")
+                .ok_or_else(|| format!("{} にモデルの設定がありません。", self.o.flavor.name))?;
             if !choices.iter().any(|(v, _)| v == model) {
-                return Err(format!("このモデルは、この Antigravity にありません：{model}"));
+                return Err(format!(
+                    "このモデルは、この {} にありません：{model}",
+                    self.o.flavor.name
+                ));
             }
             s.saved.model = Some(model.into());
             if current == model {
                 return Ok(());
             }
-            let rpc = s.rpc.clone().filter(|r| r.open()).ok_or(DISCONNECTED)?;
+            let rpc = s
+                .rpc
+                .clone()
+                .filter(|r| r.open())
+                .ok_or_else(|| self.o.flavor.disconnected())?;
             (rpc, s.config_id("model").unwrap_or("model".into()))
         };
         let answer = rpc
@@ -1063,7 +1283,7 @@ impl AgySessions {
                 Some(REQUEST_TIMEOUT),
             )
             .await
-            .map_err(|e| message_of(&e))?;
+            .map_err(|e| message_of(self.o.flavor, &e))?;
         let config = answer.get("configOptions").unwrap_or(&Value::Null);
         self.take_config(id, serial, config, true);
         // agy keeps the level, or takes the nearest below that the new model has: what it says stands.
@@ -1165,7 +1385,7 @@ impl AgySessions {
     }
 
     async fn open(self: &Arc<Self>, id: &str, serial: u64) -> Result<(), String> {
-        let (cwd, fresh, chat, tools) = {
+        let (cwd, fresh, chat, tools, account) = {
             let mut inner = self.lock();
             let s = inner.session(id, serial).ok_or(NO_SESSION)?;
             (
@@ -1173,13 +1393,20 @@ impl AgySessions {
                 s.saved.entries.is_empty(),
                 s.saved.profile.is_some(),
                 s.saved.tools,
+                s.saved.account.clone(),
             )
         };
         if !tokio::fs::metadata(&cwd).await.is_ok_and(|m| m.is_dir()) {
             return self.failed_to_open(id, serial, format!("会話のフォルダーがありません：{cwd}"));
         }
         // A chat starts again as a chat: with its agent and hook, written into its folder again.
-        let rpc = match (self.o.start)(&cwd, chat, self.handler()) {
+        // Qwen Code is given the rule again each time it starts (it is an argument of its process); agy keeps it.
+        let instructions = if chat || self.o.flavor.prompt_in_meta {
+            String::new()
+        } else {
+            (self.o.instructions)(tools)
+        };
+        let rpc = match (self.o.start)(&cwd, chat, account.as_deref(), &instructions, self.handler()) {
             Ok(r) => r,
             Err(e) => return self.failed_to_open(id, serial, e),
         };
@@ -1194,7 +1421,7 @@ impl AgySessions {
             let init = rpc
                 .request("initialize", hello(&self.o.version), Some(OPEN_TIMEOUT))
                 .await
-                .map_err(|e| message_of(&e))?;
+                .map_err(|e| message_of(self.o.flavor, &e))?;
             let caps = init.get("agentCapabilities").cloned().unwrap_or(json!({}));
             let resume = caps
                 .pointer("/sessionCapabilities/resume")
@@ -1206,9 +1433,10 @@ impl AgySessions {
             } else if load {
                 "session/load"
             } else {
-                return Err(
-                    "この Antigravity は、会話を続けられません。新しいセッションを起動してください。".to_string(),
-                );
+                return Err(format!(
+                    "この {} は、会話を続けられません。新しいセッションを起動してください。",
+                    self.o.flavor.name
+                ));
             };
             if method == "session/load"
                 && let Some(s) = self.lock().session(id, serial)
@@ -1218,9 +1446,9 @@ impl AgySessions {
             let params = json!({ "sessionId": id, "cwd": cwd, "mcpServers": self.mcp_servers(tools) });
             rpc.request(method, params, Some(OPEN_TIMEOUT)).await.map_err(|e| {
                 if matches!(e, RpcError::Failed { code: Some(-32000), .. }) {
-                    (self.o.logged_out)();
+                    (self.o.logged_out)(account.as_deref());
                 }
-                message_of(&e)
+                message_of(self.o.flavor, &e)
             })
         }
         .await;
@@ -1261,12 +1489,18 @@ impl AgySessions {
         // from hibernating, or after a restart).
         let (model_set, level_set) = self.switch(id, serial, model.as_deref(), level.as_deref(), false).await;
         if let Err(e) = model_set {
-            log!("could not set the model of Antigravity's session {id} again {e}");
+            log!(
+                "could not set the model of {}'s session {id} again {e}",
+                self.o.flavor.name
+            );
         }
         if let Err(e) = level_set {
-            log!("could not set the thinking level of Antigravity's session {id} again {e}");
+            log!(
+                "could not set the thinking level of {}'s session {id} again {e}",
+                self.o.flavor.name
+            );
         }
-        log!("Antigravity's session {id} runs again");
+        log!("{}'s session {id} runs again", self.o.flavor.name);
         self.save().await;
         Ok(())
     }
@@ -1277,7 +1511,7 @@ impl AgySessions {
             s.hibernated = true;
             s.resume_error = Some(e.clone());
         }
-        log!("could not start Antigravity's session {id} again {e}");
+        log!("could not start {}'s session {id} again {e}", self.o.flavor.name);
         Err(e)
     }
 
@@ -1304,7 +1538,7 @@ impl AgySessions {
             let Some(s) = sessions.get_mut(id) else {
                 return error(NO_SESSION);
             };
-            if let Some(e) = switch_problem(s, models, switch) {
+            if let Some(e) = switch_problem(self.o.flavor, s, models, switch) {
                 return error(e);
             }
             let busy = s.turn.is_some();
@@ -1415,7 +1649,7 @@ impl AgySessions {
             ));
             appended
         };
-        log!("an input to Antigravity's session {id} was not sent: {why}");
+        log!("an input to {}'s session {id} was not sent: {why}", self.o.flavor.name);
         if !appended.is_empty() {
             (self.o.append)(id.into(), appended);
         }
@@ -1487,7 +1721,7 @@ impl AgySessions {
         let summary = clip(&input.text, MAX_SUMMARY);
         (self.o.event)(hook_event(id, &cwd, "UserPromptSubmit", Some(summary), None));
         if named {
-            log!("named Antigravity's session {id} after its first message");
+            log!("named {}'s session {id} after its first message", self.o.flavor.name);
         }
         self.changed();
         let me = self.clone();
@@ -1524,7 +1758,7 @@ impl AgySessions {
                 }
                 Ok(_) => events.push(("Stop", s.last_said.as_deref().map(|t| clip(t, MAX_SUMMARY)))),
                 Err(e) => {
-                    let m = message_of(e);
+                    let m = message_of(self.o.flavor, e);
                     appended.extend(s.record(
                         TranscriptEntryRole::System,
                         vec![TranscriptBlock::Text { text: m.clone() }],
@@ -1548,7 +1782,8 @@ impl AgySessions {
             )
         };
         if matches!(answer, Err(RpcError::Failed { code: Some(-32000), .. })) {
-            (self.o.logged_out)();
+            let account = self.lock().sessions.get(id).and_then(|s| s.saved.account.clone());
+            (self.o.logged_out)(account.as_deref());
         }
         if !appended.is_empty() {
             (self.o.append)(id.into(), appended);
@@ -1645,6 +1880,7 @@ impl AgySessions {
                         return;
                     };
                     if !s.tools.contains(&tool)
+                        && !preparing(update)
                         && let Some(block) = tool_use(update)
                     {
                         appended.extend(s.flush());
@@ -1729,7 +1965,7 @@ impl AgySessions {
         params: &Map<String, Value>,
     ) {
         let asked = match method {
-            "session/request_permission" => permission_of(params),
+            "session/request_permission" => permission_of(self.o.flavor.name, params),
             "elicitation/create" => question_of(params),
             _ => {
                 rpc.respond_error(&rid, -32601, "Method not found");
@@ -1798,7 +2034,7 @@ impl AgySessions {
                 appended.extend(s.record(
                     TranscriptEntryRole::System,
                     vec![TranscriptBlock::Text {
-                        text: DISCONNECTED.into(),
+                        text: self.o.flavor.disconnected(),
                     }],
                     false,
                 ));
@@ -1809,14 +2045,14 @@ impl AgySessions {
                     &s.info.session_id,
                     &s.info.cwd,
                     "StopFailure",
-                    Some(DISCONNECTED.into()),
+                    Some(self.o.flavor.disconnected()),
                     None,
                 )
             });
             Some((s.info.session_id.clone(), appended, event))
         };
         let Some((id, appended, event)) = ended else { return };
-        log!("Antigravity's process of the session {id} ended");
+        log!("{}'s process of the session {id} ended", self.o.flavor.name);
         if !appended.is_empty() {
             (self.o.append)(id, appended);
         }
@@ -1848,10 +2084,11 @@ impl AgySessions {
                 return Some(ANSWERED.into());
             };
             let Some(rpc) = s.rpc.clone().filter(|r| r.open()) else {
-                return Some(DISCONNECTED.into());
+                return Some(self.o.flavor.disconnected());
             };
             let reply = match reply_of(&p.ask, decision, answers) {
                 Ok(r) => r,
+                Err(e) if e == NO_ALWAYS => return Some(self.o.flavor.no_always()),
                 Err(e) => return Some(e),
             };
             rpc.respond(&p.id, reply);
@@ -1920,7 +2157,7 @@ impl AgySessions {
                 .request("session/close", json!({ "sessionId": id }), Some(REQUEST_TIMEOUT))
                 .await
             {
-                log!("could not close Antigravity's session {id} {e}");
+                log!("could not close {}'s session {id} {e}", self.o.flavor.name);
             }
             rpc.close();
         }
@@ -2018,7 +2255,7 @@ impl AgySessions {
         }
         for (id, rpc) in ended {
             rpc.close();
-            log!("hibernated Antigravity's session {id}");
+            log!("hibernated {}'s session {id}", self.o.flavor.name);
         }
         self.changed();
     }
@@ -2044,7 +2281,7 @@ impl AgySessions {
                     l
                 }
                 Err(e) => {
-                    log!("could not list Antigravity's conversations {e}");
+                    log!("could not list {}'s conversations {e}", self.o.flavor.name);
                     return Vec::new();
                 }
             },
@@ -2059,7 +2296,7 @@ impl AgySessions {
                     return None;
                 }
                 Some(PastConversation {
-                    agent: Some(AgentKind::Antigravity),
+                    agent: Some(self.o.flavor.kind),
                     cwd: cwd.into(),
                     last_activity_at: Int(str_at(c, "updatedAt").and_then(ms_of_iso).unwrap_or(0)),
                     session_id: id.into(),
@@ -2075,8 +2312,8 @@ impl AgySessions {
         } else {
             "/"
         };
-        // Only listed: no conversation goes on in it.
-        let rpc = (self.o.start)(cwd, false, Arc::new(|_: &Arc<AcpRpc>, _| {}))?;
+        // Only listed, with the default account: no conversation goes on in it.
+        let rpc = (self.o.start)(cwd, false, None, "", Arc::new(|_: &Arc<AcpRpc>, _| {}))?;
         // Closed also when the listing is given up on (its future dropped by a timeout).
         let _closing = CloseOnDrop::new(&rpc);
         let listed = async {
@@ -2105,15 +2342,17 @@ impl AgySessions {
             Ok::<_, RpcError>(all)
         }
         .await;
-        listed.map_err(|e| message_of(&e))
+        listed.map_err(|e| message_of(self.o.flavor, &e))
     }
 
     /// Opens a past conversation of agy again (one of `history`'s) as a session: loads it, with what was said. One of a
     /// folder `chat_folder` says is a chat's (chat::ChatFolders) is opened again as a chat.
+    /// `account`: the account of Antigravity it runs with, kept (None: the default, not kept).
     pub async fn reopen(
         self: &Arc<Self>,
         id: &str,
         chat_folder: &(dyn Fn(&str) -> bool + Sync),
+        account: Option<String>,
     ) -> Result<String, String> {
         if self.has(id) {
             self.wake(id);
@@ -2141,13 +2380,16 @@ impl AgySessions {
             auto_name: title.is_none(),
             launched_at: now,
             last_activity_at: now,
+            account,
             ..Saved::default()
         };
         let serial = {
             let mut inner = self.lock();
             inner.serial += 1;
             let serial = inner.serial;
-            inner.sessions.insert(id.into(), Session::new(serial, saved));
+            inner
+                .sessions
+                .insert(id.into(), Session::new(serial, saved, self.o.flavor.kind));
             serial
         };
         if let Err(e) = self.ensure(id).await {
@@ -2200,7 +2442,7 @@ async fn write_over(file: &std::path::Path, text: String) {
 }
 
 /// A permission agy asks for, as Gasho's cards show it: allowed once or rejected once (agy offers nothing else).
-fn permission_of(params: &Map<String, Value>) -> Option<(PermissionRequestInfo, Ask)> {
+fn permission_of(agent: &str, params: &Map<String, Value>) -> Option<(PermissionRequestInfo, Ask)> {
     let tool = params.get("toolCall")?;
     let options = params.get("options")?.as_array()?;
     let option = |kind: &str| {
@@ -2213,7 +2455,7 @@ fn permission_of(params: &Map<String, Value>) -> Option<(PermissionRequestInfo, 
     let title = str_at(tool, "title").unwrap_or("");
     let name = str_at(tool, "name")
         .filter(|n| !n.is_empty())
-        .unwrap_or(if title.is_empty() { "Antigravity" } else { title });
+        .unwrap_or(if title.is_empty() { agent } else { title });
     let input = tool
         .get("rawInput")
         .or_else(|| tool.get("args"))

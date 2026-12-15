@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
 // The GitHub CLI (`gh`) of the working server, run for the plugins' daemon parts (ctx.github; github.ts and exec.ts).
 // They ask gasho-daemon to run it rather than run it themselves, so that what several plugins and browsers ask again is
 // answered from what gh said before: GitHub's API allows only so much an hour (GraphQL 5000 points).

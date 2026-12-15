@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
 // Answering Claude Code's permission requests and Claude's questions from Gasho (permission.answer; the parts of
 // daemon.ts that 4rtofl/Gasho.Daemon#15 moves): through the PermissionRequest hook the daemon holds (permissions.rs),
 // or, for a session started from Gasho when it holds none (it restarted while the dialog was open, or the hook timed
@@ -32,6 +36,9 @@ pub(crate) const TERMINAL_ONLY: &str = "この質問は Gasho から答えられ
 /// How the id of a question shown from the screen only starts (see undelivered_question).
 const UNDELIVERED: &str = "undelivered:";
 const NO_DIALOG: &str = "端末に質問の画面が見当たらないため、答えられませんでした。端末か公式アプリで答えてください。";
+
+/// Why a plan approved to go on in auto mode goes on asking before each edit.
+pub(crate) const PLAN_NOT_AUTO: &str = "Fast がオンのあいだは auto mode を使えないので、計画を承認し、編集の前に確かめるモードで続けます。auto mode で続けるには、Fast をオフにしてください。";
 
 impl Daemon {
     /// The requests each session waits on, as they are sent: those held through the hook, else (for a session started
@@ -180,6 +187,21 @@ impl Daemon {
                 .answer_dialog(request_id, session_id, permission_id, decision, message.as_deref())
                 .await;
         }
+        // While fast mode is on, Claude Code cannot go on in auto mode: the plan goes on asking before each edit, and
+        // the person is told why.
+        let fast = self
+            .state
+            .lock()
+            .unwrap()
+            .tracked
+            .get(session_id)
+            .is_some_and(|i| i.fast == Some(true));
+        let (mode, warning) = match mode {
+            Some(PlanMode::Auto) if fast && decision != PermissionDecision::Deny => {
+                (Some(PlanMode::Default), Some(PLAN_NOT_AUTO.to_string()))
+            }
+            m => (m, None),
+        };
         let answered = self.busy.permissions.lock().unwrap().answer(
             session_id,
             permission_id,
@@ -189,7 +211,10 @@ impl Daemon {
         match answered {
             Ok(()) => {
                 self.emit_sessions();
-                result(true)
+                CommandResult {
+                    warning,
+                    ..result(true)
+                }
             }
             Err(e) => failed(&e),
         }

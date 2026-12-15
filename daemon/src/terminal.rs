@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
 // The terminals of the sessions that gasho-daemon starts (terminal.ts). Each session gets a small process of its own
 // that runs Claude Code in a pseudo-terminal and keeps its screen: gasho-terminal-host (terminal-host/ in this
 // repository) or, for sessions that the TypeScript gasho-daemon started, its Node.js terminal-host.ts. Both answer the

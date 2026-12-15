@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
 // The daemon's local control socket (control.ts): a Unix socket in its state folder (0600, so only the user who runs
 // it), through which `gasho-daemon session …` and `gasho-daemon worktree …` start sessions, type into them, list and
 // remove them, remove worktrees, `gasho-daemon account` adds and removes API connections, and `gasho-daemon update`
@@ -89,21 +93,29 @@ async fn serve(c: UnixStream, handle: Handler) {
 
 /// What session.launch takes that a daemon before it would leave out, starting the session without it. daemon.status
 /// names them, and `session launch` asks for it before it sends one.
-pub const LAUNCH_OPTIONS: [&str; 3] = ["effort", "antigravity", "account"];
+pub const LAUNCH_OPTIONS: [&str; 4] = ["effort", "antigravity", "account", "qwen"];
 
 /// The agent an option names.
 fn agent_of(value: Option<&str>) -> Result<Option<&str>, String> {
     match value {
-        None | Some("claude") | Some("codex") | Some("antigravity") => Ok(value),
-        Some(v) => Err(format!("unknown agent: {v} (claude, codex or antigravity)")),
+        None | Some("claude") | Some("codex") | Some("antigravity") | Some("qwen") => Ok(value),
+        Some(v) => Err(format!("unknown agent: {v} (claude, codex, antigravity or qwen)")),
     }
 }
 
-/// An effort level for `agent`: Claude Code's (Antigravity takes the same) are known here; Codex's depend on its model,
-/// which it checks against.
+/// An effort level for `agent`: Claude Code's (Antigravity takes the same, Qwen Code also "none") are known here;
+/// Codex's depend on its model, which it checks against.
 fn effort_for(agent: Option<&str>, effort: &str) -> Result<(), String> {
     if effort.is_empty() {
         return Err("effort must not be empty".into());
+    }
+    if agent == Some("qwen") {
+        if effort != "none" && effort.parse::<gasho_protocol::EffortLevel>().is_err() {
+            return Err(format!(
+                "unknown effort level for Qwen Code: {effort} (none, low, medium, high, xhigh or max)"
+            ));
+        }
+        return Ok(());
     }
     if agent != Some("codex") && effort.parse::<gasho_protocol::EffortLevel>().is_err() {
         let name = if agent == Some("antigravity") {
@@ -338,7 +350,7 @@ pub async fn control_request(file: &Path, req: &Value, timeout: Duration) -> Res
         .map_err(|_| format!("gasho-daemon did not answer on {} in time", file.display()))?
 }
 
-pub const SESSION_USAGE: &str = "  session launch --cwd DIR [--name NAME] [--agent claude|codex|antigravity] [--effort LEVEL] [--account ID] [--trust] [--chrome] [--prompt TEXT | --prompt-file FILE | --prompt -]
+pub const SESSION_USAGE: &str = "  session launch --cwd DIR [--name NAME] [--agent claude|codex|antigravity|qwen] [--effort LEVEL] [--account ID] [--trust] [--chrome] [--prompt TEXT | --prompt-file FILE | --prompt -]
                                                    start a session in DIR (as Gasho does) and wait for it; with a
                                                    prompt, type it in. Prints {sessionId, name, cwd, terminal} as JSON:
                                                    \"name\" is the name Claude Code lists it under (ListAgents). With
@@ -346,11 +358,14 @@ pub const SESSION_USAGE: &str = "  session launch --cwd DIR [--name NAME] [--age
                                                    it after its first message later, so its name changes then.
                                                    --trust answers Claude Code's \"trust this folder?\" with yes.
                                                    --agent codex starts Codex instead of Claude Code (it has no terminal),
-                                                   --agent antigravity Antigravity CLI (agy acp; no terminal either).
+                                                   --agent antigravity Antigravity CLI (agy acp; no terminal either),
+                                                   --agent qwen Qwen Code (qwen --acp; only while the Beta feature
+                                                   qwen-code is on).
                                                    --effort starts it with that effort level, in place of the default
                                                    chosen in Gasho: Claude Code takes low, medium, high, xhigh or max,
                                                    Codex those its model offers, Antigravity the same as Claude Code (the
-                                                   nearest thinking level its model has). Any other level is an error, and
+                                                   nearest thinking level its model has), Qwen Code the same or none
+                                                   (thinking off). Any other level is an error, and
                                                    nothing starts (nor with a gasho-daemon too old to know --effort).
                                                    --chrome starts it with Claude in Chrome (claude --chrome): it can
                                                    drive the person's Chrome (on this machine, or on another computer
@@ -535,6 +550,7 @@ pub async fn session_command(args: &[String], io: &SessionCliIo<'_>) -> Result<(
             let needed: Vec<(&str, &str)> = [
                 (effort.is_some(), "effort", "--effort"),
                 (agent == Some("antigravity"), "antigravity", "--agent antigravity"),
+                (agent == Some("qwen"), "qwen", "--agent qwen"),
                 (account.is_some(), "account", "--account"),
             ]
             .into_iter()

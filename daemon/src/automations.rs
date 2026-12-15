@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
 // The automations (4rtofl/Gasho.Epic#251; Gasho.Hub's docs/automations.md): an event on GitHub or a time that starts a
 // session in a folder and sends it a prompt. This keeps them, what they ran (the runs) and the events done with in the
 // state folder, checks a definition and tells whether an event is one of an automation's. Reading GitHub is github.rs's,

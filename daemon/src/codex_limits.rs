@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
 // The usage limits of the plan Codex uses, from its app-server's account/rateLimits/read and account/rateLimits/updated
 // (4rtofl/Gasho.Epic#56). They are the account's: codex_sessions.rs keeps one copy and puts it in every session of
 // Codex. The app-server tells an update only to the clients of the thread that replied, so what Codex is used for

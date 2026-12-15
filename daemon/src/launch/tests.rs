@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
 // launch.test.ts, typing.test.ts, control.test.ts and worktrees.test.ts (4rtofl/Gasho 91a86d8), for what this
 // version does: the daemon against a fake terminal and a fake `claude` (a script that prints the agents in a file),
 // with real processes standing in for Claude Code where one is signalled.
@@ -68,7 +72,11 @@ impl Fixture {
             // No Codex here (daemon/codex/tests.rs starts sessions of Codex).
             codex_bin: self.dir.join("no-codex").to_string_lossy().into_owned(),
             agy_bin: "/nonexistent/gasho-test-agy".into(),
+            qwen_bin: "/nonexistent/gasho-test-qwen".into(),
             agy_hooks_file: self.dir.join("agy-hooks.json"),
+            agy_home: self.dir.join("agy-home"),
+            codex_home: None,
+            accounts_dir: None,
             poll_interval_ms: 60_000,
             state_dir: self.dir.clone(),
             plugin_data_dir: self.dir.join("plugin-data"),
@@ -391,6 +399,7 @@ fn with_trust_the_cursor_is_moved_to_yes_before_the_one_enter_and_the_session_st
             settings_of(&s.args),
             json!({
                 "hooks": hooks,
+                "fastModePerSessionOptIn": true,
                 "statusLine": { "type": "command", "command": format!("'{HOST}' 'statusline-relay'") },
             })
         );
@@ -2897,7 +2906,7 @@ fn a_session_starts_with_the_default_account_its_claude_config_dir_linking_to_th
             f.claude_dir.join("sessions")
         );
         // The capabilities tell the accounts, the default among them.
-        let accounts = d.accounts.machine(true, false).claude.unwrap().accounts;
+        let accounts = d.accounts.machine(true, false, false).claude.unwrap().accounts;
         let ids: Vec<(&str, bool)> = accounts.iter().map(|a| (a.id.as_str(), a.default)).collect();
         assert_eq!(ids, [("home", false), (id, true)]);
     });

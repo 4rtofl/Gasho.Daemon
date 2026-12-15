@@ -1,5 +1,10 @@
-// What Claude Code reports to its status line, for the sessions Gasho starts: the context window and the Claude.ai
-// plan's usage limits (statusline.ts). The relay (gasho-terminal-host statusline-relay) posts it to /statusline.
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// What Claude Code reports to its status line, for the sessions Gasho starts: the context window, the Claude.ai plan's
+// usage limits (statusline.ts) and whether fast mode is on. The relay (gasho-terminal-host statusline-relay) posts it
+// to /statusline.
 use gasho_protocol::{ContextWindow, Int, PlanLimits, UsageWindow};
 use serde_json::Value;
 
@@ -11,6 +16,8 @@ pub struct StatusLineReport {
     pub session_id: String,
     pub context: Option<ContextWindow>,
     pub limits: Option<PlanLimits>,
+    /// `fast_mode`: whether fast mode is on for the session.
+    pub fast: Option<bool>,
 }
 
 /// A finite number from 0 to `max`.
@@ -48,6 +55,7 @@ pub fn status_line_of(body: &Value, now: i64) -> Option<StatusLineReport> {
         session_id: session_id.to_string(),
         context: None,
         limits: None,
+        fast: body.get("fast_mode").and_then(Value::as_bool),
     };
     if let Some(c) = object(body.get("context_window"))
         && let Some(u) = object(c.get("current_usage"))
@@ -256,8 +264,22 @@ mod tests {
             Some(StatusLineReport {
                 session_id: "s1".into(),
                 context: None,
-                limits: None
+                limits: None,
+                fast: None,
             })
         );
+    }
+
+    #[test]
+    fn fast_mode_is_read_when_it_is_a_boolean() {
+        let fast = |v: Value| {
+            status_line_of(&json!({"session_id": "s1", "fast_mode": v}), NOW)
+                .unwrap()
+                .fast
+        };
+        assert_eq!(fast(json!(true)), Some(true));
+        assert_eq!(fast(json!(false)), Some(false));
+        assert_eq!(fast(json!("true")), None);
+        assert_eq!(status_line_of(&json!({"session_id": "s1"}), NOW).unwrap().fast, None);
     }
 }

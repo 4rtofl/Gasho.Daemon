@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
 // What the Gasho screen reads of a session (the parts of daemon.ts that #3 moves): a page of its conversation, the
 // git graph of its repository, the folders and files of its folder (and a text file written back), the files Claude
 // sent in it and those the user attached to it, the skills its Claude Code takes, and the plan's usage limits (those of
@@ -242,6 +246,7 @@ impl Daemon {
             .codex
             .cwd_of(session_id)
             .or_else(|| self.antigravity.cwd_of(session_id))
+            .or_else(|| self.qwen.cwd_of(session_id))
         {
             return Some(PathBuf::from(cwd));
         }
@@ -440,8 +445,10 @@ done
             state_dir: root.to_path_buf(),
             claude_home: root.join("claude-dir"),
             codex_home: Some(codex_home),
+            agy_home: root.join("agy-home"),
             claude_bin: claude,
             codex_bin: codex,
+            agy_bin: root.join("agy").to_string_lossy().into_owned(),
             changed: Arc::new(|| {}),
         });
         let d = Arc::new(d);

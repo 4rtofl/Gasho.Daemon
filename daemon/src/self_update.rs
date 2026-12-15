@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
 // Updating gasho-daemon from Gasho (daemon.update; self-update.ts). Each version is installed in a folder of its own
 // (Layout in install.rs) and the service runs the one `current` links to. An update installs the new version beside the
 // running one, runs it once to see that it starts, waits for the inputs still to be typed into sessions (they are not
@@ -609,6 +613,7 @@ pub fn repo_info() -> DaemonUpdateInfo {
 
 fn result(ok: bool, error: Option<String>) -> CommandResult {
     CommandResult {
+        account: None,
         automation_runs: None,
         changes: None,
         cloneable: None,

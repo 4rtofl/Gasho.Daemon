@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
 // The daemon (daemon.ts, the parts of 4rtofl/Gasho.Daemon#2 and #3): registers with the Gasho server, sends the
 // sessions of this working server with what it has (capabilities, memory, registered repositories), and passes on
 // Claude Code's hooks and status line reports. The sessions' conversations, tokens, files and git (#3) are in
@@ -89,16 +93,18 @@ const UNLISTED_FOR: Duration = Duration::from_secs(10);
 /// "not found".
 pub(crate) const FIRST_REFRESH_WAIT: Duration = Duration::from_secs(10);
 
-const INPUT_FEATURES: [InputFeature; 4] = [
+const INPUT_FEATURES: [InputFeature; 5] = [
     InputFeature::Model,
     InputFeature::Effort,
     InputFeature::Ultracode,
+    InputFeature::Fast,
     InputFeature::Files,
 ];
-const CLAUDE_OPERATIONS: [AgentOperation; 8] = [
+const CLAUDE_OPERATIONS: [AgentOperation; 9] = [
     AgentOperation::Model,
     AgentOperation::Effort,
     AgentOperation::Ultracode,
+    AgentOperation::Fast,
     AgentOperation::Files,
     AgentOperation::Fork,
     AgentOperation::Background,
@@ -155,6 +161,7 @@ pub struct State {
     claude: Option<ClaudeInfo>,
     codex: Option<AgentInfo>,
     antigravity: Option<AgentInfo>,
+    qwen: Option<AgentInfo>,
     folders: Vec<String>,
     folder_repos: Vec<FolderRepo>,
     registered_repos: Vec<RegisteredRepo>,
@@ -194,6 +201,7 @@ pub struct Daemon {
     claude_read: AtomicU64,
     codex_read: AtomicU64,
     agy_read: AtomicU64,
+    qwen_read: AtomicU64,
     folder_repos_read: AtomicU64,
     repos_read: AtomicU64,
     /// The daemon parts of plugins (plugins.rs).
@@ -208,6 +216,8 @@ pub struct Daemon {
     pub codex: Arc<CodexSessions>,
     /// The sessions of Antigravity that Gasho started (#97).
     pub antigravity: Arc<crate::antigravity::AgySessions>,
+    /// The sessions of Qwen Code that Gasho started (4rtofl/Gasho.Daemon#235), while its Beta feature is enabled.
+    pub qwen: Arc<crate::antigravity::AgySessions>,
     /// Updates of gasho-daemon from Gasho (#8): set by `run`, as it was installed. Without it, as from a clone: Gasho
     /// cannot update it.
     pub(crate) updater: std::sync::OnceLock<Arc<Updater>>,
@@ -307,6 +317,7 @@ pub(crate) fn new_session(row: &AgentRow) -> SessionInfo {
         terminal: None,
         tokens: None,
         ultracode: None,
+        fast: None,
         waiting_for: None,
         awaiting: None,
         screen_grants: None,
@@ -317,6 +328,7 @@ pub(crate) fn new_session(row: &AgentRow) -> SessionInfo {
 
 fn failed(error: &str) -> CommandResult {
     CommandResult {
+        account: None,
         automation_runs: None,
         changes: None,
         cloneable: None,
@@ -351,13 +363,13 @@ impl Daemon {
         let me = Arc::new(std::sync::OnceLock::new());
         let (plugins, hook_relay) = plugin_parts(&cfg, &hub, &me);
         let accounts = crate::accounts::Accounts::load(crate::accounts::AccountsOptions {
-            state_dir: cfg.state_dir.clone(),
+            state_dir: cfg.accounts_state_dir(),
             claude_home: cfg.claude_dir.clone(),
-            codex_home: std::env::var_os("CODEX_HOME")
-                .filter(|h| !h.is_empty())
-                .map(PathBuf::from),
+            codex_home: cfg.codex_home.clone(),
+            agy_home: cfg.agy_home.clone(),
             claude_bin: cfg.claude_bin.clone(),
             codex_bin: cfg.codex_bin.clone(),
+            agy_bin: cfg.agy_bin.clone(),
             changed: {
                 let me = me.clone();
                 Arc::new(move || {
@@ -376,7 +388,16 @@ impl Daemon {
             launched.mcp_program.as_deref(),
             &me,
         );
-        let antigravity = antigravity::antigravity_parts(
+        let antigravity = antigravity::acp_parts(
+            &crate::antigravity::ANTIGRAVITY,
+            &cfg,
+            &hub,
+            launched.plugin_dir.as_deref(),
+            launched.mcp_program.as_deref(),
+            &me,
+        );
+        let qwen = antigravity::acp_parts(
+            &crate::antigravity::QWEN,
             &cfg,
             &hub,
             launched.plugin_dir.as_deref(),
@@ -402,6 +423,7 @@ impl Daemon {
         let d = Arc::new(Daemon {
             codex,
             antigravity,
+            qwen,
             plugins,
             hook_relay,
             hub,
@@ -418,6 +440,7 @@ impl Daemon {
             claude_read: AtomicU64::new(0),
             codex_read: AtomicU64::new(0),
             agy_read: AtomicU64::new(0),
+            qwen_read: AtomicU64::new(0),
             folder_repos_read: AtomicU64::new(0),
             repos_read: AtomicU64::new(0),
             updater: std::sync::OnceLock::new(),
@@ -494,7 +517,12 @@ impl Daemon {
         spawn(&d, |d| async move { d.refresh_codex().await });
         spawn(&d, |d| async move { d.refresh_antigravity(false).await });
         every(&d, AGENTS_REFRESH, |d| async move {
-            tokio::join!(d.refresh_claude(), d.refresh_codex(), d.refresh_antigravity(false));
+            tokio::join!(
+                d.refresh_claude(),
+                d.refresh_codex(),
+                d.refresh_antigravity(false),
+                d.refresh_qwen()
+            );
         });
         d.start_codex().await;
         d.start_antigravity().await;
@@ -610,7 +638,7 @@ impl Daemon {
         if self.codex.has(session_id) {
             return self.codex_plugin_session(session_id).await;
         }
-        if self.antigravity.has(session_id) {
+        if self.acp_has(session_id) {
             return self.antigravity_plugin_session(session_id).await;
         }
         let info = self.state.lock().unwrap().tracked.get(session_id).cloned()?;
@@ -739,7 +767,7 @@ impl Daemon {
         }
     }
 
-    /// What the status line of a session reported: its context window, and the plan's usage limits. A report that
+    /// What the status line of a session reported: its context window, the plan's usage limits and fast mode. A report that
     /// changes nothing keeps the time of the one before, which is that of the reply it came from.
     fn apply_status_line(self: &Arc<Self>, payload: &Value) {
         let Some(report) = status_line_of(payload, now_ms()) else {
@@ -767,6 +795,10 @@ impl Daemon {
                     .is_some_and(|o| o.five_hour == l.five_hour && o.seven_day == l.seven_day)
             {
                 info.limits = Some(l);
+                changed = true;
+            }
+            if report.fast.is_some() && report.fast != info.fast {
+                info.fast = report.fast;
                 changed = true;
             }
         }
@@ -1172,6 +1204,7 @@ impl Daemon {
             .map(|i| i.cwd.clone())
             .chain(self.codex.sessions().into_iter().map(|s| s.cwd))
             .chain(self.antigravity.sessions().into_iter().map(|s| s.cwd))
+            .chain(self.qwen.sessions().into_iter().map(|s| s.cwd))
             .collect();
         let folders = launchable_folders(&home_dir(), &cwds).await;
         // Not waited for (git runs in every folder), and read again also when the folders are the same: their
@@ -1312,6 +1345,7 @@ impl Daemon {
         }
         let codex_models = self.codex.models();
         let agy_models = self.antigravity.models();
+        let qwen_models = self.qwen.models();
         let s = self.state.lock().unwrap();
         let pro = s.claude.as_ref().and_then(|c| c.subscription_type.as_deref()) == Some("pro");
         let models = s.models.as_ref().map(|m| {
@@ -1342,16 +1376,31 @@ impl Daemon {
                 models: codex_models,
                 ..c.clone()
             }),
+            // Found only while its Beta feature is enabled (refresh_qwen).
+            qwen: s.qwen.as_ref().map(|q| AgentInfo {
+                can_launch: Some(true),
+                operations: Some(antigravity::qwen_operations(qwen_models.as_deref())),
+                models: qwen_models,
+                ..q.clone()
+            }),
         };
-        let accounts = self.accounts.machine(s.claude.is_some(), s.codex.is_some());
+        let agy_accounts = self.agy_accounts_on().then_some(true);
+        let accounts = self.accounts.machine(
+            s.claude.is_some(),
+            s.codex.is_some(),
+            agy_accounts.is_some() && s.antigravity.is_some(),
+        );
         let m = DaemonToHub::Capabilities {
             accounts: Some(accounts),
             beta_features: Some(self.beta_known()),
             can_automations: Some(true),
             can_manage_accounts: Some(true),
+            can_manage_antigravity_accounts: agy_accounts,
+            can_add_api_account: agy_accounts,
             can_read_account_usage: Some(true),
             can_pick_account: Some(true),
             can_pick_codex_account: Some(true),
+            can_pick_antigravity_account: agy_accounts,
             agents: Some(agents),
             can_end: Some(true),
             can_cancel_input: Some(true),
@@ -1504,7 +1553,8 @@ impl Daemon {
             | H::AccountLoginCode { .. }
             | H::AccountLoginCancel { .. }
             | H::AccountLogout { .. }
-            | H::AccountDefaultSet { .. } => return,
+            | H::AccountDefaultSet { .. }
+            | H::AccountApiAdd { .. } => return,
             // Answered by on_automation_message.
             H::AutomationSet { .. } | H::AutomationRuns { .. } => return,
             // The screen tools of the Beta feature senju (4rtofl/Gasho.Epic#782) come later: until then, these are

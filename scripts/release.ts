@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
 // Publishes gasho-daemon to the GitHub Releases of this repository, as 4rtofl/Gasho's scripts/release.ts did for the
 // TypeScript one on npm: the workflow .github/workflows/release.yml runs it. A release is made only from the commit the
 // main of 4rtofl/Gasho.Epic points its submodule Gasho.Daemon at (the gitlink: 4rtofl/Gasho.Epic#232), not from the head

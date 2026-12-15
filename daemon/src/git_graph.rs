@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
 // The branches and the history of a session's repository, for the git graph of the Gasho screen (the branch graph of
 // git.ts).
 use std::collections::HashMap;

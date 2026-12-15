@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
 // The types of the Senju (4rtofl/Gasho.Epic#782, the Beta feature senju) keep the protocol readable both ways:
 // - a message of the shape before them (without screenGrants, screen, …) reads with the new types, and is written again
 //   as it was;

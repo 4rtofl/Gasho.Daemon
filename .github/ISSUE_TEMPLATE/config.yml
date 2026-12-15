@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: 2026 4rtofl
+#
+# SPDX-License-Identifier: MPL-2.0
+
 # Issue は、このリポジトリには立てず、4rtofl/Gasho.Epic に立てる（4rtofl/Gasho.Epic#6）。そこでトリアージの bot が、
 # 変更が要るリポジトリに sub-issue を立てる。
 blank_issues_enabled: false

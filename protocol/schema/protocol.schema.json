@@ -4,7 +4,7 @@
   "definitions": {
     "AccountLogin": {
       "additionalProperties": false,
-      "description": "A login under way on a working server (account.login.start): the person opens `url` in their own browser. Claude Code then shows a code, typed into Gasho and sent with account.login.code; Codex (a device code) shows `userCode` to type on that page, and the login ends by itself.",
+      "description": "A login under way on a working server (account.login.start): the person opens `url` in their own browser. Claude Code (and Antigravity: `agy login --no-browser`) then shows a code, typed into Gasho and sent with account.login.code; Codex (a device code) shows `userCode` to type on that page, and the login ends by itself.",
       "properties": {
         "error": {
           "description": "Why it did not log in. After a code Claude Code did not take, the login goes on: another code can be sent. Otherwise it has ended, and stays listed with why until it is given up (account.login.cancel) or another one starts.",
@@ -14,7 +14,7 @@
           "type": "string"
         },
         "needsCode": {
-          "description": "Claude Code: the code its page shows is to be sent with account.login.code.",
+          "description": "Claude Code and Antigravity: the code its page shows is to be sent with account.login.code.",
           "type": "boolean"
         },
         "startedAt": {
@@ -67,7 +67,7 @@
           "type": "string"
         },
         "id": {
-          "description": "\"home\" for the login the agent had before Gasho saved accounts (~/.claude, ~/.codex), which is always listed; another for each account added from Gasho.",
+          "description": "\"home\" for the login the agent had before Gasho saved accounts (~/.claude, ~/.codex, Antigravity's ~/.gemini), which is always listed; another for each account added from Gasho.",
           "type": "string"
         },
         "plan": {
@@ -130,6 +130,9 @@
         },
         "codex": {
           "$ref": "#/definitions/AgentDefault"
+        },
+        "qwen": {
+          "$ref": "#/definitions/AgentDefault"
         }
       },
       "type": "object"
@@ -170,11 +173,12 @@
       "type": "object"
     },
     "AgentKind": {
-      "description": "The coding agents Gasho knows. antigravity: Antigravity CLI (`agy acp`, the Agent Client Protocol).",
+      "description": "The coding agents Gasho knows. antigravity: Antigravity CLI (`agy acp`, the Agent Client Protocol). qwen: Qwen Code (`qwen --acp`), only while the Beta feature qwen-code is enabled.",
       "enum": [
         "claude",
         "codex",
-        "antigravity"
+        "antigravity",
+        "qwen"
       ],
       "type": "string"
     },
@@ -210,11 +214,12 @@
       "type": "object"
     },
     "AgentOperation": {
-      "description": "What a session of an agent can do besides talking: switch the model, the effort level and ultracode, carry files, be forked, list its work in the background, offer skills after \"/\", and run shell commands after \"!\". chat: its sessions can be started as chats (session.launch's `profile: \"chat\"`), for an agent whose chats are told by this rather than by MachineInfo.profiles (Antigravity's, 4rtofl/Gasho.Epic#649).",
+      "description": "What a session of an agent can do besides talking: switch the model, the effort level, ultracode and fast mode, carry files, be forked, list its work in the background, offer skills after \"/\", and run shell commands after \"!\". chat: its sessions can be started as chats (session.launch's `profile: \"chat\"`), for an agent whose chats are told by this rather than by MachineInfo.profiles (Antigravity's, 4rtofl/Gasho.Epic#649).",
       "enum": [
         "model",
         "effort",
         "ultracode",
+        "fast",
         "files",
         "fork",
         "background",
@@ -756,6 +761,10 @@
     "CommandResult": {
       "additionalProperties": false,
       "properties": {
+        "account": {
+          "description": "account.api.add: the API connection added (its AgentAccount.id).",
+          "type": "string"
+        },
         "automationRuns": {
           "description": "automation.runs: the records, the latest first.",
           "items": {
@@ -1131,6 +1140,10 @@
               },
               "type": "array"
             },
+            "canAddApiAccount": {
+              "description": "Answers account.api.add.",
+              "type": "boolean"
+            },
             "canAutomations": {
               "description": "Answers automation.set and automation.runs.",
               "type": "boolean"
@@ -1162,8 +1175,16 @@
               "description": "Answers account.login.start, account.login.code, account.login.cancel, account.logout, account.default.set.",
               "type": "boolean"
             },
+            "canManageAntigravityAccounts": {
+              "description": "Answers account.* for agent \"antigravity\", and sends `accounts.antigravity`.",
+              "type": "boolean"
+            },
             "canPickAccount": {
               "description": "Takes session.launch, session.fork and session.resume's `account` for Claude Code.",
+              "type": "boolean"
+            },
+            "canPickAntigravityAccount": {
+              "description": "Takes session.launch, session.fork and session.resume's `account` for Antigravity.",
               "type": "boolean"
             },
             "canPickCodexAccount": {
@@ -2746,6 +2767,9 @@
             "effort": {
               "$ref": "#/definitions/EffortLevel"
             },
+            "fast": {
+              "type": "boolean"
+            },
             "files": {
               "items": {
                 "$ref": "#/definitions/InputFile"
@@ -3300,6 +3324,42 @@
         {
           "additionalProperties": false,
           "properties": {
+            "contextTokens": {
+              "$ref": "#/definitions/Int"
+            },
+            "key": {
+              "type": "string"
+            },
+            "model": {
+              "type": "string"
+            },
+            "name": {
+              "type": "string"
+            },
+            "requestId": {
+              "type": "string"
+            },
+            "type": {
+              "const": "account.api.add",
+              "type": "string"
+            },
+            "url": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "key",
+            "model",
+            "name",
+            "requestId",
+            "type",
+            "url"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
             "enabled": {
               "type": "boolean"
             },
@@ -3809,8 +3869,11 @@
     },
     "MachineAccounts": {
       "additionalProperties": false,
-      "description": "The accounts saved on a working server, by agent (one that is not installed is not listed). Only Claude Code and Codex have accounts here: Antigravity's are not managed.",
+      "description": "The accounts saved on a working server, by agent (one that is not installed is not listed). Antigravity's are told by a gasho-daemon that manages them (canManageAntigravityAccounts), while the Beta feature unified-accounts is enabled.",
       "properties": {
+        "antigravity": {
+          "$ref": "#/definitions/AgentAccounts"
+        },
         "claude": {
           "$ref": "#/definitions/AgentAccounts"
         },
@@ -3831,6 +3894,9 @@
           "$ref": "#/definitions/AgentInfo"
         },
         "codex": {
+          "$ref": "#/definitions/AgentInfo"
+        },
+        "qwen": {
           "$ref": "#/definitions/AgentInfo"
         }
       },
@@ -5034,7 +5100,7 @@
       "additionalProperties": false,
       "properties": {
         "account": {
-          "description": "The agent's account the session runs with (AgentAccount.id), kept while it hibernates and wakes, and given to a fork and to a conversation opened again: sessions started from Gasho by a gasho-daemon that picks accounts (canPickAccount, canPickCodexAccount). Absent for the rest.",
+          "description": "The agent's account the session runs with (AgentAccount.id), kept while it hibernates and wakes, and given to a fork and to a conversation opened again: sessions started from Gasho by a gasho-daemon that picks accounts (canPickAccount, canPickCodexAccount, canPickAntigravityAccount). Absent for the rest.",
           "type": "string"
         },
         "agent": {
@@ -5077,6 +5143,10 @@
         "effort": {
           "$ref": "#/definitions/EffortLevel",
           "description": "Sessions started from Gasho: the effort level and ultracode as Claude Code shows them above the prompt."
+        },
+        "fast": {
+          "description": "Sessions started from Gasho: whether Claude Code's fast mode is on, as its transcript (`/fast`'s \"Fast mode ON\"), its status line (`fast_mode`) or the `↯` beside its prompt tells. Gasho starts its sessions with fast mode off, and it stays this session's own (Claude Code's fastModePerSessionOptIn).",
+          "type": "boolean"
         },
         "gitBranch": {
           "type": "string"
@@ -5419,11 +5489,12 @@
       "type": "object"
     },
     "SwitchField": {
-      "description": "What can be switched with an input, for this session only.",
+      "description": "What can be switched with an input, for this session only. fast: Claude Code's fast mode (Fable 5.2, Opus 5.5 and Opus 5), which draws from usage credits.",
       "enum": [
         "model",
         "effort",
-        "ultracode"
+        "ultracode",
+        "fast"
       ],
       "type": "string"
     },

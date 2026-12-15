@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
 // The models as Claude Code's /model picker names them on this machine (models.json in the state folder, in the form
 // the TypeScript gasho-daemon writes): read from a picker on screen, and, when they are unknown or a day old, by opening
 // one idle session's picker and closing it again (Esc) without changing anything (the parts of daemon.ts for them).
