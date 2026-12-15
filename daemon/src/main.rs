@@ -469,6 +469,11 @@ fn run_from_service_copy(layout: &Layout) {
 /// `run`: the trial first (see the top of this file), then the daemon. A stop by the service manager, kill or Ctrl+C
 /// is taken from before the start is counted, so that one right after it is not taken for a failure.
 fn run_daemon(install: &Install, layout: &Layout) -> Result<ExitCode, String> {
+    match util::raise_open_files() {
+        Ok(Some((from, to))) => log!("raised the limit of open files from {from} to {to}"),
+        Ok(None) => {}
+        Err(e) => log!("could not raise the limit of open files: {e}"),
+    }
     let service = self_update::run_as_service();
     let counted = matches!(install, Install::Managed { .. }) && service;
     let rt = runtime()?;
