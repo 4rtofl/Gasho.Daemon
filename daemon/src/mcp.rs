@@ -26,9 +26,11 @@ pub const VISUAL_GUIDE: &str = "visual_guide";
 pub const VISUAL_CHECK: &str = "visual_check";
 pub const SET_STEPS: &str = "set_steps";
 
-/// The tools a session is given: the figures of a reply, the steps of a piece of work, and the screen tools. A session
-/// keeps the figures' and the steps' as it was started with them (one started by an older gasho-daemon may have
-/// fewer); whether it has the screen tools is decided at each start (Tools::again).
+/// The tools a session is given: the figures of a reply, the steps of a piece of work, and the screen tools. Every
+/// session is given the figures' and the steps' each time it starts (Tools::ALL, also when it starts again: Tools::again);
+/// whether it has the screen tools is decided at each start. They are told apart because `gasho-daemon mcp` serves
+/// those its `--tools` names, and a session's agent keeps the arguments it was started with: one started by an older
+/// gasho-daemon may name fewer, or none (Tools::of_args).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Tools {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -76,13 +78,14 @@ impl Tools {
     }
 
     /// The tools of a session that starts again (opened again, woken, forked) with these, when a session started now
-    /// would be given `now`: its own figures' and steps', the tables as they are given now, and the screen tools as
-    /// they are given now, unless it was started without them.
+    /// would be given `now`: those of `now` (the tables too), without the screen tools if it was started without
+    /// them. A session kept by a gasho-daemon that gave it fewer (one started before the figures' or the steps' tools
+    /// were there for every session) is given them too.
     pub fn again(self, now: Tools) -> Tools {
         Tools {
             screen: now.screen && !self.no_screen,
-            table: now.table,
-            ..self
+            no_screen: self.no_screen,
+            ..now
         }
     }
 

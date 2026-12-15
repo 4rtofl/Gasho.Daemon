@@ -222,6 +222,8 @@ struct FakeStart {
     killed: Mutex<Vec<String>>,
     /// Starts right at the prompt (the folder is trusted).
     trusted: bool,
+    /// No effort level on the line above the prompt box: Claude Code shows one only for a while after a change.
+    quiet: bool,
 }
 
 impl FakeStart {
@@ -242,6 +244,7 @@ impl FakeStart {
             started: Mutex::new(Vec::new()),
             killed: Mutex::new(Vec::new()),
             trusted: false,
+            quiet: false,
         }
     }
 
@@ -286,6 +289,7 @@ impl SessionTerminal for FakeStart {
             Shown::Trust => trust_screen(*self.cursor.lock().unwrap() == 1, &self.warnings),
             Shown::Mcp => mcp_screen(),
             Shown::Chrome => chrome_screen(),
+            Shown::Repl if self.quiet => repl_screen(&[]).replace("◐ medium · /effort", ""),
             Shown::Repl => repl_screen(&[]),
             Shown::Exited => String::new(),
         };
@@ -745,6 +749,75 @@ fn with_a_model_and_an_effort_level_claude_code_starts_with_model_before_effort(
             fake.started.lock().unwrap()[1].args[..5],
             ["--remote-control=tuned", "--model", "opus", "--effort", "high"]
         );
+    });
+}
+
+#[test]
+fn a_session_started_with_an_effort_level_has_it_before_the_first_reply_until_the_transcript_records_another() {
+    rt().block_on(async {
+        let f = fixture();
+        let fake = Arc::new(FakeStart {
+            quiet: true,
+            ..FakeStart::new(&f)
+        });
+        let (d, mut sent) = f.daemon(fake.clone());
+        let effort = || d.state.lock().unwrap().tracked.get(SID).and_then(|i| i.effort);
+        let r = d
+            .launch(
+                &folder_of(&f),
+                Some("deep"),
+                true,
+                None,
+                false,
+                Some("high"),
+                None,
+                None,
+            )
+            .await;
+        assert!(r.ok);
+        // Neither the transcript (not written before the first message) nor the screen says it: the launch's does.
+        assert_eq!(effort(), Some(EffortLevel::High));
+        let told = sessions_sent(&mut sent);
+        assert_eq!(told.last().unwrap()[0]["effort"], "high");
+        // Kept for after /clear, as one the transcript records is.
+        assert_eq!(d.managed().get(SID).unwrap().effort(), Some("high"));
+        d.refresh_wait().await;
+        assert_eq!(effort(), Some(EffortLevel::High));
+        // The first reply was made with another one (a change before it): the transcript's goes first.
+        let project = f.claude_dir.join("projects").join("-cloned");
+        std::fs::create_dir_all(&project).unwrap();
+        std::fs::write(
+            project.join(format!("{SID}.jsonl")),
+            format!(
+                "{}\n",
+                json!({"type": "assistant", "uuid": "a1", "effort": "medium", "message": {"model": "claude-opus-5-5", "content": [{"type": "text", "text": "はい"}]}})
+            ),
+        )
+        .unwrap();
+        // Written after it was first seen: streamed from its start.
+        d.refresh_wait().await;
+        d.poll_tails().await;
+        assert_eq!(effort(), Some(EffortLevel::Medium));
+    });
+}
+
+#[test]
+fn a_session_started_without_an_effort_level_has_none_until_the_transcript_or_the_screen_says_one() {
+    rt().block_on(async {
+        let f = fixture();
+        let fake = Arc::new(FakeStart {
+            quiet: true,
+            ..FakeStart::new(&f)
+        });
+        let (d, _) = f.daemon(fake.clone());
+        let r = d
+            .launch(&folder_of(&f), Some("plain"), true, None, false, None, None, None)
+            .await;
+        assert!(r.ok);
+        d.refresh_wait().await;
+        let info = d.state.lock().unwrap().tracked.get(SID).cloned().unwrap();
+        assert_eq!(info.effort, None);
+        assert_eq!(d.managed().get(SID).unwrap().effort(), None);
     });
 }
 

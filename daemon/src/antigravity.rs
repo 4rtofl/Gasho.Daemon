@@ -25,7 +25,7 @@ use gasho_protocol::{
     AgentDefault, AgentKind, AgentModel, AskedOption, AskedQuestion, CommandResult, ContextWindow, EffortLevel,
     HookEvent, Int, PastConversation, PermissionDecision, PermissionRequestInfo, QuestionAnswer, SessionInfo,
     SessionInfoHibernation, SessionParent, SessionProfile, SessionStatus, SkillInfo, TranscriptBlock, TranscriptEntry,
-    TranscriptEntryRole,
+    TranscriptEntryRole, TranscriptTurn, WaitingInput,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -39,6 +39,7 @@ use crate::log;
 use crate::managed::random_uuid;
 use crate::session_args::{GashoMcp, Tools};
 use crate::terminal::BoxFuture;
+use crate::turns::{begun_by, turns_of};
 use crate::util::{clip, iso_time, now_ms};
 
 /// How long starting agy, its initialize, and opening a conversation may take: session/new and session/load take about
@@ -128,6 +129,10 @@ impl Flavor {
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AgyInput {
+    /// The request that asked for it (session.input): what session.cancelInput takes. None for one an older version
+    /// saved.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
     pub text: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub images: Vec<AgyImage>,
@@ -193,6 +198,11 @@ pub struct AgyOptions {
     pub changed: Arc<dyn Fn() + Send + Sync>,
     pub event: Arc<dyn Fn(HookEvent) + Send + Sync>,
     pub append: Arc<dyn Fn(String, Vec<TranscriptEntry>) + Send + Sync>,
+    /// A turn that the entries just appended began (transcript.turn): (the session, the turn).
+    pub turn: Arc<dyn Fn(String, TranscriptTurn) + Send + Sync>,
+    /// A turn that ended as agy answered its prompt, with what it said last: (the session, the text), to title the
+    /// turn.
+    pub turn_ended: Arc<dyn Fn(String, String) + Send + Sync>,
     /// A command that a session's agent began to run (run_command's CommandLine), as written: (the session, the command).
     pub command: crate::codex_sessions::CommandStarted,
     /// agy said it is not logged in: that of the account (None: the default) a session runs with.
@@ -1013,6 +1023,7 @@ impl AgySessions {
             .map(|s| {
                 let mut info = s.info.clone();
                 info.pending_inputs = (!s.saved.queue.is_empty()).then_some(Int(s.saved.queue.len() as i64));
+                info.queued_inputs = Some(Self::waiting_of(s));
                 info.permission_requests =
                     (!s.pending.is_empty()).then(|| s.pending.values().map(|p| p.info.clone()).collect());
                 if s.hibernated {
@@ -1503,7 +1514,7 @@ impl AgySessions {
             return self.failed_to_open(id, serial, e);
         }
         if !appended.is_empty() {
-            (self.o.append)(id.into(), appended);
+            self.appended(id, appended);
         }
         // agy goes back to its default model and thinking level after session/resume as after session/load: the model
         // the session ran on and the level Gasho chose are set again, the model first (also when the session comes back
@@ -1672,7 +1683,7 @@ impl AgySessions {
         };
         log!("an input to {}'s session {id} was not sent: {why}", self.o.flavor.name);
         if !appended.is_empty() {
-            (self.o.append)(id.into(), appended);
+            self.appended(id, appended);
         }
         self.changed();
     }
@@ -1719,7 +1730,18 @@ impl AgySessions {
                 return false;
             }
             let mut appended: Vec<TranscriptEntry> = s.flush().into_iter().collect();
-            appended.extend(s.record(TranscriptEntryRole::User, shown, false));
+            let mut said = s.record(TranscriptEntryRole::User, shown, false);
+            // Sent while agy works: agy takes it into the turn going on, which goes on until it is answered. It is
+            // more of that turn, as a message Claude Code takes in during its work is (queued).
+            if s.turn.is_some()
+                && let Some(e) = said.as_mut()
+            {
+                e.queued = Some(true);
+                if let Some(kept) = s.saved.entries.last_mut().filter(|k| k.uuid == e.uuid) {
+                    kept.queued = Some(true);
+                }
+            }
+            appended.extend(said);
             s.turn = Some(prompt);
             s.last_said = None;
             s.touch();
@@ -1737,7 +1759,7 @@ impl AgySessions {
             (appended, s.info.cwd.clone(), named)
         };
         if !appended.is_empty() {
-            (self.o.append)(id.into(), appended);
+            self.appended(id, appended);
         }
         let summary = clip(&input.text, MAX_SUMMARY);
         (self.o.event)(hook_event(id, &cwd, "UserPromptSubmit", Some(summary), None));
@@ -1756,6 +1778,7 @@ impl AgySessions {
     }
 
     async fn turn_ended(&self, id: &str, serial: u64, prompt: u64, answer: Result<Value, RpcError>) {
+        let mut ended = None;
         let (appended, events) = {
             let mut inner = self.lock();
             let Some(s) = inner.session(id, serial) else { return };
@@ -1777,7 +1800,10 @@ impl AgySessions {
                     ));
                     events.push(("Stop", Some("割り込まれました".to_string())));
                 }
-                Ok(_) => events.push(("Stop", s.last_said.as_deref().map(|t| clip(t, MAX_SUMMARY)))),
+                Ok(_) => {
+                    events.push(("Stop", s.last_said.as_deref().map(|t| clip(t, MAX_SUMMARY))));
+                    ended = s.last_said.clone();
+                }
                 Err(e) => {
                     let m = message_of(self.o.flavor, e);
                     appended.extend(s.record(
@@ -1807,13 +1833,37 @@ impl AgySessions {
             (self.o.logged_out)(account.as_deref());
         }
         if !appended.is_empty() {
-            (self.o.append)(id.into(), appended);
+            self.appended(id, appended);
         }
         for e in events {
             (self.o.event)(e);
         }
+        if let Some(reply) = ended.filter(|r| !crate::js::trim(r).is_empty()) {
+            (self.o.turn_ended)(id.into(), reply);
+        }
         self.save().await;
         self.changed();
+    }
+
+    /// Tells the browsers of the entries appended to a session's conversation, and of the turns they began (after
+    /// them).
+    fn appended(&self, id: &str, entries: Vec<TranscriptEntry>) {
+        if entries.is_empty() {
+            return;
+        }
+        let began = if entries.iter().any(|e| e.role == TranscriptEntryRole::User) {
+            self.lock()
+                .sessions
+                .get(id)
+                .map(|s| begun_by(&turns_of(&s.saved.entries), &entries))
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        (self.o.append)(id.into(), entries);
+        for turn in began {
+            (self.o.turn)(id.into(), turn);
+        }
     }
 
     // ---- what agy says ----
@@ -1963,7 +2013,7 @@ impl AgySessions {
             }
         }
         if !appended.is_empty() {
-            (self.o.append)(id.into(), appended);
+            self.appended(id, appended);
         }
         for c in commands {
             (self.o.command)(id, &c);
@@ -2043,7 +2093,7 @@ impl AgySessions {
             (appended, s.info.cwd.clone(), tool)
         };
         if !appended.is_empty() {
-            (self.o.append)(id.into(), appended);
+            self.appended(id, appended);
         }
         (self.o.event)(hook_event(id, &cwd, "Notification", Some(tool.clone()), Some(tool)));
         self.changed();
@@ -2086,7 +2136,7 @@ impl AgySessions {
         let Some((id, appended, event)) = ended else { return };
         log!("{}'s process of the session {id} ended", self.o.flavor.name);
         if !appended.is_empty() {
-            (self.o.append)(id, appended);
+            self.appended(&id, appended);
         }
         if let Some(e) = event {
             (self.o.event)(e);
@@ -2208,6 +2258,55 @@ impl AgySessions {
             },
             None => error(NO_SESSION),
         }
+    }
+
+    /// The turns of a session's conversation (session-paging), oldest first: by the entries kept, as `page` counts them.
+    pub fn turns(&self, id: &str) -> Option<Vec<TranscriptTurn>> {
+        Some(turns_of(&self.lock().sessions.get(id)?.saved.entries))
+    }
+
+    /// The inputs waiting for a session, the next one first, as the screen lists them (SessionInfo.queuedInputs): those
+    /// a request asked for. The first of them begins a turn of its own unless agy is working; the rest go into the turn
+    /// it begins, as they are sent while agy works.
+    fn waiting_of(s: &Session) -> Vec<WaitingInput> {
+        s.saved
+            .queue
+            .iter()
+            .enumerate()
+            .filter_map(|(i, q)| {
+                let files = q
+                    .images
+                    .iter()
+                    .map(|i| i.path.as_str())
+                    .chain(q.files.iter().map(String::as_str))
+                    .map(crate::launch::attachment_name)
+                    .collect::<Vec<_>>();
+                Some(WaitingInput {
+                    id: q.id.clone()?,
+                    text: crate::turns::head(crate::js::trim(&q.text), crate::launch::WAITING_TEXT),
+                    files: (!files.is_empty()).then_some(files),
+                    next: i == 0 && s.turn.is_none(),
+                })
+            })
+            .collect()
+    }
+
+    /// Takes an input waiting off a session's queue (session.cancelInput); false when it is not waiting there (it has
+    /// been sent).
+    pub async fn cancel_input(&self, id: &str, input_id: &str) -> bool {
+        let taken = {
+            let mut inner = self.lock();
+            let Some(s) = inner.sessions.get_mut(id) else {
+                return false;
+            };
+            let at = s.saved.queue.iter().position(|q| q.id.as_deref() == Some(input_id));
+            at.and_then(|i| s.saved.queue.remove(i)).is_some()
+        };
+        if taken {
+            self.save().await;
+            self.changed();
+        }
+        taken
     }
 
     /// A page of a session's conversation: its entries, where it starts, how many there are, and why it could not be
