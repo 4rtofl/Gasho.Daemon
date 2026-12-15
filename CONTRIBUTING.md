@@ -24,14 +24,21 @@ main のルールセットは、PR に次のチェックを求めます。すべ
 
 Rust の版は `rust-toolchain.toml` で決めていて、rustup がその版を使います。
 
-PR を出す前に、次を流します。
+PR を出す前に、手元で流すのは次の 2 つだけです。
 
 ```sh
 cargo fmt --all --check
 pipx run reuse==6.3.0 lint
-cargo clippy --workspace --all-targets --locked -- -D warnings
-cargo test --workspace --locked
 ```
+
+`cargo build`・`cargo clippy`・`cargo test` は手元で流さず、PR の CI（`clippy (linux-x64)`・`test (linux-x64)`・`darwin-arm64`）に任せます。落ちたら、次で読んで直します。
+
+```sh
+gh pr checks <PR の番号> -R 4rtofl/Gasho.Daemon
+gh run view <run の ID> -R 4rtofl/Gasho.Daemon --log-failed
+```
+
+試す前にマージされたくないときは、Draft の PR（`gh pr create --draft`）で CI を回します。sub PR の自動マージは Draft を対象にしませんが、CI の `pull_request` は Draft でも走ります。手元でビルドするのは、利用者が頼んだときと、GitHub Actions が使えないときだけです。
 
 `protocol/schema/` を変えたときは、Node.js（24 以上）のある所で、次も流します。`git diff` に差分が出たら、作り直したファイルを commit します。CI の `protocol` は、差分が出ると落ちます（`protocol/README.md`）。
 
@@ -45,6 +52,26 @@ git diff --exit-code -- protocol
 ```sh
 node scripts/check-plugin-api.ts
 ```
+
+## バイナリを受け取る
+
+できた `gasho-daemon` と `gasho-terminal-host` が要るとき（画面を撮る、動きを確かめる）は、手元でビルドせず、`.github/workflows/build.yml`（`Build`）に GitHub Actions でビルドさせて受け取ります。push したブランチの linux-x64 の release ビルド（musl で静的にリンクしたもの。どの glibc の機械でも、コンテナの中でも動く）を作り、Artifact `build-linux-x64` に 7 日置きます。版は、そのブランチの `Cargo.toml` のままです。ほかの OS は選べません。
+
+```sh
+branch=<ブランチ>
+dir=<受け取るフォルダー>
+gh workflow run build.yml -R 4rtofl/Gasho.Daemon --ref "$branch"
+run=$(gh run list -R 4rtofl/Gasho.Daemon --workflow build.yml --branch "$branch" --event workflow_dispatch --limit 1 --json databaseId -q '.[0].databaseId')
+gh run watch "$run" -R 4rtofl/Gasho.Daemon --exit-status
+gh run download "$run" -R 4rtofl/Gasho.Daemon -n build-linux-x64 -D "$dir"
+chmod +x "$dir/gasho-daemon" "$dir/gasho-terminal-host"
+"$dir/gasho-daemon" --version
+```
+
+- `gh workflow run` の直後は、run がまだ一覧に出ないことがあります。`run` が空なら、数秒おいて `gh run list` をもう一度流します
+- Artifact は実行の権限を残すとは限らないので、受け取ったら `chmod +x` します
+- `gasho-daemon` は、`gasho-terminal-host` を同じフォルダーから探します。2 つを離さずに使います
+- `build.yml` を変えた PR では、`pull_request` でも走ります（必須のチェックではありません）。その PR の run からも、同じように `gh run download` で受け取れます
 
 ## 著作権とライセンスの表示
 
