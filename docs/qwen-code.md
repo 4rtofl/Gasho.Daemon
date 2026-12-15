@@ -1,3 +1,9 @@
+<!--
+SPDX-FileCopyrightText: 2026 4rtofl
+
+SPDX-License-Identifier: MPL-2.0
+-->
+
 # Qwen Code のセッション
 
 gasho-daemon は、Qwen Code（`@qwen-code/qwen-code`）のセッションを、Antigravity と同じく ACP（`qwen --acp`）で動かします（4rtofl/Gasho.Epic#793）。Beta 機能「Qwen Code」（`qwen-code`）が On のときだけ、Qwen Code を探し、起動できます。
