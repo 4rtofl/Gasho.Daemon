@@ -75,6 +75,10 @@ pub(super) fn antigravity_parts(
         move || me.get().and_then(Weak::upgrade)
     };
     let bin = cfg.agy_bin.clone();
+    let account_env = {
+        let daemon = daemon.clone();
+        move |account: Option<&str>| daemon().map(|d| d.agy_env(account)).unwrap_or_default()
+    };
     AgySessions::new(AgyOptions {
         file: cfg.state_dir.join("antigravity-sessions.json"),
         version: super::DAEMON_VERSION.into(),
@@ -91,8 +95,9 @@ pub(super) fn antigravity_parts(
             Arc::new(move || daemon().map(|d| d.mcp_tools()).unwrap_or_default())
         },
         // `agy acp`, as the person installed it: nothing else is passed to it but, for a chat, its agent (chat.rs),
-        // written into the folder first. A chat is not started without it.
-        start: Arc::new(move |cwd, chat, handler| {
+        // written into the folder first. A chat is not started without it. It runs with the session's account
+        // (accounts.rs): one added from Gasho as the HOME of its own.
+        start: Arc::new(move |cwd, chat, account, handler| {
             let args = if chat {
                 crate::chat::prepare_agy_chat(Path::new(cwd), &agy_hook_program())
                     .map_err(|e| format!("チャットの設定をフォルダーに書けませんでした：{e}"))?;
@@ -100,6 +105,7 @@ pub(super) fn antigravity_parts(
             } else {
                 vec!["acp".to_string()]
             };
+            let account_env = account_env(account);
             #[cfg(test)]
             if let Some(fake) = TEST_AGY
                 .lock()
@@ -108,10 +114,19 @@ pub(super) fn antigravity_parts(
                 .find(|(b, _)| *b == bin)
                 .map(|(_, f)| f.clone())
             {
+                // The tests see the HOME of an account added from Gasho as one more word.
+                let mut args = args.clone();
+                args.extend(
+                    account_env
+                        .iter()
+                        .filter(|(k, _)| k == "HOME")
+                        .map(|(k, v)| format!("{k}={v}")),
+                );
                 return Ok(fake.connect_in(cwd, &args, handler));
             }
             // Its hooks inherit it: Gasho's hook asks about writes outside the session's folder only in its sessions.
             let mut env: Vec<(String, String)> = own_clean_env().into_iter().collect();
+            env.extend(account_env);
             env.push((crate::agy_hooks::SESSION_ENV.into(), "1".into()));
             let words: Vec<&str> = args.iter().map(String::as_str).collect();
             AcpRpc::spawn(&bin, &words, cwd, &env, handler)
@@ -165,9 +180,9 @@ pub(super) fn antigravity_parts(
         },
         logged_out: {
             let daemon = daemon.clone();
-            Arc::new(move || {
+            Arc::new(move |account| {
                 if let Some(d) = daemon() {
-                    d.antigravity_logged_out();
+                    d.antigravity_logged_out(account);
                 }
             })
         },
@@ -212,13 +227,30 @@ impl Daemon {
 
     /// Looks for agy, and tells the Gasho server when what it found changed. `check_login`: asks agy whether it is
     /// logged in even when it was before (see detect_antigravity).
+    /// Its login is the default account's; while the accounts of Antigravity are managed (accounts.rs), each is read
+    /// again too.
     pub(super) async fn refresh_antigravity(self: &Arc<Self>, check_login: bool) {
+        use crate::accounts::Agent;
         let read = self.agy_read.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
         let before = self.state.lock().unwrap().antigravity.clone();
-        let agy = crate::machine::detect_antigravity(&self.cfg.agy_bin, before.as_ref(), check_login).await;
+        let env = self.agy_env(None);
+        let agy = crate::machine::detect_antigravity(&self.cfg.agy_bin, &env, before.as_ref(), check_login).await;
+        let accounts_changed = if agy.is_some() && self.agy_accounts_on() {
+            self.accounts.refresh(Agent::Antigravity).await
+        } else {
+            self.accounts.forget_states(Agent::Antigravity);
+            false
+        };
         {
             let mut s = self.state.lock().unwrap();
-            if read != self.agy_read.load(std::sync::atomic::Ordering::SeqCst) || s.antigravity == agy {
+            if read != self.agy_read.load(std::sync::atomic::Ordering::SeqCst) {
+                return;
+            }
+            if s.antigravity == agy {
+                drop(s);
+                if accounts_changed {
+                    self.emit_capabilities();
+                }
                 return;
             }
             s.antigravity = agy.clone();
@@ -234,8 +266,19 @@ impl Daemon {
         self.emit_capabilities();
     }
 
-    /// agy said it is not logged in (-32000): told at once, without asking agy again.
-    fn antigravity_logged_out(&self) {
+    /// agy said it is not logged in (-32000): told at once, without asking agy again. That of an account other than the
+    /// default is read again.
+    fn antigravity_logged_out(self: &Arc<Self>, account: Option<&str>) {
+        let id = self.agy_account(account);
+        if self.agy_accounts_on() && id != self.agy_account(None) {
+            log!("Antigravity's account {id} is not logged in");
+            spawn(self, |d| async move {
+                if d.accounts.refresh(crate::accounts::Agent::Antigravity).await {
+                    d.emit_capabilities();
+                }
+            });
+            return;
+        }
         {
             let mut s = self.state.lock().unwrap();
             match s.antigravity.as_mut() {
@@ -247,6 +290,7 @@ impl Daemon {
         self.emit_capabilities();
     }
 
+    /// Whether agy can be used with the default account (that of the listings of past conversations).
     fn antigravity_available(&self) -> bool {
         self.state.lock().unwrap().antigravity.as_ref().map(|a| a.status) == Some(AgentStatus::Available)
     }
@@ -329,7 +373,9 @@ impl Daemon {
 
     /// Starts a session of Antigravity in `cwd`, on the model of `defaults` (agent.defaults) that agy offers, at the
     /// thinking level nearest to `effort` if given, else to the default one (else agy's own). Says why it cannot when
-    /// agy is not installed or not logged in, and how to mend it.
+    /// agy is not installed or not logged in, and how to mend it. `account`: the account of Antigravity to start with
+    /// (Daemon::account_to_start), kept while the accounts of Antigravity are managed.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) async fn launch_antigravity(
         self: &Arc<Self>,
         cwd: &str,
@@ -338,6 +384,7 @@ impl Daemon {
         defaults: Option<&AgentDefault>,
         launched_by: Option<&str>,
         chat: bool,
+        account: Option<String>,
     ) -> CommandResult {
         let dir = crate::util::resolve(Path::new(cwd));
         if !tokio::fs::metadata(&dir).await.is_ok_and(|m| m.is_dir()) {
@@ -350,15 +397,22 @@ impl Daemon {
             },
             None => None,
         };
-        // It may have been installed or logged in to since it was last looked for.
-        if !self.antigravity_available() {
-            self.refresh_antigravity(true).await;
-        }
-        match self.state.lock().unwrap().antigravity.as_ref().map(|a| a.status) {
-            None => return error(NOT_INSTALLED),
-            Some(AgentStatus::LoginRequired) => return error(LOGIN),
-            Some(AgentStatus::Available) => {}
-            Some(_) => return error(UNKNOWN),
+        let account = account.filter(|_| self.agy_accounts_on());
+        let picked = self.agy_account(account.as_deref());
+        if picked == self.agy_account(None) {
+            // It may have been installed or logged in to since it was last looked for.
+            if !self.antigravity_available() {
+                self.refresh_antigravity(true).await;
+            }
+            match self.state.lock().unwrap().antigravity.as_ref().map(|a| a.status) {
+                None => return error(NOT_INSTALLED),
+                Some(AgentStatus::LoginRequired) => return error(LOGIN),
+                Some(AgentStatus::Available) => {}
+                Some(_) => return error(UNKNOWN),
+            }
+        } else if self.state.lock().unwrap().antigravity.is_none() {
+            // Another account's login is told by agy itself, when the session starts.
+            return error(NOT_INSTALLED);
         }
         let dir = dir.to_string_lossy().into_owned();
         let parent = launched_by.and_then(|id| self.parent_at(id));
@@ -366,7 +420,15 @@ impl Daemon {
         let hooked = self.ensure_agy_hook().await;
         match self
             .antigravity
-            .start(&dir, checked.as_deref(), effort, defaults, parent, chat)
+            .start(
+                &dir,
+                checked.as_deref(),
+                effort,
+                defaults,
+                parent,
+                chat,
+                account.map(|_| picked),
+            )
             .await
         {
             Ok((session_id, warning)) => {
@@ -413,15 +475,21 @@ impl Daemon {
             .unwrap_or_default()
     }
 
-    /// Opens a past conversation of Antigravity again; None when it is not one of agy's last listing.
-    pub(crate) async fn resume_antigravity(self: &Arc<Self>, session_id: &str) -> Option<CommandResult> {
+    /// Opens a past conversation of Antigravity again; None when it is not one of agy's last listing. `account`: the
+    /// account of Antigravity it runs with (the default when None), kept while the accounts are managed.
+    pub(crate) async fn resume_antigravity(
+        self: &Arc<Self>,
+        session_id: &str,
+        account: Option<&str>,
+    ) -> Option<CommandResult> {
         if !self.antigravity_available() {
             return None;
         }
         let folders = &self.launched.chat_folders;
+        let account = self.agy_accounts_on().then(|| self.agy_account(account));
         match self
             .antigravity
-            .reopen(session_id, &|cwd: &str| folders.contains(cwd))
+            .reopen(session_id, &|cwd: &str| folders.contains(cwd), account)
             .await
         {
             Ok(id) => {

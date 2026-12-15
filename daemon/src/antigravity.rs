@@ -94,8 +94,11 @@ pub struct AgyImage {
 }
 
 /// Starts `agy acp` in a folder, connected to a handler; `true`: as a chat (chat.rs: its agent and hook written into the
-/// folder first).
-pub type Start = Arc<dyn Fn(&str, bool, Handler) -> Result<Arc<AcpRpc>, String> + Send + Sync>;
+/// folder first). With the account of Antigravity the session runs with (AgentAccount.id; the default when None).
+pub type Start = Arc<dyn Fn(&str, bool, Option<&str>, Handler) -> Result<Arc<AcpRpc>, String> + Send + Sync>;
+
+/// Told when agy said it is not logged in: with the account (None: the default) of the session it said it for.
+pub type LoggedOut = Arc<dyn Fn(Option<&str>) + Send + Sync>;
 
 /// What the daemon gives the sessions.
 pub struct AgyOptions {
@@ -120,8 +123,8 @@ pub struct AgyOptions {
     pub append: Arc<dyn Fn(String, Vec<TranscriptEntry>) + Send + Sync>,
     /// A command that a session's agent began to run (run_command's CommandLine), as written: (the session, the command).
     pub command: crate::codex_sessions::CommandStarted,
-    /// agy said it is not logged in.
-    pub logged_out: Arc<dyn Fn() + Send + Sync>,
+    /// agy said it is not logged in: that of the account (None: the default) a session runs with.
+    pub logged_out: LoggedOut,
     /// The models agy offers changed (see models).
     pub models_changed: Arc<dyn Fn() + Send + Sync>,
 }
@@ -290,6 +293,10 @@ struct Saved {
     /// The tools of Gasho's MCP server it was started with (AgyOptions::mcp_tools): `visuals` and `steps`.
     #[serde(flatten)]
     tools: Tools,
+    /// The account of Antigravity it runs with (4rtofl/Gasho.Daemon#231), while accounts of Antigravity are managed:
+    /// that of its start, kept while it hibernates and wakes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    account: Option<String>,
 }
 
 type Opening = Shared<BoxFuture<'static, Result<(), String>>>;
@@ -370,6 +377,7 @@ impl Session {
         s.info.name = s.saved.name.clone();
         s.info.title = s.saved.title.clone().or_else(|| s.saved.name.clone());
         s.info.launched_by = s.saved.launched_by.clone();
+        s.info.account = s.saved.account.clone();
         s.info.profile = crate::chat::profile_of(s.saved.profile.as_deref());
         // Until agy says its configOptions (when the session starts again), the model and level kept stand for them.
         s.info.model = s.saved.model.clone();
@@ -803,6 +811,64 @@ impl AgySessions {
         self.lock().sessions.get(id).map(|s| s.info.cwd.clone())
     }
 
+    /// The sessions, running or hibernated, that run with the account of Antigravity `account`.
+    pub fn sessions_with_account(&self, account: &str) -> Vec<String> {
+        self.lock()
+            .sessions
+            .values()
+            .filter(|s| s.saved.account.as_deref() == Some(account))
+            .map(|s| s.info.session_id.clone())
+            .collect()
+    }
+
+    /// Makes the session `id` run with `account` from its next start (refused while its agy runs with another).
+    pub async fn set_account(&self, id: &str, account: Option<String>) -> Result<(), String> {
+        {
+            let mut inner = self.lock();
+            let s = inner.sessions.get_mut(id).ok_or(NO_SESSION)?;
+            if s.saved.account == account {
+                return Ok(());
+            }
+            if s.rpc.is_some() || s.opening.is_some() {
+                return Err("動いているセッションは、アカウントを替えて再開できません。".into());
+            }
+            s.saved.account.clone_from(&account);
+            s.info.account = account;
+        }
+        self.save().await;
+        self.changed();
+        Ok(())
+    }
+
+    /// Moves the sessions of the account `from` (logged out) to `to`: their agy stops (each hibernates, its turn
+    /// stopped) and starts again with `to` when used. Gives how many turns stopped.
+    pub async fn move_account(&self, from: &str, to: Option<String>) -> usize {
+        let (stopped, closing) = {
+            let mut inner = self.lock();
+            let mut stopped = 0;
+            let mut closing = Vec::new();
+            for s in inner
+                .sessions
+                .values_mut()
+                .filter(|s| s.saved.account.as_deref() == Some(from))
+            {
+                if s.turn.is_some() {
+                    stopped += 1;
+                }
+                closing.extend(s.rpc.clone());
+                s.saved.account.clone_from(&to);
+                s.info.account.clone_from(&to);
+            }
+            (stopped, closing)
+        };
+        for rpc in closing {
+            rpc.close();
+        }
+        self.save().await;
+        self.changed();
+        stopped
+    }
+
     /// The inputs still to be sent (an update waits for them).
     pub fn waiting_inputs(&self) -> usize {
         self.lock().sessions.values().map(|s| s.saved.queue.len()).sum()
@@ -841,7 +907,7 @@ impl AgySessions {
         effort: Option<&str>,
         parent: Option<SessionParent>,
     ) -> Result<String, String> {
-        self.start(cwd, name, effort, None, parent, false)
+        self.start(cwd, name, effort, None, parent, false, None)
             .await
             .map(|(id, _)| id)
     }
@@ -851,6 +917,8 @@ impl AgySessions {
     /// `effort` (one of Claude Code's), else to the default one. Returns the session's id, and a warning when a default
     /// was left out or the model or the thinking level could not be set. `chat`: a chat (chat.rs), which has the web
     /// only and is started without the rule of the sessions Gasho starts (it can do nothing the rule is about).
+    /// `account`: the account of Antigravity it runs with, kept (None: the default, not kept).
+    #[allow(clippy::too_many_arguments)]
     pub async fn start(
         self: &Arc<Self>,
         cwd: &str,
@@ -859,6 +927,7 @@ impl AgySessions {
         defaults: Option<&AgentDefault>,
         parent: Option<SessionParent>,
         chat: bool,
+        account: Option<String>,
     ) -> Result<(String, Option<String>), String> {
         if let Some(e) = effort
             && e.parse::<EffortLevel>().is_err()
@@ -873,7 +942,7 @@ impl AgySessions {
             Some(_) if !chat => (self.o.mcp_tools)(),
             _ => Tools::default(),
         };
-        let rpc = (self.o.start)(cwd, chat, self.handler())?;
+        let rpc = (self.o.start)(cwd, chat, account.as_deref(), self.handler())?;
         // Closed unless the session is added (also when the launch is given up on).
         let closing = CloseOnDrop::new(&rpc);
         // agy says nothing before it is asked: what it says from initialize on is kept until the session is added.
@@ -898,7 +967,7 @@ impl AgySessions {
                 .await
                 .map_err(|e| {
                     if matches!(e, RpcError::Failed { code: Some(-32000), .. }) {
-                        (self.o.logged_out)();
+                        (self.o.logged_out)(account.as_deref());
                     }
                     message_of(&e)
                 })
@@ -926,6 +995,7 @@ impl AgySessions {
             launched_by: parent,
             profile: chat.then(|| crate::chat::word_of(&SessionProfile::Chat).to_string()),
             tools,
+            account,
             ..Saved::default()
         };
         let config = opened.get("configOptions").unwrap_or(&Value::Null);
@@ -1165,7 +1235,7 @@ impl AgySessions {
     }
 
     async fn open(self: &Arc<Self>, id: &str, serial: u64) -> Result<(), String> {
-        let (cwd, fresh, chat, tools) = {
+        let (cwd, fresh, chat, tools, account) = {
             let mut inner = self.lock();
             let s = inner.session(id, serial).ok_or(NO_SESSION)?;
             (
@@ -1173,13 +1243,14 @@ impl AgySessions {
                 s.saved.entries.is_empty(),
                 s.saved.profile.is_some(),
                 s.saved.tools,
+                s.saved.account.clone(),
             )
         };
         if !tokio::fs::metadata(&cwd).await.is_ok_and(|m| m.is_dir()) {
             return self.failed_to_open(id, serial, format!("会話のフォルダーがありません：{cwd}"));
         }
         // A chat starts again as a chat: with its agent and hook, written into its folder again.
-        let rpc = match (self.o.start)(&cwd, chat, self.handler()) {
+        let rpc = match (self.o.start)(&cwd, chat, account.as_deref(), self.handler()) {
             Ok(r) => r,
             Err(e) => return self.failed_to_open(id, serial, e),
         };
@@ -1218,7 +1289,7 @@ impl AgySessions {
             let params = json!({ "sessionId": id, "cwd": cwd, "mcpServers": self.mcp_servers(tools) });
             rpc.request(method, params, Some(OPEN_TIMEOUT)).await.map_err(|e| {
                 if matches!(e, RpcError::Failed { code: Some(-32000), .. }) {
-                    (self.o.logged_out)();
+                    (self.o.logged_out)(account.as_deref());
                 }
                 message_of(&e)
             })
@@ -1548,7 +1619,8 @@ impl AgySessions {
             )
         };
         if matches!(answer, Err(RpcError::Failed { code: Some(-32000), .. })) {
-            (self.o.logged_out)();
+            let account = self.lock().sessions.get(id).and_then(|s| s.saved.account.clone());
+            (self.o.logged_out)(account.as_deref());
         }
         if !appended.is_empty() {
             (self.o.append)(id.into(), appended);
@@ -2075,8 +2147,8 @@ impl AgySessions {
         } else {
             "/"
         };
-        // Only listed: no conversation goes on in it.
-        let rpc = (self.o.start)(cwd, false, Arc::new(|_: &Arc<AcpRpc>, _| {}))?;
+        // Only listed, with the default account: no conversation goes on in it.
+        let rpc = (self.o.start)(cwd, false, None, Arc::new(|_: &Arc<AcpRpc>, _| {}))?;
         // Closed also when the listing is given up on (its future dropped by a timeout).
         let _closing = CloseOnDrop::new(&rpc);
         let listed = async {
@@ -2110,10 +2182,12 @@ impl AgySessions {
 
     /// Opens a past conversation of agy again (one of `history`'s) as a session: loads it, with what was said. One of a
     /// folder `chat_folder` says is a chat's (chat::ChatFolders) is opened again as a chat.
+    /// `account`: the account of Antigravity it runs with, kept (None: the default, not kept).
     pub async fn reopen(
         self: &Arc<Self>,
         id: &str,
         chat_folder: &(dyn Fn(&str) -> bool + Sync),
+        account: Option<String>,
     ) -> Result<String, String> {
         if self.has(id) {
             self.wake(id);
@@ -2141,6 +2215,7 @@ impl AgySessions {
             auto_name: title.is_none(),
             launched_at: now,
             last_activity_at: now,
+            account,
             ..Saved::default()
         };
         let serial = {

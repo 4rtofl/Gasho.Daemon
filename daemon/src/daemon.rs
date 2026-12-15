@@ -316,6 +316,7 @@ pub(crate) fn new_session(row: &AgentRow) -> SessionInfo {
 
 fn failed(error: &str) -> CommandResult {
     CommandResult {
+        account: None,
         automation_runs: None,
         changes: None,
         cloneable: None,
@@ -355,8 +356,10 @@ impl Daemon {
             codex_home: std::env::var_os("CODEX_HOME")
                 .filter(|h| !h.is_empty())
                 .map(PathBuf::from),
+            agy_home: cfg.agy_home.clone(),
             claude_bin: cfg.claude_bin.clone(),
             codex_bin: cfg.codex_bin.clone(),
+            agy_bin: cfg.agy_bin.clone(),
             changed: {
                 let me = me.clone();
                 Arc::new(move || {
@@ -1342,15 +1345,23 @@ impl Daemon {
                 ..c.clone()
             }),
         };
-        let accounts = self.accounts.machine(s.claude.is_some(), s.codex.is_some());
+        let agy_accounts = self.agy_accounts_on().then_some(true);
+        let accounts = self.accounts.machine(
+            s.claude.is_some(),
+            s.codex.is_some(),
+            agy_accounts.is_some() && s.antigravity.is_some(),
+        );
         let m = DaemonToHub::Capabilities {
             accounts: Some(accounts),
             beta_features: Some(self.beta_known()),
             can_automations: Some(true),
             can_manage_accounts: Some(true),
+            can_manage_antigravity_accounts: agy_accounts,
+            can_add_api_account: agy_accounts,
             can_read_account_usage: Some(true),
             can_pick_account: Some(true),
             can_pick_codex_account: Some(true),
+            can_pick_antigravity_account: agy_accounts,
             agents: Some(agents),
             can_end: Some(true),
             can_cancel_input: Some(true),
@@ -1503,7 +1514,8 @@ impl Daemon {
             | H::AccountLoginCode { .. }
             | H::AccountLoginCancel { .. }
             | H::AccountLogout { .. }
-            | H::AccountDefaultSet { .. } => return,
+            | H::AccountDefaultSet { .. }
+            | H::AccountApiAdd { .. } => return,
             // Answered by on_automation_message.
             H::AutomationSet { .. } | H::AutomationRuns { .. } => return,
             // launch.defaults, agent.defaults and worktree.name.result are launch.rs's.
