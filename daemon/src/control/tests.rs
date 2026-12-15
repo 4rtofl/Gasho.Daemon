@@ -283,6 +283,31 @@ fn parse_request_keeps_only_the_fields_of_each_op() {
         let req = json!({ "op": "session.launch", "cwd": "/a", "agent": agent, "effort": effort });
         assert!(parse_request(&req).unwrap_err().contains(error), "{req}");
     }
+    // A model is Claude Code's, which checks it itself; the other agents have models of their own.
+    assert_eq!(
+        parse_request(&json!({ "op": "session.launch", "cwd": "/a", "agent": "claude", "model": "claude-sonnet-5-5" })),
+        Ok(json!({ "op": "session.launch", "cwd": "/a", "agent": "claude", "model": "claude-sonnet-5-5" }))
+    );
+    for (agent, model, error) in [
+        (json!(null), json!(""), "model must not be empty"),
+        (json!(null), json!(3), "model must be a string"),
+        (
+            json!("codex"),
+            json!("gpt-5.5"),
+            "model is for Claude Code only, not codex",
+        ),
+        (
+            json!("qwen"),
+            json!("sonnet"),
+            "model is for Claude Code only, not qwen",
+        ),
+    ] {
+        let mut req = json!({ "op": "session.launch", "cwd": "/a", "model": model });
+        if !agent.is_null() {
+            req["agent"] = agent;
+        }
+        assert!(parse_request(&req).unwrap_err().contains(error), "{req}");
+    }
     assert_eq!(
         parse_request(&json!({ "op": "session.fork", "sessionId": "s", "chrome": true, "name": "n" })),
         Ok(json!({ "op": "session.fork", "sessionId": "s", "name": "n", "chrome": true }))
@@ -1115,5 +1140,58 @@ fn launch_with_an_account_asks_a_daemon_that_knows_it_and_sends_it() {
             json!({ "op": "session.launch", "cwd": "/a", "account": "home" })
         );
         assert!(parse_request(&json!({ "op": "session.launch", "cwd": "/a", "account": 1 })).is_err());
+    });
+}
+
+// 4rtofl/Gasho.Epic#833
+#[test]
+fn launch_with_a_model_asks_a_daemon_that_knows_it_and_sends_it() {
+    rt().block_on(async {
+        // gasho-daemon 1.90.0 knows the others but not --model: it would start Claude Code with the default model.
+        for (options, said) in [
+            (
+                json!(["effort", "antigravity", "account", "qwen"]),
+                Some("gasho-daemon 1.90.0 does not know --model and would start the session without it, so nothing was started"),
+            ),
+            (json!(["effort", "antigravity", "account", "qwen", "model"]), None),
+        ] {
+            let calls: &'static RefCell<Vec<Value>> = Box::leak(Box::new(RefCell::new(Vec::new())));
+            let status: &'static Value =
+                Box::leak(Box::new(json!({ "ok": true, "version": "1.90.0", "launchOptions": options })));
+            let p = printed();
+            let io = cli(
+                move |req| {
+                    calls.borrow_mut().push(req.clone());
+                    let answer = match req["op"].as_str().unwrap() {
+                        "daemon.status" => status.clone(),
+                        "session.launch" => json!({ "ok": true, "sessionId": SID }),
+                        _ => json!({ "ok": true, "sessions": [{ "sessionId": SID, "name": "w", "cwd": "/x", "agent": "claude" }] }),
+                    };
+                    boxed(std::future::ready(Ok(answer)))
+                },
+                p,
+            );
+            let r = session_command(&args(&["launch", "--cwd", "/x", "--model", "claude-sonnet-5-5"]), &io).await;
+            match said {
+                Some(said) => {
+                    let e = r.unwrap_err();
+                    assert!(e.contains(said), "{e}");
+                    assert_eq!(calls.borrow().len(), 1);
+                }
+                None => {
+                    r.unwrap();
+                    assert_eq!(
+                        calls.borrow()[1],
+                        json!({ "op": "session.launch", "cwd": "/x", "model": "claude-sonnet-5-5" })
+                    );
+                    let before = calls.borrow().len();
+                    let e = session_command(&args(&["launch", "--cwd", "/x", "--model", "--trust"]), &io)
+                        .await
+                        .unwrap_err();
+                    assert!(e.contains("--model needs a value"), "{e}");
+                    assert_eq!(calls.borrow().len(), before);
+                }
+            }
+        }
     });
 }
