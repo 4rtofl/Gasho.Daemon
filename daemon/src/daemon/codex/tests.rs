@@ -874,7 +874,7 @@ async fn files_sent_to_a_session_of_codex_are_kept_mentioned_and_its_images_show
     let (d, mut sent) = f.daemon();
     let mut seen = Vec::new();
     let launched = d
-        .launch_codex(&f.folder.to_string_lossy(), None, None, None, None, false, None)
+        .launch_codex(&f.folder.to_string_lossy(), None, None, None, None, false, false, None)
         .await;
     assert!(launched.ok);
     let file = |name: &str, data: &[u8]| InputFile {

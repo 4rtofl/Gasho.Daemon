@@ -11,6 +11,7 @@ use super::{Tools, answer_line, serve};
 const VISUALS: Tools = Tools {
     visuals: true,
     steps: false,
+    ..Tools::ALL
 };
 
 fn ask(msg: Value) -> Value {
@@ -177,10 +178,12 @@ fn the_tools_it_serves_are_those_tools_names_and_the_figures_alone_without_it() 
     let steps = Tools {
         visuals: false,
         steps: true,
+        ..Tools::default()
     };
     let both = Tools {
         visuals: true,
         steps: true,
+        ..Tools::default()
     };
     assert_eq!(Tools::of_args(&args(&["--tools", "steps"])), steps);
     assert_eq!(Tools::of_args(&args(&["--tools=visuals,steps"])), both);
@@ -228,6 +231,7 @@ fn set_steps_takes_a_right_list_and_refuses_the_others_as_an_error_of_the_tool()
     let on = Tools {
         visuals: false,
         steps: true,
+        ..Tools::default()
     };
     let call = |steps: Value| {
         ask_of(

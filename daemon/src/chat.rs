@@ -267,7 +267,9 @@ mod tests {
             tools: crate::mcp::Tools {
                 visuals: true,
                 steps: false,
+                ..Default::default()
             },
+            screen: None,
         };
         assert_eq!(
             claude_chat_args(Some(&mcp)),
@@ -287,7 +289,12 @@ mod tests {
     fn a_chat_of_claude_code_has_set_steps_while_work_steps_is_enabled() {
         let tools = |visuals, steps| GashoMcp {
             program: "/opt/gasho/gasho-daemon".into(),
-            tools: crate::mcp::Tools { visuals, steps },
+            tools: crate::mcp::Tools {
+                visuals,
+                steps,
+                ..Default::default()
+            },
+            screen: None,
         };
         assert_eq!(
             claude_chat_args(Some(&tools(false, true))),

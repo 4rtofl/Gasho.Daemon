@@ -4,14 +4,16 @@
 
 // `gasho-daemon mcp`: Gasho's MCP server, on stdio (JSON-RPC, one message a line). The sessions Gasho starts are given
 // it (session_args.rs), with the tools it serves named (`--tools`, Tools): visual_guide and visual_check for the figures of a reply (visuals.rs), set_steps for the steps
-// of a piece of work (steps.rs). It reads nothing but its input and keeps nothing: an agent starts it, and it ends
-// with its input.
+// of a piece of work (steps.rs), and the screen tools of the Beta feature senju (senju/tools.rs). It reads nothing but
+// its input and keeps nothing: an agent starts it, and it ends with its input. The screen tools alone reach out: each
+// call goes to gasho-daemon over its control socket (senju::tools::call_daemon), which decides whether it may go.
 use std::io::{BufRead, Write};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::daemon::DAEMON_VERSION;
+use crate::senju::tools as screen;
 use crate::{steps, visuals};
 
 /// The server's name: the agents call its tools mcp__gasho__visual_guide and so on (Claude Code).
@@ -24,26 +26,57 @@ pub const VISUAL_GUIDE: &str = "visual_guide";
 pub const VISUAL_CHECK: &str = "visual_check";
 pub const SET_STEPS: &str = "set_steps";
 
-/// The tools a session is given: the figures of a reply and the steps of a piece of work. A session keeps what it was
-/// started with (one started by an older gasho-daemon may have fewer).
+/// The tools a session is given: the figures of a reply, the steps of a piece of work, and the screen tools. A session
+/// keeps the figures' and the steps' as it was started with them (one started by an older gasho-daemon may have
+/// fewer); whether it has the screen tools is decided at each start (Tools::again).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Tools {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub visuals: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub steps: bool,
+    /// The screen tools (senju/tools.rs): given while the Beta feature senju is enabled and the Gasho server has told
+    /// of a Senju (Daemon::mcp_tools), unless the session was started without them (`no_screen`). Not saved: it is
+    /// decided at each start.
+    #[serde(skip)]
+    pub screen: bool,
+    /// Started without the screen tools (`gasho-daemon session launch --no-screen`): it is never given them, also
+    /// when it starts again.
+    #[serde(default, rename = "noScreen", skip_serializing_if = "std::ops::Not::not")]
+    pub no_screen: bool,
 }
 
 impl Tools {
-    /// Every tool: what the sessions started now are given.
+    /// The figures' and the steps' tools: what the sessions started now are given, besides the screen tools.
     pub const ALL: Tools = Tools {
         visuals: true,
         steps: true,
+        screen: false,
+        no_screen: false,
     };
 
     /// Whether there is any: a session given none is not given the server.
     pub fn any(self) -> bool {
-        self.visuals || self.steps
+        self.visuals || self.steps || self.screen
+    }
+
+    /// The same, never with the screen tools (`--no-screen`).
+    pub fn without_screen(self) -> Tools {
+        Tools {
+            screen: false,
+            no_screen: true,
+            ..self
+        }
+    }
+
+    /// The tools of a session that starts again (opened again, woken, forked) with these, when a session started now
+    /// would be given `now`: its own figures' and steps', and the screen tools as they are given now, unless it was
+    /// started without them.
+    pub fn again(self, now: Tools) -> Tools {
+        Tools {
+            screen: now.screen && !self.no_screen,
+            ..self
+        }
     }
 
     /// The words of `--tools` ("visuals,steps").
@@ -54,6 +87,9 @@ impl Tools {
         }
         if self.steps {
             w.push("steps");
+        }
+        if self.screen {
+            w.push("screen");
         }
         w.join(",")
     }
@@ -73,13 +109,15 @@ impl Tools {
         let Some(words) = words else {
             return Tools {
                 visuals: true,
-                steps: false,
+                ..Tools::default()
             };
         };
         let has = |name: &str| words.split(',').any(|w| w.trim() == name);
         Tools {
             visuals: has("visuals"),
             steps: has("steps"),
+            screen: has("screen"),
+            no_screen: false,
         }
     }
 
@@ -91,6 +129,9 @@ impl Tools {
         }
         if self.steps {
             n.push(SET_STEPS);
+        }
+        if self.screen {
+            n.extend(screen::NAMES);
         }
         n
     }
@@ -113,6 +154,9 @@ impl Tools {
         if self.steps {
             r.push_str(steps::RULE_TEXT);
         }
+        if self.screen {
+            r.push_str(screen::RULE_TEXT);
+        }
         r
     }
 }
@@ -129,6 +173,9 @@ fn tools(on: Tools) -> Value {
     }
     if on.steps {
         list.push(steps::tool(SET_STEPS));
+    }
+    if on.screen {
+        list.extend(screen::list());
     }
     Value::Array(list)
 }
@@ -241,6 +288,7 @@ fn call(on: Tools, params: &Value) -> Result<Value, (i64, String)> {
                 true,
             )),
         },
+        _ if screen::NAMES.contains(&name) => Ok(screen::call_daemon(name, &args, |k| std::env::var(k).ok())),
         _ => Err((-32602, format!("Unknown tool: {name}"))),
     }
 }
@@ -312,7 +360,7 @@ pub fn serve(on: Tools, input: impl BufRead, mut output: impl Write) -> std::io:
     Ok(())
 }
 
-/// `gasho-daemon mcp [--tools visuals,steps]`.
+/// `gasho-daemon mcp [--tools visuals,steps,screen]`.
 pub fn main(args: &[String]) -> i32 {
     match serve(Tools::of_args(args), std::io::stdin().lock(), std::io::stdout().lock()) {
         Ok(()) => 0,

@@ -97,11 +97,14 @@ impl Setup {
             mcp: Some(crate::session_args::GashoMcp {
                 program: "/opt/gasho/current/gasho-daemon".into(),
                 tools: Tools::default(),
+                screen: None,
             }),
             mcp_tools: Arc::new(move || Tools {
                 visuals: visuals.load(Ordering::SeqCst),
                 steps: steps.load(Ordering::SeqCst),
+                ..Tools::default()
             }),
+            screen_keys: None,
             start: Arc::new(move |cwd, chat, _account, instructions, handler| {
                 let mut args = vec!["acp".to_string()];
                 if !instructions.is_empty() {
@@ -178,6 +181,7 @@ fn blank() -> AgyOptions {
         instructions: Arc::new(|_| String::new()),
         mcp: None,
         mcp_tools: Arc::new(Tools::default),
+        screen_keys: None,
         start: Arc::new(|_, _, _, _, _| Err("none".into())),
         describe: Arc::new(|_| Box::pin(async { None })),
         changed: Arc::new(|| {}),
@@ -1337,7 +1341,7 @@ async fn after_session_resume_and_session_load_the_model_is_set_again_before_the
     };
     let (loaded, warning) = s
         .sessions
-        .start(&s.cwd, None, None, Some(&defaults), None, false, None)
+        .start(&s.cwd, None, None, Some(&defaults), None, false, false, None)
         .await
         .unwrap();
     assert_eq!(warning, None);
@@ -1407,7 +1411,7 @@ async fn a_session_starts_on_the_defaults_agy_offers_and_says_why_it_leaves_out_
         let cwd = s.cwd.clone();
         async move {
             sessions
-                .start(&cwd, None, asked, Some(&defaults), None, false, None)
+                .start(&cwd, None, asked, Some(&defaults), None, false, false, None)
                 .await
                 .unwrap()
         }
@@ -1448,7 +1452,7 @@ async fn a_chat_starts_agy_with_its_agent_and_without_gashos_rule_and_starts_it_
     let s = Setup::new();
     let (id, _) = s
         .sessions
-        .start(&s.cwd, None, None, None, None, true, None)
+        .start(&s.cwd, None, None, None, None, true, false, None)
         .await
         .unwrap();
     assert_eq!(last_start(&s), CHAT_START);
@@ -1595,7 +1599,7 @@ async fn a_conversation_started_while_work_steps_is_enabled_has_set_steps_and_ke
     );
     let (chat, _) = s
         .sessions
-        .start(&s.cwd, None, None, None, None, true, None)
+        .start(&s.cwd, None, None, None, None, true, false, None)
         .await
         .unwrap();
     assert_eq!(s.agy.received("session/new")[2]["params"]["mcpServers"], json!([]));

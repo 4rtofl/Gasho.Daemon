@@ -93,7 +93,7 @@ async fn serve(c: UnixStream, handle: Handler) {
 
 /// What session.launch takes that a daemon before it would leave out, starting the session without it. daemon.status
 /// names them, and `session launch` asks for it before it sends one.
-pub const LAUNCH_OPTIONS: [&str; 5] = ["effort", "antigravity", "account", "qwen", "model"];
+pub const LAUNCH_OPTIONS: [&str; 6] = ["effort", "antigravity", "account", "qwen", "model", "noScreen"];
 
 /// The agent an option names.
 fn agent_of(value: Option<&str>) -> Result<Option<&str>, String> {
@@ -197,6 +197,9 @@ pub fn parse_request(v: &Value) -> Result<Value, String> {
             if flag("chrome") {
                 put("chrome", json!(true));
             }
+            if flag("noScreen") {
+                put("noScreen", json!(true));
+            }
             if let Some(l) = launched_by.filter(|l| !l.is_empty()) {
                 put("launchedBy", json!(l));
             }
@@ -254,6 +257,8 @@ pub fn parse_request(v: &Value) -> Result<Value, String> {
             }
         }
         "daemon.status" => put("op", json!(op)),
+        // A call of a screen tool (`gasho-daemon mcp`): it only calls; no op here makes a grant or sets a policy.
+        crate::senju::tools::CALL_OP => return crate::daemon::screen::parse_call(&r),
         "daemon.update" => {
             let version = s("version", false)?;
             put("op", json!(op));
@@ -369,7 +374,7 @@ pub async fn control_request(file: &Path, req: &Value, timeout: Duration) -> Res
         .map_err(|_| format!("gasho-daemon did not answer on {} in time", file.display()))?
 }
 
-pub const SESSION_USAGE: &str = "  session launch --cwd DIR [--name NAME] [--agent claude|codex|antigravity|qwen] [--effort LEVEL] [--model MODEL] [--account ID] [--trust] [--chrome] [--prompt TEXT | --prompt-file FILE | --prompt -]
+pub const SESSION_USAGE: &str = "  session launch --cwd DIR [--name NAME] [--agent claude|codex|antigravity|qwen] [--effort LEVEL] [--model MODEL] [--account ID] [--trust] [--chrome] [--no-screen] [--prompt TEXT | --prompt-file FILE | --prompt -]
                                                    start a session in DIR (as Gasho does) and wait for it; with a
                                                    prompt, type it in. Prints {sessionId, name, cwd, terminal} as JSON:
                                                    \"name\" is the name Claude Code lists it under (ListAgents). With
@@ -396,6 +401,9 @@ pub const SESSION_USAGE: &str = "  session launch --cwd DIR [--name NAME] [--age
                                                    --account starts Claude Code with that saved account (its id, as
                                                    Gasho's account list has it: \"home\" or a UUID) in place of the
                                                    default
+                                                   --no-screen starts it without the screen tools, which a session
+                                                   is otherwise given while the Beta feature senju is on and Gasho
+                                                   has a Senju (also when it is woken, opened again or forked)
   session fork <NAME|ID> [--name NAME] [--chrome] [--prompt TEXT | --prompt-file FILE | --prompt -]
                                                    copy a session Gasho started, with its conversation so far, into a
                                                    new one in the same folder (as Gasho's fork does), and wait for it;
@@ -562,6 +570,7 @@ pub async fn session_command(args: &[String], io: &SessionCliIo<'_>) -> Result<(
             let effort = opt(args, "--effort")?;
             let model = opt(args, "--model")?;
             let account = opt(args, "--account")?;
+            let no_screen = args.iter().any(|a| a == "--no-screen");
             let prompt = text_of(
                 opt(args, "--prompt")?,
                 opt(args, "--prompt-file")?,
@@ -577,6 +586,7 @@ pub async fn session_command(args: &[String], io: &SessionCliIo<'_>) -> Result<(
                 (agent == Some("antigravity"), "antigravity", "--agent antigravity"),
                 (agent == Some("qwen"), "qwen", "--agent qwen"),
                 (account.is_some(), "account", "--account"),
+                (no_screen, "noScreen", "--no-screen"),
             ]
             .into_iter()
             .filter_map(|(asked, option, flag)| asked.then_some((option, flag)))
@@ -618,6 +628,9 @@ pub async fn session_command(args: &[String], io: &SessionCliIo<'_>) -> Result<(
             }
             if args.iter().any(|a| a == "--chrome") {
                 req.insert("chrome".into(), json!(true));
+            }
+            if no_screen {
+                req.insert("noScreen".into(), json!(true));
             }
             if let Some(a) = account {
                 req.insert("account".into(), json!(a));

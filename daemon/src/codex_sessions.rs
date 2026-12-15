@@ -120,6 +120,8 @@ pub struct CodexOptions {
     /// thread keeps what it was started with: when it is loaded again,
     /// and in its forks.
     pub mcp_tools: Arc<dyn Fn() -> Tools + Send + Sync>,
+    /// The keys of the screen tools (daemon/screen.rs): without them, no thread is given the screen tools.
+    pub screen_keys: Option<Arc<dyn crate::session_args::ScreenKeys>>,
     /// Starts the app-server of an account (accounts.rs's id) if it does not run; gives its socket, and whether it was
     /// started then.
     pub start_server: StartServer,
@@ -696,6 +698,8 @@ impl CodexSessions {
                         t.tools = Tools {
                             visuals: s.get("visuals").and_then(Value::as_bool) == Some(true),
                             steps: s.get("steps").and_then(Value::as_bool) == Some(true),
+                            no_screen: s.get("noScreen").and_then(Value::as_bool) == Some(true),
+                            ..Tools::default()
                         };
                         t.hibernated = s
                             .get("hibernated")
@@ -824,6 +828,7 @@ impl CodexSessions {
         defaults: Option<&AgentDefault>,
         launched_by: Option<SessionParent>,
         chat: bool,
+        no_screen: bool,
         account: Option<String>,
     ) -> Result<ThreadStarted, String> {
         let _hold = self.hold();
@@ -867,8 +872,13 @@ impl CodexSessions {
             params["config"] = json!({ "model_reasoning_effort": e });
         }
         // Gasho's MCP server and the rule on its tools: the thread keeps them.
-        let mcp = self.o.mcp.as_ref().and_then(|m| m.with((self.o.mcp_tools)()));
-        let tools = mcp.as_ref().map_or_else(Tools::default, |m| m.tools);
+        // A chat has the web only: no screen tools either.
+        let mut tools = (self.o.mcp_tools)();
+        if no_screen || chat {
+            tools = tools.without_screen();
+        }
+        let mcp = self.server(tools, None);
+        let tools = mcp.as_ref().map_or(tools, |m| m.tools);
         let rule = if chat {
             crate::chat::codex_chat_params(&mut params);
             tools.any().then(|| tools.rule())
@@ -883,7 +893,8 @@ impl CodexSessions {
         }
         let r = rpc.request("thread/start", params).await.map_err(|e| e.to_string())?;
         let thread_id = self
-            .adopt(
+            .adopt_keyed(
+                mcp.as_ref(),
                 &rpc,
                 "thread/start",
                 &r,
@@ -921,19 +932,20 @@ impl CodexSessions {
         };
         // A copy of a chat is a chat too; a copy of a thread with Gasho's MCP server has it too, as it has its rule.
         let chat = self.is_chat(source);
-        let tools = self.tools_of(source);
+        let tools = self.tools_again(source);
         let mut params = json!({ "threadId": source, "excludeTurns": true });
         if chat {
             crate::chat::codex_chat_params(&mut params);
         }
-        self.add_mcp(tools, &mut params);
+        let mcp = self.add_mcp(tools, None, &mut params);
         let r = match rpc.request("thread/fork", params).await {
             Ok(r) => r,
             Err(e) if is_rpc_failure(&e, "no rollout found") => return Err(NOTHING_SAID.into()),
             Err(e) => return Err(e.to_string()),
         };
         let cwd = r.get("thread").and_then(|t| str_at(t, "cwd")).map_or(cwd, String::from);
-        self.adopt(
+        self.adopt_keyed(
+            mcp.as_ref(),
             &rpc,
             "thread/fork",
             &r,
@@ -1380,11 +1392,68 @@ impl CodexSessions {
             .map_or_else(Tools::default, |t| t.tools)
     }
 
-    /// Gives the params of thread/resume or thread/fork Gasho's MCP server, with the tools of the thread.
-    fn add_mcp(&self, tools: Tools, params: &mut Value) {
-        if let Some(mcp) = self.o.mcp.as_ref().and_then(|m| m.with(tools)) {
-            mcp.add_to_codex(params);
+    /// The tools a thread is given when it starts again (resumed, forked): its own, with the screen tools as a thread
+    /// started now has them (unless it was started without them, or is a chat).
+    fn tools_again(&self, session_id: &str) -> Tools {
+        let tools = self.tools_of(session_id).again((self.o.mcp_tools)());
+        if self.is_chat(session_id) {
+            tools.without_screen()
+        } else {
+            tools
         }
+    }
+
+    /// Gasho's MCP server for a start of a thread with `tools` (`session`: its id, when it is known).
+    fn server(&self, tools: Tools, session: Option<&str>) -> Option<GashoMcp> {
+        self.o
+            .mcp
+            .as_ref()?
+            .for_start(tools, self.o.screen_keys.as_deref(), session)
+    }
+
+    /// Gives the params of thread/resume or thread/fork Gasho's MCP server, with the tools of the thread; the server.
+    fn add_mcp(&self, tools: Tools, session: Option<&str>, params: &mut Value) -> Option<GashoMcp> {
+        let mcp = self.server(tools, session)?;
+        mcp.add_to_codex(params);
+        Some(mcp)
+    }
+
+    /// adopt, then the key of the screen tools of `mcp` bound to the thread.
+    #[allow(clippy::too_many_arguments)]
+    async fn adopt_keyed(
+        self: &Arc<Self>,
+        mcp: Option<&GashoMcp>,
+        rpc: &Arc<CodexRpc>,
+        method: &str,
+        answer: &Value,
+        cwd: &str,
+        name: Option<&str>,
+        tell_codex: bool,
+        usage: ThreadUsage,
+        launched_by: Option<SessionParent>,
+        chat: bool,
+        tools: Tools,
+        account: &str,
+    ) -> Result<String, String> {
+        let id = self
+            .adopt(
+                rpc,
+                method,
+                answer,
+                cwd,
+                name,
+                tell_codex,
+                usage,
+                launched_by,
+                chat,
+                tools,
+                account,
+            )
+            .await?;
+        if let (Some(key), Some(keys)) = (mcp.and_then(GashoMcp::key), &self.o.screen_keys) {
+            keys.bind(key, &id);
+        }
+        Ok(id)
     }
 
     /// The developer instructions a thread in `cwd` starts with: the person's own (`developer_instructions` of their
@@ -2091,7 +2160,7 @@ impl CodexSessions {
         if self.is_chat(id) {
             crate::chat::codex_chat_params(&mut params);
         }
-        self.add_mcp(self.tools_of(id), &mut params);
+        self.add_mcp(self.tools_again(id), Some(id), &mut params);
         let r = rpc.request("thread/resume", params).await?;
         let thread = r.get("thread").cloned().unwrap_or(Value::Null);
         let (active, named) = {
@@ -2933,6 +3002,9 @@ impl CodexSessions {
                 }
                 if t.tools.steps {
                     o.insert("steps".into(), json!(true));
+                }
+                if t.tools.no_screen {
+                    o.insert("noScreen".into(), json!(true));
                 }
                 if let Some(p) = &t.info.profile {
                     o.insert("profile".into(), json!(crate::chat::word_of(p)));

@@ -601,6 +601,7 @@ fn a_chat_of_claude_code_starts_with_web_tools_only_and_is_marked_saved_and_its_
                 None,
                 Some(SessionProfile::Chat),
                 None,
+                false,
             )
             .await;
         assert_eq!(r.session_id.as_deref(), Some(SID), "{r:?}");
@@ -688,6 +689,7 @@ fn a_chat_is_never_started_with_claude_in_chrome_or_with_a_profile_this_version_
                     None,
                     Some(profile),
                     None,
+                    false,
                 )
                 .await
             }
@@ -3020,6 +3022,7 @@ fn a_session_starts_with_the_account_asked_for_keeps_it_and_says_it() {
                 None,
                 None,
                 account,
+                false,
             )
         };
         let picks = |sent: &mut tokio::sync::mpsc::UnboundedReceiver<String>| {
@@ -3157,6 +3160,7 @@ fn claude_code_gets_gashos_mcp_server_with_every_tool_and_their_paragraphs() {
                 None,
                 Some(SessionProfile::Chat),
                 None,
+                false,
             )
             .await;
         assert_eq!(r.session_id.as_deref(), Some(SID), "{r:?}");
@@ -3164,6 +3168,7 @@ fn claude_code_gets_gashos_mcp_server_with_every_tool_and_their_paragraphs() {
         let mcp = crate::session_args::GashoMcp {
             program: "/opt/gasho/current/gasho-daemon".into(),
             tools: crate::session_args::Tools::ALL,
+            screen: None,
         };
         for a in crate::chat::claude_chat_args(Some(&mcp)) {
             assert!(args.contains(&a), "{a} in {args:?}");
@@ -3205,6 +3210,7 @@ fn an_api_connection_added_from_the_control_socket_starts_sessions_with_its_api_
                     None,
                     None,
                     account.as_deref(),
+                    false,
                 )
                 .await
             }

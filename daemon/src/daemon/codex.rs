@@ -73,11 +73,13 @@ pub(super) fn codex_parts(
         mcp: mcp_program.map(|p| GashoMcp {
             program: p.to_path_buf(),
             tools: Tools::default(),
+            screen: None,
         }),
         mcp_tools: {
             let daemon = daemon.clone();
             Arc::new(move || daemon().map(|d| d.mcp_tools()).unwrap_or_default())
         },
+        screen_keys: Some(Arc::new(super::screen::DaemonKeys(Arc::new(daemon.clone())))),
         // Started outside gasho-daemon's service, if it does not run: a restart here must not stop its turns.
         start_server: {
             let (codex_bin, scopes, accounts) = (codex_bin.clone(), scopes.clone(), accounts.clone());
@@ -295,6 +297,7 @@ impl Daemon {
         defaults: Option<&AgentDefault>,
         launched_by: Option<&str>,
         chat: bool,
+        no_screen: bool,
         account: Option<String>,
     ) -> CommandResult {
         let dir = crate::util::resolve(Path::new(cwd));
@@ -328,7 +331,16 @@ impl Daemon {
         let parent = launched_by.and_then(|id| self.parent_at(id));
         match self
             .codex
-            .launch(&dir, checked.as_deref(), effort, defaults, parent, chat, account)
+            .launch(
+                &dir,
+                checked.as_deref(),
+                effort,
+                defaults,
+                parent,
+                chat,
+                no_screen,
+                account,
+            )
             .await
         {
             Ok(ThreadStarted { thread_id, warning }) => {

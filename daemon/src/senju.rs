@@ -27,6 +27,8 @@ use tokio::sync::oneshot;
 
 use crate::managed::random_uuid;
 
+pub mod tools;
+
 /// How the id of a question asked here starts: an answer to it (permission.answer) is this module's.
 pub const QUESTION_PREFIX: &str = "screen-";
 
@@ -513,11 +515,6 @@ impl Access {
         let mut sessions: Vec<String> = changed.into_iter().collect();
         sessions.sort();
         Changed { sessions }
-    }
-
-    /// The questions of a session whose calls stopped waiting: their sessions are told when they are answered.
-    pub fn open_questions(&self) -> usize {
-        self.asked.len()
     }
 }
 

@@ -339,15 +339,62 @@ pub fn reaction_args(plugin_dir: Option<&Path>, mcp: Option<&GashoMcp>, reaction
 pub struct GashoMcp {
     pub program: PathBuf,
     pub tools: Tools,
+    /// With the screen tools: the key that names the session to gasho-daemon (made anew at each start; see
+    /// Daemon::screen_key), and its control socket, which the server is given in its environment (senju::tools).
+    pub screen: Option<ScreenEnv>,
+}
+
+/// What `gasho-daemon mcp` is given for the screen tools (senju::tools::KEY_ENV and SOCKET_ENV).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ScreenEnv {
+    pub key: String,
+    pub socket: PathBuf,
+}
+
+/// The keys of the screen tools (daemon/screen.rs): one is made at each start of an agent with them, and bound to the
+/// session, at once when its id is known (`session`), else once it is (bind).
+pub trait ScreenKeys: Send + Sync {
+    fn make(&self, session: Option<&str>) -> Option<ScreenEnv>;
+    fn bind(&self, key: &str, session: &str);
 }
 
 impl GashoMcp {
-    /// The server with `tools`: none when there is no tool to give.
+    /// The server with `tools`: none when there is no tool to give. The key of the screen tools is not kept: each start
+    /// is given one of its own (with_screen).
     pub fn with(&self, tools: Tools) -> Option<GashoMcp> {
         tools.any().then(|| GashoMcp {
             program: self.program.clone(),
             tools,
+            screen: None,
         })
+    }
+
+    /// The same with the screen tools' key and socket (when it has the screen tools).
+    pub fn with_screen(mut self, key: String, socket: PathBuf) -> GashoMcp {
+        if self.tools.screen {
+            self.screen = Some(ScreenEnv { key, socket });
+        }
+        self
+    }
+
+    /// The server for a start of an agent with `tools` (none without any): with the screen tools, a key made for this
+    /// start by `keys` (bound to `session` when it is known; see key). Without `keys`, the screen tools are left out.
+    pub fn for_start(&self, tools: Tools, keys: Option<&dyn ScreenKeys>, session: Option<&str>) -> Option<GashoMcp> {
+        let env = tools.screen.then(|| keys.and_then(|k| k.make(session))).flatten();
+        let tools = Tools {
+            screen: env.is_some(),
+            ..tools
+        };
+        let m = self.with(tools)?;
+        Some(match env {
+            Some(e) => m.with_screen(e.key, e.socket),
+            None => m,
+        })
+    }
+
+    /// The key it was given for the screen tools, to bind once the session's id is known.
+    pub fn key(&self) -> Option<&str> {
+        self.screen.as_ref().map(|s| s.key.as_str())
     }
 
     fn command(&self) -> String {
@@ -359,9 +406,29 @@ impl GashoMcp {
         json!([crate::mcp::COMMAND, crate::mcp::TOOLS_OPTION, self.tools.words()])
     }
 
+    /// The variables of its environment: the screen tools' key and socket.
+    fn env(&self) -> Vec<(&'static str, String)> {
+        match &self.screen {
+            Some(s) => vec![
+                (crate::senju::tools::KEY_ENV, s.key.clone()),
+                (crate::senju::tools::SOCKET_ENV, s.socket.to_string_lossy().into_owned()),
+            ],
+            None => Vec::new(),
+        }
+    }
+
     /// Its entry in Claude Code's `--mcp-config` and in Codex's `mcp_servers`.
     fn stdio(&self) -> Value {
-        json!({ "command": self.command(), "args": self.args() })
+        let mut v = json!({ "command": self.command(), "args": self.args() });
+        let env = self.env();
+        if !env.is_empty() {
+            v["env"] = env
+                .into_iter()
+                .map(|(k, v)| (k.to_string(), json!(v)))
+                .collect::<Map<_, _>>()
+                .into();
+        }
+        v
     }
 
     /// The arguments of Claude Code: the server, added to the person's (or alone, with `--strict-mcp-config`), and
@@ -382,12 +449,24 @@ impl GashoMcp {
         if !params.get("config").is_some_and(Value::is_object) {
             params["config"] = json!({});
         }
-        params["config"][format!("mcp_servers.{}", crate::mcp::SERVER_NAME)] = self.stdio();
+        let mut server = self.stdio();
+        if self.tools.screen {
+            // The screen tools are not asked for in Codex: gasho-daemon asks the person (senju.rs). Their calls wait for
+            // the person's answer and for the Senju: longer than Codex waits for a tool by default.
+            server["default_tools_approval_mode"] = json!("approve");
+            server["tool_timeout_sec"] = json!(crate::senju::tools::TOOL_TIMEOUT.as_secs());
+        }
+        params["config"][format!("mcp_servers.{}", crate::mcp::SERVER_NAME)] = server;
     }
 
     /// Its entry in `mcpServers` of ACP's session/new, session/load and session/resume (Antigravity).
     pub fn acp(&self) -> Value {
-        json!({ "name": crate::mcp::SERVER_NAME, "command": self.command(), "args": self.args(), "env": [] })
+        let env: Vec<Value> = self
+            .env()
+            .into_iter()
+            .map(|(name, value)| json!({ "name": name, "value": value }))
+            .collect();
+        json!({ "name": crate::mcp::SERVER_NAME, "command": self.command(), "args": self.args(), "env": env })
     }
 }
 
@@ -398,18 +477,22 @@ mod tests {
     const NONE: Tools = Tools {
         visuals: false,
         steps: false,
+        ..Tools::ALL
     };
     const VISUALS: Tools = Tools {
         visuals: true,
         steps: false,
+        ..Tools::ALL
     };
     const STEPS: Tools = Tools {
         visuals: false,
         steps: true,
+        ..Tools::ALL
     };
     const BOTH: Tools = Tools {
         visuals: true,
         steps: true,
+        ..Tools::ALL
     };
 
     #[test]
@@ -572,6 +655,7 @@ mod tests {
         let mcp = GashoMcp {
             program: "/h/.local/share/gasho/daemon/current/gasho-daemon".into(),
             tools: VISUALS,
+            screen: None,
         };
         let plugin = Some(Path::new("/pkg/claude-plugin"));
         let off = agent_worktree_args(plugin, None);
@@ -679,6 +763,7 @@ mod tests {
         let base = GashoMcp {
             program: program.into(),
             tools: NONE,
+            screen: None,
         };
         assert_eq!(base.with(NONE), None);
         let steps = base.with(STEPS).unwrap();

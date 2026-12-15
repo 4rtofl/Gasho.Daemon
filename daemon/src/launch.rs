@@ -329,6 +329,8 @@ pub struct ClaudeStart {
     pub accept: Option<Accept>,
     /// The account of Claude Code it runs with (accounts.rs); the default when None.
     pub account: Option<String>,
+    /// Never with the screen tools (`--no-screen`; ManagedSession::no_screen).
+    pub no_screen: bool,
 }
 
 async fn sleep(d: Duration) {
@@ -606,6 +608,7 @@ impl Daemon {
                             None,
                             profile,
                             account.as_deref(),
+                            false,
                         )
                         .await
                     }),
@@ -749,8 +752,20 @@ impl Daemon {
         model: Option<&str>,
         launched_by: Option<&str>,
     ) -> CommandResult {
-        self.launch_with_profile(cwd, name, trust, agent, chrome, effort, model, launched_by, None, None)
-            .await
+        self.launch_with_profile(
+            cwd,
+            name,
+            trust,
+            agent,
+            chrome,
+            effort,
+            model,
+            launched_by,
+            None,
+            None,
+            false,
+        )
+        .await
     }
 
     /// `effort` is the level as the agent names it: one of Claude Code's (checked already), or one Codex checks against
@@ -770,6 +785,7 @@ impl Daemon {
         launched_by: Option<&str>,
         profile: Option<SessionProfile>,
         account: Option<&str>,
+        no_screen: bool,
     ) -> CommandResult {
         // A profile this version does not know is not started as an ordinary session.
         if profile == Some(SessionProfile::Unrecognized) {
@@ -792,8 +808,17 @@ impl Daemon {
                 error(CODEX_NO_CHROME)
             } else {
                 let defaults = self.l().agent_defaults.lock().unwrap().codex.clone();
-                self.launch_codex(cwd, name, effort, defaults.as_ref(), launched_by, chat, Some(account))
-                    .await
+                self.launch_codex(
+                    cwd,
+                    name,
+                    effort,
+                    defaults.as_ref(),
+                    launched_by,
+                    chat,
+                    no_screen,
+                    Some(account),
+                )
+                .await
             };
         }
         if agent == Some(AgentKind::Antigravity) || agent == Some(AgentKind::Qwen) {
@@ -811,7 +836,7 @@ impl Daemon {
                 // Claude Code's models are not agy's (nor Qwen Code's): a launch's `model` is left, as Codex's is.
                 // Qwen Code has no accounts (account_to_start refuses one asked for).
                 let account = (agent == Some(AgentKind::Antigravity)).then_some(account);
-                self.launch_antigravity(flavor, cwd, name, effort, launched_by, chat, account)
+                self.launch_antigravity(flavor, cwd, name, effort, launched_by, chat, no_screen, account)
                     .await
             };
         }
@@ -855,6 +880,7 @@ impl Daemon {
                     chrome,
                     chat,
                     account: Some(account.clone()),
+                    no_screen,
                     ..ClaudeStart::default()
                 },
                 None,
@@ -876,6 +902,7 @@ impl Daemon {
         m.chrome = chrome;
         m.launched_by = parent;
         m.account = Some(account);
+        m.no_screen = no_screen;
         if chat {
             m.profile = Some("chat".into());
             self.l().chat_folders.add(&dir_text);
@@ -994,12 +1021,22 @@ impl Daemon {
         let mut args = vec![format!("--remote-control={rc_name}")];
         args.extend(claude_args.iter().cloned());
         args.extend(status_args);
-        // Gasho's MCP server and the rule on its tools: the session keeps them.
-        let mcp = self.gasho_mcp();
+        // Gasho's MCP server and the rule on its tools: the session keeps them. The screen tools are given as they are
+        // now (unless it was started without them), and not to a chat nor a Reaction's conversation; their key is made
+        // for this start, and bound to the session once its id is known.
+        let reaction = if o.chat { None } else { self.reaction_rule(dir) };
+        let mut tools = self.mcp_tools();
+        if o.no_screen || o.chat || reaction.is_some() {
+            tools = tools.without_screen();
+        }
+        // Bound once started: a fork resumes another session's conversation under an id of its own.
+        let keys: &dyn crate::session_args::ScreenKeys = &**self;
+        let mcp = self.gasho_mcp().and_then(|m| m.for_start(tools, Some(keys), None));
+        let screen_key = mcp.as_ref().and_then(|m| m.key()).map(String::from);
         if o.chat {
             // A chat has no tool to work in a worktree with, nor the Skill tool.
             args.extend(crate::chat::claude_chat_args(mcp.as_ref()));
-        } else if let Some(reaction) = self.reaction_rule(dir) {
+        } else if let Some(reaction) = reaction {
             // A Reaction's conversation (in its folder, also opened again or woken): told which automation it changes.
             args.extend(crate::session_args::reaction_args(
                 self.l().plugin_dir.as_deref(),
@@ -1039,7 +1076,11 @@ impl Daemon {
                 format!(" with {}", claude_args.join(" "))
             }
         );
-        self.claude_listed(&terminal, pid, dir, rc_name, &o).await
+        let started = self.claude_listed(&terminal, pid, dir, rc_name, &o).await;
+        if let (Ok(s), Some(key)) = (&started, &screen_key) {
+            self.bind_screen_key(key, &s.session_id);
+        }
+        started
     }
 
     /// Answers what a Claude Code asks while it starts, until its file (or `claude agents`) has its session id.
@@ -3111,6 +3152,7 @@ impl Daemon {
                         s("launchedBy").as_deref(),
                         None,
                         s("account").as_deref(),
+                        flag("noScreen"),
                     )
                     .await,
                 )
@@ -3169,6 +3211,7 @@ impl Daemon {
                 self.control_remove_worktree(&path, force).await
             }
             "daemon.status" => self.control_status(),
+            crate::senju::tools::CALL_OP => self.screen_call(&req).await,
             "daemon.update" => {
                 let version = s("version").unwrap_or_default();
                 log!("daemon.update to {version} from the control socket");

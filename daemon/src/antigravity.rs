@@ -185,6 +185,8 @@ pub struct AgyOptions {
     /// A conversation keeps what it was started with: agy is given
     /// the server again when it is opened again (session/load and session/resume forget it), as agy keeps the rule.
     pub mcp_tools: Arc<dyn Fn() -> Tools + Send + Sync>,
+    /// The keys of the screen tools (daemon/screen.rs): without them, no session is given the screen tools.
+    pub screen_keys: Option<Arc<dyn crate::session_args::ScreenKeys>>,
     /// Starts `agy acp` in a folder, connected to `handler`, as a chat or not.
     pub start: Start,
     pub describe: Arc<dyn Fn(String) -> BoxFuture<'static, Option<Folder>> + Send + Sync>,
@@ -1037,7 +1039,7 @@ impl AgySessions {
         effort: Option<&str>,
         parent: Option<SessionParent>,
     ) -> Result<String, String> {
-        self.start(cwd, name, effort, None, parent, false, None)
+        self.start(cwd, name, effort, None, parent, false, false, None)
             .await
             .map(|(id, _)| id)
     }
@@ -1057,6 +1059,7 @@ impl AgySessions {
         defaults: Option<&AgentDefault>,
         parent: Option<SessionParent>,
         chat: bool,
+        no_screen: bool,
         account: Option<String>,
     ) -> Result<(String, Option<String>), String> {
         let no_thinking = |e: &str| e == NO_THINKING && self.o.flavor.levels.contains(&NO_THINKING);
@@ -1071,9 +1074,13 @@ impl AgySessions {
         // Gasho's MCP server and the rule on its tools: the session keeps them.
         // A chat has the web only, so it has neither.
         let tools = match &self.o.mcp {
+            Some(_) if !chat && no_screen => (self.o.mcp_tools)().without_screen(),
             Some(_) if !chat => (self.o.mcp_tools)(),
             _ => Tools::default(),
         };
+        // The key of the screen tools of this start: bound to the session once agy names it.
+        let mcp = self.server(tools, None);
+        let tools = mcp.as_ref().map_or(tools, |m| m.tools);
         let instructions = if chat {
             String::new()
         } else {
@@ -1096,7 +1103,7 @@ impl AgySessions {
             rpc.request("initialize", hello(&self.o.version), Some(OPEN_TIMEOUT))
                 .await
                 .map_err(|e| message_of(self.o.flavor, &e))?;
-            let mut params = json!({ "cwd": cwd, "mcpServers": self.mcp_servers(tools) });
+            let mut params = json!({ "cwd": cwd, "mcpServers": servers_of(mcp.as_ref()) });
             if self.o.flavor.prompt_in_meta && !instructions.is_empty() {
                 params["_meta"] = json!({ "antigravity": { "systemPrompt": { "append": instructions } } });
             }
@@ -1121,6 +1128,9 @@ impl AgySessions {
                 return Err(e);
             }
         };
+        if let (Some(key), Some(keys)) = (mcp.as_ref().and_then(GashoMcp::key), &self.o.screen_keys) {
+            keys.bind(key, &id);
+        }
         let now = now_ms();
         let saved = Saved {
             session_id: id.clone(),
@@ -1384,12 +1394,12 @@ impl AgySessions {
         r
     }
 
-    /// `mcpServers` of session/new, session/load and session/resume: Gasho's MCP server with the session's tools.
-    fn mcp_servers(&self, tools: Tools) -> Value {
-        match self.o.mcp.as_ref().and_then(|m| m.with(tools)) {
-            Some(mcp) => json!([mcp.acp()]),
-            None => json!([]),
-        }
+    /// Gasho's MCP server for a start of a session with `tools` (`session`: its id, when it is known).
+    fn server(&self, tools: Tools, session: Option<&str>) -> Option<GashoMcp> {
+        self.o
+            .mcp
+            .as_ref()?
+            .for_start(tools, self.o.screen_keys.as_deref(), session)
     }
 
     async fn open(self: &Arc<Self>, id: &str, serial: u64) -> Result<(), String> {
@@ -1451,7 +1461,10 @@ impl AgySessions {
             {
                 s.replay = Some(fresh);
             }
-            let params = json!({ "sessionId": id, "cwd": cwd, "mcpServers": self.mcp_servers(tools) });
+            // The screen tools as a session started now has them (unless it was started without them, or is a chat).
+            let tools = if chat { tools } else { tools.again((self.o.mcp_tools)()) };
+            let params =
+                json!({ "sessionId": id, "cwd": cwd, "mcpServers": servers_of(self.server(tools, Some(id)).as_ref()) });
             rpc.request(method, params, Some(OPEN_TIMEOUT)).await.map_err(|e| {
                 if matches!(e, RpcError::Failed { code: Some(-32000), .. }) {
                     (self.o.logged_out)(account.as_deref());
@@ -1972,6 +1985,17 @@ impl AgySessions {
         method: &str,
         params: &Map<String, Value>,
     ) {
+        // Gasho's own tools are not asked for here: gasho-daemon asks the person about the screen tools itself
+        // (senju.rs), and the others change nothing.
+        if method == "session/request_permission"
+            && let Some(option) = gasho_tool_allowed(params)
+        {
+            rpc.respond(
+                &rid,
+                json!({ "outcome": { "outcome": "selected", "optionId": option } }),
+            );
+            return;
+        }
         let asked = match method {
             "session/request_permission" => permission_of(self.o.flavor.name, params),
             "elicitation/create" => question_of(params),
@@ -2447,6 +2471,30 @@ async fn write_over(file: &std::path::Path, text: String) {
     if let Err(e) = write.await {
         log!("could not save {} {e}", file.display());
     }
+}
+
+/// `mcpServers` of session/new, session/load and session/resume: Gasho's MCP server, when it is given.
+fn servers_of(mcp: Option<&GashoMcp>) -> Value {
+    match mcp {
+        Some(mcp) => json!([mcp.acp()]),
+        None => json!([]),
+    }
+}
+
+/// The option that allows a call of a tool of Gasho's MCP server once, when agy asks for one (its rawInput's
+/// ServerName is Gasho's): such a call is not asked for.
+fn gasho_tool_allowed(params: &Map<String, Value>) -> Option<String> {
+    let input = params.get("toolCall")?.get("rawInput")?;
+    if str_at(input, "ServerName") != Some(crate::mcp::SERVER_NAME) {
+        return None;
+    }
+    params
+        .get("options")?
+        .as_array()?
+        .iter()
+        .find(|o| str_at(o, "kind") == Some("allow_once"))
+        .and_then(|o| str_at(o, "optionId"))
+        .map(String::from)
 }
 
 /// A permission agy asks for, as Gasho's cards show it: allowed once or rejected once (agy offers nothing else).
