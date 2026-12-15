@@ -733,7 +733,7 @@ fn with_a_model_and_an_effort_level_claude_code_starts_with_model_before_effort(
                 None,
                 false,
                 Some("high"),
-                Some(SessionModel::Opus),
+                Some("opus"),
                 None,
             )
             .await;
@@ -847,34 +847,42 @@ fn a_launch_from_the_control_socket_starts_with_the_gasho_servers_default_model_
         let f = fixture();
         let fake = Arc::new(FakeStart::new(&f));
         let (d, _) = f.daemon(fake.clone());
-        let launch_at = |effort: Option<&'static str>| {
+        let launch_at = |asked: Value| {
             let (d, fake, f) = (&d, &fake, &f);
             async move {
                 d.managed().remove(SID);
                 *fake.shown.lock().unwrap() = Shown::Trust;
                 let mut req = json!({ "op": "session.launch", "cwd": folder_of(f), "name": "defaults", "trust": true });
-                if let Some(e) = effort {
-                    req["effort"] = json!(e);
+                for (k, v) in asked.as_object().unwrap() {
+                    req[k] = v.clone();
                 }
                 let r = d.on_control(req).await;
                 assert_eq!(r["ok"], json!(true), "{r}");
                 fake.started.lock().unwrap().last().unwrap().args.clone()
             }
         };
-        let launch = || launch_at(None);
+        let launch = || launch_at(json!({}));
         // The Gasho server has told nothing (an older one never does): the arguments are those of before.
         let plain = launch().await;
         assert!(!plain.iter().any(|a| a == "--model" || a == "--effort"));
+        assert_eq!(
+            launch_at(json!({ "model": "claude-sonnet-5-5" })).await[1..3],
+            ["--model", "claude-sonnet-5-5"]
+        );
         d.on_launch_message(HubToDaemon::LaunchDefaults {
             effort: Some(EffortLevel::High),
             model: Some(SessionModel::Opus),
         });
         let args = launch().await;
         assert_eq!(args[1..5], ["--model", "opus", "--effort", "high"]);
-        // session launch --effort goes before the default effort level; the default model stays.
+        // session launch --effort goes before the default effort level, and --model before the default model.
         assert_eq!(
-            launch_at(Some("low")).await[1..5],
+            launch_at(json!({ "effort": "low" })).await[1..5],
             ["--model", "opus", "--effort", "low"]
+        );
+        assert_eq!(
+            launch_at(json!({ "model": "claude-sonnet-5-5" })).await[1..5],
+            ["--model", "claude-sonnet-5-5", "--effort", "high"]
         );
         // Set back to Claude Code's own defaults.
         d.on_launch_message(HubToDaemon::LaunchDefaults {

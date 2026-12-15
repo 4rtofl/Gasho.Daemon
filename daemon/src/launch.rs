@@ -587,7 +587,10 @@ impl Daemon {
                     .filter(|e| *e != EffortLevel::Unrecognized && agent != Some(AgentKind::Codex))
                     .as_ref()
                     .and_then(word);
-                let model = model.filter(|m| !matches!(m, SessionModel::Default | SessionModel::Unrecognized));
+                let model = model
+                    .filter(|m| !matches!(m, SessionModel::Default | SessionModel::Unrecognized))
+                    .as_ref()
+                    .and_then(word);
                 (
                     request_id,
                     Box::pin(async move {
@@ -598,7 +601,7 @@ impl Daemon {
                             agent,
                             false,
                             effort.as_deref(),
-                            model,
+                            model.as_deref(),
                             None,
                             profile,
                             account.as_deref(),
@@ -742,7 +745,7 @@ impl Daemon {
         agent: Option<AgentKind>,
         chrome: bool,
         effort: Option<&str>,
-        model: Option<SessionModel>,
+        model: Option<&str>,
         launched_by: Option<&str>,
     ) -> CommandResult {
         self.launch_with_profile(cwd, name, trust, agent, chrome, effort, model, launched_by, None, None)
@@ -750,7 +753,8 @@ impl Daemon {
     }
 
     /// `effort` is the level as the agent names it: one of Claude Code's (checked already), or one Codex checks against
-    /// its model. `profile`: a chat (chat.rs) of Claude Code, Codex or Antigravity; a session started in a chat's folder is one too.
+    /// its model. `model` is Claude Code's, as its --model takes it (an alias such as sonnet, or a model's name).
+    /// `profile`: a chat (chat.rs) of Claude Code, Codex or Antigravity; a session started in a chat's folder is one too.
     /// `account`: the account of Claude Code (of Codex) to start with (Daemon::account_to_start); the default when None.
     #[allow(clippy::too_many_arguments)]
     pub async fn launch_with_profile(
@@ -761,7 +765,7 @@ impl Daemon {
         agent: Option<AgentKind>,
         chrome: bool,
         effort: Option<&str>,
-        model: Option<SessionModel>,
+        model: Option<&str>,
         launched_by: Option<&str>,
         profile: Option<SessionProfile>,
         account: Option<&str>,
@@ -834,8 +838,8 @@ impl Daemon {
             )
         });
         let mut claude_args = Vec::new();
-        if let Some(m) = model.as_ref().and_then(word) {
-            claude_args.extend(["--model".to_string(), m]);
+        if let Some(m) = model {
+            claude_args.extend(["--model".to_string(), m.to_string()]);
         }
         if let Some(e) = effort {
             claude_args.extend(["--effort".to_string(), e.to_string()]);
@@ -3067,7 +3071,7 @@ impl Daemon {
             "session.launch" => {
                 let cwd = s("cwd").unwrap_or_default();
                 log!("session.launch in {cwd} from the control socket");
-                let (default_effort, model) = *self.l().launch_defaults.lock().unwrap();
+                let (default_effort, default_model) = *self.l().launch_defaults.lock().unwrap();
                 let agent = match s("agent").as_deref() {
                     Some("codex") => Some(AgentKind::Codex),
                     Some("antigravity") => Some(AgentKind::Antigravity),
@@ -3082,6 +3086,7 @@ impl Daemon {
                         .as_ref()
                         .and_then(word)
                 });
+                let model = s("model").or_else(|| default_model.as_ref().and_then(word));
                 answer(
                     self.launch_with_profile(
                         &cwd,
@@ -3090,7 +3095,7 @@ impl Daemon {
                         agent,
                         flag("chrome"),
                         effort.as_deref(),
-                        model,
+                        model.as_deref(),
                         s("launchedBy").as_deref(),
                         None,
                         s("account").as_deref(),
