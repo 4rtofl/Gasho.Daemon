@@ -31,10 +31,9 @@ pub fn no_tools_text(home: Option<&std::path::Path>) -> String {
     }
 }
 
-/// What the mock says when a call was refused (the tool answered an error), and the step does not go on: the turn
-/// ends, as the rule on the screen tools says (senju::tools::RULE_TEXT).
-pub const REFUSED_TEXT: &str =
-    "画面の道具が断られたので、答えの文のとおりにし、同じ呼び出しは繰り返さずに、ここで止めます。";
+/// What the mock says when a call was refused (the tool answered an error: refused, or the person's answer has not come
+/// yet), and the step does not go on: the turn ends, as the rule on the screen tools says (senju::tools::RULE_TEXT).
+pub const REFUSED_TEXT: &str = "画面の道具が使えないと答えた（断られた、または確認の答えを待っている）ので、答えの文のとおりにし、同じ呼び出しは繰り返さずに、ここで止めます。";
 
 /// A server's entry with the screen tools: its `--tools` has `screen`, and its environment the key and the socket
 /// (`env` as an object, as Claude Code and Codex take it, or as ACP's list of names and values).
