@@ -6,7 +6,7 @@ SPDX-License-Identifier: MPL-2.0
 
 # gasho-protocol
 
-Gasho の protocol（gasho-daemon・Gasho サーバー・画面のあいだのメッセージ）の Rust の型です。4rtofl/Gasho.Hub#1 で決めた形で、TypeScript の protocol から JSON Schema を作り、`protogen`（`../protogen/`）で Rust の型にします。
+Gasho の protocol（gasho-daemon・Gasho サーバー・画面・gasho-senju のあいだのメッセージ）の Rust の型です。4rtofl/Gasho.Hub#1 で決めた形で、TypeScript の protocol から JSON Schema を作り、`protogen`（`../protogen/`）で Rust の型にします。
 
 **仮の置き場です。** `protogen` とこの crate の置き場は、まだ決まっていません。4rtofl/Gasho.Hub#2（protocol を Gasho.Hub に移す）が終わったら、`protogen` と一緒に Gasho.Hub に移し、ここからは消します。
 
@@ -15,7 +15,7 @@ Gasho の protocol（gasho-daemon・Gasho サーバー・画面のあいだの�
 | ファイル | 中身 |
 |---|---|
 | `schema/protocol.ts` | 4rtofl/Gasho の `packages/protocol/src/index.ts`（91a86d8）の写しに、整数のフィールドの印 `Int`（`@asType integer`）を付けたもの。Gasho の protocol にはまだ `Int` が無いので、ここで付けています。どこを `Int` にしたかと根拠は `schema/int-fields.md` |
-| `schema/roots.ts` | 型を作るもの（`DaemonToHub`・`HubToDaemon`・`PairRequest`・`PairResponse`、プラグインの daemon の部分のプロセスとのあいだの `ToHost`・`FromHost`） |
+| `schema/roots.ts` | 型を作るもの（`DaemonToHub`・`HubToDaemon`・`PairRequest`・`PairResponse`、プラグインの daemon の部分のプロセスとのあいだの `ToHost`・`FromHost`、gasho-senju と Gasho サーバーのあいだの `SenjuToHub`・`HubToSenju`） |
 | `schema/protocol.schema.json` | `protocol.ts` から作った JSON Schema（ts-json-schema-generator 2.4.0） |
 | `src/generated.rs` | `protocol.schema.json` から `protogen` で作った Rust の型。手で直さない |
 | `src/int.rs` | 整数の型 `Int` |

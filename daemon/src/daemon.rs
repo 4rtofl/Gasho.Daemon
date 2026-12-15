@@ -320,6 +320,7 @@ pub(crate) fn new_session(row: &AgentRow) -> SessionInfo {
         fast: None,
         waiting_for: None,
         awaiting: None,
+        screen_grants: None,
         work: None,
         worktree: None,
     }
@@ -1556,6 +1557,9 @@ impl Daemon {
             | H::AccountApiAdd { .. } => return,
             // Answered by on_automation_message.
             H::AutomationSet { .. } | H::AutomationRuns { .. } => return,
+            // The screen tools of the Beta feature senju (4rtofl/Gasho.Epic#782) come later: until then, these are
+            // ignored as a type not known is.
+            H::ScreenResult { .. } | H::Senju { .. } | H::ScreenGrant { .. } | H::ScreenRevoke { .. } => return,
             // launch.defaults, agent.defaults and worktree.name.result are launch.rs's.
             H::Welcome
             | H::LaunchDefaults { .. }
