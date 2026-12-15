@@ -168,6 +168,8 @@ pub struct Launched {
     pub asleep: crate::asleep::Asleep,
     /// The folders chats were started in (chat.rs), kept beside managed.json.
     pub chat_folders: crate::chat::ChatFolders,
+    /// The sessions whose tab is pinned (daemon/pins.rs), kept beside managed.json.
+    pub pins: crate::daemon::pins::Pins,
 }
 
 impl Launched {
@@ -178,9 +180,11 @@ impl Launched {
         plugin_dir: Option<PathBuf>,
     ) -> Launched {
         let chat_folders = crate::chat::ChatFolders::load(file.with_file_name("chat-folders.json"));
+        let pins = crate::daemon::pins::Pins::load(file.with_file_name("pinned-sessions.json"));
         Launched {
             terminals,
             chat_folders,
+            pins,
             managed: Mutex::new(ManagedSessions::new(file)),
             save_lock: tokio::sync::Mutex::new(()),
             own_pids: Mutex::new(HashSet::new()),
@@ -657,11 +661,28 @@ impl Daemon {
                     Box::pin(async move { d.rename(&session_id, &name, &id).await }),
                 )
             }
+            H::SessionPin {
+                request_id,
+                session_id,
+                pinned,
+            } => {
+                let d = self.clone();
+                (request_id, Box::pin(async move { d.pin(&session_id, pinned) }))
+            }
             H::SessionRemove {
                 request_id, session_id, ..
             } => {
                 let d = self.clone();
-                (request_id, Box::pin(async move { d.remove(&session_id).await }))
+                (
+                    request_id,
+                    Box::pin(async move {
+                        let r = d.remove(&session_id).await;
+                        if r.ok {
+                            d.l().pins.set(&session_id, false);
+                        }
+                        r
+                    }),
+                )
             }
             H::SessionEnd {
                 request_id,
@@ -2674,6 +2695,7 @@ impl Daemon {
             if !self.managed().rekey(&from, &to) {
                 continue;
             }
+            self.l().pins.rekey(&from, &to);
             self.l().following_new_ids.store(true, Ordering::SeqCst);
             {
                 let mut settle = self.l().settle_until.lock().unwrap();
