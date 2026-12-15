@@ -168,6 +168,8 @@ pub struct Launched {
     pub asleep: crate::asleep::Asleep,
     /// The folders chats were started in (chat.rs), kept beside managed.json.
     pub chat_folders: crate::chat::ChatFolders,
+    /// The sessions whose tab is pinned (daemon/pins.rs), kept beside managed.json.
+    pub pins: crate::daemon::pins::Pins,
 }
 
 impl Launched {
@@ -178,9 +180,11 @@ impl Launched {
         plugin_dir: Option<PathBuf>,
     ) -> Launched {
         let chat_folders = crate::chat::ChatFolders::load(file.with_file_name("chat-folders.json"));
+        let pins = crate::daemon::pins::Pins::load(file.with_file_name("pinned-sessions.json"));
         Launched {
             terminals,
             chat_folders,
+            pins,
             managed: Mutex::new(ManagedSessions::new(file)),
             save_lock: tokio::sync::Mutex::new(()),
             own_pids: Mutex::new(HashSet::new()),
@@ -584,7 +588,10 @@ impl Daemon {
                     .filter(|e| *e != EffortLevel::Unrecognized && agent != Some(AgentKind::Codex))
                     .as_ref()
                     .and_then(word);
-                let model = model.filter(|m| !matches!(m, SessionModel::Default | SessionModel::Unrecognized));
+                let model = model
+                    .filter(|m| !matches!(m, SessionModel::Default | SessionModel::Unrecognized))
+                    .as_ref()
+                    .and_then(word);
                 (
                     request_id,
                     Box::pin(async move {
@@ -595,7 +602,7 @@ impl Daemon {
                             agent,
                             false,
                             effort.as_deref(),
-                            model,
+                            model.as_deref(),
                             None,
                             profile,
                             account.as_deref(),
@@ -658,11 +665,28 @@ impl Daemon {
                     Box::pin(async move { d.rename(&session_id, &name, &id).await }),
                 )
             }
+            H::SessionPin {
+                request_id,
+                session_id,
+                pinned,
+            } => {
+                let d = self.clone();
+                (request_id, Box::pin(async move { d.pin(&session_id, pinned) }))
+            }
             H::SessionRemove {
                 request_id, session_id, ..
             } => {
                 let d = self.clone();
-                (request_id, Box::pin(async move { d.remove(&session_id).await }))
+                (
+                    request_id,
+                    Box::pin(async move {
+                        let r = d.remove(&session_id).await;
+                        if r.ok {
+                            d.l().pins.set(&session_id, false);
+                        }
+                        r
+                    }),
+                )
             }
             H::SessionEnd {
                 request_id,
@@ -722,7 +746,7 @@ impl Daemon {
         agent: Option<AgentKind>,
         chrome: bool,
         effort: Option<&str>,
-        model: Option<SessionModel>,
+        model: Option<&str>,
         launched_by: Option<&str>,
     ) -> CommandResult {
         self.launch_with_profile(cwd, name, trust, agent, chrome, effort, model, launched_by, None, None)
@@ -730,7 +754,8 @@ impl Daemon {
     }
 
     /// `effort` is the level as the agent names it: one of Claude Code's (checked already), or one Codex checks against
-    /// its model. `profile`: a chat (chat.rs) of Claude Code, Codex or Antigravity; a session started in a chat's folder is one too.
+    /// its model. `model` is Claude Code's, as its --model takes it (an alias such as sonnet, or a model's name).
+    /// `profile`: a chat (chat.rs) of Claude Code, Codex or Antigravity; a session started in a chat's folder is one too.
     /// `account`: the account of Claude Code (of Codex) to start with (Daemon::account_to_start); the default when None.
     #[allow(clippy::too_many_arguments)]
     pub async fn launch_with_profile(
@@ -741,7 +766,7 @@ impl Daemon {
         agent: Option<AgentKind>,
         chrome: bool,
         effort: Option<&str>,
-        model: Option<SessionModel>,
+        model: Option<&str>,
         launched_by: Option<&str>,
         profile: Option<SessionProfile>,
         account: Option<&str>,
@@ -814,8 +839,8 @@ impl Daemon {
             )
         });
         let mut claude_args = Vec::new();
-        if let Some(m) = model.as_ref().and_then(word) {
-            claude_args.extend(["--model".to_string(), m]);
+        if let Some(m) = model {
+            claude_args.extend(["--model".to_string(), m.to_string()]);
         }
         if let Some(e) = effort {
             claude_args.extend(["--effort".to_string(), e.to_string()]);
@@ -2682,6 +2707,7 @@ impl Daemon {
             if !self.managed().rekey(&from, &to) {
                 continue;
             }
+            self.l().pins.rekey(&from, &to);
             self.l().following_new_ids.store(true, Ordering::SeqCst);
             {
                 let mut settle = self.l().settle_until.lock().unwrap();
@@ -3057,7 +3083,7 @@ impl Daemon {
             "session.launch" => {
                 let cwd = s("cwd").unwrap_or_default();
                 log!("session.launch in {cwd} from the control socket");
-                let (default_effort, model) = *self.l().launch_defaults.lock().unwrap();
+                let (default_effort, default_model) = *self.l().launch_defaults.lock().unwrap();
                 let agent = match s("agent").as_deref() {
                     Some("codex") => Some(AgentKind::Codex),
                     Some("antigravity") => Some(AgentKind::Antigravity),
@@ -3072,6 +3098,7 @@ impl Daemon {
                         .as_ref()
                         .and_then(word)
                 });
+                let model = s("model").or_else(|| default_model.as_ref().and_then(word));
                 answer(
                     self.launch_with_profile(
                         &cwd,
@@ -3080,7 +3107,7 @@ impl Daemon {
                         agent,
                         flag("chrome"),
                         effort.as_deref(),
-                        model,
+                        model.as_deref(),
                         s("launchedBy").as_deref(),
                         None,
                         s("account").as_deref(),

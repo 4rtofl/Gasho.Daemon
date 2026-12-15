@@ -234,6 +234,12 @@ export interface SessionInfo {
    */
   profile?: SessionProfile;
   /**
+   * The session's tab is pinned (session.pin): the screens put it at the left end, with its status and its agent only.
+   * gasho-daemon keeps it across restarts, the same for every screen. Only while the Beta feature session-tab-pin is
+   * enabled; absent otherwise, when not pinned, and from a gasho-daemon before it was added.
+   */
+  pinned?: boolean;
+  /**
    * While the session is at work (busy, or waiting for an answer: the same work goes on), when that work started and
    * the tokens the session had written then; absent out of work. Added by gasho-hub (1.27.1 and later), not sent by
    * gasho-daemon. Gasho.Hub docs/sessions.md.
@@ -918,6 +924,8 @@ export interface MachineInfo {
   canReadUsage?: boolean;
   /** Whether gasho-daemon takes back an input waiting (session.cancelInput). */
   canCancelInput?: boolean;
+  /** Whether gasho-daemon pins a session's tab and unpins it (session.pin). */
+  canPinSessions?: boolean;
   /** Whether gasho-daemon lists the GitHub repositories its GitHub CLI can clone (repo.cloneable). */
   canListCloneable?: boolean;
   /** Whether gasho-daemon opens a login shell in a session's folder in a terminal (terminal.open). */
@@ -1971,6 +1979,8 @@ export type DaemonToHub =
       canTerminal?: boolean;
       /** Answers session.cancelInput. */
       canCancelInput?: boolean;
+      /** Answers session.pin. */
+      canPinSessions?: boolean;
       /** Answers repo.cloneable. */
       canListCloneable?: boolean;
       /**
@@ -2517,6 +2527,11 @@ export type SessionCommand =
    * official apps), typed like an input once the session is idle.
    */
   | { type: "session.rename"; sessionId: string; name: string }
+  /**
+   * Pins the session's tab (`pinned: true`) or unpins it (SessionInfo.pinned), for every screen. Any session listed can
+   * be pinned. Refused while the Beta feature session-tab-pin is not enabled.
+   */
+  | { type: "session.pin"; sessionId: string; pinned: boolean }
   /**
    * Starts a copy of a session started from Gasho, with its conversation so far, in the same folder
    * (`claude --resume <id> --fork-session`, or Codex's thread/fork). The session itself goes on as it was. `account`:

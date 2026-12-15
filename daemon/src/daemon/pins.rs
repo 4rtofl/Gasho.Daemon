@@ -1,0 +1,232 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// The sessions whose tab is pinned (SessionInfo.pinned, session.pin; 4rtofl/Gasho.Epic#800, the Beta feature
+// session-tab-pin). gasho-daemon keeps them in pinned-sessions.json beside managed.json, so that every screen shows the
+// same tabs pinned and they stay pinned when gasho-daemon restarts. Any session listed can be pinned, also one started
+// outside Gasho: they are kept by id, not with what is saved of the sessions started from Gasho.
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+use gasho_protocol::{CommandResult, SessionInfo};
+
+use super::Daemon;
+use super::beta::SESSION_TAB_PIN;
+use crate::launch::{error, result};
+use crate::log;
+
+/// At most this many ids are kept, the latest pinned last: a session that ended outside Gasho is not told of, so its
+/// id stays until it is pushed out.
+const MAX_PINNED: usize = 200;
+
+/// The ids of the sessions pinned, the earliest pinned first.
+pub(crate) struct Pins {
+    file: PathBuf,
+    ids: Mutex<Vec<String>>,
+}
+
+impl Pins {
+    /// Reads `file`; none when there is none yet, or when it cannot be read (logged).
+    pub(crate) fn load(file: PathBuf) -> Pins {
+        let ids = match std::fs::read_to_string(&file) {
+            Ok(text) => serde_json::from_str::<Vec<String>>(&text).unwrap_or_else(|e| {
+                log!("cannot read {}; starting without the pinned tabs {e}", file.display());
+                Vec::new()
+            }),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+            Err(e) => {
+                log!("cannot read {}; starting without the pinned tabs {e}", file.display());
+                Vec::new()
+            }
+        };
+        Pins {
+            file,
+            ids: Mutex::new(ids),
+        }
+    }
+
+    pub(crate) fn has(&self, id: &str) -> bool {
+        self.ids.lock().unwrap().iter().any(|p| p == id)
+    }
+
+    /// Pins the session or unpins it, and saves the list when it changed.
+    pub(crate) fn set(&self, id: &str, pinned: bool) {
+        self.change(|ids| {
+            let at = ids.iter().position(|p| p == id);
+            match (pinned, at) {
+                (true, None) => {
+                    ids.push(id.to_string());
+                    let over = ids.len().saturating_sub(MAX_PINNED);
+                    ids.drain(..over);
+                    true
+                }
+                (false, Some(at)) => {
+                    ids.remove(at);
+                    true
+                }
+                _ => false,
+            }
+        });
+    }
+
+    /// The session goes on under another id (/clear): it stays pinned.
+    pub(crate) fn rekey(&self, from: &str, to: &str) {
+        self.change(|ids| {
+            let Some(at) = ids.iter().position(|p| p == from) else {
+                return false;
+            };
+            ids[at] = to.to_string();
+            true
+        });
+    }
+
+    fn change(&self, f: impl FnOnce(&mut Vec<String>) -> bool) {
+        let list = {
+            let mut ids = self.ids.lock().unwrap();
+            if !f(&mut ids) {
+                return;
+            }
+            ids.clone()
+        };
+        if let Err(e) = write(&self.file, &format!("{}\n", serde_json::json!(list))) {
+            log!("could not save {} {e}", self.file.display());
+        }
+    }
+}
+
+/// Writes `text` to `file` through a file renamed over it, so that a crash leaves the list as it was.
+fn write(file: &Path, text: &str) -> std::io::Result<()> {
+    let tmp = PathBuf::from(format!("{}.tmp", file.display()));
+    crate::terminal::write_private(&tmp, text)?;
+    std::fs::rename(&tmp, file)
+}
+
+impl Daemon {
+    /// Says which sessions are pinned, while the Beta feature is enabled.
+    pub(crate) fn with_pins(&self, sessions: &mut [SessionInfo]) {
+        let on = self.beta_enabled(SESSION_TAB_PIN);
+        let pins = &self.launched.pins;
+        for i in sessions.iter_mut() {
+            i.pinned = (on && pins.has(&i.session_id)).then_some(true);
+        }
+    }
+
+    /// session.pin.
+    pub(crate) fn pin(self: &Arc<Self>, session_id: &str, pinned: bool) -> CommandResult {
+        if !self.beta_enabled(SESSION_TAB_PIN) {
+            return error("タブの固定は Beta 機能です。Beta 機能の画面で On にしてください。");
+        }
+        // A page still open on an earlier id of a session started from Gasho (/clear) names that id.
+        let id = self
+            .managed()
+            .find(session_id)
+            .map_or_else(|| session_id.to_string(), |m| m.session_id.clone());
+        let listed =
+            self.state.lock().unwrap().tracked.contains_key(&id) || self.codex.has(&id) || self.antigravity.has(&id);
+        if !listed {
+            return error("このセッションは一覧にありません。");
+        }
+        self.launched.pins.set(&id, pinned);
+        self.emit_sessions();
+        result(true)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gasho_protocol::HubToDaemon;
+    use serde_json::Value;
+    use tokio::sync::mpsc::UnboundedReceiver;
+
+    use super::*;
+    use crate::daemon::new_session_for_tests;
+    use crate::daemon::trial::tests::{last_of, make};
+
+    /// A gasho-daemon in `dir` that lists the session s1, as after its first refresh.
+    fn listing(dir: &Path) -> (Arc<Daemon>, UnboundedReceiver<String>) {
+        let (d, sent) = make(dir);
+        let mut s = d.state.lock().unwrap();
+        s.refreshed = true;
+        s.tracked.insert("s1".into(), new_session_for_tests("s1", "/x"));
+        drop(s);
+        (d, sent)
+    }
+
+    /// The result of session.pin, and the sessions sent before it (Null when none were).
+    async fn pin(
+        d: &Arc<Daemon>,
+        sent: &mut UnboundedReceiver<String>,
+        session_id: &str,
+        pinned: bool,
+    ) -> (Value, Value) {
+        d.on_hub_message(HubToDaemon::SessionPin {
+            request_id: "r".into(),
+            session_id: session_id.into(),
+            pinned,
+        });
+        let mut sessions = Value::Null;
+        loop {
+            let m: Value = serde_json::from_str(&sent.recv().await.unwrap()).unwrap();
+            if m["type"] == "sessions" {
+                sessions = m["sessions"].clone();
+            }
+            if m["type"] == "command.result" {
+                break (m["result"].clone(), sessions);
+            }
+        }
+    }
+
+    // 4rtofl/Gasho.Daemon#238
+    #[tokio::test]
+    async fn a_pinned_session_is_listed_as_pinned_also_after_a_restart_while_the_beta_feature_is_enabled() {
+        let dir = tempfile::tempdir().unwrap();
+        let (d, mut sent) = listing(dir.path());
+        let (off, _) = pin(&d, &mut sent, "s1", true).await;
+        assert_eq!(off["ok"], false, "{off}");
+
+        d.enable_beta(&[SESSION_TAB_PIN]);
+        let (unknown, _) = pin(&d, &mut sent, "nope", true).await;
+        assert_eq!(unknown["ok"], false, "{unknown}");
+        let (ok, sessions) = pin(&d, &mut sent, "s1", true).await;
+        assert_eq!(ok["ok"], true, "{ok}");
+        assert_eq!(sessions[0]["pinned"], true, "{sessions}");
+
+        // Started again, it lists the session pinned, but not while the Beta feature is disabled.
+        let (d, mut sent) = listing(dir.path());
+        d.emit_sessions();
+        assert!(last_of(&mut sent, "sessions")["sessions"][0].get("pinned").is_none());
+        d.enable_beta(&[SESSION_TAB_PIN]);
+        d.emit_sessions();
+        assert_eq!(last_of(&mut sent, "sessions")["sessions"][0]["pinned"], true);
+        let (unpinned, sessions) = pin(&d, &mut sent, "s1", false).await;
+        assert_eq!(unpinned["ok"], true, "{unpinned}");
+        assert!(sessions[0].get("pinned").is_none(), "{sessions}");
+    }
+
+    #[test]
+    fn pins_are_kept_in_their_file_in_the_order_they_were_pinned() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("pinned-sessions.json");
+        let pins = Pins::load(file.clone());
+        pins.set("a", true);
+        pins.set("b", true);
+        pins.set("a", true);
+        pins.rekey("b", "c");
+        let again = Pins::load(file.clone());
+        assert!(again.has("a") && again.has("c") && !again.has("b"));
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "[\"a\",\"c\"]\n");
+        again.set("a", false);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "[\"c\"]\n");
+    }
+
+    #[test]
+    fn the_earliest_pinned_are_let_go_past_the_most_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let pins = Pins::load(dir.path().join("pinned-sessions.json"));
+        for n in 0..=MAX_PINNED {
+            pins.set(&n.to_string(), true);
+        }
+        assert!(!pins.has("0") && pins.has("1") && pins.has(&MAX_PINNED.to_string()));
+    }
+}

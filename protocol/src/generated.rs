@@ -2822,6 +2822,10 @@ impl ::std::convert::TryFrom<::std::string::String> for DaemonPluginStatusState 
 ///          "description": "…and for Codex.",
 ///          "type": "boolean"
 ///        },
+///        "canPinSessions": {
+///          "description": "Answers session.pin.",
+///          "type": "boolean"
+///        },
 ///        "canReactions": {
 ///          "description": "Answers automation.create, automation.edit, automation.remove, automation.run and automation.chat.",
 ///          "type": "boolean",
@@ -3513,6 +3517,13 @@ pub enum DaemonToHub {
             skip_serializing_if = "::std::option::Option::is_none"
         )]
         can_pick_codex_account: ::std::option::Option<bool>,
+        ///Answers session.pin.
+        #[serde(
+            rename = "canPinSessions",
+            default,
+            skip_serializing_if = "::std::option::Option::is_none"
+        )]
+        can_pin_sessions: ::std::option::Option<bool>,
         ///Answers automation.create, automation.edit, automation.remove, automation.run and automation.chat.
         #[serde(
             rename = "canReactions",
@@ -5863,6 +5874,31 @@ impl ::std::convert::From<&HookEvent> for HookEvent {
 ///    {
 ///      "type": "object",
 ///      "required": [
+///        "pinned",
+///        "requestId",
+///        "sessionId",
+///        "type"
+///      ],
+///      "properties": {
+///        "pinned": {
+///          "type": "boolean"
+///        },
+///        "requestId": {
+///          "type": "string"
+///        },
+///        "sessionId": {
+///          "type": "string"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "session.pin"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
 ///        "requestId",
 ///        "sessionId",
 ///        "type"
@@ -7024,6 +7060,14 @@ pub enum HubToDaemon {
     #[serde(rename = "session.rename")]
     SessionRename {
         name: ::std::string::String,
+        #[serde(rename = "requestId")]
+        request_id: ::std::string::String,
+        #[serde(rename = "sessionId")]
+        session_id: ::std::string::String,
+    },
+    #[serde(rename = "session.pin")]
+    SessionPin {
+        pinned: bool,
         #[serde(rename = "requestId")]
         request_id: ::std::string::String,
         #[serde(rename = "sessionId")]
@@ -10677,6 +10721,10 @@ impl ::std::convert::From<&SessionAwaiting> for SessionAwaiting {
 ///    "pid": {
 ///      "$ref": "#/definitions/Int"
 ///    },
+///    "pinned": {
+///      "description": "The session's tab is pinned (session.pin): the screens put it at the left end, with its status and its agent only. gasho-daemon keeps it across restarts, the same for every screen. Only while the Beta feature session-tab-pin is enabled; absent otherwise, when not pinned, and from a gasho-daemon before it was added.",
+///      "type": "boolean"
+///    },
 ///    "prLinks": {
 ///      "type": "array",
 ///      "items": {
@@ -10888,6 +10936,9 @@ pub struct SessionInfo {
     pub permission_requests: ::std::option::Option<::std::vec::Vec<PermissionRequestInfo>>,
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub pid: ::std::option::Option<crate::int::Int>,
+    ///The session's tab is pinned (session.pin): the screens put it at the left end, with its status and its agent only. gasho-daemon keeps it across restarts, the same for every screen. Only while the Beta feature session-tab-pin is enabled; absent otherwise, when not pinned, and from a gasho-daemon before it was added.
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub pinned: ::std::option::Option<bool>,
     #[serde(rename = "prLinks")]
     pub pr_links: ::std::vec::Vec<PrLink>,
     ///Sessions started from Gasho: the ids the session had before, oldest first. /clear (and /resume) make Claude Code go on in the same process under a new id; a page still open on an earlier id goes to this session.

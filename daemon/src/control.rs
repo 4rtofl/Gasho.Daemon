@@ -93,7 +93,7 @@ async fn serve(c: UnixStream, handle: Handler) {
 
 /// What session.launch takes that a daemon before it would leave out, starting the session without it. daemon.status
 /// names them, and `session launch` asks for it before it sends one.
-pub const LAUNCH_OPTIONS: [&str; 4] = ["effort", "antigravity", "account", "qwen"];
+pub const LAUNCH_OPTIONS: [&str; 5] = ["effort", "antigravity", "account", "qwen", "model"];
 
 /// The agent an option names.
 fn agent_of(value: Option<&str>) -> Result<Option<&str>, String> {
@@ -130,6 +130,18 @@ fn effort_for(agent: Option<&str>, effort: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// A model for `agent`: Claude Code's `--model` takes any (an alias such as sonnet, or a model's name) and checks it
+/// itself; Codex, Antigravity and Qwen Code have models of their own, which a launch does not choose.
+fn model_for(agent: Option<&str>, model: &str) -> Result<(), String> {
+    if model.is_empty() {
+        return Err("model must not be empty".into());
+    }
+    match agent {
+        None | Some("claude") => Ok(()),
+        Some(other) => Err(format!("model is for Claude Code only, not {other}")),
+    }
+}
+
 /// Checks a request's fields (it comes from another process), and keeps only those of its op.
 pub fn parse_request(v: &Value) -> Result<Value, String> {
     let r = v.as_object().cloned().unwrap_or_default();
@@ -156,6 +168,10 @@ pub fn parse_request(v: &Value) -> Result<Value, String> {
             if let Some(e) = &effort {
                 effort_for(agent.as_deref(), e)?;
             }
+            let model = s("model", true)?;
+            if let Some(m) = &model {
+                model_for(agent.as_deref(), m)?;
+            }
             let launched_by = s("launchedBy", true)?;
             let account = s("account", true)?;
             if account.as_deref() == Some("") {
@@ -174,6 +190,9 @@ pub fn parse_request(v: &Value) -> Result<Value, String> {
             }
             if let Some(e) = effort {
                 put("effort", json!(e));
+            }
+            if let Some(m) = model {
+                put("model", json!(m));
             }
             if flag("chrome") {
                 put("chrome", json!(true));
@@ -350,7 +369,7 @@ pub async fn control_request(file: &Path, req: &Value, timeout: Duration) -> Res
         .map_err(|_| format!("gasho-daemon did not answer on {} in time", file.display()))?
 }
 
-pub const SESSION_USAGE: &str = "  session launch --cwd DIR [--name NAME] [--agent claude|codex|antigravity|qwen] [--effort LEVEL] [--account ID] [--trust] [--chrome] [--prompt TEXT | --prompt-file FILE | --prompt -]
+pub const SESSION_USAGE: &str = "  session launch --cwd DIR [--name NAME] [--agent claude|codex|antigravity|qwen] [--effort LEVEL] [--model MODEL] [--account ID] [--trust] [--chrome] [--prompt TEXT | --prompt-file FILE | --prompt -]
                                                    start a session in DIR (as Gasho does) and wait for it; with a
                                                    prompt, type it in. Prints {sessionId, name, cwd, terminal} as JSON:
                                                    \"name\" is the name Claude Code lists it under (ListAgents). With
@@ -367,6 +386,10 @@ pub const SESSION_USAGE: &str = "  session launch --cwd DIR [--name NAME] [--age
                                                    nearest thinking level its model has), Qwen Code the same or none
                                                    (thinking off). Any other level is an error, and
                                                    nothing starts (nor with a gasho-daemon too old to know --effort).
+                                                   --model starts Claude Code with that model (claude --model: an alias
+                                                   such as sonnet, or a model's name such as claude-sonnet-5-5), in
+                                                   place of the default chosen in Gasho. Claude Code only: with another
+                                                   agent, or a gasho-daemon too old to know --model, nothing starts.
                                                    --chrome starts it with Claude in Chrome (claude --chrome): it can
                                                    drive the person's Chrome (on this machine, or on another computer
                                                    whose Claude extension is signed in to the same account)
@@ -537,6 +560,7 @@ pub async fn session_command(args: &[String], io: &SessionCliIo<'_>) -> Result<(
             let name = opt(args, "--name")?.map(str::trim).filter(|n| !n.is_empty());
             let agent = agent_of(opt(args, "--agent")?)?;
             let effort = opt(args, "--effort")?;
+            let model = opt(args, "--model")?;
             let account = opt(args, "--account")?;
             let prompt = text_of(
                 opt(args, "--prompt")?,
@@ -549,6 +573,7 @@ pub async fn session_command(args: &[String], io: &SessionCliIo<'_>) -> Result<(
             // that does not know Antigravity would start Claude Code.
             let needed: Vec<(&str, &str)> = [
                 (effort.is_some(), "effort", "--effort"),
+                (model.is_some(), "model", "--model"),
                 (agent == Some("antigravity"), "antigravity", "--agent antigravity"),
                 (agent == Some("qwen"), "qwen", "--agent qwen"),
                 (account.is_some(), "account", "--account"),
@@ -587,6 +612,9 @@ pub async fn session_command(args: &[String], io: &SessionCliIo<'_>) -> Result<(
             }
             if let Some(e) = effort {
                 req.insert("effort".into(), json!(e));
+            }
+            if let Some(m) = model {
+                req.insert("model".into(), json!(m));
             }
             if args.iter().any(|a| a == "--chrome") {
                 req.insert("chrome".into(), json!(true));

@@ -47,7 +47,8 @@ gasho-daemon は PATH の `qwen` を使います。別の場所のものを使�
 }
 ```
 
-- API キーは設定ファイルに書かず、`envKey` で名前を指した環境変数で渡します。gasho-daemon が起動する Qwen Code にも届くように、`daemon.env` に書きます
+- API キーは設定ファイルに書かず、`envKey` に書いた名前で、Qwen Code が読む `~/.qwen/.env` に書きます（例：`MY_MODEL_API_KEY=…`）。gasho-daemon は Qwen Code を、HOME・PATH など決まった環境変数だけで起動するので、`daemon.env` やシェルの環境変数に書いたキーは届きません
+- キーが見つからないと、Gasho は「Qwen Code の API キーが見つかりません」と出します
 - モデルが設定されていないと、Qwen Code はセッションを始めず、Gasho は「Qwen Code に使うモデルが設定されていません」と出します
 
 ## Effort

@@ -69,6 +69,10 @@ pub const LOGIN: &str =
     "Antigravity にログインしていません。working server の端末で agy acp --login を実行して、ログインしてください。";
 /// What a session of Qwen Code tells when Qwen Code has no model to use (session/new's -32000 "Authentication required").
 pub const QWEN_LOGIN: &str = "Qwen Code に使うモデルが設定されていません。working server の ~/.qwen/settings.json の modelProviders に、接続先とモデルを書いてください（書き方は gasho-daemon の docs/qwen-code.md）。";
+/// What a session of Qwen Code tells when its model has no API key: session/new's -32000 with "Missing credentials".
+/// gasho-daemon starts Qwen Code with a few variables only (managed::clean_env), so the key is read from Qwen Code's own
+/// ~/.qwen/.env.
+pub const QWEN_NO_KEY: &str = "Qwen Code の API キーが見つかりません。working server の ~/.qwen/.env に、~/.qwen/settings.json の envKey に書いた名前でキーを書いてください（書き方は gasho-daemon の docs/qwen-code.md）。";
 const NO_ALWAYS: &str = "Antigravity には「今後も許可」がありません。「許可」か「拒否」で答えてください。";
 const ANSWERED: &str = "この確認は、すでに答えが出ています。";
 
@@ -787,6 +791,10 @@ fn hook_event(id: &str, cwd: &str, event: &str, summary: Option<String>, tool: O
 /// What can be said of an error of agy: a login it asks for, a conversation it does not have, or its message.
 fn message_of(flavor: &Flavor, e: &RpcError) -> String {
     match e {
+        RpcError::Failed {
+            code: Some(-32000),
+            message,
+        } if flavor.kind == AgentKind::Qwen && message.contains("Missing credentials") => QWEN_NO_KEY.into(),
         RpcError::Failed { code: Some(-32000), .. } => flavor.login.into(),
         RpcError::Failed { code: Some(-32002), .. } => {
             format!("{} にこの会話がありません（閉じられたか、消えました）。", flavor.name)
