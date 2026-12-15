@@ -85,7 +85,7 @@ impl Setup {
                 visuals: visuals.load(Ordering::SeqCst),
                 steps: steps.load(Ordering::SeqCst),
             }),
-            start: Arc::new(move |cwd, chat, handler| {
+            start: Arc::new(move |cwd, chat, _account, handler| {
                 let mut args = vec!["acp".to_string()];
                 if chat {
                     args.extend(["--agent".to_string(), crate::chat::AGY_CHAT_AGENT.to_string()]);
@@ -97,7 +97,7 @@ impl Setup {
             event: Arc::new(move |e| events.lock().unwrap().push(e)),
             append: Arc::new(move |_, entries| appended.lock().unwrap().extend(entries)),
             command: Arc::new(move |id, c| commands.lock().unwrap().push((id.into(), c.into()))),
-            logged_out: Arc::new(move || {
+            logged_out: Arc::new(move |_| {
                 logged_out.fetch_add(1, Ordering::SeqCst);
             }),
             models_changed: Arc::new(|| {}),
@@ -157,13 +157,13 @@ fn blank() -> AgyOptions {
         instructions: Arc::new(|_| String::new()),
         mcp: None,
         mcp_tools: Arc::new(Tools::default),
-        start: Arc::new(|_, _, _| Err("none".into())),
+        start: Arc::new(|_, _, _, _| Err("none".into())),
         describe: Arc::new(|_| Box::pin(async { None })),
         changed: Arc::new(|| {}),
         event: Arc::new(|_| {}),
         append: Arc::new(|_, _| {}),
         command: Arc::new(|_, _| {}),
-        logged_out: Arc::new(|| {}),
+        logged_out: Arc::new(|_| {}),
         models_changed: Arc::new(|| {}),
     }
 }
@@ -659,7 +659,7 @@ async fn past_conversations_are_listed_by_agy_and_one_is_opened_again_with_what_
     s.appended.lock().unwrap().clear();
     let id = s
         .sessions
-        .reopen("11111111-1111-4111-8111-111111111111", &|_| false)
+        .reopen("11111111-1111-4111-8111-111111111111", &|_| false, None)
         .await
         .unwrap();
     assert_eq!(s.agy.received("session/load").len(), 1);
@@ -673,7 +673,7 @@ async fn past_conversations_are_listed_by_agy_and_one_is_opened_again_with_what_
     assert_eq!(s.info(&id).name.as_deref(), Some("前の会話"));
     assert!(
         s.sessions
-            .reopen("33333333-3333-4333-8333-333333333333", &|_| false)
+            .reopen("33333333-3333-4333-8333-333333333333", &|_| false, None)
             .await
             .is_err()
     );
@@ -865,7 +865,7 @@ async fn an_agy_that_ends_right_after_starting_a_conversation_is_kept_as_hiberna
     let mut o = blank();
     o.file = s.file.clone();
     o.describe = Arc::new(|_| Box::pin(async { Some(Folder::default()) }));
-    o.start = Arc::new(|_, _, handler| {
+    o.start = Arc::new(|_, _, _, handler| {
         let (client, agent) = tokio::io::duplex(1 << 16);
         let (client_read, client_write) = tokio::io::split(client);
         let (agent_read, mut agent_write) = tokio::io::split(agent);
@@ -1218,7 +1218,7 @@ async fn after_session_resume_and_session_load_the_model_is_set_again_before_the
     };
     let (loaded, warning) = s
         .sessions
-        .start(&s.cwd, None, None, Some(&defaults), None, false)
+        .start(&s.cwd, None, None, Some(&defaults), None, false, None)
         .await
         .unwrap();
     assert_eq!(warning, None);
@@ -1288,7 +1288,7 @@ async fn a_session_starts_on_the_defaults_agy_offers_and_says_why_it_leaves_out_
         let cwd = s.cwd.clone();
         async move {
             sessions
-                .start(&cwd, None, asked, Some(&defaults), None, false)
+                .start(&cwd, None, asked, Some(&defaults), None, false, None)
                 .await
                 .unwrap()
         }
@@ -1327,7 +1327,11 @@ const CHAT_START: [&str; 3] = ["acp", "--agent", crate::chat::AGY_CHAT_AGENT];
 async fn a_chat_starts_agy_with_its_agent_and_without_gashos_rule_and_starts_it_so_again_after_hibernating_and_a_restart()
  {
     let s = Setup::new();
-    let (id, _) = s.sessions.start(&s.cwd, None, None, None, None, true).await.unwrap();
+    let (id, _) = s
+        .sessions
+        .start(&s.cwd, None, None, None, None, true, None)
+        .await
+        .unwrap();
     assert_eq!(last_start(&s), CHAT_START);
     assert_eq!(s.info(&id).profile, Some(SessionProfile::Chat));
     // The rule of the sessions Gasho starts is about worktrees and work: a chat has none of it.
@@ -1380,14 +1384,14 @@ async fn a_past_conversation_of_a_chats_folder_is_opened_again_as_a_chat_and_one
     let cwd = s.cwd.clone();
     let id = s
         .sessions
-        .reopen("11111111-1111-4111-8111-111111111111", &move |c| c == cwd)
+        .reopen("11111111-1111-4111-8111-111111111111", &move |c| c == cwd, None)
         .await
         .unwrap();
     assert_eq!(last_start(&s), CHAT_START);
     assert_eq!(s.info(&id).profile, Some(SessionProfile::Chat));
     let id = s
         .sessions
-        .reopen("22222222-2222-4222-8222-222222222222", &|_| false)
+        .reopen("22222222-2222-4222-8222-222222222222", &|_| false, None)
         .await
         .unwrap();
     assert_eq!(last_start(&s), ["acp"]);
@@ -1470,7 +1474,11 @@ async fn a_conversation_started_while_work_steps_is_enabled_has_set_steps_and_ke
         (of(&both)["steps"].clone(), of(&both)["visuals"].clone()),
         (json!(true), json!(true))
     );
-    let (chat, _) = s.sessions.start(&s.cwd, None, None, None, None, true).await.unwrap();
+    let (chat, _) = s
+        .sessions
+        .start(&s.cwd, None, None, None, None, true, None)
+        .await
+        .unwrap();
     assert_eq!(s.agy.received("session/new")[2]["params"]["mcpServers"], json!([]));
     let kept: Value = serde_json::from_str(&std::fs::read_to_string(&s.file).unwrap()).unwrap();
     let chat = kept

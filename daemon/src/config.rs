@@ -206,6 +206,8 @@ pub struct DaemonConfig {
     /// agy's hooks file, where the hook that asks about writes outside a session's folder goes (agy_hooks.rs):
     /// GASHO_AGY_HOOKS_FILE, or ~/.gemini/config/hooks.json.
     pub agy_hooks_file: PathBuf,
+    /// The home folder whose ~/.gemini holds agy's login and conversations: Antigravity's account "home" (accounts.rs).
+    pub agy_home: PathBuf,
     pub poll_interval_ms: u64,
     /// Where the daemon keeps its own files; next to the registration.
     pub state_dir: PathBuf,
@@ -278,6 +280,7 @@ pub fn load_config(creds: &Credentials) -> Result<DaemonConfig, String> {
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| "agy".into()),
         agy_hooks_file: crate::agy_hooks::default_file(),
+        agy_home: crate::util::home_dir(),
         poll_interval_ms: poll.unwrap_or(3000),
         plugin_data_dir: xdg("XDG_DATA_HOME", &[".local", "share"])
             .join("gasho")
