@@ -408,7 +408,8 @@ pub(crate) fn prompt_box(lines: &[&str]) -> Option<(usize, usize)> {
         return None;
     }
     let (first, top) = (first as usize, top as usize);
-    if !regex!(r"^[❯!]").is_match(lines[first]) || !regex!(r"^─|─$").is_match(lines[top]) {
+    // Fast mode's `↯` may be drawn before the "❯" (see prompt_fast).
+    if !regex!(r"^(?:↯\s*)?[❯!]").is_match(lines[first]) || !regex!(r"^─|─$").is_match(lines[top]) {
         return None;
     }
     Some((top, bottom))
@@ -501,6 +502,26 @@ pub fn prompt_rule_ultracode(screen: &str) -> Option<bool> {
     let lines = screen_lines(screen);
     let (top, _) = prompt_box(&lines)?;
     Some(regex!(r"(?i)\bultracode\b").is_match(lines[top]))
+}
+
+/// The mark Claude Code draws beside its prompt while fast mode is on (gray while fast mode cools down after a rate
+/// limit, still on).
+pub const FAST_MARK: char = '↯';
+
+/// Whether the screen shows fast mode's `↯` by the prompt box: in the box's lines, on the line right above it, or in
+/// the footer under it (Claude Code's documentation says only "next to the prompt"). Only that it is on: a screen
+/// without it says nothing, so false is not "off". False when the screen shows no prompt box.
+pub fn prompt_fast(screen: &str) -> bool {
+    let lines = screen_lines(screen);
+    let Some((top, bottom)) = prompt_box(&lines) else {
+        return false;
+    };
+    let from = top.saturating_sub(1);
+    let to = (bottom + 1 + FOOTER_LINES).min(lines.len());
+    lines[from..to]
+        .iter()
+        .enumerate()
+        .any(|(i, l)| from + i != top && from + i != bottom && l.contains(FAST_MARK))
 }
 
 /// The effort level and ultracode as Claude Code shows them, for a while after a change, on the line right above the
@@ -609,7 +630,8 @@ pub fn dialog_open(screen: &str) -> bool {
 }
 
 /// What is typed in the prompt box, without the "❯", spaces and line breaks (the box folds long text), and without
-/// what is drawn dim. None when the screen shows no prompt box, or when a dialog has the keys.
+/// what is drawn dim or the `↯` of fast mode beside the "❯" or at the end of the box. None when the screen shows no
+/// prompt box, or when a dialog has the keys.
 pub fn typed_in_box(s: &Screen) -> Option<String> {
     if dialog_open(&s.plain) {
         return None;
@@ -618,7 +640,9 @@ pub fn typed_in_box(s: &Screen) -> Option<String> {
     let typed: Vec<&str> = s.typed.split('\n').collect();
     let joined = typed.get(top + 1..bottom).map(|l| l.concat()).unwrap_or_default();
     let squeezed = regex!(r"\s+").replace_all(&joined, "");
-    Some(regex!(r"^[❯!]").replace(&squeezed, "").into_owned())
+    let typed = regex!(r"^↯?([❯!])↯?").replace(&squeezed, "$1");
+    let typed = regex!(r"^[❯!]").replace(&typed, "");
+    Some(regex!(r"↯$").replace(&typed, "").into_owned())
 }
 
 /// Whether the prompt box holds `text`: its first characters (spaces aside), or the "[Pasted text #N]" that Claude

@@ -160,6 +160,12 @@ export interface SessionInfo {
   /** Sessions started from Gasho: the effort level and ultracode as Claude Code shows them above the prompt. */
   effort?: EffortLevel;
   ultracode?: boolean;
+  /**
+   * Sessions started from Gasho: whether Claude Code's fast mode is on, as its transcript (`/fast`'s "Fast mode ON"),
+   * its status line (`fast_mode`) or the `↯` beside its prompt tells. Gasho starts its sessions with fast mode off, and
+   * it stays this session's own (Claude Code's fastModePerSessionOptIn).
+   */
+  fast?: boolean;
   /** A session of an agent that lists its models (AgentInfo.models): the effort level it uses, as the agent names it. */
   agentEffort?: string;
   /**
@@ -703,8 +709,11 @@ export interface MachineMemory {
   used: Int;
 }
 
-/** The coding agents Gasho knows. antigravity: Antigravity CLI (`agy acp`, the Agent Client Protocol). */
-export type AgentKind = "claude" | "codex" | "antigravity";
+/**
+ * The coding agents Gasho knows. antigravity: Antigravity CLI (`agy acp`, the Agent Client Protocol). qwen: Qwen Code
+ * (`qwen --acp`), only while the Beta feature qwen-code is enabled.
+ */
+export type AgentKind = "claude" | "codex" | "antigravity" | "qwen";
 
 /**
  * How a session is started, besides the agent. chat: a conversation that belongs to no folder (the plugin Just Chat,
@@ -721,12 +730,12 @@ export type SessionProfile = "chat";
 export type AgentStatus = "available" | "loginRequired" | "unknown";
 
 /**
- * What a session of an agent can do besides talking: switch the model, the effort level and ultracode, carry files, be
+ * What a session of an agent can do besides talking: switch the model, the effort level, ultracode and fast mode, carry files, be
  * forked, list its work in the background, offer skills after "/", and run shell commands after "!". chat: its sessions
  * can be started as chats (session.launch's `profile: "chat"`), for an agent whose chats are told by this rather than by
  * MachineInfo.profiles (Antigravity's, 4rtofl/Gasho.Epic#649).
  */
-export type AgentOperation = "model" | "effort" | "ultracode" | "files" | "fork" | "background" | "skills" | "shell" | "chat";
+export type AgentOperation = "model" | "effort" | "ultracode" | "fast" | "files" | "fork" | "background" | "skills" | "shell" | "chat";
 
 /** An agent installed on a working server. */
 export interface AgentInfo {
@@ -870,7 +879,8 @@ export interface MachineInfo {
   claudeSubscriptionType?: string;
   /**
    * What gasho-daemon can switch or carry with an input to a session started from Gasho. Absent for a gasho-daemon
-   * older than 0.6.0, which can switch the model and carry files, but not the effort level or ultracode.
+   * older than 0.6.0, which can switch the model and carry files, but not the effort level or ultracode. A gasho-daemon
+   * that does not list `fast` refuses a session.input that carries it, so send `fast` only when it is listed.
    */
   features?: InputFeature[];
   /** Whether gasho-daemon lists a folder's past conversations and opens one again (session.history, session.resume). */
@@ -2073,8 +2083,11 @@ export type SessionModel = "default" | "opus" | "fable" | "sonnet" | "haiku";
 /** Claude Code's effort levels, lowest first. */
 export type EffortLevel = "low" | "medium" | "high" | "xhigh" | "max";
 
-/** What can be switched with an input, for this session only. */
-export type SwitchField = "model" | "effort" | "ultracode";
+/**
+ * What can be switched with an input, for this session only. fast: Claude Code's fast mode (Fable 5.2, Opus 5.5 and
+ * Opus 5), which draws from usage credits.
+ */
+export type SwitchField = "model" | "effort" | "ultracode" | "fast";
 
 /** What gasho-daemon can do with an input besides typing it: switch these, and carry files. */
 export type InputFeature = SwitchField | "files";
@@ -2148,7 +2161,10 @@ export type SessionCommand =
    */
   | { type: "repo.cloneable" }
   /**
-   * `model`, `effort`, `ultracode`: switch the session (for this session only) before the text is sent.
+   * `model`, `effort`, `ultracode`, `fast`: switch the session (for this session only) before the text is sent; the
+   * model first, then fast mode. `fast`: Claude Code's `/fast on|off`, refused (`unapplied`) for a model without fast
+   * mode (Sonnet, Haiku) and for agents other than Claude Code. While fast mode is on, Claude Code's auto mode cannot
+   * be used.
    * `files`: saved on the working server and mentioned at the end of the text (`@path`), so Claude reads them.
    * `agentModel`, `agentEffort`: for a session of an agent that lists its models (AgentInfo.models), one of them (its
    * `id`) and one of that model's `efforts`, for this reply and the next ones. One the list does not have is refused.
@@ -2160,6 +2176,7 @@ export type SessionCommand =
       model?: SessionModel;
       effort?: EffortLevel;
       ultracode?: boolean;
+      fast?: boolean;
       agentModel?: string;
       agentEffort?: string;
       files?: InputFile[];

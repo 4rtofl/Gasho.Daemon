@@ -23,7 +23,7 @@ use crate::session_args::{GashoMcp, Tools};
 /// list) is enabled only while every gasho-daemon connected says its id. The id of a feature that this version does
 /// not run is not said: the Gasho server would take it as there. A Beta feature of gasho-daemon adds its id here, with
 /// the code that runs it. Those it had before are features of all (4rtofl/Gasho.Epic#750).
-pub(crate) const KNOWN: [&str; 2] = [UNIFIED_ACCOUNTS, SESSION_TAB_PIN];
+pub(crate) const KNOWN: [&str; 3] = [UNIFIED_ACCOUNTS, super::antigravity::QWEN_FEATURE, SESSION_TAB_PIN];
 
 /// The accounts of Antigravity, and API connections added from Gasho (4rtofl/Gasho.Epic#777; daemon/accounts.rs).
 pub(crate) const UNIFIED_ACCOUNTS: &str = "unified-accounts";
@@ -115,9 +115,11 @@ impl Daemon {
                 "Beta features enabled: {}",
                 if said.is_empty() { "none" } else { &said }
             );
-            // What the sessions say and the capabilities may depend on them.
+            // What the sessions say and the capabilities may depend on them. Qwen Code is looked for only while its
+            // feature is enabled.
             self.emit_sessions();
             self.emit_capabilities();
+            super::spawn(self, |d| async move { d.refresh_qwen().await });
         }
     }
 
@@ -150,12 +152,12 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (d, mut sent) = make(dir.path());
         d.emit_capabilities();
-        // Those it had before are features of all (4rtofl/Gasho.Epic#750); unified-accounts and session-tab-pin are
-        // ones now.
+        // Those it had before are features of all (4rtofl/Gasho.Epic#750); unified-accounts is one now, and Qwen
+        // Code's sessions and session-tab-pin.
         let capabilities = last_of(&mut sent, "capabilities");
         assert_eq!(
             capabilities["betaFeatures"],
-            json!(["unified-accounts", "session-tab-pin"])
+            json!(["unified-accounts", "qwen-code", "session-tab-pin"])
         );
         // What those said: always.
         for can in [

@@ -5,7 +5,10 @@
 // The mock of Antigravity's CLI (`gasho-daemon mock-agent agy …`, mock_agents.rs): `agy --version`, `agy models`, and
 // `agy acp`, which speaks the Agent Client Protocol on its standard input and output as agy does (acp_rpc.rs,
 // antigravity.rs). Its conversations are files of its own (scenario::Store) in agy/ of the mocks' folder, which
-// session/load plays back; it reads nothing of a real agy.
+// session/load plays back, for every account; it reads nothing of a real agy. Also `agy login --no-browser`,
+// `login --status` and `logout`, for the account of its HOME (login.rs). The same mock stands for Qwen Code
+// (`gasho-daemon mock-agent qwen …`: `qwen --version` and `qwen --acp`), with Qwen Code's configOptions
+// (reasoning_effort, with "none") and its conversations in qwen/.
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
@@ -16,6 +19,7 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::sync::{mpsc, oneshot};
 
+use super::login::{self, Account, Cli};
 use super::scenario::{self, Conversation, Event, Outcome, Step, Store, Turn};
 use crate::managed::random_uuid;
 use crate::util::{iso_time, now_ms};
@@ -23,6 +27,10 @@ use crate::util::{iso_time, now_ms};
 pub const VERSION: &str = "1.5.26";
 const MODEL: &str = "gemini-4-mock";
 const LEVELS: [&str; 3] = ["low", "medium", "high"];
+pub const QWEN_VERSION: &str = "0.30.0";
+const QWEN_MODEL: &str = "qwen4-mock";
+/// Qwen Code's reasoning_effort, as a model configured with these efforts offers them ("none" turns thinking off).
+const QWEN_LEVELS: [&str; 4] = ["none", "low", "high", "xhigh"];
 
 /// Where the mock keeps its conversations.
 pub fn store() -> Option<Store> {
@@ -31,6 +39,46 @@ pub fn store() -> Option<Store> {
 
 pub fn store_in(dir: PathBuf) -> Store {
     Store::new(dir.join("sessions"))
+}
+
+/// `gasho-daemon mock-agent qwen …`: the mock as Qwen Code.
+pub fn qwen_main(args: &[String]) -> i32 {
+    match args.first().map(String::as_str) {
+        Some("--version" | "-v") => {
+            println!("{QWEN_VERSION}");
+            0
+        }
+        Some("--acp") => {
+            let Some(store) = super::mock_home().map(|h| store_in(h.join("qwen"))) else {
+                eprintln!("the mock of qwen has no folder (GASHO_MOCK_HOME)");
+                return 1;
+            };
+            run_stdio(store, true)
+        }
+        _ => {
+            eprintln!("the mock of qwen does not know: {}", args.join(" "));
+            2
+        }
+    }
+}
+
+/// Speaks ACP on the standard input and output until the input closes.
+fn run_stdio(store: Store, qwen: bool) -> i32 {
+    let rt = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
+        Ok(rt) => rt,
+        Err(e) => {
+            eprintln!("{e}");
+            return 1;
+        }
+    };
+    use std::os::fd::FromRawFd;
+    // SAFETY: the standard input and output stay open for the life of this process, and nothing else here
+    // reads or writes them.
+    let (input, output) = unsafe { (std::fs::File::from_raw_fd(0), std::fs::File::from_raw_fd(1)) };
+    let (input, output) = (tokio::fs::File::from_std(input), tokio::fs::File::from_std(output));
+    rt.block_on(serve(input, output, store, qwen));
+    rt.shutdown_timeout(Duration::from_millis(100));
+    0
 }
 
 pub fn main(args: &[String]) -> i32 {
@@ -43,30 +91,95 @@ pub fn main(args: &[String]) -> i32 {
             println!("{MODEL}");
             0
         }
+        Some("login") if args.get(1).map(String::as_str) == Some("--status") => match current() {
+            Some(a) => {
+                let (said, code) = login_status(&a);
+                if code == 0 {
+                    println!("{said}");
+                } else {
+                    eprintln!("{said}");
+                }
+                code
+            }
+            None => no_folder(),
+        },
+        Some("login") => match current() {
+            Some(a) => login(&a, &mut std::io::stdin().lock(), &mut std::io::stdout()),
+            None => no_folder(),
+        },
+        Some("logout") => match current().map(|a| a.log_out()) {
+            Some(Ok(())) => {
+                println!("Signed out.");
+                0
+            }
+            Some(Err(e)) => {
+                eprintln!("Error: failed to remove saved credentials: {e}");
+                1
+            }
+            None => no_folder(),
+        },
         Some("acp") => {
             let Some(store) = store() else {
                 eprintln!("the mock of agy has no folder (GASHO_MOCK_HOME)");
                 return 1;
             };
-            let rt = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
-                Ok(rt) => rt,
-                Err(e) => {
-                    eprintln!("{e}");
-                    return 1;
-                }
-            };
-            use std::os::fd::FromRawFd;
-            // SAFETY: the standard input and output stay open for the life of this process, and nothing else here
-            // reads or writes them.
-            let (input, output) = unsafe { (std::fs::File::from_raw_fd(0), std::fs::File::from_raw_fd(1)) };
-            let (input, output) = (tokio::fs::File::from_std(input), tokio::fs::File::from_std(output));
-            rt.block_on(serve(input, output, store));
-            rt.shutdown_timeout(Duration::from_millis(100));
-            0
+            run_stdio(store, false)
         }
         _ => {
             eprintln!("the mock of agy does not know: {}", args.join(" "));
             2
+        }
+    }
+}
+
+/// The account of the mock's HOME (login.rs): one of the mocks' accounts, else "home" (agy-home/ in the mocks'
+/// folder). A real ~/.gemini is never read nor written.
+fn current() -> Option<Account> {
+    Account::current(Cli::Agy)
+}
+
+fn no_folder() -> i32 {
+    eprintln!("the mock of agy has no folder (GASHO_MOCK_HOME)");
+    1
+}
+
+/// What `agy login --status` says, with its exit code: 1 when not signed in.
+fn login_status(account: &Account) -> (String, i32) {
+    match account.identity() {
+        Some(me) => (format!("Signed in as {} (Google OAuth).", me.email), 0),
+        None => ("Error: not signed in; run 'agy login' to sign in".into(), 1),
+    }
+}
+
+/// `agy login [--no-browser]` on its terminal, as agy's: the URL to open, then the code its page shows. A wrong one
+/// (shorter than a page's) ends the login, as agy does not ask again.
+fn login(account: &Account, input: &mut dyn std::io::BufRead, out: &mut dyn std::io::Write) -> i32 {
+    let _ = write!(
+        out,
+        "Open this URL in a browser to sign in with Google:\n\n  {}\n\nPaste the authorization code (or full callback URL) and press Enter:\n",
+        login::login_page(Cli::Agy)
+    )
+    .and_then(|()| out.flush());
+    let mut code = String::new();
+    if input.read_line(&mut code).unwrap_or(0) == 0 {
+        let _ = writeln!(out, "Error: login cancelled: no authorization code was entered");
+        return 1;
+    }
+    if !login::code_taken(&code) {
+        let _ = writeln!(
+            out,
+            "Error: token exchange failed: oauth2: \"invalid_grant\" \"Bad Request\""
+        );
+        return 1;
+    }
+    match account.log_in() {
+        Ok(me) => {
+            let _ = writeln!(out, "Signed in as {} (Google OAuth).", me.email);
+            0
+        }
+        Err(e) => {
+            let _ = writeln!(out, "Error: {e}");
+            1
         }
     }
 }
@@ -89,10 +202,12 @@ struct Agent {
     sessions: Mutex<HashMap<String, Session>>,
     store: Store,
     writing: Mutex<()>,
+    /// It stands for Qwen Code.
+    qwen: bool,
 }
 
 /// Speaks ACP on `read` and `write` until `read` ends.
-pub async fn serve<R, W>(read: R, mut write: W, store: Store)
+pub async fn serve<R, W>(read: R, mut write: W, store: Store, qwen: bool)
 where
     R: AsyncRead + Unpin + Send + 'static,
     W: AsyncWrite + Unpin + Send + 'static,
@@ -112,6 +227,7 @@ where
         sessions: Mutex::new(HashMap::new()),
         store,
         writing: Mutex::new(()),
+        qwen,
     });
     let mut lines = BufReader::new(read).lines();
     while let Ok(Some(line)) = lines.next_line().await {
@@ -185,7 +301,21 @@ impl Agent {
             .unwrap()
             .get(session)
             .map(|s| (s.model.clone(), s.level.clone()))
-            .unwrap_or_else(|| (MODEL.into(), "medium".into()));
+            .unwrap_or_else(|| (self.model().into(), self.default_level().into()));
+        if self.qwen {
+            let levels: Vec<Value> = QWEN_LEVELS
+                .iter()
+                .map(|l| json!({ "value": l, "name": if *l == "none" { "Thinking off".to_string() } else { l.to_string() } }))
+                .collect();
+            return json!([
+                { "id": "mode", "name": "Mode", "category": "mode", "type": "select", "currentValue": "default",
+                  "options": [{ "value": "default", "name": "Default" }] },
+                { "id": "model", "name": "Model", "category": "model", "type": "select", "currentValue": model,
+                  "options": [{ "value": QWEN_MODEL, "name": "Qwen4 (mock)" }] },
+                { "id": "reasoning_effort", "name": "Reasoning effort", "category": "thought_level", "type": "select",
+                  "currentValue": level, "options": levels },
+            ]);
+        }
         let levels: Vec<Value> = LEVELS
             .iter()
             .map(|l| json!({ "value": l, "name": format!("{}{}", l[..1].to_uppercase(), &l[1..]) }))
@@ -198,12 +328,20 @@ impl Agent {
         ])
     }
 
+    fn model(&self) -> &'static str {
+        if self.qwen { QWEN_MODEL } else { MODEL }
+    }
+
+    fn default_level(&self) -> &'static str {
+        if self.qwen { "high" } else { "medium" }
+    }
+
     fn open(&self, c: &Conversation) {
         self.sessions.lock().unwrap().insert(
             c.id.clone(),
             Session {
-                model: c.model.clone().unwrap_or_else(|| MODEL.into()),
-                level: c.effort.clone().unwrap_or_else(|| "medium".into()),
+                model: c.model.clone().unwrap_or_else(|| self.model().into()),
+                level: c.effort.clone().unwrap_or_else(|| self.default_level().into()),
                 running: None,
             },
         );
@@ -243,7 +381,11 @@ impl Agent {
                     "promptCapabilities": { "image": true, "embeddedContext": false },
                 },
                 "authMethods": [],
-                "agentInfo": { "name": "agy-mock", "title": "Antigravity (mock)", "version": VERSION },
+                "agentInfo": if self.qwen {
+                    json!({ "name": "qwen-code-mock", "title": "Qwen Code (mock)", "version": QWEN_VERSION })
+                } else {
+                    json!({ "name": "agy-mock", "title": "Antigravity (mock)", "version": VERSION })
+                },
             })),
             "session/new" => {
                 let cwd = s("cwd").unwrap_or("/");
@@ -291,7 +433,7 @@ impl Agent {
                     let sess = sessions.get_mut(&id).ok_or((-32002, "no such session".to_string()))?;
                     match s("configId") {
                         Some("model") => sess.model = value.clone(),
-                        Some("thought_level") => sess.level = value.clone(),
+                        Some("thought_level" | "reasoning_effort") => sess.level = value.clone(),
                         _ => return Err((-32602, "no such option".into())),
                     }
                 }
@@ -699,6 +841,43 @@ fn commands_update(scenarios: &scenario::Scenarios) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn login_takes_a_code_of_the_page_once_and_ends_on_a_short_one_as_agy_does() {
+        let t = tempfile::tempdir().unwrap();
+        let mocks = t.path().join("mock-agents");
+        let dir = mocks.join("accounts/antigravity/0f8fad5b-d9cb-469f-a165-70867728950e");
+        std::fs::create_dir_all(&dir).unwrap();
+        let account = Account::of(Cli::Agy, &mocks, Some(&dir));
+        let state = |a: &Account| {
+            let (said, code) = login_status(a);
+            crate::accounts::agy_state_of(&said, Some(code))
+        };
+        assert_eq!(state(&account).status, gasho_protocol::AgentStatus::LoginRequired);
+        let mut out = Vec::new();
+        assert_eq!(login(&account, &mut "abc\n".as_bytes(), &mut out), 1);
+        let out = String::from_utf8(out).unwrap();
+        assert_eq!(
+            crate::accounts::url_in(&out).as_deref(),
+            Some("https://example.com/gasho-mock-login?agent=agy")
+        );
+        assert_eq!(out.matches(crate::accounts::AGY_ASKS).count(), 1);
+        assert_eq!(account.identity(), None);
+        assert_eq!(login(&account, &mut "4/0AbCdEfGh\n".as_bytes(), &mut Vec::new()), 0);
+        let st = state(&account);
+        assert_eq!(st.status, gasho_protocol::AgentStatus::Available);
+        assert_eq!((st.email.as_deref(), st.plan), (Some("agy-1@example.com"), None));
+        // Where agy keeps its login under HOME, the only thing gasho-daemon keeps of what it wrote.
+        assert!(dir.join(login::AGY_TOKEN).is_file());
+        account.log_out().unwrap();
+        assert_eq!(state(&account).status, gasho_protocol::AgentStatus::LoginRequired);
+        // "home" is signed in as the mocks' own.
+        assert_eq!(
+            state(&Account::of(Cli::Agy, &mocks, None)).email.as_deref(),
+            Some(login::HOME_EMAIL)
+        );
+    }
+
     use crate::acp_rpc::{AcpRpc, Handler, Incoming};
 
     type Heard = Arc<Mutex<Vec<(String, Value)>>>;
@@ -718,7 +897,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (ours, theirs) = tokio::io::duplex(1 << 20);
         let (their_read, their_write) = tokio::io::split(theirs);
-        tokio::spawn(serve(their_read, their_write, store_in(dir.path().into())));
+        tokio::spawn(serve(their_read, their_write, store_in(dir.path().into()), false));
         let heard: Heard = Arc::default();
         let h = heard.clone();
         let handler: Handler = Arc::new(move |rpc, incoming| match incoming {
@@ -825,7 +1004,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (ours, theirs) = tokio::io::duplex(1 << 16);
         let (their_read, their_write) = tokio::io::split(theirs);
-        let served = tokio::spawn(serve(their_read, their_write, store_in(dir.path().into())));
+        let served = tokio::spawn(serve(their_read, their_write, store_in(dir.path().into()), false));
         let (our_read, mut our_write) = tokio::io::split(ours);
         let mut lines = BufReader::new(our_read).lines();
         our_write

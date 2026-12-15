@@ -37,6 +37,7 @@ mod control;
 mod daemon;
 mod dialogs;
 mod env_file;
+mod fast_setting;
 mod files;
 mod folders;
 mod git;

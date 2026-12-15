@@ -39,7 +39,7 @@ use crate::managed::{
 use crate::screen::{
     Screen, at_bottom, banner_model, bottom_lines, chrome_onboarding_open, clear_prompt_keys, dialog_open,
     idle_resume_question, mcp_question_open, model_picker_options, notice_key, permission_prompt_re,
-    prompt_box_at_bottom, prompt_box_lines, prompt_holds, prompt_rule_ultracode, resume_question_open,
+    prompt_box_at_bottom, prompt_box_lines, prompt_fast, prompt_holds, prompt_rule_ultracode, resume_question_open,
     resume_question_shown, screen_lines, status_line, switch_question, tasks_dialog_open, trust_prompt_re,
     trust_question, typed_in_box,
 };
@@ -525,6 +525,7 @@ impl Daemon {
             .flat_map(|m| std::iter::once(m.session_id.clone()).chain(m.previous_ids.iter().flatten().cloned()))
             .chain(self.codex.sessions().into_iter().map(|s| s.session_id))
             .chain(self.antigravity.sessions().into_iter().map(|s| s.session_id))
+            .chain(self.qwen.sessions().into_iter().map(|s| s.session_id))
             .collect();
         for e in entries.flatten() {
             let name = e.file_name().to_string_lossy().into_owned();
@@ -613,6 +614,7 @@ impl Daemon {
                 model,
                 effort,
                 ultracode,
+                fast,
                 agent_model,
                 agent_effort,
                 files,
@@ -624,6 +626,7 @@ impl Daemon {
                     model,
                     effort,
                     ultracode,
+                    fast,
                     agent_model,
                     agent_effort,
                 };
@@ -788,13 +791,22 @@ impl Daemon {
                     .await
             };
         }
-        if agent == Some(AgentKind::Antigravity) {
-            return if chrome {
-                error("Antigravity のセッションは、Claude in Chrome つきでは起動できません。")
+        if agent == Some(AgentKind::Antigravity) || agent == Some(AgentKind::Qwen) {
+            let flavor = if agent == Some(AgentKind::Qwen) {
+                &crate::antigravity::QWEN
             } else {
-                // Claude Code's models are not agy's: a launch's `model` is left, as Codex's is.
-                let defaults = self.l().agent_defaults.lock().unwrap().antigravity.clone();
-                self.launch_antigravity(cwd, name, effort, defaults.as_ref(), launched_by, chat, Some(account))
+                &crate::antigravity::ANTIGRAVITY
+            };
+            return if chrome {
+                error(format!(
+                    "{} のセッションは、Claude in Chrome つきでは起動できません。",
+                    flavor.name
+                ))
+            } else {
+                // Claude Code's models are not agy's (nor Qwen Code's): a launch's `model` is left, as Codex's is.
+                // Qwen Code has no accounts (account_to_start refuses one asked for).
+                let account = (agent == Some(AgentKind::Antigravity)).then_some(account);
+                self.launch_antigravity(flavor, cwd, name, effort, launched_by, chat, account)
                     .await
             };
         }
@@ -887,7 +899,8 @@ impl Daemon {
                 .map(|info| info.cwd)
                 .filter(|cwd| !cwd.is_empty())
                 .or_else(|| self.codex.cwd_of(id))
-                .or_else(|| self.antigravity.cwd_of(id))?;
+                .or_else(|| self.antigravity.cwd_of(id))
+                .or_else(|| self.qwen.cwd_of(id))?;
             Some((id.to_string(), cwd))
         });
         let Some((session_id, cwd)) = found else {
@@ -962,6 +975,8 @@ impl Daemon {
         let mut hooks = guard_hooks(&commands.guard);
         hooks.extend(question_hooks(&commands.question, self.cfg.hook_port));
         more.insert("hooks".into(), Value::Object(hooks));
+        // Fast mode is this session's own: it starts off, and Gasho turns it on for this session only (fast_setting.rs).
+        more.insert("fastModePerSessionOptIn".into(), Value::Bool(true));
         let (status_args, status_env) = status_line_launch(
             self.cfg.hook_port,
             self.cfg.hook_secret.as_deref(),
@@ -1310,8 +1325,8 @@ impl Daemon {
         result(true)
     }
 
-    /// Types an input into a session started from Gasho (session.input), with the model, the effort level and
-    /// ultracode to switch to first (for this session only). A text, with files or not, may be typed while Claude
+    /// Types an input into a session started from Gasho (session.input), with the model, the effort level, ultracode
+    /// and fast mode to switch to first (for this session only). A text, with files or not, may be typed while Claude
     /// works.
     pub async fn input(
         self: &Arc<Self>,
@@ -1338,7 +1353,7 @@ impl Daemon {
         if self.codex.has(session_id) {
             return self.input_to_codex(session_id, text, &switches, &files, from).await;
         }
-        if self.antigravity.has(session_id) {
+        if self.acp_has(session_id) {
             return self
                 .input_to_antigravity(session_id, text, &switches, &files, from)
                 .await;
@@ -1408,6 +1423,7 @@ impl Daemon {
                 model: switches.model.as_ref().and_then(word),
                 effort: switches.effort.as_ref().and_then(word),
                 ultracode: switches.ultracode,
+                fast: switches.fast,
                 while_busy: plain,
                 ..QueuedInput::default()
             },
@@ -1853,12 +1869,18 @@ impl Daemon {
         let entered_at = now_ms();
         let typed: Result<TypeResult, SwitchError> = async {
             if !item.entered {
-                let (model, effort, ultracode) = self.switches_needed(id, &item);
-                if model.is_some() || effort.is_some() {
-                    self.switch_model(terminal, id, model, effort, &mut out).await?;
+                let needed = self.switches_needed(id, &item);
+                if needed.model.is_some() || needed.effort.is_some() {
+                    self.switch_model(terminal, id, needed.model, needed.effort, &mut out)
+                        .await?;
                 }
-                if let Some(on) = ultracode {
+                if let Some(on) = needed.ultracode {
                     self.set_ultracode(terminal, on, &mut out).await?;
+                }
+                // After the model: whether fast mode can be turned on depends on the model the session uses then.
+                if let Some(on) = needed.fast {
+                    let switched = needed.model.filter(|_| !out.unapplied.contains(&SwitchField::Model));
+                    self.set_fast(terminal, id, on, switched, &mut out).await?;
                 }
             }
             Ok(self
@@ -1891,8 +1913,8 @@ impl Daemon {
                 return Ok(Some(out));
             }
         };
-        // Kept on a retry: the item and its Enter stay as they were. Model, effort and ultracode are switched already;
-        // only the text waits for the next try.
+        // Kept on a retry: the item and its Enter stay as they were. Model, effort, ultracode and fast mode are switched
+        // already; only the text waits for the next try.
         let base = QueuedInput {
             id: item.id.clone(),
             text: item.text.clone(),
@@ -2281,7 +2303,7 @@ impl Daemon {
         if self.codex.has(session_id) {
             return self.rename_codex(session_id, name).await;
         }
-        if self.antigravity.has(session_id) {
+        if self.acp_has(session_id) {
             return self.rename_antigravity(session_id, name).await;
         }
         let Some((id, terminal, hibernated)) = self
@@ -2482,9 +2504,12 @@ impl Daemon {
             let _ = std::fs::remove_dir_all(self.attachments_of(session_id));
             return r;
         }
-        if self.antigravity.has(session_id) {
-            log!("removing Antigravity's session {session_id}; its conversation stays with agy");
-            let r = self.antigravity.remove(session_id).await;
+        if let Some(acp) = self.acp_of(session_id) {
+            log!(
+                "removing {}'s session {session_id}; its conversation stays with the agent",
+                acp.flavor().name
+            );
+            let r = acp.remove(session_id).await;
             let _ = std::fs::remove_dir_all(self.attachments_of(session_id));
             return r;
         }
@@ -2749,8 +2774,14 @@ impl Daemon {
                 crate::screen::question_dialog(&screen),
             );
             let state = status_line(&screen);
-            self.screen_shows(&id, state, prompt_rule_ultracode(&screen), banner_model(&screen))
-                .await;
+            self.screen_shows(
+                &id,
+                state,
+                prompt_rule_ultracode(&screen),
+                prompt_fast(&screen),
+                banner_model(&screen),
+            )
+            .await;
             if let Some((effort, _)) = state {
                 self.remember_effort(&id, effort).await;
             }
@@ -2909,6 +2940,7 @@ impl Daemon {
                     .sessions()
                     .into_iter()
                     .chain(self.antigravity.sessions())
+                    .chain(self.qwen.sessions())
                     .filter(|s| is_inside(Path::new(&s.cwd), top))
                     .map(|s| s.session_id),
             )
@@ -3039,6 +3071,7 @@ impl Daemon {
                 let agent = match s("agent").as_deref() {
                     Some("codex") => Some(AgentKind::Codex),
                     Some("antigravity") => Some(AgentKind::Antigravity),
+                    Some("qwen") => Some(AgentKind::Qwen),
                     Some("claude") => Some(AgentKind::Claude),
                     _ => None,
                 };
@@ -3152,7 +3185,13 @@ impl Daemon {
                 names.insert(i.session_id.clone(), n.clone());
             }
         }
-        for s in self.codex.sessions().into_iter().chain(self.antigravity.sessions()) {
+        for s in self
+            .codex
+            .sessions()
+            .into_iter()
+            .chain(self.antigravity.sessions())
+            .chain(self.qwen.sessions())
+        {
             if let Some(n) = s.name.filter(|n| !n.is_empty()) {
                 names.insert(s.session_id, n);
             }
@@ -3218,9 +3257,21 @@ impl Daemon {
             .collect()
     }
 
-    /// The sessions of Antigravity as the Gasho server is told them: a parent by the id it has now (parent_now).
+    /// The default model and effort chosen in Gasho for Antigravity's or Qwen Code's sessions (agent.defaults).
+    pub(crate) fn agent_default(&self, kind: AgentKind) -> Option<gasho_protocol::AgentDefault> {
+        let d = self.l().agent_defaults.lock().unwrap();
+        if kind == AgentKind::Qwen {
+            d.qwen.clone()
+        } else {
+            d.antigravity.clone()
+        }
+    }
+
+    /// The sessions of Antigravity and Qwen Code as the Gasho server is told them: a parent by the id it has now
+    /// (parent_now).
     pub fn antigravity_view(&self) -> Vec<SessionInfo> {
-        let sessions = self.antigravity.sessions();
+        let mut sessions = self.antigravity.sessions();
+        sessions.extend(self.qwen.sessions());
         let mg = self.managed();
         sessions
             .into_iter()
@@ -3287,6 +3338,7 @@ impl Daemon {
                     .sessions()
                     .into_iter()
                     .chain(self.antigravity.sessions())
+                    .chain(self.qwen.sessions())
                     .map(|s| {
                         let mut o = Map::new();
                         let name = s.name.clone().unwrap_or_else(|| {
@@ -3298,10 +3350,10 @@ impl Daemon {
                         o.insert("sessionId".into(), json!(s.session_id));
                         o.insert("name".into(), json!(name));
                         o.insert("cwd".into(), json!(s.cwd));
-                        let agent = if s.agent == Some(AgentKind::Antigravity) {
-                            "antigravity"
-                        } else {
-                            "codex"
+                        let agent = match s.agent {
+                            Some(AgentKind::Antigravity) => "antigravity",
+                            Some(AgentKind::Qwen) => "qwen",
+                            _ => "codex",
                         };
                         o.insert("agent".into(), json!(agent));
                         o.insert(
@@ -3338,13 +3390,14 @@ pub enum InputFrom {
     Control,
 }
 
-/// What an input asks to switch first (session.input's `model`, `effort` and `ultracode`), and a model of Codex's and
+/// What an input asks to switch first (session.input's `model`, `effort`, `ultracode` and `fast`), and a model of Codex's and
 /// its effort level (`agentModel`, `agentEffort`).
 #[derive(Debug, Default)]
 pub struct Switches {
     pub model: Option<SessionModel>,
     pub effort: Option<EffortLevel>,
     pub ultracode: Option<bool>,
+    pub fast: Option<bool>,
     pub agent_model: Option<String>,
     pub agent_effort: Option<String>,
 }
@@ -3389,6 +3442,9 @@ impl Switches {
         }
         if self.ultracode.is_some() {
             f.push(SwitchField::Ultracode);
+        }
+        if self.fast.is_some() {
+            f.push(SwitchField::Fast);
         }
         f
     }

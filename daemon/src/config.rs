@@ -207,11 +207,19 @@ pub struct DaemonConfig {
     pub codex_bin: String,
     /// Antigravity CLI: GASHO_AGY_BIN, or `agy` on PATH.
     pub agy_bin: String,
+    /// Qwen Code: GASHO_QWEN_BIN, or `qwen` on PATH.
+    pub qwen_bin: String,
     /// agy's hooks file, where the hook that asks about writes outside a session's folder goes (agy_hooks.rs):
     /// GASHO_AGY_HOOKS_FILE, or ~/.gemini/config/hooks.json.
     pub agy_hooks_file: PathBuf,
     /// The home folder whose ~/.gemini holds agy's login and conversations: Antigravity's account "home" (accounts.rs).
     pub agy_home: PathBuf,
+    /// Codex's account "home": the CODEX_HOME gasho-daemon was given, if any (else ~/.codex, which Codex takes by
+    /// itself).
+    pub codex_home: Option<PathBuf>,
+    /// Where the saved accounts are kept (accounts.json, accounts/): the state folder when None. The mock agents keep
+    /// theirs apart (mock_agents.rs).
+    pub accounts_dir: Option<PathBuf>,
     pub poll_interval_ms: u64,
     /// Where the daemon keeps its own files; next to the registration.
     pub state_dir: PathBuf,
@@ -230,6 +238,13 @@ pub struct DaemonConfig {
     /// After how long without activity the sessions started from Gasho are hibernated (ms); None when that is turned
     /// off (`GASHO_HIBERNATE=off`; hibernate.rs).
     pub hibernate_after_ms: Option<i64>,
+}
+
+impl DaemonConfig {
+    /// Where the saved accounts are kept: accounts_dir, else the state folder.
+    pub fn accounts_state_dir(&self) -> PathBuf {
+        self.accounts_dir.clone().unwrap_or_else(|| self.state_dir.clone())
+    }
 }
 
 /// A port given in the environment, else 7741 (`Number(env.GASHO_HOOK_PORT ?? 7741)`).
@@ -283,8 +298,16 @@ pub fn load_config(creds: &Credentials) -> Result<DaemonConfig, String> {
             .ok()
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| "agy".into()),
+        qwen_bin: std::env::var("GASHO_QWEN_BIN")
+            .ok()
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "qwen".into()),
         agy_hooks_file: crate::agy_hooks::default_file(),
         agy_home: crate::util::home_dir(),
+        codex_home: std::env::var_os("CODEX_HOME")
+            .filter(|h| !h.is_empty())
+            .map(PathBuf::from),
+        accounts_dir: None,
         poll_interval_ms: poll.unwrap_or(3000),
         plugin_data_dir: xdg("XDG_DATA_HOME", &[".local", "share"])
             .join("gasho")

@@ -87,8 +87,11 @@ impl Fixture {
             claude_bin: dir.join("no-claude").to_string_lossy().into_owned(),
             codex_bin: dir.join("no-codex").to_string_lossy().into_owned(),
             agy_bin: bin.into(),
+            qwen_bin: "/nonexistent/gasho-test-qwen".into(),
             agy_hooks_file: dir.join("agy-hooks.json"),
             agy_home: dir.join("agy-home"),
+            codex_home: None,
+            accounts_dir: None,
             poll_interval_ms: 60_000,
             state_dir: dir.to_path_buf(),
             plugin_data_dir: dir.join("plugin-data"),
@@ -515,6 +518,7 @@ async fn once_a_session_of_agy_has_run_its_models_are_listed_its_defaults_taken_
             }),
             claude: None,
             codex: None,
+            qwen: None,
         },
     });
     let r = d
@@ -549,6 +553,7 @@ async fn once_a_session_of_agy_has_run_its_models_are_listed_its_defaults_taken_
         model: None,
         effort: None,
         ultracode: None,
+        fast: None,
         agent_model: model.map(String::from),
         agent_effort: effort.map(String::from),
         files: None,
@@ -569,6 +574,13 @@ async fn once_a_session_of_agy_has_run_its_models_are_listed_its_defaults_taken_
     assert_eq!(r, json!({ "ok": true }));
     let c = f.agy.conversation(&id).unwrap();
     assert_eq!((c.model.as_str(), c.level.as_str()), ("gemini-4-neon", "xhigh"));
+    // Fast mode is Claude Code's: the text goes, the switch is said to be left.
+    let mut fast = input("fast", None, None);
+    if let HubToDaemon::SessionInput { fast: f, .. } = &mut fast {
+        *f = Some(true);
+    }
+    let r = ask(&d, &mut sent, &mut seen, fast).await;
+    assert_eq!(r["unapplied"], json!(["fast"]));
     until(|| {
         sent_now(&mut sent, &mut seen);
         last_sessions(&seen)
@@ -791,4 +803,22 @@ async fn a_new_session_of_antigravity_starts_with_the_default_account_and_keeps_
     .await;
     assert_eq!(r["ok"], json!(false), "{r}");
     assert_eq!(r["inUse"], json!([second]), "{r}");
+}
+
+#[tokio::test]
+async fn qwen_code_is_launched_only_while_its_beta_feature_is_enabled_and_says_when_it_is_missing() {
+    let f = Fixture::new();
+    let (d, _) = f.daemon(None);
+    let launch = |d: Arc<Daemon>, folder: String| async move {
+        d.launch(&folder, None, false, Some(AgentKind::Qwen), false, None, None, None)
+            .await
+    };
+    let r = launch(d.clone(), f.folder.clone()).await;
+    assert_eq!(r.error.as_deref(), Some(super::QWEN_OFF));
+
+    d.on_beta(vec![super::QWEN_FEATURE.into()]);
+    let r = launch(d.clone(), f.folder.clone()).await;
+    assert_eq!(r.error.as_deref(), Some(super::QWEN_NOT_INSTALLED));
+    // Nothing of it is told while it is not found.
+    assert!(d.state.lock().unwrap().qwen.is_none());
 }

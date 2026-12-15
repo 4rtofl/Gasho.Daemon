@@ -92,9 +92,9 @@ const AGY_LEVELS: [(&str, &[&str]); 3] = [
 /// What makes agy keep its login in a file under HOME, not in the OS's keyring.
 pub const AGY_FILE_TOKEN: (&str, &str) = ("AGY_CLI_FORCE_FILE_TOKEN_STORAGE", "1");
 /// What agy shows when it waits for the code its page shows.
-const AGY_ASKS: &str = "Paste the authorization code";
+pub(crate) const AGY_ASKS: &str = "Paste the authorization code";
 /// What Claude Code shows when it waits for the code its page shows.
-const CLAUDE_ASKS: &str = "Paste code";
+pub(crate) const CLAUDE_ASKS: &str = "Paste code";
 
 /// Where Accounts::api_conversations is kept, in the state folder.
 const API_CONVERSATIONS: &str = "accounts/api-conversations.json";
@@ -686,6 +686,12 @@ impl Accounts {
         } else {
             self.dir(Agent::Claude, id).join(".claude.json")
         }
+    }
+
+    /// The user's settings of Claude Code's account `id` (settings.json in its CLAUDE_CONFIG_DIR, in ~/.claude for
+    /// "home"; an account's own folder links it to that of "home").
+    pub fn claude_settings(&self, id: &str) -> PathBuf {
+        self.dir(Agent::Claude, id).join("settings.json")
     }
 
     /// Whether `id` is an account of `agent` saved here.

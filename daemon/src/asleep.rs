@@ -322,6 +322,9 @@ impl Daemon {
         if let Some(u) = h.ultracode {
             info.ultracode = Some(u);
         }
+        if let Some(f) = h.fast {
+            info.fast = Some(f);
+        }
         info.hibernation = Some(if self.is_waking(id) {
             SessionInfoHibernation::Resuming
         } else {
@@ -600,6 +603,7 @@ impl Daemon {
         }
         self.codex.hibernate_idle(after_ms).await;
         self.antigravity.hibernate_idle(after_ms).await;
+        self.qwen.hibernate_idle(after_ms).await;
         self.asleep().sweeping_idle.store(false, Ordering::SeqCst);
     }
 
@@ -626,6 +630,7 @@ impl Daemon {
                 model,
                 effort,
                 ultracode: (info.ultracode == Some(true)).then_some(true),
+                fast: (info.fast == Some(true)).then_some(true),
                 permission_mode: Some(permission_mode.into()),
                 ..Hibernated::default()
             };
@@ -887,6 +892,22 @@ impl Daemon {
                 log!("{}: {w}", m.name);
             }
         }
+        // Gasho's sessions start with fast mode off (fastModePerSessionOptIn): one that slept with it on gets it back.
+        // Started in auto mode, it leaves auto mode then, as it had while it was on before it slept.
+        if h.fast == Some(true) {
+            let mut out = InputOutcome::default();
+            if let Err(e) = self.set_fast(&terminal, session_id, true, None, &mut out).await {
+                let why = match e {
+                    SwitchError::EnterNotTaken(c) => format!("Claude Code did not take the Enter of {c} yet"),
+                    SwitchError::Failed(e) => e,
+                };
+                log!("{}: could not turn fast mode on again {why}", m.name);
+            }
+            // The input that woke it has had its answer already: what came of this is only logged.
+            for w in out.warnings {
+                log!("{}: {w}", m.name);
+            }
+        }
         {
             let mut mg = self.managed();
             let kept = mg.keep_waiting(session_id);
@@ -989,8 +1010,8 @@ impl Daemon {
                 };
             return self.fork_codex(session_id, name, chrome, Some(account)).await;
         }
-        if self.antigravity.has(session_id) {
-            return self.fork_antigravity();
+        if self.acp_has(session_id) {
+            return self.fork_antigravity(session_id);
         }
         let Some(source) = self.managed().get(session_id).cloned() else {
             return error(
@@ -1168,13 +1189,17 @@ impl Daemon {
             }
             return self.wake_asked(session_id);
         }
-        // A session of Codex goes on with its account; one of Antigravity too, or with the one asked for.
+        // A session of Codex goes on with its account; one of Antigravity too, or with the one asked for. Qwen Code's
+        // sessions pick none.
         let agent = if self.codex.has(session_id) {
             Some(AgentKind::Codex)
         } else {
-            Some(AgentKind::Antigravity)
+            Some(
+                self.acp_of(session_id)
+                    .map_or(AgentKind::Antigravity, |a| a.flavor().kind),
+            )
         };
-        if self.codex.has(session_id) || self.antigravity.has(session_id) {
+        if self.codex.has(session_id) || self.acp_has(session_id) {
             let picked = match self.account_to_start(agent, account, None) {
                 Ok(a) => a,
                 Err(e) => return error(e),
@@ -1191,8 +1216,8 @@ impl Daemon {
             self.codex.wake(session_id);
             return asleep_result(session_id);
         }
-        if self.antigravity.has(session_id) {
-            self.antigravity.wake(session_id);
+        if let Some(acp) = self.acp_of(session_id) {
+            acp.wake(session_id);
             return asleep_result(session_id);
         }
         let open = self.state.lock().unwrap().tracked.contains_key(session_id);

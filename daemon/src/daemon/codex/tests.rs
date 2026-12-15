@@ -91,8 +91,11 @@ impl Fixture {
             claude_bin: dir.join("no-claude").to_string_lossy().into_owned(),
             codex_bin: dir.join("codex").to_string_lossy().into_owned(),
             agy_bin: "/nonexistent/gasho-test-agy".into(),
+            qwen_bin: "/nonexistent/gasho-test-qwen".into(),
             agy_hooks_file: dir.join("agy-hooks.json"),
             agy_home: dir.join("agy-home"),
+            codex_home: None,
+            accounts_dir: None,
             poll_interval_ms: 60_000,
             state_dir: dir.to_path_buf(),
             plugin_data_dir: dir.join("plugin-data"),
@@ -217,6 +220,7 @@ async fn a_session_of_codex_is_started_listed_read_typed_into_and_removed_as_fro
             model: Some(SessionModel::Opus),
             effort: None,
             ultracode: None,
+            fast: Some(true),
             agent_model: None,
             agent_effort: None,
             files: None,
@@ -224,7 +228,10 @@ async fn a_session_of_codex_is_started_listed_read_typed_into_and_removed_as_fro
         },
     )
     .await;
-    assert_eq!(r, json!({ "ok": true, "queued": false, "unapplied": ["model"] }));
+    assert_eq!(
+        r,
+        json!({ "ok": true, "queued": false, "unapplied": ["model", "fast"] })
+    );
     assert_eq!(f.server.called("turn/start")[0]["input"][0]["text"], "こんにちは");
 
     d.on_hub_message(HubToDaemon::TranscriptGet {
@@ -447,6 +454,7 @@ async fn once_codex_lists_its_models_its_sessions_switch_the_model_and_effort_le
         model,
         effort: None,
         ultracode: None,
+        fast: None,
         agent_model: agent_model.map(String::from),
         agent_effort: Some("high".into()),
         files: None,
@@ -525,6 +533,7 @@ async fn a_text_that_starts_with_an_exclamation_mark_runs_in_codexs_shell_only_w
             model: None,
             effort: None,
             ultracode: None,
+            fast: None,
             agent_model: None,
             agent_effort: None,
             files: None,
@@ -551,6 +560,7 @@ async fn a_text_that_starts_with_an_exclamation_mark_runs_in_codexs_shell_only_w
             model: None,
             effort: None,
             ultracode: None,
+            fast: None,
             agent_model: None,
             agent_effort: None,
             files: Some(vec![InputFile {
@@ -655,6 +665,7 @@ async fn codex_starts_with_the_defaults_of_agent_defaults_from_the_screen_and_th
     });
     let defaults = |model: &str, effort: &str| HubToDaemon::AgentDefaults {
         defaults: AgentDefaults {
+            qwen: None,
             antigravity: None,
             claude: None,
             codex: Some(AgentDefault {
@@ -876,6 +887,7 @@ async fn files_sent_to_a_session_of_codex_are_kept_mentioned_and_its_images_show
         model: None,
         effort: None,
         ultracode: None,
+        fast: None,
         agent_model: None,
         agent_effort: None,
         files: Some(files),

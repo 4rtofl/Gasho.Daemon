@@ -72,8 +72,11 @@ impl Fixture {
             // No Codex here (daemon/codex/tests.rs starts sessions of Codex).
             codex_bin: self.dir.join("no-codex").to_string_lossy().into_owned(),
             agy_bin: "/nonexistent/gasho-test-agy".into(),
+            qwen_bin: "/nonexistent/gasho-test-qwen".into(),
             agy_hooks_file: self.dir.join("agy-hooks.json"),
             agy_home: self.dir.join("agy-home"),
+            codex_home: None,
+            accounts_dir: None,
             poll_interval_ms: 60_000,
             state_dir: self.dir.clone(),
             plugin_data_dir: self.dir.join("plugin-data"),
@@ -396,6 +399,7 @@ fn with_trust_the_cursor_is_moved_to_yes_before_the_one_enter_and_the_session_st
             settings_of(&s.args),
             json!({
                 "hooks": hooks,
+                "fastModePerSessionOptIn": true,
                 "statusLine": { "type": "command", "command": format!("'{HOST}' 'statusline-relay'") },
             })
         );

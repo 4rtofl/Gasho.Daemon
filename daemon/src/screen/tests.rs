@@ -999,6 +999,33 @@ fn prompt_rule_ultracode_reads_the_ultracode_mark_in_the_rule_above_the_prompt_b
 }
 
 #[test]
+fn prompt_fast_reads_the_mark_of_fast_mode_by_the_prompt_box_and_typed_in_box_leaves_it_out() {
+    let boxed = |first: &str, footer: &str| ["● はい", RULE, first, RULE, footer, ""].join("\n");
+    // Next to the prompt, before or after the "❯", or in the footer under the box.
+    for (first, footer) in [
+        ("❯ ↯ ", "  ? for shortcuts"),
+        ("↯ ❯ ", "  ? for shortcuts"),
+        ("❯                                               ↯", "  ? for shortcuts"),
+        ("❯ ", "  ↯ ? for shortcuts"),
+    ] {
+        let screen = boxed(first, footer);
+        assert!(prompt_fast(&screen), "{first:?} {footer:?}");
+        let s = read_screen(&screen);
+        assert_eq!(typed_in_box(&s).as_deref(), Some(""), "{first:?}");
+        assert!(prompt_box_lines(&screen).is_some());
+    }
+    let s = read_screen(&boxed("↯ ❯ 次の指示", "  ? for shortcuts"));
+    assert_eq!(typed_in_box(&s).as_deref(), Some("次の指示"));
+    assert!(prompt_holds(&s, "次の指示"));
+    // Without it, or with one up in the conversation (/fast's panel was closed): nothing is said.
+    assert!(!prompt_fast(&screen_with(&["❯ "])));
+    assert!(!prompt_fast(
+        &["  ↯ Fast mode", "", "● はい", RULE, "❯ ", RULE, "  ? for shortcuts"].join("\n")
+    ));
+    assert!(!prompt_fast("no prompt box ↯"));
+}
+
+#[test]
 fn the_model_in_claude_codes_welcome_banner_is_read_before_the_transcript_has_one() {
     let banner = |second: &str| {
         [
