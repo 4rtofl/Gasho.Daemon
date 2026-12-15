@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
 // The files Claude sends to the person with Claude Code's SendUserFile tool, for the conversation on the Gasho screen
 // (media.ts): what each is shown as, and the parts of them that the Gasho server asks for as a browser shows or
 // downloads them. The files are read where they are on the working server, when they are asked for. Only the files a

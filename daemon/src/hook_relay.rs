@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
 // Passes Claude Code's hooks on to the Gasho server (hook-relay.ts). A Stop first asks the plugins' daemon parts what
 // to say of it (onSessionStop, plugin API 1.15); the hooks of that session that come meanwhile wait behind it, so that
 // the Gasho server hears them in the order they happened: a prompt overtaking the Stop before it would look like a turn

@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
 // Answers https://gasho.4rtofl.org/daemon/ with the releases of gasho-daemon, which live in the GitHub Releases of
 // 4rtofl/Gasho.Daemon (tag daemon-v<version>; scripts/release.ts). install.sh, gasho-daemon and the Gasho server are only
 // told the URLs here, so the files can move by changing this Worker alone:

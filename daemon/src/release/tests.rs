@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
 // Reading the releases from a stand-in for gasho.4rtofl.org/daemon/ (fake.rs) on 127.0.0.1.
 use super::fake::{Answer, Contents, Server, release, sha256};
 use super::*;

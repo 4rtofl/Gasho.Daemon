@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
 // The sessions of Codex that Gasho started (codex-sessions.ts). Each is a thread of Codex's own app-server, which runs
 // apart from gasho-daemon: gasho-daemon connects to it, keeps the ids of its threads in codex-threads.json (in the
 // same form as the TypeScript version), and loads them again each time it connects, so a turn goes on while

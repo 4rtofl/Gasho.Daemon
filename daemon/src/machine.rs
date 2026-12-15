@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
 // What this working server has, for the Gasho server's screens: its memory (memory.ts), Claude Code and Codex
 // (claude-status.ts, codex.ts), whether it can start terminals, and the models as Claude Code's /model picker named
 // them last (models.json, written by the sessions Gasho types into).

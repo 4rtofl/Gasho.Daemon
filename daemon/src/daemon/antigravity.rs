@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
 // Antigravity's sessions in the daemon (4rtofl/Gasho.Daemon#97): finding agy, starting a session, opening a past
 // conversation again, and what the Gasho server asks of a session (its conversation, inputs, answers, stopping it).
 // The sessions themselves are antigravity.rs's; what agy cannot do is refused here.

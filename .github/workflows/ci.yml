@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: 2026 4rtofl
+#
+# SPDX-License-Identifier: MPL-2.0
+
 # Checks every pull request and every push to main: the format, the lints and the tests, each as a check of its own on
 # Linux, so that a pull request shows which of them failed. The lints and the tests run on both platforms a release has
 # a tarball for (darwin-arm64 and linux-x64), since the terminal code differs between them. On macOS they run in one job
@@ -29,6 +33,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: cargo fmt --all --check
+      # Every file says its copyright and license (REUSE: https://reuse.software/; REUSE.toml for the files that cannot
+      # hold a comment). In this required check, so that no ruleset changes.
+      - run: pipx run reuse==6.3.0 lint
 
   # The Cloudflare Worker of gasho.4rtofl.org/daemon/ (infra/install): its tests, on Node.js 24's own test runner, need
   # no npm install.

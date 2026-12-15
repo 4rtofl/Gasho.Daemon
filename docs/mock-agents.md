@@ -1,3 +1,9 @@
+<!--
+SPDX-FileCopyrightText: 2026 4rtofl
+
+SPDX-License-Identifier: MPL-2.0
+-->
+
 # エージェントのモック
 
 gasho-daemon は、Claude Code・Codex・Antigravity の代わりに、決まった筋書きで答えるモックを動かせます（4rtofl/Gasho.Daemon#197）。AI を呼ばず、ログインも API キーも要らず、外のネットワークに出ません。検証ステージ（4rtofl/Gasho.Epic#614）で、会話の画面（送信、返事、ツールの呼び出し、許可の確認、エラー、使用量）を触って確かめるためのものです。

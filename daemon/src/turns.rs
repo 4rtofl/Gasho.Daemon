@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
 // The turns of a conversation, for the session screen that shows a turn at a time (Gasho.Hub's docs/session-paging.md): one
 // instruction of the person's, and what came of it until the next. They are found as the transcript is read, entry by
 // entry (TranscriptTail), so that the screen lists them all without loading the whole conversation.

@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
 // claude-tmp.test.ts (4rtofl/Gasho 91a86d8).
 use std::time::SystemTime;
 

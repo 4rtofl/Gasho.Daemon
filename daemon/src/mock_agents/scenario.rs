@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
 // The scenarios the mock agents follow (mock_agents.rs), the same for Claude Code, Codex and Antigravity: what they
 // answer a message with, and the sample conversation that is put back at each start of the daemon. No AI is asked.
 //

@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
 // Answering Claude Code's permission requests and Claude's questions from Gasho (permission.answer; the parts of
 // daemon.ts that 4rtofl/Gasho.Daemon#15 moves): through the PermissionRequest hook the daemon holds (permissions.rs),
 // or, for a session started from Gasho when it holds none (it restarted while the dialog was open, or the hook timed

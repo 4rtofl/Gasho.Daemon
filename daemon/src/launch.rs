@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
 // The sessions Gasho starts itself (the parts of daemon.ts that 4rtofl/Gasho.Daemon#4 moves): starting Claude Code
 // in a terminal of its own and answering what it asks while it starts, typing text into it (one input at a time,
 // only while it is idle and nothing else has the keys), renaming it with /rename, ending and removing sessions,

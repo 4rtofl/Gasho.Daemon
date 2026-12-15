@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
 // The screens of managed.test.ts and launch.test.ts (4rtofl/Gasho 91a86d8), for what this version reads of them.
 use super::*;
 use gasho_protocol::EffortLevel;

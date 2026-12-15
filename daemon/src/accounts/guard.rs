@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
 // What keeps the accounts' logins to the person's user on the working server (4rtofl/Gasho.Epic#497; the threat model is
 // docs/accounts.md): the modes of the state folder, of the accounts' folders and of accounts.json, and what of a CLI's
 // words may be logged.

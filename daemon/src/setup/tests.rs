@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
 // setup.test.ts and node-path.test.ts: the service's files, the PATH it gets, the checks of `doctor`, and the Node.js
 // the service names.
 use std::collections::HashMap;

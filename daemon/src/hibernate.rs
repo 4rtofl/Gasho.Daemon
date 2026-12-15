@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
 // Sessions started from Gasho that nobody uses are hibernated: their Claude Code and terminal end, the session stays in
 // Gasho, and `claude --resume` brings it back when it is used (hibernate.ts). What decides is kept here, free of the
 // daemon, so that it can be tested alone; the daemon's part is in asleep.rs.

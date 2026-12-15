@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
 // The mock of Claude Code's CLI (`gasho-daemon mock-agent claude …`, mock_agents.rs). In a session's terminal it draws
 // what gasho-daemon reads of Claude Code's screen (the banner, the prompt box, the permission dialog; screen.rs,
 // dialogs.rs), and keeps what it reads in Claude Code's folder: sessions/<pid>.json and the transcript

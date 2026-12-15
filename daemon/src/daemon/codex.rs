@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
 // Codex's sessions in the daemon (the parts of daemon.ts that 4rtofl/Gasho.Daemon#6 moves): starting one as a thread
 // of Codex's app-server, forking one, listing a folder's threads and opening one again, and what the Gasho server asks
 // of one (its conversation, inputs, approvals, stopping it). The threads themselves are codex_sessions.rs's; what only

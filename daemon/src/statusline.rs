@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
 // What Claude Code reports to its status line, for the sessions Gasho starts: the context window and the Claude.ai
 // plan's usage limits (statusline.ts). The relay (gasho-terminal-host statusline-relay) posts it to /statusline.
 use gasho_protocol::{ContextWindow, Int, PlanLimits, UsageWindow};

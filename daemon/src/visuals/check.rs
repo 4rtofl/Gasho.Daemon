@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
 // visual_check: a gasho-ui block's JSON, checked for its shape (errors: it cannot be placed) and its use (warnings: it
 // can, but is not advised), and the block tidied (the prototype's check.ts of 4rtofl/Gasho.Epic#647, as Gasho.Web's
 // check of the shape: the same block can be placed in both, or in neither). The messages are the prototype's.

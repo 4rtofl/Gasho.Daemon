@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
 // Signs the macOS gasho-daemon with the certificate of the releases (one made for code signing and signed by itself,
 // kept in the Actions secrets) and an identifier that stays, so that its designated requirement (`codesign -d -r-`) is
 // the same in every version: identifier "org.4rtofl.gasho-daemon" and certificate leaf = H"<the certificate's SHA-1>".

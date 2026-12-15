@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: 2026 4rtofl
+#
+# SPDX-License-Identifier: MPL-2.0
+
 # Gasho.Epic の親につながった sub-issue を閉じる PR を、bump:* に関係なく、必須のチェックが通れば Gasho Triage の App が
 # 自動でマージする（4rtofl/Gasho.Epic#175、このリポジトリでは #139）。中身は 4rtofl/Gasho.Epic の
 # .github/workflows/sub-pr-auto-merge.yml と scripts/sub-pr/。対象の決まりも、そちらに書いてある。

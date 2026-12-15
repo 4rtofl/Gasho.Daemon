@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
 // Serves releases from a folder as gasho.4rtofl.org/daemon/ does (infra/install), for a trial Gasho and the checks of the
 // update (scripts/check-update.sh): point GASHO_DAEMON_RELEASES at what it prints. The folder holds a release per
 // version, as pack.ts builds it in dist/release (scripts/next-release.ts puts one there):

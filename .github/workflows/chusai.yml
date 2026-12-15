@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: 2026 4rtofl
+#
+# SPDX-License-Identifier: MPL-2.0
+
 # Brings main into open pull requests and has Claude Code resolve their conflicts, and the mismatches that break the
 # verify commands (.github/chusai.json) only once merged with main (https://github.com/4rtofl/Chusai). Copied from
 # examples/chusai.yml there, with Claude reached through sigw instead of Workload Identity Federation.

@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
 // Gasho's MCP server as an agent speaks to it: initialize, the notification after it, tools/list and tools/call.
 use serde_json::{Value, json};
 

@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
 // visual_check against the prototype's results (tests/fixtures/visuals/check.json, the fixtures of check.ts that
 // Gasho.Web's check of the shape is held to too), each error and warning, and visual_guide.
 use std::collections::BTreeSet;
