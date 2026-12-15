@@ -229,6 +229,15 @@ export interface SessionInfo {
    * gasho-daemon. Gasho.Hub docs/sessions.md.
    */
   work?: SessionWork;
+  /**
+   * The screens of Senjus the session may use now (the Beta feature senju): one per Senju, granted by the person in
+   * Gasho (an answer "always" to a question with `screen`, or screen.grant). gasho-daemon keeps them in memory only,
+   * until the session ends, the person takes them back (screen.revoke), another session is given the Senju to operate,
+   * the Senju stops, or gasho-daemon restarts. For the session's card to show: the Gasho server does not take them as
+   * leave to pass a call on, but records the person's answers and grants it relays itself. Absent when there are none,
+   * and from a gasho-daemon before it was added.
+   */
+  screenGrants?: ScreenGrant[];
 }
 
 export interface SessionWork {
@@ -274,7 +283,8 @@ export interface PermissionRequestInfo {
   at: Int;
   /**
    * What "allow from now on" would allow, in Claude Code's notation ("Bash(npm test:*)"), when Claude Code suggests
-   * a permanent rule for this request; absent when it does not, and "always" cannot be answered.
+   * a permanent rule for this request; absent when it does not, and "always" cannot be answered. A request that
+   * gasho-daemon asks itself (one with `screen`) says it in Gasho's words instead ("このセッションのあいだ、画面を見る").
    */
   always?: string;
   /**
@@ -300,6 +310,15 @@ export interface PermissionRequestInfo {
    * in the terminal. Absent while Gasho can answer it.
    */
   unanswerable?: QuestionUnanswerable;
+  /**
+   * A question gasho-daemon asks itself before a session's screen tool uses a Senju (the Beta feature senju): the
+   * Senju and the level asked for. "allow": this call only (screen.request names this question's `id`, for the Gasho
+   * server to check). "always": this level on this Senju for the rest of the session (SessionInfo.screenGrants).
+   * "deny": refused, and not asked again in this session; a `message` is told to the agent. With `screen.holder`,
+   * "allow" is not offered, and "always" moves the grant to operate to this session (see ScreenAsk.holder). Absent for
+   * the rest, and from a gasho-daemon before it was added.
+   */
+  screen?: ScreenAsk;
 }
 
 /** Why a question can no longer be answered from Gasho: Claude Code asks it in the terminal. */
@@ -334,7 +353,10 @@ export interface QuestionAnswer {
 /** The permission mode a session goes on in once its plan is approved: auto mode, or asking before each edit. */
 export type PlanMode = "auto" | "default";
 
-/** allow: this once. always: this time and from now on, as Claude Code suggests. deny: Claude stops and waits. */
+/**
+ * allow: this once. always: this time and from now on, as Claude Code suggests (a question with `screen`: for the rest
+ * of the session). deny: Claude stops and waits.
+ */
 export type PermissionDecision = "allow" | "always" | "deny";
 
 /**
@@ -1178,8 +1200,11 @@ export interface LatestVersions {
   checking?: boolean;
 }
 
-/** Something registered with the Gasho server: a browser or a working server. */
-export type DeviceKind = "browser" | "machine";
+/**
+ * Something registered with the Gasho server: a browser, a working server, or a Senju (gasho-senju, which shows its
+ * machine's screens to sessions: the Beta feature senju).
+ */
+export type DeviceKind = "browser" | "machine" | "senju";
 
 export interface DeviceInfo {
   id: string;
@@ -1198,7 +1223,7 @@ export interface PairRequest {
   name: string;
 }
 
-/** Response of POST /api/pair. `token` is returned to machines only; browsers get it as a cookie. */
+/** Response of POST /api/pair. `token` is returned to machines and Senjus only; browsers get it as a cookie. */
 export interface PairResponse {
   deviceId: string;
   name: string;
@@ -1319,6 +1344,216 @@ export interface TranscriptPage {
   /** All the turns of the conversation, oldest first: when transcript.get asked for them (turns), and the Beta feature session-paging is enabled. */
   turns?: TranscriptTurn[];
 }
+
+// ---- Senju: the screens of a machine with a desktop, for sessions' screen tools (the Beta feature senju) ----
+// gasho-senju runs on a machine with a desktop and connects to the Gasho server only (it opens no port of its own).
+// A session's screen tool goes gasho-daemon -> Gasho server -> gasho-senju (screen.request) and back (screen.result).
+// gasho-daemon decides whether a call may go (the Senju's policy, the session's grants, else a question with
+// `screen`); the Gasho server passes on only the calls the policy or a grant of the person's allows, as it recorded
+// them from the person's operations it relayed (answers to questions with `screen`, screen.grant, screen.revoke).
+// gasho-daemon and gasho-senju drop a message with a field they do not know (as every message gasho-daemon reads): the
+// Gasho server sends each only the fields its version (hello's daemonVersion, senjuVersion) knows.
+
+/** What a call of a screen tool needs: view (screenshot, zoom), or operate (input too; it includes view). */
+export type ScreenLevel = "view" | "operate";
+
+/**
+ * What a Senju lets sessions do without asking, as set in Gasho (kept by the Gasho server, with the Senju's device).
+ * off: nothing, not even asked. ask: every level is asked for (the default). view: viewing is not asked for, operating
+ * is. operate: neither is asked for.
+ */
+export type SenjuPolicy = "off" | "ask" | "view" | "operate";
+
+/** The desktop a Senju runs on. */
+export type SenjuPlatform = "windows" | "macos" | "x11" | "wayland";
+
+/** A screen (a display) of a Senju's machine. */
+export interface SenjuScreen {
+  /** Senju's id for it, which commands name (ScreenCommand's `screen`). */
+  id: string;
+  /** As the system names it ("DELL U2723QE"). */
+  name?: string;
+  /** The system's main screen: the one a command without `screen` is for. */
+  primary?: boolean;
+  /** The size of its screenshots, in pixels: what commands' coordinates are in. */
+  width: Int;
+  height: Int;
+  /** The system's scale for it (2 on a Retina display), when it has one. */
+  scale?: number;
+}
+
+/** A session that uses a Senju, as the Gasho server and gasho-senju name it. */
+export interface ScreenSession {
+  /** The working server's id. */
+  machine: string;
+  sessionId: string;
+  /** The session's name, when it has one. */
+  name?: string;
+}
+
+/** A Senju, as the Gasho server tells gasho-daemon (senju) and browsers (snapshot's `senju`, senju). */
+export interface SenjuInfo {
+  /** The id of its registered device. */
+  id: string;
+  name: string;
+  connected: boolean;
+  lastSeen?: Int;
+  /** Its version (x.y.z), and the desktop it runs on, as it told them when it connected. */
+  version?: string;
+  platform?: SenjuPlatform;
+  /**
+   * Its stop switch is on: every call is refused, and every grant of its screens is gone, both those the Gasho server
+   * recorded and those of gasho-daemons (SessionInfo.screenGrants); they are asked for again once it is back.
+   */
+  stopped?: boolean;
+  /**
+   * It waits for the person (a system's question such as UAC, the lock screen, a permission of macOS or of the
+   * portal): what to do, for people. Calls are refused until it is gone.
+   */
+  needsHuman?: string;
+  /** Its screens, as it last told them; empty while it is not connected. */
+  screens: SenjuScreen[];
+  /** The commands it can do (some desktops cannot do them all), as it last told them; absent: all of them. */
+  commands?: ScreenAction[];
+  policy: SenjuPolicy;
+  /**
+   * The session that may operate it now (only one at a time), as the Gasho server recorded the person's grant. When
+   * the grant moves to another session, the Gasho server sends senju again, and the gasho-daemon of the session that
+   * had it drops that session's grant to operate.
+   */
+  operator?: ScreenSession;
+}
+
+/** A level of a Senju's screens a session may use (SessionInfo.screenGrants). */
+export interface ScreenGrant {
+  /** The Senju (SenjuInfo.id), and its name then. */
+  device: string;
+  deviceName: string;
+  level: ScreenLevel;
+}
+
+/** What a question with `screen` asks for (PermissionRequestInfo.screen). */
+export interface ScreenAsk {
+  /** The Senju (SenjuInfo.id), and its name then. */
+  device: string;
+  deviceName: string;
+  level: ScreenLevel;
+  /**
+   * Operating: the session that may operate the Senju now (SenjuInfo.operator), when another one may. The question is
+   * then whether to move the grant to this session: "allow" is not offered, and "always" moves it (the Gasho server
+   * changes the Senju's operator and sends senju again; the gasho-daemon of the session that had it drops its grant to
+   * operate). "deny" leaves it where it is.
+   */
+  holder?: ScreenSession;
+}
+
+/** A mouse button. */
+export type MouseButton = "left" | "right" | "middle";
+
+/** The commands of the screen tools (ScreenCommand's `type`). */
+export type ScreenAction = "screenshot" | "zoom" | "click" | "type_text" | "key" | "scroll" | "move" | "drag";
+
+/**
+ * A command of a screen tool (ScreenAction). `screen`: one of the Senju's screens (SenjuScreen.id); its primary screen
+ * when absent. `x`, `y`: pixels of that screen's screenshot (SenjuScreen.width and height, also after a zoom), which
+ * gasho-senju turns into the system's coordinates. screenshot and zoom need the level view, the rest operate.
+ * `screenshot`: after an operation, gasho-senju waits until the screen settles and answers with a new screenshot,
+ * unless this is false. `modifiers`: keys held down meanwhile, named as `key` names them ("shift", "ctrl+alt").
+ * gasho-daemon and gasho-senju drop a command with a field they do not know: the Gasho server sends a Senju only the
+ * fields its version knows, and gasho-senju refuses (ScreenRefusalKind "unsupported") a command it cannot read.
+ */
+export type ScreenCommand =
+  | { type: "screenshot"; screen?: string }
+  /** Part of the screen (`width` × `height` from `x`, `y`), larger. */
+  | { type: "zoom"; screen?: string; x: Int; y: Int; width: Int; height: Int }
+  /** `button`: left when absent. `count`: 2 for a double click (1 when absent). */
+  | {
+      type: "click";
+      screen?: string;
+      x: Int;
+      y: Int;
+      button?: MouseButton;
+      count?: Int;
+      modifiers?: string;
+      screenshot?: boolean;
+    }
+  /** Types the text as it is (Japanese too), where the keyboard's focus is. */
+  | { type: "type_text"; text: string; screenshot?: boolean }
+  /** Presses keys together, as "ctrl+s", "Return" or "alt+Tab" name them; `count` times (1 when absent). */
+  | { type: "key"; keys: string; count?: Int; screenshot?: boolean }
+  /** Scrolls at `x`, `y` by `dx`, `dy` notches (down and right are positive). */
+  | { type: "scroll"; screen?: string; x: Int; y: Int; dx: Int; dy: Int; modifiers?: string; screenshot?: boolean }
+  | { type: "move"; screen?: string; x: Int; y: Int; screenshot?: boolean }
+  /** Presses the button (left when absent) at `x`, `y`, moves to `toX`, `toY` and lets it go. */
+  | {
+      type: "drag";
+      screen?: string;
+      x: Int;
+      y: Int;
+      toX: Int;
+      toY: Int;
+      button?: MouseButton;
+      modifiers?: string;
+      screenshot?: boolean;
+    };
+
+/** A screenshot, base64-encoded. */
+export interface ScreenImage {
+  /** "image/png", "image/jpeg". */
+  mime: string;
+  data: string;
+  width: Int;
+  height: Int;
+  /** The screen it is of (SenjuScreen.id). */
+  screen?: string;
+}
+
+/**
+ * Why a call of a screen tool was refused. stopped: the Senju's stop switch is on. offline: it is not connected.
+ * policy: its policy is "off". denied: the person refused it. held: another session may operate it. needsHuman: it
+ * waits for the person (SenjuInfo.needsHuman), who must be asked; the agent is not to try again by itself.
+ * unsupported: it cannot do this command (SenjuInfo.commands), or could not read it. notAllowed: the Gasho server has
+ * no grant of the person's for it (gasho-daemon asks again). failed: anything else (`reason` says what).
+ */
+export type ScreenRefusalKind =
+  | "stopped"
+  | "offline"
+  | "policy"
+  | "denied"
+  | "held"
+  | "needsHuman"
+  | "unsupported"
+  | "notAllowed"
+  | "failed";
+
+/** Why a call of a screen tool was refused, for the agent: what happened and what to do next. */
+export interface ScreenRefusal {
+  kind: ScreenRefusalKind;
+  reason: string;
+}
+
+/**
+ * The answer to a screen command: a screenshot and some text, or why it was refused (by gasho-senju, or by the Gasho
+ * server: the Senju is not connected, stopped, or the call is not allowed).
+ */
+export interface ScreenResult {
+  image?: ScreenImage;
+  text?: string;
+  refused?: ScreenRefusal;
+}
+
+// gasho-senju -> gasho-hub (over the WebSocket it connects with its device's token, as gasho-daemon does)
+export type SenjuToHub =
+  | { type: "hello"; deviceId: string; token: string; senjuVersion: string; platform: SenjuPlatform }
+  /** Its state: sent after welcome, and whenever it changes. `commands`: as SenjuInfo.commands. */
+  | { type: "status"; stopped: boolean; needsHuman?: string; screens: SenjuScreen[]; commands?: ScreenAction[] }
+  | { type: "screen.result"; requestId: string; result: ScreenResult };
+
+// gasho-hub -> gasho-senju
+export type HubToSenju =
+  | { type: "welcome" }
+  /** A call of a session's screen tool, allowed by the Senju's policy or a grant of the person's: `session` makes it. */
+  | { type: "screen.request"; requestId: string; session: ScreenSession; command: ScreenCommand };
 
 // ---- plugins (docs/plugins.md) ----
 
@@ -1746,7 +1981,20 @@ export type DaemonToHub =
    */
   | { type: "terminal.output"; terminal: string; data: string; reset?: true }
   /** The terminal ended: the shell exited (`code`), was ended (terminal.end), or was lost (`error`). */
-  | { type: "terminal.exit"; terminal: string; code?: Int; error?: string };
+  | { type: "terminal.exit"; terminal: string; code?: Int; error?: string }
+  /**
+   * A call of a session's screen tool, once gasho-daemon allowed it, for the Senju `device` (answered with
+   * screen.result). `permissionId`: the question (PermissionRequestInfo.id) the person answered "allow" for this call,
+   * for the Gasho server to check against the answer it relayed. The Beta feature senju.
+   */
+  | {
+      type: "screen.request";
+      requestId: string;
+      sessionId: string;
+      device: string;
+      command: ScreenCommand;
+      permissionId?: string;
+    };
 
 // gasho-hub -> gasho-daemon
 export type HubToDaemon =
@@ -1828,7 +2076,14 @@ export type HubToDaemon =
    * capabilities, after it said them and whenever they change; after it connects again, not before it says them again.
    * Until it is sent, none is enabled; an older Gasho server does not send it.
    */
-  | { type: "beta"; enabled: string[] };
+  | { type: "beta"; enabled: string[] }
+  /** The answer to screen.request: from gasho-senju, or from the Gasho server when it refused it. */
+  | { type: "screen.result"; requestId: string; result: ScreenResult }
+  /**
+   * The Senjus (registered devices of the kind "senju"), with their state and policy: sent after welcome while the
+   * Beta feature senju is enabled for this gasho-daemon, and whenever one changes. An older gasho-daemon ignores it.
+   */
+  | { type: "senju"; devices: SenjuInfo[] };
 
 // gasho-hub -> browser
 export type HubToClient =
@@ -1861,6 +2116,8 @@ export type HubToClient =
       memory?: Record<string, MachineMemory>;
       /** What it knows of the working servers' plan usage, by machine id (absent from an older Gasho server). */
       usage?: Record<string, MachineUsage>;
+      /** The Senjus (the Beta feature senju; absent while it is disabled, and from an older Gasho server). */
+      senju?: SenjuInfo[];
     }
   | { type: "machine"; machine: MachineInfo }
   /**
@@ -1917,7 +2174,9 @@ export type HubToClient =
   /** What the terminal's shell wrote (only to the browser that opened it). `reset`: clear the screen and draw from here. */
   | { type: "terminal.output"; terminal: string; data: string; reset?: true }
   /** The terminal ended: its shell exited (`code`) or was ended, or the working server went away (`error`). */
-  | { type: "terminal.exit"; terminal: string; code?: Int; error?: string };
+  | { type: "terminal.exit"; terminal: string; code?: Int; error?: string }
+  /** The Senjus, whenever one changes (the Beta feature senju). */
+  | { type: "senju"; devices: SenjuInfo[] };
 
 // browser -> gasho-hub
 export type ClientToHub =
@@ -2034,7 +2293,12 @@ export type ClientToHub =
   /** Closes the terminal (its panel was closed); the shell runs on. */
   | { type: "terminal.close"; terminal: string }
   /** Ends the terminal's shell ("終了"): every terminal attached to it gets terminal.exit. */
-  | { type: "terminal.end"; terminal: string };
+  | { type: "terminal.end"; terminal: string }
+  /**
+   * Changes what a Senju lets sessions do without asking (SenjuInfo.policy; the Beta feature senju). Answered with
+   * server.result; every browser and gasho-daemon gets senju again. An older Gasho server does not answer this.
+   */
+  | { type: "senju.policy.set"; requestId: string; device: string; policy: SenjuPolicy };
 
 /** Models a session started from Gasho can switch to, as Claude Code's /model picker lists them. */
 export type SessionModel = "default" | "opus" | "fable" | "sonnet" | "haiku";
@@ -2270,7 +2534,15 @@ export type SessionCommand =
    * What automations started or let pass, the latest first (`automationRuns`): of the automation `id`, or of all. At
    * most `limit` (100 when absent, up to 500). Only reads; the operations log does not record it.
    */
-  | { type: "automation.runs"; id?: string; limit?: Int };
+  | { type: "automation.runs"; id?: string; limit?: Int }
+  /**
+   * Lets a session use a Senju's screens at `level` for the rest of the session (SessionInfo.screenGrants), as an
+   * answer "always" does; operate moves the grant from the session that had it (SenjuInfo.operator). The Beta feature
+   * senju: only to a gasho-daemon that has it enabled (an older one does not answer).
+   */
+  | { type: "screen.grant"; sessionId: string; device: string; level: ScreenLevel }
+  /** Takes a session's grant of a Senju's screens back: its next call is asked for again. As screen.grant. */
+  | { type: "screen.revoke"; sessionId: string; device: string };
 
 /** What keeps a worktree from being removed without `force` (worktree.remove). */
 export interface WorktreeChanges {

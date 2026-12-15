@@ -1,6 +1,6 @@
 # エージェントへの決まり
 
-Gasho.Daemon で作業するエージェント（Claude Code・Codex など）が守ることです。`CLAUDE.md` は、このファイルを読み込むだけです。Gasho の 7 つのリポジトリで、リポジトリ名のほかは同じ文面にしています。
+Gasho.Daemon で作業するエージェント（Claude Code・Codex など）が守ることです。`CLAUDE.md` は、このファイルを読み込むだけです。Gasho の 8 つのリポジトリで、リポジトリ名のほかは同じ文面にしています。
 
 貢献の決まりは [Gasho.Epic の CONTRIBUTING.md](https://github.com/4rtofl/Gasho.Epic/blob/main/CONTRIBUTING.md) に、このリポジトリの必須のチェックと手元で確かめるコマンドは [CONTRIBUTING.md](CONTRIBUTING.md) にあり、エージェントもそれに従います。ここには、エージェントが作業の中で必ず守ることを抜き出します。
 

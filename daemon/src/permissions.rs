@@ -239,6 +239,7 @@ pub fn open_question_request(q: &Question) -> Option<PermissionRequestInfo> {
         questions: Some(questions),
         answer_as_message: Some(true),
         unanswerable: None,
+        screen: None,
     })
 }
 
@@ -512,6 +513,7 @@ pub fn open_permission_request(c: &OpenCall) -> PermissionRequestInfo {
         questions: None,
         answer_as_message: None,
         unanswerable: None,
+        screen: None,
     }
 }
 
@@ -610,6 +612,7 @@ impl PermissionRequests {
             plan: plan.map(|p| clip(p, MAX_PLAN)),
             answer_as_message: None,
             unanswerable: None,
+            screen: None,
         };
         self.held.insert(
             id.clone(),

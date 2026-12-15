@@ -155,6 +155,20 @@ fn when_the_daemon_does_not_run_the_session_commands_say_so_and_what_to_do() {
 }
 
 #[test]
+fn the_control_socket_neither_grants_screens_nor_sets_a_senjus_policy() {
+    // Only the person's operations in Gasho, relayed by the Gasho server, grant a session a Senju's screens or change
+    // what a Senju allows (4rtofl/Gasho.Epic#782): the control socket takes none of them.
+    for op in [
+        json!({ "op": "screen.grant", "sessionId": "s", "device": "d", "level": "operate" }),
+        json!({ "op": "screen.revoke", "sessionId": "s", "device": "d" }),
+        json!({ "op": "senju.policy.set", "device": "d", "policy": "operate" }),
+        json!({ "op": "permission.answer", "sessionId": "s", "permissionId": "p", "decision": "always" }),
+    ] {
+        assert!(parse_request(&op).unwrap_err().contains("unknown op"), "{op}");
+    }
+}
+
+#[test]
 fn parse_request_keeps_only_the_fields_of_each_op() {
     assert_eq!(
         parse_request(&json!({ "op": "session.launch", "cwd": "/a", "trust": "yes", "extra": 1 })),

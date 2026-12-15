@@ -79,6 +79,7 @@ impl Daemon {
             questions: None,
             answer_as_message: None,
             unanswerable: Some(QuestionUnanswerable::Undelivered),
+            screen: None,
         }])
     }
 
