@@ -586,6 +586,45 @@ async fn a_conversations_session_says_its_automation() {
 }
 
 #[tokio::test]
+async fn a_conversations_session_says_its_automation_while_it_starts() {
+    let dir = tempfile::tempdir().unwrap();
+    let (d, mut sent) = daemon(dir.path());
+    let views = |d: &Daemon| d.automations.chat_views.lock().unwrap().clone();
+    // Made from a screen: before the draft is kept, what is sent says it (4rtofl/Gasho.Daemon#257).
+    let (id, _) = create(&d, &mut sent, "朝", None).await;
+    assert_eq!(views(&d), [Some(id.clone())]);
+    let chat = async |d: &Arc<Daemon>, sent: &mut Sent, of: &str| {
+        let (r, _) = ask(
+            d,
+            sent,
+            HubToDaemon::AutomationChat {
+                request_id: "chat".into(),
+                id: of.into(),
+            },
+        )
+        .await;
+        assert_eq!(r["ok"], true, "{r}");
+        r["sessionId"].as_str().unwrap().to_string()
+    };
+    // Its session gone without a conversation: a new one.
+    assert_eq!(chat(&d, &mut sent, &id).await, "chat2");
+    assert_eq!(chats(&d)[1].2, None);
+    // Gone with its conversation kept by Claude Code: opened again.
+    let projects = dir.path().join("claude-dir").join("projects").join("-x");
+    std::fs::create_dir_all(&projects).unwrap();
+    std::fs::write(projects.join("chat2.jsonl"), "{}\n").unwrap();
+    assert_eq!(chat(&d, &mut sent, &id).await, "chat3");
+    assert_eq!(chats(&d)[2].2.as_deref(), Some("chat2"));
+    // One added with `gasho-daemon automation add`, opened for the first time.
+    let a = d
+        .on_automation_control("automation.add", &json!({ "automation": schedule(dir.path(), "/cur") }))
+        .await;
+    let cli = a["automation"]["id"].as_str().unwrap().to_string();
+    assert_eq!(chat(&d, &mut sent, &cli).await, "chat4");
+    assert_eq!(views(&d), [Some(id.clone()), Some(id.clone()), Some(id), Some(cli)]);
+}
+
+#[tokio::test]
 async fn a_run_whose_session_ended_before_its_reply_is_finished_without_one() {
     let dir = tempfile::tempdir().unwrap();
     let (d, mut sent) = daemon(dir.path());

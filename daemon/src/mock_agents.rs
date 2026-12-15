@@ -28,7 +28,8 @@ use std::path::{Path, PathBuf};
 
 use crate::config::DaemonConfig;
 
-/// Where the mocks find their folder: the commands in bin/ set it.
+/// Where the mocks find their folder: the commands in bin/ set it, with the sample folder (FOLDER_ENV). The sessions'
+/// environment has neither (managed::clean_env).
 pub const HOME_ENV: &str = "GASHO_MOCK_HOME";
 pub const ENABLE_ENV: &str = "GASHO_MOCK_AGENTS";
 pub const FOLDER_ENV: &str = "GASHO_MOCK_AGENTS_FOLDER";
@@ -78,11 +79,12 @@ fn quoted(s: &str) -> String {
     format!("'{}'", s.replace('\'', r"'\''"))
 }
 
-/// The command that runs the mock `agent` with this program, its folder set.
-fn command_text(program: &Path, home: &Path, agent: &str) -> String {
+/// The command that runs the mock `agent` with this program, its folder and the sample folder `folder` set.
+fn command_text(program: &Path, home: &Path, folder: &str, agent: &str) -> String {
     format!(
-        "#!/bin/sh\n# Written by gasho-daemon for its mock agents (GASHO_MOCK_AGENTS); written again at each start.\n{HOME_ENV}={}\nexport {HOME_ENV}\nexec {} mock-agent {agent} \"$@\"\n",
+        "#!/bin/sh\n# Written by gasho-daemon for its mock agents (GASHO_MOCK_AGENTS); written again at each start.\n{HOME_ENV}={}\n{FOLDER_ENV}={}\nexport {HOME_ENV} {FOLDER_ENV}\nexec {} mock-agent {agent} \"$@\"\n",
         quoted(&home.to_string_lossy()),
+        quoted(folder),
         quoted(&program.to_string_lossy())
     )
 }
@@ -102,7 +104,7 @@ pub fn prepare(cfg: &mut DaemonConfig, program: &Path, folder: &str) -> Result<P
     let bin = home.join("bin");
     for agent in ["claude", "codex", "agy", "qwen"] {
         let file = bin.join(agent);
-        write_file(&file, &command_text(program, &home, agent))?;
+        write_file(&file, &command_text(program, &home, folder, agent))?;
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755))
             .map_err(|e| format!("{}: {e}", file.display()))?;
@@ -162,10 +164,13 @@ mod tests {
         let t = command_text(
             Path::new("/opt/it's/gasho-daemon"),
             Path::new("/s/mock-agents"),
+            "/w/見本",
             "codex",
         );
         assert!(t.starts_with("#!/bin/sh\n"));
-        assert!(t.contains("GASHO_MOCK_HOME='/s/mock-agents'\nexport GASHO_MOCK_HOME\n"));
+        assert!(t.contains(
+            "GASHO_MOCK_HOME='/s/mock-agents'\nGASHO_MOCK_AGENTS_FOLDER='/w/見本'\nexport GASHO_MOCK_HOME GASHO_MOCK_AGENTS_FOLDER\n"
+        ));
         assert!(t.ends_with("exec '/opt/it'\\''s/gasho-daemon' mock-agent codex \"$@\"\n"));
     }
 
@@ -228,6 +233,35 @@ mod tests {
         assert!(!home.join(login::LOGGED_OUT).exists());
         // Nothing of the person's homes was made.
         assert!(!dir.path().join("home").exists());
+    }
+
+    // The sessions' environment is clean of it (managed::clean_env): /mock:reaction's folder comes from the command
+    // (4rtofl/Gasho.Daemon#257).
+    #[test]
+    fn a_mock_started_with_a_clean_environment_has_the_sample_folder_of_the_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = config(dir.path());
+        // In place of this program: says what the mock would read.
+        let program = dir.path().join("gasho-daemon");
+        write_file(
+            &program,
+            &format!("#!/bin/sh\nprintf '%s\\n' \"${HOME_ENV}\" \"${FOLDER_ENV}\" \"$*\"\n"),
+        )
+        .unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let home = prepare(&mut cfg, &program, "/w/見本 's").unwrap();
+        let out = std::process::Command::new(&cfg.claude_bin)
+            .arg("-p")
+            .env_clear()
+            .envs(crate::managed::clean_env(&[("PATH".into(), "/usr/bin:/bin".into())]))
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        assert_eq!(
+            String::from_utf8(out.stdout).unwrap(),
+            format!("{}\n/w/見本 's\nmock-agent claude -p\n", home.display())
+        );
     }
 
     #[test]
