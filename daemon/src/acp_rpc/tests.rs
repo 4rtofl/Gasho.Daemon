@@ -96,6 +96,8 @@ pub(crate) struct FakeConversation {
 #[derive(Default)]
 pub(crate) struct World {
     pub logged_in: bool,
+    /// The message of session/new's -32000 when not logged in, if not "Authentication required".
+    pub login_message: Option<&'static str>,
     /// The processes started, and those still running.
     pub started: usize,
     pub running: usize,
@@ -376,8 +378,12 @@ fn on_message(conn: &Arc<Conn>, m: Value) {
             );
         }
         "session/new" => {
-            if !conn.world.lock().unwrap().logged_in {
-                return conn.error(&id, -32000, "Authentication required");
+            let refused = {
+                let w = conn.world.lock().unwrap();
+                (!w.logged_in).then(|| w.login_message.unwrap_or("Authentication required"))
+            };
+            if let Some(message) = refused {
+                return conn.error(&id, -32000, message);
             }
             let sid = {
                 let mut w = conn.world.lock().unwrap();

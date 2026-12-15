@@ -17,8 +17,8 @@ use tokio::sync::Notify;
 
 use super::{
     ANTIGRAVITY, AgyImage, AgyInput, AgyOptions, AgySessions, AgySwitch, Ask, Flavor, KnownModel, LEVELS, LOGIN,
-    NOT_WORKING, Opening, QWEN, QWEN_LEVELS, Session, agy_version_of, learn, level_for, ms_of_iso, question_of,
-    reply_of,
+    NOT_WORKING, Opening, QWEN, QWEN_LEVELS, QWEN_LOGIN, QWEN_NO_KEY, Session, agy_version_of, learn, level_for,
+    ms_of_iso, question_of, reply_of,
 };
 use crate::acp_rpc::tests::{FakeAgy, until};
 use crate::codex_sessions::Folder;
@@ -589,6 +589,28 @@ async fn without_a_login_the_launch_says_how_to_log_in_and_nothing_is_kept() {
     assert_eq!(s.logged_out.load(Ordering::SeqCst), 1);
     assert!(s.sessions.sessions().is_empty());
     until(|| s.agy.world.lock().unwrap().running == 0).await;
+}
+
+// Qwen Code 0.30.0's words for each (4rtofl/Gasho.Epic#835): its model has no key, or there is no model.
+#[tokio::test]
+async fn qwen_code_without_its_api_key_says_where_the_key_goes_and_without_a_model_how_to_set_one() {
+    let s = Setup::qwen();
+    {
+        let mut w = s.agy.world.lock().unwrap();
+        w.logged_in = false;
+        w.login_message = Some(
+            "Authentication required: Authentication failed: Missing credentials for modelProviders model 'm'. \
+             Current configured envKey: 'M_KEY'. Set that environment variable, or update modelProviders.openai[].envKey.",
+        );
+    }
+    let e = s.sessions.launch(&s.cwd, None, None, None).await.unwrap_err();
+    assert_eq!(e, QWEN_NO_KEY);
+    assert!(e.contains("~/.qwen/.env"));
+    assert_eq!(s.logged_out.load(Ordering::SeqCst), 1);
+    s.agy.world.lock().unwrap().login_message =
+        Some("Authentication required: Use /auth to sign in or configure a model first.");
+    let e = s.sessions.launch(&s.cwd, None, None, None).await.unwrap_err();
+    assert_eq!(e, QWEN_LOGIN);
 }
 
 #[tokio::test]

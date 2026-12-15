@@ -19,7 +19,9 @@ use gasho_protocol::{
 
 use super::{Daemon, every, spawn};
 use crate::acp_rpc::AcpRpc;
-use crate::antigravity::{AgyImage, AgyInput, AgyOptions, AgySessions, AgySwitch, Flavor, LOGIN, QWEN_LOGIN};
+use crate::antigravity::{
+    AgyImage, AgyInput, AgyOptions, AgySessions, AgySwitch, Flavor, LOGIN, QWEN_LOGIN, QWEN_NO_KEY,
+};
 use crate::codex_sessions::Folder;
 use crate::config::DaemonConfig;
 use crate::history::NO_RECORD;
@@ -598,7 +600,7 @@ impl Daemon {
             }
             Err(e) => {
                 log!("could not start a session of {} {e}", flavor.name);
-                if e == LOGIN || e == QWEN_LOGIN {
+                if e == LOGIN || e == QWEN_LOGIN || e == QWEN_NO_KEY {
                     return error(e);
                 }
                 error(format!("{} のセッションを起動できませんでした：{e}", flavor.name))
