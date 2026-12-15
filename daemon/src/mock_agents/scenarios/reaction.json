@@ -1,0 +1,31 @@
+{
+  "id": "reaction",
+  "name": "Reaction を決める",
+  "description": "Reaction の会話で、平日の毎朝 9 時に見本のフォルダーで /cur を流すと決め、gasho-daemon automation edit で有効にする",
+  "agents": [
+    "claude"
+  ],
+  "order": 120,
+  "steps": [
+    {
+      "text": "「{quoted}」ですね。この Reaction を、平日の毎朝 9 時に、見本のフォルダーで /cur を流すものに決めます。"
+    },
+    {
+      "automation": [
+        "--on",
+        "schedule",
+        "--at",
+        "09:00",
+        "--days",
+        "mon,tue,wed,thu,fri",
+        "--cwd",
+        "{folder}",
+        "--prompt",
+        "/cur"
+      ]
+    },
+    {
+      "text": "決めました。今から有効です。\n\n| 項目 | 内容 |\n|---|---|\n| 出来事 | 平日（月〜金）の 9:00 |\n| フォルダー | 見本のフォルダー |\n| 送る文 | /cur |\n\n今すぐ試すときは、画面の ▷ で動かせます。動くと、起動したセッションの返答が、この会話に並びます。"
+    }
+  ]
+}

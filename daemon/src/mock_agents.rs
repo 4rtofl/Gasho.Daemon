@@ -15,10 +15,13 @@
 // for its home folder), agy's hooks file, and the accounts saved while the mocks are on (accounts.json, accounts/),
 // apart from the real ones. The mocks answer the logins of accounts (login.rs). At each start the sample conversations are put back there, one of each agent, with the same ids, for
 // the sample folder (GASHO_MOCK_AGENTS_FOLDER, else the home folder), where they are listed as past conversations.
+// The automations are kept there too (automations.json, …, reactions/), apart from the real ones, with the sample
+// Reactions put back at each start (reactions.rs).
 pub mod agy;
 pub mod claude;
 pub mod codex;
 pub mod login;
+pub mod reactions;
 pub mod scenario;
 
 use std::path::{Path, PathBuf};
@@ -40,6 +43,14 @@ pub const SAMPLE_AGY: &str = "00000000-0000-4000-8000-0000000000a9";
 pub fn enabled(env: Option<&str>, args: &[String]) -> bool {
     let on = env.is_some_and(|v| matches!(v.trim().to_lowercase().as_str(), "1" | "true" | "on" | "yes"));
     on || args.iter().any(|a| a == ENABLE_FLAG)
+}
+
+/// The sample folder: GASHO_MOCK_AGENTS_FOLDER, else the home folder.
+pub fn sample_folder() -> String {
+    std::env::var(FOLDER_ENV)
+        .ok()
+        .filter(|f| !f.is_empty())
+        .unwrap_or_else(|| crate::util::home_dir().to_string_lossy().into_owned())
 }
 
 /// The mocks' folder, as the commands in bin/ give it.
@@ -107,6 +118,8 @@ pub fn prepare(cfg: &mut DaemonConfig, program: &Path, folder: &str) -> Result<P
     cfg.codex_home = Some(home.join("codex"));
     cfg.agy_home = home.join(login::AGY_HOME);
     cfg.accounts_dir = Some(home.clone());
+    // The automations too: the samples run with the mocks only, and the real ones do not run with the mocks.
+    cfg.automations_dir = Some(home.clone());
     login::reset(&home)?;
     // gasho-daemon watches it from its start.
     let sessions = cfg.claude_dir.join("sessions");
@@ -116,6 +129,7 @@ pub fn prepare(cfg: &mut DaemonConfig, program: &Path, folder: &str) -> Result<P
     // "/" lists the scenarios of Claude Code from its folder; Codex's and Antigravity's mocks answer with theirs.
     claude::write_commands(&cfg.claude_dir, scenario::all())?;
     put_samples(&home, folder)?;
+    reactions::put_sample_reactions(&home, folder)?;
     Ok(home)
 }
 
@@ -172,6 +186,7 @@ mod tests {
             agy_home: dir.join("home"),
             codex_home: None,
             accounts_dir: None,
+            automations_dir: None,
             poll_interval_ms: 60_000,
             state_dir: dir.join("state"),
             plugin_data_dir: dir.join("plugin-data"),
@@ -197,8 +212,15 @@ mod tests {
         std::fs::create_dir_all(home.join(login::LOGGED_OUT)).unwrap();
         std::fs::write(home.join(login::LOGGED_OUT).join("claude"), "").unwrap();
         let program = dir.path().join("gasho-daemon");
+        assert_eq!(cfg.automations_state_dir(), dir.path().join("state"));
         assert_eq!(prepare(&mut cfg, &program, "/w").unwrap(), home);
         assert_eq!(cfg.accounts_state_dir(), home);
+        // The automations are the mocks' own, with the sample Reactions.
+        assert_eq!(cfg.automations_state_dir(), home);
+        assert_eq!(cfg.reactions_dir(), home.join("reactions"));
+        let store = crate::automations::Store::load(&home);
+        assert!(store.automations.iter().any(|a| a.draft == Some(true)));
+        assert!(!dir.path().join("state").join("automations.json").exists());
         assert_eq!(cfg.claude_dir, home.join("claude"));
         assert_eq!(cfg.codex_home, Some(home.join("codex")));
         assert_eq!(cfg.agy_home, home.join(login::AGY_HOME));

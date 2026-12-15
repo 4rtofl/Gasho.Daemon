@@ -507,10 +507,7 @@ fn run_daemon(install: &Install, layout: &Layout) -> Result<ExitCode, String> {
         // The mock agents in place of the real ones, when asked for (mock_agents.rs).
         let args: Vec<String> = std::env::args().skip(1).collect();
         if mock_agents::enabled(std::env::var(mock_agents::ENABLE_ENV).ok().as_deref(), &args) {
-            let folder = std::env::var(mock_agents::FOLDER_ENV)
-                .ok()
-                .filter(|f| !f.is_empty())
-                .unwrap_or_else(|| home_dir().to_string_lossy().into_owned());
+            let folder = mock_agents::sample_folder();
             let program = lasting_program(install, layout);
             let home = mock_agents::prepare(&mut cfg, &program, &folder).map_err(failed)?;
             log!(

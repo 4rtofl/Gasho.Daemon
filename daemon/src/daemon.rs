@@ -20,6 +20,7 @@ pub(crate) mod beta;
 pub(crate) mod busy;
 pub(crate) mod codex;
 mod conversation;
+mod reactions;
 mod reads;
 mod stopping;
 mod trial;
@@ -292,6 +293,7 @@ pub(crate) fn new_session(row: &AgentRow) -> SessionInfo {
         git_branch: None,
         github: None,
         hibernation: None,
+        automation_id: None,
         kind: None,
         last_activity_at: None,
         launched_by: None,
@@ -329,6 +331,7 @@ pub(crate) fn new_session(row: &AgentRow) -> SessionInfo {
 fn failed(error: &str) -> CommandResult {
     CommandResult {
         account: None,
+        automation_id: None,
         automation_runs: None,
         changes: None,
         cloneable: None,
@@ -419,7 +422,7 @@ impl Daemon {
             },
         );
         let release_channel = Mutex::new(trial::load_channel(&cfg.state_dir));
-        let automations = automations::Automations::load(&cfg.state_dir);
+        let automations = automations::Automations::load(&cfg.automations_state_dir());
         let d = Arc::new(Daemon {
             codex,
             antigravity,
@@ -753,6 +756,7 @@ impl Daemon {
         }
         if ev.event == "Stop" {
             self.title_turn(&ev.session_id, payload);
+            self.automation_turn_ended(&ev.session_id, payload);
         }
         self.hook_relay.pass(ev);
         // Hooks often mean the status changed: the states are read again soon. A working session sends hooks for every
@@ -1394,6 +1398,7 @@ impl Daemon {
             accounts: Some(accounts),
             beta_features: Some(self.beta_known()),
             can_automations: Some(true),
+            can_reactions: Some(true),
             can_manage_accounts: Some(true),
             can_manage_antigravity_accounts: agy_accounts,
             can_add_api_account: agy_accounts,
@@ -1556,7 +1561,13 @@ impl Daemon {
             | H::AccountDefaultSet { .. }
             | H::AccountApiAdd { .. } => return,
             // Answered by on_automation_message.
-            H::AutomationSet { .. } | H::AutomationRuns { .. } => return,
+            H::AutomationSet { .. }
+            | H::AutomationRuns { .. }
+            | H::AutomationCreate { .. }
+            | H::AutomationEdit { .. }
+            | H::AutomationRemove { .. }
+            | H::AutomationRun { .. }
+            | H::AutomationChat { .. } => return,
             // The screen tools of the Beta feature senju (4rtofl/Gasho.Epic#782) come later: until then, these are
             // ignored as a type not known is.
             H::ScreenResult { .. } | H::Senju { .. } | H::ScreenGrant { .. } | H::ScreenRevoke { .. } => return,

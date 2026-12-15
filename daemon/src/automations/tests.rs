@@ -433,6 +433,8 @@ fn the_store_keeps_the_latest_runs_and_leaves_out_an_automation_it_cannot_run() 
             session_id: (i % 2 == 0).then(|| format!("s{i}")),
             skipped: None,
             error: None,
+            summary: None,
+            finished_at: None,
         });
     }
     s.save_runs();
@@ -446,4 +448,139 @@ fn the_store_keeps_the_latest_runs_and_leaves_out_an_automation_it_cannot_run() 
         ["r500", "r498"]
     );
     assert_eq!(s.started_since(RUNS_KEPT as i64), 1);
+}
+
+#[test]
+fn a_draft_is_kept_without_a_definition_and_one_with_a_wrong_emoji_is_left_out() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = |id: &str, more: serde_json::Value| {
+        let mut a = json!({ "id": id, "name": id, "enabled": false, "createdAt": 1, "activeSince": 1 });
+        a.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        a
+    };
+    let defined = json!({ "trigger": { "type": "schedule", "at": "09:00" }, "folder": { "type": "path", "path": "/w" }, "prompt": "p" });
+    let mut with_emoji = defined.clone();
+    with_emoji["emoji"] = json!("👀");
+    let mut bad_emoji = defined.clone();
+    bad_emoji["emoji"] = json!("ab");
+    let mut draft_defined = defined.clone();
+    draft_defined["draft"] = json!(true);
+    let mut not_draft = defined.clone();
+    not_draft["draft"] = json!(false);
+    std::fs::write(
+        dir.path().join("automations.json"),
+        json!({ "automations": [
+            a("draft", json!({ "draft": true, "emoji": "🧪", "chatSessionId": "c1" })),
+            a("draft-defined", draft_defined),
+            a("undefined", json!({})),
+            a("emoji", with_emoji),
+            a("bad-emoji", bad_emoji),
+            a("not-draft", not_draft),
+        ] })
+        .to_string(),
+    )
+    .unwrap();
+    let s = Store::load(dir.path());
+    assert_eq!(
+        s.automations.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(),
+        ["draft", "emoji", "not-draft"]
+    );
+    let draft = &s.automations[0];
+    assert_eq!(draft.draft, Some(true));
+    assert_eq!(draft.emoji.as_deref(), Some("🧪"));
+    assert_eq!(draft.chat_session_id.as_deref(), Some("c1"));
+    assert!(definition(draft).is_none());
+    assert!(definition(&s.automations[1]).is_some());
+    // `false` is read as absent, and written so.
+    assert_eq!(s.automations[2].draft, None);
+    s.save_automations();
+    let text = std::fs::read_to_string(dir.path().join("automations.json")).unwrap();
+    assert!(!text.contains("\"draft\": false"), "{text}");
+}
+
+#[test]
+fn an_emoji_is_one_emoji_of_any_kind() {
+    for e in [
+        "👀",
+        "☀️",
+        "☀",
+        "🔧",
+        "👍🏽",
+        "👨‍👩‍👧‍👦",
+        "🏳️‍🌈",
+        "🇯🇵",
+        "1️⃣",
+        "#⃣",
+        "🏴󠁧󠁢󠁥󠁮󠁧󠁿",
+        "©️",
+        "🧑🏻‍💻",
+    ] {
+        assert!(is_emoji(e), "{e}");
+        assert_eq!(check_emoji(e), None, "{e}");
+    }
+    for e in [
+        "",
+        "a",
+        "ab",
+        "1",
+        "👀👀",
+        "👀 ",
+        " 👀",
+        "👀a",
+        "🇯",
+        "🇯🇵🇺",
+        "👀\u{200D}",
+        "\u{200D}👀",
+        "🏴󠁧󠁢",
+        "👀\n",
+        "あ",
+    ] {
+        assert!(!is_emoji(e), "{e:?}");
+        assert!(check_emoji(e).is_some(), "{e:?}");
+    }
+    // At most 32 UTF-16 code units.
+    let long = ["👨"; 12].join("\u{200D}");
+    assert!(long.encode_utf16().count() > 32);
+    assert!(!is_emoji(&long));
+}
+
+#[test]
+fn a_summary_is_cut_at_its_limit() {
+    assert_eq!(summary_of("  \n "), None);
+    assert_eq!(summary_of(" 直しました。\n").as_deref(), Some("直しました。"));
+    let exact = "あ".repeat(MAX_SUMMARY);
+    assert_eq!(summary_of(&exact).as_deref(), Some(exact.as_str()));
+    let cut = summary_of(&"あ".repeat(MAX_SUMMARY + 1)).unwrap();
+    assert_eq!(cut.chars().count(), MAX_SUMMARY);
+    assert!(cut.ends_with("あ…"));
+}
+
+#[test]
+fn a_run_is_finished_once_by_its_session() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = Store::load(dir.path());
+    let run = |id: &str, session: Option<&str>| gasho_protocol::AutomationRun {
+        id: id.into(),
+        automation_id: "a1".into(),
+        name: "t".into(),
+        at: gasho_protocol::Int(1),
+        event: review_event().protocol(),
+        cwd: None,
+        session_id: session.map(String::from),
+        skipped: None,
+        error: None,
+        summary: None,
+        finished_at: None,
+    };
+    s.add_run(run("r1", Some("s1")));
+    s.add_run(run("r2", Some("s2")));
+    let done = s.finish_run("s1", Some("直しました。".into()), 5).unwrap();
+    assert_eq!(done.id, "r1");
+    assert_eq!(done.summary.as_deref(), Some("直しました。"));
+    assert_eq!(done.finished_at, Some(gasho_protocol::Int(5)));
+    // Its next turn is not the run's.
+    assert!(s.finish_run("s1", Some("また".into()), 6).is_none());
+    assert!(s.finish_run("s9", None, 6).is_none());
+    assert_eq!(s.runs[0].summary.as_deref(), Some("直しました。"));
+    assert_eq!(s.runs[1].finished_at, None);
 }

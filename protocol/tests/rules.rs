@@ -196,7 +196,12 @@ fn null_is_a_value_in_an_optional_unknown() {
 
 #[test]
 fn null_stays_apart_from_absent_in_a_nullable_field() {
-    let edit = |emoji: &str| h2d(&format!(r#"{{"type":"automation.edit","requestId":"r","id":"a"{emoji}}}"#)).unwrap();
+    let edit = |emoji: &str| {
+        h2d(&format!(
+            r#"{{"type":"automation.edit","requestId":"r","id":"a"{emoji}}}"#
+        ))
+        .unwrap()
+    };
     let emoji_of = |m: HubToDaemon| match m {
         HubToDaemon::AutomationEdit { emoji, .. } => emoji,
         m => panic!("not automation.edit: {m:?}"),

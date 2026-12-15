@@ -61,6 +61,11 @@ pub enum Step {
     /// `gasho-daemon session wait --for … --then …` (wait_command), run as the agent of a session Gasho started runs
     /// it: the turn is to go on later by itself (daemon/awaiting.rs).
     Wait { waits_for: String, then: String },
+    /// `gasho-daemon automation edit <id> …` with these arguments, FOLDER in them replaced with the sample folder, run
+    /// as Claude Code runs it in a Reaction's conversation (only Claude Code's scenarios): the Reaction of the session's
+    /// folder (reactions/<id>) is defined over the control socket. Out of a Reaction's conversation, the mock says so
+    /// (NOT_A_REACTION) and the turn ends.
+    Automation(Vec<String>),
     /// A question with options, waited on: the texts after it have ANSWER replaced with the answer (answered). Not
     /// answered, the turn ends (UNANSWERED_TEXT).
     Question(Question),
@@ -131,12 +136,13 @@ pub struct Choice {
 }
 
 /// The kinds of the steps of a file: the key that names the kind, and the other keys the step may have.
-const KINDS: [(&str, &[&str]); 12] = [
+const KINDS: [(&str, &[&str]); 13] = [
     ("text", &[]),
     ("text_file", &[]),
     ("command", &["output", "ask"]),
     ("tool", &["input"]),
     ("wait", &["then"]),
+    ("automation", &[]),
     ("question", &["header", "options"]),
     ("plan", &[]),
     ("send_file", &["caption"]),
@@ -147,10 +153,34 @@ const KINDS: [(&str, &[&str]); 12] = [
 ];
 
 /// The kinds of steps only Claude Code shows: a scenario that has one is offered by Claude Code only.
-const CLAUDE_ONLY: [&str; 3] = ["plan", "send_file", "subagent"];
+const CLAUDE_ONLY: [&str; 4] = ["plan", "send_file", "subagent", "automation"];
 
 /// How many options a question has: as Claude Code's AskUserQuestion takes them.
 const OPTIONS: std::ops::RangeInclusive<usize> = 2..=4;
+
+/// What a step Automation's arguments have replaced with the sample folder.
+pub const FOLDER: &str = "{folder}";
+
+/// What the mock says for a step Automation out of a Reaction's conversation, ending the turn.
+pub const NOT_A_REACTION: &str = "この会話は Reaction の会話ではないので、Reaction を決められません。Reactions の画面の「新しい Reaction」から作った会話で頼んでください。";
+
+/// The arguments of `gasho-daemon automation` for a step Automation of the Reaction `id`.
+pub fn automation_args(id: &str, args: &[String], folder: &str) -> Vec<String> {
+    let mut all = vec!["edit".to_string(), id.to_string()];
+    all.extend(args.iter().map(|a| a.replace(FOLDER, folder)));
+    all
+}
+
+/// The command of a step Automation, as Claude Code writes it: `gasho-daemon automation` with `args`
+/// (automation_args).
+pub fn automation_command(args: &[String]) -> String {
+    shlex::try_join(
+        ["gasho-daemon", "automation"]
+            .into_iter()
+            .chain(args.iter().map(String::as_str)),
+    )
+    .expect("no NUL in a text of a file")
+}
 
 /// The command of a step Wait, as an agent writes it.
 pub fn wait_command(waits_for: &str, then: &str) -> String {
@@ -347,6 +377,14 @@ fn step_of(step: &Map<String, Value>, files: &[(&str, &str)]) -> Result<Step, St
             }
             Step::Wait { waits_for, then }
         }
+        "automation" => {
+            let args: Vec<String> = serde_json::from_value(step["automation"].clone())
+                .map_err(|_| "automation は、gasho-daemon automation edit <ID> の後ろの引数の並びです".to_string())?;
+            if args.is_empty() || args.iter().any(|a| a.is_empty() || a.contains('\0')) {
+                return Err("automation には、空でない引数が要ります".into());
+            }
+            Step::Automation(args)
+        }
         "question" => {
             let q: Question =
                 serde_json::from_value(Value::Object(step.clone())).map_err(|e| format!("question の歩み：{e}"))?;
@@ -419,6 +457,7 @@ fn kind_of(step: &Step) -> Option<&'static str> {
         Step::Command { .. } => "command",
         Step::Tool { .. } => "tool",
         Step::Wait { .. } => "wait",
+        Step::Automation(_) => "automation",
         Step::Question(_) => "question",
         Step::Plan(_) => "plan",
         Step::SendFile { .. } => "send_file",
@@ -487,6 +526,7 @@ fn scenario_of(name: &str, text: &str, files: &[(&str, &str)]) -> Result<Scenari
         matches!(
             s,
             Step::Wait { .. }
+                | Step::Automation(_)
                 | Step::Question(_)
                 | Step::Plan(_)
                 | Step::SendFile { .. }
@@ -497,7 +537,7 @@ fn scenario_of(name: &str, text: &str, files: &[(&str, &str)]) -> Result<Scenari
     };
     if f.sample.is_some() && steps.iter().any(live) {
         return Err(
-            "wait・question・plan・send_file・background・subagent・image の歩みは、動いているところを見るものなので、sample に入れません"
+            "wait・automation・question・plan・send_file・background・subagent・image の歩みは、動いているところを見るものなので、sample に入れません"
                 .into(),
         );
     }
@@ -895,7 +935,12 @@ fn turn_of(prompt: &str, (steps, usage): (Vec<Step>, Usage), id: &str, at: i64) 
                 });
             }
             // Not in a sample (scenario_of).
-            Step::Plan(_) | Step::SendFile { .. } | Step::Background(_) | Step::Subagent(_) | Step::Image(_) => {}
+            Step::Plan(_)
+            | Step::SendFile { .. }
+            | Step::Background(_)
+            | Step::Subagent(_)
+            | Step::Image(_)
+            | Step::Automation(_) => {}
             Step::Command { command, output, .. } => events.push(Event::Command {
                 id,
                 command,
@@ -1079,7 +1124,7 @@ mod tests {
     use super::*;
     use crate::visuals::{CATALOG, VISUAL_LANG, check_visual};
 
-    const IDS: [&str; 13] = [
+    const IDS: [&str; 14] = [
         "plain",
         "ask",
         "error",
@@ -1093,6 +1138,7 @@ mod tests {
         "files",
         "background",
         "subagent",
+        "reaction",
     ];
 
     fn figures() -> &'static str {
@@ -1110,12 +1156,12 @@ mod tests {
         assert_eq!(FILES.iter().map(|(n, _)| n.to_string()).collect::<Vec<_>>(), on_disk);
         let ids: Vec<&str> = all().0.iter().map(|s| s.id.as_str()).collect();
         assert_eq!(ids, IDS);
-        // The plan, the files and the subagents only in Claude Code; the work in the background in Claude Code and
-        // Codex.
-        assert_eq!(all().offered(Agent::Claude).count(), 13);
+        // The plan, the files, the subagents and the Reactions only in Claude Code; the work in the background in
+        // Claude Code and Codex.
+        assert_eq!(all().offered(Agent::Claude).count(), 14);
         assert_eq!(all().offered(Agent::Codex).count(), 10);
         assert_eq!(all().offered(Agent::Antigravity).count(), 9);
-        for id in ["plan", "files", "subagent"] {
+        for id in ["plan", "files", "subagent", "reaction"] {
             assert!(!all().offered(Agent::Codex).any(|s| s.id == id), "{id}");
         }
         assert!(all().offered(Agent::Codex).any(|s| s.id == "background"));
@@ -1158,6 +1204,13 @@ mod tests {
             (one("x", &format!(r#", "steps": [{{ "text": "{{answer}}" }}, {Q2}]"#)), "{answer}"),
             (one("x", r#", "steps": [{ "text": "{answer}" }]"#), "{answer}"),
             (one("x", r#", "steps": [{ "plan": "" }]"#), "plan"),
+            (one("x", r#", "steps": [{ "automation": "--on" }]"#), "引数"),
+            (one("x", r#", "steps": [{ "automation": [] }]"#), "引数"),
+            (one("x", r#", "steps": [{ "automation": ["--on", ""] }]"#), "引数"),
+            (
+                r#"{ "id": "x", "name": "名", "description": "説明", "agents": ["claude", "codex"], "order": 1, "steps": [{ "automation": ["--on", "schedule"] }] }"#.into(),
+                "automation",
+            ),
             (
                 r#"{ "id": "x", "name": "名", "description": "説明", "agents": ["claude", "codex"], "order": 1, "steps": [{ "plan": "p" }] }"#.into(),
                 "plan",
@@ -1370,6 +1423,7 @@ mod tests {
             Step::Command { command, output, ask } => json!({ "command": command, "output": output, "ask": ask }),
             Step::Tool { name, input, output } => json!({ "tool": name, "input": input, "output": output }),
             Step::Wait { waits_for, then } => json!({ "wait": waits_for, "then": then }),
+            Step::Automation(args) => json!({ "automation": args }),
             Step::Question(q) => json!({ "question": q }),
             Step::Plan(p) => json!({ "plan": p }),
             Step::Image(rel) => json!({ "image": rel }),

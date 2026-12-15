@@ -65,7 +65,10 @@ impl Fix {
     fn nullable_fields(&mut self, owner: &str, fields: &mut Fields) {
         for f in fields.iter_mut() {
             let Some(ident) = f.ident.clone() else { continue };
-            if !self.nullable.contains(&(owner.to_string(), serde_name(&f.attrs, &ident))) {
+            if !self
+                .nullable
+                .contains(&(owner.to_string(), serde_name(&f.attrs, &ident)))
+            {
                 continue;
             }
             for a in f.attrs.iter_mut() {

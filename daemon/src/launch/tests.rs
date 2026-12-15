@@ -77,6 +77,7 @@ impl Fixture {
             agy_home: self.dir.join("agy-home"),
             codex_home: None,
             accounts_dir: None,
+            automations_dir: None,
             poll_interval_ms: 60_000,
             state_dir: self.dir.clone(),
             plugin_data_dir: self.dir.join("plugin-data"),
