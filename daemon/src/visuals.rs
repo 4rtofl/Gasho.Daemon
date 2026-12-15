@@ -7,7 +7,8 @@
 // they need to write a right block: the rule (RULE_TEXT, in the rule of the sessions it starts) and two tools of its
 // MCP server (mcp.rs), visual_guide (guide: which component, and its shape) and visual_check (check.rs).
 //
-// The catalog and the rule are the prototype's spec.ts.
+// The catalog and the rule are the prototype's spec.ts. data-table, the tables of a reply (4rtofl/Gasho.Epic#851), is
+// a Beta feature (reply-data-table): while it is disabled, neither visual_guide nor visual_check knows it (`table`).
 pub mod check;
 #[cfg(test)]
 mod tests;
@@ -23,9 +24,21 @@ pub const MAX_JSON_BYTES: usize = 64 * 1024;
 pub const MAX_POINTS: usize = 2000;
 /// The most series of a block: as many as colors in the screens' list (no color is used twice).
 pub const MAX_SERIES: usize = 8;
+/// The most columns of a table (data-table).
+pub const MAX_COLUMNS: usize = 8;
+/// The most rows of a table.
+pub const MAX_ROWS: usize = 500;
+/// The most cells of a table (its rows times its columns): as many as the points of a figure.
+pub const MAX_CELLS: usize = MAX_POINTS;
+
+/// The table's component, there only with the Beta feature reply-data-table.
+pub const DATA_TABLE: &str = "data-table";
 
 /// The paragraph added to the rule of every agent's sessions given Gasho's MCP server with the figures' tools.
 pub const RULE_TEXT: &str = "返答で、数の比較・推移・内訳・段階・分布を見せると伝わりやすいときは、文中に gasho-ui のコードブロック（中身は JSON）を置くと、Gasho の画面が図にする。どの図を使うかと形は MCP の visual_guide で調べ、置く前に visual_check に通して、返ってきたブロックを置く。数は、コマンドやファイルで確かめた値だけを使う。数が 3 つ以下なら文で書く。図の色や位置で指さず、読み取ってほしいことは文にも書く。";
+
+/// The paragraph after RULE_TEXT while the Beta feature reply-data-table is enabled: a table is a data-table.
+pub const TABLE_RULE_TEXT: &str = "表は Markdown の表でなく、gasho-ui の data-table のブロックで書く。行が少なくても data-table を使う。Markdown の表は、セルが文章で表の部品では読みにくいとき（説明の長い比較など）だけに使う。data-table の形も visual_guide で調べ、置く前に visual_check に通す。";
 
 /// The components a reply cannot use, and why.
 const NOT_IN_REPLIES: [(&str, &str); 2] = [
@@ -57,7 +70,8 @@ pub struct CatalogEntry {
     pub shape: &'static str,
 }
 
-pub const CATALOG: [CatalogEntry; 9] = [
+/// Every component, data-table last (`catalog` leaves it out while the Beta feature is disabled).
+pub const CATALOG: [CatalogEntry; 10] = [
     CatalogEntry {
         id: "stat-card",
         name: "Stat Card",
@@ -130,7 +144,20 @@ pub const CATALOG: [CatalogEntry; 9] = [
         not: "OHLC を持たないふつうの推移（→ interactive-area-chart）。金融でないデータ。",
         shape: r#"{ "symbol", "name"?, "currency"?, "bars": [{ "time": "YYYY-MM-DD", "open", "high", "low", "close", "volume"? }] }"#,
     },
+    CatalogEntry {
+        id: DATA_TABLE,
+        name: "Data Table",
+        shows: "行と列の表。画面で並べ替え・検索・「さらに表示」ができ、列に数の推移（小さな線）と増減を出せる",
+        when: "表にするもの（ファイルの一覧・試験の結果・PR の一覧・数の比較）は、行が少なくても data-table で書く。Markdown の表は、セルが文章で表の部品では読みにくいとき（説明の長い比較など）だけに使う。",
+        not: "セルが長い文章の比較（→ Markdown の表）。1 つの量の推移だけ（→ interactive-area-chart）。列が 8 つ・行が 500・セルが 2000 を超える（分けるか、まとめる）。",
+        shape: r#"{ "columns": [{ "key", "label", "type": "text" | "number" | "sparkline" | "delta", "primary"?: true, "format"?, "goodWhen"? }], "rows": [{ "<key>": 値 }], "defaultSort"?: { "key", "dir"?: "asc" | "desc" } }。列の種類：text は文字列か数、number は数（format で表記）、sparkline は数の配列（推移。format で表記）、delta は増減の百分率の数（3.2 で +3.2%。goodWhen で良し悪し、省けば up）。format を省けばブロックの format。primary は行の名前の列（省けば最初の列）。行に無い key は空のセル。defaultSort は text・number・delta の列で、dir を省けば asc"#,
+    },
 ];
+
+/// The components there are: data-table only with the tables (`table`).
+pub fn catalog(table: bool) -> impl Iterator<Item = &'static CatalogEntry> {
+    CATALOG.iter().filter(move |e| table || e.id != DATA_TABLE)
+}
 
 /// The shape every block shares.
 const COMMON_SHAPE: &str = r#"```gasho-ui
@@ -144,11 +171,17 @@ const COMMON_SHAPE: &str = r#"```gasho-ui
 - 日付は "YYYY-MM-DD" で書く"#;
 
 /// The limits and the rules of every block.
-fn rules() -> String {
+fn rules(table: bool) -> String {
+    let table_limits = if table {
+        format!("- 表（data-table）は、列 {MAX_COLUMNS} つ・行 {MAX_ROWS}・セル（行 × 列）{MAX_CELLS} まで\n")
+    } else {
+        String::new()
+    };
     format!(
         "## 上限\n\
          - JSON は {} KB まで、点は {MAX_POINTS} 個まで\n\
          - 系列（棒の系列・ドーナツの項目・出どころ）は {MAX_SERIES} 個まで。小さいものは「その他」にまとめる\n\
+         {table_limits}\
          \n\
          ## 決まり\n\
          - 色は選べない。画面が決まった色の並びから、系列の順に塗る。色や位置で指さず、読み取ってほしいことは文にも書く\n\
@@ -169,46 +202,49 @@ fn entry_text(e: &CatalogEntry) -> String {
     )
 }
 
-/// The component that `about` names (its id or its name, in any case), if it names one.
-fn named(about: &str) -> Option<&'static CatalogEntry> {
+/// The component that `about` names (its id or its name, in any case), if it names one there is.
+fn named(about: &str, table: bool) -> Option<&'static CatalogEntry> {
     let key = crate::js::trim(about).to_lowercase().replace([' ', '_'], "-");
-    CATALOG
-        .iter()
-        .find(|e| e.id == key || e.name.to_lowercase().replace(' ', "-") == key)
+    catalog(table).find(|e| e.id == key || e.name.to_lowercase().replace(' ', "-") == key)
 }
 
 /// What visual_guide says, given a component's name or what is to be shown (`about`), or nothing: the component's
-/// entry when `about` names one, else every component, with the shape they share, the limits and the rules.
-pub fn guide(about: Option<&str>) -> String {
+/// entry when `about` names one, else every component, with the shape they share, the limits and the rules. `table`:
+/// whether data-table is there (the Beta feature reply-data-table).
+pub fn guide(about: Option<&str>, table: bool) -> String {
     let about = about.map(crate::js::trim).filter(|a| !a.is_empty());
     let mut out = String::new();
-    match about {
-        Some(a) if named(a).is_some() => {
-            let e = named(a).unwrap_or(&CATALOG[0]);
+    match about.map(|a| (a, named(a, table))) {
+        Some((_, Some(e))) => {
             out.push_str(&format!("# 部品 {}\n\n{}\n", e.id, entry_text(e)));
         }
-        Some(a) if not_in_replies(a).is_some() => {
+        Some((a, None)) if not_in_replies(a).is_some() => {
             out.push_str(&format!(
                 "# {a} は返答で使えません\n\n{}\n\n# 使える部品\n\n",
                 not_in_replies(a).unwrap_or_default()
             ));
-            out.push_str(&catalog_text());
+            out.push_str(&catalog_text(table));
         }
-        Some(a) => {
+        Some((a, None)) => {
+            let otherwise = if table {
+                "合うものが無ければ、文で書く。表にするものは data-table で書く"
+            } else {
+                "合うものが無ければ、文か Markdown の表で書く"
+            };
             out.push_str(&format!(
-                "# 見せたいもの：{a}\n\n見せたいものに合う部品を、下の「見せるもの・使う場面・使わない場面」から選ぶ。合うものが無ければ、文か Markdown の表で書く。\n\n"
+                "# 見せたいもの：{a}\n\n見せたいものに合う部品を、下の「見せるもの・使う場面・使わない場面」から選ぶ。{otherwise}。\n\n"
             ));
-            out.push_str(&catalog_text());
+            out.push_str(&catalog_text(table));
         }
         None => {
             out.push_str("# 使える部品\n\n");
-            out.push_str(&catalog_text());
+            out.push_str(&catalog_text(table));
         }
     }
-    out.push_str(&format!("\n## 共通の形\n\n{COMMON_SHAPE}\n\n{}\n", rules()));
+    out.push_str(&format!("\n## 共通の形\n\n{COMMON_SHAPE}\n\n{}\n", rules(table)));
     out
 }
 
-fn catalog_text() -> String {
-    CATALOG.iter().map(entry_text).collect::<Vec<_>>().join("\n\n") + "\n"
+fn catalog_text(table: bool) -> String {
+    catalog(table).map(entry_text).collect::<Vec<_>>().join("\n\n") + "\n"
 }
