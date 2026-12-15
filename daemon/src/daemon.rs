@@ -93,16 +93,18 @@ const UNLISTED_FOR: Duration = Duration::from_secs(10);
 /// "not found".
 pub(crate) const FIRST_REFRESH_WAIT: Duration = Duration::from_secs(10);
 
-const INPUT_FEATURES: [InputFeature; 4] = [
+const INPUT_FEATURES: [InputFeature; 5] = [
     InputFeature::Model,
     InputFeature::Effort,
     InputFeature::Ultracode,
+    InputFeature::Fast,
     InputFeature::Files,
 ];
-const CLAUDE_OPERATIONS: [AgentOperation; 8] = [
+const CLAUDE_OPERATIONS: [AgentOperation; 9] = [
     AgentOperation::Model,
     AgentOperation::Effort,
     AgentOperation::Ultracode,
+    AgentOperation::Fast,
     AgentOperation::Files,
     AgentOperation::Fork,
     AgentOperation::Background,
@@ -311,6 +313,7 @@ pub(crate) fn new_session(row: &AgentRow) -> SessionInfo {
         terminal: None,
         tokens: None,
         ultracode: None,
+        fast: None,
         waiting_for: None,
         awaiting: None,
         work: None,
@@ -743,7 +746,7 @@ impl Daemon {
         }
     }
 
-    /// What the status line of a session reported: its context window, and the plan's usage limits. A report that
+    /// What the status line of a session reported: its context window, the plan's usage limits and fast mode. A report that
     /// changes nothing keeps the time of the one before, which is that of the reply it came from.
     fn apply_status_line(self: &Arc<Self>, payload: &Value) {
         let Some(report) = status_line_of(payload, now_ms()) else {
@@ -771,6 +774,10 @@ impl Daemon {
                     .is_some_and(|o| o.five_hour == l.five_hour && o.seven_day == l.seven_day)
             {
                 info.limits = Some(l);
+                changed = true;
+            }
+            if report.fast.is_some() && report.fast != info.fast {
+                info.fast = report.fast;
                 changed = true;
             }
         }

@@ -219,6 +219,7 @@ async fn a_session_of_codex_is_started_listed_read_typed_into_and_removed_as_fro
             model: Some(SessionModel::Opus),
             effort: None,
             ultracode: None,
+            fast: Some(true),
             agent_model: None,
             agent_effort: None,
             files: None,
@@ -226,7 +227,10 @@ async fn a_session_of_codex_is_started_listed_read_typed_into_and_removed_as_fro
         },
     )
     .await;
-    assert_eq!(r, json!({ "ok": true, "queued": false, "unapplied": ["model"] }));
+    assert_eq!(
+        r,
+        json!({ "ok": true, "queued": false, "unapplied": ["model", "fast"] })
+    );
     assert_eq!(f.server.called("turn/start")[0]["input"][0]["text"], "こんにちは");
 
     d.on_hub_message(HubToDaemon::TranscriptGet {
@@ -449,6 +453,7 @@ async fn once_codex_lists_its_models_its_sessions_switch_the_model_and_effort_le
         model,
         effort: None,
         ultracode: None,
+        fast: None,
         agent_model: agent_model.map(String::from),
         agent_effort: Some("high".into()),
         files: None,
@@ -527,6 +532,7 @@ async fn a_text_that_starts_with_an_exclamation_mark_runs_in_codexs_shell_only_w
             model: None,
             effort: None,
             ultracode: None,
+            fast: None,
             agent_model: None,
             agent_effort: None,
             files: None,
@@ -553,6 +559,7 @@ async fn a_text_that_starts_with_an_exclamation_mark_runs_in_codexs_shell_only_w
             model: None,
             effort: None,
             ultracode: None,
+            fast: None,
             agent_model: None,
             agent_effort: None,
             files: Some(vec![InputFile {
@@ -878,6 +885,7 @@ async fn files_sent_to_a_session_of_codex_are_kept_mentioned_and_its_images_show
         model: None,
         effort: None,
         ultracode: None,
+        fast: None,
         agent_model: None,
         agent_effort: None,
         files: Some(files),

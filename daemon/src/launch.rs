@@ -39,7 +39,7 @@ use crate::managed::{
 use crate::screen::{
     Screen, at_bottom, banner_model, bottom_lines, chrome_onboarding_open, clear_prompt_keys, dialog_open,
     idle_resume_question, mcp_question_open, model_picker_options, notice_key, permission_prompt_re,
-    prompt_box_at_bottom, prompt_box_lines, prompt_holds, prompt_rule_ultracode, resume_question_open,
+    prompt_box_at_bottom, prompt_box_lines, prompt_fast, prompt_holds, prompt_rule_ultracode, resume_question_open,
     resume_question_shown, screen_lines, status_line, switch_question, tasks_dialog_open, trust_prompt_re,
     trust_question, typed_in_box,
 };
@@ -609,6 +609,7 @@ impl Daemon {
                 model,
                 effort,
                 ultracode,
+                fast,
                 agent_model,
                 agent_effort,
                 files,
@@ -620,6 +621,7 @@ impl Daemon {
                     model,
                     effort,
                     ultracode,
+                    fast,
                     agent_model,
                     agent_effort,
                 };
@@ -941,6 +943,8 @@ impl Daemon {
         let mut hooks = guard_hooks(&commands.guard);
         hooks.extend(question_hooks(&commands.question, self.cfg.hook_port));
         more.insert("hooks".into(), Value::Object(hooks));
+        // Fast mode is this session's own: it starts off, and Gasho turns it on for this session only (fast_setting.rs).
+        more.insert("fastModePerSessionOptIn".into(), Value::Bool(true));
         let (status_args, status_env) = status_line_launch(
             self.cfg.hook_port,
             self.cfg.hook_secret.as_deref(),
@@ -1289,8 +1293,8 @@ impl Daemon {
         result(true)
     }
 
-    /// Types an input into a session started from Gasho (session.input), with the model, the effort level and
-    /// ultracode to switch to first (for this session only). A text, with files or not, may be typed while Claude
+    /// Types an input into a session started from Gasho (session.input), with the model, the effort level, ultracode
+    /// and fast mode to switch to first (for this session only). A text, with files or not, may be typed while Claude
     /// works.
     pub async fn input(
         self: &Arc<Self>,
@@ -1387,6 +1391,7 @@ impl Daemon {
                 model: switches.model.as_ref().and_then(word),
                 effort: switches.effort.as_ref().and_then(word),
                 ultracode: switches.ultracode,
+                fast: switches.fast,
                 while_busy: plain,
                 ..QueuedInput::default()
             },
@@ -1832,12 +1837,18 @@ impl Daemon {
         let entered_at = now_ms();
         let typed: Result<TypeResult, SwitchError> = async {
             if !item.entered {
-                let (model, effort, ultracode) = self.switches_needed(id, &item);
-                if model.is_some() || effort.is_some() {
-                    self.switch_model(terminal, id, model, effort, &mut out).await?;
+                let needed = self.switches_needed(id, &item);
+                if needed.model.is_some() || needed.effort.is_some() {
+                    self.switch_model(terminal, id, needed.model, needed.effort, &mut out)
+                        .await?;
                 }
-                if let Some(on) = ultracode {
+                if let Some(on) = needed.ultracode {
                     self.set_ultracode(terminal, on, &mut out).await?;
+                }
+                // After the model: whether fast mode can be turned on depends on the model the session uses then.
+                if let Some(on) = needed.fast {
+                    let switched = needed.model.filter(|_| !out.unapplied.contains(&SwitchField::Model));
+                    self.set_fast(terminal, id, on, switched, &mut out).await?;
                 }
             }
             Ok(self
@@ -1870,8 +1881,8 @@ impl Daemon {
                 return Ok(Some(out));
             }
         };
-        // Kept on a retry: the item and its Enter stay as they were. Model, effort and ultracode are switched already;
-        // only the text waits for the next try.
+        // Kept on a retry: the item and its Enter stay as they were. Model, effort, ultracode and fast mode are switched
+        // already; only the text waits for the next try.
         let base = QueuedInput {
             id: item.id.clone(),
             text: item.text.clone(),
@@ -2727,8 +2738,14 @@ impl Daemon {
                 crate::screen::question_dialog(&screen),
             );
             let state = status_line(&screen);
-            self.screen_shows(&id, state, prompt_rule_ultracode(&screen), banner_model(&screen))
-                .await;
+            self.screen_shows(
+                &id,
+                state,
+                prompt_rule_ultracode(&screen),
+                prompt_fast(&screen),
+                banner_model(&screen),
+            )
+            .await;
             if let Some((effort, _)) = state {
                 self.remember_effort(&id, effort).await;
             }
@@ -3316,13 +3333,14 @@ pub enum InputFrom {
     Control,
 }
 
-/// What an input asks to switch first (session.input's `model`, `effort` and `ultracode`), and a model of Codex's and
+/// What an input asks to switch first (session.input's `model`, `effort`, `ultracode` and `fast`), and a model of Codex's and
 /// its effort level (`agentModel`, `agentEffort`).
 #[derive(Debug, Default)]
 pub struct Switches {
     pub model: Option<SessionModel>,
     pub effort: Option<EffortLevel>,
     pub ultracode: Option<bool>,
+    pub fast: Option<bool>,
     pub agent_model: Option<String>,
     pub agent_effort: Option<String>,
 }
@@ -3367,6 +3385,9 @@ impl Switches {
         }
         if self.ultracode.is_some() {
             f.push(SwitchField::Ultracode);
+        }
+        if self.fast.is_some() {
+            f.push(SwitchField::Fast);
         }
         f
     }

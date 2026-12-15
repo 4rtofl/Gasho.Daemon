@@ -322,6 +322,9 @@ impl Daemon {
         if let Some(u) = h.ultracode {
             info.ultracode = Some(u);
         }
+        if let Some(f) = h.fast {
+            info.fast = Some(f);
+        }
         info.hibernation = Some(if self.is_waking(id) {
             SessionInfoHibernation::Resuming
         } else {
@@ -626,6 +629,7 @@ impl Daemon {
                 model,
                 effort,
                 ultracode: (info.ultracode == Some(true)).then_some(true),
+                fast: (info.fast == Some(true)).then_some(true),
                 permission_mode: Some(permission_mode.into()),
                 ..Hibernated::default()
             };
@@ -883,6 +887,22 @@ impl Daemon {
                 };
                 log!("{}: could not turn ultracode on again {why}", m.name);
             }
+            for w in out.warnings {
+                log!("{}: {w}", m.name);
+            }
+        }
+        // Gasho's sessions start with fast mode off (fastModePerSessionOptIn): one that slept with it on gets it back.
+        // Started in auto mode, it leaves auto mode then, as it had while it was on before it slept.
+        if h.fast == Some(true) {
+            let mut out = InputOutcome::default();
+            if let Err(e) = self.set_fast(&terminal, session_id, true, None, &mut out).await {
+                let why = match e {
+                    SwitchError::EnterNotTaken(c) => format!("Claude Code did not take the Enter of {c} yet"),
+                    SwitchError::Failed(e) => e,
+                };
+                log!("{}: could not turn fast mode on again {why}", m.name);
+            }
+            // The input that woke it has had its answer already: what came of this is only logged.
             for w in out.warnings {
                 log!("{}: {w}", m.name);
             }

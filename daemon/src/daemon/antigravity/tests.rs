@@ -551,6 +551,7 @@ async fn once_a_session_of_agy_has_run_its_models_are_listed_its_defaults_taken_
         model: None,
         effort: None,
         ultracode: None,
+        fast: None,
         agent_model: model.map(String::from),
         agent_effort: effort.map(String::from),
         files: None,
@@ -571,6 +572,13 @@ async fn once_a_session_of_agy_has_run_its_models_are_listed_its_defaults_taken_
     assert_eq!(r, json!({ "ok": true }));
     let c = f.agy.conversation(&id).unwrap();
     assert_eq!((c.model.as_str(), c.level.as_str()), ("gemini-4-neon", "xhigh"));
+    // Fast mode is Claude Code's: the text goes, the switch is said to be left.
+    let mut fast = input("fast", None, None);
+    if let HubToDaemon::SessionInput { fast: f, .. } = &mut fast {
+        *f = Some(true);
+    }
+    let r = ask(&d, &mut sent, &mut seen, fast).await;
+    assert_eq!(r["unapplied"], json!(["fast"]));
     until(|| {
         sent_now(&mut sent, &mut seen);
         last_sessions(&seen)

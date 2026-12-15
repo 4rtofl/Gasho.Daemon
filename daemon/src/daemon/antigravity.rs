@@ -532,6 +532,7 @@ impl Daemon {
         let unapplied: Vec<SwitchField> = [
             (switches.model.is_some(), SwitchField::Model),
             (switches.ultracode.is_some(), SwitchField::Ultracode),
+            (switches.fast.is_some(), SwitchField::Fast),
         ]
         .into_iter()
         .filter_map(|(asked, f)| asked.then_some(f))

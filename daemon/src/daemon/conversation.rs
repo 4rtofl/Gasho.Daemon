@@ -73,6 +73,9 @@ pub(super) struct Conversation {
     /// Sessions started from Gasho: the effort level last shown above the prompt box. Claude Code shows it only for a
     /// while, and the transcript records none before the first message.
     shown_effort: Option<EffortLevel>,
+    /// How many outputs of /fast in the transcript the session's `fast` was set from (TranscriptMeta::fast_records):
+    /// the status line and the screen can tell of a later change, so a record already applied is not applied again.
+    fast_applied: i64,
 }
 
 pub(super) type Shared = Arc<tokio::sync::Mutex<Conversation>>;
@@ -137,7 +140,7 @@ pub(super) fn registry_state(reg: &RegistryInfo) -> Option<ClaudeState> {
 
 /// What the transcript says of the session (applyMeta), with what the screen of a session started from Gasho showed
 /// where the transcript says nothing yet.
-fn apply_meta(info: &mut SessionInfo, c: &Conversation) {
+fn apply_meta(info: &mut SessionInfo, c: &mut Conversation) {
     let meta = &c.meta;
     info.title = meta.title.clone();
     info.git_branch = meta.git_branch.clone();
@@ -147,6 +150,12 @@ fn apply_meta(info: &mut SessionInfo, c: &Conversation) {
     info.model = meta.model.clone().or_else(|| c.banner_model.clone());
     info.effort = meta.effort.or(c.shown_effort);
     info.ultracode = meta.ultracode;
+    if meta.fast_records != c.fast_applied {
+        c.fast_applied = meta.fast_records;
+        if meta.fast.is_some() {
+            info.fast = meta.fast;
+        }
+    }
 }
 
 /// The background work still running (applyTasks); returns whether that changed.
@@ -218,7 +227,7 @@ impl Daemon {
             if info.bridge_session_id.is_none() {
                 info.bridge_session_id = c.meta.bridge_session_id.clone();
             }
-            apply_meta(info, &c);
+            apply_meta(info, &mut c);
             self.note_asked(id, &c.meta);
             // What Claude Code's state, as just read, says has ended is forgotten for good (only with the time it was
             // written: work recorded since is not for that state to judge).
@@ -590,13 +599,15 @@ impl Daemon {
     }
 
     /// What the screen of a session started from Gasho shows (readManagedScreens): the effort level and ultracode on the
-    /// line above the prompt box, ultracode in the rule above it, and the model in the welcome banner, which counts only
-    /// until the transcript records one. Returns whether the session changed.
+    /// line above the prompt box, ultracode in the rule above it, the `↯` of fast mode by the prompt box (`fast`: only
+    /// that it is on; the screen is not trusted to tell it is off), and the model in the welcome banner, which counts
+    /// only until the transcript records one. Returns whether the session changed.
     pub(crate) async fn screen_shows(
         &self,
         session_id: &str,
         status: Option<(EffortLevel, bool)>,
         ultracode: Option<bool>,
+        fast: bool,
         banner: Option<String>,
     ) -> bool {
         let shared = self.conversation(session_id);
@@ -605,7 +616,7 @@ impl Daemon {
         let Some(info) = s.tracked.get_mut(session_id) else {
             return false;
         };
-        let before = (info.effort, info.ultracode, info.model.clone());
+        let before = (info.effort, info.ultracode, info.fast, info.model.clone());
         if let Some((effort, on)) = status {
             info.effort = Some(effort);
             c.shown_effort = Some(effort);
@@ -614,13 +625,16 @@ impl Daemon {
         if ultracode.is_some() {
             info.ultracode = ultracode;
         }
+        if fast {
+            info.fast = Some(true);
+        }
         if c.meta.model.is_none()
             && let Some(b) = banner
         {
             c.banner_model = Some(b.clone());
             info.model = Some(b);
         }
-        before != (info.effort, info.ultracode, info.model.clone())
+        before != (info.effort, info.ultracode, info.fast, info.model.clone())
     }
 
     /// A session started from Gasho was removed: what it wrote since it was last counted is counted, and the days saved.

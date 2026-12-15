@@ -37,13 +37,16 @@ pub struct QueuedInput {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
     pub text: String,
-    /// The model, effort level and ultracode to switch to first (#15 switches them; kept as they were asked).
+    /// The model, effort level, ultracode and fast mode to switch to first (#15 switches them; kept as they were
+    /// asked).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ultracode: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fast: Option<bool>,
     /// Typed while Claude works, too (#15): a text, with files or not (#96), but no switch and no command.
     #[serde(default, skip_serializing_if = "is_false")]
     pub while_busy: bool,
@@ -156,6 +159,9 @@ pub struct Hibernated {
     pub effort: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ultracode: Option<bool>,
+    /// Fast mode was on: Gasho's sessions start with it off (fastModePerSessionOptIn), so it is turned on again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fast: Option<bool>,
     /// The permission mode it was in: after /clear, `claude --resume` would not go back to it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub permission_mode: Option<String>,
@@ -723,12 +729,17 @@ pub const BARE_PANEL_COMMANDS: [&str; 8] = [
     "add-dir",
 ];
 
+/// The same words as the Gasho server's (4rtofl/Gasho.Hub's check.go).
+pub const FAST_REFUSED: &str = "Fast は、入力欄のツールのボタンで切り替えてください。ツールのボタンなら、このセッションだけに効き、切り替えられなかったときも知らせます。";
+
 const PANEL_REFUSED: &str = "このコマンドは、Claude Code の端末に画面を開いて操作を待つので、Gasho からは送れません。working server で gasho-daemon attach を使い、端末で送ってください。";
 const BARE_PANEL_REFUSED: &str = "引数の無いこのコマンドは、Claude Code の端末に画面を開いて操作を待つので、Gasho からは送れません。引数を付けて送るか、working server で gasho-daemon attach を使い、端末で送ってください。";
 
 /// Why Gasho does not type a command, or None when the text can be sent:
 /// - `/model …` and `/effort …` (except `/effort ultracode on|off`, for this session only) would change Claude Code's
 ///   defaults for every new session, not only this one;
+/// - `/fast`, `/fast on|off`: Gasho switches fast mode for this session only, puts back the default Claude Code
+///   saves, and tells when it could not switch it (the tools button of the prompt);
 /// - a command that opens a panel in Claude Code's terminal and does nothing until the person answers it there
 ///   (PANEL_COMMANDS, /resume and /usage, and BARE_PANEL_COMMANDS with nothing after them). Gasho cannot show the
 ///   panel, and closing it would do nothing either: the reason says what to do instead.
@@ -748,6 +759,7 @@ pub fn refused_command(text: &str) -> Option<&'static str> {
         "effort" if !matches!(args.as_slice(), [u, on] if u == "ultracode" && (on == "on" || on == "off")) => Some(
             "Effort は、入力欄の Effort のボタンで切り替えてください。/effort で切り替えると、これから始めるすべてのセッションの既定の Effort も変わります（/effort ultracode on と off は、このセッションだけなので送れます）。",
         ),
+        "fast" => Some(FAST_REFUSED),
         // With an id, too: Gasho has not been checked to follow the session through a conversation opened in it.
         "resume" | "continue" => Some(
             "会話を開き直すときは、Gasho の過去の会話から開いてください。/resume は、Claude Code の端末に会話を選ぶ画面を開いて操作を待つので、Gasho からは送れません。",
