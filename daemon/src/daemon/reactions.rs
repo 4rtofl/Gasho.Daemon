@@ -73,9 +73,12 @@ impl Daemon {
         Some(reaction_rule(&id, &name))
     }
 
-    /// The ids of the automations there are: the sessions in their folders are their conversations.
+    /// The ids of the automations there are, and of those being made (automation.create): the sessions in their folders
+    /// are their conversations, also in what is sent while the one of a draft starts, before the draft is kept.
     pub(crate) fn automation_ids(&self) -> HashSet<String> {
-        self.store().automations.iter().map(|a| a.id.clone()).collect()
+        let mut ids: HashSet<String> = self.store().automations.iter().map(|a| a.id.clone()).collect();
+        ids.extend(self.automations.making.lock().unwrap().keys().cloned());
+        ids
     }
 
     /// The sessions started from Gasho in the folder of the automation `id`, the latest started last.
@@ -448,9 +451,8 @@ impl Daemon {
         }
         let dir = dir.to_string_lossy().into_owned();
         #[cfg(test)]
-        if let Some(chats) = self.automations.chats.lock().unwrap().as_mut() {
-            chats.push((dir, name.into(), resume_from.map(String::from)));
-            return Ok(format!("chat{}", chats.len()));
+        if self.automations.chats.lock().unwrap().is_some() {
+            return Ok(self.stand_in_chat(dir, name, resume_from));
         }
         if let Some(old) = resume_from {
             let r = self.resume(old, None).await;
@@ -470,6 +472,31 @@ impl Daemon {
                 .unwrap_or("会話のセッションを起動できませんでした。")
                 .to_string()),
         }
+    }
+
+    /// The tests' stand-in for start_chat: notes the session it would have started, and the automation that a session
+    /// in its folder is said to be the conversation of while it starts (as a real one is there before its answer).
+    #[cfg(test)]
+    fn stand_in_chat(&self, dir: String, name: &str, resume_from: Option<&str>) -> String {
+        let session_id = {
+            let mut chats = self.automations.chats.lock().unwrap();
+            let chats = chats.as_mut().expect("the tests' stand-in");
+            chats.push((dir.clone(), name.into(), resume_from.map(String::from)));
+            format!("chat{}", chats.len())
+        };
+        let terminal = format!("t-{session_id}");
+        self.managed().add(crate::managed::ManagedSession::new(
+            &session_id,
+            &terminal,
+            1,
+            &dir,
+            name,
+        ));
+        let info = crate::daemon::new_session_for_tests(&session_id, &dir);
+        let said = self.launched_view(vec![info]).pop().and_then(|i| i.automation_id);
+        self.managed().remove(&session_id);
+        self.automations.chat_views.lock().unwrap().push(said);
+        session_id
     }
 }
 

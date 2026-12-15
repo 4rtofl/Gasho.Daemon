@@ -60,6 +60,9 @@ pub(crate) struct Automations {
     pub(super) chats: Mutex<Option<Vec<Chat>>>,
     #[cfg(test)]
     pub(super) removed_chats: Mutex<Vec<String>>,
+    /// The automation each of those started was said to be the conversation of while it started (SessionInfo's).
+    #[cfg(test)]
+    pub(super) chat_views: Mutex<Vec<Option<String>>>,
 }
 
 /// A session the tests' stand-in would have started: folder, name, prompt, and whether with Claude in Chrome.
@@ -84,6 +87,8 @@ impl Automations {
             chats: Mutex::new(None),
             #[cfg(test)]
             removed_chats: Mutex::new(Vec::new()),
+            #[cfg(test)]
+            chat_views: Mutex::new(Vec::new()),
         }
     }
 }
