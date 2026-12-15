@@ -825,6 +825,7 @@ pub fn request_of(
         always: None,
         answer_as_message: None,
         unanswerable: None,
+        screen: None,
         at: Int(now),
         id: format!("codex-{}", string_of(id)),
         input: clip(&stringify_pretty(&input), MAX_TOOL),

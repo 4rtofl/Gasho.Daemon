@@ -3254,6 +3254,38 @@ impl ::std::convert::TryFrom<::std::string::String> for DaemonPluginStatusState 
 ///        }
 ///      },
 ///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "command",
+///        "device",
+///        "requestId",
+///        "sessionId",
+///        "type"
+///      ],
+///      "properties": {
+///        "command": {
+///          "$ref": "#/definitions/ScreenCommand"
+///        },
+///        "device": {
+///          "type": "string"
+///        },
+///        "permissionId": {
+///          "type": "string"
+///        },
+///        "requestId": {
+///          "type": "string"
+///        },
+///        "sessionId": {
+///          "type": "string"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "screen.request"
+///        }
+///      },
+///      "additionalProperties": false
 ///    }
 ///  ]
 ///}
@@ -3608,6 +3640,21 @@ pub enum DaemonToHub {
         #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
         error: ::std::option::Option<::std::string::String>,
         terminal: ::std::string::String,
+    },
+    #[serde(rename = "screen.request")]
+    ScreenRequest {
+        command: ScreenCommand,
+        device: ::std::string::String,
+        #[serde(
+            rename = "permissionId",
+            default,
+            skip_serializing_if = "::std::option::Option::is_none"
+        )]
+        permission_id: ::std::option::Option<::std::string::String>,
+        #[serde(rename = "requestId")]
+        request_id: ::std::string::String,
+        #[serde(rename = "sessionId")]
+        session_id: ::std::string::String,
     },
     /// A value this version does not know (sent by a newer peer): read, never written.
     #[serde(other, skip_serializing)]
@@ -3972,17 +4019,18 @@ impl ::std::convert::TryFrom<::std::string::String> for DaemonUpdateStep {
         value.parse()
     }
 }
-///Something registered with the Gasho server: a browser or a working server.
+///Something registered with the Gasho server: a browser, a working server, or a Senju (gasho-senju, which shows its machine's screens to sessions: the Beta feature senju).
 ///
 /// <details><summary>JSON schema</summary>
 ///
 /// ```json
 ///{
-///  "description": "Something registered with the Gasho server: a browser or a working server.",
+///  "description": "Something registered with the Gasho server: a browser, a working server, or a Senju (gasho-senju, which shows its machine's screens to sessions: the Beta feature senju).",
 ///  "type": "string",
 ///  "enum": [
 ///    "browser",
-///    "machine"
+///    "machine",
+///    "senju"
 ///  ]
 ///}
 /// ```
@@ -3993,6 +4041,8 @@ pub enum DeviceKind {
     Browser,
     #[serde(rename = "machine")]
     Machine,
+    #[serde(rename = "senju")]
+    Senju,
     /// A value this version does not know (sent by a newer peer): read, never written.
     #[serde(other, skip_serializing)]
     Unrecognized,
@@ -4007,6 +4057,7 @@ impl ::std::fmt::Display for DeviceKind {
         match *self {
             Self::Browser => f.write_str("browser"),
             Self::Machine => f.write_str("machine"),
+            Self::Senju => f.write_str("senju"),
             Self::Unrecognized => "<unrecognized>".fmt(f),
         }
     }
@@ -4017,6 +4068,7 @@ impl ::std::str::FromStr for DeviceKind {
         match value {
             "browser" => Ok(Self::Browser),
             "machine" => Ok(Self::Machine),
+            "senju" => Ok(Self::Senju),
             _ => Err("invalid value".into()),
         }
     }
@@ -6253,6 +6305,60 @@ impl ::std::convert::From<&HookEvent> for HookEvent {
 ///    {
 ///      "type": "object",
 ///      "required": [
+///        "device",
+///        "level",
+///        "requestId",
+///        "sessionId",
+///        "type"
+///      ],
+///      "properties": {
+///        "device": {
+///          "type": "string"
+///        },
+///        "level": {
+///          "$ref": "#/definitions/ScreenLevel"
+///        },
+///        "requestId": {
+///          "type": "string"
+///        },
+///        "sessionId": {
+///          "type": "string"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "screen.grant"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "device",
+///        "requestId",
+///        "sessionId",
+///        "type"
+///      ],
+///      "properties": {
+///        "device": {
+///          "type": "string"
+///        },
+///        "requestId": {
+///          "type": "string"
+///        },
+///        "sessionId": {
+///          "type": "string"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "screen.revoke"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
 ///        "plugins",
 ///        "type"
 ///      ],
@@ -6515,6 +6621,47 @@ impl ::std::convert::From<&HookEvent> for HookEvent {
 ///        "type": {
 ///          "type": "string",
 ///          "const": "beta"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "requestId",
+///        "result",
+///        "type"
+///      ],
+///      "properties": {
+///        "requestId": {
+///          "type": "string"
+///        },
+///        "result": {
+///          "$ref": "#/definitions/ScreenResult"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "screen.result"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "devices",
+///        "type"
+///      ],
+///      "properties": {
+///        "devices": {
+///          "type": "array",
+///          "items": {
+///            "$ref": "#/definitions/SenjuInfo"
+///          }
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "senju"
 ///        }
 ///      },
 ///      "additionalProperties": false
@@ -6888,6 +7035,23 @@ pub enum HubToDaemon {
         #[serde(rename = "requestId")]
         request_id: ::std::string::String,
     },
+    #[serde(rename = "screen.grant")]
+    ScreenGrant {
+        device: ::std::string::String,
+        level: ScreenLevel,
+        #[serde(rename = "requestId")]
+        request_id: ::std::string::String,
+        #[serde(rename = "sessionId")]
+        session_id: ::std::string::String,
+    },
+    #[serde(rename = "screen.revoke")]
+    ScreenRevoke {
+        device: ::std::string::String,
+        #[serde(rename = "requestId")]
+        request_id: ::std::string::String,
+        #[serde(rename = "sessionId")]
+        session_id: ::std::string::String,
+    },
     #[serde(rename = "plugins")]
     Plugins {
         plugins: ::std::vec::Vec<DaemonPluginEntry>,
@@ -6966,12 +7130,90 @@ pub enum HubToDaemon {
     Beta {
         enabled: ::std::vec::Vec<::std::string::String>,
     },
+    #[serde(rename = "screen.result")]
+    ScreenResult {
+        #[serde(rename = "requestId")]
+        request_id: ::std::string::String,
+        result: ScreenResult,
+    },
+    #[serde(rename = "senju")]
+    Senju { devices: ::std::vec::Vec<SenjuInfo> },
     /// A value this version does not know (sent by a newer peer): read, never written.
     #[serde(other, skip_serializing)]
     Unrecognized,
 }
 impl ::std::convert::From<&Self> for HubToDaemon {
     fn from(value: &HubToDaemon) -> Self {
+        value.clone()
+    }
+}
+///`HubToSenju`
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "anyOf": [
+///    {
+///      "type": "object",
+///      "required": [
+///        "type"
+///      ],
+///      "properties": {
+///        "type": {
+///          "type": "string",
+///          "const": "welcome"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "command",
+///        "requestId",
+///        "session",
+///        "type"
+///      ],
+///      "properties": {
+///        "command": {
+///          "$ref": "#/definitions/ScreenCommand"
+///        },
+///        "requestId": {
+///          "type": "string"
+///        },
+///        "session": {
+///          "$ref": "#/definitions/ScreenSession"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "screen.request"
+///        }
+///      },
+///      "additionalProperties": false
+///    }
+///  ]
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(tag = "type", deny_unknown_fields)]
+pub enum HubToSenju {
+    #[serde(rename = "welcome")]
+    Welcome,
+    #[serde(rename = "screen.request")]
+    ScreenRequest {
+        command: ScreenCommand,
+        #[serde(rename = "requestId")]
+        request_id: ::std::string::String,
+        session: ScreenSession,
+    },
+    /// A value this version does not know (sent by a newer peer): read, never written.
+    #[serde(other, skip_serializing)]
+    Unrecognized,
+}
+impl ::std::convert::From<&Self> for HubToSenju {
+    fn from(value: &HubToSenju) -> Self {
         value.clone()
     }
 }
@@ -7395,6 +7637,78 @@ impl ::std::convert::From<&ModelOption> for ModelOption {
         value.clone()
     }
 }
+///A mouse button.
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "A mouse button.",
+///  "type": "string",
+///  "enum": [
+///    "left",
+///    "right",
+///    "middle"
+///  ]
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub enum MouseButton {
+    #[serde(rename = "left")]
+    Left,
+    #[serde(rename = "right")]
+    Right,
+    #[serde(rename = "middle")]
+    Middle,
+    /// A value this version does not know (sent by a newer peer): read, never written.
+    #[serde(other, skip_serializing)]
+    Unrecognized,
+}
+impl ::std::convert::From<&Self> for MouseButton {
+    fn from(value: &MouseButton) -> Self {
+        value.clone()
+    }
+}
+impl ::std::fmt::Display for MouseButton {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Left => f.write_str("left"),
+            Self::Right => f.write_str("right"),
+            Self::Middle => f.write_str("middle"),
+            Self::Unrecognized => "<unrecognized>".fmt(f),
+        }
+    }
+}
+impl ::std::str::FromStr for MouseButton {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "left" => Ok(Self::Left),
+            "right" => Ok(Self::Right),
+            "middle" => Ok(Self::Middle),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for MouseButton {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<&::std::string::String> for MouseButton {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for MouseButton {
+    type Error = self::error::ConversionError;
+    fn try_from(value: ::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
 ///POST /api/pair
 ///
 /// <details><summary>JSON schema</summary>
@@ -7435,13 +7749,13 @@ impl ::std::convert::From<&PairRequest> for PairRequest {
         value.clone()
     }
 }
-///Response of POST /api/pair. `token` is returned to machines only; browsers get it as a cookie.
+///Response of POST /api/pair. `token` is returned to machines and Senjus only; browsers get it as a cookie.
 ///
 /// <details><summary>JSON schema</summary>
 ///
 /// ```json
 ///{
-///  "description": "Response of POST /api/pair. `token` is returned to machines only; browsers get it as a cookie.",
+///  "description": "Response of POST /api/pair. `token` is returned to machines and Senjus only; browsers get it as a cookie.",
 ///  "type": "object",
 ///  "required": [
 ///    "deviceId",
@@ -7538,13 +7852,13 @@ impl ::std::convert::From<&PastConversation> for PastConversation {
         value.clone()
     }
 }
-///allow: this once. always: this time and from now on, as Claude Code suggests. deny: Claude stops and waits.
+///allow: this once. always: this time and from now on, as Claude Code suggests (a question with `screen`: for the rest of the session). deny: Claude stops and waits.
 ///
 /// <details><summary>JSON schema</summary>
 ///
 /// ```json
 ///{
-///  "description": "allow: this once. always: this time and from now on, as Claude Code suggests. deny: Claude stops and waits.",
+///  "description": "allow: this once. always: this time and from now on, as Claude Code suggests (a question with `screen`: for the rest of the session). deny: Claude stops and waits.",
 ///  "type": "string",
 ///  "enum": [
 ///    "allow",
@@ -7626,7 +7940,7 @@ impl ::std::convert::TryFrom<::std::string::String> for PermissionDecision {
 ///  ],
 ///  "properties": {
 ///    "always": {
-///      "description": "What \"allow from now on\" would allow, in Claude Code's notation (\"Bash(npm test:*)\"), when Claude Code suggests a permanent rule for this request; absent when it does not, and \"always\" cannot be answered.",
+///      "description": "What \"allow from now on\" would allow, in Claude Code's notation (\"Bash(npm test:*)\"), when Claude Code suggests a permanent rule for this request; absent when it does not, and \"always\" cannot be answered. A request that gasho-daemon asks itself (one with `screen`) says it in Gasho's words instead (\"このセッションのあいだ、画面を見る\").",
 ///      "type": "string"
 ///    },
 ///    "answerAsMessage": {
@@ -7655,6 +7969,10 @@ impl ::std::convert::TryFrom<::std::string::String> for PermissionDecision {
 ///        "$ref": "#/definitions/AskedQuestion"
 ///      }
 ///    },
+///    "screen": {
+///      "description": "A question gasho-daemon asks itself before a session's screen tool uses a Senju (the Beta feature senju): the Senju and the level asked for. \"allow\": this call only (screen.request names this question's `id`, for the Gasho server to check). \"always\": this level on this Senju for the rest of the session (SessionInfo.screenGrants). \"deny\": refused, and not asked again in this session; a `message` is told to the agent. With `screen.holder`, \"allow\" is not offered, and \"always\" moves the grant to operate to this session (see ScreenAsk.holder). Absent for the rest, and from a gasho-daemon before it was added.",
+///      "$ref": "#/definitions/ScreenAsk"
+///    },
 ///    "summary": {
 ///      "description": "Its most telling field (the command, the file, …).",
 ///      "type": "string"
@@ -7674,7 +7992,7 @@ impl ::std::convert::TryFrom<::std::string::String> for PermissionDecision {
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct PermissionRequestInfo {
-    ///What "allow from now on" would allow, in Claude Code's notation ("Bash(npm test:*)"), when Claude Code suggests a permanent rule for this request; absent when it does not, and "always" cannot be answered.
+    ///What "allow from now on" would allow, in Claude Code's notation ("Bash(npm test:*)"), when Claude Code suggests a permanent rule for this request; absent when it does not, and "always" cannot be answered. A request that gasho-daemon asks itself (one with `screen`) says it in Gasho's words instead ("このセッションのあいだ、画面を見る").
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub always: ::std::option::Option<::std::string::String>,
     ///A question that gasho-daemon holds no hook for (it restarted while the question was open, the hook timed out, or it was spent): shown from the transcript, for a session started from Gasho. Answering it closes Claude Code's dialog (Claude is told the person declined it) and sends the answers as the next message.
@@ -7695,6 +8013,9 @@ pub struct PermissionRequestInfo {
     ///AskUserQuestion: the questions Claude asks the person. "allow" answers them with `answers`; without answers, Claude Code would keep its own dialog open. Absent when gasho-daemon cannot pass answers on (before this field).
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub questions: ::std::option::Option<::std::vec::Vec<AskedQuestion>>,
+    ///A question gasho-daemon asks itself before a session's screen tool uses a Senju (the Beta feature senju): the Senju and the level asked for. "allow": this call only (screen.request names this question's `id`, for the Gasho server to check). "always": this level on this Senju for the rest of the session (SessionInfo.screenGrants). "deny": refused, and not asked again in this session; a `message` is told to the agent. With `screen.holder`, "allow" is not offered, and "always" moves the grant to operate to this session (see ScreenAsk.holder). Absent for the rest, and from a gasho-daemon before it was added.
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub screen: ::std::option::Option<ScreenAsk>,
     ///Its most telling field (the command, the file, …).
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub summary: ::std::option::Option<::std::string::String>,
@@ -8424,8 +8745,10 @@ impl ::std::convert::From<&RepoWorktree> for RepoWorktree {
 ///    "daemonToHub",
 ///    "fromHost",
 ///    "hubToDaemon",
+///    "hubToSenju",
 ///    "pairRequest",
 ///    "pairResponse",
+///    "senjuToHub",
 ///    "toHost"
 ///  ],
 ///  "properties": {
@@ -8438,11 +8761,17 @@ impl ::std::convert::From<&RepoWorktree> for RepoWorktree {
 ///    "hubToDaemon": {
 ///      "$ref": "#/definitions/HubToDaemon"
 ///    },
+///    "hubToSenju": {
+///      "$ref": "#/definitions/HubToSenju"
+///    },
 ///    "pairRequest": {
 ///      "$ref": "#/definitions/PairRequest"
 ///    },
 ///    "pairResponse": {
 ///      "$ref": "#/definitions/PairResponse"
+///    },
+///    "senjuToHub": {
+///      "$ref": "#/definitions/SenjuToHub"
 ///    },
 ///    "toHost": {
 ///      "$ref": "#/definitions/ToHost"
@@ -8461,15 +8790,1359 @@ pub struct Root {
     pub from_host: FromHost,
     #[serde(rename = "hubToDaemon")]
     pub hub_to_daemon: HubToDaemon,
+    #[serde(rename = "hubToSenju")]
+    pub hub_to_senju: HubToSenju,
     #[serde(rename = "pairRequest")]
     pub pair_request: PairRequest,
     #[serde(rename = "pairResponse")]
     pub pair_response: PairResponse,
+    #[serde(rename = "senjuToHub")]
+    pub senju_to_hub: SenjuToHub,
     #[serde(rename = "toHost")]
     pub to_host: ToHost,
 }
 impl ::std::convert::From<&Root> for Root {
     fn from(value: &Root) -> Self {
+        value.clone()
+    }
+}
+///The commands of the screen tools (ScreenCommand's `type`).
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "The commands of the screen tools (ScreenCommand's `type`).",
+///  "type": "string",
+///  "enum": [
+///    "screenshot",
+///    "zoom",
+///    "click",
+///    "type_text",
+///    "key",
+///    "scroll",
+///    "move",
+///    "drag"
+///  ]
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub enum ScreenAction {
+    #[serde(rename = "screenshot")]
+    Screenshot,
+    #[serde(rename = "zoom")]
+    Zoom,
+    #[serde(rename = "click")]
+    Click,
+    #[serde(rename = "type_text")]
+    TypeText,
+    #[serde(rename = "key")]
+    Key,
+    #[serde(rename = "scroll")]
+    Scroll,
+    #[serde(rename = "move")]
+    Move,
+    #[serde(rename = "drag")]
+    Drag,
+    /// A value this version does not know (sent by a newer peer): read, never written.
+    #[serde(other, skip_serializing)]
+    Unrecognized,
+}
+impl ::std::convert::From<&Self> for ScreenAction {
+    fn from(value: &ScreenAction) -> Self {
+        value.clone()
+    }
+}
+impl ::std::fmt::Display for ScreenAction {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Screenshot => f.write_str("screenshot"),
+            Self::Zoom => f.write_str("zoom"),
+            Self::Click => f.write_str("click"),
+            Self::TypeText => f.write_str("type_text"),
+            Self::Key => f.write_str("key"),
+            Self::Scroll => f.write_str("scroll"),
+            Self::Move => f.write_str("move"),
+            Self::Drag => f.write_str("drag"),
+            Self::Unrecognized => "<unrecognized>".fmt(f),
+        }
+    }
+}
+impl ::std::str::FromStr for ScreenAction {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "screenshot" => Ok(Self::Screenshot),
+            "zoom" => Ok(Self::Zoom),
+            "click" => Ok(Self::Click),
+            "type_text" => Ok(Self::TypeText),
+            "key" => Ok(Self::Key),
+            "scroll" => Ok(Self::Scroll),
+            "move" => Ok(Self::Move),
+            "drag" => Ok(Self::Drag),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for ScreenAction {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<&::std::string::String> for ScreenAction {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for ScreenAction {
+    type Error = self::error::ConversionError;
+    fn try_from(value: ::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+///What a question with `screen` asks for (PermissionRequestInfo.screen).
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "What a question with `screen` asks for (PermissionRequestInfo.screen).",
+///  "type": "object",
+///  "required": [
+///    "device",
+///    "deviceName",
+///    "level"
+///  ],
+///  "properties": {
+///    "device": {
+///      "description": "The Senju (SenjuInfo.id), and its name then.",
+///      "type": "string"
+///    },
+///    "deviceName": {
+///      "type": "string"
+///    },
+///    "holder": {
+///      "description": "Operating: the session that may operate the Senju now (SenjuInfo.operator), when another one may. The question is then whether to move the grant to this session: \"allow\" is not offered, and \"always\" moves it (the Gasho server changes the Senju's operator and sends senju again; the gasho-daemon of the session that had it drops its grant to operate). \"deny\" leaves it where it is.",
+///      "$ref": "#/definitions/ScreenSession"
+///    },
+///    "level": {
+///      "$ref": "#/definitions/ScreenLevel"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct ScreenAsk {
+    ///The Senju (SenjuInfo.id), and its name then.
+    pub device: ::std::string::String,
+    #[serde(rename = "deviceName")]
+    pub device_name: ::std::string::String,
+    ///Operating: the session that may operate the Senju now (SenjuInfo.operator), when another one may. The question is then whether to move the grant to this session: "allow" is not offered, and "always" moves it (the Gasho server changes the Senju's operator and sends senju again; the gasho-daemon of the session that had it drops its grant to operate). "deny" leaves it where it is.
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub holder: ::std::option::Option<ScreenSession>,
+    pub level: ScreenLevel,
+}
+impl ::std::convert::From<&ScreenAsk> for ScreenAsk {
+    fn from(value: &ScreenAsk) -> Self {
+        value.clone()
+    }
+}
+///A command of a screen tool (ScreenAction). `screen`: one of the Senju's screens (SenjuScreen.id); its primary screen when absent. `x`, `y`: pixels of that screen's screenshot (SenjuScreen.width and height, also after a zoom), which gasho-senju turns into the system's coordinates. screenshot and zoom need the level view, the rest operate. `screenshot`: after an operation, gasho-senju waits until the screen settles and answers with a new screenshot, unless this is false. `modifiers`: keys held down meanwhile, named as `key` names them ("shift", "ctrl+alt"). gasho-daemon and gasho-senju drop a command with a field they do not know: the Gasho server sends a Senju only the fields its version knows, and gasho-senju refuses (ScreenRefusalKind "unsupported") a command it cannot read.
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "A command of a screen tool (ScreenAction). `screen`: one of the Senju's screens (SenjuScreen.id); its primary screen when absent. `x`, `y`: pixels of that screen's screenshot (SenjuScreen.width and height, also after a zoom), which gasho-senju turns into the system's coordinates. screenshot and zoom need the level view, the rest operate. `screenshot`: after an operation, gasho-senju waits until the screen settles and answers with a new screenshot, unless this is false. `modifiers`: keys held down meanwhile, named as `key` names them (\"shift\", \"ctrl+alt\"). gasho-daemon and gasho-senju drop a command with a field they do not know: the Gasho server sends a Senju only the fields its version knows, and gasho-senju refuses (ScreenRefusalKind \"unsupported\") a command it cannot read.",
+///  "anyOf": [
+///    {
+///      "type": "object",
+///      "required": [
+///        "type"
+///      ],
+///      "properties": {
+///        "screen": {
+///          "type": "string"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "screenshot"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "height",
+///        "type",
+///        "width",
+///        "x",
+///        "y"
+///      ],
+///      "properties": {
+///        "height": {
+///          "$ref": "#/definitions/Int"
+///        },
+///        "screen": {
+///          "type": "string"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "zoom"
+///        },
+///        "width": {
+///          "$ref": "#/definitions/Int"
+///        },
+///        "x": {
+///          "$ref": "#/definitions/Int"
+///        },
+///        "y": {
+///          "$ref": "#/definitions/Int"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "type",
+///        "x",
+///        "y"
+///      ],
+///      "properties": {
+///        "button": {
+///          "$ref": "#/definitions/MouseButton"
+///        },
+///        "count": {
+///          "$ref": "#/definitions/Int"
+///        },
+///        "modifiers": {
+///          "type": "string"
+///        },
+///        "screen": {
+///          "type": "string"
+///        },
+///        "screenshot": {
+///          "type": "boolean"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "click"
+///        },
+///        "x": {
+///          "$ref": "#/definitions/Int"
+///        },
+///        "y": {
+///          "$ref": "#/definitions/Int"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "text",
+///        "type"
+///      ],
+///      "properties": {
+///        "screenshot": {
+///          "type": "boolean"
+///        },
+///        "text": {
+///          "type": "string"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "type_text"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "keys",
+///        "type"
+///      ],
+///      "properties": {
+///        "count": {
+///          "$ref": "#/definitions/Int"
+///        },
+///        "keys": {
+///          "type": "string"
+///        },
+///        "screenshot": {
+///          "type": "boolean"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "key"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "dx",
+///        "dy",
+///        "type",
+///        "x",
+///        "y"
+///      ],
+///      "properties": {
+///        "dx": {
+///          "$ref": "#/definitions/Int"
+///        },
+///        "dy": {
+///          "$ref": "#/definitions/Int"
+///        },
+///        "modifiers": {
+///          "type": "string"
+///        },
+///        "screen": {
+///          "type": "string"
+///        },
+///        "screenshot": {
+///          "type": "boolean"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "scroll"
+///        },
+///        "x": {
+///          "$ref": "#/definitions/Int"
+///        },
+///        "y": {
+///          "$ref": "#/definitions/Int"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "type",
+///        "x",
+///        "y"
+///      ],
+///      "properties": {
+///        "screen": {
+///          "type": "string"
+///        },
+///        "screenshot": {
+///          "type": "boolean"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "move"
+///        },
+///        "x": {
+///          "$ref": "#/definitions/Int"
+///        },
+///        "y": {
+///          "$ref": "#/definitions/Int"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "toX",
+///        "toY",
+///        "type",
+///        "x",
+///        "y"
+///      ],
+///      "properties": {
+///        "button": {
+///          "$ref": "#/definitions/MouseButton"
+///        },
+///        "modifiers": {
+///          "type": "string"
+///        },
+///        "screen": {
+///          "type": "string"
+///        },
+///        "screenshot": {
+///          "type": "boolean"
+///        },
+///        "toX": {
+///          "$ref": "#/definitions/Int"
+///        },
+///        "toY": {
+///          "$ref": "#/definitions/Int"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "drag"
+///        },
+///        "x": {
+///          "$ref": "#/definitions/Int"
+///        },
+///        "y": {
+///          "$ref": "#/definitions/Int"
+///        }
+///      },
+///      "additionalProperties": false
+///    }
+///  ]
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(tag = "type", deny_unknown_fields)]
+pub enum ScreenCommand {
+    #[serde(rename = "screenshot")]
+    Screenshot {
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        screen: ::std::option::Option<::std::string::String>,
+    },
+    #[serde(rename = "zoom")]
+    Zoom {
+        height: crate::int::Int,
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        screen: ::std::option::Option<::std::string::String>,
+        width: crate::int::Int,
+        x: crate::int::Int,
+        y: crate::int::Int,
+    },
+    #[serde(rename = "click")]
+    Click {
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        button: ::std::option::Option<MouseButton>,
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        count: ::std::option::Option<crate::int::Int>,
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        modifiers: ::std::option::Option<::std::string::String>,
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        screen: ::std::option::Option<::std::string::String>,
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        screenshot: ::std::option::Option<bool>,
+        x: crate::int::Int,
+        y: crate::int::Int,
+    },
+    #[serde(rename = "type_text")]
+    TypeText {
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        screenshot: ::std::option::Option<bool>,
+        text: ::std::string::String,
+    },
+    #[serde(rename = "key")]
+    Key {
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        count: ::std::option::Option<crate::int::Int>,
+        keys: ::std::string::String,
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        screenshot: ::std::option::Option<bool>,
+    },
+    #[serde(rename = "scroll")]
+    Scroll {
+        dx: crate::int::Int,
+        dy: crate::int::Int,
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        modifiers: ::std::option::Option<::std::string::String>,
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        screen: ::std::option::Option<::std::string::String>,
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        screenshot: ::std::option::Option<bool>,
+        x: crate::int::Int,
+        y: crate::int::Int,
+    },
+    #[serde(rename = "move")]
+    Move {
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        screen: ::std::option::Option<::std::string::String>,
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        screenshot: ::std::option::Option<bool>,
+        x: crate::int::Int,
+        y: crate::int::Int,
+    },
+    #[serde(rename = "drag")]
+    Drag {
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        button: ::std::option::Option<MouseButton>,
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        modifiers: ::std::option::Option<::std::string::String>,
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        screen: ::std::option::Option<::std::string::String>,
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        screenshot: ::std::option::Option<bool>,
+        #[serde(rename = "toX")]
+        to_x: crate::int::Int,
+        #[serde(rename = "toY")]
+        to_y: crate::int::Int,
+        x: crate::int::Int,
+        y: crate::int::Int,
+    },
+    /// A value this version does not know (sent by a newer peer): read, never written.
+    #[serde(other, skip_serializing)]
+    Unrecognized,
+}
+impl ::std::convert::From<&Self> for ScreenCommand {
+    fn from(value: &ScreenCommand) -> Self {
+        value.clone()
+    }
+}
+///A level of a Senju's screens a session may use (SessionInfo.screenGrants).
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "A level of a Senju's screens a session may use (SessionInfo.screenGrants).",
+///  "type": "object",
+///  "required": [
+///    "device",
+///    "deviceName",
+///    "level"
+///  ],
+///  "properties": {
+///    "device": {
+///      "description": "The Senju (SenjuInfo.id), and its name then.",
+///      "type": "string"
+///    },
+///    "deviceName": {
+///      "type": "string"
+///    },
+///    "level": {
+///      "$ref": "#/definitions/ScreenLevel"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct ScreenGrant {
+    ///The Senju (SenjuInfo.id), and its name then.
+    pub device: ::std::string::String,
+    #[serde(rename = "deviceName")]
+    pub device_name: ::std::string::String,
+    pub level: ScreenLevel,
+}
+impl ::std::convert::From<&ScreenGrant> for ScreenGrant {
+    fn from(value: &ScreenGrant) -> Self {
+        value.clone()
+    }
+}
+///A screenshot, base64-encoded.
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "A screenshot, base64-encoded.",
+///  "type": "object",
+///  "required": [
+///    "data",
+///    "height",
+///    "mime",
+///    "width"
+///  ],
+///  "properties": {
+///    "data": {
+///      "type": "string"
+///    },
+///    "height": {
+///      "$ref": "#/definitions/Int"
+///    },
+///    "mime": {
+///      "description": "\"image/png\", \"image/jpeg\".",
+///      "type": "string"
+///    },
+///    "screen": {
+///      "description": "The screen it is of (SenjuScreen.id).",
+///      "type": "string"
+///    },
+///    "width": {
+///      "$ref": "#/definitions/Int"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct ScreenImage {
+    pub data: ::std::string::String,
+    pub height: crate::int::Int,
+    ///"image/png", "image/jpeg".
+    pub mime: ::std::string::String,
+    ///The screen it is of (SenjuScreen.id).
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub screen: ::std::option::Option<::std::string::String>,
+    pub width: crate::int::Int,
+}
+impl ::std::convert::From<&ScreenImage> for ScreenImage {
+    fn from(value: &ScreenImage) -> Self {
+        value.clone()
+    }
+}
+///What a call of a screen tool needs: view (screenshot, zoom), or operate (input too; it includes view).
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "What a call of a screen tool needs: view (screenshot, zoom), or operate (input too; it includes view).",
+///  "type": "string",
+///  "enum": [
+///    "view",
+///    "operate"
+///  ]
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub enum ScreenLevel {
+    #[serde(rename = "view")]
+    View,
+    #[serde(rename = "operate")]
+    Operate,
+    /// A value this version does not know (sent by a newer peer): read, never written.
+    #[serde(other, skip_serializing)]
+    Unrecognized,
+}
+impl ::std::convert::From<&Self> for ScreenLevel {
+    fn from(value: &ScreenLevel) -> Self {
+        value.clone()
+    }
+}
+impl ::std::fmt::Display for ScreenLevel {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::View => f.write_str("view"),
+            Self::Operate => f.write_str("operate"),
+            Self::Unrecognized => "<unrecognized>".fmt(f),
+        }
+    }
+}
+impl ::std::str::FromStr for ScreenLevel {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "view" => Ok(Self::View),
+            "operate" => Ok(Self::Operate),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for ScreenLevel {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<&::std::string::String> for ScreenLevel {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for ScreenLevel {
+    type Error = self::error::ConversionError;
+    fn try_from(value: ::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+///Why a call of a screen tool was refused, for the agent: what happened and what to do next.
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "Why a call of a screen tool was refused, for the agent: what happened and what to do next.",
+///  "type": "object",
+///  "required": [
+///    "kind",
+///    "reason"
+///  ],
+///  "properties": {
+///    "kind": {
+///      "$ref": "#/definitions/ScreenRefusalKind"
+///    },
+///    "reason": {
+///      "type": "string"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct ScreenRefusal {
+    pub kind: ScreenRefusalKind,
+    pub reason: ::std::string::String,
+}
+impl ::std::convert::From<&ScreenRefusal> for ScreenRefusal {
+    fn from(value: &ScreenRefusal) -> Self {
+        value.clone()
+    }
+}
+///Why a call of a screen tool was refused. stopped: the Senju's stop switch is on. offline: it is not connected. policy: its policy is "off". denied: the person refused it. held: another session may operate it. needsHuman: it waits for the person (SenjuInfo.needsHuman), who must be asked; the agent is not to try again by itself. unsupported: it cannot do this command (SenjuInfo.commands), or could not read it. notAllowed: the Gasho server has no grant of the person's for it (gasho-daemon asks again). failed: anything else (`reason` says what).
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "Why a call of a screen tool was refused. stopped: the Senju's stop switch is on. offline: it is not connected. policy: its policy is \"off\". denied: the person refused it. held: another session may operate it. needsHuman: it waits for the person (SenjuInfo.needsHuman), who must be asked; the agent is not to try again by itself. unsupported: it cannot do this command (SenjuInfo.commands), or could not read it. notAllowed: the Gasho server has no grant of the person's for it (gasho-daemon asks again). failed: anything else (`reason` says what).",
+///  "type": "string",
+///  "enum": [
+///    "stopped",
+///    "offline",
+///    "policy",
+///    "denied",
+///    "held",
+///    "needsHuman",
+///    "unsupported",
+///    "notAllowed",
+///    "failed"
+///  ]
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub enum ScreenRefusalKind {
+    #[serde(rename = "stopped")]
+    Stopped,
+    #[serde(rename = "offline")]
+    Offline,
+    #[serde(rename = "policy")]
+    Policy,
+    #[serde(rename = "denied")]
+    Denied,
+    #[serde(rename = "held")]
+    Held,
+    #[serde(rename = "needsHuman")]
+    NeedsHuman,
+    #[serde(rename = "unsupported")]
+    Unsupported,
+    #[serde(rename = "notAllowed")]
+    NotAllowed,
+    #[serde(rename = "failed")]
+    Failed,
+    /// A value this version does not know (sent by a newer peer): read, never written.
+    #[serde(other, skip_serializing)]
+    Unrecognized,
+}
+impl ::std::convert::From<&Self> for ScreenRefusalKind {
+    fn from(value: &ScreenRefusalKind) -> Self {
+        value.clone()
+    }
+}
+impl ::std::fmt::Display for ScreenRefusalKind {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Stopped => f.write_str("stopped"),
+            Self::Offline => f.write_str("offline"),
+            Self::Policy => f.write_str("policy"),
+            Self::Denied => f.write_str("denied"),
+            Self::Held => f.write_str("held"),
+            Self::NeedsHuman => f.write_str("needsHuman"),
+            Self::Unsupported => f.write_str("unsupported"),
+            Self::NotAllowed => f.write_str("notAllowed"),
+            Self::Failed => f.write_str("failed"),
+            Self::Unrecognized => "<unrecognized>".fmt(f),
+        }
+    }
+}
+impl ::std::str::FromStr for ScreenRefusalKind {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "stopped" => Ok(Self::Stopped),
+            "offline" => Ok(Self::Offline),
+            "policy" => Ok(Self::Policy),
+            "denied" => Ok(Self::Denied),
+            "held" => Ok(Self::Held),
+            "needsHuman" => Ok(Self::NeedsHuman),
+            "unsupported" => Ok(Self::Unsupported),
+            "notAllowed" => Ok(Self::NotAllowed),
+            "failed" => Ok(Self::Failed),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for ScreenRefusalKind {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<&::std::string::String> for ScreenRefusalKind {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for ScreenRefusalKind {
+    type Error = self::error::ConversionError;
+    fn try_from(value: ::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+///The answer to a screen command: a screenshot and some text, or why it was refused (by gasho-senju, or by the Gasho server: the Senju is not connected, stopped, or the call is not allowed).
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "The answer to a screen command: a screenshot and some text, or why it was refused (by gasho-senju, or by the Gasho server: the Senju is not connected, stopped, or the call is not allowed).",
+///  "type": "object",
+///  "properties": {
+///    "image": {
+///      "$ref": "#/definitions/ScreenImage"
+///    },
+///    "refused": {
+///      "$ref": "#/definitions/ScreenRefusal"
+///    },
+///    "text": {
+///      "type": "string"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct ScreenResult {
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub image: ::std::option::Option<ScreenImage>,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub refused: ::std::option::Option<ScreenRefusal>,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub text: ::std::option::Option<::std::string::String>,
+}
+impl ::std::convert::From<&ScreenResult> for ScreenResult {
+    fn from(value: &ScreenResult) -> Self {
+        value.clone()
+    }
+}
+impl ::std::default::Default for ScreenResult {
+    fn default() -> Self {
+        Self {
+            image: Default::default(),
+            refused: Default::default(),
+            text: Default::default(),
+        }
+    }
+}
+///A session that uses a Senju, as the Gasho server and gasho-senju name it.
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "A session that uses a Senju, as the Gasho server and gasho-senju name it.",
+///  "type": "object",
+///  "required": [
+///    "machine",
+///    "sessionId"
+///  ],
+///  "properties": {
+///    "machine": {
+///      "description": "The working server's id.",
+///      "type": "string"
+///    },
+///    "name": {
+///      "description": "The session's name, when it has one.",
+///      "type": "string"
+///    },
+///    "sessionId": {
+///      "type": "string"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct ScreenSession {
+    ///The working server's id.
+    pub machine: ::std::string::String,
+    ///The session's name, when it has one.
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub name: ::std::option::Option<::std::string::String>,
+    #[serde(rename = "sessionId")]
+    pub session_id: ::std::string::String,
+}
+impl ::std::convert::From<&ScreenSession> for ScreenSession {
+    fn from(value: &ScreenSession) -> Self {
+        value.clone()
+    }
+}
+///A Senju, as the Gasho server tells gasho-daemon (senju) and browsers (snapshot's `senju`, senju).
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "A Senju, as the Gasho server tells gasho-daemon (senju) and browsers (snapshot's `senju`, senju).",
+///  "type": "object",
+///  "required": [
+///    "connected",
+///    "id",
+///    "name",
+///    "policy",
+///    "screens"
+///  ],
+///  "properties": {
+///    "commands": {
+///      "description": "The commands it can do (some desktops cannot do them all), as it last told them; absent: all of them.",
+///      "type": "array",
+///      "items": {
+///        "$ref": "#/definitions/ScreenAction"
+///      }
+///    },
+///    "connected": {
+///      "type": "boolean"
+///    },
+///    "id": {
+///      "description": "The id of its registered device.",
+///      "type": "string"
+///    },
+///    "lastSeen": {
+///      "$ref": "#/definitions/Int"
+///    },
+///    "name": {
+///      "type": "string"
+///    },
+///    "needsHuman": {
+///      "description": "It waits for the person (a system's question such as UAC, the lock screen, a permission of macOS or of the portal): what to do, for people. Calls are refused until it is gone.",
+///      "type": "string"
+///    },
+///    "operator": {
+///      "description": "The session that may operate it now (only one at a time), as the Gasho server recorded the person's grant. When the grant moves to another session, the Gasho server sends senju again, and the gasho-daemon of the session that had it drops that session's grant to operate.",
+///      "$ref": "#/definitions/ScreenSession"
+///    },
+///    "platform": {
+///      "$ref": "#/definitions/SenjuPlatform"
+///    },
+///    "policy": {
+///      "$ref": "#/definitions/SenjuPolicy"
+///    },
+///    "screens": {
+///      "description": "Its screens, as it last told them; empty while it is not connected.",
+///      "type": "array",
+///      "items": {
+///        "$ref": "#/definitions/SenjuScreen"
+///      }
+///    },
+///    "stopped": {
+///      "description": "Its stop switch is on: every call is refused, and every grant of its screens is gone, both those the Gasho server recorded and those of gasho-daemons (SessionInfo.screenGrants); they are asked for again once it is back.",
+///      "type": "boolean"
+///    },
+///    "version": {
+///      "description": "Its version (x.y.z), and the desktop it runs on, as it told them when it connected.",
+///      "type": "string"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct SenjuInfo {
+    ///The commands it can do (some desktops cannot do them all), as it last told them; absent: all of them.
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub commands: ::std::option::Option<::std::vec::Vec<ScreenAction>>,
+    pub connected: bool,
+    ///The id of its registered device.
+    pub id: ::std::string::String,
+    #[serde(rename = "lastSeen", default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub last_seen: ::std::option::Option<crate::int::Int>,
+    pub name: ::std::string::String,
+    ///It waits for the person (a system's question such as UAC, the lock screen, a permission of macOS or of the portal): what to do, for people. Calls are refused until it is gone.
+    #[serde(
+        rename = "needsHuman",
+        default,
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub needs_human: ::std::option::Option<::std::string::String>,
+    ///The session that may operate it now (only one at a time), as the Gasho server recorded the person's grant. When the grant moves to another session, the Gasho server sends senju again, and the gasho-daemon of the session that had it drops that session's grant to operate.
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub operator: ::std::option::Option<ScreenSession>,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub platform: ::std::option::Option<SenjuPlatform>,
+    pub policy: SenjuPolicy,
+    ///Its screens, as it last told them; empty while it is not connected.
+    pub screens: ::std::vec::Vec<SenjuScreen>,
+    ///Its stop switch is on: every call is refused, and every grant of its screens is gone, both those the Gasho server recorded and those of gasho-daemons (SessionInfo.screenGrants); they are asked for again once it is back.
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub stopped: ::std::option::Option<bool>,
+    ///Its version (x.y.z), and the desktop it runs on, as it told them when it connected.
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub version: ::std::option::Option<::std::string::String>,
+}
+impl ::std::convert::From<&SenjuInfo> for SenjuInfo {
+    fn from(value: &SenjuInfo) -> Self {
+        value.clone()
+    }
+}
+///The desktop a Senju runs on.
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "The desktop a Senju runs on.",
+///  "type": "string",
+///  "enum": [
+///    "windows",
+///    "macos",
+///    "x11",
+///    "wayland"
+///  ]
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub enum SenjuPlatform {
+    #[serde(rename = "windows")]
+    Windows,
+    #[serde(rename = "macos")]
+    Macos,
+    #[serde(rename = "x11")]
+    X11,
+    #[serde(rename = "wayland")]
+    Wayland,
+    /// A value this version does not know (sent by a newer peer): read, never written.
+    #[serde(other, skip_serializing)]
+    Unrecognized,
+}
+impl ::std::convert::From<&Self> for SenjuPlatform {
+    fn from(value: &SenjuPlatform) -> Self {
+        value.clone()
+    }
+}
+impl ::std::fmt::Display for SenjuPlatform {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Windows => f.write_str("windows"),
+            Self::Macos => f.write_str("macos"),
+            Self::X11 => f.write_str("x11"),
+            Self::Wayland => f.write_str("wayland"),
+            Self::Unrecognized => "<unrecognized>".fmt(f),
+        }
+    }
+}
+impl ::std::str::FromStr for SenjuPlatform {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "windows" => Ok(Self::Windows),
+            "macos" => Ok(Self::Macos),
+            "x11" => Ok(Self::X11),
+            "wayland" => Ok(Self::Wayland),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for SenjuPlatform {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<&::std::string::String> for SenjuPlatform {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for SenjuPlatform {
+    type Error = self::error::ConversionError;
+    fn try_from(value: ::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+///What a Senju lets sessions do without asking, as set in Gasho (kept by the Gasho server, with the Senju's device). off: nothing, not even asked. ask: every level is asked for (the default). view: viewing is not asked for, operating is. operate: neither is asked for.
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "What a Senju lets sessions do without asking, as set in Gasho (kept by the Gasho server, with the Senju's device). off: nothing, not even asked. ask: every level is asked for (the default). view: viewing is not asked for, operating is. operate: neither is asked for.",
+///  "type": "string",
+///  "enum": [
+///    "off",
+///    "ask",
+///    "view",
+///    "operate"
+///  ]
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub enum SenjuPolicy {
+    #[serde(rename = "off")]
+    Off,
+    #[serde(rename = "ask")]
+    Ask,
+    #[serde(rename = "view")]
+    View,
+    #[serde(rename = "operate")]
+    Operate,
+    /// A value this version does not know (sent by a newer peer): read, never written.
+    #[serde(other, skip_serializing)]
+    Unrecognized,
+}
+impl ::std::convert::From<&Self> for SenjuPolicy {
+    fn from(value: &SenjuPolicy) -> Self {
+        value.clone()
+    }
+}
+impl ::std::fmt::Display for SenjuPolicy {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Off => f.write_str("off"),
+            Self::Ask => f.write_str("ask"),
+            Self::View => f.write_str("view"),
+            Self::Operate => f.write_str("operate"),
+            Self::Unrecognized => "<unrecognized>".fmt(f),
+        }
+    }
+}
+impl ::std::str::FromStr for SenjuPolicy {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "off" => Ok(Self::Off),
+            "ask" => Ok(Self::Ask),
+            "view" => Ok(Self::View),
+            "operate" => Ok(Self::Operate),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for SenjuPolicy {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<&::std::string::String> for SenjuPolicy {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for SenjuPolicy {
+    type Error = self::error::ConversionError;
+    fn try_from(value: ::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+///A screen (a display) of a Senju's machine.
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "A screen (a display) of a Senju's machine.",
+///  "type": "object",
+///  "required": [
+///    "height",
+///    "id",
+///    "width"
+///  ],
+///  "properties": {
+///    "height": {
+///      "$ref": "#/definitions/Int"
+///    },
+///    "id": {
+///      "description": "Senju's id for it, which commands name (ScreenCommand's `screen`).",
+///      "type": "string"
+///    },
+///    "name": {
+///      "description": "As the system names it (\"DELL U2723QE\").",
+///      "type": "string"
+///    },
+///    "primary": {
+///      "description": "The system's main screen: the one a command without `screen` is for.",
+///      "type": "boolean"
+///    },
+///    "scale": {
+///      "description": "The system's scale for it (2 on a Retina display), when it has one.",
+///      "type": "number"
+///    },
+///    "width": {
+///      "description": "The size of its screenshots, in pixels: what commands' coordinates are in.",
+///      "$ref": "#/definitions/Int"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct SenjuScreen {
+    pub height: crate::int::Int,
+    ///Senju's id for it, which commands name (ScreenCommand's `screen`).
+    pub id: ::std::string::String,
+    ///As the system names it ("DELL U2723QE").
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub name: ::std::option::Option<::std::string::String>,
+    ///The system's main screen: the one a command without `screen` is for.
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub primary: ::std::option::Option<bool>,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub scale: ::std::option::Option<f64>,
+    ///The size of its screenshots, in pixels: what commands' coordinates are in.
+    pub width: crate::int::Int,
+}
+impl ::std::convert::From<&SenjuScreen> for SenjuScreen {
+    fn from(value: &SenjuScreen) -> Self {
+        value.clone()
+    }
+}
+///`SenjuToHub`
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "anyOf": [
+///    {
+///      "type": "object",
+///      "required": [
+///        "deviceId",
+///        "platform",
+///        "senjuVersion",
+///        "token",
+///        "type"
+///      ],
+///      "properties": {
+///        "deviceId": {
+///          "type": "string"
+///        },
+///        "platform": {
+///          "$ref": "#/definitions/SenjuPlatform"
+///        },
+///        "senjuVersion": {
+///          "type": "string"
+///        },
+///        "token": {
+///          "type": "string"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "hello"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "screens",
+///        "stopped",
+///        "type"
+///      ],
+///      "properties": {
+///        "commands": {
+///          "type": "array",
+///          "items": {
+///            "$ref": "#/definitions/ScreenAction"
+///          }
+///        },
+///        "needsHuman": {
+///          "type": "string"
+///        },
+///        "screens": {
+///          "type": "array",
+///          "items": {
+///            "$ref": "#/definitions/SenjuScreen"
+///          }
+///        },
+///        "stopped": {
+///          "type": "boolean"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "status"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "requestId",
+///        "result",
+///        "type"
+///      ],
+///      "properties": {
+///        "requestId": {
+///          "type": "string"
+///        },
+///        "result": {
+///          "$ref": "#/definitions/ScreenResult"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "screen.result"
+///        }
+///      },
+///      "additionalProperties": false
+///    }
+///  ]
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(tag = "type", deny_unknown_fields)]
+pub enum SenjuToHub {
+    #[serde(rename = "hello")]
+    Hello {
+        #[serde(rename = "deviceId")]
+        device_id: ::std::string::String,
+        platform: SenjuPlatform,
+        #[serde(rename = "senjuVersion")]
+        senju_version: ::std::string::String,
+        token: ::std::string::String,
+    },
+    #[serde(rename = "status")]
+    Status {
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        commands: ::std::option::Option<::std::vec::Vec<ScreenAction>>,
+        #[serde(
+            rename = "needsHuman",
+            default,
+            skip_serializing_if = "::std::option::Option::is_none"
+        )]
+        needs_human: ::std::option::Option<::std::string::String>,
+        screens: ::std::vec::Vec<SenjuScreen>,
+        stopped: bool,
+    },
+    #[serde(rename = "screen.result")]
+    ScreenResult {
+        #[serde(rename = "requestId")]
+        request_id: ::std::string::String,
+        result: ScreenResult,
+    },
+    /// A value this version does not know (sent by a newer peer): read, never written.
+    #[serde(other, skip_serializing)]
+    Unrecognized,
+}
+impl ::std::convert::From<&Self> for SenjuToHub {
+    fn from(value: &SenjuToHub) -> Self {
         value.clone()
     }
 }
@@ -8833,6 +10506,13 @@ impl ::std::convert::From<&SessionAwaiting> for SessionAwaiting {
 ///      "description": "Why a hibernated session could not be brought back; `session.wake` tries again. Inputs sent to it are kept.",
 ///      "type": "string"
 ///    },
+///    "screenGrants": {
+///      "description": "The screens of Senjus the session may use now (the Beta feature senju): one per Senju, granted by the person in Gasho (an answer \"always\" to a question with `screen`, or screen.grant). gasho-daemon keeps them in memory only, until the session ends, the person takes them back (screen.revoke), another session is given the Senju to operate, the Senju stops, or gasho-daemon restarts. For the session's card to show: the Gasho server does not take them as leave to pass a call on, but records the person's answers and grants it relays itself. Absent when there are none, and from a gasho-daemon before it was added.",
+///      "type": "array",
+///      "items": {
+///        "$ref": "#/definitions/ScreenGrant"
+///      }
+///    },
 ///    "sessionId": {
 ///      "description": "Local session id (UUID); for Codex, the id of its thread; for Antigravity, the sessionId agy gives its conversation.",
 ///      "type": "string"
@@ -9026,6 +10706,13 @@ pub struct SessionInfo {
         skip_serializing_if = "::std::option::Option::is_none"
     )]
     pub resume_error: ::std::option::Option<::std::string::String>,
+    ///The screens of Senjus the session may use now (the Beta feature senju): one per Senju, granted by the person in Gasho (an answer "always" to a question with `screen`, or screen.grant). gasho-daemon keeps them in memory only, until the session ends, the person takes them back (screen.revoke), another session is given the Senju to operate, the Senju stops, or gasho-daemon restarts. For the session's card to show: the Gasho server does not take them as leave to pass a call on, but records the person's answers and grants it relays itself. Absent when there are none, and from a gasho-daemon before it was added.
+    #[serde(
+        rename = "screenGrants",
+        default,
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub screen_grants: ::std::option::Option<::std::vec::Vec<ScreenGrant>>,
     ///Local session id (UUID); for Codex, the id of its thread; for Antigravity, the sessionId agy gives its conversation.
     #[serde(rename = "sessionId")]
     pub session_id: ::std::string::String,
