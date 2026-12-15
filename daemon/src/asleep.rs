@@ -1168,16 +1168,23 @@ impl Daemon {
             }
             return self.wake_asked(session_id);
         }
-        // A session of Codex goes on with its account; Antigravity's sessions pick none.
+        // A session of Codex goes on with its account; one of Antigravity too, or with the one asked for.
         let agent = if self.codex.has(session_id) {
             Some(AgentKind::Codex)
         } else {
             Some(AgentKind::Antigravity)
         };
-        if (self.codex.has(session_id) || self.antigravity.has(session_id))
-            && let Err(e) = self.account_to_start(agent, account, None)
-        {
-            return error(e);
+        if self.codex.has(session_id) || self.antigravity.has(session_id) {
+            let picked = match self.account_to_start(agent, account, None) {
+                Ok(a) => a,
+                Err(e) => return error(e),
+            };
+            if self.antigravity.has(session_id)
+                && account.is_some()
+                && let Err(e) = self.antigravity.set_account(session_id, Some(picked)).await
+            {
+                return error(e);
+            }
         }
         // Hibernated, it is loaded again, as Claude Code's is woken above.
         if self.codex.has(session_id) {
@@ -1199,7 +1206,7 @@ impl Daemon {
                 None => None,
             };
             // Antigravity's conversations are those agy listed last (session/list); the rest may be Codex's.
-            if let Some(r) = self.resume_antigravity(session_id).await {
+            if let Some(r) = self.resume_antigravity(session_id, account).await {
                 return r;
             }
             return self.resume_codex(session_id, picked).await;

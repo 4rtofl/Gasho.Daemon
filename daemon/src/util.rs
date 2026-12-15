@@ -43,13 +43,21 @@ pub fn iso_time(ms: i64) -> String {
     )
 }
 
-/// The daemon's log line on stdout, as util.ts's `log` prints it.
+/// The daemon's log line on stdout, as util.ts's `log` prints it. The tests also find it in LOGGED.
 #[macro_export]
 macro_rules! log {
-    ($($arg:tt)*) => {
-        println!("{} [gasho-daemon] {}", $crate::util::iso_time($crate::util::now_ms()), format!($($arg)*))
-    };
+    ($($arg:tt)*) => {{
+        let line = format!($($arg)*);
+        #[cfg(test)]
+        $crate::util::LOGGED.lock().unwrap().push(line.clone());
+        println!("{} [gasho-daemon] {}", $crate::util::iso_time($crate::util::now_ms()), line)
+    }};
 }
+
+/// Every line logged so far by the tests running in this process (all of them, at once): for those that check that
+/// something is never logged.
+#[cfg(test)]
+pub static LOGGED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 
 /// The length of a text as JavaScript counts it (UTF-16 code units).
 pub fn js_len(s: &str) -> usize {

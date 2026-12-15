@@ -210,6 +210,7 @@ impl Launched {
 /// A CommandResult with nothing in it but `ok`.
 pub fn result(ok: bool) -> CommandResult {
     CommandResult {
+        account: None,
         automation_runs: None,
         changes: None,
         cloneable: None,
@@ -772,7 +773,7 @@ impl Daemon {
             } else {
                 // Claude Code's models are not agy's: a launch's `model` is left, as Codex's is.
                 let defaults = self.l().agent_defaults.lock().unwrap().antigravity.clone();
-                self.launch_antigravity(cwd, name, effort, defaults.as_ref(), launched_by, chat)
+                self.launch_antigravity(cwd, name, effort, defaults.as_ref(), launched_by, chat, Some(account))
                     .await
             };
         }

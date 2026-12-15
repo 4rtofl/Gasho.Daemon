@@ -6,12 +6,12 @@ SPDX-License-Identifier: MPL-2.0
 
 # アカウントの認証情報の守り方
 
-gasho-daemon は、working server に Claude Code と Codex のアカウントを複数保存し、その中から既定を選べます（4rtofl/Gasho.Daemon#132、`daemon/src/accounts.rs`）。Claude Code のアカウントには、API 接続（`daemon/src/accounts/api.rs`）も保存できます。ここには、working server の中で、どのファイルに何があり、誰が読めて、Gasho が何を外に出さないかを書きます（4rtofl/Gasho.Epic#497）。
+gasho-daemon は、working server に Claude Code と Codex のアカウントを複数保存し、その中から既定を選べます（4rtofl/Gasho.Daemon#132、`daemon/src/accounts.rs`）。Beta 機能 `unified-accounts` が有効なあいだは、Antigravity のアカウントも同じように保存します（4rtofl/Gasho.Daemon#231）。Claude Code のアカウントには、API 接続（`daemon/src/accounts/api.rs`）も保存できます。ここには、working server の中で、どのファイルに何があり、誰が読めて、Gasho が何を外に出さないかを書きます（4rtofl/Gasho.Epic#497）。
 
 ## 決まり
 
 - 認証情報（トークン）は、各エージェントの CLI が書き、CLI だけが読む。gasho-daemon は認証情報のファイルを読まない・写さない・送らない
-- アカウントの状態は CLI に聞く（`claude auth status --json`、Codex の app-server の `account/read`）。Gasho サーバーに送るのは、アカウントの id・メールアドレス・プラン・ログインしているか・既定か、だけ
+- アカウントの状態は CLI に聞く（`claude auth status --json`、Codex の app-server の `account/read`、`agy login --status`）。Gasho サーバーに送るのは、アカウントの id・メールアドレス・プラン・ログインしているか・既定か、だけ。agy はプランを言わないので、Antigravity のアカウントにはプランが無い
 - 置き場所は CLI に任せる。Gasho が暗号化したり、keyring に移したりはしない（CLI の読む場所が変わり、CLI のログインと食い違うため）
 
 ## ファイル
@@ -21,21 +21,41 @@ gasho-daemon は、working server に Claude Code と Codex のアカウント�
 | `~/.config/gasho/`（state のフォルダー。`GASHO_DAEMON_CONFIG` の置かれたフォルダー） | 下のものと、daemon のほかの状態 | 0700 |
 | `daemon.json` | Gasho サーバーへの登録（マシンのトークン） | 0600 |
 | `accounts.json` | アカウントの id の一覧と既定。認証情報は入らない | 0600 |
-| `accounts/`・`accounts/<claude\|codex>/` | アカウントごとのフォルダーを入れる | 0700 |
+| `accounts/`・`accounts/<claude\|codex\|antigravity>/` | アカウントごとのフォルダーを入れる | 0700 |
 | `accounts/claude/<id>/` | そのアカウントの `CLAUDE_CONFIG_DIR`。自分のものは `.credentials.json`（Claude Code のログイン。Linux では平文、macOS では Keychain の、`CLAUDE_CONFIG_DIR` ごとの項目）と `.claude.json`。ほかは `~/.claude` へのリンク | 0700 |
 | `accounts/claude/<id>/`（API 接続） | その API 接続の `CLAUDE_CONFIG_DIR`。自分のものは `.claude.json`（初回の設定を済ませたしるしだけ）。`.credentials.json` は無く、`~/.claude` のものもリンクしない。ほかは `~/.claude` へのリンク | 0700 |
 | `accounts/api-keys/<id>` | API 接続の API キー（平文、1 行）。`accounts.json` には、名前・URL・モデル名・コンテキストのトークン数を入れ、キーは入れない | 0600（フォルダーは 0700） |
 | `accounts/api-conversations.json` | API 接続で動いた会話の id と、その API 接続の id。Gasho から消したあとに開き直した会話を、既定のアカウントへ送らないため | 0600 |
 | `terminals/<名前>.json` | セッションの端末の設定。API 接続のセッションでは、環境の `ANTHROPIC_AUTH_TOKEN` にキーが入る。セッションが終わると消える | 0600（フォルダーは 0700） |
 | `accounts/codex/<id>/` | そのアカウントの `CODEX_HOME`。自分のものは `auth.json`（Codex のログイン、平文）と app-server のソケット。ほかは `~/.codex` へのリンク | 0700 |
-| `~/.claude`・`~/.codex` | アカウント `home`（Gasho より前からのログイン）。CLI が作り、モードも CLI に任せる | CLI のまま |
+| `accounts/antigravity/<id>/` | そのアカウントの agy の `HOME`（下の「Antigravity のアカウント」）。自分のものは `.gemini/antigravity-cli/antigravity-oauth-token`（agy のログイン、平文）と `.gemini/antigravity-cli/cache/`。ほかは、各段で home へのリンク | 0700 |
+| `~/.claude`・`~/.codex`・`~/.gemini` | アカウント `home`（Gasho より前からのログイン）。CLI が作り、モードも CLI に任せる | CLI のまま |
 
 - gasho-daemon は、このモードでフォルダーとファイルを作る。起動のたびに、state のフォルダー・`accounts.json`・`accounts/` の下のフォルダー（リンクの先はたどらない）・API 接続のキーのファイルのモードを確かめ、広すぎれば狭めてログに出す（`daemon/src/accounts/guard.rs`）
 - 狭められないとき（ほかの利用者のフォルダーなど）は、ログに出し、`gasho-daemon doctor` の「アカウントの保護」に、そのファイルと直すコマンドを出す
 
+## Antigravity のアカウント（4rtofl/Gasho.Daemon#231）
+
+agy には、設定のフォルダーを変える環境変数が無く、ログインを `~/.gemini/antigravity-cli/antigravity-oauth-token` に置きます。そこで、Gasho から足したアカウントは、そのアカウントのフォルダーを agy の `HOME` にして分けます（本物の agy 1.5.30 で確かめた）。
+
+- アカウントのフォルダー `accounts/antigravity/<id>/` を、そのアカウントの agy（`agy acp`・`agy login`・`agy logout`・`agy login --status`・`agy models`）の `HOME` にする。`home` は今までどおり、gasho-daemon の `HOME` のまま動かし、何も足さない
+- フォルダーの中は 3 つの段に分ける。自分のものは、`.gemini/antigravity-cli/` の `antigravity-oauth-token`（ログイン）と `cache/`（サインインの方法・オンボーディング・Google Cloud のプロジェクトなど、アカウントごとの状態）だけ。ほかは、各段で home のものへのリンクにする
+  - `.gemini/antigravity-cli/` の残り（`conversations/`・`brain/`・`conversation_summaries.db` など）：会話は、どのアカウントからも見え、続けられる
+  - `.gemini/` の残り（`config/`：設定・hooks・スキル・MCP）
+  - `HOME` の直下の残り（`.gitconfig`・`.ssh`・`.config` など）
+- リンクは、セッションを起動するたびに、home に増えた項目の分を足し、home から消えた項目の分を外す（Claude Code・Codex と同じ）
+- そのアカウントの agy には、`AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1` も渡す。agy はログインを OS の keyring（macOS の Keychain、Linux の Secret Service）に先に置こうとし、keyring は `HOME` で分かれないため、ファイルに置かせる
+- 違うアカウントのセッションは、別の agy のプロセスで動くので、並行して動かせる
+- セッションの中のコマンドの `HOME` も、そのアカウントのフォルダーになる。直下の項目はリンクなので、`~/.gitconfig` などの読み書きは home に届くが、`~` に新しく作ったファイルやフォルダーは、そのアカウントのフォルダーに残り、ログアウトでフォルダーと一緒に消える
+- ログインは `agy login --no-browser` を、空のアカウントのフォルダーを `HOME` にして端末（pty）で起動し、出た URL を画面に送り、ページに出た認可コードを打ち込む。agy は、通らなかったコードで終わる（聞き直さない）ので、そのログインは終わる。ログインのあと、自分のもののほかに agy が書いたもの（ログなど）を消して、リンクを張る
+- `home` のログアウトは、まず `agy logout` を流し、keyring の無い機械で失敗したら、`AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1` を付けて流し直す（ファイルのログインを消す）
+- トークンのファイルを入れ替える形は採らない。gasho-daemon が認証情報を写すことになり、home のログインを書き換え、違うアカウントを並行して動かせないため
+- macOS では確かめていない（`AGY_CLI_FORCE_FILE_TOKEN_STORAGE` は agy の中の文字列から見つけ、Linux で動くことを確かめた）
+
 ## API 接続（4rtofl/Gasho.Epic#715）
 
 - `gasho-daemon account add-api` で、Anthropic 互換の API の URL・モデル名・API キーを、Claude Code のアカウントの 1 つとして保存する。キーはファイル（`--key-file`）か標準入力（`--key-stdin`）から読み、引数では受け取らない（プロセスの一覧とシェルの履歴に残るため）。CLI は control socket（0600）で、動いている gasho-daemon に渡す
+- Beta 機能 `unified-accounts` が有効なあいだは、画面からも足せる（`account.api.add`、4rtofl/Gasho.Epic#777）。キーは、ブラウザーから Gasho サーバーを通って gasho-daemon に届く。Gasho サーバーは、キーを保存せず、ログ・エラー・ほかのブラウザーへの中継のどこにも出さない。gasho-daemon は、CLI から受けたときと同じに検査し、同じ所（`accounts/api-keys/<id>`、0600）にだけ置く。答え（`CommandResult`）には足した API 接続の id だけを入れ、エラーにも URL とキーを入れない
 - URL は https か、http ならこのマシン・プライベートアドレス・Tailscale のアドレスだけ。ユーザー名やパスワードを含む URL は断る
 - セッションには、環境の `ANTHROPIC_BASE_URL`・`ANTHROPIC_AUTH_TOKEN`・`ANTHROPIC_MODEL`・`ANTHROPIC_DEFAULT_{OPUS,SONNET,HAIKU,FABLE}_MODEL`（どれも登録したモデル名）で渡す。`--context-tokens` があれば、`CLAUDE_CODE_MAX_CONTEXT_TOKENS` と `CLAUDE_CODE_AUTO_COMPACT_WINDOW` も渡す。引数には載せない。gasho-daemon 自身の環境の `ANTHROPIC_API_KEY` と `CLAUDE_CODE_OAUTH_TOKEN` は渡さない
 - そのセッションのために動く claude（ターンの題、`claude agents`）も同じ環境で動かし、会話の中身を別の接続先に送らない。プランの使用量は読まない。API 接続は既定にできない
@@ -48,12 +68,12 @@ gasho-daemon は、working server に Claude Code と Codex のアカウント�
 
 ## 外に出さないもの
 
-- API 接続の URL とキー：`capabilities`・`account list`・コマンドの結果・ログ・プロセスの引数のどこにも入らない。Gasho サーバーには名前とモデル名だけを送る
+- API 接続の URL とキー：`capabilities`・`account list`・コマンドの結果・ログ・プロセスの引数のどこにも入らない。Gasho サーバーには名前とモデル名だけを送る。画面から足したときも同じ（試験の `daemon/accounts.rs` が、キーが結果・capabilities・ログに出ないことを確かめている）
 - 認証情報のファイルの中身：アカウントの一覧（`capabilities` の `accounts`）、コマンドの結果、ログのどこにも入らない。試験（`accounts/tests.rs`・`daemon/accounts.rs`）が、トークンを書いた偽の CLI で確かめている
 - ログインの途中のもの
-  - ログインの URL（Claude Code）と、デバイスコード（Codex）は、ログインする人がブラウザーで開くために、Gasho サーバーを通して画面に送る。ログには出さない
-  - 人がページから写して貼るコード（`account.login.code` の `code`）は、Gasho サーバーから gasho-daemon を通って、CLI の端末に打ち込むだけ。ログにも、コマンドの結果にも出さない。CLI の端末はコードを表示し返すので、CLI の出力をログに出すときは、そのコードを伏せる
-- CLI の言ったことをログに出すとき（ログイン・ログアウト・状態の確かめに失敗したとき、Codex の `account/login/start` の答えの形が違うとき）は、URL のクエリとフラグメントを `?…` に、コードらしい語（20 文字以上、英字と数字の混ざった 8 文字以上、6 桁以上の数字、`ABCD-EFGH` の形）を `…` にする（`redacted`）
+  - ログインの URL（Claude Code・Antigravity）と、デバイスコード（Codex）は、ログインする人がブラウザーで開くために、Gasho サーバーを通して画面に送る。ログには出さない
+  - 人がページから写して貼るコード（`account.login.code` の `code`。Claude Code と Antigravity）は、Gasho サーバーから gasho-daemon を通って、CLI の端末に打ち込むだけ。ログにも、コマンドの結果にも出さない。CLI の端末はコードを表示し返すので、CLI の出力をログに出すときは、そのコードを伏せる
+- CLI の言ったことをログに出すとき（ログイン・ログアウト・状態の確かめに失敗したとき、Codex の `account/login/start` の答えの形が違うとき。agy の出力も同じ）は、URL のクエリとフラグメントを `?…` に、コードらしい語（20 文字以上、英字と数字の混ざった 8 文字以上、6 桁以上の数字、`ABCD-EFGH` の形）を `…` にする（`redacted`）
 
 ## 対象外
 

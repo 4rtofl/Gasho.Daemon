@@ -444,8 +444,10 @@ done
             state_dir: root.to_path_buf(),
             claude_home: root.join("claude-dir"),
             codex_home: Some(codex_home),
+            agy_home: root.join("agy-home"),
             claude_bin: claude,
             codex_bin: codex,
+            agy_bin: root.join("agy").to_string_lossy().into_owned(),
             changed: Arc::new(|| {}),
         });
         let d = Arc::new(d);

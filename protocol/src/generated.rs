@@ -27,13 +27,13 @@ pub mod error {
         }
     }
 }
-///A login under way on a working server (account.login.start): the person opens `url` in their own browser. Claude Code then shows a code, typed into Gasho and sent with account.login.code; Codex (a device code) shows `userCode` to type on that page, and the login ends by itself.
+///A login under way on a working server (account.login.start): the person opens `url` in their own browser. Claude Code (and Antigravity: `agy login --no-browser`) then shows a code, typed into Gasho and sent with account.login.code; Codex (a device code) shows `userCode` to type on that page, and the login ends by itself.
 ///
 /// <details><summary>JSON schema</summary>
 ///
 /// ```json
 ///{
-///  "description": "A login under way on a working server (account.login.start): the person opens `url` in their own browser. Claude Code then shows a code, typed into Gasho and sent with account.login.code; Codex (a device code) shows `userCode` to type on that page, and the login ends by itself.",
+///  "description": "A login under way on a working server (account.login.start): the person opens `url` in their own browser. Claude Code (and Antigravity: `agy login --no-browser`) then shows a code, typed into Gasho and sent with account.login.code; Codex (a device code) shows `userCode` to type on that page, and the login ends by itself.",
 ///  "type": "object",
 ///  "required": [
 ///    "loginId",
@@ -50,7 +50,7 @@ pub mod error {
 ///      "type": "string"
 ///    },
 ///    "needsCode": {
-///      "description": "Claude Code: the code its page shows is to be sent with account.login.code.",
+///      "description": "Claude Code and Antigravity: the code its page shows is to be sent with account.login.code.",
 ///      "type": "boolean"
 ///    },
 ///    "startedAt": {
@@ -77,7 +77,7 @@ pub struct AccountLogin {
     pub error: ::std::option::Option<::std::string::String>,
     #[serde(rename = "loginId")]
     pub login_id: ::std::string::String,
-    ///Claude Code: the code its page shows is to be sent with account.login.code.
+    ///Claude Code and Antigravity: the code its page shows is to be sent with account.login.code.
     #[serde(rename = "needsCode")]
     pub needs_code: bool,
     ///When it started (ms since the epoch, the working server's clock); it is given up after 10 minutes.
@@ -133,7 +133,7 @@ impl ::std::convert::From<&AccountLogin> for AccountLogin {
 ///      "type": "string"
 ///    },
 ///    "id": {
-///      "description": "\"home\" for the login the agent had before Gasho saved accounts (~/.claude, ~/.codex), which is always listed; another for each account added from Gasho.",
+///      "description": "\"home\" for the login the agent had before Gasho saved accounts (~/.claude, ~/.codex, Antigravity's ~/.gemini), which is always listed; another for each account added from Gasho.",
 ///      "type": "string"
 ///    },
 ///    "plan": {
@@ -159,7 +159,7 @@ pub struct AgentAccount {
     ///The account's email address, when the agent tells it.
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub email: ::std::option::Option<::std::string::String>,
-    ///"home" for the login the agent had before Gasho saved accounts (~/.claude, ~/.codex), which is always listed; another for each account added from Gasho.
+    ///"home" for the login the agent had before Gasho saved accounts (~/.claude, ~/.codex, Antigravity's ~/.gemini), which is always listed; another for each account added from Gasho.
     pub id: ::std::string::String,
     ///Its plan as the agent names it (Claude Code's subscriptionType "pro", "max"; Codex's planType "plus", "pro").
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
@@ -2056,6 +2056,10 @@ impl ::std::convert::From<&CodexLimits> for CodexLimits {
 ///    "ok"
 ///  ],
 ///  "properties": {
+///    "account": {
+///      "description": "account.api.add: the API connection added (its AgentAccount.id).",
+///      "type": "string"
+///    },
 ///    "automationRuns": {
 ///      "description": "automation.runs: the records, the latest first.",
 ///      "type": "array",
@@ -2168,6 +2172,9 @@ impl ::std::convert::From<&CodexLimits> for CodexLimits {
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct CommandResult {
+    ///account.api.add: the API connection added (its AgentAccount.id).
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub account: ::std::option::Option<::std::string::String>,
     ///automation.runs: the records, the latest first.
     #[serde(
         rename = "automationRuns",
@@ -2683,6 +2690,10 @@ impl ::std::convert::TryFrom<::std::string::String> for DaemonPluginStatusState 
 ///            "type": "string"
 ///          }
 ///        },
+///        "canAddApiAccount": {
+///          "description": "Answers account.api.add.",
+///          "type": "boolean"
+///        },
 ///        "canAutomations": {
 ///          "description": "Answers automation.set and automation.runs.",
 ///          "type": "boolean"
@@ -2714,8 +2725,16 @@ impl ::std::convert::TryFrom<::std::string::String> for DaemonPluginStatusState 
 ///          "description": "Answers account.login.start, account.login.code, account.login.cancel, account.logout, account.default.set.",
 ///          "type": "boolean"
 ///        },
+///        "canManageAntigravityAccounts": {
+///          "description": "Answers account.* for agent \"antigravity\", and sends `accounts.antigravity`.",
+///          "type": "boolean"
+///        },
 ///        "canPickAccount": {
 ///          "description": "Takes session.launch, session.fork and session.resume's `account` for Claude Code.",
+///          "type": "boolean"
+///        },
+///        "canPickAntigravityAccount": {
+///          "description": "Takes session.launch, session.fork and session.resume's `account` for Antigravity.",
 ///          "type": "boolean"
 ///        },
 ///        "canPickCodexAccount": {
@@ -3277,6 +3296,13 @@ pub enum DaemonToHub {
             skip_serializing_if = "::std::option::Option::is_none"
         )]
         beta_features: ::std::option::Option<::std::vec::Vec<::std::string::String>>,
+        ///Answers account.api.add.
+        #[serde(
+            rename = "canAddApiAccount",
+            default,
+            skip_serializing_if = "::std::option::Option::is_none"
+        )]
+        can_add_api_account: ::std::option::Option<bool>,
         ///Answers automation.set and automation.runs.
         #[serde(
             rename = "canAutomations",
@@ -3324,6 +3350,13 @@ pub enum DaemonToHub {
             skip_serializing_if = "::std::option::Option::is_none"
         )]
         can_manage_accounts: ::std::option::Option<bool>,
+        ///Answers account.* for agent "antigravity", and sends `accounts.antigravity`.
+        #[serde(
+            rename = "canManageAntigravityAccounts",
+            default,
+            skip_serializing_if = "::std::option::Option::is_none"
+        )]
+        can_manage_antigravity_accounts: ::std::option::Option<bool>,
         ///Takes session.launch, session.fork and session.resume's `account` for Claude Code.
         #[serde(
             rename = "canPickAccount",
@@ -3331,6 +3364,13 @@ pub enum DaemonToHub {
             skip_serializing_if = "::std::option::Option::is_none"
         )]
         can_pick_account: ::std::option::Option<bool>,
+        ///Takes session.launch, session.fork and session.resume's `account` for Antigravity.
+        #[serde(
+            rename = "canPickAntigravityAccount",
+            default,
+            skip_serializing_if = "::std::option::Option::is_none"
+        )]
+        can_pick_antigravity_account: ::std::option::Option<bool>,
         ///…and for Codex.
         #[serde(
             rename = "canPickCodexAccount",
@@ -6074,6 +6114,42 @@ impl ::std::convert::From<&HookEvent> for HookEvent {
 ///    {
 ///      "type": "object",
 ///      "required": [
+///        "key",
+///        "model",
+///        "name",
+///        "requestId",
+///        "type",
+///        "url"
+///      ],
+///      "properties": {
+///        "contextTokens": {
+///          "$ref": "#/definitions/Int"
+///        },
+///        "key": {
+///          "type": "string"
+///        },
+///        "model": {
+///          "type": "string"
+///        },
+///        "name": {
+///          "type": "string"
+///        },
+///        "requestId": {
+///          "type": "string"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "account.api.add"
+///        },
+///        "url": {
+///          "type": "string"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
 ///        "enabled",
 ///        "id",
 ///        "requestId",
@@ -6716,6 +6792,21 @@ pub enum HubToDaemon {
         #[serde(rename = "requestId")]
         request_id: ::std::string::String,
     },
+    #[serde(rename = "account.api.add")]
+    AccountApiAdd {
+        #[serde(
+            rename = "contextTokens",
+            default,
+            skip_serializing_if = "::std::option::Option::is_none"
+        )]
+        context_tokens: ::std::option::Option<crate::int::Int>,
+        key: ::std::string::String,
+        model: ::std::string::String,
+        name: ::std::string::String,
+        #[serde(rename = "requestId")]
+        request_id: ::std::string::String,
+        url: ::std::string::String,
+    },
     #[serde(rename = "automation.set")]
     AutomationSet {
         enabled: bool,
@@ -6974,15 +7065,18 @@ impl ::std::convert::From<&LocalWire> for LocalWire {
         value.clone()
     }
 }
-///The accounts saved on a working server, by agent (one that is not installed is not listed). Only Claude Code and Codex have accounts here: Antigravity's are not managed.
+///The accounts saved on a working server, by agent (one that is not installed is not listed). Antigravity's are told by a gasho-daemon that manages them (canManageAntigravityAccounts), while the Beta feature unified-accounts is enabled.
 ///
 /// <details><summary>JSON schema</summary>
 ///
 /// ```json
 ///{
-///  "description": "The accounts saved on a working server, by agent (one that is not installed is not listed). Only Claude Code and Codex have accounts here: Antigravity's are not managed.",
+///  "description": "The accounts saved on a working server, by agent (one that is not installed is not listed). Antigravity's are told by a gasho-daemon that manages them (canManageAntigravityAccounts), while the Beta feature unified-accounts is enabled.",
 ///  "type": "object",
 ///  "properties": {
+///    "antigravity": {
+///      "$ref": "#/definitions/AgentAccounts"
+///    },
 ///    "claude": {
 ///      "$ref": "#/definitions/AgentAccounts"
 ///    },
@@ -6998,6 +7092,8 @@ impl ::std::convert::From<&LocalWire> for LocalWire {
 #[serde(deny_unknown_fields)]
 pub struct MachineAccounts {
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub antigravity: ::std::option::Option<AgentAccounts>,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub claude: ::std::option::Option<AgentAccounts>,
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub codex: ::std::option::Option<AgentAccounts>,
@@ -7010,6 +7106,7 @@ impl ::std::convert::From<&MachineAccounts> for MachineAccounts {
 impl ::std::default::Default for MachineAccounts {
     fn default() -> Self {
         Self {
+            antigravity: Default::default(),
             claude: Default::default(),
             codex: Default::default(),
         }
@@ -8517,7 +8614,7 @@ impl ::std::convert::From<&SessionAwaiting> for SessionAwaiting {
 ///  ],
 ///  "properties": {
 ///    "account": {
-///      "description": "The agent's account the session runs with (AgentAccount.id), kept while it hibernates and wakes, and given to a fork and to a conversation opened again: sessions started from Gasho by a gasho-daemon that picks accounts (canPickAccount, canPickCodexAccount). Absent for the rest.",
+///      "description": "The agent's account the session runs with (AgentAccount.id), kept while it hibernates and wakes, and given to a fork and to a conversation opened again: sessions started from Gasho by a gasho-daemon that picks accounts (canPickAccount, canPickCodexAccount, canPickAntigravityAccount). Absent for the rest.",
 ///      "type": "string"
 ///    },
 ///    "agent": {
@@ -8713,7 +8810,7 @@ impl ::std::convert::From<&SessionAwaiting> for SessionAwaiting {
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct SessionInfo {
-    ///The agent's account the session runs with (AgentAccount.id), kept while it hibernates and wakes, and given to a fork and to a conversation opened again: sessions started from Gasho by a gasho-daemon that picks accounts (canPickAccount, canPickCodexAccount). Absent for the rest.
+    ///The agent's account the session runs with (AgentAccount.id), kept while it hibernates and wakes, and given to a fork and to a conversation opened again: sessions started from Gasho by a gasho-daemon that picks accounts (canPickAccount, canPickCodexAccount, canPickAntigravityAccount). Absent for the rest.
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub account: ::std::option::Option<::std::string::String>,
     ///The agent that runs the session. Absent means Claude Code.
