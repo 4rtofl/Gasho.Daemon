@@ -55,6 +55,18 @@ gasho-daemon は PATH の `qwen` を使います。別の場所のものを使�
 
 `gasho-daemon session launch --agent qwen --effort none` で、思考なしで起動できます。
 
+## 許可の確認
+
+Qwen Code 0.30.0 の既定の承認のモードは `auto` で、Qwen Code が自分で判断してコマンドやファイルの書き込みを実行します。gasho-daemon は利用者の設定に従い、モードを変えません。Gasho の画面で許可を求めさせたいときは、`~/.qwen/settings.json` に次を書きます（`plan`・`default`・`auto-edit`・`auto`・`yolo` のどれか）。
+
+```json
+{
+  "tools": { "approvalMode": "default" }
+}
+```
+
+`default` では、ファイルの書き込みとシェルのコマンドの前に、Gasho に許可の確認が出ます。
+
 ## 付いてくる要求を止める
 
 Qwen Code は、ターンのあとに、次の入力の候補（follow-up suggestions）と記憶（auto-memory）のための要求を、別に送ります。従量課金の API や、1 つの要求しか同時に受けない推論サーバーでは、止めたいことがあります。gasho-daemon は利用者の設定ファイルを書き換えないので、要るときは `~/.qwen/settings.json` に次を書きます。

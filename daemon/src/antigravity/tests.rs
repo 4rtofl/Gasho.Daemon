@@ -730,6 +730,32 @@ fn qwen_code_turns_thinking_off_only_when_asked_by_name_and_never_shows_its_defa
     assert_eq!(unknown.agent_model(&QWEN_LEVELS).efforts, QWEN_LEVELS);
 }
 
+#[test]
+fn qwen_code_s_shell_command_is_read_from_the_update_that_gives_its_input_not_from_the_call_it_prepares() {
+    // As Qwen Code 0.30.0 told `echo` run in its shell: first the call, being prepared, then its input.
+    let preparing = json!({ "sessionUpdate": "tool_call", "toolCallId": "c1", "status": "pending", "title": "Shell",
+        "kind": "execute", "rawInput": {}, "_meta": { "toolName": "run_shell_command", "phase": "preparing" } });
+    let given = json!({ "sessionUpdate": "tool_call_update", "toolCallId": "c1", "status": "in_progress",
+        "title": "Shell: echo hi (Say hi)", "kind": "execute",
+        "rawInput": { "command": "echo hi", "description": "Say hi" }, "_meta": { "toolName": "run_shell_command" } });
+    assert!(super::preparing(&preparing));
+    assert!(!super::preparing(&given));
+    assert_eq!(super::command_line(&preparing), None);
+    assert_eq!(super::command_line(&given).as_deref(), Some("echo hi"));
+    let Some(TranscriptBlock::ToolUse {
+        name, summary, input, ..
+    }) = super::tool_use(&given)
+    else {
+        panic!()
+    };
+    assert_eq!(name, "run_shell_command");
+    assert_eq!(summary.as_deref(), Some("Shell: echo hi (Say hi)"));
+    assert!(input.contains("echo hi"));
+    // Another tool's `command` is no command of a shell.
+    let other = json!({ "toolCallId": "c2", "rawInput": { "command": "x" }, "_meta": { "toolName": "web_fetch" } });
+    assert_eq!(super::command_line(&other), None);
+}
+
 #[tokio::test]
 async fn a_session_of_qwen_code_is_started_with_the_rule_as_an_argument_and_tells_its_agent() {
     let s = Setup::qwen();

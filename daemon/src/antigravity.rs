@@ -725,17 +725,37 @@ fn result_text(update: &Value) -> String {
     clip(&parts.join("\n"), MAX_TOOL)
 }
 
-/// The command a tool's call runs: run_command's CommandLine.
+/// The command a tool's call runs: agy's run_command's CommandLine, or Qwen Code's run_shell_command's command.
 pub(crate) fn command_line(update: &Value) -> Option<String> {
     let input = update.get("rawInput").or_else(|| update.get("args"))?;
-    str_at(input, "CommandLine").map(String::from)
+    str_at(input, "CommandLine")
+        .or_else(|| {
+            (meta_tool(update) == Some("run_shell_command"))
+                .then(|| str_at(input, "command"))
+                .flatten()
+        })
+        .map(String::from)
+}
+
+/// The name Qwen Code gives a tool in its call's _meta (agy gives none).
+fn meta_tool(update: &Value) -> Option<&str> {
+    update.get("_meta").and_then(|m| str_at(m, "toolName"))
+}
+
+/// Whether the call is still being prepared, its input not yet given: Qwen Code first tells a call so (_meta.phase
+/// "preparing"), then gives its input in a tool_call_update.
+fn preparing(update: &Value) -> bool {
+    update.get("_meta").and_then(|m| str_at(m, "phase")) == Some("preparing")
 }
 
 /// A tool's call as the conversation shows it.
 pub(crate) fn tool_use(update: &Value) -> Option<TranscriptBlock> {
     let id = str_at(update, "toolCallId")?;
     let title = str_at(update, "title").unwrap_or("");
-    let name = str_at(update, "name").filter(|n| !n.is_empty()).unwrap_or(title);
+    let name = str_at(update, "name")
+        .filter(|n| !n.is_empty())
+        .or_else(|| meta_tool(update))
+        .unwrap_or(title);
     let input = update
         .get("rawInput")
         .or_else(|| update.get("args"))
@@ -1860,6 +1880,7 @@ impl AgySessions {
                         return;
                     };
                     if !s.tools.contains(&tool)
+                        && !preparing(update)
                         && let Some(block) = tool_use(update)
                     {
                         appended.extend(s.flush());
