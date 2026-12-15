@@ -116,12 +116,15 @@ fn visual_check_answers_the_errors_and_warnings_with_their_places_and_the_block_
 fn visual_guide_answers_with_the_catalog_or_one_component() {
     let all = call("visual_guide", json!({}));
     assert_eq!(all["isError"], false);
-    assert_eq!(all["content"][0]["text"], crate::visuals::guide(None));
+    assert_eq!(all["content"][0]["text"], crate::visuals::guide(None, false));
     let one = call("visual_guide", json!({ "about": "funnel-chart" }));
-    assert_eq!(one["content"][0]["text"], crate::visuals::guide(Some("funnel-chart")));
+    assert_eq!(
+        one["content"][0]["text"],
+        crate::visuals::guide(Some("funnel-chart"), false)
+    );
     // Without arguments at all.
     let a = ask(json!({ "jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": { "name": "visual_guide" } }));
-    assert_eq!(a["result"]["content"][0]["text"], crate::visuals::guide(None));
+    assert_eq!(a["result"]["content"][0]["text"], crate::visuals::guide(None, false));
 }
 
 #[test]
@@ -272,4 +275,46 @@ fn set_steps_takes_a_right_list_and_refuses_the_others_as_an_error_of_the_tool()
         tool["inputSchema"]["properties"]["steps"]["items"]["properties"]["status"]["enum"],
         json!(["pending", "in_progress", "completed"])
     );
+}
+
+// 4rtofl/Gasho.Epic#851: data-table, with "table" alone (the Beta feature reply-data-table).
+#[test]
+fn the_tables_are_in_visual_guide_visual_check_and_the_rule_with_table_alone() {
+    let on = Tools { table: true, ..VISUALS };
+    assert_eq!(on.words(), "visuals,table");
+    assert_eq!(Tools::of_args(&["--tools".into(), "visuals,table".into()]), on);
+    // Without the figures' tools, "table" is not said.
+    assert_eq!(Tools { visuals: false, ..on }.words(), "");
+    assert_eq!(
+        on.rule(),
+        format!("{}{}", crate::visuals::RULE_TEXT, crate::visuals::TABLE_RULE_TEXT)
+    );
+    assert_eq!(VISUALS.rule(), crate::visuals::RULE_TEXT);
+
+    let guide = |tools: Tools, about: Value| {
+        ask_of(
+            tools,
+            json!({ "jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": { "name": "visual_guide", "arguments": about } }),
+        )["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    assert!(guide(on, json!({})).contains("### data-table（Data Table）"));
+    assert!(guide(on, json!({ "about": "data-table" })).starts_with("# 部品 data-table"));
+    assert!(!guide(VISUALS, json!({})).contains("data-table"));
+    assert!(!guide(VISUALS, json!({ "about": "data-table" })).contains("### data-table"));
+
+    let table = r#"{ "component": "data-table", "title": "表", "source": "見本", "columns": [{ "key": "a", "label": "A", "type": "text" }], "rows": [{ "a": "x" }] }"#;
+    let check = |tools: Tools| {
+        ask_of(
+            tools,
+            json!({ "jsonrpc": "2.0", "id": 8, "method": "tools/call", "params": { "name": "visual_check", "arguments": { "block": table } } }),
+        )["result"]["structuredContent"]
+            .clone()
+    };
+    assert_eq!(check(on)["ok"], true);
+    let off = check(VISUALS);
+    assert_eq!(off["ok"], false);
+    assert_eq!(off["errors"][0]["path"], "component");
 }

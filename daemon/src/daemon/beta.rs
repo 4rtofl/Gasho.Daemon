@@ -23,12 +23,13 @@ use crate::session_args::{GashoMcp, Tools};
 /// list) is enabled only while every gasho-daemon connected says its id. The id of a feature that this version does
 /// not run is not said: the Gasho server would take it as there. A Beta feature of gasho-daemon adds its id here, with
 /// the code that runs it. Those it had before are features of all (4rtofl/Gasho.Epic#750).
-pub(crate) const KNOWN: [&str; 5] = [
+pub(crate) const KNOWN: [&str; 6] = [
     UNIFIED_ACCOUNTS,
     super::antigravity::QWEN_FEATURE,
     SESSION_TAB_PIN,
     REACTIONS,
     super::screen::SENJU,
+    REPLY_DATA_TABLE,
 ];
 
 /// The accounts of Antigravity, and API connections added from Gasho (4rtofl/Gasho.Epic#777; daemon/accounts.rs).
@@ -40,6 +41,10 @@ pub(crate) const SESSION_TAB_PIN: &str = "session-tab-pin";
 /// The Reactions (4rtofl/Gasho.Epic#823; daemon/reactions.rs). Said only: what it added to the automations is answered
 /// always, whether it is enabled or not, so that no code here asks for it.
 pub(crate) const REACTIONS: &str = "reactions";
+
+/// The tables of a reply (4rtofl/Gasho.Epic#851): data-table in visual_guide and visual_check, and the rule's
+/// paragraph telling the agents to write a table with it rather than in Markdown (Tools::table).
+pub(crate) const REPLY_DATA_TABLE: &str = "reply-data-table";
 
 /// The ids this gasho-daemon says it knows (KNOWN), and those enabled for it, as the Gasho server last told.
 pub(crate) struct BetaFeatures {
@@ -92,11 +97,13 @@ impl Daemon {
         self.beta.enabled(id)
     }
 
-    /// The tools of Gasho's MCP server that a session started now is given: the figures' and the steps', and the
-    /// screen tools while the Beta feature senju is enabled and there is a Senju (screen_ready).
+    /// The tools of Gasho's MCP server that a session started now is given: the figures' and the steps', the tables
+    /// while the Beta feature reply-data-table is enabled, and the screen tools while the Beta feature senju is enabled
+    /// and there is a Senju (screen_ready).
     pub(crate) fn mcp_tools(&self) -> Tools {
         Tools {
             screen: self.screen_ready(),
+            table: self.beta.enabled(REPLY_DATA_TABLE),
             ..Tools::ALL
         }
     }
@@ -173,11 +180,18 @@ mod tests {
         let (d, mut sent) = make(dir.path());
         d.emit_capabilities();
         // Those it had before are features of all (4rtofl/Gasho.Epic#750); unified-accounts is one now, and Qwen
-        // Code's sessions, session-tab-pin and reactions.
+        // Code's sessions, session-tab-pin, reactions, senju and reply-data-table.
         let capabilities = last_of(&mut sent, "capabilities");
         assert_eq!(
             capabilities["betaFeatures"],
-            json!(["unified-accounts", "qwen-code", "session-tab-pin", "reactions", "senju"])
+            json!([
+                "unified-accounts",
+                "qwen-code",
+                "session-tab-pin",
+                "reactions",
+                "senju",
+                "reply-data-table"
+            ])
         );
         // What those said: always.
         for can in [
@@ -261,6 +275,25 @@ mod tests {
         });
         d.on_hub_message(HubToDaemon::Beta { enabled: vec![] });
         assert!(!d.beta_enabled("hello"));
+    }
+
+    // 4rtofl/Gasho.Epic#851: the tables of a reply are given to the sessions started while the feature is enabled.
+    #[tokio::test]
+    async fn the_sessions_are_given_the_tables_of_a_reply_while_the_beta_feature_is_enabled() {
+        let dir = tempfile::tempdir().unwrap();
+        let (d, _sent) = make(dir.path());
+        let off = d.mcp_tools();
+        assert!(off.visuals && !off.table);
+        assert!(!off.rule().contains("data-table"));
+        d.enable_beta(&[super::REPLY_DATA_TABLE]);
+        let on = d.mcp_tools();
+        assert!(on.visuals && on.table);
+        assert!(on.words().split(',').any(|w| w == "table"));
+        assert!(on.rule().contains(crate::visuals::TABLE_RULE_TEXT));
+        // A session started before, opened again now, is given them as they are now; and not once it is disabled.
+        assert!(off.again(on).table);
+        d.enable_beta(&[]);
+        assert!(!on.again(d.mcp_tools()).table);
     }
 
     #[tokio::test]

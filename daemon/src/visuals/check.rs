@@ -10,7 +10,10 @@
 // writes them, and the blanks of trim().
 use serde_json::{Map, Value, json};
 
-use super::{CATALOG, MAX_JSON_BYTES, MAX_POINTS, MAX_SERIES, VISUAL_LANG, not_in_replies};
+use super::{
+    DATA_TABLE, MAX_CELLS, MAX_COLUMNS, MAX_JSON_BYTES, MAX_POINTS, MAX_ROWS, MAX_SERIES, VISUAL_LANG, catalog,
+    not_in_replies,
+};
 use crate::js;
 
 /// A place in the block (`stats[0].goodWhen`; "" for the whole) and what is wrong there.
@@ -937,10 +940,176 @@ fn candlestick(o: &Obj, c: &mut Checker) -> Option<Obj> {
     Some(body)
 }
 
+/// The kinds of a table's columns.
+const COLUMN_TYPES: [&str; 4] = ["text", "number", "sparkline", "delta"];
+
+/// A table (the Beta feature reply-data-table). Its cells are not points: a table is held to its rows, its cells and
+/// the size of its JSON.
+fn data_table(o: &Obj, c: &mut Checker) -> Option<Obj> {
+    let points = c.points;
+    let columns_raw = c.list(o, "columns", "", 1);
+    let rows_raw = c.list(o, "rows", "", 1);
+    let (columns_raw, rows_raw) = (columns_raw?, rows_raw?);
+    if columns_raw.len() > MAX_COLUMNS {
+        c.err("columns", format!("列は {MAX_COLUMNS} つまでです"));
+    }
+    // The columns' keys, and the kind of those whose kind could be read.
+    let mut keys: indexmap::IndexSet<String> = indexmap::IndexSet::new();
+    let mut kinds: indexmap::IndexMap<String, String> = indexmap::IndexMap::new();
+    let mut columns = Vec::new();
+    for (i, raw) in columns_raw.iter().enumerate() {
+        let p = at_i("columns", i);
+        let Some(raw) = raw.as_object() else {
+            c.err(p, "{ \"key\", \"label\", \"type\" } で書きます");
+            columns.push(Value::Null);
+            continue;
+        };
+        let key = c.text(raw, "key", &p, true);
+        let label = c.text(raw, "label", &p, true);
+        let mut twice = false;
+        if let Some(key) = &key {
+            twice = keys.contains(key);
+            if twice {
+                c.err(at(&p, "key"), format!("key「{key}」が重なっています"));
+            }
+            keys.insert(key.clone());
+        }
+        let kind = c.one_of(raw, "type", &p, &COLUMN_TYPES);
+        if !raw.contains_key("type") {
+            let said: Vec<String> = COLUMN_TYPES.iter().map(|x| format!("\"{x}\"")).collect();
+            c.err(at(&p, "type"), format!("{} のどれかです", said.join("・")));
+        }
+        if let (Some(key), Some(k), false) = (&key, &kind, twice) {
+            kinds.insert(key.clone(), k.clone());
+        }
+        let primary = match raw.get("primary") {
+            None => None,
+            Some(Value::Bool(b)) => Some(*b),
+            Some(_) => {
+                c.err(at(&p, "primary"), "true か false で書きます");
+                None
+            }
+        };
+        let k = kind.as_deref();
+        // format and goodWhen are checked in every column; one of the right shape in a column that does not use it is
+        // left out.
+        let errors = c.errors.len();
+        let mut format = c.format(raw, &p);
+        if format.is_some() && c.errors.len() == errors && matches!(k, Some("text" | "delta")) {
+            c.warn(
+                at(&p, "format"),
+                "number・sparkline の列でないので、format は使われません",
+            );
+            format = None;
+        }
+        let mut good_when = c.one_of(raw, "goodWhen", &p, &["up", "down", "neither"]);
+        if good_when.is_some() && k.is_some_and(|k| k != "delta") {
+            c.warn(at(&p, "goodWhen"), "delta の列でないので、goodWhen は使われません");
+            good_when = None;
+        }
+        if k == Some("delta")
+            && !raw.contains_key("goodWhen")
+            && let Some(l) = label.as_deref().filter(|l| bad_when_up(l))
+        {
+            c.warn(
+                at(&p, "goodWhen"),
+                format!("「{l}」は増えると悪い指標に見えます。そうなら \"goodWhen\": \"down\" にします"),
+            );
+        }
+        let mut col = Obj::new();
+        put(&mut col, "key", key.map(Value::String));
+        put(&mut col, "label", label.map(Value::String));
+        put(&mut col, "type", kind.map(Value::String));
+        put(&mut col, "primary", primary.map(Value::Bool));
+        put(&mut col, "format", format);
+        put(&mut col, "goodWhen", good_when.map(Value::String));
+        columns.push(Value::Object(col));
+    }
+    if rows_raw.len() > MAX_ROWS {
+        c.err("rows", format!("行は {MAX_ROWS} までです"));
+    }
+    let cells = rows_raw.len() * columns_raw.len();
+    if cells > MAX_CELLS {
+        c.err("rows", format!("セルが {cells} 個あります。{MAX_CELLS} 個までにします"));
+    }
+    let mut rows = Vec::new();
+    for (i, raw) in rows_raw.iter().enumerate() {
+        let p = at_i("rows", i);
+        let Some(raw) = raw.as_object() else {
+            c.err(p, "オブジェクトで書きます");
+            rows.push(Value::Null);
+            continue;
+        };
+        let mut row = Obj::new();
+        for (key, kind) in &kinds {
+            // A cell that is not there (or null) is empty.
+            let Some(v) = raw.get(key).filter(|v| !v.is_null()) else {
+                continue;
+            };
+            let cell = match kind.as_str() {
+                "text" => match v {
+                    Value::String(_) | Value::Number(_) => Some(v.clone()),
+                    _ => {
+                        c.err(at(&p, key), "文字列か数で書きます");
+                        None
+                    }
+                },
+                "sparkline" => c.numbers(raw, key, &p, 2).map(|t| t.into_iter().map(n).collect()),
+                _ => c.num(raw, key, &p, false).map(n),
+            };
+            put(&mut row, key, cell);
+        }
+        for (k, _) in js::entries(raw) {
+            if !keys.contains(k) {
+                c.warn(at(&p, k), "columns に無い key です（出しません）");
+            }
+        }
+        rows.push(Value::Object(row));
+    }
+    let default_sort = match o.get("defaultSort") {
+        None => None,
+        Some(Value::Object(s)) => {
+            let key = c.text(s, "key", "defaultSort", true);
+            let dir = c.one_of(s, "dir", "defaultSort", &["asc", "desc"]);
+            match key {
+                Some(k) if !keys.contains(&k) => {
+                    c.warn(
+                        "defaultSort.key",
+                        format!("columns に「{k}」が無いので、並べ替えずに出します"),
+                    );
+                    None
+                }
+                Some(k) if kinds.get(&k).is_some_and(|t| t == "sparkline") => {
+                    c.warn("defaultSort.key", "sparkline の列では並べ替えられません");
+                    None
+                }
+                Some(k) => {
+                    let mut sort = Obj::new();
+                    sort.insert("key".into(), json!(k));
+                    sort.insert("dir".into(), json!(dir.as_deref().unwrap_or("asc")));
+                    Some(Value::Object(sort))
+                }
+                None => None,
+            }
+        }
+        Some(_) => {
+            c.err("defaultSort", "{ \"key\", \"dir\" } で書きます");
+            None
+        }
+    };
+    // The numbers of the sparklines are not points either.
+    c.points = points;
+    let mut body = Obj::new();
+    body.insert("columns".into(), Value::Array(columns));
+    body.insert("rows".into(), Value::Array(rows));
+    put(&mut body, "defaultSort", default_sort);
+    Some(body)
+}
+
 type Check = fn(&Obj, &mut Checker) -> Option<Obj>;
 
-/// Each component's check, and the keys of its own that the block may have.
-fn check_of(component: &str) -> Option<(Check, &'static [&'static str])> {
+/// Each component's check, and the keys of its own that the block may have; data-table only with the tables (`table`).
+fn check_of(component: &str, table: bool) -> Option<(Check, &'static [&'static str])> {
     Some(match component {
         "stat-card" => (stat_card, &["stats"]),
         "bar-chart" => (bar_chart, &["variant", "series", "data"]),
@@ -951,12 +1120,13 @@ fn check_of(component: &str) -> Option<(Check, &'static [&'static str])> {
         "traffic-card" => (traffic_card, &["unit", "channels", "ranges"]),
         "earnings" => (earnings, &["currency", "goodWhen", "periods"]),
         "candlestick-chart" => (candlestick, &["symbol", "name", "exchange", "currency", "bars"]),
+        DATA_TABLE if table => (data_table, &["columns", "rows", "defaultSort"]),
         _ => return None,
     })
 }
 
-fn names() -> String {
-    CATALOG.iter().map(|x| x.id).collect::<Vec<_>>().join("・")
+fn names(table: bool) -> String {
+    catalog(table).map(|x| x.id).collect::<Vec<_>>().join("・")
 }
 
 /// The JSON of a block, from what the agent gave: the JSON itself, or the block with its fence (```gasho-ui … ```).
@@ -981,8 +1151,9 @@ fn failed(c: Checker, component: Option<String>) -> CheckResult {
     }
 }
 
-/// Checks the JSON of a gasho-ui block (checkVisual of check.ts).
-pub fn check_visual(input: &str) -> CheckResult {
+/// Checks the JSON of a gasho-ui block (checkVisual of check.ts). `table`: whether data-table is a component (the Beta
+/// feature reply-data-table); without it, it is one that is not there.
+pub fn check_visual(input: &str, table: bool) -> CheckResult {
     let mut c = Checker::default();
     if input.len() > MAX_JSON_BYTES {
         c.err(
@@ -1018,7 +1189,7 @@ pub fn check_visual(input: &str) -> CheckResult {
         return failed(c, None);
     };
     let Some(component) = value.get("component").and_then(Value::as_str).filter(|s| !s.is_empty()) else {
-        c.err("component", format!("部品の名前が要ります（{}）", names()));
+        c.err("component", format!("部品の名前が要ります（{}）", names(table)));
         return failed(c, None);
     };
     let component = component.to_string();
@@ -1026,10 +1197,10 @@ pub fn check_visual(input: &str) -> CheckResult {
         c.err("component", format!("{component}：{why}"));
         return failed(c, Some(component));
     }
-    let Some((check, own_keys)) = check_of(&component) else {
+    let Some((check, own_keys)) = check_of(&component, table) else {
         c.err(
             "component",
-            format!("「{component}」という部品はありません（{}）", names()),
+            format!("「{component}」という部品はありません（{}）", names(table)),
         );
         return failed(c, Some(component));
     };
