@@ -355,11 +355,9 @@ impl Daemon {
         let me = Arc::new(std::sync::OnceLock::new());
         let (plugins, hook_relay) = plugin_parts(&cfg, &hub, &me);
         let accounts = crate::accounts::Accounts::load(crate::accounts::AccountsOptions {
-            state_dir: cfg.state_dir.clone(),
+            state_dir: cfg.accounts_state_dir(),
             claude_home: cfg.claude_dir.clone(),
-            codex_home: std::env::var_os("CODEX_HOME")
-                .filter(|h| !h.is_empty())
-                .map(PathBuf::from),
+            codex_home: cfg.codex_home.clone(),
             agy_home: cfg.agy_home.clone(),
             claude_bin: cfg.claude_bin.clone(),
             codex_bin: cfg.codex_bin.clone(),

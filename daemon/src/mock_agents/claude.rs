@@ -8,7 +8,8 @@
 // projects/<folder>/<session>.jsonl (sessions.rs, transcript.rs). It runs the hooks of its settings and the status
 // line of --settings as Claude Code does, so the permission it asks for reaches Gasho through `hooks relay`. Its
 // folder is the mocks' own (claude/): it reads and writes nothing of a real Claude Code. Also `claude --version`,
-// `auth status`, `agents --json`, and the two `-p` that gasho-daemon runs.
+// `auth status`, `auth login` and `auth logout` for the account of CLAUDE_CONFIG_DIR (login.rs), `agents --json`, and
+// the two `-p` that gasho-daemon runs.
 use std::collections::VecDeque;
 use std::io::{BufRead, Read, Write};
 use std::path::{Path, PathBuf};
@@ -19,6 +20,7 @@ use std::time::Duration;
 
 use serde_json::{Map, Value, json};
 
+use super::login::{self, Account, Cli};
 use super::scenario::{self, Agent, Step, Usage};
 use crate::history::project_dir_name;
 use crate::managed::random_uuid;
@@ -26,8 +28,8 @@ use crate::util::{iso_time, now_ms};
 
 pub const VERSION: &str = "2.1.345";
 
-/// Claude Code's folder for the mock: claude/ in the mocks' folder, always. CLAUDE_CONFIG_DIR is not followed: an
-/// account's folder links to the real ~/.claude (docs/accounts.md), which the mock must not write into.
+/// Claude Code's folder for the mock: claude/ in the mocks' folder, always. CLAUDE_CONFIG_DIR is followed only for the
+/// login (login.rs): the account's folder links to this one's entries, and its sessions are kept here as "home"'s.
 pub fn config_dir() -> Option<PathBuf> {
     super::mock_home().map(|h| h.join("claude"))
 }
@@ -43,20 +45,7 @@ pub fn main(args: &[String]) -> i32 {
         return 1;
     };
     match first {
-        Some("auth") => match args.get(1).map(String::as_str) {
-            Some("status") => {
-                println!(
-                    "{}",
-                    json!({ "loggedIn": true, "authMethod": "claude.ai", "subscriptionType": "max",
-                            "email": "mock@example.invalid" })
-                );
-                0
-            }
-            _ => {
-                println!("the mock of Claude Code is always logged in");
-                0
-            }
-        },
+        Some("auth") => auth(args.get(1).map(String::as_str)),
         Some("agents") => {
             println!("{}", Value::Array(agents(&dir)));
             0
@@ -69,6 +58,82 @@ pub fn main(args: &[String]) -> i32 {
                 1
             }
         },
+    }
+}
+
+/// `claude auth status|login|logout`, for the account of CLAUDE_CONFIG_DIR.
+fn auth(what: Option<&str>) -> i32 {
+    let Some(account) = Account::current(Cli::Claude) else {
+        eprintln!("the mock of claude has no folder (GASHO_MOCK_HOME)");
+        return 1;
+    };
+    match what {
+        Some("status") => {
+            let (said, code) = auth_status(&account);
+            println!("{said}");
+            code
+        }
+        Some("login") => auth_login(&account, &mut std::io::stdin().lock(), &mut std::io::stdout()),
+        Some("logout") => match account.log_out() {
+            Ok(()) => {
+                println!("Successfully logged out from your Anthropic account.");
+                0
+            }
+            Err(e) => {
+                eprintln!("{e}");
+                1
+            }
+        },
+        _ => {
+            eprintln!("the mock of claude does not know this auth command");
+            2
+        }
+    }
+}
+
+/// `claude auth status --json`, with its exit code: 1 when not logged in.
+fn auth_status(account: &Account) -> (Value, i32) {
+    match account.identity() {
+        Some(me) => (
+            json!({ "loggedIn": true, "authMethod": "claude.ai", "apiProvider": "firstParty",
+                    "email": me.email, "subscriptionType": me.plan }),
+            0,
+        ),
+        None => (
+            json!({ "loggedIn": false, "authMethod": "none", "apiProvider": "firstParty" }),
+            1,
+        ),
+    }
+}
+
+/// `claude auth login` on its terminal, as Claude Code's: the URL to open, then the code its page shows, asked again
+/// while it is wrong (shorter than a page's).
+fn auth_login(account: &Account, input: &mut dyn BufRead, out: &mut dyn Write) -> i32 {
+    let url = login::login_page(Cli::Claude);
+    let _ = write!(
+        out,
+        "Opening browser to sign in\u{2026}\nIf the browser didn't open, visit:\n\u{1b}]8;;{url}\u{7}{url}\u{1b}]8;;\u{7}\n"
+    );
+    let mut lines = input.lines();
+    loop {
+        let _ = write!(out, "Paste code here if prompted > ").and_then(|()| out.flush());
+        let Some(Ok(code)) = lines.next() else {
+            return 1;
+        };
+        if !login::code_taken(&code) {
+            let _ = writeln!(out, "Invalid code. Please make sure the full code was copied");
+            continue;
+        }
+        return match account.log_in() {
+            Ok(_) => {
+                let _ = writeln!(out, "Login successful.");
+                0
+            }
+            Err(e) => {
+                let _ = writeln!(out, "Login failed: {e}");
+                1
+            }
+        };
     }
 }
 
@@ -131,14 +196,19 @@ fn print_mode(args: &[String]) -> i32 {
             }
             let id = v.get("request_id").cloned().unwrap_or(Value::Null);
             let response = match v.pointer("/request/subtype").and_then(Value::as_str) {
-                Some("get_usage") => {
-                    let at = |h: i64| iso_time(now_ms() + h * 3_600_000);
-                    json!({ "subscription_type": "max", "rate_limits": {
-                        "five_hour": { "utilization": 12, "resets_at": at(3) },
-                        "seven_day": { "utilization": 40, "resets_at": at(72) },
-                        "seven_day_sonnet": { "utilization": 8, "resets_at": at(72) },
-                    }})
-                }
+                Some("get_usage") => match Account::current(Cli::Claude).and_then(|a| a.identity()) {
+                    // Each account's usage is its own (login.rs).
+                    Some(me) => {
+                        let at = |h: i64| iso_time(now_ms() + h * 3_600_000);
+                        let (five_hour, week) = me.used();
+                        json!({ "subscription_type": me.plan, "rate_limits": {
+                            "five_hour": { "utilization": five_hour, "resets_at": at(3) },
+                            "seven_day": { "utilization": week, "resets_at": at(72) },
+                            "seven_day_sonnet": { "utilization": 8, "resets_at": at(72) },
+                        }})
+                    }
+                    None => json!({}),
+                },
                 _ => json!({}),
             };
             let answer = json!({ "type": "control_response",
@@ -2230,6 +2300,63 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A folder of the mocks with an account of Claude Code in it, as gasho-daemon makes it (mock_agents::prepare).
+    fn mocks_with_account() -> (tempfile::TempDir, PathBuf, PathBuf) {
+        let t = tempfile::tempdir().unwrap();
+        let mocks = t.path().join("mock-agents");
+        let dir = mocks.join("accounts/claude/0f8fad5b-d9cb-469f-a165-70867728950e");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::create_dir_all(mocks.join("claude")).unwrap();
+        (t, mocks, dir)
+    }
+
+    #[test]
+    fn auth_login_gives_the_url_asks_again_after_a_short_code_and_logs_the_account_in_as_gasho_daemon_reads_it() {
+        let (_t, mocks, dir) = mocks_with_account();
+        let account = Account::of(Cli::Claude, &mocks, Some(&dir));
+        let (said, code) = auth_status(&account);
+        assert_eq!(code, 1);
+        assert_eq!(
+            crate::accounts::claude_state_of(&said.to_string()).status,
+            gasho_protocol::AgentStatus::LoginRequired
+        );
+        let mut out = Vec::new();
+        let code = auth_login(&account, &mut "abc\n4/0AbCdEfGh#state\n".as_bytes(), &mut out);
+        assert_eq!(code, 0);
+        let out = String::from_utf8(out).unwrap();
+        // What accounts.rs waits for: the URL, and the question; asked again after the short code.
+        assert_eq!(
+            crate::accounts::url_in(&out).as_deref(),
+            Some("https://example.com/gasho-mock-login?agent=claude")
+        );
+        assert_eq!(out.matches(crate::accounts::CLAUDE_ASKS).count(), 2);
+        assert!(out.contains("Invalid code"));
+        let st = crate::accounts::claude_state_of(&auth_status(&account).0.to_string());
+        assert_eq!(st.status, gasho_protocol::AgentStatus::Available);
+        assert_eq!(st.email.as_deref(), Some("claude-1@example.com"));
+        assert_eq!(st.plan.as_deref(), Some("pro"));
+        // Only its login file, which gasho-daemon keeps of the folder (accounts.rs's CLAUDE_OWN).
+        let names: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name())
+            .collect();
+        assert_eq!(names, [".credentials.json"]);
+        // "home" is another account.
+        let home =
+            crate::accounts::claude_state_of(&auth_status(&Account::of(Cli::Claude, &mocks, None)).0.to_string());
+        assert_eq!(home.email.as_deref(), Some(login::HOME_EMAIL));
+    }
+
+    #[test]
+    fn auth_login_ends_without_a_login_when_its_terminal_closes() {
+        let (_t, mocks, dir) = mocks_with_account();
+        let account = Account::of(Cli::Claude, &mocks, Some(&dir));
+        assert_eq!(auth_login(&account, &mut "ab\n".as_bytes(), &mut Vec::new()), 1);
+        assert_eq!(account.identity(), None);
+    }
+
     use crate::screen::{
         Screen, at_bottom, banner_model, prompt_box_lines, prompt_holds, read_screen, status_line, typed_in_box,
     };
