@@ -39,6 +39,25 @@ gasho-daemon が起動するたびに、3 種のエージェントそれぞれ�
 
 新しく起動したセッションは、空で始まります。
 
+## 見本の Reaction
+
+Reactions の画面（Beta 機能 `reactions`。4rtofl/Gasho.Epic#823）を確かめるために、gasho-daemon が起動するたびに、見本の Reaction（自動処理）と、その記録を置き直します（`daemon/src/mock_agents/reactions.rs`）。ID が `mock-` で始まるものを書き直すので、起動し直しても増えません。モックを動かしているあいだに作った Reaction は、そのまま残ります。
+
+| Reaction | 絵文字 | 状態 | 出来事・フォルダー・送る文 |
+|---|---|---|---|
+| 朝のまとめ | ☀️ | 有効 | 平日の 09:00、見本のフォルダー、`/cur` |
+| リリースを見張る | 🚀 | 有効 | 毎日 15:00、見本のフォルダー |
+| 夜の片付け | 🌙 | 有効 | 毎日 23:00、見本のフォルダー、`/prume` |
+| コメントに返す | （なし） | 止めている | 4rtofl/Gasho.Epic の PR への `@claude` のコメント、worktree |
+| weekly report | （なし） | 有効。まだ動いていない | 金曜の 17:00、見本のフォルダー |
+| nightly-e2e | 🧪 | 作りかけ | （まだ決めていない） |
+
+- 6 つあるので、絵文字の並び（AvatarStack）に「+1」が出ます。絵文字の無いものは、名前の頭文字が出ます
+- 記録は 6 つです。セッションの返答（`summary`）のあるもの、その Markdown の表、見送り（`noWorktree`）、▷ で動かしたもの（出来事が `manual`）があります。記録のセッションは残していないので、開けません
+- 有効なものは、時刻の出来事だけです。GitHub は読みません。時刻になると、見本のフォルダーでモックのセッションを起動します
+- 見本の Reaction には、会話のセッションがありません。画面で会話を開くと（`automation.chat`）、そのときに起動します
+- 作りかけの Reaction を会話で決める流れは、下の `/mock:reaction` で確かめます。「新しい Reaction」で作り、開いた会話で `/mock:reaction` を送ると、モックの Claude が `gasho-daemon automation edit <ID> …` を実行し、その Reaction が有効になります
+
 ## シナリオ
 
 モックの返し方は、シナリオで決まります。シナリオは `daemon/src/mock_agents/scenarios/` の JSON のファイルで、1 つのシナリオに 1 つです。ビルドのときに、このフォルダーのファイルをすべて gasho-daemon に埋め込みます（`daemon/build.rs`）。同じ文には、いつも同じ返事をします。
@@ -68,8 +87,9 @@ gasho-daemon が起動するたびに、3 種のエージェントそれぞれ�
 | `/mock:files` | ファイル・画像を送る | （「/」からだけ。Claude Code だけ） | 見本の画像と動画を送り、続けて表（CSV）と文（テキスト）のファイルを送る |
 | `/mock:background` | バックグラウンドの作業 | （「/」からだけ。Claude Code と Codex） | コマンド（`npm test`・`npm run build`）をバックグラウンドで始めてターンを終え、少しして 1 つずつ終える |
 | `/mock:subagent` | サブエージェント | （「/」からだけ。Claude Code だけ） | サブエージェントに README を読ませて待ち、もう 1 つをバックグラウンドで動かしてターンを終え、少しして終える |
+| `/mock:reaction` | Reaction を決める | （「/」からだけ。Claude Code だけ） | Reaction の会話で、`gasho-daemon automation edit <ID> --on schedule --at 09:00 --days mon,…,fri --cwd <見本のフォルダー> --prompt /cur` を実行して、その Reaction を平日の朝 9 時に動くものに決め（作りかけなら有効にし）、決めたことを表で返す。Reaction の会話でないと、そう書いて何もしない |
 
-待つあいだ・質問・計画の承認・ファイルを送る・バックグラウンドの作業・サブエージェントは、そのときに動いているところを見るものなので、言葉を持たず、ふつうの返事の言葉の一覧にも出しません。見本の会話にも入れません。
+待つあいだ・質問・計画の承認・ファイルを送る・バックグラウンドの作業・サブエージェント・Reaction を決めるは、そのときに動いているところを見るものなので、言葉を持たず、ふつうの返事の言葉の一覧にも出しません。見本の会話にも入れません。
 
 「/」の一覧は、エージェントごとに、本物と同じ口で出します。gasho-daemon は、本物のときと同じに読みます。
 
@@ -123,6 +143,7 @@ gasho-daemon が起動するたびに、3 種のエージェントそれぞれ�
 | `command` | `output`・`ask` | コマンドを実行したことにして、`output` を出力として返す。`ask` が `true` なら、先に実行の許可を求め、拒否されたら止める |
 | `tool` | `input` | Gasho の MCP の道具（今は `set_steps`）を、`input` で呼んだことにする。答えは、Gasho の MCP のサーバーと同じ |
 | `wait` | `then` | `gasho-daemon session wait --for <wait> --then <then>` を実行して、待つ状態になる（下の「待つ・質問・計画の承認」）。どちらも空でない文 |
+| `automation` | | セッションのフォルダー（`mock-agents/reactions/<ID>`）の Reaction に、`gasho-daemon automation edit <ID>` をこの引数の並びで実行する（下の「Reaction を決める」）。引数の `{folder}` は見本のフォルダーになる。`agents` が `["claude"]` のシナリオにだけ置ける |
 | `question` | `header`・`options` | 質問（`question`）を、見出し（`header`）と選択肢（`options`。`label` と `description` のオブジェクトを 2〜4 個）で出し、答えを待つ。後の `text` の `{answer}` が、答え（選んだ `label` と書いた文）になる。答えがないと、そこで止める |
 | `plan` | | 計画の文（Markdown）を出し、承認を待つ。承認されると続け、断られると止める。`agents` が `["claude"]` のシナリオにだけ置ける |
 | `send_file` | `caption` | `samples/` のファイル（名前の並び）を、見出し（`caption`。無くてよい）をつけて送る。`agents` が `["claude"]` のシナリオにだけ置ける |
@@ -131,11 +152,11 @@ gasho-daemon が起動するたびに、3 種のエージェントそれぞれ�
 | `image` | | モックの PNG（`daemon/src/mock_agents/mock-image.png`）を、セッションのフォルダーの中のこの相対パス（`.png`）に、フォルダーも作って書く。画面には何も出さない。書けなくても、ターンは続ける |
 | `fail` | | ターンを、この文のエラーで止める。最後の歩みにだけ置ける |
 
-`{answer}` は、`question` より後の `text` にだけ書けます。`wait`・`question`・`plan`・`send_file`・`background`・`subagent`・`image` は、`sample` のあるシナリオには置けません。
+`{answer}` は、`question` より後の `text` にだけ書けます。`wait`・`automation`・`question`・`plan`・`send_file`・`background`・`subagent`・`image` は、`sample` のあるシナリオには置けません。
 
 `send_file` で送れるのは、`daemon/src/mock_agents/samples/` のファイルです。ビルドのときに、このフォルダーのファイルをすべて gasho-daemon に埋め込みます（`daemon/build.rs`）。今は、画像（`gasho-mock-sample.png`）、動画（`gasho-mock-sample.mp4`。2 秒）、表（`gasho-mock-sample.csv`）、文（`gasho-mock-notes.txt`）です。画像と動画は、モックのために描いたものです。
 
-今ある種類だけのシナリオは、ファイルを 1 つ足すだけで、「/」の一覧に並び、動きます。形の誤ったファイル、知らない種類や鍵、無い `text_file`、`set_steps` が受けない `input`、選択肢の数の誤った `question`、Claude Code のほかにも出す `plan` があると、`cargo test` が落ちます（`daemon/src/mock_agents/scenario.rs` の試験）。`samples/` に無い `send_file` のファイル、`background` を置いた Antigravity のシナリオ、Claude Code のほかにも出す `send_file`・`subagent` でも落ちます。新しい種類は、`scenario.rs` の `Step` と `KINDS` に足し、各エージェントのモック（`claude.rs`・`codex.rs`・`agy.rs`）に、その見せ方を書きます。
+今ある種類だけのシナリオは、ファイルを 1 つ足すだけで、「/」の一覧に並び、動きます。形の誤ったファイル、知らない種類や鍵、無い `text_file`、`set_steps` が受けない `input`、選択肢の数の誤った `question`、Claude Code のほかにも出す `plan` があると、`cargo test` が落ちます（`daemon/src/mock_agents/scenario.rs` の試験）。`samples/` に無い `send_file` のファイル、`background` を置いた Antigravity のシナリオ、Claude Code のほかにも出す `send_file`・`subagent`・`automation` でも落ちます。新しい種類は、`scenario.rs` の `Step` と `KINDS` に足し、各エージェントのモック（`claude.rs`・`codex.rs`・`agy.rs`）に、その見せ方を書きます。
 
 ### 見せ方
 
@@ -172,11 +193,19 @@ gasho-daemon が起動するたびに、3 種のエージェントそれぞれ�
 
 見本のファイルは、モックのフォルダーの `files/` に、送るときに置きます（同じものを書き直します）。
 
+### Reaction を決める
+
+`automation` の歩みは、Claude Code のモックだけが動かします。Reaction の会話のセッションは、gasho-daemon が `mock-agents/reactions/<ID>` で起動するので、モックは、セッションのフォルダーの名前から Reaction の ID を読みます。
+
+- Bash で `gasho-daemon automation edit <ID> …` を実行したことにして、本物の `gasho-daemon automation` と同じ処理（`daemon/src/automation_cli.rs`）で、control socket に `automation.list` と `automation.update` を送ります。送る先は `wait` と同じです。Reaction の会話では、このコマンドを許可を聞かずに実行できるので（`daemon/src/session_args.rs`）、モックも聞きません
+- コマンドの出力は、本物と同じく、決めた Reaction の JSON です。断られたら（ID が無い、名前が重なるなど）、その理由を書いてターンを終えます
+- Reaction の会話でない（フォルダーが `mock-agents/reactions/` の中でない）ときは、「この会話は Reaction の会話ではないので、…」と書いてターンを終えます。コマンドは実行しません
+
 ### hook
 
 Claude Code のモックは、同じ出来事に当たる hook を、本物と同じく同時に走らせます。PermissionRequest では、決めた答えが 1 つ届いた時点で進めます。`AskUserQuestion` には、設定のファイルの `gasho-daemon hooks relay` と、`--settings` の `gasho-terminal-host question-hook` の 2 つが当たり、gasho-daemon は、同時に届いた 2 つを 1 枚のカードにまとめ、答えを両方に返します（`permissions.rs` の `PermissionRequests::add`）。
 
-モックは、コマンドを実際には実行しません。ファイルは、送る見本のファイルと、`image` の歩みの PNG のほかは作りません。外に働きかけるのは、Claude Code の `gasho-daemon session wait` が control socket に送る `session.wait` だけです。
+モックは、コマンドを実際には実行しません。ファイルは、送る見本のファイルと、`image` の歩みの PNG のほかは作りません。外に働きかけるのは、Claude Code の `gasho-daemon session wait` が control socket に送る `session.wait` と、`gasho-daemon automation edit` が送る `automation.list`・`automation.update` だけです。
 
 ### 画像
 
@@ -217,7 +246,7 @@ Claude Code のモックは、同じ出来事に当たる hook を、本物と�
 
 ### 書く場所
 
-モックが書くのは、state のフォルダーの `mock-agents/` の下（モックで足したアカウントのフォルダーも、ここにある）と、本文の画像のシナリオの PNG（セッションのフォルダーの `gasho-mock/mock-image.png`）だけです。本物の `~/.claude`・`~/.codex`・`~/.gemini` は読みも書きもしません。
+モックが書くのは、state のフォルダーの `mock-agents/` の下（モックで足したアカウントのフォルダーと、自動処理も、ここにある）と、本文の画像のシナリオの PNG（セッションのフォルダーの `gasho-mock/mock-image.png`）だけです。本物の `~/.claude`・`~/.codex`・`~/.gemini` は読みも書きもしません。
 
 | 場所 | 中身 |
 |---|---|
@@ -230,6 +259,8 @@ Claude Code のモックは、同じ出来事に当たる hook を、本物と�
 | `mock-agents/agy-home/` | Antigravity の `home`（agy の `HOME` の代わり）。`.gemini/antigravity-cli/` を起動のたびに作る |
 | `mock-agents/accounts.json`・`mock-agents/accounts/` | モックで足したアカウント（`docs/accounts.md` の `accounts.json`・`accounts/` と同じ形）。本物のものとは分ける |
 | `mock-agents/logins.json` | 足したアカウントに付けた番号（エージェントごと） |
+| `mock-agents/automations.json`・`automation-runs.json`・`automation-events.json` | 自動処理（Reaction）と、その記録・見た出来事（state のフォルダーのものと同じ形。`daemon/src/automations.rs`）。本物のものとは分け、モックを有効にしているあいだは、本物の自動処理は読まず、動かさない。見本の Reaction とその記録（ID が `mock-`）は、起動のたびに置き直す |
+| `mock-agents/reactions/<ID>/` | Reaction の会話のセッションのフォルダー。Reaction を消すと消す |
 | `mock-agents/logged-out/` | ログアウトした `home`。起動のたびに消す |
 
 Codex の socket のパスが Unix socket の長さ（108 バイト）を超えるときは、`$XDG_RUNTIME_DIR/gasho-mock-codex-<ハッシュ>/` に置きます。

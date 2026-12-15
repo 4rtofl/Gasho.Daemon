@@ -1185,6 +1185,10 @@ struct Session {
     control: Option<PathBuf>,
     /// Where the sample files that Claude sends are put (files/ in the mocks' folder).
     files: Option<PathBuf>,
+    /// The folder of the Reactions' conversations (reactions/ in the mocks' folder; DaemonConfig::reactions_dir), and
+    /// the sample folder, where a step Automation has a Reaction run.
+    reactions: Option<PathBuf>,
+    sample_folder: String,
     /// The work running in the background, in the order it started.
     left: Mutex<Vec<Left>>,
     /// Held by a turn, and by Claude's answer to a notice that work in the background has ended: one at a time.
@@ -1268,6 +1272,48 @@ impl Session {
                 .unwrap_or("gasho-daemon refused session wait")
                 .to_string())
         }
+    }
+
+    /// The Reaction whose conversation this session is: that of its folder, reactions/<id>.
+    fn reaction(&self) -> Option<String> {
+        let real = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+        let dir = Path::new(&self.cwd);
+        let id = dir.file_name()?.to_str()?;
+        (real(dir.parent()?) == real(self.reactions.as_deref()?)).then(|| id.to_string())
+    }
+
+    /// `gasho-daemon automation …args`, as Claude Code runs it in a Reaction's conversation: its requests go to the
+    /// control socket (automation_cli.rs). What the command prints, or why it failed.
+    fn run_automation(&self, args: &[String]) -> Result<String, String> {
+        let file = self
+            .control
+            .clone()
+            .ok_or("gasho-daemon is not running: no control socket")?;
+        let args = args.to_vec();
+        // Apart, as `gasho-daemon automation` is: the command waits for its answers in a runtime of its own.
+        std::thread::spawn(move || {
+            let printed = Mutex::new(String::new());
+            let io = crate::automation_cli::AutomationCliIo {
+                request: Box::new(|req| {
+                    let file = file.clone();
+                    Box::pin(async move { control_request(&file, &req) })
+                }),
+                read_file: Box::new(|f| Err(format!("{f}: the mock reads no file"))),
+                read_stdin: Box::new(|_| Err("the mock reads no standard input".into())),
+                out: Box::new(|s| printed.lock().unwrap().push_str(s)),
+                resolve: Box::new(|p| crate::util::resolve(Path::new(p)).to_string_lossy().into_owned()),
+                here_repo: Box::new(|| Box::pin(async { None })),
+            };
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .map_err(|e| e.to_string())?;
+            rt.block_on(crate::automation_cli::automation_command(&args, &io))?;
+            drop(io);
+            Ok(printed.into_inner().unwrap())
+        })
+        .join()
+        .map_err(|_| "gasho-daemon automation failed".to_string())?
     }
 
     fn hook_input(&self, event: &str) -> Map<String, Value> {
@@ -1489,6 +1535,50 @@ impl Session {
                             let mut failed = call;
                             failed["error"] = said.into();
                             self.hook("PostToolUseFailure", Some("Bash"), failed);
+                        }
+                    }
+                }
+                Step::Automation(args) => {
+                    let Some(id) = self.reaction() else {
+                        say(scenario::NOT_A_REACTION, &mut last_text);
+                        break;
+                    };
+                    let args = scenario::automation_args(&id, &args, &self.sample_folder);
+                    let command = scenario::automation_command(&args);
+                    let input = json!({ "command": command, "description": "Reaction を決める" });
+                    self.transcript.lock().unwrap().assistant(
+                        &message_id,
+                        bash_use(&tool_id, &command),
+                        &usage,
+                        now_ms(),
+                    );
+                    self.ui.say(format!("⏺ Bash({command})"));
+                    let call = json!({ "tool_name": "Bash", "tool_input": input, "tool_use_id": tool_id });
+                    self.hook("PreToolUse", Some("Bash"), call.clone());
+                    // Run as Claude Code runs it: allowed without asking in a Reaction's conversation (session_args.rs).
+                    match self.run_automation(&args) {
+                        Ok(output) => {
+                            self.transcript
+                                .lock()
+                                .unwrap()
+                                .tool_result(&tool_id, &output, false, now_ms());
+                            self.ui.say(format!("  ⎿  {}", output.lines().next().unwrap_or("")));
+                            let mut done = call;
+                            done["tool_response"] = json!({ "stdout": output, "stderr": "", "interrupted": false });
+                            self.hook("PostToolUse", Some("Bash"), done);
+                        }
+                        Err(e) => {
+                            let said = format!("Exit code 1\n{e}");
+                            self.transcript
+                                .lock()
+                                .unwrap()
+                                .tool_result(&tool_id, &said, true, now_ms());
+                            self.ui.say(format!("  ⎿  Error: {e}"));
+                            let mut failed = call;
+                            failed["error"] = said.into();
+                            self.hook("PostToolUseFailure", Some("Bash"), failed);
+                            say(&format!("Reaction を決められませんでした。\n\n{e}"), &mut last_text);
+                            break;
                         }
                     }
                 }
@@ -2084,6 +2174,8 @@ fn interactive(dir: &Path, args: &Args) -> Result<(), String> {
         tokens: Mutex::new(Usage::default()),
         control: super::mock_home().as_deref().and_then(control_socket),
         files: super::mock_home().map(|h| h.join("files")),
+        reactions: super::mock_home().map(|h| h.join("reactions")),
+        sample_folder: super::sample_folder(),
         left: Mutex::default(),
         turn: Mutex::default(),
         ending: Mutex::default(),
@@ -2364,6 +2456,8 @@ pub fn run_for_tests(transcript: &Path, session_id: &str, cwd: &str, files: &Pat
         tokens: Mutex::new(Usage::default()),
         control: None,
         files: Some(files.into()),
+        reactions: None,
+        sample_folder: cwd.into(),
         left: Mutex::default(),
         turn: Mutex::default(),
         ending: Mutex::default(),
@@ -2713,6 +2807,7 @@ mod tests {
                 "plain.md",
                 "plan.md",
                 "question.md",
+                "reaction.md",
                 "steps.md",
                 "subagent.md",
                 "wait.md"
@@ -2753,6 +2848,8 @@ mod tests {
             tokens: Mutex::new(Usage::default()),
             control,
             files: Some(dir.join("files")),
+            reactions: Some(dir.join("reactions")),
+            sample_folder: "/w".into(),
             left: Mutex::default(),
             turn: Mutex::default(),
             ending: Mutex::default(),
@@ -3067,6 +3164,65 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         session_in(dir.path(), None).run_turn("/mock:wait");
         assert!(results(dir.path())[1].1);
+    }
+
+    // In a Reaction's conversation, `gasho-daemon automation edit <its id> …` defines it over the control socket, as
+    // the command does (automation_cli.rs); elsewhere the mock says it is no Reaction's and does nothing.
+    #[test]
+    fn a_reactions_conversation_defines_it_with_the_automation_command_and_another_session_does_not() {
+        use std::os::unix::net::UnixListener;
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("control.sock");
+        let listener = UnixListener::bind(&socket).unwrap();
+        let heard = std::thread::spawn(move || {
+            let mut heard = Vec::new();
+            for _ in 0..2 {
+                let (mut c, _) = listener.accept().unwrap();
+                let mut line = String::new();
+                std::io::BufReader::new(c.try_clone().unwrap())
+                    .read_line(&mut line)
+                    .unwrap();
+                let req: Value = serde_json::from_str(&line).unwrap();
+                let answer = match req["op"].as_str() {
+                    Some("automation.list") => json!({ "ok": true, "active": true,
+                        "automations": [{ "id": "r1", "name": "朝", "draft": true, "enabled": false }] }),
+                    _ => json!({ "ok": true, "automation": { "id": "r1", "name": "朝", "enabled": true } }),
+                };
+                c.write_all(format!("{answer}\n").as_bytes()).unwrap();
+                heard.push(req);
+            }
+            heard
+        });
+        let folder = dir.path().join("reactions").join("r1");
+        std::fs::create_dir_all(&folder).unwrap();
+        session_at(dir.path(), Some(socket.clone()), folder.to_str().unwrap()).run_turn("/mock:reaction");
+        let heard = heard.join().unwrap();
+        assert_eq!(heard[0]["op"], "automation.list");
+        assert_eq!(
+            heard[1],
+            json!({ "op": "automation.update", "id": "r1", "automation": { "name": "朝",
+                "trigger": { "type": "schedule", "at": "09:00", "days": ["mon", "tue", "wed", "thu", "fri"] },
+                "folder": { "type": "path", "path": "/w" }, "prompt": "/cur" } })
+        );
+        let r = records(dir.path());
+        let commands: Vec<&str> = r
+            .iter()
+            .filter_map(|r| r.pointer("/message/content/0/input/command").and_then(Value::as_str))
+            .collect();
+        assert_eq!(
+            commands,
+            [
+                "gasho-daemon automation edit r1 --on schedule --at 09:00 --days 'mon,tue,wed,thu,fri' --cwd /w --prompt /cur"
+            ]
+        );
+        assert!(!results(dir.path())[0].1);
+        assert!(said(dir.path()).pop().unwrap().starts_with("決めました。"));
+
+        // Not a Reaction's folder: nothing is run.
+        let other = tempfile::tempdir().unwrap();
+        session_at(other.path(), Some(socket), "/w").run_turn("/mock:reaction");
+        assert!(results(other.path()).is_empty());
+        assert_eq!(said(other.path()).pop().unwrap(), scenario::NOT_A_REACTION);
     }
 
     // The images: the PNG written in the session's folder before the text that shows it, and no tool shown for it.

@@ -5,7 +5,9 @@
 // The automations (4rtofl/Gasho.Epic#251; Gasho.Hub's docs/automations.md): an event on GitHub or a time that starts a
 // session in a folder and sends it a prompt. This keeps them, what they ran (the runs) and the events done with in the
 // state folder, checks a definition and tells whether an event is one of an automation's. Reading GitHub is github.rs's,
-// the times schedule.rs's; the daemon's part (daemon/automations.rs) runs them.
+// the times schedule.rs's; the daemon's part (daemon/automations.rs) runs them. The screens call them Reactions
+// (4rtofl/Gasho.Epic#823): one may be a draft, without a definition until its conversation gives it one, and may have
+// an emoji.
 pub mod github;
 pub mod schedule;
 
@@ -35,6 +37,10 @@ pub const PLACEHOLDERS: [&str; 6] = ["number", "repo", "branch", "url", "author"
 const MAX_NAME: usize = 80;
 const MAX_FILTER: usize = 1000;
 const MAX_PROMPT: usize = 20_000;
+/// The UTF-16 code units an emoji may have (Automation.emoji).
+const MAX_EMOJI_UNITS: usize = 32;
+/// The characters a run's summary keeps (AutomationRun.summary), "…" included.
+pub const MAX_SUMMARY: usize = 4000;
 
 /// An event, as read from GitHub or a schedule: what an automation's trigger is matched against, and what its prompt is
 /// filled in with.
@@ -75,6 +81,8 @@ pub enum Kind {
     Comment,
     Schedule,
     ReviewRequest,
+    /// Run from a screen (automation.run).
+    Manual,
 }
 
 impl Event {
@@ -86,6 +94,7 @@ impl Event {
                 Kind::Comment => AutomationEventKind::Comment,
                 Kind::Schedule => AutomationEventKind::Schedule,
                 Kind::ReviewRequest => AutomationEventKind::ReviewRequest,
+                Kind::Manual => AutomationEventKind::Manual,
             },
             at: Int(self.at),
             repo: self.repo.clone(),
@@ -265,13 +274,159 @@ fn filter_ok(v: &Option<String>) -> bool {
         .is_none_or(|v| !v.is_empty() && v.chars().count() <= MAX_FILTER && !v.contains(['\n', '\r']))
 }
 
-/// What a definition gets wrong (the folder's being there aside), in words for the person; None when it is right.
-pub fn check(name: &str, trigger: &AutomationTrigger, folder: &AutomationFolder, prompt: &str) -> Option<String> {
+/// An automation's definition: its trigger, folder and prompt. None for a draft (Automation.draft), which has none.
+pub fn definition(a: &Automation) -> Option<(&AutomationTrigger, &AutomationFolder, &str)> {
+    if a.draft == Some(true) {
+        return None;
+    }
+    Some((a.trigger.as_ref()?, a.folder.as_ref()?, a.prompt.as_deref()?))
+}
+
+/// What a name gets wrong, in words for the person; None when it is right.
+pub fn check_name(name: &str) -> Option<String> {
     let name_len = name.chars().count();
     if name.trim() != name || name_len == 0 || name_len > MAX_NAME || name.chars().any(char::is_control) {
         return Some(format!(
             "名前は、前後に空白の無い 1〜{MAX_NAME} 文字にしてください（改行は入れられません）。"
         ));
+    }
+    None
+}
+
+/// What an emoji gets wrong (Automation.emoji), in words for the person; None when it is one emoji.
+pub fn check_emoji(emoji: &str) -> Option<String> {
+    (!is_emoji(emoji)).then(|| "絵文字は 1 つだけにしてください（文字や空白は入れられません）。".to_string())
+}
+
+fn is_regional_indicator(c: char) -> bool {
+    ('\u{1F1E6}'..='\u{1F1FF}').contains(&c)
+}
+
+fn is_skin_tone(c: char) -> bool {
+    ('\u{1F3FB}'..='\u{1F3FF}').contains(&c)
+}
+
+fn is_tag(c: char) -> bool {
+    ('\u{E0020}'..='\u{E007E}').contains(&c)
+}
+
+/// Whether a character can begin an emoji: Unicode's Extended_Pictographic, as near as its blocks tell.
+fn is_pictographic(c: char) -> bool {
+    let u = c as u32;
+    matches!(
+        u,
+        0xA9 | 0xAE
+            | 0x203C
+            | 0x2049
+            | 0x2122
+            | 0x2139
+            | 0x2194..=0x2199
+            | 0x21A9..=0x21AA
+            | 0x231A..=0x231B
+            | 0x2328
+            | 0x2388
+            | 0x23CF
+            | 0x23E9..=0x23F3
+            | 0x23F8..=0x23FA
+            | 0x24C2
+            | 0x25AA..=0x25AB
+            | 0x25B6
+            | 0x25C0
+            | 0x25FB..=0x25FE
+            | 0x2600..=0x27BF
+            | 0x2934..=0x2935
+            | 0x2B05..=0x2B07
+            | 0x2B1B..=0x2B1C
+            | 0x2B50
+            | 0x2B55
+            | 0x3030
+            | 0x303D
+            | 0x3297
+            | 0x3299
+            | 0x1F000..=0x1FAFF
+            | 0x1FC00..=0x1FFFD
+    ) && !is_regional_indicator(c)
+}
+
+/// Whether `s` is one emoji: 1 to MAX_EMOJI_UNITS UTF-16 code units without spaces nor control characters, that are
+/// a flag (two regional indicators), a keycap ("1️⃣"), or pictographs joined by ZWJ, each with its variation selector,
+/// skin tone and tags (the flags of England and the like).
+pub fn is_emoji(s: &str) -> bool {
+    if s.is_empty()
+        || s.encode_utf16().count() > MAX_EMOJI_UNITS
+        || s.chars().any(|c| c.is_whitespace() || c.is_control())
+    {
+        return false;
+    }
+    let cs: Vec<char> = s.chars().collect();
+    if cs.iter().all(|c| is_regional_indicator(*c)) {
+        return cs.len() == 2;
+    }
+    if let [k, rest @ ..] = cs.as_slice()
+        && (k.is_ascii_digit() || *k == '#' || *k == '*')
+    {
+        return matches!(rest, ['\u{20E3}'] | ['\u{FE0F}', '\u{20E3}']);
+    }
+    let mut i = 0;
+    loop {
+        if !cs.get(i).is_some_and(|c| is_pictographic(*c)) {
+            return false;
+        }
+        i += 1;
+        if cs.get(i).is_some_and(|c| matches!(c, '\u{FE0F}' | '\u{FE0E}')) {
+            i += 1;
+        }
+        if cs.get(i).is_some_and(|c| is_skin_tone(*c)) {
+            i += 1;
+        }
+        if cs.get(i).is_some_and(|c| is_tag(*c)) {
+            while cs.get(i).is_some_and(|c| is_tag(*c)) {
+                i += 1;
+            }
+            if cs.get(i) != Some(&'\u{E007F}') {
+                return false;
+            }
+            i += 1;
+        }
+        match cs.get(i) {
+            None => return true,
+            Some('\u{200D}') => i += 1,
+            Some(_) => return false,
+        }
+    }
+}
+
+/// A reply as a run keeps it (AutomationRun.summary): trimmed, at most MAX_SUMMARY characters, cut with "…". None
+/// when it has no text.
+pub fn summary_of(reply: &str) -> Option<String> {
+    let reply = reply.trim();
+    if reply.is_empty() {
+        return None;
+    }
+    if reply.chars().count() <= MAX_SUMMARY {
+        return Some(reply.to_string());
+    }
+    let mut cut: String = reply.chars().take(MAX_SUMMARY - 1).collect();
+    cut.push('…');
+    Some(cut)
+}
+
+/// Whether an automation as kept can be used by this version: a draft has a name (and an emoji) that are right, and
+/// no definition; the rest a definition that is right.
+fn usable(a: &Automation) -> bool {
+    if a.emoji.as_deref().is_some_and(|e| !is_emoji(e)) {
+        return false;
+    }
+    if a.draft == Some(true) {
+        return check_name(&a.name).is_none() && a.trigger.is_none() && a.folder.is_none() && a.prompt.is_none();
+    }
+    definition(a).is_some_and(|(t, f, p)| check(&a.name, t, f, p).is_none())
+}
+
+/// What a definition gets wrong (the folder's being there aside), in words for the person; None when it is right.
+pub fn check(name: &str, trigger: &AutomationTrigger, folder: &AutomationFolder, prompt: &str) -> Option<String> {
+    if let Some(why) = check_name(name) {
+        return Some(why);
     }
     if let Some(repo) = repo_of(trigger)
         && !is_repo(repo)
@@ -454,11 +609,18 @@ impl Store {
         let runs: RunsFile = read_json(&dir.join(RUNS_FILE));
         Store {
             dir: dir.to_path_buf(),
-            // One this version cannot run is left out (it could not be written again either).
+            // One this version cannot run is left out (it could not be written again either). A draft is not run.
             automations: automations
                 .automations
                 .into_iter()
-                .filter(|a| check(&a.name, &a.trigger, &a.folder, &a.prompt).is_none())
+                .map(|mut a| {
+                    // `false` read as absent: Automation.draft is only ever true.
+                    if a.draft == Some(false) {
+                        a.draft = None;
+                    }
+                    a
+                })
+                .filter(usable)
                 .collect(),
             runs: runs.runs,
             events: read_json(&dir.join(EVENTS_FILE)),
@@ -502,6 +664,19 @@ impl Store {
         self.runs.push(run);
         let over = self.runs.len().saturating_sub(RUNS_KEPT);
         self.runs.drain(..over);
+    }
+
+    /// The run of the session `session_id` that has not ended yet (the latest), with its summary and the time it ended
+    /// filled in: the run as it is then. None when no such run is waiting for it.
+    pub fn finish_run(&mut self, session_id: &str, summary: Option<String>, at: i64) -> Option<AutomationRun> {
+        let run = self
+            .runs
+            .iter_mut()
+            .rev()
+            .find(|r| r.session_id.as_deref() == Some(session_id) && r.finished_at.is_none())?;
+        run.summary = summary;
+        run.finished_at = Some(Int(at));
+        Some(run.clone())
     }
 
     /// The sessions started since `since` (the day's midnight).

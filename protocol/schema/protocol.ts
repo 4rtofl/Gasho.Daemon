@@ -254,6 +254,13 @@ export interface SessionInfo {
    * and from a gasho-daemon before it was added.
    */
   screenGrants?: ScreenGrant[];
+  /**
+   * The automation whose conversation this session is (Automation.chatSessionId; a Reaction's, 4rtofl/Gasho.Epic#823):
+   * the screens show it in the Reactions, not on the home nor among the worktrees. It stays with the session when it
+   * hibernates and comes back, and when it is opened again (automation.chat). Absent for the rest, and from a
+   * gasho-daemon before it was added.
+   */
+  automationId?: string;
 }
 
 export interface SessionWork {
@@ -976,6 +983,12 @@ export interface MachineInfo {
   /** Whether gasho-daemon answers automation.set and automation.runs (Gasho.Hub's docs/automations.md). */
   canAutomations?: boolean;
   /**
+   * Whether gasho-daemon answers automation.create, automation.edit, automation.remove, automation.run and
+   * automation.chat, and sends automationRun: the screens' Reactions (4rtofl/Gasho.Epic#823). Absent from an older one,
+   * which answers automation.set and automation.runs only (canAutomations).
+   */
+  canReactions?: true;
+  /**
    * The automations of this working server, in the order they were added (Gasho.Hub's docs/automations.md). Told only
    * while the Beta feature github-automations is enabled for its gasho-daemon; absent until then, and from an older one.
    */
@@ -1014,15 +1027,35 @@ export type AutomationDay = "sun" | "mon" | "tue" | "wed" | "thu" | "fri" | "sat
  */
 export type AutomationFolder = { type: "worktree" } | { type: "path"; path: string };
 
-/** An automation: when its trigger happens, gasho-daemon starts a session in its folder and sends it its prompt. */
+/**
+ * An automation: when its trigger happens, gasho-daemon starts a session in its folder and sends it its prompt. The
+ * screens call it a Reaction (4rtofl/Gasho.Epic#823).
+ */
 export interface Automation {
   id: string;
   /** 1 to 80 characters, one of a kind on its working server. */
   name: string;
-  trigger: AutomationTrigger;
-  folder: AutomationFolder;
-  /** The text sent: {number}, {repo}, {branch}, {url}, {author} and {title} are filled in with the event's. */
-  prompt: string;
+  /**
+   * One emoji, shown in place of the name's initials: 1 to 32 UTF-16 code units without spaces nor control characters,
+   * one grapheme of an emoji (with its ZWJ sequences, variation selectors, skin tones, keycaps, tags and flags). Absent
+   * when none is chosen.
+   */
+  emoji?: string;
+  /**
+   * true: made from a screen (automation.create) and not defined yet: it has no `trigger`, `folder` nor `prompt`, and
+   * `enabled` is false. Its conversation defines it (`gasho-daemon automation edit` with `--on`): it is a draft no
+   * more, and enabled. Absent once it is defined, and for those added with `gasho-daemon automation add`.
+   */
+  draft?: true;
+  /** Absent while it is a draft (only then). */
+  trigger?: AutomationTrigger;
+  /** Absent while it is a draft (only then). */
+  folder?: AutomationFolder;
+  /**
+   * The text sent: {number}, {repo}, {branch}, {url}, {author} and {title} are filled in with the event's (with nothing
+   * when it is run from a screen, automation.run). Absent while it is a draft (only then).
+   */
+  prompt?: string;
   /** true: its session is started with Claude in Chrome (session.launch's `chrome`); absent when it is not. */
   chrome?: boolean;
   /** false: paused. */
@@ -1034,9 +1067,18 @@ export interface Automation {
   lastRunAt?: Int;
   /** Why GitHub could not be read for it the last time; absent once it is read. */
   error?: string;
+  /**
+   * The session of its conversation, a Claude Code's that gasho-daemon started (SessionInfo.automationId): told the
+   * automation's id, it changes this automation only, with the skill manage-gasho-automations. Made with it by
+   * automation.create, and by automation.chat for one that has none (those added with `gasho-daemon automation add`);
+   * automation.chat opens it again when it is gone (gasho-daemon or the working server restarted) and changes this id.
+   * The session may be gone while this says it.
+   */
+  chatSessionId?: string;
 }
 
-export type AutomationEventKind = "review" | "checks" | "comment" | "schedule" | "reviewRequest";
+/** manual: run from a screen (automation.run), shown as such ("今すぐ動かした"); its event has `at` only. */
+export type AutomationEventKind = "review" | "checks" | "comment" | "schedule" | "reviewRequest" | "manual";
 
 /** The event that ran an automation. */
 export interface AutomationEvent {
@@ -1083,6 +1125,16 @@ export interface AutomationRun {
   skipped?: AutomationSkip;
   /** What went wrong, or why there is no worktree. */
   error?: string;
+  /**
+   * The session's last reply to the prompt, as its turn ended (Claude Code's Stop): at most 4000 characters, cut with
+   * "…". Absent until then, when the reply had no text, for a run that started nothing, and from an older gasho-daemon.
+   */
+  summary?: string;
+  /**
+   * When the session's turn on the prompt ended (with `summary`), or when the session ended or was removed before it
+   * did (without one). Absent while it works, for a run that started nothing, and from an older gasho-daemon.
+   */
+  finishedAt?: Int;
 }
 
 /** A heading of the sidebar's worktrees, grouped by hand (ServerInfo.headings). */
@@ -1965,6 +2017,8 @@ export type DaemonToHub =
       betaFeatures?: string[];
       /** Answers automation.set and automation.runs. */
       canAutomations?: boolean;
+      /** Answers automation.create, automation.edit, automation.remove, automation.run and automation.chat. */
+      canReactions?: true;
     }
   | { type: "command.result"; requestId: string; result: CommandResult }
   /** The registered repositories and their worktrees: sent once connected, and whenever they change. */
@@ -1974,6 +2028,12 @@ export type DaemonToHub =
    * they change while it is.
    */
   | { type: "automations"; automations: Automation[] }
+  /**
+   * A run recorded (a session started, or an event let pass), or its `summary` and `finishedAt` filled in as the
+   * session's turn ended (canReactions). The Gasho server sends it to the screens of this working server, and keeps
+   * nothing of it.
+   */
+  | { type: "automationRun"; run: AutomationRun }
   | { type: "git.graph"; requestId: string; sessionId: string; repo?: string; graph?: GitGraph; error?: string }
   | { type: "dir"; requestId: string; sessionId: string; path: string; dir?: DirListing; error?: string }
   | { type: "file"; requestId: string; sessionId: string; path: string; file?: FileContent; error?: string }
@@ -2598,6 +2658,33 @@ export type SessionCommand =
    */
   | { type: "automation.runs"; id?: string; limit?: Int }
   /**
+   * Makes a draft automation (Automation.draft) named `name` (1 to 80 characters, one of a kind on the working server),
+   * with `emoji` (as Automation.emoji), and starts the session of its conversation (canReactions). The result names the
+   * automation (`automationId`) and its conversation's session (`sessionId`). Nothing is made when the session cannot
+   * be started.
+   */
+  | { type: "automation.create"; name: string; emoji?: string }
+  /**
+   * Renames an automation and changes its emoji (null takes it away; absent keeps it) (canReactions). Its definition
+   * stays, and so do the events it starts on.
+   */
+  | { type: "automation.edit"; id: string; name?: string; emoji?: string | null }
+  /** Removes an automation and ends the session of its conversation, which goes from Gasho (canReactions). Its runs stay. */
+  | { type: "automation.remove"; id: string }
+  /**
+   * Runs an automation now (canReactions), also a paused one: as an event of the kind "manual", its prompt's
+   * placeholders filled in with nothing, within the day's limit. Refused for a draft, and for one whose folder is the
+   * pull request's worktree (there is no pull request). The result names the session started (`sessionId`); one that
+   * started nothing is recorded (AutomationRun.skipped) and answered with ok false and why.
+   */
+  | { type: "automation.run"; id: string }
+  /**
+   * The session of an automation's conversation (canReactions): the one it has (Automation.chatSessionId), else one
+   * started for it, or its conversation opened again when its session is gone. The result names it (`sessionId`).
+   * gasho-daemon starts none by itself.
+   */
+  | { type: "automation.chat"; id: string }
+  /**
    * Lets a session use a Senju's screens at `level` for the rest of the session (SessionInfo.screenGrants), as an
    * answer "always" does; operate moves the grant from the session that had it (SenjuInfo.operator). The Beta feature
    * senju: only to a gasho-daemon that has it enabled (an older one does not answer).
@@ -2618,7 +2705,8 @@ export interface CommandResult {
   ok: boolean;
   error?: string;
   /**
-   * session.launch, session.fork, session.resume: the new session. session.input: whether the input waits for the session to become
+   * session.launch, session.fork, session.resume: the new session. automation.create, automation.chat: the session of
+   * the automation's conversation; automation.run: the session started. session.input: whether the input waits for the session to become
    * idle; session.rename: whether `/rename` does.
    */
   sessionId?: string;
@@ -2668,6 +2756,8 @@ export interface CommandResult {
   inUse?: string[];
   /** automation.runs: the records, the latest first. */
   automationRuns?: AutomationRun[];
+  /** automation.create: the automation made. */
+  automationId?: string;
 }
 
 /** A skill or custom command that a session's Claude Code takes after "/". */

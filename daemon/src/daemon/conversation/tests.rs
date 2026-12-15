@@ -71,6 +71,7 @@ fn daemon_listing(dir: &Path, claude_bin: &str) -> (Arc<Daemon>, UnboundedReceiv
         agy_home: dir.join("agy-home"),
         codex_home: None,
         accounts_dir: None,
+        automations_dir: None,
         poll_interval_ms: 60_000,
         state_dir: dir.to_path_buf(),
         plugin_data_dir: dir.join("plugin-data"),

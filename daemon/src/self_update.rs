@@ -614,6 +614,7 @@ pub fn repo_info() -> DaemonUpdateInfo {
 fn result(ok: bool, error: Option<String>) -> CommandResult {
     CommandResult {
         account: None,
+        automation_id: None,
         automation_runs: None,
         changes: None,
         cloneable: None,

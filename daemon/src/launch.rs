@@ -215,6 +215,7 @@ impl Launched {
 pub fn result(ok: bool) -> CommandResult {
     CommandResult {
         account: None,
+        automation_id: None,
         automation_runs: None,
         changes: None,
         cloneable: None,
@@ -998,6 +999,13 @@ impl Daemon {
         if o.chat {
             // A chat has no tool to work in a worktree with, nor the Skill tool.
             args.extend(crate::chat::claude_chat_args(mcp.as_ref()));
+        } else if let Some(reaction) = self.reaction_rule(dir) {
+            // A Reaction's conversation (in its folder, also opened again or woken): told which automation it changes.
+            args.extend(crate::session_args::reaction_args(
+                self.l().plugin_dir.as_deref(),
+                mcp.as_ref(),
+                &reaction,
+            ));
         } else {
             args.extend(agent_worktree_args(self.l().plugin_dir.as_deref(), mcp.as_ref()));
         }
@@ -2856,6 +2864,8 @@ impl Daemon {
     /// opened outside Gasho), and those it started carry what Gasho keeps of them.
     pub fn launched_view(&self, sessions: Vec<SessionInfo>) -> Vec<SessionInfo> {
         let own = self.l().own_pids.lock().unwrap().clone();
+        // Before the sessions' lock: the automations' is never taken inside it the other way round.
+        let reactions = self.automation_ids();
         let mg = self.managed();
         sessions
             .into_iter()
@@ -2880,6 +2890,8 @@ impl Daemon {
                 i.launched_by = m.launched_by.as_ref().map(|lb| parent_now(&mg, lb));
                 i.profile = m.profile();
                 i.account.clone_from(&m.account);
+                // A Reaction's conversation (reactions.rs): known by its folder.
+                i.automation_id = self.reaction_of_folder(&m.cwd).filter(|id| reactions.contains(id));
                 if let Some(h) = &m.hibernated {
                     self.hibernated_info(&i.session_id.clone(), h, &mut i);
                 } else if pending > 0 && self.l().resume_blocked.lock().unwrap().contains(&m.terminal) {

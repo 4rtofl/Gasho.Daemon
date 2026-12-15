@@ -3,9 +3,10 @@
 // SPDX-License-Identifier: MPL-2.0
 
 // Runs the automations (4rtofl/Gasho.Epic#251; Gasho.Hub's docs/automations.md): every minute, reads GitHub for the
-// repositories they watch and looks at the times of those of a schedule, and for each event not done with yet, starts a session in its folder and sends the prompt. Also
-// answers the Gasho server (automation.set, automation.runs) and the control socket (`gasho-daemon automation`), and
-// tells the Gasho server the list.
+// repositories they watch and looks at the times of those of a schedule, and for each event not done with yet, starts
+// a session in its folder and sends the prompt. A run keeps the session's reply to it once its turn ends (its Stop).
+// Also answers the Gasho server (automation.set, automation.runs; the Reactions' messages are reactions.rs's) and the
+// control socket (`gasho-daemon automation`), and tells the Gasho server the list and the runs.
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -16,10 +17,13 @@ use gasho_protocol::{
     HubToDaemon, Int,
 };
 use serde_json::{Value, json};
+use tokio::sync::Mutex as AsyncMutex;
 
 use super::Daemon;
+use super::reactions::DRAFT_NOT_RUN;
 use crate::automations::{
-    DAILY_LIMIT, Event, Events, KEPT_MS, Kind, OVERLAP_MS, Store, check, fill, github, matches, repo_of, schedule,
+    DAILY_LIMIT, Event, Events, KEPT_MS, Kind, OVERLAP_MS, Store, check, check_emoji, check_name, definition, fill,
+    github, matches, repo_of, schedule, summary_of,
 };
 use crate::control::failure;
 use crate::launch::{InputFrom, Switches, error, result};
@@ -31,7 +35,10 @@ use crate::util::now_ms;
 pub(super) const AUTOMATIONS_EVERY: Duration = Duration::from_secs(60);
 /// The runs automation.runs gives when it does not say how many.
 const RUNS_DEFAULT: usize = 100;
-const NO_SUCH: &str = "その自動処理はありません。";
+pub(super) const NO_SUCH: &str = "その自動処理はありません。";
+/// How long after a run its session is looked for, to tell that it ended before its reply (see finish_gone_runs): a
+/// run of an older version, whose session ended long ago, is noted ended without being told again.
+const TELL_ENDED_MS: i64 = 24 * 3600 * 1000;
 
 /// The automations, as kept in the state folder, and what the daemon keeps of them while it runs.
 pub(crate) struct Automations {
@@ -40,14 +47,28 @@ pub(crate) struct Automations {
     looking: AtomicBool,
     /// The list as last sent to the Gasho server: the same is not sent again.
     sent: Mutex<String>,
+    /// The sessions of the conversations are started or opened again one at a time (reactions.rs).
+    pub(super) chatting: AsyncMutex<()>,
+    /// The automations being made (automation.create) while their conversation's session starts: id → name.
+    pub(super) making: Mutex<BTreeMap<String, String>>,
     /// The tests' stand-in for starting a session: what would have been started (folder, name, prompt, chrome).
     #[cfg(test)]
-    started: Mutex<Option<Vec<Started>>>,
+    pub(super) started: Mutex<Option<Vec<Started>>>,
+    /// The tests' stand-in for the sessions of the conversations: those started (folder, name, opened again from), and
+    /// those removed.
+    #[cfg(test)]
+    pub(super) chats: Mutex<Option<Vec<Chat>>>,
+    #[cfg(test)]
+    pub(super) removed_chats: Mutex<Vec<String>>,
 }
 
 /// A session the tests' stand-in would have started: folder, name, prompt, and whether with Claude in Chrome.
 #[cfg(test)]
 pub(crate) type Started = (String, String, String, bool);
+
+/// A conversation's session the tests' stand-in would have started: folder, name, and the conversation opened again.
+#[cfg(test)]
+pub(crate) type Chat = (String, String, Option<String>);
 
 impl Automations {
     pub(crate) fn load(state_dir: &std::path::Path) -> Automations {
@@ -55,19 +76,39 @@ impl Automations {
             store: Mutex::new(Store::load(state_dir)),
             looking: AtomicBool::new(false),
             sent: Mutex::new(String::new()),
+            chatting: AsyncMutex::new(()),
+            making: Mutex::new(BTreeMap::new()),
             #[cfg(test)]
             started: Mutex::new(None),
+            #[cfg(test)]
+            chats: Mutex::new(None),
+            #[cfg(test)]
+            removed_chats: Mutex::new(Vec::new()),
         }
     }
 }
 
 /// An automation's definition, as automation.add and automation.update give it.
 struct Definition {
-    name: String,
     trigger: AutomationTrigger,
     folder: AutomationFolder,
     prompt: String,
     chrome: Option<bool>,
+}
+
+/// An emoji as automation.add and automation.update give it (`emoji`): absent keeps the one there is (None), null or
+/// "" takes it away (Some(None)).
+fn emoji_of(v: &Value) -> Result<Option<Option<String>>, String> {
+    match v.get("emoji") {
+        None => Ok(None),
+        Some(Value::Null) => Ok(Some(None)),
+        Some(Value::String(e)) if e.is_empty() => Ok(Some(None)),
+        Some(Value::String(e)) => match check_emoji(e) {
+            Some(why) => Err(why),
+            None => Ok(Some(Some(e.clone()))),
+        },
+        Some(_) => Err("絵文字は文字で指定してください。".into()),
+    }
 }
 
 /// An event that starts an automation.
@@ -77,12 +118,13 @@ struct Due {
 }
 
 impl Daemon {
-    fn store(&self) -> std::sync::MutexGuard<'_, Store> {
+    pub(super) fn store(&self) -> std::sync::MutexGuard<'_, Store> {
         self.automations.store.lock().unwrap()
     }
 
     /// Tells the Gasho server the list, when it has changed since it was last told.
     pub(super) fn emit_automations(&self) {
+        self.follow_chat_ids();
         if !self.hub.connected() {
             return;
         }
@@ -105,6 +147,68 @@ impl Daemon {
         self.automations.sent.lock().unwrap().clear();
     }
 
+    /// Tells the Gasho server a run, recorded or ended (automationRun).
+    fn emit_run(&self, run: AutomationRun) {
+        if self.hub.connected() {
+            self.hub.send(DaemonToHub::AutomationRun { run });
+        }
+    }
+
+    /// A turn of a session ended (its Stop hook, with Claude's reply): the run that started the session, if it waits
+    /// for that, keeps the reply and the time, and is told again.
+    pub(super) fn automation_turn_ended(&self, session_id: &str, payload: &Value) {
+        let reply = payload
+            .get("last_assistant_message")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let run = {
+            let mut s = self.store();
+            let run = s.finish_run(session_id, summary_of(reply), now_ms());
+            if run.is_some() {
+                s.save_runs();
+            }
+            run
+        };
+        if let Some(run) = run {
+            log!("automation {}: its session {session_id} replied", run.name);
+            self.emit_run(run);
+        }
+    }
+
+    /// The runs whose session ended or was removed before it replied: noted ended then, without a summary, so that
+    /// they do not look at work forever. Those of the last TELL_ENDED_MS are told again.
+    fn finish_gone_runs(&self) {
+        let waiting: Vec<String> = {
+            let s = self.store();
+            s.runs
+                .iter()
+                .filter(|r| r.finished_at.is_none() && r.skipped.is_none())
+                .filter_map(|r| r.session_id.clone())
+                .collect()
+        };
+        if waiting.is_empty() {
+            return;
+        }
+        let gone: Vec<String> = {
+            let mg = self.managed();
+            waiting.into_iter().filter(|id| mg.find(id).is_none()).collect()
+        };
+        if gone.is_empty() {
+            return;
+        }
+        let now = now_ms();
+        let ended: Vec<AutomationRun> = {
+            let mut s = self.store();
+            let ended: Vec<AutomationRun> = gone.iter().filter_map(|id| s.finish_run(id, None, now)).collect();
+            s.save_runs();
+            ended
+        };
+        for run in ended.into_iter().filter(|r| r.at.0 >= now - TELL_ENDED_MS) {
+            log!("automation {}: its session ended before it replied", run.name);
+            self.emit_run(run);
+        }
+    }
+
     // ---- reading GitHub and the times, and starting sessions ----
 
     /// Looks at the events once: does nothing while the last look goes on.
@@ -112,6 +216,7 @@ impl Daemon {
         if self.automations.looking.swap(true, Ordering::SeqCst) {
             return;
         }
+        self.finish_gone_runs();
         let due = self.due_events(now_ms()).await;
         for d in due {
             self.run_automation(d).await;
@@ -125,13 +230,18 @@ impl Daemon {
         let (automations, read) = {
             let s = self.store();
             (
-                s.automations.iter().filter(|a| a.enabled).cloned().collect::<Vec<_>>(),
+                s.automations
+                    .iter()
+                    .filter(|a| a.enabled && definition(a).is_some())
+                    .cloned()
+                    .collect::<Vec<_>>(),
                 s.events.read.clone(),
             )
         };
+        let trigger = |a: &Automation| a.trigger.clone().unwrap_or(AutomationTrigger::Unrecognized);
         let mut found: Vec<(Automation, Event)> = Vec::new();
         for a in &automations {
-            if let AutomationTrigger::Schedule { at, days } = &a.trigger
+            if let AutomationTrigger::Schedule { at, days } = &trigger(a)
                 && let Some(t) = schedule::latest(at, days.as_deref(), now)
             {
                 let event = Event {
@@ -143,10 +253,14 @@ impl Daemon {
                 found.push((a.clone(), event));
             }
         }
-        let mut by_repo: BTreeMap<String, Vec<&Automation>> = BTreeMap::new();
+        let mut by_repo: BTreeMap<String, Vec<(&Automation, AutomationTrigger)>> = BTreeMap::new();
         for a in &automations {
-            if let Some(repo) = repo_of(&a.trigger) {
-                by_repo.entry(repo.to_ascii_lowercase()).or_default().push(a);
+            let t = trigger(a);
+            if let Some(repo) = repo_of(&t) {
+                by_repo
+                    .entry(repo.to_ascii_lowercase())
+                    .or_default()
+                    .push((a, t.clone()));
             }
         }
         let mut errors: Vec<(String, Option<String>)> = Vec::new();
@@ -156,15 +270,15 @@ impl Daemon {
             let since = read
                 .get(&repo)
                 .copied()
-                .unwrap_or_else(|| list.iter().map(|a| a.active_since.0).min().unwrap_or(now))
+                .unwrap_or_else(|| list.iter().map(|(a, _)| a.active_since.0).min().unwrap_or(now))
                 - OVERLAP_MS;
-            let has = |f: fn(&AutomationTrigger) -> bool| list.iter().any(|a| f(&a.trigger));
+            let has = |f: fn(&AutomationTrigger) -> bool| list.iter().any(|(_, t)| f(t));
             let wants = github::Wants {
                 updates: has(|t| matches!(t, AutomationTrigger::Review { .. } | AutomationTrigger::Comment { .. })),
                 checks: has(|t| matches!(t, AutomationTrigger::Checks { .. })),
                 requests: has(|t| matches!(t, AutomationTrigger::ReviewRequest { .. })),
             };
-            let name = repo_of(&list[0].trigger).unwrap_or(&repo).to_string();
+            let name = repo_of(&list[0].1).unwrap_or(&repo).to_string();
             match github::read(&self.cfg.gh_bin, &name, since, now, wants).await {
                 Ok(r) => {
                     // Reviews and comments as far back as the events done with are kept (KEPT_MS): those of the issues
@@ -176,17 +290,17 @@ impl Daemon {
                         _ => since.min(now - KEPT_MS),
                     };
                     for e in r.events.into_iter().filter(|e| e.at >= from(e)) {
-                        for a in list.iter().filter(|a| matches(&a.trigger, &e)) {
+                        for (a, _) in list.iter().filter(|(_, t)| matches(t, &e)) {
                             found.push(((*a).clone(), e.clone()));
                         }
                     }
                     reads.push((repo, r.until));
-                    errors.extend(list.iter().map(|a| (a.id.clone(), None)));
+                    errors.extend(list.iter().map(|(a, _)| (a.id.clone(), None)));
                 }
                 Err(e) => {
                     log!("automations: cannot read {name} on GitHub: {e}");
                     let said = format!("GitHub を読めません：{}", e.chars().take(300).collect::<String>());
-                    errors.extend(list.iter().map(|a| (a.id.clone(), Some(said.clone()))));
+                    errors.extend(list.iter().map(|(a, _)| (a.id.clone(), Some(said.clone()))));
                 }
             }
         }
@@ -227,8 +341,7 @@ impl Daemon {
     /// Runs an automation on an event: notes it done (before anything else, so that it is run once also if gasho-daemon
     /// stops meanwhile), then starts the session, or records why not.
     async fn run_automation(self: &Arc<Self>, due: Due) {
-        let now = now_ms();
-        let (automation, started_today) = {
+        let automation = {
             let mut s = self.store();
             // Paused, changed or removed since the events were read: as it is now.
             let Some(a) = s
@@ -245,10 +358,19 @@ impl Daemon {
             }
             s.events.done.insert(key, due.event.at);
             s.save_events();
-            let started = s.started_since(schedule::midnight(now));
-            (a, started)
+            a
         };
-        let e = &due.event;
+        self.start_run(&automation, &due.event).await;
+    }
+
+    /// Starts the session of an automation (one that is defined) on an event, or records why not, and tells the run.
+    pub(super) async fn start_run(self: &Arc<Self>, automation: &Automation, e: &Event) -> AutomationRun {
+        let now = now_ms();
+        let started_today = self.store().started_since(schedule::midnight(now));
+        let (folder, prompt) = match definition(automation) {
+            Some((_, folder, prompt)) => (folder.clone(), prompt.to_string()),
+            None => (AutomationFolder::Unrecognized, String::new()),
+        };
         let mut run = AutomationRun {
             id: random_hex(8),
             automation_id: automation.id.clone(),
@@ -259,6 +381,8 @@ impl Daemon {
             session_id: None,
             skipped: None,
             error: None,
+            summary: None,
+            finished_at: None,
         };
         if started_today >= DAILY_LIMIT {
             run.skipped = Some(AutomationSkip::DailyLimit);
@@ -266,7 +390,7 @@ impl Daemon {
                 "今日はもう {DAILY_LIMIT} 個のセッションを起動したので、見送りました。"
             ));
         } else {
-            match self.automation_folder(&automation.folder, e) {
+            match self.automation_folder(&folder, e) {
                 Err(why) => {
                     run.skipped = Some(AutomationSkip::NoWorktree);
                     run.error = Some(why);
@@ -279,12 +403,7 @@ impl Daemon {
                     };
                     let name: String = name.chars().take(60).collect();
                     match self
-                        .start_automation_session(
-                            &cwd,
-                            &name,
-                            &fill(&automation.prompt, e),
-                            automation.chrome == Some(true),
-                        )
+                        .start_automation_session(&cwd, &name, &fill(&prompt, e), automation.chrome == Some(true))
                         .await
                     {
                         Ok((id, warning)) => {
@@ -311,11 +430,13 @@ impl Daemon {
         );
         {
             let mut s = self.store();
-            s.add_run(run);
+            s.add_run(run.clone());
             s.save_runs();
             s.save_automations();
         }
         self.emit_automations();
+        self.emit_run(run.clone());
+        run
     }
 
     /// The folder to start in: the automation's own, or the worktree that has the pull request's branch checked out
@@ -406,8 +527,9 @@ impl Daemon {
 
     // ---- the Gasho server ----
 
-    /// Answers automation.set and automation.runs; gives back the rest.
+    /// Answers automation.set and automation.runs, and the Reactions' messages (reactions.rs); gives back the rest.
     pub(super) fn on_automation_message(self: &Arc<Self>, m: HubToDaemon) -> Option<HubToDaemon> {
+        let m = self.on_reaction_message(m)?;
         let (request_id, r) = match m {
             HubToDaemon::AutomationSet {
                 request_id,
@@ -433,12 +555,16 @@ impl Daemon {
         None
     }
 
-    /// Pauses or resumes the automation `id` (or of that name); resumed, it starts on the events from now on only.
+    /// Pauses or resumes the automation `id` (or of that name); resumed, it starts on the events from now on only. A
+    /// draft is not resumed: it has nothing to run on.
     fn toggle_automation(&self, id: &str, enabled: bool) -> Result<Automation, String> {
         let a = {
             let mut s = self.store();
             let i = s.find(id).ok_or(NO_SUCH)?;
             let a = &mut s.automations[i];
+            if enabled && a.draft == Some(true) {
+                return Err(DRAFT_NOT_RUN.into());
+            }
             if a.enabled != enabled {
                 a.enabled = enabled;
                 if enabled {
@@ -480,24 +606,7 @@ impl Daemon {
             "automation.set" => self
                 .toggle_automation(&s("id"), req.get("enabled") == Some(&Value::Bool(true)))
                 .map(|a| json!({ "automation": a })),
-            "automation.remove" => {
-                let removed = {
-                    let mut st = self.store();
-                    st.find(&s("id")).map(|i| {
-                        let a = st.automations.remove(i);
-                        st.save_automations();
-                        a
-                    })
-                };
-                match removed {
-                    None => Err(NO_SUCH.to_string()),
-                    Some(a) => {
-                        log!("automation {} removed", a.name);
-                        self.emit_automations();
-                        Ok(json!({ "removed": a }))
-                    }
-                }
-            }
+            "automation.remove" => self.remove_automation(&s("id")).await.map(|a| json!({ "removed": a })),
             "automation.runs" => {
                 let st = self.store();
                 let id = req.get("id").and_then(Value::as_str);
@@ -525,15 +634,14 @@ impl Daemon {
         }
     }
 
-    /// The definition's fields (name, trigger, folder, prompt, chrome), checked: a folder must be there.
-    async fn definition_of(v: &Value) -> Result<Definition, String> {
-        let name = v.get("name").and_then(Value::as_str).unwrap_or_default().to_string();
+    /// The definition's fields (trigger, folder, prompt, chrome), checked with the name: a folder must be there.
+    async fn definition_of(name: &str, v: &Value) -> Result<Definition, String> {
         let prompt = v.get("prompt").and_then(Value::as_str).unwrap_or_default().to_string();
         let trigger: AutomationTrigger = serde_json::from_value(v.get("trigger").cloned().unwrap_or_default())
             .map_err(|e| format!("出来事の指定が正しくありません：{e}"))?;
         let folder: AutomationFolder = serde_json::from_value(v.get("folder").cloned().unwrap_or_default())
             .map_err(|e| format!("フォルダーの指定が正しくありません：{e}"))?;
-        if let Some(why) = check(&name, &trigger, &folder, &prompt) {
+        if let Some(why) = check(name, &trigger, &folder, &prompt) {
             return Err(why);
         }
         if let AutomationFolder::Path(p) = &folder
@@ -547,7 +655,6 @@ impl Daemon {
             Some(_) => return Err("chrome は true か false です。".into()),
         };
         Ok(Definition {
-            name,
             trigger,
             folder,
             prompt,
@@ -556,26 +663,30 @@ impl Daemon {
     }
 
     async fn add_automation(&self, v: &Value) -> Result<Value, String> {
+        let name = v.get("name").and_then(Value::as_str).unwrap_or_default().to_string();
         let Definition {
-            name,
             trigger,
             folder,
             prompt,
             chrome,
-        } = Self::definition_of(v).await?;
+        } = Self::definition_of(&name, v).await?;
+        let emoji = emoji_of(v)?.flatten();
         let now = now_ms();
         let a = Automation {
             id: random_hex(4),
             name,
-            trigger,
-            folder,
-            prompt,
+            emoji,
+            draft: None,
+            trigger: Some(trigger),
+            folder: Some(folder),
+            prompt: Some(prompt),
             chrome,
             enabled: v.get("enabled") != Some(&Value::Bool(false)),
             created_at: Int(now),
             active_since: Int(now),
             last_run_at: None,
             error: None,
+            chat_session_id: None,
         };
         {
             let mut s = self.store();
@@ -590,15 +701,21 @@ impl Daemon {
         Ok(json!({ "automation": a }))
     }
 
-    /// Changes an automation's definition: it starts on the events from now on only, as a new one does.
+    /// Changes an automation's definition: it starts on the events from now on only, as a new one does. A draft given
+    /// a definition is a draft no more, and is enabled. Without a `trigger`, only the name and the emoji of a draft
+    /// change (it stays a draft). `emoji`: absent keeps it, null or "" takes it away.
     async fn update_automation(&self, id: &str, v: &Value) -> Result<Value, String> {
-        let Definition {
-            name,
-            trigger,
-            folder,
-            prompt,
-            chrome,
-        } = Self::definition_of(v).await?;
+        let name = v.get("name").and_then(Value::as_str).unwrap_or_default().to_string();
+        let defined = match v.get("trigger") {
+            None | Some(Value::Null) => {
+                if let Some(why) = check_name(&name) {
+                    return Err(why);
+                }
+                None
+            }
+            Some(_) => Some(Self::definition_of(&name, v).await?),
+        };
+        let emoji = emoji_of(v)?;
         let a = {
             let mut s = self.store();
             let i = s.find(id).ok_or(NO_SUCH)?;
@@ -606,13 +723,27 @@ impl Daemon {
                 return Err(format!("同じ名前の自動処理があります：{name}"));
             }
             let a = &mut s.automations[i];
+            match defined {
+                Some(d) => {
+                    if a.draft.take().is_some() {
+                        a.enabled = true;
+                    }
+                    a.trigger = Some(d.trigger);
+                    a.folder = Some(d.folder);
+                    a.prompt = Some(d.prompt);
+                    a.chrome = d.chrome;
+                    a.active_since = Int(now_ms());
+                    a.error = None;
+                }
+                None if a.draft != Some(true) => {
+                    return Err("出来事・フォルダー・送る文も指定してください。".into());
+                }
+                None => {}
+            }
             a.name = name;
-            a.trigger = trigger;
-            a.folder = folder;
-            a.prompt = prompt;
-            a.chrome = chrome;
-            a.active_since = Int(now_ms());
-            a.error = None;
+            if let Some(e) = emoji {
+                a.emoji = e;
+            }
             let a = a.clone();
             s.save_automations();
             a

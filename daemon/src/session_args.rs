@@ -304,6 +304,34 @@ pub fn agent_worktree_args(plugin_dir: Option<&Path>, mcp: Option<&GashoMcp>) ->
     args
 }
 
+/// What a Reaction's conversation may use without asking (4rtofl/Gasho.Epic#823): `gasho-daemon automation`, and the
+/// skills (manage-gasho-automations). Nothing more.
+pub const REACTION_ALLOWED: [&str; 2] = ["Bash(gasho-daemon automation:*)", "Skill"];
+
+/// The arguments of a Reaction's conversation (the session of an automation, Automation.chatSessionId): those of
+/// agent_worktree_args, with `reaction` (what the conversation is for, reactions.rs) appended to the rule, and
+/// REACTION_ALLOWED allowed with the tools of Gasho's MCP server. `--append-system-prompt` and `--allowedTools` are given
+/// once each: Claude Code keeps one of each.
+pub fn reaction_args(plugin_dir: Option<&Path>, mcp: Option<&GashoMcp>, reaction: &str) -> Vec<String> {
+    let mut args = Vec::new();
+    if let Some(dir) = plugin_dir {
+        args.push("--plugin-dir".into());
+        args.push(dir.to_string_lossy().into_owned());
+    }
+    args.push("--append-system-prompt".into());
+    args.push(format!(
+        "{}\n\n{reaction}",
+        system_prompt(mcp.map_or_else(Tools::default, |m| m.tools))
+    ));
+    let mut allowed: Vec<String> = REACTION_ALLOWED.iter().map(|t| t.to_string()).collect();
+    if let Some(mcp) = mcp {
+        args.extend(mcp.claude_args().into_iter().filter(|a| a.starts_with("--mcp-config=")));
+        allowed.extend(mcp.tools.claude_tool_names());
+    }
+    args.push(format!("--allowedTools={}", allowed.join(",")));
+    args
+}
+
 /// Gasho's MCP server (`gasho-daemon mcp`, mcp.rs), which the sessions are given, with its tools (`tools`): run by the program that stays across updates
 /// (install::lasting_program, `current`'s gasho-daemon for an installed version), as a session may outlive the version
 /// that started it.

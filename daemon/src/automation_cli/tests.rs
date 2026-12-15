@@ -200,3 +200,74 @@ async fn add_and_edit_make_an_automation_of_a_review_requested_and_put_claude_in
         assert!(d.asked.borrow().iter().all(|r| r["op"] == "automation.list"), "{wrong}");
     }
 }
+
+#[tokio::test]
+async fn add_and_edit_give_an_emoji_and_take_it_away() {
+    let d = daemon(json!({ "ok": true, "automations": [] }));
+    let a = args("add --name m --emoji 🔧 --on schedule --at 09:00 --cwd w --prompt p");
+    automation_command(&a, &io(&d)).await.unwrap();
+    assert_eq!(asked(&d, "automation.add")["automation"]["emoji"], "🔧");
+
+    let mut with_emoji = triage();
+    with_emoji["emoji"] = json!("👀");
+    let d = daemon(json!({ "ok": true, "automations": [with_emoji] }));
+    automation_command(&args("edit triage --emoji 🩹"), &io(&d))
+        .await
+        .unwrap();
+    let sent = asked(&d, "automation.update")["automation"].clone();
+    assert_eq!(sent["emoji"], "🩹");
+    assert_eq!(sent["trigger"], triage()["trigger"]);
+    let d = daemon(json!({ "ok": true, "automations": [triage()] }));
+    automation_command(&[s("edit"), s("triage"), s("--emoji"), s("")], &io(&d))
+        .await
+        .unwrap();
+    assert_eq!(asked(&d, "automation.update")["automation"]["emoji"], "");
+    // Not given: the daemon keeps the one there is.
+    let d = daemon(json!({ "ok": true, "automations": [triage()] }));
+    automation_command(&args("edit triage --name t2"), &io(&d))
+        .await
+        .unwrap();
+    assert!(asked(&d, "automation.update")["automation"].get("emoji").is_none());
+}
+
+fn s(v: &str) -> String {
+    v.to_string()
+}
+
+fn draft() -> Value {
+    json!({ "id": "d1", "name": "朝のまとめ", "draft": true, "enabled": false, "emoji": "☀️", "chatSessionId": "c1" })
+}
+
+#[tokio::test]
+async fn edit_defines_a_draft_with_all_of_its_definition_at_once() {
+    let d = daemon(json!({ "ok": true, "automations": [draft()] }));
+    let a = args("edit d1 --on schedule --at 09:00 --days mon,fri --cwd w --prompt /cur");
+    automation_command(&a, &io(&d)).await.unwrap();
+    assert_eq!(
+        asked(&d, "automation.update"),
+        json!({ "op": "automation.update", "id": "d1", "automation": { "name": "朝のまとめ",
+            "trigger": { "type": "schedule", "at": "09:00", "days": ["mon", "fri"] },
+            "folder": { "type": "path", "path": "/here/w" }, "prompt": "/cur" } })
+    );
+    // Renamed only, it stays a draft: no definition is sent.
+    let d = daemon(json!({ "ok": true, "automations": [draft()] }));
+    automation_command(&args("edit 朝のまとめ --name 朝 --emoji 🌅"), &io(&d))
+        .await
+        .unwrap();
+    assert_eq!(
+        asked(&d, "automation.update")["automation"],
+        json!({ "name": "朝", "emoji": "🌅" })
+    );
+    // A part of a definition is refused before the daemon is asked.
+    for a in [
+        "edit d1 --on schedule --at 09:00 --cwd w",
+        "edit d1 --on schedule --at 09:00 --prompt p",
+        "edit d1 --cwd w --prompt p",
+        "edit d1 --chrome",
+    ] {
+        let d = daemon(json!({ "ok": true, "automations": [draft()] }));
+        let e = automation_command(&args(a), &io(&d)).await.unwrap_err();
+        assert!(e.contains("is a draft"), "{a}: {e}");
+        assert!(d.asked.borrow().iter().all(|r| r["op"] == "automation.list"), "{a}");
+    }
+}

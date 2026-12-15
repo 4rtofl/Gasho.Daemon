@@ -9,7 +9,26 @@ description: GitHub の出来事（PR へのレビュー、レビューの依頼
 
 # Gasho の自動処理を作る・直す
 
-自動処理は、gasho-daemon が 1 分おきに GitHub（`gh`）と時刻を見て、条件に合う出来事があると、決めたフォルダーでセッションを起動し、決めた文を送るもの。登録・変更・一覧・停止・削除は `gasho-daemon automation` でする。登録した自動処理と、起動したセッション・見送った出来事の記録は、Gasho の画面の「自動処理」に出る。
+自動処理は、gasho-daemon が 1 分おきに GitHub（`gh`）と時刻を見て、条件に合う出来事があると、決めたフォルダーでセッションを起動し、決めた文を送るもの。登録・変更・一覧・停止・削除は `gasho-daemon automation` でする。登録した自動処理と、起動したセッション・見送った出来事の記録は、Gasho の画面の「自動処理」に出る。Beta 機能「Reactions」が On の画面では、自動処理を「Reaction」と呼び、1 つずつに絵文字と会話がある（下の「Reaction の会話から呼ばれたとき」）。CLI とこのスキルの名前は変わらない。
+
+## Reaction の会話から呼ばれたとき
+
+Gasho の画面の「新しい Reaction」で作った Reaction には、gasho-daemon が会話のセッションを起動する。そのセッションの system prompt には「この会話は Reaction（ID …）の会話である」と、その ID が書いてある。その会話から呼ばれたら、次のとおりにする。
+
+- 直すのは、その ID の Reaction だけ。`automation add` で新しく作らず、ほかの自動処理を直さず、`automation remove` で消さない（消すのは画面のごみ箱から。会話のセッションも一緒に終わる）。
+- コマンドは、下の `$GD` を使わず、`gasho-daemon automation …` の形のまま実行する。この形だけは、許可を聞かずに動く。
+- 作りかけ（`list` で `"draft": true`。`trigger`・`folder`・`prompt` が無く、`enabled` は false）は、いつ何をするかがまだ決まっていない。`edit <ID>` に `--on`・（`--worktree` か `--cwd`）・`--prompt` をまとめて渡すと、作りかけでなくなり、そのときから有効になる。どれかが欠けると断られる。
+- 頼まれた文から出来事・条件・フォルダー・送る文が決まるなら、下の「3. 登録する前に見せて確かめる」を挟まずに `edit` を流し、決めたこと（出来事・条件・フォルダー・送る文）を表にして返す。決まらないところ（どのリポジトリか、誰のレビューか、どのフォルダーか）があれば、流す前に聞く。
+- 止める・再開するは `pause <ID>`・`resume <ID>`。作りかけは再開できない（先に決める）。
+- 名前と絵文字は、画面の鉛筆からも変わる。頼まれたら `edit <ID> --name 名前`・`edit <ID> --emoji 絵文字`（`--emoji ''` で外す）。作りかけのまま名前と絵文字だけを変えても、作りかけのまま。
+- Reaction が動くと、起動したセッションの最後の返答が、画面でこの会話に投稿として並ぶ。前に動いたときの結果を聞かれたら `gasho-daemon automation runs <ID>` を読む（`summary` が返答、`skipped` と `error` が見送りの理由）。
+
+```sh
+gasho-daemon automation list
+gasho-daemon automation edit 3f9a --on review --repo 4rtofl/Gasho.Epic --state changes_requested \
+  --worktree --prompt '/auto-review-triage {number}'
+gasho-daemon automation runs 3f9a --limit 5
+```
 
 ## 1. gasho-daemon の呼び方を決める
 
@@ -42,6 +61,7 @@ $GD automation list
 - 自動のレビューの判定が本文にだけ書かれる（「判定: ❌ Reject」など）ときは、`--state` ではなく `--body` で絞る。
 - `--chrome` を付けると、セッションを Claude in Chrome つきで起動する（`session launch --chrome` と同じ）。画面を実際に触って確かめさせたいとき（検証ステージの画面のレビューなど）に付ける。
 - 名前（`--name`）は画面と記録に出る。起動したセッションの名前は「<名前> #<PR の番号>」になる。
+- 絵文字（`--emoji`）は、Reactions の画面で名前の代わりに出る。1 つだけ（国旗・肌の色・ZWJ でつないだものも 1 つと数える）。無ければ、名前の頭文字が出る。
 
 条件が頼まれた文から決まらないとき（誰のレビューか、どのリポジトリか、どの判定か）は、決めずに利用者に聞く。条件が広すぎると、関係の無い出来事でもセッションが起動する。
 
@@ -69,6 +89,7 @@ $GD automation add --name epic-review --on review-request --repo 4rtofl/Gasho.Ep
 $GD automation list                          # 一覧（JSON）
 $GD automation edit triage --author other    # 指定した項目だけ変える。空の値（--body ''）でその条件を外す
 $GD automation edit triage --chrome=false    # Claude in Chrome を外す（--chrome で付ける）
+$GD automation edit triage --emoji 🩹        # 絵文字を付ける・変える（--emoji '' で外す）
 $GD automation pause triage                  # 止める。再開するまで何も起動しない
 $GD automation resume triage                 # 再開する。再開したあとの出来事から起動する
 $GD automation remove triage                 # 消す（記録は残る）
@@ -84,3 +105,4 @@ $GD automation runs triage --limit 20        # 起動したセッションと、
 - PR のブランチの worktree が無いとき、fork の PR のとき、リポジトリが Gasho に登録されていないときは、worktree を作らずに見送り、記録に残る。
 - 自動処理は、Claude Code の「このフォルダーを信頼するか」の確認に答えない（PR のブランチが、知らない設定を持ち込むことがあるため）。まだ信頼していないフォルダーでは起動できず、記録に理由が残る。そのフォルダーで一度 Claude Code を開いて信頼すると、次から起動できる。
 - GitHub を読めないとき（`gh` にログインしていない、リポジトリの名前の誤りなど）は、`list` のその自動処理の `error` に出る。
+- 画面の ▷（今すぐ動かす）で動かしたときは、出来事が `manual` の記録になり、送る文の `{number}` などは空で埋まる。フォルダーが `--worktree` の自動処理は、動かす PR が決まらないので ▷ では動かせない。

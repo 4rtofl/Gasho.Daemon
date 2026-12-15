@@ -9,11 +9,13 @@
 //    the whole message. It is read only, never written.
 // 2. typify makes an optional array or map a `Vec` or a map that is not written when empty; that loses the difference
 //    between "absent" and "empty". It becomes an `Option<…>` that is not written when it is `None`. Likewise an optional
-//    field of `unknown` reads `null` as `Some(Value::Null)`, not as absent (serde's way with any `Option`).
+//    field of `unknown` reads `null` as `Some(Value::Null)`, not as absent (serde's way with any `Option`), and an
+//    optional field that may be `null` (`emoji?: string | null`) becomes an `Option<Option<…>>`: `Some(None)` is `null`.
 // Before typify, a union of enums of strings (`SwitchField | "files"`) becomes one enum of strings, which then gets
 // `Unrecognized` too, and the members of a tagged union that have the same tag (a result that is `ok` or not) become
 // one, so that typify makes it a tagged enum. The protocol's `Int` (`@asType integer`) becomes `crate::int::Int`, which reads a finite number
 // rounded. See ../../protocol/README.md for how it is run.
+use std::collections::HashSet;
 use std::process::ExitCode;
 
 use quote::quote;
@@ -39,9 +41,66 @@ struct Fix {
     optional_fields: usize,
     /// How many optional fields of `unknown` read `null` as a value.
     unknown_fields: usize,
+    /// The optional properties that may be `null` (nullable_of), and how many became `Option<Option<…>>`.
+    nullable: HashSet<(String, String)>,
+    nullable_fields: usize,
+}
+
+/// The serde name of an item (`#[serde(rename = "…")]`), else its Rust name.
+fn serde_name(attrs: &[Attribute], ident: &syn::Ident) -> String {
+    for a in attrs.iter().filter(|a| a.path().is_ident("serde")) {
+        let flat = quote!(#a).to_string().replace(' ', "");
+        if let Some(rest) = flat.split("rename=\"").nth(1)
+            && let Some(name) = rest.split('"').next()
+        {
+            return name.to_string();
+        }
+    }
+    ident.to_string()
+}
+
+impl Fix {
+    /// The fields of the item `owner` (a struct's name, or a variant's tag) that may be `null`: `Option<T>` becomes
+    /// `Option<Option<T>>`, read with crate::unknown::nullable.
+    fn nullable_fields(&mut self, owner: &str, fields: &mut Fields) {
+        for f in fields.iter_mut() {
+            let Some(ident) = f.ident.clone() else { continue };
+            if !self
+                .nullable
+                .contains(&(owner.to_string(), serde_name(&f.attrs, &ident)))
+            {
+                continue;
+            }
+            for a in f.attrs.iter_mut() {
+                let flat = quote!(#a).to_string().replace(' ', "");
+                if !a.path().is_ident("serde") || !flat.contains("default") {
+                    continue;
+                }
+                let changed = flat.replacen("default", "default,deserialize_with=\"crate::unknown::nullable\"", 1);
+                let mut parsed: syn::DeriveInput =
+                    syn::parse_str(&format!("{changed} struct X;")).expect("a serde attribute parses again");
+                *a = parsed.attrs.remove(0);
+            }
+            let ty = &f.ty;
+            f.ty = parse_quote!(::std::option::Option<#ty>);
+            self.nullable_fields += 1;
+        }
+    }
 }
 
 impl VisitMut for Fix {
+    fn visit_item_struct_mut(&mut self, s: &mut syn::ItemStruct) {
+        let owner = s.ident.to_string();
+        self.nullable_fields(&owner, &mut s.fields);
+        syn::visit_mut::visit_item_struct_mut(self, s);
+    }
+
+    fn visit_variant_mut(&mut self, v: &mut syn::Variant) {
+        let owner = serde_name(&v.attrs, &v.ident);
+        self.nullable_fields(&owner, &mut v.fields);
+        syn::visit_mut::visit_variant_mut(self, v);
+    }
+
     fn visit_item_enum_mut(&mut self, e: &mut ItemEnum) {
         let tagged = serde_attr_has(&e.attrs, "tag=\"type\"") || serde_attr_has(&e.attrs, "tag=\"t\"");
         let untagged = serde_attr_has(&e.attrs, "untagged");
@@ -205,6 +264,49 @@ fn tag_of(members: &[Value]) -> Option<String> {
         .cloned()
 }
 
+/// The optional properties that may be `null` (`"type": [<type>, "null"]`), by what has them: the definition's name, or
+/// the tag of a member of a tagged union (`"automation.edit"`). typify makes them an `Option<…>` that reads `null` as
+/// absent; Fix makes them an `Option<Option<…>>`.
+fn nullable_of(schema: &Value) -> HashSet<(String, String)> {
+    let mut found = HashSet::new();
+    let Some(defs) = schema.get("definitions").and_then(Value::as_object) else {
+        return found;
+    };
+    let mut add = |owner: &str, object: &Value| {
+        let Some(props) = object.get("properties").and_then(Value::as_object) else {
+            return;
+        };
+        let required = |k: &str| {
+            object
+                .get("required")
+                .and_then(Value::as_array)
+                .is_some_and(|r| r.iter().any(|x| x == k))
+        };
+        for (k, p) in props {
+            let null = p
+                .get("type")
+                .and_then(Value::as_array)
+                .is_some_and(|t| t.iter().any(|t| t == "null"));
+            if null && !required(k) {
+                found.insert((owner.to_string(), k.clone()));
+            }
+        }
+    };
+    for (name, def) in defs {
+        add(name, def);
+        let Some(members) = def.get("anyOf").and_then(Value::as_array) else {
+            continue;
+        };
+        let Some(tag) = tag_of(members) else { continue };
+        for m in members {
+            if let Some(Value::String(value)) = m["properties"][tag.as_str()].get("const") {
+                add(value, m);
+            }
+        }
+    }
+    found
+}
+
 /// One schema for a property that two members of a union give: the same one, a boolean for `true` and `false`, else
 /// either of them.
 fn either(a: &Value, b: &Value) -> Value {
@@ -265,6 +367,7 @@ fn generate(schema: &str) -> Result<(String, Fix), String> {
     eprintln!("made {made} single strings into enums");
     let merged = merge_shared_tags(&mut schema);
     eprintln!("merged {merged} members of tagged unions into one with the same tag");
+    let nullable = nullable_of(&schema);
     let schema: schemars::schema::RootSchema =
         serde_json::from_value(schema).map_err(|e| format!("the schema is not JSON Schema: {e}"))?;
     let mut settings = typify::TypeSpaceSettings::default();
@@ -275,7 +378,10 @@ fn generate(schema: &str) -> Result<(String, Fix), String> {
     let mut space = typify::TypeSpace::new(&settings);
     space.add_root_schema(schema).map_err(|e| format!("typify: {e}"))?;
     let mut file: syn::File = syn::parse2(space.to_stream()).map_err(|e| format!("typify's output: {e}"))?;
-    let mut fix = Fix::default();
+    let mut fix = Fix {
+        nullable,
+        ..Fix::default()
+    };
     fix.visit_file_mut(&mut file);
     for item in file.items.iter_mut() {
         let Item::Impl(imp) = item else { continue };
@@ -310,10 +416,11 @@ fn main() -> ExitCode {
     match result {
         Ok(fix) => {
             eprintln!(
-                "wrote {output}: Unrecognized in {} enums, {} optional arrays and maps made Option, {} optional unknowns keep null",
+                "wrote {output}: Unrecognized in {} enums, {} optional arrays and maps made Option, {} optional unknowns keep null, {} nullable fields made Option<Option>",
                 fix.open_enums.len(),
                 fix.optional_fields,
-                fix.unknown_fields
+                fix.unknown_fields,
+                fix.nullable_fields
             );
             ExitCode::SUCCESS
         }

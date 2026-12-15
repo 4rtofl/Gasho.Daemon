@@ -5,7 +5,8 @@
 // `gasho-daemon automation` (4rtofl/Gasho.Epic#251): adds, changes, lists, pauses and removes the automations that
 // start a session on an event of GitHub or at a time (Gasho.Hub's docs/automations.md), through the control socket
 // (automation.*), so that the daemon that runs them takes the change at once. A conversation does it for the person:
-// the skill manage-gasho-automations (claude-plugin/skills) tells it how.
+// the skill manage-gasho-automations (claude-plugin/skills) tells it how. The screens call them Reactions
+// (4rtofl/Gasho.Epic#823): one made there is a draft until `edit` gives it its event, folder and prompt.
 use std::path::Path;
 
 use serde_json::{Map, Value, json};
@@ -13,8 +14,9 @@ use serde_json::{Map, Value, json};
 use crate::control::{ReadText, Request};
 use crate::terminal::BoxFuture;
 
-pub const AUTOMATION_USAGE: &str = "  automation list                                  list the automations as JSON
-  automation add --name NAME --on EVENT [CONDITIONS] (--worktree | --cwd DIR) [--chrome] (--prompt TEXT | --prompt-file FILE | --prompt -)
+pub const AUTOMATION_USAGE: &str = "  automation list                                  list the automations as JSON (a draft has \"draft\": true
+                                                   and no trigger, folder nor prompt; \"emoji\" is its emoji)
+  automation add --name NAME [--emoji EMOJI] --on EVENT [CONDITIONS] (--worktree | --cwd DIR) [--chrome] (--prompt TEXT | --prompt-file FILE | --prompt -)
                                                    add an automation: on EVENT, start a session in the worktree that has
                                                    the pull request's branch (--worktree) or in DIR, and send it the
                                                    prompt with {number}, {repo}, {branch}, {url}, {author} and {title}
@@ -29,11 +31,13 @@ pub const AUTOMATION_USAGE: &str = "  automation list                           
                                                    requested of a person on a pull request, each time it is requested
                                                    (not of a team); --reviewer: of whom (@me: the one gh is logged in
                                                    as), --author: who opened the pull request. --chrome starts the
-                                                   session with Claude in Chrome (as session launch --chrome). Prints
-                                                   it as JSON
+                                                   session with Claude in Chrome (as session launch --chrome).
+                                                   --emoji: one emoji, shown in place of the name. Prints it as JSON
   automation edit <ID|NAME> [OPTIONS]              change what the options of add say (an empty value takes a condition
-                                                   away, --chrome=false takes Claude in Chrome away); it starts on the
-                                                   events from then on
+                                                   or the emoji away, --chrome=false takes Claude in Chrome away); it
+                                                   starts on the events from then on. A draft (made from Gasho's
+                                                   Reactions) is given --on, --worktree or --cwd, and the prompt at
+                                                   once: it is a draft no more, and enabled
   automation pause <ID|NAME>                       pause it: it starts nothing until resumed
   automation resume <ID|NAME>                      resume it: it starts on the events from then on
   automation remove <ID|NAME>                      remove it (its runs stay)
@@ -51,8 +55,9 @@ pub struct AutomationCliIo<'a> {
     pub here_repo: Box<dyn Fn() -> BoxFuture<'a, Option<String>> + 'a>,
 }
 
-const VALUED: [&str; 15] = [
+const VALUED: [&str; 16] = [
     "--name",
+    "--emoji",
     "--on",
     "--repo",
     "--reviewer",
@@ -303,6 +308,9 @@ pub async fn automation_command(args: &[String], io: &AutomationCliIo<'_>) -> Re
             if o.chrome == Some(true) {
                 a["chrome"] = json!(true);
             }
+            if let Some(e) = o.get("emoji").filter(|e| !e.is_empty()) {
+                a["emoji"] = json!(e);
+            }
             let r = call(json!({ "op": "automation.add", "automation": a })).await?;
             // Says (on stderr) when the automations do not run yet.
             list().await?;
@@ -327,22 +335,38 @@ pub async fn automation_command(args: &[String], io: &AutomationCliIo<'_>) -> Re
             let touches_trigger = o.values.contains_key("on")
                 || o.values.contains_key("repo")
                 || CONDITIONS.iter().any(|c| o.values.contains_key(*c));
-            let trigger = if touches_trigger {
-                trigger_of(&o, old.get("trigger"), io).await?
-            } else {
-                old.get("trigger").cloned().unwrap_or_default()
-            };
-            let chrome = o
-                .chrome
-                .unwrap_or_else(|| old.get("chrome") == Some(&Value::Bool(true)));
+            let folder = folder_of(&o, io)?;
+            let prompt = prompt_of(&o, io)?;
+            let draft = old.get("draft") == Some(&Value::Bool(true));
             let mut a = json!({
                 "name": o.get("name").map_or_else(|| old.get("name").cloned().unwrap_or_default(), |n| json!(n)),
-                "trigger": trigger,
-                "folder": folder_of(&o, io)?.unwrap_or_else(|| old.get("folder").cloned().unwrap_or_default()),
-                "prompt": prompt_of(&o, io)?.map_or_else(|| old.get("prompt").cloned().unwrap_or_default(), |p| json!(p)),
             });
-            if chrome {
-                a["chrome"] = json!(true);
+            // Absent: the emoji stays; empty: it is taken away.
+            if let Some(e) = o.get("emoji") {
+                a["emoji"] = json!(e);
+            }
+            let defines = touches_trigger || folder.is_some() || prompt.is_some() || o.chrome.is_some();
+            // A draft only renamed (or given an emoji) stays a draft; one given a definition is given all of it.
+            if !draft || defines {
+                if draft && (!o.values.contains_key("on") || folder.is_none() || prompt.is_none()) {
+                    return Err(format!(
+                        "{id} is a draft: give it --on EVENT, --worktree or --cwd DIR, and the prompt (--prompt TEXT, --prompt-file FILE or --prompt -) at once"
+                    ));
+                }
+                let trigger = if touches_trigger {
+                    trigger_of(&o, old.get("trigger"), io).await?
+                } else {
+                    old.get("trigger").cloned().unwrap_or_default()
+                };
+                let chrome = o
+                    .chrome
+                    .unwrap_or_else(|| old.get("chrome") == Some(&Value::Bool(true)));
+                a["trigger"] = trigger;
+                a["folder"] = folder.unwrap_or_else(|| old.get("folder").cloned().unwrap_or_default());
+                a["prompt"] = prompt.map_or_else(|| old.get("prompt").cloned().unwrap_or_default(), |p| json!(p));
+                if chrome {
+                    a["chrome"] = json!(true);
+                }
             }
             let id = old.get("id").cloned().unwrap_or_default();
             let r = call(json!({ "op": "automation.update", "id": id, "automation": a })).await?;
