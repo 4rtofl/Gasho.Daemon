@@ -217,7 +217,7 @@ async fn a_session_of_codex_is_started_listed_read_typed_into_and_removed_as_fro
             model: Some(SessionModel::Opus),
             effort: None,
             ultracode: None,
-            fast: None,
+            fast: Some(true),
             agent_model: None,
             agent_effort: None,
             files: None,
@@ -225,7 +225,10 @@ async fn a_session_of_codex_is_started_listed_read_typed_into_and_removed_as_fro
         },
     )
     .await;
-    assert_eq!(r, json!({ "ok": true, "queued": false, "unapplied": ["model"] }));
+    assert_eq!(
+        r,
+        json!({ "ok": true, "queued": false, "unapplied": ["model", "fast"] })
+    );
     assert_eq!(f.server.called("turn/start")[0]["input"][0]["text"], "こんにちは");
 
     d.on_hub_message(HubToDaemon::TranscriptGet {

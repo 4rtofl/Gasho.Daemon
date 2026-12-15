@@ -688,6 +688,12 @@ impl Accounts {
         }
     }
 
+    /// The user's settings of Claude Code's account `id` (settings.json in its CLAUDE_CONFIG_DIR, in ~/.claude for
+    /// "home"; an account's own folder links it to that of "home").
+    pub fn claude_settings(&self, id: &str) -> PathBuf {
+        self.dir(Agent::Claude, id).join("settings.json")
+    }
+
     /// Whether `id` is an account of `agent` saved here.
     pub fn has(&self, agent: Agent, id: &str) -> bool {
         self.ids(agent).iter().any(|i| i == id)

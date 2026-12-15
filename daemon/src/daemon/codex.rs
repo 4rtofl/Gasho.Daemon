@@ -476,6 +476,7 @@ impl Daemon {
             (switches.model.is_some(), SwitchField::Model),
             (switches.effort.is_some(), SwitchField::Effort),
             (switches.ultracode.is_some(), SwitchField::Ultracode),
+            (switches.fast.is_some(), SwitchField::Fast),
         ]
         .into_iter()
         .filter_map(|(asked, f)| asked.then_some(f))

@@ -396,6 +396,7 @@ fn with_trust_the_cursor_is_moved_to_yes_before_the_one_enter_and_the_session_st
             settings_of(&s.args),
             json!({
                 "hooks": hooks,
+                "fastModePerSessionOptIn": true,
                 "statusLine": { "type": "command", "command": format!("'{HOST}' 'statusline-relay'") },
             })
         );

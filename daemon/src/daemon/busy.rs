@@ -5,7 +5,7 @@
 // What the sessions Gasho starts need beyond typing text while they are idle (the parts of daemon.ts that
 // 4rtofl/Gasho.Daemon#15 moves): the hooks the daemon holds (a PermissionRequest until it is answered, a PreToolUse
 // while a message is typed as Claude works), the switches typed with an input (the model and the effort level through
-// Claude Code's /model picker, ultracode with /effort ultracode), the user's messages the transcript recorded (to tell
+// Claude Code's /model picker, ultracode with /effort ultracode, fast mode with /fast), the user's messages the transcript recorded (to tell
 // whether an Enter taken late went through, and whether an input kept over a restart was typed), and the name a
 // session takes from its first message. Stopping Claude and its background work is in stopping.rs; the answers to
 // permissions and questions are in answering.rs.
@@ -31,7 +31,8 @@ use crate::managed::{QueuedInput, is_rename, rename_command, session_name};
 use crate::models::{model_name, same_model};
 use crate::permissions::PermissionRequests;
 use crate::screen::{
-    QuestionDialog, Screen, dialog_open, model_picker_options, prompt_box_lines, prompt_rule_ultracode, switch_question,
+    QuestionDialog, Screen, dialog_open, model_picker_options, permission_mode_shown, prompt_box_lines, prompt_fast,
+    prompt_rule_ultracode, switch_question,
 };
 use crate::terminal::BoxFuture;
 use crate::tool_hold::{HeldTools, ToolHold};
@@ -78,9 +79,33 @@ pub(crate) struct Busy {
     pub(crate) clock: Mutex<Option<Instant>>,
 }
 
+/// The switches an input needs, compared with the session's state (see switches_needed).
+#[derive(Debug, Default, PartialEq)]
+pub(crate) struct Needed {
+    pub(crate) model: Option<SessionModel>,
+    pub(crate) effort: Option<EffortLevel>,
+    pub(crate) ultracode: Option<bool>,
+    pub(crate) fast: Option<bool>,
+}
+
+/// What Gasho says when turning fast mode on took the session out of auto mode.
+pub(crate) const AUTO_LEFT: &str =
+    "Fast をオンにしたので、auto mode から外れました（Fast がオンのあいだは auto mode を使えません）。";
+
+/// How long /fast is given to say what it did.
+const FAST_WAIT: Duration = Duration::from_secs(5);
+
+/// Whether a model has no fast mode (Claude Code's fast mode is for Fable 5.2, Opus 5.5 and Opus 5; with another
+/// model, `/fast on` switches the session to Opus).
+fn without_fast(name: &str) -> bool {
+    regex::Regex::new(r"(?i)\b(sonnet|haiku)\b")
+        .expect("a pattern")
+        .is_match(name)
+}
+
 /// Why a switch typed before an input stopped it.
 pub(crate) enum SwitchError {
-    /// Claude Code did not show that it took the Enter of a command ("/model", "/effort ultracode …"). It may still take
+    /// Claude Code did not show that it took the Enter of a command ("/model", "/effort ultracode …", "/fast"). It may still take
     /// it, so nothing else is typed now (keys typed behind it could land in what it opens); the input is tried again
     /// later.
     EnterNotTaken(&'static str),
@@ -601,11 +626,7 @@ impl Daemon {
 
     /// The switches asked for with an input, as the session needs them: compared with its state first, so what an
     /// earlier try switched is not switched again.
-    pub(crate) fn switches_needed(
-        &self,
-        session_id: &str,
-        item: &QueuedInput,
-    ) -> (Option<SessionModel>, Option<EffortLevel>, Option<bool>) {
+    pub(crate) fn switches_needed(&self, session_id: &str, item: &QueuedInput) -> Needed {
         let info: Option<SessionInfo> = self.state.lock().unwrap().tracked.get(session_id).cloned();
         let model = parse_word::<SessionModel>(item.model.as_deref())
             .filter(|m| *m != SessionModel::Unrecognized)
@@ -619,7 +640,13 @@ impl Daemon {
         let ultracode = item
             .ultracode
             .filter(|u| Some(*u) != info.as_ref().and_then(|i| i.ultracode));
-        (model, effort, ultracode)
+        let fast = item.fast.filter(|f| Some(*f) != info.as_ref().and_then(|i| i.fast));
+        Needed {
+            model,
+            effort,
+            ultracode,
+            fast,
+        }
     }
 
     /// Waits until the screen satisfies `done` (polling every 200 ms, up to `ms`), as waitForScreen does.
@@ -903,6 +930,208 @@ impl Daemon {
             failed(out);
         }
         Ok(())
+    }
+
+    /// The name of the model the session uses once `switched` (the model just switched to, if any) is applied, when that
+    /// model has no fast mode (Sonnet, Haiku); None otherwise, and when it is not known.
+    fn model_without_fast(&self, session_id: &str, switched: Option<SessionModel>) -> Option<String> {
+        let (models, current) = {
+            let s = self.state.lock().unwrap();
+            (
+                s.models.clone(),
+                s.tracked.get(session_id).and_then(|i| i.model.clone()),
+            )
+        };
+        let name = match switched {
+            Some(SessionModel::Default) => models
+                .as_ref()
+                .and_then(|m| m.options.iter().find(|o| o.id == SessionModel::Default))
+                .map(|o| o.name.clone()),
+            Some(m) if m != SessionModel::Unrecognized => Some(model_name(models.as_ref(), m)),
+            _ => current,
+        }?;
+        without_fast(&name).then_some(name)
+    }
+
+    /// What the transcript says of /fast: how many of its outputs were read, the state the latest one says, and Claude
+    /// Code's reason when the latest did not switch it.
+    async fn fast_record(&self, session_id: &str) -> (i64, Option<bool>, Option<String>) {
+        match self.reading.get(session_id) {
+            Some(c) => {
+                let c = c.lock().await;
+                (c.meta.fast_records, c.meta.fast, c.meta.fast_refused.clone())
+            }
+            None => (0, None, None),
+        }
+    }
+
+    /// The user's settings of the account the session runs with, where Claude Code saves fast mode.
+    fn fast_settings_of(&self, session_id: &str) -> Option<PathBuf> {
+        let account = self.claude_account_of(session_id)?;
+        Some(self.accounts.claude_settings(&account))
+    }
+
+    /// Turns fast mode on or off for this session only (`/fast on|off`). Not typed when the model has no fast mode
+    /// (`switched`: the model the input switched to). Done when the transcript records what /fast printed ("Fast mode
+    /// ON"; Claude Code's reason when it refused, which the warning quotes), or, for a session whose transcript is not
+    /// followed yet, when the screen shows the `↯` (or no longer does) twice in a row. `fastMode` in the account's
+    /// settings is put back as it was before (see fast_setting.rs). Turning it on leaves auto mode, which the warning
+    /// tells.
+    pub(crate) async fn set_fast(
+        self: &Arc<Self>,
+        terminal: &str,
+        session_id: &str,
+        on: bool,
+        switched: Option<SessionModel>,
+        out: &mut InputOutcome,
+    ) -> Result<(), SwitchError> {
+        let what = if on { "オン" } else { "オフ" };
+        let failed = |out: &mut InputOutcome, why: Option<&str>| {
+            out.warnings.push(match why {
+                Some(w) => format!("Fast を{what}にできませんでした。Claude Code：{w}"),
+                None => format!("Fast を{what}にできませんでした。"),
+            });
+            out.unapplied.push(SwitchField::Fast);
+        };
+        if on && let Some(name) = self.model_without_fast(session_id, switched) {
+            out.warnings.push(format!(
+                "{name} には Fast が無いので、Fast をオンにしませんでした（Fast は Fable 5.2・Opus 5.5・Opus 5 で使えます）。"
+            ));
+            out.unapplied.push(SwitchField::Fast);
+            return Ok(());
+        }
+        let t = &self.l().terminals;
+        let settings = self.fast_settings_of(session_id);
+        let remembered = settings.as_deref().map(crate::fast_setting::remember);
+        if let Some(Err(e)) = &remembered {
+            log!("{session_id}: cannot read fastMode before /fast {e}");
+        }
+        let mode_before = t
+            .screen(terminal)
+            .await
+            .ok()
+            .and_then(|s| permission_mode_shown(&s.plain));
+        let followed = self.follows_transcript(session_id).await;
+        let (records_before, _, _) = self.fast_record(session_id).await;
+        let command = if on { "/fast on" } else { "/fast off" };
+        let typed = self.type_input(terminal, command, false, false, None).await;
+        // Whatever came of it, the default Claude Code saved is put back.
+        if let (Some(file), Some(Ok(before))) = (settings, remembered) {
+            self.put_back_fast_setting(session_id, file, before);
+        }
+        match typed? {
+            TypeResult::Unsure => return Err(SwitchError::EnterNotTaken("/fast")),
+            TypeResult::NotTyped => {
+                failed(out, None);
+                return Ok(());
+            }
+            TypeResult::Sent => {}
+        }
+        let mut answered = false;
+        let mut seen = 0;
+        let mut outcome: Option<Result<bool, Option<String>>> = None;
+        let step = Duration::from_millis(200);
+        for _ in 0..(FAST_WAIT.as_millis() / step.as_millis()) {
+            tokio::time::sleep(step).await;
+            let Ok(s) = t.screen(terminal).await else { continue };
+            // Like a model switch, a change of fast mode reads the whole history again: Claude Code may ask first.
+            if let Some(q) = switch_question(&s.plain) {
+                if answered {
+                    continue;
+                }
+                if !q.about_cache || !q.on_yes {
+                    t.keys(terminal, &["Esc"]).await?;
+                    out.warnings
+                        .push("Claude Code が切り替えの確認を求めたので、Fast を切り替えませんでした。".into());
+                    out.unapplied.push(SwitchField::Fast);
+                    return Ok(());
+                }
+                t.keys(terminal, &["Enter"]).await?;
+                answered = true;
+                continue;
+            }
+            if dialog_open(&s.plain) || prompt_box_lines(&s.plain).is_none() {
+                continue;
+            }
+            if followed {
+                self.read_tails_now().await;
+                let (records, state, refused) = self.fast_record(session_id).await;
+                if records > records_before {
+                    outcome = Some(match refused {
+                        Some(why) => Err(Some(why)),
+                        None => state.ok_or(None),
+                    });
+                    break;
+                }
+            } else {
+                seen = if prompt_fast(&s.plain) == on { seen + 1 } else { 0 };
+                if seen >= 2 {
+                    outcome = Some(Ok(on));
+                    break;
+                }
+            }
+        }
+        match outcome {
+            Some(Ok(now)) if now == on => {}
+            Some(Err(Some(why))) => {
+                failed(out, Some(&why));
+                return Ok(());
+            }
+            _ => {
+                failed(out, None);
+                return Ok(());
+            }
+        }
+        let changed = {
+            let mut s = self.state.lock().unwrap();
+            s.tracked
+                .get_mut(session_id)
+                .is_some_and(|i| i.fast.replace(on) != Some(on))
+        };
+        if changed {
+            self.emit_sessions();
+        }
+        if answered {
+            out.warnings.push(
+                "Fast を切り替えたので、次の返答では会話の履歴を読み直します（時間とトークンが多くかかります）。"
+                    .into(),
+            );
+        }
+        if on && mode_before == Some("auto") {
+            let left = self
+                .wait_picker(
+                    terminal,
+                    |s| prompt_box_lines(&s.plain).is_some() && permission_mode_shown(&s.plain) != Some("auto"),
+                    Duration::from_secs(1),
+                )
+                .await;
+            if left.is_some() {
+                out.warnings.push(AUTO_LEFT.into());
+            }
+        }
+        Ok(())
+    }
+
+    /// Puts `fastMode` in `file` back as it was before /fast, now and again a little later: Claude Code saves it as it
+    /// switches, and may write the file after it has printed what it did.
+    fn put_back_fast_setting(&self, session_id: &str, file: PathBuf, before: crate::fast_setting::Remembered) {
+        let label = session_id.to_string();
+        tokio::spawn(async move {
+            for wait in [500, 1500, 3000] {
+                tokio::time::sleep(Duration::from_millis(wait)).await;
+                match crate::fast_setting::put_back(&file, &before) {
+                    Ok(true) => log!(
+                        "{label}: put fastMode in {} back as it was before /fast",
+                        file.display()
+                    ),
+                    Ok(false) => {}
+                    Err(e) => {
+                        log!("{label}: cannot put fastMode back {e}");
+                        return;
+                    }
+                }
+            }
+        });
     }
 
     // ---- the messages of the Gasho server ----

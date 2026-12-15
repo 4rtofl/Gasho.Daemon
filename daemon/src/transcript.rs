@@ -201,12 +201,29 @@ fn ultracode_set(text: &str) -> Option<bool> {
     None
 }
 
+/// What /fast printed (`text`, trimmed): whether fast mode is on now, or else why it was not switched. "Fast mode ON",
+/// "Fast mode OFF" (also when its panel is closed without a change) and "Kept Fast mode ON|OFF" say the state; other
+/// output ("Fast mode unavailable: Fast mode requires usage credits · …") is Claude Code's reason. Only the output of
+/// /fast is read so: /model's "Fast mode OFF (/fast turns it on)" says nothing of a switch.
+fn fast_printed(text: &str) -> Result<bool, String> {
+    let head = text.strip_prefix("Kept ").unwrap_or(text);
+    for (word, on) in [("Fast mode ON", true), ("Fast mode OFF", false)] {
+        if let Some(rest) = head.strip_prefix(word)
+            && !rest.chars().next().is_some_and(is_word)
+        {
+            return Ok(on);
+        }
+    }
+    Err(text.to_string())
+}
+
 /// A slash command (such as /model) or what it printed, as a short note; None for other text. Claude Code records
 /// these as user messages or as system records; "" for those not shown. A model switch also updates the session's
 /// model.
 fn command_note(content: &str, meta: &mut TranscriptMeta) -> Option<String> {
     if let Some(name) = command_name(content).filter(|n| !n.is_empty()) {
         let name = js::trim(name);
+        meta.after_fast = name == "/fast";
         if RENAME_COMMANDS.contains(&name.strip_prefix('/').unwrap_or(name)) {
             return Some(String::new());
         }
@@ -215,6 +232,16 @@ fn command_note(content: &str, meta: &mut TranscriptMeta) -> Option<String> {
     }
     let output = command_output(content)?;
     let text = js::trim(output);
+    if std::mem::take(&mut meta.after_fast) {
+        match fast_printed(text) {
+            Ok(on) => {
+                meta.fast = Some(on);
+                meta.fast_refused = None;
+            }
+            Err(why) => meta.fast_refused = Some(why),
+        }
+        meta.fast_records += 1;
+    }
     if text.starts_with("Session renamed to:") || text.starts_with("Session is named:") {
         return Some(String::new());
     }
@@ -351,6 +378,14 @@ pub struct TranscriptMeta {
     /// The effort level of the latest reply or effort change, and ultracode after /effort ultracode on|off.
     pub effort: Option<EffortLevel>,
     pub ultracode: Option<bool>,
+    /// Whether fast mode is on, as the latest output of /fast says ("Fast mode ON"), and why the latest /fast did not
+    /// switch it (Claude Code's words), if it did not. `fast_records` counts the outputs of /fast read, so that a new
+    /// one can be told from earlier ones.
+    pub fast: Option<bool>,
+    pub fast_refused: Option<String>,
+    pub fast_records: i64,
+    /// The last command read was /fast: the output that follows is its.
+    after_fast: bool,
     /// When Claude last scheduled work to run later in its process (CronCreate, ScheduleWakeup).
     pub scheduled_at: Option<i64>,
     /// How many times the transcript says the model was switched for this session only.
@@ -1038,6 +1073,9 @@ pub fn parse_record(rec: &Value, meta: &mut TranscriptMeta) -> Option<Transcript
             .and_then(Value::as_str);
         if run.is_some_and(|c| RENAME_COMMANDS.contains(&c)) {
             return None;
+        }
+        if run.is_some() {
+            meta.after_fast = run == Some("fast");
         }
         let text = s(rec, "content").map(|raw| command_note(raw, meta).unwrap_or_else(|| raw.to_string()));
         return text.filter(|t| !t.is_empty()).map(|t| {
@@ -2208,6 +2246,56 @@ mod tests {
         printed("Ultracode off. Effort stays xhigh.", &mut meta);
         assert_eq!(meta.ultracode, Some(false));
         assert_eq!(meta.effort, Some(EffortLevel::Xhigh));
+    }
+
+    #[test]
+    fn fast_mode_comes_from_what_fast_printed_and_not_from_the_model_pickers_words() {
+        let fast = |args: &str, meta: &mut TranscriptMeta| {
+            one(
+                json!({"type": "user", "message": {"role": "user", "content": format!("<command-name>/fast</command-name>\n            <command-message>fast</command-message>\n            <command-args>{args}</command-args>")}}),
+                meta,
+            )
+        };
+        let mut meta = TranscriptMeta::default();
+        // As Claude Code 2.1.347 records /fast on in an account without usage credits.
+        fast("on", &mut meta);
+        let why = "Fast mode unavailable: Fast mode requires usage credits · /usage-credits to turn them on";
+        let shown = printed(why, &mut meta);
+        assert_eq!(shown["blocks"], json!([{"type": "text", "text": why}]));
+        assert_eq!(
+            (meta.fast, meta.fast_refused.as_deref(), meta.fast_records),
+            (None, Some(why), 1)
+        );
+        fast("on", &mut meta);
+        printed("Fast mode ON", &mut meta);
+        assert_eq!(
+            (meta.fast, meta.fast_refused.as_deref(), meta.fast_records),
+            (Some(true), None, 2)
+        );
+        // /model's words about fast mode are not /fast's.
+        one(
+            json!({"type": "user", "message": {"role": "user", "content": "<command-name>/model</command-name>"}}),
+            &mut meta,
+        );
+        printed("Set model to Opus 5.5 · Fast mode OFF (/fast turns it on)", &mut meta);
+        printed("Fast mode OFF (/fast turns it on)", &mut meta);
+        assert_eq!((meta.fast, meta.fast_records), (Some(true), 2));
+        // The panel of /fast closed without a change, and "Kept …".
+        fast("", &mut meta);
+        printed("Fast mode OFF", &mut meta);
+        assert_eq!((meta.fast, meta.fast_records), (Some(false), 3));
+        fast("", &mut meta);
+        printed("Kept Fast mode ON", &mut meta);
+        assert_eq!((meta.fast, meta.fast_records), (Some(true), 4));
+        // An output that follows no /fast says nothing.
+        printed("Fast mode OFF", &mut meta);
+        assert_eq!((meta.fast, meta.fast_records), (Some(true), 4));
+        // The system record of a command run (commandRun), as newer versions write it.
+        one(
+            json!({"type": "system", "subtype": "local_command", "uuid": "f", "content": "<local-command-stdout>Fast mode OFF</local-command-stdout>", "commandRun": {"command": "fast", "args": "off"}}),
+            &mut meta,
+        );
+        assert_eq!((meta.fast, meta.fast_records), (Some(false), 5));
     }
 
     // transcript.test.ts:398

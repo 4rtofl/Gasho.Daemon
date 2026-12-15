@@ -349,6 +349,18 @@ impl Transcript {
         let _ = at;
     }
 
+    /// A slash command run in the terminal and what it printed, as Claude Code 2.1.347 records them.
+    pub fn command(&mut self, name: &str, args: &str, printed: &str, at: i64) {
+        let caveat = "<local-command-caveat>The command below was run directly in Claude Code, not sent to you as a request, and its output goes straight to the user. It's recorded here as context for later messages.</local-command-caveat>";
+        let r = json!({ "type": "user", "isMeta": true, "message": { "role": "user", "content": caveat } });
+        self.write(Self::obj(r), at);
+        let named = format!(
+            "<command-name>/{name}</command-name>\n            <command-message>{name}</command-message>\n            <command-args>{args}</command-args>"
+        );
+        self.user(&named, at);
+        self.user(&format!("<local-command-stdout>{printed}</local-command-stdout>"), at);
+    }
+
     pub fn cost(&mut self, usd: f64) {
         let line = json!({ "type": "cost-state", "totalCostUSD": usd, "sessionId": self.session_id });
         if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&self.file) {
@@ -806,6 +818,11 @@ struct Tui {
     input: String,
     busy: bool,
     dialog: Option<Dialog>,
+    /// Ultracode is on: " ultracode " in the rule above the prompt box, as Claude Code writes it.
+    ultracode: bool,
+    /// Fast mode is on: its `↯` by the prompt (the footer under the box here; Claude Code's documentation says only
+    /// "next to the prompt").
+    fast: bool,
 }
 
 impl Tui {
@@ -822,7 +839,11 @@ impl Tui {
             } else {
                 String::new()
             });
-            bottom.push(rule.clone());
+            bottom.push(if self.ultracode {
+                format!("{} ultracode ─", "─".repeat(w.saturating_sub(1).max(20) - 12))
+            } else {
+                rule.clone()
+            });
             let shown = if self.input.chars().count() > 400 || self.input.lines().count() > 4 {
                 format!("[Pasted text #1 +{} lines]", self.input.lines().count())
             } else {
@@ -840,7 +861,11 @@ impl Tui {
                 }
             }
             bottom.push(rule);
-            bottom.push("  ? for shortcuts".into());
+            bottom.push(if self.fast {
+                "  ↯ · ? for shortcuts".into()
+            } else {
+                "  ? for shortcuts".into()
+            });
         }
         let mut top: Vec<String> = self.banner.clone();
         top.push(String::new());
@@ -1223,6 +1248,17 @@ impl Session {
         self.registry.lock().unwrap().set(status, waiting_for);
     }
 
+    /// A switch of this session's (/effort ultracode, /fast): the screen changes as `change` says, and the command and
+    /// what it `printed` are recorded and shown.
+    fn switch(&self, change: impl FnOnce(&mut Tui), name: &str, args: &str, printed: &str) {
+        self.transcript.lock().unwrap().command(name, args, printed, now_ms());
+        self.ui.with(|t| {
+            change(t);
+            t.lines.push(format!("❯ /{name} {args}"));
+            t.lines.push(format!("  ⎿  {printed}"));
+        });
+    }
+
     /// Runs the status line of --settings, as Claude Code does after a turn.
     fn report_status(&self) {
         let Some(command) = &self.status_line else { return };
@@ -1243,6 +1279,7 @@ impl Session {
                 "five_hour": { "used_percentage": 12, "resets_at": now_s + 3 * 3600 },
                 "seven_day": { "used_percentage": 40, "resets_at": now_s + 3 * 86400 },
             },
+            "fast_mode": self.ui.tui.lock().unwrap().fast,
         });
         let _ = run_command(command, &input, Duration::from_secs(10));
     }
@@ -1944,6 +1981,8 @@ fn interactive(dir: &Path, args: &Args) -> Result<(), String> {
             input: String::new(),
             busy: false,
             dialog: None,
+            ultracode: false,
+            fast: false,
         }),
     });
     let _raw = Raw::on();
@@ -2126,6 +2165,40 @@ fn submit(session: &Arc<Session>, queue: &Mutex<VecDeque<String>>, work: &mpsc::
                 drop(r);
                 session.ui.say(format!("  ⎿  Session renamed to: {title}"));
             }
+            "effort" if matches!(words(arg).as_slice(), ["ultracode", "on" | "off"]) => {
+                let on = words(arg)[1] == "on";
+                let effort = session.transcript.lock().unwrap().effort.clone();
+                let effort = effort.unwrap_or_else(|| "high".into());
+                let printed = if on {
+                    format!("Ultracode on (this session only): dynamic workflows on every task. Effort stays {effort}.")
+                } else {
+                    format!("Ultracode off. Effort stays {effort}.")
+                };
+                let args = format!("ultracode {}", words(arg)[1]);
+                session.switch(|t| t.ultracode = on, "effort", &args, &printed);
+            }
+            "fast" if matches!(words(arg).as_slice(), ["on" | "off"]) => {
+                let on = words(arg)[0] == "on";
+                // Claude Code switches a session on a model without fast mode to Opus; the mock keeps its model and
+                // refuses, as Claude Code refuses an account without usage credits.
+                let refused = on && without_fast(&session.model_name);
+                let printed = if refused {
+                    "Fast mode unavailable: this session's model has no fast mode".to_string()
+                } else {
+                    format!("Fast mode {}", if on { "ON" } else { "OFF" })
+                };
+                session.switch(
+                    |t| {
+                        if !refused {
+                            t.fast = on;
+                        }
+                    },
+                    "fast",
+                    words(arg)[0],
+                    &printed,
+                );
+                session.report_status();
+            }
             _ => session.ui.say(format!(
                 "  ⎿  /{name} はモックでは使えません（AI を呼ばないモックです）"
             )),
@@ -2135,6 +2208,17 @@ fn submit(session: &Arc<Session>, queue: &Mutex<VecDeque<String>>, work: &mpsc::
     queue.lock().unwrap().push_back(text.to_string());
     let _ = work.send(());
     false
+}
+
+/// The words of a command's arguments.
+fn words(arg: &str) -> Vec<&str> {
+    arg.split_whitespace().collect()
+}
+
+/// Whether a model has no fast mode (Sonnet, Haiku), by its name.
+fn without_fast(model: &str) -> bool {
+    let m = model.to_lowercase();
+    m.contains("sonnet") || m.contains("haiku")
 }
 
 /// What the screen shows of a conversation opened again: what was said, in short.
@@ -2190,6 +2274,8 @@ pub fn run_for_tests(transcript: &Path, session_id: &str, cwd: &str, files: &Pat
                 input: String::new(),
                 busy: false,
                 dialog: None,
+                ultracode: false,
+                fast: false,
             }),
         }),
         registry: Mutex::new(Registry {
@@ -2231,7 +2317,8 @@ impl Session {
 mod tests {
     use super::*;
     use crate::screen::{
-        Screen, at_bottom, banner_model, prompt_box_lines, prompt_holds, read_screen, status_line, typed_in_box,
+        Screen, at_bottom, banner_model, prompt_box_lines, prompt_fast, prompt_holds, prompt_rule_ultracode,
+        read_screen, status_line, typed_in_box,
     };
 
     /// The screen as gasho-daemon reads it from the terminal host's dump.
@@ -2250,6 +2337,8 @@ mod tests {
             input: String::new(),
             busy: false,
             dialog: None,
+            ultracode: false,
+            fast: false,
         }
     }
 
@@ -2541,6 +2630,64 @@ mod tests {
             turn: Mutex::default(),
             ending: Mutex::default(),
         })
+    }
+
+    #[test]
+    fn ultracode_and_fast_mode_switch_as_claude_codes_do_and_gasho_reads_them_from_the_screen_transcript_and_status_line()
+     {
+        let dir = tempfile::tempdir().unwrap();
+        let reported = dir.path().join("status.json");
+        let s = Arc::new(Session {
+            status_line: Some(format!("cat > '{}'", reported.display())),
+            ..Arc::try_unwrap(session_in(dir.path(), None)).ok().unwrap()
+        });
+        let queue = Mutex::new(VecDeque::new());
+        let (work, _rx) = mpsc::channel();
+        let look = |s: &Arc<Session>| {
+            let screen = screen_of(&s.ui.tui.lock().unwrap());
+            assert_eq!(typed_in_box(&screen).as_deref(), Some(""));
+            let (_, meta) = parsed(&records(dir.path()));
+            let status: Value = serde_json::from_str(&std::fs::read_to_string(&reported).unwrap()).unwrap();
+            (
+                prompt_rule_ultracode(&screen.plain),
+                prompt_fast(&screen.plain),
+                meta.ultracode,
+                meta.fast,
+                status["fast_mode"].clone(),
+            )
+        };
+        for text in ["/effort ultracode on", "/fast on"] {
+            assert!(!submit(&s, &queue, &work, text));
+        }
+        // Answered at once, as Claude Code's own commands: no turn.
+        assert!(queue.lock().unwrap().is_empty());
+        assert_eq!(look(&s), (Some(true), true, Some(true), Some(true), json!(true)));
+        for text in ["/effort ultracode off", "/fast off"] {
+            assert!(!submit(&s, &queue, &work, text));
+        }
+        assert_eq!(look(&s), (Some(false), false, Some(false), Some(false), json!(false)));
+        // A model without fast mode: refused with Claude Code's words, and the reason is read.
+        let dir2 = tempfile::tempdir().unwrap();
+        let sonnet = Arc::new(Session {
+            model_name: "Sonnet 5.5".into(),
+            ..Arc::try_unwrap(session_in(dir2.path(), None)).ok().unwrap()
+        });
+        assert!(!submit(&sonnet, &queue, &work, "/fast on"));
+        assert!(!sonnet.ui.tui.lock().unwrap().fast);
+        let (_, meta) = parsed(&records(dir2.path()));
+        assert_eq!(meta.fast, None);
+        assert!(meta.fast_refused.unwrap().starts_with("Fast mode unavailable"));
+        // Other commands are still the mock's to refuse.
+        assert!(!submit(&s, &queue, &work, "/fast"));
+        assert!(
+            s.ui.tui
+                .lock()
+                .unwrap()
+                .lines
+                .last()
+                .unwrap()
+                .contains("モックでは使えません")
+        );
     }
 
     /// The transcript's records.

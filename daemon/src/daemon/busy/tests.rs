@@ -282,6 +282,14 @@ struct Typing {
     queue: VecDeque<Key>,
     busy_until: Option<Instant>,
     pending: Option<String>,
+    /// Fast mode is on: `↯` under the box, and auto mode is left.
+    fast: bool,
+    /// What `/fast on` prints instead of switching it ("Fast mode unavailable: …").
+    fast_refusal: Option<String>,
+    /// The transcript Claude Code records /fast and its output in, when the daemon follows it.
+    transcript: Option<PathBuf>,
+    /// The user's settings, where `/fast` saves fastMode as Claude Code does.
+    settings: Option<PathBuf>,
 }
 
 impl Typing {
@@ -310,6 +318,43 @@ impl Typing {
             queue: VecDeque::new(),
             busy_until: None,
             pending: None,
+            fast: false,
+            fast_refusal: None,
+            transcript: None,
+            settings: None,
+        }
+    }
+
+    /// `/fast on|off`, as Claude Code 2.1.347 answers it.
+    fn fast_command(&mut self, on: bool) {
+        let printed = match self.fast_refusal.clone().filter(|_| on) {
+            Some(why) => why,
+            None => {
+                self.fast = on;
+                if let Some(file) = &self.settings {
+                    let mut v: Value = std::fs::read_to_string(file)
+                        .ok()
+                        .and_then(|t| serde_json::from_str(&t).ok())
+                        .unwrap_or(json!({}));
+                    if on {
+                        v["fastMode"] = json!(true);
+                    } else if let Some(o) = v.as_object_mut() {
+                        o.remove("fastMode");
+                    }
+                    std::fs::write(file, v.to_string()).unwrap();
+                }
+                format!("Fast mode {}", if on { "ON" } else { "OFF" })
+            }
+        };
+        self.conversation.push(format!("  ⎿  {printed}"));
+        if let Some(file) = &self.transcript {
+            write(
+                file,
+                &[
+                    json!({ "type": "user", "message": { "role": "user", "content": format!("<command-name>/fast</command-name>\n            <command-message>fast</command-message>\n            <command-args>{}</command-args>", if on { "on" } else { "off" }) } }),
+                    json!({ "type": "user", "message": { "role": "user", "content": format!("<local-command-stdout>{printed}</local-command-stdout>") } }),
+                ],
+            );
         }
     }
 
@@ -330,6 +375,8 @@ impl Typing {
                 if let Some(on) = text.strip_prefix("/effort ultracode ") {
                     self.conversation
                         .push(format!("  ⎿  Ultracode {on} (this session only)"));
+                } else if let Some(on) = text.strip_prefix("/fast ") {
+                    self.fast_command(on == "on");
                 } else {
                     self.submitted.push(text);
                 }
@@ -507,7 +554,11 @@ impl Fake for Typing {
                 }
             }
             lines.push(rule());
-            lines.push("  ⏵⏵ auto mode on (shift+tab to cycle)".into());
+            lines.push(if self.fast {
+                "  ↯ ? for shortcuts".into()
+            } else {
+                "  ⏵⏵ auto mode on (shift+tab to cycle)".into()
+            });
             lines.push(String::new());
             return lines.join("\n");
         }
@@ -692,6 +743,187 @@ fn ultracode_is_turned_on_with_the_input_for_this_session_only() {
         let s = c.0.lock().unwrap();
         assert!(s.conversation.iter().any(|l| l == "❯ /effort ultracode on"));
         assert!(s.submitted.is_empty());
+    });
+}
+
+fn fast_of(d: &Arc<Daemon>) -> Option<bool> {
+    d.state.lock().unwrap().tracked.get(SID).unwrap().fast
+}
+
+#[test]
+fn fast_mode_is_turned_on_and_off_for_this_session_only_and_the_default_claude_code_saved_is_put_back() {
+    rt().block_on(async {
+        let f = Fixture::new();
+        let settings = f.claude_dir.join("settings.json");
+        std::fs::write(&settings, r#"{"theme": "dark", "hooks": {}}"#).unwrap();
+        let mut t = Typing::new();
+        t.model = 1;
+        t.settings = Some(settings.clone());
+        let c = fake(t);
+        let d = typing(&f, c.clone(), "idle");
+        let mut out = InputOutcome::default();
+        // Not followed yet: the `↯` by the prompt tells.
+        assert!(d.set_fast("z", SID, true, None, &mut out).await.is_ok());
+        assert!(out.unapplied.is_empty(), "{:?}", out.warnings);
+        // In auto mode, turning fast mode on leaves it, which is said.
+        assert_eq!(out.warnings, [super::AUTO_LEFT]);
+        assert_eq!(fast_of(&d), Some(true));
+        assert!(c.0.lock().unwrap().conversation.iter().any(|l| l == "❯ /fast on"));
+        assert!(submitted(&c).is_empty());
+        // Claude Code saved fastMode for every session: it is put back as it was, and the rest kept.
+        let kept = || serde_json::from_str::<Value>(&std::fs::read_to_string(&settings).unwrap()).unwrap();
+        for _ in 0..50 {
+            if kept() == json!({"theme": "dark", "hooks": {}}) {
+                break;
+            }
+            sleep(100).await;
+        }
+        assert_eq!(kept(), json!({"theme": "dark", "hooks": {}}));
+        let mut out = InputOutcome::default();
+        assert!(d.set_fast("z", SID, false, None, &mut out).await.is_ok());
+        assert!(
+            out.warnings.is_empty() && out.unapplied.is_empty(),
+            "{:?}",
+            out.warnings
+        );
+        assert_eq!(fast_of(&d), Some(false));
+        assert!(c.0.lock().unwrap().conversation.iter().any(|l| l == "❯ /fast off"));
+    });
+}
+
+#[test]
+fn fast_mode_refused_by_claude_code_is_left_with_its_reason_as_the_transcript_records_it() {
+    rt().block_on(async {
+        let f = Fixture::new();
+        let why = "Fast mode unavailable: Fast mode requires usage credits · /usage-credits to turn them on";
+        let mut t = Typing::new();
+        t.model = 1;
+        t.fast_refusal = Some(why.into());
+        let c = fake(t);
+        let d = typing(&f, c.clone(), "idle");
+        let file = started_without_name(&f, &d).await;
+        c.0.lock().unwrap().transcript = Some(file);
+        let mut out = InputOutcome::default();
+        assert!(d.set_fast("z", SID, true, None, &mut out).await.is_ok());
+        assert_eq!(out.unapplied, [SwitchField::Fast]);
+        assert_eq!(
+            out.warnings,
+            [format!("Fast をオンにできませんでした。Claude Code：{why}")]
+        );
+        assert_ne!(fast_of(&d), Some(true));
+        // Allowed now: the transcript's "Fast mode ON" tells.
+        c.0.lock().unwrap().fast_refusal = None;
+        let mut out = InputOutcome::default();
+        assert!(d.set_fast("z", SID, true, None, &mut out).await.is_ok());
+        assert!(out.unapplied.is_empty(), "{:?}", out.warnings);
+        assert_eq!(fast_of(&d), Some(true));
+    });
+}
+
+#[test]
+fn fast_mode_follows_the_latest_of_the_transcript_and_the_status_line() {
+    rt().block_on(async {
+        let f = Fixture::new();
+        let c = fake(Typing::new());
+        let d = typing(&f, c.clone(), "idle");
+        let file = started_without_name(&f, &d).await;
+        write(
+            &file,
+            &[
+                json!({ "type": "user", "message": { "role": "user", "content": "<command-name>/fast</command-name>\n            <command-args>on</command-args>" } }),
+                json!({ "type": "user", "message": { "role": "user", "content": "<local-command-stdout>Fast mode ON</local-command-stdout>" } }),
+            ],
+        );
+        d.poll_tails().await;
+        assert_eq!(fast_of(&d), Some(true));
+        // Turned off from elsewhere (Remote Control): the status line says so, and a later read of the transcript does
+        // not put back what its /fast said before.
+        d.apply_status_line(&json!({ "session_id": SID, "fast_mode": false }));
+        assert_eq!(fast_of(&d), Some(false));
+        write(&file, &[first_message()]);
+        d.poll_tails().await;
+        assert_eq!(fast_of(&d), Some(false));
+        d.apply_status_line(&json!({ "session_id": SID, "fast_mode": true }));
+        assert_eq!(fast_of(&d), Some(true));
+    });
+}
+
+#[test]
+fn fast_mode_is_not_turned_on_with_a_model_that_has_none_and_is_after_a_switch_to_one_that_has() {
+    rt().block_on(async {
+        let f = Fixture::new();
+        // The fake's session uses Sonnet 5.5.
+        let c = fake(Typing::new());
+        let d = typing(&f, c.clone(), "idle");
+        let mut out = InputOutcome::default();
+        assert!(d.set_fast("z", SID, true, None, &mut out).await.is_ok());
+        assert_eq!(out.unapplied, [SwitchField::Fast]);
+        assert!(
+            out.warnings[0].starts_with("Sonnet 5.5 には Fast が無い"),
+            "{:?}",
+            out.warnings
+        );
+        assert!(!c.0.lock().unwrap().conversation.iter().any(|l| l.contains("/fast")));
+        // Switched to Haiku with it: not typed either.
+        let mut out = InputOutcome::default();
+        assert!(
+            d.set_fast("z", SID, true, Some(SessionModel::Haiku), &mut out)
+                .await
+                .is_ok()
+        );
+        assert_eq!(out.unapplied, [SwitchField::Fast]);
+        // Switched to Opus with it: typed.
+        let mut out = InputOutcome::default();
+        assert!(
+            d.set_fast("z", SID, true, Some(SessionModel::Opus), &mut out)
+                .await
+                .is_ok()
+        );
+        assert!(!out.unapplied.contains(&SwitchField::Fast), "{:?}", out.warnings);
+        assert_eq!(fast_of(&d), Some(true));
+        // Off is typed whatever the model.
+        let mut out = InputOutcome::default();
+        assert!(d.set_fast("z", SID, false, None, &mut out).await.is_ok());
+        assert_eq!(fast_of(&d), Some(false));
+    });
+}
+
+#[test]
+fn an_input_with_fast_switches_the_model_first_then_fast_mode_and_then_types_the_text() {
+    rt().block_on(async {
+        let f = Fixture::new();
+        let c = fake(Typing::new());
+        let d = typing(&f, c.clone(), "idle");
+        let r = send(
+            &d,
+            "急いで直して",
+            Switches {
+                model: Some(SessionModel::Opus),
+                fast: Some(true),
+                ..Switches::default()
+            },
+        )
+        .await;
+        assert_eq!(r.unapplied, None, "{:?}", r.warning);
+        assert_eq!(submitted(&c), ["急いで直して"]);
+        let s = c.0.lock().unwrap();
+        let at = |l: &str| s.conversation.iter().position(|x| x == l).unwrap();
+        assert!(at("❯ /model") < at("❯ /fast on"));
+        assert!(s.fast);
+        drop(s);
+        assert_eq!(fast_of(&d), Some(true));
+        // Asked again with fast mode on: nothing to type before the text.
+        assert_eq!(
+            d.switches_needed(
+                SID,
+                &QueuedInput {
+                    fast: Some(true),
+                    ..QueuedInput::default()
+                }
+            )
+            .fast,
+            None
+        );
     });
 }
 
@@ -2090,6 +2322,46 @@ fn nothing_is_pressed_while_the_dialog_is_about_another_call_than_the_cards() {
         assert!(r.error.unwrap().contains("確かめられない"));
         assert_eq!(c.0.lock().unwrap().keys, ["Up", "Up"]);
         assert_eq!(c.0.lock().unwrap().answered, None);
+    });
+}
+
+#[test]
+fn a_plan_approved_for_auto_mode_while_fast_mode_is_on_goes_on_asking_before_each_edit_and_says_why() {
+    rt().block_on(async {
+        let f = Fixture::new();
+        let (d, _c) = dialog_setup(&f, 0);
+        let plan = hook(
+            "PermissionRequest",
+            json!({ "tool_name": "ExitPlanMode", "tool_input": { "plan": "# Plan\n\n1. 直す" } }),
+        );
+        let approve = |d: &Arc<Daemon>, id: String| {
+            let d = d.clone();
+            async move {
+                d.answer_permission(
+                    "r1",
+                    SID,
+                    &id,
+                    PermissionDecision::Allow,
+                    None,
+                    Some(gasho_protocol::PlanMode::Auto),
+                    None,
+                )
+                .await
+            }
+        };
+        let mode_of = |reply: Option<Value>| {
+            reply.unwrap()["hookSpecificOutput"]["decision"]["updatedPermissions"][0]["mode"].clone()
+        };
+        let hold = d.hold_hook(&plan).unwrap();
+        let r = approve(&d, requests(&d).unwrap()[0].id.clone()).await;
+        assert_eq!((r.ok, r.warning), (true, None));
+        assert_eq!(mode_of(hold.reply.await.unwrap()), "auto");
+        d.state.lock().unwrap().tracked.get_mut(SID).unwrap().fast = Some(true);
+        let hold = d.hold_hook(&plan).unwrap();
+        let r = approve(&d, requests(&d).unwrap()[0].id.clone()).await;
+        assert!(r.ok);
+        assert_eq!(r.warning.as_deref(), Some(super::super::answering::PLAN_NOT_AUTO));
+        assert_eq!(mode_of(hold.reply.await.unwrap()), "default");
     });
 }
 
