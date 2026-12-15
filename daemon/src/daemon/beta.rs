@@ -23,13 +23,22 @@ use crate::session_args::{GashoMcp, Tools};
 /// list) is enabled only while every gasho-daemon connected says its id. The id of a feature that this version does
 /// not run is not said: the Gasho server would take it as there. A Beta feature of gasho-daemon adds its id here, with
 /// the code that runs it. Those it had before are features of all (4rtofl/Gasho.Epic#750).
-pub(crate) const KNOWN: [&str; 3] = [UNIFIED_ACCOUNTS, super::antigravity::QWEN_FEATURE, SESSION_TAB_PIN];
+pub(crate) const KNOWN: [&str; 4] = [
+    UNIFIED_ACCOUNTS,
+    super::antigravity::QWEN_FEATURE,
+    SESSION_TAB_PIN,
+    REACTIONS,
+];
 
 /// The accounts of Antigravity, and API connections added from Gasho (4rtofl/Gasho.Epic#777; daemon/accounts.rs).
 pub(crate) const UNIFIED_ACCOUNTS: &str = "unified-accounts";
 
 /// Pinning a session's tab for every screen (4rtofl/Gasho.Epic#800; daemon/pins.rs).
 pub(crate) const SESSION_TAB_PIN: &str = "session-tab-pin";
+
+/// The Reactions (4rtofl/Gasho.Epic#823; daemon/reactions.rs). Said only: what it added to the automations is answered
+/// always, whether it is enabled or not, so that no code here asks for it.
+pub(crate) const REACTIONS: &str = "reactions";
 
 /// The ids this gasho-daemon says it knows (KNOWN), and those enabled for it, as the Gasho server last told.
 pub(crate) struct BetaFeatures {
@@ -153,11 +162,11 @@ mod tests {
         let (d, mut sent) = make(dir.path());
         d.emit_capabilities();
         // Those it had before are features of all (4rtofl/Gasho.Epic#750); unified-accounts is one now, and Qwen
-        // Code's sessions and session-tab-pin.
+        // Code's sessions, session-tab-pin and reactions.
         let capabilities = last_of(&mut sent, "capabilities");
         assert_eq!(
             capabilities["betaFeatures"],
-            json!(["unified-accounts", "qwen-code", "session-tab-pin"])
+            json!(["unified-accounts", "qwen-code", "session-tab-pin", "reactions"])
         );
         // What those said: always.
         for can in [
