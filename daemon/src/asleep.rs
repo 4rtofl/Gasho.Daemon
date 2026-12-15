@@ -940,6 +940,9 @@ impl Daemon {
         }
         self.save_managed().await;
         log!("brought {} ({session_id}) back", m.name);
+        // Brought back with --effort: after /clear, its transcript says no effort level, nor does the screen for long.
+        self.started_with_effort(session_id, h.effort.as_deref().and_then(effort_of))
+            .await;
         self.refresh_wait().await;
         self.flush_waiting_inputs();
         asleep_result(session_id)

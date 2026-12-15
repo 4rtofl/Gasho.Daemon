@@ -1343,6 +1343,43 @@ fn the_effort_level_known_before_clear_is_the_one_a_session_comes_back_with() {
     });
 }
 
+#[test]
+fn a_session_brought_back_after_clear_shows_the_effort_level_it_was_brought_back_with() {
+    rt().block_on(async {
+        const NEW: &str = "22222222-2222-3333-4444-777777777777";
+        let s = setup().await;
+        // /clear: the same process goes on under a new id, with a transcript that records no effort level.
+        std::fs::write(
+            s.transcript(NEW),
+            format!("{}\n", reply("b1", now_ms() - 5 * HOUR, &s.folder)),
+        )
+        .unwrap();
+        let launched_at = s.d.managed().get(SID).unwrap().launched_at;
+        s.d.managed().get_mut(SID).unwrap().launched_at = Int(now_ms());
+        s.term.agents(json!([row(s.first.0, NEW, &s.folder)]));
+        s.d.refresh_wait().await;
+        s.d.managed().get_mut(NEW).unwrap().launched_at = launched_at;
+        s.d.hibernate_idle().await;
+        assert_eq!(hibernated(&s.d, NEW).unwrap().effort.as_deref(), Some("low"));
+
+        *s.term.listed_as.lock().unwrap() = NEW.into();
+        s.term.agents(json!([]));
+        s.d.refresh_wait().await;
+        assert!(input(&s.d, NEW, "続きをお願いします").await.ok);
+        let term = s.term.clone();
+        until("the input was typed", || {
+            term.entered().iter().any(|e| e == "続きをお願いします")
+        })
+        .await;
+        assert!(s.term.t().started[0].args.windows(2).any(|w| w == ["--effort", "low"]));
+        // Neither its transcript nor its screen says it: the one it was brought back with does.
+        s.d.refresh_wait().await;
+        let info = s.d.tracked_info(NEW).unwrap();
+        assert_eq!(info.hibernation, None);
+        assert_eq!(info.effort, Some(EffortLevel::Low));
+    });
+}
+
 // hibernate.test.ts:421
 #[test]
 fn the_effort_level_shown_above_the_prompt_box_stays_once_it_is_gone_while_the_transcript_records_none_before_the_first_message()

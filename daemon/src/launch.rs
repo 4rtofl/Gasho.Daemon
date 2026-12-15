@@ -907,9 +907,19 @@ impl Daemon {
             m.profile = Some("chat".into());
             self.l().chat_folders.add(&dir_text);
         }
+        // Claude Code goes on with --effort after /clear too, which nothing says then.
+        let effort = effort.and_then(|e| e.parse::<EffortLevel>().ok());
+        if let Some(e) = effort.as_ref().and_then(word) {
+            m.set_effort(&e);
+        }
         self.managed().add(m);
         self.save_managed().await;
         self.refresh_wait().await;
+        // Until its transcript or its screen says one, its effort level is the one it was started with. Only once it
+        // is tracked: a refresh that listed the sessions before it started would forget it again.
+        if self.started_with_effort(&started.session_id, effort).await {
+            self.emit_sessions();
+        }
         // A folder trusted just now is one to offer from now on.
         let d = self.clone();
         tokio::spawn(async move { d.refresh_folders().await });
