@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
 // Builds gasho-daemon and gasho-terminal-host into native/<platform>-<arch>/ (the platform and the CPU as Node.js names
 // them), where pack.ts takes them into the tarball of each machine. gasho-daemon finds gasho-terminal-host beside
 // itself, so the two go into one folder, built from one source: a session's terminal host must know what the daemon of

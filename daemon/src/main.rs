@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
 // gasho-daemon in Rust: what 4rtofl/Gasho's apps/daemon (TypeScript) does, moved part by part (4rtofl/Gasho.Daemon#11).
 // This version registers the working server, connects to the Gasho server, sends its sessions and passes on Claude
 // Code's hooks and status line reports (#2), reads the sessions' conversations, tokens, files and git (#3), and starts

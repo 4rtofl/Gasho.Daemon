@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
 // How check-plugin-api.ts reads the two PLUGIN_API and compares them: node --test scripts/
 import assert from "node:assert/strict";
 import fs from "node:fs";

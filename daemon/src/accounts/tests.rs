@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
 // The accounts with fakes of Claude Code's and Codex's CLIs: never the real ones, whose login is the person's.
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;

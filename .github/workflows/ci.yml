@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: 2026 4rtofl
+#
+# SPDX-License-Identifier: MPL-2.0
+
 # Checks every pull request and every push to main: the format, the lints and the tests, each as a check of its own on
 # Linux, so that a pull request shows which of them failed. The lints and the tests run on both platforms a release has
 # a tarball for (darwin-arm64 and linux-x64), since the terminal code differs between them. On macOS they run in one job

@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
 // The API connections (4rtofl/Gasho.Epic#715): an account of Claude Code that reaches an Anthropic-compatible API at a
 // URL with an API key, instead of a claude.ai login. `gasho-daemon account add-api` saves one; its sessions run with
 // the URL, the key and the model in their environment. The URL and the key stay on the working server: accounts.json

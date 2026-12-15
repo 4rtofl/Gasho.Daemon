@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
 // Sessions that Gasho starts itself (managed.ts): `claude --remote-control` running in a terminal of its own
 // (terminal.rs; zellij for those that gasho-daemon 0.10 and before started). Gasho types into these (paste + Enter);
 // the official apps can still use them. They are kept in managed.json in the state folder, in the form the

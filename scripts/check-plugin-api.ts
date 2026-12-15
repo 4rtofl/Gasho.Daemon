@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
 // Fails when the plugin API this gasho-daemon says it runs (PLUGIN_API of daemon/src/plugins.rs) is older than the
 // plugin SDK's (PLUGIN_API of packages/plugin-sdk/src/exports.js on Gasho.Web's main): the Gasho server would then take
 // this gasho-daemon for too old for the daemon parts of plugins made with that SDK (4rtofl/Gasho.Epic#625).

@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
 // The conversations Claude Code keeps for a folder, which Gasho can open again (session.history and session.resume):
 // conversationFacts and pastConversations of transcript.ts. Codex's are its threads (codex_sessions.rs), listed with
 // them here.

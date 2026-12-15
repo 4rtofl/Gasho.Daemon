@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: 2026 4rtofl
+#
+# SPDX-License-Identifier: MPL-2.0
+
 [workspace]
 members = ["daemon", "protocol", "protogen", "terminal-host"]
 resolver = "3"

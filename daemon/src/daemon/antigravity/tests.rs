@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
 // A session of Antigravity as the Gasho server and the control socket use it, against the stand-in for `agy acp`
 // (acp_rpc/tests.rs): never the real agy. Finding agy is tried with a stand-in `agy` script.
 use std::collections::HashSet;

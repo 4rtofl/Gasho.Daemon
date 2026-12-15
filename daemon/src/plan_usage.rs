@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
 // The Claude.ai plan's usage limits (plan-usage.ts), read through Claude Code as its /usage reads them, for the footer
 // of Gasho's session screen (usage.get). A Claude Code started with -p and stream-json input answers the Agent SDK's
 // control request get_usage with them, without any message to the model (no tokens used). Unlike the status line's

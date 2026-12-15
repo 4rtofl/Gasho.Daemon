@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
 // The automations run by the daemon against a fake gh (a script that prints a file and notes its arguments), with the
 // start of a session recorded in its place (Automations::started).
 use std::path::Path;

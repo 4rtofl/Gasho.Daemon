@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
 // permissions.test.ts and the part of permission-dialog.test.ts that tells which call a dialog is about (4rtofl/Gasho
 // 91a86d8).
 use super::*;

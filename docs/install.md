@@ -1,3 +1,9 @@
+<!--
+SPDX-FileCopyrightText: 2026 4rtofl
+
+SPDX-License-Identifier: MPL-2.0
+-->
+
 # gasho-daemon の入れ方
 
 gasho-daemon（Rust 版、1.x）は、working server（Claude Code のセッションを動かすマシン）で install.sh を流して入れます。TS 版（npm の `@4rtofl/gasho-daemon`、0.x）からの切り替えも、同じ install.sh で行います。動くのは macOS（Apple シリコン）と Linux（x86_64）です。

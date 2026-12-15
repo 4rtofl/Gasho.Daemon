@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
 // Reads Claude Code transcripts (~/.claude/projects/<dir>/<sessionId>.jsonl), as transcript.ts does. The format is
 // internal to Claude Code, so unknown records are ignored rather than rejected. Also the background work a transcript
 // says Claude started (BackgroundTasks, and mayRun of sessions.ts), and where a session's transcript is

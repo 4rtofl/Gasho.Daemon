@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
 // install.sh and how a release fills it in (pack.ts): node --test scripts/
 //
 // install.sh runs here against a release made up in a temporary folder (GASHO_DAEMON_RELEASES=file://…), whose

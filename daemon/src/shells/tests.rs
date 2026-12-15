@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
 // Real shells in real hosts (gasho-terminal-host, where it is built beside this test), as a browser's terminals open
 // them through the Gasho server: what the daemon sends is recorded.
 use std::sync::atomic::{AtomicUsize, Ordering};

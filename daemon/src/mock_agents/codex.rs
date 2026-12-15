@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
 // The mock of Codex's CLI (`gasho-daemon mock-agent codex …`, mock_agents.rs): what gasho-daemon runs of `codex`, and
 // the app-server that `codex app-server daemon start` leaves running, which speaks JSON-RPC over a WebSocket on a Unix
 // socket as Codex's does (codex_rpc.rs, codex_sessions.rs). Its threads are files of its own (scenario::Store) in codex/

@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
 // control.test.ts (4rtofl/Gasho 91a86d8): the socket, and `gasho-daemon session` and `worktree` against a fake daemon.
 // The requests through the socket to the daemon's own commands are tested with the daemon (ops tests).
 use std::cell::RefCell;

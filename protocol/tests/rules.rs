@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
 // The rules of the side that reads the protocol (4rtofl/Gasho.Hub#1): a `type` or a value it does not know does not
 // fail the whole message, an optional field that is absent stays apart from one that is empty, and an integer may come
 // as a finite number, which is rounded.

@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
 // `gasho-daemon update [VERSION]` (#26): has the gasho-daemon running as the service update itself, as the "更新" of
 // Gasho's screen does (daemon.update), and waits for the end. Without VERSION, the latest release of the channel the
 // Gasho server told the daemon (release.channel, in daemon.status; Gasho.Epic#261): <releases>/latest.json on Beta,

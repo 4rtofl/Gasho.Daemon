@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
 // What the sessions Gasho starts are started with, besides Claude Code's own options (statusline.ts and
 // agent-worktrees.ts):
 // - a status line command that relays the context window and the plan's limits to gasho-daemon (/statusline) and

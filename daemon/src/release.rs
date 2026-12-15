@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
 // The releases of gasho-daemon as gasho.4rtofl.org/daemon/ gives them (#23, #24), for the update (#26):
 //
 //   <base>/latest.json                       the latest release's manifest.json (404 while there are pre-releases only):

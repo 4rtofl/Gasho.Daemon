@@ -1,2 +1,6 @@
+# SPDX-FileCopyrightText: 2026 4rtofl
+#
+# SPDX-License-Identifier: MPL-2.0
+
 # PR のレビューの依頼を、4rna-y に付ける。Approve は必須にしない（2026-12-06 に決めた。4rtofl/Gasho.Epic#6）
 * @4rna-y

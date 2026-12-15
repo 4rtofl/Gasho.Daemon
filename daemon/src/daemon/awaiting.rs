@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
 // What a session waits for before it goes on by itself (SessionInfo.awaiting; 4rtofl/Gasho.Epic#548). The agent says it with `gasho-daemon session wait --for … --then …` when it ends its
 // turn to go on later by itself, and the screen then shows the turn as still at work, not as done. Gasho reads nothing
 // of what the agent wrote: only whether it said so.

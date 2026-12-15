@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
 // Checks the files of a release that pack.ts built (or that were downloaded from one), as what reads them will:
 //
 //   - manifest.json has the version in the source, and a SHA-256 and size that match each

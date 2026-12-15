@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
 // The parts of daemon.ts that 4rtofl/Gasho.Daemon#5 moves: sessions started from Gasho that nobody uses are
 // hibernated (their Claude Code and terminal end, and the session stays in Gasho) and brought back with
 // `claude --resume` when they are used (hibernate.rs decides); sessions are forked; the conversations of a folder are

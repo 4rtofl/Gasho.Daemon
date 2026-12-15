@@ -1,4 +1,8 @@
 ---
+# SPDX-FileCopyrightText: 2026 4rtofl
+#
+# SPDX-License-Identifier: MPL-2.0
+
 name: manage-gasho-automations
 description: GitHub の出来事（PR へのレビュー、レビューの依頼、CI の終了、コメント）か決まった時刻をきっかけに、Gasho のセッション（gasho-daemon が起動・管理する Claude Code）を起動して文を送る自動処理を、作る・直す・一覧する・止める・消す。「レビューが付いたら /auto-review-triage を流して」「レビューを頼まれたら Chrome つきで /epic-review を流して」「CI が落ちたら直すセッションを立てて」「毎朝 9 時に状況をまとめさせて」「自動処理を止めて」「自動処理の記録を見せて」などと頼まれたときに使う。登録と変更は `gasho-daemon automation` サブコマンドに任せる。
 ---

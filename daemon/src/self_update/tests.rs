@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
 // Updating gasho-daemon from Gasho (self-update.test.ts): the versions are downloaded from a stand-in for the releases
 // on 127.0.0.1 (release/fake.rs: releases whose gasho-daemon is a shell script that prints its version), into a layout
 // in a temporary folder; no process ends.

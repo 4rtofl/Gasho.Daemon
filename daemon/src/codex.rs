@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
 // Codex's app-server, which the sessions of Codex that Gasho starts are threads of (the part of codex.ts that
 // machine.rs does not: whether Codex is installed and logged in is told there). The app-server runs apart from
 // gasho-daemon, started by `codex app-server daemon start`, which says where its socket is.

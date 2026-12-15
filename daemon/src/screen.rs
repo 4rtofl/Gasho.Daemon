@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
 // Reading Claude Code's screen in a session's terminal (the screen readers of managed.ts): the prompt box, what is
 // typed in it, and the pickers, questions and dialogs that take the keys from it. Only what starting sessions and
 // typing into them needs (4rtofl/Gasho.Daemon#4); switching models, the permission dialogs' text and the list of

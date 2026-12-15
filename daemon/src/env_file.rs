@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
 // daemon.env next to the registration: the daemon's own settings (GASHO_HOOK_SECRET and the like), NAME=value per
 // line, read as Node.js's process.loadEnvFile reads it (cli.ts). A value set in the shell wins.
 

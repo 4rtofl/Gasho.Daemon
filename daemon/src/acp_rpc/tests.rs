@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
 // A stand-in for `agy acp` (Antigravity CLI 1.5.25), in this process: what it says has the shapes seen of the real one
 // (4rtofl/Gasho.Daemon#97's comments). Never the real agy: it is not to be run by tests. A connection to it is one
 // process of agy; what it keeps of its conversations (World) outlives the connection, as agy's files do.

@@ -1,4 +1,8 @@
 ---
+# SPDX-FileCopyrightText: 2026 4rtofl
+#
+# SPDX-License-Identifier: MPL-2.0
+
 name: remove-gasho-worktree
 description: 作業を終えたワークツリーを、中の Gasho のセッション（gasho-daemon が起動・管理する Claude Code）ごと片付ける。「ワークツリーを消して」「マージしたワークツリーを片付けて」「完了した PR のワークツリーとセッションを消して」「レビューが終わったワークツリーを掃除して」「リポジトリ外のセッションを消して」などと頼まれたときに使う。消すのは `git worktree remove` ではなく `gasho-daemon worktree remove` と `gasho-daemon session remove` に任せる。
 ---

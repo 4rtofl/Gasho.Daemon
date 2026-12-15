@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
 // The tokens a session has used (tokens.ts), from Claude Code's transcripts: the session's own and its subagents'
 // (kept beside it in <project>/<sessionId>/subagents/, workflows included). Every reply records its usage; a reply
 // written as several records (one per content block) repeats the same usage, so each reply (its message id) counts

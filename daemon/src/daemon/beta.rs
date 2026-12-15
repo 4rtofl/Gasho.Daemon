@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
 // The Beta features (4rtofl/Gasho.Epic#262; Gasho.Hub's docs/beta-features.md). The Gasho server keeps their list and
 // the On/Off the person chose, and decides which are enabled; gasho-daemon says the ids it knows (capabilities'
 // betaFeatures) and is told the ids enabled for it (beta). Code of a Beta feature asks `Daemon::beta_enabled` whether

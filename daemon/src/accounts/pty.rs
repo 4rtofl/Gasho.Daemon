@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
 // A command run in a pseudo-terminal of its own, for a CLI that asks the person something only on a terminal (Claude
 // Code's `claude auth login`, which waits for the code its page shows). What it writes is kept, at most MAX_OUTPUT.
 use std::io::{Read, Write};

@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
 // The working server's registration with the Gasho server (credentials.ts), stored in ~/.config/gasho/daemon.json
 // (mode 0600), and the daemon's settings from the environment (config.ts). Same files and same variables as the
 // TypeScript gasho-daemon, so that either can run with what the other wrote.

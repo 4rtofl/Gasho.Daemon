@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
 // Codex's app-server on stdio (`codex app-server`), started for one account's CODEX_HOME to read its account and to log
 // it in, apart from the app-server the sessions of Codex are threads of: JSON-RPC, a message a line.
 use std::collections::HashMap;

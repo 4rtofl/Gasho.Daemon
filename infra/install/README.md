@@ -1,3 +1,9 @@
+<!--
+SPDX-FileCopyrightText: 2026 4rtofl
+
+SPDX-License-Identifier: MPL-2.0
+-->
+
 # gasho-daemon-install
 
 `https://gasho.4rtofl.org/daemon/` から gasho-daemon のリリースを返す Cloudflare Worker（#24）。ファイルの本体は、このリポジトリの GitHub Releases（tag は `daemon-v<版>`。リポジトリの README の「リリース（GitHub Releases）」）に置き、この Worker が返す。install.sh（#25）・gasho-daemon の更新（#26）・Gasho サーバーには、この URL だけを教える。置き場を変えるときは、この Worker（`wrangler.jsonc` の `vars.RELEASES` と `src/install.ts`）だけを直し、出した gasho-daemon は作り直さない。

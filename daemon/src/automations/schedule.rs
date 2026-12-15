@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
 // The times of the automations that start at a time of day (trigger "schedule"), in the working server's local time.
 use gasho_protocol::AutomationDay;
 

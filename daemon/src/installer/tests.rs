@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
 // `gasho-daemon install`: putting a release in place, the links, the line for PATH, taking over from the version before
 // and how a trial is seen to end, in a layout in a temporary folder. The service manager is a stand-in: this machine's
 // launchd and systemd are not touched.

@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
 // How release.ts decides the next version from the series of 4rtofl/Gasho.Epic's versions.json, which commit it releases
 // from (the gitlink of Gasho.Epic's main), and what the release says: node --test scripts/
 import assert from "node:assert/strict";

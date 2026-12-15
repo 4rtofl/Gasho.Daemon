@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
 // The folders sessions can start in (launchableFolders in managed.ts), the repositories they are in (foldersRepos),
 // and the repositories registered with this gasho-daemon (repo.register) in repos.json in its state folder
 // (RegisteredRepos in repos.ts), whose worktrees the sidebar lists also when they have no session.

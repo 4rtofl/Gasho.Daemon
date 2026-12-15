@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
 // Makes the Rust types of Gasho's protocol from its JSON Schema: `protogen <protocol.schema.json> <generated.rs>`.
 // typify makes the types; two things are then changed with syn, for the rules of the side that reads (4rtofl/Gasho.Hub#1):
 // 1. Each enum tagged by `type` (or `t`, between gasho-daemon and a plugin's process), and each enum of strings only,

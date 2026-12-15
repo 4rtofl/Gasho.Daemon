@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
 // The context window and the tokens of a session of Codex, from its app-server's thread/tokenUsage/updated
 // (4rtofl/Gasho.Epic#55). Codex's `total` adds up every reply of the thread, but starts again from zero when a context
 // overflows: what each report adds to it is counted instead, in all, per hour and per day (as tokens.rs counts Claude

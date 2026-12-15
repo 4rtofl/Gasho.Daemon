@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
 // How this gasho-daemon was installed (install.ts): built from a clone of the repository (cargo), or by install.sh
 // (`gasho-daemon install`) in a folder of its own per version (see Layout), which Gasho can update. The commands it
 // suggests and the service that keeps it running depend on it. The folders, the files beside them and the service's

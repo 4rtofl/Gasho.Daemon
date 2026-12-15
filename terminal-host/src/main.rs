@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
 // The terminal of one session that gasho-daemon started, in Rust: what terminal-host.ts in 4rtofl/Gasho's
 // apps/daemon/src does, with the same socket protocol (HOST_PROTOCOL in terminal.ts) and the same settings file, so
 // that gasho-daemon tells the two apart by nothing but their memory. The screen is kept by alacritty_terminal instead

@@ -1,4 +1,8 @@
 ---
+# SPDX-FileCopyrightText: 2026 4rtofl
+#
+# SPDX-License-Identifier: MPL-2.0
+
 name: verify-in-chrome
 description: 作った Web アプリの画面や動きを、実際の Chrome で操作して確かめる。今のセッション（gasho-daemon が起動・管理する Claude Code）を Claude in Chrome つきで fork し、写しに検証だけを任せて、結果を受け取る。「ブラウザーで確かめて」「画面で動くか見て」「Chrome で検証して」と頼まれたとき、または自分の変更を実機で確かめる必要があるのに `mcp__claude-in-chrome__*` の道具が無いときに使う。fork と片付けは `gasho-daemon session` サブコマンドに任せる。
 ---
