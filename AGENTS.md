@@ -32,6 +32,13 @@ gh api graphql \
 - コミットには、エージェントの trailer を付けます（Claude Code なら `Co-Authored-By:` と `Claude-Session:`）
 - 自分ではマージしません。マージは、自動マージか人が行います
 
+## ビルドと試験
+
+- Rust のリポジトリ（Gasho.Daemon・Gasho.GPUI）では、`cargo build`・`cargo clippy`・`cargo test` を手元で流しません。手元で流すのは `cargo fmt --all --check` と `reuse lint` だけです。clippy と test は PR の CI に任せ、落ちたら `gh run view <run> --log-failed` で読んで直します。Gasho.Epic の submodule の中でも同じです
+- 試す前にマージされたくないときは、Draft の PR で CI を回します。sub PR の自動マージは Draft を対象にしません
+- できたバイナリが要るとき（画面を撮る、動きを確かめる）は、手元でビルドせず、そのリポジトリの CONTRIBUTING.md の手順で GitHub Actions にビルドさせ、Artifact を `gh run download` で受け取ります
+- 利用者が手元でのビルドを頼んだときと、GitHub Actions が使えないときだけ、手元でビルドします
+
 ## UI/UX の Epic の PR を見張る
 
 - 親の Issue に `ui-ux` があり、Gasho.Epic の Epic の PR（`epic/<親の番号>`）に `review:ui-ux` が付いたら、sub PR がすべてマージされたあとも作業を終えず、監視のタスクで Approve を待ちます。待つのは、親の Issue を立てた人以外の Org の人の Approve が付き、`epic-acceptance` が通るまでです

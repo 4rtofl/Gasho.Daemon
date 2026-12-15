@@ -1,0 +1,52 @@
+# SPDX-FileCopyrightText: 2026 4rtofl
+#
+# SPDX-License-Identifier: MPL-2.0
+
+# Builds gasho-daemon and gasho-terminal-host of a branch for linux-x64, as the release builds them (scripts/native.ts:
+# a release build, linked statically with musl, so that it runs on any glibc, in a container too), and keeps them as
+# the Artifact build-linux-x64 for 7 days, for whoever needs the programs without building them on their own machine
+# (4rtofl/Gasho.Epic#860; CONTRIBUTING.md「バイナリを受け取る」):
+#
+#   gh workflow run build.yml -R 4rtofl/Gasho.Daemon --ref <branch>
+#
+# The version is the one in the branch's Cargo.toml, not a release's (scripts/release.ts apply is not run). It also runs
+# on a pull request that changes this file, since a workflow_dispatch workflow cannot be run before it is on main. It is
+# not a required check.
+name: Build
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/build.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: build (linux-x64)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: sudo apt-get update && sudo apt-get install -y musl-tools
+      # Only the crates the programs depend on, under a key of its own; only a run on main saves it.
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: build-linux-x64
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: node scripts/native.ts linux-x64
+      # The programs at the top of the Artifact. An Artifact keeps no file modes: chmod +x them after gh run download.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: build-linux-x64
+          path: native/linux-x64/
+          if-no-files-found: error
+          retention-days: 7
