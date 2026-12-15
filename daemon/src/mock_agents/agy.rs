@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
 // The mock of Antigravity's CLI (`gasho-daemon mock-agent agy …`, mock_agents.rs): `agy --version`, `agy models`, and
 // `agy acp`, which speaks the Agent Client Protocol on its standard input and output as agy does (acp_rpc.rs,
 // antigravity.rs). Its conversations are files of its own (scenario::Store) in agy/ of the mocks' folder, which

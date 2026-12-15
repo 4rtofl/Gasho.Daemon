@@ -1,3 +1,9 @@
+<!--
+SPDX-FileCopyrightText: 2026 4rtofl
+
+SPDX-License-Identifier: MPL-2.0
+-->
+
 # Gasho.Daemon
 
 Gasho の gasho-daemon（Claude Code のセッションを起動し、Gasho サーバーにつなぐマシンごとのプロセス）を、Rust で書くリポジトリです。

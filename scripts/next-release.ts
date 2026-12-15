@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
 // Builds a release of this source under another version, for the checks of the update (scripts/check-update.sh) and
 // for a trial Gasho: a copy of the source with DAEMON_VERSION changed (nothing here is changed or committed) is built
 // for this machine (native.ts) and packed (pack.ts) into <out>/<version>/, the form serve-releases.ts serves.

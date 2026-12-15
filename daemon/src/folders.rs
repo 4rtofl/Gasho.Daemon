@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
 // Folders made from the Gasho screen before a session starts in them (folders.ts): a new folder, or a GitHub
 // repository cloned with the working server's GitHub CLI (`gh repo clone`, with gh's own login, so Gasho never handles
 // a GitHub token). Both are made inside a folder the person picked, and nothing that is already there is touched. The

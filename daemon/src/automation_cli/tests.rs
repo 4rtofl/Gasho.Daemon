@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
 // `gasho-daemon automation` against a made-up daemon that answers automation.list with `list` and the rest with ok.
 use std::cell::RefCell;
 

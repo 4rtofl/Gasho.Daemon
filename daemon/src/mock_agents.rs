@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
 // Mock agents (4rtofl/Gasho.Daemon#197): with GASHO_MOCK_AGENTS=1 (or `run --mock-agents`), gasho-daemon runs mocks of
 // Claude Code's, Codex's and Antigravity's CLIs in place of the real ones, to try the conversation's screens without
 // calling an AI, without logins and without the network. The mocks are this program itself (`gasho-daemon mock-agent

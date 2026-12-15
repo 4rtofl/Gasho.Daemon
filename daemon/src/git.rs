@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
 // What a session's folder is in git: its GitHub repository, its worktree, and the repositories inside a folder that
 // holds several (git.ts, the parts the list of sessions needs).
 use std::path::{Path, PathBuf};

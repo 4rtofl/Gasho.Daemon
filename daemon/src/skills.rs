@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
 // The skills and custom commands that a session's Claude Code takes after "/" (skills.ts), read where Claude Code
 // reads them (code.claude.com/docs/en/skills and …/plugins-reference): the person's ~/.claude, the session's folder
 // and those above it up to the top of its repository, the enabled plugins, and the skills synced from claude.ai.

@@ -1,4 +1,9 @@
 #!/bin/sh
+
+# SPDX-FileCopyrightText: 2026 4rtofl
+#
+# SPDX-License-Identifier: MPL-2.0
+
 # Checks `gasho-daemon update` as a working server runs it: releases of two versions are served by a local HTTP server as
 # gasho.4rtofl.org/daemon/ serves them (scripts/serve-releases.ts, with its two redirects), the first is installed with
 # its install.sh, and the service's gasho-daemon updates itself to the second. CI runs it on macOS (launchd), with a

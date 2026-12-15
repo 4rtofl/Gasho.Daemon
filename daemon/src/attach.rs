@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
 // `gasho-daemon attach` (attach and listTerminals of terminal.ts): shows a session's terminal in this one and passes
 // its keys on, until Ctrl+] or the end of the session. Meanwhile the session's terminal takes the size of this one;
 // then it goes back to its own. Without a name, the terminals that answer are listed.

@@ -1,3 +1,9 @@
+<!--
+SPDX-FileCopyrightText: 2026 4rtofl
+
+SPDX-License-Identifier: MPL-2.0
+-->
+
 # アカウントの認証情報の守り方
 
 gasho-daemon は、working server に Claude Code と Codex のアカウントを複数保存し、その中から既定を選べます（4rtofl/Gasho.Daemon#132、`daemon/src/accounts.rs`）。Beta 機能 `unified-accounts` が有効なあいだは、Antigravity のアカウントも同じように保存します（4rtofl/Gasho.Daemon#231）。Claude Code のアカウントには、API 接続（`daemon/src/accounts/api.rs`）も保存できます。ここには、working server の中で、どのファイルに何があり、誰が読めて、Gasho が何を外に出さないかを書きます（4rtofl/Gasho.Epic#497）。

@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
 //! The types of Gasho's protocol (4rtofl/Gasho's packages/protocol), made by protogen from protocol/schema/protocol.ts.
 //! They read as 4rtofl/Gasho.Hub#1 agreed: a `type` or a value not known is `Unrecognized` rather than a failure, an
 //! optional array or map that is absent stays apart from one that is empty, and an integer may come as a finite number,

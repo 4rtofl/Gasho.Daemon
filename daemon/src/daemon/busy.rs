@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
 // What the sessions Gasho starts need beyond typing text while they are idle (the parts of daemon.ts that
 // 4rtofl/Gasho.Daemon#15 moves): the hooks the daemon holds (a PermissionRequest until it is answered, a PreToolUse
 // while a message is typed as Claude works), the switches typed with an input (the model and the effort level through

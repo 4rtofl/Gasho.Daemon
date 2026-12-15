@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
 // The temporary folders of the Claude Codes that Gasho starts (claude-tmp.ts). Claude Code keeps a session's
 // scratchpad and the output of its background work in `<CLAUDE_CODE_TMPDIR>/claude-<uid>/<folder>/<session id>/`, and
 // leaves them there when the session ends. By default that is in /tmp, which is RAM on a machine where /tmp is a tmpfs.

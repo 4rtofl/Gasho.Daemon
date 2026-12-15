@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
 // What JavaScript does that the TypeScript gasho-daemon relies on, done the same way: `Date.parse` of ISO times,
 // `JSON.stringify` of a parsed value (numbers and the order of keys as JavaScript writes them), `String(v)`, and the
 // blanks of `\s` and `trim()`.

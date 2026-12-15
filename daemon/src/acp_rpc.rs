@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
 // A connection to an agent of the Agent Client Protocol (ACP v1): JSON-RPC 2.0, one message per line, over the standard
 // input and output of the agent's process. Antigravity CLI's `agy acp` is the one Gasho runs (antigravity.rs). The
 // agent asks things of the client too (a permission, a question): such a request's id is the agent's own (a string

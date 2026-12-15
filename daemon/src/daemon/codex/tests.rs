@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
 // A session of Codex as the Gasho server and the control socket use it, with a stand-in `codex` that starts a
 // stand-in for its app-server.
 use std::collections::HashSet;

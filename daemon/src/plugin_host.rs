@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
 // One process running one version of a plugin's daemon part (HostProcess of plugins.ts). The TypeScript gasho-daemon
 // forks its plugin-host, which imports daemon.js; this one runs daemon.js itself (`node daemon.js`), into which the
 // plugin SDK (1.32 on) builds what plugin-host does (4rtofl/Gasho#383). The two say ToHost and FromHost to each other,

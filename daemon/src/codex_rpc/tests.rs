@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
 // The connection to Codex's app-server, against a stand-in for it on a Unix socket (which the tests of
 // codex_sessions.rs use too).
 use std::collections::HashMap;

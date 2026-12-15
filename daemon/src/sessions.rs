@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
 // Finds Claude Code sessions on this machine (sessions.ts). `claude agents --json` is the supported interface;
 // ~/.claude/sessions/<pid>.json is internal and only read for the Remote Control session id, for the state Claude Code
 // recorded there last (the list takes seconds on a busy machine, 20 s and more) and for the conversation it names

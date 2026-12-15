@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
 // The sessions of Antigravity that Gasho started (4rtofl/Gasho.Daemon#97). Each runs in a process of its own of the
 // unchanged `agy acp` (the Agent Client Protocol, acp_rpc.rs), started in the session's folder; agy logs in by itself,
 // and Gasho never reads its credentials. gasho-daemon keeps the sessions and what was said in them in

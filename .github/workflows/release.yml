@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: 2026 4rtofl
+#
+# SPDX-License-Identifier: MPL-2.0
+
 # Publishes gasho-daemon to the GitHub Releases of this repository from the commit the main of 4rtofl/Gasho.Epic points
 # its submodule Gasho.Daemon at (the gitlink), not from the head of main: a pull request merged here is released once
 # the Gasho.Epic pull request that moves the gitlink is merged (4rtofl/Gasho.Epic#232). It is released when what goes

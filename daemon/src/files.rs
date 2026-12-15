@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
 // The files of a session's folder, for the Gasho screen (files.ts): the entries of a folder in it, a file's text (or
 // an image's data), and a text file written back or made. Paths come from the session's folder ("src/app.ts") and
 // must stay in it once symbolic links are followed: a link that points outside the folder is listed, but neither read

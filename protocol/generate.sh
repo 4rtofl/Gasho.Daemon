@@ -1,4 +1,9 @@
 #!/bin/sh
+
+# SPDX-FileCopyrightText: 2026 4rtofl
+#
+# SPDX-License-Identifier: MPL-2.0
+
 # Makes protocol/schema/protocol.schema.json from protocol/schema/protocol.ts, then protocol/src/generated.rs from it
 # (see protocol/README.md). Needs Node.js and Rust; run from anywhere in the repository.
 set -eu

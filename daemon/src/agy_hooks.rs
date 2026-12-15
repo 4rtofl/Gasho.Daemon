@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
 // Antigravity's hook that asks before a file is written outside the session's folder (4rtofl/Gasho.Daemon#129).
 // agy asks before it writes outside its workspace, except into /tmp (agy 1.5.25 and 1.5.26): a PreToolUse hook, agy's
 // supported way of extending it, answers `force_ask` there, so that the permission dialog opens in Gasho as for the

@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
 // The status line command of the sessions gasho-daemon starts, in Rust: what statusline-relay.ts in 4rtofl/Gasho's
 // apps/daemon/src does, without starting Node.js at every update of the status line (`gasho-terminal-host
 // statusline-relay`, with what Claude Code reports as JSON on stdin). It sends the session's id, its context window and

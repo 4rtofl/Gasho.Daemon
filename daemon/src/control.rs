@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
 // The daemon's local control socket (control.ts): a Unix socket in its state folder (0600, so only the user who runs
 // it), through which `gasho-daemon session …` and `gasho-daemon worktree …` start sessions, type into them, list and
 // remove them, remove worktrees, `gasho-daemon account` adds and removes API connections, and `gasho-daemon update`

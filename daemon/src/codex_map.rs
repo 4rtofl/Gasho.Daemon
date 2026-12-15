@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
 // What Codex's app-server says, in Gasho's terms (codex-map.ts): a thread's status, the items of its conversation, and
 // the approvals it asks for. The app-server's messages are read as JSON, field by field, as the TypeScript version
 // reads only the fields it uses.

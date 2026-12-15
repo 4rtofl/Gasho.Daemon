@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
 // The local stand-in for gasho.4rtofl.org/daemon/ (serve-releases.ts) and the version next-release.ts builds:
 // node --test scripts/
 import assert from "node:assert/strict";

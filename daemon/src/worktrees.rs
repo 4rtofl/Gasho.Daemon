@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
 // Removing a worktree of a repository (worktree.remove; worktrees.ts): which folders may be removed, what would be
 // lost, and the removal itself. The sessions in the worktree are ended by the daemon before `remove_worktree` runs.
 use std::path::Path;

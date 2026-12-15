@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
 // The accounts of Claude Code and Codex saved on this working server (4rtofl/Gasho.Daemon#132): several of each, one of
 // them the default, which the sessions started from now on use. Logging in and out goes through the agents' own CLIs;
 // Gasho never handles a token, and tells the Gasho server only an account's email address, plan, whether it is logged in

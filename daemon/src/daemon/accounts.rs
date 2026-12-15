@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
 // What the Gasho server asks of the accounts (4rtofl/Gasho.Daemon#132): logging in, typing Claude Code's code, giving a
 // login up, logging out and switching the default. The accounts themselves are accounts.rs's; here the daemon follows a
 // change of the default: Codex's app-server starts again with the new one.

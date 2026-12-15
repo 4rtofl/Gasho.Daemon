@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
 // `gasho-daemon update` against a made-up daemon: its answers on the control socket are given in order, and the files of
 // the layout (current, trial.json, rollback.json) are written as the daemons would.
 use std::cell::RefCell;

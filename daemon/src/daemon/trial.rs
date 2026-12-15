@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
 // Updates of gasho-daemon from Gasho (daemon.ts's Updater, the parts of 4rtofl/Gasho.Daemon#8): what the daemon tells
 // the updater (the inputs still to type, how to end) and the trial of a version an update started (serveOnTrial).
 //

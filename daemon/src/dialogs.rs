@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
 // More of Claude Code's screen (the screen readers of managed.ts that 4rtofl/Gasho.Daemon#15 needs): the permission
 // dialog's choices and text, the list of background tasks (/tasks) and the footer item that opens it, the line that
 // says Claude waits for its subagents, the effort level in the /model picker and its output, and the name taken from

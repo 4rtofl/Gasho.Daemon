@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
 // The conversations of the sessions (the parts of daemon.ts that #3 moves): each session's transcript is followed,
 // what it says goes into the session (title, branch, PRs, model, effort, background work, …), what is appended is
 // sent as transcript.append, and the Gasho screen reads it a page at a time (transcript.get). The tokens of the

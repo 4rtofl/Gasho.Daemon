@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
 // launch.test.ts, typing.test.ts, control.test.ts and worktrees.test.ts (4rtofl/Gasho 91a86d8), for what this
 // version does: the daemon against a fake terminal and a fake `claude` (a script that prints the agents in a file),
 // with real processes standing in for Claude Code where one is signalled.

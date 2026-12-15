@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
 // `gasho-daemon install` (#25): what install.sh runs once it has downloaded a release, checked it and unpacked it. It
 // puts the release in its folder of the layout (versions/<version>/, flat, as the tarball has it), links `current` and
 // ~/.local/bin/gasho-daemon to it, writes the service's file (systemd, launchd) and, by what it finds installed:

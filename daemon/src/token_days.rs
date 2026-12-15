@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
 // The tokens used per day (token-days.ts), kept in token-days.json in gasho-daemon's state folder: the home screen's
 // heatmap looks back a year, further than transcripts are read for, and a session's days stay after the session is
 // removed. Each session's day holds what its transcripts add up to, so reading them again after a restart replaces

@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
 //! The protocol's integer (`Int` in protocol.ts, `@asType integer`). Written as an integer; read leniently, since the
 //! TypeScript side (gasho-daemon, the Gasho server) and the outside values it passes on do not make sure they are whole:
 //! - an integer is taken as it is

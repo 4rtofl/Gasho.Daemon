@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
 // Reads the events of a repository on GitHub with gh's GraphQL (with gh's own login): the reviews and comments of the
 // issues and pull requests updated since a time, the reviews requested of people on those pull requests, and the checks
 // of the open pull requests' head commits. One call of gh for a repository each time.

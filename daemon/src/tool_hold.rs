@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
 // Holds a session's next tool call while gasho-daemon types a message into it as Claude works (tool-hold.ts of
 // 4rtofl/Gasho's gasho-daemon): a permission dialog that opens as Enter is pressed takes the Enter as a yes. Claude
 // Code checks a tool call's permission only once its PreToolUse hooks have answered, so no dialog opens while

@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
 // The titles of the turns of conversations, for the session screen that shows a turn at a time (Gasho.Hub's docs/session-paging.md):
 // made once a turn ends (the Stop hook), from the mark that begins Claude's reply when it has one, else by Claude Code's
 // Haiku, and kept by the uuid of the turn's instruction.

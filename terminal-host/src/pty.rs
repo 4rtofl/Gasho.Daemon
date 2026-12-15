@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
 // The program in a pseudo-terminal, started as node-pty starts it (the Node.js host, terminal-host.ts in 4rtofl/Gasho's
 // apps/daemon/src): the same terminal settings, TERM and PWD added to its environment, and a program that cannot be run
 // ends with code 1.

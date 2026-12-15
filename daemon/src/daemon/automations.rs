@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
 // Runs the automations (4rtofl/Gasho.Epic#251; Gasho.Hub's docs/automations.md): every minute, reads GitHub for the
 // repositories they watch and looks at the times of those of a schedule, and for each event not done with yet, starts a session in its folder and sends the prompt. Also
 // answers the Gasho server (automation.set, automation.runs) and the control socket (`gasho-daemon automation`), and

@@ -1,4 +1,9 @@
 #!/bin/sh
+
+# SPDX-FileCopyrightText: 2026 4rtofl
+#
+# SPDX-License-Identifier: MPL-2.0
+
 # Installs gasho-daemon (the Rust one, 1.x) on a working server of Gasho, or switches one from the TypeScript
 # gasho-daemon (npm's 0.x) to it:
 #

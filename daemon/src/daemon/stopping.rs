@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
 // Stopping Claude (session.interrupt) and the work it runs in the background (session.stopTask) in a session started
 // from Gasho, by the keys of Claude Code's terminal (the parts of daemon.ts that 4rtofl/Gasho.Daemon#15 moves): Esc for
 // Claude's turn, and Claude Code's list of background tasks (/tasks) for the rest. A key is pressed only when the

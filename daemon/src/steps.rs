@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
 // The steps of a piece of work (4rtofl/Gasho.Epic#702): the sessions Gasho starts write
 // them with set_steps, a tool of Gasho's MCP server (mcp.rs), and the screen builds its stepper from the calls'
 // inputs in the conversation. gasho-daemon keeps nothing of them: set_steps checks the list it is given, and answers.

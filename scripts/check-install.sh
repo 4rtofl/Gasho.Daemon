@@ -1,4 +1,9 @@
 #!/bin/sh
+
+# SPDX-FileCopyrightText: 2026 4rtofl
+#
+# SPDX-License-Identifier: MPL-2.0
+
 # Runs the install.sh of a release that pack.ts built (dist/release) as a working server would, from a folder laid out
 # as gasho.4rtofl.org/daemon/ is (<version>/<tarball>, GASHO_DAEMON_RELEASES=file://…), and checks what it did. CI runs
 # it on a runner of each machine (.github/workflows/ci.yml): it installs into the runner's own home.

@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
 // `gasho-daemon account` (4rtofl/Gasho.Epic#715): adds, lists and removes the API connections, accounts of Claude Code
 // that reach an Anthropic-compatible API (accounts/api.rs), through the control socket (account.*), so that the daemon
 // that runs the sessions takes the change at once. The API key is read from a file or standard input: given as an
