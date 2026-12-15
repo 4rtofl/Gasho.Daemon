@@ -2,9 +2,9 @@
 //
 // SPDX-License-Identifier: MPL-2.0
 
-// typing.test.ts, question.test.ts, permission-dialog.test.ts and background.test.ts (4rtofl/Gasho 91a86d8), for what
-// #15 moves: the daemon against fake Claude Code terminals (no claude), whose session is this process (its state is
-// what the test writes in Claude Code's file of it).
+// typing.test.ts, question.test.ts, permission-dialog.test.ts and background.test.ts (4rtofl/Gasho.Legacy 91a86d8), for
+// what #15 moves: the daemon against fake Claude Code terminals (no claude), whose session is this process (its state
+// is what the test writes in Claude Code's file of it).
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};

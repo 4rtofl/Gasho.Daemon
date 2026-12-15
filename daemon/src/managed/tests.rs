@@ -2,7 +2,7 @@
 //
 // SPDX-License-Identifier: MPL-2.0
 
-// managed.test.ts (4rtofl/Gasho 91a86d8), for what this version has of managed.ts.
+// managed.test.ts (4rtofl/Gasho.Legacy 91a86d8), for what this version has of managed.ts.
 use super::*;
 
 fn session(id: &str, terminal: &str, pid: i64, cwd: &str, name: &str, launched_at: i64) -> ManagedSession {

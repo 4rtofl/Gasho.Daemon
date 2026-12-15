@@ -7,7 +7,7 @@ SPDX-License-Identifier: MPL-2.0
 # Gasho.Daemon
 
 Gasho の gasho-daemon（Claude Code のセッションを起動し、Gasho サーバーにつなぐマシンごとのプロセス）を、Rust で書くリポジトリです。
-全部の機能がそろうまでは、4rtofl/Gasho の `apps/daemon` の TypeScript の gasho-daemon が動いています（切り替えの計画は #11）。
+全部の機能がそろうまでは、4rtofl/Gasho.Legacy（旧モノレポ）の `apps/daemon` の TypeScript の gasho-daemon が動いています（切り替えの計画は #11）。
 
 入れ方と、TS 版からの切り替えは [docs/install.md](docs/install.md) にあります（`curl -fsSL https://gasho.4rtofl.org/daemon/install.sh | sh`）。
 
@@ -19,11 +19,11 @@ Gasho の gasho-daemon（Claude Code のセッションを起動し、Gasho サ�
 | `terminal-host/` | `gasho-terminal-host`。セッションの端末、status line の中継（`statusline-relay`）、worktree の hook（`worktree-guard-hook`） |
 | `protocol/` | Gasho の protocol の Rust の型（`gasho-protocol`）。TypeScript の protocol から作る。4rtofl/Gasho.Hub#2 のあとで Gasho.Hub に移す（`protocol/README.md`） |
 | `protogen/` | protocol の JSON Schema から Rust の型を作る道具。`protocol/` と一緒に Gasho.Hub に移す |
-| `claude-plugin/` | gasho-daemon が起動するセッションに `--plugin-dir` で読ませるスキル。4rtofl/Gasho の `apps/daemon/claude-plugin`（8720bef）の写しに、自動処理を作るスキル（`manage-gasho-automations`）を足したもの |
+| `claude-plugin/` | gasho-daemon が起動するセッションに `--plugin-dir` で読ませるスキル。4rtofl/Gasho.Legacy の `apps/daemon/claude-plugin`（8720bef）の写しに、自動処理を作るスキル（`manage-gasho-automations`）を足したもの |
 | `scripts/` | リリースのファイル（tarball・`manifest.json`・`install.sh`）を作る処理（`native.ts`・`pack.ts`、install.sh のひな形 `install.sh`、Mac の gasho-daemon の署名 `sign.ts`）と確かめる処理（`check-release.ts`・`check-install.sh`・`install.test.ts`）、更新を確かめる道具（`serve-releases.ts`・`next-release.ts`・`check-update.sh`）、GitHub Releases への公開の処理（`release.ts`） |
 | `docs/` | 入れ方（`install.md`）、アカウントの認証情報の守り方（`accounts.md`）、エージェントのモックの有効にし方と見本の会話（`mock-agents.md`） |
 
-`terminal-host/` は、4rtofl/Gasho の `apps/daemon/terminal-host` から履歴ごと移したものです。Rust 版に切り替えるまでは、配っている gasho-daemon は Gasho の側をビルドして使います。Gasho の側を直したときは、ここにも同じ直しを入れます。
+`terminal-host/` は、4rtofl/Gasho.Legacy の `apps/daemon/terminal-host` から履歴ごと移したものです。Rust 版に切り替えるまでは、配っている gasho-daemon は Gasho.Legacy の側をビルドして使います。Gasho.Legacy の側を直したときは、ここにも同じ直しを入れます。
 
 ## 確かめ方
 
@@ -148,7 +148,7 @@ Gasho が起動するセッション（4rtofl/Gasho.Epic#702）に、同じ MCP 
 
 ### 公開
 
-`.github/workflows/release.yml`（`scripts/release.ts`）は `workflow_dispatch` だけで動きます。4rtofl/Gasho の `infra/release-trigger`（Cloudflare Worker）が 15 分ごとに起動します。
+`.github/workflows/release.yml`（`scripts/release.ts`）は `workflow_dispatch` だけで動きます。4rtofl/Gasho.Epic の `infra/release-trigger`（Cloudflare Worker）が 15 分ごとに起動します。
 
 - 公開は、main の先頭ではなく、4rtofl/Gasho.Epic の main の submodule `Gasho.Daemon` が指すコミット（gitlink）から出す（4rtofl/Gasho.Epic#232）。sub PR が main に入っても、gitlink を進める Gasho.Epic の PR がマージされるまでは出ない。gitlink は Gasho.Epic の contents API（`https://api.github.com/repos/4rtofl/Gasho.Epic/contents/Gasho.Daemon` の `.sha`）から読む（環境変数 `GASHO_GITLINK_URL` で、ほかの http(s) の URL か、40 桁の sha か `{"sha": "..."}` を書いた `file:` の URL を読ませられる）。読めなければ何も公開せずに止まる
 - 変わったか、リリースに入れる PR は、前の tag から gitlink のコミットまでで見る。前の tag が gitlink のコミットの祖先でないとき（今の決まりに移るときなど）は、何も公開せずに成功で終わり、gitlink が進むのを待つ。gitlink のコミットの `scripts/release.ts` が `GASHO_GITLINK_URL` を読まない（この決まりより前の）ときも同じ（plan のあとの job はそのコミットの `release.ts` を動かすので、古いものだと版の commit を main に push してしまう）
@@ -174,4 +174,4 @@ Gasho が起動するセッション（4rtofl/Gasho.Epic#702）に、同じ MCP 
   base64 -i ~/gasho-daemon-signing/signing.p12 | gh secret set DAEMON_SIGNING_P12 -R 4rtofl/Gasho.Daemon
   gh secret set DAEMON_SIGNING_PASSWORD -R 4rtofl/Gasho.Daemon < ~/gasho-daemon-signing/password
   ```
-- 4rtofl/Gasho の `infra/release-trigger` の `DISPATCHES` に、このリポジトリの `release.yml` を足し、トークンに Gasho.Daemon の Actions の Read and write を足す
+- 4rtofl/Gasho.Epic の `infra/release-trigger` の `DISPATCHES` に、このリポジトリの `release.yml` を足し、トークンに Gasho.Daemon の Actions の Read and write を足す

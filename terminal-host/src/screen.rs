@@ -2,8 +2,8 @@
 //
 // SPDX-License-Identifier: MPL-2.0
 
-// What the host reads from the terminal and types into it, as the Node.js host does (terminal.ts in 4rtofl/Gasho's
-// apps/daemon/src).
+// What the host reads from the terminal and types into it, as the Node.js host does (terminal.ts in
+// 4rtofl/Gasho.Legacy's apps/daemon/src).
 use std::fmt::Write;
 
 use alacritty_terminal::event::EventListener;

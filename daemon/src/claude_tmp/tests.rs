@@ -2,7 +2,7 @@
 //
 // SPDX-License-Identifier: MPL-2.0
 
-// claude-tmp.test.ts (4rtofl/Gasho 91a86d8).
+// claude-tmp.test.ts (4rtofl/Gasho.Legacy 91a86d8).
 use std::time::SystemTime;
 
 use super::*;

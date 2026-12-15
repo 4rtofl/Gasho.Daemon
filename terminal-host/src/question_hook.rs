@@ -3,11 +3,11 @@
 // SPDX-License-Identifier: MPL-2.0
 
 // The PermissionRequest hook of the sessions gasho-daemon starts, for Claude's questions, in Rust: what
-// question-hook.ts in 4rtofl/Gasho's apps/daemon/src does (`gasho-terminal-host question-hook <url>`, with the question
-// as JSON on stdin). It passes that to gasho-daemon's hook server at `url`, waits until the question is answered in
-// Gasho (up to the hook's timeout, an hour), and prints the reply. It prints nothing when gasho-daemon is away or gives
-// no decision: Claude Code's own dialog then stays. A command, not an HTTP hook: on a machine with Claude Code's
-// sandbox on, HTTP hooks to 127.0.0.1 were answered 403 and never reached gasho-daemon (2.1.332).
+// question-hook.ts in 4rtofl/Gasho.Legacy's apps/daemon/src does (`gasho-terminal-host question-hook <url>`, with the
+// question as JSON on stdin). It passes that to gasho-daemon's hook server at `url`, waits until the question is
+// answered in Gasho (up to the hook's timeout, an hour), and prints the reply. It prints nothing when gasho-daemon is
+// away or gives no decision: Claude Code's own dialog then stays. A command, not an HTTP hook: on a machine with Claude
+// Code's sandbox on, HTTP hooks to 127.0.0.1 were answered 403 and never reached gasho-daemon (2.1.332).
 use std::env;
 use std::io::{self, Read, Write};
 

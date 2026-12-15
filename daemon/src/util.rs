@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 // What several parts use: the log, time, text clipped as TypeScript counts it, paths, and running a command (util.ts,
-// exec.ts and the execFile calls of 4rtofl/Gasho's apps/daemon/src).
+// exec.ts and the execFile calls of 4rtofl/Gasho.Legacy's apps/daemon/src).
 use std::path::{Component, Path, PathBuf};
 use std::process::Stdio;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};

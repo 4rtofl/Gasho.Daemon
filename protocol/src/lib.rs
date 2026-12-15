@@ -2,11 +2,12 @@
 //
 // SPDX-License-Identifier: MPL-2.0
 
-//! The types of Gasho's protocol (4rtofl/Gasho's packages/protocol), made by protogen from protocol/schema/protocol.ts.
-//! They read as 4rtofl/Gasho.Hub#1 agreed: a `type` or a value not known is `Unrecognized` rather than a failure, an
-//! optional array or map that is absent stays apart from one that is empty, and an integer may come as a finite number,
-//! which is rounded. In an optional field of `unknown`, `null` is a value (`Some(Value::Null)`), not its absence; an optional field that
-//! may be `null` is an `Option<Option<…>>`, whose `Some(None)` is `null`.
+//! The types of Gasho's protocol (4rtofl/Gasho.Legacy's packages/protocol), made by protogen from
+//! protocol/schema/protocol.ts. They read as 4rtofl/Gasho.Hub#1 agreed: a `type` or a value not known is `Unrecognized`
+//! rather than a failure, an optional array or map that is absent stays apart from one that is empty, and an integer
+//! may come as a finite number, which is rounded. In an optional field of `unknown`, `null` is a value
+//! (`Some(Value::Null)`), not its absence; an optional field that may be `null` is an `Option<Option<…>>`, whose
+//! `Some(None)` is `null`.
 pub mod int;
 pub mod unknown;
 

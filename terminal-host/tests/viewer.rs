@@ -2,8 +2,8 @@
 //
 // SPDX-License-Identifier: MPL-2.0
 
-// terminal.test.ts (4rtofl/Gasho 8720bef): a viewer (`gasho-daemon attach`) of a real host process, with a shell in
-// place of Claude Code. The host is started as gasho-daemon starts it (`gasho-terminal-host <config.json>`, the size
+// terminal.test.ts (4rtofl/Gasho.Legacy 8720bef): a viewer (`gasho-daemon attach`) of a real host process, with a shell
+// in place of Claude Code. The host is started as gasho-daemon starts it (`gasho-terminal-host <config.json>`, the size
 // of TERMINAL_COLS and TERMINAL_ROWS in daemon/src/terminal.rs), and its screen is drawn again in a terminal of the
 // test's own, as the viewer's terminal draws it.
 #[allow(dead_code)]
