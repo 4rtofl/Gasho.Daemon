@@ -65,7 +65,7 @@ impl Daemon {
         }
         let known = self.managed().has(session_id)
             || self.codex.sessions().iter().any(|s| s.session_id == session_id)
-            || self.antigravity.sessions().iter().any(|s| s.session_id == session_id);
+            || self.acp_has(session_id);
         if !known {
             return Err(format!("{session_id} is not a session that Gasho started"));
         }

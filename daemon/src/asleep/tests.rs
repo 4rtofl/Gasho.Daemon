@@ -250,6 +250,7 @@ fn make(
         claude_bin: claude.into(),
         codex_bin: "codex".into(),
         agy_bin: "/nonexistent/gasho-test-agy".into(),
+        qwen_bin: "/nonexistent/gasho-test-qwen".into(),
         agy_hooks_file: dir.join("agy-hooks.json"),
         agy_home: dir.join("agy-home"),
         poll_interval_ms: 60_000,

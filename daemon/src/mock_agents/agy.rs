@@ -5,7 +5,9 @@
 // The mock of Antigravity's CLI (`gasho-daemon mock-agent agy …`, mock_agents.rs): `agy --version`, `agy models`, and
 // `agy acp`, which speaks the Agent Client Protocol on its standard input and output as agy does (acp_rpc.rs,
 // antigravity.rs). Its conversations are files of its own (scenario::Store) in agy/ of the mocks' folder, which
-// session/load plays back; it reads nothing of a real agy.
+// session/load plays back; it reads nothing of a real agy. The same mock stands for Qwen Code (`gasho-daemon mock-agent
+// qwen …`: `qwen --version` and `qwen --acp`), with Qwen Code's configOptions (reasoning_effort, with "none") and its
+// conversations in qwen/.
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
@@ -23,6 +25,10 @@ use crate::util::{iso_time, now_ms};
 pub const VERSION: &str = "1.5.26";
 const MODEL: &str = "gemini-4-mock";
 const LEVELS: [&str; 3] = ["low", "medium", "high"];
+pub const QWEN_VERSION: &str = "0.30.0";
+const QWEN_MODEL: &str = "qwen4-mock";
+/// Qwen Code's reasoning_effort, as a model configured with these efforts offers them ("none" turns thinking off).
+const QWEN_LEVELS: [&str; 4] = ["none", "low", "high", "xhigh"];
 
 /// Where the mock keeps its conversations.
 pub fn store() -> Option<Store> {
@@ -31,6 +37,46 @@ pub fn store() -> Option<Store> {
 
 pub fn store_in(dir: PathBuf) -> Store {
     Store::new(dir.join("sessions"))
+}
+
+/// `gasho-daemon mock-agent qwen …`: the mock as Qwen Code.
+pub fn qwen_main(args: &[String]) -> i32 {
+    match args.first().map(String::as_str) {
+        Some("--version" | "-v") => {
+            println!("{QWEN_VERSION}");
+            0
+        }
+        Some("--acp") => {
+            let Some(store) = super::mock_home().map(|h| store_in(h.join("qwen"))) else {
+                eprintln!("the mock of qwen has no folder (GASHO_MOCK_HOME)");
+                return 1;
+            };
+            run_stdio(store, true)
+        }
+        _ => {
+            eprintln!("the mock of qwen does not know: {}", args.join(" "));
+            2
+        }
+    }
+}
+
+/// Speaks ACP on the standard input and output until the input closes.
+fn run_stdio(store: Store, qwen: bool) -> i32 {
+    let rt = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
+        Ok(rt) => rt,
+        Err(e) => {
+            eprintln!("{e}");
+            return 1;
+        }
+    };
+    use std::os::fd::FromRawFd;
+    // SAFETY: the standard input and output stay open for the life of this process, and nothing else here
+    // reads or writes them.
+    let (input, output) = unsafe { (std::fs::File::from_raw_fd(0), std::fs::File::from_raw_fd(1)) };
+    let (input, output) = (tokio::fs::File::from_std(input), tokio::fs::File::from_std(output));
+    rt.block_on(serve(input, output, store, qwen));
+    rt.shutdown_timeout(Duration::from_millis(100));
+    0
 }
 
 pub fn main(args: &[String]) -> i32 {
@@ -48,21 +94,7 @@ pub fn main(args: &[String]) -> i32 {
                 eprintln!("the mock of agy has no folder (GASHO_MOCK_HOME)");
                 return 1;
             };
-            let rt = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
-                Ok(rt) => rt,
-                Err(e) => {
-                    eprintln!("{e}");
-                    return 1;
-                }
-            };
-            use std::os::fd::FromRawFd;
-            // SAFETY: the standard input and output stay open for the life of this process, and nothing else here
-            // reads or writes them.
-            let (input, output) = unsafe { (std::fs::File::from_raw_fd(0), std::fs::File::from_raw_fd(1)) };
-            let (input, output) = (tokio::fs::File::from_std(input), tokio::fs::File::from_std(output));
-            rt.block_on(serve(input, output, store));
-            rt.shutdown_timeout(Duration::from_millis(100));
-            0
+            run_stdio(store, false)
         }
         _ => {
             eprintln!("the mock of agy does not know: {}", args.join(" "));
@@ -89,10 +121,12 @@ struct Agent {
     sessions: Mutex<HashMap<String, Session>>,
     store: Store,
     writing: Mutex<()>,
+    /// It stands for Qwen Code.
+    qwen: bool,
 }
 
 /// Speaks ACP on `read` and `write` until `read` ends.
-pub async fn serve<R, W>(read: R, mut write: W, store: Store)
+pub async fn serve<R, W>(read: R, mut write: W, store: Store, qwen: bool)
 where
     R: AsyncRead + Unpin + Send + 'static,
     W: AsyncWrite + Unpin + Send + 'static,
@@ -112,6 +146,7 @@ where
         sessions: Mutex::new(HashMap::new()),
         store,
         writing: Mutex::new(()),
+        qwen,
     });
     let mut lines = BufReader::new(read).lines();
     while let Ok(Some(line)) = lines.next_line().await {
@@ -185,7 +220,21 @@ impl Agent {
             .unwrap()
             .get(session)
             .map(|s| (s.model.clone(), s.level.clone()))
-            .unwrap_or_else(|| (MODEL.into(), "medium".into()));
+            .unwrap_or_else(|| (self.model().into(), self.default_level().into()));
+        if self.qwen {
+            let levels: Vec<Value> = QWEN_LEVELS
+                .iter()
+                .map(|l| json!({ "value": l, "name": if *l == "none" { "Thinking off".to_string() } else { l.to_string() } }))
+                .collect();
+            return json!([
+                { "id": "mode", "name": "Mode", "category": "mode", "type": "select", "currentValue": "default",
+                  "options": [{ "value": "default", "name": "Default" }] },
+                { "id": "model", "name": "Model", "category": "model", "type": "select", "currentValue": model,
+                  "options": [{ "value": QWEN_MODEL, "name": "Qwen4 (mock)" }] },
+                { "id": "reasoning_effort", "name": "Reasoning effort", "category": "thought_level", "type": "select",
+                  "currentValue": level, "options": levels },
+            ]);
+        }
         let levels: Vec<Value> = LEVELS
             .iter()
             .map(|l| json!({ "value": l, "name": format!("{}{}", l[..1].to_uppercase(), &l[1..]) }))
@@ -198,12 +247,20 @@ impl Agent {
         ])
     }
 
+    fn model(&self) -> &'static str {
+        if self.qwen { QWEN_MODEL } else { MODEL }
+    }
+
+    fn default_level(&self) -> &'static str {
+        if self.qwen { "high" } else { "medium" }
+    }
+
     fn open(&self, c: &Conversation) {
         self.sessions.lock().unwrap().insert(
             c.id.clone(),
             Session {
-                model: c.model.clone().unwrap_or_else(|| MODEL.into()),
-                level: c.effort.clone().unwrap_or_else(|| "medium".into()),
+                model: c.model.clone().unwrap_or_else(|| self.model().into()),
+                level: c.effort.clone().unwrap_or_else(|| self.default_level().into()),
                 running: None,
             },
         );
@@ -243,7 +300,11 @@ impl Agent {
                     "promptCapabilities": { "image": true, "embeddedContext": false },
                 },
                 "authMethods": [],
-                "agentInfo": { "name": "agy-mock", "title": "Antigravity (mock)", "version": VERSION },
+                "agentInfo": if self.qwen {
+                    json!({ "name": "qwen-code-mock", "title": "Qwen Code (mock)", "version": QWEN_VERSION })
+                } else {
+                    json!({ "name": "agy-mock", "title": "Antigravity (mock)", "version": VERSION })
+                },
             })),
             "session/new" => {
                 let cwd = s("cwd").unwrap_or("/");
@@ -291,7 +352,7 @@ impl Agent {
                     let sess = sessions.get_mut(&id).ok_or((-32002, "no such session".to_string()))?;
                     match s("configId") {
                         Some("model") => sess.model = value.clone(),
-                        Some("thought_level") => sess.level = value.clone(),
+                        Some("thought_level" | "reasoning_effort") => sess.level = value.clone(),
                         _ => return Err((-32602, "no such option".into())),
                     }
                 }
@@ -718,7 +779,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (ours, theirs) = tokio::io::duplex(1 << 20);
         let (their_read, their_write) = tokio::io::split(theirs);
-        tokio::spawn(serve(their_read, their_write, store_in(dir.path().into())));
+        tokio::spawn(serve(their_read, their_write, store_in(dir.path().into()), false));
         let heard: Heard = Arc::default();
         let h = heard.clone();
         let handler: Handler = Arc::new(move |rpc, incoming| match incoming {
@@ -825,7 +886,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (ours, theirs) = tokio::io::duplex(1 << 16);
         let (their_read, their_write) = tokio::io::split(theirs);
-        let served = tokio::spawn(serve(their_read, their_write, store_in(dir.path().into())));
+        let served = tokio::spawn(serve(their_read, their_write, store_in(dir.path().into()), false));
         let (our_read, mut our_write) = tokio::io::split(ours);
         let mut lines = BufReader::new(our_read).lines();
         our_write

@@ -52,8 +52,9 @@ pub fn main(args: &[String]) -> i32 {
         Some("claude") => claude::main(rest),
         Some("codex") => codex::main(rest),
         Some("agy") => agy::main(rest),
+        Some("qwen") => agy::qwen_main(rest),
         _ => {
-            eprintln!("usage: gasho-daemon mock-agent claude|codex|agy …");
+            eprintln!("usage: gasho-daemon mock-agent claude|codex|agy|qwen …");
             2
         }
     }
@@ -86,7 +87,7 @@ fn write_file(file: &Path, text: &str) -> Result<(), String> {
 pub fn prepare(cfg: &mut DaemonConfig, program: &Path, folder: &str) -> Result<PathBuf, String> {
     let home = cfg.state_dir.join("mock-agents");
     let bin = home.join("bin");
-    for agent in ["claude", "codex", "agy"] {
+    for agent in ["claude", "codex", "agy", "qwen"] {
         let file = bin.join(agent);
         write_file(&file, &command_text(program, &home, agent))?;
         use std::os::unix::fs::PermissionsExt;
@@ -97,6 +98,7 @@ pub fn prepare(cfg: &mut DaemonConfig, program: &Path, folder: &str) -> Result<P
     cfg.claude_bin = path(bin.join("claude"));
     cfg.codex_bin = path(bin.join("codex"));
     cfg.agy_bin = path(bin.join("agy"));
+    cfg.qwen_bin = path(bin.join("qwen"));
     cfg.claude_dir = home.join("claude");
     // gasho-daemon watches it from its start.
     let sessions = cfg.claude_dir.join("sessions");

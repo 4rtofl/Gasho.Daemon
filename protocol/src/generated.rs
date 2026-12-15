@@ -303,6 +303,9 @@ impl ::std::default::Default for AgentDefault {
 ///    },
 ///    "codex": {
 ///      "$ref": "#/definitions/AgentDefault"
+///    },
+///    "qwen": {
+///      "$ref": "#/definitions/AgentDefault"
 ///    }
 ///  },
 ///  "additionalProperties": false
@@ -318,6 +321,8 @@ pub struct AgentDefaults {
     pub claude: ::std::option::Option<AgentDefault>,
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub codex: ::std::option::Option<AgentDefault>,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub qwen: ::std::option::Option<AgentDefault>,
 }
 impl ::std::convert::From<&AgentDefaults> for AgentDefaults {
     fn from(value: &AgentDefaults) -> Self {
@@ -330,6 +335,7 @@ impl ::std::default::Default for AgentDefaults {
             antigravity: Default::default(),
             claude: Default::default(),
             codex: Default::default(),
+            qwen: Default::default(),
         }
     }
 }
@@ -401,18 +407,19 @@ impl ::std::convert::From<&AgentInfo> for AgentInfo {
         value.clone()
     }
 }
-///The coding agents Gasho knows. antigravity: Antigravity CLI (`agy acp`, the Agent Client Protocol).
+///The coding agents Gasho knows. antigravity: Antigravity CLI (`agy acp`, the Agent Client Protocol). qwen: Qwen Code (`qwen --acp`), only while the Beta feature qwen-code is enabled.
 ///
 /// <details><summary>JSON schema</summary>
 ///
 /// ```json
 ///{
-///  "description": "The coding agents Gasho knows. antigravity: Antigravity CLI (`agy acp`, the Agent Client Protocol).",
+///  "description": "The coding agents Gasho knows. antigravity: Antigravity CLI (`agy acp`, the Agent Client Protocol). qwen: Qwen Code (`qwen --acp`), only while the Beta feature qwen-code is enabled.",
 ///  "type": "string",
 ///  "enum": [
 ///    "claude",
 ///    "codex",
-///    "antigravity"
+///    "antigravity",
+///    "qwen"
 ///  ]
 ///}
 /// ```
@@ -425,6 +432,8 @@ pub enum AgentKind {
     Codex,
     #[serde(rename = "antigravity")]
     Antigravity,
+    #[serde(rename = "qwen")]
+    Qwen,
     /// A value this version does not know (sent by a newer peer): read, never written.
     #[serde(other, skip_serializing)]
     Unrecognized,
@@ -440,6 +449,7 @@ impl ::std::fmt::Display for AgentKind {
             Self::Claude => f.write_str("claude"),
             Self::Codex => f.write_str("codex"),
             Self::Antigravity => f.write_str("antigravity"),
+            Self::Qwen => f.write_str("qwen"),
             Self::Unrecognized => "<unrecognized>".fmt(f),
         }
     }
@@ -451,6 +461,7 @@ impl ::std::str::FromStr for AgentKind {
             "claude" => Ok(Self::Claude),
             "codex" => Ok(Self::Codex),
             "antigravity" => Ok(Self::Antigravity),
+            "qwen" => Ok(Self::Qwen),
             _ => Err("invalid value".into()),
         }
     }
@@ -7129,6 +7140,9 @@ impl ::std::default::Default for MachineAccounts {
 ///    },
 ///    "codex": {
 ///      "$ref": "#/definitions/AgentInfo"
+///    },
+///    "qwen": {
+///      "$ref": "#/definitions/AgentInfo"
 ///    }
 ///  },
 ///  "additionalProperties": false
@@ -7144,6 +7158,8 @@ pub struct MachineAgents {
     pub claude: ::std::option::Option<AgentInfo>,
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub codex: ::std::option::Option<AgentInfo>,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub qwen: ::std::option::Option<AgentInfo>,
 }
 impl ::std::convert::From<&MachineAgents> for MachineAgents {
     fn from(value: &MachineAgents) -> Self {
@@ -7156,6 +7172,7 @@ impl ::std::default::Default for MachineAgents {
             antigravity: Default::default(),
             claude: Default::default(),
             codex: Default::default(),
+            qwen: Default::default(),
         }
     }
 }

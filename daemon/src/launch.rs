@@ -521,6 +521,7 @@ impl Daemon {
             .flat_map(|m| std::iter::once(m.session_id.clone()).chain(m.previous_ids.iter().flatten().cloned()))
             .chain(self.codex.sessions().into_iter().map(|s| s.session_id))
             .chain(self.antigravity.sessions().into_iter().map(|s| s.session_id))
+            .chain(self.qwen.sessions().into_iter().map(|s| s.session_id))
             .collect();
         for e in entries.flatten() {
             let name = e.file_name().to_string_lossy().into_owned();
@@ -767,13 +768,22 @@ impl Daemon {
                     .await
             };
         }
-        if agent == Some(AgentKind::Antigravity) {
-            return if chrome {
-                error("Antigravity のセッションは、Claude in Chrome つきでは起動できません。")
+        if agent == Some(AgentKind::Antigravity) || agent == Some(AgentKind::Qwen) {
+            let flavor = if agent == Some(AgentKind::Qwen) {
+                &crate::antigravity::QWEN
             } else {
-                // Claude Code's models are not agy's: a launch's `model` is left, as Codex's is.
-                let defaults = self.l().agent_defaults.lock().unwrap().antigravity.clone();
-                self.launch_antigravity(cwd, name, effort, defaults.as_ref(), launched_by, chat, Some(account))
+                &crate::antigravity::ANTIGRAVITY
+            };
+            return if chrome {
+                error(format!(
+                    "{} のセッションは、Claude in Chrome つきでは起動できません。",
+                    flavor.name
+                ))
+            } else {
+                // Claude Code's models are not agy's (nor Qwen Code's): a launch's `model` is left, as Codex's is.
+                // Qwen Code has no accounts (account_to_start refuses one asked for).
+                let account = (agent == Some(AgentKind::Antigravity)).then_some(account);
+                self.launch_antigravity(flavor, cwd, name, effort, launched_by, chat, account)
                     .await
             };
         }
@@ -866,7 +876,8 @@ impl Daemon {
                 .map(|info| info.cwd)
                 .filter(|cwd| !cwd.is_empty())
                 .or_else(|| self.codex.cwd_of(id))
-                .or_else(|| self.antigravity.cwd_of(id))?;
+                .or_else(|| self.antigravity.cwd_of(id))
+                .or_else(|| self.qwen.cwd_of(id))?;
             Some((id.to_string(), cwd))
         });
         let Some((session_id, cwd)) = found else {
@@ -1317,7 +1328,7 @@ impl Daemon {
         if self.codex.has(session_id) {
             return self.input_to_codex(session_id, text, &switches, &files, from).await;
         }
-        if self.antigravity.has(session_id) {
+        if self.acp_has(session_id) {
             return self
                 .input_to_antigravity(session_id, text, &switches, &files, from)
                 .await;
@@ -2260,7 +2271,7 @@ impl Daemon {
         if self.codex.has(session_id) {
             return self.rename_codex(session_id, name).await;
         }
-        if self.antigravity.has(session_id) {
+        if self.acp_has(session_id) {
             return self.rename_antigravity(session_id, name).await;
         }
         let Some((id, terminal, hibernated)) = self
@@ -2461,9 +2472,12 @@ impl Daemon {
             let _ = std::fs::remove_dir_all(self.attachments_of(session_id));
             return r;
         }
-        if self.antigravity.has(session_id) {
-            log!("removing Antigravity's session {session_id}; its conversation stays with agy");
-            let r = self.antigravity.remove(session_id).await;
+        if let Some(acp) = self.acp_of(session_id) {
+            log!(
+                "removing {}'s session {session_id}; its conversation stays with the agent",
+                acp.flavor().name
+            );
+            let r = acp.remove(session_id).await;
             let _ = std::fs::remove_dir_all(self.attachments_of(session_id));
             return r;
         }
@@ -2887,6 +2901,7 @@ impl Daemon {
                     .sessions()
                     .into_iter()
                     .chain(self.antigravity.sessions())
+                    .chain(self.qwen.sessions())
                     .filter(|s| is_inside(Path::new(&s.cwd), top))
                     .map(|s| s.session_id),
             )
@@ -3017,6 +3032,7 @@ impl Daemon {
                 let agent = match s("agent").as_deref() {
                     Some("codex") => Some(AgentKind::Codex),
                     Some("antigravity") => Some(AgentKind::Antigravity),
+                    Some("qwen") => Some(AgentKind::Qwen),
                     Some("claude") => Some(AgentKind::Claude),
                     _ => None,
                 };
@@ -3130,7 +3146,13 @@ impl Daemon {
                 names.insert(i.session_id.clone(), n.clone());
             }
         }
-        for s in self.codex.sessions().into_iter().chain(self.antigravity.sessions()) {
+        for s in self
+            .codex
+            .sessions()
+            .into_iter()
+            .chain(self.antigravity.sessions())
+            .chain(self.qwen.sessions())
+        {
             if let Some(n) = s.name.filter(|n| !n.is_empty()) {
                 names.insert(s.session_id, n);
             }
@@ -3196,9 +3218,21 @@ impl Daemon {
             .collect()
     }
 
-    /// The sessions of Antigravity as the Gasho server is told them: a parent by the id it has now (parent_now).
+    /// The default model and effort chosen in Gasho for Antigravity's or Qwen Code's sessions (agent.defaults).
+    pub(crate) fn agent_default(&self, kind: AgentKind) -> Option<gasho_protocol::AgentDefault> {
+        let d = self.l().agent_defaults.lock().unwrap();
+        if kind == AgentKind::Qwen {
+            d.qwen.clone()
+        } else {
+            d.antigravity.clone()
+        }
+    }
+
+    /// The sessions of Antigravity and Qwen Code as the Gasho server is told them: a parent by the id it has now
+    /// (parent_now).
     pub fn antigravity_view(&self) -> Vec<SessionInfo> {
-        let sessions = self.antigravity.sessions();
+        let mut sessions = self.antigravity.sessions();
+        sessions.extend(self.qwen.sessions());
         let mg = self.managed();
         sessions
             .into_iter()
@@ -3265,6 +3299,7 @@ impl Daemon {
                     .sessions()
                     .into_iter()
                     .chain(self.antigravity.sessions())
+                    .chain(self.qwen.sessions())
                     .map(|s| {
                         let mut o = Map::new();
                         let name = s.name.clone().unwrap_or_else(|| {
@@ -3276,10 +3311,10 @@ impl Daemon {
                         o.insert("sessionId".into(), json!(s.session_id));
                         o.insert("name".into(), json!(name));
                         o.insert("cwd".into(), json!(s.cwd));
-                        let agent = if s.agent == Some(AgentKind::Antigravity) {
-                            "antigravity"
-                        } else {
-                            "codex"
+                        let agent = match s.agent {
+                            Some(AgentKind::Antigravity) => "antigravity",
+                            Some(AgentKind::Qwen) => "qwen",
+                            _ => "codex",
                         };
                         o.insert("agent".into(), json!(agent));
                         o.insert(

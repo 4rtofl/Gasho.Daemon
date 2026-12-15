@@ -764,7 +764,15 @@ async fn a_process_is_spawned_with_its_input_and_output_and_ends_once_its_input_
     let cwd = std::fs::canonicalize(dir.path()).unwrap();
     let (handler, heard) = hearing();
     let env = vec![("PATH".to_string(), std::env::var("PATH").unwrap_or_default())];
-    let rpc = AcpRpc::spawn(script.to_str().unwrap(), &["acp"], cwd.to_str().unwrap(), &env, handler).unwrap();
+    let rpc = AcpRpc::spawn(
+        "Antigravity",
+        script.to_str().unwrap(),
+        &["acp"],
+        cwd.to_str().unwrap(),
+        &env,
+        handler,
+    )
+    .unwrap();
     let init = rpc
         .request("initialize", json!({}), Some(Duration::from_secs(5)))
         .await
@@ -774,6 +782,6 @@ async fn a_process_is_spawned_with_its_input_and_output_and_ends_once_its_input_
     until(|| heard.lock().unwrap().contains(&Incoming::Closed)).await;
     until(|| cwd.join("ended").exists()).await;
 
-    let missing = AcpRpc::spawn("/nonexistent/agy", &["acp"], "/", &env, hearing().0).err();
+    let missing = AcpRpc::spawn("Antigravity", "/nonexistent/agy", &["acp"], "/", &env, hearing().0).err();
     assert_eq!(missing.as_deref(), Some("/nonexistent/agy が見つかりません。"));
 }

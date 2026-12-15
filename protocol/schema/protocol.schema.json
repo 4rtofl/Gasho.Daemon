@@ -130,6 +130,9 @@
         },
         "codex": {
           "$ref": "#/definitions/AgentDefault"
+        },
+        "qwen": {
+          "$ref": "#/definitions/AgentDefault"
         }
       },
       "type": "object"
@@ -170,11 +173,12 @@
       "type": "object"
     },
     "AgentKind": {
-      "description": "The coding agents Gasho knows. antigravity: Antigravity CLI (`agy acp`, the Agent Client Protocol).",
+      "description": "The coding agents Gasho knows. antigravity: Antigravity CLI (`agy acp`, the Agent Client Protocol). qwen: Qwen Code (`qwen --acp`), only while the Beta feature qwen-code is enabled.",
       "enum": [
         "claude",
         "codex",
-        "antigravity"
+        "antigravity",
+        "qwen"
       ],
       "type": "string"
     },
@@ -3716,6 +3720,9 @@
           "$ref": "#/definitions/AgentInfo"
         },
         "codex": {
+          "$ref": "#/definitions/AgentInfo"
+        },
+        "qwen": {
           "$ref": "#/definitions/AgentInfo"
         }
       },
