@@ -106,6 +106,15 @@ fn write_messages(file: &Path, n: usize) {
     std::fs::write(file, lines).unwrap();
 }
 
+/// Returns once the first read of the session's transcript has begun.
+async fn first_read_begun(d: &Daemon, id: &str) {
+    let end = tokio::time::Instant::now() + Duration::from_secs(10);
+    while !d.reading.first_reading(id) {
+        assert!(tokio::time::Instant::now() < end, "the read did not begin");
+        tokio::task::yield_now().await;
+    }
+}
+
 // transcript.test.ts:207
 #[tokio::test]
 async fn a_page_asked_for_while_the_daemon_first_reads_the_transcript_waits_for_the_read() {
@@ -125,12 +134,8 @@ async fn a_page_asked_for_while_the_daemon_first_reads_the_transcript_waits_for_
         let d = d.clone();
         async move { d.follow("s1", ClaudeState::default()).await }
     });
-    // The first read has begun: it holds the conversation until it is done.
-    let end = tokio::time::Instant::now() + Duration::from_secs(10);
-    while d.reading.get("s1").is_none_or(|c| c.try_lock().is_ok()) {
-        assert!(tokio::time::Instant::now() < end, "the read did not begin");
-        tokio::task::yield_now().await;
-    }
+    // The first read has begun: the page waits until it is done.
+    first_read_begun(&d, "s1").await;
     d.on_hub_message(HubToDaemon::TranscriptGet {
         request_id: "r1".into(),
         session_id: "s1".into(),
@@ -749,7 +754,7 @@ async fn a_list_in_which_only_the_tokens_changed_waits_and_a_state_goes_at_once_
     emit(SessionStatus::Busy, 2);
     assert_eq!(sent_now(), []);
     // Once TOKENS_EVERY has passed since the last list sent, the next refresh sends the tokens.
-    d.state.lock().unwrap().last_sent_at = std::time::Instant::now().checked_sub(super::super::TOKENS_EVERY);
+    d.state.lock().unwrap().sent.at = std::time::Instant::now().checked_sub(super::super::TOKENS_EVERY);
     emit(SessionStatus::Busy, 3);
     assert_eq!(sent_now(), [(json!("busy"), json!(3), json!(3))]);
     // The end of the work goes at once, with the tokens held back.
@@ -1110,4 +1115,129 @@ async fn the_transcript_a_hook_names_is_followed_at_once_in_any_folder_of_claude
     write_messages(&other, 1);
     d.on_hook(&hook("UserPromptSubmit", "s3", &other));
     assert_eq!(followed(d.clone(), "s3").await, None);
+}
+
+/// The sessions in each sessions message sent since the last look, by id.
+fn sessions_sent(sent: &mut UnboundedReceiver<String>) -> Vec<HashMap<String, Value>> {
+    sent_of(sent, &["sessions"])
+        .into_iter()
+        .map(|m| {
+            m["sessions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|i| (i["sessionId"].as_str().unwrap().to_string(), i.clone()))
+                .collect()
+        })
+        .collect()
+}
+
+// 4rtofl/Gasho.Daemon#281
+#[tokio::test]
+async fn the_other_sessions_states_are_sent_while_a_long_conversation_is_first_read_and_it_is_sent_once_read_with_its_title()
+ {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let projects = dir.join("claude").join("projects").join("p");
+    std::fs::create_dir_all(&projects).unwrap();
+    std::fs::create_dir_all(dir.join("claude").join("sessions")).unwrap();
+    // About 25 MB: a piece of 1 MB is read at a time.
+    let long = projects.join("a.jsonl");
+    write_messages(&long, 8000);
+    append_line(
+        &long,
+        &json!({"type": "user", "uuid": "ub", "gitBranch": "feat/a", "message": {"content": "x"}}).to_string(),
+    );
+    append_line(
+        &long,
+        &json!({"type": "assistant", "uuid": "aa", "message": {"model": "claude-opus-5-5", "content": [{"type": "text", "text": "はい"}]}})
+            .to_string(),
+    );
+    write_messages(&projects.join("b.jsonl"), 1);
+    let (d, mut sent) = daemon(dir);
+    let state = |pid: i64, id: &str, status: &str| {
+        let reg = json!({ "pid": pid, "sessionId": id, "status": status, "statusUpdatedAt": 1_794_672_821_000_i64 });
+        std::fs::write(
+            dir.join("claude").join("sessions").join(format!("{pid}.json")),
+            reg.to_string(),
+        )
+        .unwrap();
+    };
+    let track = |id: &str, pid: i64| {
+        let mut info = new_session_for_tests(id, &dir.to_string_lossy());
+        info.pid = Some(Int(pid));
+        d.state.lock().unwrap().tracked.insert(id.into(), info);
+    };
+    d.state.lock().unwrap().refreshed = true;
+    track("b", 1002);
+    state(1002, "b", "busy");
+    d.follow("b", ClaudeState::default()).await;
+    d.read_states(None).await;
+    sessions_sent(&mut sent);
+
+    // A is seen for the first time, and followed as a refresh does; its conversation is long.
+    track("a", 1001);
+    state(1001, "a", "busy");
+    let following = tokio::spawn({
+        let d = d.clone();
+        async move { d.follow("a", ClaudeState::default()).await }
+    });
+    first_read_begun(&d, "a").await;
+    state(1002, "b", "idle");
+    d.read_states(None).await;
+    assert!(
+        d.reading.first_reading("a"),
+        "the read of A ended before B's state was sent"
+    );
+    let lists = sessions_sent(&mut sent);
+    let last = lists.last().expect("B's state");
+    assert_eq!(last["b"]["status"], "idle");
+    // A has none of what its conversation says yet: it is not sent until it is read.
+    assert!(lists.iter().all(|l| !l.contains_key("a")));
+
+    following.await.unwrap();
+    d.emit_sessions();
+    let lists = sessions_sent(&mut sent);
+    let a = &lists.first().expect("A, once read")["a"];
+    assert_eq!(
+        (a["title"].clone(), a["gitBranch"].clone(), a["model"].is_string()),
+        (json!("t7999"), json!("feat/a"), true)
+    );
+}
+
+// 4rtofl/Gasho.Daemon#281
+#[tokio::test]
+async fn a_follow_that_comes_while_the_transcript_is_first_read_does_not_read_it_again() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let projects = dir.join("claude").join("projects").join("p");
+    std::fs::create_dir_all(&projects).unwrap();
+    write_messages(&projects.join("s1.jsonl"), 1000);
+    let (d, _sent) = daemon(dir);
+    d.state
+        .lock()
+        .unwrap()
+        .tracked
+        .insert("s1".into(), new_session_for_tests("s1", &dir.to_string_lossy()));
+    let title = || d.state.lock().unwrap().tracked["s1"].title.clone();
+
+    let following = tokio::spawn({
+        let d = d.clone();
+        async move { d.follow("s1", ClaudeState::default()).await }
+    });
+    first_read_begun(&d, "s1").await;
+    // One that does not wait (the states read again) gives the read its state and returns at once.
+    let busy = ClaudeState {
+        status: Some("busy".into()),
+        at: None,
+    };
+    d.follow_with("s1", busy, false).await;
+    assert!(d.reading.first_reading("s1"));
+    assert_eq!(title(), None);
+    // One that waits (a refresh) returns once it is read, with what it says.
+    d.follow("s1", ClaudeState::default()).await;
+    assert!(!d.reading.first_reading("s1"));
+    assert_eq!(title().as_deref(), Some("t999"));
+    following.await.unwrap();
+    assert_eq!(d.transcript_opened_for_tests("s1").await, 1);
 }

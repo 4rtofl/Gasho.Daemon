@@ -242,7 +242,13 @@ pub fn parse_request(v: &Value) -> Result<Value, String> {
             put("for", json!(waits_for));
             put("then", json!(then));
         }
-        "session.list" => put("op", json!(op)),
+        "session.list" => {
+            put("op", json!(op));
+            // After a refresh that has what the caller has just changed; an older daemon drops it and always waits.
+            if flag("fresh") {
+                put("fresh", json!(true));
+            }
+        }
         "session.remove" => {
             let session_id = s("sessionId", false)?;
             put("op", json!(op));
@@ -540,6 +546,34 @@ pub fn pick<'v>(sessions: &'v [Value], target: &str) -> Result<&'v Value, String
     }
 }
 
+/// The session `target` names, when a list that may be out of date (a session.list without `fresh`) tells it for sure:
+/// by its id, or by a name that only one session has and that is the one Claude Code lists (one with a gashoName is
+/// still to show the name it was given). A list that has a name another session had just before could otherwise have
+/// a message sent to, or a session removed, that was not meant.
+pub fn picked_for_sure<'v>(sessions: &'v [Value], target: &str) -> Option<&'v Value> {
+    let s = pick(sessions, target).ok()?;
+    let by_id = text_field(s, "sessionId") == Some(target)
+        || s.get("previousSessionIds")
+            .and_then(Value::as_array)
+            .is_some_and(|p| p.iter().any(|x| x.as_str() == Some(target)));
+    (by_id || s.get("gashoName").is_none()).then_some(s)
+}
+
+/// The session `target` names (pick): in the list as it is, and when that does not tell it for sure (picked_for_sure),
+/// in one read again after a refresh (`fresh`).
+async fn target_session<F, Fut>(list: F, target: &str) -> Result<Value, String>
+where
+    F: Fn(bool) -> Fut,
+    Fut: std::future::Future<Output = Result<Vec<Value>, String>>,
+{
+    let sessions = list(false).await?;
+    if let Some(s) = picked_for_sure(&sessions, target) {
+        return Ok(s.clone());
+    }
+    let sessions = list(true).await?;
+    pick(&sessions, target).cloned()
+}
+
 /// Runs `gasho-daemon session <args>`. Fails (with a message to show) on failure.
 pub async fn session_command(args: &[String], io: &SessionCliIo<'_>) -> Result<(), String> {
     let call = |req: Value| async move {
@@ -550,10 +584,19 @@ pub async fn session_command(args: &[String], io: &SessionCliIo<'_>) -> Result<(
         }
         Ok::<Value, String>(r)
     };
-    let list = || async {
-        let r = call(json!({ "op": "session.list" })).await?;
-        Ok::<Vec<Value>, String>(r.get("sessions").and_then(Value::as_array).cloned().unwrap_or_default())
+    // `fresh`: after a refresh that has what was just changed; else as the daemon has the sessions now.
+    let list_of = |fresh: bool| {
+        let call = &call;
+        async move {
+            let mut req = json!({ "op": "session.list" });
+            if fresh {
+                req["fresh"] = json!(true);
+            }
+            let r = call(req).await?;
+            Ok::<Vec<Value>, String>(r.get("sessions").and_then(Value::as_array).cloned().unwrap_or_default())
+        }
     };
+    let list = || list_of(false);
     let find = |sessions: Vec<Value>, id: &str| sessions.into_iter().find(|s| text_field(s, "sessionId") == Some(id));
     let target_of = |what: &str| -> Result<String, String> {
         match args.get(1) {
@@ -705,9 +748,8 @@ pub async fn session_command(args: &[String], io: &SessionCliIo<'_>) -> Result<(
                 "--prompt",
                 false,
             )?;
-            let sessions = list().await?;
-            let source = pick(&sessions, &target)?;
-            let source_id = text_field(source, "sessionId").unwrap_or("").to_string();
+            let source = target_session(&list_of, &target).await?;
+            let source_id = text_field(&source, "sessionId").unwrap_or("").to_string();
             let mut req = Map::new();
             req.insert("op".into(), json!("session.fork"));
             req.insert("sessionId".into(), json!(source_id));
@@ -762,9 +804,8 @@ pub async fn session_command(args: &[String], io: &SessionCliIo<'_>) -> Result<(
             let dash = args[2..].iter().any(|a| a == "-");
             let text = text_of(opt(args, "--text")?, opt(args, "--file")?, io, "--text", dash)?
                 .ok_or("session send needs --text TEXT, --file FILE or - (standard input)")?;
-            let sessions = list().await?;
-            let session = pick(&sessions, &target)?;
-            let id = text_field(session, "sessionId").unwrap_or("");
+            let session = target_session(&list_of, &target).await?;
+            let id = text_field(&session, "sessionId").unwrap_or("");
             let sent = call(json!({ "op": "session.input", "sessionId": id, "text": text })).await?;
             output.insert("sessionId".into(), json!(id));
             output.insert("name".into(), session.get("name").cloned().unwrap_or(Value::Null));
@@ -811,9 +852,8 @@ pub async fn session_command(args: &[String], io: &SessionCliIo<'_>) -> Result<(
                 Some(t) if !t.starts_with("--") => t.clone(),
                 _ => return Err("session remove needs the session's name or id".into()),
             };
-            let sessions = list().await?;
-            let session = pick(&sessions, &target)?;
-            let id = text_field(session, "sessionId").unwrap_or("");
+            let session = target_session(&list_of, &target).await?;
+            let id = text_field(&session, "sessionId").unwrap_or("");
             call(json!({ "op": "session.remove", "sessionId": id })).await?;
             output.insert("sessionId".into(), json!(id));
             output.insert("name".into(), session.get("name").cloned().unwrap_or(Value::Null));

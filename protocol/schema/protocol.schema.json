@@ -1043,6 +1043,32 @@
         {
           "additionalProperties": false,
           "properties": {
+            "ids": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "sessions": {
+              "items": {
+                "$ref": "#/definitions/SessionInfo"
+              },
+              "type": "array"
+            },
+            "type": {
+              "const": "sessions.changed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "sessions"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
             "entries": {
               "items": {
                 "$ref": "#/definitions/TranscriptEntry"
@@ -2454,6 +2480,40 @@
           "properties": {
             "type": {
               "const": "welcome",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "features": {
+              "items": {
+                "const": "sessions.changed",
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "type": {
+              "const": "hub.features",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "features"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "const": "sessions.get",
               "type": "string"
             }
           },
