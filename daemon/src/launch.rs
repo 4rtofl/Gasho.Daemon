@@ -2819,10 +2819,17 @@ impl Daemon {
     /// The screens are read all at once, each for REFRESH_SCREEN_WAIT at most. A session whose terminal does not answer
     /// in time (its host stopped or swapped out) keeps what its screen showed last, until it answers again.
     pub async fn read_managed_screens(self: &Arc<Self>) {
+        self.read_managed_screens_of(None).await;
+    }
+
+    /// As read_managed_screens, of `only`'s sessions (None: all of them). The model names are looked at again only
+    /// when all of them were read: only then is it known which terminals did not answer.
+    pub(crate) async fn read_managed_screens_of(self: &Arc<Self>, only: Option<&HashSet<String>>) {
         let mut sessions: Vec<(String, String)> = {
             let flushing = self.l().flushing.lock().unwrap().clone();
             self.managed()
                 .all()
+                .filter(|m| crate::daemon::reads(only, &m.session_id))
                 .filter(|m| m.hibernated.is_none() && !flushing.contains(&m.terminal))
                 .map(|m| (m.session_id.clone(), m.terminal.clone()))
                 .collect()
@@ -2864,7 +2871,9 @@ impl Daemon {
             }
             self.close_probe_picker(&id, &terminal, &screen).await;
         }
-        self.probe_models_when_stale(&unanswered).await;
+        if only.is_none() {
+            self.probe_models_when_stale(&unanswered).await;
+        }
     }
 
     /// Managed sessions whose Claude Code has exited: drop them and close their terminal.
