@@ -24,6 +24,7 @@ pub(crate) mod pins;
 mod reactions;
 mod reads;
 pub(crate) mod screen;
+mod sessions_sent;
 mod stopping;
 mod trial;
 
@@ -170,10 +171,8 @@ type Cache<T> = HashMap<String, (Instant, T)>;
 #[derive(Default)]
 pub struct State {
     pub tracked: IndexMap<String, SessionInfo>,
-    last_sent: String,
-    /// last_sent without the tokens, and when it was sent (see TOKENS_EVERY).
-    last_sent_untokened: String,
-    last_sent_at: Option<Instant>,
+    /// What was sent of the sessions on this connection (sessions_sent.rs).
+    sent: sessions_sent::SentSessions,
     /// Whether a refresh has ended since the start. Until then no sessions are sent: the list would be empty, and the
     /// Gasho server would drop the sessions it kept from before the restart.
     pub(crate) refreshed: bool,
@@ -290,20 +289,6 @@ fn fresh<T: Clone>(cache: &Cache<T>, key: &str, max: Duration) -> Option<T> {
         .get(key)
         .filter(|(at, _)| at.elapsed() < max)
         .map(|(_, v)| v.clone())
-}
-
-/// The list as sent, without the tokens.
-fn without_tokens(sessions: &[SessionInfo]) -> String {
-    let bare: Vec<SessionInfo> = sessions
-        .iter()
-        .cloned()
-        .map(|mut i| {
-            i.tokens = None;
-            i.token_hours = None;
-            i
-        })
-        .collect();
-    serde_json::to_string(&bare).unwrap_or_default()
 }
 
 /// A session's state from its file, else from the list's `row`.
@@ -766,8 +751,7 @@ impl Daemon {
         self.automations_on_ready();
         {
             let mut s = self.state.lock().unwrap();
-            s.last_sent.clear();
-            s.last_sent_at = None;
+            s.sent.forget();
             s.repos_sent.clear();
         }
         self.emit_sessions();
@@ -1323,21 +1307,15 @@ impl Daemon {
         self.with_screen(&mut sessions);
         let mut s = self.state.lock().unwrap();
         sessions.sort_by_key(|i| std::cmp::Reverse(i.last_activity_at.map_or(0, |a| a.0)));
-        let Ok(json) = serde_json::to_string(&sessions) else {
+        if !self.hub.connected() {
+            return;
+        }
+        let Some(m) = s.sent.next(sessions) else {
             return;
         };
-        if json == s.last_sent || !self.hub.connected() {
-            return;
-        }
-        let untokened = without_tokens(&sessions);
-        if untokened == s.last_sent_untokened && s.last_sent_at.is_some_and(|at| at.elapsed() < TOKENS_EVERY) {
-            return;
-        }
-        s.last_sent = json;
-        s.last_sent_untokened = untokened;
-        s.last_sent_at = Some(Instant::now());
-        drop(s);
-        self.hub.send(DaemonToHub::Sessions { sessions });
+        // Sent under the lock: a sessions.changed is of the list taken before it, and must reach the Gasho server after
+        // the one of that list.
+        self.hub.send(m);
     }
 
     pub async fn refresh_folders(self: &Arc<Self>) {
@@ -1685,6 +1663,12 @@ impl Daemon {
             H::Beta { enabled } => {
                 self.on_beta(enabled);
                 return;
+            }
+            // What this connection's Gasho server takes (sessions_sent.rs): forgotten at the next welcome.
+            H::HubFeatures { features } => return self.state.lock().unwrap().sent.features(&features),
+            H::SessionsGet => {
+                self.state.lock().unwrap().sent.ask_whole();
+                return self.emit_sessions();
             }
             H::ReleaseChannel { channel } => return self.set_release_channel(channel),
             H::DaemonUpdate { request_id, version } => DaemonToHub::CommandResult {

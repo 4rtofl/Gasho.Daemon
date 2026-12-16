@@ -1947,7 +1947,16 @@ export type FromHost =
 // gasho-daemon -> gasho-hub
 export type DaemonToHub =
   | { type: "hello"; machineId: string; token: string; daemonVersion: string }
+  /** The working server's whole list of sessions: always to a Gasho server that did not say it takes sessions.changed. */
   | { type: "sessions"; sessions: SessionInfo[] }
+  /**
+   * Only the sessions that changed or were added since the list sent last (sessions or sessions.changed), to a Gasho
+   * server that said it takes it (hub.features); the first list on a connection is a whole sessions. `ids`: every
+   * session's id in the list's order, sent only when the order or the set changed (those not in it are gone); when it
+   * is absent, the order and the set stay as they were. A Gasho server that finds in `ids` one it has no session for
+   * keeps its list and asks for the whole of it (sessions.get). 4rtofl/Gasho.Epic#927.
+   */
+  | { type: "sessions.changed"; ids?: string[]; sessions: SessionInfo[] }
   | { type: "transcript.append"; sessionId: string; entries: TranscriptEntry[] }
   | ({ type: "transcript.page"; requestId: string; sessionId: string } & TranscriptPage)
   /**
@@ -2100,6 +2109,14 @@ export type DaemonToHub =
 // gasho-hub -> gasho-daemon
 export type HubToDaemon =
   | { type: "welcome" }
+  /**
+   * What this Gasho server takes beyond what every one does, sent after welcome: "sessions.changed" (only the sessions
+   * that changed, rather than the whole list each time). gasho-daemon forgets it at each welcome; an older one ignores
+   * this, and an older Gasho server does not send it, so it gets the whole list (sessions). 4rtofl/Gasho.Epic#927.
+   */
+  | { type: "hub.features"; features: "sessions.changed"[] }
+  /** Sends the whole list of sessions again (sessions): a Gasho server that could not apply a sessions.changed. */
+  | { type: "sessions.get" }
   /**
    * What the working server's own launches of Claude Code (`gasho-daemon session launch`, which do not pass through the
    * Gasho server) start with: its default effort level and model (ServerInfo.defaultEffort, defaultModel). Sent after

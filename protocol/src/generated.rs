@@ -2643,6 +2643,32 @@ impl ::std::convert::TryFrom<::std::string::String> for DaemonPluginStatusState 
 ///    {
 ///      "type": "object",
 ///      "required": [
+///        "sessions",
+///        "type"
+///      ],
+///      "properties": {
+///        "ids": {
+///          "type": "array",
+///          "items": {
+///            "type": "string"
+///          }
+///        },
+///        "sessions": {
+///          "type": "array",
+///          "items": {
+///            "$ref": "#/definitions/SessionInfo"
+///          }
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "sessions.changed"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
 ///        "entries",
 ///        "sessionId",
 ///        "type"
@@ -3391,6 +3417,12 @@ pub enum DaemonToHub {
     },
     #[serde(rename = "sessions")]
     Sessions { sessions: ::std::vec::Vec<SessionInfo> },
+    #[serde(rename = "sessions.changed")]
+    SessionsChanged {
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        ids: ::std::option::Option<::std::vec::Vec<::std::string::String>>,
+        sessions: ::std::vec::Vec<SessionInfo>,
+    },
     #[serde(rename = "transcript.append")]
     TranscriptAppend {
         entries: ::std::vec::Vec<TranscriptEntry>,
@@ -5381,6 +5413,40 @@ impl ::std::convert::From<&HookEvent> for HookEvent {
 ///    {
 ///      "type": "object",
 ///      "required": [
+///        "features",
+///        "type"
+///      ],
+///      "properties": {
+///        "features": {
+///          "type": "array",
+///          "items": {
+///            "type": "string",
+///            "const": "sessions.changed"
+///          }
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "hub.features"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "type"
+///      ],
+///      "properties": {
+///        "type": {
+///          "type": "string",
+///          "const": "sessions.get"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
 ///        "type"
 ///      ],
 ///      "properties": {
@@ -6888,6 +6954,12 @@ impl ::std::convert::From<&HookEvent> for HookEvent {
 pub enum HubToDaemon {
     #[serde(rename = "welcome")]
     Welcome,
+    #[serde(rename = "hub.features")]
+    HubFeatures {
+        features: ::std::vec::Vec<::std::string::String>,
+    },
+    #[serde(rename = "sessions.get")]
+    SessionsGet,
     #[serde(rename = "launch.defaults")]
     LaunchDefaults {
         #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
