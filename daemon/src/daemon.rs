@@ -796,12 +796,13 @@ impl Daemon {
             self.title_turn(&ev.session_id, payload);
             self.automation_turn_ended(&ev.session_id, payload);
         }
+        let session_id = ev.session_id.clone();
         self.hook_relay.pass(ev);
         // Hooks often mean the status changed: the states are read again soon. A working session sends hooks for every
         // tool call, and `claude agents --json` is as heavy as Claude Code: it is read again only when a session starts
         // or ends. Only this session's state, tokens and screen: another session's state is seen once its Claude Code
         // writes its file (watch_sessions), and what only its screen shows at the next read of all of them.
-        self.schedule_states(Some(&ev.session_id));
+        self.schedule_states(Some(&session_id));
         if matches!(
             payload.get("hook_event_name").and_then(Value::as_str),
             Some("SessionStart" | "SessionEnd")
