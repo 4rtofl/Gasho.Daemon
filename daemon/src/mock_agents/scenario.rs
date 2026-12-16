@@ -1152,7 +1152,7 @@ mod tests {
     use super::*;
     use crate::visuals::{CATALOG, VISUAL_LANG, check_visual};
 
-    const IDS: [&str; 19] = [
+    const IDS: [&str; 17] = [
         "plain",
         "ask",
         "error",
@@ -1162,8 +1162,6 @@ mod tests {
         "steps",
         "wait",
         "question",
-        "turn-done",
-        "turn-ask",
         "plan",
         "files",
         "background",
@@ -1176,26 +1174,6 @@ mod tests {
 
     fn figures() -> &'static str {
         file("figures.md").trim_end()
-    }
-
-    // The turns of the session screen: each of the two ends with a reply whose first line titles its turn by its mark,
-    // as done and as a question.
-    #[test]
-    fn the_turns_that_end_done_and_asking_are_titled_by_the_mark_of_their_last_reply() {
-        use gasho_protocol::TurnTitleState;
-        for (id, title, state) in [
-            ("turn-done", "フォルダーの中を見た", TurnTitleState::Done),
-            ("turn-ask", "どちらの進め方にしますか", TurnTitleState::Ask),
-        ] {
-            let s = all().get(id).unwrap();
-            assert!(Agent::ALL.iter().all(|a| s.offered_to(*a)), "{id}");
-            let last = s.steps.iter().rev().find_map(|s| match s {
-                Step::Text(t) => Some(t.as_str()),
-                _ => None,
-            });
-            let made = last.and_then(crate::turn_titles::by_mark).unwrap();
-            assert_eq!((made.text.as_str(), made.state), (title, state), "{id}");
-        }
     }
 
     #[test]
@@ -1211,9 +1189,9 @@ mod tests {
         assert_eq!(ids, IDS);
         // The plan, the files, the subagents and the Reactions only in Claude Code; the work in the background in
         // Claude Code and Codex.
-        assert_eq!(all().offered(Agent::Claude).count(), 19);
-        assert_eq!(all().offered(Agent::Codex).count(), 15);
-        assert_eq!(all().offered(Agent::Antigravity).count(), 14);
+        assert_eq!(all().offered(Agent::Claude).count(), 17);
+        assert_eq!(all().offered(Agent::Codex).count(), 13);
+        assert_eq!(all().offered(Agent::Antigravity).count(), 12);
         for id in ["plan", "files", "subagent", "reaction"] {
             assert!(!all().offered(Agent::Codex).any(|s| s.id == id), "{id}");
         }
