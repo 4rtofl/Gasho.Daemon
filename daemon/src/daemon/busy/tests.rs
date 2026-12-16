@@ -2609,6 +2609,14 @@ fn a_hook_has_only_its_sessions_screen_read_again_and_another_sessions_dialog_sh
             d.busy.asked.lock().unwrap().entry(id.into()).or_default().open_calls =
                 Some(vec![open_call("toolu_3", FIRST), open_call("toolu_4", SECOND)]);
         }
+        // The calls open, as the transcript that A's state read again follows has them.
+        let dir = f.claude_dir.join("projects").join("p");
+        std::fs::create_dir_all(&dir).unwrap();
+        let calls = [("toolu_3", FIRST), ("toolu_4", SECOND)].map(|(id, command)| {
+            let call = json!({ "type": "tool_use", "id": id, "name": "Bash", "input": { "command": command } });
+            format!("{}\n", json!({ "type": "assistant", "message": { "content": [call] } }))
+        });
+        std::fs::write(dir.join(format!("{SID}.jsonl")), calls.concat()).unwrap();
         d.start_refreshing();
         // A works: a hook for every tool call, several a second.
         let work = |d: Arc<Daemon>| async move {

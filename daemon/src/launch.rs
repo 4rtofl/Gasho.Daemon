@@ -2804,6 +2804,7 @@ impl Daemon {
     ///
     /// The screens are read all at once, each for REFRESH_SCREEN_WAIT at most. A session whose terminal does not answer
     /// in time (its host stopped or swapped out) keeps what its screen showed last, until it answers again.
+    #[cfg(test)]
     pub async fn read_managed_screens(self: &Arc<Self>) {
         self.read_managed_screens_of(None).await;
     }
