@@ -1649,17 +1649,26 @@ fn the_clean_up_keeps_the_folder_of_a_process_that_runs_however_old() {
         f.write_agents(row(None));
         d.sweep_claude_tmp().await;
         assert!(running.exists());
-        if let Ok(made) = std::fs::symlink_metadata(&running).and_then(|m| m.created()) {
-            // When it was made as the file system has it: macOS takes it back with the time it was last changed.
-            let made = made.duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64;
+        // When it was made as the file system has it: macOS takes it back with the time it was last changed.
+        let made_of = |dir: &Path| {
+            let made = std::fs::symlink_metadata(dir).and_then(|m| m.created()).ok()?;
+            Some(made.duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64)
+        };
+        if let Some(made) = made_of(&running) {
             // Made 2 s before the one listed started, however long ago.
             f.write_agents(row(Some(made + 2000)));
             d.sweep_claude_tmp().await;
             assert!(running.join("scratchpad").join("a.png").exists());
-            // Made long before the one listed started.
-            f.write_agents(row(Some(made + days(5))));
+            // Made long after the one listed started.
+            f.write_agents(row(Some(made - days(5))));
             d.sweep_claude_tmp().await;
             assert!(!running.exists());
+            // Made long before the one listed started.
+            let before = old_process_folder(&f, "200000000003");
+            let made = made_of(&before).unwrap();
+            f.write_agents(row(Some(made + days(5))));
+            d.sweep_claude_tmp().await;
+            assert!(!before.exists());
         } else {
             eprintln!("this file system does not record when a folder was made: what changed is looked at");
             let gone = old_process_folder(&f, "200000000002");
