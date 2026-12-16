@@ -1649,13 +1649,15 @@ fn the_clean_up_keeps_the_folder_of_a_process_that_runs_however_old() {
         f.write_agents(row(None));
         d.sweep_claude_tmp().await;
         assert!(running.exists());
-        if std::fs::symlink_metadata(&running).and_then(|m| m.created()).is_ok() {
-            // Made when the one listed started, 30 days after anything in it last changed.
-            f.write_agents(row(Some(now_ms())));
+        if let Ok(made) = std::fs::symlink_metadata(&running).and_then(|m| m.created()) {
+            // When it was made as the file system has it: macOS takes it back with the time it was last changed.
+            let made = made.duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64;
+            // Made 2 s before the one listed started, however long ago.
+            f.write_agents(row(Some(made + 2000)));
             d.sweep_claude_tmp().await;
             assert!(running.join("scratchpad").join("a.png").exists());
-            // Made long after the one listed started.
-            f.write_agents(row(Some(now_ms() - days(5))));
+            // Made long before the one listed started.
+            f.write_agents(row(Some(made + days(5))));
             d.sweep_claude_tmp().await;
             assert!(!running.exists());
         } else {
