@@ -385,7 +385,7 @@ async fn a_fork_removed_and_opened_again_from_the_history_still_leaves_out_the_c
     info.status = gasho_protocol::SessionStatus::Busy;
     d.state.lock().unwrap().tracked.insert("fork".into(), info);
     d.follow("fork", ClaudeState::default()).await;
-    d.count_tokens().await;
+    d.count_tokens(None).await;
     let all: Vec<(String, i64)> = d
         .token_days_for_tests()
         .all(crate::util::now_ms())
@@ -653,7 +653,11 @@ async fn a_fifo_claude_sent_is_not_waited_for() {
 async fn the_states_read_again_without_the_list_follow_a_transcript_written_since_and_let_ended_background_work_go() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();
-    let projects = dir.join("claude").join("projects").join("p");
+    // Where Claude Code writes it: in the folder it makes of the session's folder.
+    let projects = dir
+        .join("claude")
+        .join("projects")
+        .join(crate::history::project_dir_name(&dir.to_string_lossy()));
     std::fs::create_dir_all(&projects).unwrap();
     std::fs::create_dir_all(dir.join("claude").join("sessions")).unwrap();
     let (d, _sent) = daemon(dir);
@@ -676,7 +680,7 @@ async fn the_states_read_again_without_the_list_follow_a_transcript_written_sinc
     // 2026-11-14T16:13:41Z: Claude starts a shell in the background on the first message.
     let called = 1_794_672_821_000;
     state("idle", called - 60_000);
-    d.read_statuses().await;
+    d.read_statuses(None).await;
     let lines = [
         json!({ "type": "assistant", "uuid": "a-t1", "timestamp": "2026-11-14T16:13:41.000Z", "message": { "content": [{
             "type": "tool_use", "id": "t1", "name": "Bash",
@@ -688,15 +692,15 @@ async fn the_states_read_again_without_the_list_follow_a_transcript_written_sinc
     ];
     std::fs::write(projects.join("s1.jsonl"), lines.map(|l| format!("{l}\n")).concat()).unwrap();
     state("busy", called + 1_000);
-    d.read_statuses().await;
+    d.read_statuses(None).await;
     d.poll_tails().await;
     assert_eq!(background(), 1);
     // Claude Code says nothing runs any more; the transcript has no notice of the end.
     state("idle", called + 60_000);
-    d.read_statuses().await;
+    d.read_statuses(None).await;
     assert_eq!(background(), 0);
     state("busy", called + 120_000);
-    d.read_statuses().await;
+    d.read_statuses(None).await;
     d.poll_tails().await;
     assert_eq!(background(), 0);
 }
@@ -940,4 +944,170 @@ async fn ultracode_shown_on_the_screen_stays_until_the_transcript_records_a_swit
     assert_eq!(ultracode(&d), Some(false));
     read_again(d.clone(), None, Some(false)).await;
     assert_eq!(lists(&mut sent), [json!(true), json!(false)]);
+}
+
+// 4rtofl/Gasho.Epic#913
+#[tokio::test]
+async fn a_hibernated_sessions_tokens_counted_once_it_slept_stay_as_they_were_and_are_not_read_again_until_it_is_back()
+{
+    use gasho_protocol::SessionStatus;
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let cwd = dir.to_string_lossy().into_owned();
+    let projects = dir.join("claude").join("projects").join("p");
+    std::fs::create_dir_all(&projects).unwrap();
+    let reply = |id: &str, ago_ms: i64, n: i64| {
+        let at = crate::util::iso_time(crate::util::now_ms() - ago_ms);
+        json!({ "type": "assistant", "timestamp": at, "message": { "id": id, "model": "claude-opus-5-5", "usage": { "input_tokens": n }, "content": [{ "type": "text", "text": "はい" }] } })
+            .to_string()
+    };
+    let file = projects.join("s1.jsonl");
+    std::fs::write(&file, format!("{}\n", reply("m1", 20 * 60_000, 1100))).unwrap();
+    let (d, _sent) = daemon(dir);
+    d.managed()
+        .add(crate::managed::ManagedSession::new("s1", "t", 1, &cwd, "s1"));
+    let mut info = new_session_for_tests("s1", &cwd);
+    info.status = SessionStatus::Busy;
+    d.state.lock().unwrap().tracked.insert("s1".into(), info);
+    d.follow("s1", ClaudeState::default()).await;
+    d.count_tokens(None).await;
+    // It sleeps: its Claude Code has ended, and what it wrote last is counted once it stopped working.
+    d.managed().get_mut("s1").unwrap().hibernated = Some(crate::managed::Hibernated::default());
+    {
+        let mut s = d.state.lock().unwrap();
+        let info = s.tracked.get_mut("s1").unwrap();
+        info.status = SessionStatus::Idle;
+        info.pid = None;
+    }
+    append_line(&file, &reply("m2", 10 * 60_000, 2200));
+    d.count_tokens(None).await;
+    let counted = |d: &Arc<Daemon>| {
+        let days: Vec<(String, i64)> = d
+            .token_days_for_tests()
+            .all(crate::util::now_ms())
+            .into_iter()
+            .map(|t| (t.0.0, t.0.1.0))
+            .collect();
+        let s = d.state.lock().unwrap();
+        let info = &s.tracked["s1"];
+        (
+            days,
+            serde_json::to_value(&info.tokens).unwrap(),
+            serde_json::to_value(&info.token_hours).unwrap(),
+        )
+    };
+    let slept = counted(&d);
+    assert_eq!(slept.1["input"], 3300);
+    assert_ne!(slept.2, Value::Null);
+    // Nothing writes it while it sleeps; read again, this would be counted.
+    append_line(&file, &reply("m3", 5 * 60_000, 4400));
+    for _ in 0..3 {
+        {
+            let shared = d.reading.get("s1").unwrap();
+            let mut c = shared.lock().await;
+            c.tokens_at = None;
+            c.tokens_due = true;
+        }
+        d.count_tokens(None).await;
+        assert_eq!(counted(&d), slept);
+    }
+    // Back, it is counted again.
+    d.managed().get_mut("s1").unwrap().hibernated = None;
+    d.state.lock().unwrap().tracked.get_mut("s1").unwrap().status = SessionStatus::Busy;
+    d.count_tokens(None).await;
+    assert_eq!(counted(&d).1["input"], 7700);
+}
+
+fn append_line(file: &Path, line: &str) {
+    use std::io::Write;
+    let mut f = std::fs::OpenOptions::new().append(true).open(file).unwrap();
+    writeln!(f, "{line}").unwrap();
+}
+
+// 4rtofl/Gasho.Epic#913
+#[tokio::test]
+async fn a_session_without_a_transcript_has_the_usual_folder_looked_in_at_every_read_and_all_of_them_at_most_every_30_s()
+ {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let cwd = dir.join("work").to_string_lossy().into_owned();
+    let projects = dir.join("claude").join("projects");
+    std::fs::create_dir_all(projects.join("p")).unwrap();
+    let (d, _sent) = daemon(dir);
+    for id in ["s1", "s2"] {
+        d.state
+            .lock()
+            .unwrap()
+            .tracked
+            .insert(id.into(), new_session_for_tests(id, &cwd));
+    }
+    let followed = |d: Arc<Daemon>, id: &'static str| async move {
+        d.follow(id, ClaudeState::default()).await;
+        d.reading.get(id).unwrap().lock().await.transcript.clone()
+    };
+    assert_eq!(followed(d.clone(), "s1").await, None);
+    assert_eq!(followed(d.clone(), "s2").await, None);
+    // Written where Claude Code writes it, in the folder it makes of the session's folder: followed at the next read.
+    let usual = projects.join(crate::history::project_dir_name(&cwd));
+    std::fs::create_dir_all(&usual).unwrap();
+    write_messages(&usual.join("s1.jsonl"), 1);
+    assert_eq!(followed(d.clone(), "s1").await, Some(usual.join("s1.jsonl")));
+    // In another folder: found once every folder is looked in again, at most every 30 s.
+    write_messages(&projects.join("p").join("s2.jsonl"), 1);
+    assert_eq!(followed(d.clone(), "s2").await, None);
+    {
+        let shared = d.reading.get("s2").unwrap();
+        let mut c = shared.lock().await;
+        let at = c.searched_at.unwrap();
+        assert!(at.elapsed() < Duration::from_secs(30));
+        c.searched_at = std::time::Instant::now().checked_sub(Duration::from_secs(31));
+    }
+    assert_eq!(
+        followed(d.clone(), "s2").await,
+        Some(projects.join("p").join("s2.jsonl"))
+    );
+}
+
+// 4rtofl/Gasho.Epic#913
+#[tokio::test]
+async fn the_transcript_a_hook_names_is_followed_at_once_in_any_folder_of_claude_codes() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let cwd = dir.join("work").to_string_lossy().into_owned();
+    let projects = dir.join("claude").join("projects");
+    std::fs::create_dir_all(projects.join("p")).unwrap();
+    std::fs::create_dir_all(dir.join("elsewhere")).unwrap();
+    let (d, _sent) = daemon(dir);
+    for id in ["s1", "s2", "s3"] {
+        d.state
+            .lock()
+            .unwrap()
+            .tracked
+            .insert(id.into(), new_session_for_tests(id, &cwd));
+    }
+    let followed = |d: Arc<Daemon>, id: &'static str| async move {
+        d.follow(id, ClaudeState::default()).await;
+        d.reading.get(id).unwrap().lock().await.transcript.clone()
+    };
+    let hook = |event: &str, id: &str, path: &Path| json!({ "hook_event_name": event, "session_id": id, "cwd": cwd, "transcript_path": path });
+    for id in ["s1", "s2", "s3"] {
+        assert_eq!(followed(d.clone(), id).await, None);
+    }
+    // SessionStart names it before it is written; UserPromptSubmit too.
+    let first = projects.join("p").join("s1.jsonl");
+    d.on_hook(&hook("SessionStart", "s1", &first));
+    write_messages(&first, 1);
+    assert_eq!(followed(d.clone(), "s1").await, Some(first));
+    let second = projects.join("p").join("s2.jsonl");
+    write_messages(&second, 1);
+    d.on_hook(&hook("UserPromptSubmit", "s2", &second));
+    assert_eq!(followed(d.clone(), "s2").await, Some(second));
+    // Not one outside Claude Code's folders, nor one named after another session.
+    let outside = dir.join("elsewhere").join("s3.jsonl");
+    write_messages(&outside, 1);
+    d.on_hook(&hook("UserPromptSubmit", "s3", &outside));
+    let other = projects.join("p").join("s9.jsonl");
+    write_messages(&other, 1);
+    d.on_hook(&hook("UserPromptSubmit", "s3", &other));
+    assert_eq!(followed(d.clone(), "s3").await, None);
 }

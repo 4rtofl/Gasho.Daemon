@@ -22,7 +22,7 @@ use futures_util::future::{Shared, join_all};
 use gasho_protocol::{
     AgentDefault, AgentModel, BackgroundTask, BackgroundTaskKind, CodexLimits, CommandResult, GitHubRepo, HookEvent,
     Int, PermissionDecision, QuestionAnswer, SessionInfo, SessionInfoHibernation, SessionParent, SessionProfile,
-    SessionRepo, SessionStatus, SessionWorktree, TranscriptBlock, TranscriptEntry, TranscriptEntryRole, TranscriptTurn,
+    SessionRepo, SessionStatus, SessionWorktree, TranscriptBlock, TranscriptEntry, TranscriptEntryRole,
 };
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
@@ -44,7 +44,6 @@ use crate::log;
 use crate::session_args::{GashoMcp, Tools};
 use crate::terminal::BoxFuture;
 use crate::transcript::{MAX_TASK_TITLE, first_command, first_line};
-use crate::turns::{begun_by, turns_of};
 use crate::util::now_ms;
 
 /// Reconnecting: the first wait, and the longest (ms).
@@ -135,11 +134,6 @@ pub struct CodexOptions {
     pub changed: Arc<dyn Fn() + Send + Sync>,
     pub event: Arc<dyn Fn(HookEvent) + Send + Sync>,
     pub append: Arc<dyn Fn(String, Vec<TranscriptEntry>) + Send + Sync>,
-    /// A turn that the entries just appended began (transcript.turn): (the thread, the turn). Told of a thread whose
-    /// conversation has been read (a page asked for, or a turn titled).
-    pub turn: Arc<dyn Fn(String, TranscriptTurn) + Send + Sync>,
-    /// A turn that ended as completed, with the agent's last message: (the thread, the message), to title the turn.
-    pub turn_ended: Arc<dyn Fn(String, String) + Send + Sync>,
     /// A command that a thread's agent began to run (a commandExecution, not one typed after "!"), as the agent wrote
     /// it: (the thread, the command).
     pub command: CommandStarted,
@@ -158,10 +152,6 @@ pub struct CodexOptions {
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CodexInput {
-    /// The request that asked for it (session.input): what session.cancelInput takes. None for one from the control
-    /// socket that names none, and for one an older version saved.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub id: Option<String>,
     pub text: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub images: Vec<String>,
@@ -585,8 +575,6 @@ struct Said {
     events: Vec<Told>,
     /// The commands the agent began to run.
     commands: Vec<String>,
-    /// The turn ended as completed: what the agent said last, to title it.
-    ended: Option<String>,
 }
 
 pub struct CodexSessions {
@@ -1799,61 +1787,6 @@ impl CodexSessions {
         (page, start, total, None)
     }
 
-    /// The turns of a thread's conversation (session-paging), read first if it has not been: None when it cannot be.
-    pub async fn turns(self: &Arc<Self>, session_id: &str) -> Option<Vec<TranscriptTurn>> {
-        let (serial, account) = self
-            .lock()
-            .threads
-            .get(session_id)
-            .map(|t| (t.serial, t.account.clone()))?;
-        self.ensure(&account).await.ok()?;
-        self.read_once(session_id, serial).await.ok()?;
-        self.known_turns(session_id)
-    }
-
-    /// The turns of a thread's conversation as read so far (after a page): None until it has been read.
-    pub fn known_turns(&self, session_id: &str) -> Option<Vec<TranscriptTurn>> {
-        let inner = self.lock();
-        let k = inner.threads.get(session_id)?.transcript.as_ref()?;
-        Some(turns_of(&k.entries))
-    }
-
-    /// The inputs waiting for a thread that may still be cancelled, the next one first: not one being sent, nor one
-    /// that Codex may have taken (`recheck`).
-    pub fn waiting(&self, session_id: &str) -> Vec<CodexInput> {
-        let inner = self.lock();
-        let Some(t) = inner.threads.get(session_id) else {
-            return Vec::new();
-        };
-        t.queue
-            .iter()
-            .enumerate()
-            .filter(|(i, q)| !(*i == 0 && t.sending) && q.typing_at.is_none() && !q.recheck)
-            .map(|(_, q)| q.clone())
-            .collect()
-    }
-
-    /// Takes an input waiting off a thread's queue (session.cancelInput); false when it is not waiting there, or no
-    /// longer may be taken (see waiting).
-    pub async fn cancel_input(self: &Arc<Self>, session_id: &str, input_id: &str) -> bool {
-        let taken = {
-            let mut inner = self.lock();
-            let Some(t) = inner.threads.get_mut(session_id) else {
-                return false;
-            };
-            let sending = t.sending;
-            let at = t.queue.iter().enumerate().position(|(i, q)| {
-                q.id.as_deref() == Some(input_id) && !(i == 0 && sending) && q.typing_at.is_none() && !q.recheck
-            });
-            at.and_then(|i| t.queue.remove(i)).is_some()
-        };
-        if taken {
-            self.save().await;
-            self.changed();
-        }
-        taken
-    }
-
     /// Reads again what is known of the sessions' folders.
     pub async fn refresh_details(self: &Arc<Self>) {
         let threads: Vec<(String, u64)> = self
@@ -2585,36 +2518,14 @@ impl CodexSessions {
 
     /// Sends what a thread said: its new entries, then its events.
     fn tell(&self, id: &str, serial: u64, said: Said) {
-        self.appended(id, serial, said.appended);
+        if !said.appended.is_empty() {
+            (self.o.append)(id.into(), said.appended);
+        }
         for (event, summary, tool) in said.events {
             self.event(id, serial, event, summary, tool);
         }
         for c in said.commands {
             (self.o.command)(id, &c);
-        }
-        if let Some(reply) = said.ended {
-            (self.o.turn_ended)(id.into(), reply);
-        }
-    }
-
-    /// Tells the browsers of the entries appended to a thread's conversation, and of the turns they began (after
-    /// them). The turns are known only once the conversation has been read.
-    fn appended(&self, id: &str, serial: u64, entries: Vec<TranscriptEntry>) {
-        if entries.is_empty() {
-            return;
-        }
-        let began = if entries.iter().any(|e| e.role != TranscriptEntryRole::Assistant) {
-            self.lock()
-                .thread(id, serial)
-                .and_then(|t| t.transcript.as_ref())
-                .map(|k| begun_by(&turns_of(&k.entries), &entries))
-                .unwrap_or_default()
-        } else {
-            Vec::new()
-        };
-        (self.o.append)(id.into(), entries);
-        for turn in began {
-            (self.o.turn)(id.into(), turn);
         }
     }
 
@@ -3014,7 +2925,9 @@ impl CodexSessions {
             t.transcript = Some(Known::new(entries));
             added
         };
-        self.appended(id, serial, added);
+        if !added.is_empty() {
+            (self.o.append)(id.into(), added);
+        }
         Ok(())
     }
 
@@ -3407,12 +3320,10 @@ fn on_turn_end(t: &mut Thread, turn: &Value) -> Said {
     t.info.last_activity_at = Some(Int(now_ms()));
     let appended = t.add_entries(entries_of_turn_end(turn));
     let mut events = Vec::new();
-    let mut ended = None;
     match str_at(turn, "status") {
         Some("completed") => {
             let said = t.said.clone().or_else(|| last_agent_text(turn.get("items")));
             events.push(("Stop", event_summary(said.as_deref()), None));
-            ended = said.filter(|s| !crate::js::trim(s).is_empty());
         }
         Some("failed") => events.push(("StopFailure", event_summary(error_message(turn)), None)),
         _ => {}
@@ -3421,7 +3332,6 @@ fn on_turn_end(t: &mut Thread, turn: &Value) -> Said {
         appended,
         events,
         commands: Vec::new(),
-        ended,
     }
 }
 

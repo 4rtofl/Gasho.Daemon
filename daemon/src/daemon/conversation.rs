@@ -10,9 +10,9 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use gasho_protocol::{AgentStatus, DaemonToHub, EffortLevel, Int, SessionInfo, SessionStatus, TranscriptTurn};
+use gasho_protocol::{DaemonToHub, EffortLevel, Int, SessionInfo, SessionStatus, TranscriptTurn};
 use indexmap::IndexMap;
 use serde_json::Value;
 
@@ -33,10 +33,16 @@ use crate::util::now_ms;
 /// How long after a hook its session's transcript is read: Claude Code writes the prompt about 120 ms after the
 /// UserPromptSubmit, and the answer about 80 ms after the Stop, so a read sooner finds nothing new.
 const READ_AFTER_HOOK: Duration = Duration::from_millis(200);
+/// A read after a hook that finds another read running tries again this soon, this many times at most (a second).
+const POLL_RETRY: Duration = Duration::from_millis(50);
+const POLL_TRIES: usize = 20;
 /// An idle session's tokens are counted again after this long (a working one at every refresh, and once it stops).
 const TOKENS_IDLE_MS: i64 = 30_000;
 /// The tokens per day are told to the Gasho server and saved at most this often.
 const TOKEN_DAYS_EVERY_MS: i64 = 60_000;
+/// A session without a transcript has every folder of ~/.claude/projects looked in for it at most this often (the
+/// folder Claude Code makes of its folder, and the one its hooks name, at every read of its state).
+const SEARCH_EVERY: Duration = Duration::from_secs(30);
 
 /// What a conversation says that hibernating a session needs (see Daemon::conversation_state).
 pub(crate) struct ConversationState {
@@ -58,6 +64,12 @@ pub(super) struct Conversation {
     pub(super) meta: TranscriptMeta,
     /// The transcript did not exist yet when the session was first seen (Claude Code writes it on the first message).
     saw_without_transcript: bool,
+    /// When every folder of ~/.claude/projects was last looked in for the transcript (see SEARCH_EVERY).
+    searched_at: Option<Instant>,
+    /// Hibernated, its Claude Code has ended, and its transcript was read since: none writes it until it comes back.
+    read_asleep: bool,
+    /// Hibernated, its tokens were all counted since: they are not counted again until it comes back.
+    counted_asleep: bool,
     /// Claude Code's own state of the session, as its registry has it, else as its list does.
     claude: ClaudeState,
     /// Sessions started from Gasho: the tokens they used, and when they were last counted.
@@ -101,6 +113,8 @@ pub(super) struct Reading {
     /// The sessions whose transcript is to be read soon after a hook, with when their last hook came (see
     /// read_after_hook).
     read_due: Mutex<HashMap<String, tokio::time::Instant>>,
+    /// The transcripts that the hooks of the sessions not yet following one name (see note_transcript_path).
+    named: Mutex<HashMap<String, PathBuf>>,
 }
 
 impl Reading {
@@ -119,6 +133,7 @@ impl Reading {
             ),
             polling: AtomicBool::new(false),
             read_due: Mutex::new(HashMap::new()),
+            named: Mutex::new(HashMap::new()),
         }
     }
 
@@ -210,13 +225,64 @@ impl Daemon {
             .clone()
     }
 
+    /// A hook names the session's transcript (`transcript_path`; SessionStart's too): looked at first while the session
+    /// follows none. Only one in ~/.claude/projects, named after the session, as find_transcript would find.
+    pub(super) fn note_transcript_path(&self, payload: &Value) {
+        let text = |key| payload.get(key).and_then(Value::as_str).filter(|s| !s.is_empty());
+        let (Some(id), Some(path)) = (text("session_id"), text("transcript_path")) else {
+            return;
+        };
+        let path = PathBuf::from(path);
+        let projects = self.cfg.claude_dir.join("projects");
+        let name = format!("{id}.jsonl");
+        if path.file_name().and_then(|n| n.to_str()) != Some(name.as_str())
+            || path.parent().and_then(|p| p.parent()) != Some(projects.as_path())
+        {
+            return;
+        }
+        if let Some(shared) = self.reading.get(id)
+            && shared.try_lock().is_ok_and(|c| c.transcript.is_some())
+        {
+            return;
+        }
+        self.reading.named.lock().unwrap().insert(id.into(), path);
+    }
+
+    /// Where the transcript of a session that follows none is now: the file its hooks named, that of the folder Claude
+    /// Code makes of the session's folder, and, at most every SEARCH_EVERY, any folder of ~/.claude/projects.
+    async fn look_for_transcript(&self, id: &str, c: &mut Conversation) -> Option<PathBuf> {
+        let named = self.reading.named.lock().unwrap().get(id).cloned();
+        let cwd = self.state.lock().unwrap().tracked.get(id).map(|i| i.cwd.clone());
+        let usual = cwd.filter(|c| !c.is_empty()).map(|cwd| {
+            self.cfg
+                .claude_dir
+                .join("projects")
+                .join(crate::history::project_dir_name(&cwd))
+                .join(format!("{id}.jsonl"))
+        });
+        for file in named.into_iter().chain(usual) {
+            if tokio::fs::metadata(&file).await.is_ok_and(|m| m.is_file()) {
+                return Some(file);
+            }
+        }
+        if c.searched_at.is_some_and(|at| at.elapsed() < SEARCH_EVERY) {
+            return None;
+        }
+        c.searched_at = Some(Instant::now());
+        find_transcript(&self.cfg.claude_dir, id).await
+    }
+
     /// Follows a session's transcript, once there is one, and takes what it says (the transcript part of update).
     pub(crate) async fn follow(self: &Arc<Self>, id: &str, claude: ClaudeState) {
         let shared = self.conversation(id);
         let mut c = shared.lock().await;
         c.claude = claude;
         if c.transcript.is_none() {
-            match find_transcript(&self.cfg.claude_dir, id).await {
+            let found = self.look_for_transcript(id, &mut c).await;
+            if found.is_some() {
+                self.reading.named.lock().unwrap().remove(id);
+            }
+            match found {
                 None => c.saw_without_transcript = true,
                 Some(found) if c.saw_without_transcript => {
                     // Written after it was first seen: streamed from the start, so that browsers that loaded the (then
@@ -263,6 +329,7 @@ impl Daemon {
             let tracked: Vec<String> = self.state.lock().unwrap().tracked.keys().cloned().collect();
             let mut all = self.reading.conversations.lock().unwrap();
             let ids: Vec<String> = all.keys().filter(|id| !tracked.contains(id)).cloned().collect();
+            self.reading.named.lock().unwrap().retain(|id, _| tracked.contains(id));
             ids.into_iter()
                 .filter_map(|id| all.remove(&id).map(|c| (id, c)))
                 .collect()
@@ -303,7 +370,15 @@ impl Daemon {
             let mut read_for = now;
             loop {
                 tokio::time::sleep_until(read_for + READ_AFTER_HOOK).await;
-                d.poll_tails().await;
+                // Only this session's: while another read runs (of all of them, or of another session's), it is read
+                // once that has ended.
+                let only = HashSet::from([id.clone()]);
+                for _ in 0..POLL_TRIES {
+                    if d.poll_tails_of(Some(&only)).await {
+                        break;
+                    }
+                    tokio::time::sleep(POLL_RETRY).await;
+                }
                 let mut due = d.reading.read_due.lock().unwrap();
                 match due.get(&id) {
                     Some(&last) if last > read_for => read_for = last,
@@ -319,8 +394,16 @@ impl Daemon {
     /// Sends what was appended to the transcripts (every second, and after some hooks: read_after_hook), and what that
     /// says of the sessions.
     pub(crate) async fn poll_tails(self: &Arc<Self>) {
+        self.poll_tails_of(None).await;
+    }
+
+    /// As poll_tails, of `only`'s sessions (None: all of them). A hibernated session's transcript is read once its
+    /// Claude Code has ended (what it wrote last), and not again until it comes back: nothing writes it meanwhile. One
+    /// opened outside Gasho and kept for the inputs waiting for it is read on, as that Claude Code writes it.
+    /// Returns whether it read them: not while another read runs.
+    pub(crate) async fn poll_tails_of(self: &Arc<Self>, only: Option<&HashSet<String>>) -> bool {
         if self.reading.polling.swap(true, Ordering::SeqCst) {
-            return;
+            return false;
         }
         let all: Vec<(String, Shared)> = self
             .reading
@@ -328,8 +411,10 @@ impl Daemon {
             .lock()
             .unwrap()
             .iter()
+            .filter(|(k, _)| super::reads(only, k))
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect();
+        let sleeping = self.sleeping();
         let mut changed = false;
         let mut remembered = Vec::new();
         // What each transcript read says of the session's name (see after_tail).
@@ -338,6 +423,11 @@ impl Daemon {
             // One being opened (or read for a page) is looked at the next time.
             let Ok(mut guard) = shared.try_lock() else { continue };
             let c = &mut *guard;
+            let asleep = sleeping.contains(&id);
+            if asleep && c.read_asleep {
+                continue;
+            }
+            c.read_asleep = asleep;
             let Some(tail) = c.tail.as_mut() else { continue };
             let mut appended = false;
             let hub = &self.hub;
@@ -401,6 +491,7 @@ impl Daemon {
             self.emit_sessions();
         }
         self.reading.polling.store(false, Ordering::SeqCst);
+        true
     }
 
     /// Answers transcript.get with a page of the conversation.
@@ -482,7 +573,7 @@ impl Daemon {
     }
 
     /// The turns with the titles made of them.
-    pub(super) fn titled(&self, session_id: &str, turns: &[TranscriptTurn]) -> Vec<TranscriptTurn> {
+    fn titled(&self, session_id: &str, turns: &[TranscriptTurn]) -> Vec<TranscriptTurn> {
         let titles = self.reading.turn_titles.of(session_id);
         turns
             .iter()
@@ -491,17 +582,6 @@ impl Daemon {
                 ..t.clone()
             })
             .collect()
-    }
-
-    /// Tells of a turn that began in a session of Codex or Antigravity (transcript.turn), with its title if it has one
-    /// (a conversation read again begins its turns again).
-    pub(super) fn tell_turn(&self, session_id: String, turn: TranscriptTurn) {
-        for turn in self.titled(&session_id, std::slice::from_ref(&turn)) {
-            self.hub.send(DaemonToHub::TranscriptTurn {
-                session_id: session_id.clone(),
-                turn,
-            });
-        }
     }
 
     /// A turn of a session started from Gasho ended (its Stop hook, with Claude's reply): its title is made, kept and
@@ -521,77 +601,41 @@ impl Daemon {
         let (id, reply) = (session_id.to_string(), reply.to_string());
         super::spawn(self, move |d| async move {
             // The turn's instruction was read before; it is its last one unless the transcript was not read since.
-            d.poll_tails().await;
-            let Some(turn) = d.turns_now(&id).await.and_then(|t| t.last().cloned()) else {
-                return;
+            d.poll_tails_of(Some(&HashSet::from([id.clone()]))).await;
+            let last = |d: &Arc<Daemon>| {
+                let shared = d.reading.get(&id);
+                async move {
+                    let c = shared?.lock_owned().await;
+                    c.tail.as_ref()?.turns().last().cloned()
+                }
             };
+            let Some(turn) = last(&d).await else { return };
             // With the session's account while sessions pick theirs, else the default's.
             let env = match d.claude_account_of(&id) {
                 Some(account) => d.accounts.prepare(crate::accounts::Agent::Claude, &account),
                 None => d.accounts.default_env(crate::accounts::Agent::Claude),
             };
-            d.make_title(&id, turn, &reply, &env).await;
-        });
-    }
-
-    /// A turn of a session of Codex or Antigravity ended as completed, with the agent's last message: its title is made
-    /// as a turn of Claude Code's is (from its mark, else by Claude Code's Haiku with Claude Code's default account),
-    /// kept and told. Without Claude Code, only a reply with a mark is titled.
-    pub(super) fn title_agent_turn(self: &Arc<Self>, session_id: &str, reply: String) {
-        let reply = crate::js::trim(&reply).to_string();
-        if reply.is_empty() {
-            return;
-        }
-        let claude = self.state.lock().unwrap().claude.as_ref().map(|c| c.status) == Some(AgentStatus::Available);
-        if !claude && crate::turn_titles::by_mark(&reply).is_none() {
-            return;
-        }
-        let id = session_id.to_string();
-        super::spawn(self, move |d| async move {
-            // The conversation is read first if no page of it was asked for: the turn is known by its instruction.
-            let Some(turn) = d.turns_now(&id).await.and_then(|t| t.last().cloned()) else {
+            let Some(title) = d.reading.turn_titles.make(&turn.uuid, &turn.prompt, &reply, &env).await else {
                 return;
             };
-            let env = d.accounts.default_env(crate::accounts::Agent::Claude);
-            d.make_title(&id, turn, &reply, &env).await;
-        });
-    }
-
-    /// The turns of a session's conversation as they are now: Claude Code's as its transcript was last read, Codex's
-    /// and Antigravity's as gasho-daemon holds them (Codex's read first when they have not been).
-    async fn turns_now(&self, id: &str) -> Option<Vec<TranscriptTurn>> {
-        if self.codex.has(id) {
-            return self.codex.turns(id).await;
-        }
-        if let Some(acp) = self.acp_of(id) {
-            return acp.turns(id);
-        }
-        let c = self.reading.get(id)?.lock_owned().await;
-        Some(c.tail.as_ref()?.turns().to_vec())
-    }
-
-    /// Makes the title of a turn that ended with `reply` (with Claude Code's environment `env`), keeps it and tells it.
-    async fn make_title(&self, id: &str, turn: TranscriptTurn, reply: &str, env: &[(String, String)]) {
-        let Some(title) = self
-            .reading
-            .turn_titles
-            .make(&turn.uuid, &turn.prompt, reply, env)
-            .await
-        else {
-            return;
-        };
-        self.reading.turn_titles.keep(id, &turn.uuid, title.clone());
-        // As it is now: more of it may have been read meanwhile.
-        let now = self
-            .turns_now(id)
-            .await
-            .and_then(|turns| turns.into_iter().find(|t| t.uuid == turn.uuid));
-        self.hub.send(DaemonToHub::TranscriptTurn {
-            session_id: id.into(),
-            turn: TranscriptTurn {
-                title: Some(title),
-                ..now.unwrap_or(turn)
-            },
+            d.reading.turn_titles.keep(&id, &turn.uuid, title.clone());
+            // As it is now: more of it may have been read meanwhile.
+            let now = match d.reading.get(&id) {
+                Some(shared) => {
+                    let c = shared.lock().await;
+                    c.tail
+                        .as_ref()
+                        .and_then(|t| t.turns().iter().find(|t| t.uuid == turn.uuid).cloned())
+                }
+                None => None,
+            };
+            d.hub.send(DaemonToHub::TranscriptTurn {
+                session_id: id,
+                turn: TranscriptTurn {
+                    title: Some(title),
+                    ..now.unwrap_or(turn)
+                },
+            });
         });
     }
 
@@ -636,6 +680,15 @@ impl Daemon {
     pub(crate) fn counted_sessions(&self) -> Vec<(String, Option<i64>)> {
         let managed = self.launched.managed.lock().unwrap();
         managed.all().map(|m| (m.session_id.clone(), m.forked_at())).collect()
+    }
+
+    /// How often the session's transcript was opened to read what was appended, for the tests of other modules.
+    #[cfg(test)]
+    pub(crate) async fn transcript_opened_for_tests(&self, id: &str) -> usize {
+        match self.reading.get(id) {
+            Some(c) => c.lock().await.tail.as_ref().map_or(0, |t| t.opened),
+            None => 0,
+        }
     }
 
     /// The tokens per day and the forks it keeps, for the tests of other modules.
@@ -735,9 +788,15 @@ impl Daemon {
     }
 
     /// Sessions started from Gasho: the tokens they have used, read from their transcripts and their subagents'.
-    pub(super) async fn count_tokens(self: &Arc<Self>) {
+    /// `only`: these sessions only, else all of them. A hibernated one's are counted to the end once its Claude Code has
+    /// ended, and not read again until it comes back: its hours are only made again from what was counted.
+    pub(super) async fn count_tokens(self: &Arc<Self>, only: Option<&HashSet<String>>) {
         let now = now_ms();
+        let sleeping = self.sleeping();
         for (id, forked_at) in self.counted_sessions() {
+            if !super::reads(only, &id) {
+                continue;
+            }
             let Some(shared) = self.reading.get(&id) else { continue };
             let mut c = shared.lock().await;
             let Some(transcript) = c.transcript.clone() else {
@@ -760,12 +819,17 @@ impl Daemon {
             }
             c.tokens_at = Some(now);
             c.tokens_due = false;
+            let asleep = sleeping.contains(&id);
+            let counted = asleep && c.counted_asleep;
             let Some(tokens) = c.tokens.as_mut() else { continue };
-            tokens.update().await;
+            if !counted {
+                tokens.update().await;
+            }
             let (totals, hours, complete) = (tokens.totals(), tokens.hours(now), tokens.complete());
-            if complete {
+            if complete && !counted {
                 self.reading.token_days.lock().unwrap().record(&id, &tokens.days(), now);
             }
+            c.counted_asleep = asleep && complete;
             if let Some(info) = self.state.lock().unwrap().tracked.get_mut(&id) {
                 info.tokens = Some(totals.wire());
                 info.token_hours = Some(hours.into_iter().map(|(h, u)| (Int(h), u.wire())).collect());

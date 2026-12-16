@@ -1357,6 +1357,9 @@ pub struct TranscriptTail {
     starts: Vec<u64>,
     /// The turns of the entries read.
     turns: Turns,
+    /// How often the file was opened to read what was appended (for the tests).
+    #[cfg(test)]
+    pub(crate) opened: usize,
 }
 
 /// A page of a conversation: up to `limit` entries before an entry, where they start, and how many there are.
@@ -1375,6 +1378,8 @@ impl TranscriptTail {
             rest: Vec::new(),
             starts: Vec::new(),
             turns: Turns::default(),
+            #[cfg(test)]
+            opened: 0,
         }
     }
 
@@ -1386,6 +1391,10 @@ impl TranscriptTail {
     /// The entries appended since the last read, a piece of the file at a time (each given to `each`); `meta` takes
     /// what they say.
     pub async fn read(&mut self, meta: &mut TranscriptMeta, mut each: impl FnMut(Vec<TranscriptEntry>)) {
+        #[cfg(test)]
+        {
+            self.opened += 1;
+        }
         let Ok(mut fh) = tokio::fs::File::open(&self.file).await else {
             return;
         };

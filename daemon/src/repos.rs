@@ -5,18 +5,22 @@
 // The folders sessions can start in (launchableFolders in managed.ts), the repositories they are in (foldersRepos),
 // and the repositories registered with this gasho-daemon (repo.register) in repos.json in its state folder
 // (RegisteredRepos in repos.ts), whose worktrees the sidebar lists also when they have no session.
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use futures_util::future::join_all;
-use gasho_protocol::{FolderRepo, Int, RegisteredRepo};
+use gasho_protocol::{FolderRepo, GitHubRepo, Int, RegisteredRepo, RepoWorktree};
 
-use crate::git::{find_repos, github_repo_of, list_worktrees, worktree_of};
-use crate::util::tmp_dir;
+use crate::git::{find_repos, github_repo_with, list_worktrees, list_worktrees_with, worktree_of};
+use crate::util::{home_dir, tmp_dir};
 
 const UNREADABLE: &str = "リポジトリを読めません。フォルダーが無くなったか、git のリポジトリではなくなっています。";
 /// Repositories named in the message when a folder holds several.
 const NAMED: usize = 5;
+/// How often the registered repositories are read with git whatever their files say: for what the fingerprint does
+/// not see (a file the config includes, for one).
+const FULL_READ: Duration = Duration::from_secs(5 * 60);
 
 /// Folders Claude Code already trusts (from ~/.claude.json, an internal file) plus the given ones, if they exist; not
 /// the home folder itself, nor scratch folders.
@@ -113,10 +117,182 @@ pub async fn folders_repos(folders: &[String]) -> Vec<FolderRepo> {
     counted.into_iter().flatten().collect()
 }
 
-/// The registered repositories (repos.json: their folders, in the order they were registered).
+/// The registered repositories (repos.json: their folders, in the order they were registered), and what git answered
+/// for each when they were last read.
 pub struct RegisteredRepos {
     file: PathBuf,
     paths: Vec<String>,
+    known: HashMap<String, Known>,
+    /// The global config files (~/.gitconfig and the like) as they were at the last read.
+    global: Option<Vec<u8>>,
+    /// When the next read is with git for each repository, whatever their fingerprints say.
+    full_due: Option<Instant>,
+    global_configs: Vec<PathBuf>,
+    /// Given to git besides this process's environment (the tests' global config).
+    git_env: Vec<(String, String)>,
+    /// How many times git was started to read them (for the tests).
+    #[cfg(test)]
+    gits: usize,
+}
+
+/// What git answered for a registered repository, and what its files were before it was asked.
+struct Known {
+    fingerprint: Option<Fingerprint>,
+    /// None: git could not list them.
+    worktrees: Option<Vec<RepoWorktree>>,
+    github: Option<GitHubRepo>,
+}
+
+/// What git's answers for a repository are made of, read without git (the contents, not the times, of its files).
+#[derive(Clone, PartialEq)]
+struct Fingerprint {
+    /// Its config, which `git remote get-url` reads (and `git worktree list`: core.worktree, core.bare).
+    config: Vec<u8>,
+    /// Its HEADs, its worktrees, and where their folders are.
+    layout: Vec<u8>,
+}
+
+/// The global config files git reads, as git finds them.
+fn global_configs() -> Vec<PathBuf> {
+    let home = home_dir();
+    let xdg = std::env::var_os("XDG_CONFIG_HOME")
+        .filter(|x| !x.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home.join(".config"));
+    let mut files: Vec<PathBuf> = std::env::var_os("GIT_CONFIG_GLOBAL")
+        .map(PathBuf::from)
+        .into_iter()
+        .collect();
+    files.push(home.join(".gitconfig"));
+    files.push(xdg.join("git").join("config"));
+    files
+}
+
+/// Adds `data` to `out` under `tag`, so that no two different lists of parts come out the same.
+fn put(out: &mut Vec<u8>, tag: &str, data: Option<&[u8]>) {
+    out.extend_from_slice(tag.as_bytes());
+    match data {
+        Some(d) => {
+            out.extend_from_slice(format!(" {}:", d.len()).as_bytes());
+            out.extend_from_slice(d);
+        }
+        None => out.push(b'-'),
+    }
+    out.push(b'\n');
+}
+
+fn real(p: &Path) -> Option<Vec<u8>> {
+    use std::os::unix::ffi::OsStringExt;
+    std::fs::canonicalize(p).ok().map(|p| p.into_os_string().into_vec())
+}
+
+/// A path written in a file of git's, relative to `base`.
+fn path_in(base: &Path, text: &[u8]) -> Option<PathBuf> {
+    use std::os::unix::ffi::OsStrExt;
+    let text = text.trim_ascii();
+    (!text.is_empty()).then(|| base.join(std::ffi::OsStr::from_bytes(text)))
+}
+
+/// The git folder of the repository `repo` and its common folder (they differ in a linked worktree): its `.git`
+/// folder, or the folders its `.git` file leads to, or `repo` itself when it is a git folder (a bare repository, or
+/// the one of a submodule in .git/modules). None when they cannot be found.
+fn git_dirs(repo: &Path) -> Option<(PathBuf, PathBuf)> {
+    let dot = repo.join(".git");
+    match std::fs::metadata(&dot) {
+        Ok(m) if m.is_dir() => Some((dot.clone(), dot)),
+        Ok(m) if m.is_file() => {
+            let text = std::fs::read(&dot).ok()?;
+            let git_dir = path_in(repo, text.split(|b| *b == b'\n').next()?.strip_prefix(b"gitdir:")?)?;
+            let common = match std::fs::read(git_dir.join("commondir")) {
+                Ok(c) => path_in(&git_dir, &c)?,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => git_dir.clone(),
+                Err(_) => return None,
+            };
+            Some((git_dir, common))
+        }
+        Ok(_) => None,
+        Err(_) => (repo.join("HEAD").is_file() && repo.join("config").is_file())
+            .then(|| (repo.to_path_buf(), repo.to_path_buf())),
+    }
+}
+
+/// The core.worktree of a config: the main worktree of a git folder that is not in it (a submodule's).
+fn core_worktree(config: &[u8]) -> Option<Vec<u8>> {
+    let mut core = false;
+    let mut found = None;
+    for line in config.split(|b| *b == b'\n') {
+        let line = line.trim_ascii();
+        if let Some(header) = line.strip_prefix(b"[") {
+            let name = header.split(|b| *b == b']').next().unwrap_or_default().trim_ascii();
+            core = name.eq_ignore_ascii_case(b"core");
+        } else if core && let Some(at) = line.iter().position(|b| *b == b'=') {
+            let (key, value) = (line[..at].trim_ascii(), line[at + 1..].trim_ascii());
+            if key.eq_ignore_ascii_case(b"worktree") {
+                found = Some(
+                    value
+                        .strip_prefix(b"\"")
+                        .and_then(|v| v.strip_suffix(b"\""))
+                        .unwrap_or(value)
+                        .to_vec(),
+                );
+            }
+        }
+    }
+    found
+}
+
+/// The fingerprint of the repository `repo`: the contents of its config and HEAD, the names of its worktrees and their
+/// HEAD, gitdir and lock, whether the folder each gitdir names is there, and the real folders of its worktrees. None
+/// when its git folder cannot be found (it is then read with git each time).
+fn fingerprint(repo: &Path) -> Option<Fingerprint> {
+    let (git_dir, common) = git_dirs(repo)?;
+    let config = std::fs::read(common.join("config")).ok();
+    let mut layout = Vec::new();
+    put(&mut layout, "main", real(repo).as_deref());
+    if let Some(w) = config
+        .as_deref()
+        .and_then(core_worktree)
+        .and_then(|w| path_in(&git_dir, &w))
+    {
+        put(&mut layout, "core.worktree", real(&w).as_deref());
+    }
+    put(&mut layout, "HEAD", std::fs::read(git_dir.join("HEAD")).ok().as_deref());
+    if git_dir != common {
+        put(
+            &mut layout,
+            "common HEAD",
+            std::fs::read(common.join("HEAD")).ok().as_deref(),
+        );
+    }
+    let mut names: Vec<std::ffi::OsString> = match std::fs::read_dir(common.join("worktrees")) {
+        Ok(rd) => rd.filter_map(|e| e.ok().map(|e| e.file_name())).collect(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(_) => return None,
+    };
+    names.sort();
+    for name in names {
+        use std::os::unix::ffi::OsStrExt;
+        let d = common.join("worktrees").join(&name);
+        put(&mut layout, "worktree", Some(name.as_bytes()));
+        put(&mut layout, "HEAD", std::fs::read(d.join("HEAD")).ok().as_deref());
+        let gitdir = std::fs::read(d.join("gitdir")).ok();
+        put(&mut layout, "gitdir", gitdir.as_deref());
+        put(&mut layout, "locked", d.join("locked").exists().then_some(&[][..]));
+        if let Some(to) = gitdir.as_deref().and_then(|g| path_in(&d, g)) {
+            put(&mut layout, "there", to.exists().then_some(&[][..]));
+            put(&mut layout, "folder", to.parent().and_then(real).as_deref());
+        }
+    }
+    Some(Fingerprint {
+        config: config.unwrap_or_default(),
+        layout,
+    })
+}
+
+/// What one read asks git for a repository.
+struct Ask {
+    list: bool,
+    github: bool,
 }
 
 impl RegisteredRepos {
@@ -124,6 +300,13 @@ impl RegisteredRepos {
         RegisteredRepos {
             file,
             paths: Vec::new(),
+            known: HashMap::new(),
+            global: None,
+            full_due: None,
+            global_configs: global_configs(),
+            git_env: Vec::new(),
+            #[cfg(test)]
+            gits: 0,
         }
     }
 
@@ -183,32 +366,303 @@ impl RegisteredRepos {
         }
     }
 
-    /// The registered repositories with their worktrees, as git lists them now.
-    pub async fn read(&self) -> Vec<RegisteredRepo> {
-        join_all(self.paths.iter().map(|p| async move {
-            let (worktrees, github) = tokio::join!(list_worktrees(Path::new(p)), github_repo_of(Path::new(p)));
-            match worktrees {
-                Ok(worktrees) => RegisteredRepo {
+    /// The registered repositories with their worktrees, as git lists them now. Git is asked only about what the
+    /// files of a repository say may have changed since it was last asked (its config: its GitHub repository; the rest:
+    /// its worktrees), unless `fresh`, and at least every five minutes, when it is asked about each.
+    pub async fn read(&mut self, fresh: bool) -> Vec<RegisteredRepo> {
+        let now = Instant::now();
+        let all = fresh || self.full_due.is_none_or(|due| now >= due);
+        if all {
+            self.full_due = Some(now + FULL_READ);
+        }
+        self.known.retain(|p, _| self.paths.contains(p));
+        // Read before git is asked: a change made while it answers is seen by the next read.
+        let (paths, files) = (self.paths.clone(), self.global_configs.clone());
+        let n = paths.len();
+        let (global, prints) = tokio::task::spawn_blocking(move || {
+            let mut global = Vec::new();
+            for f in &files {
+                put(&mut global, "global", std::fs::read(f).ok().as_deref());
+            }
+            (
+                global,
+                paths.iter().map(|p| fingerprint(Path::new(p))).collect::<Vec<_>>(),
+            )
+        })
+        .await
+        .unwrap_or_else(|_| (Vec::new(), vec![None; n]));
+        let global_changed = self.global.as_ref() != Some(&global);
+        self.global = Some(global);
+        let asks: Vec<Ask> = self
+            .paths
+            .iter()
+            .zip(&prints)
+            .map(|(p, print)| match (self.known.get(p), print) {
+                (Some(k), Some(print)) if !all && k.worktrees.is_some() => match &k.fingerprint {
+                    Some(before) => {
+                        let config = before.config != print.config;
+                        Ask {
+                            list: config || before.layout != print.layout,
+                            github: config || global_changed,
+                        }
+                    }
+                    None => Ask {
+                        list: true,
+                        github: true,
+                    },
+                },
+                _ => Ask {
+                    list: true,
+                    github: true,
+                },
+            })
+            .collect();
+        #[cfg(test)]
+        {
+            self.gits += asks
+                .iter()
+                .map(|a| usize::from(a.list) + usize::from(a.github))
+                .sum::<usize>();
+        }
+        let env: Vec<(&str, &str)> = self.git_env.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+        let known = &self.known;
+        let answers = join_all(self.paths.iter().zip(&asks).map(|(p, ask)| {
+            let env = &env;
+            async move {
+                let before = known.get(p);
+                let path = Path::new(p);
+                let worktrees = async {
+                    match before {
+                        Some(k) if !ask.list => k.worktrees.clone(),
+                        _ => list_worktrees_with(path, env).await.ok(),
+                    }
+                };
+                let github = async {
+                    match before {
+                        Some(k) if !ask.github => k.github.clone(),
+                        _ => github_repo_with(path, env).await,
+                    }
+                };
+                tokio::join!(worktrees, github)
+            }
+        }))
+        .await;
+        let mut out = Vec::with_capacity(n);
+        for ((p, print), (worktrees, github)) in self.paths.iter().zip(prints).zip(answers) {
+            out.push(match &worktrees {
+                Some(w) => RegisteredRepo {
                     path: p.clone(),
-                    github,
-                    worktrees,
+                    github: github.clone(),
+                    worktrees: w.clone(),
                     error: None,
                 },
-                Err(_) => RegisteredRepo {
+                None => RegisteredRepo {
                     path: p.clone(),
                     github: None,
                     worktrees: vec![],
                     error: Some(UNREADABLE.into()),
                 },
-            }
-        }))
-        .await
+            });
+            self.known.insert(
+                p.clone(),
+                Known {
+                    fingerprint: print,
+                    worktrees,
+                    github,
+                },
+            );
+        }
+        out
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use crate::worktrees::tests::{Repo, setup};
+
+    fn s(p: &Path) -> String {
+        p.to_string_lossy().into_owned()
+    }
+
+    /// The repository of `t` registered, its git given the global config `t.dir/gitconfig` (empty at first).
+    fn registered(t: &Repo, repo: &Path) -> RegisteredRepos {
+        let global = t.dir.join("gitconfig");
+        if !global.exists() {
+            std::fs::write(&global, "").unwrap();
+        }
+        let mut r = RegisteredRepos::new(t.dir.join("repos.json"));
+        r.paths = vec![s(repo)];
+        r.global_configs = vec![global.clone()];
+        r.git_env = vec![
+            ("GIT_CONFIG_GLOBAL".into(), s(&global)),
+            ("GIT_CONFIG_NOSYSTEM".into(), "1".into()),
+        ];
+        r
+    }
+
+    /// What git answers now, read anew.
+    async fn truth(t: &Repo, repo: &Path) -> Vec<RegisteredRepo> {
+        registered(t, repo).read(true).await
+    }
+
+    /// After `change`, the next read asks git again and gives what git answers now, which is not what it gave before.
+    async fn sees(r: &mut RegisteredRepos, t: &Repo, repo: &Path, what: &str, change: impl FnOnce()) {
+        let before = r.read(false).await;
+        let gits = r.gits;
+        change();
+        let after = r.read(false).await;
+        assert!(r.gits > gits, "{what}: git was not asked");
+        assert_ne!(after, before, "{what}: the answer did not change");
+        assert_eq!(after, truth(t, repo).await, "{what}");
+        let gits = r.gits;
+        assert_eq!(r.read(false).await, after, "{what}");
+        assert_eq!(r.gits, gits, "{what}: git was asked again with nothing changed");
+    }
+
+    /// After `change`, the next read does not ask git, and what it gives is still what git answers.
+    async fn unseen(r: &mut RegisteredRepos, t: &Repo, repo: &Path, what: &str, change: impl FnOnce()) {
+        r.read(false).await;
+        let gits = r.gits;
+        change();
+        let after = r.read(false).await;
+        assert_eq!(r.gits, gits, "{what}: git was asked");
+        assert_eq!(after, truth(t, repo).await, "{what}");
+    }
+
+    #[tokio::test]
+    async fn a_repository_is_read_with_git_again_only_when_its_files_changed() {
+        let t = setup();
+        let repo = t.repo.clone();
+        let mut r = registered(&t, &repo);
+        let first = r.read(false).await;
+        assert_eq!(r.gits, 2);
+        assert_eq!(first[0].worktrees.len(), 3);
+        assert_eq!(r.read(false).await, first);
+        assert_eq!(r.gits, 2);
+
+        // What does not change the list: commits, fetches, packed refs.
+        unseen(&mut r, &t, &repo, "commit", || {
+            t.commit(&t.repo, "more");
+        })
+        .await;
+        unseen(&mut r, &t, &repo, "commit in a worktree", || {
+            t.commit(&t.wip, "more wip");
+        })
+        .await;
+        unseen(&mut r, &t, &repo, "fetch", || {
+            t.run(&t.repo, &["fetch", "origin"]);
+        })
+        .await;
+        unseen(&mut r, &t, &repo, "pack-refs", || {
+            t.run(&t.repo, &["pack-refs", "--all"]);
+        })
+        .await;
+
+        let new = t.dir.join("repo-new");
+        sees(&mut r, &t, &repo, "worktree add", || {
+            t.run(&t.repo, &["worktree", "add", "-b", "feat/new", &s(&new)]);
+        })
+        .await;
+        sees(&mut r, &t, &repo, "switch in a worktree", || {
+            t.run(&t.wip, &["switch", "-c", "feat/other"]);
+        })
+        .await;
+        sees(&mut r, &t, &repo, "switch in the main worktree", || {
+            t.run(&t.repo, &["switch", "-c", "feat/main"]);
+        })
+        .await;
+        sees(&mut r, &t, &repo, "branch -m", || {
+            t.run(&t.repo, &["branch", "-m", "feat/other", "feat/renamed"]);
+        })
+        .await;
+        sees(&mut r, &t, &repo, "detach", || {
+            t.run(&t.wip, &["switch", "--detach"]);
+        })
+        .await;
+        sees(&mut r, &t, &repo, "rm -rf of a worktree", || {
+            std::fs::remove_dir_all(&t.done).unwrap();
+        })
+        .await;
+        let moved = t.dir.join("repo-moved");
+        sees(&mut r, &t, &repo, "worktree move", || {
+            t.run(&t.repo, &["worktree", "move", &s(&new), &s(&moved)]);
+        })
+        .await;
+        sees(&mut r, &t, &repo, "worktree remove", || {
+            t.run(&t.repo, &["worktree", "remove", &s(&moved)]);
+        })
+        .await;
+        sees(&mut r, &t, &repo, "remote set-url", || {
+            t.run(&t.repo, &["remote", "set-url", "origin", "https://github.com/o/a.git"]);
+        })
+        .await;
+        assert_eq!(r.read(false).await[0].github.as_ref().unwrap().name, "a");
+        sees(&mut r, &t, &repo, "insteadOf in the global config", || {
+            std::fs::write(
+                t.dir.join("gitconfig"),
+                "[url \"https://github.com/o/b.git\"]\n\tinsteadOf = https://github.com/o/a.git\n",
+            )
+            .unwrap();
+        })
+        .await;
+        assert_eq!(r.read(false).await[0].github.as_ref().unwrap().name, "b");
+    }
+
+    #[tokio::test]
+    async fn a_read_asked_for_anew_and_one_every_five_minutes_ask_git() {
+        let t = setup();
+        let mut r = registered(&t, &t.repo);
+        r.read(false).await;
+        r.read(false).await;
+        assert_eq!(r.gits, 2);
+        r.read(true).await;
+        assert_eq!(r.gits, 4);
+        r.read(false).await;
+        assert_eq!(r.gits, 4);
+        r.full_due = Some(Instant::now());
+        r.read(false).await;
+        assert_eq!(r.gits, 6);
+        r.read(false).await;
+        assert_eq!(r.gits, 6);
+    }
+
+    #[tokio::test]
+    async fn a_worktree_added_to_a_registered_submodule_is_seen() {
+        let t = setup();
+        let sup = t.dir.join("sup");
+        t.run(&t.dir, &["init", "-q", "-b", "main", &s(&sup)]);
+        t.run(
+            &sup,
+            &[
+                "-c",
+                "protocol.file.allow=always",
+                "submodule",
+                "add",
+                "-q",
+                &s(&t.remote),
+                "sub",
+            ],
+        );
+        // As repo.register registers it: the submodule's git folder, in .git/modules.
+        let mut reg = RegisteredRepos::new(t.dir.join("state").join("repos.json"));
+        let module = reg.register(&sup.join("sub")).await.unwrap();
+        assert_eq!(module, s(&sup.join(".git").join("modules").join("sub")));
+        let module = PathBuf::from(module);
+        let mut r = registered(&t, &module);
+        let first = r.read(false).await;
+        assert_eq!(first[0].worktrees.len(), 1);
+        let gits = r.gits;
+        assert_eq!(r.read(false).await, first);
+        assert_eq!(r.gits, gits);
+        let w = t.dir.join("sub-w");
+        sees(&mut r, &t, &module, "worktree add in a submodule", || {
+            t.run(&sup.join("sub"), &["worktree", "add", "-b", "feat/sub", &s(&w)]);
+        })
+        .await;
+        assert_eq!(r.read(false).await[0].worktrees.len(), 2);
+    }
 
     #[tokio::test]
     async fn launchable_folders_as_managed_ts() {
@@ -240,7 +694,7 @@ mod tests {
         let mut r = RegisteredRepos::new(file);
         r.load().await;
         assert_eq!(r.paths, ["/nowhere/repo"]);
-        let read = r.read().await;
+        let read = r.read(false).await;
         assert_eq!(read[0].error.as_deref(), Some(UNREADABLE));
         assert_eq!(
             serde_json::to_value(&read[0]).unwrap()["worktrees"],

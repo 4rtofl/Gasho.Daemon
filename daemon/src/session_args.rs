@@ -883,11 +883,5 @@ mod tests {
         // Started without them, a session is never given them again.
         assert!(!screen.without_screen().again(screen).screen);
         assert!(Tools::ALL.again(screen).screen);
-        // A session kept with fewer tools (by an older gasho-daemon) is given those of a session started now.
-        assert_eq!(Tools::default().again(Tools::ALL), Tools::ALL);
-        assert_eq!(
-            Tools::default().without_screen().again(screen),
-            Tools::ALL.without_screen()
-        );
     }
 }

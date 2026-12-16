@@ -2482,11 +2482,17 @@ fn hooks_have_the_states_and_the_screens_read_again_and_claude_agents_only_when_
 struct Screens {
     shown: Mutex<HashMap<String, String>>,
     stopped: Mutex<HashSet<String>>,
+    /// How often each terminal was asked for its screen.
+    asked: Mutex<HashMap<String, usize>>,
 }
 
 impl Screens {
     fn show(&self, terminal: &str, screen: &str) {
         self.shown.lock().unwrap().insert(terminal.into(), screen.into());
+    }
+
+    fn asked(&self, terminal: &str) -> usize {
+        self.asked.lock().unwrap().get(terminal).copied().unwrap_or(0)
     }
 }
 
@@ -2496,6 +2502,7 @@ impl SessionTerminal for Screens {
     }
 
     fn screen<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Result<Screen, String>> {
+        *self.asked.lock().unwrap().entry(name.into()).or_default() += 1;
         if self.stopped.lock().unwrap().contains(name) {
             return Box::pin(std::future::pending());
         }
@@ -2567,6 +2574,125 @@ fn a_terminal_that_does_not_answer_keeps_the_dialog_it_showed_last_and_holds_up_
         screens.stopped.lock().unwrap().clear();
         d.read_managed_screens().await;
         assert_eq!(dialog_of(&d, SID), None);
+    });
+}
+
+/// The card of a session's permission request, as the sessions sent show it.
+fn card_of(d: &Arc<Daemon>, id: &str) -> Option<String> {
+    let mut list = vec![d.state.lock().unwrap().tracked[id].clone()];
+    d.with_permission_requests(&mut list);
+    list.remove(0).permission_requests.map(|r| r[0].id.clone())
+}
+
+// 4rtofl/Gasho.Epic#913
+#[test]
+fn a_hook_has_only_its_sessions_screen_read_again_and_another_sessions_dialog_shows_at_the_next_read_of_all() {
+    rt().block_on(async {
+        let f = Fixture::new();
+        let folder = f.dir.to_string_lossy().into_owned();
+        let other = "11111111-2222-3333-4444-666666666666";
+        let idle = format!("{}\n❯ \n{}\n", rule(), rule());
+        let screens = Arc::new(Screens::default());
+        screens.show("z", &idle);
+        screens.show("y", &idle);
+        let d = f.daemon(screens.clone(), "busy");
+        d.state.lock().unwrap().tracked.get_mut(SID).unwrap().pid = Some(Int(own_pid()));
+        f.registry(json!({ "pid": own_pid(), "sessionId": SID, "status": "busy" }));
+        // B waits on a permission prompt; no hook of its comes.
+        d.managed()
+            .add(ManagedSession::new(other, "y", own_pid(), &folder, "other"));
+        let mut b = super::super::new_session_for_tests(other, &folder);
+        b.status = SessionStatus::Waiting;
+        b.waiting_for = Some("permission prompt".into());
+        d.state.lock().unwrap().tracked.insert(other.into(), b);
+        for id in [SID, other] {
+            d.busy.asked.lock().unwrap().entry(id.into()).or_default().open_calls =
+                Some(vec![open_call("toolu_3", FIRST), open_call("toolu_4", SECOND)]);
+        }
+        // The calls open, as the transcript that A's state read again follows has them.
+        let dir = f.claude_dir.join("projects").join("p");
+        std::fs::create_dir_all(&dir).unwrap();
+        let calls = [("toolu_3", FIRST), ("toolu_4", SECOND)].map(|(id, command)| {
+            let call = json!({ "type": "tool_use", "id": id, "name": "Bash", "input": { "command": command } });
+            format!("{}\n", json!({ "type": "assistant", "message": { "content": [call] } }))
+        });
+        std::fs::write(dir.join(format!("{SID}.jsonl")), calls.concat()).unwrap();
+        d.start_refreshing();
+        // A works: a hook for every tool call, several a second.
+        let work = |d: Arc<Daemon>| async move {
+            for i in 0..8 {
+                let call = json!({ "tool_name": "Bash", "tool_use_id": format!("toolu_{i}") });
+                d.on_hook(&hook("PreToolUse", call.clone()));
+                d.on_hook(&hook("PostToolUse", call));
+                sleep(150).await;
+            }
+        };
+        work(d.clone()).await;
+        until("A's screen read after its hooks", || screens.asked("z") >= 4).await;
+        // B's dialog shows on its screen only: its screen is not read for A's hooks.
+        screens.show("y", &dialog(0, SECOND));
+        work(d.clone()).await;
+        sleep(300).await;
+        assert_eq!(screens.asked("y"), 0);
+        assert_ne!(card_of(&d, other).as_deref(), Some("dialog:toolu_4"));
+        // The read of all of them (every 3 s) shows it.
+        d.read_states_soon(None);
+        until("B's dialog", || card_of(&d, other).as_deref() == Some("dialog:toolu_4")).await;
+        assert_eq!(screens.asked("y"), 1);
+
+        // A's permission dialog is read from its screen after its hook, as before (4rtofl/Gasho.Epic#36).
+        f.registry(
+            json!({ "pid": own_pid(), "sessionId": SID, "status": "waiting", "waitingFor": "permission prompt" }),
+        );
+        screens.show("z", &dialog(0, SECOND));
+        d.on_hook(&hook(
+            "Notification",
+            json!({ "message": "Claude needs your permission to use Bash" }),
+        ));
+        until("A's dialog", || card_of(&d, SID).as_deref() == Some("dialog:toolu_4")).await;
+        sleep(300).await;
+        assert_eq!(screens.asked("y"), 1);
+        assert_eq!(f.agents_runs(), 0);
+    });
+}
+
+// 4rtofl/Gasho.Epic#913
+#[test]
+fn a_read_of_one_sessions_state_keeps_what_another_sessions_file_said_of_clear_and_the_list_is_not_read_again() {
+    rt().block_on(async {
+        let f = Fixture::new();
+        let folder = f.dir.to_string_lossy().into_owned();
+        let screens = Arc::new(Screens::default());
+        screens.show("z", &format!("{}\n❯ \n{}\n", rule(), rule()));
+        let d = f.daemon(screens, "busy");
+        d.state.lock().unwrap().tracked.get_mut(SID).unwrap().pid = Some(Int(own_pid()));
+        f.registry(json!({ "pid": own_pid(), "sessionId": SID, "status": "busy" }));
+        // B, started outside Gasho, went on with another conversation (/clear): its file names that one.
+        let (other, other_pid) = ("11111111-2222-3333-4444-666666666666", 4_000_000);
+        let mut b = super::super::new_session_for_tests(other, &folder);
+        b.pid = Some(Int(other_pid));
+        d.state.lock().unwrap().tracked.insert(other.into(), b);
+        std::fs::write(
+            f.claude_dir.join("sessions").join(format!("{other_pid}.json")),
+            json!({ "pid": other_pid, "sessionId": "after-clear", "status": "idle" }).to_string(),
+        )
+        .unwrap();
+        d.start_refreshing();
+        d.read_states_soon(None);
+        until("the list after B's /clear", || f.agents_runs() == 1).await;
+        // A's hooks have A's state read only; the next read of all of them still knows B's.
+        for i in 0..5 {
+            let call = json!({ "tool_name": "Bash", "tool_use_id": format!("toolu_{i}") });
+            d.on_hook(&hook("PostToolUse", call));
+            sleep(150).await;
+        }
+        d.read_states_soon(None);
+        sleep(300).await;
+        d.on_hook(&hook("PostToolUse", json!({ "tool_name": "Bash" })));
+        sleep(300).await;
+        d.read_states_soon(None);
+        sleep(300).await;
+        assert_eq!(f.agents_runs(), 1);
     });
 }
 
