@@ -25,7 +25,8 @@ use tokio::sync::{OnceCell, oneshot};
 use tokio::time::Instant;
 
 use crate::claude_tmp::{
-    CLAUDE_TMP_MAX_AGE, is_session_id, prepare_claude_tmp, remove_session_tmp, sweep_claude_tmp, uid,
+    CLAUDE_TMP_MAX_AGE, PROCESS_TMP_DIR, is_process_tmp_name, is_session_id, made_for_running, prepare_claude_tmp,
+    remove_session_tmp, sweep_claude_tmp, uid,
 };
 use crate::control::{Handler, control_socket_of, failure, start_control_server};
 use crate::daemon::Daemon;
@@ -2699,19 +2700,32 @@ impl Daemon {
     }
 
     /// Removes the temporary folders left behind by sessions that no longer run (Claude Code crashed, or ended while
-    /// gasho-daemon was stopped). Without the list of what runs, nothing is removed.
+    /// gasho-daemon was stopped). Without the list of what runs, nothing is removed. A process's folder in `s`
+    /// (claude_tmp.rs) is kept while a Claude Code that may have made it runs (made_for_running), or while the
+    /// transcript of a session this daemon follows names it as a scratchpad.
     pub async fn sweep_claude_tmp(self: &Arc<Self>) {
         if self.l().sweeping_claude_tmp.swap(true, Ordering::SeqCst) {
             return;
         }
         match self.list_claude(None).await {
             Ok(rows) => {
+                let started: Vec<Option<i64>> = rows.iter().map(|r| r.started_at.map(|s| s.0)).collect();
                 let running: HashSet<String> = rows.into_iter().filter_map(|r| r.session_id).collect();
                 let shown = self.tmp_shown_by_others(None).await;
+                let scratchpads = self.tmp_of_tracked_scratchpads().await;
                 let d = self.clone();
                 let swept = tokio::task::spawn_blocking(move || {
+                    let own = d.cfg.claude_tmp_dir.join(format!("claude-{}", uid()));
                     let keep = |id: &str| {
-                        if running.contains(id) {
+                        if running.contains(id) || scratchpads.contains(id) {
+                            return true;
+                        }
+                        if id
+                            .strip_prefix(PROCESS_TMP_DIR)
+                            .and_then(|n| n.strip_prefix('/'))
+                            .is_some_and(is_process_tmp_name)
+                            && made_for_running(&own.join(id), &started)
+                        {
                             return true;
                         }
                         let tracked = d.state.lock().unwrap().tracked.contains_key(id);
@@ -2723,8 +2737,9 @@ impl Daemon {
                 if let Ok(r) = swept {
                     if !r.removed.is_empty() {
                         log!(
-                            "removed {} temporary folder(s) of sessions that no longer run",
-                            r.removed.len()
+                            "removed {} temporary folder(s) of sessions that no longer run ({} bytes)",
+                            r.removed.len(),
+                            r.removed_bytes
                         );
                     }
                     for (dir, e) in r.failed {
@@ -2818,11 +2833,19 @@ impl Daemon {
     ///
     /// The screens are read all at once, each for REFRESH_SCREEN_WAIT at most. A session whose terminal does not answer
     /// in time (its host stopped or swapped out) keeps what its screen showed last, until it answers again.
+    #[cfg(test)]
     pub async fn read_managed_screens(self: &Arc<Self>) {
+        self.read_managed_screens_of(None).await;
+    }
+
+    /// As read_managed_screens, of `only`'s sessions (None: all of them). The model names are looked at again only
+    /// when all of them were read: only then is it known which terminals did not answer.
+    pub(crate) async fn read_managed_screens_of(self: &Arc<Self>, only: Option<&HashSet<String>>) {
         let mut sessions: Vec<(String, String)> = {
             let flushing = self.l().flushing.lock().unwrap().clone();
             self.managed()
                 .all()
+                .filter(|m| crate::daemon::reads(only, &m.session_id))
                 .filter(|m| m.hibernated.is_none() && !flushing.contains(&m.terminal))
                 .map(|m| (m.session_id.clone(), m.terminal.clone()))
                 .collect()
@@ -2864,7 +2887,9 @@ impl Daemon {
             }
             self.close_probe_picker(&id, &terminal, &screen).await;
         }
-        self.probe_models_when_stale(&unanswered).await;
+        if only.is_none() {
+            self.probe_models_when_stale(&unanswered).await;
+        }
     }
 
     /// Managed sessions whose Claude Code has exited: drop them and close their terminal.

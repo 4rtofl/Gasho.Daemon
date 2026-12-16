@@ -46,9 +46,15 @@ fn match_owner_name(rest: &str) -> Option<GitHubRepo> {
 }
 
 pub async fn github_repo_of(cwd: &Path) -> Option<GitHubRepo> {
+    github_repo_with(cwd, &[]).await
+}
+
+/// `github_repo_of`, with git given `env` too (the tests' global config).
+pub async fn github_repo_with(cwd: &Path, env: &[(&str, &str)]) -> Option<GitHubRepo> {
     let cwd = cwd.to_string_lossy();
     let o = Run {
         timeout: Duration::from_secs(5),
+        env,
         ..Run::default()
     };
     let out = run("git", &["-C", &cwd, "remote", "get-url", "origin"], &o)
@@ -59,9 +65,17 @@ pub async fn github_repo_of(cwd: &Path) -> Option<GitHubRepo> {
 
 /// Read-only git: no optional locks (git status would otherwise refresh the index), stable English output.
 pub async fn git(cwd: &Path, args: &[&str]) -> Result<String, RunError> {
+    git_with(cwd, args, &[]).await
+}
+
+/// `git`, with `env` too.
+async fn git_with(cwd: &Path, args: &[&str], env: &[(&str, &str)]) -> Result<String, RunError> {
     let cwd = cwd.to_string_lossy();
     let all: Vec<&str> = ["-C", cwd.as_ref()].into_iter().chain(args.iter().copied()).collect();
-    let env = [("GIT_OPTIONAL_LOCKS", "0"), ("LC_ALL", "C")];
+    let env: Vec<(&str, &str)> = [("GIT_OPTIONAL_LOCKS", "0"), ("LC_ALL", "C")]
+        .into_iter()
+        .chain(env.iter().copied())
+        .collect();
     let o = Run {
         timeout: Duration::from_secs(15),
         max_buffer: 32 * 1024 * 1024,
@@ -151,7 +165,12 @@ fn split_blocks(out: &str) -> Vec<&str> {
 
 /// The worktrees of the repository whose folder is `repo`, the main one first, named by their real folder.
 pub async fn list_worktrees(repo: &Path) -> Result<Vec<RepoWorktree>, RunError> {
-    let listed = parse_worktree_list(&git(repo, &["worktree", "list", "--porcelain"]).await?);
+    list_worktrees_with(repo, &[]).await
+}
+
+/// `list_worktrees`, with git given `env` too (the tests' global config).
+pub async fn list_worktrees_with(repo: &Path, env: &[(&str, &str)]) -> Result<Vec<RepoWorktree>, RunError> {
+    let listed = parse_worktree_list(&git_with(repo, &["worktree", "list", "--porcelain"], env).await?);
     let found = join_all(listed.into_iter().map(|w| async move {
         let top = tokio::fs::canonicalize(&w.path).await.ok()?;
         Some(RepoWorktree {
