@@ -115,6 +115,9 @@ pub(super) struct Reading {
     read_due: Mutex<HashMap<String, tokio::time::Instant>>,
     /// The transcripts that the hooks of the sessions not yet following one name (see note_transcript_path).
     named: Mutex<HashMap<String, PathBuf>>,
+    /// The sessions whose transcript is read for the first time, without their conversation's lock (see follow), each
+    /// with what tells the end of that read (the channel closes).
+    first_reads: Mutex<HashMap<String, tokio::sync::watch::Receiver<()>>>,
 }
 
 impl Reading {
@@ -134,11 +137,37 @@ impl Reading {
             polling: AtomicBool::new(false),
             read_due: Mutex::new(HashMap::new()),
             named: Mutex::new(HashMap::new()),
+            first_reads: Mutex::new(HashMap::new()),
         }
     }
 
     pub(super) fn get(&self, id: &str) -> Option<Shared> {
         self.conversations.lock().unwrap().get(id).cloned()
+    }
+
+    /// Whether the session's transcript is being read for the first time (see follow).
+    pub(super) fn first_reading(&self, id: &str) -> bool {
+        self.first_reads.lock().unwrap().contains_key(id)
+    }
+
+    /// What tells the end of the first read of the session's transcript, while one runs.
+    fn first_read_of(&self, id: &str) -> Option<tokio::sync::watch::Receiver<()>> {
+        self.first_reads.lock().unwrap().get(id).cloned()
+    }
+}
+
+/// The first read of a session's transcript, made without its conversation's lock (see follow): the session is one
+/// being read until this is dropped, at the end of the read (or when it is given up), and those that wait are told.
+struct FirstRead {
+    daemon: Arc<Daemon>,
+    id: String,
+    _ended: tokio::sync::watch::Sender<()>,
+}
+
+impl Drop for FirstRead {
+    fn drop(&mut self) {
+        // Before the channel closes: those it wakes find the session read.
+        self.daemon.reading.first_reads.lock().unwrap().remove(&self.id);
     }
 }
 
@@ -205,7 +234,7 @@ impl Daemon {
             let Some(shared) = self.reading.get(id) else {
                 continue;
             };
-            let c = shared.lock().await;
+            let c = self.read_conversation(id, &shared).await;
             for file in c.meta.sent_files.iter().flatten() {
                 if let Some(of) = session_of_tmp_file(file, uid()) {
                     shown.insert(of.to_string());
@@ -225,7 +254,7 @@ impl Daemon {
         for id in &tracked {
             let read = match self.reading.get(id) {
                 Some(shared) => {
-                    let c = shared.lock().await;
+                    let c = self.read_conversation(id, &shared).await;
                     c.transcript.is_some().then(|| c.meta.scratchpads.clone())
                 }
                 None => None,
@@ -256,6 +285,23 @@ impl Daemon {
             .clone()
     }
 
+    /// A session's conversation, once the first read of its transcript, if one runs, has ended (see follow).
+    pub(super) async fn read_conversation<'a>(
+        &self,
+        id: &str,
+        shared: &'a Shared,
+    ) -> tokio::sync::MutexGuard<'a, Conversation> {
+        loop {
+            let c = shared.lock().await;
+            // Looked at with the conversation's lock: a read begins and ends with it.
+            let Some(mut ended) = self.reading.first_read_of(id) else {
+                return c;
+            };
+            drop(c);
+            let _ = ended.changed().await;
+        }
+    }
+
     /// A hook names the session's transcript (`transcript_path`; SessionStart's too): looked at first while the session
     /// follows none. Only one in ~/.claude/projects, named after the session, as find_transcript would find.
     pub(super) fn note_transcript_path(&self, payload: &Value) {
@@ -269,6 +315,9 @@ impl Daemon {
         if path.file_name().and_then(|n| n.to_str()) != Some(name.as_str())
             || path.parent().and_then(|p| p.parent()) != Some(projects.as_path())
         {
+            return;
+        }
+        if self.reading.first_reading(id) {
             return;
         }
         if let Some(shared) = self.reading.get(id)
@@ -303,11 +352,30 @@ impl Daemon {
         find_transcript(&self.cfg.claude_dir, id).await
     }
 
-    /// Follows a session's transcript, once there is one, and takes what it says (the transcript part of update).
+    /// Follows a session's transcript, once there is one, and takes what it says (the transcript part of update). Returns
+    /// once it is read: the first read of a long conversation takes seconds, without the conversation's lock (see
+    /// follow_with).
     pub(crate) async fn follow(self: &Arc<Self>, id: &str, claude: ClaudeState) {
+        self.follow_with(id, claude, true).await;
+    }
+
+    /// As follow. The first read of a transcript is made without the conversation's lock: what else reads the
+    /// conversation meanwhile does not wait for it (the states of the sessions, their tokens), or waits for its end
+    /// (a page, a follow that `wait`s). A follow that does not `wait` gives that read its state and returns, and one
+    /// that would begin it has it made beside it. One read at a time: a follow that comes meanwhile does not read the
+    /// transcript again.
+    pub(super) async fn follow_with(self: &Arc<Self>, id: &str, claude: ClaudeState, wait: bool) {
         let shared = self.conversation(id);
-        let mut c = shared.lock().await;
+        let mut c = if wait {
+            self.read_conversation(id, &shared).await
+        } else {
+            shared.lock().await
+        };
         c.claude = claude;
+        if self.reading.first_reading(id) {
+            // The read takes this state when it is done.
+            return;
+        }
         if c.transcript.is_none() {
             let found = self.look_for_transcript(id, &mut c).await;
             if found.is_some() {
@@ -323,34 +391,78 @@ impl Daemon {
                     c.tail = Some(TranscriptTail::new(found));
                 }
                 Some(found) => {
-                    // A long conversation takes seconds to read: a page asked for meanwhile waits for it.
-                    let (tail, meta) = follow_transcript(found.clone()).await;
-                    c.transcript = Some(found);
-                    c.meta = meta;
-                    c.tail = Some(tail);
+                    let (tx, rx) = tokio::sync::watch::channel(());
+                    self.reading.first_reads.lock().unwrap().insert(id.into(), rx);
+                    let read = FirstRead {
+                        daemon: self.clone(),
+                        id: id.into(),
+                        _ended: tx,
+                    };
+                    drop(c);
+                    if wait {
+                        self.first_read(id, &shared, found, read).await;
+                    } else {
+                        let (id, shared) = (id.to_string(), shared.clone());
+                        super::spawn(self, move |d| async move {
+                            d.first_read(&id, &shared, found, read).await;
+                            // A session first seen is sent once it is read (emit_sessions).
+                            d.emit_sessions();
+                        });
+                    }
+                    return;
                 }
             }
         }
-        let remembered = (c.meta.effort, c.meta.scheduled_at);
-        {
-            let mut s = self.state.lock().unwrap();
-            let Some(info) = s.tracked.get_mut(id) else { return };
-            if info.bridge_session_id.is_none() {
-                info.bridge_session_id = c.meta.bridge_session_id.clone();
-            }
-            apply_meta(info, &mut c);
-            self.note_asked(id, &c.meta);
-            // What Claude Code's state, as just read, says has ended is forgotten for good (only with the time it was
-            // written: work recorded since is not for that state to judge).
-            let started_at = info.started_at;
-            let claude = c.claude.clone();
-            if claude.at.is_some() {
-                c.meta.background.settle(|x| may_run(x, &claude, started_at));
-            }
-            apply_tasks(info, &c);
-        }
+        self.take_conversation(id, c).await;
+    }
+
+    /// The first read of a session's transcript (see follow_with): the conversation is locked only to take what it says.
+    async fn first_read(self: &Arc<Self>, id: &str, shared: &Shared, found: PathBuf, read: FirstRead) {
+        let (tail, meta) = follow_transcript(found.clone()).await;
+        let mut c = shared.lock().await;
+        c.transcript = Some(found);
+        c.meta = meta;
+        c.tail = Some(tail);
+        // A hook may have named it meanwhile.
+        self.reading.named.lock().unwrap().remove(id);
+        let remembered = self.apply_conversation(id, &mut c);
+        // With the conversation's lock: what waited for the read finds it taken.
+        drop(read);
         drop(c);
-        self.remember(id, remembered.0, remembered.1).await;
+        if let Some((effort, scheduled_at)) = remembered {
+            self.remember(id, effort, scheduled_at).await;
+        }
+    }
+
+    /// What the conversation says goes into the session.
+    async fn take_conversation(&self, id: &str, mut c: tokio::sync::MutexGuard<'_, Conversation>) {
+        let remembered = self.apply_conversation(id, &mut c);
+        drop(c);
+        if let Some((effort, scheduled_at)) = remembered {
+            self.remember(id, effort, scheduled_at).await;
+        }
+    }
+
+    /// Puts what the conversation says into the session; returns what is to be remembered of it (None: the session is
+    /// not tracked).
+    fn apply_conversation(&self, id: &str, c: &mut Conversation) -> Option<(Option<EffortLevel>, Option<i64>)> {
+        let remembered = (c.meta.effort, c.meta.scheduled_at);
+        let mut s = self.state.lock().unwrap();
+        let info = s.tracked.get_mut(id)?;
+        if info.bridge_session_id.is_none() {
+            info.bridge_session_id = c.meta.bridge_session_id.clone();
+        }
+        apply_meta(info, c);
+        self.note_asked(id, &c.meta);
+        // What Claude Code's state, as just read, says has ended is forgotten for good (only with the time it was
+        // written: work recorded since is not for that state to judge).
+        let started_at = info.started_at;
+        let claude = c.claude.clone();
+        if claude.at.is_some() {
+            c.meta.background.settle(|x| may_run(x, &claude, started_at));
+        }
+        apply_tasks(info, c);
+        Some(remembered)
     }
 
     /// The sessions that ended: their conversations are dropped, and what they wrote since they were last counted is
@@ -452,6 +564,9 @@ impl Daemon {
         let mut naming = Vec::new();
         for (id, shared) in all {
             // One being opened (or read for a page) is looked at the next time.
+            if self.reading.first_reading(&id) {
+                continue;
+            }
             let Ok(mut guard) = shared.try_lock() else { continue };
             let c = &mut *guard;
             let asleep = sleeping.contains(&id);
@@ -570,7 +685,7 @@ impl Daemon {
             return;
         };
         // Waits for the first read of the transcript.
-        let c = shared.lock().await;
+        let c = self.read_conversation(&session_id, &shared).await;
         let Some(tail) = c.tail.as_ref() else {
             // A new session has no transcript until its first message; that is an empty conversation, not an error.
             self.hub.send(empty());
@@ -633,14 +748,12 @@ impl Daemon {
         super::spawn(self, move |d| async move {
             // The turn's instruction was read before; it is its last one unless the transcript was not read since.
             d.poll_tails_of(Some(&HashSet::from([id.clone()]))).await;
-            let last = |d: &Arc<Daemon>| {
-                let shared = d.reading.get(&id);
-                async move {
-                    let c = shared?.lock_owned().await;
-                    c.tail.as_ref()?.turns().last().cloned()
-                }
+            let last = async {
+                let shared = d.reading.get(&id)?;
+                let c = d.read_conversation(&id, &shared).await;
+                c.tail.as_ref()?.turns().last().cloned()
             };
-            let Some(turn) = last(&d).await else { return };
+            let Some(turn) = last.await else { return };
             // With the session's account while sessions pick theirs, else the default's.
             let env = match d.claude_account_of(&id) {
                 Some(account) => d.accounts.prepare(crate::accounts::Agent::Claude, &account),
@@ -653,7 +766,7 @@ impl Daemon {
             // As it is now: more of it may have been read meanwhile.
             let now = match d.reading.get(&id) {
                 Some(shared) => {
-                    let c = shared.lock().await;
+                    let c = d.read_conversation(&id, &shared).await;
                     c.tail
                         .as_ref()
                         .and_then(|t| t.turns().iter().find(|t| t.uuid == turn.uuid).cloned())
@@ -673,7 +786,7 @@ impl Daemon {
     /// What a session's conversation says that hibernating it needs (see asleep.rs), once it is followed.
     pub(crate) async fn conversation_state(&self, id: &str) -> Option<ConversationState> {
         let shared = self.reading.get(id)?;
-        let c = shared.lock().await;
+        let c = self.read_conversation(id, &shared).await;
         Some(ConversationState {
             has_transcript: c.transcript.is_some(),
             transcript: c.transcript.clone(),
@@ -756,7 +869,7 @@ impl Daemon {
         banner: Option<String>,
     ) -> bool {
         let shared = self.conversation(session_id);
-        let mut c = shared.lock().await;
+        let mut c = self.read_conversation(session_id, &shared).await;
         let mut s = self.state.lock().unwrap();
         let Some(info) = s.tracked.get_mut(session_id) else {
             return false;
@@ -788,7 +901,7 @@ impl Daemon {
     /// that is its effort level until its transcript or its screen says one. Returns whether the session changed.
     pub(crate) async fn started_with_effort(&self, session_id: &str, effort: Option<EffortLevel>) -> bool {
         let shared = self.conversation(session_id);
-        let mut c = shared.lock().await;
+        let mut c = self.read_conversation(session_id, &shared).await;
         c.launch_effort = effort;
         let mut s = self.state.lock().unwrap();
         let Some(info) = s.tracked.get_mut(session_id) else {
@@ -825,7 +938,8 @@ impl Daemon {
         let now = now_ms();
         let sleeping = self.sleeping();
         for (id, forked_at) in self.counted_sessions() {
-            if !super::reads(only, &id) {
+            // One read for the first time is counted the next time, once it is read.
+            if !super::reads(only, &id) || self.reading.first_reading(&id) {
                 continue;
             }
             let Some(shared) = self.reading.get(&id) else { continue };
@@ -926,7 +1040,7 @@ impl Daemon {
         let Some(shared) = self.reading.get(session_id) else {
             return Some(false);
         };
-        let c = shared.lock().await;
+        let c = self.read_conversation(session_id, &shared).await;
         Some(c.meta.sent_files.as_ref().is_some_and(|f| f.contains(path)))
     }
 }

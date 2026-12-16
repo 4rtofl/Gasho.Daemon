@@ -457,7 +457,7 @@ impl Daemon {
     /// Whether the session's transcript is followed (it has one).
     pub(crate) async fn follows_transcript(&self, session_id: &str) -> bool {
         match self.reading.get(session_id) {
-            Some(c) => c.lock().await.tail.is_some(),
+            Some(c) => self.read_conversation(session_id, &c).await.tail.is_some(),
             None => false,
         }
     }
@@ -473,7 +473,7 @@ impl Daemon {
     /// same words said earlier are another message.
     pub(crate) async fn typed_before_restart(&self, session_id: &str, item: &QueuedInput) -> bool {
         let followed = match self.reading.get(session_id) {
-            Some(c) => c.lock().await.transcript.clone(),
+            Some(c) => self.read_conversation(session_id, &c).await.transcript.clone(),
             None => None,
         };
         let Some(file) = (match followed {
@@ -499,7 +499,12 @@ impl Daemon {
     /// How many times the session's transcript says the model was switched for this session only.
     async fn session_switches(&self, session_id: &str) -> i64 {
         match self.reading.get(session_id) {
-            Some(c) => c.lock().await.meta.session_switches.unwrap_or(0),
+            Some(c) => self
+                .read_conversation(session_id, &c)
+                .await
+                .meta
+                .session_switches
+                .unwrap_or(0),
             None => 0,
         }
     }
@@ -958,7 +963,7 @@ impl Daemon {
     async fn fast_record(&self, session_id: &str) -> (i64, Option<bool>, Option<String>) {
         match self.reading.get(session_id) {
             Some(c) => {
-                let c = c.lock().await;
+                let c = self.read_conversation(session_id, &c).await;
                 (c.meta.fast_records, c.meta.fast, c.meta.fast_refused.clone())
             }
             None => (0, None, None),

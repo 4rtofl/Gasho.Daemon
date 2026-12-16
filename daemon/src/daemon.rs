@@ -1053,8 +1053,9 @@ impl Daemon {
         };
         // As a refresh does with it: the background work that this state says has ended is let go of, and a transcript
         // written since the session was first seen (on its first message) is followed.
+        // A transcript read for the first time is not waited for: the other sessions' states are sent meanwhile.
         for (id, claude) in states {
-            self.follow(&id, claude).await;
+            self.follow_with(&id, claude, false).await;
         }
         if relist {
             self.schedule_refresh(Duration::ZERO);
@@ -1295,6 +1296,12 @@ impl Daemon {
             }
             s.tracked.values().cloned().collect()
         };
+        // A session whose transcript is read for the first time has none of what it says yet (its title, its branch, its
+        // model): it is sent once it is read (follow_with).
+        let tracked: Vec<SessionInfo> = tracked
+            .into_iter()
+            .filter(|i| !self.reading.first_reading(&i.session_id))
+            .collect();
         if self.launched.following_new_ids.load(Ordering::SeqCst) {
             return;
         }
