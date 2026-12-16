@@ -1662,7 +1662,7 @@ mod tests {
         let (wrong, right) = all.split_last().unwrap();
         let mut shown = Vec::new();
         for json in right {
-            let r = check_visual(json, true);
+            let r = check_visual(json);
             assert!(r.ok && r.warnings.is_empty(), "{:?} {:?}\n{json}", r.errors, r.warnings);
             assert_eq!(r.block, Some(format!("```{VISUAL_LANG}\n{json}\n```")));
             // The numbers are made up, and each figure says so.
@@ -1675,7 +1675,7 @@ mod tests {
         known.sort();
         shown.sort();
         assert_eq!(shown, known);
-        let r = check_visual(wrong, true);
+        let r = check_visual(wrong);
         assert!(!r.ok && !r.errors.is_empty());
         // The daemon cuts a text of 40,000 characters (MAX_TEXT of transcript.rs and codex_map.rs).
         assert!(figures().chars().count() < 40_000);
