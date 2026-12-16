@@ -216,7 +216,6 @@ pub fn result(ok: bool) -> CommandResult {
     CommandResult {
         account: None,
         automation_id: None,
-        reaction_id: None,
         automation_runs: None,
         changes: None,
         cloneable: None,
