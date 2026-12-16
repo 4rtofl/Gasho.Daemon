@@ -296,3 +296,199 @@ fn a_file_in_a_session_s_temporary_folder_names_that_session_other_paths_name_no
     assert_eq!(session_of_tmp_file(&format!("/c/claude-1/-w/{A}/a.png"), UID), None);
     assert_eq!(session_of_tmp_file(&format!("/home/rg/{A}/a.png"), UID), None);
 }
+
+// ---- the folders of Claude Code 2.1.34x and later: claude-<uid>/s/<12 digits>/, one for each process ----
+
+const P1: &str = "123456789012";
+const P2: &str = "607163714066";
+const P3: &str = "000000000001";
+const MINUTE: i64 = 60_000;
+
+/// A process's folder (`s/<name>`) as Claude Code leaves it, last changed at `at`.
+fn process(root: &Path, name: &str, at: i64) -> PathBuf {
+    let dir = root.join(format!("claude-{UID}")).join("s").join(name);
+    std::fs::create_dir_all(dir.join("scratchpad")).unwrap();
+    std::fs::write(dir.join("scratchpad").join("note.txt"), "x").unwrap();
+    age(&dir, at);
+    dir
+}
+
+#[test]
+fn a_process_s_folder_is_named_with_exactly_12_digits() {
+    assert!(is_process_tmp_name(P1));
+    for name in [
+        "",
+        "12345678901",
+        "1234567890123",
+        "12345678901a",
+        "１２３４５６７８９０１２",
+        A,
+        "foo",
+        "../12345678",
+    ] {
+        assert!(!is_process_tmp_name(name), "{name}");
+    }
+}
+
+#[test]
+fn the_clean_up_removes_a_process_s_folder_that_has_not_changed_for_72_hours_and_keeps_what_has() {
+    let t = tmp();
+    let old = process(&t.root, P1, NOW - MAX_AGE - HOUR);
+    let recent = process(&t.root, P2, NOW - MAX_AGE + HOUR);
+    // Old itself, but with one file written lately, deep inside.
+    let touched = process(&t.root, P3, NOW - MAX_AGE - HOUR);
+    set_time(&touched.join("scratchpad").join("note.txt"), NOW - HOUR);
+    // The sessions' folders of the earlier layout are cleaned up as before, beside them.
+    let session_old = session(&t.project, A, NOW - MAX_AGE - HOUR);
+    let r = sweep(&t.root, nobody, NOW);
+    let mut removed = r.removed.clone();
+    removed.sort();
+    let mut expected = vec![old, session_old];
+    expected.sort();
+    assert_eq!(removed, expected);
+    assert!(r.failed.is_empty());
+    // The two note.txt of one byte each.
+    assert_eq!(r.removed_bytes, 2);
+    assert!(exists(&recent) && exists(&touched));
+    // claude-<uid>/s itself stays, for the Claude Codes that start next.
+    assert!(exists(&t.root.join(format!("claude-{UID}")).join("s")));
+}
+
+#[test]
+fn the_clean_up_asks_about_a_process_s_folder_as_s_and_its_name_and_keeps_it_however_old() {
+    let t = tmp();
+    let kept = process(&t.root, P1, NOW - 30 * 24 * HOUR);
+    let gone = process(&t.root, P2, NOW - 30 * 24 * HOUR);
+    let asked = std::cell::RefCell::new(Vec::new());
+    let r = sweep(
+        &t.root,
+        |name| {
+            asked.borrow_mut().push(name.to_string());
+            name == format!("s/{P1}")
+        },
+        NOW,
+    );
+    assert_eq!(r.removed, [gone]);
+    assert!(exists(&kept.join("scratchpad").join("note.txt")));
+    let mut asked = asked.into_inner();
+    asked.sort();
+    asked.dedup();
+    assert_eq!(asked, [format!("s/{P1}"), format!("s/{P2}")]);
+}
+
+#[test]
+fn only_folders_named_with_12_digits_in_s_are_removed_and_a_symbolic_link_is_not_followed() {
+    use std::os::unix::fs::symlink;
+    let t = tmp();
+    let long = NOW + 365 * 24 * HOUR;
+    let s = t.root.join(format!("claude-{UID}")).join("s");
+    let mut others = Vec::new();
+    for name in ["foo", A, "123", "1234567890123"] {
+        others.push(process(&t.root, name, NOW));
+    }
+    // A link named as a process's folder, and the folder it points to.
+    let outside = t.dir.join("outside");
+    let precious = process(&outside, P1, NOW);
+    symlink(&precious, s.join(P2)).unwrap();
+    // A file named as one.
+    std::fs::write(s.join(P3), "x").unwrap();
+    // Another user's, and one outside claude-<uid>.
+    others.push(process(&t.root.join("claude-1001"), P1, NOW));
+    let beside = t.root.join("s").join(P1);
+    std::fs::create_dir_all(&beside).unwrap();
+    age(&beside, NOW);
+    others.push(beside);
+    let r = sweep(&t.root, nobody, long);
+    assert!(r.removed.is_empty(), "{:?}", r.removed);
+    for f in others.iter().chain([&s.join(P2), &s.join(P3)]) {
+        assert!(exists(f), "{}", f.display());
+    }
+    assert!(exists(&precious.join("scratchpad").join("note.txt")));
+}
+
+#[test]
+fn a_symbolic_link_in_place_of_s_is_not_followed() {
+    use std::os::unix::fs::symlink;
+    let t = tmp();
+    let outside = t.dir.join("outside");
+    let precious = process(&outside, P1, NOW);
+    let s = t.root.join(format!("claude-{UID}")).join("s");
+    symlink(precious.parent().unwrap(), &s).unwrap();
+    assert!(sweep(&t.root, nobody, NOW + 365 * 24 * HOUR).removed.is_empty());
+    assert!(exists(&precious.join("scratchpad").join("note.txt")));
+}
+
+#[test]
+fn removing_a_session_leaves_the_processes_folders_alone() {
+    let t = tmp();
+    let dir = process(&t.root, P1, NOW - 30 * 24 * HOUR);
+    // As if a folder of the earlier layout had a session's id in s.
+    let named = process(&t.root, A, NOW - 30 * 24 * HOUR);
+    assert!(remove_session_tmp(&t.root, A, UID).unwrap().is_empty());
+    assert!(exists(&dir) && exists(&named));
+}
+
+#[test]
+fn a_file_in_a_process_s_folder_names_s_and_its_name() {
+    let file = format!("/c/claude-{UID}/s/{P1}/scratchpad/a.png");
+    assert_eq!(session_of_tmp_file(&file, UID), Some(format!("s/{P1}").as_str()));
+    assert_eq!(
+        session_of_tmp_file(&format!("/c/claude-{UID}/s/{P1}/scratchpad"), UID),
+        Some(format!("s/{P1}").as_str())
+    );
+    assert_eq!(session_of_tmp_file(&format!("/c/claude-{UID}/s/{P1}"), UID), None);
+    assert_eq!(session_of_tmp_file(&format!("/c/claude-{UID}/s/123/a.png"), UID), None);
+    assert_eq!(session_of_tmp_file(&format!("/c/claude-{UID}/s/foo/a.png"), UID), None);
+    assert_eq!(session_of_tmp_file(&format!("/c/claude-1/s/{P1}/a.png"), UID), None);
+    assert_eq!(session_of_tmp_file(&format!("/c/x/s/{P1}/a.png"), UID), None);
+}
+
+#[test]
+fn a_process_s_folder_made_from_10_minutes_before_to_a_minute_after_a_claude_code_started_is_that_one_s() {
+    let unread = |_: i64| -> bool { panic!("read only when the time it was made is unknown") };
+    let start = NOW - 30 * 24 * HOUR;
+    let near = |made: i64| made_near_a_start(Some(made), &[NOW, start], unread);
+    // However old.
+    assert!(near(start - 10 * MINUTE));
+    assert!(near(start - 6 * 1000));
+    assert!(near(start + MINUTE));
+    assert!(near(NOW - 200));
+    assert!(!near(start - 10 * MINUTE - 1));
+    assert!(!near(start + MINUTE + 1));
+    assert!(!near(NOW - HOUR));
+    // No Claude Code runs.
+    assert!(!made_near_a_start(Some(start), &[], unread));
+}
+
+#[test]
+fn when_the_time_a_folder_was_made_cannot_be_read_what_changed_after_the_earliest_start_less_10_minutes_is_kept() {
+    let asked = std::cell::Cell::new(None);
+    // Last changed a day ago.
+    let changed = |since: i64| {
+        asked.set(Some(since));
+        since <= NOW - 24 * HOUR
+    };
+    assert!(made_near_a_start(
+        None,
+        &[NOW - HOUR, NOW - 2 * 24 * HOUR, NOW],
+        changed
+    ));
+    assert_eq!(asked.get(), Some(NOW - 2 * 24 * HOUR - 10 * MINUTE));
+    assert!(!made_near_a_start(None, &[NOW - HOUR], changed));
+    asked.set(None);
+    assert!(!made_near_a_start(None, &[], changed));
+    assert_eq!(asked.get(), None);
+}
+
+#[test]
+fn a_folder_just_made_is_kept_for_a_claude_code_just_started_and_one_whose_start_is_unknown_keeps_all() {
+    let t = tmp();
+    // Made now: the time it was made is now, or, where that cannot be read, it changed now.
+    let dir = t.root.join(format!("claude-{UID}")).join("s").join(P1);
+    std::fs::create_dir_all(dir.join("scratchpad")).unwrap();
+    let real_now = crate::util::now_ms();
+    assert!(made_for_running(&dir, &[Some(real_now)]));
+    assert!(!made_for_running(&dir, &[]));
+    let old = process(&t.root, P2, NOW - 30 * 24 * HOUR);
+    assert!(made_for_running(&old, &[Some(real_now - 365 * 24 * HOUR), None]));
+}

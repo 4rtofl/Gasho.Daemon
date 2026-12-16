@@ -404,6 +404,9 @@ pub struct TranscriptMeta {
     /// The files Claude sent to the person (SendUserFile), by their absolute paths, the latest last: the only files
     /// the Gasho screen may read to show or download them (media.get).
     pub sent_files: Option<IndexSet<String>>,
+    /// The scratchpads Claude Code told the model of (`environment`), oldest first: one for each time its process was
+    /// started, again or woken. The clean-up keeps their folders (claude_tmp.rs).
+    pub scratchpads: IndexSet<String>,
 }
 
 /// How many open calls are kept: a turn that leaves more open is not waiting on a dialog for the oldest.
@@ -918,6 +921,48 @@ fn is_true(rec: &Value, key: &str) -> bool {
     rec.get(key) == Some(&Value::Bool(true))
 }
 
+/// The scratchpad that a record of Claude Code's environment names (`attachment` of type `environment`).
+fn scratchpad_of(rec: &Value) -> Option<&str> {
+    let a = rec.get("attachment")?;
+    if a.get("type").and_then(Value::as_str) != Some("environment") {
+        return None;
+    }
+    a.get("snapshot")?
+        .get("scratchpadDirectory")?
+        .as_str()
+        .filter(|d| !d.is_empty())
+}
+
+/// The scratchpads a transcript names, as TranscriptMeta::scratchpads, read without following it: only the lines that
+/// name one are parsed. Nothing when it cannot be read.
+pub async fn scratchpads_in(file: &Path) -> IndexSet<String> {
+    use tokio::io::AsyncBufReadExt;
+    let mut found = IndexSet::new();
+    let Ok(fh) = tokio::fs::File::open(file).await else {
+        return found;
+    };
+    let mut reader = tokio::io::BufReader::with_capacity(READ_BYTES, fh);
+    let mut line = Vec::new();
+    const KEY: &[u8] = b"\"scratchpadDirectory\"";
+    loop {
+        line.clear();
+        match reader.read_until(b'\n', &mut line).await {
+            Ok(0) | Err(_) => break,
+            Ok(_) => {}
+        }
+        if !line.windows(KEY.len()).any(|w| w == KEY) {
+            continue;
+        }
+        if let Ok(rec) = serde_json::from_slice::<Value>(&line)
+            && rec.get("type").and_then(Value::as_str) == Some("attachment")
+            && let Some(dir) = scratchpad_of(&rec)
+        {
+            found.insert(dir.to_string());
+        }
+    }
+    found
+}
+
 /// Converts one transcript record into a renderable entry (or None) and updates `meta`.
 pub fn parse_record(rec: &Value, meta: &mut TranscriptMeta) -> Option<TranscriptEntry> {
     let side = is_true(rec, "isSidechain");
@@ -999,6 +1044,9 @@ pub fn parse_record(rec: &Value, meta: &mut TranscriptMeta) -> Option<Transcript
                     meta.model = Some(n.clone());
                     meta.named_model = Some(n);
                 }
+            }
+            if let Some(dir) = scratchpad_of(rec) {
+                meta.scratchpads.insert(dir.to_string());
             }
             // A notice queued for Claude, such as one that background work has ended.
             if let Some(prompt) = at("prompt").and_then(Value::as_str)
@@ -2993,5 +3041,66 @@ mod tests {
             .map(|t| t.id)
             .collect();
         assert_eq!(running, ["b1", "a5"]);
+    }
+
+    // ---- the scratchpads Claude Code told the model of (the clean-up keeps their folders, claude_tmp.rs) ----
+
+    /// Claude Code's environment as 2.1.348 records it at the start of a process.
+    fn environment(scratchpad: &str) -> Value {
+        json!({
+            "type": "attachment",
+            "attachment": {
+                "type": "environment",
+                "snapshot": {
+                    "workingDirectory": "/w",
+                    "isGitRepo": true,
+                    "platform": "linux",
+                    "scratchpadDirectory": scratchpad,
+                },
+            },
+            "uuid": "e1",
+            "timestamp": "2026-12-16T08:00:00.000Z",
+        })
+    }
+
+    const PAD1: &str = "/c/claude-1000/s/123456789012/scratchpad";
+    const PAD2: &str = "/c/claude-1000/s/607163714066/scratchpad";
+
+    #[test]
+    fn every_scratchpad_the_environment_names_is_remembered_once_each_start_and_wake_adds_one() {
+        let (_, meta) = parse(&[
+            environment(PAD1),
+            json!({ "type": "user", "uuid": "u1", "message": { "role": "user", "content": "scratchpadDirectory" } }),
+            environment(PAD2),
+            environment(PAD1),
+            // Another attachment, and an environment that names none.
+            json!({ "type": "attachment", "attachment": { "type": "model", "snapshot": { "scratchpadDirectory": "/x" } } }),
+            json!({ "type": "attachment", "attachment": { "type": "environment", "snapshot": { "scratchpadDirectory": "" } } }),
+        ]);
+        assert_eq!(meta.scratchpads.into_iter().collect::<Vec<_>>(), [PAD1, PAD2]);
+    }
+
+    #[tokio::test]
+    async fn the_scratchpads_of_a_transcript_not_followed_are_read_from_the_lines_that_name_one() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("t.jsonl");
+        let lines = [
+            environment(PAD1).to_string(),
+            "{not json \"scratchpadDirectory\"".to_string(),
+            json!({ "type": "user", "message": { "content": "\"scratchpadDirectory\": \"/elsewhere\"" } }).to_string(),
+            json!({ "type": "assistant", "message": { "content": [{ "type": "text", "text": "x" }] } }).to_string(),
+            environment(PAD2).to_string(),
+        ];
+        // The last line is not ended yet.
+        std::fs::write(&file, lines.join("\n")).unwrap();
+        assert_eq!(
+            scratchpads_in(&file).await.into_iter().collect::<Vec<_>>(),
+            [PAD1, PAD2]
+        );
+        assert!(scratchpads_in(&tmp.path().join("none.jsonl")).await.is_empty());
+        // As following it finds them, once the last line has ended.
+        std::fs::write(&file, lines.join("\n") + "\n").unwrap();
+        let (_, meta) = follow_transcript(file).await;
+        assert_eq!(meta.scratchpads.into_iter().collect::<Vec<_>>(), [PAD1, PAD2]);
     }
 }
