@@ -126,6 +126,7 @@ pub fn prepare(cfg: &mut DaemonConfig, program: &Path, folder: &str) -> Result<P
     cfg.accounts_dir = Some(home.clone());
     // The automations too: the samples run with the mocks only, and the real ones do not run with the mocks.
     cfg.automations_dir = Some(home.clone());
+    cfg.reactions_dir = home.join("reactions");
     login::reset(&home)?;
     // gasho-daemon watches it from its start.
     let sessions = cfg.claude_dir.join("sessions");
@@ -196,6 +197,7 @@ mod tests {
             codex_home: None,
             accounts_dir: None,
             automations_dir: None,
+            reactions_dir: dir.join("reactions"),
             poll_interval_ms: 60_000,
             state_dir: dir.join("state"),
             plugin_data_dir: dir.join("plugin-data"),
@@ -226,7 +228,7 @@ mod tests {
         assert_eq!(cfg.accounts_state_dir(), home);
         // The automations are the mocks' own, with the sample Reactions.
         assert_eq!(cfg.automations_state_dir(), home);
-        assert_eq!(cfg.reactions_dir(), home.join("reactions"));
+        assert_eq!(cfg.reactions_dir, home.join("reactions"));
         let store = crate::automations::Store::load(&home);
         assert!(store.automations.iter().any(|a| a.draft == Some(true)));
         assert!(!dir.path().join("state").join("automations.json").exists());

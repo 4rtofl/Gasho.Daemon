@@ -302,9 +302,10 @@ pub fn resume_question_shown(screen: &str) -> bool {
 }
 
 /// Claude Code's question whether to trust a folder it does not trust yet ("Quick safety check: …", then "No, exit"
-/// and "Yes, I trust this folder"), found by its two choices at the bottom of the screen, with at most the key help
-/// below them. `on_yes`: the cursor is on "Yes, I trust this folder"; `yes_below`: it is the lower choice. `warnings`:
-/// what Claude Code points out about the folder's own settings, one paragraph each.
+/// and "Yes, I trust this folder", or "… and its repository" for a folder in a git repository), found by its two
+/// choices at the bottom of the screen, with at most the key help below them. `on_yes`: the cursor is on "Yes, …";
+/// `yes_below`: it is the lower choice. `warnings`: what Claude Code points out about the folder's own settings and its
+/// repository, one paragraph each.
 #[derive(Debug, PartialEq)]
 pub struct TrustQuestion {
     pub on_yes: bool,
@@ -317,9 +318,9 @@ pub fn trust_question(screen: &str) -> Option<TrustQuestion> {
     if prompt_box_at_bottom(&lines) {
         return None;
     }
-    let yes = lines
-        .iter()
-        .rposition(|l| regex!(r"^\s*(?:❯\s*)?(?:\d+\.\s+)?Yes, I trust this folder\s*$").is_match(l))?;
+    let yes = lines.iter().rposition(|l| {
+        regex!(r"^\s*(?:❯\s*)?(?:\d+\.\s+)?Yes, I trust this folder(?: and its repository)?\s*$").is_match(l)
+    })?;
     let no = lines
         .iter()
         .rposition(|l| regex!(r"^\s*(?:❯\s*)?(?:\d+\.\s+)?No, exit\s*$").is_match(l))?;
@@ -344,7 +345,9 @@ fn js_slice(s: &str, n: usize) -> String {
         .to_string()
 }
 
-/// The paragraphs between "… execute files here." and "Security guide" of the trust question: its warnings.
+/// The paragraphs after "… execute files here." of the trust question, but its line "Security guide": its warnings.
+/// Those after that line say which repository the folder is part of, its folder in a box ("│ …", one line wrapped in
+/// several), and that saying yes trusts the whole repository.
 fn trust_warnings(lines: &[&str]) -> Vec<String> {
     let Some(start) = lines
         .iter()
@@ -362,10 +365,22 @@ fn trust_warnings(lines: &[&str]) -> Vec<String> {
         return Vec::new();
     }
     let mut paragraphs = Vec::new();
-    let mut current: Vec<&str> = Vec::new();
-    for l in lines[start + 1..end].iter().copied().chain([""]) {
-        if !l.trim().is_empty() {
-            current.push(l.trim());
+    let mut current: Vec<String> = Vec::new();
+    let mut boxed = false;
+    for (i, l) in lines.iter().copied().chain([""]).enumerate().skip(start + 1) {
+        let l = if i == end { "" } else { l.trim() };
+        if let Some(part) = l.strip_prefix('│') {
+            if boxed && let Some(last) = current.last_mut() {
+                last.push_str(part.trim());
+            } else {
+                current.push(part.trim().to_string());
+            }
+            boxed = true;
+            continue;
+        }
+        boxed = false;
+        if !l.is_empty() {
+            current.push(l.to_string());
         } else if !current.is_empty() {
             paragraphs.push(js_slice(&current.join(" "), 600));
             current.clear();

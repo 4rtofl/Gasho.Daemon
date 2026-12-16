@@ -187,6 +187,7 @@ impl Fixture {
             codex_home: None,
             accounts_dir: None,
             automations_dir: None,
+            reactions_dir: self.dir.join("reactions"),
             poll_interval_ms: 60_000,
             state_dir: self.dir.clone(),
             plugin_data_dir: self.dir.join("plugin-data"),

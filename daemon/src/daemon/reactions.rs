@@ -5,9 +5,11 @@
 // The Reactions (4rtofl/Gasho.Epic#823): the screens' name for the automations. A screen makes one as a draft with a
 // name and an emoji (automation.create), renames it (automation.edit), removes it (automation.remove), runs it now
 // (automation.run), and talks with it in its conversation: a session of Claude Code that gasho-daemon starts in the
-// automation's own empty folder (reactions/<id> of the automations' folder), told by its rule
+// automation's own empty folder (reactions/<id>, DaemonConfig::reactions_dir), told by its rule
 // (session_args::reaction_args) to change that automation only, with the skill manage-gasho-automations. The folder
-// tells the sessions of a conversation (SessionInfo.automationId), also once one is opened again or woken. Nothing
+// tells the sessions of a conversation (SessionInfo.automationId), also once one is opened again or woken: one in the
+// automations' folder too, where they were kept before (4rtofl/Gasho.Epic#892), until it goes to reactions_dir with a
+// new conversation (start_chat). Nothing
 // starts a conversation's session by itself: automation.create does, and automation.chat when a screen opens one that
 // has none (or whose session is gone).
 use std::collections::HashSet;
@@ -50,14 +52,17 @@ fn is_id(s: &str) -> bool {
 }
 
 impl Daemon {
-    /// The automation whose conversation's folder `dir` is (reactions/<id>), whether or not the automation is there.
+    /// The automation whose conversation's folder `dir` is (reactions/<id>, or one kept where they were before), whether
+    /// or not the automation is there.
     pub(crate) fn reaction_of_folder(&self, dir: &str) -> Option<String> {
         let dir = crate::util::resolve(Path::new(dir));
         let parent = dir.parent()?;
-        let root = self.cfg.reactions_dir();
-        let inside = parent == crate::util::resolve(&root) || std::fs::canonicalize(&root).is_ok_and(|r| r == parent);
+        let inside = |root: &Path| {
+            parent == crate::util::resolve(root) || std::fs::canonicalize(root).is_ok_and(|r| r == parent)
+        };
         let id = dir.file_name()?.to_str()?;
-        (inside && is_id(id)).then(|| id.to_string())
+        ((inside(&self.cfg.reactions_dir) || inside(&self.cfg.old_reactions_dir())) && is_id(id))
+            .then(|| id.to_string())
     }
 
     /// The rule of the conversation in `dir`, when it is the folder of an automation that is there (or being made).
@@ -214,7 +219,7 @@ impl Daemon {
             Ok(s) => s,
             Err(why) => {
                 log!("automation {name}: its conversation did not start ({why}); nothing was made");
-                let _ = std::fs::remove_dir_all(self.cfg.reactions_dir().join(&id));
+                let _ = std::fs::remove_dir_all(self.cfg.reactions_dir.join(&id));
                 return error(why);
             }
         };
@@ -304,11 +309,15 @@ impl Daemon {
         for session in sessions {
             self.remove_chat_session(&session).await;
         }
-        let folder = self.cfg.reactions_dir().join(&a.id);
-        if folder.is_dir()
-            && let Err(e) = std::fs::remove_dir_all(&folder)
-        {
-            log!("could not remove {}: {e}", folder.display());
+        for folder in [
+            self.cfg.reactions_dir.join(&a.id),
+            self.cfg.old_reactions_dir().join(&a.id),
+        ] {
+            if folder.is_dir()
+                && let Err(e) = std::fs::remove_dir_all(&folder)
+            {
+                log!("could not remove {}: {e}", folder.display());
+            }
         }
         Ok(a)
     }
@@ -440,14 +449,28 @@ impl Daemon {
     /// `name`, or opens the conversation `resume_from` again there: its rule comes with it (reaction_rule). The folder
     /// is the automation's own and empty: Claude Code's question whether to trust it is answered.
     async fn start_chat(self: &Arc<Self>, id: &str, name: &str, resume_from: Option<&str>) -> Result<String, String> {
-        let dir = self.cfg.reactions_dir().join(id);
+        let dir = self.cfg.reactions_dir.join(id);
         {
             use std::os::unix::fs::DirBuilderExt;
-            std::fs::DirBuilder::new()
-                .recursive(true)
-                .mode(0o700)
-                .create(&dir)
-                .map_err(|e| format!("会話のフォルダーを作れませんでした（{}）：{e}", dir.display()))?;
+            let make = |d: &Path| {
+                std::fs::DirBuilder::new()
+                    .recursive(true)
+                    .mode(0o700)
+                    .create(d)
+                    .map_err(|e| format!("会話のフォルダーを作れませんでした（{}）：{e}", d.display()))
+            };
+            make(&self.cfg.reactions_dir)?;
+            // A new conversation takes the folder kept where they were before with it, with what Claude Code wrote
+            // there (.claude/settings.local.json), in place of an empty one (made when an old conversation was opened
+            // again: that is opened in the folder its transcript names, so that folder stays).
+            let old = self.cfg.old_reactions_dir().join(id);
+            if resume_from.is_none() && old != dir && old.is_dir() {
+                match std::fs::rename(&old, &dir) {
+                    Ok(()) => log!("moved {} to {}", old.display(), dir.display()),
+                    Err(e) => log!("could not move {} to {}: {e}", old.display(), dir.display()),
+                }
+            }
+            make(&dir)?;
         }
         let dir = dir.to_string_lossy().into_owned();
         #[cfg(test)]

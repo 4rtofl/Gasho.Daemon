@@ -745,6 +745,12 @@ fn asked_of_a_running_session_the_question_is_read_with_its_cursor_and_asked_whe
 // launch.test.ts: screens as Claude Code 2.1.323 drew them in a 50-column zellij pane.
 
 pub(crate) fn trust_screen(on_yes: bool, warnings: &[&str]) -> String {
+    trust_screen_in(on_yes, warnings, &[])
+}
+
+/// The trust question of a folder in a git repository, whose folder takes the lines `repository` in its box, as
+/// Claude Code 2.1.348 drew it in a 50-column pane; that of a folder in none when `repository` is empty.
+pub(crate) fn trust_screen_in(on_yes: bool, warnings: &[&str], repository: &[&str]) -> String {
     let mut lines: Vec<String> = [
         RULE,
         " Accessing workspace:",
@@ -772,8 +778,23 @@ pub(crate) fn trust_screen(on_yes: bool, warnings: &[&str]) -> String {
     }
     lines.push(" Security guide".into());
     lines.push(String::new());
+    let mut yes = "Yes, I trust this folder";
+    if !repository.is_empty() {
+        lines.push(" This folder is part of the repository at:".into());
+        lines.extend(repository.iter().map(|l| format!(" │ {l}")));
+        lines.extend(
+            [
+                " Saying yes trusts that whole repository,",
+                " including anything added there later, and its",
+                " settings can run commands.",
+                "",
+            ]
+            .map(String::from),
+        );
+        yes = "Yes, I trust this folder and its repository";
+    }
     lines.push(format!("{} No, exit", if on_yes { "  " } else { " ❯" }));
-    lines.push(format!("{} Yes, I trust this folder", if on_yes { " ❯" } else { "  " }));
+    lines.push(format!("{} {yes}", if on_yes { " ❯" } else { "  " }));
     lines.extend(["", " Enter to confirm · Esc to cancel", "", ""].map(String::from));
     lines.join("\n")
 }
@@ -892,6 +913,27 @@ fn what_claude_code_points_out_about_the_folders_settings_comes_with_the_questio
             "⚠ This folder configures hooks that run commands, declared in .claude/settings.json.",
         ]
     );
+}
+
+#[test]
+fn the_question_about_a_folder_in_a_git_repository_comes_with_the_repository_that_saying_yes_trusts() {
+    let repository = [
+        "/tmp/claude-1000/-home-rg-repos-Gasho/2591f41f",
+        "-bad4-4ca0-8809-bfaab0522045/scratchpad/trust-p",
+        "robe/repo",
+    ];
+    assert_eq!(
+        trust_question(&trust_screen_in(false, &[PERMISSIONS_WARNING], &repository)),
+        Some(TrustQuestion {
+            on_yes: false,
+            yes_below: true,
+            warnings: vec![
+                "⚠ This folder pre-approves 1 tool permission in .claude/settings.json: Bash(ls:*) These will apply without asking. Only proceed if you trust this configuration.".into(),
+                "This folder is part of the repository at: /tmp/claude-1000/-home-rg-repos-Gasho/2591f41f-bad4-4ca0-8809-bfaab0522045/scratchpad/trust-probe/repo Saying yes trusts that whole repository, including anything added there later, and its settings can run commands.".into(),
+            ],
+        })
+    );
+    assert!(trust_question(&trust_screen_in(true, &[], &repository)).is_some_and(|q| q.on_yes));
 }
 
 #[test]
