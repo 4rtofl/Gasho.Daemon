@@ -274,6 +274,12 @@ fn word<T: serde::Serialize>(v: &T) -> Option<String> {
 }
 
 /// What happened to the switches asked for with an input (`id`: the request of the input that was handled).
+/// What a session's file says now, over what the last refresh found (Daemon::files_now).
+struct FileSays {
+    name: Option<String>,
+    status: Option<SessionStatus>,
+}
+
 #[derive(Debug, Default)]
 pub struct InputOutcome {
     pub id: Option<String>,
@@ -3227,10 +3233,7 @@ impl Daemon {
                     Err(e) => failure(&e),
                 }
             }
-            "session.list" => {
-                self.refresh_wait().await;
-                json!({ "ok": true, "sessions": self.control_sessions() })
-            }
+            "session.list" => json!({ "ok": true, "sessions": self.listed_now(flag("fresh")).await }),
             "session.remove" => {
                 let id = s("sessionId").unwrap_or_default();
                 log!("session.remove of {id} from the control socket");
@@ -3379,13 +3382,109 @@ impl Daemon {
 
     /// The sessions Gasho started, under the names `claude agents` (and so ListAgents) shows.
     pub fn control_sessions(&self) -> Vec<Value> {
+        self.control_sessions_with(&HashMap::new())
+    }
+
+    /// What `session.list` answers (gasho-daemon session list and the commands that find a session by its name). A
+    /// list that may be out of date (files_now) is read again first; with `fresh`, as every list was before
+    /// 4rtofl/Gasho.Epic#917, also one that has what the caller has just changed (refresh_wait). Else the sessions'
+    /// files say their names and states now, and `claude agents --json`, as heavy as Claude Code, is not run: an agent
+    /// that runs `session list` every 2 s would run it 30 more times a minute.
+    pub(crate) async fn listed_now(self: &Arc<Self>, fresh: bool) -> Vec<Value> {
+        if fresh {
+            self.refresh_wait().await;
+            return self.control_sessions();
+        }
+        if !self.state.lock().unwrap().refreshed {
+            // Just started: until the first refresh ends, the sessions are not tracked yet (first_refresh).
+            let _ = tokio::time::timeout(crate::daemon::FIRST_REFRESH_WAIT, self.refresh_join()).await;
+        }
+        match self.files_now().await {
+            Some(files) => self.control_sessions_with(&files),
+            None => {
+                self.refresh_join().await;
+                self.control_sessions()
+            }
+        }
+    }
+
+    /// What the files (~/.claude/sessions/<pid>.json) of the sessions Gasho started and that are not hibernated say
+    /// now: the state, and the name, which is taken only while `claude agents --json` listed the one the file had
+    /// when it was last run and the file is still of the session that was listed (another process may have been given
+    /// the PID of one that ended). None when what the last refresh found may be out of date: a refresh is asked for or
+    /// runs, a session whose Claude Code runs is not tracked yet (it has just started), a file names a conversation
+    /// that no refresh has followed yet (/clear), or the sessions folder is not watched (none of that is heard of).
+    async fn files_now(&self) -> Option<HashMap<String, FileSays>> {
+        let (tracked, named, followed) = {
+            let s = self.state.lock().unwrap();
+            if !s.watching || s.refresh_pending || s.refresh_running {
+                return None;
+            }
+            let tracked: HashMap<String, (Option<Int>, Option<Int>)> = s
+                .tracked
+                .iter()
+                .map(|(id, i)| (id.clone(), (i.pid, i.started_at)))
+                .collect();
+            (tracked, s.named_in_file.clone(), s.moved_listed.clone())
+        };
+        let awake: Vec<(String, Int)> = self
+            .managed()
+            .all()
+            .filter(|m| m.hibernated.is_none())
+            .map(|m| (m.session_id.clone(), m.pid))
+            .collect();
+        let mut files = HashMap::new();
+        for (id, launched_pid) in awake {
+            let Some((pid, started_at)) = tracked.get(&id).cloned() else {
+                let runs = is_alive(launched_pid.0)
+                    && read_registry(&self.cfg.claude_dir, launched_pid)
+                        .await
+                        .is_some_and(|r| r.session_id.as_deref() == Some(id.as_str()));
+                if runs {
+                    return None;
+                }
+                continue;
+            };
+            let Some(pid) = pid.filter(|p| p.0 != 0) else { continue };
+            let Some(reg) = read_registry(&self.cfg.claude_dir, pid).await else {
+                continue;
+            };
+            match reg.session_id.as_deref() {
+                Some(named_id) if named_id == id => {}
+                Some(other) if !other.is_empty() => {
+                    if followed.contains(other) {
+                        // Followed: another Claude Code's, or the one before the session went on under a new id.
+                        continue;
+                    }
+                    // The refresh asked for now follows it (read_statuses would ask for one too).
+                    self.state.lock().unwrap().moved.insert(id.clone(), other.to_string());
+                    return None;
+                }
+                _ => continue,
+            }
+            if reg.started_at != started_at {
+                continue;
+            }
+            let name = reg.name.clone().filter(|n| !n.is_empty() && named.contains(&id));
+            let status = Some(session_status(None, Some(&reg))).filter(|s| *s != SessionStatus::Unknown);
+            files.insert(id, FileSays { name, status });
+        }
+        Some(files)
+    }
+
+    /// control_sessions, with what the sessions' files say now (files_now) over what the last refresh found.
+    fn control_sessions_with(&self, files: &HashMap<String, FileSays>) -> Vec<Value> {
         // Read first: the state is never locked while the sessions are.
         let tracked = self.state.lock().unwrap().tracked.clone();
         let mg = self.managed();
         mg.all()
             .map(|m| {
                 let info = tracked.get(&m.session_id).cloned();
-                let listed = info.as_ref().and_then(|i| i.name.clone()).filter(|n| !n.is_empty());
+                let file = files.get(&m.session_id);
+                let listed = file
+                    .and_then(|f| f.name.clone())
+                    .or_else(|| info.as_ref().and_then(|i| i.name.clone()))
+                    .filter(|n| !n.is_empty());
                 let name = listed.unwrap_or_else(|| m.name.clone());
                 let mut o = Map::new();
                 o.insert("sessionId".into(), json!(m.session_id));
@@ -3408,7 +3507,10 @@ impl Daemon {
                 if let Some(a) = &m.account {
                     o.insert("account".into(), json!(a));
                 }
-                let status = info.map_or(SessionStatus::Unknown, |i| i.status);
+                let status = file
+                    .and_then(|f| f.status)
+                    .or_else(|| info.map(|i| i.status))
+                    .unwrap_or(SessionStatus::Unknown);
                 o.insert(
                     "status".into(),
                     serde_json::to_value(status).unwrap_or(json!("unknown")),

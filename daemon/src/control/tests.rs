@@ -182,6 +182,15 @@ fn parse_request_keeps_only_the_fields_of_each_op() {
         parse_request(&json!({ "op": "session.list", "x": 1 })),
         Ok(json!({ "op": "session.list" }))
     );
+    // One that is to wait for a refresh (`fresh`), only as true.
+    assert_eq!(
+        parse_request(&json!({ "op": "session.list", "fresh": true, "x": 1 })),
+        Ok(json!({ "op": "session.list", "fresh": true }))
+    );
+    assert_eq!(
+        parse_request(&json!({ "op": "session.list", "fresh": "yes" })),
+        Ok(json!({ "op": "session.list" }))
+    );
     assert!(
         parse_request(&json!({ "op": "session.rename", "sessionId": "s" }))
             .unwrap_err()
@@ -759,6 +768,68 @@ fn send_finds_the_session_by_the_name_claude_code_lists_its_gasho_name_or_its_id
         cleared["previousSessionIds"] = json!(["id-2"]);
         let after = [list[0].clone(), cleared];
         assert_eq!(pick(&after, "id-2").unwrap()["sessionId"], json!("id-3"));
+    });
+}
+
+#[test]
+fn send_and_remove_read_the_list_again_after_a_refresh_only_when_it_may_not_tell_the_session_for_sure() {
+    rt().block_on(async {
+        let session = |id: &str, name: &str| {
+            json!({ "sessionId": id, "name": name, "cwd": "/a", "terminal": "t", "agent": "claude", "status": "idle" })
+        };
+        // As the daemon has them now: Claude Code does not show the name "impl-79" was given yet, and "new" has just
+        // started. A refresh (`fresh`) finds both.
+        let mut renaming = session("id-1", "wt-ab");
+        renaming["gashoName"] = json!("impl-79");
+        let now = json!([renaming, session("id-2", "review")]);
+        let fresh = json!([session("id-1", "impl-79"), session("id-2", "review"), session("id-3", "new")]);
+        let calls: &'static RefCell<Vec<Value>> = Box::leak(Box::new(RefCell::new(Vec::new())));
+        let p = printed();
+        let io = cli(
+            move |req| {
+                calls.borrow_mut().push(req.clone());
+                let r = match (req["op"].as_str().unwrap(), req.get("fresh")) {
+                    ("session.list", None) => json!({ "ok": true, "sessions": now.clone() }),
+                    ("session.list", Some(_)) => json!({ "ok": true, "sessions": fresh.clone() }),
+                    _ => json!({ "ok": true }),
+                };
+                boxed(std::future::ready(Ok(r)))
+            },
+            p,
+        );
+        // The lists asked for (whether each was `fresh`), and the session the command went to.
+        let io = &io;
+        let run = |a: Vec<String>| async move {
+            calls.borrow_mut().clear();
+            let r = session_command(&a, io).await;
+            let c = calls.borrow();
+            let lists: Vec<bool> = c
+                .iter()
+                .filter(|c| c["op"] == "session.list")
+                .map(|c| c.get("fresh") == Some(&json!(true)))
+                .collect();
+            let to = c.iter().find(|c| c["op"] != "session.list").map(|c| c["sessionId"].clone());
+            (r, lists, to)
+        };
+        let (r, lists, to) = run(args(&["send", "review", "--text", "hi"])).await;
+        assert_eq!((r, lists, to), (Ok(()), vec![false], Some(json!("id-2"))));
+        // By its id, also while it is to show another name.
+        let (r, lists, to) = run(args(&["send", "id-1", "--text", "hi"])).await;
+        assert_eq!((r, lists, to), (Ok(()), vec![false], Some(json!("id-1"))));
+        // The name a row has as its gashoName, and one no session has yet, are looked for again, once.
+        let (r, lists, to) = run(args(&["send", "impl-79", "--text", "hi"])).await;
+        assert_eq!((r, lists, to), (Ok(()), vec![false, true], Some(json!("id-1"))));
+        let (r, lists, to) = run(args(&["send", "new", "--text", "hi"])).await;
+        assert_eq!((r, lists, to), (Ok(()), vec![false, true], Some(json!("id-3"))));
+        let (r, lists, to) = run(args(&["send", "nobody", "--text", "hi"])).await;
+        assert!(r.unwrap_err().contains("no session started by Gasho is named \"nobody\""));
+        assert_eq!((lists, to), (vec![false, true], None));
+        let (r, lists, to) = run(args(&["remove", "impl-79"])).await;
+        assert_eq!((r, lists, to), (Ok(()), vec![false, true], Some(json!("id-1"))));
+        // Two sessions with the name, in the list as it is: the one read again tells.
+        let two = json!([session("id-1", "x"), session("id-2", "x")]);
+        assert!(picked_for_sure(two.as_array().unwrap(), "x").is_none());
+        assert!(picked_for_sure(two.as_array().unwrap(), "id-2").is_some());
     });
 }
 

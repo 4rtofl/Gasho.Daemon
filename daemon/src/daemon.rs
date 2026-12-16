@@ -176,7 +176,7 @@ pub struct State {
     last_sent_at: Option<Instant>,
     /// Whether a refresh has ended since the start. Until then no sessions are sent: the list would be empty, and the
     /// Gasho server would drop the sessions it kept from before the restart.
-    refreshed: bool,
+    pub(crate) refreshed: bool,
     github: Cache<Option<GitHubRepo>>,
     repos: Cache<Option<Vec<SessionRepo>>>,
     worktrees: Cache<Option<SessionWorktree>>,
@@ -191,17 +191,29 @@ pub struct State {
     repos_sent: String,
     pub(crate) models: Option<Models>,
     emit_pending: bool,
-    refresh_pending: bool,
+    pub(crate) refresh_pending: bool,
     states_pending: bool,
+    /// A refresh runs (see start_refreshing).
+    pub(crate) refresh_running: bool,
     /// What the next read of the states is for (see `schedule_states`), once one is asked for.
     states_due: Option<Only>,
     /// What the next read of the screens is for, once one is asked for.
     screens_due: Option<Only>,
     /// The sessions that Claude Code's files name in place of the tracked ones, by the tracked one (see
     /// `read_statuses`).
-    moved: HashMap<String, String>,
+    pub(crate) moved: HashMap<String, String>,
+    /// The sessions of `moved` (those named in place) that the last refresh to end had found before it read
+    /// `claude agents`: it has followed them.
+    pub(crate) moved_listed: HashSet<String>,
     /// The callers waiting for the refresh that runs next (see refresh_wait).
     refresh_waiters: Vec<oneshot::Sender<()>>,
+    /// The callers waiting for the refresh that runs now to end (see refresh_join).
+    refresh_joiners: Vec<oneshot::Sender<()>>,
+    /// The sessions folder is watched: a state written, a session started or ended, is heard of (see watch_sessions).
+    pub(crate) watching: bool,
+    /// The tracked sessions whose file (~/.claude/sessions/<pid>.json) had the name `claude agents --json` listed, the
+    /// last time it listed them: `session.list` takes their names from their files (see Daemon::listed_now).
+    pub(crate) named_in_file: HashSet<String>,
     /// The tracked sessions `claude agents` leaves out while their Claude Code still runs them: in how many refreshes
     /// in a row, and since when (see `kept_unlisted`).
     pub(crate) unlisted: HashMap<String, (u32, Instant)>,
@@ -598,6 +610,7 @@ impl Daemon {
         d.start_control().await;
         d.start_refreshing();
         let watcher = d.watch_sessions();
+        d.state.lock().unwrap().watching = watcher.is_some();
         let poll = Duration::from_millis(d.cfg.poll_interval_ms);
         let list_every = if watcher.is_some() {
             poll.max(LIST_WHILE_WATCHED)
@@ -873,9 +886,24 @@ impl Daemon {
         spawn(self, |d| async move {
             loop {
                 d.refresh_now.notified().await;
-                let waiters = std::mem::take(&mut d.state.lock().unwrap().refresh_waiters);
+                let (waiters, moved): (_, HashSet<String>) = {
+                    let mut s = d.state.lock().unwrap();
+                    // One asked for from now on runs after this one (schedule_refresh).
+                    s.refresh_pending = false;
+                    s.refresh_running = true;
+                    (
+                        std::mem::take(&mut s.refresh_waiters),
+                        s.moved.values().cloned().collect(),
+                    )
+                };
                 d.refresh().await;
-                for w in waiters {
+                let joiners = {
+                    let mut s = d.state.lock().unwrap();
+                    s.refresh_running = false;
+                    s.moved_listed = moved;
+                    std::mem::take(&mut s.refresh_joiners)
+                };
+                for w in waiters.into_iter().chain(joiners) {
                     let _ = w.send(());
                 }
             }
@@ -912,13 +940,34 @@ impl Daemon {
         let _ = rx.await;
     }
 
+    /// Returns once the sessions have been read again: at the end of the refresh that runs now, else of one asked for
+    /// now. Unlike refresh_wait, a refresh that runs is not followed by another: what `session.list` asks for is
+    /// a list no older than when it asked (Daemon::listed_now), not one that has what the caller changed.
+    pub async fn refresh_join(self: &Arc<Self>) {
+        let (tx, rx) = oneshot::channel();
+        let ask = {
+            let mut s = self.state.lock().unwrap();
+            if s.refresh_running {
+                s.refresh_joiners.push(tx);
+                false
+            } else {
+                s.refresh_waiters.push(tx);
+                true
+            }
+        };
+        if ask {
+            self.refresh_now.notify_one();
+        }
+        let _ = rx.await;
+    }
+
+    /// Asks for a refresh after `delay`. It is pending until it starts (start_refreshing), also while one runs.
     pub fn schedule_refresh(self: &Arc<Self>, delay: Duration) {
         if std::mem::replace(&mut self.state.lock().unwrap().refresh_pending, true) {
             return;
         }
         spawn(self, move |d| async move {
             tokio::time::sleep(delay).await;
-            d.state.lock().unwrap().refresh_pending = false;
             d.refresh_now.notify_one();
         });
     }
@@ -1065,6 +1114,7 @@ impl Daemon {
                     let mut s = self.state.lock().unwrap();
                     let gone = s.tracked.keys().filter(|id| !stays(id)).cloned().collect();
                     s.tracked.retain(|id, _| stays(id));
+                    s.named_in_file.retain(|id| stays(id));
                     gone
                 };
                 self.sessions_gone(&gone);
@@ -1175,6 +1225,8 @@ impl Daemon {
             .unwrap_or_default();
         let (github, repos, worktree) = self.folder_details(&cwd).await;
         let claude = claude_state(row, reg.as_ref());
+        // While they agree, a name changed in the file is the one `claude agents` would list (listed_now).
+        let named_in_file = row.name.is_some() && reg.as_ref().is_some_and(|r| r.name == row.name);
         {
             let mut s = self.state.lock().unwrap();
             let Some(info) = s.tracked.get_mut(id) else { return };
@@ -1189,6 +1241,11 @@ impl Daemon {
             info.github = github;
             info.repos = repos;
             info.worktree = worktree;
+            if named_in_file {
+                s.named_in_file.insert(id.to_string());
+            } else {
+                s.named_in_file.remove(id);
+            }
         }
         self.follow(id, claude).await;
     }
