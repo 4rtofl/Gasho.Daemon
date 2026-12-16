@@ -749,7 +749,7 @@ async fn a_list_in_which_only_the_tokens_changed_waits_and_a_state_goes_at_once_
     emit(SessionStatus::Busy, 2);
     assert_eq!(sent_now(), []);
     // Once TOKENS_EVERY has passed since the last list sent, the next refresh sends the tokens.
-    d.state.lock().unwrap().last_sent_at = std::time::Instant::now().checked_sub(super::super::TOKENS_EVERY);
+    d.state.lock().unwrap().sent.at = std::time::Instant::now().checked_sub(super::super::TOKENS_EVERY);
     emit(SessionStatus::Busy, 3);
     assert_eq!(sent_now(), [(json!("busy"), json!(3), json!(3))]);
     // The end of the work goes at once, with the tokens held back.
