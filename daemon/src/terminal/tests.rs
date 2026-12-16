@@ -54,11 +54,70 @@ fn rt() -> tokio::runtime::Runtime {
         .unwrap()
 }
 
+/// Ends, when it is dropped, every terminal host whose socket is in its folder or below (4rtofl/Gasho.Epic#925): a test
+/// that fails part-way leaves no host running, nor its program. A host is a session of its own (setsid), to outlive the
+/// daemon, and nothing ends it once the test's folder is gone. Put right after the folder, so that it runs before the
+/// folder is removed.
+struct KillHosts(PathBuf);
+
+impl Drop for KillHosts {
+    fn drop(&mut self) {
+        kill_hosts_in(&self.0);
+    }
+}
+
+fn kill_hosts_in(dir: &Path) {
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    for e in entries.flatten() {
+        let path = e.path();
+        if e.file_type().is_ok_and(|t| t.is_dir()) {
+            kill_hosts_in(&path);
+        } else if path.extension().is_some_and(|x| x == "sock") {
+            kill_host(&path);
+        }
+    }
+}
+
+/// `{"op":"kill"}`, as `kill_terminal` sends it but without a runtime, and a moment for the answer. A socket nobody
+/// listens on (its host has ended) is passed over.
+fn kill_host(socket: &Path) {
+    use std::io::{Read, Write};
+    let Ok(mut c) = std::os::unix::net::UnixStream::connect(socket) else {
+        return;
+    };
+    let _ = c.set_write_timeout(Some(Duration::from_secs(2)));
+    let _ = c.set_read_timeout(Some(Duration::from_secs(2)));
+    if c.write_all(b"{\"op\":\"kill\"}\n").is_ok() {
+        let _ = c.read_to_end(&mut Vec::new());
+    }
+}
+
+/// The parent of a process (by ps: macOS has no /proc).
+fn parent_of(pid: i64) -> i64 {
+    let out = std::process::Command::new("ps")
+        .args(["-o", "ppid=", "-p", &pid.to_string()])
+        .output()
+        .unwrap();
+    String::from_utf8_lossy(&out.stdout).trim().parse().unwrap()
+}
+
+/// Whether a process has ended. A host this test started is its child, which kill(2) finds until it is reaped (a
+/// zombie): it is reaped here.
+fn ended(pid: i64) -> bool {
+    if let Ok(p) = libc::pid_t::try_from(pid) {
+        let mut status = 0;
+        // SAFETY: waitpid(2) with WNOHANG only reaps the process if it is a child of this one that has ended.
+        unsafe { libc::waitpid(p, &mut status, libc::WNOHANG) };
+    }
+    !is_alive(pid)
+}
+
 #[test]
 fn a_terminal_runs_its_program_shows_its_screen_with_dim_text_told_apart_and_takes_keys_and_pastes() {
     let Some(host) = built_host() else { return };
     rt().block_on(async {
         let dir = tempfile::tempdir().unwrap();
+        let _hosts = KillHosts(dir.path().into());
         let t = Terminals::new(dir.path(), own_clean_env(), host, false);
         // Bracketed paste and the application cursor keys on, a dim word and a wide one, then everything typed comes
         // back through cat -v (the terminal echoes it too) with escape characters shown as ^[.
@@ -95,9 +154,41 @@ fn a_terminal_runs_its_program_shows_its_screen_with_dim_text_told_apart_and_tak
 }
 
 #[test]
+fn a_test_that_fails_part_way_leaves_neither_the_host_nor_its_program_running() {
+    let Some(host) = built_host() else { return };
+    let started = std::sync::Mutex::new(None);
+    // The test that fails (its panic is printed, and caught).
+    let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let dir = tempfile::tempdir().unwrap();
+        let _hosts = KillHosts(dir.path().into());
+        rt().block_on(async {
+            let t = Terminals::new(dir.path(), own_clean_env(), host, false);
+            let pid = t.start_terminal(shell("gasho-fail-0010", "exec cat")).await.unwrap();
+            *started.lock().unwrap() = Some((pid, parent_of(pid)));
+            panic!("a test that fails before it ends its terminal");
+        });
+    }));
+    assert!(failed.is_err());
+    let (pid, host_pid) = started.into_inner().unwrap().unwrap();
+    assert!(host_pid > 1, "{host_pid}");
+    let end = Instant::now() + Duration::from_secs(5);
+    while !(ended(pid) && ended(host_pid)) {
+        assert!(
+            Instant::now() < end,
+            "still running after 5 s: the program {pid} ({}), the host {host_pid} ({})",
+            is_alive(pid),
+            is_alive(host_pid)
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+#[test]
 fn a_terminal_outlives_the_daemon_that_started_it_a_new_one_finds_it_and_closing_it_ends_its_program() {
     let Some(host) = built_host() else { return };
     let dir = tempfile::tempdir().unwrap();
+    // Not when the first runtime ends: the host outlives it, as it outlives gasho-daemon.
+    let _hosts = KillHosts(dir.path().into());
     // One runtime starts the terminal and ends, as gasho-daemon does when it is restarted.
     let pid = rt().block_on(async {
         let t = Terminals::new(dir.path(), own_clean_env(), host.clone(), false);
@@ -140,6 +231,7 @@ fn the_last_screen_of_a_program_that_exited_stays_readable_and_nothing_more_is_t
     let Some(host) = built_host() else { return };
     rt().block_on(async {
         let dir = tempfile::tempdir().unwrap();
+        let _hosts = KillHosts(dir.path().into());
         let t = Terminals::new(dir.path(), own_clean_env(), host, false);
         t.start_terminal(shell("gasho-done-0003", "echo did not start"))
             .await
@@ -234,6 +326,7 @@ fn a_terminal_that_cannot_start_says_why_and_leaves_nothing_behind() {
     let Some(host) = built_host() else { return };
     rt().block_on(async {
         let dir = tempfile::tempdir().unwrap();
+        let _hosts = KillHosts(dir.path().into());
         let (bin, log) = fake_systemd_run(dir.path());
         let state = dir.path().join("state");
         let t = Terminals::new(&state, env_with(&bin, &log, &[("REFUSE", "1")]), host, true);
@@ -257,6 +350,7 @@ fn where_systemd_runs_for_the_user_a_terminal_gets_a_scope_of_its_own_and_its_pa
     rt().block_on(async {
         // systemd 254 and later would make the "$$" in this folder a "$" (and the terminal would find no config).
         let dir = tempfile::Builder::new().prefix("g$$-").tempdir().unwrap();
+        let _hosts = KillHosts(dir.path().into());
         let (bin, log) = fake_systemd_run(dir.path());
         let check = |extra: &str| format!("systemd-run --user --scope --quiet --collect {extra}-- echo $$");
         let started = |name: &str, extra: &str| {
@@ -364,6 +458,7 @@ fn a_terminals_environment_reaches_its_program_through_a_file_only_its_owner_rea
     rt().block_on(async {
         const KEY: &str = "sk-gasho-test-key-not-real";
         let dir = tempfile::tempdir().unwrap();
+        let _hosts = KillHosts(dir.path().into());
         let (bin, log) = fake_systemd_run(dir.path());
         let state = dir.path().join("state");
         let t = Terminals::new(&state, env_with(&bin, &log, &[]), host, true);
