@@ -135,6 +135,11 @@ pub struct RegistryInfo {
     pub waiting_for: Option<String>,
     /// When Claude Code wrote that state (ms).
     pub status_at: Option<f64>,
+    /// The session's name, as `claude agents --json` lists it (/rename changes it).
+    pub name: Option<String>,
+    /// When its Claude Code started (ms), as `claude agents --json` lists it: another process given the PID of one
+    /// that ended has another.
+    pub started_at: Option<Int>,
 }
 
 pub fn registry_of(text: &str) -> Option<RegistryInfo> {
@@ -147,6 +152,8 @@ pub fn registry_of(text: &str) -> Option<RegistryInfo> {
         status: s("status"),
         waiting_for: s("waitingFor"),
         status_at: d.get("statusUpdatedAt").and_then(Value::as_f64).filter(|n| *n != 0.0),
+        name: s("name"),
+        started_at: d.get("startedAt").and_then(Int::from_json),
     })
 }
 
@@ -297,5 +304,12 @@ mod tests {
         assert_eq!(rc_mode_of(None), RcMode::None);
         let r = registry_of(r#"{"sessionId":"s","status":"idle","statusUpdatedAt":5}"#).unwrap();
         assert_eq!((r.status.as_deref(), r.status_at), (Some("idle"), Some(5.0)));
+        assert_eq!((r.name, r.started_at), (None, None));
+        // The name and the start as `claude agents --json` lists them.
+        let r = registry_of(r#"{"sessionId":"s","name":"impl-79","startedAt":1765000000123}"#).unwrap();
+        assert_eq!(
+            (r.name.as_deref(), r.started_at),
+            (Some("impl-79"), Some(Int(1_765_000_000_123)))
+        );
     }
 }

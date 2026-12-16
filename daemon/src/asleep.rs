@@ -7,7 +7,7 @@
 // `claude --resume` when they are used (hibernate.rs decides); sessions are forked; the conversations of a folder are
 // listed and opened again; and folders and repositories are made and registered from Gasho (folders.rs, repos.rs).
 // The model names that the /model picker gives are models.rs's.
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -110,6 +110,30 @@ async fn sleep(d: Duration) {
 impl Daemon {
     fn asleep(&self) -> &Asleep {
         &self.launched.asleep
+    }
+
+    /// The hibernated sessions whose Claude Code has ended (none writes their transcripts any more): not those whose
+    /// end has not finished, nor those opened outside Gasho and kept for the inputs waiting for them (that Claude Code
+    /// writes theirs).
+    pub(crate) fn sleeping(&self) -> HashSet<String> {
+        let hibernating: HashSet<String> = self.asleep().hibernating.lock().unwrap().keys().cloned().collect();
+        let asleep: Vec<String> = {
+            self.managed()
+                .all()
+                .filter(|m| {
+                    m.hibernated
+                        .as_ref()
+                        .is_some_and(|h| h.resume_error.as_deref() != Some(OPEN_OUTSIDE))
+                        && !hibernating.contains(&m.session_id)
+                })
+                .map(|m| m.session_id.clone())
+                .collect()
+        };
+        let s = self.state.lock().unwrap();
+        asleep
+            .into_iter()
+            .filter(|id| s.tracked.get(id).is_none_or(|i| i.pid.is_none()))
+            .collect()
     }
 
     pub(crate) fn is_waking(&self, id: &str) -> bool {

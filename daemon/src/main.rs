@@ -795,7 +795,9 @@ fn main() -> ExitCode {
                 sleep: Box::new(|d| boxed(tokio::time::sleep(d))),
                 caller_session_id: caller_session_id(|k| std::env::var(k).ok()),
                 rename_wait: std::time::Duration::from_secs(60),
-                poll: std::time::Duration::from_secs(1),
+                // session.list no longer waits for `claude agents --json` (4rtofl/Gasho.Epic#917): the name given is
+                // seen as soon as Claude Code writes it in its file.
+                poll: std::time::Duration::from_millis(250),
             };
             runtime()?.block_on(session_command(&args[1..], &io))?;
             Ok(ExitCode::SUCCESS)
