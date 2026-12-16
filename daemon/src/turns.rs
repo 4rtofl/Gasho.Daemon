@@ -79,25 +79,6 @@ impl Turns {
     }
 }
 
-/// The turns of a conversation that gasho-daemon holds whole (Codex's and Antigravity's sessions), oldest first. Such a
-/// conversation has no record of a slash command's own: "/compact" of Codex's is a compaction, more of the turn before.
-pub fn turns_of(entries: &[TranscriptEntry]) -> Vec<TranscriptTurn> {
-    let mut turns = Turns::default();
-    for (i, e) in entries.iter().enumerate() {
-        turns.take(e, i as i64, false);
-    }
-    turns.list
-}
-
-/// The turns that the entries just added began, among the turns of the conversation they were added to.
-pub fn begun_by(turns: &[TranscriptTurn], added: &[TranscriptEntry]) -> Vec<TranscriptTurn> {
-    turns
-        .iter()
-        .filter(|t| added.iter().any(|e| e.uuid == t.uuid))
-        .cloned()
-        .collect()
-}
-
 /// What an entry is as an instruction: the person's message (not one Claude took in during its work, which is more of
 /// the same turn), a shell command, or a slash command's note.
 fn instruction(e: &TranscriptEntry, command: bool) -> Option<Instruction> {
@@ -184,7 +165,7 @@ pub fn head(s: &str, max: usize) -> String {
 mod tests {
     use gasho_protocol::{TranscriptBlock, TranscriptEntry, TranscriptEntryCompaction, TranscriptEntryRole};
 
-    use super::{Turns, begun_by, first_sentence, turns_of};
+    use super::{Turns, first_sentence};
 
     fn entry(uuid: &str, role: TranscriptEntryRole, text: &str) -> TranscriptEntry {
         TranscriptEntry {
@@ -330,38 +311,6 @@ mod tests {
             ]
         );
         assert_eq!(turns.list()[1].uuid, "7");
-    }
-
-    #[test]
-    fn a_conversation_held_whole_has_its_turns_and_the_entries_added_tell_which_began() {
-        let mut queued = user("3", "テストも");
-        queued.queued = Some(true);
-        let entries = [
-            user("1", "直して"),
-            reply("2", "直します。"),
-            // Sent while the agent worked: more of the same turn.
-            queued,
-            results("4"),
-            user("5", "<bash-input>ls</bash-input>"),
-            user("6", "<bash-stdout>a</bash-stdout><bash-stderr></bash-stderr>"),
-            user("7", "見直して"),
-            reply("8", "見直しました。"),
-        ];
-        let turns = turns_of(&entries);
-        assert_eq!(
-            turns
-                .iter()
-                .map(|t| (t.index.0, t.prompt.as_str(), t.answer.as_deref()))
-                .collect::<Vec<_>>(),
-            [
-                (0, "直して", Some("直します。")),
-                (4, "!ls", None),
-                (6, "見直して", Some("見直しました。"))
-            ]
-        );
-        let began = begun_by(&turns, &entries[6..]);
-        assert_eq!(began.iter().map(|t| t.uuid.as_str()).collect::<Vec<_>>(), ["7"]);
-        assert!(begun_by(&turns, &entries[1..4]).is_empty());
     }
 
     #[test]

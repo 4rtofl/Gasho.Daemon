@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use gasho_protocol::{
     AgentDefault, BackgroundTaskKind, HookEvent, Int, PermissionDecision, SessionInfo, SessionInfoHibernation,
-    SessionStatus, TranscriptEntry, TranscriptTurn,
+    SessionStatus, TranscriptEntry,
 };
 use indexmap::IndexMap;
 use serde_json::{Value, json};
@@ -57,9 +57,6 @@ struct Setup {
     days: Arc<Mutex<IndexMap<String, IndexMap<String, i64>>>>,
     /// The commands the agent began to run: (the thread, the command).
     commands: Arc<Mutex<Vec<(String, String)>>>,
-    /// The turns told as they began, and what the agent said last in the turns that ended.
-    turns: Arc<Mutex<Vec<TranscriptTurn>>>,
-    ended: Arc<Mutex<Vec<String>>>,
     file: PathBuf,
     folder: Arc<FolderRead>,
     /// Whether the threads started now are given the figures' tools.
@@ -81,8 +78,6 @@ impl Setup {
             appended: Arc::default(),
             days: Arc::default(),
             commands: Arc::default(),
-            turns: Arc::default(),
-            ended: Arc::default(),
             file,
             folder: Arc::default(),
             visuals: Arc::default(),
@@ -106,9 +101,6 @@ impl Setup {
         o.counted_days = Arc::new(move |id| days.lock().unwrap().get(id).cloned().unwrap_or_default());
         let commands = self.commands.clone();
         o.command = Arc::new(move |id, c| commands.lock().unwrap().push((id.into(), c.into())));
-        let (turns, ended) = (self.turns.clone(), self.ended.clone());
-        o.turn = Arc::new(move |_, turn| turns.lock().unwrap().push(turn));
-        o.turn_ended = Arc::new(move |_, reply| ended.lock().unwrap().push(reply));
         let (visuals, steps) = (self.visuals.clone(), self.steps.clone());
         o.mcp_tools = Arc::new(move || Tools {
             visuals: visuals.load(Ordering::SeqCst),
@@ -204,8 +196,6 @@ fn options(file: &Path, socket: &Path, folder: &Arc<FolderRead>) -> CodexOptions
         changed: Arc::new(|| {}),
         event: Arc::new(|_| {}),
         append: Arc::new(|_, _| {}),
-        turn: Arc::new(|_, _| {}),
-        turn_ended: Arc::new(|_, _| {}),
         command: Arc::new(|_, _| {}),
         models_changed: Arc::new(|| {}),
         tokens: Arc::new(|_, _| {}),
@@ -1319,99 +1309,6 @@ async fn the_conversation_is_read_page_by_page_and_what_comes_later_is_added_onc
     pause(30).await;
     assert_eq!(t.appended(), ["m9"]);
     assert_eq!(t.sessions.page(THREAD, None, 10).await.2, 4);
-}
-
-#[tokio::test]
-async fn the_turns_of_a_conversation_read_are_known_a_message_after_begins_one_and_a_completed_turn_is_told() {
-    let t = Setup::new();
-    t.launch().await;
-    // Not read yet: no turn is known, and a message coming meanwhile tells none.
-    assert_eq!(t.sessions.known_turns(THREAD), None);
-    t.server.handle("thread/turns/list", |_, _| {
-        Ok(json!({ "data": [{ "id": "t1", "status": "completed" }], "nextCursor": null }))
-    });
-    t.server.handle("thread/items/list", |_, _| {
-        Ok(json!({ "data": [
-            { "turnId": "t1", "item": { "type": "userMessage", "id": "u1", "content": [{ "type": "text", "text": "直して" }] } },
-            { "turnId": "t1", "item": { "type": "agentMessage", "id": "m1", "text": "直しました。続けて" } }
-        ], "nextCursor": null }))
-    });
-    let turns = t.sessions.turns(THREAD).await.unwrap();
-    assert_eq!(
-        turns
-            .iter()
-            .map(|t| (t.index.0, t.uuid.as_str(), t.prompt.as_str(), t.answer.as_deref()))
-            .collect::<Vec<_>>(),
-        [(0, "u1", "直して", Some("直しました。"))]
-    );
-
-    t.server.notify(
-        "item/completed",
-        json!({ "item": { "type": "userMessage", "id": "u2", "content": [{ "type": "text", "text": "見直して" }] } }),
-    );
-    until("the turn told", 5000, || !t.turns.lock().unwrap().is_empty()).await;
-    let told = t.turns.lock().unwrap().clone();
-    assert_eq!(
-        told.iter().map(|t| (t.index.0, t.prompt.as_str())).collect::<Vec<_>>(),
-        [(2, "見直して")]
-    );
-    // An agent's message is no turn of its own.
-    t.server.notify(
-        "item/completed",
-        json!({ "item": { "type": "agentMessage", "id": "m2", "text": "見直しました。" } }),
-    );
-    t.server.notify(
-        "turn/completed",
-        json!({ "turn": { "id": "t2", "status": "completed", "items": [] } }),
-    );
-    until("the end told", 5000, || !t.ended.lock().unwrap().is_empty()).await;
-    assert_eq!(*t.ended.lock().unwrap(), ["見直しました。"]);
-    assert_eq!(t.turns.lock().unwrap().len(), 1);
-    assert_eq!(t.sessions.known_turns(THREAD).map(|t| t.len()), Some(2));
-    // An interrupted turn is not titled.
-    t.server.notify(
-        "turn/completed",
-        json!({ "turn": { "id": "t3", "status": "interrupted", "items": [] } }),
-    );
-    pause(50).await;
-    assert_eq!(t.ended.lock().unwrap().len(), 1);
-}
-
-#[tokio::test]
-async fn the_inputs_waiting_for_a_thread_are_listed_and_may_be_cancelled_until_they_are_sent() {
-    let t = Setup::new();
-    t.launch().await;
-    let asked = |id: &str, text: &str| CodexInput {
-        id: Some(id.into()),
-        ..said(text)
-    };
-    t.sessions.input(THREAD, asked("r1", "1つ目")).await;
-    assert_eq!(t.info().status, SessionStatus::Busy);
-    t.sessions.input(THREAD, asked("r2", "2つ目")).await;
-    t.sessions.input(THREAD, asked("r3", "3つ目")).await;
-    let waiting = |t: &Setup| {
-        t.sessions
-            .waiting(THREAD)
-            .into_iter()
-            .map(|q| q.id.unwrap_or_default())
-            .collect::<Vec<_>>()
-    };
-    // The one sent is no longer waiting.
-    assert_eq!(waiting(&t), ["r2", "r3"]);
-    assert!(t.sessions.cancel_input(THREAD, "r2").await);
-    assert!(!t.sessions.cancel_input(THREAD, "r1").await);
-    assert!(!t.sessions.cancel_input(THREAD, "r9").await);
-    assert_eq!(waiting(&t), ["r3"]);
-    assert_eq!(t.info().pending_inputs.map(|p| p.0), Some(1));
-    // Kept in the file with the id of its request.
-    assert_eq!(kept(&t)[0]["inputs"][0]["id"], json!("r3"));
-
-    t.server
-        .notify("thread/status/changed", json!({ "status": { "type": "idle" } }));
-    until("the third input", 5000, || t.server.called("turn/start").len() == 2).await;
-    assert_eq!(text_of_input(&t.server.called("turn/start")[1]), "3つ目");
-    until("none waiting", 5000, || waiting(&t).is_empty()).await;
-    assert!(!t.sessions.cancel_input(THREAD, "r3").await);
 }
 
 #[tokio::test]
@@ -3084,7 +2981,7 @@ async fn a_thread_in_a_chats_folder_is_opened_again_as_a_chat_and_never_with_the
     assert!(!t.sessions.has("other"));
 }
 
-// ---- the figures of a reply (visuals.rs) ----
+// ---- reply-visuals (visuals.rs) ----
 
 /// Gasho's MCP server in a thread's config, as the tests' options give it, with the figures' tools.
 fn with_gasho_mcp(params: Value) -> Value {
@@ -3102,8 +2999,8 @@ fn with_gasho_tools(mut params: Value, tools: &str) -> Value {
 }
 
 #[tokio::test]
-async fn a_thread_has_gashos_mcp_server_with_the_figures_tools_and_the_paragraph_also_when_kept_without_them() {
-    // Without the figures' tools (as an older gasho-daemon started it): neither.
+async fn a_thread_started_while_reply_visuals_is_enabled_has_gashos_mcp_server_and_the_paragraph_and_keeps_them() {
+    // Off: as before.
     let off = Setup::new();
     off.launch().await;
     assert_eq!(
@@ -3120,29 +3017,29 @@ async fn a_thread_has_gashos_mcp_server_with_the_figures_tools_and_the_paragraph
         with_gasho_mcp(json!({ "cwd": "/work", "developerInstructions": "RULE+VISUALS" }))
     );
     assert_eq!(kept(&t)[0]["visuals"], true);
-    // The thread kept without them is given them when it is loaded again and in its forks, as a thread started now is.
-    off.visuals.store(true, Ordering::SeqCst);
-    off.sessions.input(THREAD, said("最初の発言")).await;
-    finish_turn(&off, "turn-1").await;
-    off.sessions.hibernate_idle(0).await;
-    off.server.drop_clients();
-    let again = off.make();
+    // Turned Off meanwhile: the thread keeps what it was started with, when it is loaded again and in its forks.
+    t.visuals.store(false, Ordering::SeqCst);
+    t.sessions.input(THREAD, said("最初の発言")).await;
+    finish_turn(&t, "turn-1").await;
+    t.sessions.hibernate_idle(0).await;
+    t.server.drop_clients();
+    let again = t.make();
     again.load().await;
     assert_eq!(again.input(THREAD, said("続き")).await.queued, Some(true));
-    until("loaded again", 5000, || off.server.called("thread/resume").len() == 1).await;
+    until("loaded again", 5000, || t.server.called("thread/resume").len() == 1).await;
     assert_eq!(
-        off.server.called("thread/resume")[0],
+        t.server.called("thread/resume")[0],
         with_gasho_mcp(json!({ "threadId": THREAD, "excludeTurns": true }))
     );
     assert_eq!(again.fork(THREAD, "コピー", None).await.as_deref(), Ok("fork-1"));
     assert_eq!(
-        off.server.called("thread/fork")[0],
+        t.server.called("thread/fork")[0],
         with_gasho_mcp(json!({ "threadId": THREAD, "excludeTurns": true }))
     );
 }
 
 #[tokio::test]
-async fn a_chat_has_gashos_mcp_server_with_the_figures_tools_and_their_paragraph_alone() {
+async fn a_chat_started_while_reply_visuals_is_enabled_has_gashos_mcp_server_and_the_paragraph_alone() {
     let t = Setup::new();
     t.visuals.store(true, Ordering::SeqCst);
     t.server.handle("config/read", |_, _| {
@@ -3159,10 +3056,10 @@ async fn a_chat_has_gashos_mcp_server_with_the_figures_tools_and_their_paragraph
     assert_eq!(t.server.called("thread/start")[0], expected);
 }
 
-// ---- the steps of a piece of work (steps.rs) ----
+// ---- work-steps (steps.rs) ----
 
 #[tokio::test]
-async fn a_thread_has_set_steps_and_the_paragraph_and_one_kept_with_fewer_tools_is_given_them_again() {
+async fn a_thread_started_while_work_steps_is_enabled_has_set_steps_and_the_paragraph_and_keeps_them() {
     let t = Setup::new();
     t.steps.store(true, Ordering::SeqCst);
     t.launch().await;
@@ -3175,9 +3072,8 @@ async fn a_thread_has_set_steps_and_the_paragraph_and_one_kept_with_fewer_tools_
     );
     assert_eq!(kept(&t)[0]["steps"], true);
     assert!(kept(&t)[0].get("visuals").is_none());
-    // Kept with set_steps alone (an older gasho-daemon gave no more): loaded again and forked with every tool a
-    // thread started now has.
-    t.visuals.store(true, Ordering::SeqCst);
+    // Turned Off meanwhile: loaded again and forked with set_steps still.
+    t.steps.store(false, Ordering::SeqCst);
     t.sessions.input(THREAD, said("最初の発言")).await;
     finish_turn(&t, "turn-1").await;
     t.sessions.hibernate_idle(0).await;
@@ -3188,12 +3084,12 @@ async fn a_thread_has_set_steps_and_the_paragraph_and_one_kept_with_fewer_tools_
     until("loaded again", 5000, || t.server.called("thread/resume").len() == 1).await;
     assert_eq!(
         t.server.called("thread/resume")[0],
-        with_gasho_tools(json!({ "threadId": THREAD, "excludeTurns": true }), "visuals,steps")
+        with_gasho_tools(json!({ "threadId": THREAD, "excludeTurns": true }), "steps")
     );
     assert_eq!(again.fork(THREAD, "コピー", None).await.as_deref(), Ok("fork-1"));
     assert_eq!(
         t.server.called("thread/fork")[0],
-        with_gasho_tools(json!({ "threadId": THREAD, "excludeTurns": true }), "visuals,steps")
+        with_gasho_tools(json!({ "threadId": THREAD, "excludeTurns": true }), "steps")
     );
 
     // Both: every tool, and both paragraphs.
@@ -3211,7 +3107,7 @@ async fn a_thread_has_set_steps_and_the_paragraph_and_one_kept_with_fewer_tools_
 }
 
 #[tokio::test]
-async fn a_chat_has_set_steps_and_its_paragraph_alone() {
+async fn a_chat_started_while_work_steps_is_enabled_has_set_steps_and_its_paragraph_alone() {
     let t = Setup::new();
     t.steps.store(true, Ordering::SeqCst);
     t.server.handle("config/read", |_, _| {

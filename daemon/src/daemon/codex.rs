@@ -177,22 +177,6 @@ pub(super) fn codex_parts(
             let hub = hub.clone();
             Arc::new(move |session_id, entries| hub.send(DaemonToHub::TranscriptAppend { session_id, entries }))
         },
-        turn: {
-            let daemon = daemon.clone();
-            Arc::new(move |session_id, turn| {
-                if let Some(d) = daemon() {
-                    d.tell_turn(session_id, turn);
-                }
-            })
-        },
-        turn_ended: {
-            let daemon = daemon.clone();
-            Arc::new(move |session_id, reply| {
-                if let Some(d) = daemon() {
-                    d.title_agent_turn(&session_id, reply);
-                }
-            })
-        },
         models_changed: {
             let daemon = daemon.clone();
             Arc::new(move || {
@@ -238,12 +222,9 @@ impl Daemon {
                 session_id,
                 before,
                 limit,
-                turns,
+                ..
             } if self.codex.has(&session_id) => spawn(self, move |d| async move {
                 let (entries, start, total, error) = d.codex.page(&session_id, before.map(|b| b.0), limit.0).await;
-                // The turns are told only to a screen that asks for them; a thread with nothing said has none.
-                let turns = (turns == Some(true) && error.is_none())
-                    .then(|| d.titled(&session_id, &d.codex.known_turns(&session_id).unwrap_or_default()));
                 d.hub.send(DaemonToHub::TranscriptPage {
                     request_id,
                     session_id,
@@ -251,7 +232,7 @@ impl Daemon {
                     start: Int(start),
                     total: Int(total),
                     error,
-                    turns,
+                    turns: None,
                 });
             }),
             H::SessionSkills { request_id, session_id } if self.codex.has(&session_id) => {
@@ -486,7 +467,6 @@ impl Daemon {
     /// the shell, so that a model in Codex's sandbox cannot run commands outside it through `gasho-daemon session send`.
     pub(crate) async fn input_to_codex(
         &self,
-        request_id: &str,
         session_id: &str,
         text: &str,
         switches: &Switches,
@@ -514,7 +494,6 @@ impl Daemon {
         .filter_map(|(asked, f)| asked.then_some(f))
         .collect();
         let mut input = CodexInput {
-            id: (!request_id.is_empty()).then(|| request_id.to_string()),
             text: body.to_string(),
             model: switches.agent_model.clone(),
             effort: switches.agent_effort.clone(),
