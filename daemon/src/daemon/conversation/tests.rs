@@ -869,3 +869,74 @@ async fn a_page_of_a_conversation_without_a_transcript_yet_has_no_turns() {
     // A list, empty: the screen pages the conversation, and its first turn, told once written, joins the list.
     assert_eq!(page["turns"], json!([]));
 }
+
+// 4rtofl/Gasho.Epic#639
+#[tokio::test]
+async fn ultracode_shown_on_the_screen_stays_until_the_transcript_records_a_switch_and_a_list_that_did_not_change_is_not_sent()
+ {
+    use gasho_protocol::EffortLevel;
+    let tmp = tempfile::tempdir().unwrap();
+    let (d, mut sent, _) = following_s1(tmp.path()).await;
+    let file = tmp.path().join("claude").join("projects").join("p").join("s1.jsonl");
+    let printed = |uuid: &str, text: &str| {
+        use std::io::Write;
+        let line = json!({"type": "system", "uuid": uuid, "content": format!("<local-command-stdout>{text}</local-command-stdout>")});
+        let mut f = std::fs::OpenOptions::new().append(true).open(&file).unwrap();
+        writeln!(f, "{line}").unwrap();
+    };
+    d.state.lock().unwrap().refreshed = true;
+    let ultracode = |d: &Arc<Daemon>| d.state.lock().unwrap().tracked["s1"].ultracode;
+    let lists = |sent: &mut UnboundedReceiver<String>| -> Vec<Value> {
+        sent_of(sent, &["sessions"])
+            .into_iter()
+            .map(|m| m["sessions"][0]["ultracode"].clone())
+            .collect()
+    };
+    // The states and the screen read again and again, as they are while the session waits.
+    let read_again = |d: Arc<Daemon>, status: Option<(EffortLevel, bool)>, rule: Option<bool>| async move {
+        for _ in 0..5 {
+            d.screen_shows("s1", status, rule, false, None).await;
+            d.emit_sessions();
+            d.follow("s1", ClaudeState::default()).await;
+            d.emit_sessions();
+        }
+    };
+
+    // The prompt box shows without ultracode, and the transcript records no /effort ultracode: off, sent once.
+    read_again(d.clone(), None, Some(false)).await;
+    assert_eq!(ultracode(&d), Some(false));
+    assert_eq!(lists(&mut sent), [json!(false)]);
+
+    // /effort ultracode on: the transcript says so, and the screen too (on the line above the prompt box, then in the
+    // rule above it).
+    printed(
+        "on",
+        "Ultracode on (this session only): dynamic workflows on every task. Effort stays high.",
+    );
+    d.poll_tails().await;
+    assert_eq!(ultracode(&d), Some(true));
+    read_again(d.clone(), Some((EffortLevel::High, true)), Some(true)).await;
+    read_again(d.clone(), None, Some(true)).await;
+    assert_eq!(ultracode(&d), Some(true));
+    assert_eq!(lists(&mut sent), [json!(true)]);
+
+    // Switched off where the transcript records nothing: what the screen shows stays, and the transcript's on does not
+    // come back.
+    read_again(d.clone(), None, Some(false)).await;
+    assert_eq!(ultracode(&d), Some(false));
+    assert_eq!(lists(&mut sent), [json!(false)]);
+
+    // /effort ultracode on again: a new record counts, though the one before said on too.
+    printed(
+        "on-again",
+        "Ultracode on (this session only): dynamic workflows on every task. Effort stays high.",
+    );
+    d.poll_tails().await;
+    assert_eq!(ultracode(&d), Some(true));
+    // And /effort ultracode off, with the screen showing it off.
+    printed("off", "Ultracode off. Effort stays high.");
+    d.poll_tails().await;
+    assert_eq!(ultracode(&d), Some(false));
+    read_again(d.clone(), None, Some(false)).await;
+    assert_eq!(lists(&mut sent), [json!(true), json!(false)]);
+}
