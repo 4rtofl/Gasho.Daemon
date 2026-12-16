@@ -80,12 +80,10 @@ Reactions の画面（Beta 機能 `reactions`。4rtofl/Gasho.Epic#823）を確�
 | `/mock:error` | エラー | `エラー`・`error` | 少し返事を書いたあと、ターンをエラーで止める |
 | `/mock:long` | 長い | `長い`・`long`・`markdown` | 表・コード・箇条書きを含む長い返事を、少しずつ書く |
 | `/mock:images` | 本文の画像 | `画像`・`image` | 本文の画像を、画面がその場に出すかを確かめる。返事を書く前に、小さな PNG（4 色の帯を市松の枠が囲む、192 × 120）をセッションのフォルダーの `gasho-mock/mock-image.png` に書く。そのあと、短い説明の文と交えて、Markdown の画像を 3 つ書く：書いた PNG（相対パス）、Web の画像（Gasho.Web のアイコンを、コミットを指した raw.githubusercontent.com の URL で）、無いファイル（`gasho-mock/missing-image.png`）。`SendUserFile` では送らない（送るのは「ファイル・画像を送る」） |
-| `/mock:figures` | 図 | `図`・`visual`・`gasho-ui` | 返答で使える部品の図（`gasho-ui` のブロック）を、短い説明の文と交えて、部品ごとに 1 つずつ、1 通で書く。表（`data-table`、Beta 機能 `reply-data-table`）は、4 種類の列（text・number・sparkline・delta）と 24 行で、並べ替え・検索・「さらに表示」を試せる。最後に、形の誤ったブロックを 1 つ置く。数は作り物 |
+| `/mock:figures` | 図 | `図`・`visual`・`gasho-ui` | 返答で使える部品の図（`gasho-ui` のブロック）を、短い説明の文と交えて、部品ごとに 1 つずつ、1 通で書く。最後に、形の誤ったブロックを 1 つ置く。数は作り物 |
 | `/mock:steps` | 工程 | `工程`・`steps`・`stepper` | 工程を 3 つに分け、取りかかる前に Gasho の MCP の `set_steps` で工程を書く。工程ごとにコマンド（`ls`・`cat README.md`）を実行し、工程を始めるたびに `set_steps` を送り直し、全部終えた一覧を送ってから、まとめの返事を書く |
 | `/mock:wait` | 待つあいだ | （「/」からだけ） | コマンド（`gh workflow run ci.yml`）を実行したあと、`gasho-daemon session wait --for … --then …` で待つ状態になり、長い本文（見出しと箇条書き）を書いてターンを終える |
 | `/mock:question` | 質問 | （「/」からだけ） | 選択肢のある質問（まとめ方：表・箇条書き・文章）を出して答えを待つ。答えると、その答えを引いて続ける。断ると止める |
-| `/mock:turn-done` | 完了で終わるやりとり | （「/」からだけ） | コマンド（`ls`）を実行し、最初の行が `✅ 完了: フォルダーの中を見た` の返事で終える。やりとりの見出しが「フォルダーの中を見た」、状態が完了になる（下の「めくる画面」） |
-| `/mock:turn-ask` | 確認で終わるやりとり | （「/」からだけ） | 最初の行が `❓ 確認: どちらの進め方にしますか` の返事で、進め方（A・B）を聞いて終える。やりとりの見出しが「どちらの進め方にしますか」、状態が確認になる |
 | `/mock:plan` | 計画の承認 | （「/」からだけ。Claude Code だけ） | 計画を出して承認を求める。承認すると続け、断ると止める |
 | `/mock:files` | ファイル・画像を送る | （「/」からだけ。Claude Code だけ） | 見本の画像と動画を送り、続けて表（CSV）と文（テキスト）のファイルを送る |
 | `/mock:background` | バックグラウンドの作業 | （「/」からだけ。Claude Code と Codex） | コマンド（`npm test`・`npm run build`）をバックグラウンドで始めてターンを終え、少しして 1 つずつ終える |
@@ -95,7 +93,7 @@ Reactions の画面（Beta 機能 `reactions`。4rtofl/Gasho.Epic#823）を確�
 | `/mock:screen-operate` | 画面を操作する | （「/」からだけ） | 「モックの Senju（つながっている）」の画面を撮り、入力欄を押し（`screen_click`）、「こんにちは、Gasho」を打ち（`screen_type_text`）、「送る」のボタンを押す。初めて操作するときは、確認のカード（操作する）が出る。ほかのセッションがその端末の操作の許可を持っていると、カードは「このセッションに移す」になる |
 | `/mock:screen-refused` | 画面が使えないとき | （「/」からだけ） | 「モックの Senju（止まっている）」と「モックの Senju（人の操作が要る）」の画面を撮ろうとし、断られた理由を返す |
 
-待つあいだ・質問・完了で終わるやりとり・確認で終わるやりとり・計画の承認・ファイルを送る・バックグラウンドの作業・サブエージェント・Reaction を決める・画面の 3 つは、そのときに動いているところを見るものなので、言葉を持たず、ふつうの返事の言葉の一覧にも出しません。見本の会話にも入れません。
+待つあいだ・質問・計画の承認・ファイルを送る・バックグラウンドの作業・サブエージェント・Reaction を決める・画面の 3 つは、そのときに動いているところを見るものなので、言葉を持たず、ふつうの返事の言葉の一覧にも出しません。見本の会話にも入れません。
 
 「/」の一覧は、エージェントごとに、本物と同じ口で出します。gasho-daemon は、本物のときと同じに読みます。
 
@@ -169,7 +167,7 @@ Reactions の画面（Beta 機能 `reactions`。4rtofl/Gasho.Epic#823）を確�
 
 返事は少しずつ書きます（Claude Code は端末の画面に、Codex は `item/agentMessage/delta` で、Antigravity は `agent_message_chunk` で）。使用量（トークン、コンテキスト、プランの上限）も、ターンごとに決まった値を報告します。
 
-図の返事は約 34,000 字あるので、ほかの返事より大きく切って、12 秒ほどで書き終えます（`GASHO_MOCK_AGENTS_DELAY_MS` が既定のとき）。gasho-daemon は、書き終えた返事だけを画面に送るので、会話の画面には、書き終えてから図がまとめて出ます（途中の JSON が見えるのは、Claude Code の端末だけです）。中身は `daemon/src/mock_agents/scenarios/figures.md` で、返答で使える部品（`daemon/src/visuals.rs` の `CATALOG`）を足したら、その図も足します（足さないと試験が落ちます）。
+図の返事は約 29,000 字あるので、ほかの返事より大きく切って、12 秒ほどで書き終えます（`GASHO_MOCK_AGENTS_DELAY_MS` が既定のとき）。gasho-daemon は、書き終えた返事だけを画面に送るので、会話の画面には、書き終えてから図がまとめて出ます（途中の JSON が見えるのは、Claude Code の端末だけです）。中身は `daemon/src/mock_agents/scenarios/figures.md` で、返答で使える部品（`daemon/src/visuals.rs` の `CATALOG`）を足したら、その図も足します（足さないと試験が落ちます）。
 
 `set_steps` の歩みは、Gasho の MCP のサーバーを起動せずに、モックが呼んだことにして、サーバーと同じ答え（`daemon/src/steps.rs`）を書きます。会話の記録での名前は、Claude Code が `mcp__gasho__set_steps`、Codex が `mcpToolCall`（server `gasho`、tool `set_steps`。gasho-daemon は `mcp__gasho__set_steps` と読む）、Antigravity が `mcp_gasho_set_steps` です。Antigravity の名前は、本物の agy で確かめていません（agy の本体にある `mcp_%s_%s` からの推し量り）。
 
@@ -216,29 +214,9 @@ Claude Code のモックは、同じ出来事に当たる hook を、本物と�
 
 ### 画像
 
-本文の画像の返事は、本文に Markdown で書いた画像を、画面がその場に出すかを見るためのものです。ファイルとして送る画像（`SendUserFile`）は、「ファイル・画像を送る」（`/mock:files`）で確かめます。画面は本文の画像を、セッションのフォルダーの中のものはファイルのパネルと同じ `file.get` で、http・https のものはそのまま読みます。読めない画像は「画像：…」のリンクに戻します。そのため、3 つの画像は、画面では順に、書いた PNG・Gasho のアイコン・リンクに出ます。
+本文の画像の返事は、本文に Markdown で書いた画像を、画面がその場に出すかを見るためのものです。ファイルとして送る画像（`SendUserFile`）は、「ファイル・画像を送る」（`/mock:files`）で確かめます。`reply-images` が有効なとき、画面は本文の画像を、セッションのフォルダーの中のものはファイルのパネルと同じ `file.get` で、http・https のものはそのまま読みます。読めない画像は「画像：…」のリンクに戻します。そのため、3 つの画像は、画面では順に、書いた PNG・Gasho のアイコン・リンクに出ます。無効なときは、3 つともリンクのままです。
 
 本文の画像のシナリオの `order`（35）は、図（40）より前にしています。「図と画像」のように両方の言葉が入った文では、本文の画像のシナリオを選びます。「/」の一覧でも、図の前に並びます。
-
-### めくる画面
-
-セッションの画面は、1 回の指示と、その答えまでを 1 ページ（やりとり）にして、めくって見せます（Gasho.Hub の docs/session-paging.md）。gasho-daemon は、Claude Code・Codex・Antigravity のどのセッションでも、やりとりの一覧（`transcript.get` の `turns`）と、始まった・見出しが付いたやりとり（`transcript.turn`）と、待たせている入力（`queuedInputs`）を、同じ形で送ります。モックでも、本物と同じに動きます。
-
-#### 確かめる手順
-
-1. 見本の会話（「過去の会話」の「モックの見本の会話」）を開く。5 往復あるので、5 つのやりとりをめくれる。見本の会話のやりとりには、見出しはまだ無い
-2. 入力欄の「/」から `/mock:turn-done` を選んで送る。終わると、そのやりとりに見出し「フォルダーの中を見た」と完了が付く
-3. 続けて `/mock:turn-ask` を送る。見出し「どちらの進め方にしますか」と確認が付く
-4. 印の無い返事（`/mock:plain` など）で終わったやりとりには、Claude Code の Haiku が見出しを作る。モックの Claude Code は `-p` に「モックのターン」（完了）と答えるので、その見出しが付く
-5. 待たせている入力：`/mock:long` を送り、返事を書いているあいだに、もう 1 つ送る
-
-| エージェント | 作業中に送った入力 |
-|---|---|
-| Claude Code | 作業中の Claude Code に打ち込み、同じやりとりの続きになる（`queued`）。切り替えやコマンドの入力は、作業が終わるまで待たせる |
-| Codex | 作業が終わるまで待たせ（`queuedInputs`、`next: true`）、終わってから送る。送ると、次のやりとりになる。送る前なら取り消せる |
-| Antigravity | 作業中の agy にそのまま送り、同じやりとりの続きになる（`queued`）。待たせるのは、セッションが戻る途中（休止から起きる）か、思考レベルを切り替えている間だけ |
-
-見出しは、Claude Code のセッションと同じく、返事の最初の行の印（✅ 完了・⏳ 途中・❓ 確認）から取り、印が無ければ Claude Code の Haiku が作ります（`daemon/src/turn_titles.rs`）。Codex と Antigravity のセッションでも、Haiku は Claude Code の既定のアカウントで動きます。Claude Code の無い working server では、印のある返事にだけ見出しが付きます。
 
 ### 画面の道具と仮の Senju
 

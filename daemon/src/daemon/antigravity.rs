@@ -234,22 +234,6 @@ pub(super) fn acp_parts(
             let hub = hub.clone();
             Arc::new(move |session_id, entries| hub.send(DaemonToHub::TranscriptAppend { session_id, entries }))
         },
-        turn: {
-            let daemon = daemon.clone();
-            Arc::new(move |session_id, turn| {
-                if let Some(d) = daemon() {
-                    d.tell_turn(session_id, turn);
-                }
-            })
-        },
-        turn_ended: {
-            let daemon = daemon.clone();
-            Arc::new(move |session_id, reply| {
-                if let Some(d) = daemon() {
-                    d.title_agent_turn(&session_id, reply);
-                }
-            })
-        },
         logged_out: {
             let daemon = daemon.clone();
             Arc::new(move |account| {
@@ -442,13 +426,10 @@ impl Daemon {
                 session_id,
                 before,
                 limit,
-                turns,
+                ..
             } if self.acp_has(&session_id) => {
                 let acp = self.acp_of(&session_id)?;
                 let (entries, start, total, error) = acp.page(&session_id, before.map(|b| b.0), limit.0);
-                // The turns are told only to a screen that asks for them.
-                let turns = (turns == Some(true) && error.is_none())
-                    .then(|| self.titled(&session_id, &acp.turns(&session_id).unwrap_or_default()));
                 self.hub.send(DaemonToHub::TranscriptPage {
                     request_id,
                     session_id,
@@ -456,7 +437,7 @@ impl Daemon {
                     start: Int(start),
                     total: Int(total),
                     error,
-                    turns,
+                    turns: None,
                 });
             }
             H::SessionSkills { request_id, session_id } if self.acp_has(&session_id) => {
@@ -699,7 +680,6 @@ impl Daemon {
     /// nearest to an effort level of Claude Code's; a model of Claude Code's has no counterpart.
     pub(crate) async fn input_to_antigravity(
         &self,
-        request_id: &str,
         session_id: &str,
         text: &str,
         switches: &Switches,
@@ -722,7 +702,6 @@ impl Daemon {
         .filter_map(|(asked, f)| asked.then_some(f))
         .collect();
         let mut input = AgyInput {
-            id: (!request_id.is_empty()).then(|| request_id.to_string()),
             text: body.to_string(),
             ..AgyInput::default()
         };

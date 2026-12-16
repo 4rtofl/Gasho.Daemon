@@ -202,7 +202,7 @@ impl Daemon {
         None
     }
 
-    /// The usage limits of `agent`'s account `account`: when neither is given, those of Claude Code's
+    /// The usage limits of `agent`'s account `account` (account-usage): when neither is given, those of Claude Code's
     /// default account, as before. Codex's are read on the app-server of that account when the sessions have one
     /// running, else on one of its own.
     async fn usage_of(&self, agent: Option<UsageAgent>, account: Option<&str>) -> Result<Limits, String> {
@@ -394,7 +394,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn usage_get_reads_the_limits_of_the_account_it_names() {
+    async fn usage_get_reads_the_limits_of_the_account_it_names_only_while_account_usage_is_enabled() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
         // An account of each agent besides home.
