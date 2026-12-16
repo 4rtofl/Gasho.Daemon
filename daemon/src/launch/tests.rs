@@ -3450,6 +3450,8 @@ fn session_list_reads_the_names_and_states_from_the_sessions_files_without_claud
     rt().block_on(async {
         let (f, runs, _) = counting_fixture();
         let (d, _) = f.daemon(Arc::new(FakeStart::new(&f)));
+        // No clean-up after the first refresh: it runs `claude agents` too.
+        d.l().sessions_read.store(true, Ordering::SeqCst);
         let (pid, c) = child(false);
         let id = tmp_id(1);
         d.managed().add(ManagedSession::new(&id, "t", pid, &folder_of(&f), "impl-79"));
@@ -3492,6 +3494,8 @@ fn session_list_reads_the_sessions_again_after_a_launch_a_session_end_and_a_clea
     rt().block_on(async {
         let (f, runs, _) = counting_fixture();
         let (d, _) = f.daemon(Arc::new(FakeStart::new(&f)));
+        // No clean-up after the first refresh: it runs `claude agents` too.
+        d.l().sessions_read.store(true, Ordering::SeqCst);
         let (pid, c) = child(false);
         let (pid2, c2) = child(false);
         let [id, id2, cleared] = [1, 2, 3].map(tmp_id);
@@ -3550,6 +3554,8 @@ fn session_list_while_a_refresh_runs_waits_for_its_end_and_not_for_another() {
     rt().block_on(async {
         let (f, runs, gate) = counting_fixture();
         let (d, _) = f.daemon(Arc::new(FakeStart::new(&f)));
+        // No clean-up after the first refresh: it runs `claude agents` too.
+        d.l().sessions_read.store(true, Ordering::SeqCst);
         d.state.lock().unwrap().watching = true;
         d.refresh_wait().await;
         let before = agents_runs(&runs);
