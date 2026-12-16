@@ -208,6 +208,8 @@ pub struct Daemon {
     qwen_read: AtomicU64,
     folder_repos_read: AtomicU64,
     repos_read: AtomicU64,
+    /// A periodic read of the registered repositories is running (the next one is skipped until it ends).
+    repos_periodic: AtomicBool,
     /// The daemon parts of plugins (plugins.rs).
     plugins: Arc<PluginRunner>,
     /// Passes the hooks on to the Gasho server, a Stop with what the plugins say of it.
@@ -454,6 +456,7 @@ impl Daemon {
             qwen_read: AtomicU64::new(0),
             folder_repos_read: AtomicU64::new(0),
             repos_read: AtomicU64::new(0),
+            repos_periodic: AtomicBool::new(false),
             updater: std::sync::OnceLock::new(),
             release_channel,
             exiting: AtomicBool::new(false),
@@ -523,7 +526,9 @@ impl Daemon {
         every(&d, FOLDERS_REFRESH, |d| async move { d.refresh_folders().await });
         d.registered.lock().await.load().await;
         d.refresh_repos().await;
-        every(&d, REGISTERED_REFRESH, |d| async move { d.refresh_repos().await });
+        every(&d, REGISTERED_REFRESH, |d| async move {
+            d.refresh_repos_periodic().await;
+        });
         // Not waited for: the capabilities are sent again once it is known.
         spawn(&d, |d| async move { d.refresh_claude().await });
         spawn(&d, |d| async move { d.refresh_codex().await });
@@ -1259,9 +1264,32 @@ impl Daemon {
         self.state.lock().unwrap().repos.remove(dir);
     }
 
+    /// Reads the registered repositories again, each with git (after repo.register, repo.unregister and the removal of
+    /// a worktree).
     pub async fn refresh_repos(self: &Arc<Self>) {
+        self.read_repos(true).await;
+    }
+
+    /// The read every ten seconds: git only for the repositories whose files changed (repos.rs), and none while the
+    /// last one has not ended. False: it was skipped.
+    async fn refresh_repos_periodic(self: &Arc<Self>) -> bool {
+        struct Ended<'a>(&'a AtomicBool);
+        impl Drop for Ended<'_> {
+            fn drop(&mut self) {
+                self.0.store(false, Ordering::SeqCst);
+            }
+        }
+        if self.repos_periodic.swap(true, Ordering::SeqCst) {
+            return false;
+        }
+        let _ended = Ended(&self.repos_periodic);
+        self.read_repos(false).await;
+        true
+    }
+
+    async fn read_repos(self: &Arc<Self>, fresh: bool) {
         let read = self.repos_read.fetch_add(1, Ordering::SeqCst) + 1;
-        let repos = self.registered.lock().await.read().await;
+        let repos = self.registered.lock().await.read(fresh).await;
         if read != self.repos_read.load(Ordering::SeqCst) {
             return;
         }
@@ -1681,4 +1709,37 @@ where
             tokio::spawn(f(d.clone()));
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::Ordering;
+    use std::time::Duration;
+
+    use super::trial::tests::make;
+
+    // A periodic read of the registered repositories that takes long (here, it waits for their list) is not run again
+    // over itself: the next ones are skipped until it ends.
+    #[tokio::test]
+    async fn a_periodic_read_of_the_repositories_is_skipped_while_the_last_one_runs() {
+        let dir = tempfile::tempdir().unwrap();
+        let (d, _sent) = make(dir.path());
+        let held = d.registered.lock().await;
+        let first = tokio::spawn({
+            let d = d.clone();
+            async move { d.refresh_repos_periodic().await }
+        });
+        while !d.repos_periodic.load(Ordering::SeqCst) {
+            tokio::task::yield_now().await;
+        }
+        for _ in 0..3 {
+            let skipped = tokio::time::timeout(Duration::from_secs(5), d.refresh_repos_periodic()).await;
+            assert_eq!(skipped, Ok(false));
+        }
+        assert!(!first.is_finished());
+        drop(held);
+        assert!(first.await.unwrap());
+        assert!(!d.repos_periodic.load(Ordering::SeqCst));
+        assert!(d.refresh_repos_periodic().await);
+    }
 }
