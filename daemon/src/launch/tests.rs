@@ -3415,3 +3415,154 @@ fn an_api_connection_added_from_the_control_socket_starts_sessions_with_its_api_
         assert!(!f.dir.join("accounts/api-keys").join(&id).exists());
     });
 }
+
+// ---- session.list without `claude agents --json` (4rtofl/Gasho.Epic#917) ----
+
+/// A fixture whose fake `claude` notes each of its runs in `runs`, and while `gate` is there, waits before it prints.
+fn counting_fixture() -> (Fixture, PathBuf, PathBuf) {
+    let f = fixture();
+    let runs = f.dir.join("runs");
+    let gate = f.dir.join("gate");
+    std::fs::write(
+        &f.claude,
+        format!(
+            "#!/bin/sh\necho \"$1\" >> '{}'\nwhile [ -e '{}' ]; do sleep 0.02; done\ncat '{}'\n",
+            runs.display(),
+            gate.display(),
+            f.agents.display()
+        ),
+    )
+    .unwrap();
+    (f, runs, gate)
+}
+
+/// How many times `claude agents` has run.
+fn agents_runs(runs: &Path) -> usize {
+    std::fs::read_to_string(runs)
+        .unwrap_or_default()
+        .lines()
+        .filter(|l| *l == "agents")
+        .count()
+}
+
+#[test]
+fn session_list_reads_the_names_and_states_from_the_sessions_files_without_claude_agents_while_nothing_has_changed() {
+    rt().block_on(async {
+        let (f, runs, _) = counting_fixture();
+        let (d, _) = f.daemon(Arc::new(FakeStart::new(&f)));
+        let (pid, c) = child(false);
+        let id = tmp_id(1);
+        d.managed().add(ManagedSession::new(&id, "t", pid, &folder_of(&f), "impl-79"));
+        let row = json!({ "pid": pid, "sessionId": id, "cwd": folder_of(&f), "name": "wt-ab", "startedAt": 1000, "status": "idle" });
+        f.write_agents(json!([row]));
+        f.registry(pid, json!({ "sessionId": id, "name": "wt-ab", "startedAt": 1000, "status": "idle" }));
+        d.state.lock().unwrap().watching = true;
+        d.refresh_wait().await;
+        let before = agents_runs(&runs);
+        let list = || async { d.on_control(json!({ "op": "session.list" })).await["sessions"][0].clone() };
+
+        for _ in 0..10 {
+            let s = list().await;
+            assert_eq!((&s["name"], &s["gashoName"], &s["status"]), (&json!("wt-ab"), &json!("impl-79"), &json!("idle")));
+        }
+        assert_eq!(agents_runs(&runs), before);
+
+        // /rename: Claude Code writes the name in its file, which the list gives at once, with the state written there.
+        f.registry(pid, json!({ "sessionId": id, "name": "impl-79", "startedAt": 1000, "status": "busy" }));
+        let s = list().await;
+        assert_eq!((&s["name"], s.get("gashoName"), &s["status"]), (&json!("impl-79"), None, &json!("busy")));
+        assert_eq!(agents_runs(&runs), before);
+
+        // Another process with the PID, which started at another time: its file is not the session's.
+        f.registry(pid, json!({ "sessionId": id, "name": "other", "startedAt": 2000, "status": "busy" }));
+        assert_eq!(list().await["name"], "wt-ab");
+        assert_eq!(agents_runs(&runs), before);
+        // One that names another session: the list is read again once, and the name is the one it lists.
+        f.registry(pid, json!({ "sessionId": tmp_id(9), "name": "other", "startedAt": 2000, "status": "busy" }));
+        assert_eq!(list().await["name"], "wt-ab");
+        assert_eq!(agents_runs(&runs), before + 1);
+        assert_eq!(list().await["name"], "wt-ab");
+        assert_eq!(agents_runs(&runs), before + 1);
+        kill_child(&c);
+    });
+}
+
+#[test]
+fn session_list_reads_the_sessions_again_after_a_launch_a_session_end_and_a_clear_and_with_fresh() {
+    rt().block_on(async {
+        let (f, runs, _) = counting_fixture();
+        let (d, _) = f.daemon(Arc::new(FakeStart::new(&f)));
+        let (pid, c) = child(false);
+        let (pid2, c2) = child(false);
+        let [id, id2, cleared] = [1, 2, 3].map(tmp_id);
+        let row = |pid: i64, id: &str| json!({ "pid": pid, "sessionId": id, "cwd": folder_of(&f), "name": id, "startedAt": 1000, "status": "idle" });
+        let file = |pid: i64, id: &str| f.registry(pid, json!({ "sessionId": id, "name": id, "startedAt": 1000, "status": "idle" }));
+        d.managed().add(ManagedSession::new(&id, "t", pid, &folder_of(&f), "a"));
+        f.write_agents(json!([row(pid, &id)]));
+        file(pid, &id);
+        d.state.lock().unwrap().watching = true;
+        d.refresh_wait().await;
+        let list = || async { d.on_control(json!({ "op": "session.list" })).await };
+        let mut runs_now = agents_runs(&runs);
+        let mut read_again = |times: usize| {
+            let n = agents_runs(&runs);
+            assert_eq!(n, runs_now + times);
+            runs_now = n;
+        };
+        list().await;
+        read_again(0);
+
+        // Just started: its Claude Code runs, and no refresh has tracked it yet.
+        d.managed().add(ManagedSession::new(&id2, "t2", pid2, &folder_of(&f), "b"));
+        file(pid2, &id2);
+        f.write_agents(json!([row(pid, &id), row(pid2, &id2)]));
+        let l = list().await;
+        read_again(1);
+        assert!(d.state.lock().unwrap().tracked.contains_key(&id2));
+        assert_eq!(l["sessions"][1]["name"], json!(id2));
+        list().await;
+        read_again(0);
+
+        // A refresh asked for (as on SessionEnd) is waited for.
+        d.schedule_refresh(Duration::from_millis(250));
+        list().await;
+        read_again(1);
+        assert!(!d.state.lock().unwrap().refresh_pending);
+
+        // /clear: the file names the conversation the session goes on with, which no refresh has followed yet.
+        file(pid, &cleared);
+        f.write_agents(json!([row(pid, &cleared), row(pid2, &id2)]));
+        list().await;
+        read_again(1);
+        list().await;
+        read_again(0);
+
+        // `fresh` waits for a refresh, as every list did before.
+        d.on_control(json!({ "op": "session.list", "fresh": true })).await;
+        read_again(1);
+        kill_child(&c);
+        kill_child(&c2);
+    });
+}
+
+#[test]
+fn session_list_while_a_refresh_runs_waits_for_its_end_and_not_for_another() {
+    rt().block_on(async {
+        let (f, runs, gate) = counting_fixture();
+        let (d, _) = f.daemon(Arc::new(FakeStart::new(&f)));
+        d.state.lock().unwrap().watching = true;
+        d.refresh_wait().await;
+        let before = agents_runs(&runs);
+        std::fs::write(&gate, "").unwrap();
+        d.schedule_refresh(Duration::ZERO);
+        until("the refresh to run", || agents_runs(&runs) == before + 1).await;
+        assert!(d.state.lock().unwrap().refresh_running);
+        let (l, ()) = tokio::join!(d.on_control(json!({ "op": "session.list" })), async {
+            sleep(Duration::from_millis(200)).await;
+            std::fs::remove_file(&gate).unwrap();
+        });
+        assert_eq!(l["ok"], true);
+        assert!(!d.state.lock().unwrap().refresh_running);
+        assert_eq!(agents_runs(&runs), before + 1);
+    });
+}
