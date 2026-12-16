@@ -1563,6 +1563,118 @@ fn a_session_that_opens_an_earlier_id_of_a_running_one_again_does_not_take_that_
     });
 }
 
+/// A process's folder (`s/<name>`, Claude Code 2.1.34x) made now, with what is in it last changed long ago.
+fn old_process_folder(f: &Fixture, name: &str) -> PathBuf {
+    let dir = f
+        .dir
+        .join("claude-tmp")
+        .join(format!("claude-{}", uid()))
+        .join("s")
+        .join(name);
+    std::fs::create_dir_all(dir.join("scratchpad")).unwrap();
+    std::fs::write(dir.join("scratchpad").join("a.png"), "png").unwrap();
+    let long = std::time::SystemTime::now() - Duration::from_secs(30 * 24 * 3600);
+    for p in [
+        dir.join("scratchpad").join("a.png"),
+        dir.join("scratchpad"),
+        dir.clone(),
+    ] {
+        std::fs::File::open(&p).unwrap().set_modified(long).unwrap();
+    }
+    dir
+}
+
+#[test]
+fn the_clean_up_keeps_the_processes_folders_that_the_conversations_it_follows_name_however_old() {
+    rt().block_on(async {
+        let f = fixture();
+        let (d, _) = f.daemon(Arc::new(FakeStart::new(&f)));
+        d.l().sessions_read.store(true, Ordering::SeqCst);
+        d.refresh_wait().await;
+        let [first, woken, shown, read, gone] =
+            ["100000000001", "100000000002", "100000000003", "100000000004", "100000000005"]
+                .map(|n| old_process_folder(&f, n));
+        let pad = |dir: &Path| dir.join("scratchpad").to_string_lossy().into_owned();
+        let env = |dir: &Path| {
+            json!({ "type": "attachment", "attachment": { "type": "environment", "snapshot": { "workingDirectory": "/w", "scratchpadDirectory": pad(dir) } } })
+                .to_string()
+        };
+        let projects = f.claude_dir.join("projects").join("-w");
+        std::fs::create_dir_all(&projects).unwrap();
+        // A hibernated session's, not being read: started, then woken in another process.
+        let asleep = tmp_id(1);
+        std::fs::write(
+            projects.join(format!("{asleep}.jsonl")),
+            format!("{}\n{}\n", env(&first), env(&woken)),
+        )
+        .unwrap();
+        // One being read, that shows a file from another process's folder.
+        let open = tmp_id(2);
+        let send = json!({ "type": "assistant", "uuid": "a1", "timestamp": "2026-12-16T09:00:00.000Z", "message": { "model": "claude-opus-5-5", "content": [{ "type": "tool_use", "id": "f1", "name": "SendUserFile", "input": { "files": [shown.join("scratchpad").join("a.png").to_string_lossy()] } }] } });
+        std::fs::write(projects.join(format!("{open}.jsonl")), format!("{}\n{send}\n", env(&read))).unwrap();
+        for id in [&asleep, &open] {
+            let info = crate::daemon::new_session_for_tests(id, &folder_of(&f));
+            d.state.lock().unwrap().tracked.insert(id.clone(), info);
+        }
+        d.follow(&open, crate::transcript::ClaudeState::default()).await;
+
+        d.sweep_claude_tmp().await;
+        for dir in [&first, &woken, &shown, &read] {
+            assert!(dir.join("scratchpad").join("a.png").exists(), "{}", dir.display());
+        }
+        assert!(!gone.exists());
+
+        // Once they are no longer followed, they go.
+        d.state.lock().unwrap().tracked.clear();
+        d.sweep_claude_tmp().await;
+        for dir in [&first, &woken, &shown, &read] {
+            assert!(!dir.exists(), "{}", dir.display());
+        }
+    });
+}
+
+#[test]
+fn the_clean_up_keeps_the_folder_of_a_process_that_runs_however_old() {
+    rt().block_on(async {
+        let f = fixture();
+        let (d, _) = f.daemon(Arc::new(FakeStart::new(&f)));
+        d.l().sessions_read.store(true, Ordering::SeqCst);
+        let running = old_process_folder(&f, "200000000001");
+        let row = |started: Option<i64>| match started {
+            Some(at) => json!([{ "pid": own_pid(), "sessionId": tmp_id(7), "status": "idle", "startedAt": at }]),
+            None => json!([{ "pid": own_pid(), "sessionId": tmp_id(7), "status": "idle" }]),
+        };
+        let days = |n: i64| n * 24 * 3600 * 1000;
+        // One whose start `claude agents` does not tell may have made any of them.
+        f.write_agents(row(None));
+        d.sweep_claude_tmp().await;
+        assert!(running.exists());
+        if std::fs::symlink_metadata(&running).and_then(|m| m.created()).is_ok() {
+            // Made when the one listed started, 30 days after anything in it last changed.
+            f.write_agents(row(Some(now_ms())));
+            d.sweep_claude_tmp().await;
+            assert!(running.join("scratchpad").join("a.png").exists());
+            // Made long after the one listed started.
+            f.write_agents(row(Some(now_ms() - days(5))));
+            d.sweep_claude_tmp().await;
+            assert!(!running.exists());
+        } else {
+            eprintln!("this file system does not record when a folder was made: what changed is looked at");
+            let gone = old_process_folder(&f, "200000000002");
+            let note = running.join("scratchpad").join("a.png");
+            let at = std::time::SystemTime::now() - Duration::from_secs(4 * 24 * 3600);
+            std::fs::File::open(&note).unwrap().set_modified(at).unwrap();
+            f.write_agents(row(Some(now_ms() - days(5))));
+            d.sweep_claude_tmp().await;
+            assert!(note.exists());
+            assert!(!gone.exists());
+            f.write_agents(json!([]));
+            d.sweep_claude_tmp().await;
+            assert!(!running.exists());
+        }
+    });
+}
+
 // ---- typing (typing.test.ts) ----
 
 #[derive(Clone)]

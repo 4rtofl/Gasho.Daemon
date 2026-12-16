@@ -25,7 +25,7 @@ use crate::token_days::TokenDays;
 use crate::tokens::TokenCounter;
 use crate::transcript::{
     ClaudeState, TranscriptMeta, TranscriptTail, append_batches, find_transcript, follow_transcript, may_run,
-    running_tasks,
+    running_tasks, scratchpads_in,
 };
 use crate::turn_titles::TurnTitles;
 use crate::util::now_ms;
@@ -198,6 +198,37 @@ impl Daemon {
             }
         }
         shown
+    }
+
+    /// The temporary folders (as session_of_tmp_file names them) of the scratchpads that the transcripts of the
+    /// sessions this daemon follows, hibernated ones too, name: every one their Claude Code has had, started again or
+    /// woken. A fork's transcript names those of the one it was forked from. A transcript not being read is looked
+    /// through for the lines that name one (scratchpads_in).
+    pub(crate) async fn tmp_of_tracked_scratchpads(&self) -> HashSet<String> {
+        let tracked: Vec<String> = self.state.lock().unwrap().tracked.keys().cloned().collect();
+        let mut named = HashSet::new();
+        for id in &tracked {
+            let read = match self.reading.get(id) {
+                Some(shared) => {
+                    let c = shared.lock().await;
+                    c.transcript.is_some().then(|| c.meta.scratchpads.clone())
+                }
+                None => None,
+            };
+            let scratchpads = match read {
+                Some(s) => s,
+                None => match find_transcript(&self.cfg.claude_dir, id).await {
+                    Some(file) => scratchpads_in(&file).await,
+                    None => continue,
+                },
+            };
+            for dir in &scratchpads {
+                if let Some(of) = session_of_tmp_file(dir, uid()) {
+                    named.insert(of.to_string());
+                }
+            }
+        }
+        named
     }
 
     fn conversation(&self, id: &str) -> Shared {
