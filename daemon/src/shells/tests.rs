@@ -169,6 +169,57 @@ impl Fixture {
     }
 }
 
+/// A test that fails part-way leaves no host running, nor its shell (4rtofl/Gasho.Epic#925): a host is a session of its
+/// own (setsid), to outlive the daemon, and nothing ends it once the test's folder is gone. Run before the fields are
+/// dropped, and before the folder is (it is made before the fixture), while the sockets are still there.
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        let Ok(entries) = std::fs::read_dir(&self.dir) else {
+            return;
+        };
+        for e in entries.flatten() {
+            let path = e.path();
+            if path.extension().is_some_and(|x| x == "sock") {
+                kill_host(&path);
+            }
+        }
+    }
+}
+
+/// `{"op":"kill"}`, as `kill_terminal` sends it but without a runtime, and a moment for the answer. A socket nobody
+/// listens on (its host has ended) is passed over.
+fn kill_host(socket: &std::path::Path) {
+    use std::io::{Read, Write};
+    let Ok(mut c) = std::os::unix::net::UnixStream::connect(socket) else {
+        return;
+    };
+    let _ = c.set_write_timeout(Some(Duration::from_secs(2)));
+    let _ = c.set_read_timeout(Some(Duration::from_secs(2)));
+    if c.write_all(b"{\"op\":\"kill\"}\n").is_ok() {
+        let _ = c.read_to_end(&mut Vec::new());
+    }
+}
+
+/// The parent of a process (by ps: macOS has no /proc).
+fn parent_of(pid: i64) -> i64 {
+    let out = std::process::Command::new("ps")
+        .args(["-o", "ppid=", "-p", &pid.to_string()])
+        .output()
+        .unwrap();
+    String::from_utf8_lossy(&out.stdout).trim().parse().unwrap()
+}
+
+/// Whether a process has ended. A host this test started is its child, which kill(2) finds until it is reaped (a
+/// zombie): it is reaped here.
+fn ended(pid: i64) -> bool {
+    if let Ok(p) = libc::pid_t::try_from(pid) {
+        let mut status = 0;
+        // SAFETY: waitpid(2) with WNOHANG only reaps the process if it is a child of this one that has ended.
+        unsafe { libc::waitpid(p, &mut status, libc::WNOHANG) };
+    }
+    !crate::managed::is_alive(pid)
+}
+
 fn folder(dir: &tempfile::TempDir) -> Option<String> {
     Some(dir.path().to_string_lossy().into_owned())
 }
@@ -311,6 +362,46 @@ fn a_terminal_of_no_session_and_one_shell_too_many_are_refused() {
         assert_eq!(f.sockets(), MAX_SHELLS);
         f.end_all().await;
     });
+}
+
+#[test]
+fn a_test_that_fails_part_way_leaves_neither_the_hosts_nor_their_shells_running() {
+    let Some(host) = built_host() else { return };
+    let started = Mutex::new(Vec::new());
+    // The test that fails (its panic is printed, and caught).
+    let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        rt().block_on(async {
+            let state = temp();
+            let one = temp();
+            let two = temp();
+            let f = Fixture::new(host, state.path().join("shells"), one.path());
+            f.shells.open("a".into(), folder(&one), 80, 24).await;
+            f.shells.open("b".into(), folder(&two), 80, 24).await;
+            assert_eq!(f.opened("a"), Some(None));
+            assert_eq!(f.opened("b"), Some(None));
+            assert_eq!(f.sockets(), 2);
+            for h in f.shells.terminals.live().await.values() {
+                started.lock().unwrap().push((h.pid, parent_of(h.pid)));
+            }
+            panic!("a test that fails before it ends its shells");
+        });
+    }));
+    assert!(failed.is_err());
+    let started = started.into_inner().unwrap();
+    assert_eq!(started.len(), 2, "{started:?}");
+    let end = Instant::now() + Duration::from_secs(5);
+    for (pid, host_pid) in started {
+        assert!(host_pid > 1, "{host_pid}");
+        while !(ended(pid) && ended(host_pid)) {
+            assert!(
+                Instant::now() < end,
+                "still running after 5 s: the shell {pid} ({}), the host {host_pid} ({})",
+                crate::managed::is_alive(pid),
+                crate::managed::is_alive(host_pid)
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
 }
 
 #[test]
