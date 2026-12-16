@@ -687,6 +687,15 @@ impl Store {
             .count()
     }
 
+    /// The automation whose run started the session `session_id` (as it was then), while that run is kept.
+    pub fn started_by(&self, session_id: &str) -> Option<String> {
+        self.runs
+            .iter()
+            .rev()
+            .find(|r| r.session_id.as_deref() == Some(session_id))
+            .map(|r| r.automation_id.clone())
+    }
+
     /// The runs of the automation `id` (or of all), the latest first, at most `limit`.
     pub fn runs_of(&self, id: Option<&str>, limit: usize) -> Vec<AutomationRun> {
         self.runs

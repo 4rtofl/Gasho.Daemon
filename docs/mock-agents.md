@@ -56,6 +56,7 @@ Reactions の画面（Beta 機能 `reactions`。4rtofl/Gasho.Epic#823）を確�
 - 6 つあるので、絵文字の並び（AvatarStack）に「+1」が出ます。絵文字の無いものは、名前の頭文字が出ます
 - 記録は 6 つです。セッションの返答（`summary`）のあるもの、その Markdown の表、見送り（`noWorktree`）、▷ で動かしたもの（出来事が `manual`）があります。記録のセッションは残していないので、開けません
 - 有効なものは、時刻の出来事だけです。GitHub は読みません。時刻になると、見本のフォルダーでモックのセッションを起動します
+- 時刻になったときと、画面の ▷ で動かしたとき（`automation.run`）に起動したモックのセッションには、本物と同じに、その Reaction の印（`SessionInfo.reactionId`）が付きます。Gasho.Web の worktree のタブでは、そのセッションのタブが「＋」の右の区切り線のさらに右に、短い形で並びます（4rtofl/Gasho.Epic#955）。記録の 6 つのセッションは残していないので、タブには出ません
 - 見本の Reaction には、会話のセッションがありません。画面で会話を開くと（`automation.chat`）、そのときに起動します
 - 作りかけの Reaction を会話で決める流れは、下の `/mock:reaction` で確かめます。「新しい Reaction」で作り、開いた会話で `/mock:reaction` を送ると、モックの Claude が `gasho-daemon automation edit <ID> …` を実行し、その Reaction が有効になります
 

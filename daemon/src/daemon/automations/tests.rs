@@ -541,3 +541,13 @@ async fn claude_in_chrome_is_put_on_and_taken_off_an_automation() {
         .await;
     assert_eq!(r["ok"], false);
 }
+
+// The session a run starts is marked as the automation's (SessionInfo.reactionId; launch/tests.rs has it kept).
+#[test]
+fn the_session_of_a_run_is_launched_marked_as_the_automations() {
+    assert_eq!(
+        super::launch_request("a1", "/w/1", "triage #12", false),
+        json!({ "op": "session.launch", "cwd": "/w/1", "name": "triage #12", "reactionId": "a1" })
+    );
+    assert_eq!(super::launch_request("a1", "/w/1", "review", true)["chrome"], true);
+}

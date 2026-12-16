@@ -216,6 +216,7 @@ pub fn result(ok: bool) -> CommandResult {
     CommandResult {
         account: None,
         automation_id: None,
+        reaction_id: None,
         automation_runs: None,
         changes: None,
         cloneable: None,
@@ -609,6 +610,7 @@ impl Daemon {
                             profile,
                             account.as_deref(),
                             false,
+                            None,
                         )
                         .await
                     }),
@@ -764,6 +766,7 @@ impl Daemon {
             None,
             None,
             false,
+            None,
         )
         .await
     }
@@ -772,6 +775,7 @@ impl Daemon {
     /// its model. `model` is Claude Code's, as its --model takes it (an alias such as sonnet, or a model's name).
     /// `profile`: a chat (chat.rs) of Claude Code, Codex or Antigravity; a session started in a chat's folder is one too.
     /// `account`: the account of Claude Code (of Codex) to start with (Daemon::account_to_start); the default when None.
+    /// `reaction`: the automation that starts it when it runs (ManagedSession::reaction_id); only Claude Code's are.
     #[allow(clippy::too_many_arguments)]
     pub async fn launch_with_profile(
         self: &Arc<Self>,
@@ -786,6 +790,7 @@ impl Daemon {
         profile: Option<SessionProfile>,
         account: Option<&str>,
         no_screen: bool,
+        reaction: Option<&str>,
     ) -> CommandResult {
         // A profile this version does not know is not started as an ordinary session.
         if profile == Some(SessionProfile::Unrecognized) {
@@ -903,6 +908,7 @@ impl Daemon {
         m.launched_by = parent;
         m.account = Some(account);
         m.no_screen = no_screen;
+        m.reaction_id = reaction.map(String::from);
         if chat {
             m.profile = Some("chat".into());
             self.l().chat_folders.add(&dir_text);
@@ -2943,6 +2949,7 @@ impl Daemon {
                 i.account.clone_from(&m.account);
                 // A Reaction's conversation (reactions.rs): known by its folder.
                 i.automation_id = self.reaction_of_folder(&m.cwd).filter(|id| reactions.contains(id));
+                i.reaction_id.clone_from(&m.reaction_id);
                 if let Some(h) = &m.hibernated {
                     self.hibernated_info(&i.session_id.clone(), h, &mut i);
                 } else if pending > 0 && self.l().resume_blocked.lock().unwrap().contains(&m.terminal) {
@@ -3163,6 +3170,9 @@ impl Daemon {
                         None,
                         s("account").as_deref(),
                         flag("noScreen"),
+                        // Only an automation's run asks for it (daemon/automations.rs): parse_request keeps it out of
+                        // the requests of `gasho-daemon session launch`.
+                        s("reactionId").as_deref(),
                     )
                     .await,
                 )
@@ -3382,6 +3392,9 @@ impl Daemon {
                 }
                 if let Some(a) = &m.account {
                     o.insert("account".into(), json!(a));
+                }
+                if let Some(r) = &m.reaction_id {
+                    o.insert("reactionId".into(), json!(r));
                 }
                 let status = info.map_or(SessionStatus::Unknown, |i| i.status);
                 o.insert(

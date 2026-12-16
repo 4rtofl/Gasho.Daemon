@@ -178,6 +178,11 @@ fn parse_request_keeps_only_the_fields_of_each_op() {
         parse_request(&json!({ "op": "session.launch", "cwd": "/a", "trust": "yes", "extra": 1 })),
         Ok(json!({ "op": "session.launch", "cwd": "/a" }))
     );
+    // Only an automation's run marks the session it starts (SessionInfo.reactionId): not one launched from outside.
+    assert_eq!(
+        parse_request(&json!({ "op": "session.launch", "cwd": "/a", "reactionId": "a1" })),
+        Ok(json!({ "op": "session.launch", "cwd": "/a" }))
+    );
     assert_eq!(
         parse_request(&json!({ "op": "session.list", "x": 1 })),
         Ok(json!({ "op": "session.list" }))
