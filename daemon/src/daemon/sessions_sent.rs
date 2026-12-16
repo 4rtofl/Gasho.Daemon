@@ -63,7 +63,8 @@ impl SentSessions {
             .ok()?;
         let ids: Vec<String> = sessions.iter().map(|i| i.session_id.clone()).collect();
         let asked = self.whole_asked;
-        if !asked && ids == self.ids && bodies == self.bodies {
+        // The first list on a connection goes also when it is empty: the Gasho server drops the sessions it kept.
+        if !asked && self.at.is_some() && ids == self.ids && bodies == self.bodies {
             return None;
         }
         let untokened = without_tokens(&sessions);
@@ -278,6 +279,15 @@ mod tests {
         assert_eq!(sent(&mut s, &list), Value::Null);
         list[0].status = gasho_protocol::SessionStatus::Idle;
         assert_eq!(sent(&mut s, &list), json!(["sessions.changed", null, ["a"]]));
+    }
+
+    #[test]
+    fn the_first_list_on_a_connection_goes_also_when_it_is_empty() {
+        let mut s = taking_changed();
+        assert_eq!(sent(&mut s, &[]), json!(["sessions", null, []]));
+        assert_eq!(sent(&mut s, &[]), Value::Null);
+        s.forget();
+        assert_eq!(sent(&mut s, &[]), json!(["sessions", null, []]));
     }
 
     #[test]
