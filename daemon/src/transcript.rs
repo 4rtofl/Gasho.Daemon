@@ -259,6 +259,7 @@ fn command_note(content: &str, meta: &mut TranscriptMeta) -> Option<String> {
     }
     if let Some(on) = ultracode_set(text) {
         meta.ultracode = Some(on);
+        meta.ultracode_records += 1;
     }
     Some(text.to_string())
 }
@@ -376,8 +377,11 @@ pub struct TranscriptMeta {
     /// Dropped once a reply comes from another model.
     pub named_model: Option<String>,
     /// The effort level of the latest reply or effort change, and ultracode after /effort ultracode on|off.
+    /// `ultracode_records` counts the outputs of /effort ultracode read, so that a new one can be told from earlier
+    /// ones (as `fast_records`).
     pub effort: Option<EffortLevel>,
     pub ultracode: Option<bool>,
+    pub ultracode_records: i64,
     /// Whether fast mode is on, as the latest output of /fast says ("Fast mode ON"), and why the latest /fast did not
     /// switch it (Claude Code's words), if it did not. `fast_records` counts the outputs of /fast read, so that a new
     /// one can be told from earlier ones.
@@ -2245,6 +2249,7 @@ mod tests {
         assert_eq!(meta.model.as_deref(), Some("Sonnet 5.5 (default)"));
         printed("Ultracode off. Effort stays xhigh.", &mut meta);
         assert_eq!(meta.ultracode, Some(false));
+        assert_eq!(meta.ultracode_records, 2);
         assert_eq!(meta.effort, Some(EffortLevel::Xhigh));
     }
 

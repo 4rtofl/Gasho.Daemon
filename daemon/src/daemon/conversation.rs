@@ -73,12 +73,17 @@ pub(super) struct Conversation {
     /// Sessions started from Gasho: the effort level last shown above the prompt box. Claude Code shows it only for a
     /// while, and the transcript records none before the first message.
     shown_effort: Option<EffortLevel>,
+    /// Sessions started from Gasho: whether ultracode was last shown on, above the prompt box or in the rule above it.
+    shown_ultracode: Option<bool>,
     /// Sessions started (or brought back) from Gasho with `--effort`: that level, until the transcript or the screen
     /// says one. Claude Code shows it nowhere before the first message once the line above the prompt box is gone.
     launch_effort: Option<EffortLevel>,
     /// How many outputs of /fast in the transcript the session's `fast` was set from (TranscriptMeta::fast_records):
     /// the status line and the screen can tell of a later change, so a record already applied is not applied again.
     fast_applied: i64,
+    /// How many outputs of /effort ultracode in the transcript the session's `ultracode` was set from
+    /// (TranscriptMeta::ultracode_records), as `fast_applied`.
+    ultracode_applied: i64,
 }
 
 pub(super) type Shared = Arc<tokio::sync::Mutex<Conversation>>;
@@ -152,7 +157,13 @@ fn apply_meta(info: &mut SessionInfo, c: &mut Conversation) {
     info.last_activity_at = meta.last_activity_at.map(Int);
     info.model = meta.model.clone().or_else(|| c.banner_model.clone());
     info.effort = meta.effort.or(c.shown_effort).or(c.launch_effort);
-    info.ultracode = meta.ultracode;
+    // The transcript's ultracode only once it records a switch not yet applied: between them, and in a transcript that
+    // records none, what the screen showed stays. Each read of the transcript and of the screen would otherwise put back
+    // its own value, and a list that changes every time is sent every time (4rtofl/Gasho.Epic#639).
+    if meta.ultracode_records != c.ultracode_applied || info.ultracode.is_none() {
+        c.ultracode_applied = meta.ultracode_records;
+        info.ultracode = meta.ultracode.or(c.shown_ultracode);
+    }
     if meta.fast_records != c.fast_applied {
         c.fast_applied = meta.fast_records;
         if meta.fast.is_some() {
@@ -670,9 +681,11 @@ impl Daemon {
         if let Some((effort, on)) = status {
             info.effort = Some(effort);
             c.shown_effort = Some(effort);
+            c.shown_ultracode = Some(on);
             info.ultracode = Some(on);
         }
         if ultracode.is_some() {
+            c.shown_ultracode = ultracode;
             info.ultracode = ultracode;
         }
         if fast {

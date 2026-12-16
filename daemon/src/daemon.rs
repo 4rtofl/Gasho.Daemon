@@ -57,7 +57,8 @@ use crate::plugins::{PluginOptions, PluginRunner};
 use crate::repos::{RegisteredRepos, folders_repos, launchable_folders};
 use crate::self_update::{UpdateSetup, Updater};
 use crate::sessions::{
-    AgentRow, RegistryInfo, may_start_or_end, rc_mode_of, read_registry, session_status, waiting_for_of,
+    AgentRow, RegistryInfo, may_change_state, may_start_or_end, rc_mode_of, read_registry, session_status,
+    waiting_for_of,
 };
 use crate::statusline::status_line_of;
 use crate::util::{home_dir, is_inside, now_ms};
@@ -683,12 +684,16 @@ impl Daemon {
     }
 
     /// Watches Claude Code's sessions folder: a session that starts, ends or changes its state writes there. Only a
-    /// session that may have started or ended has `claude agents --json` read again.
+    /// session that may have started or ended has `claude agents --json` read again, and a file only opened or read
+    /// (as the states are read) has nothing read again.
     fn watch_sessions(self: &Arc<Self>) -> Option<notify::RecommendedWatcher> {
         use notify::Watcher;
         let d = self.clone();
         let rt = tokio::runtime::Handle::current();
         let mut watcher = notify::recommended_watcher(move |e: notify::Result<notify::Event>| {
+            if !may_change_state(&e) {
+                return;
+            }
             let list = may_start_or_end(&e);
             let d = d.clone();
             rt.spawn(async move {

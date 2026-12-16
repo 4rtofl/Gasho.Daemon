@@ -109,6 +109,21 @@ pub fn may_start_or_end(e: &notify::Result<notify::Event>) -> bool {
     }
 }
 
+/// Whether a change in Claude Code's sessions folder may be a session's state written: anything but a file opened or
+/// read. On Linux the folder is told of every opening of its files, the daemon's own reads of the states among them:
+/// those would have the states read again, and again, every STATUS_READ_DELAY (4rtofl/Gasho.Epic#639).
+pub fn may_change_state(e: &notify::Result<notify::Event>) -> bool {
+    use notify::EventKind;
+    use notify::event::{AccessKind, AccessMode};
+    match e {
+        Ok(e) => {
+            e.need_rescan()
+                || !matches!(e.kind, EventKind::Access(a) if !matches!(a, AccessKind::Close(AccessMode::Write)))
+        }
+        Err(_) => true,
+    }
+}
+
 /// What ~/.claude/sessions/<pid>.json says.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct RegistryInfo {
@@ -235,6 +250,38 @@ mod tests {
             Event::new(EventKind::Other).set_flag(Flag::Rescan)
         )));
         assert!(may_start_or_end(&Err(notify::Error::generic("gone"))));
+    }
+
+    #[test]
+    fn a_file_only_opened_or_read_is_no_state_written() {
+        use notify::event::{
+            AccessKind, AccessMode, CreateKind, DataChange, Event, EventKind, Flag, MetadataKind, ModifyKind,
+            RemoveKind,
+        };
+        let event = |kind| Ok(Event::new(kind));
+        for kind in [
+            AccessKind::Open(AccessMode::Any),
+            AccessKind::Open(AccessMode::Read),
+            AccessKind::Read,
+            AccessKind::Close(AccessMode::Read),
+            AccessKind::Any,
+        ] {
+            assert!(!may_change_state(&event(EventKind::Access(kind))), "{kind:?}");
+        }
+        for kind in [
+            EventKind::Access(AccessKind::Close(AccessMode::Write)),
+            EventKind::Modify(ModifyKind::Data(DataChange::Content)),
+            EventKind::Modify(ModifyKind::Metadata(MetadataKind::Any)),
+            EventKind::Create(CreateKind::File),
+            EventKind::Remove(RemoveKind::File),
+            EventKind::Any,
+        ] {
+            assert!(may_change_state(&event(kind)), "{kind:?}");
+        }
+        assert!(may_change_state(&Ok(
+            Event::new(EventKind::Access(AccessKind::Read)).set_flag(Flag::Rescan)
+        )));
+        assert!(may_change_state(&Err(notify::Error::generic("gone"))));
     }
 
     #[test]
