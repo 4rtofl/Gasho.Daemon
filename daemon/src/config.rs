@@ -220,9 +220,12 @@ pub struct DaemonConfig {
     /// Where the saved accounts are kept (accounts.json, accounts/): the state folder when None. The mock agents keep
     /// theirs apart (mock_agents.rs).
     pub accounts_dir: Option<PathBuf>,
-    /// Where the automations, their runs and the folders of their conversations are kept (automations.json, …,
-    /// reactions/): the state folder when None. The mock agents keep theirs apart, with the sample Reactions.
+    /// Where the automations and their runs are kept (automations.json, …): the state folder when None. The mock agents
+    /// keep theirs apart, with the sample Reactions.
     pub automations_dir: Option<PathBuf>,
+    /// The folders of the automations' conversations, one per automation (reactions.rs): out of ~/.config, which can be
+    /// a git repository, where Claude Code's question whether to trust a folder trusts the whole repository.
+    pub reactions_dir: PathBuf,
     pub poll_interval_ms: u64,
     /// Where the daemon keeps its own files; next to the registration.
     pub state_dir: PathBuf,
@@ -254,8 +257,9 @@ impl DaemonConfig {
         self.automations_dir.clone().unwrap_or_else(|| self.state_dir.clone())
     }
 
-    /// The folders of the automations' conversations, one per automation (reactions.rs).
-    pub fn reactions_dir(&self) -> PathBuf {
+    /// Where the folders of the automations' conversations were kept before reactions_dir: reactions/ in the
+    /// automations' folder (reactions.rs).
+    pub fn old_reactions_dir(&self) -> PathBuf {
         self.automations_state_dir().join("reactions")
     }
 }
@@ -322,6 +326,9 @@ pub fn load_config(creds: &Credentials) -> Result<DaemonConfig, String> {
             .map(PathBuf::from),
         accounts_dir: None,
         automations_dir: None,
+        reactions_dir: xdg("XDG_DATA_HOME", &[".local", "share"])
+            .join("gasho")
+            .join("reactions"),
         poll_interval_ms: poll.unwrap_or(3000),
         plugin_data_dir: xdg("XDG_DATA_HOME", &[".local", "share"])
             .join("gasho")

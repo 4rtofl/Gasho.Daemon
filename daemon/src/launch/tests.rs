@@ -10,7 +10,7 @@ use std::process::{Child, Command, Stdio};
 use super::*;
 use crate::config::DaemonConfig;
 use crate::screen::read_screen;
-use crate::screen::tests::{chrome_screen, mcp_screen, repl_screen, trust_screen};
+use crate::screen::tests::{chrome_screen, mcp_screen, repl_screen, trust_screen_in};
 
 const SID: &str = "11111111-2222-3333-4444-666666666666";
 const HOST: &str = "/x/gasho-terminal-host";
@@ -78,6 +78,7 @@ impl Fixture {
             codex_home: None,
             accounts_dir: None,
             automations_dir: None,
+            reactions_dir: self.dir.join("reactions"),
             poll_interval_ms: 60_000,
             state_dir: self.dir.clone(),
             plugin_data_dir: self.dir.join("plugin-data"),
@@ -206,6 +207,9 @@ struct FakeStart {
     mcp: bool,
     chrome: bool,
     warnings: Vec<&'static str>,
+    /// The lines of the folder of the git repository the folder is part of, in the trust question's box; none when it
+    /// is in none.
+    repository: Vec<&'static str>,
     agents: PathBuf,
     folder: String,
     /// The name `claude agents` lists the session under, if any.
@@ -232,6 +236,7 @@ impl FakeStart {
             mcp: false,
             chrome: false,
             warnings: Vec::new(),
+            repository: Vec::new(),
             agents: f.agents.clone(),
             folder: folder_of(f),
             listed_as: None,
@@ -286,7 +291,7 @@ impl SessionTerminal for FakeStart {
 
     fn screen<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Result<Screen, String>> {
         let text = match *self.shown.lock().unwrap() {
-            Shown::Trust => trust_screen(*self.cursor.lock().unwrap() == 1, &self.warnings),
+            Shown::Trust => trust_screen_in(*self.cursor.lock().unwrap() == 1, &self.warnings, &self.repository),
             Shown::Mcp => mcp_screen(),
             Shown::Chrome => chrome_screen(),
             Shown::Repl if self.quiet => repl_screen(&[]).replace("◐ medium · /effort", ""),
@@ -371,6 +376,23 @@ fn without_trust_the_launch_stops_at_the_question_nothing_is_pressed_and_claude_
         assert!(fake.keys().is_empty());
         assert_eq!(fake.killed.lock().unwrap().len(), 1);
         assert!(!d.managed().has(SID));
+    });
+}
+
+#[test]
+fn with_trust_a_folder_in_a_git_repository_is_trusted_with_its_repository_and_the_session_starts() {
+    rt().block_on(async {
+        let f = fixture();
+        let mut fake = FakeStart::new(&f);
+        fake.repository = vec!["/home/u/.config"];
+        let fake = Arc::new(fake);
+        let (d, _) = f.daemon(fake.clone());
+        let r = d
+            .launch(&folder_of(&f), Some("clone-test"), true, None, false, None, None, None)
+            .await;
+        assert!(r.ok, "{:?}", r.error);
+        assert_eq!(fake.keys(), ["Down", "Enter"]);
+        assert!(fake.killed.lock().unwrap().is_empty());
     });
 }
 

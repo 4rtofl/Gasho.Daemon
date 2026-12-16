@@ -1260,9 +1260,9 @@ impl Daemon {
         None
     }
 
-    /// Answers Claude Code's question whether to trust the folder with "Yes, I trust this folder": the cursor is moved
-    /// there one key at a time, reading the screen after each, and Enter is pressed only once it is there, and only
-    /// once. Fails when the question does not take the answer.
+    /// Answers Claude Code's question whether to trust the folder with "Yes, I trust this folder" (and its repository,
+    /// for a folder in a git repository): the cursor is moved there one key at a time, reading the screen after each,
+    /// and Enter is pressed only once it is there, and only once. Fails when the question does not take the answer.
     async fn answer_trust(&self, terminal: &str) -> Result<(), String> {
         let t = &self.l().terminals;
         let step = Duration::from_millis(200);
