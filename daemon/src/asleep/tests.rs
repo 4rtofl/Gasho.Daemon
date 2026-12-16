@@ -1166,6 +1166,121 @@ fn declining_the_question_a_session_was_hibernated_with_only_stops_showing_it_an
     });
 }
 
+impl Setup {
+    /// What the transcript.append sent since this was last asked (the sessions sent meanwhile are kept for `shown`).
+    fn appended(&mut self) -> String {
+        let mut out = String::new();
+        while let Ok(m) = self.sent.try_recv() {
+            let v: Value = serde_json::from_str(&m).unwrap();
+            if v["type"] == "sessions" {
+                self.last = v["sessions"].as_array().unwrap().clone();
+            }
+            if v["type"] == "transcript.append" && v["sessionId"] == SID {
+                out.push_str(&v["entries"].to_string());
+            }
+        }
+        out
+    }
+
+    /// The page of the session's conversation that transcript.get answers with.
+    async fn page(&mut self) -> Value {
+        let m: HubToDaemon = serde_json::from_value(json!({
+            "type": "transcript.get", "requestId": "page", "sessionId": SID, "limit": 80
+        }))
+        .unwrap();
+        self.d.on_hub_message(m);
+        let end = std::time::Instant::now() + Duration::from_secs(10);
+        while std::time::Instant::now() < end {
+            while let Ok(m) = self.sent.try_recv() {
+                let v: Value = serde_json::from_str(&m).unwrap();
+                if v["type"] == "transcript.page" && v["requestId"] == "page" {
+                    return v;
+                }
+            }
+            sleep(Duration::from_millis(20)).await;
+        }
+        panic!("no transcript.page");
+    }
+}
+
+// 4rtofl/Gasho.Epic#913
+#[test]
+fn a_hibernated_sessions_transcript_is_read_once_after_its_end_and_not_opened_again_until_it_comes_back() {
+    rt().block_on(async {
+        let mut s = setup().await;
+        s.d.hibernate_idle().await;
+        assert!(s.d.managed().get(SID).unwrap().hibernated.is_some());
+        s.term.agents(json!([]));
+        s.d.refresh_wait().await;
+        // What its Claude Code wrote last before it ended is sent by the read after the end.
+        append(&s.transcript(SID), &said("終わる前の行", now_ms() - 2 * HOUR));
+        s.d.poll_tails().await;
+        assert!(s.appended().contains("終わる前の行"));
+        // From then on, neither the read every second nor another session's hook opens it.
+        let opened = s.d.transcript_opened_for_tests(SID).await;
+        append(&s.transcript(SID), &said("眠っている間の行", now_ms() - HOUR));
+        for _ in 0..3 {
+            s.d.poll_tails().await;
+        }
+        s.d.poll_tails_of(Some(&HashSet::from([
+            "11111111-2222-3333-4444-666666666666".to_string()
+        ])))
+        .await;
+        s.d.poll_tails_of(Some(&HashSet::from([SID.to_string()]))).await;
+        assert_eq!(s.d.transcript_opened_for_tests(SID).await, opened);
+        assert!(!s.appended().contains("眠っている間の行"));
+        // Its conversation is read a page at a time as before.
+        let page = s.page().await;
+        assert_eq!(page["error"], Value::Null);
+        assert!(page["entries"].to_string().contains("終わる前の行"));
+
+        // Brought back, it is read on from where it was.
+        assert!(input(&s.d, SID, "続きをお願いします").await.ok);
+        waking(&s.d).await;
+        assert!(s.d.managed().get(SID).unwrap().hibernated.is_none());
+        append(&s.transcript(SID), &said("起こしたあとの行", now_ms()));
+        s.d.poll_tails().await;
+        let sent = s.appended();
+        assert!(sent.contains("眠っている間の行"), "{sent}");
+        assert!(sent.contains("起こしたあとの行"), "{sent}");
+    });
+}
+
+// 4rtofl/Gasho.Epic#913
+#[test]
+fn a_hibernated_session_opened_outside_gasho_and_kept_for_its_inputs_has_its_transcript_read_on() {
+    rt().block_on(async {
+        let mut s = setup().await;
+        s.d.hibernate_idle().await;
+        s.term.agents(json!([]));
+        s.term.t().fail_start = true;
+        input(&s.d, SID, "預けた発言").await;
+        waking(&s.d).await;
+        s.term.t().fail_start = false;
+        s.d.poll_tails().await;
+        s.d.poll_tails().await;
+
+        let (outside, c) = claude_process();
+        s.term.agents(json!([row(outside, SID, &s.folder)]));
+        s.d.refresh_wait().await;
+        assert!(
+            s.shown().unwrap()["resumeError"]
+                .as_str()
+                .unwrap()
+                .contains("Gasho の外")
+        );
+        // That Claude Code writes the conversation: what it appends is sent.
+        append(&s.transcript(SID), &said("外で書いた行", now_ms()));
+        s.d.poll_tails().await;
+        assert!(s.appended().contains("外で書いた行"));
+        append(&s.transcript(SID), &said("外で書いた次の行", now_ms() + 1));
+        s.d.poll_tails().await;
+        assert!(s.appended().contains("外で書いた次の行"));
+        let _ = c.lock().unwrap().kill();
+        until("the outside Claude Code ended", || !is_alive(outside)).await;
+    });
+}
+
 // ---- restarts, /clear and what keeps a session running (hibernate.test.ts) ----
 
 const NEXT: &str = "33333333-2222-3333-4444-777777777777";

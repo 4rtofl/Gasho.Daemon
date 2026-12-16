@@ -806,7 +806,11 @@ fn a_session_started_with_an_effort_level_has_it_before_the_first_reply_until_th
         d.refresh_wait().await;
         assert_eq!(effort(), Some(EffortLevel::High));
         // The first reply was made with another one (a change before it): the transcript's goes first.
-        let project = f.claude_dir.join("projects").join("-cloned");
+        // Where Claude Code writes it: in the folder it makes of the session's folder.
+        let project = f
+            .claude_dir
+            .join("projects")
+            .join(crate::history::project_dir_name(&folder_of(&f)));
         std::fs::create_dir_all(&project).unwrap();
         std::fs::write(
             project.join(format!("{SID}.jsonl")),
