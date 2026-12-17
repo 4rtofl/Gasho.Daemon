@@ -13,13 +13,16 @@ Gasho.Daemon で作業するエージェント（Claude Code・Codex など）�
 ## Issue
 
 - Issue は、利用者に頼まれたときだけ、Gasho.Epic にテンプレートの形で立てます。各リポジトリには、Gasho.Epic の Issue につながない Issue を立てません。各リポジトリでの作業は、取りかかる人（エージェントも含む）が、そのリポジトリに sub-issue を立て、Gasho.Epic の親の Issue につなぎます。作業は、その sub-issue で行います
-- 取りかかるときは、作業を始める前に、作業する sub-issue に自分を Assign し、Status を「In progress」にします。親の Issue（Gasho.Epic の Issue）も、最初の sub-issue に取りかかるときに、同じようにします
+- 取りかかるときは、作業を始める前に、作業する sub-issue に自分を Assign し、Status を「In progress」にします。親の Issue（Gasho.Epic の Issue）と、それを束ねる `[EpicGames]` の Issue にも、まだ入っていなければ自分を Assign します。2 人目以降が、同じ親の別の sub-issue に取りかかるときも同じです。親の Issue の Status は、最初の sub-issue に取りかかる人が「In progress」にします
 
 ```sh
 gh issue edit <番号> -R 4rtofl/<リポジトリ> --add-assignee @me
 gh api graphql \
   -f query='mutation($issue: ID!) { setIssueStatus(input: {issueId: $issue, statusId: "IS_kgAE"}) { clientMutationId } }' \
   -f issue="$(gh issue view <番号> -R 4rtofl/<リポジトリ> --json id -q .id)"
+# 親の Issue と、それを束ねる [EpicGames] の Issue（無ければ何もしない）にも Assign する
+gh issue edit <親の番号> -R 4rtofl/Gasho.Epic --add-assignee @me
+games=$(gh api repos/4rtofl/Gasho.Epic/issues/<親の番号>/parent -q .number 2>/dev/null) && gh issue edit "$games" -R 4rtofl/Gasho.Epic --add-assignee @me
 ```
 
 `IS_kgAE` は「In progress」の ID です（値は組織 4rtofl で共通）。
@@ -29,6 +32,7 @@ gh api graphql \
 - ブランチは、このリポジトリに `feat/<sub-issue の番号>-<短い名前>` で作ります。不具合を直すときは `fix/<sub-issue の番号>-<短い名前>` にします。fork からは出しません
 - PR の題は、やることを日本語の「〜する」で書き、末尾に `（4rtofl/Gasho.Epic#<親の番号>）` を付けます。題の番号は、Gasho.Epic の親の Issue の番号です
 - PR の本文には、作業した sub-issue を `Closes 4rtofl/Gasho.Daemon#<sub-issue の番号>` と書きます。マージで sub-issue が閉じます
+- PR は、作った人が自分を Assign します（`gh pr create --assignee @me`）。Gasho.Epic の Epic の PR には、bot が sub PR の Assignee を足します
 - コミットには、エージェントの trailer を付けます（Claude Code なら `Co-Authored-By:` と `Claude-Session:`）
 - 自分ではマージしません。マージは、自動マージか人が行います
 
