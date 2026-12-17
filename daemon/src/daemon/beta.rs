@@ -185,7 +185,7 @@ mod tests {
         let (d, mut sent) = make(dir.path());
         d.emit_capabilities();
         // Those it had before are features of all (4rtofl/Gasho.Epic#750); unified-accounts is one now, and Qwen
-        // Code's sessions, session-tab-pin, reactions, senju and reply-data-table.
+        // Code's sessions, session-tab-pin, reactions, senju, reply-data-table and plugin-session-run.
         let capabilities = last_of(&mut sent, "capabilities");
         assert_eq!(
             capabilities["betaFeatures"],
@@ -195,7 +195,8 @@ mod tests {
                 "session-tab-pin",
                 "reactions",
                 "senju",
-                "reply-data-table"
+                "reply-data-table",
+                "plugin-session-run"
             ])
         );
         // What those said: always.

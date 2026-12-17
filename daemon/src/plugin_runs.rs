@@ -302,7 +302,7 @@ impl Runs {
                     send(ToHost::RunOutput {
                         data,
                         id: Int(id),
-                        stream: stream.clone(),
+                        stream,
                     });
                 }
             };
