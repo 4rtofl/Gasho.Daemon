@@ -254,6 +254,23 @@ pub fn parse_request(v: &Value) -> Result<Value, String> {
             put("op", json!(op));
             put("sessionId", json!(session_id));
         }
+        "schedule.create" => {
+            let session_id = s("sessionId", false)?;
+            let text = s("text", false)?;
+            let Some(send_at) = r.get("sendAt").and_then(Value::as_i64) else {
+                return Err("sendAt must be a whole number (ms since the epoch)".into());
+            };
+            put("op", json!(op));
+            put("sessionId", json!(session_id));
+            put("text", json!(text));
+            put("sendAt", json!(send_at));
+        }
+        "schedule.list" => put("op", json!(op)),
+        "schedule.cancel" => {
+            let id = s("id", false)?;
+            put("op", json!(op));
+            put("id", json!(id));
+        }
         "worktree.remove" => {
             let path = s("path", false)?;
             put("op", json!(op));
@@ -416,9 +433,17 @@ pub const SESSION_USAGE: &str = "  session launch --cwd DIR [--name NAME] [--age
                                                    with a prompt, type it in. --chrome gives the copy Claude in Chrome
                                                    (a fork of a session that has it has it anyway). Prints {sessionId,
                                                    name, cwd, terminal, forkOf} as JSON
-  session send <NAME|ID> (--text TEXT | --file FILE | -)
+  session send <NAME|ID> (--text TEXT | --file FILE | -) [--at TIME]
                                                    type a message into a session Gasho started (while it works, a
-                                                   command such as /compact or !ls waits until it has ended)
+                                                   command such as /compact or !ls waits until it has ended).
+                                                   --at keeps it and types it at TIME instead (2026-12-18T09:00+09:00;
+                                                   without the offset, in this machine's time zone), also with no
+                                                   screen open; only while the Beta feature scheduled-messages is on.
+                                                   Prints {sessionId, name, scheduledId, sendAt} as JSON then
+  session scheduled [--json]                       list the messages kept to send at a time, and those that could not
+                                                   be sent (failed, with why)
+  session unschedule <ID>                          take back a message kept to send at a time (its id, as session
+                                                   scheduled lists it), or a failed one from the list
   session wait --for TEXT --then TEXT              said by a session's agent as it ends a turn to go on later by itself:
                                                    what it waits for, and what it does then. Gasho's screen shows the
                                                    turn as still at work until the session's next turn starts. Not for a
@@ -804,8 +829,28 @@ pub async fn session_command(args: &[String], io: &SessionCliIo<'_>) -> Result<(
             let dash = args[2..].iter().any(|a| a == "-");
             let text = text_of(opt(args, "--text")?, opt(args, "--file")?, io, "--text", dash)?
                 .ok_or("session send needs --text TEXT, --file FILE or - (standard input)")?;
+            let at = opt(args, "--at")?
+                .map(|at| {
+                    crate::js::date_parse(at).ok_or_else(|| {
+                        format!("--at {at} is not a time: write it as 2026-12-18T09:00+09:00, or without the offset in this machine's time zone")
+                    })
+                })
+                .transpose()?;
             let session = target_session(&list_of, &target).await?;
             let id = text_field(&session, "sessionId").unwrap_or("");
+            if let Some(at) = at {
+                let kept =
+                    call(json!({ "op": "schedule.create", "sessionId": id, "text": text, "sendAt": at })).await?;
+                output.insert("sessionId".into(), json!(id));
+                output.insert("name".into(), session.get("name").cloned().unwrap_or(Value::Null));
+                output.insert(
+                    "scheduledId".into(),
+                    kept.get("scheduledId").cloned().unwrap_or(Value::Null),
+                );
+                output.insert("sendAt".into(), json!(crate::util::iso_time(at)));
+                (io.out)(&pretty(&Value::Object(output)));
+                return Ok(());
+            }
             let sent = call(json!({ "op": "session.input", "sessionId": id, "text": text })).await?;
             output.insert("sessionId".into(), json!(id));
             output.insert("name".into(), session.get("name").cloned().unwrap_or(Value::Null));
@@ -846,6 +891,43 @@ pub async fn session_command(args: &[String], io: &SessionCliIo<'_>) -> Result<(
                 (io.out)(&cols.join("\t"));
             }
             return Ok(());
+        }
+        Some("scheduled") => {
+            let r = call(json!({ "op": "schedule.list" })).await?;
+            let messages = r.get("messages").cloned().unwrap_or(json!([]));
+            if args.iter().any(|a| a == "--json") {
+                (io.out)(&pretty(&messages));
+                return Ok(());
+            }
+            let messages = messages.as_array().cloned().unwrap_or_default();
+            if messages.is_empty() {
+                (io.out)("no messages are kept to send at a time");
+            }
+            for m in &messages {
+                let at = m.get("sendAt").and_then(Value::as_i64).map(crate::util::iso_time);
+                let text: String = text_field(m, "text").unwrap_or("").chars().take(40).collect();
+                let text = text.replace('\n', " ");
+                let cols = [
+                    text_field(m, "id").unwrap_or(""),
+                    text_field(m, "state").unwrap_or(""),
+                    at.as_deref().unwrap_or(""),
+                    text_field(m, "sessionId").unwrap_or(""),
+                    text.as_str(),
+                    text_field(m, "error").unwrap_or(""),
+                ];
+                (io.out)(cols.join("\t").trim_end());
+            }
+            return Ok(());
+        }
+        Some("unschedule") => {
+            let id = match args.get(1) {
+                Some(t) if !t.starts_with("--") => t.clone(),
+                _ => {
+                    return Err("session unschedule needs the id of the message (session scheduled lists them)".into());
+                }
+            };
+            call(json!({ "op": "schedule.cancel", "id": id })).await?;
+            output.insert("id".into(), json!(id));
         }
         Some("remove") => {
             let target = match args.get(1) {

@@ -859,6 +859,10 @@
         "queued": {
           "type": "boolean"
         },
+        "scheduledId": {
+          "description": "schedule.create: the message kept (ScheduledMessage.id).",
+          "type": "string"
+        },
         "sessionId": {
           "description": "session.launch, session.fork, session.resume: the new session. automation.create, automation.chat: the session of the automation's conversation; automation.run: the session started. session.input: whether the input waits for the session to become idle; session.rename: whether `/rename` does.",
           "type": "string"
@@ -1268,6 +1272,10 @@
               "description": "Answers session.history and session.resume.",
               "type": "boolean"
             },
+            "canScheduleMessages": {
+              "description": "Answers schedule.create, schedule.edit and schedule.cancel, and sends scheduledMessages.",
+              "type": "boolean"
+            },
             "canTerminal": {
               "description": "Answers terminal.open (a login shell in a session's folder).",
               "type": "boolean"
@@ -1400,6 +1408,26 @@
           "required": [
             "type",
             "run"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "messages": {
+              "items": {
+                "$ref": "#/definitions/ScheduledMessage"
+              },
+              "type": "array"
+            },
+            "type": {
+              "const": "scheduledMessages",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "messages"
           ],
           "type": "object"
         },
@@ -3662,6 +3690,81 @@
         {
           "additionalProperties": false,
           "properties": {
+            "requestId": {
+              "type": "string"
+            },
+            "sendAt": {
+              "$ref": "#/definitions/Int"
+            },
+            "sessionId": {
+              "type": "string"
+            },
+            "text": {
+              "type": "string"
+            },
+            "type": {
+              "const": "schedule.create",
+              "type": "string"
+            }
+          },
+          "required": [
+            "requestId",
+            "sendAt",
+            "sessionId",
+            "text",
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "requestId": {
+              "type": "string"
+            },
+            "sendAt": {
+              "$ref": "#/definitions/Int"
+            },
+            "type": {
+              "const": "schedule.edit",
+              "type": "string"
+            }
+          },
+          "required": [
+            "id",
+            "requestId",
+            "sendAt",
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "requestId": {
+              "type": "string"
+            },
+            "type": {
+              "const": "schedule.cancel",
+              "type": "string"
+            }
+          },
+          "required": [
+            "id",
+            "requestId",
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
             "device": {
               "type": "string"
             },
@@ -4662,6 +4765,54 @@
         "hubToSenju"
       ],
       "type": "object"
+    },
+    "ScheduledMessage": {
+      "additionalProperties": false,
+      "description": "A message gasho-daemon sends to a session at a time (4rtofl/Gasho.Epic#849, the Beta feature scheduled-messages): made from a screen (schedule.create) or with `gasho-daemon session send --at`. At `sendAt` gasho-daemon sends `text` as `gasho-daemon session send` does (it waits while the session works), and the message leaves the list. One that could not be sent stays, \"failed\" with why (`error`), until it is cancelled (schedule.cancel); at most 50 of them are kept, the earliest due let go first.",
+      "properties": {
+        "createdAt": {
+          "$ref": "#/definitions/Int",
+          "description": "When it was made (ms since the epoch)."
+        },
+        "error": {
+          "description": "Why it was not sent: only when `state` is \"failed\".",
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "sendAt": {
+          "$ref": "#/definitions/Int",
+          "description": "When it is sent: ms since the epoch (UTC), as chosen in the screen's time zone."
+        },
+        "sessionId": {
+          "description": "The session it goes to.",
+          "type": "string"
+        },
+        "state": {
+          "$ref": "#/definitions/ScheduledMessageState"
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "sessionId",
+        "text",
+        "sendAt",
+        "createdAt",
+        "state"
+      ],
+      "type": "object"
+    },
+    "ScheduledMessageState": {
+      "description": "waiting: to be sent at its time. failed: not sent, because gasho-daemon was stopped at its time, the session was not there, or sending failed (ScheduledMessage.error).",
+      "enum": [
+        "waiting",
+        "failed"
+      ],
+      "type": "string"
     },
     "ScreenAction": {
       "description": "The commands of the screen tools (ScreenCommand's `type`).",
