@@ -2873,6 +2873,10 @@ impl ::std::convert::TryFrom<::std::string::String> for DaemonPluginStatusState 
 ///          "description": "Answers session.history and session.resume.",
 ///          "type": "boolean"
 ///        },
+///        "canSwitchAccount": {
+///          "description": "Answers session.switchAccount (the Beta feature session-account-switch is enabled).",
+///          "type": "boolean"
+///        },
 ///        "canTerminal": {
 ///          "description": "Answers terminal.open (a login shell in a session's folder).",
 ///          "type": "boolean"
@@ -3591,6 +3595,13 @@ pub enum DaemonToHub {
             skip_serializing_if = "::std::option::Option::is_none"
         )]
         can_resume: ::std::option::Option<bool>,
+        ///Answers session.switchAccount (the Beta feature session-account-switch is enabled).
+        #[serde(
+            rename = "canSwitchAccount",
+            default,
+            skip_serializing_if = "::std::option::Option::is_none"
+        )]
+        can_switch_account: ::std::option::Option<bool>,
         ///Answers terminal.open (a login shell in a session's folder).
         #[serde(
             rename = "canTerminal",
@@ -6106,6 +6117,31 @@ impl ::std::convert::From<&HookEvent> for HookEvent {
 ///    {
 ///      "type": "object",
 ///      "required": [
+///        "account",
+///        "requestId",
+///        "sessionId",
+///        "type"
+///      ],
+///      "properties": {
+///        "account": {
+///          "type": "string"
+///        },
+///        "requestId": {
+///          "type": "string"
+///        },
+///        "sessionId": {
+///          "type": "string"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "session.switchAccount"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
 ///        "requestId",
 ///        "sessionIds",
 ///        "type"
@@ -7191,6 +7227,14 @@ pub enum HubToDaemon {
     },
     #[serde(rename = "session.wake")]
     SessionWake {
+        #[serde(rename = "requestId")]
+        request_id: ::std::string::String,
+        #[serde(rename = "sessionId")]
+        session_id: ::std::string::String,
+    },
+    #[serde(rename = "session.switchAccount")]
+    SessionSwitchAccount {
+        account: ::std::string::String,
         #[serde(rename = "requestId")]
         request_id: ::std::string::String,
         #[serde(rename = "sessionId")]

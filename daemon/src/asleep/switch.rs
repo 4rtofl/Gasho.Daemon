@@ -1,0 +1,143 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// session.switchAccount (4rtofl/Gasho.Epic#994, the Beta feature session-account-switch): a running session of Claude
+// Code started from Gasho goes on with another account. It is hibernated and brought back with that account, as
+// session.resume's `account` wakes a hibernated one: every account's folder links to the conversations of "home", so the
+// same conversation goes on. Nothing of the accounts' logins is read or copied (docs/accounts.md).
+use std::sync::Arc;
+
+use gasho_protocol::CommandResult;
+
+use super::asleep_result;
+use crate::accounts::Agent;
+use crate::daemon::Daemon;
+use crate::daemon::beta::SESSION_ACCOUNT_SWITCH;
+use crate::hibernate::{SWITCH_IN_TURN, SWITCH_NO_MODE, switch_refused};
+use crate::launch::{NO_TERMINAL, error};
+use crate::log;
+use crate::screen::permission_mode_shown;
+
+pub(super) const BETA_OFF: &str = "アカウントの切り替えは Beta 機能です。Beta 機能の画面で On にしてください。";
+pub(super) const NOT_CLAUDE: &str = "アカウントを切り替えられるのは、Claude Code のセッションだけです。";
+pub(super) const NOT_GASHOS: &str = "アカウントを切り替えられるのは、Gasho から起動したセッションだけです。";
+pub(super) const SAME_ACCOUNT: &str = "このセッションは、すでにそのアカウントで動いています。";
+/// The rule of claude_account_of: what runs for a conversation of an API connection never sends it elsewhere.
+pub(super) const API_STAYS: &str =
+    "API 接続で動いている会話は、ほかのアカウントへ切り替えられません（会話の中身を、別の接続先へ送らないため）。";
+pub(super) const NOT_LOGGED_IN: &str = "そのアカウントはログインしていません。ログインしてから切り替えてください。";
+pub(super) const NOT_HIBERNATED: &str = "セッションを休止できなかったため、アカウントを切り替えていません。";
+pub(super) const NOT_SWITCHED: &str = "アカウントを切り替えられなかったため、元のアカウントで再開しました。";
+
+impl Daemon {
+    /// session.switchAccount: what is refused is refused before the session is touched; once it is hibernated, it comes
+    /// back with `account`, or with the account it had if it cannot.
+    pub(crate) async fn switch_account(self: &Arc<Self>, session_id: &str, account: &str) -> CommandResult {
+        if !self.beta_enabled(SESSION_ACCOUNT_SWITCH) {
+            return error(BETA_OFF);
+        }
+        if self.codex.has(session_id) || self.acp_has(session_id) {
+            return error(NOT_CLAUDE);
+        }
+        // Also by an id it had before /clear.
+        let Some((id, had, asleep)) = self
+            .managed()
+            .find(session_id)
+            .map(|m| (m.session_id.clone(), m.account.clone(), m.hibernated.is_some()))
+        else {
+            return error(NOT_GASHOS);
+        };
+        let from = self.claude_account_of(&id);
+        if from.as_deref() == Some(account) {
+            return error(SAME_ACCOUNT);
+        }
+        if from.as_deref().is_some_and(|a| self.accounts.is_api(a)) {
+            return error(API_STAYS);
+        }
+        if let Err(e) = self.account_to_start(None, Some(account), None) {
+            return error(e);
+        }
+        if !self.accounts.logged_in(Agent::Claude, account).await {
+            return error(NOT_LOGGED_IN);
+        }
+        // Coming back already, it comes back with the account it read.
+        if self.is_waking(&id) || self.asleep().hibernating.lock().unwrap().contains_key(&id) {
+            return error(SWITCH_IN_TURN);
+        }
+        // Hibernated, it takes the account, and wakes with it the next time.
+        if asleep {
+            self.set_account(&id, Some(account.to_string())).await;
+            log!(
+                "{} ({id}) goes on with another account when it wakes",
+                self.session_label(&id)
+            );
+            return asleep_result(&id);
+        }
+        let mode = match self.ready_to_switch(&id).await {
+            Ok(mode) => mode,
+            Err(why) => return error(why),
+        };
+        self.hibernate(&id, mode).await;
+        if !self.managed().get(&id).is_some_and(|m| m.hibernated.is_some()) {
+            return error(NOT_HIBERNATED);
+        }
+        self.set_account(&id, Some(account.to_string())).await;
+        let woken = self.wake(&id).await;
+        if woken.ok {
+            log!("{} ({id}) goes on with another account", self.session_label(&id));
+            return woken;
+        }
+        let why = woken.error.unwrap_or_default();
+        log!(
+            "{} ({id}) could not go on with another account: {why}",
+            self.session_label(&id)
+        );
+        self.set_account(&id, had).await;
+        let back = self.wake(&id).await;
+        if back.ok {
+            return error(format!("{NOT_SWITCHED}{why}"));
+        }
+        let again = back.error.unwrap_or_default();
+        error(format!(
+            "アカウントを切り替えられませんでした。{why} 元のアカウントでも再開できませんでした：{again}"
+        ))
+    }
+
+    /// The permission mode to bring the session back in, or why it cannot be hibernated now (switch_refused).
+    async fn ready_to_switch(&self, id: &str) -> Result<&'static str, &'static str> {
+        if !self.state.lock().unwrap().can_launch {
+            return Err(NO_TERMINAL);
+        }
+        let b = self.facts_base(id).await.ok_or(SWITCH_IN_TURN)?;
+        // Checked before the terminal is asked, with a mode that passes: the terminal says the session's own.
+        if let Some(why) = switch_refused(&self.hibernate_facts(id, &b, None, false, Some("auto"))) {
+            return Err(why);
+        }
+        if self.current_status(b.pid).await != Some(gasho_protocol::SessionStatus::Idle) {
+            return Err(SWITCH_IN_TURN);
+        }
+        let screen = self
+            .launched
+            .terminals
+            .screen(&b.terminal)
+            .await
+            .map_err(|_| SWITCH_IN_TURN)?;
+        // Read again: an input may have come in meanwhile.
+        let mode = permission_mode_shown(&screen.plain);
+        match switch_refused(&self.hibernate_facts(id, &b, None, false, mode)) {
+            Some(why) => Err(why),
+            None => mode.ok_or(SWITCH_NO_MODE),
+        }
+    }
+
+    /// The account a session started from Gasho runs with from now on, saved: hibernating, waking, forking and opening
+    /// it again go on with it.
+    async fn set_account(&self, id: &str, account: Option<String>) {
+        if let Some(m) = self.managed().get_mut(id) {
+            m.account = account;
+        }
+        self.save_managed().await;
+        self.emit_sessions();
+    }
+}

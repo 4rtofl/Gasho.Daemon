@@ -290,6 +290,7 @@ Claude Code のモックは、同じ出来事に当たる hook を、本物と�
 - アカウントは、gasho-daemon が渡すフォルダー（Claude Code の `CLAUDE_CONFIG_DIR`、Codex の `CODEX_HOME`、agy の `HOME`）で分けます。ログインは、本物の CLI と同じ所のファイル（`.credentials.json`・`auth.json`・`.gemini/antigravity-cli/antigravity-oauth-token`）に、作り物のメールアドレスとプランを書きます。トークンは書きません
 - そのフォルダーがモックのフォルダー（`mock-agents/`）の外なら、`home` とみなし、読みも書きもしません。本物の `~/.claude`・`~/.codex`・`~/.gemini` に触れないためです
 - モックを有効にすると、gasho-daemon は、アカウントの一覧（`accounts.json`・`accounts/`）を、本物のものと分けて `mock-agents/` に置きます。Codex と Antigravity の `home` も、`mock-agents/codex/` と `mock-agents/agy-home/` にします。アカウントのフォルダーは `home` の中へのリンクを持つので、どれもモックのフォルダーの中を指します。モックを有効にしていないときは、どれも変わりません
+- アカウントの切り替え（Beta 機能 `session-account-switch`。`docs/accounts.md` の「セッションのアカウントの切り替え」）も、本物と同じに動きます。Claude Code のアカウントを 1 つ足せば、待ち状態のモックのセッションを、そのアカウントへ切り替えて、同じ会話を続けられます。ターンの最中に断られることは、`/mock:long`（少しずつ書く返事）の最中に切り替えて確かめます
 - 会話は、どのアカウントでも、モックの同じ所（`claude/`・`codex/mock-threads/`・`agy/sessions/`）に書きます。本物でも、アカウントのフォルダーは `home` の会話へのリンクを持つので、同じに見えます。Codex の app-server は、アカウントごとに、そのアカウントのフォルダーの socket で動きます
 
 ## 作り

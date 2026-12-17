@@ -70,6 +70,8 @@ struct Term {
     killed: Vec<String>,
     started: Vec<TerminalStart>,
     fail_start: bool,
+    /// The next start fails, and those after it do not.
+    fail_once: bool,
     procs: Vec<Arc<Mutex<Child>>>,
     /// The terminals the terminal host answers for, and their Claude Code's PID (`live`). A terminal slow to answer is
     /// missing.
@@ -117,7 +119,11 @@ impl Drop for FakeTerm {
 
 impl SessionTerminal for FakeTerm {
     fn start(&self, o: TerminalStart) -> TBoxFuture<'_, Result<i64, String>> {
-        let r = if self.t().fail_start {
+        let fail = {
+            let mut t = self.t();
+            std::mem::take(&mut t.fail_once) || t.fail_start
+        };
+        let r = if fail {
             Err("no terminal".to_string())
         } else {
             let (pid, c) = claude_process();
@@ -2244,5 +2250,204 @@ fn a_conversation_of_an_api_connection_is_opened_again_with_it_after_its_session
         assert_eq!(s.d.accounts.api_of_conversation(old), Some(api.clone()));
         s.d.accounts.remove_api(&api).await.unwrap();
         assert_eq!(s.d.accounts.api_of_conversation(old), None);
+    });
+}
+
+// ---- going on with another account (session.switchAccount, 4rtofl/Gasho.Daemon#301) ----
+
+/// The Beta feature enabled, and the fake `claude` answering `auth status` too: logged in, unless the account's folder
+/// holds a file `logged-out`.
+fn switching(s: &Setup) {
+    let agents = s.dir.join("agents.json");
+    std::fs::write(
+        &s.claude,
+        format!(
+            "#!/bin/sh\nif [ \"$1\" = auth ]; then\n  if [ -e \"$CLAUDE_CONFIG_DIR/logged-out\" ]; then echo '{{\"loggedIn\":false}}'; exit 1; fi\n  echo '{{\"loggedIn\":true}}'; exit 0\nfi\ncat '{}'\n",
+            agents.display()
+        ),
+    )
+    .unwrap();
+    s.d.enable_beta(&[crate::daemon::beta::SESSION_ACCOUNT_SWITCH]);
+}
+
+fn account_of(s: &Setup) -> Option<String> {
+    s.d.managed().get(SID).unwrap().account.clone()
+}
+
+/// The folder of the account ACCOUNT, as the CLAUDE_CONFIG_DIR of its Claude Codes.
+fn account_dir(s: &Setup) -> String {
+    s.dir
+        .join("accounts/claude")
+        .join(ACCOUNT)
+        .to_string_lossy()
+        .into_owned()
+}
+
+/// What the last capabilities sent say, if any were sent since.
+fn capabilities(s: &mut Setup) -> Option<Value> {
+    let mut last = None;
+    while let Ok(m) = s.sent.try_recv() {
+        let v: Value = serde_json::from_str(&m).unwrap();
+        if v["type"] == "capabilities" {
+            last = Some(v);
+        }
+    }
+    last
+}
+
+#[test]
+fn an_idle_session_goes_on_with_another_account_as_the_same_conversation_and_keeps_it_once_hibernated_and_forked() {
+    rt().block_on(async {
+        let s = setup().await;
+        switching(&s);
+        let r = s.d.switch_account(SID, ACCOUNT).await;
+        assert!(r.ok, "{r:?}");
+        assert_eq!(r.session_id.as_deref(), Some(SID));
+        // Its Claude Code ended, and the same conversation came back with the account, as the same session.
+        assert!(signalled(&s.first.1));
+        assert_eq!(s.term.t().started[0].args[1..3], ["--resume", SID]);
+        assert!(
+            s.term.t().started[0]
+                .args
+                .windows(2)
+                .any(|w| w == ["--permission-mode", "auto"])
+        );
+        assert_eq!(config_dir(&s, 0), Some(account_dir(&s)));
+        assert!(s.d.managed().get(SID).unwrap().hibernated.is_none());
+        assert_eq!(account_of(&s).as_deref(), Some(ACCOUNT));
+        assert_eq!(s.saved()[0].account.as_deref(), Some(ACCOUNT));
+
+        // Hibernated and woken again, it goes on with it; so does a fork.
+        s.d.hibernate(SID, "auto").await;
+        assert!(s.d.wake_asked(SID).ok);
+        waking(&s.d).await;
+        assert!(s.d.managed().get(SID).unwrap().hibernated.is_none());
+        assert_eq!(config_dir(&s, 1), Some(account_dir(&s)));
+        *s.term.listed_as.lock().unwrap() = FORK.into();
+        let r = s.d.fork(SID, None, None, None).await;
+        assert!(r.ok, "{r:?}");
+        assert_eq!(config_dir(&s, 2), Some(account_dir(&s)));
+        assert_eq!(s.d.managed().get(FORK).unwrap().account.as_deref(), Some(ACCOUNT));
+    });
+}
+
+#[test]
+fn a_hibernated_session_takes_the_account_without_waking_and_wakes_with_it() {
+    rt().block_on(async {
+        let s = setup().await;
+        switching(&s);
+        s.d.hibernate_idle().await;
+        s.term.agents(json!([]));
+        s.d.refresh_wait().await;
+        let r = s.d.switch_account(SID, ACCOUNT).await;
+        assert!(r.ok, "{r:?}");
+        assert!(s.term.t().started.is_empty());
+        assert!(s.d.managed().get(SID).unwrap().hibernated.is_some());
+        assert_eq!(account_of(&s).as_deref(), Some(ACCOUNT));
+        // Opened again (session.resume of the hibernated session), it wakes with it.
+        assert!(s.d.resume(SID, None).await.ok);
+        waking(&s.d).await;
+        assert_eq!(config_dir(&s, 0), Some(account_dir(&s)));
+    });
+}
+
+#[test]
+fn a_switch_is_refused_while_a_turn_runs_or_an_input_waits_and_the_session_runs_on_as_it_was() {
+    rt().block_on(async {
+        let s = setup().await;
+        switching(&s);
+        s.d.state.lock().unwrap().tracked.get_mut(SID).unwrap().status = SessionStatus::Busy;
+        let r = s.d.switch_account(SID, ACCOUNT).await;
+        assert_eq!(r.error.as_deref(), Some(crate::hibernate::SWITCH_IN_TURN));
+        s.d.state.lock().unwrap().tracked.get_mut(SID).unwrap().status = SessionStatus::Idle;
+        s.d.managed().enqueue(
+            SID,
+            QueuedInput {
+                text: "待っている".into(),
+                ..QueuedInput::default()
+            },
+        );
+        let r = s.d.switch_account(SID, ACCOUNT).await;
+        assert_eq!(r.error.as_deref(), Some(crate::hibernate::SWITCH_INPUT_WAITS));
+        assert!(!signalled(&s.first.1));
+        assert!(s.term.t().started.is_empty());
+        assert!(s.d.managed().get(SID).unwrap().hibernated.is_none());
+        assert_eq!(account_of(&s), None);
+    });
+}
+
+#[test]
+fn an_account_not_saved_or_not_logged_in_is_refused_and_the_session_runs_on_with_its_own() {
+    rt().block_on(async {
+        let s = setup().await;
+        switching(&s);
+        let r = s.d.switch_account(SID, "99999999-aaaa-4bbb-8ccc-dddddddddddd").await;
+        assert!(!r.ok && r.error.is_some(), "{r:?}");
+        std::fs::write(s.dir.join("accounts/claude").join(ACCOUNT).join("logged-out"), "").unwrap();
+        let r = s.d.switch_account(SID, ACCOUNT).await;
+        assert_eq!(r.error.as_deref(), Some(switch::NOT_LOGGED_IN));
+        // Nor to the account it runs with.
+        let r = s.d.switch_account(SID, "home").await;
+        assert_eq!(r.error.as_deref(), Some(switch::SAME_ACCOUNT));
+        assert!(!signalled(&s.first.1));
+        assert!(s.term.t().started.is_empty());
+        assert_eq!(account_of(&s), None);
+    });
+}
+
+#[test]
+fn a_session_may_go_to_an_api_connection_but_never_leaves_one() {
+    rt().block_on(async {
+        let s = setup().await;
+        switching(&s);
+        let api = api_account(&s.d).await;
+        let r = s.d.switch_account(SID, &api).await;
+        assert!(r.ok, "{r:?}");
+        assert_eq!(base_url(&s, 0).as_deref(), Some("https://api.example.com"));
+        assert_eq!(account_of(&s).as_deref(), Some(api.as_str()));
+        for other in ["home", ACCOUNT] {
+            let r = s.d.switch_account(SID, other).await;
+            assert_eq!(r.error.as_deref(), Some(switch::API_STAYS), "{other}");
+        }
+        assert_eq!(s.term.t().started.len(), 1);
+        assert_eq!(account_of(&s).as_deref(), Some(api.as_str()));
+    });
+}
+
+#[test]
+fn a_session_that_cannot_come_back_with_the_account_comes_back_with_its_own_and_says_why() {
+    rt().block_on(async {
+        let s = setup().await;
+        switching(&s);
+        s.term.t().fail_once = true;
+        let r = s.d.switch_account(SID, ACCOUNT).await;
+        let said = r.error.unwrap_or_default();
+        assert!(said.starts_with(switch::NOT_SWITCHED), "{said}");
+        assert!(said.contains("端末を用意できませんでした"), "{said}");
+        // Back with "home", which it ran with.
+        assert_eq!(config_dir(&s, 0), None);
+        assert!(s.d.managed().get(SID).unwrap().hibernated.is_none());
+        assert_eq!(account_of(&s), None);
+        assert_eq!(s.saved()[0].account, None);
+    });
+}
+
+#[test]
+fn a_switch_is_answered_and_told_only_while_its_beta_feature_is_enabled_and_only_for_gashos_sessions() {
+    rt().block_on(async {
+        let mut s = setup().await;
+        s.d.emit_capabilities();
+        assert!(capabilities(&mut s).unwrap().get("canSwitchAccount").is_none());
+        let r = s.d.switch_account(SID, ACCOUNT).await;
+        assert_eq!(r.error.as_deref(), Some(switch::BETA_OFF));
+
+        switching(&s);
+        s.d.emit_capabilities();
+        assert_eq!(capabilities(&mut s).unwrap()["canSwitchAccount"], true);
+        let r =
+            s.d.switch_account("55555555-2222-3333-4444-777777777777", ACCOUNT)
+                .await;
+        assert_eq!(r.error.as_deref(), Some(switch::NOT_GASHOS));
+        assert!(!signalled(&s.first.1));
     });
 }
