@@ -244,6 +244,8 @@ pub struct DaemonConfig {
     /// After how long without activity the sessions started from Gasho are hibernated (ms); None when that is turned
     /// off (`GASHO_HIBERNATE=off`; hibernate.rs).
     pub hibernate_after_ms: Option<i64>,
+    /// The mocks' folder while the mock agents are on (mock_agents::prepare); None with the real agents.
+    pub mock_home: Option<PathBuf>,
 }
 
 impl DaemonConfig {
@@ -348,6 +350,7 @@ pub fn load_config(creds: &Credentials) -> Result<DaemonConfig, String> {
             std::env::var("GASHO_HIBERNATE").ok().as_deref(),
             std::env::var("GASHO_HIBERNATE_AFTER_MINUTES").ok().as_deref(),
         ),
+        mock_home: None,
         state_dir,
     })
 }

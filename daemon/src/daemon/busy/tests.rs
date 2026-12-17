@@ -197,6 +197,7 @@ impl Fixture {
             attachments_dir: self.dir.join("attachments"),
             claude_tmp_dir: self.dir.join("claude-tmp"),
             hibernate_after_ms: None,
+            mock_home: None,
         };
         let mut launched = Launched::new(
             fake,

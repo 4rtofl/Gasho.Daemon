@@ -691,7 +691,8 @@ impl Agent {
                 | Step::SendFile { .. }
                 | Step::Background(_)
                 | Step::Subagent(_)
-                | Step::Automation(_) => {}
+                | Step::Automation(_)
+                | Step::OlderPageError(_) => {}
                 Step::Image(rel) => {
                     let cwd = self.store.load(session).map(|c| c.cwd).unwrap_or_default();
                     let _ = scenario::write_image(&cwd, &rel);
