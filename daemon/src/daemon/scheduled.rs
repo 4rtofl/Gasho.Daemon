@@ -512,7 +512,7 @@ mod tests {
     }
 
     /// What was sent so far, read once (last_of reads all): the last message of a kind, Null if none.
-    fn told(sent: &mut UnboundedReceiver<String>) -> impl Fn(&str) -> Value {
+    fn told(sent: &mut UnboundedReceiver<String>) -> impl Fn(&str) -> Value + use<> {
         let mut all = Vec::new();
         while let Ok(m) = sent.try_recv() {
             all.push(serde_json::from_str::<Value>(&m).unwrap());
