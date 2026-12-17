@@ -798,6 +798,7 @@ fn a_chat_of_claude_code_starts_with_web_tools_only_and_is_marked_saved_and_its_
                 Some(SessionProfile::Chat),
                 None,
                 false,
+                None,
             )
             .await;
         assert_eq!(r.session_id.as_deref(), Some(SID), "{r:?}");
@@ -886,6 +887,7 @@ fn a_chat_is_never_started_with_claude_in_chrome_or_with_a_profile_this_version_
                     Some(profile),
                     None,
                     false,
+                    None,
                 )
                 .await
             }
@@ -1110,6 +1112,53 @@ fn a_launch_from_another_session_remembers_it_as_the_parent_by_the_id_it_has_now
         );
         // A session gasho-daemon does not know of is no parent.
         assert_eq!(d.parent_at("stranger"), None);
+    });
+}
+
+#[test]
+fn a_session_a_reaction_starts_is_marked_and_saved_and_one_it_starts_is_not() {
+    rt().block_on(async {
+        let f = fixture();
+        let fake = Arc::new(FakeStart::new(&f));
+        let (d, _) = f.daemon(fake.clone());
+        // As an automation's run asks for it (daemon/automations.rs).
+        let r = d
+            .on_control(json!({ "op": "session.launch", "cwd": folder_of(&f), "name": "朝のまとめ", "trust": true, "reactionId": "a1" }))
+            .await;
+        assert_eq!(r["ok"], json!(true), "{r}");
+        assert_eq!(d.managed().get(SID).unwrap().reaction_id.as_deref(), Some("a1"));
+        let saved: Value = serde_json::from_str(&std::fs::read_to_string(f.dir.join("managed.json")).unwrap()).unwrap();
+        assert_eq!(saved[0]["reactionId"], "a1");
+        assert_eq!(d.control_sessions()[0]["reactionId"], "a1");
+        let info = || -> SessionInfo {
+            serde_json::from_value(
+                json!({ "sessionId": SID, "cwd": "/x", "status": "idle", "rcMode": "none", "prLinks": [] }),
+            )
+            .unwrap()
+        };
+        assert_eq!(d.launched_view(vec![info()])[0].reaction_id.as_deref(), Some("a1"));
+        // A session it starts with `gasho-daemon session launch` is a person's, as one started from a screen is.
+        d.managed().remove(SID);
+        let mut parent = ManagedSession::new("parent", "t-p", own_pid(), &f.dir.to_string_lossy(), "朝のまとめ");
+        parent.reaction_id = Some("a1".into());
+        d.managed().add(parent);
+        *fake.shown.lock().unwrap() = Shown::Trust;
+        let r = d
+            .on_control(json!({ "op": "session.launch", "cwd": folder_of(&f), "name": "child", "trust": true, "launchedBy": "parent" }))
+            .await;
+        assert_eq!(r["ok"], json!(true), "{r}");
+        let child = d.managed().get(SID).cloned().unwrap();
+        assert_eq!(child.launched_by.map(|p| p.session_id).as_deref(), Some("parent"));
+        assert_eq!(child.reaction_id, None);
+        assert_eq!(d.launched_view(vec![info()])[0].reaction_id, None);
+        assert!(
+            d.control_sessions()
+                .iter()
+                .find(|s| s["sessionId"] == SID)
+                .unwrap()
+                .get("reactionId")
+                .is_none()
+        );
     });
 }
 
@@ -3415,6 +3464,7 @@ fn a_session_starts_with_the_account_asked_for_keeps_it_and_says_it() {
                 None,
                 account,
                 false,
+                None,
             )
         };
         let picks = |sent: &mut tokio::sync::mpsc::UnboundedReceiver<String>| {
@@ -3553,6 +3603,7 @@ fn claude_code_gets_gashos_mcp_server_with_every_tool_and_their_paragraphs() {
                 Some(SessionProfile::Chat),
                 None,
                 false,
+                None,
             )
             .await;
         assert_eq!(r.session_id.as_deref(), Some(SID), "{r:?}");
@@ -3603,6 +3654,7 @@ fn an_api_connection_added_from_the_control_socket_starts_sessions_with_its_api_
                     None,
                     account.as_deref(),
                     false,
+                    None,
                 )
                 .await
             }

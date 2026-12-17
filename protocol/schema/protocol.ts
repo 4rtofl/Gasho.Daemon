@@ -261,6 +261,15 @@ export interface SessionInfo {
    * gasho-daemon before it was added.
    */
   automationId?: string;
+  /**
+   * The automation (a Reaction, 4rtofl/Gasho.Epic#823) that started this session when it ran (AutomationRun.sessionId):
+   * the screens put its tab apart from those of the sessions a person started (4rtofl/Gasho.Epic#955). Not the
+   * automation whose conversation the session is (`automationId`): that one has no reactionId. gasho-daemon keeps it
+   * with the session when it hibernates and comes back, is opened again (session.resume), and when gasho-daemon
+   * restarts; the automation may have been removed since. A session this one starts (`launchedBy`), and a fork of it,
+   * have none. Absent for the rest, and from a gasho-daemon before it was added.
+   */
+  reactionId?: string;
 }
 
 export interface SessionWork {

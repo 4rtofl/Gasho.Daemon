@@ -144,6 +144,11 @@ pub struct ManagedSession {
     /// when it is woken, opened again or forked (mcp::Tools::no_screen).
     #[serde(default, skip_serializing_if = "is_false")]
     pub no_screen: bool,
+    /// Started by an automation when it ran (a Reaction; daemon/automations.rs): its id (SessionInfo.reactionId). It
+    /// stays when the session hibernates and comes back, and across /clear; a fork, and a session this one starts with
+    /// `gasho-daemon session launch`, have none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reaction_id: Option<String>,
     /// What this version does not read (forkedAt, effort, scheduledAt, …), kept as it was.
     #[serde(flatten)]
     pub rest: Map<String, Value>,
@@ -245,6 +250,7 @@ impl ManagedSession {
             hibernated: None,
             woken_from: None,
             no_screen: false,
+            reaction_id: None,
             rest: Map::new(),
         }
     }

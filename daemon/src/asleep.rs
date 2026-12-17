@@ -1328,6 +1328,8 @@ impl Daemon {
         let mut m = ManagedSession::new(&id, &started.terminal, started.pid, &facts.cwd, &name);
         m.auto_name = titled.is_none();
         m.account = Some(account);
+        // A conversation a Reaction started stays its, opened again.
+        m.reaction_id = self.reaction_that_started(session_id);
         if chat {
             m.profile = Some("chat".into());
         }

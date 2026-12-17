@@ -323,6 +323,7 @@ pub(crate) fn new_session(row: &AgentRow) -> SessionInfo {
         github: None,
         hibernation: None,
         automation_id: None,
+        reaction_id: None,
         kind: None,
         last_activity_at: None,
         launched_by: None,

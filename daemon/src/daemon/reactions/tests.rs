@@ -615,6 +615,8 @@ async fn a_conversations_session_says_its_automation() {
     let (id, chat) = create(&d, &mut sent, "朝", None).await;
     managed(&d, &chat, &dir.path().join("data/reactions").join(&id), &[]);
     managed(&d, "work", dir.path(), &[]);
+    // A session the automation started when it ran is not its conversation.
+    d.managed().get_mut("work").unwrap().reaction_id = Some(id.clone());
     // A folder of an automation that is not there (any more).
     managed(&d, "gone", &dir.path().join("data/reactions").join("beef"), &[]);
     let info = |id: &str| {
@@ -627,6 +629,9 @@ async fn a_conversations_session_says_its_automation() {
     assert_eq!(view[0].automation_id.as_deref(), Some(id.as_str()));
     assert_eq!(view[1].automation_id, None);
     assert_eq!(view[2].automation_id, None);
+    // Its conversation was not started by a run of it.
+    assert_eq!(view[0].reaction_id, None);
+    assert_eq!(view[1].reaction_id.as_deref(), Some(id.as_str()));
 }
 
 #[tokio::test]

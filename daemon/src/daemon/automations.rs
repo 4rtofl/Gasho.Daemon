@@ -116,6 +116,16 @@ fn emoji_of(v: &Value) -> Result<Option<Option<String>>, String> {
     }
 }
 
+/// The session.launch of the control socket that starts the session of the automation `automation`'s run, marked as
+/// its (SessionInfo.reactionId).
+fn launch_request(automation: &str, cwd: &str, name: &str, chrome: bool) -> Value {
+    let mut launch = json!({ "op": "session.launch", "cwd": cwd, "name": name, "reactionId": automation });
+    if chrome {
+        launch["chrome"] = json!(true);
+    }
+    launch
+}
+
 /// An event that starts an automation.
 struct Due {
     automation: String,
@@ -125,6 +135,13 @@ struct Due {
 impl Daemon {
     pub(super) fn store(&self) -> std::sync::MutexGuard<'_, Store> {
         self.automations.store.lock().unwrap()
+    }
+
+    /// The automation that started the conversation `session_id` when it ran (SessionInfo.reactionId): that of the
+    /// session Gasho keeps of it, else that of a run kept that started it (one whose record is gone, opened again).
+    pub(crate) fn reaction_that_started(&self, session_id: &str) -> Option<String> {
+        let kept = self.managed().find(session_id).and_then(|m| m.reaction_id.clone());
+        kept.or_else(|| self.store().started_by(session_id))
     }
 
     /// Tells the Gasho server the list, when it has changed since it was last told.
@@ -408,7 +425,13 @@ impl Daemon {
                     };
                     let name: String = name.chars().take(60).collect();
                     match self
-                        .start_automation_session(&cwd, &name, &fill(&prompt, e), automation.chrome == Some(true))
+                        .start_automation_session(
+                            &automation.id,
+                            &cwd,
+                            &name,
+                            &fill(&prompt, e),
+                            automation.chrome == Some(true),
+                        )
                         .await
                     {
                         Ok((id, warning)) => {
@@ -481,9 +504,11 @@ impl Daemon {
 
     /// Starts a session in `cwd` as `gasho-daemon session launch` does (the Gasho server's default effort level and
     /// model; with Claude in Chrome when `chrome`), without answering Claude Code's question whether to trust the folder (a pull request's branch may
-    /// bring settings of its own), and sends the prompt. The session's id, and what went wrong with the prompt.
+    /// bring settings of its own), and sends the prompt. The session is marked as the automation `automation`'s
+    /// (SessionInfo.reactionId). The session's id, and what went wrong with the prompt.
     async fn start_automation_session(
         self: &Arc<Self>,
+        automation: &str,
         cwd: &str,
         name: &str,
         prompt: &str,
@@ -494,11 +519,7 @@ impl Daemon {
             started.push((cwd.into(), name.into(), prompt.into(), chrome));
             return Ok((format!("s{}", started.len()), None));
         }
-        let mut launch = json!({ "op": "session.launch", "cwd": cwd, "name": name });
-        if chrome {
-            launch["chrome"] = json!(true);
-        }
-        let r = self.on_control(launch).await;
+        let r = self.on_control(launch_request(automation, cwd, name, chrome)).await;
         let id = match r.get("sessionId").and_then(Value::as_str) {
             Some(id) if r.get("ok") == Some(&Value::Bool(true)) => id.to_string(),
             _ => {

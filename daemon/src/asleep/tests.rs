@@ -994,6 +994,101 @@ fn a_past_conversation_in_a_chats_folder_is_opened_again_as_a_chat() {
     });
 }
 
+// ---- sessions a Reaction started (SessionInfo.reactionId; 4rtofl/Gasho.Daemon#293) ----
+
+const REACTION: &str = "a1b2c3d4";
+
+/// A conversation of the folder in Claude Code's files.
+fn conversation(s: &Setup, id: &str, text: &str) {
+    let project = s
+        .claude_dir
+        .join("projects")
+        .join(crate::history::project_dir_name(&s.folder));
+    std::fs::create_dir_all(&project).unwrap();
+    std::fs::write(
+        project.join(format!("{id}.jsonl")),
+        format!(
+            "{}\n",
+            json!({ "type": "user", "cwd": s.folder, "message": { "role": "user", "content": text } })
+        ),
+    )
+    .unwrap();
+}
+
+#[test]
+fn a_session_a_reaction_started_stays_its_hibernated_after_a_restart_and_woken() {
+    rt().block_on(async {
+        let mut s = setup().await;
+        s.d.managed().get_mut(SID).unwrap().reaction_id = Some(REACTION.into());
+        s.d.hibernate_idle().await;
+        s.term.agents(json!([]));
+        s.d.refresh_wait().await;
+        assert_eq!(s.shown().unwrap()["reactionId"], REACTION);
+        let saved: Value = serde_json::from_str(&std::fs::read_to_string(s.dir.join("managed.json")).unwrap()).unwrap();
+        assert_eq!(saved[0]["reactionId"], REACTION);
+        // A restart of gasho-daemon keeps it.
+        let (again, sent) = s.make();
+        again.load_managed().await;
+        again.refresh_wait().await;
+        s.sent = sent;
+        assert_eq!(s.shown().unwrap()["reactionId"], REACTION);
+        assert_eq!(again.control_sessions()[0]["reactionId"], REACTION);
+        // Woken, it is still the Reaction's.
+        assert!(input(&again, SID, "続き").await.ok);
+        waking(&again).await;
+        let term = s.term.clone();
+        until("the input was typed", || term.entered().iter().any(|e| e == "続き")).await;
+        again.refresh_wait().await;
+        assert_eq!(s.shown().unwrap()["reactionId"], REACTION);
+        assert_eq!(again.managed().get(SID).unwrap().reaction_id.as_deref(), Some(REACTION));
+    });
+}
+
+#[test]
+fn a_fork_of_a_session_a_reaction_started_is_not_the_reactions() {
+    rt().block_on(async {
+        let s = setup().await;
+        s.d.managed().get_mut(SID).unwrap().reaction_id = Some(REACTION.into());
+        *s.term.listed_as.lock().unwrap() = FORK.into();
+        let r = s.d.fork(SID, None, None, None).await;
+        assert!(r.ok, "{r:?}");
+        assert_eq!(s.d.managed().get(FORK).unwrap().reaction_id, None);
+        assert_eq!(s.d.managed().get(SID).unwrap().reaction_id.as_deref(), Some(REACTION));
+    });
+}
+
+#[test]
+fn a_conversation_a_reaction_started_is_opened_again_as_its_after_its_session_was_removed() {
+    rt().block_on(async {
+        let s = setup().await;
+        let old = "55555555-2222-3333-4444-777777777777";
+        let other = "66666666-2222-3333-4444-777777777777";
+        conversation(&s, old, "朝のまとめ");
+        conversation(&s, other, "前の作業");
+        // The run that started it, as gasho-daemon keeps it (its record of Gasho's session is gone).
+        let mut store = crate::automations::Store::load(&s.dir);
+        store.add_run(
+            serde_json::from_value(json!({
+                "id": "r1", "automationId": REACTION, "name": "朝のまとめ", "at": now_ms() - HOUR,
+                "event": { "kind": "schedule", "at": now_ms() - HOUR }, "cwd": s.folder, "sessionId": old,
+            }))
+            .unwrap(),
+        );
+        store.save_runs();
+        let (again, _sent) = s.make();
+        again.load_managed().await;
+        *s.term.listed_as.lock().unwrap() = old.into();
+        let r = again.resume(old, None).await;
+        assert!(r.ok, "{r:?}");
+        assert_eq!(again.managed().get(old).unwrap().reaction_id.as_deref(), Some(REACTION));
+        // One that no run started is a person's.
+        *s.term.listed_as.lock().unwrap() = other.into();
+        let r = again.resume(other, None).await;
+        assert!(r.ok, "{r:?}");
+        assert_eq!(again.managed().get(other).unwrap().reaction_id, None);
+    });
+}
+
 #[test]
 fn the_model_names_read_from_the_picker_are_kept_in_models_json_and_a_shorter_list_is_not_taken() {
     rt().block_on(async {
