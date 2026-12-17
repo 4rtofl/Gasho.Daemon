@@ -93,8 +93,9 @@ Reactions の画面（Beta 機能 `reactions`。4rtofl/Gasho.Epic#823）を確�
 | `/mock:screen` | 画面を見る | （「/」からだけ） | 画面の道具で、端末の一覧を見て（`screen_devices`）、仮の Senju「モックの Senju（つながっている）」の画面を撮り（`screen_screenshot`）、一部を拡大する（`screen_zoom`）。このセッションで初めて見るときは、確認のカード（見る）が出る |
 | `/mock:screen-operate` | 画面を操作する | （「/」からだけ） | 「モックの Senju（つながっている）」の画面を撮り、入力欄を押し（`screen_click`）、「こんにちは、Gasho」を打ち（`screen_type_text`）、「送る」のボタンを押す。初めて操作するときは、確認のカード（操作する）が出る。ほかのセッションがその端末の操作の許可を持っていると、カードは「このセッションに移す」になる |
 | `/mock:screen-refused` | 画面が使えないとき | （「/」からだけ） | 「モックの Senju（止まっている）」と「モックの Senju（人の操作が要る）」の画面を撮ろうとし、断られた理由を返す |
+| `/mock:older-page-error` | 古いページの失敗 | （「/」からだけ。Claude Code だけ） | コマンド（`cat notes/01.md` など）を 40 回実行して、最新のページ（80 件）に入りきらない長さの記録を書き、このセッションの次の古いページの読み込みを、一度だけ失敗させる（下の「古いページの失敗」） |
 
-待つあいだ・質問・計画の承認・ファイルを送る・バックグラウンドの作業・サブエージェント・Reaction を決める・画面の 3 つは、そのときに動いているところを見るものなので、言葉を持たず、ふつうの返事の言葉の一覧にも出しません。見本の会話にも入れません。
+待つあいだ・質問・計画の承認・ファイルを送る・バックグラウンドの作業・サブエージェント・Reaction を決める・画面の 3 つ・古いページの失敗は、そのときに動いているところを見るものなので、言葉を持たず、ふつうの返事の言葉の一覧にも出しません。見本の会話にも入れません。
 
 「/」の一覧は、エージェントごとに、本物と同じ口で出します。gasho-daemon は、本物のときと同じに読みます。
 
@@ -156,13 +157,14 @@ Reactions の画面（Beta 機能 `reactions`。4rtofl/Gasho.Epic#823）を確�
 | `background` | `output`・`description` | コマンドをバックグラウンドで始める。ターンは待たずに進み、ターンが終わってから少しして（`GASHO_MOCK_AGENTS_DELAY_MS` の 20 倍。既定で 3 秒。いくつもあれば 1 つずつ）、`output` を出して終わる。`description` は、バックグラウンドの一覧での名前（無ければコマンド）。Antigravity に出すシナリオには置けない |
 | `subagent` | `type`・`prompt`・`result`・`in_background` | サブエージェント（説明は `subagent`、種類は `type`。既定は `general-purpose`）に `prompt` を渡し、`result` を答えさせる。ターンは、終わるまで待つ。`in_background` が `true` なら、待たずに進み、`background` と同じく、ターンが終わってから少しして終わる。`agents` が `["claude"]` のシナリオにだけ置ける |
 | `image` | | モックの PNG（`daemon/src/mock_agents/mock-image.png`）を、セッションのフォルダーの中のこの相対パス（`.png`）に、フォルダーも作って書く。画面には何も出さない。書けなくても、ターンは続ける |
+| `older_page_error` | | このセッションの次の古いページの読み込みを、この文の失敗にする印を、モックのフォルダーに置く（下の「古いページの失敗」）。画面には何も出さない。空でない文。`agents` が `["claude"]` のシナリオにだけ置ける |
 | `fail` | | ターンを、この文のエラーで止める。最後の歩みにだけ置ける |
 
-`{answer}` は、`question` より後の `text` にだけ書けます。`wait`・`automation`・`question`・`plan`・`send_file`・`background`・`subagent`・`image`・`screen` は、`sample` のあるシナリオには置けません。
+`{answer}` は、`question` より後の `text` にだけ書けます。`wait`・`automation`・`question`・`plan`・`send_file`・`background`・`subagent`・`image`・`screen`・`older_page_error` は、`sample` のあるシナリオには置けません。
 
 `send_file` で送れるのは、`daemon/src/mock_agents/samples/` のファイルです。ビルドのときに、このフォルダーのファイルをすべて gasho-daemon に埋め込みます（`daemon/build.rs`）。今は、画像（`gasho-mock-sample.png`）、動画（`gasho-mock-sample.mp4`。2 秒）、表（`gasho-mock-sample.csv`）、文（`gasho-mock-notes.txt`）です。画像と動画は、モックのために描いたものです。
 
-今ある種類だけのシナリオは、ファイルを 1 つ足すだけで、「/」の一覧に並び、動きます。形の誤ったファイル、知らない種類や鍵、無い `text_file`、`set_steps` が受けない `input`、画面の道具でない `screen` やその命令に読めない `input`、選択肢の数の誤った `question`、Claude Code のほかにも出す `plan` があると、`cargo test` が落ちます（`daemon/src/mock_agents/scenario.rs` の試験）。`samples/` に無い `send_file` のファイル、`background` を置いた Antigravity のシナリオ、Claude Code のほかにも出す `send_file`・`subagent`・`automation` でも落ちます。新しい種類は、`scenario.rs` の `Step` と `KINDS` に足し、各エージェントのモック（`claude.rs`・`codex.rs`・`agy.rs`）に、その見せ方を書きます。
+今ある種類だけのシナリオは、ファイルを 1 つ足すだけで、「/」の一覧に並び、動きます。形の誤ったファイル、知らない種類や鍵、無い `text_file`、`set_steps` が受けない `input`、画面の道具でない `screen` やその命令に読めない `input`、選択肢の数の誤った `question`、Claude Code のほかにも出す `plan` があると、`cargo test` が落ちます（`daemon/src/mock_agents/scenario.rs` の試験）。`samples/` に無い `send_file` のファイル、`background` を置いた Antigravity のシナリオ、Claude Code のほかにも出す `send_file`・`subagent`・`automation`・`older_page_error` でも落ちます。新しい種類は、`scenario.rs` の `Step` と `KINDS` に足し、各エージェントのモック（`claude.rs`・`codex.rs`・`agy.rs`）に、その見せ方を書きます。
 
 ### 見せ方
 
@@ -211,7 +213,28 @@ Reactions の画面（Beta 機能 `reactions`。4rtofl/Gasho.Epic#823）を確�
 
 Claude Code のモックは、同じ出来事に当たる hook を、本物と同じく同時に走らせます。PermissionRequest では、決めた答えが 1 つ届いた時点で進めます。`AskUserQuestion` には、設定のファイルの `gasho-daemon hooks relay` と、`--settings` の `gasho-terminal-host question-hook` の 2 つが当たり、gasho-daemon は、同時に届いた 2 つを 1 枚のカードにまとめ、答えを両方に返します（`permissions.rs` の `PermissionRequests::add`）。
 
-モックは、コマンドを実際には実行しません。ファイルは、送る見本のファイルと、`image` の歩みの PNG のほかは作りません。外に働きかけるのは、Claude Code の `gasho-daemon session wait` が control socket に送る `session.wait` と、`gasho-daemon automation edit` が送る `automation.list`・`automation.update`、3 つのエージェントの `screen` の歩みが送る `screen.call` だけです。
+モックは、コマンドを実際には実行しません。ファイルは、送る見本のファイルと、`image` の歩みの PNG と、`older_page_error` の歩みの印のほかは作りません。外に働きかけるのは、Claude Code の `gasho-daemon session wait` が control socket に送る `session.wait` と、`gasho-daemon automation edit` が送る `automation.list`・`automation.update`、3 つのエージェントの `screen` の歩みが送る `screen.call` だけです。
+
+### 古いページの失敗
+
+`/mock:older-page-error` は、Gasho.Web のめくる形の画面で、古いページの読み込みに失敗したときの出し方（「会話を読み込めませんでした：<理由>」と「もう一度」。4rtofl/Gasho.Epic#1004）を、検証ステージで触って確かめるためのものです。
+
+#### 確かめる手順
+
+1. Claude Code のモックのセッションを起動し、入力欄の「/」から `/mock:older-page-error` を選んで送る。メモを 40 個読んだ長い記録になる（このターンだけで 80 件を超える）
+2. 何か 1 つ送る（`/mock:plain` など）。2 件目のページになる
+3. 画面を読み込み直す。Gasho.Web は、会話の最新の 80 件だけを先に読むので、1 件目のページの中身は、まだ読んでいない
+4. 1 件目のページへ移る。前の部分の読み込み（`transcript.get` の `before`）が、「モックの失敗です：…」の失敗で返る
+5. 「もう一度」を押す。今度は読めて、1 件目のページが出る
+
+失敗するのは、印を置いたあとの古いページの読み込みの 1 回だけです。最新のページの読み込み（`before` の無いもの）では、印を使いません。もう一度失敗させるには、もう一度 `/mock:older-page-error` を送ります。
+
+#### 本物向けの処理への例外
+
+gasho-daemon の本物向けの処理は、モックのために変えていませんが、ここだけは例外です。古いページだけを失敗させる口が、本物の処理に無いためです。Claude Code の会話は、最新のページも古いページも同じ記録のファイルを読み直すので、ファイルを消す・読めなくすると、最新のページも失敗します。Codex と Antigravity の会話は、一度読んだものを gasho-daemon が手元に持つので、古いページの読み込みはエージェントに届きません。
+
+- `older_page_error` の歩みで、Claude Code のモックは、モックのフォルダーの `older-page-errors/<セッションの ID>` に、失敗の文を書く（`daemon/src/mock_agents.rs` の `fail_older_page`）
+- gasho-daemon は、モックが有効なとき（`DaemonConfig::mock_home` があるとき）だけ、Claude Code の会話の `before` のある `transcript.get` で、その印を読む。あれば印を消し、その文を `transcript.page` の `error` で返す（`daemon/src/daemon/conversation.rs` の `send_transcript_page`、`mock_agents.rs` の `take_older_page_error`）。本物のエージェントのときは、印を読みに行かない
 
 ### 画像
 
@@ -296,7 +319,7 @@ Claude Code のモックは、同じ出来事に当たる hook を、本物と�
 
 モックは gasho-daemon 自身の隠しサブコマンド `gasho-daemon mock-agent claude|codex|agy|qwen …` です。gasho-daemon は、state のフォルダーの `mock-agents/bin/` に、これを呼ぶ `claude`・`codex`・`agy`・`qwen` を書き、本物の代わりに起動します。`qwen` は Antigravity のモック（`agy.rs`）が Qwen Code の設定の項目（「思考なし」のある `reasoning_effort`）で答えるもので、会話は `qwen/` に置きます。Beta 機能「Qwen Code」が On のときだけ使われます。見本の会話はありません。
 
-それぞれのモックは、gasho-daemon が本物の CLI から読むものと同じ口で答えます。そのため、gasho-daemon のエージェントごとの処理（端末の画面の読み取り、フック、app-server、ACP）は、本物のときと同じに動きます。
+それぞれのモックは、gasho-daemon が本物の CLI から読むものと同じ口で答えます。そのため、gasho-daemon のエージェントごとの処理（端末の画面の読み取り、フック、app-server、ACP）は、本物のときと同じに動きます。例外は、古いページの読み込みを失敗させる 1 か所だけです（上の「古いページの失敗」）。
 
 | エージェント | モックが答える口 |
 |---|---|
@@ -324,6 +347,7 @@ Claude Code のモックは、同じ出来事に当たる hook を、本物と�
 | `mock-agents/logged-out/` | ログアウトした `home`。起動のたびに消す |
 | `mock-agents/senju.json` | 仮の Senju の登録（名前・端末の id・token） |
 | `mock-agents/senju-missing.txt` | 仮の Senju が無い理由。仮の Senju がつながると消す |
+| `mock-agents/older-page-errors/<セッションの ID>` | `older_page_error` の歩みの印（古いページの読み込みの失敗の文）。gasho-daemon が、その読み込みで消す |
 
 Codex の socket のパスが Unix socket の長さ（108 バイト）を超えるときは、`$XDG_RUNTIME_DIR/gasho-mock-codex-<ハッシュ>/` に置きます。
 

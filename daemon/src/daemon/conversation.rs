@@ -680,6 +680,14 @@ impl Daemon {
             self.hub.send(reply(Vec::new(), 0, 0, Some("session not found".into())));
             return;
         }
+        // With the mock agents on only: an older page that a mock made fail (mock_agents.rs).
+        if before.is_some()
+            && let Some(home) = &self.cfg.mock_home
+            && let Some(e) = crate::mock_agents::take_older_page_error(home, &session_id)
+        {
+            self.hub.send(reply(Vec::new(), 0, 0, Some(e)));
+            return;
+        }
         let Some(shared) = self.reading.get(&session_id) else {
             self.hub.send(empty());
             return;

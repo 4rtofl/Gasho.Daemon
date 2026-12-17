@@ -107,6 +107,7 @@ impl Fixture {
             attachments_dir: dir.join("attachments"),
             claude_tmp_dir: dir.join("claude-tmp"),
             hibernate_after_ms: None,
+            mock_home: None,
         };
         let launched = Launched::new(
             Arc::new(NoTerminals),

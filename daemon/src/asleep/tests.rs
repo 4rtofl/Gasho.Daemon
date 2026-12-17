@@ -287,6 +287,7 @@ fn make(
         attachments_dir: dir.join("attachments"),
         claude_tmp_dir: dir.join("claude-tmp"),
         hibernate_after_ms: Some(HOUR),
+        mock_home: None,
     };
     let mut launched = Launched::new(term.clone(), dir.join("managed.json"), "/x/host".into(), None);
     launched.enter_wait = Duration::from_millis(400);
