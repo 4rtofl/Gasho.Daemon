@@ -110,19 +110,17 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
-      # A certificate made here signs the build as the release signs its own (scripts/sign.ts), for the job tarball to
-      # check: the releases' certificate is a secret of the release alone.
-      - name: a certificate to sign with
-        run: node scripts/sign.ts key "$RUNNER_TEMP/signing" --name "Gasho Daemon (CI)" --env >>"$GITHUB_ENV"
       # Both builds spend most of their time on gasho-daemon alone (lto, codegen-units = 1), on one core: side by side,
       # the next version takes no longer than the release. It builds into a target/ of its own, since cargo builds one
-      # thing at a time in each.
+      # thing at a time in each. The release's build is signed with a certificate made for the run (GASHO_SIGNING=trial,
+      # scripts/sign.ts) as a release is with Developer ID: the hardened runtime and the identifiers, for the jobs
+      # tarball, install.sh and update to check and run. Apple's secrets are the release's alone.
       - name: native and the next version
         run: |
-          node scripts/native.ts darwin-arm64 &
+          GASHO_SIGNING=trial node scripts/native.ts darwin-arm64 &
           native=$!
           # Not signed: sign.ts changes the keychain search list while it signs, so two at once would undo each other's.
-          GASHO_SIGNING_P12= CARGO_TARGET_DIR="$PWD/target/next" node scripts/next-release.ts --platform darwin-arm64 --out dist/next &
+          GASHO_SIGNING=ad-hoc CARGO_TARGET_DIR="$PWD/target/next" node scripts/next-release.ts --platform darwin-arm64 --out dist/next &
           next=$!
           failed=0
           wait "$native" || failed=1
@@ -210,17 +208,20 @@ jobs:
         with:
           name: release
           path: dist/release
-      # On macOS, gasho-daemon must be signed with a certificate and the identifier (the job darwin signed it).
+      # On macOS, gasho-daemon and gasho-terminal-host must be signed with the hardened runtime, their identifiers and
+      # a certificate (the job darwin signed them with one of its run).
       - run: node scripts/check-release.ts
         env:
           GASHO_NATIVE_REQUIRED: "1"
-          GASHO_SIGNING_REQUIRED: "1"
+          GASHO_SIGNING_REQUIRED: trial
 
   # install.sh of the release, as a working server runs it (scripts/check-install.sh): from a folder laid out as
   # gasho.4rtofl.org/daemon/ is, into the runner's own home. A tarball that does not match changes nothing; the release
   # is put in versions/<version>/ with `current`, ~/.local/bin/gasho-daemon and the service's file. On macOS, with a
   # registration to a Gasho server that is not there, launchd starts it, and `gasho-daemon session list` reaches it.
-  # The tests of install.sh and of how a release fills it in (scripts/*.test.ts) run with each machine's sh first.
+  # The tests of install.sh and of how a release fills it in (scripts/*.test.ts) run with each machine's sh first. On
+  # macOS, the service runs the mock agents, and a session is started through it (scripts/check-session.sh): with the
+  # programs signed with the hardened runtime, gasho-daemon starts gasho-terminal-host, which starts the agent.
   install:
     name: install.sh (${{ matrix.platform }})
     needs: package
@@ -248,7 +249,10 @@ jobs:
         run: |
           mkdir -p ~/.config/gasho
           printf '{"server":"http://127.0.0.1:9","machineId":"ci","token":"ci","name":"ci"}\n' > ~/.config/gasho/daemon.json
+          echo GASHO_MOCK_AGENTS=1 > ~/.config/gasho/daemon.env
       - run: sh scripts/check-install.sh dist/release
+      - if: matrix.platform == 'darwin-arm64'
+        run: sh scripts/check-session.sh
       - if: always() && matrix.platform == 'darwin-arm64'
         name: the launchd agent and its log
         run: |

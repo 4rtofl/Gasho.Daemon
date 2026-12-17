@@ -72,6 +72,8 @@ export const SOURCES = [
   "claude-plugin",
   "scripts/pack.ts",
   "scripts/native.ts",
+  // How the programs of macOS are signed and notarized.
+  "scripts/sign.ts",
   "scripts/install.sh",
   "Cargo.toml",
   "Cargo.lock",
