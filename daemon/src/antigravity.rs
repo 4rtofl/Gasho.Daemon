@@ -89,6 +89,10 @@ pub struct Flavor {
     /// agy keeps after session/resume; else it is given to `start` each time the agent starts (Qwen Code's
     /// --append-system-prompt).
     pub prompt_in_meta: bool,
+    /// The mode (configOptions' category "mode") a session that is not a chat is put in once its conversation opens:
+    /// agy's "auto" (4rtofl/Gasho.Epic#1033). agy opens a conversation in its "default", also on session/resume and
+    /// session/load. None: the agent's own is left as it is.
+    pub mode: Option<&'static str>,
 }
 
 pub static ANTIGRAVITY: Flavor = Flavor {
@@ -97,6 +101,7 @@ pub static ANTIGRAVITY: Flavor = Flavor {
     levels: &LEVELS,
     login: LOGIN,
     prompt_in_meta: true,
+    mode: Some("auto"),
 };
 
 pub static QWEN: Flavor = Flavor {
@@ -105,6 +110,7 @@ pub static QWEN: Flavor = Flavor {
     levels: &QWEN_LEVELS,
     login: QWEN_LOGIN,
     prompt_in_meta: false,
+    mode: None,
 };
 
 impl Flavor {
@@ -1217,6 +1223,15 @@ impl AgySessions {
                 self.o.flavor.name
             ));
         }
+        // Told at the start only: one opened again is put in it again without a word (see open).
+        if let Err(e) = self.set_mode(&id, serial).await {
+            log!("could not set the mode of {}'s session {id} {e}", self.o.flavor.name);
+            why.push(format!(
+                "{} を {} のモードにできず、既定のモードのまま起動しました：{e}",
+                self.o.flavor.name,
+                self.o.flavor.mode.unwrap_or_default()
+            ));
+        }
         let warning = (!why.is_empty()).then(|| why.join("\n"));
         self.describe(&id, serial).await;
         self.save().await;
@@ -1265,6 +1280,52 @@ impl AgySessions {
             .await
             .map_err(|e| message_of(self.o.flavor, &e))?;
         self.take_config(id, serial, answer.get("configOptions").unwrap_or(&Value::Null), true);
+        self.changed();
+        Ok(())
+    }
+
+    /// Puts the session in the flavor's mode (agy's "auto"), unless it is a chat (which keeps the web-only agent's) or
+    /// is in it already. Refused when agy offers no such mode, or will not switch to it (agy's "auto" needs the
+    /// sandbox of its terminal).
+    async fn set_mode(&self, id: &str, serial: u64) -> Result<(), String> {
+        let Some(mode) = self.o.flavor.mode else {
+            return Ok(());
+        };
+        let (rpc, config_id) = {
+            let mut inner = self.lock();
+            let s = inner.session(id, serial).ok_or(NO_SESSION)?;
+            if s.saved.profile.is_some() {
+                return Ok(());
+            }
+            let (current, choices) = s
+                .select("mode")
+                .ok_or_else(|| format!("{} にモードの設定がありません。", self.o.flavor.name))?;
+            if current == mode {
+                return Ok(());
+            }
+            if !choices.iter().any(|(v, _)| v == mode) {
+                return Err(format!(
+                    "この {} には {mode} のモードがありません。",
+                    self.o.flavor.name
+                ));
+            }
+            let rpc = s
+                .rpc
+                .clone()
+                .filter(|r| r.open())
+                .ok_or_else(|| self.o.flavor.disconnected())?;
+            (rpc, s.config_id("mode").unwrap_or("mode".into()))
+        };
+        let answer = rpc
+            .request(
+                "session/set_config_option",
+                json!({ "sessionId": id, "configId": config_id, "value": mode }),
+                Some(REQUEST_TIMEOUT),
+            )
+            .await
+            .map_err(|e| message_of(self.o.flavor, &e))?;
+        // The mode is no model: the one the session runs on is kept as it is.
+        self.take_config(id, serial, answer.get("configOptions").unwrap_or(&Value::Null), false);
         self.changed();
         Ok(())
     }
@@ -1518,6 +1579,13 @@ impl AgySessions {
         if let Err(e) = level_set {
             log!(
                 "could not set the thinking level of {}'s session {id} again {e}",
+                self.o.flavor.name
+            );
+        }
+        // agy opens it again in its default mode. Not told again: its start told it when the mode could not be set.
+        if let Err(e) = self.set_mode(id, serial).await {
+            log!(
+                "could not set the mode of {}'s session {id} again {e}",
                 self.o.flavor.name
             );
         }
