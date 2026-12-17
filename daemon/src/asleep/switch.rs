@@ -79,7 +79,7 @@ impl Daemon {
             Err(why) => return error(why),
         };
         self.hibernate(&id, mode).await;
-        if !self.managed().get(&id).is_some_and(|m| m.hibernated.is_some()) {
+        if self.managed().get(&id).is_none_or(|m| m.hibernated.is_none()) {
             return error(NOT_HIBERNATED);
         }
         self.set_account(&id, Some(account.to_string())).await;
