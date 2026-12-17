@@ -511,6 +511,21 @@ mod tests {
         }
     }
 
+    /// What was sent so far, read once (last_of reads all): the last message of a kind, Null if none.
+    fn told(sent: &mut UnboundedReceiver<String>) -> impl Fn(&str) -> Value {
+        let mut all = Vec::new();
+        while let Ok(m) = sent.try_recv() {
+            all.push(serde_json::from_str::<Value>(&m).unwrap());
+        }
+        move |kind: &str| {
+            all.iter()
+                .rev()
+                .find(|m| m["type"] == kind)
+                .cloned()
+                .unwrap_or(Value::Null)
+        }
+    }
+
     fn create(session_id: &str, send_at: i64) -> HubToDaemon {
         HubToDaemon::ScheduleCreate {
             request_id: "r".into(),
@@ -554,8 +569,9 @@ mod tests {
         d.on_hub_message(HubToDaemon::Beta {
             enabled: vec![SCHEDULED_MESSAGES.into()],
         });
-        assert_eq!(last_of(&mut sent, "capabilities")["canScheduleMessages"], true);
-        assert_eq!(last_of(&mut sent, "scheduledMessages")["messages"], json!([]));
+        let last = told(&mut sent);
+        assert_eq!(last("capabilities")["canScheduleMessages"], true);
+        assert_eq!(last("scheduledMessages")["messages"], json!([]));
 
         // A time not after gasho-daemon's clock is refused, and so is a session it cannot type into.
         let (past, _) = command(&d, &mut sent, create("s1", now_ms() - 1)).await;
@@ -597,8 +613,9 @@ mod tests {
         // Disabled, the screens are told none, and the capabilities no longer say it.
         command(&d, &mut sent, create("s1", at)).await;
         d.on_hub_message(HubToDaemon::Beta { enabled: vec![] });
-        assert!(last_of(&mut sent, "capabilities").get("canScheduleMessages").is_none());
-        assert_eq!(last_of(&mut sent, "scheduledMessages")["messages"], json!([]));
+        let last = told(&mut sent);
+        assert!(last("capabilities").get("canScheduleMessages").is_none());
+        assert_eq!(last("scheduledMessages")["messages"], json!([]));
         assert_eq!(d.scheduled_messages().len(), 1);
     }
 
