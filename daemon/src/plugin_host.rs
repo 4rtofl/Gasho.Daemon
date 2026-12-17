@@ -99,7 +99,6 @@ pub struct HostProcess {
 }
 
 /// What a process starts with.
-
 pub struct Init {
     pub machine: MachineWire,
     pub settings: Map<String, Value>,

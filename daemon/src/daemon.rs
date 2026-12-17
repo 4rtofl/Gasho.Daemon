@@ -1774,12 +1774,6 @@ fn plugin_parts(
                 Box::pin(async move { d?.plugin_session(&id).await })
             })
         },
-        folders: Arc::new(move || {
-            daemon()
-                .map(|d| d.state.lock().unwrap().folders.clone())
-                .unwrap_or_default()
-        }),
-        github: Arc::new(GitHubProxy::new(cfg.gh_bin.clone())),
         run: {
             let daemon = daemon.clone();
             Arc::new(move |id| {
@@ -1792,6 +1786,12 @@ fn plugin_parts(
                 })
             })
         },
+        folders: Arc::new(move || {
+            daemon()
+                .map(|d| d.state.lock().unwrap().folders.clone())
+                .unwrap_or_default()
+        }),
+        github: Arc::new(GitHubProxy::new(cfg.gh_bin.clone())),
         enabled: cfg.run_plugins,
     });
     let hook_relay = HookRelay::new(
