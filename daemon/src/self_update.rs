@@ -630,6 +630,7 @@ fn result(ok: bool, error: Option<String>) -> CommandResult {
         ok,
         path: None,
         queued: None,
+        scheduled_id: None,
         session_id: None,
         skills: None,
         trust_warnings: None,

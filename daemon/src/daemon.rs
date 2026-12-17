@@ -379,6 +379,7 @@ fn failed(error: &str) -> CommandResult {
         ok: false,
         path: None,
         queued: None,
+        scheduled_id: None,
         session_id: None,
         skills: None,
         trust_warnings: None,
@@ -1693,6 +1694,9 @@ impl Daemon {
             | H::SessionCancelInput { request_id, .. }
             | H::SessionRename { request_id, .. }
             | H::SessionPin { request_id, .. }
+            | H::ScheduleCreate { request_id, .. }
+            | H::ScheduleEdit { request_id, .. }
+            | H::ScheduleCancel { request_id, .. }
             | H::SessionRemove { request_id, .. }
             | H::SessionEnd { request_id, .. }
             | H::WorktreeRemove { request_id, .. } => DaemonToHub::CommandResult {

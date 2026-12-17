@@ -245,6 +245,7 @@ pub fn result(ok: bool) -> CommandResult {
         ok,
         path: None,
         queued: None,
+        scheduled_id: None,
         session_id: None,
         skills: None,
         trust_warnings: None,
