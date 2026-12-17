@@ -136,6 +136,7 @@ Gasho が起動するセッション（4rtofl/Gasho.Epic#647）に、Gasho の M
 - サーバーは、更新で消えない gasho-daemon（install.sh で入れた版なら `current/gasho-daemon`、clone から作ったものはそれ自身）で動かす
 - 渡す道具は、セッションを起動するときに決まる。動いているセッションは、起動したときのまま。Codex の thread と Antigravity の会話は、渡した道具を記録に持ち（`visuals`・`steps`）、読み直すとき（休止からの再開、daemon の再起動、Codex の複製）にも同じサーバーを渡す
 - 渡す道具は `--tools` で絞る（`gasho-daemon mcp --tools visuals,steps`）。`visuals` は `visual_guide`・`visual_check`、`steps` は下の `set_steps`。`--tools` の無い `gasho-daemon mcp`（この前に起動したセッション）は、`visuals` だけを出す
+- 返答の中の表（4rtofl/Gasho.Epic#851、Beta 機能 `reply-data-table`）：On のあいだに起動・再開するセッションには `--tools` に `table` を足す。`visual_guide` に `data-table` の項目と表の上限（列 8 つ・行 500・セル 2000）を出し、`visual_check` が `data-table` を通し、決まりの文に「表は Markdown の表でなく data-table で書く」段落（`visuals.rs` の `TABLE_RULE_TEXT`）を足す。Off のときは、どれも出さず、`visual_check` は `data-table` を無い部品として返す。On と Off は記録に持たず、起動のたびに決める
 
 ### 作業の工程の道具 set_steps（#211）
 

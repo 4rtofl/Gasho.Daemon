@@ -55,6 +55,14 @@ use crate::util::{is_inside, js_len, now_ms};
 use crate::worktrees::{changes_problem, removable_worktree, remove_worktree, worktree_changes};
 
 const LAUNCH_TIMEOUT: Duration = Duration::from_secs(30);
+/// A Claude Code that is starting is looked at this often for its first LAUNCH_FAST_FOR (its file most often has its
+/// session id within half a second), then every LAUNCH_STEP.
+const LAUNCH_FAST_STEP: Duration = Duration::from_millis(100);
+const LAUNCH_FAST_FOR: Duration = Duration::from_secs(2);
+const LAUNCH_STEP: Duration = Duration::from_millis(500);
+/// `claude agents --json`, read on the side while Claude Code's file has no session id: not before this long after
+/// the start, and started again no sooner than LAUNCH_STEP after the last one (it is a heavy process).
+const LAUNCH_LIST_AFTER: Duration = Duration::from_secs(1);
 /// Removing a session: how long Claude Code may take to end after SIGTERM (Remote Control sessions take a moment).
 pub const REMOVE_WAIT: Duration = Duration::from_secs(8);
 /// Removing a session: how long a Claude Code that was stopped may take to be gone, before its temporary folder is
@@ -616,6 +624,7 @@ impl Daemon {
                             profile,
                             account.as_deref(),
                             false,
+                            None,
                         )
                         .await
                     }),
@@ -771,6 +780,7 @@ impl Daemon {
             None,
             None,
             false,
+            None,
         )
         .await
     }
@@ -779,6 +789,7 @@ impl Daemon {
     /// its model. `model` is Claude Code's, as its --model takes it (an alias such as sonnet, or a model's name).
     /// `profile`: a chat (chat.rs) of Claude Code, Codex or Antigravity; a session started in a chat's folder is one too.
     /// `account`: the account of Claude Code (of Codex) to start with (Daemon::account_to_start); the default when None.
+    /// `reaction`: the automation that starts it when it runs (ManagedSession::reaction_id); only Claude Code's are.
     #[allow(clippy::too_many_arguments)]
     pub async fn launch_with_profile(
         self: &Arc<Self>,
@@ -793,6 +804,7 @@ impl Daemon {
         profile: Option<SessionProfile>,
         account: Option<&str>,
         no_screen: bool,
+        reaction: Option<&str>,
     ) -> CommandResult {
         // A profile this version does not know is not started as an ordinary session.
         if profile == Some(SessionProfile::Unrecognized) {
@@ -910,6 +922,7 @@ impl Daemon {
         m.launched_by = parent;
         m.account = Some(account);
         m.no_screen = no_screen;
+        m.reaction_id = reaction.map(String::from);
         if chat {
             m.profile = Some("chat".into());
             self.l().chat_folders.add(&dir_text);
@@ -1110,7 +1123,8 @@ impl Daemon {
         o: &ClaudeStart,
     ) -> Result<ClaudeStarted, StartFailed> {
         let terminals = &self.l().terminals;
-        let deadline = Instant::now() + LAUNCH_TIMEOUT;
+        let begun = Instant::now();
+        let deadline = begun + LAUNCH_TIMEOUT;
         let mut mcp_declined = false;
         let mut resume_asked = false;
         let accept = |id: &str| o.accept.as_ref().is_none_or(|a| a(id));
@@ -1119,9 +1133,18 @@ impl Daemon {
         let listed: Arc<Mutex<Vec<AgentRow>>> = Arc::default();
         let listing = Arc::new(AtomicBool::new(false));
         let list_failed = Arc::new(AtomicBool::new(false));
+        let mut list_started: Option<Instant> = None;
+        // Claude Code's file can have the session id before its state, while a dialog may still be drawn: the screen
+        // is then looked at every LAUNCH_STEP, as before, until it has its state too.
+        let mut id_without_status = false;
         let fail = |e: &str| -> StartFailed { e.to_string().into() };
         while Instant::now() < deadline {
-            sleep(Duration::from_millis(500)).await;
+            let step = if id_without_status || begun.elapsed() >= LAUNCH_FAST_FOR {
+                LAUNCH_STEP
+            } else {
+                LAUNCH_FAST_STEP
+            };
+            sleep(step).await;
             // The dialogs are drawn at the bottom, in place of the prompt box. A conversation being resumed can quote
             // their words above it, so only a dialog that has the keys counts.
             let screen = terminals.screen(terminal).await.map(|s| s.plain).unwrap_or_default();
@@ -1188,16 +1211,25 @@ impl Daemon {
                 }
             }
             let reg = read_registry(&self.cfg.claude_dir, Int(pid)).await;
+            // Its state is written once its prompt box is up.
+            let has_status = reg
+                .as_ref()
+                .and_then(|r| r.status.as_deref())
+                .is_some_and(|s| !s.is_empty());
             let from_file = reg.and_then(|r| r.session_id).filter(|s| !s.is_empty() && accept(s));
-            let id = from_file.or_else(|| {
-                listed
+            id_without_status = from_file.is_some() && !has_status;
+            let in_file = from_file.is_some();
+            let id = match from_file {
+                // Without its state, the id is taken only after a whole LAUNCH_STEP, as it was before.
+                Some(id) => (has_status || step == LAUNCH_STEP).then_some(id),
+                None => listed
                     .lock()
                     .unwrap()
                     .iter()
                     .find(|r| r.pid == Some(Int(pid)) && r.session_id.as_deref().is_some_and(|s| !s.is_empty()))
                     .and_then(|r| r.session_id.clone())
-                    .filter(|s| accept(s))
-            });
+                    .filter(|s| accept(s)),
+            };
             if let Some(session_id) = id {
                 return Ok(ClaudeStarted {
                     session_id,
@@ -1210,7 +1242,13 @@ impl Daemon {
             if !is_alive(pid) {
                 break;
             }
-            if !listing.swap(true, Ordering::SeqCst) {
+            // The list only while the file has no id, and not as often as the screen is looked at.
+            if !in_file
+                && begun.elapsed() >= LAUNCH_LIST_AFTER
+                && list_started.is_none_or(|t| t.elapsed() >= LAUNCH_STEP)
+                && !listing.swap(true, Ordering::SeqCst)
+            {
+                list_started = Some(Instant::now());
                 let (bin, listed, listing, list_failed) = (
                     self.cfg.claude_bin.clone(),
                     listed.clone(),
@@ -2988,6 +3026,7 @@ impl Daemon {
                 i.account.clone_from(&m.account);
                 // A Reaction's conversation (reactions.rs): known by its folder.
                 i.automation_id = self.reaction_of_folder(&m.cwd).filter(|id| reactions.contains(id));
+                i.reaction_id.clone_from(&m.reaction_id);
                 if let Some(h) = &m.hibernated {
                     self.hibernated_info(&i.session_id.clone(), h, &mut i);
                 } else if pending > 0 && self.l().resume_blocked.lock().unwrap().contains(&m.terminal) {
@@ -3208,6 +3247,9 @@ impl Daemon {
                         None,
                         s("account").as_deref(),
                         flag("noScreen"),
+                        // Only an automation's run asks for it (daemon/automations.rs): parse_request keeps it out of
+                        // the requests of `gasho-daemon session launch`.
+                        s("reactionId").as_deref(),
                     )
                     .await,
                 )
@@ -3529,6 +3571,9 @@ impl Daemon {
                 }
                 if let Some(a) = &m.account {
                     o.insert("account".into(), json!(a));
+                }
+                if let Some(r) = &m.reaction_id {
+                    o.insert("reactionId".into(), json!(r));
                 }
                 let status = file
                     .and_then(|f| f.status)

@@ -228,6 +228,13 @@ struct FakeStart {
     trusted: bool,
     /// No effort level on the line above the prompt box: Claude Code shows one only for a while after a change.
     quiet: bool,
+    /// Claude Code's file (`registry`) has the session id without a state as soon as it starts.
+    id_first: bool,
+    /// Claude Code's file never has a state (as older ones wrote it).
+    no_status: bool,
+    /// The screen stays blank this long after the start, before its first dialog (or prompt box) is drawn.
+    blank_for: Option<Duration>,
+    blank_until: Mutex<Option<Instant>>,
 }
 
 impl FakeStart {
@@ -250,6 +257,10 @@ impl FakeStart {
             killed: Mutex::new(Vec::new()),
             trusted: false,
             quiet: false,
+            id_first: false,
+            no_status: false,
+            blank_for: None,
+            blank_until: Mutex::new(None),
         }
     }
 
@@ -265,6 +276,9 @@ impl FakeStart {
         }
         let pid = *self.pid.lock().unwrap();
         let mut row = json!({ "pid": pid, "sessionId": SID, "cwd": self.folder, "status": "idle" });
+        if self.no_status {
+            row.as_object_mut().unwrap().remove("status");
+        }
         if let Some(name) = self.listed_as {
             row["name"] = json!(name);
         }
@@ -282,15 +296,27 @@ impl FakeStart {
 impl SessionTerminal for FakeStart {
     fn start(&self, o: TerminalStart) -> BoxFuture<'_, Result<i64, String>> {
         self.started.lock().unwrap().push(o);
+        *self.blank_until.lock().unwrap() = self.blank_for.map(|b| Instant::now() + b);
+        let pid = *self.pid.lock().unwrap();
+        if self.id_first
+            && let Some(r) = &self.registry
+        {
+            std::fs::write(
+                r,
+                json!({ "pid": pid, "sessionId": SID, "cwd": self.folder }).to_string(),
+            )
+            .unwrap();
+        }
         if self.trusted {
             self.to(Shown::Repl);
         }
-        let pid = *self.pid.lock().unwrap();
         Box::pin(async move { Ok(pid) })
     }
 
     fn screen<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Result<Screen, String>> {
+        let blank = self.blank_until.lock().unwrap().is_some_and(|t| Instant::now() < t);
         let text = match *self.shown.lock().unwrap() {
+            _ if blank => String::new(),
             Shown::Trust => trust_screen_in(*self.cursor.lock().unwrap() == 1, &self.warnings, &self.repository),
             Shown::Mcp => mcp_screen(),
             Shown::Chrome => chrome_screen(),
@@ -484,6 +510,150 @@ fn with_claude_agents_printing_nothing_the_session_starts_with_the_id_in_claude_
 }
 
 #[test]
+fn a_claude_code_whose_file_has_its_id_and_state_at_once_is_launched_within_200_ms() {
+    rt().block_on(async {
+        let f = fixture();
+        std::fs::write(&f.claude, "#!/bin/sh\n").unwrap();
+        let mut fake = FakeStart::new(&f);
+        fake.trusted = true;
+        fake.registry = Some(f.claude_dir.join("sessions").join(format!("{}.json", own_pid())));
+        let fake = Arc::new(fake);
+        let (d, _) = f.daemon(fake.clone());
+        let at = Instant::now();
+        let r = d
+            .launch(&folder_of(&f), Some("clone-test"), false, None, false, None, None, None)
+            .await;
+        let took = at.elapsed();
+        assert_eq!(r.session_id.as_deref(), Some(SID), "{:?}", r.error);
+        assert!(took <= Duration::from_millis(200), "{took:?}");
+        assert!(fake.keys().is_empty());
+    });
+}
+
+/// Claude Code's file has the session id, but not yet its state, before the question whether to trust the folder is
+/// drawn.
+fn id_before_the_trust_question(f: &Fixture) -> Arc<FakeStart> {
+    let mut fake = FakeStart::new(f);
+    fake.registry = Some(f.claude_dir.join("sessions").join(format!("{}.json", own_pid())));
+    fake.id_first = true;
+    fake.blank_for = Some(Duration::from_millis(300));
+    Arc::new(fake)
+}
+
+#[test]
+fn while_claude_codes_file_has_the_id_without_a_state_the_launch_goes_on_and_answers_the_trust_question_with_one_yes() {
+    rt().block_on(async {
+        let f = fixture();
+        std::fs::write(&f.claude, "#!/bin/sh\n").unwrap();
+        let fake = id_before_the_trust_question(&f);
+        let (d, _) = f.daemon(fake.clone());
+        let r = d
+            .launch(&folder_of(&f), Some("clone-test"), true, None, false, None, None, None)
+            .await;
+        assert_eq!(r.session_id.as_deref(), Some(SID), "{:?}", r.error);
+        assert_eq!(fake.keys(), ["Down", "Enter"]);
+        assert!(fake.killed.lock().unwrap().is_empty());
+    });
+}
+
+#[test]
+fn while_claude_codes_file_has_the_id_without_a_state_a_launch_without_trust_still_stops_at_the_trust_question() {
+    rt().block_on(async {
+        let f = fixture();
+        std::fs::write(&f.claude, "#!/bin/sh\n").unwrap();
+        let fake = id_before_the_trust_question(&f);
+        let (d, _) = f.daemon(fake.clone());
+        let r = d
+            .launch(&folder_of(&f), Some("clone-test"), false, None, false, None, None, None)
+            .await;
+        assert!(!r.ok);
+        assert_eq!(r.needs_trust, Some(true));
+        assert!(r.error.unwrap().contains("まだ Claude Code に信頼されていません"));
+        assert!(fake.keys().is_empty());
+        assert_eq!(fake.killed.lock().unwrap().len(), 1);
+        assert!(!d.managed().has(SID));
+    });
+}
+
+#[test]
+fn a_claude_code_whose_file_never_has_a_state_is_still_launched_with_the_id_in_it() {
+    rt().block_on(async {
+        let f = fixture();
+        std::fs::write(&f.claude, "#!/bin/sh\n").unwrap();
+        let mut fake = FakeStart::new(&f);
+        fake.trusted = true;
+        fake.no_status = true;
+        fake.registry = Some(f.claude_dir.join("sessions").join(format!("{}.json", own_pid())));
+        let fake = Arc::new(fake);
+        let (d, _) = f.daemon(fake.clone());
+        let r = d
+            .launch(&folder_of(&f), Some("clone-test"), false, None, false, None, None, None)
+            .await;
+        assert_eq!(r.session_id.as_deref(), Some(SID), "{:?}", r.error);
+        assert!(fake.killed.lock().unwrap().is_empty());
+    });
+}
+
+#[test]
+fn while_claude_codes_file_has_no_id_claude_agents_is_started_after_a_second_and_then_once_in_half_a_second_at_most() {
+    rt().block_on(async {
+        let f = fixture();
+        let calls = f.dir.join("calls");
+        std::fs::write(
+            &f.claude,
+            format!(
+                "#!/bin/sh\ndate +%s%N >> '{}'\ncat '{}'\n",
+                calls.display(),
+                f.agents.display()
+            ),
+        )
+        .unwrap();
+        let mut fake = FakeStart::new(&f);
+        fake.trusted = true;
+        // Claude Code's file is never written: only the list has the session, from 2.6 s on.
+        fake.registry = Some(f.claude_dir.join("sessions").join("none.json"));
+        let fake = Arc::new(fake);
+        let (d, _) = f.daemon(fake.clone());
+        let row = json!([{ "pid": own_pid(), "sessionId": SID, "cwd": folder_of(&f), "status": "idle" }]);
+        let agents = f.agents.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(2600));
+            std::fs::write(agents, row.to_string()).unwrap();
+        });
+        let ns = || {
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        };
+        fake.to(Shown::Repl);
+        let begun = ns();
+        let started = d
+            .claude_listed("t", own_pid(), &folder_of(&f), "clone-test", &ClaudeStart::default())
+            .await;
+        assert_eq!(started.ok().map(|s| s.session_id).as_deref(), Some(SID));
+        let at: Vec<u128> = std::fs::read_to_string(&calls)
+            .unwrap()
+            .lines()
+            .map(|l| l.trim().parse().unwrap())
+            .collect();
+        assert!(at.len() >= 2, "{at:?}");
+        assert!(
+            at[0] >= begun + 1_000_000_000,
+            "first after {} ms",
+            at[0].saturating_sub(begun) / 1_000_000
+        );
+        for w in at.windows(2) {
+            assert!(
+                w[1] - w[0] >= 400_000_000,
+                "again after {} ms",
+                (w[1] - w[0]) / 1_000_000
+            );
+        }
+    });
+}
+
+#[test]
 fn a_claude_code_that_ends_before_it_has_a_session_id_fails_the_launch_and_its_terminal_is_closed() {
     rt().block_on(async {
         let f = fixture();
@@ -628,6 +798,7 @@ fn a_chat_of_claude_code_starts_with_web_tools_only_and_is_marked_saved_and_its_
                 Some(SessionProfile::Chat),
                 None,
                 false,
+                None,
             )
             .await;
         assert_eq!(r.session_id.as_deref(), Some(SID), "{r:?}");
@@ -716,6 +887,7 @@ fn a_chat_is_never_started_with_claude_in_chrome_or_with_a_profile_this_version_
                     Some(profile),
                     None,
                     false,
+                    None,
                 )
                 .await
             }
@@ -940,6 +1112,53 @@ fn a_launch_from_another_session_remembers_it_as_the_parent_by_the_id_it_has_now
         );
         // A session gasho-daemon does not know of is no parent.
         assert_eq!(d.parent_at("stranger"), None);
+    });
+}
+
+#[test]
+fn a_session_a_reaction_starts_is_marked_and_saved_and_one_it_starts_is_not() {
+    rt().block_on(async {
+        let f = fixture();
+        let fake = Arc::new(FakeStart::new(&f));
+        let (d, _) = f.daemon(fake.clone());
+        // As an automation's run asks for it (daemon/automations.rs).
+        let r = d
+            .on_control(json!({ "op": "session.launch", "cwd": folder_of(&f), "name": "朝のまとめ", "trust": true, "reactionId": "a1" }))
+            .await;
+        assert_eq!(r["ok"], json!(true), "{r}");
+        assert_eq!(d.managed().get(SID).unwrap().reaction_id.as_deref(), Some("a1"));
+        let saved: Value = serde_json::from_str(&std::fs::read_to_string(f.dir.join("managed.json")).unwrap()).unwrap();
+        assert_eq!(saved[0]["reactionId"], "a1");
+        assert_eq!(d.control_sessions()[0]["reactionId"], "a1");
+        let info = || -> SessionInfo {
+            serde_json::from_value(
+                json!({ "sessionId": SID, "cwd": "/x", "status": "idle", "rcMode": "none", "prLinks": [] }),
+            )
+            .unwrap()
+        };
+        assert_eq!(d.launched_view(vec![info()])[0].reaction_id.as_deref(), Some("a1"));
+        // A session it starts with `gasho-daemon session launch` is a person's, as one started from a screen is.
+        d.managed().remove(SID);
+        let mut parent = ManagedSession::new("parent", "t-p", own_pid(), &f.dir.to_string_lossy(), "朝のまとめ");
+        parent.reaction_id = Some("a1".into());
+        d.managed().add(parent);
+        *fake.shown.lock().unwrap() = Shown::Trust;
+        let r = d
+            .on_control(json!({ "op": "session.launch", "cwd": folder_of(&f), "name": "child", "trust": true, "launchedBy": "parent" }))
+            .await;
+        assert_eq!(r["ok"], json!(true), "{r}");
+        let child = d.managed().get(SID).cloned().unwrap();
+        assert_eq!(child.launched_by.map(|p| p.session_id).as_deref(), Some("parent"));
+        assert_eq!(child.reaction_id, None);
+        assert_eq!(d.launched_view(vec![info()])[0].reaction_id, None);
+        assert!(
+            d.control_sessions()
+                .iter()
+                .find(|s| s["sessionId"] == SID)
+                .unwrap()
+                .get("reactionId")
+                .is_none()
+        );
     });
 }
 
@@ -3245,6 +3464,7 @@ fn a_session_starts_with_the_account_asked_for_keeps_it_and_says_it() {
                 None,
                 account,
                 false,
+                None,
             )
         };
         let picks = |sent: &mut tokio::sync::mpsc::UnboundedReceiver<String>| {
@@ -3383,6 +3603,7 @@ fn claude_code_gets_gashos_mcp_server_with_every_tool_and_their_paragraphs() {
                 Some(SessionProfile::Chat),
                 None,
                 false,
+                None,
             )
             .await;
         assert_eq!(r.session_id.as_deref(), Some(SID), "{r:?}");
@@ -3433,6 +3654,7 @@ fn an_api_connection_added_from_the_control_socket_starts_sessions_with_its_api_
                     None,
                     account.as_deref(),
                     false,
+                    None,
                 )
                 .await
             }

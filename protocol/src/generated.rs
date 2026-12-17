@@ -10824,6 +10824,10 @@ impl ::std::convert::From<&SessionAwaiting> for SessionAwaiting {
 ///    "rcMode": {
 ///      "$ref": "#/definitions/RcMode"
 ///    },
+///    "reactionId": {
+///      "description": "The automation (a Reaction, 4rtofl/Gasho.Epic#823) that started this session when it ran (AutomationRun.sessionId): the screens put its tab apart from those of the sessions a person started (4rtofl/Gasho.Epic#955). Not the automation whose conversation the session is (`automationId`): that one has no reactionId. gasho-daemon keeps it with the session when it hibernates and comes back, is opened again (session.resume), and when gasho-daemon restarts; the automation may have been removed since. A session this one starts (`launchedBy`), and a fork of it, have none. Absent for the rest, and from a gasho-daemon before it was added.",
+///      "type": "string"
+///    },
 ///    "repos": {
 ///      "description": "Repositories inside the folder, when the folder is not in a repository but holds some (a workspace of repos).",
 ///      "type": "array",
@@ -11032,6 +11036,13 @@ pub struct SessionInfo {
     pub queued_inputs: ::std::option::Option<::std::vec::Vec<WaitingInput>>,
     #[serde(rename = "rcMode")]
     pub rc_mode: RcMode,
+    ///The automation (a Reaction, 4rtofl/Gasho.Epic#823) that started this session when it ran (AutomationRun.sessionId): the screens put its tab apart from those of the sessions a person started (4rtofl/Gasho.Epic#955). Not the automation whose conversation the session is (`automationId`): that one has no reactionId. gasho-daemon keeps it with the session when it hibernates and comes back, is opened again (session.resume), and when gasho-daemon restarts; the automation may have been removed since. A session this one starts (`launchedBy`), and a fork of it, have none. Absent for the rest, and from a gasho-daemon before it was added.
+    #[serde(
+        rename = "reactionId",
+        default,
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub reaction_id: ::std::option::Option<::std::string::String>,
     ///Repositories inside the folder, when the folder is not in a repository but holds some (a workspace of repos).
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub repos: ::std::option::Option<::std::vec::Vec<SessionRepo>>,

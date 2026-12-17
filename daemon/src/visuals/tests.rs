@@ -9,7 +9,7 @@ use std::collections::BTreeSet;
 use serde_json::{Value, json};
 
 use super::check::{CheckResult, check_visual, stringify, unfence};
-use super::{CATALOG, RULE_TEXT, guide};
+use super::{CATALOG, RULE_TEXT, TABLE_RULE_TEXT, guide};
 
 fn fixtures() -> Vec<Value> {
     let file = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/visuals/check.json");
@@ -30,7 +30,7 @@ fn fixture_paths(f: &Value, key: &str) -> BTreeSet<String> {
 }
 
 fn check(v: Value) -> CheckResult {
-    check_visual(&v.to_string())
+    check_visual(&v.to_string(), true)
 }
 
 fn warned(r: &CheckResult) -> BTreeSet<String> {
@@ -48,10 +48,14 @@ fn set(items: &[&str]) -> BTreeSet<String> {
 #[test]
 fn visual_check_gives_what_the_prototype_gives_for_each_of_its_fixtures() {
     let all = fixtures();
-    assert_eq!(all.len(), 43);
+    assert_eq!(all.len(), 62);
     for f in all {
         let name = f["name"].as_str().unwrap();
-        let r = check_visual(f["json"].as_str().unwrap());
+        // A fixture checked with the Beta feature disabled says so ("off"); the others are checked with it enabled.
+        let table = !f["off"]
+            .as_array()
+            .is_some_and(|off| off.iter().any(|id| id == "reply-data-table"));
+        let r = check_visual(f["json"].as_str().unwrap(), table);
         assert_eq!(r.ok, f["ok"].as_bool().unwrap(), "{name}: {r:?}");
         assert_eq!(paths(&r.errors), fixture_paths(&f, "errors"), "{name}: {r:?}");
         assert_eq!(paths(&r.warnings), fixture_paths(&f, "warnings"), "{name}: {r:?}");
@@ -86,7 +90,7 @@ fn visual_check_takes_the_block_with_its_fence_too() {
     assert_eq!(unfence(&format!("```gasho-ui\n{json}\n```")), json);
     assert_eq!(unfence(&format!("\n```gasho-ui\n{json}\n```\n\n")), json);
     assert_eq!(unfence(&format!("```json\n{json}\n")), json);
-    let r = check_visual(unfence(&format!("```gasho-ui\n{json}\n```")));
+    let r = check_visual(unfence(&format!("```gasho-ui\n{json}\n```")), true);
     assert!(r.ok, "{r:?}");
     assert_eq!(
         r.block.unwrap(),
@@ -96,28 +100,28 @@ fn visual_check_takes_the_block_with_its_fence_too() {
 
 #[test]
 fn visual_check_says_why_json_cannot_be_read() {
-    let r = check_visual(r#"{ "component": "stat-card", "stats": [1, 2,] }"#);
+    let r = check_visual(r#"{ "component": "stat-card", "stats": [1, 2,] }"#, true);
     assert_eq!(
         r.errors[0].message,
         "JSON として読めません（最後の要素の後ろの「,」を消します）"
     );
-    let r = check_visual("{ // 題\n \"component\": \"stat-card\" }");
+    let r = check_visual("{ // 題\n \"component\": \"stat-card\" }", true);
     assert_eq!(
         r.errors[0].message,
         "JSON として読めません（JSON にコメントは書けません）"
     );
-    let r = check_visual("{ \"component\": ");
+    let r = check_visual("{ \"component\": ", true);
     assert!(r.errors[0].message.starts_with("JSON として読めません："), "{r:?}");
     for not_object in ["[1]", "\"stat-card\"", "3", "null"] {
         assert_eq!(
-            check_visual(not_object).errors[0].message,
+            check_visual(not_object, true).errors[0].message,
             "JSON のオブジェクト（{ … }）で書きます"
         );
     }
-    let r = check_visual(&format!(
-        "{{\"component\":\"stat-card\",\"x\":\"{}\"}}",
-        "a".repeat(64 * 1024)
-    ));
+    let r = check_visual(
+        &format!("{{\"component\":\"stat-card\",\"x\":\"{}\"}}", "a".repeat(64 * 1024)),
+        true,
+    );
     assert_eq!(
         r.errors[0].message,
         "JSON が 64 KB を超えています。点を減らすか、まとめます"
@@ -290,7 +294,7 @@ fn the_tidied_block_is_written_as_javascript_writes_it() {
 
 #[test]
 fn visual_guide_gives_a_component_or_every_one_with_the_shape_and_the_rules() {
-    let all = guide(None);
+    let all = guide(None, true);
     for e in &CATALOG {
         assert!(all.contains(&format!("### {}（{}）", e.id, e.name)), "{}", e.id);
         assert!(all.contains(e.shape));
@@ -316,19 +320,48 @@ fn visual_guide_gives_a_component_or_every_one_with_the_shape_and_the_rules() {
     }
     // One component, by its id or its name.
     for about in ["bar-chart", "Bar Chart", " BAR-CHART "] {
-        let one = guide(Some(about));
+        let one = guide(Some(about), true);
         assert!(one.contains("### bar-chart（Bar Chart）"), "{about}");
         assert!(!one.contains("### donut-chart"), "{about}");
         assert!(one.contains("## 共通の形"));
     }
     // What is to be shown: every component, to choose from.
-    let want = guide(Some("リポジトリ別の内訳"));
+    let want = guide(Some("リポジトリ別の内訳"), true);
     assert!(want.starts_with("# 見せたいもの：リポジトリ別の内訳"));
     assert!(want.contains("### donut-chart") && want.contains("### traffic-card"));
     // One that a reply cannot use: why, and those it can.
-    let live = guide(Some("live-line-chart"));
+    let live = guide(Some("live-line-chart"), true);
     assert!(live.contains("返答では使えません") && live.contains("interactive-area-chart"));
-    assert_eq!(guide(Some("  ")), all);
+    assert_eq!(guide(Some("  "), true), all);
     // The rule names the tools.
     assert!(RULE_TEXT.contains("visual_guide") && RULE_TEXT.contains("visual_check") && RULE_TEXT.contains("gasho-ui"));
+}
+
+// 4rtofl/Gasho.Epic#851: data-table, and the rule on tables, only while the Beta feature reply-data-table is enabled.
+#[test]
+fn visual_guide_tells_of_data_table_only_with_the_tables() {
+    let on = guide(None, true);
+    let off = guide(None, false);
+    assert!(on.contains("### data-table（Data Table）"));
+    assert!(on.contains("列 8 つ・行 500・セル（行 × 列）2000"));
+    assert!(on.contains("行が少なくても data-table で書く"));
+    assert!(!off.contains("data-table"));
+    for e in CATALOG.iter().filter(|e| e.id != "data-table") {
+        assert!(off.contains(&format!("### {}（{}）", e.id, e.name)), "{}", e.id);
+    }
+    // Asked for by name while disabled: every component there is, to choose from.
+    let asked = guide(Some("data-table"), false);
+    assert!(asked.starts_with("# 見せたいもの：data-table") && !asked.contains("### data-table"));
+    assert!(guide(Some("表"), false).contains("文か Markdown の表で書く"));
+    assert!(guide(Some("表"), true).contains("表にするものは data-table で書く"));
+    assert!(TABLE_RULE_TEXT.contains("data-table") && TABLE_RULE_TEXT.contains("Markdown"));
+    assert!(!RULE_TEXT.contains("data-table"));
+
+    // visual_check: a component that is not there.
+    let table = json!({ "component": "data-table", "columns": [{ "key": "a", "label": "A", "type": "text" }], "rows": [{ "a": 1 }] });
+    let r = check_visual(&table.to_string(), false);
+    assert!(!r.ok);
+    assert_eq!(erred(&r), set(&["component"]));
+    assert!(!r.errors[0].message.contains("・data-table"), "{:?}", r.errors);
+    assert!(check(table).ok);
 }
