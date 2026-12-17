@@ -147,6 +147,24 @@ Gasho が起動するセッション（4rtofl/Gasho.Epic#702）に、同じ MCP 
 - 状態は持たない。画面（Gasho.Web）は、会話の記録にある `set_steps` の呼び出しの入力から工程を組み立てる。記録での名前は、Claude Code と Codex が `mcp__gasho__set_steps`（Codex は `mcpToolCall` を gasho-daemon がこの名前にする）、Antigravity は agy が付ける名前のまま（本物では確かめていない。モックは `mcp_gasho_set_steps`）
 - Claude Code に `CLAUDE_CODE_ENABLE_TODO_TOOLS` は付けない（Claude Code の TaskCreate と 2 重にしない）
 
+### Claude Code の会話の記録での Stop の hook の止め（4rtofl/Gasho.Epic#469）
+
+Stop の hook が Claude のターンの終わりを止め、Claude が続けた所（止められた所）を、gasho-daemon は、Claude Code の会話の記録（`projects/<フォルダー>/<セッションの id>.jsonl`）の 1 行の本文の頭の文で見分けます（`daemon/src/transcript.rs` の `parse_record`）。Claude Code が決まりとして示した形ではなく、Claude Code 2.1.341 の記録から読み取った前提です（4rtofl/Gasho.Daemon#180）。
+
+- 見分ける行：`type` が `user`、`isMeta` が true、`isSidechain` が true でない行のうち、本文（`message.content`。文字列か、text のブロックをつないだもの）が `Stop hook feedback:` で始まるもの。hook の言ったことを Claude に渡す行で、Claude Code は止めるたびに 1 行書く
+- この行で見分ける理由：hook が `decision: "block"` で止めても、exit 2 で止めても書かれるため。`hook_blocking_error` の attachment の行は、`decision: "block"` のときしか書かれず、PreToolUse など、ほかの hook が止めたときにも書かれる
+- 送るもの：その行を、`role: "system"`・`blocks: []`・`stopBlocked: true` の記録にして送る（hook の文は送らない）。画面のめくる形のページ（Gasho.Hub の `docs/session-paging.md`）は、これより前の Claude の最後の文を、止められる前の回答として全文で出す。ほかの isMeta の行と、サブエージェントの会話の中の止めは、記録にしない
+
+Claude Code の版が上がってこの文が変わると、次のようになります。気づけるよう、何を見ればよいかを書いておきます。
+
+- 症状：gasho-daemon は止められた所を見分けず、`stopBlocked` の記録を送らない。誤りもログも出ない。画面では、止められたやりとりで、止められる前の回答が全文で出ず、「途中の発言を見る」の中に入り、止められたあとの最後の回答だけが出る（Gasho.Web の `apps/web/src/lib/turns.ts` の `pageParts`）
+- 試験：`daemon/src/transcript.rs` の `where_a_stop_hook_kept_claude_going_is_an_entry_with_no_blocks_and_other_hooks_blocks_are_not`。2 通りの止め方の並びを読ませ、止められた所ごとに記録が 1 つ出ることと、PreToolUse の止めと sidechain の行からは出ないことを確かめる。記録の行は試験の中に手で書いた 2.1.341 の形なので、Claude Code の文が変わっても、この試験は落ちない。文が変わったら、この試験の行と `parse_record` の判定を一緒に直す
+- 確かめ方：Stop の hook で止めたセッションの記録で、次の数が止めた回数と同じかを見る。0 なら、文が変わっている。そのときは、同じ記録の isMeta の user の行を読み、hook の文を渡している行の頭を確かめる
+
+```sh
+grep -h '"isMeta":true' ~/.claude/projects/<フォルダー>/<セッションの id>.jsonl | grep -c '"Stop hook feedback:'
+```
+
 ### 公開
 
 `.github/workflows/release.yml`（`scripts/release.ts`）は `workflow_dispatch` だけで動きます。4rtofl/Gasho.Epic の `infra/release-trigger`（Cloudflare Worker）が 15 分ごとに起動します。

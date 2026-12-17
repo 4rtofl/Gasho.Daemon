@@ -1,0 +1,180 @@
+{
+  "id": "older-page-error",
+  "name": "古いページの失敗",
+  "description": "最新のページに入りきらない長い記録を書き、次の古いページの読み込みを一度だけ失敗させる",
+  "agents": [
+    "claude"
+  ],
+  "order": 160,
+  "steps": [
+    {
+      "text": "「{quoted}」ですね。古いページの読み込みが失敗する場面を作ります。最新のページ（80 件）に入りきらないよう、メモを 40 個読んで、長い記録にします。"
+    },
+    {
+      "command": "cat notes/01.md",
+      "output": "# メモ 01\nモックの中身です。"
+    },
+    {
+      "command": "cat notes/02.md",
+      "output": "# メモ 02\nモックの中身です。"
+    },
+    {
+      "command": "cat notes/03.md",
+      "output": "# メモ 03\nモックの中身です。"
+    },
+    {
+      "command": "cat notes/04.md",
+      "output": "# メモ 04\nモックの中身です。"
+    },
+    {
+      "command": "cat notes/05.md",
+      "output": "# メモ 05\nモックの中身です。"
+    },
+    {
+      "command": "cat notes/06.md",
+      "output": "# メモ 06\nモックの中身です。"
+    },
+    {
+      "command": "cat notes/07.md",
+      "output": "# メモ 07\nモックの中身です。"
+    },
+    {
+      "command": "cat notes/08.md",
+      "output": "# メモ 08\nモックの中身です。"
+    },
+    {
+      "command": "cat notes/09.md",
+      "output": "# メモ 09\nモックの中身です。"
+    },
+    {
+      "command": "cat notes/10.md",
+      "output": "# メモ 10\nモックの中身です。"
+    },
+    {
+      "command": "cat notes/11.md",
+      "output": "# メモ 11\nモックの中身です。"
+    },
+    {
+      "command": "cat notes/12.md",
+      "output": "# メモ 12\nモックの中身です。"
+    },
+    {
+      "command": "cat notes/13.md",
+      "output": "# メモ 13\nモックの中身です。"
+    },
+    {
+      "command": "cat notes/14.md",
+      "output": "# メモ 14\nモックの中身です。"
+    },
+    {
+      "command": "cat notes/15.md",
+      "output": "# メモ 15\nモックの中身です。"
+    },
+    {
+      "command": "cat notes/16.md",
+      "output": "# メモ 16\nモックの中身です。"
+    },
+    {
+      "command": "cat notes/17.md",
+      "output": "# メモ 17\nモックの中身です。"
+    },
+    {
+      "command": "cat notes/18.md",
+      "output": "# メモ 18\nモックの中身です。"
+    },
+    {
+      "command": "cat notes/19.md",
+      "output": "# メモ 19\nモックの中身です。"
+    },
+    {
+      "command": "cat notes/20.md",
+      "output": "# メモ 20\nモックの中身です。"
+    },
+    {
+      "command": "cat notes/21.md",
+      "output": "# メモ 21\nモックの中身です。"
+    },
+    {
+      "command": "cat notes/22.md",
+      "output": "# メモ 22\nモックの中身です。"
+    },
+    {
+      "command": "cat notes/23.md",
+      "output": "# メモ 23\nモックの中身です。"
+    },
+    {
+      "command": "cat notes/24.md",
+      "output": "# メモ 24\nモックの中身です。"
+    },
+    {
+      "command": "cat notes/25.md",
+      "output": "# メモ 25\nモックの中身です。"
+    },
+    {
+      "command": "cat notes/26.md",
+      "output": "# メモ 26\nモックの中身です。"
+    },
+    {
+      "command": "cat notes/27.md",
+      "output": "# メモ 27\nモックの中身です。"
+    },
+    {
+      "command": "cat notes/28.md",
+      "output": "# メモ 28\nモックの中身です。"
+    },
+    {
+      "command": "cat notes/29.md",
+      "output": "# メモ 29\nモックの中身です。"
+    },
+    {
+      "command": "cat notes/30.md",
+      "output": "# メモ 30\nモックの中身です。"
+    },
+    {
+      "command": "cat notes/31.md",
+      "output": "# メモ 31\nモックの中身です。"
+    },
+    {
+      "command": "cat notes/32.md",
+      "output": "# メモ 32\nモックの中身です。"
+    },
+    {
+      "command": "cat notes/33.md",
+      "output": "# メモ 33\nモックの中身です。"
+    },
+    {
+      "command": "cat notes/34.md",
+      "output": "# メモ 34\nモックの中身です。"
+    },
+    {
+      "command": "cat notes/35.md",
+      "output": "# メモ 35\nモックの中身です。"
+    },
+    {
+      "command": "cat notes/36.md",
+      "output": "# メモ 36\nモックの中身です。"
+    },
+    {
+      "command": "cat notes/37.md",
+      "output": "# メモ 37\nモックの中身です。"
+    },
+    {
+      "command": "cat notes/38.md",
+      "output": "# メモ 38\nモックの中身です。"
+    },
+    {
+      "command": "cat notes/39.md",
+      "output": "# メモ 39\nモックの中身です。"
+    },
+    {
+      "command": "cat notes/40.md",
+      "output": "# メモ 40\nモックの中身です。"
+    },
+    {
+      "older_page_error": "モックの失敗です：筋書きどおりに、古いページの読み込みを一度だけ失敗させました。もう一度読むと読めます。"
+    },
+    {
+      "text": "記録を書きました。このセッションの次の古いページの読み込みは、一度だけ失敗します。確かめるには、何か 1 つ送って 2 件目のページを作り、画面を読み込み直してから、1 件目のページへ移ってください。「もう一度」で読めます。"
+    }
+  ]
+}

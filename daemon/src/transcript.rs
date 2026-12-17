@@ -1076,7 +1076,8 @@ pub fn parse_record(rec: &Value, meta: &mut TranscriptMeta) -> Option<Transcript
         // A Stop hook kept Claude from ending its turn, and Claude went on: the pages of session-paging show the
         // answer before it. Claude Code passes Claude what the hook said in this message however the hook blocked; a
         // hook_blocking_error is recorded only for a "block" decision, not for exit code 2. Another hook's block
-        // (PreToolUse, SubagentStop, ...) does not part the answers.
+        // (PreToolUse, SubagentStop, ...) does not part the answers. The words are read from Claude Code's records, not
+        // promised by it: README.md's "Claude Code の会話の記録での Stop の hook の止め" says what breaks if they change.
         if kind == "user" && !side && message_text(rec).starts_with("Stop hook feedback:") {
             return Some(TranscriptEntry {
                 stop_blocked: Some(true),

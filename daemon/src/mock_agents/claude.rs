@@ -1204,6 +1204,8 @@ struct Session {
     /// The folder of the Reactions' conversations (reactions/ in the mocks' folder; DaemonConfig::reactions_dir), and
     /// the sample folder, where a step Automation has a Reaction run.
     reactions: Option<PathBuf>,
+    /// The mocks' folder, where a step OlderPageError leaves its mark for gasho-daemon (mock_agents::fail_older_page).
+    home: Option<PathBuf>,
     sample_folder: String,
     /// The work running in the background, in the order it started.
     left: Mutex<Vec<Left>>,
@@ -1650,6 +1652,11 @@ impl Session {
                 }
                 Step::Image(rel) => {
                     let _ = scenario::write_image(&self.cwd, &rel);
+                }
+                Step::OlderPageError(message) => {
+                    if let Some(home) = &self.home {
+                        let _ = super::fail_older_page(home, &self.session_id, &message);
+                    }
                 }
                 Step::Plan(plan) => {
                     let input = json!({ "plan": plan });
@@ -2251,6 +2258,7 @@ fn interactive(dir: &Path, args: &Args) -> Result<(), String> {
         control: super::mock_home().as_deref().and_then(control_socket),
         files: super::mock_home().map(|h| h.join("files")),
         reactions: super::mock_home().map(|h| h.join("reactions")),
+        home: super::mock_home(),
         sample_folder: super::sample_folder(),
         left: Mutex::default(),
         turn: Mutex::default(),
@@ -2501,7 +2509,8 @@ fn shown_lines(file: &Path) -> Vec<String> {
 }
 
 /// Runs the turn that answers `prompt` in a session `session_id` in `cwd`, with no hooks, whose transcript is
-/// `transcript` and whose sample files go in `files`; then the work it left in the background, to its end.
+/// `transcript` and whose sample files go in `files` (files/ of the mocks' folder); then the work it left in the
+/// background, to its end.
 #[cfg(test)]
 pub fn run_for_tests(transcript: &Path, session_id: &str, cwd: &str, files: &Path, prompt: &str) {
     let dir = transcript.parent().unwrap();
@@ -2534,6 +2543,7 @@ pub fn run_for_tests(transcript: &Path, session_id: &str, cwd: &str, files: &Pat
         control: None,
         files: Some(files.into()),
         reactions: None,
+        home: files.parent().map(Path::to_path_buf),
         sample_folder: cwd.into(),
         left: Mutex::default(),
         turn: Mutex::default(),
@@ -2882,6 +2892,7 @@ mod tests {
                 "files.md",
                 "images.md",
                 "long.md",
+                "older-page-error.md",
                 "plain.md",
                 "plan.md",
                 "question.md",
@@ -2932,6 +2943,7 @@ mod tests {
             control,
             files: Some(dir.join("files")),
             reactions: Some(dir.join("reactions")),
+            home: Some(dir.to_path_buf()),
             sample_folder: "/w".into(),
             left: Mutex::default(),
             turn: Mutex::default(),

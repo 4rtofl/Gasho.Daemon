@@ -345,6 +345,7 @@ pub(super) mod tests {
             attachments_dir: dir.join("attachments"),
             claude_tmp_dir: dir.join("claude-tmp"),
             hibernate_after_ms: None,
+            mock_home: None,
         };
         let env = indexmap::IndexMap::new();
         let terminals = SessionTerminals::new(
