@@ -1001,6 +1001,7 @@ export interface MachineInfo {
    * The automations of this working server, in the order they were added (Gasho.Hub's docs/automations.md). Told only
    * while the Beta feature github-automations is enabled for its gasho-daemon; absent until then, and from an older one.
    */
+  automations?: Automation[];
   /**
    * Whether gasho-daemon keeps messages to send at a time (schedule.create, schedule.edit, schedule.cancel): while the
    * Beta feature scheduled-messages is enabled for it (4rtofl/Gasho.Epic#849). Absent otherwise, and from an older one.
@@ -1012,7 +1013,6 @@ export interface MachineInfo {
    * older one.
    */
   scheduledMessages?: ScheduledMessage[];
-  automations?: Automation[];
 }
 
 /**
