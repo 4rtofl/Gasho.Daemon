@@ -102,6 +102,7 @@ const API_CONVERSATIONS: &str = "accounts/api-conversations.json";
 const NO_LOGIN: &str = "このログインは終わっています。もう一度ログインを始めてください。";
 const NO_ACCOUNT: &str = "このアカウントは保存されていません。";
 const NO_SAVE: &str = "アカウントの設定を保存できませんでした。";
+const NO_KEY: &str = "このセッションの API 接続のキーを読めません。Gasho で API 接続を足し直してください。";
 
 /// The agents whose accounts are saved.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -692,6 +693,43 @@ impl Accounts {
     /// "home"; an account's own folder links it to that of "home").
     pub fn claude_settings(&self, id: &str) -> PathBuf {
         self.dir(Agent::Claude, id).join("settings.json")
+    }
+
+    /// Whether a process of `agent` can run with the account `id` now, and why not, for the person (without its
+    /// folder or its key): an API connection whose key cannot be read, or an account the CLI last said is logged out.
+    /// One whose state is not known yet is tried.
+    pub fn usable(&self, agent: Agent, id: &str) -> Result<(), String> {
+        if agent == Agent::Claude && self.is_api(id) {
+            return match api::read_key(&self.key_file(id)) {
+                Some(k) if !k.is_empty() => Ok(()),
+                _ => Err(NO_KEY.into()),
+            };
+        }
+        let status = self
+            .states
+            .lock()
+            .unwrap()
+            .get(&(agent, id.to_string()))
+            .map(|s| s.status);
+        if status == Some(AgentStatus::LoginRequired) {
+            return Err(format!(
+                "このセッションのアカウントは、{} にログインしていません。Gasho のアカウントの画面でログインし直してください。",
+                agent.label()
+            ));
+        }
+        Ok(())
+    }
+
+    /// Takes `status` as what the CLI said of the account `id` of `agent`: for the tests.
+    #[cfg(test)]
+    pub fn set_status_for_tests(&self, agent: Agent, id: &str, status: AgentStatus) {
+        self.states.lock().unwrap().insert(
+            (agent, id.into()),
+            AccountState {
+                status,
+                ..AccountState::UNKNOWN
+            },
+        );
     }
 
     /// Whether `id` is an account of `agent` saved here.

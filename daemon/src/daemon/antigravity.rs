@@ -783,6 +783,7 @@ impl Daemon {
                     path: r.path,
                 })
                 .collect(),
+            run: self.plugin_run_wire(session_id),
             session_id: session_id.into(),
         })
     }

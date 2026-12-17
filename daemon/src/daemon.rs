@@ -24,6 +24,7 @@ pub(crate) mod pins;
 mod reactions;
 mod reads;
 pub(crate) mod screen;
+mod session_run;
 mod sessions_sent;
 mod stopping;
 mod trial;
@@ -707,6 +708,7 @@ impl Daemon {
                     path: r.path,
                 })
                 .collect(),
+            run: self.plugin_run_wire(session_id),
             session_id: session_id.into(),
         })
     }
@@ -1778,6 +1780,18 @@ fn plugin_parts(
                 .unwrap_or_default()
         }),
         github: Arc::new(GitHubProxy::new(cfg.gh_bin.clone())),
+        run: {
+            let daemon = daemon.clone();
+            Arc::new(move |id| {
+                let d = daemon();
+                Box::pin(async move {
+                    match d {
+                        Some(d) => d.plugin_run(&id),
+                        None => Err(crate::plugin_runs::STOPPED.into()),
+                    }
+                })
+            })
+        },
         enabled: cfg.run_plugins,
     });
     let hook_relay = HookRelay::new(

@@ -62,6 +62,7 @@ mod models;
 mod permissions;
 mod plan_usage;
 mod plugin_host;
+mod plugin_runs;
 mod plugins;
 mod release;
 mod repos;
