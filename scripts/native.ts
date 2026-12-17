@@ -5,9 +5,9 @@
 // Builds gasho-daemon and gasho-terminal-host into native/<platform>-<arch>/ (the platform and the CPU as Node.js names
 // them), where pack.ts takes them into the tarball of each machine. gasho-daemon finds gasho-terminal-host beside
 // itself, so the two go into one folder, built from one source: a session's terminal host must know what the daemon of
-// its version asks of it (the question hook, #15). Needs cargo (and rustup, for a release target). For darwin, with
-// GASHO_SIGNING_P12, gasho-daemon is signed with the certificate of the releases (sign.ts); without it, it is left as
-// the linker signed it (ad hoc).
+// its version asks of it (the question hook, #15). Needs cargo (and rustup, for a release target). For darwin, both are
+// signed as sign.ts says: with Developer ID and notarized when the release's secrets are there, with a certificate of
+// the run for GASHO_SIGNING=trial (CI), else left as the linker signed them (ad hoc), with a warning.
 //
 //   node scripts/native.ts                       for this machine
 //   node scripts/native.ts <platform>-<arch>     for one of RELEASE_TARGETS (the release builds each on a runner of its
@@ -16,7 +16,7 @@ import { execFileSync } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { sign, signingKey } from "./sign.ts";
+import { APPLE_SECRETS, signRelease } from "./sign.ts";
 
 export const ROOT = path.resolve(import.meta.dirname, "..");
 export const NATIVE_DIR = path.join(ROOT, "native");
@@ -49,9 +49,11 @@ export function sourceHash(): string {
 }
 
 function build(platform: string, target: string | undefined): void {
-  if (target) execFileSync("rustup", ["target", "add", target], { stdio: "inherit", cwd: ROOT });
+  // The build (the crates' build scripts) does not see the secrets of the signature: sign.ts alone reads them.
+  const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !(APPLE_SECRETS as readonly string[]).includes(k)));
+  if (target) execFileSync("rustup", ["target", "add", target], { stdio: "inherit", cwd: ROOT, env });
   const args = ["build", "--release", "--locked", "-p", "gasho-daemon", "-p", "gasho-terminal-host", ...(target ? ["--target", target] : [])];
-  execFileSync("cargo", args, { stdio: "inherit", cwd: ROOT });
+  execFileSync("cargo", args, { stdio: "inherit", cwd: ROOT, env });
   const targetDir = process.env.CARGO_TARGET_DIR ? path.resolve(ROOT, process.env.CARGO_TARGET_DIR) : path.join(ROOT, "target");
   const dir = path.join(NATIVE_DIR, platform);
   fs.mkdirSync(dir, { recursive: true });
@@ -60,11 +62,7 @@ function build(platform: string, target: string | undefined): void {
     fs.copyFileSync(built, path.join(dir, name));
     fs.chmodSync(path.join(dir, name), 0o755);
   }
-  if (platform.startsWith("darwin-")) {
-    const key = signingKey();
-    if (key) sign(dir, key);
-    else console.log("gasho-daemon is left signed ad hoc: no GASHO_SIGNING_P12 to sign it with");
-  }
+  if (platform.startsWith("darwin-")) signRelease(dir);
   fs.writeFileSync(path.join(dir, SOURCE_FILE), `${sourceHash()}\n`);
   console.log(`built ${BINARIES.map((b) => path.relative(process.cwd(), path.join(dir, b))).join(", ")}`);
 }

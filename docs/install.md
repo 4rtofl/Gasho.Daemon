@@ -38,7 +38,7 @@ curl -fsSL https://gasho.4rtofl.org/daemon/stable/install.sh | sh -s -- --server
 
 常駐の設定は、`/bin/sh` で `current/gasho-daemon` があればそれを、無ければ TS 版の `node current/node_modules/@4rtofl/gasho-daemon/lib/cli.js` を起動します。そのため、`current` を TS 版に戻しても同じファイルで起動します。
 
-Mac では、常駐の仕組みが起動した gasho-daemon が、自分を `~/.local/share/gasho/daemon/gasho-daemon` に写し、その写しを起動し直します（起動のたびに写し直す）。macOS がフォルダーへのアクセスの許可を、動かすプログラムの場所で覚えるので、版によらない場所から動かします（README の「署名」）。
+Mac では、常駐の仕組みが起動した gasho-daemon が、自分を `~/.local/share/gasho/daemon/gasho-daemon` に写し、その写しを起動し直します（起動のたびに写し直す）。macOS がフォルダーへのアクセスの許可を、動かすプログラムの場所で覚えるので、版によらない場所から動かします（README の「署名と公証」）。
 
 最後に `gasho-daemon doctor` を流して、足りないもの（Claude Code・hooks・GitHub CLI など）を出します。Node.js は、プラグインの daemon の部分を動かすのにだけ使います（無くても、ほかは動きます）。
 

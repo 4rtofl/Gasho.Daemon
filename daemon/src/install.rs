@@ -218,9 +218,9 @@ pub fn this_release_program() -> PathBuf {
 }
 
 /// macOS keeps what the user allowed gasho-daemon (the Documents folder and the like: TCC) by the path of the program
-/// the service runs and by its designated requirement. A release's requirement is the same in every version (one
-/// certificate and identifier, scripts/sign.ts), but each version lies in a folder of its own, so the service runs a
-/// copy at a path that stays (Layout::service_copy): at each of its starts, the gasho-daemon it was started as
+/// the service runs and by its designated requirement. A release's requirement is the same in every version (the
+/// identifier and Developer ID's team, scripts/sign.ts), but each version lies in a folder of its own, so the service
+/// runs a copy at a path that stays (Layout::service_copy): at each of its starts, the gasho-daemon it was started as
 /// (current's) puts a copy of itself there and runs it instead (main.rs). Whoever switched `current` (an update, a
 /// version on trial that went back, the TypeScript one), the copy is then of the version it links to. Returns the copy
 /// to run, None when `program` (its real path) is the copy already.

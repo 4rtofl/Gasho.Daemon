@@ -14,9 +14,12 @@
 # A release has gasho-daemon-darwin-arm64.tar.gz, gasho-daemon-linux-x64.tar.gz, manifest.json and install.sh with the
 # version and the SHA-256 of each tarball written into it (scripts/pack.ts),
 # and the provenance of each tarball (artifact attestations: gh attestation verify <tarball> -R 4rtofl/Gasho.Daemon).
-# darwin-arm64's gasho-daemon is signed with the certificate in the Actions secrets DAEMON_SIGNING_P12 and
-# DAEMON_SIGNING_PASSWORD (scripts/sign.ts), for macOS to keep what the user allowed it across versions. Without them it
-# is released all the same, as the linker signed it (ad hoc), with a warning.
+# darwin-arm64's gasho-daemon and gasho-terminal-host are signed with Developer ID and notarized by Apple, with the
+# organization's Actions secrets APPLE_DEVELOPER_ID_P12, APPLE_DEVELOPER_ID_PASSWORD, APPLE_TEAM_ID, APPLE_NOTARY_KEY,
+# APPLE_NOTARY_KEY_ID and APPLE_NOTARY_ISSUER_ID (scripts/sign.ts), for macOS to keep what the user allowed it across
+# versions and for Gatekeeper to let them run. Only that job is given them. Without one of them they are released all
+# the same, as the linker signed them (ad hoc), with a warning; with all of them, a signature or a notarization that
+# fails stops the release.
 # While the Actions variable DAEMON_PRERELEASE is true, it is a pre-release. What it needs (the Worker) is in README.md.
 #
 # The plan job reads the gitlink and decides what to release, the native job builds both programs on a runner of each
@@ -74,9 +77,6 @@ jobs:
     runs-on: ${{ matrix.runner }}
     env:
       PLAN: ${{ needs.plan.outputs.plan }}
-      # scripts/native.ts signs darwin-arm64's gasho-daemon with them (README.md「署名」).
-      GASHO_SIGNING_P12: ${{ matrix.platform == 'darwin-arm64' && secrets.DAEMON_SIGNING_P12 || '' }}
-      GASHO_SIGNING_PASSWORD: ${{ matrix.platform == 'darwin-arm64' && secrets.DAEMON_SIGNING_PASSWORD || '' }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -85,12 +85,30 @@ jobs:
         with:
           node-version: 24
       - run: node scripts/release.ts apply
-      - if: matrix.platform == 'darwin-arm64' && env.GASHO_SIGNING_P12 == ''
-        run: echo "::warning title=gasho-daemon is not signed::The Actions secret DAEMON_SIGNING_P12 is not set, so darwin-arm64's gasho-daemon is released signed ad hoc, and macOS asks again for the folders it reads after the update to it (README.md, 署名)."
       # The static build for Linux links with musl.
       - if: matrix.platform == 'linux-x64'
         run: sudo apt-get update && sudo apt-get install -y musl-tools
+      # For darwin-arm64, scripts/native.ts signs and notarizes with the secrets (scripts/sign.ts, README.md「署名」),
+      # or warns of those missing. cargo is not given them.
       - run: node scripts/native.ts ${{ matrix.platform }}
+        env:
+          APPLE_DEVELOPER_ID_P12: ${{ matrix.platform == 'darwin-arm64' && secrets.APPLE_DEVELOPER_ID_P12 || '' }}
+          APPLE_DEVELOPER_ID_PASSWORD: ${{ matrix.platform == 'darwin-arm64' && secrets.APPLE_DEVELOPER_ID_PASSWORD || '' }}
+          APPLE_TEAM_ID: ${{ matrix.platform == 'darwin-arm64' && secrets.APPLE_TEAM_ID || '' }}
+          APPLE_NOTARY_KEY: ${{ matrix.platform == 'darwin-arm64' && secrets.APPLE_NOTARY_KEY || '' }}
+          APPLE_NOTARY_KEY_ID: ${{ matrix.platform == 'darwin-arm64' && secrets.APPLE_NOTARY_KEY_ID || '' }}
+          APPLE_NOTARY_ISSUER_ID: ${{ matrix.platform == 'darwin-arm64' && secrets.APPLE_NOTARY_ISSUER_ID || '' }}
+      # The release job checks the tarballs on Linux, which runs only Linux's: darwin-arm64's is packed alone here and
+      # checked on macOS, as the job tarball of CI does. With every secret, its programs must be signed with Developer
+      # ID for the team, the hardened runtime and Apple's timestamp (scripts/check-release.ts).
+      - if: matrix.platform == 'darwin-arm64'
+        name: check darwin-arm64's tarball
+        run: |
+          node scripts/pack.ts
+          node scripts/check-release.ts
+        env:
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          GASHO_SIGNING_REQUIRED: ${{ secrets.APPLE_DEVELOPER_ID_P12 != '' && secrets.APPLE_DEVELOPER_ID_PASSWORD != '' && secrets.APPLE_TEAM_ID != '' && secrets.APPLE_NOTARY_KEY != '' && secrets.APPLE_NOTARY_KEY_ID != '' && secrets.APPLE_NOTARY_ISSUER_ID != '' && 'developer-id' || '' }}
       - uses: actions/upload-artifact@v4
         with:
           name: native-${{ matrix.platform }}
