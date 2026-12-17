@@ -91,6 +91,8 @@ pub(crate) struct FakeConversation {
     pub level: String,
     /// What `_meta.antigravity.systemPrompt.append` gave it.
     pub append: Option<String>,
+    /// Its mode (configOptions' "mode"): "default" when it opens, also again on session/resume and session/load.
+    pub mode: String,
 }
 
 #[derive(Default)]
@@ -98,6 +100,11 @@ pub(crate) struct World {
     pub logged_in: bool,
     /// The message of session/new's -32000 when not logged in, if not "Authentication required".
     pub login_message: Option<&'static str>,
+    /// agy offers no "auto" mode (one older than it, or one that left it out).
+    pub without_auto: bool,
+    /// agy offers "auto" but refuses to switch to it, as it does without the sandbox of its terminal (the error's shape is
+    /// a guess: not seen of the real agy).
+    pub refuse_auto: bool,
     /// The processes started, and those still running.
     pub started: usize,
     pub running: usize,
@@ -228,6 +235,7 @@ impl FakeAgy {
                 model: "gemini-4-neon".into(),
                 level: "high".into(),
                 append: None,
+                mode: "default".into(),
             },
         );
     }
@@ -283,9 +291,11 @@ impl Conn {
         if !levels.is_empty() {
             config.push(json!({ "id": "thought_level", "name": "Thinking Level", "category": "thought_level", "type": "select", "currentValue": c.level, "options": levels }));
         }
-        config.push(json!({ "id": "mode", "name": "Mode", "category": "mode", "type": "select", "currentValue": "default", "options": [
-            { "value": "default", "name": "Default" }, { "value": "accept-edits", "name": "Accept Edits" }, { "value": "plan", "name": "Plan" }
-        ] }));
+        let modes: Vec<Value> = modes(&w)
+            .iter()
+            .map(|(v, n, _)| json!({ "value": v, "name": n }))
+            .collect();
+        config.push(json!({ "id": "mode", "name": "Mode", "category": "mode", "type": "select", "currentValue": c.mode, "options": modes }));
         json!(config)
     }
 
@@ -305,14 +315,47 @@ impl Conn {
     }
 
     fn opened(&self, session: &str) -> Value {
+        let (available, current) = {
+            let w = self.world.lock().unwrap();
+            let available: Vec<Value> = modes(&w)
+                .iter()
+                .map(|(id, name, description)| json!({ "id": id, "name": name, "description": description }))
+                .collect();
+            (available, w.conversations[session].mode.clone())
+        };
         json!({
             "sessionId": session,
             "models": { "availableModels": [], "currentModelId": "gemini-4-neon-high" },
-            "modes": { "availableModes": [], "currentModeId": "default" },
+            "modes": { "availableModes": available, "currentModeId": current },
             "configOptions": self.config(session),
             "_meta": { "antigravity": { "tier": {} } },
         })
     }
+}
+
+/// The modes agy 1.5.32 offers: (id, name, description).
+fn modes(w: &World) -> Vec<(&'static str, &'static str, &'static str)> {
+    [
+        (
+            "default",
+            "Default",
+            "Ask before edits and commands, per your permission settings.",
+        ),
+        (
+            "accept-edits",
+            "Accept Edits",
+            "Approve file edits in the workspace without asking.",
+        ),
+        (
+            "auto",
+            "Auto",
+            "Approve edits and safe commands; ask before irreversible actions.",
+        ),
+        ("plan", "Plan", "Plan carefully before executing a task."),
+    ]
+    .into_iter()
+    .filter(|(id, _, _)| *id != "auto" || !w.without_auto)
+    .collect()
 }
 
 fn capital(s: &str) -> String {
@@ -398,6 +441,7 @@ fn on_message(conn: &Arc<Conn>, m: Value) {
                         model: "gemini-4-neon".into(),
                         level: "high".into(),
                         append: str_of(&p, &["_meta", "antigravity", "systemPrompt", "append"]).map(String::from),
+                        mode: "default".into(),
                     },
                 );
                 sid
@@ -429,6 +473,7 @@ fn on_message(conn: &Arc<Conn>, m: Value) {
                 // agy 1.5.25 did).
                 c.model = "gemini-4-neon".into();
                 c.level = "high".into();
+                c.mode = "default".into();
                 c.said.clone()
             };
             if method == "session/load" {
@@ -457,6 +502,8 @@ fn on_message(conn: &Arc<Conn>, m: Value) {
             let config = str_of(&p, &["configId"]).unwrap_or("").to_string();
             {
                 let mut w = conn.world.lock().unwrap();
+                let offered = modes(&w).iter().any(|(m, _, _)| *m == value);
+                let refused = value == "auto" && w.refuse_auto;
                 let Some(c) = w.conversations.get_mut(&session) else {
                     drop(w);
                     return conn.error(&id, -32002, &format!("Session not found: {session}"));
@@ -467,6 +514,15 @@ fn on_message(conn: &Arc<Conn>, m: Value) {
                         c.model = value;
                     }
                     "thought_level" if levels_of(&c.model).contains(&value.as_str()) => c.level = value,
+                    "mode" if refused => {
+                        drop(w);
+                        return conn.error(
+                            &id,
+                            -32603,
+                            "auto mode needs the terminal sandbox, which is not available",
+                        );
+                    }
+                    "mode" if offered => c.mode = value,
                     _ => {
                         drop(w);
                         return conn.error(&id, -32602, "Invalid params");

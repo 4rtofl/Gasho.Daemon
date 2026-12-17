@@ -797,6 +797,8 @@ async fn a_session_of_qwen_code_is_started_with_the_rule_as_an_argument_and_tell
     assert_eq!(world.conversations[&id].append, None);
     drop(world);
     assert_eq!(s.info(&id).agent, Some(gasho_protocol::AgentKind::Qwen));
+    // Qwen Code's mode is left as it is.
+    assert!(modes_set(&s, &id).is_empty());
 }
 
 #[test]
@@ -1022,7 +1024,7 @@ async fn an_input_that_switches_the_thinking_level_is_sent_after_the_switch_and_
     let gate = hold(&s, "session/set_config_option");
     let (me, i) = (s.sessions.clone(), id.clone());
     let first = tokio::spawn(async move { me.input(&i, said("下げて"), &effort("low")).await });
-    until(|| s.agy.received("session/set_config_option").len() == 1).await;
+    until(|| set(&s).len() == 1).await;
     s.sessions.input(&id, said("次"), &AgySwitch::default()).await;
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert!(s.agy.received("session/prompt").is_empty());
@@ -1051,7 +1053,7 @@ async fn a_session_removed_and_opened_again_while_an_input_switches_its_level_st
     let gate = hold(&s, "session/set_config_option");
     let (me, i) = (s.sessions.clone(), id.clone());
     let first = tokio::spawn(async move { me.input(&i, said("下げて"), &effort("low")).await });
-    until(|| s.agy.received("session/set_config_option").len() == 1).await;
+    until(|| set(&s).len() == 1).await;
     {
         // Removed, and opened again under the same id (a past conversation), meanwhile.
         let mut inner = s.sessions.lock();
@@ -1098,7 +1100,7 @@ fn listed(sessions: &AgySessions) -> Vec<(String, Vec<String>, Option<String>)> 
         .collect()
 }
 
-/// The set_config_option sent to agy: (configId, value).
+/// The set_config_option sent to agy but its mode's: (configId, value).
 fn set(s: &Setup) -> Vec<(String, String)> {
     s.agy
         .received("session/set_config_option")
@@ -1110,6 +1112,17 @@ fn set(s: &Setup) -> Vec<(String, String)> {
                 p["value"].as_str().unwrap().into(),
             )
         })
+        .filter(|(config, _)| config != "mode")
+        .collect()
+}
+
+/// The modes set of a session (set_config_option of "mode"), in order.
+fn modes_set(s: &Setup, id: &str) -> Vec<String> {
+    s.agy
+        .received("session/set_config_option")
+        .iter()
+        .filter(|m| m["params"]["sessionId"] == json!(id) && m["params"]["configId"] == json!("mode"))
+        .map(|m| m["params"]["value"].as_str().unwrap().to_string())
         .collect()
 }
 
@@ -1385,7 +1398,7 @@ async fn after_session_resume_and_session_load_the_model_is_set_again_before_the
             .agy
             .received("session/set_config_option")
             .iter()
-            .filter(|m| m["params"]["sessionId"] == json!(id))
+            .filter(|m| m["params"]["sessionId"] == json!(id) && m["params"]["configId"] != json!("mode"))
             .map(|m| m["params"]["value"].as_str().unwrap().to_string())
             .collect();
         assert_eq!(sent[sent.len() - 2..], [model.to_string(), level.to_string()]);
@@ -1480,6 +1493,9 @@ async fn a_chat_starts_agy_with_its_agent_and_without_gashos_rule_and_starts_it_
     again.input(&id, said("週末は？"), &AgySwitch::default()).await;
     until(|| s.agy.world.lock().unwrap().started == started + 1).await;
     assert_eq!(last_start(&s), CHAT_START);
+
+    // A chat keeps the mode of its agent: it is not put in "auto", nor when it is opened again.
+    assert!(modes_set(&s, &id).is_empty());
 
     // An ordinary session is not a chat, and starts agy as it is.
     let other = s.launch().await;
@@ -1645,4 +1661,88 @@ fn agy_is_answered_allow_once_for_a_call_of_gashos_mcp_server() {
     let mut command = ask("gasho");
     command["toolCall"]["rawInput"] = json!({ "CommandLine": "rm -rf /" });
     assert_eq!(gasho_tool_allowed(&command), None);
+}
+
+// ---- mode ----
+
+/// What agy says the session's conversation is in.
+fn mode_of(s: &Setup, id: &str) -> String {
+    s.agy.conversation(id).unwrap().mode
+}
+
+#[tokio::test]
+async fn a_session_starts_in_auto_and_is_put_in_it_again_after_session_resume_and_session_load() {
+    let s = Setup::new();
+    // Never used: it comes back with session/load.
+    let (loaded, warning) = s
+        .sessions
+        .start(&s.cwd, None, None, None, None, false, false, None)
+        .await
+        .unwrap();
+    assert_eq!(warning, None);
+    assert_eq!(mode_of(&s, &loaded), "auto");
+    assert_eq!(modes_set(&s, &loaded), ["auto"]);
+    // Used: it comes back with session/resume.
+    let resumed = hibernated(&s).await;
+    s.sessions.wake(&loaded);
+    until(|| s.info(&loaded).hibernation.is_none()).await;
+    s.sessions.input(&resumed, said("続けて"), &AgySwitch::default()).await;
+    until(|| s.texts(&resumed).len() == 4).await;
+    assert_eq!(s.agy.received("session/load").len(), 1);
+    assert_eq!(s.agy.received("session/resume").len(), 1);
+    // agy went back to "default" on each: "auto" is set again.
+    for id in [&loaded, &resumed] {
+        assert_eq!(mode_of(&s, id), "auto");
+        assert_eq!(modes_set(&s, id), ["auto", "auto"]);
+    }
+}
+
+#[tokio::test]
+async fn without_auto_a_session_starts_in_the_default_mode_and_says_so_at_its_start_only() {
+    let s = Setup::new();
+    s.agy.world.lock().unwrap().without_auto = true;
+    let (id, warning) = s
+        .sessions
+        .start(&s.cwd, None, None, None, None, false, false, None)
+        .await
+        .unwrap();
+    assert_eq!(
+        warning.as_deref(),
+        Some(
+            "Antigravity を auto のモードにできず、既定のモードのまま起動しました：この Antigravity には auto のモードがありません。"
+        )
+    );
+    assert_eq!(mode_of(&s, &id), "default");
+    assert!(modes_set(&s, &id).is_empty());
+    // It works as it is, and opened again it is not asked for "auto" either.
+    s.sessions.input(&id, said("最初"), &AgySwitch::default()).await;
+    s.idle(&id).await;
+    s.sessions.hibernate_idle(0).await;
+    until(|| s.agy.world.lock().unwrap().running == 0).await;
+    let r = s.sessions.input(&id, said("続けて"), &AgySwitch::default()).await;
+    assert!(r.ok && r.warning.is_none(), "{r:?}");
+    until(|| s.texts(&id).len() == 4).await;
+    assert_eq!(mode_of(&s, &id), "default");
+    assert!(modes_set(&s, &id).is_empty());
+}
+
+#[tokio::test]
+async fn when_agy_refuses_auto_a_session_starts_in_the_default_mode_with_agys_reason() {
+    let s = Setup::new();
+    s.agy.world.lock().unwrap().refuse_auto = true;
+    let (id, warning) = s
+        .sessions
+        .start(&s.cwd, None, None, None, None, false, false, None)
+        .await
+        .unwrap();
+    let warning = warning.expect("a warning");
+    assert!(
+        warning.starts_with("Antigravity を auto のモードにできず、既定のモードのまま起動しました：")
+            && warning.contains("sandbox"),
+        "{warning}"
+    );
+    assert_eq!(mode_of(&s, &id), "default");
+    assert_eq!(modes_set(&s, &id), ["auto"]);
+    s.sessions.input(&id, said("最初"), &AgySwitch::default()).await;
+    until(|| s.texts(&id).len() == 2).await;
 }
