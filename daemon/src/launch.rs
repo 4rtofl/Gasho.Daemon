@@ -68,7 +68,7 @@ pub const REMOVE_WAIT: Duration = Duration::from_secs(8);
 /// Removing a session: how long a Claude Code that was stopped may take to be gone, before its temporary folder is
 /// removed.
 const CLAUDE_END_WAIT: Duration = Duration::from_secs(2);
-const MAX_INPUT: usize = 20_000;
+pub(crate) const MAX_INPUT: usize = 20_000;
 /// How long the prompt box may take to let go of a text after Enter (see type_input).
 pub const ENTER_WAIT: Duration = Duration::from_secs(8);
 /// When it did not, how long to wait before looking at the box again.
@@ -179,6 +179,8 @@ pub struct Launched {
     pub chat_folders: crate::chat::ChatFolders,
     /// The sessions whose tab is pinned (daemon/pins.rs), kept beside managed.json.
     pub pins: crate::daemon::pins::Pins,
+    /// The messages sent to a session at a time (daemon/scheduled.rs), kept beside managed.json.
+    pub scheduled: crate::daemon::scheduled::Scheduled,
 }
 
 impl Launched {
@@ -190,10 +192,13 @@ impl Launched {
     ) -> Launched {
         let chat_folders = crate::chat::ChatFolders::load(file.with_file_name("chat-folders.json"));
         let pins = crate::daemon::pins::Pins::load(file.with_file_name("pinned-sessions.json"));
+        let scheduled =
+            crate::daemon::scheduled::Scheduled::load(file.with_file_name("scheduled-messages.json"), now_ms());
         Launched {
             terminals,
             chat_folders,
             pins,
+            scheduled,
             managed: Mutex::new(ManagedSessions::new(file)),
             save_lock: tokio::sync::Mutex::new(()),
             own_pids: Mutex::new(HashSet::new()),
@@ -240,6 +245,7 @@ pub fn result(ok: bool) -> CommandResult {
         ok,
         path: None,
         queued: None,
+        scheduled_id: None,
         session_id: None,
         skills: None,
         trust_warnings: None,
@@ -693,6 +699,31 @@ impl Daemon {
             } => {
                 let d = self.clone();
                 (request_id, Box::pin(async move { d.pin(&session_id, pinned) }))
+            }
+            H::ScheduleCreate {
+                request_id,
+                session_id,
+                text,
+                send_at,
+            } => {
+                let r = self
+                    .scheduling_off()
+                    .unwrap_or_else(|| self.schedule_create(&session_id, &text, *send_at));
+                (request_id, Box::pin(async move { r }))
+            }
+            H::ScheduleEdit {
+                request_id,
+                id,
+                send_at,
+            } => {
+                let r = self
+                    .scheduling_off()
+                    .unwrap_or_else(|| self.schedule_edit(&id, *send_at));
+                (request_id, Box::pin(async move { r }))
+            }
+            H::ScheduleCancel { request_id, id } => {
+                let r = self.scheduling_off().unwrap_or_else(|| self.schedule_cancel(&id));
+                (request_id, Box::pin(async move { r }))
             }
             H::SessionRemove {
                 request_id, session_id, ..
@@ -2855,6 +2886,7 @@ impl Daemon {
                 continue;
             }
             self.l().pins.rekey(&from, &to);
+            self.l().scheduled.rekey(&from, &to);
             self.l().following_new_ids.store(true, Ordering::SeqCst);
             {
                 let mut settle = self.l().settle_until.lock().unwrap();
@@ -3313,6 +3345,17 @@ impl Daemon {
                 }
             }
             "session.list" => json!({ "ok": true, "sessions": self.listed_now(flag("fresh")).await }),
+            // `gasho-daemon session send --at`: refused while the Beta feature is disabled, as from a screen. Those
+            // already kept can be listed and cancelled also then.
+            "schedule.create" => answer(self.scheduling_off().unwrap_or_else(|| {
+                self.schedule_create(
+                    &s("sessionId").unwrap_or_default(),
+                    &s("text").unwrap_or_default(),
+                    req.get("sendAt").and_then(Value::as_i64).unwrap_or_default(),
+                )
+            })),
+            "schedule.list" => json!({ "ok": true, "messages": self.scheduled_messages() }),
+            "schedule.cancel" => answer(self.schedule_cancel(&s("id").unwrap_or_default())),
             "session.remove" => {
                 let id = s("sessionId").unwrap_or_default();
                 log!("session.remove of {id} from the control socket");
