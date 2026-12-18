@@ -22,6 +22,17 @@ use crate::util::now_ms;
 
 /// What agy told is told again for this long: the limits change slowly.
 const KEEP_MS: i64 = 30_000;
+/// What the Gasho server passes on (its isAntigravityUsage): names of up to 80 UTF-16 units, up to 20 groups of up to
+/// 50 models each.
+const NAME_UNITS: usize = 80;
+const GROUPS: usize = 20;
+const MODELS: usize = 50;
+
+/// `name` cut to NAME_UNITS units, as JavaScript counts them.
+fn cut(name: &str) -> String {
+    let units: Vec<u16> = name.encode_utf16().take(NAME_UNITS).collect();
+    String::from_utf16_lossy(&units)
+}
 
 /// The names of a group's models, from its description: what follows its first colon, split at the commas.
 fn models_of(description: Option<&str>) -> Vec<String> {
@@ -31,7 +42,8 @@ fn models_of(description: Option<&str>) -> Vec<String> {
     list.split(',')
         .map(js::trim)
         .filter(|m| !m.is_empty())
-        .map(String::from)
+        .take(MODELS)
+        .map(cut)
         .collect()
 }
 
@@ -54,7 +66,7 @@ fn group_of(g: &Value) -> Option<AntigravityUsageGroup> {
         return None;
     }
     let mut group = AntigravityUsageGroup {
-        name: name.to_string(),
+        name: cut(name),
         models: models_of(g.get("description").and_then(Value::as_str)),
         five_hour: None,
         weekly: None,
@@ -81,7 +93,7 @@ pub fn usage_of(stdout: &str, now: i64) -> AntigravityUsage {
         .unwrap_or_default();
     AntigravityUsage {
         at: Int(now),
-        groups: groups.iter().filter_map(group_of).collect(),
+        groups: groups.iter().filter_map(group_of).take(GROUPS).collect(),
     }
 }
 
@@ -207,6 +219,16 @@ mod tests {
         assert_eq!(u.groups[0].name, "Kept");
         assert!(u.groups[0].models.is_empty() && u.groups[0].five_hour.is_none());
         assert_eq!(u.groups[0].weekly.as_ref().unwrap().percent, 0.0);
+        // Kept to what the Gasho server passes on.
+        let long = "あ".repeat(100);
+        let many: Vec<String> = (0..60).map(|n| format!("M{n}")).collect();
+        let group = json!({ "name": long, "description": format!("Models: {}", many.join(", ")),
+                            "buckets": [{ "window": "5h", "remaining_fraction": 0.5 }] });
+        let out = json!({"command": {"data": {"groups": vec![group; 25]}}});
+        let u = usage_of(&out.to_string(), 1);
+        assert_eq!(u.groups.len(), GROUPS);
+        assert_eq!(u.groups[0].name.encode_utf16().count(), NAME_UNITS);
+        assert_eq!(u.groups[0].models.len(), MODELS);
     }
 
     #[tokio::test]
