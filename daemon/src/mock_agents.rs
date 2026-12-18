@@ -30,6 +30,7 @@ pub mod codex;
 pub mod login;
 pub mod reactions;
 pub mod scenario;
+pub mod scheduled;
 pub mod screen;
 pub mod senju;
 
@@ -143,6 +144,8 @@ pub fn prepare(cfg: &mut DaemonConfig, program: &Path, folder: &str) -> Result<P
     claude::write_commands(&cfg.claude_dir, scenario::all())?;
     put_samples(&home, folder)?;
     reactions::put_sample_reactions(&home, folder)?;
+    // Beside managed.json, where gasho-daemon keeps them (launch.rs's Launched).
+    scheduled::put_sample_messages(&cfg.state_dir.join("scheduled-messages.json"))?;
     Ok(home)
 }
 

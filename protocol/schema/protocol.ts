@@ -1033,7 +1033,45 @@ export interface MachineInfo {
    * until its gasho-daemon has told them, and from an older one.
    */
   automations?: Automation[];
+  /**
+   * Whether gasho-daemon keeps messages to send at a time (schedule.create, schedule.edit, schedule.cancel): while the
+   * Beta feature scheduled-messages is enabled for it (4rtofl/Gasho.Epic#849). Absent otherwise, and from an older one.
+   */
+  canScheduleMessages?: boolean;
+  /**
+   * The messages to be sent at a time and those that could not be sent (ScheduledMessage), the earliest made first.
+   * Told only while the Beta feature scheduled-messages is enabled for its gasho-daemon; absent until then, and from an
+   * older one.
+   */
+  scheduledMessages?: ScheduledMessage[];
 }
+
+/**
+ * A message gasho-daemon sends to a session at a time (4rtofl/Gasho.Epic#849, the Beta feature scheduled-messages):
+ * made from a screen (schedule.create) or with `gasho-daemon session send --at`. At `sendAt` gasho-daemon sends `text`
+ * as `gasho-daemon session send` does (it waits while the session works), and the message leaves the list. One that
+ * could not be sent stays, "failed" with why (`error`), until it is cancelled (schedule.cancel); at most 50 of them are
+ * kept, the earliest due let go first.
+ */
+export interface ScheduledMessage {
+  id: string;
+  /** The session it goes to. */
+  sessionId: string;
+  text: string;
+  /** When it is sent: ms since the epoch (UTC), as chosen in the screen's time zone. */
+  sendAt: Int;
+  /** When it was made (ms since the epoch). */
+  createdAt: Int;
+  state: ScheduledMessageState;
+  /** Why it was not sent: only when `state` is "failed". */
+  error?: string;
+}
+
+/**
+ * waiting: to be sent at its time. failed: not sent, because gasho-daemon was stopped at its time, the session was not
+ * there, or sending failed (ScheduledMessage.error).
+ */
+export type ScheduledMessageState = "waiting" | "failed";
 
 /**
  * What starts an automation's session: an event on GitHub, or a time (Gasho.Hub's docs/automations.md). `repo`: the
@@ -2073,6 +2111,8 @@ export type DaemonToHub =
       canAutomations?: boolean;
       /** Answers automation.create, automation.edit, automation.remove, automation.run and automation.chat. */
       canReactions?: true;
+      /** Answers schedule.create, schedule.edit and schedule.cancel, and sends scheduledMessages. */
+      canScheduleMessages?: boolean;
     }
   | { type: "command.result"; requestId: string; result: CommandResult }
   /** The registered repositories and their worktrees: sent once connected, and whenever they change. */
@@ -2087,6 +2127,11 @@ export type DaemonToHub =
    * nothing of it.
    */
   | { type: "automationRun"; run: AutomationRun }
+  /**
+   * The messages to be sent at a time (MachineInfo.scheduledMessages): sent once connected while the Beta feature
+   * scheduled-messages is enabled, and whenever they change while it is; `[]` once it is disabled.
+   */
+  | { type: "scheduledMessages"; messages: ScheduledMessage[] }
   | { type: "git.graph"; requestId: string; sessionId: string; repo?: string; graph?: GitGraph; error?: string }
   | { type: "dir"; requestId: string; sessionId: string; path: string; dir?: DirListing; error?: string }
   | { type: "file"; requestId: string; sessionId: string; path: string; file?: FileContent; error?: string }
@@ -2754,6 +2799,16 @@ export type SessionCommand =
    */
   | { type: "automation.chat"; id: string }
   /**
+   * Keeps `text` to send to the session at `sendAt` (ms since the epoch; ScheduledMessage), as an input typed then would
+   * be (canScheduleMessages). Refused when `sendAt` is not after gasho-daemon's clock, for a session gasho-daemon cannot
+   * type into, and while the Beta feature scheduled-messages is not enabled. The result names it (`scheduledId`).
+   */
+  | { type: "schedule.create"; sessionId: string; text: string; sendAt: Int }
+  /** Sends a message waiting at another time (as schedule.create's `sendAt`); one that failed waits again. */
+  | { type: "schedule.edit"; id: string; sendAt: Int }
+  /** Takes a message back: one waiting is not sent, one that failed leaves the list. */
+  | { type: "schedule.cancel"; id: string }
+  /**
    * Lets a session use a Senju's screens at `level` for the rest of the session (SessionInfo.screenGrants), as an
    * answer "always" does; operate moves the grant from the session that had it (SenjuInfo.operator). The Beta feature
    * senju: only to a gasho-daemon that has it enabled (an older one does not answer).
@@ -2827,6 +2882,8 @@ export interface CommandResult {
   automationRuns?: AutomationRun[];
   /** automation.create: the automation made. */
   automationId?: string;
+  /** schedule.create: the message kept (ScheduledMessage.id). */
+  scheduledId?: string;
 }
 
 /** A skill or custom command that a session's Claude Code takes after "/". */

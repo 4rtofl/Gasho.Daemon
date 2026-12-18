@@ -2298,6 +2298,10 @@ impl ::std::convert::From<&CodexLimits> for CodexLimits {
 ///    "queued": {
 ///      "type": "boolean"
 ///    },
+///    "scheduledId": {
+///      "description": "schedule.create: the message kept (ScheduledMessage.id).",
+///      "type": "string"
+///    },
 ///    "sessionId": {
 ///      "description": "session.launch, session.fork, session.resume: the new session. automation.create, automation.chat: the session of the automation's conversation; automation.run: the session started. session.input: whether the input waits for the session to become idle; session.rename: whether `/rename` does.",
 ///      "type": "string"
@@ -2402,6 +2406,13 @@ pub struct CommandResult {
     pub path: ::std::option::Option<::std::string::String>,
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub queued: ::std::option::Option<bool>,
+    ///schedule.create: the message kept (ScheduledMessage.id).
+    #[serde(
+        rename = "scheduledId",
+        default,
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub scheduled_id: ::std::option::Option<::std::string::String>,
     ///session.launch, session.fork, session.resume: the new session. automation.create, automation.chat: the session of the automation's conversation; automation.run: the session started. session.input: whether the input waits for the session to become idle; session.rename: whether `/rename` does.
     #[serde(
         rename = "sessionId",
@@ -2973,6 +2984,10 @@ impl ::std::convert::TryFrom<::std::string::String> for DaemonPluginStatusState 
 ///          "description": "Answers session.history and session.resume.",
 ///          "type": "boolean"
 ///        },
+///        "canScheduleMessages": {
+///          "description": "Answers schedule.create, schedule.edit and schedule.cancel, and sends scheduledMessages.",
+///          "type": "boolean"
+///        },
 ///        "canTerminal": {
 ///          "description": "Answers terminal.open (a login shell in a session's folder).",
 ///          "type": "boolean"
@@ -3099,6 +3114,26 @@ impl ::std::convert::TryFrom<::std::string::String> for DaemonPluginStatusState 
 ///        "type": {
 ///          "type": "string",
 ///          "const": "automationRun"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "messages",
+///        "type"
+///      ],
+///      "properties": {
+///        "messages": {
+///          "type": "array",
+///          "items": {
+///            "$ref": "#/definitions/ScheduledMessage"
+///          }
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "scheduledMessages"
 ///        }
 ///      },
 ///      "additionalProperties": false
@@ -3701,6 +3736,13 @@ pub enum DaemonToHub {
             skip_serializing_if = "::std::option::Option::is_none"
         )]
         can_resume: ::std::option::Option<bool>,
+        ///Answers schedule.create, schedule.edit and schedule.cancel, and sends scheduledMessages.
+        #[serde(
+            rename = "canScheduleMessages",
+            default,
+            skip_serializing_if = "::std::option::Option::is_none"
+        )]
+        can_schedule_messages: ::std::option::Option<bool>,
         ///Answers terminal.open (a login shell in a session's folder).
         #[serde(
             rename = "canTerminal",
@@ -3746,6 +3788,10 @@ pub enum DaemonToHub {
     Automations { automations: ::std::vec::Vec<Automation> },
     #[serde(rename = "automationRun")]
     AutomationRun { run: AutomationRun },
+    #[serde(rename = "scheduledMessages")]
+    ScheduledMessages {
+        messages: ::std::vec::Vec<ScheduledMessage>,
+    },
     #[serde(rename = "git.graph")]
     GitGraph {
         #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
@@ -6696,6 +6742,81 @@ impl ::std::convert::From<&HookEvent> for HookEvent {
 ///    {
 ///      "type": "object",
 ///      "required": [
+///        "requestId",
+///        "sendAt",
+///        "sessionId",
+///        "text",
+///        "type"
+///      ],
+///      "properties": {
+///        "requestId": {
+///          "type": "string"
+///        },
+///        "sendAt": {
+///          "$ref": "#/definitions/Int"
+///        },
+///        "sessionId": {
+///          "type": "string"
+///        },
+///        "text": {
+///          "type": "string"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "schedule.create"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "id",
+///        "requestId",
+///        "sendAt",
+///        "type"
+///      ],
+///      "properties": {
+///        "id": {
+///          "type": "string"
+///        },
+///        "requestId": {
+///          "type": "string"
+///        },
+///        "sendAt": {
+///          "$ref": "#/definitions/Int"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "schedule.edit"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "id",
+///        "requestId",
+///        "type"
+///      ],
+///      "properties": {
+///        "id": {
+///          "type": "string"
+///        },
+///        "requestId": {
+///          "type": "string"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "schedule.cancel"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
 ///        "device",
 ///        "level",
 ///        "requestId",
@@ -7468,6 +7589,30 @@ pub enum HubToDaemon {
     },
     #[serde(rename = "automation.chat")]
     AutomationChat {
+        id: ::std::string::String,
+        #[serde(rename = "requestId")]
+        request_id: ::std::string::String,
+    },
+    #[serde(rename = "schedule.create")]
+    ScheduleCreate {
+        #[serde(rename = "requestId")]
+        request_id: ::std::string::String,
+        #[serde(rename = "sendAt")]
+        send_at: crate::int::Int,
+        #[serde(rename = "sessionId")]
+        session_id: ::std::string::String,
+        text: ::std::string::String,
+    },
+    #[serde(rename = "schedule.edit")]
+    ScheduleEdit {
+        id: ::std::string::String,
+        #[serde(rename = "requestId")]
+        request_id: ::std::string::String,
+        #[serde(rename = "sendAt")]
+        send_at: crate::int::Int,
+    },
+    #[serde(rename = "schedule.cancel")]
+    ScheduleCancel {
         id: ::std::string::String,
         #[serde(rename = "requestId")]
         request_id: ::std::string::String,
@@ -9241,6 +9386,144 @@ pub struct Root {
 impl ::std::convert::From<&Root> for Root {
     fn from(value: &Root) -> Self {
         value.clone()
+    }
+}
+///A message gasho-daemon sends to a session at a time (4rtofl/Gasho.Epic#849, the Beta feature scheduled-messages): made from a screen (schedule.create) or with `gasho-daemon session send --at`. At `sendAt` gasho-daemon sends `text` as `gasho-daemon session send` does (it waits while the session works), and the message leaves the list. One that could not be sent stays, "failed" with why (`error`), until it is cancelled (schedule.cancel); at most 50 of them are kept, the earliest due let go first.
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "A message gasho-daemon sends to a session at a time (4rtofl/Gasho.Epic#849, the Beta feature scheduled-messages): made from a screen (schedule.create) or with `gasho-daemon session send --at`. At `sendAt` gasho-daemon sends `text` as `gasho-daemon session send` does (it waits while the session works), and the message leaves the list. One that could not be sent stays, \"failed\" with why (`error`), until it is cancelled (schedule.cancel); at most 50 of them are kept, the earliest due let go first.",
+///  "type": "object",
+///  "required": [
+///    "createdAt",
+///    "id",
+///    "sendAt",
+///    "sessionId",
+///    "state",
+///    "text"
+///  ],
+///  "properties": {
+///    "createdAt": {
+///      "description": "When it was made (ms since the epoch).",
+///      "$ref": "#/definitions/Int"
+///    },
+///    "error": {
+///      "description": "Why it was not sent: only when `state` is \"failed\".",
+///      "type": "string"
+///    },
+///    "id": {
+///      "type": "string"
+///    },
+///    "sendAt": {
+///      "description": "When it is sent: ms since the epoch (UTC), as chosen in the screen's time zone.",
+///      "$ref": "#/definitions/Int"
+///    },
+///    "sessionId": {
+///      "description": "The session it goes to.",
+///      "type": "string"
+///    },
+///    "state": {
+///      "$ref": "#/definitions/ScheduledMessageState"
+///    },
+///    "text": {
+///      "type": "string"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct ScheduledMessage {
+    ///When it was made (ms since the epoch).
+    #[serde(rename = "createdAt")]
+    pub created_at: crate::int::Int,
+    ///Why it was not sent: only when `state` is "failed".
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub error: ::std::option::Option<::std::string::String>,
+    pub id: ::std::string::String,
+    ///When it is sent: ms since the epoch (UTC), as chosen in the screen's time zone.
+    #[serde(rename = "sendAt")]
+    pub send_at: crate::int::Int,
+    ///The session it goes to.
+    #[serde(rename = "sessionId")]
+    pub session_id: ::std::string::String,
+    pub state: ScheduledMessageState,
+    pub text: ::std::string::String,
+}
+impl ::std::convert::From<&ScheduledMessage> for ScheduledMessage {
+    fn from(value: &ScheduledMessage) -> Self {
+        value.clone()
+    }
+}
+///waiting: to be sent at its time. failed: not sent, because gasho-daemon was stopped at its time, the session was not there, or sending failed (ScheduledMessage.error).
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "waiting: to be sent at its time. failed: not sent, because gasho-daemon was stopped at its time, the session was not there, or sending failed (ScheduledMessage.error).",
+///  "type": "string",
+///  "enum": [
+///    "waiting",
+///    "failed"
+///  ]
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub enum ScheduledMessageState {
+    #[serde(rename = "waiting")]
+    Waiting,
+    #[serde(rename = "failed")]
+    Failed,
+    /// A value this version does not know (sent by a newer peer): read, never written.
+    #[serde(other, skip_serializing)]
+    Unrecognized,
+}
+impl ::std::convert::From<&Self> for ScheduledMessageState {
+    fn from(value: &ScheduledMessageState) -> Self {
+        value.clone()
+    }
+}
+impl ::std::fmt::Display for ScheduledMessageState {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Waiting => f.write_str("waiting"),
+            Self::Failed => f.write_str("failed"),
+            Self::Unrecognized => "<unrecognized>".fmt(f),
+        }
+    }
+}
+impl ::std::str::FromStr for ScheduledMessageState {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "waiting" => Ok(Self::Waiting),
+            "failed" => Ok(Self::Failed),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for ScheduledMessageState {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<&::std::string::String> for ScheduledMessageState {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for ScheduledMessageState {
+    type Error = self::error::ConversionError;
+    fn try_from(value: ::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
     }
 }
 ///The commands of the screen tools (ScreenCommand's `type`).
