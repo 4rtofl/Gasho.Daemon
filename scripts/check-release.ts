@@ -10,17 +10,42 @@
 //   - install.sh has the version and the SHA-256 of each tarball of manifest.json, and is scripts/install.sh with them
 //   - the tarball of this machine, unpacked, runs: `gasho-daemon version` says the version, and
 //     `gasho-terminal-host --version` works
-//   - on macOS, gasho-daemon's designated requirement (`codesign -d -r-`) is said; with GASHO_SIGNING_REQUIRED=1 (CI),
-//     it must be the identifier and a certificate (sign.ts), the same in every version
+//   - on macOS, the designated requirement (`codesign -d -r-`) of gasho-daemon and gasho-terminal-host is said. With
+//     GASHO_SIGNING_REQUIRED (sign.ts), each must be signed with the hardened runtime and its identifier, and:
+//       trial          (CI) a certificate, as sign.ts signs with one made for the run
+//       developer-id   (the release, with its secrets) Developer ID, with Apple's timestamp, and a requirement that
+//                      names the identifier and the team of APPLE_TEAM_ID, the same in every version
 //
 //   node scripts/check-release.ts [dir]      dir: dist/release by default
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { RELEASE_TARGETS } from "./native.ts";
-import { DESIGNATED_RE, designated, IDENTIFIER } from "./sign.ts";
+import { designated, developerIdProblem, display, SIGNED, signatureProblems, trialProblem } from "./sign.ts";
 import { CONTENTS, daemonVersion, INSTALL_SH, INSTALL_TEMPLATE, installScript, MANIFEST, OUT, readInstallScript, readManifest, sha256, tarballName } from "./pack.ts";
+
+/** What is wrong with the signatures of the programs unpacked in <into>, as GASHO_SIGNING_REQUIRED asks (see the top). */
+function signingProblems(into: string, here: string, env: NodeJS.ProcessEnv): string[] {
+  const required = env.GASHO_SIGNING_REQUIRED ?? "";
+  if (!["", "trial", "developer-id"].includes(required)) return [`GASHO_SIGNING_REQUIRED is ${required}: it is trial, developer-id or not set`];
+  const problems: string[] = [];
+  for (const [name, identifier] of Object.entries(SIGNED)) {
+    const file = path.join(into, name);
+    const requirement = designated(file);
+    console.log(`${here}: ${name} ${requirement ?? "has no designated requirement"}`);
+    if (required === "") continue;
+    const developerId = required === "developer-id";
+    const found = [developerId ? developerIdProblem(requirement, identifier, env.APPLE_TEAM_ID?.trim() ?? "") : trialProblem(requirement, identifier), ...signatureProblems(display(file), developerId)];
+    for (const p of found) if (p !== undefined) problems.push(`${here}: ${name}: ${p}`);
+  }
+  if (required === "developer-id") {
+    // Said, not checked: what Gatekeeper makes of gasho-daemon as a browser downloaded it (Apple's notarization).
+    const assess = spawnSync("spctl", ["-a", "-vvv", "-t", "install", path.join(into, "gasho-daemon")], { encoding: "utf8" });
+    console.log(`${here}: spctl -a -vvv -t install gasho-daemon: ${`${assess.stdout}${assess.stderr}`.trim()}`);
+  }
+  return problems;
+}
 
 function check(dir: string): void {
   const manifest = readManifest(dir);
@@ -75,11 +100,7 @@ function check(dir: string): void {
       const host = execFileSync(path.join(into, "gasho-terminal-host"), ["--version"], { encoding: "utf8" }).trim();
       console.log(`${here}: gasho-terminal-host --version: ${host}`);
       if (!fs.existsSync(path.join(into, "claude-plugin/.claude-plugin/plugin.json"))) problems.push(`${here}: claude-plugin/.claude-plugin/plugin.json is not there`);
-      if (process.platform === "darwin") {
-        const requirement = designated(path.join(into, "gasho-daemon"));
-        console.log(`${here}: gasho-daemon ${requirement ?? "has no designated requirement"}`);
-        if (process.env.GASHO_SIGNING_REQUIRED === "1" && !DESIGNATED_RE.test(requirement ?? "")) problems.push(`${here}: gasho-daemon is not signed with a certificate and the identifier ${IDENTIFIER}`);
-      }
+      if (process.platform === "darwin") problems.push(...signingProblems(into, here, process.env));
     } finally {
       fs.rmSync(into, { recursive: true, force: true });
     }

@@ -68,7 +68,7 @@ pub const REMOVE_WAIT: Duration = Duration::from_secs(8);
 /// Removing a session: how long a Claude Code that was stopped may take to be gone, before its temporary folder is
 /// removed.
 const CLAUDE_END_WAIT: Duration = Duration::from_secs(2);
-const MAX_INPUT: usize = 20_000;
+pub(crate) const MAX_INPUT: usize = 20_000;
 /// How long the prompt box may take to let go of a text after Enter (see type_input).
 pub const ENTER_WAIT: Duration = Duration::from_secs(8);
 /// When it did not, how long to wait before looking at the box again.
@@ -179,6 +179,8 @@ pub struct Launched {
     pub chat_folders: crate::chat::ChatFolders,
     /// The sessions whose tab is pinned (daemon/pins.rs), kept beside managed.json.
     pub pins: crate::daemon::pins::Pins,
+    /// The messages sent to a session at a time (daemon/scheduled.rs), kept beside managed.json.
+    pub scheduled: crate::daemon::scheduled::Scheduled,
 }
 
 impl Launched {
@@ -190,10 +192,13 @@ impl Launched {
     ) -> Launched {
         let chat_folders = crate::chat::ChatFolders::load(file.with_file_name("chat-folders.json"));
         let pins = crate::daemon::pins::Pins::load(file.with_file_name("pinned-sessions.json"));
+        let scheduled =
+            crate::daemon::scheduled::Scheduled::load(file.with_file_name("scheduled-messages.json"), now_ms());
         Launched {
             terminals,
             chat_folders,
             pins,
+            scheduled,
             managed: Mutex::new(ManagedSessions::new(file)),
             save_lock: tokio::sync::Mutex::new(()),
             own_pids: Mutex::new(HashSet::new()),
@@ -240,6 +245,7 @@ pub fn result(ok: bool) -> CommandResult {
         ok,
         path: None,
         queued: None,
+        scheduled_id: None,
         session_id: None,
         skills: None,
         trust_warnings: None,
@@ -691,6 +697,31 @@ impl Daemon {
             } => {
                 let d = self.clone();
                 (request_id, Box::pin(async move { d.pin(&session_id, pinned) }))
+            }
+            H::ScheduleCreate {
+                request_id,
+                session_id,
+                text,
+                send_at,
+            } => {
+                let r = self
+                    .scheduling_off()
+                    .unwrap_or_else(|| self.schedule_create(&session_id, &text, *send_at));
+                (request_id, Box::pin(async move { r }))
+            }
+            H::ScheduleEdit {
+                request_id,
+                id,
+                send_at,
+            } => {
+                let r = self
+                    .scheduling_off()
+                    .unwrap_or_else(|| self.schedule_edit(&id, *send_at));
+                (request_id, Box::pin(async move { r }))
+            }
+            H::ScheduleCancel { request_id, id } => {
+                let r = self.scheduling_off().unwrap_or_else(|| self.schedule_cancel(&id));
+                (request_id, Box::pin(async move { r }))
             }
             H::SessionRemove {
                 request_id, session_id, ..
@@ -1417,6 +1448,18 @@ impl Daemon {
     /// Takes an input waiting off a session's queue (session.cancelInput), unless it is being typed or was typed
     /// already: Claude Code may have it.
     pub async fn cancel_input(self: &Arc<Self>, session_id: &str, input_id: &str) -> CommandResult {
+        // Codex's and Antigravity's take it off their own queues: until it is being sent.
+        if self.codex.has(session_id) || self.acp_has(session_id) {
+            let taken = match self.acp_of(session_id) {
+                Some(acp) => acp.cancel_input(session_id, input_id).await,
+                None => self.codex.cancel_input(session_id, input_id).await,
+            };
+            if !taken {
+                return error("この指示は、もう送ったため取り消せません。");
+            }
+            log!("cancelled an input waiting for {session_id}");
+            return result(true);
+        }
         let id = self.managed().find(session_id).map(|m| m.session_id.clone());
         let Some(id) = id else {
             return error("このセッションは Gasho から起動したものではないため、指示を取り消せません。");
@@ -1459,11 +1502,13 @@ impl Daemon {
         from: InputFrom,
     ) -> CommandResult {
         if self.codex.has(session_id) {
-            return self.input_to_codex(session_id, text, &switches, &files, from).await;
+            return self
+                .input_to_codex(request_id, session_id, text, &switches, &files, from)
+                .await;
         }
         if self.acp_has(session_id) {
             return self
-                .input_to_antigravity(session_id, text, &switches, &files, from)
+                .input_to_antigravity(request_id, session_id, text, &switches, &files, from)
                 .await;
         }
         // By the session's id from here on: `session_id` can be one the session had before /clear, and /clear can give
@@ -2818,6 +2863,7 @@ impl Daemon {
                 continue;
             }
             self.l().pins.rekey(&from, &to);
+            self.l().scheduled.rekey(&from, &to);
             self.l().following_new_ids.store(true, Ordering::SeqCst);
             {
                 let mut settle = self.l().settle_until.lock().unwrap();
@@ -3276,6 +3322,17 @@ impl Daemon {
                 }
             }
             "session.list" => json!({ "ok": true, "sessions": self.listed_now(flag("fresh")).await }),
+            // `gasho-daemon session send --at`: refused while the Beta feature is disabled, as from a screen. Those
+            // already kept can be listed and cancelled also then.
+            "schedule.create" => answer(self.scheduling_off().unwrap_or_else(|| {
+                self.schedule_create(
+                    &s("sessionId").unwrap_or_default(),
+                    &s("text").unwrap_or_default(),
+                    req.get("sendAt").and_then(Value::as_i64).unwrap_or_default(),
+                )
+            })),
+            "schedule.list" => json!({ "ok": true, "messages": self.scheduled_messages() }),
+            "schedule.cancel" => answer(self.schedule_cancel(&s("id").unwrap_or_default())),
             "session.remove" => {
                 let id = s("sessionId").unwrap_or_default();
                 log!("session.remove of {id} from the control socket");
@@ -3392,6 +3449,15 @@ impl Daemon {
             .into_iter()
             .map(|mut i| {
                 i.launched_by = i.launched_by.map(|lb| parent_now(&mg, &lb));
+                // Each is sent once the thread's turn has ended, and starts a turn of its own.
+                let attachments = self.attachments_of(&i.session_id);
+                i.queued_inputs = Some(
+                    self.codex
+                        .waiting(&i.session_id)
+                        .into_iter()
+                        .filter_map(|q| Some(waiting_of(q.id?, &q.text, &attachments, true)))
+                        .collect(),
+                );
                 i
             })
             .collect()
@@ -3646,31 +3712,41 @@ pub struct Switches {
 
 /// An input waiting as the screen lists it (session-paging), if it is one of the person's that can be cancelled: one
 /// asked for by a request, not gasho-daemon's own, and not the /rename that a new name types (the header shows that).
-/// The files sent with it are the @paths that `input` put after its text.
 fn waiting_input(q: &QueuedInput, attachments: &Path) -> Option<WaitingInput> {
-    let id = q.id.clone()?;
     if q.auto || is_rename(&q.text) {
         return None;
     }
+    Some(waiting_of(q.id.clone()?, &q.text, attachments, !q.while_busy))
+}
+
+/// An input waiting as the screen lists it: by the request that asked for it (`id`), with its text, and the files sent
+/// with it, the @paths of the session's folder of attachments (`attachments`) that the text ends with.
+pub(crate) fn waiting_of(id: String, text: &str, attachments: &Path, next: bool) -> WaitingInput {
     let dir = format!("@{}/", attachments.display());
-    let mut lines: Vec<&str> = q.text.trim_end().split('\n').collect();
+    let mut lines: Vec<&str> = text.trim_end().split('\n').collect();
     let mut files = Vec::new();
     while let Some(name) = lines.last().and_then(|l| l.strip_prefix(&dir)) {
-        // "<stamp>-<n>-<name>" (save_attachments).
-        files.push(name.splitn(3, '-').nth(2).unwrap_or(name).to_string());
+        files.push(attachment_name(name));
         lines.pop();
     }
     files.reverse();
-    Some(WaitingInput {
+    WaitingInput {
         id,
         text: crate::turns::head(crate::js::trim(&lines.join("\n")), WAITING_TEXT),
         files: (!files.is_empty()).then_some(files),
-        next: !q.while_busy,
-    })
+        next,
+    }
+}
+
+/// The name a file was sent under, from its name or path in a folder of attachments: "<stamp>-<n>-<name>"
+/// (save_attachments).
+pub(crate) fn attachment_name(path: &str) -> String {
+    let name = Path::new(path).file_name().and_then(|n| n.to_str()).unwrap_or(path);
+    name.splitn(3, '-').nth(2).unwrap_or(name).to_string()
 }
 
 /// How much of an input waiting the screen is told.
-const WAITING_TEXT: usize = 500;
+pub(crate) const WAITING_TEXT: usize = 500;
 
 impl Switches {
     /// The fields asked for.

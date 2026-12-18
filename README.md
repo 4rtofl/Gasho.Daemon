@@ -15,12 +15,12 @@ Gasho の gasho-daemon（Claude Code のセッションを起動し、Gasho サ�
 
 | フォルダー | 中身 |
 |---|---|
-| `daemon/` | Rust の `gasho-daemon`。TS 版から段階ごとに移している途中（#11）。今は Gasho サーバーへの登録とつなぎ方、セッションの一覧、hooks と status line の報告の受け口（#2）、会話・トークン・ファイル・git・スキル（#3）、セッションの起動・文字の入力・名前の変更・終了・削除、worktree の削除、`gasho-daemon session`・`worktree`・`attach`（#4）、Codex のセッション（#6）、Antigravity のセッション（`agy acp`、#97）と worktree の外への書き込みの hook（`antigravity-hooks`、#129）、休止と再開・フォーク・過去の会話からの再開・モデルの一覧・フォルダーとリポジトリの操作（#5）、プラグインの daemon の部分（#7）、`service`・`doctor`・`hooks` と Gasho からの更新（#8）、install.sh から流す `install`（#25）、GitHub Releases からの更新と `update`（#26）、ブラウザーのターミナルで開くセッションのフォルダーのログインシェル（`shells.rs`、#100）、GitHub の出来事で起動する自動処理と `automation`（#157）、AI を呼ばずに会話の画面を確かめる、エージェントのモック（`GASHO_MOCK_AGENTS=1`、`mock-agent`、#197）、返答の中の図のための MCP のサーバー（`mcp`、#201）、API 接続のアカウントと `account`（#213）、Antigravity のアカウントと画面からの API 接続の登録（#231）、セッションのタブの固定（`pinned-sessions.json`、#238） |
+| `daemon/` | Rust の `gasho-daemon`。TS 版から段階ごとに移している途中（#11）。今は Gasho サーバーへの登録とつなぎ方、セッションの一覧、hooks と status line の報告の受け口（#2）、会話・トークン・ファイル・git・スキル（#3）、セッションの起動・文字の入力・名前の変更・終了・削除、worktree の削除、`gasho-daemon session`・`worktree`・`attach`（#4）、Codex のセッション（#6）、Antigravity のセッション（`agy acp`、#97）と worktree の外への書き込みの hook（`antigravity-hooks`、#129）、休止と再開・フォーク・過去の会話からの再開・モデルの一覧・フォルダーとリポジトリの操作（#5）、プラグインの daemon の部分（#7）、`service`・`doctor`・`hooks` と Gasho からの更新（#8）、install.sh から流す `install`（#25）、GitHub Releases からの更新と `update`（#26）、ブラウザーのターミナルで開くセッションのフォルダーのログインシェル（`shells.rs`、#100）、GitHub の出来事で起動する自動処理と `automation`（#157）、AI を呼ばずに会話の画面を確かめる、エージェントのモック（`GASHO_MOCK_AGENTS=1`、`mock-agent`、#197）、返答の中の図のための MCP のサーバー（`mcp`、#201）、API 接続のアカウントと `account`（#213）、Antigravity のアカウントと画面からの API 接続の登録（#231）、セッションのタブの固定（`pinned-sessions.json`、#238）、時刻を決めて送るメッセージの予約と `session send --at`・`session scheduled`・`session unschedule`（`scheduled-messages.json`、#303） |
 | `terminal-host/` | `gasho-terminal-host`。セッションの端末、status line の中継（`statusline-relay`）、worktree の hook（`worktree-guard-hook`） |
 | `protocol/` | Gasho の protocol の Rust の型（`gasho-protocol`）。TypeScript の protocol から作る。4rtofl/Gasho.Hub#2 のあとで Gasho.Hub に移す（`protocol/README.md`） |
 | `protogen/` | protocol の JSON Schema から Rust の型を作る道具。`protocol/` と一緒に Gasho.Hub に移す |
 | `claude-plugin/` | gasho-daemon が起動するセッションに `--plugin-dir` で読ませるスキル。4rtofl/Gasho.Legacy の `apps/daemon/claude-plugin`（8720bef）の写しに、自動処理を作るスキル（`manage-gasho-automations`）を足したもの |
-| `scripts/` | リリースのファイル（tarball・`manifest.json`・`install.sh`）を作る処理（`native.ts`・`pack.ts`、install.sh のひな形 `install.sh`、Mac の gasho-daemon の署名 `sign.ts`）と確かめる処理（`check-release.ts`・`check-install.sh`・`install.test.ts`）、更新を確かめる道具（`serve-releases.ts`・`next-release.ts`・`check-update.sh`）、GitHub Releases への公開の処理（`release.ts`） |
+| `scripts/` | リリースのファイル（tarball・`manifest.json`・`install.sh`）を作る処理（`native.ts`・`pack.ts`、install.sh のひな形 `install.sh`、Mac の gasho-daemon と gasho-terminal-host の署名と公証 `sign.ts`）と確かめる処理（`check-release.ts`・`check-install.sh`・`check-session.sh`・`install.test.ts`・`sign.test.ts`）、更新を確かめる道具（`serve-releases.ts`・`next-release.ts`・`check-update.sh`）、GitHub Releases への公開の処理（`release.ts`） |
 | `docs/` | 入れ方（`install.md`）、アカウントの認証情報の守り方（`accounts.md`）、エージェントのモックの有効にし方と見本の会話（`mock-agents.md`） |
 
 `terminal-host/` は、4rtofl/Gasho.Legacy の `apps/daemon/terminal-host` から履歴ごと移したものです。Rust 版に切り替えるまでは、配っている gasho-daemon は Gasho.Legacy の側をビルドして使います。Gasho.Legacy の側を直したときは、ここにも同じ直しを入れます。
@@ -51,7 +51,7 @@ Rust の gasho-daemon は 1.0.0 から、このリポジトリの GitHub Release
 
 | ファイル | 中身 |
 |---|---|
-| `gasho-daemon-darwin-arm64.tar.gz`・`gasho-daemon-linux-x64.tar.gz` | `gasho-daemon`・`gasho-terminal-host`・`claude-plugin/` が、展開すると一番上に平らに並ぶ（上にフォルダーは無い）。Linux は musl で静的にリンク。darwin-arm64 の gasho-daemon は、リリースの証明書で署名する（下の「署名」）。gasho-daemon は gasho-terminal-host と `claude-plugin/` を自分と同じフォルダーに探す |
+| `gasho-daemon-darwin-arm64.tar.gz`・`gasho-daemon-linux-x64.tar.gz` | `gasho-daemon`・`gasho-terminal-host`・`claude-plugin/` が、展開すると一番上に平らに並ぶ（上にフォルダーは無い）。Linux は musl で静的にリンク。darwin-arm64 の gasho-daemon と gasho-terminal-host は、Apple の Developer ID で署名し、公証に通す（下の「署名と公証」）。gasho-daemon は gasho-terminal-host と `claude-plugin/` を自分と同じフォルダーに探す |
 | `manifest.json` | `{ "version": "1.0.0", "platforms": { "linux-x64": { "file": "gasho-daemon-linux-x64.tar.gz", "sha256": "…", "size": … }, … } }`。gasho-daemon の更新（#26）が、取った tarball をこれで確かめる |
 | `install.sh` | `scripts/install.sh` に、その版と各 tarball の SHA-256 を書き込んだもの（`pack.ts` の `installScript`）。このマシンの tarball を取って確かめ、展開した `gasho-daemon install` を流す（[docs/install.md](docs/install.md)） |
 
@@ -71,22 +71,30 @@ node scripts/pack.ts                 # dist/release に tarball・manifest.json�
 node scripts/check-release.ts        # manifest.json・install.sh の SHA-256・大きさと tarball の中身を確かめ、このマシンの分を展開して流す
 ```
 
-CI の `native`・`package`・`tarball` の job が、Mac と Linux の分を作って tarball・`manifest.json`・`install.sh` にし、それぞれのマシンで `check-release.ts` を流します（展開した `gasho-daemon version` が `DAEMON_VERSION` を返し、`gasho-terminal-host --version` が動く。Mac では、gasho-daemon の署名の条件が識別子と証明書になっている）。CI は、その場で作った証明書で署名します。`install.sh` の job は、それぞれのマシンで `scripts/*.test.ts` と、runner のホームに install.sh で入れる `scripts/check-install.sh` を流します（SHA-256 が合わない tarball では何も変えずに止まる。Mac では、つながらない Gasho サーバーへの登録を置いて、launchd が起動した daemon に `gasho-daemon session list` が届き、その daemon が下の「署名」の写しから動いているまで）。
+CI の `native`・`package`・`tarball` の job が、Mac と Linux の分を作って tarball・`manifest.json`・`install.sh` にし、それぞれのマシンで `check-release.ts` を流します（展開した `gasho-daemon version` が `DAEMON_VERSION` を返し、`gasho-terminal-host --version` が動く。Mac では、gasho-daemon と gasho-terminal-host が hardened runtime と識別子と証明書で署名されている）。CI は、その場で作った証明書で署名します（下の「署名と公証」の `trial`）。`install.sh` の job は、それぞれのマシンで `scripts/*.test.ts` と、runner のホームに install.sh で入れる `scripts/check-install.sh` を流します（SHA-256 が合わない tarball では何も変えずに止まる。Mac では、つながらない Gasho サーバーへの登録を置いて、launchd が起動した daemon に `gasho-daemon session list` が届き、その daemon が下の「署名と公証」の写しから動いているまで。そのあと Mac では、エージェントのモックのセッションをその daemon に起動させ、gasho-daemon の下で gasho-terminal-host が、その下でモックの Claude Code が動くことを `scripts/check-session.sh` で確かめる）。
 
-### 署名
+### 署名と公証
 
-macOS は、gasho-daemon に許したフォルダーへのアクセス（書類・ダウンロードなど。TCC）を、動かすプログラムの場所と、その署名の条件（designated requirement）で覚えます。リンカーが付ける ad-hoc 署名の条件は中身のハッシュなので、更新のたびに確認が出直します（4rtofl/Gasho.Epic#349）。そこで次の 2 つをそろえ、どの版でも同じプログラムとみなされるようにします。
+macOS は、gasho-daemon に許したフォルダーへのアクセス（書類・ダウンロードなど。TCC）を、動かすプログラムの場所と、その署名の条件（designated requirement）で覚えます。リンカーが付ける ad-hoc 署名の条件は中身のハッシュなので、更新のたびに確認が出直します（4rtofl/Gasho.Epic#349）。また、ブラウザーで落とした tarball の中身は、Apple の公証（notarization）に通っていないと Gatekeeper に止められます（`install.sh` は curl で落とすので止められません）。そこで次をそろえます（4rtofl/Gasho.Epic#1046）。
 
-- 署名: リリースの darwin-arm64 の gasho-daemon を、リリースの証明書（自分で作ったコード署名用の証明書。Apple の Developer ID ではない）と、決まった識別子 `org.4rtofl.gasho-daemon` で署名する（`scripts/sign.ts`。`native.ts` が呼ぶ）。`codesign -d -r- gasho-daemon` の条件は `identifier "org.4rtofl.gasho-daemon" and certificate leaf = H"<証明書の SHA-1>"` になる。gasho-terminal-host は gasho-daemon の子として動き、macOS は gasho-daemon に聞くので、署名しない
-- 場所: 常駐の仕組みが起動した gasho-daemon（`current/gasho-daemon`）は、`run` の最初、試しの期間の扱いより前に、自分を `~/.local/share/gasho/daemon/gasho-daemon`（`GASHO_DAEMON_HOME` の下）に写し、そこから起動し直す（`install.rs` の `place_service_copy`。Mac だけ）。写しは起動のたびに作り直す（別のファイルに写してから名前を変える）ので、更新でも、試しの期間に前の版へ戻ったときも、TS 版や前の 1.x が `current` を切り替えたときも、`current` の版の写しが動く。写しから動いている gasho-daemon は、gasho-terminal-host と `claude-plugin/` を、自分の版の `versions/<版>/` に探す。写せなかったときは、今までどおり版のフォルダーから動く
+- 署名: リリースの darwin-arm64 の gasho-daemon と gasho-terminal-host を、Apple の Developer ID Application の証明書で、hardened runtime（`--options runtime`）と Apple のタイムスタンプ（`--timestamp`）を付けて署名する（`scripts/sign.ts`。`native.ts` が呼ぶ）。識別子は、gasho-daemon が `org.4rtofl.gasho-daemon`、gasho-terminal-host が `org.4rtofl.gasho-terminal-host`。`codesign -d -r- gasho-daemon` の条件は `identifier "org.4rtofl.gasho-daemon" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] /* exists */ and certificate leaf[field.1.2.840.113635.100.6.1.13] /* exists */ and certificate leaf[subject.OU] = <Team ID>` になり、識別子と Team ID だけで決まる。版をまたいでも、証明書を作り直しても変わらない。署名のあと `sign.ts` が、この条件と、`codesign -dv --verbose=4` の `flags=0x10000(runtime)`・`Authority=Developer ID Application: …`・`Timestamp=` を確かめ、違えば止まる。TCC は今までどおり gasho-daemon に聞く。gasho-terminal-host は、公証に通すために署名する
+- 公証: 2 つを 1 つの zip にまとめて `xcrun notarytool submit --wait`（App Store Connect API のチームのキー）に出し、Accepted でなければ `notarytool log` を出して止まる。単体のプログラムには公証の ticket を staple できないので、Gatekeeper はネットで公証を確かめる。tarball の形は変えない
+- hardened runtime: entitlement は付けない。gasho-daemon と gasho-terminal-host は、JIT・署名の無いメモリの実行・`DYLD_*` の環境変数・Apple と自分のチームのほかが署名したライブラリ・ほかのプロセスへのデバッガーのどれも使わない。子のプロセス（gasho-terminal-host、エージェント、git、シェル）は、それぞれのプログラムの署名で動く。CI は、hardened runtime で署名した版で、launchd からの起動、下の写しからの起動し直し、gasho-terminal-host とその下のエージェントの起動を確かめる（上の「確かめ方」）
+- 場所: 常駐の仕組みが起動した gasho-daemon（`current/gasho-daemon`）は、`run` の最初、試しの期間の扱いより前に、自分を `~/.local/share/gasho/daemon/gasho-daemon`（`GASHO_DAEMON_HOME` の下）に写し、そこから起動し直す（`install.rs` の `place_service_copy`。Mac だけ）。写しは起動のたびに作り直す（別のファイルに写してから名前を変える）ので、更新でも、試しの期間に前の版へ戻ったときも、TS 版や前の 1.x が `current` を切り替えたときも、`current` の版の写しが動く。写しから動いている gasho-daemon は、gasho-terminal-host と `claude-plugin/` を、自分の版の `versions/<版>/` に探す。写せなかったときは、今までどおり版のフォルダーから動く。署名はプログラムのファイルの中にあるので、写しも同じ署名と公証のまま動く
 
-launchd の設定ファイルは変えません。launchd は設定ファイルを読み込み直すまで前の設定で起動するので、設定を変える形にすると、すでに入っている Mac では install.sh を流し直すまで効かないためです。この形なら、この版へ 1 度更新したあとから効きます。版のフォルダーから写しへ移る 1 回目と、証明書を作り直したあとの 1 回目は、確認が出ます。
+launchd の設定ファイルは変えません。launchd は設定ファイルを読み込み直すまで前の設定で起動するので、設定を変える形にすると、すでに入っている Mac では install.sh を流し直すまで効かないためです。この形なら、この版へ 1 度更新したあとから効きます。版のフォルダーから写しへ移る 1 回目と、ad-hoc 署名の版から Developer ID の版へ移る 1 回目は、確認が出ます。
 
-リリースの証明書は Actions の secret（`DAEMON_SIGNING_P12`・`DAEMON_SIGNING_PASSWORD`）に入れます（下の「公開に要る設定」）。secret が無いときは、darwin-arm64 の gasho-daemon を ad-hoc 署名のまま公開し、`release.yml` が warning を出します。秘密鍵を持つ人は、利用者の許可を受け継ぐプログラムに署名できるので、secret のほかには残さず、作ったファイルは安全な場所に移すか消します。
+どう署名するかは、環境変数 `GASHO_SIGNING` と secret で決まります（`sign.ts` の `signingOf`）。
+
+- 無い（リリース）: 6 つの secret（下の「公開に要る設定」）がすべてあれば、Developer ID で署名し、公証に通す。署名か公証に失敗したら、リリースが止まる。1 つでも無ければ、ad-hoc 署名のまま公開し、足りない secret の名前を warning（`gasho-daemon is not signed with Developer ID`）に出す
+- `trial`（CI の `darwin-arm64`）: その run だけの証明書を、使い捨てのキーチェーンと一緒に作って消す。hardened runtime と識別子はリリースと同じで、タイムスタンプは付けず、公証に出さない。secret は読まない
+- `ad-hoc`（CI の次の版のビルド）: 署名せず、warning も出さない
+
+secret は、`release.yml` の darwin-arm64 の job の、`native.ts` の step にだけ渡します。PR の CI と、cargo（依存の crate の build script）には渡しません。リリースの `check-release.ts` は Linux で流れ、Linux の tarball しか動かさないので、darwin-arm64 の job が、その分だけを包んで `check-release.ts` を流します。6 つがそろうときは `GASHO_SIGNING_REQUIRED=developer-id` で、2 つのプログラムが Developer ID と `APPLE_TEAM_ID` の Team ID の条件、hardened runtime、タイムスタンプで署名されていることを求めます。CI の `tarball (darwin-arm64)` は `GASHO_SIGNING_REQUIRED=trial` で、証明書と識別子の条件と hardened runtime を求めます。
 
 ### service と更新
 
-`gasho-daemon install`（install.sh が流す。[docs/install.md](docs/install.md)）は、リリースを `~/.local/share/gasho/daemon/versions/<版>/`（`GASHO_DAEMON_HOME`）に tarball と同じ平らな形で置き、`current` と `~/.local/bin/gasho-daemon` をそこに向けて、常駐の設定ファイルを書きます。Mac では、常駐の仕組みが起動した gasho-daemon が、`~/.local/share/gasho/daemon/gasho-daemon` に自分を写して起動し直します（上の「署名」）。`/bin/sh` が、`current/gasho-daemon` があればそれを、無ければ TS 版の `node current/node_modules/@4rtofl/gasho-daemon/lib/cli.js` を `run` で起動するので、Rust 版と TS 版のどちらに `current` を切り替えても、同じファイルで起動します（`install.rs` の `SERVICE_SCRIPT`）。`current`・`update.json`・`trial.json`・`rollback.json`・`last-error.json` は TS 版と同じ形で読み書きします。
+`gasho-daemon install`（install.sh が流す。[docs/install.md](docs/install.md)）は、リリースを `~/.local/share/gasho/daemon/versions/<版>/`（`GASHO_DAEMON_HOME`）に tarball と同じ平らな形で置き、`current` と `~/.local/bin/gasho-daemon` をそこに向けて、常駐の設定ファイルを書きます。Mac では、常駐の仕組みが起動した gasho-daemon が、`~/.local/share/gasho/daemon/gasho-daemon` に自分を写して起動し直します（上の「署名と公証」）。`/bin/sh` が、`current/gasho-daemon` があればそれを、無ければ TS 版の `node current/node_modules/@4rtofl/gasho-daemon/lib/cli.js` を `run` で起動するので、Rust 版と TS 版のどちらに `current` を切り替えても、同じファイルで起動します（`install.rs` の `SERVICE_SCRIPT`）。`current`・`update.json`・`trial.json`・`rollback.json`・`last-error.json` は TS 版と同じ形で読み書きします。
 
 - 別の版（TS 版の 0.x、前の 1.x）が入っているときは、更新と同じ形で引き継ぎ（`trial.json` を書いて `current` を切り替え、起動し直す）、試しの期間の結果を待って出す。戻ったときは 1、待つあいだに結果が出なければ 2 で終わる
 - 切り替えの前に TS 版が起動したセッションのスキルのため、`versions/<版>/node_modules/@4rtofl/gasho-daemon/bin/gasho-daemon` に `gasho-daemon` へのリンクを置く。TS 版に戻したとき、TS 版が Rust 版を入っている版と見るように、`versions/<版>/node_modules/@4rtofl/gasho-daemon/native/<マシン>/gasho-daemon` にも置く（全部のマシンが切り替わってしばらくしたら外す）
@@ -186,11 +194,41 @@ grep -h '"isMeta":true' ~/.claude/projects/<フォルダー>/<セッションの
 公開に要る設定：
 
 - Actions の変数 `DAEMON_PRERELEASE` を `true` にする（release-trigger に足す前に）
-- Actions の secret `DAEMON_SIGNING_P12`（リリースの証明書と秘密鍵の .p12 を base64 にしたもの）と `DAEMON_SIGNING_PASSWORD`（その .p12 のパスワード）を入れる（上の「署名」）。証明書は 1 度だけ作り、作り直さない（作り直すと、利用者の Mac で 1 回確認が出直す）。Mac で次を流す（`openssl` は Mac の標準のものでも Homebrew のものでもよい）
+- Apple の 6 つの secret を、組織 4rtofl の Actions の secret に入れ、Gasho.Daemon・Gasho.Hub・Gasho.Senju に渡す（上の「署名と公証」。名前は Gasho.Senju と Gasho.Hub と同じ）。入れるのは人で、鍵の値はリポジトリにも成果物にも残さない。1 つでも無いあいだは、darwin-arm64 は ad-hoc 署名のまま出る
+
+  | secret | 中身 |
+  |---|---|
+  | `APPLE_DEVELOPER_ID_P12` | Developer ID Application の証明書と秘密鍵の .p12 を base64 にしたもの |
+  | `APPLE_DEVELOPER_ID_PASSWORD` | その .p12 のパスワード |
+  | `APPLE_TEAM_ID` | Apple Developer のチームの Team ID（10 文字） |
+  | `APPLE_NOTARY_KEY` | App Store Connect API のキーの .p8 の中身（`-----BEGIN PRIVATE KEY-----` から） |
+  | `APPLE_NOTARY_KEY_ID` | そのキーの Key ID |
+  | `APPLE_NOTARY_ISSUER_ID` | App Store Connect API の Issuer ID |
+
+  1. Developer ID Application の証明書を作る（作れるのは Apple Developer Program の Account Holder だけ）。Mac のキーチェーンアクセスで「証明書アシスタント」→「認証局に証明書を要求」を選び、「ディスクに保存」で証明書の要求（.certSigningRequest）を作る。[Certificates](https://developer.apple.com/account/resources/certificates/add) で「Developer ID Application」（G2 Sub-CA）を選んで要求を上げ、落とした .cer を開いてキーチェーンに入れる
+  2. .p12 に書き出す。キーチェーンアクセスの「自分の証明書」で「Developer ID Application: <名前> (<Team ID>)」を選び（秘密鍵が下に付いているもの）、「書き出す」で .p12 にし、パスワードを付ける
+  3. Team ID は、[Membership details](https://developer.apple.com/account#MembershipDetailsCard) の Team ID（証明書の名前の括弧の中と同じ）
+  4. App Store Connect API のキーを作る。[App Store Connect の「ユーザとアクセス」→「統合」→「App Store Connect API」](https://appstoreconnect.apple.com/access/integrations/api) の「チームキー」で、アクセスを「Developer」にしてキーを作り、.p8（`AuthKey_<Key ID>.p8`）を落とす（1 度しか落とせない）。Key ID と、同じページの Issuer ID を控える
+  5. 組織の secret に入れる（組織の Owner の `gh` で。`--repos` を付けると、そのリポジトリにだけ渡る）
 
   ```sh
-  node scripts/sign.ts key ~/gasho-daemon-signing   # 証明書（100 年）・signing.p12・password を作る
-  base64 -i ~/gasho-daemon-signing/signing.p12 | gh secret set DAEMON_SIGNING_P12 -R 4rtofl/Gasho.Daemon
-  gh secret set DAEMON_SIGNING_PASSWORD -R 4rtofl/Gasho.Daemon < ~/gasho-daemon-signing/password
+  repos=Gasho.Daemon,Gasho.Hub,Gasho.Senju
+  base64 -i DeveloperID.p12 | gh secret set APPLE_DEVELOPER_ID_P12 --org 4rtofl --repos "$repos"
+  gh secret set APPLE_DEVELOPER_ID_PASSWORD --org 4rtofl --repos "$repos"   # パスワードを聞かれる
+  gh secret set APPLE_TEAM_ID --org 4rtofl --repos "$repos" --body <Team ID>
+  gh secret set APPLE_NOTARY_KEY --org 4rtofl --repos "$repos" < AuthKey_<Key ID>.p8
+  gh secret set APPLE_NOTARY_KEY_ID --org 4rtofl --repos "$repos" --body <Key ID>
+  gh secret set APPLE_NOTARY_ISSUER_ID --org 4rtofl --repos "$repos" --body <Issuer ID>
+  ```
+
+  入れたら、.p12・.p8・要求のファイルは、安全な場所に移すか消す。秘密鍵を持つ人は、利用者の許可を受け継ぐプログラムに署名できる。証明書が切れる（5 年）か作り直しても、条件は Team ID で決まるので、利用者の Mac で確認は出直さない。作り直したら `APPLE_DEVELOPER_ID_P12` と `APPLE_DEVELOPER_ID_PASSWORD` を入れ直す
+
+  入れたあとの最初のリリースで、darwin-arm64 の job の log に `signed …`・`notarized …` が出ることと、落とした tarball で次を確かめる
+
+  ```sh
+  codesign -dv --verbose=4 gasho-daemon   # Authority=Developer ID Application: …、flags=0x10000(runtime)、Timestamp=
+  codesign -d -r- gasho-daemon            # identifier "org.4rtofl.gasho-daemon" and anchor apple generic and … certificate leaf[subject.OU] = <Team ID>
+  xcrun notarytool history --key AuthKey_<Key ID>.p8 --key-id <Key ID> --issuer <Issuer ID>   # Accepted
+  spctl -a -vvv -t install gasho-daemon   # ブラウザーで落として展開したもの
   ```
 - 4rtofl/Gasho.Epic の `infra/release-trigger` の `DISPATCHES` に、このリポジトリの `release.yml` を足し、トークンに Gasho.Daemon の Actions の Read and write を足す

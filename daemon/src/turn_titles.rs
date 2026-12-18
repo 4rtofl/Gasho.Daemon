@@ -3,8 +3,10 @@
 // SPDX-License-Identifier: MPL-2.0
 
 // The titles of the turns of conversations, for the session screen that shows a turn at a time (Gasho.Hub's docs/session-paging.md):
-// made once a turn ends (the Stop hook), from the mark that begins Claude's reply when it has one, else by Claude Code's
-// Haiku, and kept by the uuid of the turn's instruction.
+// made once a turn ends (the Stop hook of Claude Code's sessions, the end of the turn of Codex's and Antigravity's),
+// from the mark that begins the reply when it has one, else by Claude Code's Haiku, and kept by the uuid of the turn's
+// instruction. Codex's and Antigravity's turns are titled by Haiku too, with the default account of Claude Code: their
+// titles are those of Claude Code's sessions, and the protocol has no other maker of them.
 //
 // Haiku runs as the plan's usage is read (plan_usage.rs): in a folder of its own inside the plugins' data folder, where
 // gasho-daemon takes no Claude Code for a session and passes on no hook, its hooks off and its conversation not saved.
@@ -88,8 +90,14 @@ impl TurnTitles {
         }
     }
 
+    /// The file of a session's titles: by its id, which is a UUID for Claude Code's and Codex's sessions; an id of
+    /// another agent's is taken when it is a plain name (letters, digits, "-" and "_"), and no file is kept otherwise.
     fn file(&self, session_id: &str) -> Option<PathBuf> {
-        is_session_id(session_id).then(|| self.dir.join(format!("{session_id}.json")))
+        let plain = (1..=128).contains(&session_id.len())
+            && session_id
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_');
+        (is_session_id(session_id) || plain).then(|| self.dir.join(format!("{session_id}.json")))
     }
 
     /// The titles of a session's turns, by the uuid of each instruction.
