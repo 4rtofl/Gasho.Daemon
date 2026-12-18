@@ -1271,3 +1271,82 @@ fn launch_with_a_model_asks_a_daemon_that_knows_it_and_sends_it() {
         }
     });
 }
+
+// 4rtofl/Gasho.Epic#849
+#[test]
+fn send_at_a_time_keeps_the_message_and_scheduled_lists_and_unschedule_takes_back_what_is_kept() {
+    rt().block_on(async {
+        let sessions = json!([
+            { "sessionId": "id-1", "name": "impl-79", "cwd": "/a", "terminal": "t1", "agent": "claude", "status": "idle" },
+        ]);
+        let sent: &'static RefCell<Vec<Value>> = Box::leak(Box::new(RefCell::new(Vec::new())));
+        let p = printed();
+        let io = cli(
+            listing(sessions, sent, |req| match req["op"].as_str() {
+                Some("schedule.create") => json!({ "ok": true, "scheduledId": "m1" }),
+                Some("schedule.list") => json!({ "ok": true, "messages": [
+                    { "id": "m1", "sessionId": "id-1", "text": "続けて\nください", "sendAt": 1_797_552_000_000i64, "createdAt": 1, "state": "waiting" },
+                    { "id": "m2", "sessionId": "id-9", "text": "x", "sendAt": 1_797_552_000_000i64, "createdAt": 2, "state": "failed", "error": "送る時刻に、送り先のセッションがありませんでした" },
+                ] }),
+                Some("schedule.cancel") if req["id"] == "m1" => json!({ "ok": true }),
+                _ => json!({ "ok": false, "error": "この予約はありません。" }),
+            }),
+            p,
+        );
+        session_command(&args(&["send", "impl-79", "--text", "続けて", "--at", "2026-12-18T09:00+09:00"]), &io)
+            .await
+            .unwrap();
+        assert_eq!(
+            sent.borrow()[0],
+            json!({ "op": "schedule.create", "sessionId": "id-1", "text": "続けて", "sendAt": 1_797_552_000_000i64 })
+        );
+        assert_eq!(
+            out_json(p, 0),
+            json!({ "sessionId": "id-1", "name": "impl-79", "scheduledId": "m1", "sendAt": "2026-12-18T00:00:00.000Z" })
+        );
+        assert!(
+            session_command(&args(&["send", "impl-79", "--text", "x", "--at", "tomorrow"]), &io)
+                .await
+                .unwrap_err()
+                .contains("is not a time")
+        );
+
+        session_command(&args(&["scheduled"]), &io).await.unwrap();
+        let lines = p.out.borrow()[1..].to_vec();
+        assert_eq!(
+            lines,
+            [
+                "m1\twaiting\t2026-12-18T00:00:00.000Z\tid-1\t続けて ください",
+                "m2\tfailed\t2026-12-18T00:00:00.000Z\tid-9\tx\t送る時刻に、送り先のセッションがありませんでした",
+            ]
+        );
+        session_command(&args(&["scheduled", "--json"]), &io).await.unwrap();
+        assert_eq!(out_json(p, 3)[1]["state"], "failed");
+
+        session_command(&args(&["unschedule", "m1"]), &io).await.unwrap();
+        assert_eq!(out_json(p, 4), json!({ "id": "m1" }));
+        assert!(session_command(&args(&["unschedule", "m9"]), &io).await.unwrap_err().contains("この予約はありません"));
+        assert!(session_command(&args(&["unschedule"]), &io).await.unwrap_err().contains("needs the id"));
+    });
+}
+
+#[test]
+fn parse_request_keeps_the_fields_of_the_scheduled_messages() {
+    assert_eq!(
+        parse_request(&json!({ "op": "schedule.create", "sessionId": "s", "text": "t", "sendAt": 5, "x": 1 })),
+        Ok(json!({ "op": "schedule.create", "sessionId": "s", "text": "t", "sendAt": 5 }))
+    );
+    assert!(
+        parse_request(&json!({ "op": "schedule.create", "sessionId": "s", "text": "t", "sendAt": "soon" }))
+            .unwrap_err()
+            .contains("sendAt")
+    );
+    assert_eq!(
+        parse_request(&json!({ "op": "schedule.list", "x": 1 })),
+        Ok(json!({ "op": "schedule.list" }))
+    );
+    assert_eq!(
+        parse_request(&json!({ "op": "schedule.cancel", "id": "m1", "x": 1 })),
+        Ok(json!({ "op": "schedule.cancel", "id": "m1" }))
+    );
+}
