@@ -1161,7 +1161,7 @@ mod tests {
     use super::*;
     use crate::visuals::{CATALOG, VISUAL_LANG, check_visual};
 
-    const IDS: [&str; 18] = [
+    const IDS: [&str; 20] = [
         "plain",
         "ask",
         "error",
@@ -1171,6 +1171,8 @@ mod tests {
         "steps",
         "wait",
         "question",
+        "turn-done",
+        "turn-ask",
         "plan",
         "files",
         "background",
@@ -1186,6 +1188,26 @@ mod tests {
         file("figures.md").trim_end()
     }
 
+    // The turns of the session screen: each of the two ends with a reply whose first line titles its turn by its mark,
+    // as done and as a question.
+    #[test]
+    fn the_turns_that_end_done_and_asking_are_titled_by_the_mark_of_their_last_reply() {
+        use gasho_protocol::TurnTitleState;
+        for (id, title, state) in [
+            ("turn-done", "フォルダーの中を見た", TurnTitleState::Done),
+            ("turn-ask", "どちらの進め方にしますか", TurnTitleState::Ask),
+        ] {
+            let s = all().get(id).unwrap();
+            assert!(Agent::ALL.iter().all(|a| s.offered_to(*a)), "{id}");
+            let last = s.steps.iter().rev().find_map(|s| match s {
+                Step::Text(t) => Some(t.as_str()),
+                _ => None,
+            });
+            let made = last.and_then(crate::turn_titles::by_mark).unwrap();
+            assert_eq!((made.text.as_str(), made.state), (title, state), "{id}");
+        }
+    }
+
     #[test]
     fn every_file_of_the_folder_is_embedded_and_read_as_a_scenario() {
         let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/src/mock_agents/scenarios");
@@ -1199,9 +1221,9 @@ mod tests {
         assert_eq!(ids, IDS);
         // The plan, the files, the subagents, the Reactions and the older page that fails only in Claude Code; the work
         // in the background in Claude Code and Codex.
-        assert_eq!(all().offered(Agent::Claude).count(), 18);
-        assert_eq!(all().offered(Agent::Codex).count(), 13);
-        assert_eq!(all().offered(Agent::Antigravity).count(), 12);
+        assert_eq!(all().offered(Agent::Claude).count(), 20);
+        assert_eq!(all().offered(Agent::Codex).count(), 15);
+        assert_eq!(all().offered(Agent::Antigravity).count(), 14);
         for id in ["plan", "files", "subagent", "reaction", "older-page-error"] {
             assert!(!all().offered(Agent::Codex).any(|s| s.id == id), "{id}");
         }

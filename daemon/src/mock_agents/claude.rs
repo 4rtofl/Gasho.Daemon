@@ -2902,6 +2902,8 @@ mod tests {
                 "screen.md",
                 "steps.md",
                 "subagent.md",
+                "turn-ask.md",
+                "turn-done.md",
                 "wait.md"
             ]
         );

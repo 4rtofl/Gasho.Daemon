@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use gasho_protocol::{DaemonToHub, EffortLevel, Int, SessionInfo, SessionStatus, TranscriptTurn};
+use gasho_protocol::{AgentStatus, DaemonToHub, EffortLevel, Int, SessionInfo, SessionStatus, TranscriptTurn};
 use indexmap::IndexMap;
 use serde_json::Value;
 
@@ -727,7 +727,7 @@ impl Daemon {
     }
 
     /// The turns with the titles made of them.
-    fn titled(&self, session_id: &str, turns: &[TranscriptTurn]) -> Vec<TranscriptTurn> {
+    pub(super) fn titled(&self, session_id: &str, turns: &[TranscriptTurn]) -> Vec<TranscriptTurn> {
         let titles = self.reading.turn_titles.of(session_id);
         turns
             .iter()
@@ -736,6 +736,17 @@ impl Daemon {
                 ..t.clone()
             })
             .collect()
+    }
+
+    /// Tells of a turn that began in a session of Codex or Antigravity (transcript.turn), with its title if it has one
+    /// (a conversation read again begins its turns again).
+    pub(super) fn tell_turn(&self, session_id: String, turn: TranscriptTurn) {
+        for turn in self.titled(&session_id, std::slice::from_ref(&turn)) {
+            self.hub.send(DaemonToHub::TranscriptTurn {
+                session_id: session_id.clone(),
+                turn,
+            });
+        }
     }
 
     /// A turn of a session started from Gasho ended (its Stop hook, with Claude's reply): its title is made, kept and
@@ -756,38 +767,77 @@ impl Daemon {
         super::spawn(self, move |d| async move {
             // The turn's instruction was read before; it is its last one unless the transcript was not read since.
             d.poll_tails_of(Some(&HashSet::from([id.clone()]))).await;
-            let last = async {
-                let shared = d.reading.get(&id)?;
-                let c = d.read_conversation(&id, &shared).await;
-                c.tail.as_ref()?.turns().last().cloned()
+            let Some(turn) = d.turns_now(&id).await.and_then(|t| t.last().cloned()) else {
+                return;
             };
-            let Some(turn) = last.await else { return };
             // With the session's account while sessions pick theirs, else the default's.
             let env = match d.claude_account_of(&id) {
                 Some(account) => d.accounts.prepare(crate::accounts::Agent::Claude, &account),
                 None => d.accounts.default_env(crate::accounts::Agent::Claude),
             };
-            let Some(title) = d.reading.turn_titles.make(&turn.uuid, &turn.prompt, &reply, &env).await else {
+            d.make_title(&id, turn, &reply, &env).await;
+        });
+    }
+
+    /// A turn of a session of Codex or Antigravity ended as completed, with the agent's last message: its title is made
+    /// as a turn of Claude Code's is (from its mark, else by Claude Code's Haiku with Claude Code's default account),
+    /// kept and told. Without Claude Code, only a reply with a mark is titled.
+    pub(super) fn title_agent_turn(self: &Arc<Self>, session_id: &str, reply: String) {
+        let reply = crate::js::trim(&reply).to_string();
+        if reply.is_empty() {
+            return;
+        }
+        let claude = self.state.lock().unwrap().claude.as_ref().map(|c| c.status) == Some(AgentStatus::Available);
+        if !claude && crate::turn_titles::by_mark(&reply).is_none() {
+            return;
+        }
+        let id = session_id.to_string();
+        super::spawn(self, move |d| async move {
+            // The conversation is read first if no page of it was asked for: the turn is known by its instruction.
+            let Some(turn) = d.turns_now(&id).await.and_then(|t| t.last().cloned()) else {
                 return;
             };
-            d.reading.turn_titles.keep(&id, &turn.uuid, title.clone());
-            // As it is now: more of it may have been read meanwhile.
-            let now = match d.reading.get(&id) {
-                Some(shared) => {
-                    let c = d.read_conversation(&id, &shared).await;
-                    c.tail
-                        .as_ref()
-                        .and_then(|t| t.turns().iter().find(|t| t.uuid == turn.uuid).cloned())
-                }
-                None => None,
-            };
-            d.hub.send(DaemonToHub::TranscriptTurn {
-                session_id: id,
-                turn: TranscriptTurn {
-                    title: Some(title),
-                    ..now.unwrap_or(turn)
-                },
-            });
+            let env = d.accounts.default_env(crate::accounts::Agent::Claude);
+            d.make_title(&id, turn, &reply, &env).await;
+        });
+    }
+
+    /// The turns of a session's conversation as they are now: Claude Code's as its transcript was last read, Codex's
+    /// and Antigravity's as gasho-daemon holds them (Codex's read first when they have not been).
+    async fn turns_now(&self, id: &str) -> Option<Vec<TranscriptTurn>> {
+        if self.codex.has(id) {
+            return self.codex.turns(id).await;
+        }
+        if let Some(acp) = self.acp_of(id) {
+            return acp.turns(id);
+        }
+        let shared = self.reading.get(id)?;
+        let c = self.read_conversation(id, &shared).await;
+        Some(c.tail.as_ref()?.turns().to_vec())
+    }
+
+    /// Makes the title of a turn that ended with `reply` (with Claude Code's environment `env`), keeps it and tells it.
+    async fn make_title(&self, id: &str, turn: TranscriptTurn, reply: &str, env: &[(String, String)]) {
+        let Some(title) = self
+            .reading
+            .turn_titles
+            .make(&turn.uuid, &turn.prompt, reply, env)
+            .await
+        else {
+            return;
+        };
+        self.reading.turn_titles.keep(id, &turn.uuid, title.clone());
+        // As it is now: more of it may have been read meanwhile.
+        let now = self
+            .turns_now(id)
+            .await
+            .and_then(|turns| turns.into_iter().find(|t| t.uuid == turn.uuid));
+        self.hub.send(DaemonToHub::TranscriptTurn {
+            session_id: id.into(),
+            turn: TranscriptTurn {
+                title: Some(title),
+                ..now.unwrap_or(turn)
+            },
         });
     }
 

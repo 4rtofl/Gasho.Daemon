@@ -261,7 +261,7 @@ mod tests {
     // Given the figures' tools, a chat has Gasho's MCP server alone (still --strict-mcp-config), its tools allowed
     // with the web's, and the paragraph on the figures of a reply.
     #[test]
-    fn a_chat_of_claude_code_has_gashos_mcp_server_alone_while_reply_visuals_is_enabled() {
+    fn a_chat_of_claude_code_given_the_figures_tools_has_gashos_mcp_server_alone() {
         let mcp = GashoMcp {
             program: "/opt/gasho/gasho-daemon".into(),
             tools: crate::mcp::Tools {
@@ -286,7 +286,7 @@ mod tests {
 
     // Given set_steps, a chat has set_steps and the paragraph on the steps; with the figures' tools too, both.
     #[test]
-    fn a_chat_of_claude_code_has_set_steps_while_work_steps_is_enabled() {
+    fn a_chat_of_claude_code_given_set_steps_has_it_and_its_paragraph() {
         let tools = |visuals, steps| GashoMcp {
             program: "/opt/gasho/gasho-daemon".into(),
             tools: crate::mcp::Tools {

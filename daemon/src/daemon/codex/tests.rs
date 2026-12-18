@@ -387,6 +387,161 @@ async fn a_session_of_codex_is_started_listed_read_typed_into_and_removed_as_fro
 }
 
 /// The agents of the last capabilities that told Codex, once one did.
+/// An input of text from Gasho's screen.
+fn input(request_id: &str, text: &str) -> HubToDaemon {
+    HubToDaemon::SessionInput {
+        request_id: request_id.into(),
+        session_id: THREAD.into(),
+        text: text.into(),
+        model: None,
+        effort: None,
+        ultracode: None,
+        fast: None,
+        agent_model: None,
+        agent_effort: None,
+        files: None,
+        via: None,
+    }
+}
+
+// The session screen's pages (session-paging) for a session of Codex: transcript.get gives its turns, a turn that begins
+// is told, and so is its title once it ends; the inputs waiting are listed, and one is cancelled.
+#[tokio::test]
+async fn a_session_of_codex_has_its_turns_their_titles_and_its_inputs_waiting_as_claude_codes_do() {
+    let f = Fixture::new();
+    let (d, mut sent) = f.daemon();
+    let mut seen = Vec::new();
+    let r = ask(
+        &d,
+        &mut sent,
+        &mut seen,
+        HubToDaemon::SessionLaunch {
+            request_id: "launch".into(),
+            cwd: f.folder.to_string_lossy().into_owned(),
+            name: Some("めくる".into()),
+            trust: Some(true),
+            agent: Some(AgentKind::Codex),
+            effort: None,
+            model: None,
+            profile: None,
+            account: None,
+        },
+    )
+    .await;
+    assert_eq!(r["ok"], true);
+    d.on_hub_message(HubToDaemon::TranscriptGet {
+        request_id: "page".into(),
+        session_id: THREAD.into(),
+        before: None,
+        limit: Int(80),
+        turns: Some(true),
+    });
+    until("the page", 5000, || {
+        sent_now(&mut sent, &mut seen);
+        seen.iter().any(|m| m["requestId"] == "page")
+    })
+    .await;
+    let page = seen.iter().find(|m| m["requestId"] == "page").unwrap();
+    assert_eq!(page["turns"], json!([]));
+
+    assert_eq!(
+        ask(&d, &mut sent, &mut seen, input("i1", "挨拶して")).await["queued"],
+        false
+    );
+    // Sent while the thread works: it waits, listed, and may be cancelled.
+    assert_eq!(
+        ask(&d, &mut sent, &mut seen, input("i2", "あとで")).await["queued"],
+        true
+    );
+    assert_eq!(
+        ask(&d, &mut sent, &mut seen, input("i3", "それから")).await["queued"],
+        true
+    );
+    d.emit_sessions();
+    sent_now(&mut sent, &mut seen);
+    let listed = last_sessions(&seen);
+    let s = listed.iter().find(|s| s["sessionId"] == THREAD).unwrap();
+    assert_eq!(
+        s["queuedInputs"],
+        json!([{ "id": "i2", "text": "あとで", "next": true }, { "id": "i3", "text": "それから", "next": true }])
+    );
+    let r = ask(
+        &d,
+        &mut sent,
+        &mut seen,
+        HubToDaemon::SessionCancelInput {
+            request_id: "cancel".into(),
+            session_id: THREAD.into(),
+            input_id: "i2".into(),
+        },
+    )
+    .await;
+    assert_eq!(r, json!({ "ok": true }));
+    let r = ask(
+        &d,
+        &mut sent,
+        &mut seen,
+        HubToDaemon::SessionCancelInput {
+            request_id: "again".into(),
+            session_id: THREAD.into(),
+            input_id: "i2".into(),
+        },
+    )
+    .await;
+    assert_eq!(r["ok"], false);
+
+    // The turn begins with the person's message, and ends with a reply whose mark titles it (without Claude Code).
+    f.server.notify(
+        "item/completed",
+        json!({ "item": { "type": "userMessage", "id": "u1", "content": [{ "type": "text", "text": "挨拶して" }] } }),
+    );
+    f.server.notify(
+        "item/completed",
+        json!({ "item": { "type": "agentMessage", "id": "m1", "text": "✅ 完了: 挨拶した\n\nこんにちは！" } }),
+    );
+    f.server.notify(
+        "turn/completed",
+        json!({ "turn": { "id": "turn-1", "status": "completed" } }),
+    );
+    until("the title", 5000, || {
+        sent_now(&mut sent, &mut seen);
+        seen.iter()
+            .any(|m| m["type"] == "transcript.turn" && m["turn"]["title"].is_object())
+    })
+    .await;
+    let told: Vec<&Value> = seen.iter().filter(|m| m["type"] == "transcript.turn").collect();
+    assert_eq!(told[0]["sessionId"], THREAD);
+    assert_eq!(
+        (
+            told[0]["turn"]["uuid"].clone(),
+            told[0]["turn"]["prompt"].clone(),
+            told[0]["turn"].get("title")
+        ),
+        (json!("u1"), json!("挨拶して"), None)
+    );
+    let titled = told.last().unwrap();
+    assert_eq!(
+        titled["turn"]["title"],
+        json!({ "text": "挨拶した", "state": "done", "by": "mark" })
+    );
+    assert_eq!(titled["turn"]["answer"], "✅ 完了: 挨拶した");
+    // A page asked for again has the title.
+    d.on_hub_message(HubToDaemon::TranscriptGet {
+        request_id: "page2".into(),
+        session_id: THREAD.into(),
+        before: None,
+        limit: Int(80),
+        turns: Some(true),
+    });
+    until("the page", 5000, || {
+        sent_now(&mut sent, &mut seen);
+        seen.iter().any(|m| m["requestId"] == "page2")
+    })
+    .await;
+    let page = seen.iter().find(|m| m["requestId"] == "page2").unwrap();
+    assert_eq!(page["turns"][0]["title"]["text"], "挨拶した");
+}
+
 fn codex_told(seen: &[Value]) -> Option<Value> {
     seen.iter()
         .rev()
