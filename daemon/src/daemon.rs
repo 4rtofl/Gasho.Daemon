@@ -23,6 +23,7 @@ pub(crate) mod conversation;
 pub(crate) mod pins;
 mod reactions;
 mod reads;
+pub(crate) mod scheduled;
 pub(crate) mod screen;
 mod sessions_sent;
 mod stopping;
@@ -378,6 +379,7 @@ fn failed(error: &str) -> CommandResult {
         ok: false,
         path: None,
         queued: None,
+        scheduled_id: None,
         session_id: None,
         skills: None,
         trust_warnings: None,
@@ -537,6 +539,7 @@ impl Daemon {
             s.models = models;
         }
         d.load_managed().await;
+        d.start_scheduled();
         // The first clean-up follows the first refresh that succeeds.
         every(&d, crate::claude_tmp::CLAUDE_TMP_SWEEP, |d| async move {
             if d.launched.sessions_read.load(Ordering::SeqCst) {
@@ -750,6 +753,7 @@ impl Daemon {
         self.launch_on_ready();
         self.beta_on_ready();
         self.automations_on_ready();
+        self.scheduled_on_ready();
         {
             let mut s = self.state.lock().unwrap();
             s.sent.forget();
@@ -758,6 +762,7 @@ impl Daemon {
         self.emit_sessions();
         self.emit_capabilities();
         self.emit_automations();
+        self.emit_scheduled();
         self.emit_repos();
         self.emit_all_token_days();
         // Hook events kept while disconnected go after the sessions they are of.
@@ -1560,6 +1565,7 @@ impl Daemon {
             agents: Some(agents),
             can_end: Some(true),
             can_pin_sessions: Some(true),
+            can_schedule_messages: self.beta.enabled(beta::SCHEDULED_MESSAGES).then_some(true),
             can_switch_account: self.beta_enabled(beta::SESSION_ACCOUNT_SWITCH).then_some(true),
             can_cancel_input: Some(true),
             can_follow_hub: Some(self.cfg.server.is_some()),
@@ -1689,6 +1695,9 @@ impl Daemon {
             | H::SessionCancelInput { request_id, .. }
             | H::SessionRename { request_id, .. }
             | H::SessionPin { request_id, .. }
+            | H::ScheduleCreate { request_id, .. }
+            | H::ScheduleEdit { request_id, .. }
+            | H::ScheduleCancel { request_id, .. }
             | H::SessionRemove { request_id, .. }
             | H::SessionEnd { request_id, .. }
             | H::WorktreeRemove { request_id, .. } => DaemonToHub::CommandResult {

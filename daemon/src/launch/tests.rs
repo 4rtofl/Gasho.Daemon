@@ -88,6 +88,7 @@ impl Fixture {
             attachments_dir: self.dir.join("attachments"),
             claude_tmp_dir: self.dir.join("claude-tmp"),
             hibernate_after_ms: None,
+            mock_home: None,
         }
     }
 
@@ -3919,5 +3920,47 @@ fn session_list_while_a_refresh_runs_waits_for_its_end_and_not_for_another() {
         assert_eq!(l["ok"], true);
         assert!(!d.state.lock().unwrap().refresh_running);
         assert_eq!(agents_runs(&runs), before + 1);
+    });
+}
+
+// ---- messages sent at a time (daemon/scheduled.rs, 4rtofl/Gasho.Epic#849) ----
+
+#[test]
+fn a_scheduled_message_is_typed_into_its_session_at_its_time_as_session_send_types_one_and_nothing_before() {
+    rt().block_on(async {
+        let f = fixture();
+        let (c, d) = with_panels(&f, &[]);
+        d.enable_beta(&[crate::daemon::beta::SCHEDULED_MESSAGES]);
+        d.start_scheduled();
+        let r = d.schedule_create(SID, "続けて", crate::util::now_ms() + 300);
+        assert!(r.ok, "{:?}", r.error);
+        // Kept, it types nothing and starts nothing: no agent is asked anything until its time.
+        sleep(Duration::from_millis(100)).await;
+        assert_eq!(c.submitted(), Vec::<String>::new());
+        assert_eq!(d.scheduled_messages().len(), 1);
+        // At its time it goes the way of `gasho-daemon session send` (which waits while the session works), and
+        // leaves the list.
+        until("the message to be typed", || c.submitted() == ["続けて"]).await;
+        assert!(d.scheduled_messages().is_empty());
+        assert_eq!(d.managed().pending(SID), 0);
+    });
+}
+
+#[test]
+fn a_scheduled_message_whose_time_was_changed_is_typed_then_and_a_cancelled_one_never() {
+    rt().block_on(async {
+        let f = fixture();
+        let (c, d) = with_panels(&f, &[]);
+        d.enable_beta(&[crate::daemon::beta::SCHEDULED_MESSAGES]);
+        d.start_scheduled();
+        let now = crate::util::now_ms();
+        let moved = d.schedule_create(SID, "あとで", now + 200).scheduled_id.unwrap();
+        let cancelled = d.schedule_create(SID, "取り消し", now + 200).scheduled_id.unwrap();
+        assert!(d.schedule_edit(&moved, now + 600).ok);
+        assert!(d.schedule_cancel(&cancelled).ok);
+        sleep(Duration::from_millis(400)).await;
+        assert_eq!(c.submitted(), Vec::<String>::new());
+        until("the message moved to be typed", || c.submitted() == ["あとで"]).await;
+        assert!(d.scheduled_messages().is_empty());
     });
 }

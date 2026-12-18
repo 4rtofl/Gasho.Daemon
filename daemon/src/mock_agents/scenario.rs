@@ -96,6 +96,10 @@ pub enum Step {
         input: Value,
         may_refuse: bool,
     },
+    /// The session's next read of an older page of its conversation (transcript.get with before) fails with this
+    /// message, once (only Claude Code's scenarios): the mock leaves a mark that gasho-daemon, with the mocks on, takes
+    /// (mock_agents::fail_older_page). Not shown.
+    OlderPageError(String),
     /// The turn fails with this message.
     Fail(String),
 }
@@ -146,7 +150,7 @@ pub struct Choice {
 }
 
 /// The kinds of the steps of a file: the key that names the kind, and the other keys the step may have.
-const KINDS: [(&str, &[&str]); 14] = [
+const KINDS: [(&str, &[&str]); 15] = [
     ("text", &[]),
     ("text_file", &[]),
     ("command", &["output", "ask"]),
@@ -160,11 +164,12 @@ const KINDS: [(&str, &[&str]); 14] = [
     ("background", &["output", "description"]),
     ("subagent", &["type", "prompt", "result", "in_background"]),
     ("image", &[]),
+    ("older_page_error", &[]),
     ("fail", &[]),
 ];
 
 /// The kinds of steps only Claude Code shows: a scenario that has one is offered by Claude Code only.
-const CLAUDE_ONLY: [&str; 4] = ["plan", "send_file", "subagent", "automation"];
+const CLAUDE_ONLY: [&str; 5] = ["plan", "send_file", "subagent", "automation", "older_page_error"];
 
 /// How many options a question has: as Claude Code's AskUserQuestion takes them.
 const OPTIONS: std::ops::RangeInclusive<usize> = 2..=4;
@@ -466,6 +471,7 @@ fn step_of(step: &Map<String, Value>, files: &[(&str, &str)]) -> Result<Step, St
             }
             Step::Image(rel)
         }
+        "older_page_error" => Step::OlderPageError(needed("older_page_error")?),
         "fail" => Step::Fail(text("fail")?),
         _ => unreachable!("a kind of KINDS"),
     })
@@ -486,6 +492,7 @@ fn kind_of(step: &Step) -> Option<&'static str> {
         Step::Background(_) => "background",
         Step::Subagent(_) => "subagent",
         Step::Image(_) => "image",
+        Step::OlderPageError(_) => "older_page_error",
         Step::Fail(_) => "fail",
     })
 }
@@ -556,11 +563,12 @@ fn scenario_of(name: &str, text: &str, files: &[(&str, &str)]) -> Result<Scenari
                 | Step::Subagent(_)
                 | Step::Image(_)
                 | Step::Screen { .. }
+                | Step::OlderPageError(_)
         )
     };
     if f.sample.is_some() && steps.iter().any(live) {
         return Err(
-            "wait・automation・question・plan・send_file・background・subagent・image・screen の歩みは、動いているところを見るものなので、sample に入れません"
+            "wait・automation・question・plan・send_file・background・subagent・image・screen・older_page_error の歩みは、動いているところを見るものなので、sample に入れません"
                 .into(),
         );
     }
@@ -967,7 +975,8 @@ fn turn_of(prompt: &str, (steps, usage): (Vec<Step>, Usage), id: &str, at: i64) 
             | Step::Subagent(_)
             | Step::Image(_)
             | Step::Screen { .. }
-            | Step::Automation(_) => {}
+            | Step::Automation(_)
+            | Step::OlderPageError(_) => {}
             Step::Command { command, output, .. } => events.push(Event::Command {
                 id,
                 command,
@@ -1152,7 +1161,7 @@ mod tests {
     use super::*;
     use crate::visuals::{CATALOG, VISUAL_LANG, check_visual};
 
-    const IDS: [&str; 17] = [
+    const IDS: [&str; 20] = [
         "plain",
         "ask",
         "error",
@@ -1162,6 +1171,8 @@ mod tests {
         "steps",
         "wait",
         "question",
+        "turn-done",
+        "turn-ask",
         "plan",
         "files",
         "background",
@@ -1170,10 +1181,31 @@ mod tests {
         "screen",
         "screen-operate",
         "screen-refused",
+        "older-page-error",
     ];
 
     fn figures() -> &'static str {
         file("figures.md").trim_end()
+    }
+
+    // The turns of the session screen: each of the two ends with a reply whose first line titles its turn by its mark,
+    // as done and as a question.
+    #[test]
+    fn the_turns_that_end_done_and_asking_are_titled_by_the_mark_of_their_last_reply() {
+        use gasho_protocol::TurnTitleState;
+        for (id, title, state) in [
+            ("turn-done", "フォルダーの中を見た", TurnTitleState::Done),
+            ("turn-ask", "どちらの進め方にしますか", TurnTitleState::Ask),
+        ] {
+            let s = all().get(id).unwrap();
+            assert!(Agent::ALL.iter().all(|a| s.offered_to(*a)), "{id}");
+            let last = s.steps.iter().rev().find_map(|s| match s {
+                Step::Text(t) => Some(t.as_str()),
+                _ => None,
+            });
+            let made = last.and_then(crate::turn_titles::by_mark).unwrap();
+            assert_eq!((made.text.as_str(), made.state), (title, state), "{id}");
+        }
     }
 
     #[test]
@@ -1187,12 +1219,12 @@ mod tests {
         assert_eq!(FILES.iter().map(|(n, _)| n.to_string()).collect::<Vec<_>>(), on_disk);
         let ids: Vec<&str> = all().0.iter().map(|s| s.id.as_str()).collect();
         assert_eq!(ids, IDS);
-        // The plan, the files, the subagents and the Reactions only in Claude Code; the work in the background in
-        // Claude Code and Codex.
-        assert_eq!(all().offered(Agent::Claude).count(), 17);
-        assert_eq!(all().offered(Agent::Codex).count(), 13);
-        assert_eq!(all().offered(Agent::Antigravity).count(), 12);
-        for id in ["plan", "files", "subagent", "reaction"] {
+        // The plan, the files, the subagents, the Reactions and the older page that fails only in Claude Code; the work
+        // in the background in Claude Code and Codex.
+        assert_eq!(all().offered(Agent::Claude).count(), 20);
+        assert_eq!(all().offered(Agent::Codex).count(), 15);
+        assert_eq!(all().offered(Agent::Antigravity).count(), 14);
+        for id in ["plan", "files", "subagent", "reaction", "older-page-error"] {
             assert!(!all().offered(Agent::Codex).any(|s| s.id == id), "{id}");
         }
         assert!(all().offered(Agent::Codex).any(|s| s.id == "background"));
@@ -1471,6 +1503,7 @@ mod tests {
             Step::Background(b) => json!({ "background": b.command, "output": b.output, "description": b.description }),
             Step::Subagent(a) => json!({ "subagent": a.description, "type": a.kind, "prompt": a.prompt,
                                          "result": a.result, "in_background": a.background }),
+            Step::OlderPageError(m) => json!({ "older_page_error": m }),
             Step::Fail(m) => json!({ "fail": m }),
         }
     }

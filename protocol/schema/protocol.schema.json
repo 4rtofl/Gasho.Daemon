@@ -43,7 +43,7 @@
       "properties": {
         "api": {
           "additionalProperties": false,
-          "description": "An API connection's (4rtofl/Gasho.Epic#715): what it is called (1 to 64 characters) and the model it runs (1 to 200), neither with control characters, as it was added on the working server (`gasho-daemon account add-api`). Only such an account of Claude Code has it, while the Beta feature api-accounts is enabled: its status is \"available\", it has no email nor plan, and it is never the default. Its URL and API key stay on the working server.",
+          "description": "An API connection's (4rtofl/Gasho.Epic#715): what it is called (1 to 64 characters) and the model it runs (1 to 200), neither with control characters, as it was added on the working server (`gasho-daemon account add-api`). Only such an account of Claude Code has it: its status is \"available\", it has no email nor plan, and it is never the default. Its URL and API key stay on the working server.",
           "properties": {
             "model": {
               "type": "string"
@@ -859,6 +859,10 @@
         "queued": {
           "type": "boolean"
         },
+        "scheduledId": {
+          "description": "schedule.create: the message kept (ScheduledMessage.id).",
+          "type": "string"
+        },
         "sessionId": {
           "description": "session.launch, session.fork, session.resume: the new session. automation.create, automation.chat: the session of the automation's conversation; automation.run: the session started. session.input: whether the input waits for the session to become idle; session.rename: whether `/rename` does.",
           "type": "string"
@@ -1115,7 +1119,7 @@
               "$ref": "#/definitions/Int"
             },
             "turns": {
-              "description": "All the turns of the conversation, oldest first: when transcript.get asked for them (turns), and the Beta feature session-paging is enabled.",
+              "description": "All the turns of the conversation, oldest first: when transcript.get asked for them (turns). Sessions of Claude Code, Codex and Antigravity; absent from an older gasho-daemon, and from one before 4rtofl/Gasho.Daemon#264 for the sessions of Codex and Antigravity.",
               "items": {
                 "$ref": "#/definitions/TranscriptTurn"
               },
@@ -1253,7 +1257,7 @@
               "type": "boolean"
             },
             "canReadAccountUsage": {
-              "description": "Answers usage.get with agent and account (the Beta feature account-usage is enabled).",
+              "description": "Answers usage.get with agent and account.",
               "type": "boolean"
             },
             "canReadUsage": {
@@ -1266,6 +1270,10 @@
             },
             "canResume": {
               "description": "Answers session.history and session.resume.",
+              "type": "boolean"
+            },
+            "canScheduleMessages": {
+              "description": "Answers schedule.create, schedule.edit and schedule.cancel, and sends scheduledMessages.",
               "type": "boolean"
             },
             "canSwitchAccount": {
@@ -1404,6 +1412,26 @@
           "required": [
             "type",
             "run"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "messages": {
+              "items": {
+                "$ref": "#/definitions/ScheduledMessage"
+              },
+              "type": "array"
+            },
+            "type": {
+              "const": "scheduledMessages",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "messages"
           ],
           "type": "object"
         },
@@ -3691,6 +3719,81 @@
         {
           "additionalProperties": false,
           "properties": {
+            "requestId": {
+              "type": "string"
+            },
+            "sendAt": {
+              "$ref": "#/definitions/Int"
+            },
+            "sessionId": {
+              "type": "string"
+            },
+            "text": {
+              "type": "string"
+            },
+            "type": {
+              "const": "schedule.create",
+              "type": "string"
+            }
+          },
+          "required": [
+            "requestId",
+            "sendAt",
+            "sessionId",
+            "text",
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "requestId": {
+              "type": "string"
+            },
+            "sendAt": {
+              "$ref": "#/definitions/Int"
+            },
+            "type": {
+              "const": "schedule.edit",
+              "type": "string"
+            }
+          },
+          "required": [
+            "id",
+            "requestId",
+            "sendAt",
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "requestId": {
+              "type": "string"
+            },
+            "type": {
+              "const": "schedule.cancel",
+              "type": "string"
+            }
+          },
+          "required": [
+            "id",
+            "requestId",
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
             "device": {
               "type": "string"
             },
@@ -4692,6 +4795,54 @@
       ],
       "type": "object"
     },
+    "ScheduledMessage": {
+      "additionalProperties": false,
+      "description": "A message gasho-daemon sends to a session at a time (4rtofl/Gasho.Epic#849, the Beta feature scheduled-messages): made from a screen (schedule.create) or with `gasho-daemon session send --at`. At `sendAt` gasho-daemon sends `text` as `gasho-daemon session send` does (it waits while the session works), and the message leaves the list. One that could not be sent stays, \"failed\" with why (`error`), until it is cancelled (schedule.cancel); at most 50 of them are kept, the earliest due let go first.",
+      "properties": {
+        "createdAt": {
+          "$ref": "#/definitions/Int",
+          "description": "When it was made (ms since the epoch)."
+        },
+        "error": {
+          "description": "Why it was not sent: only when `state` is \"failed\".",
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "sendAt": {
+          "$ref": "#/definitions/Int",
+          "description": "When it is sent: ms since the epoch (UTC), as chosen in the screen's time zone."
+        },
+        "sessionId": {
+          "description": "The session it goes to.",
+          "type": "string"
+        },
+        "state": {
+          "$ref": "#/definitions/ScheduledMessageState"
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "sessionId",
+        "text",
+        "sendAt",
+        "createdAt",
+        "state"
+      ],
+      "type": "object"
+    },
+    "ScheduledMessageState": {
+      "description": "waiting: to be sent at its time. failed: not sent, because gasho-daemon was stopped at its time, the session was not there, or sending failed (ScheduledMessage.error).",
+      "enum": [
+        "waiting",
+        "failed"
+      ],
+      "type": "string"
+    },
     "ScreenAction": {
       "description": "The commands of the screen tools (ScreenCommand's `type`).",
       "enum": [
@@ -5400,7 +5551,7 @@
         },
         "awaiting": {
           "$ref": "#/definitions/SessionAwaiting",
-          "description": "The agent ended its turn to go on later by itself, and said so (`gasho-daemon session wait --for … --then …`): what it waits for and what it does then. Cleared when the session's next turn starts (an input of the person's, or a notification the agent goes on with). A session of Codex or Antigravity: taken from the command it ran, which may have failed in its sandbox. Only while the Beta feature activity-while-working is enabled; absent otherwise, and from a gasho-daemon before it was added."
+          "description": "The agent ended its turn to go on later by itself, and said so (`gasho-daemon session wait --for … --then …`): what it waits for and what it does then. Cleared when the session's next turn starts (an input of the person's, or a notification the agent goes on with). A session of Codex or Antigravity: taken from the command it ran, which may have failed in its sandbox. Absent from a gasho-daemon before it was added."
         },
         "background": {
           "description": "Work Claude Code runs in the background for the session, oldest first, as its transcript records it; absent when none runs, and from a gasho-daemon that does not read it. Sessions started from Gasho can stop it (`session.stopTask`).",
@@ -5510,7 +5661,7 @@
           "description": "The profile the session was started with (session.launch's `profile`); absent for an ordinary session. It stays with the session when it hibernates and comes back, is opened again (session.resume), forked, and when gasho-daemon restarts."
         },
         "queuedInputs": {
-          "description": "The inputs waiting (those pendingInputs counts), oldest first: sessions started from Gasho, from a gasho-daemon with the Beta feature session-paging enabled (Gasho.Hub's docs/session-paging.md).",
+          "description": "The inputs waiting (those pendingInputs counts), oldest first (Gasho.Hub's docs/session-paging.md): sessions started from Gasho, of Claude Code, Codex and Antigravity. Absent from an older gasho-daemon, and from one before 4rtofl/Gasho.Daemon#264 for the sessions of Codex and Antigravity.",
           "items": {
             "$ref": "#/definitions/WaitingInput"
           },
@@ -6179,7 +6330,7 @@
           "type": "string"
         },
         "stopBlocked": {
-          "description": "Set on a system entry with no blocks: where a Stop hook kept Claude from ending its turn, and Claude went on (Claude Code's \"Stop hook feedback:\" message to Claude, whether the hook blocked by exit code 2 or by a \"block\" decision). The pages of the Beta feature session-paging show Claude's answer before it whole; a screen that does not know it shows nothing for it, as for any entry with no blocks. Older gasho-daemon versions do not send it.",
+          "description": "Set on a system entry with no blocks: where a Stop hook kept Claude from ending its turn, and Claude went on (Claude Code's \"Stop hook feedback:\" message to Claude, whether the hook blocked by exit code 2 or by a \"block\" decision). The session screen's pages (Gasho.Hub's docs/session-paging.md) show Claude's answer before it whole; a screen that does not know it shows nothing for it, as for any entry with no blocks. Older gasho-daemon versions do not send it.",
           "type": "boolean"
         },
         "ts": {
@@ -6198,7 +6349,7 @@
     },
     "TranscriptTurn": {
       "additionalProperties": false,
-      "description": "A turn of a conversation: one instruction of the person's, and what came of it until the next (the Beta feature session-paging).",
+      "description": "A turn of a conversation: one instruction of the person's, and what came of it until the next (Gasho.Hub's docs/session-paging.md). Sessions of Claude Code, Codex and Antigravity have them alike.",
       "properties": {
         "answer": {
           "description": "The first sentence of its last reply, its first 120 characters; absent while there is none.",
@@ -6298,7 +6449,7 @@
     },
     "WaitingInput": {
       "additionalProperties": false,
-      "description": "An input sent but not typed into Claude Code yet (SessionInfo.queuedInputs).",
+      "description": "An input sent but not given to the session's agent yet (SessionInfo.queuedInputs).",
       "properties": {
         "files": {
           "description": "The names of the files sent with it.",
@@ -6312,7 +6463,7 @@
           "type": "string"
         },
         "next": {
-          "description": "Typed once the session's work is done, as an instruction of its own (a slash or shell command, or an input that switches the model or the effort level). False: typed into the work going on once Claude Code can take it (after a confirmation is answered), and read by Claude as more of that work.",
+          "description": "Typed once the session's work is done, as an instruction of its own (a slash or shell command, or an input that switches the model or the effort level). False: typed into the work going on once Claude Code can take it (after a confirmation is answered), and read by Claude as more of that work. A session of Codex: always true (each is sent once the turn has ended, and begins one). A session of Antigravity: true for the first while agy is not working; the rest go into the turn it begins.",
           "type": "boolean"
         },
         "text": {

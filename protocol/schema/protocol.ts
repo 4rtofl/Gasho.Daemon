@@ -133,8 +133,9 @@ export interface SessionInfo {
   /** Inputs waiting until the session is idle. */
   pendingInputs?: Int;
   /**
-   * The inputs waiting (those pendingInputs counts), oldest first: sessions started from Gasho, from a gasho-daemon with
-   * the Beta feature session-paging enabled (Gasho.Hub's docs/session-paging.md).
+   * The inputs waiting (those pendingInputs counts), oldest first (Gasho.Hub's docs/session-paging.md): sessions started
+   * from Gasho, of Claude Code, Codex and Antigravity. Absent from an older gasho-daemon, and from one before 4rtofl/Gasho.Daemon#264
+   * for the sessions of Codex and Antigravity.
    */
   queuedInputs?: WaitingInput[];
   /**
@@ -223,8 +224,7 @@ export interface SessionInfo {
    * The agent ended its turn to go on later by itself, and said so (`gasho-daemon session wait --for … --then …`):
    * what it waits for and what it does then. Cleared when the session's next turn starts (an input of the person's, or
    * a notification the agent goes on with). A session of Codex or Antigravity: taken from the command it ran, which may
-   * have failed in its sandbox. Only while the Beta feature activity-while-working is enabled; absent otherwise, and
-   * from a gasho-daemon before it was added.
+   * have failed in its sandbox. Absent from a gasho-daemon before it was added.
    */
   awaiting?: SessionAwaiting;
   /**
@@ -572,7 +572,7 @@ export interface MediaPart {
   data: string;
 }
 
-/** An input sent but not typed into Claude Code yet (SessionInfo.queuedInputs). */
+/** An input sent but not given to the session's agent yet (SessionInfo.queuedInputs). */
 export interface WaitingInput {
   /** What session.cancelInput takes. */
   id: string;
@@ -583,14 +583,16 @@ export interface WaitingInput {
   /**
    * Typed once the session's work is done, as an instruction of its own (a slash or shell command, or an input that
    * switches the model or the effort level). False: typed into the work going on once Claude Code can take it (after a
-   * confirmation is answered), and read by Claude as more of that work.
+   * confirmation is answered), and read by Claude as more of that work. A session of Codex: always true (each is sent
+   * once the turn has ended, and begins one). A session of Antigravity: true for the first while agy is not working;
+   * the rest go into the turn it begins.
    */
   next: boolean;
 }
 
 /**
- * A turn of a conversation: one instruction of the person's, and what came of it until the next (the Beta feature
- * session-paging).
+ * A turn of a conversation: one instruction of the person's, and what came of it until the next (Gasho.Hub's
+ * docs/session-paging.md). Sessions of Claude Code, Codex and Antigravity have them alike.
  */
 export interface TranscriptTurn {
   /**
@@ -644,8 +646,8 @@ export interface TranscriptEntry {
   /**
    * Set on a system entry with no blocks: where a Stop hook kept Claude from ending its turn, and Claude went on (Claude
    * Code's "Stop hook feedback:" message to Claude, whether the hook blocked by exit code 2 or by a "block" decision).
-   * The pages of the Beta feature session-paging show Claude's answer before it whole; a screen that does not know it
-   * shows nothing for it, as for any entry with no blocks. Older gasho-daemon versions do not send it.
+   * The session screen's pages (Gasho.Hub's docs/session-paging.md) show Claude's answer before it whole; a screen that
+   * does not know it shows nothing for it, as for any entry with no blocks. Older gasho-daemon versions do not send it.
    */
   stopBlocked?: boolean;
 }
@@ -840,8 +842,8 @@ export interface AgentAccount {
   /**
    * An API connection's (4rtofl/Gasho.Epic#715): what it is called (1 to 64 characters) and the model it runs (1 to 200),
    * neither with control characters, as it was added on the working server (`gasho-daemon account add-api`). Only such
-   * an account of Claude Code has it, while the Beta feature api-accounts is enabled: its status is "available", it has
-   * no email nor plan, and it is never the default. Its URL and API key stay on the working server.
+   * an account of Claude Code has it: its status is "available", it has no email nor plan, and it is never the default.
+   * Its URL and API key stay on the working server.
    */
   api?: { name: string; model: string };
 }
@@ -953,11 +955,11 @@ export interface MachineInfo {
   canManageAccounts?: boolean;
   /**
    * Whether gasho-daemon starts a session of Claude Code with one of its accounts other than the default (session.launch,
-   * session.fork and session.resume's `account`): while the Beta feature session-accounts is enabled for it. Absent from
-   * an older one: the Gasho server refuses an `account` for it.
+   * session.fork and session.resume's `account`). Absent from an older one: the Gasho server refuses an `account` for
+   * it.
    */
   canPickAccount?: boolean;
-  /** …and a session of Codex (one app-server per account): while the Beta feature codex-account-servers is enabled for it. */
+  /** …and a session of Codex (one app-server per account). */
   canPickCodexAccount?: boolean;
   /**
    * Whether gasho-daemon saves several accounts of Antigravity too, and answers account.login.start, account.login.code,
@@ -1003,11 +1005,49 @@ export interface MachineInfo {
    */
   canReactions?: true;
   /**
-   * The automations of this working server, in the order they were added (Gasho.Hub's docs/automations.md). Told only
-   * while the Beta feature github-automations is enabled for its gasho-daemon; absent until then, and from an older one.
+   * The automations of this working server, in the order they were added (Gasho.Hub's docs/automations.md). Absent
+   * until its gasho-daemon has told them, and from an older one.
    */
   automations?: Automation[];
+  /**
+   * Whether gasho-daemon keeps messages to send at a time (schedule.create, schedule.edit, schedule.cancel): while the
+   * Beta feature scheduled-messages is enabled for it (4rtofl/Gasho.Epic#849). Absent otherwise, and from an older one.
+   */
+  canScheduleMessages?: boolean;
+  /**
+   * The messages to be sent at a time and those that could not be sent (ScheduledMessage), the earliest made first.
+   * Told only while the Beta feature scheduled-messages is enabled for its gasho-daemon; absent until then, and from an
+   * older one.
+   */
+  scheduledMessages?: ScheduledMessage[];
 }
+
+/**
+ * A message gasho-daemon sends to a session at a time (4rtofl/Gasho.Epic#849, the Beta feature scheduled-messages):
+ * made from a screen (schedule.create) or with `gasho-daemon session send --at`. At `sendAt` gasho-daemon sends `text`
+ * as `gasho-daemon session send` does (it waits while the session works), and the message leaves the list. One that
+ * could not be sent stays, "failed" with why (`error`), until it is cancelled (schedule.cancel); at most 50 of them are
+ * kept, the earliest due let go first.
+ */
+export interface ScheduledMessage {
+  id: string;
+  /** The session it goes to. */
+  sessionId: string;
+  text: string;
+  /** When it is sent: ms since the epoch (UTC), as chosen in the screen's time zone. */
+  sendAt: Int;
+  /** When it was made (ms since the epoch). */
+  createdAt: Int;
+  state: ScheduledMessageState;
+  /** Why it was not sent: only when `state` is "failed". */
+  error?: string;
+}
+
+/**
+ * waiting: to be sent at its time. failed: not sent, because gasho-daemon was stopped at its time, the session was not
+ * there, or sending failed (ScheduledMessage.error).
+ */
+export type ScheduledMessageState = "waiting" | "failed";
 
 /**
  * What starts an automation's session: an event on GitHub, or a time (Gasho.Hub's docs/automations.md). `repo`: the
@@ -1023,8 +1063,7 @@ export type AutomationTrigger =
   /**
    * A review requested of a person on a pull request, or requested again (each request is an event of its own; one of
    * a team is not). `reviewer`: of this login only ("@me": the one gh is logged in as on the working server).
-   * `author`: on the pull requests opened by this login only. Run only while the Beta feature
-   * review-request-automations is enabled too.
+   * `author`: on the pull requests opened by this login only.
    */
   | { type: "reviewRequest"; repo: string; reviewer?: string; author?: string }
   /** Every day at `at` ("HH:MM", the working server's local time), or on the days `days` only. */
@@ -1440,7 +1479,11 @@ export interface TranscriptPage {
   start: Int;
   total: Int;
   error?: string;
-  /** All the turns of the conversation, oldest first: when transcript.get asked for them (turns), and the Beta feature session-paging is enabled. */
+  /**
+   * All the turns of the conversation, oldest first: when transcript.get asked for them (turns). Sessions of Claude Code,
+   * Codex and Antigravity; absent from an older gasho-daemon, and from one before 4rtofl/Gasho.Daemon#264 for the
+   * sessions of Codex and Antigravity.
+   */
   turns?: TranscriptTurn[];
 }
 
@@ -1975,7 +2018,7 @@ export type DaemonToHub =
   | ({ type: "transcript.page"; requestId: string; sessionId: string } & TranscriptPage)
   /**
    * A turn of a conversation that began (sent after the transcript.append with its instruction) or changed (its title
-   * made): the Beta feature session-paging.
+   * made): Gasho.Hub's docs/session-paging.md.
    */
   | { type: "transcript.turn"; sessionId: string; turn: TranscriptTurn }
   | { type: "hook"; event: HookEvent }
@@ -2029,7 +2072,7 @@ export type DaemonToHub =
       canAddApiAccount?: boolean;
       /** The accounts saved on the working server, and the logins under way (sent again when they change). */
       accounts?: MachineAccounts;
-      /** Answers usage.get with agent and account (the Beta feature account-usage is enabled). */
+      /** Answers usage.get with agent and account. */
       canReadAccountUsage?: boolean;
       /** Whether Gasho can update it, and the update under way (sent again at each step). */
       update?: DaemonUpdateInfo;
@@ -2044,13 +2087,14 @@ export type DaemonToHub =
       canAutomations?: boolean;
       /** Answers automation.create, automation.edit, automation.remove, automation.run and automation.chat. */
       canReactions?: true;
+      /** Answers schedule.create, schedule.edit and schedule.cancel, and sends scheduledMessages. */
+      canScheduleMessages?: boolean;
     }
   | { type: "command.result"; requestId: string; result: CommandResult }
   /** The registered repositories and their worktrees: sent once connected, and whenever they change. */
   | { type: "repos"; repos: RegisteredRepo[] }
   /**
-   * The automations (MachineInfo.automations): sent once the Beta feature github-automations is enabled, and whenever
-   * they change while it is.
+   * The automations (MachineInfo.automations): sent once connected, and whenever they change.
    */
   | { type: "automations"; automations: Automation[] }
   /**
@@ -2059,6 +2103,11 @@ export type DaemonToHub =
    * nothing of it.
    */
   | { type: "automationRun"; run: AutomationRun }
+  /**
+   * The messages to be sent at a time (MachineInfo.scheduledMessages): sent once connected while the Beta feature
+   * scheduled-messages is enabled, and whenever they change while it is; `[]` once it is disabled.
+   */
+  | { type: "scheduledMessages"; messages: ScheduledMessage[] }
   | { type: "git.graph"; requestId: string; sessionId: string; repo?: string; graph?: GitGraph; error?: string }
   | { type: "dir"; requestId: string; sessionId: string; path: string; dir?: DirListing; error?: string }
   | { type: "file"; requestId: string; sessionId: string; path: string; file?: FileContent; error?: string }
@@ -2514,7 +2563,7 @@ export type SessionCommand =
   /**
    * The GitHub repositories that repo.clone can clone with the working server's GitHub CLI (its login): those of the
    * account, those it collaborates on and those of its organizations, the latest pushed first (`cloneable`). Only reads;
-   * the operations log does not record it. Answered while the Beta feature clone-palette is enabled.
+   * the operations log does not record it.
    */
   | { type: "repo.cloneable" }
   /**
@@ -2547,7 +2596,7 @@ export type SessionCommand =
   | { type: "session.interrupt"; sessionId: string }
   /**
    * Takes back an input waiting (one of the session's queuedInputs): it is not typed into the session. One already
-   * typed is not taken back (an error says so). The Beta feature session-paging.
+   * typed (or sent to the agent, for a session of Codex or Antigravity) is not taken back (an error says so).
    */
   | { type: "session.cancelInput"; sessionId: string; inputId: string }
   /**
@@ -2670,8 +2719,8 @@ export type SessionCommand =
   /**
    * Logs an account out with the agent's own CLI. One added from Gasho is then forgotten, with its folder; "home" stays
    * listed, logged out. When it was the default, "home" becomes the default. An account that a session runs with
-   * (running or hibernated) is not logged out without `force`: the result names those sessions (`inUse`). gasho-daemon
-   * before the Beta feature session-accounts logs out at once.
+   * (running or hibernated) is not logged out without `force`: the result names those sessions (`inUse`). A
+   * gasho-daemon from before sessions picked their accounts logs out at once.
    */
   | { type: "account.logout"; agent: AgentKind; account: string; force?: boolean }
   /**
@@ -2728,6 +2777,16 @@ export type SessionCommand =
    * gasho-daemon starts none by itself.
    */
   | { type: "automation.chat"; id: string }
+  /**
+   * Keeps `text` to send to the session at `sendAt` (ms since the epoch; ScheduledMessage), as an input typed then would
+   * be (canScheduleMessages). Refused when `sendAt` is not after gasho-daemon's clock, for a session gasho-daemon cannot
+   * type into, and while the Beta feature scheduled-messages is not enabled. The result names it (`scheduledId`).
+   */
+  | { type: "schedule.create"; sessionId: string; text: string; sendAt: Int }
+  /** Sends a message waiting at another time (as schedule.create's `sendAt`); one that failed waits again. */
+  | { type: "schedule.edit"; id: string; sendAt: Int }
+  /** Takes a message back: one waiting is not sent, one that failed leaves the list. */
+  | { type: "schedule.cancel"; id: string }
   /**
    * Lets a session use a Senju's screens at `level` for the rest of the session (SessionInfo.screenGrants), as an
    * answer "always" does; operate moves the grant from the session that had it (SenjuInfo.operator). The Beta feature
@@ -2802,6 +2861,8 @@ export interface CommandResult {
   automationRuns?: AutomationRun[];
   /** automation.create: the automation made. */
   automationId?: string;
+  /** schedule.create: the message kept (ScheduledMessage.id). */
+  scheduledId?: string;
 }
 
 /** A skill or custom command that a session's Claude Code takes after "/". */

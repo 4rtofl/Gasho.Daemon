@@ -898,7 +898,11 @@ impl Server {
                     left.push((id, b));
                 }
                 // Only Claude Code's scenarios (scenario.rs).
-                Step::Plan(_) | Step::SendFile { .. } | Step::Subagent(_) | Step::Automation(_) => {}
+                Step::Plan(_)
+                | Step::SendFile { .. }
+                | Step::Subagent(_)
+                | Step::Automation(_)
+                | Step::OlderPageError(_) => {}
                 Step::Image(rel) => {
                     let _ = scenario::write_image(&cwd, &rel);
                 }

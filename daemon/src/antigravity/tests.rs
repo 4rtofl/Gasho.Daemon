@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use gasho_protocol::{
     AgentDefault, EffortLevel, HookEvent, Int, PermissionDecision, QuestionAnswer, SessionInfo, SessionInfoHibernation,
-    SessionProfile, SessionStatus, TranscriptBlock, TranscriptEntry, TranscriptEntryRole,
+    SessionProfile, SessionStatus, TranscriptBlock, TranscriptEntry, TranscriptEntryRole, TranscriptTurn,
 };
 use serde_json::{Value, json};
 use tokio::sync::Notify;
@@ -33,6 +33,9 @@ struct Setup {
     logged_out: Arc<AtomicUsize>,
     /// The commands the agent began to run: (the session, the command).
     commands: Arc<Mutex<Vec<(String, String)>>>,
+    /// The turns told as they began, and what the agent said last in the turns that ended.
+    turns: Arc<Mutex<Vec<TranscriptTurn>>>,
+    ended: Arc<Mutex<Vec<String>>>,
     file: PathBuf,
     cwd: String,
     /// Whether the sessions started now are given the figures' tools.
@@ -58,6 +61,8 @@ impl Setup {
             appended: Arc::default(),
             logged_out: Arc::default(),
             commands: Arc::default(),
+            turns: Arc::default(),
+            ended: Arc::default(),
             visuals: Arc::default(),
             steps: Arc::default(),
             flavor: &ANTIGRAVITY,
@@ -79,6 +84,7 @@ impl Setup {
         let agy = self.agy.clone();
         let (events, appended, logged_out) = (self.events.clone(), self.appended.clone(), self.logged_out.clone());
         let commands = self.commands.clone();
+        let (turns, ended) = (self.turns.clone(), self.ended.clone());
         let (visuals, steps) = (self.visuals.clone(), self.steps.clone());
         AgySessions::new(AgyOptions {
             flavor: self.flavor,
@@ -119,6 +125,8 @@ impl Setup {
             changed: Arc::new(|| {}),
             event: Arc::new(move |e| events.lock().unwrap().push(e)),
             append: Arc::new(move |_, entries| appended.lock().unwrap().extend(entries)),
+            turn: Arc::new(move |_, turn| turns.lock().unwrap().push(turn)),
+            turn_ended: Arc::new(move |_, reply| ended.lock().unwrap().push(reply)),
             command: Arc::new(move |id, c| commands.lock().unwrap().push((id.into(), c.into()))),
             logged_out: Arc::new(move |_| {
                 logged_out.fetch_add(1, Ordering::SeqCst);
@@ -187,6 +195,8 @@ fn blank() -> AgyOptions {
         changed: Arc::new(|| {}),
         event: Arc::new(|_| {}),
         append: Arc::new(|_, _| {}),
+        turn: Arc::new(|_, _| {}),
+        turn_ended: Arc::new(|_, _| {}),
         command: Arc::new(|_, _| {}),
         logged_out: Arc::new(|_| {}),
         models_changed: Arc::new(|| {}),
@@ -482,6 +492,73 @@ async fn a_message_sent_while_agy_works_joins_the_turn_which_goes_on_until_its_a
             (Assistant, "書きおわり。足された発言：ついでにこれも".into()),
         ]
     );
+    // One turn, told as it began: the message sent while agy worked is more of it (queued), and its end is told with
+    // what agy said last, to title it.
+    let entries = s.sessions.page(&id, None, 100).0;
+    assert_eq!(entries[2].queued, Some(true));
+    assert_eq!(entries[0].queued, None);
+    let turns = s.sessions.turns(&id).unwrap();
+    assert_eq!(
+        turns
+            .iter()
+            .map(|t| (t.index.0, t.prompt.as_str(), t.answer.as_deref()))
+            .collect::<Vec<_>>(),
+        [(0, "長く書いて", Some("書きおわり。"))]
+    );
+    let told: Vec<String> = s.turns.lock().unwrap().iter().map(|t| t.uuid.clone()).collect();
+    assert_eq!(told, [entries[0].uuid.clone()]);
+    until(|| !s.ended.lock().unwrap().is_empty()).await;
+    assert_eq!(*s.ended.lock().unwrap(), ["書きおわり。足された発言：ついでにこれも"]);
+
+    // The next message begins a turn of its own.
+    s.sessions.input(&id, said("次"), &AgySwitch::default()).await;
+    s.idle(&id).await;
+    until(|| s.ended.lock().unwrap().len() == 2).await;
+    let turns = s.sessions.turns(&id).unwrap();
+    assert_eq!(turns.iter().map(|t| t.index.0).collect::<Vec<_>>(), [0, 4]);
+    assert_eq!(s.turns.lock().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn the_inputs_waiting_while_a_session_comes_back_are_listed_and_may_be_cancelled_until_they_are_sent() {
+    let s = Setup::new();
+    let id = hibernated(&s).await;
+    let gate = hold(&s, "session/resume");
+    s.sessions.wake(&id);
+    until(|| s.agy.received("session/resume").len() == 1).await;
+    let input = |id: &str, text: &str| AgyInput {
+        id: Some(id.into()),
+        files: vec!["/att/1765000000000-0-notes.txt".into()],
+        ..said(text)
+    };
+    for (r, text) in [("r1", "戻ったら"), ("r2", "これも")] {
+        let sent = s.sessions.input(&id, input(r, text), &AgySwitch::default()).await;
+        assert_eq!(sent.queued, Some(true));
+    }
+    let listed = |s: &Setup| {
+        s.info(&id)
+            .queued_inputs
+            .unwrap_or_default()
+            .into_iter()
+            .map(|w| (w.id, w.text, w.files.unwrap_or_default(), w.next))
+            .collect::<Vec<_>>()
+    };
+    // The first begins a turn; the next goes into it, as it is sent while agy works.
+    let files = vec!["notes.txt".to_string()];
+    assert_eq!(
+        listed(&s),
+        [
+            ("r1".into(), "戻ったら".into(), files.clone(), true),
+            ("r2".into(), "これも".into(), files.clone(), false)
+        ]
+    );
+    assert!(s.sessions.cancel_input(&id, "r2").await);
+    assert!(!s.sessions.cancel_input(&id, "r9").await);
+    assert_eq!(listed(&s).len(), 1);
+    gate.notify_one();
+    until(|| s.info(&id).queued_inputs.is_some_and(|q| q.is_empty())).await;
+    // Sent: it can no longer be cancelled.
+    assert!(!s.sessions.cancel_input(&id, "r1").await);
 }
 
 #[tokio::test]
@@ -639,6 +716,7 @@ async fn files_go_as_images_and_links_and_the_conversation_shows_them_as_paths()
     let s = Setup::new();
     let id = s.launch().await;
     let input = AgyInput {
+        id: None,
         text: "これを見て".into(),
         images: vec![AgyImage {
             mime_type: "image/png".into(),
@@ -797,6 +875,8 @@ async fn a_session_of_qwen_code_is_started_with_the_rule_as_an_argument_and_tell
     assert_eq!(world.conversations[&id].append, None);
     drop(world);
     assert_eq!(s.info(&id).agent, Some(gasho_protocol::AgentKind::Qwen));
+    // Qwen Code's mode is left as it is.
+    assert!(modes_set(&s, &id).is_empty());
 }
 
 #[test]
@@ -950,6 +1030,7 @@ async fn an_image_that_cannot_be_read_any_more_is_not_sent_and_the_conversation_
     let s = Setup::new();
     let id = s.launch().await;
     let input = AgyInput {
+        id: None,
         text: "見て".into(),
         images: vec![AgyImage {
             mime_type: "image/png".into(),
@@ -1022,7 +1103,7 @@ async fn an_input_that_switches_the_thinking_level_is_sent_after_the_switch_and_
     let gate = hold(&s, "session/set_config_option");
     let (me, i) = (s.sessions.clone(), id.clone());
     let first = tokio::spawn(async move { me.input(&i, said("下げて"), &effort("low")).await });
-    until(|| s.agy.received("session/set_config_option").len() == 1).await;
+    until(|| set(&s).len() == 1).await;
     s.sessions.input(&id, said("次"), &AgySwitch::default()).await;
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert!(s.agy.received("session/prompt").is_empty());
@@ -1051,7 +1132,7 @@ async fn a_session_removed_and_opened_again_while_an_input_switches_its_level_st
     let gate = hold(&s, "session/set_config_option");
     let (me, i) = (s.sessions.clone(), id.clone());
     let first = tokio::spawn(async move { me.input(&i, said("下げて"), &effort("low")).await });
-    until(|| s.agy.received("session/set_config_option").len() == 1).await;
+    until(|| set(&s).len() == 1).await;
     {
         // Removed, and opened again under the same id (a past conversation), meanwhile.
         let mut inner = s.sessions.lock();
@@ -1098,7 +1179,7 @@ fn listed(sessions: &AgySessions) -> Vec<(String, Vec<String>, Option<String>)> 
         .collect()
 }
 
-/// The set_config_option sent to agy: (configId, value).
+/// The set_config_option sent to agy but its mode's: (configId, value).
 fn set(s: &Setup) -> Vec<(String, String)> {
     s.agy
         .received("session/set_config_option")
@@ -1110,6 +1191,17 @@ fn set(s: &Setup) -> Vec<(String, String)> {
                 p["value"].as_str().unwrap().into(),
             )
         })
+        .filter(|(config, _)| config != "mode")
+        .collect()
+}
+
+/// The modes set of a session (set_config_option of "mode"), in order.
+fn modes_set(s: &Setup, id: &str) -> Vec<String> {
+    s.agy
+        .received("session/set_config_option")
+        .iter()
+        .filter(|m| m["params"]["sessionId"] == json!(id) && m["params"]["configId"] == json!("mode"))
+        .map(|m| m["params"]["value"].as_str().unwrap().to_string())
         .collect()
 }
 
@@ -1385,7 +1477,7 @@ async fn after_session_resume_and_session_load_the_model_is_set_again_before_the
             .agy
             .received("session/set_config_option")
             .iter()
-            .filter(|m| m["params"]["sessionId"] == json!(id))
+            .filter(|m| m["params"]["sessionId"] == json!(id) && m["params"]["configId"] != json!("mode"))
             .map(|m| m["params"]["value"].as_str().unwrap().to_string())
             .collect();
         assert_eq!(sent[sent.len() - 2..], [model.to_string(), level.to_string()]);
@@ -1481,6 +1573,9 @@ async fn a_chat_starts_agy_with_its_agent_and_without_gashos_rule_and_starts_it_
     until(|| s.agy.world.lock().unwrap().started == started + 1).await;
     assert_eq!(last_start(&s), CHAT_START);
 
+    // A chat keeps the mode of its agent: it is not put in "auto", nor when it is opened again.
+    assert!(modes_set(&s, &id).is_empty());
+
     // An ordinary session is not a chat, and starts agy as it is.
     let other = s.launch().await;
     assert_eq!(last_start(&s), ["acp"]);
@@ -1521,10 +1616,11 @@ async fn a_past_conversation_of_a_chats_folder_is_opened_again_as_a_chat_and_one
     assert_eq!(s.info(&id).profile, None);
 }
 
-// The figures' tools: a conversation started with them is given Gasho's MCP server and the
-// paragraph on the figures of a reply, and is given the server again when it is opened again (agy keeps the rule).
+// The figures' tools: a conversation started with them is given Gasho's MCP server and the paragraph on the figures of
+// a reply, and is given the server again when it is opened again (agy keeps the rule). One kept without them (an older
+// gasho-daemon started it so) is given them when it is opened again, as a conversation started now is.
 #[tokio::test]
-async fn a_conversation_started_while_reply_visuals_is_enabled_has_gashos_mcp_server_also_when_opened_again() {
+async fn a_conversation_has_gashos_mcp_server_also_when_opened_again_and_one_kept_without_it_is_given_it() {
     let s = Setup::new();
     let off = s.launch().await;
     let gasho = json!([{ "name": "gasho", "command": "/opt/gasho/current/gasho-daemon", "args": ["mcp", "--tools", "visuals"], "env": [] }]);
@@ -1549,8 +1645,6 @@ async fn a_conversation_started_while_reply_visuals_is_enabled_has_gashos_mcp_se
     assert_eq!(visuals_of(&on), json!(true));
     assert_eq!(visuals_of(&off), Value::Null);
 
-    // Turned Off meanwhile: each is opened again as it was started.
-    s.visuals.store(false, Ordering::SeqCst);
     s.sessions.hibernate_idle(0).await;
     until(|| s.agy.world.lock().unwrap().running == 0).await;
     s.sessions.wake(&on);
@@ -1560,14 +1654,14 @@ async fn a_conversation_started_while_reply_visuals_is_enabled_has_gashos_mcp_se
     let opened = s.agy.received("session/load");
     let of = |id: &str| opened.iter().find(|m| m["params"]["sessionId"] == id).unwrap()["params"]["mcpServers"].clone();
     assert_eq!(of(&on), gasho);
-    assert_eq!(of(&off), json!([]));
+    assert_eq!(of(&off), gasho);
 }
 
 // set_steps: a conversation started with it is given Gasho's MCP server with set_steps alone and the paragraph on the
-// steps; with the figures' tools too, with all its tools. It keeps them when it is opened again, also once the
-// conversations started then are not given it. A chat has neither.
+// steps; with the figures' tools too, with all its tools. Opened again, it is given the tools of a conversation started
+// now. A chat has neither, also when it is opened again.
 #[tokio::test]
-async fn a_conversation_started_while_work_steps_is_enabled_has_set_steps_and_keeps_it_when_opened_again() {
+async fn a_conversation_has_set_steps_and_is_given_the_tools_of_one_started_now_when_opened_again() {
     let s = Setup::new();
     let server = |tools: &str| json!([{ "name": "gasho", "command": "/opt/gasho/current/gasho-daemon", "args": ["mcp", "--tools", tools], "env": [] }]);
     s.steps.store(true, Ordering::SeqCst);
@@ -1612,15 +1706,13 @@ async fn a_conversation_started_while_work_steps_is_enabled_has_set_steps_and_ke
         .unwrap();
     assert!(chat.get("steps").is_none() && chat.get("visuals").is_none());
 
-    s.steps.store(false, Ordering::SeqCst);
-    s.visuals.store(false, Ordering::SeqCst);
     s.sessions.hibernate_idle(0).await;
     until(|| s.agy.world.lock().unwrap().running == 0).await;
     s.sessions.wake(&steps);
     until(|| s.info(&steps).hibernation.is_none()).await;
     let opened = s.agy.received("session/load");
     let opened = opened.iter().find(|m| m["params"]["sessionId"] == steps).unwrap();
-    assert_eq!(opened["params"]["mcpServers"], server("steps"));
+    assert_eq!(opened["params"]["mcpServers"], server("visuals,steps"));
 }
 
 // A call of a tool of Gasho's MCP server is allowed once without a card: gasho-daemon asks the person about the screen
@@ -1645,4 +1737,88 @@ fn agy_is_answered_allow_once_for_a_call_of_gashos_mcp_server() {
     let mut command = ask("gasho");
     command["toolCall"]["rawInput"] = json!({ "CommandLine": "rm -rf /" });
     assert_eq!(gasho_tool_allowed(&command), None);
+}
+
+// ---- mode ----
+
+/// What agy says the session's conversation is in.
+fn mode_of(s: &Setup, id: &str) -> String {
+    s.agy.conversation(id).unwrap().mode
+}
+
+#[tokio::test]
+async fn a_session_starts_in_auto_and_is_put_in_it_again_after_session_resume_and_session_load() {
+    let s = Setup::new();
+    // Never used: it comes back with session/load.
+    let (loaded, warning) = s
+        .sessions
+        .start(&s.cwd, None, None, None, None, false, false, None)
+        .await
+        .unwrap();
+    assert_eq!(warning, None);
+    assert_eq!(mode_of(&s, &loaded), "auto");
+    assert_eq!(modes_set(&s, &loaded), ["auto"]);
+    // Used: it comes back with session/resume.
+    let resumed = hibernated(&s).await;
+    s.sessions.wake(&loaded);
+    until(|| s.info(&loaded).hibernation.is_none()).await;
+    s.sessions.input(&resumed, said("続けて"), &AgySwitch::default()).await;
+    until(|| s.texts(&resumed).len() == 4).await;
+    assert_eq!(s.agy.received("session/load").len(), 1);
+    assert_eq!(s.agy.received("session/resume").len(), 1);
+    // agy went back to "default" on each: "auto" is set again.
+    for id in [&loaded, &resumed] {
+        assert_eq!(mode_of(&s, id), "auto");
+        assert_eq!(modes_set(&s, id), ["auto", "auto"]);
+    }
+}
+
+#[tokio::test]
+async fn without_auto_a_session_starts_in_the_default_mode_and_says_so_at_its_start_only() {
+    let s = Setup::new();
+    s.agy.world.lock().unwrap().without_auto = true;
+    let (id, warning) = s
+        .sessions
+        .start(&s.cwd, None, None, None, None, false, false, None)
+        .await
+        .unwrap();
+    assert_eq!(
+        warning.as_deref(),
+        Some(
+            "Antigravity を auto のモードにできず、既定のモードのまま起動しました：この Antigravity には auto のモードがありません。"
+        )
+    );
+    assert_eq!(mode_of(&s, &id), "default");
+    assert!(modes_set(&s, &id).is_empty());
+    // It works as it is, and opened again it is not asked for "auto" either.
+    s.sessions.input(&id, said("最初"), &AgySwitch::default()).await;
+    s.idle(&id).await;
+    s.sessions.hibernate_idle(0).await;
+    until(|| s.agy.world.lock().unwrap().running == 0).await;
+    let r = s.sessions.input(&id, said("続けて"), &AgySwitch::default()).await;
+    assert!(r.ok && r.warning.is_none(), "{r:?}");
+    until(|| s.texts(&id).len() == 4).await;
+    assert_eq!(mode_of(&s, &id), "default");
+    assert!(modes_set(&s, &id).is_empty());
+}
+
+#[tokio::test]
+async fn when_agy_refuses_auto_a_session_starts_in_the_default_mode_with_agys_reason() {
+    let s = Setup::new();
+    s.agy.world.lock().unwrap().refuse_auto = true;
+    let (id, warning) = s
+        .sessions
+        .start(&s.cwd, None, None, None, None, false, false, None)
+        .await
+        .unwrap();
+    let warning = warning.expect("a warning");
+    assert!(
+        warning.starts_with("Antigravity を auto のモードにできず、既定のモードのまま起動しました：")
+            && warning.contains("sandbox"),
+        "{warning}"
+    );
+    assert_eq!(mode_of(&s, &id), "default");
+    assert_eq!(modes_set(&s, &id), ["auto"]);
+    s.sessions.input(&id, said("最初"), &AgySwitch::default()).await;
+    until(|| s.texts(&id).len() == 2).await;
 }

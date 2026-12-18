@@ -7,8 +7,13 @@
 // calling an AI, without logins and without the network. The mocks are this program itself (`gasho-daemon mock-agent
 // claude|codex|agy …`): each speaks what gasho-daemon reads of the real CLI (a terminal and Claude Code's folder, the
 // app-server's WebSocket, ACP), so the daemon's own code for each agent runs as with the real ones; nothing of it
-// changes for the mocks. They answer by the scenarios of mock_agents/scenarios/ (mock_agents/scenario.rs), which "/"
-// lists in each agent.
+// changes for the mocks, but one thing (take_older_page_error). They answer by the scenarios of mock_agents/scenarios/
+// (mock_agents/scenario.rs), which "/" lists in each agent.
+//
+// The one thing: a read of an older page of a conversation that fails, once (/mock:older-page-error; 4rtofl/Gasho.Epic
+// #1004). The daemon reads the older pages of Claude Code's from the same transcript as the latest, and keeps Codex's
+// and Antigravity's once read: nothing a mock does makes the older page alone fail. With the mocks on, the daemon
+// takes a mark the mock left in its folder, and fails that read; with the real agents, it does not look for one.
 //
 // What is turned on writes only under mock-agents/ in the state folder: the commands gasho-daemon runs for the agents
 // (bin/), Claude Code's folder (claude/, where the hooks are put), Codex's (codex/), Antigravity's (agy/, and agy-home/
@@ -25,6 +30,7 @@ pub mod codex;
 pub mod login;
 pub mod reactions;
 pub mod scenario;
+pub mod scheduled;
 pub mod screen;
 pub mod senju;
 
@@ -132,12 +138,34 @@ pub fn prepare(cfg: &mut DaemonConfig, program: &Path, folder: &str) -> Result<P
     let sessions = cfg.claude_dir.join("sessions");
     std::fs::create_dir_all(&sessions).map_err(|e| format!("{}: {e}", sessions.display()))?;
     cfg.agy_hooks_file = home.join("agy-hooks.json");
+    cfg.mock_home = Some(home.clone());
     crate::hooks::install_hooks(&cfg.claude_dir.join("settings.json"), program, cfg.hook_port)?;
     // "/" lists the scenarios of Claude Code from its folder; Codex's and Antigravity's mocks answer with theirs.
     claude::write_commands(&cfg.claude_dir, scenario::all())?;
     put_samples(&home, folder)?;
     reactions::put_sample_reactions(&home, folder)?;
+    // Beside managed.json, where gasho-daemon keeps them (launch.rs's Launched).
+    scheduled::put_sample_messages(&cfg.state_dir.join("scheduled-messages.json"))?;
     Ok(home)
+}
+
+/// The marks of the sessions whose next read of an older page fails (fail_older_page), in the mocks' folder: a file
+/// per session, with what the read fails with.
+const OLDER_PAGE_ERRORS: &str = "older-page-errors";
+
+/// Makes the next read of an older page of the session `session_id` fail with `message`, once: a mark in the mocks'
+/// folder `home`, for take_older_page_error.
+pub fn fail_older_page(home: &Path, session_id: &str, message: &str) -> Result<(), String> {
+    write_file(&home.join(OLDER_PAGE_ERRORS).join(session_id), message)
+}
+
+/// What the read of an older page of the session `session_id` fails with: the mark fail_older_page left in the mocks'
+/// folder `home`, taken away so that the next read goes through. None without one.
+pub fn take_older_page_error(home: &Path, session_id: &str) -> Option<String> {
+    let file = home.join(OLDER_PAGE_ERRORS).join(session_id);
+    let message = std::fs::read_to_string(&file).ok()?;
+    std::fs::remove_file(&file).ok()?;
+    Some(message)
 }
 
 /// Puts the sample conversations back in the mocks' folder `home`, for `folder`.
@@ -207,6 +235,7 @@ mod tests {
             attachments_dir: dir.join("attachments"),
             claude_tmp_dir: dir.join("claude-tmp"),
             hibernate_after_ms: None,
+            mock_home: None,
         }
     }
 
@@ -224,7 +253,9 @@ mod tests {
         std::fs::write(home.join(login::LOGGED_OUT).join("claude"), "").unwrap();
         let program = dir.path().join("gasho-daemon");
         assert_eq!(cfg.automations_state_dir(), dir.path().join("state"));
+        assert_eq!(cfg.mock_home, None);
         assert_eq!(prepare(&mut cfg, &program, "/w").unwrap(), home);
+        assert_eq!(cfg.mock_home.as_deref(), Some(home.as_path()));
         assert_eq!(cfg.accounts_state_dir(), home);
         // The automations are the mocks' own, with the sample Reactions.
         assert_eq!(cfg.automations_state_dir(), home);

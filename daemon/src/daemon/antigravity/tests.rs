@@ -103,6 +103,7 @@ impl Fixture {
             attachments_dir: dir.join("attachments"),
             claude_tmp_dir: dir.join("claude-tmp"),
             hibernate_after_ms: None,
+            mock_home: None,
         };
         // Gasho's hook is in agy's hooks file already, as after the first launch (see a_launch_puts_gashos_hook_…).
         crate::agy_hooks::install(&cfg.agy_hooks_file, &super::agy_hook_program(), false).unwrap();

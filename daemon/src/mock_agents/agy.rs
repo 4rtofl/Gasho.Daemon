@@ -27,6 +27,13 @@ use crate::util::{iso_time, now_ms};
 pub const VERSION: &str = "1.5.26";
 const MODEL: &str = "gemini-4-mock";
 const LEVELS: [&str; 3] = ["low", "medium", "high"];
+/// agy's modes (configOptions' "mode"), as agy 1.5.32 offers them.
+const MODES: [(&str, &str); 4] = [
+    ("default", "Default"),
+    ("accept-edits", "Accept Edits"),
+    ("auto", "Auto"),
+    ("plan", "Plan"),
+];
 pub const QWEN_VERSION: &str = "0.30.0";
 const QWEN_MODEL: &str = "qwen4-mock";
 /// Qwen Code's reasoning_effort, as a model configured with these efforts offers them ("none" turns thinking off).
@@ -192,6 +199,8 @@ const OVERTAKEN: u8 = 2;
 struct Session {
     model: String,
     level: String,
+    /// agy's mode: "default" each time the conversation opens, as agy's (not kept with it).
+    mode: String,
     running: Option<Arc<AtomicU8>>,
     /// What gasho-daemon gave it for the screen tools (mcpServers of session/new, load, resume), when it did.
     screen: Option<super::screen::ScreenEnv>,
@@ -297,13 +306,13 @@ impl Agent {
     }
 
     fn config_options(&self, session: &str) -> Value {
-        let (model, level) = self
+        let (model, level, mode) = self
             .sessions
             .lock()
             .unwrap()
             .get(session)
-            .map(|s| (s.model.clone(), s.level.clone()))
-            .unwrap_or_else(|| (self.model().into(), self.default_level().into()));
+            .map(|s| (s.model.clone(), s.level.clone(), s.mode.clone()))
+            .unwrap_or_else(|| (self.model().into(), self.default_level().into(), "default".into()));
         if self.qwen {
             let levels: Vec<Value> = QWEN_LEVELS
                 .iter()
@@ -322,9 +331,12 @@ impl Agent {
             .iter()
             .map(|l| json!({ "value": l, "name": format!("{}{}", l[..1].to_uppercase(), &l[1..]) }))
             .collect();
+        let modes: Vec<Value> = MODES.iter().map(|(v, n)| json!({ "value": v, "name": n })).collect();
         json!([
             { "id": "model", "name": "Model", "category": "model", "type": "select", "currentValue": model,
               "options": [{ "value": MODEL, "name": "Gemini 4 (mock)" }] },
+            { "id": "mode", "name": "Mode", "category": "mode", "type": "select", "currentValue": mode,
+              "options": modes },
             { "id": "thought_level", "name": "Thinking Level", "category": "thought_level", "type": "select",
               "currentValue": level, "options": levels },
         ])
@@ -345,6 +357,7 @@ impl Agent {
             Session {
                 model: c.model.clone().unwrap_or_else(|| self.model().into()),
                 level: c.effort.clone().unwrap_or_else(|| self.default_level().into()),
+                mode: "default".into(),
                 running: None,
                 screen: super::screen::of_acp(p),
             },
@@ -438,6 +451,9 @@ impl Agent {
                     match s("configId") {
                         Some("model") => sess.model = value.clone(),
                         Some("thought_level" | "reasoning_effort") => sess.level = value.clone(),
+                        Some("mode") if !self.qwen && MODES.iter().any(|(m, _)| *m == value) => {
+                            sess.mode = value.clone()
+                        }
                         _ => return Err((-32602, "no such option".into())),
                     }
                 }
@@ -691,7 +707,8 @@ impl Agent {
                 | Step::SendFile { .. }
                 | Step::Background(_)
                 | Step::Subagent(_)
-                | Step::Automation(_) => {}
+                | Step::Automation(_)
+                | Step::OlderPageError(_) => {}
                 Step::Image(rel) => {
                     let cwd = self.store.load(session).map(|c| c.cwd).unwrap_or_default();
                     let _ = scenario::write_image(&cwd, &rel);
@@ -1232,7 +1249,7 @@ mod tests {
             .map(|s| s.name)
             .collect();
         assert!(!names.contains(&"mock:hello".to_string()), "{names:?}");
-        assert_eq!(names.len(), 1 + 12);
+        assert_eq!(names.len(), 1 + 14);
     }
 
     /// A session of the mock, and a prompt of `text` in it, to its end; the text it wrote.

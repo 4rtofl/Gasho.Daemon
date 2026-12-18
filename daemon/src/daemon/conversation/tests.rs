@@ -4,7 +4,7 @@
 
 // transcript.test.ts (4rtofl/Gasho.Legacy 8720bef), for what the daemon does with a session's transcript.
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -55,6 +55,11 @@ fn daemon(dir: &Path) -> (Arc<Daemon>, UnboundedReceiver<String>) {
 
 /// A daemon as `daemon`, that lists the sessions with `claude_bin agents --json`.
 fn daemon_listing(dir: &Path, claude_bin: &str) -> (Arc<Daemon>, UnboundedReceiver<String>) {
+    daemon_of(dir, claude_bin, None)
+}
+
+/// A daemon as `daemon_listing`, with the mock agents on when `mock_home` (their folder) is given.
+fn daemon_of(dir: &Path, claude_bin: &str, mock_home: Option<PathBuf>) -> (Arc<Daemon>, UnboundedReceiver<String>) {
     let cfg = DaemonConfig {
         hub_url: "ws://127.0.0.1:1".into(),
         server: None,
@@ -82,6 +87,7 @@ fn daemon_listing(dir: &Path, claude_bin: &str) -> (Arc<Daemon>, UnboundedReceiv
         attachments_dir: dir.join("attachments"),
         claude_tmp_dir: dir.join("claude-tmp"),
         hibernate_after_ms: None,
+        mock_home,
     };
     let launched = Launched::new(
         Arc::new(NoTerminals),
@@ -535,6 +541,87 @@ async fn the_files_the_mock_of_claude_code_sends_are_read_whole_and_no_other() {
     }
     let m = media_of(&d, &mut sent, &files.join("other.txt").to_string_lossy(), 0).await;
     assert_eq!(m["media"], Value::Null);
+}
+
+/// Has `d` follow s1, a session in `cwd`.
+async fn follow_s1(d: &Arc<Daemon>, cwd: &str) {
+    d.state
+        .lock()
+        .unwrap()
+        .tracked
+        .insert("s1".into(), new_session_for_tests("s1", cwd));
+    d.follow("s1", ClaudeState::default()).await;
+}
+
+/// A page of s1's conversation, as the screen reads it: the latest (`before` None), or the one before `before`.
+async fn page_of(d: &Arc<Daemon>, sent: &mut UnboundedReceiver<String>, before: Option<i64>) -> Value {
+    d.on_hub_message(HubToDaemon::TranscriptGet {
+        request_id: "r".into(),
+        session_id: "s1".into(),
+        before: before.map(Int),
+        limit: Int(80),
+        turns: Some(true),
+    });
+    first_of(sent, &["transcript.page"])
+        .await
+        .remove("transcript.page")
+        .unwrap()
+}
+
+// /mock:older-page-error (4rtofl/Gasho.Epic#1004): with the mocks on, the read of an older page that the mock of
+// Claude Code made fail fails once; the latest page and the read after it go through. With the real agents, the daemon
+// does not look for the mark.
+#[tokio::test]
+async fn the_older_page_the_mock_made_fail_fails_once_with_the_mocks_on_and_not_without_them() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let projects = dir.join("claude").join("projects").join("p");
+    std::fs::create_dir_all(&projects).unwrap();
+    let work = dir.join("work");
+    std::fs::create_dir_all(&work).unwrap();
+    let work_s = work.to_string_lossy().into_owned();
+    let home = dir.join("mock-agents");
+    // The scenario's turn, then another: the second page.
+    for prompt in ["/mock:older-page-error", "/mock:plain"] {
+        crate::mock_agents::claude::run_for_tests(
+            &projects.join("s1.jsonl"),
+            "s1",
+            &work_s,
+            &home.join("files"),
+            prompt,
+        );
+    }
+
+    let (d, mut sent) = daemon_of(dir, "/bin/false", Some(home.clone()));
+    follow_s1(&d, &work_s).await;
+    let latest = page_of(&d, &mut sent, None).await;
+    assert_eq!(latest["error"], Value::Null);
+    // The first turn begins before the latest page, the second in it: the screen reads back to the first.
+    let start = latest["start"].as_i64().unwrap();
+    assert_eq!(latest["turns"][0]["index"], 0);
+    assert!(start > 0, "{start}");
+    assert!(latest["turns"][1]["index"].as_i64().unwrap() >= start);
+    let failed = page_of(&d, &mut sent, Some(start)).await;
+    let error = failed["error"].as_str().unwrap();
+    assert!(
+        error.contains("古いページの読み込みを一度だけ失敗させました"),
+        "{error}"
+    );
+    let again = page_of(&d, &mut sent, Some(start)).await;
+    assert_eq!(
+        (again["error"].clone(), again["start"].clone()),
+        (Value::Null, json!(0))
+    );
+
+    crate::mock_agents::fail_older_page(&home, "s1", "x").unwrap();
+    let (real, mut real_sent) = daemon(dir);
+    follow_s1(&real, &work_s).await;
+    let page = page_of(&real, &mut real_sent, Some(start)).await;
+    assert_eq!((page["error"].clone(), page["start"].clone()), (Value::Null, json!(0)));
+    assert_eq!(
+        crate::mock_agents::take_older_page_error(&home, "s1").as_deref(),
+        Some("x")
+    );
 }
 
 // 4rtofl/Gasho.Daemon#133

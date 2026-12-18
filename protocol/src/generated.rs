@@ -108,7 +108,7 @@ impl ::std::convert::From<&AccountLogin> for AccountLogin {
 ///  ],
 ///  "properties": {
 ///    "api": {
-///      "description": "An API connection's (4rtofl/Gasho.Epic#715): what it is called (1 to 64 characters) and the model it runs (1 to 200), neither with control characters, as it was added on the working server (`gasho-daemon account add-api`). Only such an account of Claude Code has it, while the Beta feature api-accounts is enabled: its status is \"available\", it has no email nor plan, and it is never the default. Its URL and API key stay on the working server.",
+///      "description": "An API connection's (4rtofl/Gasho.Epic#715): what it is called (1 to 64 characters) and the model it runs (1 to 200), neither with control characters, as it was added on the working server (`gasho-daemon account add-api`). Only such an account of Claude Code has it: its status is \"available\", it has no email nor plan, and it is never the default. Its URL and API key stay on the working server.",
 ///      "type": "object",
 ///      "required": [
 ///        "model",
@@ -172,13 +172,13 @@ impl ::std::convert::From<&AgentAccount> for AgentAccount {
         value.clone()
     }
 }
-///An API connection's (4rtofl/Gasho.Epic#715): what it is called (1 to 64 characters) and the model it runs (1 to 200), neither with control characters, as it was added on the working server (`gasho-daemon account add-api`). Only such an account of Claude Code has it, while the Beta feature api-accounts is enabled: its status is "available", it has no email nor plan, and it is never the default. Its URL and API key stay on the working server.
+///An API connection's (4rtofl/Gasho.Epic#715): what it is called (1 to 64 characters) and the model it runs (1 to 200), neither with control characters, as it was added on the working server (`gasho-daemon account add-api`). Only such an account of Claude Code has it: its status is "available", it has no email nor plan, and it is never the default. Its URL and API key stay on the working server.
 ///
 /// <details><summary>JSON schema</summary>
 ///
 /// ```json
 ///{
-///  "description": "An API connection's (4rtofl/Gasho.Epic#715): what it is called (1 to 64 characters) and the model it runs (1 to 200), neither with control characters, as it was added on the working server (`gasho-daemon account add-api`). Only such an account of Claude Code has it, while the Beta feature api-accounts is enabled: its status is \"available\", it has no email nor plan, and it is never the default. Its URL and API key stay on the working server.",
+///  "description": "An API connection's (4rtofl/Gasho.Epic#715): what it is called (1 to 64 characters) and the model it runs (1 to 200), neither with control characters, as it was added on the working server (`gasho-daemon account add-api`). Only such an account of Claude Code has it: its status is \"available\", it has no email nor plan, and it is never the default. Its URL and API key stay on the working server.",
 ///  "type": "object",
 ///  "required": [
 ///    "model",
@@ -2202,6 +2202,10 @@ impl ::std::convert::From<&CodexLimits> for CodexLimits {
 ///    "queued": {
 ///      "type": "boolean"
 ///    },
+///    "scheduledId": {
+///      "description": "schedule.create: the message kept (ScheduledMessage.id).",
+///      "type": "string"
+///    },
 ///    "sessionId": {
 ///      "description": "session.launch, session.fork, session.resume: the new session. automation.create, automation.chat: the session of the automation's conversation; automation.run: the session started. session.input: whether the input waits for the session to become idle; session.rename: whether `/rename` does.",
 ///      "type": "string"
@@ -2306,6 +2310,13 @@ pub struct CommandResult {
     pub path: ::std::option::Option<::std::string::String>,
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub queued: ::std::option::Option<bool>,
+    ///schedule.create: the message kept (ScheduledMessage.id).
+    #[serde(
+        rename = "scheduledId",
+        default,
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub scheduled_id: ::std::option::Option<::std::string::String>,
     ///session.launch, session.fork, session.resume: the new session. automation.create, automation.chat: the session of the automation's conversation; automation.run: the session started. session.input: whether the input waits for the session to become idle; session.rename: whether `/rename` does.
     #[serde(
         rename = "sessionId",
@@ -2723,7 +2734,7 @@ impl ::std::convert::TryFrom<::std::string::String> for DaemonPluginStatusState 
 ///          "$ref": "#/definitions/Int"
 ///        },
 ///        "turns": {
-///          "description": "All the turns of the conversation, oldest first: when transcript.get asked for them (turns), and the Beta feature session-paging is enabled.",
+///          "description": "All the turns of the conversation, oldest first: when transcript.get asked for them (turns). Sessions of Claude Code, Codex and Antigravity; absent from an older gasho-daemon, and from one before 4rtofl/Gasho.Daemon#264 for the sessions of Codex and Antigravity.",
 ///          "type": "array",
 ///          "items": {
 ///            "$ref": "#/definitions/TranscriptTurn"
@@ -2858,7 +2869,7 @@ impl ::std::convert::TryFrom<::std::string::String> for DaemonPluginStatusState 
 ///          "const": true
 ///        },
 ///        "canReadAccountUsage": {
-///          "description": "Answers usage.get with agent and account (the Beta feature account-usage is enabled).",
+///          "description": "Answers usage.get with agent and account.",
 ///          "type": "boolean"
 ///        },
 ///        "canReadUsage": {
@@ -2871,6 +2882,10 @@ impl ::std::convert::TryFrom<::std::string::String> for DaemonPluginStatusState 
 ///        },
 ///        "canResume": {
 ///          "description": "Answers session.history and session.resume.",
+///          "type": "boolean"
+///        },
+///        "canScheduleMessages": {
+///          "description": "Answers schedule.create, schedule.edit and schedule.cancel, and sends scheduledMessages.",
 ///          "type": "boolean"
 ///        },
 ///        "canSwitchAccount": {
@@ -3003,6 +3018,26 @@ impl ::std::convert::TryFrom<::std::string::String> for DaemonPluginStatusState 
 ///        "type": {
 ///          "type": "string",
 ///          "const": "automationRun"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "messages",
+///        "type"
+///      ],
+///      "properties": {
+///        "messages": {
+///          "type": "array",
+///          "items": {
+///            "$ref": "#/definitions/ScheduledMessage"
+///          }
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "scheduledMessages"
 ///        }
 ///      },
 ///      "additionalProperties": false
@@ -3444,7 +3479,7 @@ pub enum DaemonToHub {
         session_id: ::std::string::String,
         start: crate::int::Int,
         total: crate::int::Int,
-        ///All the turns of the conversation, oldest first: when transcript.get asked for them (turns), and the Beta feature session-paging is enabled.
+        ///All the turns of the conversation, oldest first: when transcript.get asked for them (turns). Sessions of Claude Code, Codex and Antigravity; absent from an older gasho-daemon, and from one before 4rtofl/Gasho.Daemon#264 for the sessions of Codex and Antigravity.
         #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
         turns: ::std::option::Option<::std::vec::Vec<TranscriptTurn>>,
     },
@@ -3567,7 +3602,7 @@ pub enum DaemonToHub {
             skip_serializing_if = "::std::option::Option::is_none"
         )]
         can_reactions: ::std::option::Option<bool>,
-        ///Answers usage.get with agent and account (the Beta feature account-usage is enabled).
+        ///Answers usage.get with agent and account.
         #[serde(
             rename = "canReadAccountUsage",
             default,
@@ -3595,6 +3630,13 @@ pub enum DaemonToHub {
             skip_serializing_if = "::std::option::Option::is_none"
         )]
         can_resume: ::std::option::Option<bool>,
+        ///Answers schedule.create, schedule.edit and schedule.cancel, and sends scheduledMessages.
+        #[serde(
+            rename = "canScheduleMessages",
+            default,
+            skip_serializing_if = "::std::option::Option::is_none"
+        )]
+        can_schedule_messages: ::std::option::Option<bool>,
         ///Answers session.switchAccount (the Beta feature session-account-switch is enabled).
         #[serde(
             rename = "canSwitchAccount",
@@ -3647,6 +3689,10 @@ pub enum DaemonToHub {
     Automations { automations: ::std::vec::Vec<Automation> },
     #[serde(rename = "automationRun")]
     AutomationRun { run: AutomationRun },
+    #[serde(rename = "scheduledMessages")]
+    ScheduledMessages {
+        messages: ::std::vec::Vec<ScheduledMessage>,
+    },
     #[serde(rename = "git.graph")]
     GitGraph {
         #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
@@ -6620,6 +6666,81 @@ impl ::std::convert::From<&HookEvent> for HookEvent {
 ///    {
 ///      "type": "object",
 ///      "required": [
+///        "requestId",
+///        "sendAt",
+///        "sessionId",
+///        "text",
+///        "type"
+///      ],
+///      "properties": {
+///        "requestId": {
+///          "type": "string"
+///        },
+///        "sendAt": {
+///          "$ref": "#/definitions/Int"
+///        },
+///        "sessionId": {
+///          "type": "string"
+///        },
+///        "text": {
+///          "type": "string"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "schedule.create"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "id",
+///        "requestId",
+///        "sendAt",
+///        "type"
+///      ],
+///      "properties": {
+///        "id": {
+///          "type": "string"
+///        },
+///        "requestId": {
+///          "type": "string"
+///        },
+///        "sendAt": {
+///          "$ref": "#/definitions/Int"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "schedule.edit"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "id",
+///        "requestId",
+///        "type"
+///      ],
+///      "properties": {
+///        "id": {
+///          "type": "string"
+///        },
+///        "requestId": {
+///          "type": "string"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "schedule.cancel"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
 ///        "device",
 ///        "level",
 ///        "requestId",
@@ -7400,6 +7521,30 @@ pub enum HubToDaemon {
     },
     #[serde(rename = "automation.chat")]
     AutomationChat {
+        id: ::std::string::String,
+        #[serde(rename = "requestId")]
+        request_id: ::std::string::String,
+    },
+    #[serde(rename = "schedule.create")]
+    ScheduleCreate {
+        #[serde(rename = "requestId")]
+        request_id: ::std::string::String,
+        #[serde(rename = "sendAt")]
+        send_at: crate::int::Int,
+        #[serde(rename = "sessionId")]
+        session_id: ::std::string::String,
+        text: ::std::string::String,
+    },
+    #[serde(rename = "schedule.edit")]
+    ScheduleEdit {
+        id: ::std::string::String,
+        #[serde(rename = "requestId")]
+        request_id: ::std::string::String,
+        #[serde(rename = "sendAt")]
+        send_at: crate::int::Int,
+    },
+    #[serde(rename = "schedule.cancel")]
+    ScheduleCancel {
         id: ::std::string::String,
         #[serde(rename = "requestId")]
         request_id: ::std::string::String,
@@ -9175,6 +9320,144 @@ impl ::std::convert::From<&Root> for Root {
         value.clone()
     }
 }
+///A message gasho-daemon sends to a session at a time (4rtofl/Gasho.Epic#849, the Beta feature scheduled-messages): made from a screen (schedule.create) or with `gasho-daemon session send --at`. At `sendAt` gasho-daemon sends `text` as `gasho-daemon session send` does (it waits while the session works), and the message leaves the list. One that could not be sent stays, "failed" with why (`error`), until it is cancelled (schedule.cancel); at most 50 of them are kept, the earliest due let go first.
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "A message gasho-daemon sends to a session at a time (4rtofl/Gasho.Epic#849, the Beta feature scheduled-messages): made from a screen (schedule.create) or with `gasho-daemon session send --at`. At `sendAt` gasho-daemon sends `text` as `gasho-daemon session send` does (it waits while the session works), and the message leaves the list. One that could not be sent stays, \"failed\" with why (`error`), until it is cancelled (schedule.cancel); at most 50 of them are kept, the earliest due let go first.",
+///  "type": "object",
+///  "required": [
+///    "createdAt",
+///    "id",
+///    "sendAt",
+///    "sessionId",
+///    "state",
+///    "text"
+///  ],
+///  "properties": {
+///    "createdAt": {
+///      "description": "When it was made (ms since the epoch).",
+///      "$ref": "#/definitions/Int"
+///    },
+///    "error": {
+///      "description": "Why it was not sent: only when `state` is \"failed\".",
+///      "type": "string"
+///    },
+///    "id": {
+///      "type": "string"
+///    },
+///    "sendAt": {
+///      "description": "When it is sent: ms since the epoch (UTC), as chosen in the screen's time zone.",
+///      "$ref": "#/definitions/Int"
+///    },
+///    "sessionId": {
+///      "description": "The session it goes to.",
+///      "type": "string"
+///    },
+///    "state": {
+///      "$ref": "#/definitions/ScheduledMessageState"
+///    },
+///    "text": {
+///      "type": "string"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct ScheduledMessage {
+    ///When it was made (ms since the epoch).
+    #[serde(rename = "createdAt")]
+    pub created_at: crate::int::Int,
+    ///Why it was not sent: only when `state` is "failed".
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub error: ::std::option::Option<::std::string::String>,
+    pub id: ::std::string::String,
+    ///When it is sent: ms since the epoch (UTC), as chosen in the screen's time zone.
+    #[serde(rename = "sendAt")]
+    pub send_at: crate::int::Int,
+    ///The session it goes to.
+    #[serde(rename = "sessionId")]
+    pub session_id: ::std::string::String,
+    pub state: ScheduledMessageState,
+    pub text: ::std::string::String,
+}
+impl ::std::convert::From<&ScheduledMessage> for ScheduledMessage {
+    fn from(value: &ScheduledMessage) -> Self {
+        value.clone()
+    }
+}
+///waiting: to be sent at its time. failed: not sent, because gasho-daemon was stopped at its time, the session was not there, or sending failed (ScheduledMessage.error).
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "waiting: to be sent at its time. failed: not sent, because gasho-daemon was stopped at its time, the session was not there, or sending failed (ScheduledMessage.error).",
+///  "type": "string",
+///  "enum": [
+///    "waiting",
+///    "failed"
+///  ]
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub enum ScheduledMessageState {
+    #[serde(rename = "waiting")]
+    Waiting,
+    #[serde(rename = "failed")]
+    Failed,
+    /// A value this version does not know (sent by a newer peer): read, never written.
+    #[serde(other, skip_serializing)]
+    Unrecognized,
+}
+impl ::std::convert::From<&Self> for ScheduledMessageState {
+    fn from(value: &ScheduledMessageState) -> Self {
+        value.clone()
+    }
+}
+impl ::std::fmt::Display for ScheduledMessageState {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Waiting => f.write_str("waiting"),
+            Self::Failed => f.write_str("failed"),
+            Self::Unrecognized => "<unrecognized>".fmt(f),
+        }
+    }
+}
+impl ::std::str::FromStr for ScheduledMessageState {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "waiting" => Ok(Self::Waiting),
+            "failed" => Ok(Self::Failed),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for ScheduledMessageState {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<&::std::string::String> for ScheduledMessageState {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for ScheduledMessageState {
+    type Error = self::error::ConversionError;
+    fn try_from(value: ::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
 ///The commands of the screen tools (ScreenCommand's `type`).
 ///
 /// <details><summary>JSON schema</summary>
@@ -10748,7 +11031,7 @@ impl ::std::convert::From<&SessionAwaiting> for SessionAwaiting {
 ///      "type": "string"
 ///    },
 ///    "awaiting": {
-///      "description": "The agent ended its turn to go on later by itself, and said so (`gasho-daemon session wait --for … --then …`): what it waits for and what it does then. Cleared when the session's next turn starts (an input of the person's, or a notification the agent goes on with). A session of Codex or Antigravity: taken from the command it ran, which may have failed in its sandbox. Only while the Beta feature activity-while-working is enabled; absent otherwise, and from a gasho-daemon before it was added.",
+///      "description": "The agent ended its turn to go on later by itself, and said so (`gasho-daemon session wait --for … --then …`): what it waits for and what it does then. Cleared when the session's next turn starts (an input of the person's, or a notification the agent goes on with). A session of Codex or Antigravity: taken from the command it ran, which may have failed in its sandbox. Absent from a gasho-daemon before it was added.",
 ///      "$ref": "#/definitions/SessionAwaiting"
 ///    },
 ///    "background": {
@@ -10859,7 +11142,7 @@ impl ::std::convert::From<&SessionAwaiting> for SessionAwaiting {
 ///      "$ref": "#/definitions/SessionProfile"
 ///    },
 ///    "queuedInputs": {
-///      "description": "The inputs waiting (those pendingInputs counts), oldest first: sessions started from Gasho, from a gasho-daemon with the Beta feature session-paging enabled (Gasho.Hub's docs/session-paging.md).",
+///      "description": "The inputs waiting (those pendingInputs counts), oldest first (Gasho.Hub's docs/session-paging.md): sessions started from Gasho, of Claude Code, Codex and Antigravity. Absent from an older gasho-daemon, and from one before 4rtofl/Gasho.Daemon#264 for the sessions of Codex and Antigravity.",
 ///      "type": "array",
 ///      "items": {
 ///        "$ref": "#/definitions/WaitingInput"
@@ -10971,7 +11254,7 @@ pub struct SessionInfo {
         skip_serializing_if = "::std::option::Option::is_none"
     )]
     pub automation_id: ::std::option::Option<::std::string::String>,
-    ///The agent ended its turn to go on later by itself, and said so (`gasho-daemon session wait --for … --then …`): what it waits for and what it does then. Cleared when the session's next turn starts (an input of the person's, or a notification the agent goes on with). A session of Codex or Antigravity: taken from the command it ran, which may have failed in its sandbox. Only while the Beta feature activity-while-working is enabled; absent otherwise, and from a gasho-daemon before it was added.
+    ///The agent ended its turn to go on later by itself, and said so (`gasho-daemon session wait --for … --then …`): what it waits for and what it does then. Cleared when the session's next turn starts (an input of the person's, or a notification the agent goes on with). A session of Codex or Antigravity: taken from the command it ran, which may have failed in its sandbox. Absent from a gasho-daemon before it was added.
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub awaiting: ::std::option::Option<SessionAwaiting>,
     ///Work Claude Code runs in the background for the session, oldest first, as its transcript records it; absent when none runs, and from a gasho-daemon that does not read it. Sessions started from Gasho can stop it (`session.stopTask`).
@@ -11071,7 +11354,7 @@ pub struct SessionInfo {
     ///The profile the session was started with (session.launch's `profile`); absent for an ordinary session. It stays with the session when it hibernates and comes back, is opened again (session.resume), forked, and when gasho-daemon restarts.
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub profile: ::std::option::Option<SessionProfile>,
-    ///The inputs waiting (those pendingInputs counts), oldest first: sessions started from Gasho, from a gasho-daemon with the Beta feature session-paging enabled (Gasho.Hub's docs/session-paging.md).
+    ///The inputs waiting (those pendingInputs counts), oldest first (Gasho.Hub's docs/session-paging.md): sessions started from Gasho, of Claude Code, Codex and Antigravity. Absent from an older gasho-daemon, and from one before 4rtofl/Gasho.Daemon#264 for the sessions of Codex and Antigravity.
     #[serde(
         rename = "queuedInputs",
         default,
@@ -12416,7 +12699,7 @@ impl ::std::convert::From<&Self> for TranscriptBlock {
 ///      ]
 ///    },
 ///    "stopBlocked": {
-///      "description": "Set on a system entry with no blocks: where a Stop hook kept Claude from ending its turn, and Claude went on (Claude Code's \"Stop hook feedback:\" message to Claude, whether the hook blocked by exit code 2 or by a \"block\" decision). The pages of the Beta feature session-paging show Claude's answer before it whole; a screen that does not know it shows nothing for it, as for any entry with no blocks. Older gasho-daemon versions do not send it.",
+///      "description": "Set on a system entry with no blocks: where a Stop hook kept Claude from ending its turn, and Claude went on (Claude Code's \"Stop hook feedback:\" message to Claude, whether the hook blocked by exit code 2 or by a \"block\" decision). The session screen's pages (Gasho.Hub's docs/session-paging.md) show Claude's answer before it whole; a screen that does not know it shows nothing for it, as for any entry with no blocks. Older gasho-daemon versions do not send it.",
 ///      "type": "boolean"
 ///    },
 ///    "ts": {
@@ -12450,7 +12733,7 @@ pub struct TranscriptEntry {
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub queued: ::std::option::Option<bool>,
     pub role: TranscriptEntryRole,
-    ///Set on a system entry with no blocks: where a Stop hook kept Claude from ending its turn, and Claude went on (Claude Code's "Stop hook feedback:" message to Claude, whether the hook blocked by exit code 2 or by a "block" decision). The pages of the Beta feature session-paging show Claude's answer before it whole; a screen that does not know it shows nothing for it, as for any entry with no blocks. Older gasho-daemon versions do not send it.
+    ///Set on a system entry with no blocks: where a Stop hook kept Claude from ending its turn, and Claude went on (Claude Code's "Stop hook feedback:" message to Claude, whether the hook blocked by exit code 2 or by a "block" decision). The session screen's pages (Gasho.Hub's docs/session-paging.md) show Claude's answer before it whole; a screen that does not know it shows nothing for it, as for any entry with no blocks. Older gasho-daemon versions do not send it.
     #[serde(
         rename = "stopBlocked",
         default,
@@ -12604,13 +12887,13 @@ impl ::std::convert::TryFrom<::std::string::String> for TranscriptEntryRole {
         value.parse()
     }
 }
-///A turn of a conversation: one instruction of the person's, and what came of it until the next (the Beta feature session-paging).
+///A turn of a conversation: one instruction of the person's, and what came of it until the next (Gasho.Hub's docs/session-paging.md). Sessions of Claude Code, Codex and Antigravity have them alike.
 ///
 /// <details><summary>JSON schema</summary>
 ///
 /// ```json
 ///{
-///  "description": "A turn of a conversation: one instruction of the person's, and what came of it until the next (the Beta feature session-paging).",
+///  "description": "A turn of a conversation: one instruction of the person's, and what came of it until the next (Gasho.Hub's docs/session-paging.md). Sessions of Claude Code, Codex and Antigravity have them alike.",
 ///  "type": "object",
 ///  "required": [
 ///    "index",
@@ -12978,13 +13261,13 @@ impl ::std::convert::From<&UsageWindow> for UsageWindow {
         value.clone()
     }
 }
-///An input sent but not typed into Claude Code yet (SessionInfo.queuedInputs).
+///An input sent but not given to the session's agent yet (SessionInfo.queuedInputs).
 ///
 /// <details><summary>JSON schema</summary>
 ///
 /// ```json
 ///{
-///  "description": "An input sent but not typed into Claude Code yet (SessionInfo.queuedInputs).",
+///  "description": "An input sent but not given to the session's agent yet (SessionInfo.queuedInputs).",
 ///  "type": "object",
 ///  "required": [
 ///    "id",
@@ -13004,7 +13287,7 @@ impl ::std::convert::From<&UsageWindow> for UsageWindow {
 ///      "type": "string"
 ///    },
 ///    "next": {
-///      "description": "Typed once the session's work is done, as an instruction of its own (a slash or shell command, or an input that switches the model or the effort level). False: typed into the work going on once Claude Code can take it (after a confirmation is answered), and read by Claude as more of that work.",
+///      "description": "Typed once the session's work is done, as an instruction of its own (a slash or shell command, or an input that switches the model or the effort level). False: typed into the work going on once Claude Code can take it (after a confirmation is answered), and read by Claude as more of that work. A session of Codex: always true (each is sent once the turn has ended, and begins one). A session of Antigravity: true for the first while agy is not working; the rest go into the turn it begins.",
 ///      "type": "boolean"
 ///    },
 ///    "text": {
@@ -13024,7 +13307,7 @@ pub struct WaitingInput {
     pub files: ::std::option::Option<::std::vec::Vec<::std::string::String>>,
     ///What session.cancelInput takes.
     pub id: ::std::string::String,
-    ///Typed once the session's work is done, as an instruction of its own (a slash or shell command, or an input that switches the model or the effort level). False: typed into the work going on once Claude Code can take it (after a confirmation is answered), and read by Claude as more of that work.
+    ///Typed once the session's work is done, as an instruction of its own (a slash or shell command, or an input that switches the model or the effort level). False: typed into the work going on once Claude Code can take it (after a confirmation is answered), and read by Claude as more of that work. A session of Codex: always true (each is sent once the turn has ended, and begins one). A session of Antigravity: true for the first while agy is not working; the rest go into the turn it begins.
     pub next: bool,
     ///What was sent, its first 500 characters.
     pub text: ::std::string::String,
