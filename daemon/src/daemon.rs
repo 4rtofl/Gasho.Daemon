@@ -1540,6 +1540,7 @@ impl Daemon {
             }),
         };
         let agy_accounts = self.agy_accounts_on().then_some(true);
+        let agy_usage = (self.beta_enabled(beta::ANTIGRAVITY_USAGE) && s.antigravity.is_some()).then_some(true);
         let accounts = self.accounts.machine(
             s.claude.is_some(),
             s.codex.is_some(),
@@ -1554,6 +1555,7 @@ impl Daemon {
             can_manage_antigravity_accounts: agy_accounts,
             can_add_api_account: agy_accounts,
             can_read_account_usage: Some(true),
+            can_read_antigravity_usage: agy_usage,
             can_pick_account: Some(true),
             can_pick_codex_account: Some(true),
             can_pick_antigravity_account: agy_accounts,

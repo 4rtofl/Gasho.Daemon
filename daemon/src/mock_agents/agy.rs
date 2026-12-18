@@ -110,6 +110,18 @@ pub fn main(args: &[String]) -> i32 {
             }
             None => no_folder(),
         },
+        Some("usage") if args.get(1).map(String::as_str) == Some("--json") => match current() {
+            Some(a) => {
+                let (said, code) = usage(&a, crate::util::now_ms());
+                if code == 0 {
+                    println!("{said}");
+                } else {
+                    eprintln!("{said}");
+                }
+                code
+            }
+            None => no_folder(),
+        },
         Some("login") => match current() {
             Some(a) => login(&a, &mut std::io::stdin().lock(), &mut std::io::stdout()),
             None => no_folder(),
@@ -156,6 +168,47 @@ fn login_status(account: &Account) -> (String, i32) {
         Some(me) => (format!("Signed in as {} (Google OAuth).", me.email), 0),
         None => ("Error: not signed in; run 'agy login' to sign in".into(), 1),
     }
+}
+
+/// `agy usage --json`, as agy's: the 5 hours' and the week's limits of two groups of models, the shares remaining made
+/// up from the account's number. The mock's model is in the first group; the second one's limits have no reset time,
+/// as agy tells those nothing has been used of. Not logged in: an error, and 1.
+fn usage(account: &Account, now: i64) -> (String, i32) {
+    let Some(me) = account.identity() else {
+        return (
+            "Error: Please sign in to view account usage. Launch the CLI without arguments to sign in.".into(),
+            1,
+        );
+    };
+    let (five, week) = me.used();
+    let left = |used: u64| 1.0 - used as f64 / 100.0;
+    let bucket = |window: &str, used: u64, resets: Option<i64>| {
+        let mut b = json!({ "window": window, "remaining_fraction": left(used) });
+        if let Some(ms) = resets {
+            b["reset_time"] = json!(crate::util::iso_time(ms / 1000 * 1000).replace(".000Z", "Z"));
+        }
+        b
+    };
+    const HOUR: i64 = 3_600_000;
+    let out = json!({
+        "status": "SUCCESS",
+        "command": { "name": "usage", "data": { "groups": [
+            {
+                "name": "Gemini Models",
+                "description": "Models within this group: Gemini 4 (mock)",
+                "buckets": [
+                    bucket("weekly", week, Some(now + 43 * HOUR)),
+                    bucket("5h", five, Some(now + 2 * HOUR)),
+                ],
+            },
+            {
+                "name": "Claude and GPT models",
+                "description": "Models within this group: Claude (mock)",
+                "buckets": [bucket("weekly", 0, None), bucket("5h", 0, None)],
+            },
+        ]}},
+    });
+    (out.to_string(), 0)
 }
 
 /// `agy login [--no-browser]` on its terminal, as agy's: the URL to open, then the code its page shows. A wrong one
@@ -991,6 +1044,32 @@ mod tests {
             state(&Account::of(Cli::Agy, &mocks, None)).email.as_deref(),
             Some(login::HOME_EMAIL)
         );
+    }
+
+    #[test]
+    fn usage_tells_each_account_s_limits_as_agy_does_and_nothing_without_a_login() {
+        let t = tempfile::tempdir().unwrap();
+        let mocks = t.path().join("mock-agents");
+        let dir = mocks.join("accounts/antigravity/0f8fad5b-d9cb-469f-a165-70867728950e");
+        std::fs::create_dir_all(&dir).unwrap();
+        let account = Account::of(Cli::Agy, &mocks, Some(&dir));
+        let (said, code) = usage(&account, 0);
+        assert_eq!(code, 1);
+        assert!(crate::agy_usage::usage_of(&said, 0).groups.is_empty());
+        assert_eq!(login(&account, &mut "4/0AbCdEfGh\n".as_bytes(), &mut Vec::new()), 0);
+        let (said, code) = usage(&account, 0);
+        assert_eq!(code, 0);
+        let read = crate::agy_usage::usage_of(&said, 0);
+        let (five, week) = account.identity().unwrap().used();
+        let gemini = &read.groups[0];
+        assert_eq!(gemini.models, ["Gemini 4 (mock)"]);
+        assert!((gemini.five_hour.as_ref().unwrap().percent - five as f64).abs() < 1e-9);
+        assert!((gemini.weekly.as_ref().unwrap().percent - week as f64).abs() < 1e-9);
+        assert_eq!(
+            gemini.five_hour.as_ref().unwrap().resets_at,
+            Some(gasho_protocol::Int(2 * 3_600_000))
+        );
+        assert_eq!(read.groups[1].weekly.as_ref().unwrap().resets_at, None);
     }
 
     use crate::acp_rpc::{AcpRpc, Handler, Incoming};
