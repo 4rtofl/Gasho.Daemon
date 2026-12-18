@@ -119,6 +119,10 @@ pub struct ManagedSession {
     /// The profile it was started with (SessionProfile: "chat"), as it is saved; see chat.rs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile: Option<String>,
+    /// Its Claude Code, a chat, was started with Read for the files attached to it (chat::claude_chat_args). One
+    /// started before, or while the Beta feature was not enabled, cannot open them until it is started again.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub reads_attachments: bool,
     /// The account of Claude Code it was started with (accounts.rs: "home" or a UUID). It wakes, and its forks start,
     /// with that one while sessions pick their accounts (Daemon::claude_account_of). Absent from a session started
     /// before gasho-daemon kept it.
@@ -244,6 +248,7 @@ impl ManagedSession {
             chrome: false,
             auto_name: false,
             profile: None,
+            reads_attachments: false,
             account: None,
             previous_ids: None,
             released_ids: None,

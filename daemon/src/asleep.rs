@@ -940,6 +940,7 @@ impl Daemon {
                 s.terminal = terminal;
                 s.pid = Int(pid);
                 s.launched_at = Int(now_ms());
+                s.reads_attachments = started.reads_attachments;
                 // What was scheduled ended with the Claude Code before this one.
                 s.set_scheduled_at(None);
                 s.hibernated = None;
@@ -1154,6 +1155,7 @@ impl Daemon {
             copy.rest.insert("forkedAt".into(), forked_at.into());
             copy.chrome = with_chrome;
             copy.profile.clone_from(&source.profile);
+            copy.reads_attachments = started.reads_attachments;
             copy.account = Some(account);
             copy.no_screen = source.no_screen;
             let mut mg = self.managed();
@@ -1332,6 +1334,7 @@ impl Daemon {
         m.reaction_id = self.reaction_that_started(session_id);
         if chat {
             m.profile = Some("chat".into());
+            m.reads_attachments = started.reads_attachments;
         }
         self.managed().add(m);
         self.save_managed().await;

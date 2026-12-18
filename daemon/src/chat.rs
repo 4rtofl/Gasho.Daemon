@@ -7,6 +7,11 @@
 // it, and nothing else. What a chat is started with is here: Claude Code's arguments, Codex's thread settings, and
 // Antigravity's agent and hook.
 //
+// One exception (4rtofl/Gasho.Epic#1002, the Beta feature chat-attachments): a chat of Claude Code may read the files
+// attached to it. It is given Read with a PreToolUse hook (session_args::chat_read_hooks, gasho-terminal-host's
+// chat-read-hook) that denies every file outside the chat's own attachment folder. A chat of Codex reads its files in
+// its read-only sandbox as it is; one of Antigravity has no tool to read with, and takes images only.
+//
 // Antigravity (agy 1.5.29) has no option of ACP to take tools away. A chat of it runs as an agent of its own,
 // AGY_CHAT_AGENT, defined in the chat's folder (`.agents/agents/`, where agy finds the agents of a workspace) and
 // chosen with `agy acp --agent`: its `tools` are AGY_CHAT_TOOLS only (agy gives an agent the tools it lists), and it
@@ -35,17 +40,19 @@ pub const CLAUDE_CHAT_TOOLS: &str = "WebSearch,WebFetch";
 /// The arguments that make a Claude Code a chat: only the tools CLAUDE_CHAT_TOOLS (no Bash, no file tools, no Skill
 /// nor Agent), allowed without a question, and no MCP server (`--strict-mcp-config`: neither the person's, nor the
 /// folder's, nor the plugins', nor those of claude.ai) but Gasho's when it is given `mcp`, with its tools allowed too and the paragraphs of the rule on them.
-pub fn claude_chat_args(mcp: Option<&GashoMcp>) -> Vec<String> {
+/// With `reads`, Read too, which is not allowed here: the hook of session_args::chat_read_hooks decides of each call.
+pub fn claude_chat_args(mcp: Option<&GashoMcp>, reads: bool) -> Vec<String> {
+    let tools = format!("--tools={CLAUDE_CHAT_TOOLS}{}", if reads { ",Read" } else { "" });
     let Some(mcp) = mcp else {
         return vec![
-            format!("--tools={CLAUDE_CHAT_TOOLS}"),
+            tools,
             format!("--allowedTools={CLAUDE_CHAT_TOOLS}"),
             "--strict-mcp-config".into(),
         ];
     };
     // `--allowedTools` once, with every tool: GashoMcp::claude_args' is left out.
     let mut args = vec![
-        format!("--tools={CLAUDE_CHAT_TOOLS}"),
+        tools,
         format!(
             "--allowedTools={CLAUDE_CHAT_TOOLS},{}",
             mcp.tools.claude_tool_names().join(",")
@@ -57,6 +64,14 @@ pub fn claude_chat_args(mcp: Option<&GashoMcp>) -> Vec<String> {
     args.push(mcp.tools.rule());
     args
 }
+
+/// Why files sent to a chat of Claude Code that has no Read (ManagedSession::reads_attachments) are refused.
+pub const CANNOT_READ_FILES: &str =
+    "このチャットは、添付を読めるようになる前に始めたので、ファイルを送れません。新しいチャットで送ってください。";
+
+/// Why files other than images sent to a chat of Antigravity are refused: it would get a link to a file it has no tool
+/// to read.
+pub const AGY_IMAGES_ONLY: &str = "Antigravity のチャットに添付できるのは、画像（PNG・JPEG・GIF・WebP）だけです。";
 
 /// The text typed into a chat of Claude Code for a message (`body`, trimmed): one that starts with "!" is pasted after a
 /// space. A paste that starts with "!" puts Claude Code's prompt box in shell mode, and Enter runs the rest in the
@@ -249,9 +264,18 @@ mod tests {
     #[test]
     fn a_chat_of_claude_code_has_web_search_and_fetching_only_and_no_mcp_server() {
         assert_eq!(
-            claude_chat_args(None),
+            claude_chat_args(None, false),
             [
                 "--tools=WebSearch,WebFetch",
+                "--allowedTools=WebSearch,WebFetch",
+                "--strict-mcp-config"
+            ]
+        );
+        // With Read, which the hook alone allows.
+        assert_eq!(
+            claude_chat_args(None, true),
+            [
+                "--tools=WebSearch,WebFetch,Read",
                 "--allowedTools=WebSearch,WebFetch",
                 "--strict-mcp-config"
             ]
@@ -272,7 +296,7 @@ mod tests {
             screen: None,
         };
         assert_eq!(
-            claude_chat_args(Some(&mcp)),
+            claude_chat_args(Some(&mcp), false),
             [
                 "--tools=WebSearch,WebFetch",
                 "--allowedTools=WebSearch,WebFetch,mcp__gasho__visual_guide,mcp__gasho__visual_check",
@@ -297,7 +321,7 @@ mod tests {
             screen: None,
         };
         assert_eq!(
-            claude_chat_args(Some(&tools(false, true))),
+            claude_chat_args(Some(&tools(false, true)), false),
             [
                 "--tools=WebSearch,WebFetch",
                 "--allowedTools=WebSearch,WebFetch,mcp__gasho__set_steps",
@@ -307,7 +331,7 @@ mod tests {
                 crate::steps::RULE_TEXT,
             ]
         );
-        let both = claude_chat_args(Some(&tools(true, true)));
+        let both = claude_chat_args(Some(&tools(true, true)), false);
         assert_eq!(
             both[1],
             "--allowedTools=WebSearch,WebFetch,mcp__gasho__visual_guide,mcp__gasho__visual_check,mcp__gasho__set_steps"
