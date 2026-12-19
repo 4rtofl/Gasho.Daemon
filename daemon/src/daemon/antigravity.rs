@@ -694,9 +694,10 @@ impl Daemon {
         None
     }
 
-    /// An input to a session of Antigravity, with its files: images go as images, other files as links to them. It
-    /// switches to one of agy's models and its thinking levels (`agentModel`, `agentEffort`), or to the thinking level
-    /// nearest to an effort level of Claude Code's; a model of Claude Code's has no counterpart.
+    /// An input to a session of Antigravity, with its files: images go as images, other files as links to them (a chat
+    /// takes images only: it has no tool to read the others with). It switches to one of agy's models and its thinking
+    /// levels (`agentModel`, `agentEffort`), or to the thinking level nearest to an effort level of Claude Code's; a
+    /// model of Claude Code's has no counterpart.
     pub(crate) async fn input_to_antigravity(
         &self,
         request_id: &str,
@@ -731,6 +732,12 @@ impl Daemon {
                 Ok(p) => p,
                 Err(e) => return error(e),
             };
+            if self.acp_chat(session_id) && paths.iter().any(|p| image_type(p).is_none()) {
+                for p in &paths {
+                    let _ = std::fs::remove_file(p);
+                }
+                return error(crate::chat::AGY_IMAGES_ONLY);
+            }
             for p in paths {
                 let path = p.to_string_lossy().into_owned();
                 match image_type(&p) {
@@ -770,6 +777,15 @@ impl Daemon {
             };
         }
         r
+    }
+
+    /// Whether the session, of an agent over ACP, is a chat (chat.rs).
+    fn acp_chat(&self, session_id: &str) -> bool {
+        self.acp_of(session_id).is_some_and(|acp| {
+            acp.sessions()
+                .iter()
+                .any(|s| s.session_id == session_id && s.profile.is_some())
+        })
     }
 
     pub(crate) async fn rename_antigravity(&self, session_id: &str, name: &str) -> CommandResult {

@@ -23,13 +23,14 @@ use crate::session_args::{GashoMcp, Tools};
 /// list) is enabled only while every gasho-daemon connected says its id. The id of a feature that this version does
 /// not run is not said: the Gasho server would take it as there. A Beta feature of gasho-daemon adds its id here, with
 /// the code that runs it. Those it had before are features of all (4rtofl/Gasho.Epic#750).
-pub(crate) const KNOWN: [&str; 9] = [
+pub(crate) const KNOWN: [&str; 10] = [
     UNIFIED_ACCOUNTS,
     super::antigravity::QWEN_FEATURE,
     SESSION_TAB_PIN,
     REACTIONS,
     super::screen::SENJU,
     REPLY_DATA_TABLE,
+    CHAT_ATTACHMENTS,
     PLUGIN_SESSION_RUN,
     SCHEDULED_MESSAGES,
     SESSION_ACCOUNT_SWITCH,
@@ -48,6 +49,10 @@ pub(crate) const REACTIONS: &str = "reactions";
 /// The tables of a reply (4rtofl/Gasho.Epic#851): data-table in visual_guide and visual_check, and the rule's
 /// paragraph telling the agents to write a table with it rather than in Markdown (Tools::table).
 pub(crate) const REPLY_DATA_TABLE: &str = "reply-data-table";
+
+/// Files attached in a plugin's Chat (4rtofl/Gasho.Epic#1002): a chat of Claude Code started while it is enabled may
+/// read those attached to it (chat.rs).
+pub(crate) const CHAT_ATTACHMENTS: &str = "chat-attachments";
 
 /// A plugin's daemon part runs the agent of a session with the session's account and connection (ctx.session.run,
 /// plugin API 1.31; 4rtofl/Gasho.Epic#1043, daemon/session_run.rs).
@@ -195,8 +200,8 @@ mod tests {
         let (d, mut sent) = make(dir.path());
         d.emit_capabilities();
         // Those it had before are features of all (4rtofl/Gasho.Epic#750); unified-accounts is one now, and Qwen
-        // Code's sessions, session-tab-pin, reactions, senju, reply-data-table, plugin-session-run,
-        // scheduled-messages and session-account-switch.
+        // Code's sessions, session-tab-pin, reactions, senju, reply-data-table, chat-attachments,
+        // plugin-session-run, scheduled-messages and session-account-switch.
         let capabilities = last_of(&mut sent, "capabilities");
         assert_eq!(
             capabilities["betaFeatures"],
@@ -207,6 +212,7 @@ mod tests {
                 "reactions",
                 "senju",
                 "reply-data-table",
+                "chat-attachments",
                 "plugin-session-run",
                 "scheduled-messages",
                 "session-account-switch"
