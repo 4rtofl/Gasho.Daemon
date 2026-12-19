@@ -971,6 +971,11 @@ export interface MachineInfo {
   canCancelInput?: boolean;
   /** Whether gasho-daemon pins a session's tab and unpins it (session.pin). */
   canPinSessions?: boolean;
+  /**
+   * Whether gasho-daemon goes on with a running session of Claude Code with another account (session.switchAccount):
+   * while the Beta feature session-account-switch is enabled for it. Absent from an older one.
+   */
+  canSwitchAccount?: boolean;
   /** Whether gasho-daemon lists the GitHub repositories its GitHub CLI can clone (repo.cloneable). */
   canListCloneable?: boolean;
   /** Whether gasho-daemon opens a login shell in a session's folder in a terminal (terminal.open). */
@@ -2081,6 +2086,8 @@ export type DaemonToHub =
       canCancelInput?: boolean;
       /** Answers session.pin. */
       canPinSessions?: boolean;
+      /** Answers session.switchAccount (the Beta feature session-account-switch is enabled). */
+      canSwitchAccount?: boolean;
       /** Answers repo.cloneable. */
       canListCloneable?: boolean;
       /**
@@ -2680,6 +2687,17 @@ export type SessionCommand =
   | { type: "session.resume"; sessionId: string; account?: string }
   /** Brings a hibernated session back (`SessionInfo.hibernation`) without sending it anything. */
   | { type: "session.wake"; sessionId: string }
+  /**
+   * Goes on with a session of Claude Code started from Gasho with another of its accounts (`account`, AgentAccount.id):
+   * it is hibernated and brought back with that account (`claude --resume`), and stays the same session with its
+   * conversation. Refused, before it is hibernated, while a turn runs (it is not idle, an input waits for it, or work
+   * runs in its background), for an account not saved or not logged in, for a conversation that runs with an API
+   * connection (its conversation is never sent elsewhere; one may go to an API connection), and for the sessions of
+   * other agents. A hibernated session takes the account and wakes with it the next time. If it cannot be brought back
+   * with that account, it is brought back with the one it had, and the result says why (`error`). Answered while the
+   * Beta feature session-account-switch is enabled (canSwitchAccount). 4rtofl/Gasho.Epic#994.
+   */
+  | { type: "session.switchAccount"; sessionId: string; account: string }
   /**
    * Ends the Claude Codes that have these sessions open, started outside Gasho (in Orca, a terminal), as on a shutdown
    * (SIGTERM), so that their conversations can be opened again from Gasho (session.history, session.resume). Their
