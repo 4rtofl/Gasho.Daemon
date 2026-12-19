@@ -634,7 +634,12 @@ fn a_restart_of_gasho_daemon_keeps_a_hibernated_session_and_its_conversation_can
 /// Whether Claude Code was started as a chat: with the tools WebSearch and WebFetch only and no MCP server, and
 /// without the plugin and the rule about worktrees.
 fn started_as_chat(args: &[String]) -> bool {
-    let chat = crate::chat::claude_chat_args(None);
+    as_chat(args, false)
+}
+
+/// `started_as_chat`, with Read for the files attached to it or not.
+fn as_chat(args: &[String], reads: bool) -> bool {
+    let chat = crate::chat::claude_chat_args(None, reads);
     chat.iter().all(|a| args.contains(a))
         && !args
             .iter()
@@ -672,6 +677,47 @@ fn a_chat_comes_back_from_hibernation_and_from_a_restart_still_a_chat_with_web_t
         assert!(started_as_chat(&args), "{args:?}");
         again.refresh_wait().await;
         assert_eq!(s.shown().unwrap()["profile"], "chat");
+    });
+}
+
+// 4rtofl/Gasho.Epic#1002: a chat started before files could be attached to it can have them once it has slept.
+#[test]
+fn a_hibernated_chat_takes_files_where_it_comes_back_with_read_and_so_does_a_fork() {
+    rt().block_on(async {
+        let s = setup().await;
+        s.d.managed().get_mut(SID).unwrap().profile = Some("chat".into());
+        s.d.hibernate_idle().await;
+        s.term.agents(json!([]));
+        s.d.refresh_wait().await;
+        let files = || {
+            vec![gasho_protocol::InputFile {
+                name: "a.pdf".into(),
+                data: "YQ==".into(),
+            }]
+        };
+        let r = s.d.input("r1", SID, "読んで", Switches::default(), files()).await;
+        assert_eq!(r.error.as_deref(), Some(crate::chat::CANNOT_READ_FILES));
+        assert!(s.d.managed().get(SID).unwrap().hibernated.is_some());
+
+        s.d.enable_beta(&[crate::daemon::beta::CHAT_ATTACHMENTS]);
+        let r = s.d.input("r2", SID, "読んで", Switches::default(), files()).await;
+        assert!(r.ok, "{r:?}");
+        waking(&s.d).await;
+        let term = s.term.clone();
+        until("the input was typed", || {
+            term.entered()
+                .iter()
+                .any(|e| e.starts_with("読んで") && e.trim_end().ends_with("-1-a.pdf"))
+        })
+        .await;
+        assert!(as_chat(&s.term.t().started[0].args, true));
+        assert!(s.d.managed().get(SID).unwrap().reads_attachments);
+
+        *s.term.listed_as.lock().unwrap() = FORK.into();
+        let r = s.d.fork(SID, None, None, None).await;
+        assert!(r.ok, "{r:?}");
+        assert!(as_chat(&s.term.t().started[1].args, true));
+        assert!(s.d.managed().get(FORK).unwrap().reads_attachments);
     });
 }
 

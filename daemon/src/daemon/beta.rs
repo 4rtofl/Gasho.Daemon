@@ -23,7 +23,7 @@ use crate::session_args::{GashoMcp, Tools};
 /// list) is enabled only while every gasho-daemon connected says its id. The id of a feature that this version does
 /// not run is not said: the Gasho server would take it as there. A Beta feature of gasho-daemon adds its id here, with
 /// the code that runs it. Those it had before are features of all (4rtofl/Gasho.Epic#750).
-pub(crate) const KNOWN: [&str; 9] = [
+pub(crate) const KNOWN: [&str; 10] = [
     UNIFIED_ACCOUNTS,
     super::antigravity::QWEN_FEATURE,
     SESSION_TAB_PIN,
@@ -31,6 +31,7 @@ pub(crate) const KNOWN: [&str; 9] = [
     super::screen::SENJU,
     REPLY_DATA_TABLE,
     ANTIGRAVITY_USAGE,
+    CHAT_ATTACHMENTS,
     SCHEDULED_MESSAGES,
     SESSION_ACCOUNT_SWITCH,
 ];
@@ -52,6 +53,10 @@ pub(crate) const ANTIGRAVITY_USAGE: &str = "antigravity-usage";
 /// The tables of a reply (4rtofl/Gasho.Epic#851): data-table in visual_guide and visual_check, and the rule's
 /// paragraph telling the agents to write a table with it rather than in Markdown (Tools::table).
 pub(crate) const REPLY_DATA_TABLE: &str = "reply-data-table";
+
+/// Files attached in a plugin's Chat (4rtofl/Gasho.Epic#1002): a chat of Claude Code started while it is enabled may
+/// read those attached to it (chat.rs).
+pub(crate) const CHAT_ATTACHMENTS: &str = "chat-attachments";
 
 /// Messages sent to a session at a time (4rtofl/Gasho.Epic#849; daemon/scheduled.rs).
 pub(crate) const SCHEDULED_MESSAGES: &str = "scheduled-messages";
@@ -196,7 +201,7 @@ mod tests {
         d.emit_capabilities();
         // Those it had before are features of all (4rtofl/Gasho.Epic#750); unified-accounts is one now, and Qwen
         // Code's sessions, session-tab-pin, reactions, senju, reply-data-table, antigravity-usage,
-        // scheduled-messages and session-account-switch.
+        // chat-attachments, scheduled-messages and session-account-switch.
         let capabilities = last_of(&mut sent, "capabilities");
         assert_eq!(
             capabilities["betaFeatures"],
@@ -208,6 +213,7 @@ mod tests {
                 "senju",
                 "reply-data-table",
                 "antigravity-usage",
+                "chat-attachments",
                 "scheduled-messages",
                 "session-account-switch"
             ])
