@@ -49,7 +49,7 @@ games=$(gh api repos/4rtofl/Gasho.Epic/issues/<親の番号>/parent -q .number 2
 - Approve が付いたら、続けて、Epic の PR がマージされたか（`state` が `MERGED`）を監視のタスクで確かめます
 - マージされずに止まったとき（必須のチェックが落ちた、`hold` が付いた、PR が閉じられた、Approve が外れた）は、理由を調べて利用者に知らせます
 - 待つあいだは、通知や監視のタスクで待ち、短い間隔で問い合わせ続けません
-- sub-issue がすべて Gasho.GPUI にある親は、Approve を待たずに進む扱い（[Gasho.Epic#677](https://github.com/4rtofl/Gasho.Epic/issues/677)）なので、マージの確認だけをします
+- sub-issue がすべて Gasho.GPUI か Gasho.Installer にある親は、Approve を待たずに進む扱い（[Gasho.Epic#677](https://github.com/4rtofl/Gasho.Epic/issues/677)・[Gasho.Epic#1065](https://github.com/4rtofl/Gasho.Epic/issues/1065)）なので、マージの確認だけをします
 
 ```sh
 gh pr view <番号> -R 4rtofl/Gasho.Epic --json state,reviewDecision,labels,statusCheckRollup
