@@ -723,6 +723,102 @@ impl ::std::convert::TryFrom<::std::string::String> for AgentStatus {
         value.parse()
     }
 }
+///The usage limits of an account of Antigravity, as gasho-daemon read them with `agy usage --json`: each group of models has limits of its own. `groups` is empty when agy could not tell them (not installed, or not logged in).
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "The usage limits of an account of Antigravity, as gasho-daemon read them with `agy usage --json`: each group of models has limits of its own. `groups` is empty when agy could not tell them (not installed, or not logged in).",
+///  "type": "object",
+///  "required": [
+///    "at",
+///    "groups"
+///  ],
+///  "properties": {
+///    "at": {
+///      "description": "When they were read (ms since the epoch, the working server's clock).",
+///      "$ref": "#/definitions/Int"
+///    },
+///    "groups": {
+///      "type": "array",
+///      "items": {
+///        "$ref": "#/definitions/AntigravityUsageGroup"
+///      }
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct AntigravityUsage {
+    ///When they were read (ms since the epoch, the working server's clock).
+    pub at: crate::int::Int,
+    pub groups: ::std::vec::Vec<AntigravityUsageGroup>,
+}
+impl ::std::convert::From<&AntigravityUsage> for AntigravityUsage {
+    fn from(value: &AntigravityUsage) -> Self {
+        value.clone()
+    }
+}
+///A group of Antigravity's models, which share a 5-hour limit and a weekly one (a group of `agy usage`).
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "A group of Antigravity's models, which share a 5-hour limit and a weekly one (a group of `agy usage`).",
+///  "type": "object",
+///  "required": [
+///    "models",
+///    "name"
+///  ],
+///  "properties": {
+///    "fiveHour": {
+///      "description": "The 5-hour limit (window \"5h\"); `resetsAt` absent when agy tells no time.",
+///      "$ref": "#/definitions/PlanUsageWindow"
+///    },
+///    "models": {
+///      "description": "The names of the group's models, as agy names them (those of its models' list); empty when agy does not tell them.",
+///      "type": "array",
+///      "items": {
+///        "type": "string"
+///      }
+///    },
+///    "name": {
+///      "description": "The group's name, as agy names it (\"Gemini Models\", …).",
+///      "type": "string"
+///    },
+///    "weekly": {
+///      "description": "The weekly limit (window \"weekly\").",
+///      "$ref": "#/definitions/PlanUsageWindow"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct AntigravityUsageGroup {
+    ///The 5-hour limit (window "5h"); `resetsAt` absent when agy tells no time.
+    #[serde(rename = "fiveHour", default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub five_hour: ::std::option::Option<PlanUsageWindow>,
+    ///The names of the group's models, as agy names them (those of its models' list); empty when agy does not tell them.
+    pub models: ::std::vec::Vec<::std::string::String>,
+    ///The group's name, as agy names it ("Gemini Models", …).
+    pub name: ::std::string::String,
+    ///The weekly limit (window "weekly").
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub weekly: ::std::option::Option<PlanUsageWindow>,
+}
+impl ::std::convert::From<&AntigravityUsageGroup> for AntigravityUsageGroup {
+    fn from(value: &AntigravityUsageGroup) -> Self {
+        value.clone()
+    }
+}
 ///`AskedOption`
 ///
 /// <details><summary>JSON schema</summary>
@@ -2872,6 +2968,10 @@ impl ::std::convert::TryFrom<::std::string::String> for DaemonPluginStatusState 
 ///          "description": "Answers usage.get with agent and account.",
 ///          "type": "boolean"
 ///        },
+///        "canReadAntigravityUsage": {
+///          "description": "Answers usage.get with agent antigravity (while the Beta feature antigravity-usage is enabled).",
+///          "type": "boolean"
+///        },
 ///        "canReadUsage": {
 ///          "description": "Answers usage.get.",
 ///          "type": "boolean"
@@ -3279,6 +3379,9 @@ impl ::std::convert::TryFrom<::std::string::String> for DaemonPluginStatusState 
 ///        "agent": {
 ///          "$ref": "#/definitions/UsageAgent"
 ///        },
+///        "antigravity": {
+///          "$ref": "#/definitions/AntigravityUsage"
+///        },
 ///        "codex": {
 ///          "$ref": "#/definitions/CodexLimits"
 ///        },
@@ -3609,6 +3712,13 @@ pub enum DaemonToHub {
             skip_serializing_if = "::std::option::Option::is_none"
         )]
         can_read_account_usage: ::std::option::Option<bool>,
+        ///Answers usage.get with agent antigravity (while the Beta feature antigravity-usage is enabled).
+        #[serde(
+            rename = "canReadAntigravityUsage",
+            default,
+            skip_serializing_if = "::std::option::Option::is_none"
+        )]
+        can_read_antigravity_usage: ::std::option::Option<bool>,
         ///Answers usage.get.
         #[serde(
             rename = "canReadUsage",
@@ -3788,6 +3898,8 @@ pub enum DaemonToHub {
         account: ::std::option::Option<::std::string::String>,
         #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
         agent: ::std::option::Option<UsageAgent>,
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        antigravity: ::std::option::Option<AntigravityUsage>,
         #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
         codex: ::std::option::Option<CodexLimits>,
         #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
@@ -13443,7 +13555,8 @@ impl ::std::convert::TryFrom<::std::string::String> for TurnTitleState {
 ///  "type": "string",
 ///  "enum": [
 ///    "claude",
-///    "codex"
+///    "codex",
+///    "antigravity"
 ///  ]
 ///}
 /// ```
@@ -13454,6 +13567,8 @@ pub enum UsageAgent {
     Claude,
     #[serde(rename = "codex")]
     Codex,
+    #[serde(rename = "antigravity")]
+    Antigravity,
     /// A value this version does not know (sent by a newer peer): read, never written.
     #[serde(other, skip_serializing)]
     Unrecognized,
@@ -13468,6 +13583,7 @@ impl ::std::fmt::Display for UsageAgent {
         match *self {
             Self::Claude => f.write_str("claude"),
             Self::Codex => f.write_str("codex"),
+            Self::Antigravity => f.write_str("antigravity"),
             Self::Unrecognized => "<unrecognized>".fmt(f),
         }
     }
@@ -13478,6 +13594,7 @@ impl ::std::str::FromStr for UsageAgent {
         match value {
             "claude" => Ok(Self::Claude),
             "codex" => Ok(Self::Codex),
+            "antigravity" => Ok(Self::Antigravity),
             _ => Err("invalid value".into()),
         }
     }

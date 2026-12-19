@@ -831,6 +831,15 @@ impl Accounts {
         codex_read(&self.o.codex_bin, &env, "account/rateLimits/read", Value::Null).await
     }
 
+    /// What `agy usage --json` printed for the account `id` of Antigravity, or why it printed nothing (agy is not there,
+    /// or the account is not logged in: it then ends with 1).
+    pub async fn read_agy_usage(&self, id: &str) -> Result<String, String> {
+        let env = self.env(Agent::Antigravity, id);
+        command(&self.o.agy_bin, &["usage", "--json"], &env, COMMAND_TIMEOUT)
+            .await
+            .map_err(|e| crate::js::trim(if e.stderr.is_empty() { &e.message } else { &e.stderr }).to_string())
+    }
+
     /// Reads every account of `agent` again; tells whether what is told of them changed.
     pub async fn refresh(&self, agent: Agent) -> bool {
         // An API connection has no login to read.
