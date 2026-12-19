@@ -2414,13 +2414,13 @@ impl ::std::convert::From<&ContextWindow> for ContextWindow {
         value.clone()
     }
 }
-///Where a session's Cyber Verification Program status comes from. account: the setting of its account (AgentAccount.cvp); refusal: the latest refusal of the API its transcript records with the program's status (Claude Code's `apiRefusalCyberVerification`, from `stop_details.cyber_verification`), which goes before the setting for this session only and never changes it.
+///Where a session's Cyber Verification Program status comes from. account: the setting of its account (AgentAccount.cvp); refusal: the latest refusal of the API its transcript records with the program's status (Claude Code's `apiRefusalCyberVerification`, from `stop_details.cyber_verification`), which goes before the setting for this session only and never changes it. "refusal" and SessionCvp.tier are sent from 4rtofl/Gasho.Epic#1080 on: gasho-daemon sends only "account" for now, without a tier.
 ///
 /// <details><summary>JSON schema</summary>
 ///
 /// ```json
 ///{
-///  "description": "Where a session's Cyber Verification Program status comes from. account: the setting of its account (AgentAccount.cvp); refusal: the latest refusal of the API its transcript records with the program's status (Claude Code's `apiRefusalCyberVerification`, from `stop_details.cyber_verification`), which goes before the setting for this session only and never changes it.",
+///  "description": "Where a session's Cyber Verification Program status comes from. account: the setting of its account (AgentAccount.cvp); refusal: the latest refusal of the API its transcript records with the program's status (Claude Code's `apiRefusalCyberVerification`, from `stop_details.cyber_verification`), which goes before the setting for this session only and never changes it. \"refusal\" and SessionCvp.tier are sent from 4rtofl/Gasho.Epic#1080 on: gasho-daemon sends only \"account\" for now, without a tier.",
 ///  "type": "string",
 ///  "enum": [
 ///    "account",
@@ -11098,7 +11098,7 @@ impl ::std::convert::From<&SessionAwaiting> for SessionAwaiting {
 ///      "$ref": "#/definitions/CvpSource"
 ///    },
 ///    "tier": {
-///      "description": "The access it has (source \"refusal\" only, when the API told it and gasho-daemon knows it): \"defense\" (Defense Access), \"red_team\" (Red Team Access) or \"specialized\" (Specialized Access). The screens show their own words for it, never the value, and nothing for one they do not know.",
+///      "description": "The access it has (source \"refusal\" only, when the API told it and gasho-daemon knows it): \"defense\" (Defense Access), \"red_team\" (Red Team Access) or \"specialized\" (Specialized Access). The screens show their own words for it, never the value, and nothing for one they do not know. Sent from 4rtofl/Gasho.Epic#1080 on: gasho-daemon sends none for now.",
 ///      "type": "string"
 ///    }
 ///  },
@@ -11112,7 +11112,7 @@ pub struct SessionCvp {
     ///Whether the program covers the session: the screens show "CVP" after the model's name.
     pub enabled: bool,
     pub source: CvpSource,
-    ///The access it has (source "refusal" only, when the API told it and gasho-daemon knows it): "defense" (Defense Access), "red_team" (Red Team Access) or "specialized" (Specialized Access). The screens show their own words for it, never the value, and nothing for one they do not know.
+    ///The access it has (source "refusal" only, when the API told it and gasho-daemon knows it): "defense" (Defense Access), "red_team" (Red Team Access) or "specialized" (Specialized Access). The screens show their own words for it, never the value, and nothing for one they do not know. Sent from 4rtofl/Gasho.Epic#1080 on: gasho-daemon sends none for now.
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub tier: ::std::option::Option<::std::string::String>,
 }
@@ -11179,7 +11179,7 @@ impl ::std::convert::From<&SessionCvp> for SessionCvp {
 ///      "type": "number"
 ///    },
 ///    "cvp": {
-///      "description": "Sessions of Claude Code: whether the account it runs with is in the Cyber Verification Program (4rtofl/Gasho.Epic#1069). Present when the session's account has it on (AgentAccount.cvp; sessions started from Gasho), or when the transcript records the program's status as the API last gave it with a refusal; absent otherwise, and from a gasho-daemon before it was added (canSetAccountCvp).",
+///      "description": "Sessions of Claude Code: whether the account it runs with is in the Cyber Verification Program (4rtofl/Gasho.Epic#1069). Present when the session's account has it on (AgentAccount.cvp; sessions started from Gasho); absent otherwise, and from a gasho-daemon before it was added (canSetAccountCvp). The status read from a refusal of the API (source \"refusal\", with its tier) comes with 4rtofl/Gasho.Epic#1080.",
 ///      "$ref": "#/definitions/SessionCvp"
 ///    },
 ///    "cwd": {
@@ -11405,7 +11405,7 @@ pub struct SessionInfo {
     pub context: ::std::option::Option<ContextWindow>,
     #[serde(rename = "costUSD", default, skip_serializing_if = "::std::option::Option::is_none")]
     pub cost_usd: ::std::option::Option<f64>,
-    ///Sessions of Claude Code: whether the account it runs with is in the Cyber Verification Program (4rtofl/Gasho.Epic#1069). Present when the session's account has it on (AgentAccount.cvp; sessions started from Gasho), or when the transcript records the program's status as the API last gave it with a refusal; absent otherwise, and from a gasho-daemon before it was added (canSetAccountCvp).
+    ///Sessions of Claude Code: whether the account it runs with is in the Cyber Verification Program (4rtofl/Gasho.Epic#1069). Present when the session's account has it on (AgentAccount.cvp; sessions started from Gasho); absent otherwise, and from a gasho-daemon before it was added (canSetAccountCvp). The status read from a refusal of the API (source "refusal", with its tier) comes with 4rtofl/Gasho.Epic#1080.
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub cvp: ::std::option::Option<SessionCvp>,
     pub cwd: ::std::string::String,

@@ -110,10 +110,8 @@ Reactions の画面（Beta 機能 `reactions`。4rtofl/Gasho.Epic#823）を確�
 | `/mock:screen-operate` | 画面を操作する | （「/」からだけ） | 「モックの Senju（つながっている）」の画面を撮り、入力欄を押し（`screen_click`）、「こんにちは、Gasho」を打ち（`screen_type_text`）、「送る」のボタンを押す。初めて操作するときは、確認のカード（操作する）が出る。ほかのセッションがその端末の操作の許可を持っていると、カードは「このセッションに移す」になる |
 | `/mock:screen-refused` | 画面が使えないとき | （「/」からだけ） | 「モックの Senju（止まっている）」と「モックの Senju（人の操作が要る）」の画面を撮ろうとし、断られた理由を返す |
 | `/mock:older-page-error` | 古いページの失敗 | （「/」からだけ。Claude Code だけ） | コマンド（`cat notes/01.md` など）を 40 回実行して、最新のページ（80 件）に入りきらない長さの記録を書き、このセッションの次の古いページの読み込みを、一度だけ失敗させる（下の「古いページの失敗」） |
-| `/mock:cvp` | CVP の拒否（有効） | （「/」からだけ。Claude Code だけ） | API の拒否の知らせを、CVP が有効（`{type: "active", tier: "defense"}`）の状態つきで transcript に残して続ける。このセッションの `SessionInfo.cvp` が `{ enabled: true, tier: "defense", source: "refusal" }` になる（下の「CVP の拒否」） |
-| `/mock:cvp-inactive` | CVP の拒否（有効でない） | （「/」からだけ。Claude Code だけ） | API の拒否の知らせを、CVP が有効でない（`{type: "inactive", reason: "not_enrolled"}`）状態つきで残して続ける。アカウントの CVP の設定が On でも、このセッションの `SessionInfo.cvp` が `{ enabled: false, source: "refusal" }` になる |
 
-待つあいだ・質問・完了で終わるやりとり・確認で終わるやりとり・計画の承認・ファイルを送る・バックグラウンドの作業・サブエージェント・Reaction を決める・画面の 3 つ・古いページの失敗・CVP の拒否の 2 つは、そのときに動いているところを見るものなので、言葉を持たず、ふつうの返事の言葉の一覧にも出しません。見本の会話にも入れません。
+待つあいだ・質問・完了で終わるやりとり・確認で終わるやりとり・計画の承認・ファイルを送る・バックグラウンドの作業・サブエージェント・Reaction を決める・画面の 3 つ・古いページの失敗は、そのときに動いているところを見るものなので、言葉を持たず、ふつうの返事の言葉の一覧にも出しません。見本の会話にも入れません。
 
 「/」の一覧は、エージェントごとに、本物と同じ口で出します。gasho-daemon は、本物のときと同じに読みます。
 
@@ -176,10 +174,9 @@ Reactions の画面（Beta 機能 `reactions`。4rtofl/Gasho.Epic#823）を確�
 | `subagent` | `type`・`prompt`・`result`・`in_background` | サブエージェント（説明は `subagent`、種類は `type`。既定は `general-purpose`）に `prompt` を渡し、`result` を答えさせる。ターンは、終わるまで待つ。`in_background` が `true` なら、待たずに進み、`background` と同じく、ターンが終わってから少しして終わる。`agents` が `["claude"]` のシナリオにだけ置ける |
 | `image` | | モックの PNG（`daemon/src/mock_agents/mock-image.png`）を、セッションのフォルダーの中のこの相対パス（`.png`）に、フォルダーも作って書く。画面には何も出さない。書けなくても、ターンは続ける |
 | `older_page_error` | | このセッションの次の古いページの読み込みを、この文の失敗にする印を、モックのフォルダーに置く（下の「古いページの失敗」）。画面には何も出さない。空でない文。`agents` が `["claude"]` のシナリオにだけ置ける |
-| `cvp_refusal` | | API の拒否の知らせ（Claude Code の system の記録。`subtype` は `model_refusal_fallback`、`apiRefusalCategory` は `cyber`）を、このオブジェクト（`type`・`tier`・`reason`。どれも文字列）を `apiRefusalCyberVerification` にして transcript に書き、続ける（下の「CVP の拒否」）。`agents` が `["claude"]` のシナリオにだけ置ける |
 | `fail` | | ターンを、この文のエラーで止める。最後の歩みにだけ置ける |
 
-`{answer}` は、`question` より後の `text` にだけ書けます。`wait`・`automation`・`question`・`plan`・`send_file`・`background`・`subagent`・`image`・`screen`・`older_page_error`・`cvp_refusal` は、`sample` のあるシナリオには置けません。
+`{answer}` は、`question` より後の `text` にだけ書けます。`wait`・`automation`・`question`・`plan`・`send_file`・`background`・`subagent`・`image`・`screen`・`older_page_error` は、`sample` のあるシナリオには置けません。
 
 `send_file` で送れるのは、`daemon/src/mock_agents/samples/` のファイルです。ビルドのときに、このフォルダーのファイルをすべて gasho-daemon に埋め込みます（`daemon/build.rs`）。今は、画像（`gasho-mock-sample.png`）、動画（`gasho-mock-sample.mp4`。2 秒）、表（`gasho-mock-sample.csv`）、文（`gasho-mock-notes.txt`）です。画像と動画は、モックのために描いたものです。
 
@@ -254,15 +251,6 @@ gasho-daemon の本物向けの処理は、モックのために変えていま�
 
 - `older_page_error` の歩みで、Claude Code のモックは、モックのフォルダーの `older-page-errors/<セッションの ID>` に、失敗の文を書く（`daemon/src/mock_agents.rs` の `fail_older_page`）
 - gasho-daemon は、モックが有効なとき（`DaemonConfig::mock_home` があるとき）だけ、Claude Code の会話の `before` のある `transcript.get` で、その印を読む。あれば印を消し、その文を `transcript.page` の `error` で返す（`daemon/src/daemon/conversation.rs` の `send_transcript_page`、`mock_agents.rs` の `take_older_page_error`）。本物のエージェントのときは、印を読みに行かない
-
-### CVP の拒否
-
-`/mock:cvp` と `/mock:cvp-inactive` は、セッションのモデル名の CVP の印（4rtofl/Gasho.Epic#1069）が、transcript の拒否の記録で変わるところを、検証ステージで確かめるためのものです。Claude Code は、API がサイバーの理由で断ったときの知らせ（system の記録）に、API の返事の `stop_details.cyber_verification`（`type`・`tier`・`reason`）を `apiRefusalCyberVerification` として残します。gasho-daemon はそれを読み、そのセッションでは、アカウントの CVP の設定より先にします（`daemon/src/transcript.rs` の `refusal_cvp`）。
-
-1. Claude Code のアカウントの CVP の設定（`account.cvp.set`）を Off にしたまま、モックのセッションで `/mock:cvp` を送る。モデル名に CVP の印が付き、段階（Defense Access）がわかる
-2. 設定を On にした別のセッションで `/mock:cvp-inactive` を送る。印が消える
-
-`tier` と `type` の値の綴りは、本物の記録でも本体の文字列でも確かめられていません（Claude Code 2.1.353 は機械語にまで変換されていて、値が文字列として残っていません）。モックの `active`・`defense`・`inactive`・`not_enrolled` は、例として置いた値です。gasho-daemon は、`type` が `inactive` で `reason` があれば有効でない、`active` か `tier` があれば有効、それ以外（記録が無い、`reason` の無い `inactive`）は読まずに設定を使います。`tier` は英字だけを小文字で見て、`defense…`・`redteam…`・`special…` を `defense`・`red_team`・`specialized` に揃え、ほかは省きます。
 
 ### 画像
 

@@ -20,8 +20,8 @@
 // Disabled, Antigravity's sessions run with "home" as before, and neither is answered.
 //
 // The person may say which accounts of Claude Code are in the Cyber Verification Program (account.cvp.set,
-// 4rtofl/Gasho.Epic#1069): their sessions show it (SessionInfo.cvp, see session_cvp), unless the session's transcript
-// records the program's status with a refusal of the API, which goes first for that session only.
+// 4rtofl/Gasho.Epic#1069): the sessions Gasho started with them show it (SessionInfo.cvp, see session_cvp). Reading
+// the program's status from a refusal of the API in the transcript is left to 4rtofl/Gasho.Epic#1080.
 use std::sync::Arc;
 
 use gasho_protocol::{AgentKind, CommandResult, CvpSource, DaemonToHub, HubToDaemon, Int, SessionCvp};
@@ -199,16 +199,15 @@ impl Daemon {
         None
     }
 
-    /// What a session of Claude Code shows of the Cyber Verification Program (SessionInfo.cvp): what its transcript
-    /// records with a refusal of the API (`from_refusal`), else the setting of the account it runs with (`account`;
-    /// none for a session started outside Gasho). Absent when neither says it is in the program.
-    pub(crate) fn session_cvp(&self, from_refusal: Option<SessionCvp>, account: Option<&str>) -> Option<SessionCvp> {
-        from_refusal.or_else(|| {
-            account.filter(|a| self.accounts.cvp(a)).map(|_| SessionCvp {
-                enabled: true,
-                source: CvpSource::Account,
-                tier: None,
-            })
+    /// What a session of Claude Code shows of the Cyber Verification Program (SessionInfo.cvp): the setting of the
+    /// account it runs with (`account`; none for a session started outside Gasho). Absent unless the setting says it
+    /// is in the program; the tier and the status read from a refusal (source "refusal") come with
+    /// 4rtofl/Gasho.Epic#1080.
+    pub(crate) fn session_cvp(&self, account: Option<&str>) -> Option<SessionCvp> {
+        account.filter(|a| self.accounts.cvp(a)).map(|_| SessionCvp {
+            enabled: true,
+            source: CvpSource::Account,
+            tier: None,
         })
     }
 

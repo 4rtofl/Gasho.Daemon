@@ -169,9 +169,9 @@ export interface SessionInfo {
   fast?: boolean;
   /**
    * Sessions of Claude Code: whether the account it runs with is in the Cyber Verification Program (4rtofl/Gasho.Epic#1069).
-   * Present when the session's account has it on (AgentAccount.cvp; sessions started from Gasho), or when the
-   * transcript records the program's status as the API last gave it with a refusal; absent otherwise, and from a
-   * gasho-daemon before it was added (canSetAccountCvp).
+   * Present when the session's account has it on (AgentAccount.cvp; sessions started from Gasho); absent otherwise,
+   * and from a gasho-daemon before it was added (canSetAccountCvp). The status read from a refusal of the API
+   * (source "refusal", with its tier) comes with 4rtofl/Gasho.Epic#1080.
    */
   cvp?: SessionCvp;
   /** A session of an agent that lists its models (AgentInfo.models): the effort level it uses, as the agent names it. */
@@ -902,7 +902,8 @@ export interface MachineAccounts {
  * Where a session's Cyber Verification Program status comes from. account: the setting of its account
  * (AgentAccount.cvp); refusal: the latest refusal of the API its transcript records with the program's status
  * (Claude Code's `apiRefusalCyberVerification`, from `stop_details.cyber_verification`), which goes before the setting
- * for this session only and never changes it.
+ * for this session only and never changes it. "refusal" and SessionCvp.tier are sent from 4rtofl/Gasho.Epic#1080 on:
+ * gasho-daemon sends only "account" for now, without a tier.
  */
 export type CvpSource = "account" | "refusal";
 
@@ -913,7 +914,8 @@ export interface SessionCvp {
   /**
    * The access it has (source "refusal" only, when the API told it and gasho-daemon knows it): "defense" (Defense
    * Access), "red_team" (Red Team Access) or "specialized" (Specialized Access). The screens show their own words for it,
-   * never the value, and nothing for one they do not know.
+   * never the value, and nothing for one they do not know. Sent from 4rtofl/Gasho.Epic#1080 on: gasho-daemon sends
+   * none for now.
    */
   tier?: string;
   source: CvpSource;

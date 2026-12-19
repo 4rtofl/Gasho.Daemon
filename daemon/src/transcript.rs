@@ -10,8 +10,8 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use gasho_protocol::{
-    BackgroundTask, BackgroundTaskKind, CvpSource, EffortLevel, Int, PrLink, SentFiles, SessionCvp, TranscriptBlock,
-    TranscriptEntry, TranscriptEntryCompaction, TranscriptEntryRole, TranscriptTurn,
+    BackgroundTask, BackgroundTaskKind, EffortLevel, Int, PrLink, SentFiles, TranscriptBlock, TranscriptEntry,
+    TranscriptEntryCompaction, TranscriptEntryRole, TranscriptTurn,
 };
 use indexmap::{IndexMap, IndexSet};
 use serde_json::{Map, Value};
@@ -217,61 +217,6 @@ fn fast_printed(text: &str) -> Result<bool, String> {
     Err(text.to_string())
 }
 
-/// The Cyber Verification Program's tier as SessionCvp names it, from the API's (`stop_details.cyber_verification`'s
-/// `tier`): its letters only, without regard to case, "defense…", "redteam…" or "special…". Its spelling could not be
-/// read from Claude Code (2.1.353 is compiled to machine code) nor from a real record, so the known names are matched
-/// loosely; another one is left out.
-fn cvp_tier(raw: &str) -> Option<&'static str> {
-    let letters: String = raw
-        .chars()
-        .filter(char::is_ascii_alphabetic)
-        .map(|c| c.to_ascii_lowercase())
-        .collect();
-    [
-        ("defense", "defense"),
-        ("redteam", "red_team"),
-        ("special", "specialized"),
-    ]
-    .into_iter()
-    .find(|(start, _)| letters.starts_with(start))
-    .map(|(_, tier)| tier)
-}
-
-/// What Claude Code's `apiRefusalCyberVerification` (on its notices of a refusal of the API whose category is
-/// "cyber": the `type`, `tier` and `reason` of the refusal's `stop_details.cyber_verification`) says of the Cyber
-/// Verification Program, or None when it says nothing known. Claude Code's own words for it: absent, or
-/// `{type: 'inactive'}` with no reason, means unknown, not "no access". So `inactive` with a reason is out of the
-/// program; `active`, or a tier, is in it.
-pub fn refusal_cvp(v: &Value) -> Option<SessionCvp> {
-    let o = v.as_object()?;
-    let kind = o
-        .get("type")
-        .and_then(Value::as_str)
-        .map(|t| js::trim(t).to_ascii_lowercase());
-    let tier = o
-        .get("tier")
-        .and_then(Value::as_str)
-        .map(js::trim)
-        .filter(|t| !t.is_empty());
-    let reason = match o.get("reason") {
-        None | Some(Value::Null) => false,
-        Some(Value::String(r)) => !js::trim(r).is_empty(),
-        Some(_) => true,
-    };
-    let enabled = match kind.as_deref() {
-        Some("inactive") if reason => false,
-        Some("inactive") => return None,
-        Some("active") => true,
-        _ if tier.is_some() => true,
-        _ => return None,
-    };
-    Some(SessionCvp {
-        enabled,
-        source: CvpSource::Refusal,
-        tier: tier.filter(|_| enabled).and_then(cvp_tier).map(str::to_string),
-    })
-}
-
 /// A slash command (such as /model) or what it printed, as a short note; None for other text. Claude Code records
 /// these as user messages or as system records; "" for those not shown. A model switch also updates the session's
 /// model.
@@ -443,9 +388,6 @@ pub struct TranscriptMeta {
     pub fast: Option<bool>,
     pub fast_refused: Option<String>,
     pub fast_records: i64,
-    /// The Cyber Verification Program's status, as the latest refusal of the API that told it known says it
-    /// (refusal_cvp): SessionInfo.cvp, before the account's setting.
-    pub cvp: Option<SessionCvp>,
     /// The last command read was /fast: the output that follows is its.
     after_fast: bool,
     /// When Claude last scheduled work to run later in its process (CronCreate, ScheduleWakeup).
@@ -1024,10 +966,6 @@ pub async fn scratchpads_in(file: &Path) -> IndexSet<String> {
 /// Converts one transcript record into a renderable entry (or None) and updates `meta`.
 pub fn parse_record(rec: &Value, meta: &mut TranscriptMeta) -> Option<TranscriptEntry> {
     let side = is_true(rec, "isSidechain");
-    // The account's, so a subagent's refusal tells it too.
-    if let Some(cvp) = rec.get("apiRefusalCyberVerification").and_then(refusal_cvp) {
-        meta.cvp = Some(cvp);
-    }
     match s(rec, "type") {
         Some("ai-title") => {
             if let Some(t) = s(rec, "aiTitle") {
@@ -2371,103 +2309,6 @@ mod tests {
         assert_eq!(meta.ultracode, Some(false));
         assert_eq!(meta.ultracode_records, 2);
         assert_eq!(meta.effort, Some(EffortLevel::Xhigh));
-    }
-
-    /// Claude Code's notice of a refusal of the API it went on from, with the Cyber Verification Program's status: the
-    /// fields Claude Code 2.1.353 names for its system records (the mock writes the same, mock_agents/claude.rs).
-    fn cvp_notice(status: Value) -> Value {
-        json!({"type": "system", "subtype": "model_refusal_fallback", "level": "warning", "uuid": "r1",
-               "timestamp": "2026-12-19T10:00:00.000Z", "content": "Safeguards flagged this request.",
-               "apiRefusalCategory": "cyber", "apiRefusalCyberVerification": status})
-    }
-
-    fn cvp(enabled: bool, tier: Option<&str>) -> Option<SessionCvp> {
-        Some(SessionCvp {
-            enabled,
-            source: CvpSource::Refusal,
-            tier: tier.map(str::to_string),
-        })
-    }
-
-    // 4rtofl/Gasho.Epic#1069. The spelling of `type` and `tier` could not be read from Claude Code: it is matched
-    // loosely, and what Claude Code calls unknown is left to the account's setting.
-    #[test]
-    fn the_cvp_status_of_a_refusal_is_in_with_active_or_a_tier_out_with_inactive_and_a_reason_and_else_unknown() {
-        assert_eq!(
-            refusal_cvp(&json!({"type": "active", "tier": "defense"})),
-            cvp(true, Some("defense"))
-        );
-        assert_eq!(refusal_cvp(&json!({"type": "active"})), cvp(true, None));
-        assert_eq!(
-            refusal_cvp(&json!({"tier": "Red Team Access"})),
-            cvp(true, Some("red_team"))
-        );
-        assert_eq!(
-            refusal_cvp(&json!({"type": "verified", "tier": "red_team"})),
-            cvp(true, Some("red_team"))
-        );
-        assert_eq!(
-            refusal_cvp(&json!({"type": "active", "tier": "specialized_access"})),
-            cvp(true, Some("specialized"))
-        );
-        assert_eq!(
-            refusal_cvp(&json!({"type": "active", "tier": "DEFENSE"})),
-            cvp(true, Some("defense"))
-        );
-        // A tier not known is left out; the session is still in the program.
-        assert_eq!(refusal_cvp(&json!({"type": "active", "tier": "gold"})), cvp(true, None));
-        // Out of the program, as the API says why.
-        assert_eq!(
-            refusal_cvp(&json!({"type": "inactive", "reason": "zdr"})),
-            cvp(false, None)
-        );
-        assert_eq!(
-            refusal_cvp(&json!({"type": "inactive", "reason": {"code": "x"}, "tier": "defense"})),
-            cvp(false, None)
-        );
-        // Unknown, not "no access": the account's setting goes on.
-        for unknown in [
-            json!({"type": "inactive"}),
-            json!({"type": "inactive", "reason": ""}),
-            json!({"type": "inactive", "reason": null}),
-            json!({"type": "pending"}),
-            json!({}),
-            json!(null),
-            json!("active"),
-        ] {
-            assert_eq!(refusal_cvp(&unknown), None, "{unknown}");
-        }
-    }
-
-    #[test]
-    fn the_latest_refusal_with_a_known_cvp_status_is_the_session_s() {
-        let mut meta = TranscriptMeta::default();
-        one(
-            json!({"type": "user", "message": {"role": "user", "content": "hi"}}),
-            &mut meta,
-        );
-        assert_eq!(meta.cvp, None);
-        let shown = one(cvp_notice(json!({"type": "active", "tier": "defense"})), &mut meta);
-        assert_eq!(meta.cvp, cvp(true, Some("defense")));
-        // The notice still shows in the conversation.
-        assert_eq!(
-            shown["blocks"],
-            json!([{"type": "text", "text": "Safeguards flagged this request."}])
-        );
-        // An unknown status later leaves what was known.
-        one(cvp_notice(json!({"type": "inactive"})), &mut meta);
-        assert_eq!(meta.cvp, cvp(true, Some("defense")));
-        one(
-            cvp_notice(json!({"type": "inactive", "reason": "data_retention"})),
-            &mut meta,
-        );
-        assert_eq!(meta.cvp, cvp(false, None));
-        // A notice without the field says nothing of it.
-        one(
-            json!({"type": "system", "subtype": "model_refusal_fallback", "content": "x", "apiRefusalCategory": "bio"}),
-            &mut meta,
-        );
-        assert_eq!(meta.cvp, cvp(false, None));
     }
 
     #[test]

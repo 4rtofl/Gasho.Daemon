@@ -902,8 +902,7 @@ impl Server {
                 | Step::SendFile { .. }
                 | Step::Subagent(_)
                 | Step::Automation(_)
-                | Step::OlderPageError(_)
-                | Step::CvpRefusal(_) => {}
+                | Step::OlderPageError(_) => {}
                 Step::Image(rel) => {
                     let _ = scenario::write_image(&cwd, &rel);
                 }
