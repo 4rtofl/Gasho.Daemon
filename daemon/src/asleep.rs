@@ -25,6 +25,7 @@ use tokio::time::Instant;
 use crate::codex_sessions::NOTHING_SAID;
 use crate::daemon::Daemon;
 use crate::daemon::busy::SwitchError;
+use crate::daemon::conversation::ConversationState;
 use crate::dialogs::title_name;
 use crate::folders::{CLONE_TIMEOUT, CLONEABLE_TIMEOUT, clone_repo, cloneable_repos, create_folder};
 use crate::hibernate::{HibernateFacts, ResumeState, may_hibernate, resume_args, resume_model};
@@ -52,6 +53,19 @@ pub const OPEN_OUTSIDE: &str =
     "この会話は Gasho の外の Claude Code で開かれています。そちらを終了してから、もう一度再開してください。";
 const RESUME_ASKED: &str = "前の発言から時間がたっていて会話も長いため、Claude Code が再開のしかたを尋ねました。会話はそのまま引き継いでいます。次の返答では、会話をすべて読み直します（時間とトークンが多くかかります）。";
 const FORK_RESUME_ASKED: &str = "前の発言から時間がたっていて会話も長いため、Claude Code が再開のしかたを尋ねました。フォークなので、会話はそのまま引き継いでいます。次の返答では、会話をすべて読み直します（時間とトークンが多くかかります）。";
+
+/// What facts_base reads of a running session started from Gasho.
+struct FactsBase {
+    info: SessionInfo,
+    c: ConversationState,
+    zellij: bool,
+    terminal: String,
+    pid: i64,
+    cwd: String,
+    launched_at: i64,
+    scheduled_at: i64,
+    can_launch: bool,
+}
 
 type Waking = Shared<BoxFuture<'static, CommandResult>>;
 type Ending = Shared<BoxFuture<'static, ()>>;
@@ -173,6 +187,14 @@ impl Daemon {
             } => (
                 request_id,
                 Box::pin(async move { d.resume(&session_id, account.as_deref()).await }),
+            ),
+            H::SessionSwitchAccount {
+                request_id,
+                session_id,
+                account,
+            } => (
+                request_id,
+                Box::pin(async move { d.switch_account(&session_id, &account).await }),
             ),
             H::SessionWake { request_id, session_id } => {
                 (request_id, Box::pin(async move { d.wake_asked(&session_id) }))
@@ -525,9 +547,9 @@ impl Daemon {
         false
     }
 
-    /// Whether a session started from Gasho has been left alone long enough, and can be stopped without losing
-    /// anything: the permission mode to bring it back in if so, and None if not.
-    async fn ready_to_hibernate(&self, id: &str, after_ms: i64) -> Option<&'static str> {
+    /// What is read once of a running session started from Gasho to decide whether it can be hibernated (see
+    /// hibernate_facts); None when it is not running, or is being brought back.
+    async fn facts_base(&self, id: &str) -> Option<FactsBase> {
         let info = self.tracked_info(id)?;
         let (zellij, terminal, pid, cwd, launched_at, kept_scheduled) = {
             let mg = self.managed();
@@ -547,68 +569,103 @@ impl Daemon {
         let c = self.conversation_state(id).await?;
         let scheduled_at = c.scheduled_at.unwrap_or(0).max(kept_scheduled.unwrap_or(0));
         let can_launch = self.state.lock().unwrap().can_launch;
-        // Read again after each wait: an input may come in meanwhile.
-        let facts = |typed: Option<String>, attached: bool, permission_mode: Option<&'static str>| {
-            let info = self.tracked_info(id).unwrap_or_else(|| info.clone());
-            let status = serde_json::to_value(info.status)
-                .ok()
-                .and_then(|v| v.as_str().map(String::from))
-                .unwrap_or_default();
-            let now = Instant::now();
-            let pending_inputs = self.managed().pending(id);
-            let permission_requests = {
-                let mut one = [info.clone()];
-                self.with_permission_requests(&mut one);
-                one[0].permission_requests.as_ref().map_or(0, Vec::len)
-            };
-            let operating = self.launched.flushing.lock().unwrap().contains(&terminal)
-                || self
-                    .launched
-                    .settle_until
-                    .lock()
-                    .unwrap()
-                    .get(id)
-                    .is_some_and(|u| *u > now)
-                || self.asleep().late_picker.lock().unwrap().contains_key(id);
-            HibernateFacts {
-                zellij,
-                resumable: can_launch && c.has_transcript,
-                status,
-                claude_status: c.claude_status.clone(),
-                background: info.background.as_ref().map_or(0, Vec::len),
-                pending_inputs,
-                permission_requests,
-                question: c.question,
-                // settle_until keeps its time until the next input: only a time still to come means anything.
-                operating,
-                scheduled: scheduled_at > 0 && scheduled_at >= info.started_at.map_or(0, |s| s.0),
-                typed,
-                attached,
-                permission_mode,
-                activity: vec![
-                    info.last_activity_at.map(|a| a.0),
-                    info.started_at.map(|a| a.0),
-                    Some(launched_at),
-                    c.claude_at.map(|a| a as i64),
-                ],
-            }
+        Some(FactsBase {
+            info,
+            c,
+            zellij,
+            terminal,
+            pid,
+            cwd,
+            launched_at,
+            scheduled_at,
+            can_launch,
+        })
+    }
+
+    /// What is known of the session now, with what its terminal shows. Read again after each wait: an input may come in
+    /// meanwhile.
+    fn hibernate_facts(
+        &self,
+        id: &str,
+        b: &FactsBase,
+        typed: Option<String>,
+        attached: bool,
+        permission_mode: Option<&'static str>,
+    ) -> HibernateFacts {
+        let info = self.tracked_info(id).unwrap_or_else(|| b.info.clone());
+        let status = serde_json::to_value(info.status)
+            .ok()
+            .and_then(|v| v.as_str().map(String::from))
+            .unwrap_or_default();
+        let now = Instant::now();
+        let pending_inputs = self.managed().pending(id);
+        let permission_requests = {
+            let mut one = [info.clone()];
+            self.with_permission_requests(&mut one);
+            one[0].permission_requests.as_ref().map_or(0, Vec::len)
         };
+        let operating = self.launched.flushing.lock().unwrap().contains(&b.terminal)
+            || self
+                .launched
+                .settle_until
+                .lock()
+                .unwrap()
+                .get(id)
+                .is_some_and(|u| *u > now)
+            || self.asleep().late_picker.lock().unwrap().contains_key(id);
+        HibernateFacts {
+            zellij: b.zellij,
+            resumable: b.can_launch && b.c.has_transcript,
+            status,
+            claude_status: b.c.claude_status.clone(),
+            background: info.background.as_ref().map_or(0, Vec::len),
+            pending_inputs,
+            permission_requests,
+            question: b.c.question,
+            // settle_until keeps its time until the next input: only a time still to come means anything.
+            operating,
+            scheduled: b.scheduled_at > 0 && b.scheduled_at >= info.started_at.map_or(0, |s| s.0),
+            typed,
+            attached,
+            permission_mode,
+            activity: vec![
+                info.last_activity_at.map(|a| a.0),
+                info.started_at.map(|a| a.0),
+                Some(b.launched_at),
+                b.c.claude_at.map(|a| a as i64),
+            ],
+        }
+    }
+
+    /// Whether a session started from Gasho has been left alone long enough, and can be stopped without losing
+    /// anything: the permission mode to bring it back in if so, and None if not.
+    async fn ready_to_hibernate(&self, id: &str, after_ms: i64) -> Option<&'static str> {
+        let b = self.facts_base(id).await?;
         let now = now_ms();
         // The terminal is asked only about a session that all the rest allows.
-        if !may_hibernate(&facts(Some(String::new()), false, Some("auto")), now, after_ms) {
+        if !may_hibernate(
+            &self.hibernate_facts(id, &b, Some(String::new()), false, Some("auto")),
+            now,
+            after_ms,
+        ) {
             return None;
         }
-        if !tokio::fs::metadata(&cwd).await.is_ok_and(|m| m.is_dir()) {
+        if !tokio::fs::metadata(&b.cwd).await.is_ok_and(|m| m.is_dir()) {
             return None;
         }
-        if self.current_status(pid).await != Some(SessionStatus::Idle) {
+        if self.current_status(b.pid).await != Some(SessionStatus::Idle) {
             return None;
         }
-        let screen = self.launched.terminals.screen(&terminal).await.ok()?;
-        let hello = self.launched.terminals.hello(&terminal).await?;
+        let screen = self.launched.terminals.screen(&b.terminal).await.ok()?;
+        let hello = self.launched.terminals.hello(&b.terminal).await?;
         let mode = permission_mode_shown(&screen.plain);
         let attached = hello.viewers.unwrap_or(0) > 0;
-        may_hibernate(&facts(typed_in_box(&screen), attached, mode), now, after_ms).then_some(mode)?
+        may_hibernate(
+            &self.hibernate_facts(id, &b, typed_in_box(&screen), attached, mode),
+            now,
+            after_ms,
+        )
+        .then_some(mode)?
     }
 
     /// Hibernates the sessions that nobody uses, one at a time, Codex's too.
@@ -1360,5 +1417,6 @@ fn still_runs(pid: i64, id: &str, rows: &[AgentRow]) -> bool {
             .any(|r| r.pid == Some(Int(pid)) && r.session_id.as_deref() == Some(id))
 }
 
+mod switch;
 #[cfg(test)]
 mod tests;

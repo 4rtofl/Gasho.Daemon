@@ -81,6 +81,51 @@ pub fn may_hibernate(f: &HibernateFacts, now: i64, after_ms: i64) -> bool {
     last > 0 && now - last >= after_ms
 }
 
+/// Why session.switchAccount refuses a session started from Gasho now: what it would lose if it were hibernated
+/// (see switch_refused).
+pub const SWITCH_IN_TURN: &str =
+    "ターンの最中は、アカウントを切り替えられません。待ち状態になってから切り替えてください。";
+pub const SWITCH_INPUT_WAITS: &str =
+    "送る順番を待っている指示があります。送り終わって待ち状態になってから切り替えてください。";
+pub const SWITCH_BACKGROUND: &str = "バックグラウンドの作業が動いています。終わるか止めてから切り替えてください。";
+pub const SWITCH_SCHEDULED: &str = "セッションの中で予約した作業があります。終わるか取り消してから切り替えてください。";
+pub const SWITCH_NO_CONVERSATION: &str = "まだ会話がないため、アカウントを切り替えられません。";
+pub const SWITCH_OLD_TERMINAL: &str =
+    "古い gasho-daemon が zellij で起動したセッションは、アカウントを切り替えられません。";
+pub const SWITCH_NO_MODE: &str = "Claude Code の画面から許可のモードを読めないため、アカウントを切り替えられません。";
+
+/// Why a session started from Gasho cannot be hibernated now to come back with another account (session.switchAccount),
+/// or None when it can. As may_hibernate, but asked for by the person: it does not wait for the session to be left
+/// alone, nor for its prompt box to be empty or for nobody to have its terminal open.
+pub fn switch_refused(f: &HibernateFacts) -> Option<&'static str> {
+    if f.zellij {
+        return Some(SWITCH_OLD_TERMINAL);
+    }
+    // "shell": Claude Code's turn has ended, and shells or monitors run on in its background.
+    let shells = f.claude_status.as_deref() == Some("shell");
+    let turn = f.status != "idle"
+        || f.claude_status.as_deref().is_some_and(|s| s != "idle" && s != "shell")
+        || f.permission_requests > 0
+        || f.question
+        || f.operating;
+    if turn {
+        return Some(SWITCH_IN_TURN);
+    }
+    if f.pending_inputs > 0 {
+        return Some(SWITCH_INPUT_WAITS);
+    }
+    if f.background > 0 || shells {
+        return Some(SWITCH_BACKGROUND);
+    }
+    if f.scheduled {
+        return Some(SWITCH_SCHEDULED);
+    }
+    if !f.resumable {
+        return Some(SWITCH_NO_CONVERSATION);
+    }
+    f.permission_mode.is_none().then_some(SWITCH_NO_MODE)
+}
+
 /// What a session goes on with after a resume, which `claude --resume` does not bring back by itself (ResumeState).
 #[derive(Clone, Debug, Default)]
 pub struct ResumeState {
@@ -164,6 +209,108 @@ mod tests {
             permission_mode: Some("auto"),
             activity: vec![Some(NOW - 2 * HOUR)],
         }
+    }
+
+    // 4rtofl/Gasho.Daemon#301: what a hibernation would lose refuses a switch of account, and only that.
+    #[test]
+    fn a_switch_of_account_is_refused_while_a_turn_runs_or_work_waits_but_not_for_being_used_lately() {
+        // Used a moment ago, with its terminal open and something typed in its prompt box: it may be switched.
+        let idle = HibernateFacts {
+            activity: vec![Some(NOW - 1000)],
+            attached: true,
+            typed: Some("打ちかけ".into()),
+            ..facts()
+        };
+        assert_eq!(switch_refused(&idle), None);
+        assert!(!may_hibernate(&idle, NOW, HOUR));
+
+        let refused = |f: HibernateFacts| switch_refused(&f);
+        // A turn: working, asking for a permission or a question, or Gasho typing into it.
+        for status in ["busy", "waiting", "unknown"] {
+            assert_eq!(
+                refused(HibernateFacts {
+                    status: status.into(),
+                    ..idle.clone()
+                }),
+                Some(SWITCH_IN_TURN)
+            );
+        }
+        assert_eq!(
+            refused(HibernateFacts {
+                claude_status: Some("busy".into()),
+                ..idle.clone()
+            }),
+            Some(SWITCH_IN_TURN)
+        );
+        assert_eq!(
+            refused(HibernateFacts {
+                permission_requests: 1,
+                ..idle.clone()
+            }),
+            Some(SWITCH_IN_TURN)
+        );
+        assert_eq!(
+            refused(HibernateFacts {
+                question: true,
+                ..idle.clone()
+            }),
+            Some(SWITCH_IN_TURN)
+        );
+        assert_eq!(
+            refused(HibernateFacts {
+                operating: true,
+                ..idle.clone()
+            }),
+            Some(SWITCH_IN_TURN)
+        );
+        // What would be lost with its Claude Code.
+        assert_eq!(
+            refused(HibernateFacts {
+                pending_inputs: 1,
+                ..idle.clone()
+            }),
+            Some(SWITCH_INPUT_WAITS)
+        );
+        assert_eq!(
+            refused(HibernateFacts {
+                background: 1,
+                ..idle.clone()
+            }),
+            Some(SWITCH_BACKGROUND)
+        );
+        assert_eq!(
+            refused(HibernateFacts {
+                claude_status: Some("shell".into()),
+                ..idle.clone()
+            }),
+            Some(SWITCH_BACKGROUND)
+        );
+        assert_eq!(
+            refused(HibernateFacts {
+                scheduled: true,
+                ..idle.clone()
+            }),
+            Some(SWITCH_SCHEDULED)
+        );
+        // What cannot come back as it was.
+        assert_eq!(
+            refused(HibernateFacts {
+                resumable: false,
+                ..idle.clone()
+            }),
+            Some(SWITCH_NO_CONVERSATION)
+        );
+        assert_eq!(
+            refused(HibernateFacts {
+                permission_mode: None,
+                ..idle.clone()
+            }),
+            Some(SWITCH_NO_MODE)
+        );
+        assert_eq!(
+            refused(HibernateFacts { zellij: true, ..idle }),
+            Some(SWITCH_OLD_TERMINAL)
+        );
     }
 
     #[test]
