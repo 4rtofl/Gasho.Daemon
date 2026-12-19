@@ -167,6 +167,13 @@ export interface SessionInfo {
    * it stays this session's own (Claude Code's fastModePerSessionOptIn).
    */
   fast?: boolean;
+  /**
+   * Sessions of Claude Code: whether the account it runs with is in the Cyber Verification Program (4rtofl/Gasho.Epic#1069).
+   * Present when the session's account has it on (AgentAccount.cvp; sessions started from Gasho), or when the
+   * transcript records the program's status as the API last gave it with a refusal; absent otherwise, and from a
+   * gasho-daemon before it was added (canSetAccountCvp).
+   */
+  cvp?: SessionCvp;
   /** A session of an agent that lists its models (AgentInfo.models): the effort level it uses, as the agent names it. */
   agentEffort?: string;
   /**
@@ -846,6 +853,12 @@ export interface AgentAccount {
    * Its URL and API key stay on the working server.
    */
   api?: { name: string; model: string };
+  /**
+   * Claude Code's accounts but API connections (canSetAccountCvp): whether the person said the account is in the Cyber
+   * Verification Program (account.cvp.set). Its sessions show it from their start (SessionInfo.cvp). Kept on the
+   * working server. Absent for the other accounts.
+   */
+  cvp?: boolean;
 }
 
 /**
@@ -883,6 +896,27 @@ export interface MachineAccounts {
   claude?: AgentAccounts;
   codex?: AgentAccounts;
   antigravity?: AgentAccounts;
+}
+
+/**
+ * Where a session's Cyber Verification Program status comes from. account: the setting of its account
+ * (AgentAccount.cvp); refusal: the latest refusal of the API its transcript records with the program's status
+ * (Claude Code's `apiRefusalCyberVerification`, from `stop_details.cyber_verification`), which goes before the setting
+ * for this session only and never changes it.
+ */
+export type CvpSource = "account" | "refusal";
+
+/** A session's Cyber Verification Program status (SessionInfo.cvp). */
+export interface SessionCvp {
+  /** Whether the program covers the session: the screens show "CVP" after the model's name. */
+  enabled: boolean;
+  /**
+   * The access it has (source "refusal" only, when the API told it and gasho-daemon knows it): "defense" (Defense
+   * Access), "red_team" (Red Team Access) or "specialized" (Specialized Access). The screens show their own words for it,
+   * never the value, and nothing for one they do not know.
+   */
+  tier?: string;
+  source: CvpSource;
 }
 
 /** A working server: a machine that runs Claude Code and gasho-daemon. */
@@ -966,6 +1000,11 @@ export interface MachineInfo {
   canPickAntigravityAccount?: boolean;
   /** Whether gasho-daemon adds an API connection sent from Gasho (account.api.add): while unified-accounts is enabled. */
   canAddApiAccount?: boolean;
+  /**
+   * Whether gasho-daemon keeps the Cyber Verification Program setting of Claude Code's accounts (account.cvp.set,
+   * AgentAccount.cvp) and sends SessionInfo.cvp. Absent from an older one.
+   */
+  canSetAccountCvp?: boolean;
   /** The accounts saved on this working server (absent from a gasho-daemon that does not manage them). */
   accounts?: MachineAccounts;
   /** Whether gasho-daemon reads the usage limits of each saved account of Claude Code and Codex (usage.get's agent, account). */
@@ -2063,6 +2102,8 @@ export type DaemonToHub =
       canPickAntigravityAccount?: boolean;
       /** Answers account.api.add. */
       canAddApiAccount?: boolean;
+      /** Answers account.cvp.set, and sends AgentAccount.cvp and SessionInfo.cvp. */
+      canSetAccountCvp?: boolean;
       /** The accounts saved on the working server, and the logins under way (sent again when they change). */
       accounts?: MachineAccounts;
       /** Answers usage.get with agent and account. */
@@ -2713,6 +2754,12 @@ export type SessionCommand =
    * "waiting", for a screen to ask first. Answered within 60 seconds.
    */
   | { type: "account.default.set"; agent: AgentKind; account: string }
+  /**
+   * Says whether an account of Claude Code is in the Cyber Verification Program (canSetAccountCvp): kept on the working
+   * server, and listed (AgentAccount.cvp) with capabilities. Its sessions show it at once (SessionInfo.cvp), but one
+   * whose transcript records the program's status goes by that. Refused for an API connection and for the other agents.
+   */
+  | { type: "account.cvp.set"; agent: AgentKind; account: string; enabled: boolean }
   /**
    * Adds an API connection (4rtofl/Gasho.Epic#715) as an account of Claude Code, as `gasho-daemon account add-api` does
    * (canAddApiAccount): `name` 1 to 64 characters and `model` 1 to 200, neither with control characters; `url` https, or

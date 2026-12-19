@@ -208,6 +208,7 @@ fn apply_meta(info: &mut SessionInfo, c: &mut Conversation) {
         c.ultracode_applied = meta.ultracode_records;
         info.ultracode = meta.ultracode.or(c.shown_ultracode);
     }
+    info.cvp.clone_from(&meta.cvp);
     if meta.fast_records != c.fast_applied {
         c.fast_applied = meta.fast_records;
         if meta.fast.is_some() {

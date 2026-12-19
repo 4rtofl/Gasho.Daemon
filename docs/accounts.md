@@ -20,7 +20,7 @@ gasho-daemon は、working server に Claude Code と Codex のアカウント�
 |---|---|---|
 | `~/.config/gasho/`（state のフォルダー。`GASHO_DAEMON_CONFIG` の置かれたフォルダー） | 下のものと、daemon のほかの状態 | 0700 |
 | `daemon.json` | Gasho サーバーへの登録（マシンのトークン） | 0600 |
-| `accounts.json` | アカウントの id の一覧と既定。認証情報は入らない | 0600 |
+| `accounts.json` | アカウントの id の一覧と既定、Claude Code のアカウントの CVP の設定（`claude.cvp`：CVP が有効と言われたアカウントの id。`account.cvp.set`、4rtofl/Gasho.Epic#1069）。認証情報は入らない | 0600 |
 | `accounts/`・`accounts/<claude\|codex\|antigravity>/` | アカウントごとのフォルダーを入れる | 0700 |
 | `accounts/claude/<id>/` | そのアカウントの `CLAUDE_CONFIG_DIR`。自分のものは `.credentials.json`（Claude Code のログイン。Linux では平文、macOS では Keychain の、`CLAUDE_CONFIG_DIR` ごとの項目）と `.claude.json`。ほかは `~/.claude` へのリンク | 0700 |
 | `accounts/claude/<id>/`（API 接続） | その API 接続の `CLAUDE_CONFIG_DIR`。自分のものは `.claude.json`（初回の設定を済ませたしるしだけ）。`.credentials.json` は無く、`~/.claude` のものもリンクしない。ほかは `~/.claude` へのリンク | 0700 |

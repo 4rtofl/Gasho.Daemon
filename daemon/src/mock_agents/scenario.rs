@@ -100,6 +100,10 @@ pub enum Step {
     /// message, once (only Claude Code's scenarios): the mock leaves a mark that gasho-daemon, with the mocks on, takes
     /// (mock_agents::fail_older_page). Not shown.
     OlderPageError(String),
+    /// A refusal of the API that Claude Code met and went on from, recorded with the Cyber Verification Program's
+    /// status the API gave (`stop_details.cyber_verification`: this object of `type`, `tier`, `reason`) as Claude Code's
+    /// notice records it (`apiRefusalCyberVerification`; 4rtofl/Gasho.Epic#1069). Only Claude Code's scenarios.
+    CvpRefusal(Value),
     /// The turn fails with this message.
     Fail(String),
 }
@@ -150,7 +154,7 @@ pub struct Choice {
 }
 
 /// The kinds of the steps of a file: the key that names the kind, and the other keys the step may have.
-const KINDS: [(&str, &[&str]); 15] = [
+const KINDS: [(&str, &[&str]); 16] = [
     ("text", &[]),
     ("text_file", &[]),
     ("command", &["output", "ask"]),
@@ -165,11 +169,19 @@ const KINDS: [(&str, &[&str]); 15] = [
     ("subagent", &["type", "prompt", "result", "in_background"]),
     ("image", &[]),
     ("older_page_error", &[]),
+    ("cvp_refusal", &[]),
     ("fail", &[]),
 ];
 
 /// The kinds of steps only Claude Code shows: a scenario that has one is offered by Claude Code only.
-const CLAUDE_ONLY: [&str; 5] = ["plan", "send_file", "subagent", "automation", "older_page_error"];
+const CLAUDE_ONLY: [&str; 6] = [
+    "plan",
+    "send_file",
+    "subagent",
+    "automation",
+    "older_page_error",
+    "cvp_refusal",
+];
 
 /// How many options a question has: as Claude Code's AskUserQuestion takes them.
 const OPTIONS: std::ops::RangeInclusive<usize> = 2..=4;
@@ -472,6 +484,18 @@ fn step_of(step: &Map<String, Value>, files: &[(&str, &str)]) -> Result<Step, St
             Step::Image(rel)
         }
         "older_page_error" => Step::OlderPageError(needed("older_page_error")?),
+        "cvp_refusal" => {
+            let status = step["cvp_refusal"].clone();
+            let strings = status.as_object().is_some_and(|o| {
+                !o.is_empty()
+                    && o.iter()
+                        .all(|(k, v)| ["type", "tier", "reason"].contains(&k.as_str()) && v.is_string())
+            });
+            if !strings {
+                return Err("cvp_refusal は、type・tier・reason（どれも文字列）のオブジェクトです".into());
+            }
+            Step::CvpRefusal(status)
+        }
         "fail" => Step::Fail(text("fail")?),
         _ => unreachable!("a kind of KINDS"),
     })
@@ -493,6 +517,7 @@ fn kind_of(step: &Step) -> Option<&'static str> {
         Step::Subagent(_) => "subagent",
         Step::Image(_) => "image",
         Step::OlderPageError(_) => "older_page_error",
+        Step::CvpRefusal(_) => "cvp_refusal",
         Step::Fail(_) => "fail",
     })
 }
@@ -564,11 +589,12 @@ fn scenario_of(name: &str, text: &str, files: &[(&str, &str)]) -> Result<Scenari
                 | Step::Image(_)
                 | Step::Screen { .. }
                 | Step::OlderPageError(_)
+                | Step::CvpRefusal(_)
         )
     };
     if f.sample.is_some() && steps.iter().any(live) {
         return Err(
-            "wait・automation・question・plan・send_file・background・subagent・image・screen・older_page_error の歩みは、動いているところを見るものなので、sample に入れません"
+            "wait・automation・question・plan・send_file・background・subagent・image・screen・older_page_error・cvp_refusal の歩みは、動いているところを見るものなので、sample に入れません"
                 .into(),
         );
     }
@@ -976,7 +1002,8 @@ fn turn_of(prompt: &str, (steps, usage): (Vec<Step>, Usage), id: &str, at: i64) 
             | Step::Image(_)
             | Step::Screen { .. }
             | Step::Automation(_)
-            | Step::OlderPageError(_) => {}
+            | Step::OlderPageError(_)
+            | Step::CvpRefusal(_) => {}
             Step::Command { command, output, .. } => events.push(Event::Command {
                 id,
                 command,
@@ -1161,7 +1188,7 @@ mod tests {
     use super::*;
     use crate::visuals::{CATALOG, VISUAL_LANG, check_visual};
 
-    const IDS: [&str; 20] = [
+    const IDS: [&str; 22] = [
         "plain",
         "ask",
         "error",
@@ -1182,6 +1209,8 @@ mod tests {
         "screen-operate",
         "screen-refused",
         "older-page-error",
+        "cvp",
+        "cvp-inactive",
     ];
 
     fn figures() -> &'static str {
@@ -1221,10 +1250,18 @@ mod tests {
         assert_eq!(ids, IDS);
         // The plan, the files, the subagents, the Reactions and the older page that fails only in Claude Code; the work
         // in the background in Claude Code and Codex.
-        assert_eq!(all().offered(Agent::Claude).count(), 20);
+        assert_eq!(all().offered(Agent::Claude).count(), 22);
         assert_eq!(all().offered(Agent::Codex).count(), 15);
         assert_eq!(all().offered(Agent::Antigravity).count(), 14);
-        for id in ["plan", "files", "subagent", "reaction", "older-page-error"] {
+        for id in [
+            "plan",
+            "files",
+            "subagent",
+            "reaction",
+            "older-page-error",
+            "cvp",
+            "cvp-inactive",
+        ] {
             assert!(!all().offered(Agent::Codex).any(|s| s.id == id), "{id}");
         }
         assert!(all().offered(Agent::Codex).any(|s| s.id == "background"));
@@ -1504,6 +1541,7 @@ mod tests {
             Step::Subagent(a) => json!({ "subagent": a.description, "type": a.kind, "prompt": a.prompt,
                                          "result": a.result, "in_background": a.background }),
             Step::OlderPageError(m) => json!({ "older_page_error": m }),
+            Step::CvpRefusal(status) => json!({ "cvp_refusal": status }),
             Step::Fail(m) => json!({ "fail": m }),
         }
     }

@@ -124,6 +124,10 @@ impl ::std::convert::From<&AccountLogin> for AccountLogin {
 ///      },
 ///      "additionalProperties": false
 ///    },
+///    "cvp": {
+///      "description": "Claude Code's accounts but API connections (canSetAccountCvp): whether the person said the account is in the Cyber Verification Program (account.cvp.set). Its sessions show it from their start (SessionInfo.cvp). Kept on the working server. Absent for the other accounts.",
+///      "type": "boolean"
+///    },
 ///    "default": {
 ///      "description": "The working server's default: the sessions started from now on use it. Sessions already running keep theirs.",
 ///      "type": "boolean"
@@ -154,6 +158,9 @@ impl ::std::convert::From<&AccountLogin> for AccountLogin {
 pub struct AgentAccount {
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub api: ::std::option::Option<AgentAccountApi>,
+    ///Claude Code's accounts but API connections (canSetAccountCvp): whether the person said the account is in the Cyber Verification Program (account.cvp.set). Its sessions show it from their start (SessionInfo.cvp). Kept on the working server. Absent for the other accounts.
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub cvp: ::std::option::Option<bool>,
     ///The working server's default: the sessions started from now on use it. Sessions already running keep theirs.
     pub default: bool,
     ///The account's email address, when the agent tells it.
@@ -2407,6 +2414,73 @@ impl ::std::convert::From<&ContextWindow> for ContextWindow {
         value.clone()
     }
 }
+///Where a session's Cyber Verification Program status comes from. account: the setting of its account (AgentAccount.cvp); refusal: the latest refusal of the API its transcript records with the program's status (Claude Code's `apiRefusalCyberVerification`, from `stop_details.cyber_verification`), which goes before the setting for this session only and never changes it.
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "Where a session's Cyber Verification Program status comes from. account: the setting of its account (AgentAccount.cvp); refusal: the latest refusal of the API its transcript records with the program's status (Claude Code's `apiRefusalCyberVerification`, from `stop_details.cyber_verification`), which goes before the setting for this session only and never changes it.",
+///  "type": "string",
+///  "enum": [
+///    "account",
+///    "refusal"
+///  ]
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub enum CvpSource {
+    #[serde(rename = "account")]
+    Account,
+    #[serde(rename = "refusal")]
+    Refusal,
+    /// A value this version does not know (sent by a newer peer): read, never written.
+    #[serde(other, skip_serializing)]
+    Unrecognized,
+}
+impl ::std::convert::From<&Self> for CvpSource {
+    fn from(value: &CvpSource) -> Self {
+        value.clone()
+    }
+}
+impl ::std::fmt::Display for CvpSource {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Account => f.write_str("account"),
+            Self::Refusal => f.write_str("refusal"),
+            Self::Unrecognized => "<unrecognized>".fmt(f),
+        }
+    }
+}
+impl ::std::str::FromStr for CvpSource {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "account" => Ok(Self::Account),
+            "refusal" => Ok(Self::Refusal),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for CvpSource {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<&::std::string::String> for CvpSource {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for CvpSource {
+    type Error = self::error::ConversionError;
+    fn try_from(value: ::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
 ///A plugin whose daemon part gasho-daemon may have to run, as the Gasho server tells it.
 ///
 /// <details><summary>JSON schema</summary>
@@ -2886,6 +2960,10 @@ impl ::std::convert::TryFrom<::std::string::String> for DaemonPluginStatusState 
 ///        },
 ///        "canScheduleMessages": {
 ///          "description": "Answers schedule.create, schedule.edit and schedule.cancel, and sends scheduledMessages.",
+///          "type": "boolean"
+///        },
+///        "canSetAccountCvp": {
+///          "description": "Answers account.cvp.set, and sends AgentAccount.cvp and SessionInfo.cvp.",
 ///          "type": "boolean"
 ///        },
 ///        "canTerminal": {
@@ -3633,6 +3711,13 @@ pub enum DaemonToHub {
             skip_serializing_if = "::std::option::Option::is_none"
         )]
         can_schedule_messages: ::std::option::Option<bool>,
+        ///Answers account.cvp.set, and sends AgentAccount.cvp and SessionInfo.cvp.
+        #[serde(
+            rename = "canSetAccountCvp",
+            default,
+            skip_serializing_if = "::std::option::Option::is_none"
+        )]
+        can_set_account_cvp: ::std::option::Option<bool>,
         ///Answers terminal.open (a login shell in a session's folder).
         #[serde(
             rename = "canTerminal",
@@ -6429,6 +6514,35 @@ impl ::std::convert::From<&HookEvent> for HookEvent {
 ///    {
 ///      "type": "object",
 ///      "required": [
+///        "account",
+///        "agent",
+///        "enabled",
+///        "requestId",
+///        "type"
+///      ],
+///      "properties": {
+///        "account": {
+///          "type": "string"
+///        },
+///        "agent": {
+///          "$ref": "#/definitions/AgentKind"
+///        },
+///        "enabled": {
+///          "type": "boolean"
+///        },
+///        "requestId": {
+///          "type": "string"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "account.cvp.set"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
 ///        "key",
 ///        "model",
 ///        "name",
@@ -7407,6 +7521,14 @@ pub enum HubToDaemon {
     AccountDefaultSet {
         account: ::std::string::String,
         agent: AgentKind,
+        #[serde(rename = "requestId")]
+        request_id: ::std::string::String,
+    },
+    #[serde(rename = "account.cvp.set")]
+    AccountCvpSet {
+        account: ::std::string::String,
+        agent: AgentKind,
+        enabled: bool,
         #[serde(rename = "requestId")]
         request_id: ::std::string::String,
     },
@@ -10955,6 +11077,50 @@ impl ::std::convert::From<&SessionAwaiting> for SessionAwaiting {
         value.clone()
     }
 }
+///A session's Cyber Verification Program status (SessionInfo.cvp).
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "A session's Cyber Verification Program status (SessionInfo.cvp).",
+///  "type": "object",
+///  "required": [
+///    "enabled",
+///    "source"
+///  ],
+///  "properties": {
+///    "enabled": {
+///      "description": "Whether the program covers the session: the screens show \"CVP\" after the model's name.",
+///      "type": "boolean"
+///    },
+///    "source": {
+///      "$ref": "#/definitions/CvpSource"
+///    },
+///    "tier": {
+///      "description": "The access it has (source \"refusal\" only, when the API told it and gasho-daemon knows it): \"defense\" (Defense Access), \"red_team\" (Red Team Access) or \"specialized\" (Specialized Access). The screens show their own words for it, never the value, and nothing for one they do not know.",
+///      "type": "string"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct SessionCvp {
+    ///Whether the program covers the session: the screens show "CVP" after the model's name.
+    pub enabled: bool,
+    pub source: CvpSource,
+    ///The access it has (source "refusal" only, when the API told it and gasho-daemon knows it): "defense" (Defense Access), "red_team" (Red Team Access) or "specialized" (Specialized Access). The screens show their own words for it, never the value, and nothing for one they do not know.
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub tier: ::std::option::Option<::std::string::String>,
+}
+impl ::std::convert::From<&SessionCvp> for SessionCvp {
+    fn from(value: &SessionCvp) -> Self {
+        value.clone()
+    }
+}
 ///`SessionInfo`
 ///
 /// <details><summary>JSON schema</summary>
@@ -11011,6 +11177,10 @@ impl ::std::convert::From<&SessionAwaiting> for SessionAwaiting {
 ///    },
 ///    "costUSD": {
 ///      "type": "number"
+///    },
+///    "cvp": {
+///      "description": "Sessions of Claude Code: whether the account it runs with is in the Cyber Verification Program (4rtofl/Gasho.Epic#1069). Present when the session's account has it on (AgentAccount.cvp; sessions started from Gasho), or when the transcript records the program's status as the API last gave it with a refusal; absent otherwise, and from a gasho-daemon before it was added (canSetAccountCvp).",
+///      "$ref": "#/definitions/SessionCvp"
 ///    },
 ///    "cwd": {
 ///      "type": "string"
@@ -11235,6 +11405,9 @@ pub struct SessionInfo {
     pub context: ::std::option::Option<ContextWindow>,
     #[serde(rename = "costUSD", default, skip_serializing_if = "::std::option::Option::is_none")]
     pub cost_usd: ::std::option::Option<f64>,
+    ///Sessions of Claude Code: whether the account it runs with is in the Cyber Verification Program (4rtofl/Gasho.Epic#1069). Present when the session's account has it on (AgentAccount.cvp; sessions started from Gasho), or when the transcript records the program's status as the API last gave it with a refusal; absent otherwise, and from a gasho-daemon before it was added (canSetAccountCvp).
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub cvp: ::std::option::Option<SessionCvp>,
     pub cwd: ::std::string::String,
     ///Sessions started from Gasho: the effort level and ultracode as Claude Code shows them above the prompt.
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]

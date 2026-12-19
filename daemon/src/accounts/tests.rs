@@ -419,6 +419,7 @@ async fn home_is_the_login_there_was_before_and_starts_without_a_folder_of_its_o
         claude.accounts,
         [AgentAccount {
             api: None,
+            cvp: Some(false),
             default: true,
             email: Some("home@example.com".into()),
             id: HOME.into(),
@@ -1130,4 +1131,63 @@ async fn logging_antigravity_out_forgets_an_added_account_and_logs_home_out_of_i
         t.listed(Agent::Antigravity).accounts[0].status,
         AgentStatus::LoginRequired
     );
+}
+
+// 4rtofl/Gasho.Epic#1069: the person says which accounts of Claude Code are in the Cyber Verification Program.
+#[tokio::test]
+async fn the_cvp_setting_of_a_claude_account_is_kept_across_a_restart_and_is_listed_for_claude_s_logins_only() {
+    let t = Setup::new();
+    let cvp = |a: &AgentAccounts, id: &str| a.accounts.iter().find(|x| x.id == id).unwrap().cvp;
+    assert_eq!(cvp(&t.listed(Agent::Claude), HOME), Some(false));
+    let before = t.changes.load(Ordering::SeqCst);
+    assert_eq!(t.accounts.set_cvp(HOME, true).await, Ok(true));
+    // Said again, nothing changes.
+    assert_eq!(t.accounts.set_cvp(HOME, true).await, Ok(false));
+    assert_eq!(t.changes.load(Ordering::SeqCst), before + 1);
+    assert!(t.accounts.cvp(HOME));
+    assert_eq!(cvp(&t.listed(Agent::Claude), HOME), Some(true));
+    let saved: Value = serde_json::from_str(&std::fs::read_to_string(t.path("state/accounts.json")).unwrap()).unwrap();
+    assert_eq!(saved["claude"]["cvp"], json!([HOME]));
+
+    // gasho-daemon started again reads it back.
+    let again = t.reload();
+    assert!(again.cvp(HOME));
+    assert_eq!(cvp(&again.machine(true, true, true).claude.unwrap(), HOME), Some(true));
+
+    // Codex's and Antigravity's accounts have none; an API connection neither, nor an account not saved.
+    assert_eq!(cvp(&t.listed(Agent::Codex), HOME), None);
+    assert_eq!(cvp(&t.listed(Agent::Antigravity), HOME), None);
+    let api = t.accounts.add_api(api_conn(None), API_KEY).await.unwrap();
+    assert!(t.accounts.set_cvp(&api, true).await.is_err());
+    assert_eq!(cvp(&t.listed(Agent::Claude), &api), None);
+    assert!(
+        t.accounts
+            .set_cvp("6f9619ff-8b86-d011-b42d-00c04fc964ff", true)
+            .await
+            .is_err()
+    );
+
+    // Off again, it goes from accounts.json.
+    assert_eq!(t.accounts.set_cvp(HOME, false).await, Ok(true));
+    assert!(!t.reload().cvp(HOME));
+    assert_eq!(cvp(&t.listed(Agent::Claude), HOME), Some(false));
+}
+
+#[test]
+fn a_cvp_setting_read_from_accounts_json_keeps_only_claude_s_saved_logins() {
+    let api = "11111111-1111-1111-1111-111111111111";
+    let kept = "22222222-2222-2222-2222-222222222222";
+    let text = json!({
+        "claude": { "default": HOME, "accounts": [api, kept],
+                    "api": { api: { "name": "Local Qwen", "url": API_URL, "model": "qwen3-coder" } },
+                    "cvp": [HOME, api, kept, "33333333-3333-3333-3333-333333333333"] },
+        "codex": { "default": HOME, "cvp": [HOME] },
+    });
+    let saved: Saved = serde_json::from_value(text).unwrap();
+    let cleaned = saved.cleaned();
+    assert_eq!(
+        cleaned.claude.cvp.iter().map(String::as_str).collect::<Vec<_>>(),
+        [HOME, kept]
+    );
+    assert!(cleaned.codex.cvp.is_empty());
 }

@@ -381,6 +381,16 @@ impl Transcript {
         self.write(Self::obj(r), at);
     }
 
+    /// Claude Code's notice of a refusal of the API that it went on from (its system record), with the category "cyber"
+    /// and the Cyber Verification Program's status the API gave (`apiRefusalCyberVerification`). Its spelling is Claude
+    /// Code 2.1.353's, as its own strings name the record's fields (the subtype among its system records' ones).
+    pub fn cvp_refusal(&mut self, status: Value, at: i64) {
+        let r = json!({ "type": "system", "subtype": "model_refusal_fallback", "level": "warning",
+                        "content": CVP_REFUSAL_NOTICE, "apiRefusalCategory": "cyber",
+                        "apiRefusalCyberVerification": status });
+        self.write(Self::obj(r), at);
+    }
+
     pub fn api_error(&mut self, message: &str, at: i64) {
         let r = json!({ "type": "assistant", "isApiErrorMessage": true, "message": {
             "id": format!("msg_mock_{}", &random_uuid()[..8]), "type": "message", "role": "assistant",
@@ -588,6 +598,8 @@ fn bash_use(tool_id: &str, command: &str) -> Value {
 }
 
 /// Claude Code's tools that ask the person for more than a yes (permissions.rs).
+/// What the mock's notice of a refusal says (Transcript::cvp_refusal).
+const CVP_REFUSAL_NOTICE: &str = "API が安全のために断りました（モック）。CVP の状態つきの拒否の記録を残し、続けます。";
 const ASK_USER_QUESTION: &str = "AskUserQuestion";
 const EXIT_PLAN_MODE: &str = "ExitPlanMode";
 
@@ -1657,6 +1669,10 @@ impl Session {
                     if let Some(home) = &self.home {
                         let _ = super::fail_older_page(home, &self.session_id, &message);
                     }
+                }
+                Step::CvpRefusal(status) => {
+                    self.transcript.lock().unwrap().cvp_refusal(status, now_ms());
+                    self.ui.say(format!("⎿  {CVP_REFUSAL_NOTICE}"));
                 }
                 Step::Plan(plan) => {
                     let input = json!({ "plan": plan });
@@ -2887,6 +2903,8 @@ mod tests {
             [
                 "ask.md",
                 "background.md",
+                "cvp-inactive.md",
+                "cvp.md",
                 "error.md",
                 "figures.md",
                 "files.md",
@@ -3377,6 +3395,43 @@ mod tests {
     // ---- Files sent, work in the background, subagents ----
 
     /// The entries gasho-daemon makes of the records `r` (transcript.rs, parse_record), and what it knows after them.
+    // 4rtofl/Gasho.Epic#1069: the refusals the scenarios record with the Cyber Verification Program's status are read
+    // as Claude Code's, and the turn goes on after them.
+    #[test]
+    fn the_cvp_scenarios_record_a_refusal_with_the_program_s_status_that_gasho_reads() {
+        use gasho_protocol::{CvpSource, SessionCvp};
+        for (scenario, enabled, tier) in [
+            ("/mock:cvp", true, Some("defense")),
+            ("/mock:cvp-inactive", false, None),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            session_in(dir.path(), None).run_turn(scenario);
+            let r = records(dir.path());
+            let notice = r
+                .iter()
+                .find(|r| r["type"] == "system" && r["subtype"] == "model_refusal_fallback")
+                .unwrap();
+            assert_eq!(notice["apiRefusalCategory"], "cyber", "{scenario}");
+            let (entries, meta) = parsed(&r);
+            assert_eq!(
+                meta.cvp,
+                Some(SessionCvp {
+                    enabled,
+                    source: CvpSource::Refusal,
+                    tier: tier.map(str::to_string),
+                }),
+                "{scenario}"
+            );
+            assert!(
+                entries
+                    .iter()
+                    .any(|e| e.role == gasho_protocol::TranscriptEntryRole::System),
+                "{scenario}"
+            );
+            assert!(said(dir.path()).pop().unwrap().contains("CVP"), "{scenario}");
+        }
+    }
+
     fn parsed(r: &[Value]) -> (Vec<gasho_protocol::TranscriptEntry>, crate::transcript::TranscriptMeta) {
         let mut meta = crate::transcript::TranscriptMeta::default();
         let entries = r

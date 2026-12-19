@@ -18,9 +18,13 @@
 // managed too: each session of Antigravity runs with its own (antigravity.rs keeps it), and the Gasho server may add an
 // API connection (account.api.add), its key passed on from the screen without being kept or logged on the way.
 // Disabled, Antigravity's sessions run with "home" as before, and neither is answered.
+//
+// The person may say which accounts of Claude Code are in the Cyber Verification Program (account.cvp.set,
+// 4rtofl/Gasho.Epic#1069): their sessions show it (SessionInfo.cvp, see session_cvp), unless the session's transcript
+// records the program's status with a refusal of the API, which goes first for that session only.
 use std::sync::Arc;
 
-use gasho_protocol::{AgentKind, CommandResult, DaemonToHub, HubToDaemon, Int};
+use gasho_protocol::{AgentKind, CommandResult, CvpSource, DaemonToHub, HubToDaemon, Int, SessionCvp};
 use serde_json::{Value, json};
 
 use super::beta::UNIFIED_ACCOUNTS;
@@ -35,6 +39,7 @@ const NO_AGENT: &str = "この種類のエージェントのアカウントは�
 const NO_PICK_HERE: &str = "このエージェントのセッションでは、アカウントを選べません。";
 const UNKNOWN_ACCOUNT: &str = "そのアカウントは、この working server に保存されていません。";
 const IN_USE: &str = "このアカウントを使っているセッションがあります。";
+const NO_CVP: &str = "この種類のエージェントのアカウントでは、CVP を扱えません。";
 
 impl Daemon {
     /// Answers account.*; gives back the rest.
@@ -135,6 +140,28 @@ impl Daemon {
                 };
                 reply(&d, request_id, r);
             }),
+            H::AccountCvpSet {
+                request_id,
+                agent,
+                account,
+                enabled,
+            } => spawn(self, move |d| async move {
+                let r = if agent != AgentKind::Claude {
+                    error(NO_CVP)
+                } else {
+                    match d.accounts.set_cvp(&account, enabled).await {
+                        Ok(changed) => {
+                            // Its sessions show the setting at once.
+                            if changed {
+                                d.emit_sessions();
+                            }
+                            result(true)
+                        }
+                        Err(e) => error(e),
+                    }
+                };
+                reply(&d, request_id, r);
+            }),
             H::AccountApiAdd {
                 request_id,
                 name,
@@ -170,6 +197,19 @@ impl Daemon {
             m => return Some(m),
         }
         None
+    }
+
+    /// What a session of Claude Code shows of the Cyber Verification Program (SessionInfo.cvp): what its transcript
+    /// records with a refusal of the API (`from_refusal`), else the setting of the account it runs with (`account`;
+    /// none for a session started outside Gasho). Absent when neither says it is in the program.
+    pub(crate) fn session_cvp(&self, from_refusal: Option<SessionCvp>, account: Option<&str>) -> Option<SessionCvp> {
+        from_refusal.or_else(|| {
+            account.filter(|a| self.accounts.cvp(a)).map(|_| SessionCvp {
+                enabled: true,
+                source: CvpSource::Account,
+                tier: None,
+            })
+        })
     }
 
     /// Whether the accounts of Antigravity are managed, and an API connection may come from the Gasho server: while

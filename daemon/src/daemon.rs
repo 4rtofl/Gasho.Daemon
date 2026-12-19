@@ -351,6 +351,7 @@ pub(crate) fn new_session(row: &AgentRow) -> SessionInfo {
         tokens: None,
         ultracode: None,
         fast: None,
+        cvp: None,
         waiting_for: None,
         awaiting: None,
         pinned: None,
@@ -1558,6 +1559,7 @@ impl Daemon {
             can_manage_accounts: Some(true),
             can_manage_antigravity_accounts: agy_accounts,
             can_add_api_account: agy_accounts,
+            can_set_account_cvp: Some(true),
             can_read_account_usage: Some(true),
             can_pick_account: Some(true),
             can_pick_codex_account: Some(true),
@@ -1730,6 +1732,7 @@ impl Daemon {
             | H::AccountLoginCancel { .. }
             | H::AccountLogout { .. }
             | H::AccountDefaultSet { .. }
+            | H::AccountCvpSet { .. }
             | H::AccountApiAdd { .. } => return,
             // Answered by on_automation_message.
             H::AutomationSet { .. }

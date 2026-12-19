@@ -3964,3 +3964,101 @@ fn a_scheduled_message_whose_time_was_changed_is_typed_then_and_a_cancelled_one_
         assert!(d.scheduled_messages().is_empty());
     });
 }
+
+// 4rtofl/Gasho.Epic#1069
+#[test]
+fn a_session_shows_its_account_s_cvp_setting_unless_its_transcript_records_the_status_of_a_refusal() {
+    use gasho_protocol::{CvpSource, SessionCvp};
+    rt().block_on(async {
+        let f = fixture();
+        let fake = Arc::new(FakeStart::new(&f));
+        let (d, mut sent) = f.daemon(fake);
+        let reply = async |sent: &mut tokio::sync::mpsc::UnboundedReceiver<String>, id: &str| loop {
+            let v: Value = serde_json::from_str(&sent.recv().await.unwrap()).unwrap();
+            if v["type"] == "command.result" && v["requestId"] == id {
+                break v["result"].clone();
+            }
+        };
+        let mut m = ManagedSession::new(SID, "t-cvp", own_pid(), &f.dir.to_string_lossy(), "cvp");
+        m.account = Some("home".into());
+        d.managed().add(m);
+        // What apply_meta took from the transcript (TranscriptMeta::cvp), as launched_view gets it.
+        let view = |from_refusal: Option<SessionCvp>| {
+            let info = SessionInfo {
+                cvp: from_refusal,
+                ..serde_json::from_value(
+                    json!({ "sessionId": SID, "cwd": "/x", "status": "idle", "rcMode": "none", "prLinks": [] }),
+                )
+                .unwrap()
+            };
+            d.launched_view(vec![info]).pop().unwrap().cvp
+        };
+        let refusal = |enabled: bool, tier: Option<&str>| SessionCvp {
+            enabled,
+            source: CvpSource::Refusal,
+            tier: tier.map(str::to_string),
+        };
+
+        // Off, and no record: nothing.
+        assert_eq!(view(None), None);
+        d.on_hub_message(HubToDaemon::AccountCvpSet {
+            request_id: "on".into(),
+            agent: AgentKind::Claude,
+            account: "home".into(),
+            enabled: true,
+        });
+        assert_eq!(reply(&mut sent, "on").await["ok"], true);
+        assert!(d.accounts.cvp("home"));
+        let listed = d.accounts.machine(true, false, false).claude.unwrap();
+        assert_eq!(listed.accounts[0].cvp, Some(true));
+
+        // The setting only: the session shows it from its start.
+        let by_account = SessionCvp {
+            enabled: true,
+            source: CvpSource::Account,
+            tier: None,
+        };
+        assert_eq!(view(None), Some(by_account));
+        // The transcript's status goes first: in the program with its tier, or out of it though the setting is on.
+        assert_eq!(
+            view(Some(refusal(true, Some("defense")))),
+            Some(refusal(true, Some("defense")))
+        );
+        assert_eq!(view(Some(refusal(false, None))), Some(refusal(false, None)));
+        // …and never changes the setting.
+        assert!(d.accounts.cvp("home"));
+
+        // Codex's accounts have none; an account not saved is refused.
+        d.on_hub_message(HubToDaemon::AccountCvpSet {
+            request_id: "codex".into(),
+            agent: AgentKind::Codex,
+            account: "home".into(),
+            enabled: true,
+        });
+        assert_eq!(reply(&mut sent, "codex").await["ok"], false);
+        d.on_hub_message(HubToDaemon::AccountCvpSet {
+            request_id: "unknown".into(),
+            agent: AgentKind::Claude,
+            account: "6f9619ff-8b86-d011-b42d-00c04fc964ff".into(),
+            enabled: true,
+        });
+        assert_eq!(reply(&mut sent, "unknown").await["ok"], false);
+
+        // Off again: only a record of the transcript says it.
+        d.on_hub_message(HubToDaemon::AccountCvpSet {
+            request_id: "off".into(),
+            agent: AgentKind::Claude,
+            account: "home".into(),
+            enabled: false,
+        });
+        assert_eq!(reply(&mut sent, "off").await["ok"], true);
+        assert_eq!(view(None), None);
+        assert_eq!(view(Some(refusal(true, None))), Some(refusal(true, None)));
+
+        // A session started outside Gasho has no account known: only its transcript's.
+        d.accounts.set_cvp("home", true).await.unwrap();
+        d.managed().remove(SID);
+        assert_eq!(view(None), None);
+        assert_eq!(view(Some(refusal(true, None))), Some(refusal(true, None)));
+    });
+}
