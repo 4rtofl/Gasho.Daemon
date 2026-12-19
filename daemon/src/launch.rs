@@ -45,8 +45,8 @@ use crate::screen::{
     trust_question, typed_in_box,
 };
 use crate::session_args::{
-    SessionCommands, agent_worktree_args, guard_hooks, question_hooks, session_commands, status_line_launch,
-    user_status_line,
+    SessionCommands, agent_worktree_args, chat_read_hooks, guard_hooks, question_hooks, session_commands,
+    status_line_launch, user_status_line,
 };
 use crate::sessions::{AgentRow, list_agents, read_registry, session_status};
 use crate::terminal::{BoxFuture, SessionTerminal, TerminalStart};
@@ -317,6 +317,8 @@ pub struct ClaudeStarted {
     /// Claude Code asked how to resume an old, long session, and was answered with Esc (the full session, as it is).
     pub resume_asked: bool,
     pub mcp_declined: bool,
+    /// ManagedSession::reads_attachments.
+    pub reads_attachments: bool,
 }
 
 pub struct StartFailed {
@@ -956,6 +958,7 @@ impl Daemon {
         m.reaction_id = reaction.map(String::from);
         if chat {
             m.profile = Some("chat".into());
+            m.reads_attachments = started.reads_attachments;
             self.l().chat_folders.add(&dir_text);
         }
         // Claude Code goes on with --effort after /clear too, which nothing says then.
@@ -1064,8 +1067,16 @@ impl Daemon {
         // goes to a session of its own there, which Gasho shows.
         let user = user_status_line(Path::new(dir), &self.cfg.claude_dir);
         let mut more = Map::new();
+        // A chat reads the files attached to it, which its hook alone holds it to: the person's `disableAllHooks` would
+        // leave every file to Read.
+        let reads = o.chat && self.beta_enabled(crate::daemon::beta::CHAT_ATTACHMENTS);
         // Work in a worktree goes to a session of its own there; Claude's questions are answered in Gasho.
-        let mut hooks = guard_hooks(&commands.guard);
+        let mut hooks = if reads {
+            more.insert("disableAllHooks".into(), Value::Bool(false));
+            chat_read_hooks(&commands.chat_read, &self.cfg.attachments_dir)
+        } else {
+            guard_hooks(&commands.guard)
+        };
         hooks.extend(question_hooks(&commands.question, self.cfg.hook_port));
         more.insert("hooks".into(), Value::Object(hooks));
         // Fast mode is this session's own: it starts off, and Gasho turns it on for this session only (fast_setting.rs).
@@ -1096,7 +1107,7 @@ impl Daemon {
         let screen_key = mcp.as_ref().and_then(|m| m.key()).map(String::from);
         if o.chat {
             // A chat has no tool to work in a worktree with, nor the Skill tool.
-            args.extend(crate::chat::claude_chat_args(mcp.as_ref()));
+            args.extend(crate::chat::claude_chat_args(mcp.as_ref(), reads));
         } else if let Some(reaction) = reaction {
             // A Reaction's conversation (in its folder, also opened again or woken): told which automation it changes.
             args.extend(crate::session_args::reaction_args(
@@ -1137,11 +1148,12 @@ impl Daemon {
                 format!(" with {}", claude_args.join(" "))
             }
         );
-        let started = self.claude_listed(&terminal, pid, dir, rc_name, &o).await;
-        if let (Ok(s), Some(key)) = (&started, &screen_key) {
-            self.bind_screen_key(key, &s.session_id);
+        let mut started = self.claude_listed(&terminal, pid, dir, rc_name, &o).await?;
+        started.reads_attachments = reads;
+        if let Some(key) = &screen_key {
+            self.bind_screen_key(key, &started.session_id);
         }
-        started
+        Ok(started)
     }
 
     /// Answers what a Claude Code asks while it starts, until its file (or `claude agents`) has its session id.
@@ -1268,6 +1280,7 @@ impl Daemon {
                     pid,
                     resume_asked,
                     mcp_declined,
+                    reads_attachments: false,
                 });
             }
             if !is_alive(pid) {
@@ -1513,12 +1526,13 @@ impl Daemon {
         }
         // By the session's id from here on: `session_id` can be one the session had before /clear, and /clear can give
         // it a new id while the files are written.
-        let Some((id, terminal, hibernated, chat)) = self.managed().find(session_id).map(|m| {
+        let Some((id, terminal, hibernated, chat, reads)) = self.managed().find(session_id).map(|m| {
             (
                 m.session_id.clone(),
                 m.terminal.clone(),
                 m.hibernated.is_some(),
                 m.is_chat(),
+                m.reads_attachments,
             )
         }) else {
             return error(
@@ -1539,6 +1553,15 @@ impl Daemon {
         let shell = (!chat).then(|| shell_input_problem(body, files.len())).flatten();
         if let Some(refused) = refused_command(body).or(shell) {
             return error(refused);
+        }
+        // A hibernated chat starts again with Read, or without it, as a chat started now does.
+        let reads = if hibernated {
+            self.beta_enabled(crate::daemon::beta::CHAT_ATTACHMENTS)
+        } else {
+            reads
+        };
+        if chat && !files.is_empty() && !reads {
+            return error(crate::chat::CANNOT_READ_FILES);
         }
         let body = if chat {
             crate::chat::claude_chat_text(body)
