@@ -777,6 +777,15 @@ impl Accounts {
         }
     }
 
+    /// Whether the account `id` of `agent` is logged in now, as its CLI says (not as it was last read). An API
+    /// connection has no login: saved, it is.
+    pub async fn logged_in(&self, agent: Agent, id: &str) -> bool {
+        if agent == Agent::Claude && self.is_api(id) {
+            return true;
+        }
+        self.read_state(agent, id).await.status == AgentStatus::Available
+    }
+
     /// Codex's answer to account/rateLimits/read for the account `id`, from an app-server of its own on stdio. It takes
     /// no params, as the sessions' app-server is asked (codex_sessions.rs).
     pub async fn read_codex_limits(&self, id: &str) -> Result<Value, String> {
