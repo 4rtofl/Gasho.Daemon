@@ -851,3 +851,30 @@ async fn qwen_code_is_launched_only_while_its_beta_feature_is_enabled_and_says_w
     // Nothing of it is told while it is not found.
     assert!(d.state.lock().unwrap().qwen.is_none());
 }
+
+// 4rtofl/Gasho.Daemon#301: only a session of Claude Code goes on with another account.
+#[tokio::test]
+async fn a_session_of_antigravity_is_not_switched_to_another_account() {
+    let f = Fixture::new();
+    let (d, mut sent) = f.daemon(Some(AgentStatus::Available));
+    d.enable_beta(&[crate::daemon::beta::SESSION_ACCOUNT_SWITCH]);
+    let r = launch(&d, &mut sent, &f, None).await;
+    let id = r["sessionId"].as_str().unwrap().to_string();
+    let mut seen = Vec::new();
+    let r = ask(
+        &d,
+        &mut sent,
+        &mut seen,
+        HubToDaemon::SessionSwitchAccount {
+            request_id: "switch".into(),
+            session_id: id,
+            account: "home".into(),
+        },
+    )
+    .await;
+    assert_eq!(r["ok"], json!(false), "{r}");
+    assert!(
+        r["error"].as_str().unwrap().contains("Claude Code のセッションだけ"),
+        "{r}"
+    );
+}

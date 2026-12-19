@@ -1276,6 +1276,10 @@
               "description": "Answers schedule.create, schedule.edit and schedule.cancel, and sends scheduledMessages.",
               "type": "boolean"
             },
+            "canSwitchAccount": {
+              "description": "Answers session.switchAccount (the Beta feature session-account-switch is enabled).",
+              "type": "boolean"
+            },
             "canTerminal": {
               "description": "Answers terminal.open (a login shell in a session's folder).",
               "type": "boolean"
@@ -3203,6 +3207,31 @@
             }
           },
           "required": [
+            "requestId",
+            "sessionId",
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "account": {
+              "type": "string"
+            },
+            "requestId": {
+              "type": "string"
+            },
+            "sessionId": {
+              "type": "string"
+            },
+            "type": {
+              "const": "session.switchAccount",
+              "type": "string"
+            }
+          },
+          "required": [
+            "account",
             "requestId",
             "sessionId",
             "type"

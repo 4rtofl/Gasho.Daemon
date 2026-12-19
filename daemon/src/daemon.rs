@@ -19,7 +19,7 @@ pub(crate) mod awaiting;
 pub(crate) mod beta;
 pub(crate) mod busy;
 pub(crate) mod codex;
-mod conversation;
+pub(crate) mod conversation;
 pub(crate) mod pins;
 mod reactions;
 mod reads;
@@ -1566,6 +1566,7 @@ impl Daemon {
             can_end: Some(true),
             can_pin_sessions: Some(true),
             can_schedule_messages: self.beta.enabled(beta::SCHEDULED_MESSAGES).then_some(true),
+            can_switch_account: self.beta_enabled(beta::SESSION_ACCOUNT_SWITCH).then_some(true),
             can_cancel_input: Some(true),
             can_follow_hub: Some(self.cfg.server.is_some()),
             can_launch: s.can_launch,
@@ -1721,6 +1722,7 @@ impl Daemon {
             | H::SessionFork { .. }
             | H::SessionHistory { .. }
             | H::SessionResume { .. }
+            | H::SessionSwitchAccount { .. }
             | H::SessionWake { .. } => return,
             // Answered by on_busy_message.
             H::SessionInterrupt { .. } | H::SessionStopTask { .. } | H::PermissionAnswer { .. } => return,
