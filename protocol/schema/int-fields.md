@@ -141,6 +141,16 @@ gasho-daemon は送らない。gasho-hub（Go、4rtofl/Gasho.Hub#103）が作る
 |---|---|---|---|
 | 512 | TranscriptTurn.index | 読んだ entry の数（`starts.len()`）か、切り替えの記録の添字 | daemon/src/transcript.rs の TranscriptTail::read、daemon/src/turns.rs |
 
+## セッションの環境でエージェントを動かす（4rtofl/Gasho.Daemon#311）
+
+| 行 | 型.フィールド | 根拠 | 箇所 |
+|---|---|---|---|
+| 1930 | SessionRunAsk.timeoutMs | プラグインが `ctx.session.run` に渡した値。SDK が丸めて送り、gasho-daemon が 1 秒〜1 時間に収める | plugin-sdk/src/host.ts、daemon/src/plugin_runs.rs |
+| 1990 | FromHost run.id | SDK が数え上げる番号 | plugin-sdk/src/host.ts |
+| 1992 | FromHost run.input.id・run.stop.id | run.id | 同上 |
+| 1971 | ToHost run.output.id | run.id | daemon/src/plugin_runs.rs |
+| 1976 | ToHost run.exit.id・code | run.id と、`ExitStatus::code()`（i32） | 同上 |
+
 ## 印を付けなかった `percent` について
 
 `ContextWindow.percent`・`UsageWindow.percent`・`PlanUsageWindow.percent` は、Claude Code の status line と get_usage の値をそのまま入れていて、整数の保証はない（`ContextWindow.percent` のコメントは「a whole number」だが、確かめていない）。f64 のままにしたのは正しい。
