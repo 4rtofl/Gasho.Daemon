@@ -805,7 +805,7 @@ fn a_chat_of_claude_code_starts_with_web_tools_only_and_is_marked_saved_and_its_
         assert_eq!(r.session_id.as_deref(), Some(SID), "{r:?}");
         let args = fake.started.lock().unwrap()[0].args.clone();
         assert_eq!(args[0], "--remote-control=天気");
-        for a in crate::chat::claude_chat_args(None) {
+        for a in crate::chat::claude_chat_args(None, false) {
             assert!(args.contains(&a), "{a} in {args:?}");
         }
         // No plugin with the skill to start sessions, no rule about worktrees.
@@ -821,6 +821,66 @@ fn a_chat_of_claude_code_starts_with_web_tools_only_and_is_marked_saved_and_its_
         let folders: Value =
             serde_json::from_str(&std::fs::read_to_string(f.dir.join("chat-folders.json")).unwrap()).unwrap();
         assert_eq!(folders, json!([folder_of(&f)]));
+    });
+}
+
+// 4rtofl/Gasho.Epic#1002
+#[test]
+fn with_chat_attachments_a_chat_of_claude_code_has_read_held_to_its_attachments_and_other_sessions_do_not() {
+    rt().block_on(async {
+        for (beta, profile) in [
+            (true, Some(SessionProfile::Chat)),
+            (false, Some(SessionProfile::Chat)),
+            (true, None),
+        ] {
+            let f = fixture();
+            let fake = Arc::new(FakeStart::new(&f));
+            let (d, _) = f.daemon(fake.clone());
+            if beta {
+                d.enable_beta(&[crate::daemon::beta::CHAT_ATTACHMENTS]);
+            }
+            let chat = profile.is_some();
+            let r = d
+                .launch_with_profile(
+                    &folder_of(&f),
+                    Some("添付"),
+                    true,
+                    Some(AgentKind::Claude),
+                    false,
+                    None,
+                    None,
+                    None,
+                    profile,
+                    None,
+                    false,
+                    None,
+                )
+                .await;
+            assert_eq!(r.session_id.as_deref(), Some(SID), "{r:?}");
+            let args = fake.started.lock().unwrap()[0].args.clone();
+            let settings = settings_of(&args);
+            let reads = beta && chat;
+            assert_eq!(d.managed().get(SID).unwrap().reads_attachments, reads);
+            assert_eq!(args.iter().any(|a| a == "--tools=WebSearch,WebFetch,Read"), reads);
+            // Nothing allows Read but the hook.
+            assert!(
+                !args
+                    .iter()
+                    .any(|a| a.starts_with("--allowedTools") && a.contains("Read"))
+            );
+            let before_tools = if reads {
+                crate::session_args::chat_read_hooks(
+                    &[HOST.into(), "chat-read-hook".into()],
+                    &f.dir.join("attachments"),
+                )
+            } else {
+                guard_hooks(&[HOST.into(), "worktree-guard-hook".into()])
+            };
+            assert_eq!(settings["hooks"]["PreToolUse"], before_tools["PreToolUse"]);
+            // The person's own setting to run no hook does not take the chat's away.
+            assert_eq!(settings.get("disableAllHooks"), reads.then_some(&json!(false)));
+            assert!(settings["hooks"]["PermissionRequest"].is_array());
+        }
     });
 }
 
@@ -2775,11 +2835,17 @@ fn in_a_chat_a_text_starting_with_an_exclamation_mark_goes_to_the_model_as_a_mes
         assert_eq!(c.ran(), Vec::<String>::new());
         assert_eq!(c.submitted(), [" !touch x", " !ls -a\n!rm y", " !"]);
         assert!(!c.s().shell);
-        // With files, too: mentioned after the message, as for any other.
         let file = InputFile {
             name: "a.png".into(),
             data: base64::engine::general_purpose::STANDARD.encode("png"),
         };
+        // A chat started without Read takes no files, and nothing of them is kept.
+        let r = d.input("r", SID, "見て", Switches::default(), vec![file.clone()]).await;
+        assert_eq!(r.error.as_deref(), Some(crate::chat::CANNOT_READ_FILES));
+        assert!(!f.dir.join("attachments").exists());
+        assert_eq!(c.submitted().len(), 3);
+        // With files, too: mentioned after the message, as for any other.
+        d.managed().get_mut(SID).unwrap().reads_attachments = true;
         let r = d.input("r", SID, "!見て", Switches::default(), vec![file]).await;
         assert!(r.ok, "{:?}", r.error);
         let sent = c.submitted();
@@ -3614,7 +3680,7 @@ fn claude_code_gets_gashos_mcp_server_with_every_tool_and_their_paragraphs() {
             tools: crate::session_args::Tools::ALL,
             screen: None,
         };
-        for a in crate::chat::claude_chat_args(Some(&mcp)) {
+        for a in crate::chat::claude_chat_args(Some(&mcp), false) {
             assert!(args.contains(&a), "{a} in {args:?}");
         }
         assert_eq!(

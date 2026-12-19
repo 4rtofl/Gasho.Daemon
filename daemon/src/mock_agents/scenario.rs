@@ -1685,6 +1685,8 @@ mod tests {
         let mut known: Vec<&str> = CATALOG.iter().map(|e| e.id).collect();
         known.sort();
         shown.sort();
+        // A component may have more figures than one (the candlesticks with and without a name and an exchange).
+        shown.dedup();
         assert_eq!(shown, known);
         let r = check_visual(wrong, true);
         assert!(!r.ok && !r.errors.is_empty());

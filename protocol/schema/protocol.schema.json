@@ -242,6 +242,57 @@
       ],
       "type": "string"
     },
+    "AntigravityUsage": {
+      "additionalProperties": false,
+      "description": "The usage limits of an account of Antigravity, as gasho-daemon read them with `agy usage --json`: each group of models has limits of its own. `groups` is empty when agy could not tell them (not installed, or not logged in).",
+      "properties": {
+        "at": {
+          "$ref": "#/definitions/Int",
+          "description": "When they were read (ms since the epoch, the working server's clock)."
+        },
+        "groups": {
+          "items": {
+            "$ref": "#/definitions/AntigravityUsageGroup"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "at",
+        "groups"
+      ],
+      "type": "object"
+    },
+    "AntigravityUsageGroup": {
+      "additionalProperties": false,
+      "description": "A group of Antigravity's models, which share a 5-hour limit and a weekly one (a group of `agy usage`).",
+      "properties": {
+        "fiveHour": {
+          "$ref": "#/definitions/PlanUsageWindow",
+          "description": "The 5-hour limit (window \"5h\"); `resetsAt` absent when agy tells no time."
+        },
+        "models": {
+          "description": "The names of the group's models, as agy names them (those of its models' list); empty when agy does not tell them.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "name": {
+          "description": "The group's name, as agy names it (\"Gemini Models\", …).",
+          "type": "string"
+        },
+        "weekly": {
+          "$ref": "#/definitions/PlanUsageWindow",
+          "description": "The weekly limit (window \"weekly\")."
+        }
+      },
+      "required": [
+        "name",
+        "models"
+      ],
+      "type": "object"
+    },
     "AskedOption": {
       "additionalProperties": false,
       "properties": {
@@ -1272,6 +1323,10 @@
               "description": "Answers usage.get with agent and account.",
               "type": "boolean"
             },
+            "canReadAntigravityUsage": {
+              "description": "Answers usage.get with agent antigravity (while the Beta feature antigravity-usage is enabled).",
+              "type": "boolean"
+            },
             "canReadUsage": {
               "description": "Answers usage.get.",
               "type": "boolean"
@@ -1684,6 +1739,9 @@
             },
             "agent": {
               "$ref": "#/definitions/UsageAgent"
+            },
+            "antigravity": {
+              "$ref": "#/definitions/AntigravityUsage"
             },
             "codex": {
               "$ref": "#/definitions/CodexLimits"
@@ -6495,7 +6553,8 @@
       "description": "The agents whose accounts' usage limits usage.get reads.",
       "enum": [
         "claude",
-        "codex"
+        "codex",
+        "antigravity"
       ],
       "type": "string"
     },

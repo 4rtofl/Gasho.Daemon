@@ -9,6 +9,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
+use base64::Engine;
 use gasho_protocol::{AgentDefault, AgentDefaults, AgentInfo, AgentKind, AgentStatus, HubToDaemon, PermissionDecision};
 use indexmap::IndexMap;
 use serde_json::{Value, json};
@@ -632,6 +633,31 @@ async fn a_chat_of_antigravity_starts_which_its_operations_say() {
             .any(|s| s["sessionId"] == json!(id) && s["profile"] == json!("chat"))
     })
     .await;
+
+    // It has no tool to read files with, so it takes images only (4rtofl/Gasho.Epic#1002).
+    let attach = |rid: &str, name: &str, data: &[u8]| HubToDaemon::SessionInput {
+        request_id: rid.into(),
+        session_id: id.clone(),
+        text: "見て".into(),
+        model: None,
+        effort: None,
+        ultracode: None,
+        fast: None,
+        agent_model: None,
+        agent_effort: None,
+        files: Some(vec![gasho_protocol::InputFile {
+            name: name.into(),
+            data: base64::engine::general_purpose::STANDARD.encode(data),
+        }]),
+        via: None,
+    };
+    let attached = f.tmp.path().join("attachments").join(&id);
+    let r = ask(&d, &mut sent, &mut seen, attach("pdf", "a.pdf", b"%PDF-1.4")).await;
+    assert_eq!(r["error"], json!(crate::chat::AGY_IMAGES_ONLY));
+    assert_eq!(std::fs::read_dir(&attached).unwrap().count(), 0);
+    let r = ask(&d, &mut sent, &mut seen, attach("png", "a.png", b"\x89PNG\r\n\x1a\n")).await;
+    assert_eq!(r["ok"], json!(true), "{r}");
+    assert_eq!(std::fs::read_dir(&attached).unwrap().count(), 1);
 
     // The folder is a chat's from now on: a session started there without the profile is a chat too.
     let r = d
