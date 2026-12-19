@@ -1498,3 +1498,29 @@ async fn a_session_of_codex_runs_with_the_account_asked_for_and_a_switch_stops_n
     assert_eq!(r["inUse"], json!(["thread-w"]));
     assert_eq!(r["ok"], false);
 }
+
+// 4rtofl/Gasho.Daemon#301: only a session of Claude Code goes on with another account.
+#[tokio::test]
+async fn a_session_of_codex_is_not_switched_to_another_account() {
+    let f = Fixture::new();
+    let (d, mut sent) = f.daemon();
+    d.enable_beta(&[crate::daemon::beta::SESSION_ACCOUNT_SWITCH]);
+    let mut seen = Vec::new();
+    launched(&f, &d, &mut sent, &mut seen).await;
+    let r = ask(
+        &d,
+        &mut sent,
+        &mut seen,
+        HubToDaemon::SessionSwitchAccount {
+            request_id: "switch".into(),
+            session_id: THREAD.into(),
+            account: "home".into(),
+        },
+    )
+    .await;
+    assert_eq!(r["ok"], false, "{r}");
+    assert!(
+        r["error"].as_str().unwrap().contains("Claude Code のセッションだけ"),
+        "{r}"
+    );
+}
