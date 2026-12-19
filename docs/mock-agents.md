@@ -349,7 +349,11 @@ gasho-daemon の本物向けの処理は、モックのために変えていま�
 - アカウントは、gasho-daemon が渡すフォルダー（Claude Code の `CLAUDE_CONFIG_DIR`、Codex の `CODEX_HOME`、agy の `HOME`）で分けます。ログインは、本物の CLI と同じ所のファイル（`.credentials.json`・`auth.json`・`.gemini/antigravity-cli/antigravity-oauth-token`）に、作り物のメールアドレスとプランを書きます。トークンは書きません
 - そのフォルダーがモックのフォルダー（`mock-agents/`）の外なら、`home` とみなし、読みも書きもしません。本物の `~/.claude`・`~/.codex`・`~/.gemini` に触れないためです
 - モックを有効にすると、gasho-daemon は、アカウントの一覧（`accounts.json`・`accounts/`）を、本物のものと分けて `mock-agents/` に置きます。Codex と Antigravity の `home` も、`mock-agents/codex/` と `mock-agents/agy-home/` にします。アカウントのフォルダーは `home` の中へのリンクを持つので、どれもモックのフォルダーの中を指します。モックを有効にしていないときは、どれも変わりません
-- アカウントの切り替え（Beta 機能 `session-account-switch`。`docs/accounts.md` の「セッションのアカウントの切り替え」）も、本物と同じに動きます。Claude Code のアカウントを 1 つ足せば、待ち状態のモックのセッションを、そのアカウントへ切り替えて、同じ会話を続けられます。ターンの最中に断られることは、`/mock:long`（少しずつ書く返事）の最中に切り替えて確かめます
+- アカウントの切り替え（Beta 機能 `session-account-switch`。`docs/accounts.md` の「セッションのアカウントの切り替え」）も、本物と同じに動きます。切り替えは、休止の前と同じ許可のモードで起こすために、そのモードを画面から読みます。モックの Claude Code は、本物（2.1.327）と同じ形で、起動したときの `--permission-mode` のモードを入力欄の下に出します。`--permission-mode` が無いとき（Gasho から起動したとき）は `⏸ manual mode on · ? for shortcuts`、`auto` なら `⏵⏵ auto mode on (shift+tab to cycle)` です。検証ステージでは、次のように確かめます
+  1. Beta 機能の画面で「セッションのアカウントの切り替え」を On にし、アカウントの「＋」から Claude Code のアカウントを 1 つ足す
+  2. Claude Code のモックのセッションを起動し、何か 1 つ送る（`/mock:plain` など）。まだ会話が無いセッションは断られる
+  3. 待ち状態になったら、入力欄の「＋」→「アカウントを切り替え」で、足したアカウントを選んで切り替える。同じ会話が、同じセッションとして続き、セッションのアカウントが新しいものになる
+  4. ターンの最中に断られることは、`/mock:ask`（許可）を送り、権限の確認を待っているあいだに「＋」を開いて確かめる。「アカウントを切り替え」が薄くなり、「ターンの最中は、アカウントを切り替えられません。…」が出る。`/mock:long` は、検証ステージでは 2 秒ほどで書き終わるので、その最中に「＋」を開くのは難しい
 - 会話は、どのアカウントでも、モックの同じ所（`claude/`・`codex/mock-threads/`・`agy/sessions/`）に書きます。本物でも、アカウントのフォルダーは `home` の会話へのリンクを持つので、同じに見えます。Codex の app-server は、アカウントごとに、そのアカウントのフォルダーの socket で動きます
 
 ## 作り
@@ -360,7 +364,7 @@ gasho-daemon の本物向けの処理は、モックのために変えていま�
 
 | エージェント | モックが答える口 |
 |---|---|
-| Claude Code | セッションの端末に、本物と同じ形の画面（バナー、入力の箱、許可のダイアログ）を描く。`sessions/<pid>.json` と会話の記録（`projects/<フォルダー>/<id>.jsonl`）を書く。設定のフック（`hooks relay`）と `--settings` のステータス行を、本物と同じに走らせる。`--version`・`auth status`・`auth login`・`auth logout`・`agents --json`・`-p` にも答える |
+| Claude Code | セッションの端末に、本物と同じ形の画面（バナー、入力の箱、その下の許可のモード、許可のダイアログ）を描く。`sessions/<pid>.json` と会話の記録（`projects/<フォルダー>/<id>.jsonl`）を書く。設定のフック（`hooks relay`）と `--settings` のステータス行を、本物と同じに走らせる。`--version`・`auth status`・`auth login`・`auth logout`・`agents --json`・`-p` にも答える |
 | Codex | `--version`・`login status`・`logout`、stdio の `app-server`（アカウントの読み取りとログイン）、`app-server daemon start`・`stop`。daemon start は、Unix socket の上の WebSocket で JSON-RPC を話す app-server を、切り離して起動する |
 | Antigravity | `--version`・`models`・`login --no-browser`・`login --status`・`logout`、`acp`（ACP を標準入出力で話す）。`session/load` で、過去の会話を流し直す |
 

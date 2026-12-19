@@ -3,8 +3,8 @@
 // SPDX-License-Identifier: MPL-2.0
 
 // The mock of Claude Code's CLI (`gasho-daemon mock-agent claude …`, mock_agents.rs). In a session's terminal it draws
-// what gasho-daemon reads of Claude Code's screen (the banner, the prompt box, the permission dialog; screen.rs,
-// dialogs.rs), and keeps what it reads in Claude Code's folder: sessions/<pid>.json and the transcript
+// what gasho-daemon reads of Claude Code's screen (the banner, the prompt box, the permission mode under it, the
+// permission dialog; screen.rs, dialogs.rs), and keeps what it reads in Claude Code's folder: sessions/<pid>.json and the transcript
 // projects/<folder>/<session>.jsonl (sessions.rs, transcript.rs). It runs the hooks of its settings and the status
 // line of --settings as Claude Code does, so the permission it asks for reaches Gasho through `hooks relay`. Its
 // folder is the mocks' own (claude/): it reads and writes nothing of a real Claude Code. Also `claude --version`,
@@ -236,6 +236,7 @@ pub struct Args {
     pub fork: bool,
     pub model: Option<String>,
     pub effort: Option<String>,
+    pub permission_mode: Option<String>,
     pub settings: Option<Value>,
     /// The screen tools of Gasho's MCP server in --mcp-config (mock_agents/screen.rs).
     pub screen: Option<super::screen::ScreenEnv>,
@@ -261,6 +262,7 @@ impl Args {
                 "--fork-session" => a.fork = true,
                 "--model" => a.model = value(),
                 "--effort" => a.effort = value(),
+                "--permission-mode" => a.permission_mode = value(),
                 "--settings" => a.settings = value().and_then(|s| serde_json::from_str(&s).ok()),
                 _ => {}
             }
@@ -909,6 +911,23 @@ struct Tui {
     /// Fast mode is on: its `↯` by the prompt (the footer under the box here; Claude Code's documentation says only
     /// "next to the prompt").
     fast: bool,
+    /// What --permission-mode said; None when it was not given.
+    permission_mode: Option<String>,
+}
+
+/// The line under the prompt box that says the permission mode, as Claude Code 2.1.327 draws it (the forms
+/// screen::permission_mode_shown reads). Without --permission-mode it starts in the manual mode, which it also takes as
+/// "default". None for a mode it does not know.
+fn mode_line(mode: Option<&str>) -> Option<&'static str> {
+    Some(match mode.unwrap_or("manual") {
+        "manual" | "default" => "⏸ manual mode on · ? for shortcuts",
+        "acceptEdits" => "⏵⏵ accept edits on (shift+tab to cycle)",
+        "plan" => "⏸ plan mode on (shift+tab to cycle)",
+        "auto" => "⏵⏵ auto mode on (shift+tab to cycle)",
+        "dontAsk" => "⏵⏵ don't ask on (shift+tab to cycle)",
+        "bypassPermissions" => "⏵⏵ bypass permissions on (shift+tab to cycle)",
+        _ => return None,
+    })
 }
 
 impl Tui {
@@ -947,10 +966,11 @@ impl Tui {
                 }
             }
             bottom.push(rule);
+            let mode = mode_line(self.permission_mode.as_deref()).unwrap_or("? for shortcuts");
             bottom.push(if self.fast {
-                "  ↯ · ? for shortcuts".into()
+                format!("  {mode} · ↯")
             } else {
-                "  ? for shortcuts".into()
+                format!("  {mode}")
             });
         }
         let mut top: Vec<String> = self.banner.clone();
@@ -2226,6 +2246,7 @@ fn interactive(dir: &Path, args: &Args) -> Result<(), String> {
             dialog: None,
             ultracode: false,
             fast: false,
+            permission_mode: args.permission_mode.clone(),
         }),
     });
     let _raw = Raw::on();
@@ -2512,6 +2533,22 @@ fn shown_lines(file: &Path) -> Vec<String> {
 /// `transcript` and whose sample files go in `files` (files/ of the mocks' folder); then the work it left in the
 /// background, to its end.
 #[cfg(test)]
+/// The line an idle mock Claude Code started with `--permission-mode` (None: without it) draws under its prompt box.
+#[cfg(test)]
+pub(crate) fn footer_for_tests(permission_mode: Option<&str>) -> String {
+    let tui = Tui {
+        banner: Vec::new(),
+        lines: Vec::new(),
+        input: String::new(),
+        busy: false,
+        dialog: None,
+        ultracode: false,
+        fast: false,
+        permission_mode: permission_mode.map(String::from),
+    };
+    tui.render(50, 50).pop().unwrap_or_default()
+}
+
 pub fn run_for_tests(transcript: &Path, session_id: &str, cwd: &str, files: &Path, prompt: &str) {
     let dir = transcript.parent().unwrap();
     let s = Arc::new(Session {
@@ -2524,6 +2561,7 @@ pub fn run_for_tests(transcript: &Path, session_id: &str, cwd: &str, files: &Pat
                 dialog: None,
                 ultracode: false,
                 fast: false,
+                permission_mode: None,
             }),
         }),
         registry: Mutex::new(Registry {
@@ -2626,8 +2664,8 @@ mod tests {
     }
 
     use crate::screen::{
-        Screen, at_bottom, banner_model, prompt_box_lines, prompt_fast, prompt_holds, prompt_rule_ultracode,
-        read_screen, status_line, typed_in_box,
+        Screen, at_bottom, banner_model, permission_mode_shown, prompt_box_lines, prompt_fast, prompt_holds,
+        prompt_rule_ultracode, read_screen, status_line, typed_in_box,
     };
 
     /// The screen as gasho-daemon reads it from the terminal host's dump.
@@ -2648,6 +2686,7 @@ mod tests {
             dialog: None,
             ultracode: false,
             fast: false,
+            permission_mode: None,
         }
     }
 
@@ -2661,6 +2700,31 @@ mod tests {
         assert_eq!(typed_in_box(&screen).as_deref(), Some(""));
         assert_eq!(banner_model(s).as_deref(), Some("Opus 5.5"));
         assert_eq!(status_line(s), None);
+    }
+
+    #[test]
+    fn the_permission_mode_it_started_in_is_read_from_under_the_box_as_claude_codes_fast_mode_or_not() {
+        let mut t = tui();
+        let modes = [
+            (None, Some("manual")),
+            (Some("default"), Some("manual")),
+            (Some("manual"), Some("manual")),
+            (Some("acceptEdits"), Some("acceptEdits")),
+            (Some("plan"), Some("plan")),
+            (Some("auto"), Some("auto")),
+            (Some("dontAsk"), Some("dontAsk")),
+            // Read as none on purpose (screen::permission_mode_shown).
+            (Some("bypassPermissions"), None),
+        ];
+        for fast in [false, true] {
+            t.fast = fast;
+            for (flag, read) in modes {
+                t.permission_mode = flag.map(String::from);
+                let s = &screen_of(&t).plain;
+                assert_eq!(permission_mode_shown(s), read, "{flag:?}, fast {fast}");
+                assert_eq!(prompt_fast(s), fast, "{flag:?}");
+            }
+        }
     }
 
     #[test]
@@ -2754,12 +2818,15 @@ mod tests {
             "abc".into(),
             "--fork-session".into(),
             "--model=sonnet".into(),
+            "--permission-mode".into(),
+            "manual".into(),
             "--settings".into(),
             r#"{"statusLine":{"command":"s"}}"#.into(),
         ]);
         assert_eq!(a.resume.as_deref(), Some("abc"));
         assert!(a.fork);
         assert_eq!(a.model.as_deref(), Some("sonnet"));
+        assert_eq!(a.permission_mode.as_deref(), Some("manual"));
         assert_eq!(a.settings.unwrap()["statusLine"]["command"], "s");
         assert_eq!(model_of(Some("sonnet")).0, "claude-sonnet-5-5");
     }

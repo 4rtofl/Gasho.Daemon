@@ -2332,6 +2332,33 @@ fn an_idle_session_goes_on_with_another_account_as_the_same_conversation_and_kee
     });
 }
 
+// The staging stage's sessions are the mock's (4rtofl/Gasho.Epic#995): what it draws under the box lets them switch.
+#[test]
+fn a_mock_claude_codes_session_is_switched_and_comes_back_in_the_mode_it_started_in() {
+    for (flag, mode) in [
+        (None, "manual"),
+        (Some("auto"), "auto"),
+        (Some("acceptEdits"), "acceptEdits"),
+        (Some("plan"), "plan"),
+    ] {
+        rt().block_on(async {
+            let s = setup().await;
+            switching(&s);
+            s.term.t().footer = crate::mock_agents::claude::footer_for_tests(flag);
+            let r = s.d.switch_account(SID, ACCOUNT).await;
+            assert!(r.ok, "{flag:?}: {r:?}");
+            assert!(
+                s.term.t().started[0]
+                    .args
+                    .windows(2)
+                    .any(|w| w == ["--permission-mode", mode]),
+                "{flag:?}"
+            );
+            assert_eq!(account_of(&s).as_deref(), Some(ACCOUNT));
+        });
+    }
+}
+
 #[test]
 fn a_hibernated_session_takes_the_account_without_waking_and_wakes_with_it() {
     rt().block_on(async {
