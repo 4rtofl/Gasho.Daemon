@@ -1187,7 +1187,8 @@ fn a_cvp_setting_read_from_accounts_json_keeps_only_claude_s_saved_logins() {
     let cleaned = saved.cleaned();
     assert_eq!(
         cleaned.claude.cvp.iter().map(String::as_str).collect::<Vec<_>>(),
-        [HOME, kept]
+        // In the order of a BTreeSet: the ids' own.
+        [kept, HOME]
     );
     assert!(cleaned.codex.cvp.is_empty());
 }
