@@ -3079,6 +3079,7 @@ impl Daemon {
                 i.launched_by = m.launched_by.as_ref().map(|lb| parent_now(&mg, lb));
                 i.profile = m.profile();
                 i.account.clone_from(&m.account);
+                i.cvp = self.session_cvp(m.account.as_deref());
                 // A Reaction's conversation (reactions.rs): known by its folder.
                 i.automation_id = self.reaction_of_folder(&m.cwd).filter(|id| reactions.contains(id));
                 i.reaction_id.clone_from(&m.reaction_id);
