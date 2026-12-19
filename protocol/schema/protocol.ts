@@ -494,8 +494,30 @@ export interface PlanUsage {
   account?: string;
 }
 
+/** A group of Antigravity's models, which share a 5-hour limit and a weekly one (a group of `agy usage`). */
+export interface AntigravityUsageGroup {
+  /** The group's name, as agy names it ("Gemini Models", …). */
+  name: string;
+  /** The names of the group's models, as agy names them (those of its models' list); empty when agy does not tell them. */
+  models: string[];
+  /** The 5-hour limit (window "5h"); `resetsAt` absent when agy tells no time. */
+  fiveHour?: PlanUsageWindow;
+  /** The weekly limit (window "weekly"). */
+  weekly?: PlanUsageWindow;
+}
+
+/**
+ * The usage limits of an account of Antigravity, as gasho-daemon read them with `agy usage --json`: each group of
+ * models has limits of its own. `groups` is empty when agy could not tell them (not installed, or not logged in).
+ */
+export interface AntigravityUsage {
+  /** When they were read (ms since the epoch, the working server's clock). */
+  at: Int;
+  groups: AntigravityUsageGroup[];
+}
+
 /** The agents whose accounts' usage limits usage.get reads. */
-export type UsageAgent = "claude" | "codex";
+export type UsageAgent = "claude" | "codex" | "antigravity";
 
 /** What the Gasho server knows of a working server's plan usage (usage.get): kept in memory, also while it is offline. */
 export interface MachineUsage {
@@ -503,6 +525,8 @@ export interface MachineUsage {
   usage?: PlanUsage;
   /** Codex's: the usage limits of the account, as its app-server told them (usage.get with agent codex). */
   codex?: CodexLimits;
+  /** Antigravity's: the usage limits of the account, as `agy usage` told them (usage.get with agent antigravity). */
+  antigravity?: AntigravityUsage;
   /** Why the latest read failed, when it did (after `usage`, if any). */
   error?: string;
   /** A read is under way. */
@@ -975,6 +999,11 @@ export interface MachineInfo {
   accounts?: MachineAccounts;
   /** Whether gasho-daemon reads the usage limits of each saved account of Claude Code and Codex (usage.get's agent, account). */
   canReadAccountUsage?: boolean;
+  /**
+   * Whether gasho-daemon reads the usage limits of Antigravity's accounts too (usage.get with agent antigravity): while
+   * the Beta feature antigravity-usage is enabled and agy is found. Absent from an older one.
+   */
+  canReadAntigravityUsage?: boolean;
   /** Whether Gasho can update this gasho-daemon, and how an update goes (absent from one older than updates from Gasho). */
   update?: DaemonUpdateInfo;
   /** The profiles gasho-daemon starts sessions with (session.launch's `profile`); absent from one that starts none. */
@@ -2074,6 +2103,8 @@ export type DaemonToHub =
       accounts?: MachineAccounts;
       /** Answers usage.get with agent and account. */
       canReadAccountUsage?: boolean;
+      /** Answers usage.get with agent antigravity (while the Beta feature antigravity-usage is enabled). */
+      canReadAntigravityUsage?: boolean;
       /** Whether Gasho can update it, and the update under way (sent again at each step). */
       update?: DaemonUpdateInfo;
       /** The profiles it starts sessions with (session.launch's `profile`), with every agent it can start. */
@@ -2131,9 +2162,17 @@ export type DaemonToHub =
   /**
    * The answer to usage.get: the plan's usage limits, or why they could not be read. `agent` and `account` are those of
    * usage.get, absent when it had none (the default account of Claude Code). Claude Code's limits are in `usage`,
-   * Codex's in `codex`.
+   * Codex's in `codex`, Antigravity's in `antigravity`.
    */
-  | { type: "usage"; agent?: UsageAgent; account?: string; usage?: PlanUsage; codex?: CodexLimits; error?: string }
+  | {
+      type: "usage";
+      agent?: UsageAgent;
+      account?: string;
+      usage?: PlanUsage;
+      codex?: CodexLimits;
+      antigravity?: AntigravityUsage;
+      error?: string;
+    }
   /**
    * The tokens used per day: the whole last year once connected, then the days whose totals changed, at most once a
    * minute. Each is the day's total, so that telling it again changes nothing.
@@ -2230,8 +2269,8 @@ export type HubToDaemon =
   /**
    * Reads the Claude.ai plan's usage limits with Claude Code's get_usage (answered with usage). A read of the last 30
    * seconds is told again rather than read anew. With `agent` and `account` (canReadAccountUsage), the limits of that
-   * account of that agent: Codex's are read with its app-server's account/rateLimits/read. Absent: the default account
-   * of Claude Code.
+   * account of that agent: Codex's are read with its app-server's account/rateLimits/read, Antigravity's with
+   * `agy usage --json` (canReadAntigravityUsage). Absent: the default account of Claude Code.
    */
   | { type: "usage.get"; agent?: UsageAgent; account?: string }
   /**

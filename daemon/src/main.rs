@@ -20,6 +20,7 @@ mod account_cli;
 mod accounts;
 mod acp_rpc;
 mod agy_hooks;
+mod agy_usage;
 mod antigravity;
 mod asleep;
 mod attach;

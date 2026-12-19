@@ -17,6 +17,7 @@ use indexmap::IndexMap;
 use serde_json::Value;
 
 use super::Daemon;
+use crate::agy_usage::AgyUsageCache;
 use crate::claude_tmp::{session_of_tmp_file, uid};
 use crate::config::DaemonConfig;
 use crate::plan_usage::PlanUsageReader;
@@ -107,6 +108,8 @@ pub(super) struct Reading {
     token_days_at: Mutex<i64>,
     /// Reads the Claude.ai plan's usage limits with Claude Code's get_usage (usage.get).
     pub(super) plan_usage: PlanUsageReader,
+    /// What `agy usage` last told of each account of Antigravity (usage.get with agent antigravity).
+    pub(super) agy_usage: AgyUsageCache,
     /// The titles of the turns (session-paging).
     pub(super) turn_titles: TurnTitles,
     polling: AtomicBool,
@@ -129,6 +132,7 @@ impl Reading {
             // In the plugins' data folder, where no Claude Code is taken for a session; "_" keeps it apart from a
             // plugin's own.
             plan_usage: PlanUsageReader::new(cfg.claude_bin.clone(), cfg.plugin_data_dir.join("_usage")),
+            agy_usage: AgyUsageCache::default(),
             turn_titles: TurnTitles::new(
                 cfg.claude_bin.clone(),
                 cfg.state_dir.join("turn-titles"),

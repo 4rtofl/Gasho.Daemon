@@ -11,7 +11,8 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use gasho_protocol::{
-    CodexLimits, CommandResult, DaemonToHub, GitHubRepo, HubToDaemon, PlanUsage, SessionRepo, UsageAgent,
+    AntigravityUsage, CodexLimits, CommandResult, DaemonToHub, GitHubRepo, HubToDaemon, PlanUsage, SessionRepo,
+    UsageAgent,
 };
 
 use super::{Daemon, GITHUB_CACHE, REPOS_CACHE, failed, fresh, spawn};
@@ -27,10 +28,11 @@ use crate::util::{home_dir, now_ms};
 
 const NO_SESSION: &str = "このセッションは見つかりません。";
 
-/// The usage limits usage.get read: Claude Code's, or Codex's.
+/// The usage limits usage.get read: Claude Code's, Codex's or Antigravity's.
 enum Limits {
     Claude(PlanUsage),
     Codex(CodexLimits),
+    Antigravity(AntigravityUsage),
 }
 
 fn ok() -> CommandResult {
@@ -149,19 +151,22 @@ impl Daemon {
                 d.hub.send(reply);
             }),
             H::UsageGet { agent, account } => spawn(self, move |d| async move {
-                let (usage, codex, error) = match d.usage_of(agent, account.as_deref()).await {
-                    Ok(Limits::Claude(u)) => (Some(u), None, None),
-                    Ok(Limits::Codex(l)) => (None, Some(l), None),
-                    Err(error) => {
-                        log!("could not read the plan's usage limits {error}");
-                        (None, None, Some(error))
+                let (mut usage, mut codex, mut antigravity, mut error) = (None, None, None, None);
+                match d.usage_of(agent, account.as_deref()).await {
+                    Ok(Limits::Claude(u)) => usage = Some(u),
+                    Ok(Limits::Codex(l)) => codex = Some(l),
+                    Ok(Limits::Antigravity(a)) => antigravity = Some(a),
+                    Err(e) => {
+                        log!("could not read the plan's usage limits {e}");
+                        error = Some(e);
                     }
-                };
+                }
                 d.hub.send(DaemonToHub::Usage {
                     agent,
                     account,
                     usage,
                     codex,
+                    antigravity,
                     error,
                 });
             }),
@@ -204,12 +209,14 @@ impl Daemon {
 
     /// The usage limits of `agent`'s account `account`: when neither is given, those of Claude Code's
     /// default account, as before. Codex's are read on the app-server of that account when the sessions have one
-    /// running, else on one of its own.
+    /// running, else on one of its own; Antigravity's with `agy usage`, while its Beta feature is enabled.
     async fn usage_of(&self, agent: Option<UsageAgent>, account: Option<&str>) -> Result<Limits, String> {
+        const NOT_READ: &str = "この種類のエージェントの使用量は読めません。";
         let agent = match agent {
             None | Some(UsageAgent::Claude) => Agent::Claude,
             Some(UsageAgent::Codex) => Agent::Codex,
-            Some(UsageAgent::Unrecognized) => return Err("この種類のエージェントの使用量は読めません。".into()),
+            Some(UsageAgent::Antigravity) if self.beta_enabled(super::beta::ANTIGRAVITY_USAGE) => Agent::Antigravity,
+            Some(UsageAgent::Antigravity | UsageAgent::Unrecognized) => return Err(NOT_READ.into()),
         };
         let default = self.accounts.default_id(agent);
         let id = account.unwrap_or(&default);
@@ -223,6 +230,10 @@ impl Daemon {
         if agent == Agent::Claude {
             let env = self.accounts.env(agent, id);
             return self.reading.plan_usage.read(id, env).await.map(Limits::Claude);
+        }
+        if agent == Agent::Antigravity {
+            let agy = self.accounts.read_agy_usage(id);
+            return Ok(Limits::Antigravity(self.reading.agy_usage.read(id, agy).await));
         }
         let answer = match self.codex.read_limits_now(id).await {
             Some(answer) => answer,
@@ -374,6 +385,7 @@ mod tests {
 
     const CLAUDE_ID: &str = "00000000-0000-4000-8000-00000000000c";
     const CODEX_ID: &str = "00000000-0000-4000-8000-00000000000d";
+    const AGY_ID: &str = "00000000-0000-4000-8000-00000000000e";
 
     fn script(path: &std::path::Path, text: &str) -> String {
         std::fs::write(path, text).unwrap();
@@ -403,11 +415,12 @@ mod tests {
             json!({
                 "claude": { "default": "home", "accounts": [CLAUDE_ID] },
                 "codex": { "default": "home", "accounts": [CODEX_ID] },
+                "antigravity": { "default": "home", "accounts": [AGY_ID] },
             })
             .to_string(),
         )
         .unwrap();
-        for (agent, id) in [("claude", CLAUDE_ID), ("codex", CODEX_ID)] {
+        for (agent, id) in [("claude", CLAUDE_ID), ("codex", CODEX_ID), ("antigravity", AGY_ID)] {
             std::fs::create_dir_all(root.join("accounts").join(agent).join(id)).unwrap();
         }
         // Claude Code's get_usage answers 10 for home (no CLAUDE_CONFIG_DIR) and 20 for another account; Codex's
@@ -438,6 +451,14 @@ done
                 codex_home.display()
             ),
         );
+        // agy tells a quarter used of home's Gemini week; the other account is not logged in.
+        let agy = script(
+            &root.join("agy"),
+            r#"#!/bin/sh
+case "$HOME" in */accounts/antigravity/*) echo 'Error: Please sign in to view account usage.' >&2; exit 1;; esac
+echo '{"command":{"name":"usage","data":{"groups":[{"name":"Gemini Models","description":"Models within this group: Gemini 4 Neon","buckets":[{"window":"weekly","remaining_fraction":0.75,"reset_time":"2026-12-20T10:53:03Z"},{"window":"5h","remaining_fraction":1}]}]}}}'
+"#,
+        );
         let (d, mut sent) = make(root);
         let mut d = Arc::into_inner(d).expect("the only Arc of the daemon");
         d.reading.plan_usage = PlanUsageReader::new(claude.clone(), root.join("_usage"));
@@ -448,7 +469,7 @@ done
             agy_home: root.join("agy-home"),
             claude_bin: claude,
             codex_bin: codex,
-            agy_bin: root.join("agy").to_string_lossy().into_owned(),
+            agy_bin: agy,
             changed: Arc::new(|| {}),
         });
         let d = Arc::new(d);
@@ -492,5 +513,28 @@ done
         // An account that is not saved is not read.
         let m = ask(&mut sent, Some(UsageAgent::Codex), Some(CLAUDE_ID)).await;
         assert_eq!(m["error"], json!("このアカウントは保存されていません。"));
+
+        // Antigravity's: not while its Beta feature is disabled.
+        let m = ask(&mut sent, Some(UsageAgent::Antigravity), None).await;
+        assert_eq!(m["error"], json!("この種類のエージェントの使用量は読めません。"));
+        assert!(m.get("antigravity").is_none());
+        d.emit_capabilities();
+        assert!(
+            last_of(&mut sent, "capabilities")
+                .get("canReadAntigravityUsage")
+                .is_none()
+        );
+        d.enable_beta(&["antigravity-usage"]);
+        let m = ask(&mut sent, Some(UsageAgent::Antigravity), None).await;
+        assert_eq!(m["antigravity"]["groups"][0]["name"], json!("Gemini Models"));
+        assert_eq!(m["antigravity"]["groups"][0]["models"], json!(["Gemini 4 Neon"]));
+        assert_eq!(m["antigravity"]["groups"][0]["weekly"]["percent"], json!(25.0));
+        assert_eq!(m["antigravity"]["groups"][0]["fiveHour"], json!({ "percent": 0.0 }));
+        assert!(m.get("error").is_none() && m.get("usage").is_none());
+        // An account agy cannot read (not logged in): no groups, not an error.
+        let m = ask(&mut sent, Some(UsageAgent::Antigravity), Some(AGY_ID)).await;
+        assert_eq!(m["antigravity"]["groups"], json!([]));
+        assert_eq!((&m["agent"], &m["account"]), (&json!("antigravity"), &json!(AGY_ID)));
+        assert!(m.get("error").is_none());
     }
 }
