@@ -291,6 +291,12 @@ impl Daemon {
         own.is_some_and(|a| self.accounts.is_api(&a))
     }
 
+    /// The models Claude Code offers the account a session of it runs with, once read (model_catalog.rs; the Beta
+    /// feature model-catalog).
+    pub(crate) fn catalog_of_session(&self, session_id: &str) -> Option<Vec<gasho_protocol::CatalogModel>> {
+        self.accounts.catalog(&self.claude_account_of(session_id)?)
+    }
+
     /// The account of Claude Code the session `session_id` (also by an id it had before /clear) runs with: the one it
     /// was started with while that is saved, else the default. One that runs with an API connection, or ran with it
     /// before it was removed from Gasho: that one, so that what runs for it never sends its conversation elsewhere.

@@ -9,13 +9,14 @@ use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Duration;
 
-use gasho_protocol::{Int, ModelOption, SessionModel, SessionStatus};
+use gasho_protocol::{CatalogModel, Int, ModelOption, SessionModel, SessionStatus};
 
 use crate::daemon::Daemon;
 use crate::dialogs::picker_matches;
 use crate::launch::TypeResult;
 use crate::log;
 use crate::machine::Models;
+use crate::model_catalog::{ALIASES, alias};
 use crate::screen::{PickerOption, model_picker_options, switch_question, typed_in_box};
 use crate::util::now_ms;
 
@@ -33,19 +34,13 @@ const LATE_PICKER_WAIT: Duration = Duration::from_secs(10);
 /// The models of the /model picker by Claude Code's names: "Opus 5.5", and for "default" the model it stands for
 /// ("Sonnet 5.5"), read from the start of its description.
 pub fn picker_catalog(options: &[PickerOption]) -> Vec<ModelOption> {
-    let ids = [
-        SessionModel::Default,
-        SessionModel::Opus,
-        SessionModel::Fable,
-        SessionModel::Sonnet,
-        SessionModel::Haiku,
-    ];
     let mut out = Vec::new();
-    for id in ids {
-        let Some(o) = options.iter().find(|x| picker_matches(&x.label, id)) else {
+    for a in ALIASES {
+        let id = SessionModel(a.into());
+        let Some(o) = options.iter().find(|x| picker_matches(&x.label, &id)) else {
             continue;
         };
-        let name = if id == SessionModel::Default {
+        let name = if a == "default" {
             o.detail
                 .as_deref()
                 .and_then(|d| d.split('·').next())
@@ -62,35 +57,55 @@ pub fn picker_catalog(options: &[PickerOption]) -> Vec<ModelOption> {
     out
 }
 
+/// The name the account's list of Claude Code's models (`catalog`, model_catalog.rs) gives a model, when it has it.
+fn catalog_name(catalog: Option<&[CatalogModel]>, model: &SessionModel) -> Option<String> {
+    catalog?
+        .iter()
+        .find(|m| m.value == model.as_str())
+        .map(|m| m.display_name.clone())
+}
+
 /// The name of a model for messages: the picker's name with its version when known ("Opus 5.5"; modelName in
-/// daemon.ts).
-pub fn model_name(models: Option<&Models>, model: SessionModel) -> String {
-    let kind = match model {
-        SessionModel::Default | SessionModel::Unrecognized => return "既定のモデル".into(),
-        SessionModel::Opus => "Opus",
-        SessionModel::Fable => "Fable",
-        SessionModel::Sonnet => "Sonnet",
-        SessionModel::Haiku => "Haiku",
+/// daemon.ts), else the account's list's. Another of Claude Code's models (4rtofl/Gasho.Epic#1159) by the list's name
+/// ("Mythos 5.2"), else by its value.
+pub fn model_name(models: Option<&Models>, catalog: Option<&[CatalogModel]>, model: &SessionModel) -> String {
+    let kind = match alias(model) {
+        Some("default") => return "既定のモデル".into(),
+        Some("opus") => "Opus",
+        Some("fable") => "Fable",
+        Some("sonnet") => "Sonnet",
+        Some(_) => "Haiku",
+        None => return catalog_name(catalog, model).unwrap_or_else(|| model.to_string()),
     };
     models
-        .and_then(|m| m.options.iter().find(|o| o.id == model))
-        .map_or_else(|| kind.to_string(), |o| o.name.clone())
+        .and_then(|m| m.options.iter().find(|o| &o.id == model))
+        .map(|o| o.name.clone())
+        .or_else(|| catalog_name(catalog, model))
+        .unwrap_or_else(|| kind.to_string())
 }
 
 /// Whether the session already uses the model asked for: its name ("Opus 5.5") is the one the picker gives for that
-/// model. A session on another version ("Opus 4.6") is switched. "default" always switches: the session's name does not
-/// say whether it follows the default (sameModel in daemon.ts).
-pub fn same_model(models: Option<&Models>, current: Option<&str>, model: SessionModel) -> bool {
+/// model, else the account's list (for another of Claude Code's models, only the list). A session on another version
+/// ("Opus 4.6") is switched. "default" always switches: the session's name does not say whether it follows the default
+/// (sameModel in daemon.ts).
+pub fn same_model(
+    models: Option<&Models>,
+    catalog: Option<&[CatalogModel]>,
+    current: Option<&str>,
+    model: &SessionModel,
+) -> bool {
     let Some(current) = current.filter(|c| !c.is_empty()) else {
         return false;
     };
-    if model == SessionModel::Default {
+    if model.as_str() == "default" {
         return false;
     }
-    let Some(name) = models
-        .and_then(|m| m.options.iter().find(|o| o.id == model))
-        .map(|o| &o.name)
-    else {
+    let picker = alias(model).and_then(|_| {
+        models
+            .and_then(|m| m.options.iter().find(|o| &o.id == model))
+            .map(|o| o.name.clone())
+    });
+    let Some(name) = picker.or_else(|| catalog_name(catalog, model)) else {
         return false;
     };
     let current = regex::Regex::new(r"(?i)\s*\(default\)\s*$")
@@ -400,21 +415,37 @@ mod tests {
     fn another_of_claude_codes_models_is_named_and_compared_by_the_name_the_accounts_list_gives_it() {
         let catalog = crate::model_catalog::tests::catalog_2_1_353();
         let mythos = model("claude-mythos-5-2");
-        assert_eq!(model_name(None, Some(&catalog), &mythos), "Mythos 5.2");
-        assert_eq!(model_name(None, Some(&catalog), &model("claude-opus-4-8")), "Opus 4.8");
+        assert_eq!(model_name(None, Some(catalog.as_slice()), &mythos), "Mythos 5.2");
+        assert_eq!(
+            model_name(None, Some(catalog.as_slice()), &model("claude-opus-4-8")),
+            "Opus 4.8"
+        );
         // Without the list (it could not be read), or one it does not have: its value.
         assert_eq!(model_name(None, None, &mythos), "claude-mythos-5-2");
         assert_eq!(
-            model_name(None, Some(&catalog), &model("claude-zephyr-9")),
+            model_name(None, Some(catalog.as_slice()), &model("claude-zephyr-9")),
             "claude-zephyr-9"
         );
-        assert!(same_model(None, Some(&catalog), Some("Mythos 5.2"), &mythos));
-        assert!(same_model(None, Some(&catalog), Some("mythos 5.2 (default)"), &mythos));
-        assert!(!same_model(None, Some(&catalog), Some("Mythos 5.1"), &mythos));
+        assert!(same_model(None, Some(catalog.as_slice()), Some("Mythos 5.2"), &mythos));
+        assert!(same_model(
+            None,
+            Some(catalog.as_slice()),
+            Some("mythos 5.2 (default)"),
+            &mythos
+        ));
+        assert!(!same_model(None, Some(catalog.as_slice()), Some("Mythos 5.1"), &mythos));
         assert!(!same_model(None, None, Some("Mythos 5.2"), &mythos));
         // The five by the picker's names, else by the list's ("default" stays the default).
-        assert_eq!(model_name(None, Some(&catalog), &model("opus")), "Opus 5.5");
-        assert!(same_model(None, Some(&catalog), Some("Opus 5.5"), &model("opus")));
-        assert_eq!(model_name(None, Some(&catalog), &model("default")), "既定のモデル");
+        assert_eq!(model_name(None, Some(catalog.as_slice()), &model("opus")), "Opus 5.5");
+        assert!(same_model(
+            None,
+            Some(catalog.as_slice()),
+            Some("Opus 5.5"),
+            &model("opus")
+        ));
+        assert_eq!(
+            model_name(None, Some(catalog.as_slice()), &model("default")),
+            "既定のモデル"
+        );
     }
 }

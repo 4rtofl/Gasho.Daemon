@@ -118,7 +118,12 @@ fn the_models_of_claude_code_s_initialize_reply_are_the_accounts_catalog_in_its_
     assert_eq!(of("claude-haiku-4-5-20251001").effort_levels, None);
     assert_eq!(
         of("claude-opus-4-6").effort_levels,
-        Some(vec![EffortLevel::Low, EffortLevel::Medium, EffortLevel::High, EffortLevel::Max])
+        Some(vec![
+            EffortLevel::Low,
+            EffortLevel::Medium,
+            EffortLevel::High,
+            EffortLevel::Max
+        ])
     );
 }
 
@@ -186,7 +191,13 @@ fn a_reply_without_models_another_answer_or_a_failure_is_no_catalog() {
 
 #[test]
 fn a_model_value_is_an_alias_or_a_model_id_that_claude_code_s_model_flag_takes() {
-    for ok in ["default", "opus", "claude-mythos-5-2", "claude-opus-4-6[1m]", "claude-haiku-4-5-20251001"] {
+    for ok in [
+        "default",
+        "opus",
+        "claude-mythos-5-2",
+        "claude-opus-4-6[1m]",
+        "claude-haiku-4-5-20251001",
+    ] {
         assert!(is_value(ok), "{ok}");
     }
     let long = "a".repeat(201);

@@ -204,9 +204,7 @@ fn open_string_unions(schema: &mut Value) -> usize {
         let Some(members) = def.get("anyOf").and_then(Value::as_array) else {
             continue;
         };
-        if !members.iter().any(any_string)
-            || !members.iter().all(|m| any_string(m) || strings_of(m, &defs).is_some())
-        {
+        if !members.iter().any(any_string) || !members.iter().all(|m| any_string(m) || strings_of(m, &defs).is_some()) {
             continue;
         }
         let mut new = serde_json::json!({ "type": "string" });

@@ -582,7 +582,7 @@ impl Daemon {
             H::LaunchDefaults { effort, model } => {
                 *self.l().launch_defaults.lock().unwrap() = (
                     effort.filter(|e| *e != EffortLevel::Unrecognized),
-                    model.filter(|m| !matches!(m, SessionModel::Default | SessionModel::Unrecognized)),
+                    launch_model(model).map(SessionModel),
                 );
                 return None;
             }
@@ -613,10 +613,7 @@ impl Daemon {
                     .filter(|e| *e != EffortLevel::Unrecognized && agent != Some(AgentKind::Codex))
                     .as_ref()
                     .and_then(word);
-                let model = model
-                    .filter(|m| !matches!(m, SessionModel::Default | SessionModel::Unrecognized))
-                    .as_ref()
-                    .and_then(word);
+                let model = launch_model(model);
                 (
                     request_id,
                     Box::pin(async move {
@@ -2047,7 +2044,7 @@ impl Daemon {
             if !item.entered {
                 let needed = self.switches_needed(id, &item);
                 if needed.model.is_some() || needed.effort.is_some() {
-                    self.switch_model(terminal, id, needed.model, needed.effort, &mut out)
+                    self.switch_model(terminal, id, needed.model.clone(), needed.effort, &mut out)
                         .await?;
                 }
                 if let Some(on) = needed.ultracode {
@@ -3273,7 +3270,7 @@ impl Daemon {
             "session.launch" => {
                 let cwd = s("cwd").unwrap_or_default();
                 log!("session.launch in {cwd} from the control socket");
-                let (default_effort, default_model) = *self.l().launch_defaults.lock().unwrap();
+                let (default_effort, default_model) = self.l().launch_defaults.lock().unwrap().clone();
                 let agent = match s("agent").as_deref() {
                     Some("codex") => Some(AgentKind::Codex),
                     Some("antigravity") => Some(AgentKind::Antigravity),
@@ -3711,6 +3708,15 @@ impl Daemon {
             )
             .collect()
     }
+}
+
+/// The value of `--model` a session asked to start with a model (session.launch's `model`, launch.defaults') starts
+/// with: one of the /model picker's five or another of Claude Code's (4rtofl/Gasho.Epic#1159), as `--model` takes it.
+/// None for "default" (Claude Code's own), and for a value `--model` could not take.
+fn launch_model(model: Option<SessionModel>) -> Option<String> {
+    model
+        .map(|m| m.0)
+        .filter(|m| m != "default" && crate::model_catalog::is_value(m))
 }
 
 /// Where an input came from: Gasho's screen (through the Gasho server), or the control socket (`gasho-daemon session

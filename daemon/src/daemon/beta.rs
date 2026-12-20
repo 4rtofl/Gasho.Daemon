@@ -23,7 +23,7 @@ use crate::session_args::{GashoMcp, Tools};
 /// list) is enabled only while every gasho-daemon connected says its id. The id of a feature that this version does
 /// not run is not said: the Gasho server would take it as there. A Beta feature of gasho-daemon adds its id here, with
 /// the code that runs it. Those it had before are features of all (4rtofl/Gasho.Epic#750).
-pub(crate) const KNOWN: [&str; 11] = [
+pub(crate) const KNOWN: [&str; 12] = [
     UNIFIED_ACCOUNTS,
     super::antigravity::QWEN_FEATURE,
     SESSION_TAB_PIN,
@@ -35,6 +35,7 @@ pub(crate) const KNOWN: [&str; 11] = [
     PLUGIN_SESSION_RUN,
     SCHEDULED_MESSAGES,
     SESSION_ACCOUNT_SWITCH,
+    MODEL_CATALOG,
 ];
 
 /// The accounts of Antigravity, and API connections added from Gasho (4rtofl/Gasho.Epic#777; daemon/accounts.rs).
@@ -69,6 +70,10 @@ pub(crate) const SCHEDULED_MESSAGES: &str = "scheduled-messages";
 /// Going on with a running session of Claude Code with another account (4rtofl/Gasho.Epic#994; session.switchAccount,
 /// asleep/switch.rs).
 pub(crate) const SESSION_ACCOUNT_SWITCH: &str = "session-account-switch";
+
+/// The models Claude Code offers each account, read from its initialize reply and told with the capabilities, and
+/// sessions started with or switched to any of them (4rtofl/Gasho.Epic#1159; model_catalog.rs, Accounts::refresh_catalogs).
+pub(crate) const MODEL_CATALOG: &str = "model-catalog";
 
 /// The ids this gasho-daemon says it knows (KNOWN), and those enabled for it, as the Gasho server last told.
 pub(crate) struct BetaFeatures {
@@ -152,6 +157,7 @@ impl Daemon {
         let ids: BTreeSet<String> = enabled.into_iter().collect();
         let said = ids.iter().cloned().collect::<Vec<_>>().join(", ");
         let accounts_before = self.beta.enabled(UNIFIED_ACCOUNTS);
+        let catalog_before = self.beta.enabled(MODEL_CATALOG);
         let senju_before = self.beta.enabled(super::screen::SENJU);
         if self.beta.set(ids) {
             // Off: nothing of the screen tools is kept (their grants, questions and the Senjus).
@@ -161,6 +167,10 @@ impl Daemon {
             // The accounts of Antigravity are read once they are managed (and the default's login, as it is then).
             if self.beta.enabled(UNIFIED_ACCOUNTS) != accounts_before {
                 super::spawn(self, |d| async move { d.refresh_antigravity(true).await });
+            }
+            // The models Claude Code offers the accounts are read once enabled, and forgotten once not.
+            if self.beta.enabled(MODEL_CATALOG) != catalog_before {
+                super::spawn(self, |d| async move { d.refresh_model_catalogs().await });
             }
             log!(
                 "Beta features enabled: {}",

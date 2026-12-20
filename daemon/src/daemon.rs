@@ -38,8 +38,8 @@ use std::time::{Duration, Instant};
 
 use gasho_protocol::{
     AgentInfo, AgentModel, AgentOperation, CommandResult, DaemonToHub, FolderRepo, GitHubRepo, HubToDaemon,
-    InputFeature, Int, MachineAgents, MachineWire, RegisteredRepo, SessionInfo, SessionModel, SessionRepo,
-    SessionStatus, SessionWire, SessionWireReposItem, SessionWorktree,
+    InputFeature, Int, MachineAgents, MachineWire, RegisteredRepo, SessionInfo, SessionRepo, SessionStatus,
+    SessionWire, SessionWireReposItem, SessionWorktree,
 };
 use indexmap::IndexMap;
 use serde_json::Value;
@@ -1437,9 +1437,28 @@ impl Daemon {
         self.hub.send(DaemonToHub::Memory { memory });
     }
 
-    /// Looks at Claude Code and its accounts (its login is the default account's), and tells the Gasho server when
-    /// what it found changed.
+    /// Looks at Claude Code and its accounts (its login is the default account's), then at the models each offers, and
+    /// tells the Gasho server when what it found changed.
     pub(crate) async fn refresh_claude(self: &Arc<Self>) {
+        self.refresh_claude_cli().await;
+        self.refresh_model_catalogs().await;
+    }
+
+    /// Reads the models Claude Code offers each account while the Beta feature model-catalog is enabled
+    /// (Accounts::refresh_catalogs), and forgets them while it is not; tells the Gasho server when they changed.
+    pub(crate) async fn refresh_model_catalogs(self: &Arc<Self>) {
+        let changed = if self.beta_enabled(beta::MODEL_CATALOG) {
+            self.accounts.refresh_catalogs(now_ms()).await
+        } else {
+            self.accounts.forget_catalogs()
+        };
+        if changed {
+            self.emit_capabilities();
+        }
+    }
+
+    /// Looks at Claude Code and its accounts' logins.
+    async fn refresh_claude_cli(self: &Arc<Self>) {
         use crate::accounts::Agent;
         let read = self.claude_read.fetch_add(1, Ordering::SeqCst) + 1;
         let default = self.accounts.default_id(Agent::Claude);
@@ -1521,8 +1540,7 @@ impl Daemon {
         let models = s.models.as_ref().map(|m| {
             m.options
                 .iter()
-                // A model this version does not know cannot be written again.
-                .filter(|o| o.id != SessionModel::Unrecognized && !(pro && o.id == SessionModel::Fable))
+                .filter(|o| !(pro && o.id.as_str() == "fable"))
                 .cloned()
                 .collect()
         });
@@ -1556,11 +1574,25 @@ impl Daemon {
         };
         let agy_accounts = self.agy_accounts_on().then_some(true);
         let agy_usage = (self.beta_enabled(beta::ANTIGRAVITY_USAGE) && s.antigravity.is_some()).then_some(true);
-        let accounts = self.accounts.machine(
+        let mut accounts = self.accounts.machine(
             s.claude.is_some(),
             s.codex.is_some(),
             agy_accounts.is_some() && s.antigravity.is_some(),
         );
+        // The models Claude Code offers each account, and the default's for new sessions, only while the Beta feature
+        // model-catalog is enabled (an older screen goes on with `models`, the five of the /model picker).
+        let catalogs = self.beta_enabled(beta::MODEL_CATALOG);
+        if !catalogs && let Some(claude) = accounts.claude.as_mut() {
+            for a in claude.accounts.iter_mut() {
+                a.model_catalog = None;
+            }
+        }
+        let model_catalog = catalogs
+            .then(|| {
+                self.accounts
+                    .catalog(&self.accounts.default_id(crate::accounts::Agent::Claude))
+            })
+            .flatten();
         let m = DaemonToHub::Capabilities {
             accounts: Some(accounts),
             beta_features: Some(self.beta_known()),
@@ -1592,6 +1624,7 @@ impl Daemon {
             features: Some(INPUT_FEATURES.to_vec()),
             folder_repos: Some(s.folder_repos.clone()),
             folders: s.folders.clone(),
+            model_catalog,
             models,
             models_at: s.models.as_ref().map(|m| m.at),
             // Chats of Claude Code and of Codex (chat.rs).

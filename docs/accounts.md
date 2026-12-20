@@ -29,6 +29,7 @@ gasho-daemon は、working server に Claude Code と Codex のアカウント�
 | `terminals/<名前>.json` | セッションの端末の設定。API 接続のセッションでは、環境の `ANTHROPIC_AUTH_TOKEN` にキーが入る。セッションが終わると消える | 0600（フォルダーは 0700） |
 | `accounts/codex/<id>/` | そのアカウントの `CODEX_HOME`。自分のものは `auth.json`（Codex のログイン、平文）と app-server のソケット。ほかは `~/.codex` へのリンク | 0700 |
 | `accounts/antigravity/<id>/` | そのアカウントの agy の `HOME`（下の「Antigravity のアカウント」）。自分のものは `.gemini/antigravity-cli/antigravity-oauth-token`（agy のログイン、平文）と `.gemini/antigravity-cli/cache/`。ほかは、各段で home へのリンク | 0700 |
+| `model-catalog/` | Claude Code に、アカウントの選べるモデルを聞くときの作業フォルダー（下の「アカウントの選べるモデル」）。空のまま | 0700 |
 | `~/.claude`・`~/.codex`・`~/.gemini` | アカウント `home`（Gasho より前からのログイン）。CLI が作り、モードも CLI に任せる | CLI のまま |
 
 - gasho-daemon は、このモードでフォルダーとファイルを作る。起動のたびに、state のフォルダー・`accounts.json`・`accounts/` の下のフォルダー（リンクの先はたどらない）・API 接続のキーのファイルのモードを確かめ、広すぎれば狭めてログに出す（`daemon/src/accounts/guard.rs`）
@@ -84,6 +85,17 @@ Beta 機能 `session-account-switch` が有効なあいだは、動いている 
 - 休止中のセッションに送られたときは、起こさずに、アカウントだけを替える。次に起きるときに、そのアカウントで起きる
 - 指定したアカウントで起こせなかったときは、元のアカウントに戻して起こし直し、起こせなかった理由を返す
 - CLI（`gasho-daemon session`）には足していない。画面から使う Beta 機能で、セッションの中のエージェントが自分を切り替えようとしても、ターンの最中なので必ず断られるため
+
+## アカウントの選べるモデル（4rtofl/Gasho.Epic#1159）
+
+Beta 機能 `model-catalog` が有効なあいだは、Claude Code のアカウントごとに、選べるモデルの一覧を読み、Gasho サーバーに送ります（`daemon/src/model_catalog.rs`、`Accounts::refresh_catalogs`）。CVP のアカウントなら、Mythos 5.2 などが入ります。
+
+- 読み方：アカウントの環境（`Accounts::prepare`。`CLAUDE_CONFIG_DIR` はそのアカウントのフォルダー、`home` は無し）で、`claude -p --input-format stream-json --output-format stream-json --verbose --no-session-persistence --strict-mcp-config --settings '{"disableAllHooks":true}'` を起動し、標準入力に `initialize` の `control_request` を 1 行送って閉じる。返事（`control_response`）の `models` を読む。モデルには何も聞かないので、プランの使用量は減らない。hook（`SessionEnd` が、無いセッションとして gasho-daemon に届く）・MCP サーバー・transcript は動かさない・残さない。30 秒で答えなければ止める
+- 作業フォルダー：state のフォルダーの `model-catalog/`（空）。プロジェクトの設定や `CLAUDE.md` を読ませないため、どのリポジトリでもない所で起動する
+- 読む頻度：Claude Code のアカウントを読み直すとき（起動時と 5 分ごと、ログイン・ログアウト・既定の切り替えのあと）に、ログインしているアカウント（API 接続は除く）のうち、まだ読んでいない・1 日たった・ログイン（メールアドレスかプラン）が変わったものだけを読む。読めなかったときは 1 時間後に読み直し、それまでに同じログインで読めた一覧があれば、それを使い続ける。Beta 機能が有効になったときにすぐ読み、無効になったら忘れる
+- 送るもの：`capabilities` の `accounts.claude.accounts[].modelCatalog`（アカウントごと）と `modelCatalog`（既定のアカウントの一覧。新しいセッションが使う）。モデルの `value`・`resolvedModel`・`displayName`・`description`・`overflow`・`effortLevels`・`fast` だけで、返事の `account`（メールアドレスなど）は読まない・送らない
+- 読めないアカウントには一覧が無く、画面は今までどおり `models`（/model の選択画面から読む 5 つ）を使う
+- 一覧のモデル（`claude-mythos-5-2` など、別名でない `SessionModel`）でも、セッションを始められる（`--model`）・既定のモデルにできる。切り替え（session.input の `model`）は /model の選択画面で、表に無いモデルは「More models」で Enter を押して開き、一覧の `displayName` の行を選んで `s`（このセッションだけ）を押す。Enter はモデルの行では押さない（既定のモデルが保存されるため）。一覧に無いモデル・一覧を読めていないアカウントでは、別名でないモデルに切り替えない
 
 ## 誰が読めるか
 

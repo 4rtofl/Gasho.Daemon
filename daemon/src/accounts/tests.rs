@@ -60,9 +60,10 @@ case "$1 $2" in
 "-p --input-format")
   IFS= read -r line || exit 1
   case "$line" in *'"subtype":"initialize"'*) ;; *) exit 1;; esac
-  pwd > "$D/models-cwd"
-  [ -f "$D/models.jsonl" ] || exit 1
-  cat "$D/models.jsonl";;
+  name=$(basename "$D")
+  pwd > "$D/models-cwd-$name"
+  [ -f "$D/models-$name.jsonl" ] || exit 1
+  cat "$D/models-$name.jsonl";;
 esac
 "#,
         home = home.display(),
@@ -1188,7 +1189,7 @@ async fn the_models_claude_code_offers_each_account_are_read_from_its_initialize
     let t = Setup::new();
     // "home" answers with the models of Claude Code 2.1.353; the account added from Gasho cannot answer yet.
     std::fs::write(
-        t.path("claude-home/models.jsonl"),
+        t.path("claude-home/models-claude-home.jsonl"),
         format!("{}\n", reply(MODELS_2_1_353)),
     )
     .unwrap();
@@ -1244,7 +1245,7 @@ async fn the_models_claude_code_offers_each_account_are_read_from_its_initialize
             format!("-p --input-format|{}", dir.display())
         ]
     );
-    let cwd = std::fs::read_to_string(t.path("claude-home/models-cwd")).unwrap();
+    let cwd = std::fs::read_to_string(t.path("claude-home/models-cwd-claude-home")).unwrap();
     assert_eq!(
         std::fs::canonicalize(cwd.trim()).unwrap(),
         std::fs::canonicalize(t.path("state/model-catalog")).unwrap()
@@ -1253,7 +1254,11 @@ async fn the_models_claude_code_offers_each_account_are_read_from_its_initialize
     // Half an hour later, nothing is asked again; an hour later, only the one that could not answer.
     assert!(!accounts.refresh_catalogs(now + HOUR / 2).await);
     assert_eq!(reads().len(), 2);
-    std::fs::write(dir.join("models.jsonl"), format!("{}\n", reply(MODELS_2_1_353))).unwrap();
+    std::fs::write(
+        dir.join(format!("models-{ID}.jsonl")),
+        format!("{}\n", reply(MODELS_2_1_353)),
+    )
+    .unwrap();
     assert!(accounts.refresh_catalogs(now + HOUR + 1).await);
     assert_eq!(reads().len(), 3);
     assert_eq!(told(ID), Some(catalog_2_1_353()));
@@ -1269,7 +1274,7 @@ async fn the_models_claude_code_offers_each_account_are_read_from_its_initialize
     )
     .unwrap();
     std::fs::write(
-        t.path("claude-home/models.jsonl"),
+        t.path("claude-home/models-claude-home.jsonl"),
         format!(
             "{}\n",
             reply(r#"[{"value": "default", "displayName": "Default (recommended)"}, {"value": "opus", "displayName": "Opus 5.5"}]"#)

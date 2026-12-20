@@ -516,15 +516,15 @@ fn a_model_is_found_in_the_picker_by_its_alias_or_by_its_name_in_the_accounts_li
     let at = |v: &str, catalog: Option<&[gasho_protocol::CatalogModel]>| picker_option(&options, &model(v), catalog);
     // The five by their alias, with or without the list.
     assert_eq!(at("opus", None), Some(1));
-    assert_eq!(at("haiku", Some(&catalog)), Some(4));
+    assert_eq!(at("haiku", Some(catalog.as_slice())), Some(4));
     // The others by the name the list gives their value.
-    assert_eq!(at("claude-mythos-5-2", Some(&catalog)), Some(13));
-    assert_eq!(at("claude-mythos-5-1", Some(&catalog)), Some(14));
-    assert_eq!(at("claude-opus-4-8", Some(&catalog)), Some(10));
-    assert_eq!(at("claude-haiku-4-5-20251001", Some(&catalog)), Some(6));
+    assert_eq!(at("claude-mythos-5-2", Some(catalog.as_slice())), Some(13));
+    assert_eq!(at("claude-mythos-5-1", Some(catalog.as_slice())), Some(14));
+    assert_eq!(at("claude-opus-4-8", Some(catalog.as_slice())), Some(10));
+    assert_eq!(at("claude-haiku-4-5-20251001", Some(catalog.as_slice())), Some(6));
     // Not without the list, nor one the list does not have.
     assert_eq!(at("claude-mythos-5-2", None), None);
-    assert_eq!(at("claude-mythos-9", Some(&catalog)), None);
+    assert_eq!(at("claude-mythos-9", Some(catalog.as_slice())), None);
     // A family Gasho does not know, as the list names it.
     catalog.push(gasho_protocol::CatalogModel {
         description: None,
@@ -540,7 +540,7 @@ fn a_model_is_found_in_the_picker_by_its_alias_or_by_its_name_in_the_accounts_li
     screen.insert(last + 1, "    16. Zephyr 9.1               New".into());
     let options = crate::screen::model_picker_options(&screen.join("\n"));
     assert_eq!(
-        picker_option(&options, &model("claude-zephyr-9-1"), Some(&catalog)),
+        picker_option(&options, &model("claude-zephyr-9-1"), Some(catalog.as_slice())),
         Some(15)
     );
     // A label with what Claude Code adds after the name ("(1M context)") is its model when no line has the name alone.
@@ -548,7 +548,7 @@ fn a_model_is_found_in_the_picker_by_its_alias_or_by_its_name_in_the_accounts_li
         &PICKER_OTHERS_2_1_353.replace("13. Opus 4.6   ", "13. Opus 4.6 (1M context)"),
     );
     assert_eq!(
-        picker_option(&options, &model("claude-opus-4-6"), Some(&catalog)),
+        picker_option(&options, &model("claude-opus-4-6"), Some(catalog.as_slice())),
         Some(12)
     );
 }
