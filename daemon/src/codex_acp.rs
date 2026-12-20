@@ -83,6 +83,22 @@ pub fn tool_call(update: &Value) -> Option<(String, Value, String)> {
         };
         return Some((format!("mcp__{server}__{tool}"), input, title));
     }
+    // A web search, as the app-server's session shows one (codex_map's webSearch): what it searches for and its
+    // action's fields, once they are known.
+    if is_web_search(update) {
+        let query = raw_str("query").filter(|q| !q.is_empty());
+        let mut input = Map::new();
+        if let Some(q) = query {
+            input.insert("query".into(), json!(q));
+        }
+        if let Some(Value::Object(action)) = raw.and_then(|r| r.get("action")) {
+            for (k, v) in action.iter().filter(|(k, v)| *k != "type" && !v.is_null()) {
+                input.entry(k.clone()).or_insert_with(|| v.clone());
+            }
+        }
+        let summary = query.map_or_else(|| title.clone(), String::from);
+        return Some(("WebSearch".into(), Value::Object(input), summary));
+    }
     match str_at(update, "kind").unwrap_or("") {
         "execute" => {
             let command = raw_str("command")
@@ -90,20 +106,8 @@ pub fn tool_call(update: &Value) -> Option<(String, Value, String)> {
                 .unwrap_or_else(|| title.clone());
             Some(("Bash".into(), json!({ "command": command }), command))
         }
-        "read" | "search" | "list" if raw_str("query").is_none() => {
-            Some(("Bash".into(), json!({ "command": title }), title))
-        }
-        "search" => {
-            let mut input = Map::new();
-            input.insert("query".into(), json!(raw_str("query")));
-            if let Some(Value::Object(action)) = raw.and_then(|r| r.get("action")) {
-                for (k, v) in action.iter().filter(|(k, v)| *k != "type" && !v.is_null()) {
-                    input.entry(k.clone()).or_insert_with(|| v.clone());
-                }
-            }
-            let query = raw_str("query").unwrap_or("").to_string();
-            Some(("WebSearch".into(), Value::Object(input), query))
-        }
+        // A command Codex read as reading, searching or listing files.
+        "read" | "search" | "list" => Some(("Bash".into(), json!({ "command": title }), title)),
         "edit" | "delete" | "move" => {
             let files = paths();
             let mut input = Map::new();
@@ -123,6 +127,14 @@ pub fn tool_call(update: &Value) -> Option<(String, Value, String)> {
             Some((name, input, title))
         }
     }
+}
+
+/// Whether a tool call is a web search of Codex (codex-acp's WebSearchReporter): told as it runs, its rawInput names
+/// the item's type; replayed, it is a search with an action. Its start does not know yet what it searches for.
+pub(crate) fn is_web_search(update: &Value) -> bool {
+    let raw = update.get("rawInput").filter(|r| r.is_object());
+    raw.and_then(|r| str_at(r, "type")) == Some("webSearch")
+        || (str_at(update, "kind") == Some("search") && raw.is_some_and(|r| r.get("action").is_some()))
 }
 
 /// A tool call as the conversation shows it.
