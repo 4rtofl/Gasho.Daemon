@@ -8,8 +8,8 @@
 # (.github/workflows/ci.yml), each of which wants one (scripts/check-install.sh, scripts/check-update.sh): the service
 # is stopped and taken out of launchd, and what was installed and registered is removed (~/.local/share/gasho,
 # ~/.config/gasho, ~/.cache/gasho, the service's file and log, ~/.local/bin/gasho-daemon). Everything is in the
-# runner's own home. CI only: it refuses to run anywhere but a GitHub Actions runner on macOS, as on a machine of one's own it
-# would take away its gasho-daemon and its registration.
+# runner's own home. CI only: it refuses to run anywhere but a GitHub Actions runner on macOS, as on a machine of one's
+# own it would take away its gasho-daemon and its registration.
 set -eu
 
 [ "${GITHUB_ACTIONS:-}" = true ] || {
