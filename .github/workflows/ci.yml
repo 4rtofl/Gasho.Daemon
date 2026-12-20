@@ -4,9 +4,10 @@
 
 # Checks every pull request and every push to main: the format, the lints and the tests, each as a check of its own on
 # Linux, so that a pull request shows which of them failed. The lints and the tests run on both platforms a release has
-# a tarball for (darwin-arm64 and linux-x64), since the terminal code differs between them. On macOS they run in one job
-# with the build of the release's files (darwin-arm64): GitHub runs few macOS runners at once, and a job that waits too
-# long for one is cancelled.
+# a tarball for (darwin-arm64 and linux-x64), since the terminal code differs between them. Everything of macOS is one
+# job, darwin-arm64: GitHub runs few macOS runners at once for the organization's repositories, and each job waits for
+# one. In a pull request, it goes on to build the release's files for darwin-arm64 (with a profile lighter than the
+# release's) and to check its tarball, install.sh and the update; on main, it runs the lints and the tests alone.
 #
 # The Rust jobs keep their target/ (the crates they depend on, not the workspace's own) with Swatinem/rust-cache, under
 # a key of each job: only a run on main saves it, and a pull request reads main's. A key is made again when Cargo.lock
@@ -89,12 +90,20 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: ${{ matrix.run }}
 
-  # macOS in one job (see the top): the lints, the tests, then the release's files for darwin-arm64, as native builds
-  # them for Linux, and beside them the next version the job update updates to (scripts/next-release.ts). A step that
-  # fails shows in the job's steps.
+  # Everything of macOS in one job, one after the other on one runner (see the top). Every run: the lints and the tests
+  # (on main, only they: a run on main saves their cache, and its pull request checked the rest). A pull request then
+  # builds the release's files for darwin-arm64, as native builds them for Linux, and the next version the update
+  # updates to (scripts/next-release.ts), both with the profile ci (Cargo.toml: the release's, without lto and on more
+  # cores; the release builds with the release's), and checks them as the Linux jobs below check Linux's: the tarball,
+  # install.sh and the update. The release's build is signed with a certificate made for the run (GASHO_SIGNING=trial,
+  # scripts/sign.ts) as a release is with Developer ID: the hardened runtime and the identifiers, for the checks to run
+  # them so. Apple's secrets are the release's alone. A step that fails shows in the job's steps; each check runs when
+  # what it checks was built, whatever the one before it did.
   darwin:
     name: darwin-arm64
     runs-on: macos-15
+    env:
+      PR: ${{ github.event_name == 'pull_request' }}
     steps:
       - uses: actions/checkout@v4
       - uses: Swatinem/rust-cache@v2
@@ -106,42 +115,103 @@ jobs:
       # cores.
       - name: test
         run: cargo test --workspace --locked -- --test-threads=16
-      # Node.js only for scripts/native.ts, next-release.ts and sign.ts.
-      - uses: actions/setup-node@v4
+      # Node.js only for the scripts: native.ts, next-release.ts, sign.ts, pack.ts and the checks.
+      - if: env.PR == 'true'
+        uses: actions/setup-node@v4
         with:
           node-version: 24
-      # Both builds spend most of their time on gasho-daemon alone (lto, codegen-units = 1), on one core: side by side,
-      # the next version takes no longer than the release. It builds into a target/ of its own, since cargo builds one
-      # thing at a time in each. The release's build is signed with a certificate made for the run (GASHO_SIGNING=trial,
-      # scripts/sign.ts) as a release is with Developer ID: the hardened runtime and the identifiers, for the jobs
-      # tarball, install.sh and update to check and run. Apple's secrets are the release's alone.
-      - name: native and the next version
+      # The tests of install.sh and of how a release fills it in (scripts/*.test.ts), with macOS's sh.
+      - if: env.PR == 'true'
+        name: scripts
+        run: node --test scripts/*.test.ts
+      # One after the other into one target/: the crates they depend on are built once. The next version is not signed,
+      # as it was not before (sign.ts changes the keychain search list while it signs).
+      - if: env.PR == 'true'
+        id: build
+        name: native and the next version
         run: |
-          GASHO_SIGNING=trial node scripts/native.ts darwin-arm64 &
-          native=$!
-          # Not signed: sign.ts changes the keychain search list while it signs, so two at once would undo each other's.
-          GASHO_SIGNING=ad-hoc CARGO_TARGET_DIR="$PWD/target/next" node scripts/next-release.ts --platform darwin-arm64 --out dist/next &
-          next=$!
-          failed=0
-          wait "$native" || failed=1
-          wait "$next" || failed=1
-          exit "$failed"
-      - uses: actions/upload-artifact@v4
+          GASHO_SIGNING=trial node scripts/native.ts darwin-arm64
+          GASHO_SIGNING=ad-hoc node scripts/next-release.ts --platform darwin-arm64 --out dist/releases
+        env:
+          GASHO_CARGO_PROFILE: ci
+      # For the package job, which packs the release of both machines.
+      - if: steps.build.outcome == 'success'
+        uses: actions/upload-artifact@v4
         with:
           name: native-darwin-arm64
           path: native/
           if-no-files-found: error
           retention-days: 3
-      - uses: actions/upload-artifact@v4
-        with:
-          name: next-release-darwin-arm64
-          path: dist/next/
-          if-no-files-found: error
-          retention-days: 3
+      # darwin-arm64's tarball alone, as the release packs and checks it on macOS (release.yml); the release of both
+      # machines is checked on Linux (the tarball job).
+      - if: steps.build.outcome == 'success'
+        id: pack
+        name: package
+        run: node scripts/pack.ts
+      # gasho-daemon and gasho-terminal-host must be signed with the hardened runtime, their identifiers and a
+      # certificate (scripts/check-release.ts).
+      - if: ${{ !cancelled() && steps.pack.outcome == 'success' }}
+        name: tarball
+        run: node scripts/check-release.ts
+        env:
+          GASHO_SIGNING_REQUIRED: trial
+      # install.sh, as the job install.sh checks it on Linux (scripts/check-install.sh), with a registration to a Gasho
+      # server that is not there: launchd starts the service, and `gasho-daemon session list` reaches it. The service
+      # runs the mock agents, and a session is started through it (scripts/check-session.sh): with the programs signed
+      # with the hardened runtime, gasho-daemon starts gasho-terminal-host, which starts the agent.
+      - if: ${{ !cancelled() && steps.pack.outcome == 'success' }}
+        name: register with a Gasho server that is not there
+        run: |
+          mkdir -p ~/.config/gasho
+          printf '{"server":"http://127.0.0.1:9","machineId":"ci","token":"ci","name":"ci"}\n' > ~/.config/gasho/daemon.json
+          echo GASHO_MOCK_AGENTS=1 > ~/.config/gasho/daemon.env
+      - if: ${{ !cancelled() && steps.pack.outcome == 'success' }}
+        id: install
+        name: install.sh
+        run: sh scripts/check-install.sh dist/release
+      - if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        name: a session through the service
+        run: sh scripts/check-session.sh
+      - if: ${{ always() && steps.pack.outcome == 'success' }}
+        name: the launchd agent and its log (install.sh)
+        run: |
+          launchctl print "gui/$(id -u)/local.gasho.daemon" | head -n 30 || true
+          tail -n 50 ~/Library/Logs/gasho-daemon.log || true
+      # The update wants a machine without gasho-daemon, as install.sh does.
+      - if: ${{ !cancelled() && steps.pack.outcome == 'success' }}
+        name: a machine without gasho-daemon again
+        run: sh scripts/ci-darwin-reset.sh
+      # gasho-daemon update, as a working server runs it (scripts/check-update.sh): the release and the next version
+      # (this source with z + 1) are served as gasho.4rtofl.org/daemon/ serves them, with its two redirects
+      # (scripts/serve-releases.ts). The release is installed with its install.sh, registered with a Gasho server that
+      # is not there, and launchd's gasho-daemon updates itself: a release that does not match changes nothing, the
+      # latest is confirmed after its trial, and going back downloads nothing. Linux is checked by hand in a container
+      # with systemd (a runner has no user systemd).
+      - if: ${{ !cancelled() && steps.pack.outcome == 'success' }}
+        id: releases
+        name: the release and the next version
+        run: |
+          from=$(node -p 'JSON.parse(require("fs").readFileSync("dist/release/manifest.json", "utf8")).version')
+          to=$(node --input-type=module -e 'import { nextVersion } from "./scripts/next-release.ts"; console.log(nextVersion(process.argv[1]))' "$from")
+          test -f "dist/releases/$to/manifest.json"
+          cp -R dist/release "dist/releases/$from"
+          printf 'FROM=%s\nTO=%s\n' "$from" "$to" >>"$GITHUB_ENV"
+          mkdir -p ~/.config/gasho
+          printf '{"server":"http://127.0.0.1:9","machineId":"ci","token":"ci","name":"ci"}\n' > ~/.config/gasho/daemon.json
+      - if: ${{ !cancelled() && steps.releases.outcome == 'success' }}
+        name: update
+        run: sh scripts/check-update.sh dist/releases "$FROM" "$TO"
+      - if: ${{ always() && steps.releases.outcome == 'success' }}
+        name: the launchd agent and its log (update)
+        run: |
+          launchctl print "gui/$(id -u)/local.gasho.daemon" | head -n 30 || true
+          tail -n 80 ~/Library/Logs/gasho-daemon.log || true
 
   # The files of a release, as the release builds them: gasho-daemon and gasho-terminal-host for each machine, built on
-  # a runner of its own (scripts/native.ts; for darwin-arm64, in the job darwin), then packed into a tarball each with manifest.json (scripts/pack.ts). Each
-  # machine checks them as install.sh and an update read them, and runs what its tarball has (scripts/check-release.ts).
+  # a runner of its own (scripts/native.ts; for darwin-arm64, in the job darwin), then packed into a tarball each with
+  # manifest.json (scripts/pack.ts), and checked as install.sh and an update read them, running Linux's
+  # (scripts/check-release.ts). darwin-arm64's is run and checked in the job darwin. On main, where the job darwin
+  # builds nothing, the release has Linux's alone.
   native:
     name: native (linux-x64)
     runs-on: ubuntu-latest
@@ -167,6 +237,9 @@ jobs:
     name: package
     needs: [native, darwin]
     runs-on: ubuntu-latest
+    env:
+      # Both machines in a pull request; Linux's alone on main (see native).
+      GASHO_NATIVE_REQUIRED: ${{ github.event_name == 'pull_request' && '1' || '' }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -178,8 +251,6 @@ jobs:
           path: native
           merge-multiple: true
       - run: node scripts/pack.ts
-        env:
-          GASHO_NATIVE_REQUIRED: "1"
       - uses: actions/upload-artifact@v4
         with:
           name: release
@@ -188,17 +259,11 @@ jobs:
           retention-days: 3
 
   tarball:
-    name: tarball (${{ matrix.platform }})
+    name: tarball (linux-x64)
     needs: package
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - platform: linux-x64
-            os: ubuntu-latest
-          - platform: darwin-arm64
-            os: macos-15
+    runs-on: ubuntu-latest
+    env:
+      GASHO_NATIVE_REQUIRED: ${{ github.event_name == 'pull_request' && '1' || '' }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -208,32 +273,16 @@ jobs:
         with:
           name: release
           path: dist/release
-      # On macOS, gasho-daemon and gasho-terminal-host must be signed with the hardened runtime, their identifiers and
-      # a certificate (the job darwin signed them with one of its run).
       - run: node scripts/check-release.ts
-        env:
-          GASHO_NATIVE_REQUIRED: "1"
-          GASHO_SIGNING_REQUIRED: trial
 
   # install.sh of the release, as a working server runs it (scripts/check-install.sh): from a folder laid out as
   # gasho.4rtofl.org/daemon/ is, into the runner's own home. A tarball that does not match changes nothing; the release
-  # is put in versions/<version>/ with `current`, ~/.local/bin/gasho-daemon and the service's file. On macOS, with a
-  # registration to a Gasho server that is not there, launchd starts it, and `gasho-daemon session list` reaches it.
-  # The tests of install.sh and of how a release fills it in (scripts/*.test.ts) run with each machine's sh first. On
-  # macOS, the service runs the mock agents, and a session is started through it (scripts/check-session.sh): with the
-  # programs signed with the hardened runtime, gasho-daemon starts gasho-terminal-host, which starts the agent.
+  # is put in versions/<version>/ with `current`, ~/.local/bin/gasho-daemon and the service's file. The tests of
+  # install.sh and of how a release fills it in (scripts/*.test.ts) run with Linux's sh first. macOS: the job darwin.
   install:
-    name: install.sh (${{ matrix.platform }})
+    name: install.sh (linux-x64)
     needs: package
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - platform: linux-x64
-            os: ubuntu-latest
-          - platform: darwin-arm64
-            os: macos-15
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -244,58 +293,4 @@ jobs:
           name: release
           path: dist/release
       - run: node --test scripts/*.test.ts
-      - if: matrix.platform == 'darwin-arm64'
-        name: register with a Gasho server that is not there
-        run: |
-          mkdir -p ~/.config/gasho
-          printf '{"server":"http://127.0.0.1:9","machineId":"ci","token":"ci","name":"ci"}\n' > ~/.config/gasho/daemon.json
-          echo GASHO_MOCK_AGENTS=1 > ~/.config/gasho/daemon.env
       - run: sh scripts/check-install.sh dist/release
-      - if: matrix.platform == 'darwin-arm64'
-        run: sh scripts/check-session.sh
-      - if: always() && matrix.platform == 'darwin-arm64'
-        name: the launchd agent and its log
-        run: |
-          launchctl print "gui/$(id -u)/local.gasho.daemon" | head -n 30 || true
-          tail -n 50 ~/Library/Logs/gasho-daemon.log || true
-
-  # gasho-daemon update on macOS, as a working server runs it (scripts/check-update.sh): the release and the next
-  # version (scripts/next-release.ts: this source with z + 1, built in the job darwin) are served as gasho.4rtofl.org/daemon/ serves them, with
-  # its two redirects (scripts/serve-releases.ts). The release is installed with its install.sh, registered with a Gasho
-  # server that is not there, and launchd's gasho-daemon updates itself: a release that does not match changes nothing,
-  # the latest is confirmed after its trial, and going back downloads nothing. Linux is checked by hand in a container
-  # with systemd (a runner has no user systemd).
-  update:
-    name: update (darwin-arm64)
-    needs: package
-    runs-on: macos-15
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 24
-      - uses: actions/download-artifact@v4
-        with:
-          name: release
-          path: dist/release
-      - uses: actions/download-artifact@v4
-        with:
-          name: next-release-darwin-arm64
-          path: dist/releases
-      - name: the release and the next version
-        run: |
-          from=$(node -p 'JSON.parse(require("fs").readFileSync("dist/release/manifest.json", "utf8")).version')
-          to=$(node --input-type=module -e 'import { nextVersion } from "./scripts/next-release.ts"; console.log(nextVersion(process.argv[1]))' "$from")
-          test -f "dist/releases/$to/manifest.json"
-          cp -R dist/release "dist/releases/$from"
-          printf 'FROM=%s\nTO=%s\n' "$from" "$to" >>"$GITHUB_ENV"
-      - name: register with a Gasho server that is not there
-        run: |
-          mkdir -p ~/.config/gasho
-          printf '{"server":"http://127.0.0.1:9","machineId":"ci","token":"ci","name":"ci"}\n' > ~/.config/gasho/daemon.json
-      - run: sh scripts/check-update.sh dist/releases "$FROM" "$TO"
-      - if: always()
-        name: the launchd agent and its log
-        run: |
-          launchctl print "gui/$(id -u)/local.gasho.daemon" | head -n 30 || true
-          tail -n 80 ~/Library/Logs/gasho-daemon.log || true
