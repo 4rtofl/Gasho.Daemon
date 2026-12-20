@@ -12,7 +12,7 @@
 //    field of `unknown` reads `null` as `Some(Value::Null)`, not as absent (serde's way with any `Option`), and an
 //    optional field that may be `null` (`emoji?: string | null`) becomes an `Option<Option<…>>`: `Some(None)` is `null`.
 // Before typify, a union of enums of strings (`SwitchField | "files"`) becomes one enum of strings, which then gets
-// `Unrecognized` too, and the members of a tagged union that have the same tag (a result that is `ok` or not) become
+// `Unrecognized` too (but one that also takes any string, `"opus" | (string & {})`, becomes a String that keeps it), and the members of a tagged union that have the same tag (a result that is `ok` or not) become
 // one, so that typify makes it a tagged enum. The protocol's `Int` (`@asType integer`) becomes `crate::int::Int`, which reads a finite number
 // rounded. See ../../protocol/README.md for how it is run.
 use std::collections::HashSet;
@@ -189,6 +189,36 @@ fn strings_of(s: &Value, defs: &serde_json::Map<String, Value>) -> Option<Vec<Va
     }
 }
 
+/// A definition that is a union of strings and any string (`"default" | "opus" | (string & {})`, SessionModel) becomes
+/// any string: the strings it names are only the ones known now, and any other is a value too, kept as it came rather
+/// than read as `Unrecognized`. typify makes it a newtype of String. Run before merge_string_unions.
+fn open_string_unions(schema: &mut Value) -> usize {
+    let Some(defs) = schema.get("definitions").and_then(Value::as_object).cloned() else {
+        return 0;
+    };
+    let any_string = |m: &Value| {
+        m.get("type").and_then(Value::as_str) == Some("string") && m.get("enum").is_none() && m.get("const").is_none()
+    };
+    let mut opened = 0;
+    for (name, def) in &defs {
+        let Some(members) = def.get("anyOf").and_then(Value::as_array) else {
+            continue;
+        };
+        if !members.iter().any(any_string)
+            || !members.iter().all(|m| any_string(m) || strings_of(m, &defs).is_some())
+        {
+            continue;
+        }
+        let mut new = serde_json::json!({ "type": "string" });
+        if let Some(d) = def.get("description") {
+            new["description"] = d.clone();
+        }
+        schema["definitions"][name] = new;
+        opened += 1;
+    }
+    opened
+}
+
 /// A definition that is a union of enums of strings (`SwitchField | "files"`) becomes one enum of strings. typify would
 /// make it an untagged enum whose first variant, given `Unrecognized`, would take every string.
 fn merge_string_unions(schema: &mut Value) -> usize {
@@ -361,6 +391,8 @@ fn merge_shared_tags(schema: &mut Value) -> usize {
 
 fn generate(schema: &str) -> Result<(String, Fix), String> {
     let mut schema: Value = serde_json::from_str(schema).map_err(|e| format!("the schema is not JSON: {e}"))?;
+    let opened = open_string_unions(&mut schema);
+    eprintln!("made {opened} unions of strings and any string into any string");
     let merged = merge_string_unions(&mut schema);
     eprintln!("merged {merged} unions of strings into enums");
     let made = const_strings_to_enums(&mut schema);

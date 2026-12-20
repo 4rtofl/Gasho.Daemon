@@ -70,6 +70,13 @@
           "description": "\"home\" for the login the agent had before Gasho saved accounts (~/.claude, ~/.codex, Antigravity's ~/.gemini), which is always listed; another for each account added from Gasho.",
           "type": "string"
         },
+        "modelCatalog": {
+          "description": "The models Claude Code offers this account, as gasho-daemon read them (its initialize reply's `models`; 4rtofl/Gasho.Epic#1159). Only an account of Claude Code has it, and only once read.",
+          "items": {
+            "$ref": "#/definitions/CatalogModel"
+          },
+          "type": "array"
+        },
         "plan": {
           "description": "Its plan as the agent names it (Claude Code's subscriptionType \"pro\", \"max\"; Codex's planType \"plus\", \"pro\").",
           "type": "string"
@@ -760,6 +767,47 @@
       ],
       "type": "string"
     },
+    "CatalogModel": {
+      "additionalProperties": false,
+      "description": "A model Claude Code offers for an account: one of its initialize reply's `models` (4rtofl/Gasho.Epic#1159).",
+      "properties": {
+        "description": {
+          "type": "string"
+        },
+        "displayName": {
+          "description": "Claude Code's name: \"Opus 5.5\", \"Mythos 5.2\"; for \"default\", \"Default (recommended)\".",
+          "type": "string"
+        },
+        "effortLevels": {
+          "description": "supportedEffortLevels; absent where the model takes no effort.",
+          "items": {
+            "$ref": "#/definitions/EffortLevel"
+          },
+          "type": "array"
+        },
+        "fast": {
+          "description": "supportsFastMode.",
+          "type": "boolean"
+        },
+        "overflow": {
+          "description": "Claude Code lists it among the other models (claude.ai's 「その他のモデル」).",
+          "type": "boolean"
+        },
+        "resolvedModel": {
+          "description": "The model ID it runs on (\"claude-opus-5-5\").",
+          "type": "string"
+        },
+        "value": {
+          "description": "What `--model` and `/model` take: an alias (\"default\", \"opus\") or a model ID (\"claude-mythos-5-2\").",
+          "type": "string"
+        }
+      },
+      "required": [
+        "value",
+        "displayName"
+      ],
+      "type": "object"
+    },
     "CloneableRepo": {
       "additionalProperties": false,
       "description": "A GitHub repository that repo.clone can clone (repo.cloneable).",
@@ -1357,6 +1405,13 @@
             "folders": {
               "items": {
                 "type": "string"
+              },
+              "type": "array"
+            },
+            "modelCatalog": {
+              "description": "MachineInfo.modelCatalog.",
+              "items": {
+                "$ref": "#/definitions/CatalogModel"
               },
               "type": "array"
             },
@@ -5892,15 +5947,22 @@
       "type": "object"
     },
     "SessionModel": {
-      "description": "Models a session started from Gasho can switch to, as Claude Code's /model picker lists them.",
-      "enum": [
-        "default",
-        "opus",
-        "fable",
-        "sonnet",
-        "haiku"
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "enum": [
+            "default",
+            "opus",
+            "fable",
+            "sonnet",
+            "haiku"
+          ],
+          "type": "string"
+        }
       ],
-      "type": "string"
+      "description": "A model a session started from Gasho starts with or switches to: one of the /model picker's five, or another `value` of Claude Code's (CatalogModel.value: \"claude-mythos-5-2\"; 4rtofl/Gasho.Epic#1159). A screen sends one of the others only while the Beta feature model-catalog is enabled: an older gasho-daemon does not take them."
     },
     "SessionParent": {
       "additionalProperties": false,

@@ -24,7 +24,7 @@ Gasho の protocol（gasho-daemon・Gasho サーバー・画面・gasho-senju �
 
 Gasho.Hub#1 で決めた、受ける側の 3 つの決まりを守ります（`tests/rules.rs`）。
 
-1. 知らない `type`（`ToHost`・`FromHost` では `t`）と、知らない文字列の値は `Unrecognized` として読み、メッセージごと落とさない。`Unrecognized` は書き出せない
+1. 知らない `type`（`ToHost`・`FromHost` では `t`）と、知らない文字列の値は `Unrecognized` として読み、メッセージごと落とさない。`Unrecognized` は書き出せない。ただし、知っている値のほかに任意の文字列も取る型（`SessionModel` の `"opus" | (string & {})`）は、`String` の newtype にして、知らない値もそのまま持つ（4rtofl/Gasho.Epic#1159）
 2. 省けるフィールドの「無い」（`None`）と「空」（`Some(vec![])`）を分けて読み書きする。`unknown` の省けるフィールド（プラグインの呼び出しの引数や答え）では、`null` を「無い」ではなく値（`Some(Value::Null)`）として読む
 3. 整数は、有限の小数なら四捨五入して読み（`2.5` は `3`）、整数で書き出す。外部の値（`claude agents --json` の pid など）は `Int::from_json` で読み、数でなければ捨てる
 
