@@ -1755,6 +1755,12 @@ impl Daemon {
             | H::AutomationChat { .. } => return,
             // Answered by on_screen_message.
             H::ScreenResult { .. } | H::Senju { .. } | H::ScreenGrant { .. } | H::ScreenRevoke { .. } => return,
+            // The views of plugins of plugin API 2, and their shared values: the components' (wasm_plugins.rs).
+            H::PluginViewRender { .. }
+            | H::PluginViewContributions { .. }
+            | H::PluginViewEvent { .. }
+            | H::PluginViewClose { .. }
+            | H::PluginSharedResult { .. } => return,
             // launch.defaults, agent.defaults and worktree.name.result are launch.rs's.
             H::Welcome
             | H::LaunchDefaults { .. }

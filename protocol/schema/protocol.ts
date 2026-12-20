@@ -920,6 +920,11 @@ export interface MachineInfo {
   daemonVersion?: string;
   /** The plugin API gasho-daemon serves (plugin.status). Absent until it says it, while offline, and from one that knows no plugins. */
   pluginApi?: string;
+  /**
+   * The plugin API 2 whose daemon parts (components) gasho-daemon runs ("2.0"; plugin.status `wasmApi`): those built
+   * for it or an older 2.x. Absent while the Beta feature wasm-plugins is off for it, and from an older one.
+   */
+  wasmApi?: string;
   sessions: SessionInfo[];
   /**
    * Counts the lists of `sessions` the Gasho server took: one more with each machine.sessions. Absent from an older Gasho
@@ -1739,7 +1744,12 @@ export type PluginPermission =
   | "worktree.remove"
   | "session.notification"
   /** Opens a terminal: a login shell in a session's folder (plugin API 1.22). */
-  | "terminal";
+  | "terminal"
+  /**
+   * Runs the commands gasho-plugin.json `wasm.commands` names (the `process` interface of a daemon part of plugin API
+   * 2). Only in `wasm.permissions`, which a Gasho server that knows no plugin API 2 does not read.
+   */
+  | "process";
 
 /** A method of a plugin's daemon part, which its web part can call. */
 export interface PluginMethodSpec {
@@ -1784,6 +1794,72 @@ export interface PluginManifest {
   settings?: Record<string, PluginSettingSpec>;
   /** A theme (P16, API 1.6): CSS values by name; the names left out keep Gasho's own. */
   theme?: Partial<Record<PluginThemeName, string>>;
+  /**
+   * Its parts of plugin API 2 (WebAssembly components, WIT package gasho:plugin@2): beside the parts of plugin API 1
+   * (`web`, `daemon`) while plugins move to it (4rtofl/Gasho.Epic#1174). What knows no plugin API 2 reads none of it,
+   * and runs the plugin as before.
+   */
+  wasm?: PluginWasmSpec;
+}
+
+/** A part of a plugin of plugin API 2: where its component runs, and which views it can draw. */
+export type PluginPartKind =
+  /** world gasho:plugin/daemon-plugin (daemon.wasm): run by gasho-daemon on every working server. */
+  | "daemon"
+  /** world gasho:plugin/hub-plugin (hub.wasm): run by gasho-plugin-host beside gasho-hub. */
+  | "hub"
+  /** world gasho:plugin/app-plugin (app.wasm): run by an app (Gasho.GPUI) on the person's machine. */
+  | "app";
+
+/** The parts of plugin API 2 of a plugin (gasho-plugin.json `wasm`). */
+export interface PluginWasmSpec {
+  /** The plugin API 2 its components are built for ("2.0"): a host that serves an older one does not run them. */
+  api: string;
+  /** Its components, relative to its folder; each may be left out. */
+  daemon?: string;
+  hub?: string;
+  app?: string;
+  /** The permissions of plugin API 2 only ("process"), besides `permissions`. */
+  permissions?: PluginPermission[];
+  /** The commands the permission "process" may run (names, found on the working server's PATH). */
+  commands?: string[];
+  /**
+   * What it adds to Gasho's screens, by place: "answerSelection", "sessionPanel", "conversationEnd", "replyCardEnd",
+   * "composerFooter", "sessionFooter", "worktreeView", "fileViewer", "attachmentViewer" (the daemon part's), "page",
+   * "pagePanel", "homeTile", "settings" (the hub part's). An app reads it without running any code.
+   */
+  contributes?: Record<string, PluginContribution[]>;
+}
+
+/** A view a plugin of plugin API 2 adds to a place (PluginWasmSpec `contributes`). */
+export interface PluginContribution {
+  /** Its id in its place (the view-context's id): 1-64 of a-z, 0-9 and "-". */
+  id: string;
+  /** Its name where Gasho lists it: an item of the selection's menu, a page in the sidebar, a tab. */
+  label?: string;
+  /** One of Gasho's icons, by name. */
+  icon?: string;
+  /**
+   * The parts that draw it, in the order an app tries them (Gasho.Web skips "app"); absent: the part its place belongs
+   * to.
+   */
+  parts?: PluginPartKind[];
+  /** A file viewer or an attachment viewer: the extensions it shows, without ".". */
+  extensions?: string[];
+  /** A page, a page panel or a home tile drawn by the daemon part: on one working server the person picks, or on each. */
+  machines?: "pick" | "each";
+}
+
+/** A component of a plugin (plugin API 2), as the Gasho server keeps and serves it. */
+export interface PluginComponent {
+  part: PluginPartKind;
+  /**
+   * The SHA-256 of its bytes (64 lowercase hex digits), which names it: it is got with GET
+   * /plugins/<id>/components/<sha256> (PluginComponentFetch), and checked before it runs.
+   */
+  sha256: string;
+  /** Its size in bytes. */
+  size: Int;
 }
 
 /**
@@ -1864,8 +1940,13 @@ export interface PluginInfo {
   shared: Record<string, unknown>;
   /** Why the plugin, or its newest files, cannot be used. */
   error?: string;
-  /** Plugins with a daemon part: its state on each working server, by machine id. */
-  daemon?: Record<string, { state: PluginDaemonState; error?: string }>;
+  /**
+   * Plugins with a daemon part: its state on each working server, by machine id. `wasm`: what runs there is its
+   * component (plugin API 2), whose views the screen draws from their trees; absent: daemon.js, with the web part.
+   */
+  daemon?: Record<string, { state: PluginDaemonState; error?: string; wasm?: boolean }>;
+  /** Its components (plugin API 2), for an app that runs a part itself (Gasho.GPUI, the app part). */
+  components?: PluginComponent[];
 }
 
 /**
@@ -1895,6 +1976,8 @@ export interface CatalogPlugin {
   permissions?: PluginPermission[];
   /** Whether it has a daemon part. */
   daemon: boolean;
+  /** Its parts of plugin API 2 (gasho-plugin.json `wasm`), for the screen to show before it is installed. */
+  wasm?: { api: string; permissions?: PluginPermission[]; commands?: string[] };
   /** The release ("github-v1.2.0") and its file ("github-1.2.0.tgz", the files of the plugin's dist/). */
   release: string;
   file: string;
@@ -1939,7 +2022,402 @@ export interface DaemonPluginEntry {
   settings: Record<string, unknown>;
   /** It has the permission "session.notification": its onSessionStop is asked when a session stops (plugin API 1.15). */
   sessionStop?: boolean;
+  /**
+   * Its daemon part of plugin API 2, from a Gasho server that knows it. gasho-daemon runs it in place of daemon.js while
+   * the Beta feature wasm-plugins is enabled for it and it serves `wasm.api` (MachineInfo.wasmApi); daemon.js otherwise,
+   * as before. Absent for a plugin with no daemon component.
+   */
+  wasm?: DaemonPluginWasm;
+  /**
+   * The JSON values the plugin keeps on the Gasho server (PluginInfo.shared), for the `shared` interface of plugin API 2:
+   * told only with `wasm`, and whenever one changes.
+   */
+  shared?: Record<string, unknown>;
 }
+
+/**
+ * A plugin's parts of plugin API 2, as the Gasho server tells gasho-daemon (DaemonPluginEntry.wasm): told only while the
+ * Beta feature wasm-plugins is enabled.
+ */
+export interface DaemonPluginWasm {
+  /** gasho-plugin.json wasm.api ("2.0"). */
+  api: string;
+  /** Its components: gasho-daemon runs the one of part "daemon". */
+  components: PluginComponent[];
+  /**
+   * All its permissions: those of gasho-plugin.json `permissions` (session.input, …, which the interfaces sessions and
+   * worktrees need) and of wasm.permissions (process).
+   */
+  permissions?: PluginPermission[];
+  /** wasm.commands: what the permission "process" may run. */
+  commands?: string[];
+}
+
+/**
+ * How a component is got (PluginComponent), as raw bytes rather than in a message: GET <the Gasho server's
+ * origin>/plugins/<plugin id>/components/<sha256>. gasho-daemon says `Authorization: Bearer <machine id>.<token>`, with
+ * the id and token of its hello; a screen sends its cookie, as for /plugins/. 200: the component (application/wasm,
+ * Content-Length). 401: no credentials, or wrong ones. 404: no component of that SHA-256 for that plugin.
+ */
+export interface PluginComponentFetch {
+  sha256: string;
+}
+
+// ---- the views of plugins of plugin API 2 (WIT interfaces ui and parts) ----
+// A view is drawn by the part of the plugin that runs it, as a tree (PluginTree), which gasho-daemon checks before it
+// sends it. The screen asks for a view's tree with plugin.view.render (and for the contributions to a place with
+// plugin.view.contributions), through the Gasho server, which does not read it; both are answered with
+// plugin.view.tree. What the person does goes back as plugin.view.event, answered with plugin.view.result. The part
+// asks for a view to be drawn again with plugin.view.invalidate, and for its contributions to be read again with
+// plugin.view.refresh. Limits (docs/wasm-plugins.md): a tree of at most 10000 nodes and 1 MiB of JSON; render and
+// contributions within 5 s, an event's handler within 60 s, cut there by gasho-daemon.
+
+/** The app a view shows in (WIT ui-types.app-info). */
+export interface PluginAppInfo {
+  /** "web", "gpui", … */
+  kind: string;
+  /** The newest revision of the parts it draws (1: interface parts). */
+  revision: Int;
+  /** A narrow screen (a phone). */
+  narrow: boolean;
+  /** The values of the plugin's settings with scope "app" (the screen's own, scope "browser" of plugin API 1). */
+  settings: Record<string, unknown>;
+}
+
+/** Where a view shows, and for what (WIT ui-types.view-context). */
+export interface PluginViewContext {
+  /**
+   * The kind of place, as WIT names it: "session-panel", "conversation-end", "reply-card-end", "composer-footer",
+   * "session-footer", "worktree-view", "answer-selection", "file-viewer", "attachment-viewer", "page", "page-panel",
+   * "home-tile", "settings".
+   */
+  slot: string;
+  /** The contribution's id (PluginContribution `id`). */
+  id: string;
+  /** The arguments it was opened with. */
+  params?: Record<string, string>;
+  /** The session it shows for. */
+  sessionId?: string;
+  /** The worktree it shows for: its top folder. */
+  worktree?: string;
+  /** The text the person selected in a reply (answer-selection). */
+  selectedText?: string;
+  /** The reply it was selected in, or the reply a part follows (reply-card-end). */
+  replyText?: string;
+  /** The file a file viewer shows: an absolute path on the working server. */
+  filePath?: string;
+  attachment?: { name: string; url: string; mediaType?: string };
+  app: PluginAppInfo;
+}
+
+/**
+ * A view's tree (WIT parts.tree), and the other values of WIT in this section, as JSON in jco's shape: a variant is
+ * `{ "tag": <case>, "val": <its value> }` (a case with no value: `{ "tag": <case> }`), a record's fields are in
+ * camelCase, an enum is WIT's kebab-case string, an option is its value or the field left out, a tuple is an array.
+ * The last node is the root; a part names the nodes it holds by their index, only nodes before it, and a node is held
+ * at most once. gasho-daemon sends none that breaks this, or that is larger than it takes (docs/wasm-plugins.md).
+ */
+export interface PluginTree {
+  nodes: PluginNode[];
+}
+
+export interface PluginNode {
+  part: PluginPart;
+  /** Keeps what the person typed, whether a section is open and where it scrolled, across renders. */
+  key?: string;
+}
+
+export type PluginTone = "neutral" | "accent" | "success" | "warning" | "danger";
+
+/** A session, or a worktree, named in a tree. */
+export interface PluginSessionRef {
+  machine: string;
+  sessionId: string;
+}
+
+export interface PluginWorktreeRef {
+  machine: string;
+  path: string;
+}
+
+export interface PluginStack {
+  direction: "column" | "row";
+  gap: "none" | "small" | "medium" | "large";
+  align: "start" | "center" | "end" | "stretch";
+  spread: boolean;
+  children: Int[];
+}
+
+export interface PluginScrollArea {
+  maxHeight?: Int;
+  child: Int;
+}
+
+export interface PluginSection {
+  title: string;
+  trailing: Int[];
+  children: Int[];
+}
+
+export interface PluginText {
+  text: string;
+  style: "normal" | "muted" | "strong" | "small" | "heading";
+  tone: PluginTone;
+  maxLines?: Int;
+  selectable: boolean;
+}
+
+export interface PluginCodeBlock {
+  text: string;
+  language?: string;
+  maxLines?: Int;
+}
+
+export interface PluginImage {
+  src: string;
+  alt: string;
+  maxWidth?: Int;
+}
+
+export interface PluginBadge {
+  label: string;
+  tone: PluginTone;
+  icon?: string;
+}
+
+export interface PluginTime {
+  at: Int;
+  format: "relative" | "date" | "date-time" | "time-of-day";
+}
+
+export interface PluginProgress {
+  label?: string;
+  /** From 0 to 1; a spinner when absent. */
+  value?: number;
+}
+
+export interface PluginEmpty {
+  title: string;
+  body?: string;
+  action?: Int;
+}
+
+export interface PluginCallout {
+  tone: PluginTone;
+  title?: string;
+  body: string;
+  actions: Int[];
+}
+
+export interface PluginButton {
+  label: string;
+  action: string;
+  style: "primary" | "secondary" | "ghost" | "danger";
+  icon?: string;
+  disabled: boolean;
+  confirm?: string;
+}
+
+export interface PluginLink {
+  label: string;
+  url: string;
+}
+
+export interface PluginMenuItem {
+  label: string;
+  action: string;
+  icon?: string;
+  danger: boolean;
+  disabled: boolean;
+}
+
+export interface PluginMenu {
+  label: string;
+  icon?: string;
+  items: PluginMenuItem[];
+}
+
+export interface PluginTab {
+  id: string;
+  label: string;
+  badge?: string;
+  child: Int;
+}
+
+export interface PluginTabs {
+  tabs: PluginTab[];
+  selected: string;
+  onChange?: string;
+}
+
+export interface PluginDisclosure {
+  summary: string;
+  open: boolean;
+  children: Int[];
+}
+
+export interface PluginForm {
+  action: string;
+  submitLabel: string;
+  children: Int[];
+}
+
+export interface PluginField {
+  name: string;
+  label: string;
+  kind: "text" | "multiline" | "number" | "search";
+  value: string;
+  placeholder?: string;
+  onChange?: string;
+}
+
+export interface PluginSelectOption {
+  value: string;
+  label: string;
+}
+
+export interface PluginSelect {
+  name: string;
+  label: string;
+  options: PluginSelectOption[];
+  value: string;
+  onChange?: string;
+}
+
+export interface PluginCheckbox {
+  name: string;
+  label: string;
+  checked: boolean;
+  switch: boolean;
+  onChange?: string;
+}
+
+export interface PluginRow {
+  title: string;
+  subtitle?: string;
+  icon?: string;
+  trailing: Int[];
+  action?: string;
+  selected: boolean;
+}
+
+export interface PluginColumn {
+  label: string;
+  numeric: boolean;
+}
+
+export interface PluginTable {
+  columns: PluginColumn[];
+  rows: Int[][];
+}
+
+export interface PluginBoardColumn {
+  id: string;
+  title: string;
+  cards: Int[];
+}
+
+export interface PluginBoard {
+  columns: PluginBoardColumn[];
+  onMove?: string;
+}
+
+export interface PluginMessageInput {
+  session: PluginSessionRef;
+  placeholder?: string;
+}
+
+export interface PluginGroup {
+  id: string;
+  title: string;
+  icon?: string;
+  collapsed: boolean;
+  children: Int[];
+  onDrop?: string;
+}
+
+/** A part of revision 1 (WIT parts.part). */
+export type PluginPart =
+  | { tag: "stack"; val: PluginStack }
+  | { tag: "scroll"; val: PluginScrollArea }
+  | { tag: "section"; val: PluginSection }
+  | { tag: "divider" }
+  | { tag: "text"; val: PluginText }
+  | { tag: "markdown"; val: string }
+  | { tag: "code"; val: PluginCodeBlock }
+  /** A unified diff. */
+  | { tag: "diff"; val: string }
+  | { tag: "image"; val: PluginImage }
+  | { tag: "badge"; val: PluginBadge }
+  | { tag: "icon"; val: string }
+  | { tag: "time"; val: PluginTime }
+  | { tag: "progress"; val: PluginProgress }
+  | { tag: "empty"; val: PluginEmpty }
+  | { tag: "callout"; val: PluginCallout }
+  | { tag: "button"; val: PluginButton }
+  | { tag: "link"; val: PluginLink }
+  | { tag: "menu"; val: PluginMenu }
+  | { tag: "tabs"; val: PluginTabs }
+  | { tag: "disclosure"; val: PluginDisclosure }
+  | { tag: "form"; val: PluginForm }
+  | { tag: "field"; val: PluginField }
+  | { tag: "select"; val: PluginSelect }
+  | { tag: "checkbox"; val: PluginCheckbox }
+  | { tag: "rows"; val: Int[] }
+  | { tag: "row"; val: PluginRow }
+  | { tag: "table"; val: PluginTable }
+  | { tag: "board"; val: PluginBoard }
+  | { tag: "terminal"; val: PluginSessionRef }
+  | { tag: "transcript"; val: PluginSessionRef }
+  | { tag: "message-input"; val: PluginMessageInput }
+  | { tag: "group"; val: PluginGroup }
+  | { tag: "session-item"; val: PluginSessionRef }
+  | { tag: "worktree-item"; val: PluginWorktreeRef };
+
+/** The value of a field of a form (WIT parts.field-value). */
+export type PluginFieldValue = { tag: "text"; val: string } | { tag: "flag"; val: boolean };
+
+export interface PluginCardMove {
+  card: string;
+  fromColumn: string;
+  toColumn: string;
+  index: Int;
+}
+
+/** What the event carries (WIT parts.event-value). */
+export type PluginEventValue =
+  | { tag: "none" }
+  | { tag: "text"; val: string }
+  | { tag: "flag"; val: boolean }
+  /** The fields of a form, by name, in their order. */
+  | { tag: "form"; val: [string, PluginFieldValue][] }
+  | { tag: "move"; val: PluginCardMove }
+  | { tag: "drop"; val: PluginDropped };
+
+/** What the person dropped in a group (WIT parts.dropped). */
+export type PluginDropped = { tag: "session"; val: PluginSessionRef } | { tag: "worktree"; val: PluginWorktreeRef };
+
+/** Something the person did in a view, or in a contribution (WIT parts.ui-event). */
+export interface PluginUiEvent {
+  /** The part's action (or on-change, on-move, on-drop). */
+  action: string;
+  /** The key of the node it came from. */
+  key?: string;
+  value: PluginEventValue;
+}
+
+/** What a handler asked of the screen the event came from (WIT ui-types.screen), for the screen to do, in order. */
+export type PluginScreenAction =
+  | { type: "open-page"; page: string; params: Record<string, string> }
+  | { type: "open-panel"; panel: string; params: Record<string, string> }
+  /** In place of the open panel, with no new history entry. */
+  | { type: "replace-panel"; panel: string; params: Record<string, string> }
+  | { type: "close-panel" }
+  | { type: "open-session"; machine: string; sessionId: string }
+  | { type: "open-worktree-view"; machine: string; path: string; view: string; params: Record<string, string> }
+  | { type: "open-url"; url: string }
+  | { type: "toast"; message: string }
+  | { type: "copy-text"; text: string };
 
 /**
  * What a plugin's daemon part told the plugin's web parts about one working server (ctx.emit, useEvent; plugin API
@@ -1957,6 +2435,8 @@ export interface DaemonPluginStatus {
   id: string;
   /** The version that runs. */
   hash?: string;
+  /** What runs is its component (DaemonPluginEntry.wasm, plugin API 2): its SHA-256. Absent: daemon.js. */
+  sha256?: string;
   state: "running" | "stopped" | "off" | "failed";
   error?: string;
 }
@@ -2184,8 +2664,12 @@ export type DaemonToHub =
   | { type: "file"; requestId: string; sessionId: string; path: string; file?: FileContent; error?: string }
   /** The part of a file that media.get asked for, or why it cannot be read (`notFound`: neither the session nor the file is there). */
   | { type: "media"; requestId: string; media?: MediaPart; error?: string; notFound?: boolean }
-  /** The plugin API this gasho-daemon runs plugins for ("1.0"), and its plugins' daemon parts. Sent when they change. */
-  | { type: "plugin.status"; api: string; plugins: DaemonPluginStatus[] }
+  /**
+   * The plugin API this gasho-daemon runs plugins for ("1.0"), and its plugins' daemon parts. Sent when they change.
+   * `wasmApi`: the plugin API 2 whose components it runs (MachineInfo.wasmApi), while the Beta feature wasm-plugins is
+   * enabled for it.
+   */
+  | { type: "plugin.status"; api: string; wasmApi?: string; plugins: DaemonPluginStatus[] }
   /** The code of a plugin's daemon part that gasho-daemon does not have yet. */
   | { type: "plugin.code.get"; plugin: string; hash: string }
   | { type: "plugin.response"; requestId: string; result?: unknown; error?: string }
@@ -2194,6 +2678,20 @@ export type DaemonToHub =
    * more. `retain`: the Gasho server keeps it for browsers that connect later.
    */
   | { type: "plugin.event"; plugin: string; topic: string; data?: unknown; retain?: boolean }
+  /**
+   * The tree plugin.view.render or plugin.view.contributions asked for, with the revision of its parts (1: interface
+   * parts); or why there is none (for the person). The contributions of a place where the plugin adds nothing are a
+   * tree with no nodes.
+   */
+  | { type: "plugin.view.tree"; requestId: string; revision?: Int; tree?: PluginTree; error?: string }
+  /** How plugin.view.event was handled: what to do on the screen (`screen`, in order), or why it failed. */
+  | { type: "plugin.view.result"; requestId: string; screen?: PluginScreenAction[]; error?: string }
+  /** The view `instance` of the plugin is to be drawn again (ui-host.invalidate): the screen showing it asks again. */
+  | { type: "plugin.view.invalidate"; plugin: string; instance: string }
+  /** The plugin's contributions are to be read again, in every app (ui-host.refresh). */
+  | { type: "plugin.view.refresh"; plugin: string }
+  /** Keeps a JSON value of the plugin on the Gasho server (the `shared` interface): answered with plugin.shared.result. */
+  | { type: "plugin.shared.set"; requestId: string; plugin: string; key: string; value: unknown }
   /**
    * The server's memory: sent once connected, then every 15 seconds; `memory` is absent when it could not be read. Apart
    * from `sessions` and `capabilities` because it changes every time: the Gasho server keeps it in memory only.
@@ -2304,6 +2802,26 @@ export type HubToDaemon =
    * a write method (gasho-plugin.json), recorded in the operations log; only it may change GitHub (ctx.github.write).
    */
   | { type: "plugin.request"; requestId: string; plugin: string; sessionId?: string; method: string; params?: unknown; timeoutMs: Int; write?: boolean }
+  /**
+   * A view of a plugin's component (plugin API 2), drawn: answered with plugin.view.tree. `instance`: the view's id (up
+   * to 100 characters), which the Gasho server makes unique among the screens. A render of an instance gasho-daemon does
+   * not have makes the view with `view` (also after it reconnected); later ones draw it again.
+   */
+  | { type: "plugin.view.render"; requestId: string; plugin: string; instance: string; view: PluginViewContext }
+  /**
+   * The contributions of the plugin's component to `place` ("session-header" with `sessionId`, "worktree-tabs" with
+   * `worktree`): answered with plugin.view.tree.
+   */
+  | { type: "plugin.view.contributions"; requestId: string; plugin: string; place: string; sessionId?: string; worktree?: string; app: PluginAppInfo }
+  /**
+   * What the person did in the view `instance`, or in a contribution to `place` (with its `sessionId` or `worktree`):
+   * answered with plugin.view.result.
+   */
+  | { type: "plugin.view.event"; requestId: string; plugin: string; instance?: string; place?: string; sessionId?: string; worktree?: string; event: PluginUiEvent }
+  /** The screen no longer shows the view `instance`: it is dropped. The Gasho server sends it also for a screen gone. */
+  | { type: "plugin.view.close"; plugin: string; instance: string }
+  /** The answer to plugin.shared.set: `error` when it was not kept. */
+  | { type: "plugin.shared.result"; requestId: string; error?: string }
   /** The answer to worktree.name. */
   | { type: "worktree.name.result"; requestId: string; result: CommandResult }
   /**
@@ -2427,6 +2945,13 @@ export type HubToClient =
   | { type: "plugin.catalog"; catalog: PluginCatalog }
   /** An event of a plugin's daemon part on a working server (useEvent), to every browser. */
   | { type: "plugin.event"; event: PluginEvent }
+  /** The answers to plugin.view.render and plugin.view.contributions (plugin.view.tree), and to plugin.view.event. */
+  | { type: "plugin.view.tree"; requestId: string; revision?: Int; tree?: PluginTree; error?: string }
+  | { type: "plugin.view.result"; requestId: string; screen?: PluginScreenAction[]; error?: string }
+  /** The view `instance` (the screen's id) of a plugin's part on `machine` to be drawn again: to the screen showing it. */
+  | { type: "plugin.view.invalidate"; plugin: string; machine: string; instance: string }
+  /** A plugin's contributions to be read again (plugin.view.contributions), to every screen; `machine`: its daemon part's. */
+  | { type: "plugin.view.refresh"; plugin: string; machine?: string }
   /** Web Push for this browser, whenever its subscriptions changed (to every connection of the browser). */
   | { type: "push"; push: PushInfo }
   /** The answer to ping. */
@@ -2519,6 +3044,16 @@ export type ClientToHub =
       params?: unknown;
       summary?: string;
     }
+  /**
+   * A view of a plugin's component on a working server (plugin API 2): answered with plugin.view.tree. `instance`: the
+   * screen's id for it (up to 100 characters).
+   */
+  | { type: "plugin.view.render"; requestId: string; plugin: string; machine: string; instance: string; view: PluginViewContext }
+  /** Answered with plugin.view.tree. */
+  | { type: "plugin.view.contributions"; requestId: string; plugin: string; machine: string; place: string; sessionId?: string; worktree?: string; app: PluginAppInfo }
+  /** Answered with plugin.view.result. */
+  | { type: "plugin.view.event"; requestId: string; plugin: string; machine: string; instance?: string; place?: string; sessionId?: string; worktree?: string; event: PluginUiEvent }
+  | { type: "plugin.view.close"; plugin: string; machine: string; instance: string }
   | ({ requestId: string } & PluginCommand)
   /**
    * Reads the catalog of plugins again if it is older than 10 minutes, or at once with `refresh` (answered with

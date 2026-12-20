@@ -410,6 +410,7 @@ impl PluginRunner {
                         error: None,
                         hash: None,
                         id: s.entry.id.clone(),
+                        sha256: None,
                         state: DaemonPluginStatusState::Off,
                     };
                     if !self.opts.enabled || !s.entry.run {
@@ -431,6 +432,7 @@ impl PluginRunner {
             let msg = DaemonToHub::PluginStatus {
                 api: PLUGIN_API.into(),
                 plugins,
+                wasm_api: None,
             };
             let json = serde_json::to_string(&msg).unwrap_or_default();
             if !force && json == inner.last_status {
@@ -1022,6 +1024,8 @@ mod tests {
             run: true,
             session_stop: Some(true),
             settings: serde_json::Map::new(),
+            shared: Default::default(),
+            wasm: None,
         }
     }
 
