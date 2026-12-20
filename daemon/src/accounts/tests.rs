@@ -18,8 +18,9 @@ const CLAUDE_LOGIN_OUTPUT: &str = "Opening browser to sign in\u{2026}\r\nIf the 
 const SECRET: &str = "sk-ant-oat01-GashoTestSecretToken";
 
 /// A fake `claude`: `auth login` asks for a code until one starting with "good" logs it in (into .credentials.json,
-/// with the email address it is given) or "fail" makes it fail; `auth status` and `auth logout` use the same file. The
-/// folder is CLAUDE_CONFIG_DIR, or `home` without it.
+/// with the email address it is given) or "fail" makes it fail; `auth status` and `auth logout` use the same file, and
+/// `auth status` tells the plan in the file `plan` ("max" without it). The folder is CLAUDE_CONFIG_DIR, or `home` without
+/// it.
 fn fake_claude(dir: &Path, home: &Path) -> String {
     let file = dir.join("claude");
     let prompt = CLAUDE_LOGIN_OUTPUT
@@ -49,7 +50,8 @@ case "$1 $2" in
 "auth status")
   if [ -f "$D/.credentials.json" ]; then
     email=$(sed 's/.*"email":"\([^"]*\)".*/\1/' "$D/.credentials.json")
-    printf '{{"loggedIn":true,"email":"%s","subscriptionType":"max"}}\n' "$email"
+    plan=max; [ -f "$D/plan" ] && plan=$(cat "$D/plan")
+    printf '{{"loggedIn":true,"email":"%s","subscriptionType":"%s"}}\n' "$email" "$plan"
   else
     printf '{{"loggedIn":false}}\n'; exit 1
   fi;;
@@ -245,6 +247,7 @@ impl Setup {
         AccountsOptions {
             state_dir: root.join("state"),
             claude_home: root.join("claude-home"),
+            claude_json: root.join(".claude.json"),
             codex_home: Some(root.join("codex-home")),
             agy_home: root.join("agy-home"),
             claude_bin: fake_claude(&bin, &root.join("claude-home")),
@@ -433,6 +436,43 @@ async fn home_is_the_login_there_was_before_and_starts_without_a_folder_of_its_o
     );
     // Nothing changed: a refresh says so.
     assert!(!t.accounts.refresh(Agent::Claude).await);
+}
+
+// 4rtofl/Gasho.Epic#1122
+#[tokio::test]
+async fn a_claude_account_s_plan_is_the_name_its_claude_json_shows_and_pro_is_pro_whatever_it_shows() {
+    const ID: &str = "0f8fad5b-d9cb-469f-a165-70867728950e";
+    let t = Setup::new();
+    // An account added from Gasho, logged in, whose .claude.json shows Ultra: `claude auth status` says "max" of it.
+    let dir = t.path("state/accounts/claude").join(ID);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join(".credentials.json"), r#"{"email":"ultra@example.com"}"#).unwrap();
+    let shows = |file: &Path, name: &str| {
+        std::fs::write(file, format!(r#"{{"oauthAccount":{{"planDisplayName":"{name}"}}}}"#)).unwrap()
+    };
+    shows(&dir.join(".claude.json"), "Ultra");
+    std::fs::write(
+        t.path("state/accounts.json"),
+        format!(r#"{{"claude":{{"default":"home","accounts":["{ID}"]}}}}"#),
+    )
+    .unwrap();
+    let accounts = t.reload();
+    let plan = async |id: &str| {
+        accounts.refresh(Agent::Claude).await;
+        let listed = accounts.machine(true, false, false).claude.unwrap().accounts;
+        listed.into_iter().find(|a| a.id == id).and_then(|a| a.plan)
+    };
+    assert_eq!(plan(ID).await.as_deref(), Some("ultra"));
+    // "home" has no .claude.json: its plan is what `claude auth status` says.
+    assert_eq!(plan(HOME).await.as_deref(), Some("max"));
+    // A name that is not a plan as the Gasho server takes it leaves that too.
+    shows(&t.path(".claude.json"), "Max 20x");
+    assert_eq!(plan(HOME).await.as_deref(), Some("max"));
+    // Pro is "pro" whatever .claude.json shows, and only Pro is: Fable is offered by it.
+    std::fs::write(dir.join("plan"), "pro").unwrap();
+    assert_eq!(plan(ID).await.as_deref(), Some("pro"));
+    shows(&t.path(".claude.json"), "Pro");
+    assert_eq!(plan(HOME).await.as_deref(), Some("max"));
 }
 
 #[tokio::test]

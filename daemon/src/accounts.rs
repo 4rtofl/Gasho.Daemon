@@ -295,6 +295,28 @@ pub fn claude_state_of(stdout: &str) -> AccountState {
     }
 }
 
+/// The plan of Claude Code's account, of which `claude auth status` said `said`: the name Claude Code shows for it
+/// (`plan_display_name`), in lowercase, where that is a plan as the Gasho server takes it. Claude Code says "max" of
+/// Ultra as well, and shows "Ultra". Whether it is "pro" is left to `said` alone: Fable is offered by that (daemon.rs and
+/// the screens).
+pub fn claude_plan(said: &str, shown: Option<&str>) -> String {
+    match plan_of(shown.map(str::to_lowercase).as_deref()) {
+        Some(p) if said != "pro" && p != "pro" => p,
+        _ => said.to_string(),
+    }
+}
+
+/// The name Claude Code shows for the plan of the claude.ai account it is signed in with (`oauthAccount.planDisplayName`
+/// of its .claude.json, "Ultra"), if it keeps one.
+pub async fn plan_display_name(claude_json: &Path) -> Option<String> {
+    let text = tokio::fs::read_to_string(claude_json).await.ok()?;
+    let v = serde_json::from_str::<Value>(&text).ok()?;
+    v.get("oauthAccount")?
+        .get("planDisplayName")?
+        .as_str()
+        .map(str::to_string)
+}
+
 /// What Codex's account/read answers: a ChatGPT account with its email address and plan, a login with an API key, or none.
 pub fn codex_state_of(answer: &Value) -> AccountState {
     match answer.get("account") {
@@ -459,6 +481,9 @@ pub struct AccountsOptions {
     pub state_dir: PathBuf,
     /// "home" of Claude Code (~/.claude, GASHO_CLAUDE_DIR).
     pub claude_home: PathBuf,
+    /// The .claude.json of Claude Code's "home": ~/.claude.json, beside the home folder, as Claude Code keeps it
+    /// without CLAUDE_CONFIG_DIR.
+    pub claude_json: PathBuf,
     /// "home" of Codex: the CODEX_HOME gasho-daemon was given, if any (else ~/.codex, which Codex takes by itself).
     pub codex_home: Option<PathBuf>,
     /// "home" of Antigravity: the home folder, which holds ~/.gemini (the HOME gasho-daemon has).
@@ -679,11 +704,11 @@ impl Accounts {
         Ok(())
     }
 
-    /// The .claude.json of Claude Code's account `id`, which names the claude.ai account it is signed in with: that of
-    /// "home" is beside the home folder, as Claude Code keeps it without CLAUDE_CONFIG_DIR.
+    /// The .claude.json of Claude Code's account `id`, which names the claude.ai account it is signed in with and the
+    /// name of its plan.
     pub fn claude_json(&self, id: &str) -> PathBuf {
         if id == HOME {
-            crate::util::home_dir().join(".claude.json")
+            self.o.claude_json.clone()
         } else {
             self.dir(Agent::Claude, id).join(".claude.json")
         }
@@ -796,10 +821,16 @@ impl Accounts {
         let env = self.env(agent, id);
         match agent {
             Agent::Claude => {
-                match command(&self.o.claude_bin, &["auth", "status", "--json"], &env, COMMAND_TIMEOUT).await {
-                    Ok(out) => claude_state_of(&out),
-                    Err(e) => claude_state_of(&e.stdout),
+                let mut st =
+                    match command(&self.o.claude_bin, &["auth", "status", "--json"], &env, COMMAND_TIMEOUT).await {
+                        Ok(out) => claude_state_of(&out),
+                        Err(e) => claude_state_of(&e.stdout),
+                    };
+                if let Some(said) = st.plan.take() {
+                    let shown = plan_display_name(&self.claude_json(id)).await;
+                    st.plan = Some(claude_plan(&said, shown.as_deref()));
                 }
+                st
             }
             Agent::Codex => match codex_read(&self.o.codex_bin, &env, "account/read", json!({})).await {
                 Ok(answer) => codex_state_of(&answer),
