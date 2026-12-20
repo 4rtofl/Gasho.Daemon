@@ -3,8 +3,9 @@
 // SPDX-License-Identifier: MPL-2.0
 
 // The profile native.ts builds with: the release's (opt-level = "s", lto, codegen-units = 1) unless GASHO_CARGO_PROFILE
-// says ci, the lighter one a pull request's CI builds darwin-arm64 with (.github/workflows/ci.yml). The release (release.yml) does not
-// choose it, so that what it builds and signs stays as it was. And CI's macOS is one job. node --test scripts/
+// says ci, the lighter one a pull request's CI builds darwin-arm64 with (.github/workflows/ci.yml). The release
+// (release.yml) does not choose it, so that what it builds and signs stays as it was. And CI's macOS is one job.
+// node --test scripts/
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";

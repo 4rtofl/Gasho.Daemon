@@ -93,9 +93,9 @@ jobs:
   # Everything of macOS in one job, one after the other on one runner (see the top). Every run: the lints and the tests
   # (on main, only they: a run on main saves their cache, and its pull request checked the rest). A pull request then
   # builds the release's files for darwin-arm64, as native builds them for Linux, and the next version the update
-  # updates to (scripts/next-release.ts), both with the profile ci (Cargo.toml: the release's, without lto and on more
-  # cores; the release builds with the release's), and checks them as the Linux jobs below check Linux's: the tarball,
-  # install.sh and the update. The release's build is signed with a certificate made for the run (GASHO_SIGNING=trial,
+  # updates to (scripts/next-release.ts), both with the profile ci (Cargo.toml: the release's, not optimized, without
+  # lto and on more cores; the release builds with the release's), and checks them as the Linux jobs below check
+  # Linux's: the tarball, install.sh and the update. The release's build is signed with a certificate made for the run (GASHO_SIGNING=trial,
   # scripts/sign.ts) as a release is with Developer ID: the hardened runtime and the identifiers, for the checks to run
   # them so. Apple's secrets are the release's alone. A step that fails shows in the job's steps; each check runs when
   # what it checks was built, whatever the one before it did.

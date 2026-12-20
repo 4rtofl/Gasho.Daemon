@@ -15,9 +15,10 @@ panic = "abort"
 strip = true
 
 # A pull request's CI builds darwin-arm64's release and the next version with it (GASHO_CARGO_PROFILE=ci, scripts/native.ts)
-# for its checks of install.sh and the update: the release's, without lto and on more cores. The release builds with
-# the release's.
+# for its checks of install.sh and the update: the release's (panic = "abort", strip, no debug assertions), but not
+# optimized, without lto and on more cores. The release builds with the release's.
 [profile.ci]
 inherits = "release"
+opt-level = 0
 lto = false
 codegen-units = 16
