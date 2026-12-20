@@ -126,6 +126,26 @@ pub(super) fn accounts_codex_acp(cfg: &DaemonConfig) -> crate::accounts::CodexAc
     })
 }
 
+/// The environment an agent of `kind` runs with, as gasho-daemon starts it or a relay does (acp_relay.rs): gasho-daemon's
+/// own (`own`), with its account's (`account_env`, the account's HOME or CODEX_HOME). agy's hooks are told they run in a
+/// session of Gasho's (Gasho's hook asks about writes outside the session's folder only in its sessions); a process of
+/// codex-acp's chats runs its threads as a chat of Codex runs over the app-server (chat.rs).
+pub(crate) fn agent_env(
+    kind: AgentKind,
+    own: Vec<(String, String)>,
+    account_env: &[(String, String)],
+    chat: bool,
+) -> Vec<(String, String)> {
+    let mut env = own;
+    env.extend(account_env.iter().cloned());
+    match kind {
+        AgentKind::Codex if chat => env.push(crate::chat::codex_acp_chat_env()),
+        AgentKind::Codex | AgentKind::Qwen => {}
+        _ => env.push((crate::agy_hooks::SESSION_ENV.into(), "1".into())),
+    }
+    env
+}
+
 /// The sessions of a flavor's agent (Antigravity's or Qwen Code's), which reach the daemon (its folders, the Gasho
 /// server) through `me`. Their conversations are started with the rule that points to the skill in `plugin_dir`.
 pub(super) fn acp_parts(
@@ -189,18 +209,7 @@ pub(super) fn acp_parts(
                 vec!["acp".to_string()]
             };
             let account_env = if qwen { Vec::new() } else { account_env(account) };
-            let mut env: Vec<(String, String)> = own_clean_env().into_iter().collect();
-            env.extend(account_env.iter().cloned());
-            if codex {
-                // A process of chats runs its threads as a chat of Codex runs over the app-server (chat.rs).
-                if chat {
-                    env.push(crate::chat::codex_acp_chat_env());
-                }
-            } else if !qwen {
-                // Its hooks inherit it: Gasho's hook asks about writes outside the session's folder only in its
-                // sessions.
-                env.push((crate::agy_hooks::SESSION_ENV.into(), "1".into()));
-            }
+            let env = agent_env(flavor.kind, own_clean_env().into_iter().collect(), &account_env, chat);
             Ok((
                 AgentCommand {
                     bin: bin.clone(),

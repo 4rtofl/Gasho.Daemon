@@ -695,7 +695,11 @@ impl Daemon {
         self.plugins.stop_all().await;
         self.codex.stop_all().await;
         // The agents in relays go on, with their turns, for the gasho-daemon that starts next.
-        tokio::join!(self.antigravity.detach_all(), self.qwen.detach_all());
+        tokio::join!(
+            self.antigravity.detach_all(),
+            self.qwen.detach_all(),
+            self.codex_acp.detach_all()
+        );
         self.reading.token_days.lock().unwrap().save_now();
     }
 
