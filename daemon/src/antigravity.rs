@@ -3553,14 +3553,19 @@ impl AgySessions {
         self.page(id, before, limit)
     }
 
-    async fn read_older(self: &Arc<Self>, id: &str) {
-        let wanted = self.o.flavor.as_codex
+    /// Whether a page of the session waits for what Gasho let go of to be read from the agent first (read_page): a
+    /// session of Codex that let go of some, not read yet.
+    pub fn reads_older(&self, id: &str) -> bool {
+        self.o.flavor.as_codex
             && self
                 .lock()
                 .sessions
                 .get(id)
-                .is_some_and(|s| s.saved.dropped > 0 && s.older.is_none());
-        if !wanted {
+                .is_some_and(|s| s.saved.dropped > 0 && s.older.is_none())
+    }
+
+    async fn read_older(self: &Arc<Self>, id: &str) {
+        if !self.reads_older(id) {
             return;
         }
         let all = match self.read_conversation(id).await {
