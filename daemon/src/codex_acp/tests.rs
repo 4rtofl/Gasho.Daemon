@@ -814,3 +814,21 @@ fn codexs_tools_are_named_as_a_session_of_codex_names_them() {
         ("Read".into(), json!({ "file_path": "/w/a.png" }))
     );
 }
+
+#[test]
+fn what_session_load_replays_is_taken_only_for_a_conversation_gasho_kept_nothing_of() {
+    let entry = |text: &str| TranscriptEntry {
+        blocks: vec![TranscriptBlock::Text { text: text.into() }],
+        compaction: None,
+        interrupted: None,
+        is_sidechain: None,
+        queued: None,
+        role: TranscriptEntryRole::User,
+        stop_blocked: None,
+        ts: None,
+        uuid: text.into(),
+    };
+    let replayed = vec![entry("一つめ"), entry("応答")];
+    assert_eq!(crate::antigravity::merge_replayed(&[], replayed.clone()), replayed);
+    assert!(crate::antigravity::merge_replayed(&[entry("一つめ")], replayed).is_empty());
+}
