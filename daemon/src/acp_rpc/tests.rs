@@ -116,8 +116,21 @@ pub(crate) struct World {
     pub closed: HashSet<String>,
     /// Methods whose next request is held, unanswered, until its Notify is told (once).
     pub hold: HashMap<&'static str, Arc<Notify>>,
+    /// How many times a process asked the client something (a permission, a question).
+    pub asked: usize,
+    /// Where a turn whose prompt says "区切り" waits, once it has begun to write (release).
+    pub gate: Arc<Notify>,
+    /// The output of each process started, the latest last (say, end).
+    outs: Vec<mpsc::UnboundedSender<String>>,
     next: u64,
 }
+
+/// What the stand-in's output is told to end with (FakeAgy::end).
+const END: &str = "\u{0}end";
+
+/// The output of a process of the stand-in, and its input.
+pub(crate) type FakeOut = tokio::io::ReadHalf<tokio::io::DuplexStream>;
+pub(crate) type FakeIn = tokio::io::WriteHalf<tokio::io::DuplexStream>;
 
 #[derive(Clone)]
 pub(crate) struct FakeAgy {
@@ -158,6 +171,19 @@ impl FakeAgy {
 
     /// Starts a process of the stand-in, and connects to it.
     pub fn connect(&self, handler: Handler) -> Arc<AcpRpc> {
+        let (client_read, client_write) = self.process();
+        AcpRpc::over(client_read, client_write, handler)
+    }
+
+    /// Starts a process of the stand-in in `cwd` with `args`, as a relay starts it (acp_relay.rs): its output and its
+    /// input.
+    pub fn process_in(&self, cwd: &str, args: &[String]) -> (FakeOut, FakeIn) {
+        self.world.lock().unwrap().starts.push((cwd.into(), args.to_vec()));
+        self.process()
+    }
+
+    /// Starts a process of the stand-in: its output and its input.
+    pub fn process(&self) -> (FakeOut, FakeIn) {
         let (client, agent) = tokio::io::duplex(1 << 20);
         let (client_read, client_write) = tokio::io::split(client);
         let (agent_read, mut agent_write) = tokio::io::split(agent);
@@ -167,6 +193,7 @@ impl FakeAgy {
             let mut w = self.world.lock().unwrap();
             w.started += 1;
             w.running += 1;
+            w.outs.push(tx.clone());
         }
         let conn = Arc::new(Conn {
             world: self.world.clone(),
@@ -184,6 +211,7 @@ impl FakeAgy {
             loop {
                 tokio::select! {
                     line = rx.recv() => match line {
+                        Some(line) if line == END => break,
                         Some(line) if agent_write.write_all(line.as_bytes()).await.is_ok() => {}
                         _ => break,
                     },
@@ -207,7 +235,28 @@ impl FakeAgy {
             let _ = end_tx.send(());
             drop(conn);
         });
-        AcpRpc::over(client_read, client_write, handler)
+        (client_read, client_write)
+    }
+
+    /// Writes a piece of the agent's answer in a conversation, from its latest process (as it does while it works).
+    pub fn say(&self, session: &str, text: &str) {
+        let m = json!({ "jsonrpc": "2.0", "method": "session/update", "params": { "sessionId": session, "update":
+            { "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": text } } } });
+        if let Some(out) = self.world.lock().unwrap().outs.last() {
+            let _ = out.send(format!("{m}\n"));
+        }
+    }
+
+    /// Lets a turn waiting at its "区切り" go on.
+    pub fn release(&self) {
+        self.world.lock().unwrap().gate.notify_one();
+    }
+
+    /// Ends the latest process by itself (as agy does when it fails): its output closes.
+    pub fn end(&self) {
+        if let Some(out) = self.world.lock().unwrap().outs.pop() {
+            let _ = out.send(END.into());
+        }
     }
 
     /// The messages received of `method`, in order.
@@ -270,6 +319,7 @@ impl Conn {
     /// Asks the client: the id is a string, as agy's are.
     async fn ask(&self, method: &str, params: Value) -> Value {
         let id = self.next_ask.fetch_add(1, Ordering::SeqCst).to_string();
+        self.world.lock().unwrap().asked += 1;
         let (tx, rx) = oneshot::channel();
         self.asks.lock().unwrap().insert(id.clone(), tx);
         self.send(json!({ "id": id, "method": method, "params": params }));
@@ -589,6 +639,13 @@ async fn turn(conn: Arc<Conn>, id: Value, session: String, text: String, params:
         conn.update(&session, json!({ "sessionUpdate": "session_info_update", "title": t }));
     }
     conn.chunk(&session, "agent_thought_chunk", "Thinking about it.");
+    // "区切り": it begins to write, and waits to be let go on (FakeAgy::release) before it does the rest.
+    if text.contains("区切り") {
+        conn.chunk(&session, "agent_message_chunk", "書きはじめ。");
+        let gate = conn.world.lock().unwrap().gate.clone();
+        gate.notified().await;
+        conn.chunk(&session, "agent_message_chunk", "書きおわり。");
+    }
     let finish = |reply: String, stop: &str| {
         if !reply.is_empty() {
             conn.chunk(&session, "agent_message_chunk", &reply);
