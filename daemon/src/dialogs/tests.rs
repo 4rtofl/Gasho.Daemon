@@ -494,13 +494,63 @@ fn the_model_picker_gives_the_effort_level_only_from_the_picker_at_the_bottom() 
         .into_iter()
         .map(|o| o.label)
         .collect();
-    let at = |m: SessionModel| labels.iter().position(|l| picker_matches(l, m));
-    assert_eq!(at(SessionModel::Default), Some(0));
-    assert_eq!(at(SessionModel::Opus), Some(1));
-    assert_eq!(at(SessionModel::Fable), Some(2));
-    assert_eq!(at(SessionModel::Sonnet), Some(3));
-    assert_eq!(at(SessionModel::Haiku), Some(4));
-    assert!(!picker_matches("Opusx 5", SessionModel::Opus));
+    let at = |m: &str| labels.iter().position(|l| picker_matches(l, &SessionModel(m.into())));
+    assert_eq!(at("default"), Some(0));
+    assert_eq!(at("opus"), Some(1));
+    assert_eq!(at("fable"), Some(2));
+    assert_eq!(at("sonnet"), Some(3));
+    assert_eq!(at("haiku"), Some(4));
+    assert!(!picker_matches("Opusx 5", &SessionModel("opus".into())));
+    // Another of Claude Code's models is no alias: it is found by its name in the account's list (picker_option).
+    assert_eq!(at("claude-opus-5-5"), None);
+}
+
+// 4rtofl/Gasho.Epic#1159
+#[test]
+fn a_model_is_found_in_the_picker_by_its_alias_or_by_its_name_in_the_accounts_list_whatever_its_family() {
+    use crate::model_catalog::tests::catalog_2_1_353;
+    use crate::screen::tests::PICKER_OTHERS_2_1_353;
+    let options = crate::screen::model_picker_options(PICKER_OTHERS_2_1_353);
+    let mut catalog = catalog_2_1_353();
+    let model = |v: &str| SessionModel(v.into());
+    let at = |v: &str, catalog: Option<&[gasho_protocol::CatalogModel]>| picker_option(&options, &model(v), catalog);
+    // The five by their alias, with or without the list.
+    assert_eq!(at("opus", None), Some(1));
+    assert_eq!(at("haiku", Some(&catalog)), Some(4));
+    // The others by the name the list gives their value.
+    assert_eq!(at("claude-mythos-5-2", Some(&catalog)), Some(13));
+    assert_eq!(at("claude-mythos-5-1", Some(&catalog)), Some(14));
+    assert_eq!(at("claude-opus-4-8", Some(&catalog)), Some(10));
+    assert_eq!(at("claude-haiku-4-5-20251001", Some(&catalog)), Some(6));
+    // Not without the list, nor one the list does not have.
+    assert_eq!(at("claude-mythos-5-2", None), None);
+    assert_eq!(at("claude-mythos-9", Some(&catalog)), None);
+    // A family Gasho does not know, as the list names it.
+    catalog.push(gasho_protocol::CatalogModel {
+        description: None,
+        display_name: "Zephyr 9.1".into(),
+        effort_levels: None,
+        fast: None,
+        overflow: Some(true),
+        resolved_model: None,
+        value: "claude-zephyr-9-1".into(),
+    });
+    let mut screen = PICKER_OTHERS_2_1_353.lines().map(String::from).collect::<Vec<_>>();
+    let last = screen.iter().position(|l| l.contains("15.")).unwrap();
+    screen.insert(last + 1, "    16. Zephyr 9.1               New".into());
+    let options = crate::screen::model_picker_options(&screen.join("\n"));
+    assert_eq!(
+        picker_option(&options, &model("claude-zephyr-9-1"), Some(&catalog)),
+        Some(15)
+    );
+    // A label with what Claude Code adds after the name ("(1M context)") is its model when no line has the name alone.
+    let options = crate::screen::model_picker_options(
+        &PICKER_OTHERS_2_1_353.replace("13. Opus 4.6   ", "13. Opus 4.6 (1M context)"),
+    );
+    assert_eq!(
+        picker_option(&options, &model("claude-opus-4-6"), Some(&catalog)),
+        Some(12)
+    );
 }
 
 #[test]

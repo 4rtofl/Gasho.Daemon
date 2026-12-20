@@ -248,6 +248,23 @@ fn model_label(i: usize) -> &'static str {
     MODELS[i].split("  ").next().unwrap()
 }
 
+/// The other models of an account of the Cyber Verification Program, as "More models" lists them in 2.1.353.
+const OTHERS: [&str; 10] = [
+    "Fable 5.1",
+    "Haiku 4.5",
+    "Sonnet 5",
+    "Opus 5",
+    "Fable 5",
+    "Opus 4.8",
+    "Opus 4.7",
+    "Opus 4.6",
+    "Mythos 5.2",
+    "Mythos 5.1",
+];
+
+/// The picker's row of "More models": the other models are on the rows after it.
+const MORE: usize = 5;
+
 enum Key {
     Key(String),
     Paste(String),
@@ -273,6 +290,11 @@ struct Typing {
     /// The picker is drawn as Claude Code 2.1.345 draws it in a 50-column pane: wrapped descriptions, and the key help
     /// in lowercase ("s to use this session only · enter to save · esc to cancel").
     picker_2_1_345: bool,
+    /// The other models "More models" opens (Enter on it), on the rows after it; none: the cursor never goes past the
+    /// five, as before.
+    others: Vec<String>,
+    /// "More models" is open.
+    open: bool,
     submitted: Vec<String>,
     events: Vec<String>,
     /// A tool call that starts as a text is pasted (its PreToolUse waits on the hold), and whether it was still
@@ -299,6 +321,24 @@ struct Typing {
 }
 
 impl Typing {
+    /// The label of a row of the picker: one of the five, "More models", or one of the others.
+    fn label(&self, row: usize) -> String {
+        match row {
+            r if r < MORE => model_label(r).to_string(),
+            MORE => "More models".into(),
+            r => self.others[r - MORE - 1].clone(),
+        }
+    }
+
+    /// The last row the cursor can go to.
+    fn last_row(&self) -> usize {
+        match (self.others.is_empty(), self.open) {
+            (true, _) => MODELS.len() - 1,
+            (false, false) => MORE,
+            (false, true) => MORE + self.others.len(),
+        }
+    }
+
     fn new() -> Typing {
         Typing {
             picker: false,
@@ -313,6 +353,8 @@ impl Typing {
             lose_enter: false,
             no_xhigh: None,
             picker_2_1_345: false,
+            others: Vec::new(),
+            open: false,
             submitted: Vec::new(),
             events: Vec::new(),
             on_paste: None,
@@ -374,6 +416,8 @@ impl Typing {
                 if text == "/model" {
                     self.picker = true;
                     self.cursor = self.model;
+                    // On one of the other models, the picker opens with them shown.
+                    self.open = self.model > MORE;
                     self.picker_effort = self.effort;
                     continue;
                 }
@@ -443,11 +487,14 @@ impl Typing {
 
     fn picker_key(&mut self, key: &str) {
         match key {
+            // On "More models", Enter opens (or closes) the other models; on a model, it saves the default.
+            "Enter" if self.cursor == MORE && !self.others.is_empty() => self.open = !self.open,
             "Enter" => {
                 self.events
                     .push("ENTER IN THE PICKER (saves the default for every session)".into());
                 self.picker = false;
             }
+            "s" if self.cursor == MORE => self.events.push("s on More models".into()),
             "s" => {
                 self.model = self.cursor;
                 self.effort = self.picker_effort;
@@ -455,7 +502,7 @@ impl Typing {
                 self.conversation.push("❯ /model".into());
                 self.conversation.push(format!(
                     "  ⎿  Set model to {} for this session only with {} effort",
-                    model_label(self.model),
+                    self.label(self.model),
                     EFFORTS[self.effort].to_lowercase()
                 ));
             }
@@ -465,7 +512,7 @@ impl Typing {
                 self.conversation.push("  ⎿  Kept model as X".into());
             }
             "Up" => self.cursor = self.cursor.saturating_sub(1),
-            "Down" => self.cursor = (self.cursor + 1).min(MODELS.len() - 1),
+            "Down" => self.cursor = (self.cursor + 1).min(self.last_row()),
             "Right" | "Left" => {
                 let step: i64 = if key == "Right" { 1 } else { -1 };
                 let mut e = self.picker_effort as i64 + step;
@@ -585,7 +632,21 @@ impl Fake for Typing {
                 if i == self.model { " ✔" } else { "" }
             ));
         }
-        lines.push("     ▸   More models".into());
+        lines.push(format!(
+            "   {} {}   More models",
+            if self.cursor == MORE { "❯" } else { " " },
+            if self.open { "▾" } else { "▸" }
+        ));
+        if self.open {
+            for (i, label) in self.others.iter().enumerate() {
+                let row = MORE + 1 + i;
+                lines.push(format!(
+                    "   {} {row}.  {label}{}",
+                    if row == self.cursor { "❯" } else { " " },
+                    if row == self.model { " ✔" } else { "" }
+                ));
+            }
+        }
         lines.push(format!("   ◐ {} effort ←/→ to adjust", EFFORTS[self.picker_effort]));
         lines.push("   Enter to set as default · s to use this".into());
         lines.push("   session only · Esc to cancel".into());
@@ -595,7 +656,10 @@ impl Fake for Typing {
 
 /// A daemon typing into the fake, whose session uses the fake's model, Medium effort and no ultracode.
 fn typing(f: &Fixture, c: Arc<Term<Typing>>, status: &str) -> Arc<Daemon> {
-    let model = model_label(c.0.lock().unwrap().model).to_string();
+    let model = {
+        let t = c.0.lock().unwrap();
+        t.label(t.model)
+    };
     let d = f.daemon(c, status);
     let mut s = d.state.lock().unwrap();
     let info = s.tracked.get_mut(SID).unwrap();
@@ -634,7 +698,7 @@ fn when_model_is_taken_late_nothing_is_typed_behind_it_the_next_try_closes_the_l
                 SID,
                 "はいと言って",
                 Switches {
-                    model: Some(SessionModel::Haiku),
+                    model: Some(SessionModel("haiku".into())),
                     ..Switches::default()
                 },
                 Vec::new(),
@@ -670,9 +734,15 @@ fn the_model_and_effort_are_switched_in_the_picker_of_2_1_345_with_its_lowercase
         let d = typing(&f, c.clone(), "idle");
         let mut out = InputOutcome::default();
         assert!(
-            d.switch_model("z", SID, Some(SessionModel::Haiku), Some(EffortLevel::Low), &mut out)
-                .await
-                .is_ok()
+            d.switch_model(
+                "z",
+                SID,
+                Some(SessionModel("haiku".into())),
+                Some(EffortLevel::Low),
+                &mut out
+            )
+            .await
+            .is_ok()
         );
         assert!(out.warnings.is_empty(), "{:?}", out.warnings);
         assert!(out.unapplied.is_empty());
@@ -694,9 +764,15 @@ fn an_effort_level_the_model_lacks_is_put_back_and_only_the_model_is_switched() 
         let d = typing(&f, c.clone(), "idle");
         let mut out = InputOutcome::default();
         assert!(
-            d.switch_model("z", SID, Some(SessionModel::Haiku), Some(EffortLevel::Xhigh), &mut out)
-                .await
-                .is_ok()
+            d.switch_model(
+                "z",
+                SID,
+                Some(SessionModel("haiku".into())),
+                Some(EffortLevel::Xhigh),
+                &mut out
+            )
+            .await
+            .is_ok()
         );
         let s = c.0.lock().unwrap();
         assert_eq!(model_label(s.model), "Haiku 5.5");
@@ -873,7 +949,7 @@ fn fast_mode_is_not_turned_on_with_a_model_that_has_none_and_is_after_a_switch_t
         // Switched to Haiku with it: not typed either.
         let mut out = InputOutcome::default();
         assert!(
-            d.set_fast("z", SID, true, Some(SessionModel::Haiku), &mut out)
+            d.set_fast("z", SID, true, Some(SessionModel("haiku".into())), &mut out)
                 .await
                 .is_ok()
         );
@@ -881,7 +957,7 @@ fn fast_mode_is_not_turned_on_with_a_model_that_has_none_and_is_after_a_switch_t
         // Switched to Opus with it: typed.
         let mut out = InputOutcome::default();
         assert!(
-            d.set_fast("z", SID, true, Some(SessionModel::Opus), &mut out)
+            d.set_fast("z", SID, true, Some(SessionModel("opus".into())), &mut out)
                 .await
                 .is_ok()
         );
@@ -891,6 +967,189 @@ fn fast_mode_is_not_turned_on_with_a_model_that_has_none_and_is_after_a_switch_t
         let mut out = InputOutcome::default();
         assert!(d.set_fast("z", SID, false, None, &mut out).await.is_ok());
         assert_eq!(fast_of(&d), Some(false));
+    });
+}
+
+/// A fake whose picker has the other models of an account of the Cyber Verification Program, and a daemon whose
+/// account offers them (as its initialize reply said).
+fn with_others(f: &Fixture, t: Typing) -> (Arc<Daemon>, Arc<Term<Typing>>) {
+    let c = fake(Typing {
+        others: OTHERS.iter().map(|o| o.to_string()).collect(),
+        ..t
+    });
+    let d = typing(f, c.clone(), "idle");
+    d.accounts.set_catalog_for_tests(
+        crate::accounts::HOME,
+        Some(crate::model_catalog::tests::catalog_2_1_353()),
+    );
+    (d, c)
+}
+
+fn model(v: &str) -> SessionModel {
+    SessionModel(v.into())
+}
+
+// 4rtofl/Gasho.Epic#1159
+#[test]
+fn another_of_claude_codes_models_is_switched_to_by_opening_more_models_and_choosing_its_name_for_this_session_only() {
+    rt().block_on(async {
+        let f = Fixture::new();
+        let (d, c) = with_others(&f, Typing::new());
+        let mut out = InputOutcome::default();
+        assert!(
+            d.switch_model(
+                "z",
+                SID,
+                Some(model("claude-mythos-5-2")),
+                Some(EffortLevel::High),
+                &mut out
+            )
+            .await
+            .is_ok()
+        );
+        assert!(out.warnings.is_empty(), "{:?}", out.warnings);
+        assert!(out.unapplied.is_empty());
+        {
+            let s = c.0.lock().unwrap();
+            assert_eq!(s.label(s.model), "Mythos 5.2");
+            assert_eq!(EFFORTS[s.effort], "High");
+            assert!(!s.picker);
+            // Enter was pressed only on "More models", never on a model (which would save the default).
+            assert!(s.events.is_empty(), "{:?}", s.events);
+            assert!(
+                s.conversation
+                    .iter()
+                    .any(|l| l.contains("Set model to Mythos 5.2 for this session only"))
+            );
+        }
+        // The session now on Mythos 5.2 (the picker opens with the others shown): back to Opus 5.5, then to a model of
+        // a family Gasho does not know.
+        d.state.lock().unwrap().tracked.get_mut(SID).unwrap().model = Some("Mythos 5.2".into());
+        let mut out = InputOutcome::default();
+        assert!(
+            d.switch_model("z", SID, Some(model("opus")), None, &mut out)
+                .await
+                .is_ok()
+        );
+        assert!(out.warnings.is_empty(), "{:?}", out.warnings);
+        {
+            let s = c.0.lock().unwrap();
+            assert_eq!(s.label(s.model), "Opus 5.5");
+            assert!(s.events.is_empty(), "{:?}", s.events);
+        }
+        c.0.lock().unwrap().others.push("Zephyr 9.1".into());
+        let mut catalog = crate::model_catalog::tests::catalog_2_1_353();
+        catalog.push(gasho_protocol::CatalogModel {
+            description: None,
+            display_name: "Zephyr 9.1".into(),
+            effort_levels: None,
+            fast: None,
+            overflow: Some(true),
+            resolved_model: Some("claude-zephyr-9-1".into()),
+            value: "claude-zephyr-9-1".into(),
+        });
+        d.accounts.set_catalog_for_tests(crate::accounts::HOME, Some(catalog));
+        let mut out = InputOutcome::default();
+        assert!(
+            d.switch_model("z", SID, Some(model("claude-zephyr-9-1")), None, &mut out)
+                .await
+                .is_ok()
+        );
+        assert!(out.warnings.is_empty(), "{:?}", out.warnings);
+        let s = c.0.lock().unwrap();
+        assert_eq!(s.label(s.model), "Zephyr 9.1");
+        assert!(s.events.is_empty(), "{:?}", s.events);
+    });
+}
+
+// 4rtofl/Gasho.Epic#1159
+#[test]
+fn a_model_the_accounts_list_does_not_have_or_without_the_list_is_not_switched_to_and_nothing_is_saved() {
+    rt().block_on(async {
+        let f = Fixture::new();
+        // The list could not be read: only the five can be found.
+        let c = fake(Typing {
+            others: OTHERS.iter().map(|o| o.to_string()).collect(),
+            ..Typing::new()
+        });
+        let d = typing(&f, c.clone(), "idle");
+        let mut out = InputOutcome::default();
+        assert!(
+            d.switch_model("z", SID, Some(model("claude-mythos-5-2")), None, &mut out)
+                .await
+                .is_ok()
+        );
+        assert_eq!(out.unapplied, [SwitchField::Model]);
+        assert!(
+            out.warnings[0].starts_with("claude-mythos-5-2 はこのセッションでは選べません。"),
+            "{:?}",
+            out.warnings
+        );
+        {
+            let s = c.0.lock().unwrap();
+            assert_eq!(s.label(s.model), "Sonnet 5.5");
+            assert!(!s.picker);
+            assert!(s.events.is_empty(), "{:?}", s.events);
+        }
+        // The five go on as before without it.
+        let mut out = InputOutcome::default();
+        assert!(
+            d.switch_model("z", SID, Some(model("haiku")), None, &mut out)
+                .await
+                .is_ok()
+        );
+        assert!(out.warnings.is_empty(), "{:?}", out.warnings);
+        {
+            let s = c.0.lock().unwrap();
+            assert_eq!(s.label(s.model), "Haiku 5.5");
+        }
+        // With the list, one it does not have (Mythos for an account without the program): named by its value.
+        d.accounts.set_catalog_for_tests(
+            crate::accounts::HOME,
+            Some(crate::model_catalog::tests::catalog_2_1_353()),
+        );
+        let mut out = InputOutcome::default();
+        assert!(
+            d.switch_model("z", SID, Some(model("claude-mythos-9")), None, &mut out)
+                .await
+                .is_ok()
+        );
+        assert_eq!(out.unapplied, [SwitchField::Model]);
+        assert!(out.warnings[0].starts_with("claude-mythos-9 はこのセッションでは選べません。"));
+        let s = c.0.lock().unwrap();
+        assert_eq!(s.label(s.model), "Haiku 5.5");
+        assert!(s.events.is_empty(), "{:?}", s.events);
+    });
+}
+
+// 4rtofl/Gasho.Epic#1159
+#[test]
+fn fast_mode_follows_the_accounts_list_for_another_of_claude_codes_models() {
+    rt().block_on(async {
+        let f = Fixture::new();
+        let (d, _c) = with_others(&f, Typing::new());
+        // Mythos 5.1 has no fast mode in the list: not typed.
+        let mut out = InputOutcome::default();
+        assert!(
+            d.set_fast("z", SID, true, Some(model("claude-mythos-5-1")), &mut out)
+                .await
+                .is_ok()
+        );
+        assert_eq!(out.unapplied, [SwitchField::Fast]);
+        assert!(
+            out.warnings[0].starts_with("Mythos 5.1 には Fast が無い"),
+            "{:?}",
+            out.warnings
+        );
+        // Mythos 5.2 has: typed.
+        let mut out = InputOutcome::default();
+        assert!(
+            d.set_fast("z", SID, true, Some(model("claude-mythos-5-2")), &mut out)
+                .await
+                .is_ok()
+        );
+        assert!(!out.unapplied.contains(&SwitchField::Fast), "{:?}", out.warnings);
+        assert_eq!(fast_of(&d), Some(true));
     });
 }
 
@@ -904,7 +1163,7 @@ fn an_input_with_fast_switches_the_model_first_then_fast_mode_and_then_types_the
             &d,
             "急いで直して",
             Switches {
-                model: Some(SessionModel::Opus),
+                model: Some(SessionModel("opus".into())),
                 fast: Some(true),
                 ..Switches::default()
             },
@@ -991,7 +1250,7 @@ fn while_claude_works_a_text_with_or_without_files_is_typed_at_once_a_switch_or_
             ("Opus でこの画像を見て", true, true),
         ] {
             let switches = Switches {
-                model: model.then_some(SessionModel::Opus),
+                model: model.then_some(SessionModel("opus".into())),
                 ..Switches::default()
             };
             let file = gasho_protocol::InputFile {

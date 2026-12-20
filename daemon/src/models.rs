@@ -314,6 +314,10 @@ mod tests {
         }
     }
 
+    fn model(v: &str) -> SessionModel {
+        SessionModel(v.into())
+    }
+
     #[test]
     fn the_pickers_models_are_named_as_claude_code_names_them_and_default_by_the_model_it_stands_for() {
         let options = [
@@ -326,15 +330,15 @@ mod tests {
             picker_catalog(&options),
             [
                 ModelOption {
-                    id: SessionModel::Default,
+                    id: model("default"),
                     name: "Sonnet 5.5".into()
                 },
                 ModelOption {
-                    id: SessionModel::Opus,
+                    id: model("opus"),
                     name: "Opus 5.5".into()
                 },
                 ModelOption {
-                    id: SessionModel::Haiku,
+                    id: model("haiku"),
                     name: "Haiku 5.5".into()
                 },
             ]
@@ -343,11 +347,20 @@ mod tests {
         assert_eq!(
             picker_catalog(&[option("Default", None)]),
             [ModelOption {
-                id: SessionModel::Default,
+                id: model("default"),
                 name: "Default".into()
             }]
         );
         assert!(picker_catalog(&[]).is_empty());
+        // The other models of an open "More models" are not among the five.
+        let options = crate::screen::model_picker_options(crate::screen::tests::PICKER_OTHERS_2_1_353);
+        assert_eq!(
+            picker_catalog(&options)
+                .iter()
+                .map(|o| o.id.as_str())
+                .collect::<Vec<_>>(),
+            ["default", "opus", "fable", "sonnet", "haiku"]
+        );
     }
 
     #[test]
@@ -356,28 +369,52 @@ mod tests {
             at: Int(1),
             options: vec![
                 ModelOption {
-                    id: SessionModel::Default,
+                    id: model("default"),
                     name: "Sonnet 5.5".into(),
                 },
                 ModelOption {
-                    id: SessionModel::Opus,
+                    id: model("opus"),
                     name: "Opus 5.5".into(),
                 },
             ],
         };
-        assert_eq!(model_name(Some(&models), SessionModel::Opus), "Opus 5.5");
-        assert_eq!(model_name(Some(&models), SessionModel::Haiku), "Haiku");
-        assert_eq!(model_name(None, SessionModel::Opus), "Opus");
-        assert_eq!(model_name(Some(&models), SessionModel::Default), "既定のモデル");
-        assert!(same_model(Some(&models), Some("Opus 5.5"), SessionModel::Opus));
+        assert_eq!(model_name(Some(&models), None, &model("opus")), "Opus 5.5");
+        assert_eq!(model_name(Some(&models), None, &model("haiku")), "Haiku");
+        assert_eq!(model_name(None, None, &model("opus")), "Opus");
+        assert_eq!(model_name(Some(&models), None, &model("default")), "既定のモデル");
+        assert!(same_model(Some(&models), None, Some("Opus 5.5"), &model("opus")));
         assert!(same_model(
             Some(&models),
+            None,
             Some("opus 5.5 (default)"),
-            SessionModel::Opus
+            &model("opus")
         ));
-        assert!(!same_model(Some(&models), Some("Opus 4.6"), SessionModel::Opus));
-        assert!(!same_model(Some(&models), Some("Sonnet 5.5"), SessionModel::Default));
-        assert!(!same_model(None, Some("Opus 5.5"), SessionModel::Opus));
-        assert!(!same_model(Some(&models), None, SessionModel::Opus));
+        assert!(!same_model(Some(&models), None, Some("Opus 4.6"), &model("opus")));
+        assert!(!same_model(Some(&models), None, Some("Sonnet 5.5"), &model("default")));
+        assert!(!same_model(None, None, Some("Opus 5.5"), &model("opus")));
+        assert!(!same_model(Some(&models), None, None, &model("opus")));
+    }
+
+    // 4rtofl/Gasho.Epic#1159
+    #[test]
+    fn another_of_claude_codes_models_is_named_and_compared_by_the_name_the_accounts_list_gives_it() {
+        let catalog = crate::model_catalog::tests::catalog_2_1_353();
+        let mythos = model("claude-mythos-5-2");
+        assert_eq!(model_name(None, Some(&catalog), &mythos), "Mythos 5.2");
+        assert_eq!(model_name(None, Some(&catalog), &model("claude-opus-4-8")), "Opus 4.8");
+        // Without the list (it could not be read), or one it does not have: its value.
+        assert_eq!(model_name(None, None, &mythos), "claude-mythos-5-2");
+        assert_eq!(
+            model_name(None, Some(&catalog), &model("claude-zephyr-9")),
+            "claude-zephyr-9"
+        );
+        assert!(same_model(None, Some(&catalog), Some("Mythos 5.2"), &mythos));
+        assert!(same_model(None, Some(&catalog), Some("mythos 5.2 (default)"), &mythos));
+        assert!(!same_model(None, Some(&catalog), Some("Mythos 5.1"), &mythos));
+        assert!(!same_model(None, None, Some("Mythos 5.2"), &mythos));
+        // The five by the picker's names, else by the list's ("default" stays the default).
+        assert_eq!(model_name(None, Some(&catalog), &model("opus")), "Opus 5.5");
+        assert!(same_model(None, Some(&catalog), Some("Opus 5.5"), &model("opus")));
+        assert_eq!(model_name(None, Some(&catalog), &model("default")), "既定のモデル");
     }
 }

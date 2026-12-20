@@ -206,7 +206,7 @@ mod tests {
         d.emit_capabilities();
         // Those it had before are features of all (4rtofl/Gasho.Epic#750); unified-accounts is one now, and Qwen
         // Code's sessions, session-tab-pin, reactions, senju, reply-data-table, antigravity-usage,
-        // chat-attachments, plugin-session-run, scheduled-messages and session-account-switch.
+        // chat-attachments, plugin-session-run, scheduled-messages, session-account-switch and model-catalog.
         let capabilities = last_of(&mut sent, "capabilities");
         assert_eq!(
             capabilities["betaFeatures"],
@@ -221,7 +221,8 @@ mod tests {
                 "chat-attachments",
                 "plugin-session-run",
                 "scheduled-messages",
-                "session-account-switch"
+                "session-account-switch",
+                "model-catalog"
             ])
         );
         // What those said: always.
@@ -306,6 +307,50 @@ mod tests {
         });
         d.on_hub_message(HubToDaemon::Beta { enabled: vec![] });
         assert!(!d.beta_enabled("hello"));
+    }
+
+    // 4rtofl/Gasho.Epic#1159
+    #[tokio::test]
+    async fn the_models_the_default_account_offers_are_told_while_the_beta_feature_model_catalog_is_enabled() {
+        let dir = tempfile::tempdir().unwrap();
+        let (d, mut sent) = make(dir.path());
+        let catalog = crate::model_catalog::tests::catalog_2_1_353();
+        d.accounts
+            .set_catalog_for_tests(crate::accounts::HOME, Some(catalog.clone()));
+        // Off: not told (and not read: refresh_model_catalogs forgets what was).
+        d.emit_capabilities();
+        assert!(last_of(&mut sent, "capabilities").get("modelCatalog").is_none());
+        d.enable_beta(&[super::MODEL_CATALOG]);
+        d.emit_capabilities();
+        let told = last_of(&mut sent, "capabilities");
+        assert_eq!(told["modelCatalog"], serde_json::to_value(&catalog).unwrap());
+        let mythos = told["modelCatalog"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| m["value"] == "claude-mythos-5-2")
+            .unwrap()
+            .clone();
+        assert_eq!(
+            mythos,
+            json!({
+                "value": "claude-mythos-5-2",
+                "resolvedModel": "claude-mythos-5-2",
+                "displayName": "Mythos 5.2",
+                "overflow": true,
+                "effortLevels": ["low", "medium", "high", "xhigh", "max"],
+                "fast": true,
+            })
+        );
+        // Read none (it could not be): not told, and the five of the /model picker go on as before.
+        d.accounts.set_catalog_for_tests(crate::accounts::HOME, None);
+        d.emit_capabilities();
+        assert!(last_of(&mut sent, "capabilities").get("modelCatalog").is_none());
+        // Turned off: what was read is forgotten.
+        d.accounts.set_catalog_for_tests(crate::accounts::HOME, Some(catalog));
+        d.enable_beta(&[]);
+        d.refresh_model_catalogs().await;
+        assert_eq!(d.accounts.catalog(crate::accounts::HOME), None);
     }
 
     // 4rtofl/Gasho.Epic#851: the tables of a reply are given to the sessions started while the feature is enabled.
