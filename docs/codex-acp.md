@@ -38,3 +38,15 @@ gasho-daemon setting off codex-acp
 - 放っておいたセッションは休止し（`session/close`）、次の入力で `session/load` で開き直します。codex-acp が再生する会話は、Gasho が持つ会話に重ねません。
 - 画面で「!」に続けて打ったコマンドは、Codex ではなく gasho-daemon が、セッションのフォルダーで、利用者のシェルで走らせます。コマンドと出力は会話に出て、次のメッセージの前に添えて Codex に届きます。「止める」で止まります。`gasho-daemon session send` から送った「!」の文は、そのまま Codex に届きます。
 - 過去の会話の一覧と開き直しは、まだ app-server の道で行います。
+
+## アカウントと Just Chat
+
+設定 `codex-acp` が On で codex-acp が見つかるときは、Codex のアカウントも codex-acp で扱います（4rtofl/Gasho.Daemon#349）。読むたびに、そのアカウントの `CODEX_HOME` で codex-acp を短く起動します。
+
+- ログインは codex-acp の `authenticate`（`chat-gpt-device-code`）です。codex-acp が URL の elicitation で出す確かめのページとコードを、今のログインの画面に出します。ログインが終わると、アカウントの一覧に出ます。取り消すと、`$/cancel_request` で codex-acp に伝えます。URL の elicitation を codex-acp に伝えるのは、このときだけです
+- ログアウトは `logout` です
+- ログインの状態とメールアドレス・プランは `auth/status` から読みます（プランは `accounts` の `label`「ChatGPT Plus」から）。`unknown` のまま `auth/status_update` が時間内に来ないときは、今までどおり app-server の `account/read` で読みます
+- プランの使用量と上限は `quota/status` から読み、今と同じ形（プール `codex` の `primary`・`secondary`）で、アカウントとセッションに出します。セッションのプロセスに `quota/status_update` が届くと、出し直します
+- Gasho は、Codex のトークンや `auth.json` を読みません
+
+Just Chat の Codex も codex-acp で動きます。codex-acp には、セッションごとに承認を never にしたり、Web 検索を live にしたりする口が無いので、チャットは、アカウントごとにチャット用の codex-acp のプロセスで動かします。このプロセスは、環境変数 `CODEX_CONFIG` に `{"sandbox_mode":"read-only","approval_policy":"never","web_search":"live"}` を渡して起動します（app-server の道のチャットの thread の設定と同じ）。チャットのセッションでは mode を選びません。選ぶと、その mode の承認が入るためです。チャットにも、Gasho の決まりと MCP サーバーは渡しません。

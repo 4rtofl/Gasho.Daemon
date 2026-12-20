@@ -5,7 +5,8 @@
 // The usage limits of the plan Codex uses, from its app-server's account/rateLimits/read and account/rateLimits/updated
 // (4rtofl/Gasho.Epic#56). They are the account's: codex_sessions.rs keeps one copy and puts it in every session of
 // Codex. The app-server tells an update only to the clients of the thread that replied, so what Codex is used for
-// outside Gasho shows at the next reply of a session of Gasho's, or the next connection.
+// outside Gasho shows at the next reply of a session of Gasho's, or the next connection. Over codex-acp (the setting
+// codex-acp, 4rtofl/Gasho.Daemon#349), they are read of its quota (quota/status, quota/status_update) in the same shape.
 use gasho_protocol::{CodexLimitWindow, CodexLimits, Int};
 use serde_json::Value;
 
@@ -52,6 +53,66 @@ pub fn limits_of(snapshot: Option<&Value>, before: Option<&CodexLimits>, now: i6
         primary,
         secondary,
         plan,
+        at: Int(now),
+    })
+}
+
+/// The minutes of a window as codex-acp writes it (formatRateLimitWindow of its RateLimitsMap.ts): "P7D", "PT5H",
+/// "PT90M". Another (a month) has none.
+fn minutes_of(window: &str) -> Option<i64> {
+    let n = |s: &str| s.parse::<i64>().ok().filter(|n| *n > 0);
+    if let Some(t) = window.strip_prefix("PT") {
+        return match (t.strip_suffix('H'), t.strip_suffix('M')) {
+            (Some(h), _) => n(h).map(|h| h * 60),
+            (_, Some(m)) => n(m),
+            _ => None,
+        };
+    }
+    window
+        .strip_prefix('P')?
+        .strip_suffix('D')
+        .and_then(n)
+        .map(|d| d * 1440)
+}
+
+/// A meter of codex-acp's quota (QuotaMeter) as a window: None without its share.
+fn window_of_meter(m: &Value) -> Option<CodexLimitWindow> {
+    Some(CodexLimitWindow {
+        percent: m.get("usedPercent").and_then(Value::as_f64)?,
+        minutes: m.get("window").and_then(Value::as_str).and_then(minutes_of).map(Int),
+        resets_at: m
+            .get("resetsAt")
+            .and_then(Value::as_str)
+            .and_then(crate::antigravity::ms_of_iso)
+            .map(Int),
+    })
+}
+
+/// The limits codex-acp's quota (quota/status's answer, quota/status_update; its AccountQuota.ts) tells at `now`: the
+/// meters `primary` and `secondary` of the pool `codex`, Codex's own limit, as limits_of reads them of the app-server.
+/// Its other pools (another limit, the credits) are left out, as limits_of leaves them. codex-acp tells no plan:
+/// `plan` is the one its auth/status names. None when the pool has no window.
+pub fn limits_of_quota(quota: &Value, plan: Option<&str>, now: i64) -> Option<CodexLimits> {
+    let pool = quota
+        .get("pools")?
+        .as_array()?
+        .iter()
+        .find(|p| p.get("poolId").and_then(Value::as_str) == Some(CODEX_LIMIT))?;
+    let meter = |id: &str| {
+        pool.get("meters")
+            .and_then(Value::as_array)?
+            .iter()
+            .find(|m| m.get("meterId").and_then(Value::as_str) == Some(id))
+            .and_then(window_of_meter)
+    };
+    let (primary, secondary) = (meter("primary"), meter("secondary"));
+    if primary.is_none() && secondary.is_none() {
+        return None;
+    }
+    Some(CodexLimits {
+        primary,
+        secondary,
+        plan: plan.filter(|p| !p.is_empty()).map(String::from),
         at: Int(now),
     })
 }

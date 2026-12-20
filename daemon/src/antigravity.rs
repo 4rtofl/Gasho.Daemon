@@ -22,10 +22,11 @@ use std::time::Duration;
 use futures_util::FutureExt;
 use futures_util::future::Shared;
 use gasho_protocol::{
-    AgentDefault, AgentKind, AgentModel, AskedOption, AskedQuestion, BackgroundTask, BackgroundTaskKind, CommandResult,
-    ContextWindow, EffortLevel, HookEvent, Int, PastConversation, PermissionDecision, PermissionRequestInfo,
-    QuestionAnswer, SessionInfo, SessionInfoHibernation, SessionParent, SessionProfile, SessionStatus, SkillInfo,
-    TranscriptBlock, TranscriptEntry, TranscriptEntryCompaction, TranscriptEntryRole, TranscriptTurn, WaitingInput,
+    AgentDefault, AgentKind, AgentModel, AskedOption, AskedQuestion, BackgroundTask, BackgroundTaskKind, CodexLimits,
+    CommandResult, ContextWindow, EffortLevel, HookEvent, Int, PastConversation, PermissionDecision,
+    PermissionRequestInfo, QuestionAnswer, SessionInfo, SessionInfoHibernation, SessionParent, SessionProfile,
+    SessionStatus, SkillInfo, TranscriptBlock, TranscriptEntry, TranscriptEntryCompaction, TranscriptEntryRole,
+    TranscriptTurn, WaitingInput,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -782,8 +783,13 @@ struct Inner {
     listed: std::collections::HashMap<String, (i64, Vec<Value>)>,
     /// agy's models as its sessions told them (antigravity-models.json): none until one has run.
     models: Vec<KnownModel>,
-    /// The shared processes (Flavor::shared), by the account they run with (None: the default).
-    procs: HashMap<Option<String>, Proc>,
+    /// The shared processes (Flavor::shared), by the account they run with (None: the default) and whether they run
+    /// chats: a chat of Codex runs in a process of its own, started with the config of a chat (chat::codex_acp_chat_env).
+    procs: HashMap<(Option<String>, bool), Proc>,
+    /// The plan's usage limits of each account as codex-acp last told them (quota/status, quota/status_update;
+    /// as_codex), shown in the account's sessions, and the plan its auth/status names.
+    limits: HashMap<Option<String>, CodexLimits>,
+    plans: HashMap<Option<String>, String>,
 }
 
 impl Inner {
@@ -956,7 +962,7 @@ fn switch_problem(flavor: &Flavor, s: &Session, known: &[KnownModel], switch: &A
 }
 
 /// "2026-12-08T02:32:55Z" (or with a fraction, or an offset) as ms since the epoch.
-fn ms_of_iso(s: &str) -> Option<i64> {
+pub(crate) fn ms_of_iso(s: &str) -> Option<i64> {
     let (date, time) = s.split_once('T')?;
     let mut d = date.split('-').map(|p| p.parse::<i64>().ok());
     let (y, m, day) = (d.next()??, d.next()??, d.next()??);
@@ -1087,7 +1093,7 @@ fn message_of(flavor: &Flavor, e: &RpcError) -> String {
 /// The clientInfo and clientCapabilities of initialize: Gasho, as itself. Questions come as forms, and a login from
 /// the terminal is offered when agy is not logged in. agy is not given the files nor a terminal of this side. A flavor
 /// shown as Codex (as_codex) takes subagents as sessions of their own, and is told of compactions.
-fn hello(flavor: &Flavor, version: &str) -> Value {
+pub(crate) fn hello(flavor: &Flavor, version: &str) -> Value {
     let mut h = json!({
         "protocolVersion": 1,
         "clientInfo": { "name": "gasho-daemon", "title": "Gasho", "version": version },
@@ -1150,9 +1156,9 @@ impl AgySessions {
 
     /// The shared process of `account` (Flavor::shared), started and initialized when none runs, with what initialize
     /// said it can do; one start at a time. The process is not ended for want of a session while the Starting lasts.
-    async fn process(&self, account: Option<&str>) -> Result<(Starting<'_>, Value), String> {
+    async fn process(&self, account: Option<&str>, chat: bool) -> Result<(Starting<'_>, Value), String> {
         let _one = self.spawning.lock().await;
-        let key = account.map(String::from);
+        let key = (account.map(String::from), chat);
         {
             let mut inner = self.lock();
             if let Some(p) = inner.procs.get_mut(&key).filter(|p| p.rpc.open()) {
@@ -1163,7 +1169,7 @@ impl AgySessions {
             }
         }
         // In no folder of a session's: each session says its own.
-        let rpc = (self.o.start)("/", false, account, "", self.handler())?;
+        let rpc = (self.o.start)("/", chat, account, "", self.handler())?;
         let closing = CloseOnDrop::new(&rpc);
         // What it says of a session before the session is known here is kept for it (take_early).
         self.lock().early.push(Early {
@@ -1195,10 +1201,21 @@ impl AgySessions {
             b.rpc.close();
         }
         log!(
-            "started a process of {} for {}",
+            "started a process of {} for {}{}",
             self.o.flavor.name,
-            account.unwrap_or("the default account")
+            account.unwrap_or("the default account"),
+            if chat { "'s chats" } else { "" }
         );
+        // codex-acp tells the plan's usage limits of the account, as Codex's app-server does on each connection.
+        if self.o.flavor.as_codex
+            && caps.get("quota").is_some_and(Value::is_object)
+            && let Some(me) = self.me.upgrade()
+        {
+            let (rpc, account) = (rpc.clone(), account.map(String::from));
+            tokio::spawn(async move {
+                me.read_account(&rpc, account.as_deref()).await;
+            });
+        }
         Ok((Starting { sessions: self, rpc }, caps))
     }
 
@@ -1218,6 +1235,113 @@ impl AgySessions {
             log!("a process of {} is no longer used", self.o.flavor.name);
             rpc.close();
         }
+    }
+
+    // ---- the account's usage limits (as_codex) ----
+
+    /// The account (None: the default) of a shared process.
+    fn account_of(&self, rpc: &Arc<AcpRpc>) -> Option<Option<String>> {
+        self.lock()
+            .procs
+            .iter()
+            .find(|(_, p)| Arc::ptr_eq(&p.rpc, rpc))
+            .map(|((account, _), _)| account.clone())
+    }
+
+    /// Reads what codex-acp's process `rpc` of `account` says of the account once it starts: the plan its login names
+    /// (auth/status), then the plan's usage limits (quota/status).
+    async fn read_account(&self, rpc: &Arc<AcpRpc>, account: Option<&str>) {
+        let key = account.map(String::from);
+        match rpc.request("auth/status", json!({}), Some(REQUEST_TIMEOUT)).await {
+            Ok(status) => {
+                self.take_plan(&key, &status);
+            }
+            Err(e) => log!("codex-acp did not tell the login of its account {e}"),
+        }
+        match rpc.request("quota/status", json!({}), Some(REQUEST_TIMEOUT)).await {
+            Ok(quota) => self.take_quota(rpc, &quota, true),
+            Err(e) => log!("codex-acp did not tell the usage limits of its plan {e}"),
+        }
+    }
+
+    /// Keeps the plan auth/status (or auth/status_update) names for `account`; says whether it named one.
+    fn take_plan(&self, account: &Option<String>, status: &Value) -> bool {
+        let Some(plan) = crate::accounts::codex_acp_state_of(status).and_then(|s| s.plan) else {
+            return false;
+        };
+        let mut inner = self.lock();
+        if let Some(l) = inner.limits.get_mut(account) {
+            l.plan = Some(plan.clone());
+        }
+        inner.plans.insert(account.clone(), plan);
+        true
+    }
+
+    /// A snapshot of the account's quota (quota/status's answer, `read`, or quota/status_update): shown in its sessions.
+    /// An answer leaves none when it tells none (an API key's login); an update that tells none keeps those known.
+    fn take_quota(&self, rpc: &Arc<AcpRpc>, quota: &Value, read: bool) {
+        let Some(account) = self.account_of(rpc) else {
+            return;
+        };
+        let changed = {
+            let mut inner = self.lock();
+            let plan = inner.plans.get(&account).cloned();
+            let limits = crate::codex_limits::limits_of_quota(quota, plan.as_deref(), now_ms());
+            let before = inner.limits.get(&account).cloned();
+            match limits {
+                Some(l) => {
+                    inner.limits.insert(account.clone(), l);
+                }
+                None if read => {
+                    inner.limits.remove(&account);
+                }
+                None => {}
+            }
+            inner.limits.get(&account) != before.as_ref()
+        };
+        if changed {
+            self.changed();
+        }
+    }
+
+    /// auth/status_update: the account's plan, kept; a logout told as the agent not logged in.
+    fn take_auth(&self, rpc: &Arc<AcpRpc>, status: &Value) {
+        let Some(account) = self.account_of(rpc) else {
+            return;
+        };
+        if self.take_plan(&account, status) {
+            self.changed();
+        }
+        if crate::accounts::codex_acp_state_of(status)
+            .is_some_and(|s| s.status == gasho_protocol::AgentStatus::LoginRequired)
+        {
+            (self.o.logged_out)(account.as_deref());
+        }
+    }
+
+    /// The plan's usage limits of `account` read now on codex-acp's process of it (quota/status), while one runs: None
+    /// when none does (they are then read on one of the account's own, accounts.rs). Ok(None): it tells none.
+    pub async fn read_limits_now(&self, account: &str) -> Option<Result<Option<CodexLimits>, String>> {
+        let rpc = {
+            let inner = self.lock();
+            let key = Some(account.to_string());
+            [false, true].iter().find_map(|chat| {
+                inner
+                    .procs
+                    .get(&(key.clone(), *chat))
+                    .filter(|p| p.rpc.open() && p.caps.get("quota").is_some_and(Value::is_object))
+                    .map(|p| p.rpc.clone())
+            })
+        }?;
+        Some(
+            match rpc.request("quota/status", json!({}), Some(REQUEST_TIMEOUT)).await {
+                Ok(quota) => {
+                    self.take_quota(&rpc, &quota, true);
+                    Ok(self.lock().limits.get(&Some(account.to_string())).cloned())
+                }
+                Err(e) => Err(e.to_string()),
+            },
+        )
     }
 
     /// Lets go of the process the session `id` had (it no longer has it). Its own process ends, its conversation first
@@ -1254,7 +1378,7 @@ impl AgySessions {
         if !self.o.flavor.options {
             return Ok(());
         }
-        let (starting, caps) = self.process(account).await?;
+        let (starting, caps) = self.process(account, false).await?;
         if !offers(&caps, "options") {
             return Err(format!(
                 "この {} は、開く前にモデルを知らせません。",
@@ -1497,11 +1621,15 @@ impl AgySessions {
     }
 
     pub fn sessions(&self) -> Vec<SessionInfo> {
-        self.lock()
+        let inner = self.lock();
+        inner
             .sessions
             .values()
             .map(|s| {
                 let mut info = s.info.clone();
+                if self.o.flavor.as_codex {
+                    info.codex_limits = inner.limits.get(&s.saved.account).cloned();
+                }
                 info.pending_inputs = (!s.saved.queue.is_empty()).then_some(Int(s.saved.queue.len() as i64));
                 info.queued_inputs = Some(Self::waiting_of(s));
                 info.permission_requests =
@@ -1585,7 +1713,7 @@ impl AgySessions {
         let shared = self.o.flavor.shared;
         // A shared process (Flavor::shared) is the account's, initialized already; else the session's own.
         let (starting, rpc, caps) = if shared {
-            let (starting, caps) = self.process(account.as_deref()).await?;
+            let (starting, caps) = self.process(account.as_deref(), chat).await?;
             let rpc = starting.rpc();
             (Some(starting), rpc, Some(caps))
         } else {
@@ -2008,7 +2136,7 @@ impl AgySessions {
         let shared = self.o.flavor.shared;
         // The account's shared process (initialized already), or one of the session's own, given the rule.
         let started = if shared {
-            self.process(account.as_deref())
+            self.process(account.as_deref(), chat)
                 .await
                 .map(|(starting, caps)| (starting.rpc(), Some(starting), Some(caps)))
         } else {
@@ -2606,6 +2734,17 @@ impl AgySessions {
         };
         if matches!(m, Incoming::Closed) {
             return self.on_closed(rpc);
+        }
+        // What codex-acp tells of the account (as_codex): no session's.
+        if self.o.flavor.as_codex
+            && let Incoming::Notification { method, params } = &m
+        {
+            let params = Value::Object(params.clone());
+            match method.as_str() {
+                "quota/status_update" => return self.take_quota(rpc, &params, false),
+                "auth/status_update" => return self.take_auth(rpc, &params),
+                _ => {}
+            }
         }
         let found = {
             let mut inner = self.lock();

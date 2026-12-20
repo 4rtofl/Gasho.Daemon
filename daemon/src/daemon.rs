@@ -417,6 +417,7 @@ impl Daemon {
             claude_bin: cfg.claude_bin.clone(),
             codex_bin: cfg.codex_bin.clone(),
             agy_bin: cfg.agy_bin.clone(),
+            codex_acp: Some(crate::daemon::antigravity::accounts_codex_acp(&cfg)),
             changed: {
                 let me = me.clone();
                 Arc::new(move || {

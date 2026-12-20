@@ -11,6 +11,7 @@
 // attached to it. It is given Read with a PreToolUse hook (session_args::chat_read_hooks, gasho-terminal-host's
 // chat-read-hook) that denies every file outside the chat's own attachment folder. A chat of Codex reads its files in
 // its read-only sandbox as it is; one of Antigravity has no tool to read with, and takes images only.
+// A chat of Codex over codex-acp (the setting codex-acp) is given the same through codex-acp's CODEX_CONFIG.
 //
 // Antigravity (agy 1.5.29) has no option of ACP to take tools away. A chat of it runs as an agent of its own,
 // AGY_CHAT_AGENT, defined in the chat's folder (`.agents/agents/`, where agy finds the agents of a workspace) and
@@ -96,6 +97,17 @@ pub fn codex_chat_params(params: &mut Value) {
         params["config"] = json!({});
     }
     params["config"]["web_search"] = json!("live");
+}
+
+/// The variable a process of codex-acp that runs chats of Codex is started with (4rtofl/Gasho.Daemon#349): Codex's config
+/// for every thread it starts or opens (CODEX_CONFIG, codex-acp's src/index.ts), the same as codex_chat_params gives a
+/// thread over the app-server. codex-acp has no way to give one session approvals "never" nor live web search, so its
+/// chats run in a process of their own; their mode is never picked, which would bring the mode's approvals.
+pub fn codex_acp_chat_env() -> (String, String) {
+    (
+        "CODEX_CONFIG".into(),
+        json!({ "sandbox_mode": "read-only", "approval_policy": "never", "web_search": "live" }).to_string(),
+    )
 }
 
 /// The tools a chat of Antigravity has, by agy's names: searching the web, which reads its pages too. agy 1.5.29's CLI

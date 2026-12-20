@@ -1785,11 +1785,9 @@ async fn with_codex_acp_on_a_login_of_codex_shows_the_page_and_the_code_codex_ac
         "{init:?}"
     );
     // In the folder of the account it logs in, as its CODEX_HOME.
-    let home = homes_of(&starts).last().cloned().flatten().unwrap_or_default();
-    assert!(
-        home.starts_with(&f.tmp.path().join("accounts/codex").to_string_lossy().into_owned()),
-        "{home}"
-    );
+    let folder = f.tmp.path().join("accounts/codex").to_string_lossy().into_owned();
+    let homes = homes_of(&starts);
+    assert!(homes.iter().flatten().any(|h| h.starts_with(&folder)), "{homes:?}");
     // The login is shown with its page and code, as Codex's are now.
     let caps = capabilities_until(&d, &mut sent, &mut seen, "the login", |c| {
         c["accounts"]["codex"]["login"]["url"] == crate::codex_acp::fake::DEVICE_URL
@@ -2012,7 +2010,7 @@ async fn with_codex_acp_on_a_chat_of_codex_runs_over_codex_acp_read_only_without
             .find(|(k, _)| k == "CODEX_CONFIG")
             .map(|(_, v)| serde_json::from_str::<Value>(v).unwrap())
     };
-    let chat_config = starts.lock().unwrap().last().and_then(config_of);
+    let chat_config = starts.lock().unwrap().iter().find_map(config_of);
     assert_eq!(
         chat_config,
         Some(json!({ "sandbox_mode": "read-only", "approval_policy": "never", "web_search": "live" }))
