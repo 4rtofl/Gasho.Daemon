@@ -2,8 +2,8 @@
 //
 // SPDX-License-Identifier: MPL-2.0
 
-// The profile native.ts builds with: the release's (lto, codegen-units = 1) unless GASHO_CARGO_PROFILE says ci, the
-// lighter one a pull request's CI builds darwin-arm64 with (.github/workflows/ci.yml). The release (release.yml) does not
+// The profile native.ts builds with: the release's (opt-level = "s", lto, codegen-units = 1) unless GASHO_CARGO_PROFILE
+// says ci, the lighter one a pull request's CI builds darwin-arm64 with (.github/workflows/ci.yml). The release (release.yml) does not
 // choose it, so that what it builds and signs stays as it was. And CI's macOS is one job. node --test scripts/
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -36,10 +36,10 @@ test("another GASHO_CARGO_PROFILE is refused", () => {
   assert.throws(() => cargoProfile({ GASHO_CARGO_PROFILE: "dev" }), /GASHO_CARGO_PROFILE/);
 });
 
-test("the release's profile stays; ci is it without lto and with more codegen units", () => {
+test("the release's profile stays; ci is it unoptimized, without lto and with more codegen units", () => {
   const cargo = read("Cargo.toml");
   assert.deepEqual(section(cargo, "profile.release"), ['opt-level = "s"', "lto = true", "codegen-units = 1", 'panic = "abort"', "strip = true"]);
-  assert.deepEqual(section(cargo, "profile.ci"), ['inherits = "release"', "lto = false", "codegen-units = 16"]);
+  assert.deepEqual(section(cargo, "profile.ci"), ['inherits = "release"', "opt-level = 0", "lto = false", "codegen-units = 16"]);
 });
 
 test("the release builds with the release's profile, and signs as its secrets say", () => {
