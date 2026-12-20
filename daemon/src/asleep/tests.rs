@@ -631,10 +631,11 @@ fn a_restart_of_gasho_daemon_keeps_a_hibernated_session_and_its_conversation_can
     });
 }
 
-/// Whether Claude Code was started as a chat: with the tools WebSearch and WebFetch only and no MCP server, and
+/// Whether Claude Code was started as a chat: with the tools WebSearch and WebFetch (and Read, held to its attachments)
+/// only and no MCP server, and
 /// without the plugin and the rule about worktrees.
 fn started_as_chat(args: &[String]) -> bool {
-    as_chat(args, false)
+    as_chat(args, true)
 }
 
 /// `started_as_chat`, with Read for the files attached to it or not.

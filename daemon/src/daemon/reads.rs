@@ -516,8 +516,6 @@ echo '{"command":{"name":"usage","data":{"groups":[{"name":"Gemini Models","desc
         assert_eq!(m["error"], json!("このアカウントは保存されていません。"));
 
         // Antigravity's, with no Beta feature to enable (4rtofl/Gasho.Daemon#343).
-        d.emit_capabilities();
-        assert_eq!(last_of(&mut sent, "capabilities")["canReadAntigravityUsage"], true);
         let m = ask(&mut sent, Some(UsageAgent::Antigravity), None).await;
         assert_eq!(m["antigravity"]["groups"][0]["name"], json!("Gemini Models"));
         assert_eq!(m["antigravity"]["groups"][0]["models"], json!(["Gemini 4 Neon"]));

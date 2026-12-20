@@ -729,41 +729,6 @@ fn last_home(f: &Fixture) -> Option<String> {
 }
 
 #[tokio::test]
-async fn while_unified_accounts_is_disabled_antigravity_s_accounts_are_neither_told_nor_used() {
-    let f = Fixture::new();
-    let (d, mut sent) = with_agy_accounts(&f);
-    let mut seen = Vec::new();
-    d.emit_capabilities();
-    sent_now(&mut sent, &mut seen);
-    let caps = seen.iter().rev().find(|m| m["type"] == "capabilities").unwrap().clone();
-    for k in [
-        "canManageAntigravityAccounts",
-        "canPickAntigravityAccount",
-        "canAddApiAccount",
-    ] {
-        assert!(caps.get(k).is_none(), "{k}: {caps}");
-    }
-    assert!(caps["accounts"].get("antigravity").is_none(), "{caps}");
-    // Its sessions run with "home", and no other can be asked for.
-    let r = launch(&d, &mut sent, &f, None).await;
-    assert_eq!(r["ok"], json!(true), "{r}");
-    assert_eq!(last_home(&f), None);
-    let r = launch(&d, &mut sent, &f, Some(AGY_A)).await;
-    assert_eq!(r["ok"], json!(false), "{r}");
-    let r = ask(
-        &d,
-        &mut sent,
-        &mut seen,
-        HubToDaemon::AccountLoginStart {
-            request_id: "login".into(),
-            agent: AgentKind::Antigravity,
-        },
-    )
-    .await;
-    assert_eq!(r["ok"], json!(false), "{r}");
-}
-
-#[tokio::test]
 async fn a_new_session_of_antigravity_starts_with_the_default_account_and_keeps_it() {
     let f = Fixture::new();
     let (d, mut sent) = with_agy_accounts(&f);

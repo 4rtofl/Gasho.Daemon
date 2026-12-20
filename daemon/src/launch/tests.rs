@@ -806,7 +806,7 @@ fn a_chat_of_claude_code_starts_with_web_tools_only_and_is_marked_saved_and_its_
         assert_eq!(r.session_id.as_deref(), Some(SID), "{r:?}");
         let args = fake.started.lock().unwrap()[0].args.clone();
         assert_eq!(args[0], "--remote-control=天気");
-        for a in crate::chat::claude_chat_args(None, false) {
+        for a in crate::chat::claude_chat_args(None, true) {
             assert!(args.contains(&a), "{a} in {args:?}");
         }
         // No plugin with the skill to start sessions, no rule about worktrees.
@@ -3679,7 +3679,7 @@ fn claude_code_gets_gashos_mcp_server_with_every_tool_and_their_paragraphs() {
             tools: crate::session_args::Tools::ALL,
             screen: None,
         };
-        for a in crate::chat::claude_chat_args(Some(&mcp), false) {
+        for a in crate::chat::claude_chat_args(Some(&mcp), true) {
             assert!(args.contains(&a), "{a} in {args:?}");
         }
         assert_eq!(
