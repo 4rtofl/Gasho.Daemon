@@ -479,7 +479,8 @@ fn on_message(conn: &Arc<Conn>, m: Value) {
 }
 
 /// Answers a prompt. What it does depends on its text: "権限" runs a command it asks for, "質問" asks a question as a
-/// form, "長く" writes until it is cancelled, "サブエージェント" starts a subagent, "/compact" compacts.
+/// form, "長く" writes until it is cancelled, "サブエージェント" starts a subagent, "検索" searches the Web (as codex-acp
+/// 2.16.1's WebSearchReporter tells one: what it searches for is known once it has), "/compact" compacts.
 async fn turn(conn: Arc<Conn>, id: Value, session: String, text: String, params: Value, cancel: Arc<Notify>) {
     conn.world
         .lock()
@@ -582,6 +583,19 @@ async fn turn(conn: Arc<Conn>, id: Value, session: String, text: String, params:
             json!({ "sessionUpdate": "subagent_update", "sessionId": child, "state": { "state": "idle", "stopReason": "end_turn" } }),
         );
         "子の答えを受けました".to_string()
+    } else if text.contains("検索") {
+        conn.update(
+            &session,
+            json!({ "sessionUpdate": "tool_call", "toolCallId": call_id, "kind": "search", "title": "Web search",
+                "status": "in_progress", "rawInput": { "type": "webSearch", "id": call_id, "query": "", "action": null } }),
+        );
+        conn.update(
+            &session,
+            json!({ "sessionUpdate": "tool_call_update", "toolCallId": call_id, "title": "Web search: acp の仕様",
+                "status": "completed", "rawInput": { "type": "webSearch", "id": call_id, "query": "acp の仕様",
+                    "action": { "type": "search", "query": "acp の仕様", "queries": ["acp の仕様"] } } }),
+        );
+        "調べました".to_string()
     } else if text.trim() == "/compact" {
         if *conn.compaction.lock().unwrap() {
             conn.update(
