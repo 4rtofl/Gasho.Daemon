@@ -2069,8 +2069,9 @@ export interface PluginComponentFetch {
 // plugin.view.contributions), through the Gasho server, which does not read it; both are answered with
 // plugin.view.tree. What the person does goes back as plugin.view.event, answered with plugin.view.result. The part
 // asks for a view to be drawn again with plugin.view.invalidate, and for its contributions to be read again with
-// plugin.view.refresh. Limits (docs/wasm-plugins.md): a tree of at most 10000 nodes and 1 MiB of JSON; render and
-// contributions within 5 s, an event's handler within 60 s, cut there by gasho-daemon.
+// plugin.view.refresh. Limits (docs/wasm-plugins.md): a tree of at most 10000 nodes and 1 MiB of JSON; the part's code
+// runs at most 5 s for render and contributions and 60 s for an event's handler, cut there by gasho-daemon, which
+// answers within 10 s (render, contributions) and 61 s (an event), with an error when the part has not.
 
 /** The app a view shows in (WIT ui-types.app-info). */
 export interface PluginAppInfo {
