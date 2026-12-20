@@ -860,7 +860,8 @@ async fn device_login(conn: Arc<Conn>, id: Value, cancelled: Arc<Notify>) {
 }
 
 /// Answers a prompt. What it does depends on its text: "権限" runs a command it asks for, "質問" asks a question as a
-/// form, "長く" writes until it is cancelled, "サブエージェント" starts a subagent, "/compact" compacts.
+/// form, "長く" writes until it is cancelled, "サブエージェント" starts a subagent, "検索" searches the Web (as codex-acp
+/// 2.16.1's WebSearchReporter tells one: what it searches for is known once it has), "/compact" compacts.
 async fn turn(conn: Arc<Conn>, id: Value, session: String, text: String, params: Value, cancel: Arc<Notify>) {
     conn.world
         .lock()
@@ -905,6 +906,16 @@ async fn turn(conn: Arc<Conn>, id: Value, session: String, text: String, params:
         let call = json!({ "sessionUpdate": "tool_call", "toolCallId": call_id, "kind": "execute", "title": "touch x.txt",
             "status": "in_progress", "rawInput": { "command": command, "cwd": "/w" } });
         conn.update(&session, call);
+        let decline =
+            json!({ "optionId": "decline", "name": "No, continue without running it", "kind": "reject_once" });
+        let cancel =
+            json!({ "optionId": "cancel", "name": "No, and tell Codex what to do differently", "kind": "reject_once" });
+        // Codex's availableDecisions give the order of the options: "止めるが先" offers cancel before decline.
+        let rejects = if text.contains("止めるが先") {
+            [cancel, decline]
+        } else {
+            [decline, cancel]
+        };
         let answer = conn
             .ask(
                 "session/request_permission",
@@ -913,8 +924,7 @@ async fn turn(conn: Arc<Conn>, id: Value, session: String, text: String, params:
                     "options": [
                         { "optionId": "allow_once", "name": "Yes, proceed", "kind": "allow_once" },
                         { "optionId": "allow_for_session", "name": "Yes, and don't ask again for this command in this session", "kind": "allow_always" },
-                        { "optionId": "decline", "name": "No, continue without running it", "kind": "reject_once" },
-                        { "optionId": "cancel", "name": "No, and tell Codex what to do differently", "kind": "reject_once" },
+                        rejects[0], rejects[1],
                     ] }),
             )
             .await;
@@ -975,6 +985,19 @@ async fn turn(conn: Arc<Conn>, id: Value, session: String, text: String, params:
             json!({ "sessionUpdate": "subagent_update", "sessionId": child, "state": { "state": "idle", "stopReason": "end_turn" } }),
         );
         "子の答えを受けました".to_string()
+    } else if text.contains("検索") {
+        conn.update(
+            &session,
+            json!({ "sessionUpdate": "tool_call", "toolCallId": call_id, "kind": "search", "title": "Web search",
+                "status": "in_progress", "rawInput": { "type": "webSearch", "id": call_id, "query": "", "action": null } }),
+        );
+        conn.update(
+            &session,
+            json!({ "sessionUpdate": "tool_call_update", "toolCallId": call_id, "title": "Web search: acp の仕様",
+                "status": "completed", "rawInput": { "type": "webSearch", "id": call_id, "query": "acp の仕様",
+                    "action": { "type": "search", "query": "acp の仕様", "queries": ["acp の仕様"] } } }),
+        );
+        "調べました".to_string()
     } else if text.trim() == "/compact" {
         if *conn.compaction.lock().unwrap() {
             conn.update(
