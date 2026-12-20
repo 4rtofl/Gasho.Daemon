@@ -1332,7 +1332,7 @@ impl AgySessions {
     // ---- the account's usage limits (as_codex) ----
 
     /// The account (None: the default) of a shared process.
-    fn account_of(&self, rpc: &Arc<AcpRpc>) -> Option<Option<String>> {
+    fn account_of_process(&self, rpc: &Arc<AcpRpc>) -> Option<Option<String>> {
         self.lock()
             .procs
             .iter()
@@ -1372,7 +1372,7 @@ impl AgySessions {
     /// A snapshot of the account's quota (quota/status's answer, `read`, or quota/status_update): shown in its sessions.
     /// An answer leaves none when it tells none (an API key's login); an update that tells none keeps those known.
     fn take_quota(&self, rpc: &Arc<AcpRpc>, quota: &Value, read: bool) {
-        let Some(account) = self.account_of(rpc) else {
+        let Some(account) = self.account_of_process(rpc) else {
             return;
         };
         let changed = {
@@ -1398,7 +1398,7 @@ impl AgySessions {
 
     /// auth/status_update: the account's plan, kept; a logout told as the agent not logged in.
     fn take_auth(&self, rpc: &Arc<AcpRpc>, status: &Value) {
-        let Some(account) = self.account_of(rpc) else {
+        let Some(account) = self.account_of_process(rpc) else {
             return;
         };
         if self.take_plan(&account, status) {
