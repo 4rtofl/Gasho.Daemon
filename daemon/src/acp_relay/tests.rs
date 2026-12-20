@@ -185,6 +185,7 @@ async fn a_new_connection_goes_on_with_the_turn_without_initialize_and_takes_ove
     let r = Relay::new(None).await;
     r.prompt("区切り");
     r.received_prompt("区切り").await;
+    until(|| written(&r.heard).contains("書きはじめ。")).await;
     // gasho-daemon goes away mid-turn: the agent goes on, and ends its turn meanwhile.
     r.rpc.detach().await;
     assert!(!r.rpc.open());
@@ -288,6 +289,7 @@ async fn past_what_it_keeps_only_updates_are_left_out_and_the_next_connection_is
     let r = Relay::new(Some(300)).await;
     r.prompt("区切り権限");
     r.received_prompt("区切り権限").await;
+    until(|| written(&r.heard).contains("書きはじめ。")).await;
     r.rpc.detach().await;
     for i in 0..50 {
         r.agy.say(&r.session, &format!("出力{i:02}。"));

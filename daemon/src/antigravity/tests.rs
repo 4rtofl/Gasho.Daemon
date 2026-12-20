@@ -2070,17 +2070,16 @@ async fn with_acp_relay_off_agy_runs_as_gasho_daemons_child_and_a_restart_hibern
 async fn gasho_daemon_attaches_again_to_a_relay_an_older_version_started_and_stops_one_whose_protocol_it_does_not_speak()
  {
     let mut s = Setup::relayed(&ANTIGRAVITY);
+    // The relays started from now on speak so.
     *s.speaks.lock().unwrap() = Speaks {
         protocol: crate::acp_relay::PROTOCOL,
         version: "1.0.0".into(),
     };
-    s.sessions = s.make();
     let older = s.launch().await;
     *s.speaks.lock().unwrap() = Speaks {
         protocol: crate::acp_relay::PROTOCOL + 98,
         version: "9.0.0".into(),
     };
-    s.sessions = s.make();
     let other = s.launch().await;
     s.stop().await;
     s.start_again().await;
@@ -2108,7 +2107,7 @@ async fn gasho_daemon_stops_the_relays_no_session_of_its_own_runs_in_when_it_sta
                 cwd: s.cwd.clone(),
                 env: Vec::new(),
             },
-            Arc::new(|_, _| {}),
+            Arc::new(|_: &Arc<crate::acp_rpc::AcpRpc>, _| {}),
         )
         .await
         .unwrap();

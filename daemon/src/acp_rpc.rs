@@ -6,6 +6,11 @@
 // input and output of the agent's process. Antigravity CLI's `agy acp` is the one Gasho runs (antigravity.rs). The
 // agent asks things of the client too (a permission, a question): such a request's id is the agent's own (a string
 // for agy), never mixed with the numbers of the requests sent here.
+//
+// The same connection goes over the socket of a relay (acp_relay.rs) when the agent runs in one: then closing it tells
+// the relay to end the agent (`close`), and gasho-daemon going away tells it to keep what the agent says (`detach`).
+// One attached again takes over the requests the gasho-daemon before sent, by their numbers, and numbers its own after
+// them.
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -51,6 +56,29 @@ pub struct AcpRpc {
     ended: AtomicBool,
     /// The agent's name, as the errors say it ("Antigravity").
     name: &'static str,
+    /// Over the socket of a relay (acp_relay.rs), not the agent's own input and output.
+    relayed: bool,
+    /// Told once the connection has ended (detach waits for it).
+    finished: tokio::sync::Notify,
+}
+
+/// The answer to a request the gasho-daemon before sent, taken over (AcpRpc::over_relay).
+pub type Answer = oneshot::Receiver<Result<Value, RpcError>>;
+
+/// What a relay's connection is told to do, as a line of its own (acp_relay.rs).
+pub const RELAY_CLOSE: &str = "{\"relay\":{\"op\":\"close\"}}\n";
+pub const RELAY_DETACH: &str = "{\"relay\":{\"op\":\"detach\"}}\n";
+
+/// How long a relay may take to send what it has before it lets the connection go (detach).
+const DETACH_WAIT: Duration = Duration::from_secs(3);
+
+/// Reading a connection, not begun yet: what is heard is not handled before `go`.
+pub struct Reading(Box<dyn FnOnce() + Send>);
+
+impl Reading {
+    pub fn go(self) {
+        (self.0)();
+    }
 }
 
 impl AcpRpc {
@@ -113,7 +141,7 @@ impl AcpRpc {
     fn over_until<R, W>(
         name: &'static str,
         read: R,
-        mut write: W,
+        write: W,
         handler: Handler,
         ended: Option<oneshot::Sender<()>>,
     ) -> Arc<AcpRpc>
@@ -121,13 +149,60 @@ impl AcpRpc {
         R: AsyncRead + Unpin + Send + 'static,
         W: AsyncWrite + Unpin + Send + 'static,
     {
+        let rpc = Self::writing(name, write, ended, false, 1);
+        Self::reading(&rpc, read, handler).go();
+        rpc
+    }
+
+    /// Speaks ACP over a relay's socket (acp_relay.rs), once the relay has said what it keeps: the requests numbered
+    /// from `next_id` on, and `inflight` (the numbers of those the gasho-daemon before sent, not answered yet) taken
+    /// over. Nothing is read before `Reading::go`.
+    pub fn over_relay<R, W>(
+        name: &'static str,
+        read: R,
+        write: W,
+        handler: Handler,
+        next_id: u64,
+        inflight: &[u64],
+    ) -> (Arc<AcpRpc>, HashMap<u64, Answer>, Reading)
+    where
+        R: AsyncRead + Unpin + Send + 'static,
+        W: AsyncWrite + Unpin + Send + 'static,
+    {
+        let rpc = Self::writing(name, write, None, true, next_id.max(1));
+        let mut adopted = HashMap::new();
+        {
+            let mut waiting = rpc.waiting.lock().unwrap();
+            for id in inflight {
+                let (tx, rx) = oneshot::channel();
+                waiting.insert(*id, tx);
+                adopted.insert(*id, rx);
+            }
+        }
+        let reading = Self::reading(&rpc, read, handler);
+        (rpc, adopted, reading)
+    }
+
+    /// The connection, writing `write` until it is closed.
+    fn writing<W>(
+        name: &'static str,
+        mut write: W,
+        ended: Option<oneshot::Sender<()>>,
+        relayed: bool,
+        next_id: u64,
+    ) -> Arc<AcpRpc>
+    where
+        W: AsyncWrite + Unpin + Send + 'static,
+    {
         let (tx, mut rx) = mpsc::unbounded_channel::<String>();
         let rpc = Arc::new(AcpRpc {
             out: Mutex::new(Some(tx)),
             waiting: Mutex::new(HashMap::new()),
-            next_id: AtomicU64::new(1),
+            next_id: AtomicU64::new(next_id),
             ended: AtomicBool::new(false),
             name,
+            relayed,
+            finished: tokio::sync::Notify::new(),
         });
         // Writes until the connection is closed; then the agent's input closes.
         tokio::spawn(async move {
@@ -142,8 +217,16 @@ impl AcpRpc {
                 let _ = e.send(());
             }
         });
-        {
-            let rpc = rpc.clone();
+        rpc
+    }
+
+    /// Reads `read` once told to go, until it ends.
+    fn reading<R>(rpc: &Arc<AcpRpc>, read: R, handler: Handler) -> Reading
+    where
+        R: AsyncRead + Unpin + Send + 'static,
+    {
+        let rpc = rpc.clone();
+        Reading(Box::new(move || {
             tokio::spawn(async move {
                 let mut lines = BufReader::new(read).lines();
                 while let Ok(Some(line)) = lines.next_line().await {
@@ -151,8 +234,30 @@ impl AcpRpc {
                 }
                 rpc.on_close(&handler);
             });
+        }))
+    }
+
+    /// Over a relay's socket (acp_relay.rs).
+    pub fn relayed(&self) -> bool {
+        self.relayed
+    }
+
+    /// Lets the relay go on without this gasho-daemon (it ends, to start again): the relay sends what it has, then
+    /// keeps what the agent says for the next one. Waits until the connection has ended (DETACH_WAIT at most). Nothing
+    /// of a connection that is not over a relay.
+    pub async fn detach(&self) {
+        if !self.relayed {
+            return;
         }
-        rpc
+        if let Some(out) = self.out.lock().unwrap().take() {
+            let _ = out.send(RELAY_DETACH.into());
+        }
+        let finished = self.finished.notified();
+        tokio::pin!(finished);
+        finished.as_mut().enable();
+        if !self.ended.load(Ordering::SeqCst) {
+            let _ = tokio::time::timeout(DETACH_WAIT, finished).await;
+        }
     }
 
     pub fn open(&self) -> bool {
@@ -204,10 +309,20 @@ impl AcpRpc {
         self.send(json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": message } }));
     }
 
-    /// Closes the agent's input, which ends `agy acp`; what waits for an answer is told the connection ended. (A task
-    /// reading its output keeps the connection: it ends only once closed.)
+    /// Closes the agent's input, which ends `agy acp` (over a relay, tells the relay to end it); what waits for an answer
+    /// is told the connection ended. (A task reading its output keeps the connection: it ends only once closed.)
     pub fn close(&self) {
-        self.out.lock().unwrap().take();
+        // Over a relay, the relay ends the agent and itself.
+        self.shut(self.relayed.then_some(RELAY_CLOSE));
+    }
+
+    /// Stops writing, with a last line; what waits for an answer is told the connection ended.
+    fn shut(&self, last: Option<&str>) {
+        if let Some(out) = self.out.lock().unwrap().take()
+            && let Some(line) = last
+        {
+            let _ = out.send(line.into());
+        }
         let waiting = std::mem::take(&mut *self.waiting.lock().unwrap());
         for (_, w) in waiting {
             let _ = w.send(Err(RpcError::Closed(self.closed())));
@@ -268,7 +383,9 @@ impl AcpRpc {
         if self.ended.swap(true, Ordering::SeqCst) {
             return;
         }
-        self.close();
+        // Not a close: a relay that let this connection go (another gasho-daemon attached) goes on.
+        self.shut(None);
+        self.finished.notify_waiters();
         handler(self, Incoming::Closed);
     }
 }
