@@ -403,6 +403,12 @@ impl Daemon {
         let accounts = crate::accounts::Accounts::load(crate::accounts::AccountsOptions {
             state_dir: cfg.accounts_state_dir(),
             claude_home: cfg.claude_dir.clone(),
+            // The mocks' "home" (mock_agents.rs) is not the person's: its .claude.json is in its folder.
+            claude_json: if cfg.mock_home.is_some() {
+                cfg.claude_dir.join(".claude.json")
+            } else {
+                home_dir().join(".claude.json")
+            },
             codex_home: cfg.codex_home.clone(),
             agy_home: cfg.agy_home.clone(),
             claude_bin: cfg.claude_bin.clone(),
@@ -1436,9 +1442,11 @@ impl Daemon {
     pub(crate) async fn refresh_claude(self: &Arc<Self>) {
         use crate::accounts::Agent;
         let read = self.claude_read.fetch_add(1, Ordering::SeqCst) + 1;
-        let env = self.accounts.default_env(Agent::Claude);
+        let default = self.accounts.default_id(Agent::Claude);
+        let env = self.accounts.env(Agent::Claude, &default);
+        let claude_json = self.accounts.claude_json(&default);
         let (claude, accounts_changed) = tokio::join!(
-            machine::detect_claude(&self.cfg.claude_bin, &env),
+            machine::detect_claude(&self.cfg.claude_bin, &env, &claude_json),
             self.accounts.refresh(Agent::Claude)
         );
         {

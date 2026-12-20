@@ -465,6 +465,7 @@ echo '{"command":{"name":"usage","data":{"groups":[{"name":"Gemini Models","desc
         d.accounts = Accounts::load(AccountsOptions {
             state_dir: root.to_path_buf(),
             claude_home: root.join("claude-dir"),
+            claude_json: root.join(".claude.json"),
             codex_home: Some(codex_home),
             agy_home: root.join("agy-home"),
             claude_bin: claude,

@@ -156,9 +156,9 @@ pub fn claude_auth_of(stdout: Option<&str>) -> (AgentStatus, Option<String>) {
     }
 }
 
-/// Claude Code here, with the login of the account `env` names. Gasho needs it, so one that cannot be run is told as
-/// a state not known.
-pub async fn detect_claude(bin: &str, env: &[(String, String)]) -> ClaudeInfo {
+/// Claude Code here, with the login of the account `env` names, whose .claude.json is `claude_json`. Gasho needs it, so
+/// one that cannot be run is told as a state not known.
+pub async fn detect_claude(bin: &str, env: &[(String, String)], claude_json: &Path) -> ClaudeInfo {
     let version = match agent_command(bin, &["--version"], env).await {
         Ok(out) => claude_version_of(&out),
         Err(_) => {
@@ -169,9 +169,16 @@ pub async fn detect_claude(bin: &str, env: &[(String, String)]) -> ClaudeInfo {
             };
         }
     };
-    let (status, subscription_type) = match agent_command(bin, &["auth", "status", "--json"], env).await {
+    let (status, said) = match agent_command(bin, &["auth", "status", "--json"], env).await {
         Ok(out) => claude_auth_of(Some(&out)),
         Err(e) => claude_auth_of(Some(&e.stdout)),
+    };
+    let subscription_type = match said {
+        Some(said) => {
+            let shown = crate::accounts::plan_display_name(claude_json).await;
+            Some(crate::accounts::claude_plan(&said, shown.as_deref()))
+        }
+        None => None,
     };
     ClaudeInfo {
         status,
