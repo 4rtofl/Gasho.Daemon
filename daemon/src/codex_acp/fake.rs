@@ -518,21 +518,34 @@ async fn turn(conn: Arc<Conn>, id: Value, session: String, text: String, params:
         let cancel =
             json!({ "optionId": "cancel", "name": "No, and tell Codex what to do differently", "kind": "reject_once" });
         let once = json!({ "optionId": "allow_once", "name": "Yes, proceed", "kind": "allow_once" });
-        let session = json!({ "optionId": "allow_for_session",
+        let for_session = json!({ "optionId": "allow_for_session",
             "name": "Yes, and don't ask again for this command in this session", "kind": "allow_always" });
         let rule = json!({ "optionId": "accept_execpolicy_amendment",
             "name": "Yes, and don't ask again for commands that start with `touch x.txt`", "kind": "allow_always" });
+        let mcp_session =
+            json!({ "optionId": "allow_session", "name": "Allow for this session", "kind": "allow_always" });
+        let mcp_always = json!({ "optionId": "allow_always", "name": "Always allow", "kind": "allow_always" });
+        let host = json!({ "optionId": "apply_network_policy_amendment:0", "name": "Yes, and allow this host in the future",
+            "kind": "allow_always" });
         // Codex's availableDecisions give the options and their order: "止めるが先" offers cancel before decline,
         // "ルール" a rule for such commands and no decline (as Codex asks about a command writing outside the
-        // workspace), "ルールとセッション" both ways of allowing from now on.
-        let options = if text.contains("ルールとセッション") {
-            vec![once, session, rule, decline, cancel]
+        // workspace), "ルールとセッション" both ways of allowing from now on. An MCP tool's ("MCP") offers allowing it
+        // for the session and always (as codex-acp's buildMcpPermissionOptions): "MCP（ずっと）" only always. "ホスト"
+        // offers only allowing a host from now on.
+        let options = if text.contains("MCP（ずっと）") {
+            vec![once, mcp_always, cancel]
+        } else if text.contains("MCP") {
+            vec![once, mcp_session, mcp_always, cancel]
+        } else if text.contains("ホスト") {
+            vec![once, host, decline, cancel]
+        } else if text.contains("ルールとセッション") {
+            vec![once, for_session, rule, decline, cancel]
         } else if text.contains("ルール") {
             vec![once, rule, cancel]
         } else if text.contains("止めるが先") {
-            vec![once, session, cancel, decline]
+            vec![once, for_session, cancel, decline]
         } else {
-            vec![once, session, decline, cancel]
+            vec![once, for_session, decline, cancel]
         };
         let answer = conn
             .ask(
