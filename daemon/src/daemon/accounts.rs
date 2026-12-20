@@ -448,9 +448,12 @@ impl Daemon {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use gasho_protocol::{AgentStatus, HubToDaemon};
 
     use super::super::trial::tests::{last_of, make};
+    use crate::accounts::{Accounts, AccountsOptions};
     use crate::machine::ClaudeInfo;
 
     const SECRET: &str = "sk-ant-oat01-GashoTestSecretToken";
@@ -592,5 +595,61 @@ mod tests {
         let logged = crate::util::LOGGED.lock().unwrap().join("\n");
         assert!(logged.contains("account.api.add from the Gasho server"), "{logged}");
         assert!(!logged.contains(KEY), "{logged}");
+    }
+
+    // 4rtofl/Gasho.Epic#1122
+    #[tokio::test]
+    async fn the_machine_s_claude_code_plan_is_the_name_home_s_claude_json_shows_and_pro_is_pro_whatever_it_shows() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        // Claude Code logged in to "home", on the plan in the file `plan`: "max", which it says of Ultra as well.
+        let claude = root.join("claude");
+        std::fs::write(
+            &claude,
+            format!(
+                r#"#!/bin/sh
+case "$1 $2" in
+"--version ") echo '2.1.353 (Claude Code)';;
+"auth status") printf '{{"loggedIn":true,"email":"home@example.com","subscriptionType":"%s"}}\n' "$(cat '{plan}')";;
+esac
+"#,
+                plan = root.join("plan").display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let claude = claude.to_string_lossy().into_owned();
+        std::fs::write(root.join("plan"), "max").unwrap();
+        std::fs::write(
+            root.join(".claude.json"),
+            r#"{"oauthAccount":{"planDisplayName":"Ultra"}}"#,
+        )
+        .unwrap();
+        let (d, mut sent) = make(root);
+        let mut d = Arc::into_inner(d).expect("the only Arc of the daemon");
+        d.cfg.claude_bin = claude.clone();
+        d.accounts = Accounts::load(AccountsOptions {
+            state_dir: root.to_path_buf(),
+            claude_home: root.join("claude-dir"),
+            claude_json: root.join(".claude.json"),
+            codex_home: None,
+            agy_home: root.join("agy-home"),
+            claude_bin: claude,
+            codex_bin: "/nonexistent/gasho-test-codex".into(),
+            agy_bin: "/nonexistent/gasho-test-agy".into(),
+            changed: Arc::new(|| {}),
+        });
+        let d = Arc::new(d);
+        d.refresh_claude().await;
+        let caps = last_of(&mut sent, "capabilities");
+        assert_eq!(caps["claudeSubscriptionType"], "ultra", "{caps}");
+        assert_eq!(caps["accounts"]["claude"]["accounts"][0]["plan"], "ultra", "{caps}");
+        // Pro is "pro" whatever .claude.json shows: Fable is offered by it.
+        std::fs::write(root.join("plan"), "pro").unwrap();
+        d.refresh_claude().await;
+        let caps = last_of(&mut sent, "capabilities");
+        assert_eq!(caps["claudeSubscriptionType"], "pro", "{caps}");
+        assert_eq!(caps["accounts"]["claude"]["accounts"][0]["plan"], "pro", "{caps}");
     }
 }
