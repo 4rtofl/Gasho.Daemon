@@ -30,6 +30,7 @@ use tokio::task::JoinHandle;
 use crate::github::GitHubProxy;
 use crate::log;
 use crate::plugin_host::{Answer, HostEvent, HostProcess, Init, NOT_RUNNING};
+use crate::plugin_runs::RunOf;
 use crate::util::js_len;
 
 /// The plugin API this gasho-daemon runs plugins of: PLUGIN_API of the plugin SDK (packages/plugin-sdk/src/exports.js
@@ -37,7 +38,7 @@ use crate::util::js_len;
 /// old for its daemon part. Raised with the SDK, also when only its web part changed; when the SDK's daemon part
 /// (daemon.ts, host.ts) changes, what changed is done here first. CI fails when this is older than the SDK's
 /// (scripts/check-plugin-api.ts).
-pub const PLUGIN_API: &str = "1.30";
+pub const PLUGIN_API: &str = "1.31";
 /// Calls a plugin runs at once; more wait.
 const MAX_CONCURRENT: usize = 8;
 /// A daemon part that ends this many times within the window is not started again (until it is changed).
@@ -142,6 +143,8 @@ pub struct PluginOptions {
     pub folders: Folders,
     /// Runs gh for the daemon parts (ctx.github).
     pub github: Arc<GitHubProxy>,
+    /// How a session's agent runs for the daemon parts (ctx.session.run, plugin API 1.31).
+    pub run: RunOf,
     /// False when GASHO_PLUGINS=none: no daemon part runs here.
     pub enabled: bool,
 }
@@ -627,7 +630,15 @@ impl PluginRunner {
                 settings: slot.entry.settings.clone(),
                 ..init
             };
-            let proc = match HostProcess::start(&id, &hash, &file, init, self.opts.github.clone(), events_tx) {
+            let proc = match HostProcess::start(
+                &id,
+                &hash,
+                &file,
+                init,
+                self.opts.github.clone(),
+                self.opts.run.clone(),
+                events_tx,
+            ) {
                 Ok(p) => p,
                 Err(error) => {
                     drop(inner);
@@ -986,12 +997,14 @@ mod tests {
                         managed: true,
                         name: None,
                         repos: Vec::new(),
+                        run: None,
                         session_id: id,
                     })
                 })
             }),
             folders: Arc::new(|| vec!["/f".into()]),
             github: Arc::new(GitHubProxy::new(fake_gh(dir.path()))),
+            run: crate::plugin_host::testing::no_runs(),
             enabled,
         });
         Probe {

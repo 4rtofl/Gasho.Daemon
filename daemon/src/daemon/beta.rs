@@ -23,7 +23,7 @@ use crate::session_args::{GashoMcp, Tools};
 /// list) is enabled only while every gasho-daemon connected says its id. The id of a feature that this version does
 /// not run is not said: the Gasho server would take it as there. A Beta feature of gasho-daemon adds its id here, with
 /// the code that runs it. Those it had before are features of all (4rtofl/Gasho.Epic#750).
-pub(crate) const KNOWN: [&str; 11] = [
+pub(crate) const KNOWN: [&str; 12] = [
     UNIFIED_ACCOUNTS,
     super::antigravity::QWEN_FEATURE,
     SESSION_TAB_PIN,
@@ -32,6 +32,7 @@ pub(crate) const KNOWN: [&str; 11] = [
     REPLY_DATA_TABLE,
     ANTIGRAVITY_USAGE,
     CHAT_ATTACHMENTS,
+    PLUGIN_SESSION_RUN,
     SCHEDULED_MESSAGES,
     SESSION_ACCOUNT_SWITCH,
     CVP_MODEL_LABEL,
@@ -58,6 +59,10 @@ pub(crate) const REPLY_DATA_TABLE: &str = "reply-data-table";
 /// Files attached in a plugin's Chat (4rtofl/Gasho.Epic#1002): a chat of Claude Code started while it is enabled may
 /// read those attached to it (chat.rs).
 pub(crate) const CHAT_ATTACHMENTS: &str = "chat-attachments";
+
+/// A plugin's daemon part runs the agent of a session with the session's account and connection (ctx.session.run,
+/// plugin API 1.31; 4rtofl/Gasho.Epic#1043, daemon/session_run.rs).
+pub(crate) const PLUGIN_SESSION_RUN: &str = "plugin-session-run";
 
 /// Messages sent to a session at a time (4rtofl/Gasho.Epic#849; daemon/scheduled.rs).
 pub(crate) const SCHEDULED_MESSAGES: &str = "scheduled-messages";
@@ -207,7 +212,7 @@ mod tests {
         d.emit_capabilities();
         // Those it had before are features of all (4rtofl/Gasho.Epic#750); unified-accounts is one now, and Qwen
         // Code's sessions, session-tab-pin, reactions, senju, reply-data-table, antigravity-usage,
-        // chat-attachments, scheduled-messages, session-account-switch and cvp-model-label.
+        // chat-attachments, plugin-session-run, scheduled-messages, session-account-switch and cvp-model-label.
         let capabilities = last_of(&mut sent, "capabilities");
         assert_eq!(
             capabilities["betaFeatures"],
@@ -220,6 +225,7 @@ mod tests {
                 "reply-data-table",
                 "antigravity-usage",
                 "chat-attachments",
+                "plugin-session-run",
                 "scheduled-messages",
                 "session-account-switch",
                 "cvp-model-label"

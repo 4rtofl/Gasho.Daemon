@@ -2353,6 +2353,84 @@
             "retain"
           ],
           "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "args": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "cwd": {
+              "type": "string"
+            },
+            "id": {
+              "$ref": "#/definitions/Int"
+            },
+            "sessionId": {
+              "type": "string"
+            },
+            "stdin": {
+              "type": "boolean"
+            },
+            "t": {
+              "const": "run",
+              "type": "string"
+            },
+            "timeoutMs": {
+              "$ref": "#/definitions/Int"
+            }
+          },
+          "required": [
+            "args",
+            "id",
+            "sessionId",
+            "stdin",
+            "t"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "data": {
+              "type": "string"
+            },
+            "end": {
+              "type": "boolean"
+            },
+            "id": {
+              "$ref": "#/definitions/Int"
+            },
+            "t": {
+              "const": "run.input",
+              "type": "string"
+            }
+          },
+          "required": [
+            "t",
+            "id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "id": {
+              "$ref": "#/definitions/Int"
+            },
+            "t": {
+              "const": "run.stop",
+              "type": "string"
+            }
+          },
+          "required": [
+            "t",
+            "id"
+          ],
+          "type": "object"
         }
       ],
       "description": "The plugin's process -> gasho-daemon. `user`: the message is for the person (a PluginError)."
@@ -5938,6 +6016,22 @@
       ],
       "type": "object"
     },
+    "SessionRunWire": {
+      "additionalProperties": false,
+      "description": "Whether a session's agent can be run for a daemon part (SessionWire.run). `reason`: why not, for the person.",
+      "properties": {
+        "ok": {
+          "type": "boolean"
+        },
+        "reason": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "ok"
+      ],
+      "type": "object"
+    },
     "SessionStatus": {
       "description": "Status reported by `claude agents --json`. Claude Code reports \"busy\" also after Claude's turn has ended while work it started runs on in the background; gasho-daemon reports \"idle\" when only shells and monitors run on then (see SessionInfo.background).",
       "enum": [
@@ -5992,6 +6086,10 @@
             "type": "object"
           },
           "type": "array"
+        },
+        "run": {
+          "$ref": "#/definitions/SessionRunWire",
+          "description": "Whether the daemon part may run the session's agent with the session's account and connection (ctx.session.run, plugin API 1.31), and why not. Absent while the Beta feature plugin-session-run is off, and from an older gasho-daemon."
         },
         "sessionId": {
           "type": "string"
@@ -6272,6 +6370,58 @@
             "stderr",
             "stdout",
             "t"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "data": {
+              "type": "string"
+            },
+            "id": {
+              "$ref": "#/definitions/Int"
+            },
+            "stream": {
+              "enum": [
+                "stdout",
+                "stderr"
+              ],
+              "type": "string"
+            },
+            "t": {
+              "const": "run.output",
+              "type": "string"
+            }
+          },
+          "required": [
+            "t",
+            "id",
+            "stream",
+            "data"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "code": {
+              "$ref": "#/definitions/Int"
+            },
+            "error": {
+              "type": "string"
+            },
+            "id": {
+              "$ref": "#/definitions/Int"
+            },
+            "t": {
+              "const": "run.exit",
+              "type": "string"
+            }
+          },
+          "required": [
+            "t",
+            "id"
           ],
           "type": "object"
         },

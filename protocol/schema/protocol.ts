@@ -2019,6 +2019,33 @@ export interface SessionWire {
   gitBranch?: string;
   /** Repositories gasho-daemon found inside the folder (when it is not itself in one). */
   repos: { path: string; github?: GitHubRepo; branch?: string }[];
+  /**
+   * Whether the daemon part may run the session's agent with the session's account and connection (ctx.session.run,
+   * plugin API 1.31), and why not. Absent while the Beta feature plugin-session-run is off, and from an older
+   * gasho-daemon.
+   */
+  run?: SessionRunWire;
+}
+
+/** Whether a session's agent can be run for a daemon part (SessionWire.run). `reason`: why not, for the person. */
+export interface SessionRunWire {
+  ok: boolean;
+  reason?: string;
+}
+
+/**
+ * What a daemon part asks to run (ctx.session.run, plugin API 1.31): the agent of the session `sessionId` (claude,
+ * codex or agy, as gasho-daemon finds it), with `args`, in the environment of the session's account and connection,
+ * which the daemon part never sees. `cwd`: an absolute folder; the plugin's own data folder when absent. `stdin`: kept
+ * open for run.input, else closed at once. `timeoutMs`: stopped after this long (10 minutes when absent, at most 1
+ * hour).
+ */
+export interface SessionRunAsk {
+  sessionId: string;
+  args: string[];
+  cwd?: string;
+  stdin: boolean;
+  timeoutMs?: Int;
 }
 
 export interface MachineWire {
@@ -2058,6 +2085,13 @@ export type ToHost =
   | { t: "settings"; settings: Record<string, unknown> }
   | { t: "folders"; folders: string[] }
   | ({ t: "github.result"; id: Int } & GitHubAnswer)
+  /** What a process of ctx.session.run wrote (plugin API 1.31), as text (UTF-8; a character is never cut in two). */
+  | { t: "run.output"; id: Int; stream: "stdout" | "stderr"; data: string }
+  /**
+   * A process of ctx.session.run ended, once all it wrote was sent: its exit code, none when a signal ended it. `error`:
+   * it did not start, and why, for the person (the session is not found, its account is logged out, …).
+   */
+  | { t: "run.exit"; id: Int; code?: Int; error?: string }
   | { t: "stop" };
 
 /** The plugin's process -> gasho-daemon. `user`: the message is for the person (a PluginError). */
@@ -2069,7 +2103,13 @@ export type FromHost =
   /** `call`: the call it is made in (none from `start`); a write is allowed only in a call of a write method. */
   | ({ t: "github"; id: Int; call?: Int; write: boolean } & GitHubAsk)
   /** An event for the plugin's web parts (ctx.emit, plugin API 1.5), checked here already (topic, size). */
-  | { t: "event"; topic: string; data: unknown; retain: boolean };
+  | { t: "event"; topic: string; data: unknown; retain: boolean }
+  /** Runs a session's agent (ctx.session.run, plugin API 1.31): answered with run.output and, at its end, run.exit. */
+  | ({ t: "run"; id: Int } & SessionRunAsk)
+  /** Writes `data` to the stdin of the run `id`, and closes it with `end`. */
+  | { t: "run.input"; id: Int; data?: string; end?: boolean }
+  /** Stops the run `id`: SIGTERM to its process group, SIGKILL 5 s later. */
+  | { t: "run.stop"; id: Int };
 
 // gasho-daemon -> gasho-hub
 export type DaemonToHub =

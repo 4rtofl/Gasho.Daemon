@@ -21,6 +21,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::github::{ExecCode, GitHubAsk, GitHubProxy};
 use crate::log;
+use crate::plugin_runs::{RunAsk, RunOf, Runs};
 use crate::util::js_len;
 
 /// How long a new process may take to load the plugin and run its `start`.
@@ -93,6 +94,8 @@ pub struct HostProcess {
     state: Mutex<State>,
     ready: watch::Sender<Option<Result<(), String>>>,
     exited: watch::Sender<bool>,
+    /// The agents it runs for sessions (ctx.session.run).
+    runs: Arc<Runs>,
 }
 
 /// What a process starts with.
@@ -155,6 +158,7 @@ impl HostProcess {
         code_file: &Path,
         init: Init,
         github: Arc<GitHubProxy>,
+        run_of: RunOf,
         events: mpsc::UnboundedSender<HostEvent>,
     ) -> Result<Arc<HostProcess>, String> {
         let node = find_node().ok_or_else(|| NO_NODE.to_string())?;
@@ -193,6 +197,17 @@ impl HostProcess {
         log_lines(child.stderr.take(), prefix.clone());
 
         let (out, mut out_rx) = mpsc::unbounded_channel::<String>();
+        let runs = {
+            let out = out.clone();
+            Runs::new(
+                id,
+                run_of,
+                PathBuf::from(&init.local.data_dir),
+                Arc::new(move |m: ToHost| {
+                    let _ = out.send(format!("{}\n", serde_json::to_value(&m).unwrap_or(Value::Null)));
+                }),
+            )
+        };
         let proc = Arc::new(HostProcess {
             hash: hash.into(),
             pid: child.id(),
@@ -203,6 +218,7 @@ impl HostProcess {
             }),
             ready: watch::Sender::new(None),
             exited: watch::Sender::new(false),
+            runs,
         });
 
         // Writes what is sent, in order.
@@ -260,6 +276,8 @@ impl HostProcess {
                 p.settle(Err(why));
                 p.exited.send_replace(true);
                 let _ = events.send(HostEvent::Exit(code));
+                // Nobody is left to stop the agents it ran.
+                p.runs.stop_all().await;
             });
         }
         {
@@ -386,6 +404,23 @@ impl HostProcess {
                     let _ = events.send(HostEvent::Event { topic, data, retain });
                 }
             }
+            FromHost::Run {
+                args,
+                cwd,
+                id,
+                session_id,
+                stdin,
+                timeout_ms,
+            } => self.runs.start(RunAsk {
+                id: id.0,
+                session_id,
+                args,
+                cwd,
+                stdin,
+                timeout_ms: timeout_ms.map(|t| t.0),
+            }),
+            FromHost::RunInput { data, end, id } => self.runs.input(id.0, data, end == Some(true)),
+            FromHost::RunStop { id } => self.runs.stop(id.0),
             FromHost::Unrecognized => {}
         }
     }
@@ -466,8 +501,13 @@ impl HostProcess {
         tokio::time::timeout(d, rx.wait_for(|e| *e)).await.is_ok()
     }
 
-    /// Ends the process: `stop` first, then SIGTERM, then SIGKILL.
+    /// Ends the process: `stop` first, then SIGTERM, then SIGKILL; and the agents it ran for sessions.
     pub async fn stop(&self) {
+        self.end().await;
+        self.runs.stop_all().await;
+    }
+
+    async fn end(&self) {
         if !self.alive() {
             return;
         }
@@ -605,6 +645,11 @@ pub(crate) mod testing {
         gh.to_string_lossy().into_owned()
     }
 
+    /// What runs no session's agent: every session is "not found".
+    pub fn no_runs() -> crate::plugin_runs::RunOf {
+        std::sync::Arc::new(|_| Box::pin(async { Err("このセッションは見つかりません。".to_string()) }))
+    }
+
     /// Waits until `f` is true, for at most 10 s.
     pub async fn until(mut f: impl FnMut() -> bool) {
         for _ in 0..200 {
@@ -643,7 +688,7 @@ mod tests {
             },
         };
         let github = Arc::new(GitHubProxy::new(fake_gh(dir)));
-        let p = HostProcess::start("probe", "0123456789abcdef", &fixture(file), init, github, tx).unwrap();
+        let p = HostProcess::start("probe", "0123456789abcdef", &fixture(file), init, github, no_runs(), tx).unwrap();
         (p, rx)
     }
 
@@ -697,6 +742,7 @@ mod tests {
             managed: true,
             name: None,
             repos: Vec::new(),
+            run: None,
             session_id: "s1".into(),
         };
         let v = p
