@@ -56,6 +56,8 @@ struct Fixture {
     tmp: tempfile::TempDir,
     server: FakeAppServer,
     folder: PathBuf,
+    /// The daemon's codex_acp_bin: none by default (with_codex_acp makes one).
+    codex_acp: String,
 }
 
 impl Fixture {
@@ -75,7 +77,12 @@ impl Fixture {
         std::fs::set_permissions(&codex, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
         let folder = tmp.path().join("work");
         std::fs::create_dir(&folder).unwrap();
-        Fixture { tmp, server, folder }
+        Fixture {
+            tmp,
+            server,
+            folder,
+            codex_acp: "/nonexistent/gasho-test-codex-acp".into(),
+        }
     }
 
     fn daemon(&self) -> (Arc<Daemon>, UnboundedReceiver<String>) {
@@ -92,6 +99,7 @@ impl Fixture {
             codex_bin: dir.join("codex").to_string_lossy().into_owned(),
             agy_bin: "/nonexistent/gasho-test-agy".into(),
             qwen_bin: "/nonexistent/gasho-test-qwen".into(),
+            codex_acp_bin: self.codex_acp.clone(),
             agy_hooks_file: dir.join("agy-hooks.json"),
             agy_home: dir.join("agy-home"),
             codex_home: None,
@@ -1523,4 +1531,186 @@ async fn a_session_of_codex_is_not_switched_to_another_account() {
         r["error"].as_str().unwrap().contains("Claude Code のセッションだけ"),
         "{r}"
     );
+}
+
+// ---- Codex over codex-acp (4rtofl/Gasho.Daemon#346) ----
+
+/// The environments a stand-in for codex-acp was started with, one per process.
+type Starts = Arc<std::sync::Mutex<Vec<Vec<(String, String)>>>>;
+
+/// A stand-in for codex-acp, found as the daemon's codex_acp_bin (never the real one).
+fn with_codex_acp(f: &mut Fixture) -> (crate::codex_acp::fake::FakeCodexAcp, Starts) {
+    let fake = crate::codex_acp::fake::FakeCodexAcp::new();
+    let starts: Starts = Arc::default();
+    let bin = format!("fake-codex-acp:{}", crate::managed::random_uuid());
+    crate::daemon::antigravity::TEST_CODEX_ACP
+        .lock()
+        .unwrap()
+        .push((bin.clone(), fake.clone(), starts.clone()));
+    f.codex_acp = bin;
+    (fake, starts)
+}
+
+fn codex_acp_on(f: &Fixture) {
+    crate::settings::set(f.tmp.path(), crate::settings::CODEX_ACP, true).unwrap();
+}
+
+fn launch_codex(folder: &str, id: &str, account: Option<&str>) -> HubToDaemon {
+    HubToDaemon::SessionLaunch {
+        request_id: id.into(),
+        cwd: folder.into(),
+        name: None,
+        trust: Some(true),
+        agent: Some(AgentKind::Codex),
+        effort: None,
+        model: None,
+        profile: None,
+        account: account.map(String::from),
+    }
+}
+
+fn typed(id: &str, session_id: &str, text: &str) -> HubToDaemon {
+    HubToDaemon::SessionInput {
+        request_id: id.into(),
+        session_id: session_id.into(),
+        text: text.into(),
+        model: None,
+        effort: None,
+        ultracode: None,
+        fast: None,
+        agent_model: None,
+        agent_effort: None,
+        files: None,
+        via: None,
+    }
+}
+
+#[tokio::test]
+async fn with_the_setting_codex_acp_on_a_session_of_codex_runs_over_codex_acp_and_is_typed_into_and_stopped() {
+    let mut f = Fixture::new();
+    let (acp, _) = with_codex_acp(&mut f);
+    codex_acp_on(&f);
+    let (d, mut sent) = f.daemon();
+    let mut seen = Vec::new();
+    let folder = f.folder.to_string_lossy().into_owned();
+    let r = ask(&d, &mut sent, &mut seen, launch_codex(&folder, "launch", None)).await;
+    assert_eq!(r["ok"], true, "{r}");
+    let id = r["sessionId"].as_str().unwrap().to_string();
+    assert!(f.server.called("thread/start").is_empty());
+    assert_eq!(acp.params("session/new")[0]["cwd"], json!(folder));
+    d.emit_sessions();
+    sent_now(&mut sent, &mut seen);
+    let listed = last_sessions(&seen);
+    let s = listed.iter().find(|s| s["sessionId"] == json!(id)).expect("listed");
+    assert_eq!(s["agent"], "codex");
+    // Listed once: not again among the past conversations of the app-server.
+    assert!(d.codex_history(&folder, false).await.iter().all(|c| c.session_id != id));
+
+    let r = ask(&d, &mut sent, &mut seen, typed("long", &id, "長く書いて")).await;
+    assert_eq!(r["ok"], true, "{r}");
+    until("the prompt", 5000, || acp.params("session/prompt").len() == 1).await;
+    let r = ask(
+        &d,
+        &mut sent,
+        &mut seen,
+        HubToDaemon::SessionInterrupt {
+            request_id: "stop".into(),
+            session_id: id.clone(),
+        },
+    )
+    .await;
+    assert_eq!(r["ok"], true, "{r}");
+    until("the cancel", 5000, || acp.params("session/cancel").len() == 1).await;
+
+    // "!" typed in Gasho's screen runs in the session's folder; from the control socket it goes to Codex.
+    until("idle", 5000, || {
+        d.codex_acp.sessions()[0].status == gasho_protocol::SessionStatus::Idle
+    })
+    .await;
+    let r = ask(&d, &mut sent, &mut seen, typed("shell", &id, "!echo ここ")).await;
+    assert_eq!(r["ok"], true, "{r}");
+    until("the output", 5000, || {
+        d.codex_acp
+            .page(&id, None, 100)
+            .0
+            .iter()
+            .any(|e| e.blocks.iter().any(|b| matches!(b, gasho_protocol::TranscriptBlock::Text { text } if text.starts_with("<bash-stdout>ここ"))))
+    })
+    .await;
+    assert_eq!(acp.params("session/prompt").len(), 1);
+    let r = d
+        .on_control(json!({ "op": "session.input", "sessionId": id, "text": "!ls" }))
+        .await;
+    assert_eq!(r["ok"], true, "{r}");
+    until("the message", 5000, || acp.params("session/prompt").len() == 2).await;
+    let text = acp.params("session/prompt")[1]["prompt"][0]["text"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(text.starts_with("<bash-input>echo ここ</bash-input>"), "{text}");
+    assert!(text.ends_with("!ls"), "{text}");
+}
+
+#[tokio::test]
+async fn with_the_setting_off_or_without_codex_acp_a_session_of_codex_runs_over_the_app_server() {
+    // On, but codex-acp is not found.
+    let f = Fixture::new();
+    codex_acp_on(&f);
+    let (d, mut sent) = f.daemon();
+    let mut seen = Vec::new();
+    let folder = f.folder.to_string_lossy().into_owned();
+    let r = ask(&d, &mut sent, &mut seen, launch_codex(&folder, "launch", None)).await;
+    assert_eq!(r, json!({ "ok": true, "sessionId": THREAD }));
+    assert_eq!(f.server.called("thread/start").len(), 1);
+
+    // Found, but the setting is off (as on a working server where nothing was set).
+    let mut f = Fixture::new();
+    let (acp, _) = with_codex_acp(&mut f);
+    let (d, mut sent) = f.daemon();
+    let mut seen = Vec::new();
+    let folder = f.folder.to_string_lossy().into_owned();
+    let r = ask(&d, &mut sent, &mut seen, launch_codex(&folder, "launch", None)).await;
+    assert_eq!(r, json!({ "ok": true, "sessionId": THREAD }));
+    assert_eq!(f.server.called("thread/start").len(), 1);
+    assert!(acp.params("session/new").is_empty());
+}
+
+#[tokio::test]
+async fn the_sessions_of_codex_over_codex_acp_run_in_a_process_of_each_account_with_its_codex_home() {
+    let mut f = Fixture::new();
+    let _work = with_work(&f);
+    let (acp, starts) = with_codex_acp(&mut f);
+    codex_acp_on(&f);
+    let (d, mut sent) = f.daemon();
+    let mut seen = Vec::new();
+    let folder = f.folder.to_string_lossy().into_owned();
+    for (id, account) in [("w1", Some(WORK)), ("h1", None), ("w2", Some(WORK))] {
+        let r = ask(&d, &mut sent, &mut seen, launch_codex(&folder, id, account)).await;
+        assert_eq!(r["ok"], true, "{id} {r}");
+    }
+    assert_eq!(acp.params("session/new").len(), 3);
+    let homes: Vec<Option<String>> = starts
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|env| env.iter().find(|(k, _)| k == "CODEX_HOME").map(|(_, v)| v.clone()))
+        .collect();
+    assert_eq!(homes.len(), 2, "{homes:?}");
+    assert!(
+        homes[0]
+            .as_deref()
+            .is_some_and(|h| h.ends_with(&format!("codex/{WORK}"))),
+        "{homes:?}"
+    );
+    // The default account ("home") runs with Codex's own CODEX_HOME.
+    assert_eq!(homes[1], None);
+    d.emit_sessions();
+    sent_now(&mut sent, &mut seen);
+    let accounts: Vec<Value> = last_sessions(&seen)
+        .iter()
+        .filter(|s| s["agent"] == "codex")
+        .map(|s| s["account"].clone())
+        .collect();
+    assert_eq!(accounts.iter().filter(|a| **a == json!(WORK)).count(), 2);
+    assert_eq!(accounts.iter().filter(|a| **a == json!("home")).count(), 1);
 }
