@@ -67,11 +67,16 @@ fn written(heard: &Mutex<Vec<Incoming>>) -> String {
         .unwrap()
         .iter()
         .filter_map(|m| match m {
-            Incoming::Notification { params, .. } => params
-                .pointer("/update/content/text")
-                .and_then(Value::as_str)
-                .filter(|_| params.pointer("/update/sessionUpdate") == Some(&json!("agent_message_chunk")))
-                .map(String::from),
+            Incoming::Notification { params, .. } => {
+                let update = params.get("update")?;
+                if update.get("sessionUpdate") != Some(&json!("agent_message_chunk")) {
+                    return None;
+                }
+                update
+                    .pointer("/content/text")
+                    .and_then(Value::as_str)
+                    .map(String::from)
+            }
             _ => None,
         })
         .collect()

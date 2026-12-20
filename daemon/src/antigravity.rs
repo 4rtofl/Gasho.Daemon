@@ -188,13 +188,15 @@ pub struct AgyImage {
 /// when None). The text: the rule to start it with, for a flavor that takes it so (empty for none).
 pub type Start = Arc<dyn Fn(&str, bool, Option<&str>, &str, Handler) -> Result<Arc<AcpRpc>, String> + Send + Sync>;
 
+/// What `start` runs, for a relay to run it, from the same arguments (but the handler).
+pub type Command = Arc<dyn Fn(&str, bool, Option<&str>, &str) -> Result<AgentCommand, String> + Send + Sync>;
+
 /// The agents in relays (acp_relay.rs), with the setting acp-relay.
 pub struct AgyRelay {
     pub relays: Arc<Relays>,
     /// The setting acp-relay: whether an agent started now runs in a relay. Read at each start.
     pub on: Arc<dyn Fn() -> bool + Send + Sync>,
-    /// What `start` runs, for a relay to run it: the same arguments.
-    pub command: Arc<dyn Fn(&str, bool, Option<&str>, &str) -> Result<AgentCommand, String> + Send + Sync>,
+    pub command: Command,
 }
 
 /// Told when agy said it is not logged in: with the account (None: the default) of the session it said it for.

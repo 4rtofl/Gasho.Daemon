@@ -696,7 +696,8 @@ impl Relays {
         }
     }
 
-    /// Relays that keep `keep` bytes of updates while nobody is attached.
+    /// Relays that keep `keep` bytes of updates while nobody is attached (the tests' small one).
+    #[cfg(test)]
     pub fn keeping(mut self, keep: u64) -> Relays {
         self.keep = keep;
         self
