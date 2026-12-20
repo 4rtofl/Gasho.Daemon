@@ -1413,4 +1413,16 @@ async fn in_a_relay_past_what_it_keeps_the_last_turn_of_codex_is_read_again() {
     until(|| written(&s, &id).contains("出力49。")).await;
     assert!(!s.texts(&id).iter().any(|(_, t)| t == crate::antigravity::RELAY_GAP));
     assert_eq!(s.acp.received("_session/read").len(), 1);
+    // What is read again goes after the person's last message, which is not added again (merge_replayed counts them).
+    let said: Vec<String> = s
+        .texts(&id)
+        .into_iter()
+        .filter(|(r, _)| *r == TranscriptEntryRole::User)
+        .map(|(_, t)| t)
+        .collect();
+    assert_eq!(said, ["区切りたくさん"]);
+    // It is shown only: the hooks heard the turn as it went, and its end once, from session/prompt's answer.
+    s.idle(&id).await;
+    let stops = s.events().iter().filter(|(e, _)| e == "Stop").count();
+    assert_eq!(stops, 1);
 }
