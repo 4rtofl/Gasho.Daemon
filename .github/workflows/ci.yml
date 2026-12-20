@@ -69,6 +69,10 @@ jobs:
       - run: git diff --exit-code -- protocol
       - name: the plugin API is not older than the SDK's
         run: node scripts/check-plugin-api.ts
+      # The copy of the plugins' WIT (wasm-host/wit) is Gasho.Plugins' main wit/, with its deps (scripts/check-wit.ts);
+      # while main has none, nothing is compared.
+      - name: the WIT is Gasho.Plugins'
+        run: node scripts/check-wit.ts
 
   check:
     name: ${{ matrix.command }} (linux-x64)
@@ -88,6 +92,16 @@ jobs:
         with:
           key: ${{ matrix.command }}
           save-if: ${{ github.ref == 'refs/heads/main' }}
+          workspaces: |
+            .
+            wasm-host/probe
+      # The tests' component of the plugins of plugin API 2 (wasm-host/probe), for wasm32-wasip3: the tests of
+      # wasm_plugins.rs run it (GASHO_WASM_PROBE), and fail without it in CI.
+      - if: matrix.command == 'test'
+        name: the tests' component
+        run: |
+          cargo build --release --locked --target wasm32-wasip3 --manifest-path wasm-host/probe/Cargo.toml
+          echo "GASHO_WASM_PROBE=$PWD/wasm-host/probe/target/wasm32-wasip3/release/gasho_wasm_probe.wasm" >>"$GITHUB_ENV"
       - run: ${{ matrix.run }}
 
   # Everything of macOS in one job, one after the other on one runner (see the top). Every run: the lints and the tests
@@ -109,8 +123,17 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
+          workspaces: |
+            .
+            wasm-host/probe
       - name: clippy
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      # The tests' component of the plugins of plugin API 2 (wasm-host/probe), for wasm32-wasip3: the tests of
+      # wasm_plugins.rs run it (GASHO_WASM_PROBE), and fail without it in CI.
+      - name: the tests' component
+        run: |
+          cargo build --release --locked --target wasm32-wasip3 --manifest-path wasm-host/probe/Cargo.toml
+          echo "GASHO_WASM_PROBE=$PWD/wasm-host/probe/target/wasm32-wasip3/release/gasho_wasm_probe.wasm" >>"$GITHUB_ENV"
       # The tests mostly wait (for a fake Claude Code, a timeout), not compute: more of them at once than the runner has
       # cores.
       - name: test
@@ -134,6 +157,13 @@ jobs:
           GASHO_SIGNING=ad-hoc node scripts/next-release.ts --platform darwin-arm64 --out dist/releases
         env:
           GASHO_CARGO_PROFILE: ci
+      # The signed gasho-daemon (the hardened runtime, with the entitlement allow-jit: scripts/gasho-daemon.entitlements)
+      # runs the code wasmtime compiles: the tests' component, as a daemon part.
+      - if: steps.build.outcome == 'success'
+        name: the signed gasho-daemon runs a component
+        run: |
+          codesign -d --entitlements - native/darwin-arm64/gasho-daemon
+          native/darwin-arm64/gasho-daemon wasm-check "$GASHO_WASM_PROBE"
       # For the package job, which packs the release of both machines.
       - if: steps.build.outcome == 'success'
         uses: actions/upload-artifact@v4

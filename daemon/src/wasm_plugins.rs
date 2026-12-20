@@ -1,0 +1,1456 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// The daemon parts of plugins of plugin API 2 (4rtofl/Gasho.Epic#1175): WebAssembly components of world
+// gasho:plugin/daemon-plugin, run in gasho-daemon with wasmtime (gasho-wasm-host), in place of daemon.js while the
+// Beta feature wasm-plugins is enabled (plugins.rs chooses). The Gasho server names a plugin's component by its SHA-256
+// (DaemonPluginEntry.wasm); gasho-daemon gets it once over HTTP (GET <origin>/plugins/<id>/components/<sha256>),
+// checks it, keeps it with its compiled code, and runs each in a store of its own: 512 MB at most, its code stopped by
+// the epoch when it runs too long, its WASI only its data-dir (watch.rs, sandbox.rs of gasho-wasm-host). A part that
+// traps (past a limit, or a bug of its own) is failed with why, and started again later, as daemon.js is; the others go
+// on. Calls come as plugin.request (methods.call, with the caller "app"), as the hook of a session that stopped
+// (hooks.session-stopped), and as the views' messages (plugin.view.*: ui).
+mod imports;
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
+use std::time::{Duration, Instant};
+
+use futures_util::StreamExt;
+use futures_util::future::BoxFuture;
+use futures_util::stream::FuturesUnordered;
+use gasho_protocol::{
+    CommandResult, DaemonPluginEntry, DaemonPluginStatus, DaemonPluginStatusState, DaemonToHub, MachineWire,
+    PluginPartKind, PluginStopNotification,
+};
+use gasho_wasm_host::bindings::DaemonPlugin;
+use gasho_wasm_host::bindings::import::parts::{Tree, UiEvent};
+use gasho_wasm_host::bindings::import::types::PluginError;
+use gasho_wasm_host::cache::{self, ComponentCache};
+use gasho_wasm_host::core::{AppInfo, CallContext, Core, Screen, Session, ViewContext, Worktree};
+use gasho_wasm_host::engine::HostEngine;
+use gasho_wasm_host::groups::Groups;
+use gasho_wasm_host::tree;
+use gasho_wasm_host::wasmtime::component::{Accessor, Component, Linker, Resource, ResourceAny, TypedFunc};
+use gasho_wasm_host::wasmtime::{self, Store};
+use gasho_wasm_host::watch::{HANDLE_LIMIT, MEMORY_EXCEEDED, RENDER_LIMIT, TIMED_OUT, Watch};
+use indexmap::IndexMap;
+use serde_json::{Value, json};
+use tokio::sync::{mpsc, oneshot};
+
+use crate::github::GitHubProxy;
+use crate::log;
+pub use imports::{BAD_CWD, NO_HUB, NO_PROCESS, NOT_A_COMMAND, READ_ONLY};
+use imports::{PartCtx, PartState};
+
+/// A part that ends this many times within the window is not started again (until it is changed).
+const MAX_CRASHES: usize = 5;
+const CRASH_WINDOW: Duration = Duration::from_secs(10 * 60);
+const BACKOFF: Duration = Duration::from_secs(1);
+const MAX_BACKOFF: Duration = Duration::from_secs(60);
+/// How long `stop` may take.
+const STOP: Duration = Duration::from_secs(5);
+/// How long a hook (session-stopped) is waited for.
+const SESSION_STOP: Duration = Duration::from_secs(5);
+/// How long a view's render and contributions may take, and a handler: the Gasho server waits a little longer.
+const RENDER_WAIT: Duration = Duration::from_secs(10);
+const EVENT_WAIT: Duration = Duration::from_secs(61);
+/// The most a component may be, in bytes.
+const MAX_COMPONENT: u64 = 64 << 20;
+const STOP_TITLE_MAX: usize = 120;
+const STOP_BODY_MAX: usize = 300;
+
+pub const NO_COMPONENT: &str = "このプラグインには、working server で動く component（daemon）がありません。";
+pub const NOT_RUNNING: &str = "このプラグインは、この working server で動いていません。";
+pub const NO_VIEW: &str = "この view はありません。開き直してください。";
+pub const STOPPED: &str = "プラグインが止まりました。";
+const TOO_MANY_CRASHES: &str = "10分間に5回止まったので、起動し直すのをやめました。";
+const FAILED: &str = "処理に失敗しました。詳しくは、working server の gasho-daemon のログを見てください。";
+
+/// What gasho-daemon gives the parts.
+pub trait PartHost: Send + Sync + 'static {
+    /// The sessions gasho-daemon tracks, now.
+    fn sessions(&self) -> Vec<Session>;
+    /// When a session's turn started, and the tool it runs: (name, summary, started at).
+    fn activity(&self, id: &str) -> (Option<u64>, Option<(String, Option<String>, u64)>);
+    /// The worktrees of the registered repositories and of the sessions.
+    fn worktrees(&self) -> Vec<Worktree>;
+    /// The folders Gasho offers to start sessions in.
+    fn folders(&self) -> Vec<String>;
+    /// What runs for a command's name (wasm.commands: a name, looked for on PATH): the agents and gh as gasho-daemon
+    /// finds them (GASHO_CLAUDE_BIN, …), the name itself otherwise.
+    fn program(&self, name: &str) -> String;
+    /// Runs a command of the screens (a HubToDaemon as JSON, without its requestId) as they run it.
+    fn command(&self, m: Value) -> BoxFuture<'static, CommandResult>;
+}
+
+/// Gets a component from the Gasho server: (plugin, sha256) -> its bytes.
+pub type Fetch = Arc<dyn Fn(String, String) -> BoxFuture<'static, Result<Vec<u8>, String>> + Send + Sync>;
+
+pub struct WasmOptions {
+    /// Where the components and their compiled code are kept.
+    pub cache_dir: PathBuf,
+    /// Where each part keeps its own files, one folder per plugin (the same as daemon.js's).
+    pub data_dir: PathBuf,
+    pub machine: MachineWire,
+    pub send: Arc<dyn Fn(DaemonToHub) + Send + Sync>,
+    pub fetch: Fetch,
+    pub host: Arc<dyn PartHost>,
+    pub github: Arc<GitHubProxy>,
+    /// What runs changed: plugins.rs tells the Gasho server (plugin.status).
+    pub changed: Arc<dyn Fn() + Send + Sync>,
+}
+
+/// Why a call failed: for the person (`user`), or to log.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Fail {
+    pub error: String,
+    pub user: bool,
+}
+
+impl Fail {
+    fn user(e: impl Into<String>) -> Self {
+        Fail {
+            error: e.into(),
+            user: true,
+        }
+    }
+
+    fn of(e: PluginError) -> Self {
+        match e {
+            PluginError::User(m) => Fail::user(m),
+            PluginError::Internal(m) => Fail { error: m, user: false },
+        }
+    }
+}
+
+type Reply<T> = oneshot::Sender<Result<T, Fail>>;
+
+/// What is asked of a part's store.
+enum Req {
+    Call {
+        method: String,
+        params: String,
+        context: CallContext,
+        write: bool,
+        limit: Duration,
+        reply: Reply<String>,
+    },
+    SessionStopped {
+        session: Session,
+        reply: Reply<Option<(String, Option<String>)>>,
+    },
+    Render {
+        instance: String,
+        view: ViewContext,
+        reply: Reply<Tree>,
+    },
+    Contributions {
+        place: String,
+        session: Option<Session>,
+        worktree: Option<Worktree>,
+        reply: Reply<Tree>,
+    },
+    Event {
+        instance: Option<String>,
+        place: Option<String>,
+        event: UiEvent,
+        reply: Reply<Vec<Value>>,
+    },
+    Close {
+        instance: String,
+    },
+    Changed {
+        what: String,
+        key: Option<String>,
+    },
+    Stop {
+        done: oneshot::Sender<()>,
+    },
+}
+
+/// A part that runs.
+struct Part {
+    sha256: String,
+    tx: mpsc::UnboundedSender<Req>,
+    ctx: Arc<PartCtx>,
+    /// Why it ended, once it has.
+    ended: tokio::sync::watch::Receiver<Option<String>>,
+    hears_stop: bool,
+}
+
+impl Part {
+    /// Asks the store; the answer, or why it ended.
+    async fn ask<T>(&self, make: impl FnOnce(Reply<T>) -> Req, wait: Duration) -> Result<T, Fail> {
+        let (reply, answer) = oneshot::channel();
+        if self.tx.send(make(reply)).is_err() {
+            return Err(self.why().await);
+        }
+        match tokio::time::timeout(wait, answer).await {
+            Ok(Ok(r)) => r,
+            Ok(Err(_)) => Err(self.why().await),
+            Err(_) => Err(Fail::user(TIMED_OUT)),
+        }
+    }
+
+    async fn why(&self) -> Fail {
+        let mut ended = self.ended.clone();
+        let why = tokio::time::timeout(Duration::from_secs(2), ended.wait_for(Option::is_some))
+            .await
+            .ok()
+            .and_then(|r| r.ok().and_then(|v| v.clone()));
+        Fail::user(why.unwrap_or_else(|| STOPPED.into()))
+    }
+}
+
+struct Slot {
+    serial: u64,
+    entry: DaemonPluginEntry,
+    part: Option<Arc<Part>>,
+    /// The SHA-256 being started.
+    starting: Option<String>,
+    /// Why the version `.0` failed; `.2`: it will be started again (after a crash).
+    failed: Option<(String, String, bool)>,
+    crashes: Vec<Instant>,
+    backoff: Duration,
+    restart: Option<tokio::task::JoinHandle<()>>,
+}
+
+#[derive(Default)]
+struct Inner {
+    slots: IndexMap<String, Slot>,
+    serial: u64,
+    closed: bool,
+    shared_asks: HashMap<String, oneshot::Sender<Option<String>>>,
+    next_ask: u64,
+}
+
+pub struct WasmPlugins {
+    opts: WasmOptions,
+    cache: ComponentCache,
+    engine: OnceLock<Result<(Arc<HostEngine>, Arc<Linker<PartState>>), String>>,
+    inner: Mutex<Inner>,
+    me: Weak<WasmPlugins>,
+}
+
+/// The component of a plugin's daemon part.
+fn daemon_component(entry: &DaemonPluginEntry) -> Option<&gasho_protocol::PluginComponent> {
+    entry
+        .wasm
+        .as_ref()?
+        .components
+        .iter()
+        .find(|c| c.part == PluginPartKind::Daemon)
+}
+
+/// Whether gasho-daemon runs `entry`'s component (and not its daemon.js): it has one of part "daemon", for a plugin
+/// API 2 this gasho-daemon serves.
+pub fn runs_component(entry: &DaemonPluginEntry) -> bool {
+    entry
+        .wasm
+        .as_ref()
+        .is_some_and(|w| gasho_wasm_host::serves(&w.api) && daemon_component(entry).is_some())
+}
+
+/// The first `max` characters (UTF-16 code units, as `slice` counts them).
+fn js_slice(s: &str, max: usize) -> String {
+    if crate::util::js_len(s) <= max {
+        return s.into();
+    }
+    let units: Vec<u16> = s.encode_utf16().take(max).collect();
+    String::from_utf16_lossy(&units)
+}
+
+/// A session, from what gasho-daemon says of it (SessionInfo or SessionWire, as JSON).
+pub fn session_of(machine: &str, v: &Value) -> Session {
+    let s = |k: &str| v.get(k).and_then(Value::as_str).map(str::to_string);
+    let gh = |g: &Value| {
+        Some((
+            g.get("owner")?.as_str()?.to_string(),
+            g.get("name")?.as_str()?.to_string(),
+        ))
+    };
+    Session {
+        id: s("sessionId").unwrap_or_default(),
+        machine: machine.into(),
+        agent: s("agent").unwrap_or_else(|| "claude".into()),
+        cwd: s("cwd").unwrap_or_default(),
+        name: s("name").filter(|n| !n.is_empty()),
+        managed: v.get("managed") == Some(&json!(true)),
+        profile: s("profile"),
+        status: match s("status").as_deref() {
+            Some("idle") => "idle",
+            Some("busy") => "busy",
+            Some("waiting") => "waiting",
+            _ => "unknown",
+        }
+        .into(),
+        github: v.get("github").and_then(gh),
+        branch: s("gitBranch"),
+        repos: v
+            .get("repos")
+            .and_then(Value::as_array)
+            .map(|a| {
+                a.iter()
+                    .map(|r| {
+                        let path = r.get("path").and_then(Value::as_str).unwrap_or_default().to_string();
+                        let dir = r
+                            .get("dir")
+                            .and_then(Value::as_str)
+                            .map(str::to_string)
+                            .unwrap_or_else(|| format!("{}/{path}", s("cwd").unwrap_or_default()));
+                        (
+                            path,
+                            dir,
+                            r.get("github").and_then(gh),
+                            r.get("branch").and_then(Value::as_str).map(str::to_string),
+                        )
+                    })
+                    .collect()
+            })
+            .unwrap_or_default(),
+    }
+}
+
+pub fn app_of(app: &gasho_protocol::PluginAppInfo) -> AppInfo {
+    AppInfo {
+        kind: app.kind.clone(),
+        revision: u32::try_from(app.revision.0).unwrap_or(1),
+        narrow: app.narrow,
+        settings: Value::Object(app.settings.clone()).to_string(),
+    }
+}
+
+impl WasmPlugins {
+    pub fn new(opts: WasmOptions) -> Arc<Self> {
+        Arc::new_cyclic(|me| WasmPlugins {
+            cache: ComponentCache::new(opts.cache_dir.clone()),
+            opts,
+            engine: OnceLock::new(),
+            inner: Mutex::new(Inner::default()),
+            me: me.clone(),
+        })
+    }
+
+    fn engine(&self) -> Result<(Arc<HostEngine>, Arc<Linker<PartState>>), String> {
+        self.engine
+            .get_or_init(|| {
+                let engine = HostEngine::new().map_err(|e| format!("wasmtime を用意できませんでした：{e:#}"))?;
+                let linker =
+                    imports::linker(engine.engine()).map_err(|e| format!("wasmtime を用意できませんでした：{e:#}"))?;
+                Ok((Arc::new(engine), Arc::new(linker)))
+            })
+            .clone()
+    }
+
+    /// The plugins whose components should run here (plugins.rs gives only those): the others stop.
+    pub fn update(&self, entries: Vec<DaemonPluginEntry>) {
+        let mut start = Vec::new();
+        let mut stops = Vec::new();
+        {
+            let mut inner = self.inner.lock().unwrap();
+            let ids: Vec<String> = entries.iter().map(|e| e.id.clone()).collect();
+            let gone: Vec<String> = inner.slots.keys().filter(|id| !ids.contains(id)).cloned().collect();
+            for id in gone {
+                if let Some(mut slot) = inner.slots.shift_remove(&id) {
+                    stops.extend(Self::halt(&mut slot));
+                }
+            }
+            for entry in entries {
+                let id = entry.id.clone();
+                let sha = daemon_component(&entry).map(|c| c.sha256.clone());
+                if !inner.slots.contains_key(&id) {
+                    inner.serial += 1;
+                    let serial = inner.serial;
+                    inner.slots.insert(
+                        id.clone(),
+                        Slot {
+                            serial,
+                            entry: entry.clone(),
+                            part: None,
+                            starting: None,
+                            failed: None,
+                            crashes: Vec::new(),
+                            backoff: BACKOFF,
+                            restart: None,
+                        },
+                    );
+                }
+                let slot = inner.slots.get_mut(&id).unwrap();
+                let was = std::mem::replace(&mut slot.entry, entry);
+                if !slot.entry.run {
+                    slot.failed = None;
+                    slot.crashes.clear();
+                    stops.extend(Self::halt(slot));
+                    continue;
+                }
+                let was_sha = daemon_component(&was).map(|c| c.sha256.clone());
+                if !was.run || was_sha != sha {
+                    slot.failed = None;
+                    slot.crashes.clear();
+                    slot.backoff = BACKOFF;
+                }
+                if let Some(p) = &slot.part {
+                    if Some(&p.sha256) == sha.as_ref() {
+                        Self::tell(p, &was, &slot.entry);
+                        continue;
+                    }
+                    stops.extend(Self::halt(slot));
+                }
+                if slot.starting.is_some() && slot.starting == sha {
+                    continue;
+                }
+                if slot.failed.as_ref().is_some_and(|f| Some(&f.0) == sha.as_ref()) {
+                    continue;
+                }
+                start.push((id, slot.serial));
+            }
+        }
+        for p in stops {
+            tokio::spawn(async move { Self::stop_part(&p).await });
+        }
+        for (id, serial) in start {
+            self.start(id, serial);
+        }
+        (self.opts.changed)();
+    }
+
+    /// Tells a part what changed in its entry: its settings, its shared values.
+    fn tell(p: &Part, was: &DaemonPluginEntry, now: &DaemonPluginEntry) {
+        if was.settings != now.settings {
+            *p.ctx.settings.lock().unwrap() = now.settings.clone();
+            let _ = p.tx.send(Req::Changed {
+                what: "settings".into(),
+                key: None,
+            });
+        }
+        if was.shared != now.shared {
+            let mut keys: Vec<&String> = now
+                .shared
+                .keys()
+                .filter(|k| was.shared.get(*k) != now.shared.get(*k))
+                .collect();
+            keys.extend(was.shared.keys().filter(|k| !now.shared.contains_key(*k)));
+            *p.ctx.shared.lock().unwrap() = now.shared.clone();
+            for k in keys {
+                let _ = p.tx.send(Req::Changed {
+                    what: "shared".into(),
+                    key: Some(k.clone()),
+                });
+            }
+        }
+    }
+
+    /// Takes the part off its slot (to stop it).
+    fn halt(slot: &mut Slot) -> Option<Arc<Part>> {
+        if let Some(r) = slot.restart.take() {
+            r.abort();
+        }
+        slot.starting = None;
+        slot.part.take()
+    }
+
+    async fn stop_part(p: &Part) {
+        let (done, wait) = oneshot::channel();
+        if p.tx.send(Req::Stop { done }).is_ok() {
+            let _ = tokio::time::timeout(STOP + Duration::from_secs(1), wait).await;
+        }
+    }
+
+    fn start(&self, id: String, serial: u64) {
+        let me = self.me.clone();
+        {
+            let mut inner = self.inner.lock().unwrap();
+            if inner.closed {
+                return;
+            }
+            let Some(slot) = inner.slots.get_mut(&id).filter(|s| s.serial == serial) else {
+                return;
+            };
+            slot.starting = daemon_component(&slot.entry).map(|c| c.sha256.clone());
+        }
+        tokio::spawn(async move {
+            let Some(me) = me.upgrade() else { return };
+            me.run_slot(id, serial).await;
+        });
+    }
+
+    /// Gets the component (from the cache, or the Gasho server), checks it, and runs it until it ends.
+    async fn run_slot(self: &Arc<Self>, id: String, serial: u64) {
+        let Some(entry) = self.entry_of(&id, serial) else {
+            return;
+        };
+        let Some(c) = daemon_component(&entry).cloned() else {
+            return self.fail(&id, serial, "", NO_COMPONENT, false);
+        };
+        let sha = c.sha256.clone();
+        let bytes = match self.component_bytes(&id, &sha, c.size.0).await {
+            Ok(b) => b,
+            Err((e, retry)) => return self.fail(&id, serial, &sha, &e, retry),
+        };
+        let started = self.instantiate(&entry, &sha, bytes).await;
+        let (part, run) = match started {
+            Ok(s) => s,
+            Err(e) => return self.fail(&id, serial, &sha, &e, false),
+        };
+        let part = Arc::new(part);
+        {
+            let mut inner = self.inner.lock().unwrap();
+            let Some(slot) = inner
+                .slots
+                .get_mut(&id)
+                .filter(|s| s.serial == serial && s.starting.as_ref() == Some(&sha))
+            else {
+                drop(inner);
+                tokio::spawn(async move { Self::stop_part(&part).await });
+                return;
+            };
+            slot.starting = None;
+            slot.part = Some(part.clone());
+            slot.failed = None;
+        }
+        log!("plugin {id}: its component {} runs", &sha[..12.min(sha.len())]);
+        (self.opts.changed)();
+        let why = run.await.unwrap_or_else(|e| format!("{e}"));
+        self.ended(&id, serial, &part, why);
+    }
+
+    fn entry_of(&self, id: &str, serial: u64) -> Option<DaemonPluginEntry> {
+        let inner = self.inner.lock().unwrap();
+        inner
+            .slots
+            .get(id)
+            .filter(|s| s.serial == serial)
+            .map(|s| s.entry.clone())
+    }
+
+    /// The component's bytes, checked: from the cache, or got from the Gasho server and kept. `.1` of an error: to try
+    /// again later (it could not be got).
+    async fn component_bytes(&self, id: &str, sha: &str, size: i64) -> Result<Vec<u8>, (String, bool)> {
+        if !cache::is_sha256(sha) {
+            return Err((cache::SHA256_MISMATCH.into(), false));
+        }
+        if let Some(b) = self.cache.kept(sha) {
+            return Ok(b);
+        }
+        if u64::try_from(size).unwrap_or(u64::MAX) > MAX_COMPONENT {
+            return Err((format!("component が大きすぎます（{size} バイト）。"), false));
+        }
+        let bytes = (self.opts.fetch)(id.into(), sha.into()).await.map_err(|e| (e, true))?;
+        if let Err(e) = cache::verify(&bytes, sha) {
+            return Err((e.to_string(), false));
+        }
+        if let Err(e) = self.cache.keep(sha, &bytes) {
+            log!("plugin {id}: could not keep its component: {e:#}");
+        }
+        Ok(bytes)
+    }
+
+    /// Compiles (or loads the compiled code of) the component, and starts its store: the part, and its run.
+    async fn instantiate(
+        self: &Arc<Self>,
+        entry: &DaemonPluginEntry,
+        sha: &str,
+        bytes: Vec<u8>,
+    ) -> Result<(Part, BoxFuture<'static, Result<String, String>>), String> {
+        let (engine, linker) = self.engine()?;
+        let component = {
+            let (engine, cache, sha) = (
+                engine.clone(),
+                ComponentCache::new(self.opts.cache_dir.clone()),
+                sha.to_string(),
+            );
+            tokio::task::spawn_blocking(move || cache.load(engine.engine(), &sha, &bytes))
+                .await
+                .map_err(|e| e.to_string())?
+                .map_err(|e| format!("component を読めませんでした：{e:#}"))?
+        };
+        if component.compiled {
+            log!("plugin {}: compiled its component", entry.id);
+        }
+        let data_dir = self.opts.data_dir.join(&entry.id);
+        make_private_dir(&data_dir).await?;
+        let wasm = entry.wasm.clone().unwrap_or_else(|| gasho_protocol::DaemonPluginWasm {
+            api: gasho_wasm_host::API.into(),
+            commands: None,
+            components: Vec::new(),
+            permissions: None,
+        });
+        let permissions = wasm
+            .permissions
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|p| serde_json::to_value(p).ok()?.as_str().map(str::to_string))
+            .collect();
+        let ctx = Arc::new(PartCtx {
+            id: entry.id.clone(),
+            version: sha.into(),
+            machine: self.opts.machine.clone(),
+            settings: Mutex::new(entry.settings.clone()),
+            shared: Mutex::new(entry.shared.clone()),
+            data_dir: data_dir.clone(),
+            permissions,
+            commands: wasm.commands.unwrap_or_default(),
+            groups: Groups::new(),
+            host: self.opts.host.clone(),
+            github: self.opts.github.clone(),
+            send: self.opts.send.clone(),
+            plugins: self.me.clone(),
+        });
+        let id = entry.id.clone();
+        let wasi = gasho_wasm_host::sandbox::wasi(
+            &data_dir,
+            Arc::new(move |stream, line| log!("plugin {id} ({stream}): {line}")),
+        )
+        .map_err(|e| format!("{e:#}"))?;
+        let mut store = Store::new(
+            engine.engine(),
+            PartState {
+                core: Core::new(wasi),
+                ctx: ctx.clone(),
+            },
+        );
+        let watch = Watch::new();
+        watch.install(&mut store, |s: &mut PartState| &mut s.core.limits);
+        store.task_group_hook(ctx.groups.hook());
+        let exceeded = store.data().core.limits.exceeded();
+        let instance = linker
+            .instantiate_async(&mut store, &component.component)
+            .await
+            .map_err(|e| format!("component を始められませんでした：{e:#}"))?;
+        let guest = DaemonPlugin::new(&mut store, &instance).map_err(|e| format!("{e:#}"))?;
+        let call = methods_call(&mut store, &instance)?;
+        let (tx, rx) = mpsc::unbounded_channel();
+        let (ended_tx, ended) = tokio::sync::watch::channel(None);
+        let hears_stop = entry.session_stop == Some(true);
+        let (ready_tx, ready) = oneshot::channel();
+        let serve = Serve {
+            guest,
+            call,
+            watch,
+            groups: ctx.groups.clone(),
+            exceeded,
+        };
+        let run: BoxFuture<'static, Result<String, String>> = Box::pin(async move {
+            let why = serve.run(store, rx, ready_tx).await;
+            let _ = ended_tx.send(Some(why.clone()));
+            Ok(why)
+        });
+        let (run_tx, run_rx) = oneshot::channel();
+        tokio::spawn(async move {
+            let _ = run_tx.send(run.await);
+        });
+        // Running once init has answered.
+        match ready.await {
+            Ok(Ok(())) => {}
+            Ok(Err(e)) => return Err(e),
+            Err(_) => return Err(run_rx.await.ok().and_then(Result::ok).unwrap_or_else(|| STOPPED.into())),
+        }
+        let part = Part {
+            sha256: sha.into(),
+            tx,
+            ctx,
+            ended,
+            hears_stop,
+        };
+        Ok((
+            part,
+            Box::pin(async move { run_rx.await.unwrap_or_else(|_| Ok(STOPPED.into())) }),
+        ))
+    }
+
+    fn fail(&self, id: &str, serial: u64, sha: &str, error: &str, retry: bool) {
+        log!("plugin {id}: its component does not run: {error}");
+        {
+            let mut inner = self.inner.lock().unwrap();
+            let Some(slot) = inner.slots.get_mut(id).filter(|s| s.serial == serial) else {
+                return;
+            };
+            slot.starting = None;
+            slot.failed = Some((sha.into(), error.into(), retry));
+        }
+        if retry {
+            self.restart_later(id, serial);
+        }
+        (self.opts.changed)();
+    }
+
+    /// The part ended: failed with why, and started again later, unless it was stopped.
+    fn ended(&self, id: &str, serial: u64, part: &Arc<Part>, why: String) {
+        let again = {
+            let mut inner = self.inner.lock().unwrap();
+            let Some(slot) = inner.slots.get_mut(id).filter(|s| s.serial == serial) else {
+                return;
+            };
+            if !slot.part.as_ref().is_some_and(|p| Arc::ptr_eq(p, part)) {
+                // Stopped (or replaced): nothing failed.
+                return;
+            }
+            slot.part = None;
+            let now = Instant::now();
+            slot.crashes.retain(|t| now.duration_since(*t) < CRASH_WINDOW);
+            slot.crashes.push(now);
+            log!("plugin {id}: its component stopped: {why}");
+            if slot.crashes.len() >= MAX_CRASHES {
+                slot.failed = Some((part.sha256.clone(), format!("{why} {TOO_MANY_CRASHES}"), false));
+                false
+            } else {
+                slot.failed = Some((part.sha256.clone(), why, true));
+                true
+            }
+        };
+        if again {
+            self.restart_later(id, serial);
+        }
+        (self.opts.changed)();
+    }
+
+    fn restart_later(&self, id: &str, serial: u64) {
+        let me = self.me.clone();
+        let mut inner = self.inner.lock().unwrap();
+        let Some(slot) = inner.slots.get_mut(id).filter(|s| s.serial == serial) else {
+            return;
+        };
+        let wait = slot.backoff;
+        slot.backoff = (slot.backoff * 2).min(MAX_BACKOFF);
+        let id = id.to_string();
+        slot.restart = Some(tokio::spawn(async move {
+            tokio::time::sleep(wait).await;
+            let Some(me) = me.upgrade() else { return };
+            {
+                let mut inner = me.inner.lock().unwrap();
+                let Some(slot) = inner.slots.get_mut(&id).filter(|s| s.serial == serial) else {
+                    return;
+                };
+                if !slot.entry.run || slot.part.is_some() {
+                    return;
+                }
+                slot.restart = None;
+                slot.failed = None;
+            }
+            me.start(id, serial);
+        }));
+    }
+
+    /// What runs, for plugin.status.
+    pub fn status(&self) -> Vec<DaemonPluginStatus> {
+        let inner = self.inner.lock().unwrap();
+        inner
+            .slots
+            .values()
+            .map(|s| {
+                let sha = daemon_component(&s.entry).map(|c| c.sha256.clone());
+                let mut st = DaemonPluginStatus {
+                    error: None,
+                    hash: None,
+                    id: s.entry.id.clone(),
+                    sha256: sha,
+                    state: DaemonPluginStatusState::Off,
+                };
+                if !s.entry.run {
+                    return st;
+                }
+                if let Some(p) = &s.part {
+                    st.state = DaemonPluginStatusState::Running;
+                    st.sha256 = Some(p.sha256.clone());
+                } else if let Some((_, error, _)) = &s.failed {
+                    st.state = DaemonPluginStatusState::Failed;
+                    st.error = Some(error.clone());
+                } else {
+                    st.state = DaemonPluginStatusState::Stopped;
+                }
+                st
+            })
+            .collect()
+    }
+
+    pub fn has(&self, plugin: &str) -> bool {
+        self.inner.lock().unwrap().slots.contains_key(plugin)
+    }
+
+    fn part(&self, plugin: &str) -> Result<Arc<Part>, Fail> {
+        let inner = self.inner.lock().unwrap();
+        let slot = inner
+            .slots
+            .get(plugin)
+            .filter(|s| s.entry.run)
+            .ok_or_else(|| Fail::user(NOT_RUNNING))?;
+        if let Some(p) = &slot.part {
+            return Ok(p.clone());
+        }
+        Err(Fail::user(
+            slot.failed.as_ref().map_or(NOT_RUNNING.to_string(), |f| f.1.clone()),
+        ))
+    }
+
+    /// A call of a method (plugin.request: methods.call).
+    #[allow(clippy::too_many_arguments)]
+    pub async fn request(
+        &self,
+        plugin: &str,
+        session: Option<Session>,
+        method: String,
+        params: Option<Value>,
+        timeout: Duration,
+        write: bool,
+        caller: &str,
+    ) -> Result<Option<Value>, Fail> {
+        let part = self.part(plugin)?;
+        let context = CallContext {
+            kind: if write { "write" } else { "read" }.into(),
+            caller: caller.into(),
+            machine: None,
+            session,
+        };
+        let params = params.unwrap_or(Value::Null).to_string();
+        let r = part
+            .ask(
+                |reply| Req::Call {
+                    method,
+                    params,
+                    context,
+                    write,
+                    limit: timeout,
+                    reply,
+                },
+                timeout,
+            )
+            .await?;
+        Ok(serde_json::from_str(&r).ok())
+    }
+
+    /// Whether a part running here may have something to say when a session stops.
+    pub fn hears_session_stop(&self) -> bool {
+        self.inner
+            .lock()
+            .unwrap()
+            .slots
+            .values()
+            .any(|s| s.part.as_ref().is_some_and(|p| p.hears_stop))
+    }
+
+    /// What the parts say of a session that ended a turn: the first answer, in the order of the plugins.
+    pub async fn session_stop(&self, session: Session) -> Option<PluginStopNotification> {
+        let parts: Vec<(String, Arc<Part>)> = {
+            let inner = self.inner.lock().unwrap();
+            inner
+                .slots
+                .values()
+                .filter_map(|s| Some((s.entry.id.clone(), s.part.clone().filter(|p| p.hears_stop)?)))
+                .collect()
+        };
+        let answers = futures_util::future::join_all(parts.into_iter().map(|(id, p)| {
+            let session = session.clone();
+            async move {
+                match p
+                    .ask(|reply| Req::SessionStopped { session, reply }, SESSION_STOP)
+                    .await
+                {
+                    Ok(Some((title, body))) => {
+                        let title = title.trim();
+                        (!title.is_empty()).then(|| PluginStopNotification {
+                            body: body
+                                .map(|b| js_slice(b.trim(), STOP_BODY_MAX))
+                                .filter(|b| !b.is_empty()),
+                            plugin: id.clone(),
+                            title: js_slice(title, STOP_TITLE_MAX),
+                        })
+                    }
+                    Ok(None) => None,
+                    Err(e) => {
+                        log!("plugin {id}: session-stopped failed: {}", e.error);
+                        None
+                    }
+                }
+            }
+        }))
+        .await;
+        answers.into_iter().flatten().next()
+    }
+
+    /// The folders Gasho offers changed.
+    pub fn folders_changed(&self) {
+        self.changed_all("folders");
+    }
+
+    fn changed_all(&self, what: &str) {
+        let inner = self.inner.lock().unwrap();
+        for p in inner.slots.values().filter_map(|s| s.part.as_ref()) {
+            let _ = p.tx.send(Req::Changed {
+                what: what.into(),
+                key: None,
+            });
+        }
+    }
+
+    /// plugin.view.render: the view's tree, checked, as JSON.
+    pub async fn render(&self, plugin: &str, instance: String, view: ViewContext) -> Result<Value, String> {
+        let part = self.part(plugin).map_err(|f| f.error)?;
+        let tree = part
+            .ask(|reply| Req::Render { instance, view, reply }, RENDER_WAIT)
+            .await
+            .map_err(|f| visible(&f))?;
+        tree::check(&tree, false)
+    }
+
+    /// plugin.view.contributions.
+    pub async fn contributions(
+        &self,
+        plugin: &str,
+        place: String,
+        session: Option<Session>,
+        worktree: Option<Worktree>,
+    ) -> Result<Value, String> {
+        let part = self.part(plugin).map_err(|f| f.error)?;
+        let tree = part
+            .ask(
+                |reply| Req::Contributions {
+                    place,
+                    session,
+                    worktree,
+                    reply,
+                },
+                RENDER_WAIT,
+            )
+            .await
+            .map_err(|f| visible(&f))?;
+        tree::check(&tree, true)
+    }
+
+    /// plugin.view.event: what the handler asked of the screen.
+    pub async fn event(
+        &self,
+        plugin: &str,
+        instance: Option<String>,
+        place: Option<String>,
+        event: &Value,
+    ) -> Result<Vec<Value>, String> {
+        let part = self.part(plugin).map_err(|f| f.error)?;
+        let event = tree::event_from_json(event)?;
+        part.ask(
+            |reply| Req::Event {
+                instance,
+                place,
+                event,
+                reply,
+            },
+            EVENT_WAIT,
+        )
+        .await
+        .map_err(|f| visible(&f))
+    }
+
+    /// plugin.view.close.
+    pub fn close(&self, plugin: &str, instance: String) {
+        if let Ok(p) = self.part(plugin) {
+            let _ = p.tx.send(Req::Close { instance });
+        }
+    }
+
+    /// A plugin.shared.set to send: its requestId, and the answer (an error, or none).
+    pub(crate) fn ask_shared(&self) -> (String, oneshot::Receiver<Option<String>>) {
+        let mut inner = self.inner.lock().unwrap();
+        inner.next_ask += 1;
+        let id = format!("wasm-shared-{}", inner.next_ask);
+        let (tx, rx) = oneshot::channel();
+        inner.shared_asks.insert(id.clone(), tx);
+        (id, rx)
+    }
+
+    pub(crate) fn forget_shared(&self, request_id: &str) {
+        self.inner.lock().unwrap().shared_asks.remove(request_id);
+    }
+
+    /// plugin.shared.result.
+    pub fn shared_result(&self, request_id: &str, error: Option<String>) {
+        if let Some(tx) = self.inner.lock().unwrap().shared_asks.remove(request_id) {
+            let _ = tx.send(error);
+        }
+    }
+
+    /// Stops every part, as gasho-daemon is stopping; none starts again.
+    pub async fn stop_all(&self) {
+        let parts: Vec<Arc<Part>> = {
+            let mut inner = self.inner.lock().unwrap();
+            inner.closed = true;
+            inner.slots.values_mut().filter_map(Self::halt).collect()
+        };
+        futures_util::future::join_all(parts.iter().map(|p| Self::stop_part(p))).await;
+    }
+}
+
+/// What the person sees of a failure: an internal one is logged.
+fn visible(f: &Fail) -> String {
+    if f.user {
+        f.error.clone()
+    } else {
+        log!("plugin: {}", f.error);
+        FAILED.into()
+    }
+}
+
+async fn make_private_dir(dir: &std::path::Path) -> Result<(), String> {
+    use std::os::unix::fs::DirBuilderExt as _;
+    let mut b = std::fs::DirBuilder::new();
+    b.recursive(true).mode(0o700);
+    let dir = dir.to_path_buf();
+    tokio::task::spawn_blocking(move || b.create(&dir).map_err(|e| format!("{}: {e}", dir.display())))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+type CallFn = TypedFunc<(String, String, Resource<CallContext>), (Result<String, PluginError>,)>;
+
+/// methods.call, called directly: its task group is marked when the method may write (groups.rs).
+fn methods_call(store: &mut Store<PartState>, instance: &wasmtime::component::Instance) -> Result<CallFn, String> {
+    let iface = instance
+        .get_export_index(&mut *store, None, "gasho:plugin/methods@2.0.0")
+        .ok_or("component に gasho:plugin/methods がありません。")?;
+    let f = instance
+        .get_export_index(&mut *store, Some(&iface), "call")
+        .ok_or("component に methods.call がありません。")?;
+    instance
+        .get_typed_func(&mut *store, &f)
+        .map_err(|e| format!("methods.call の形が違います：{e:#}"))
+}
+
+/// A part's store, serving what is asked of it until it is stopped or traps.
+struct Serve {
+    guest: DaemonPlugin,
+    call: CallFn,
+    watch: Watch,
+    groups: Groups,
+    exceeded: Arc<AtomicBool>,
+}
+
+impl Serve {
+    /// Why it ended.
+    fn why(&self, e: &wasmtime::Error) -> String {
+        if self.exceeded.load(Ordering::Relaxed) {
+            MEMORY_EXCEEDED.into()
+        } else if self.watch.cut() {
+            TIMED_OUT.into()
+        } else {
+            format!("{e:#}")
+        }
+    }
+
+    async fn run(
+        self,
+        mut store: Store<PartState>,
+        mut rx: mpsc::UnboundedReceiver<Req>,
+        ready: oneshot::Sender<Result<(), String>>,
+    ) -> String {
+        let me = &self;
+        let r = store
+            .run_concurrent(
+                async move |a: &Accessor<PartState>| -> Result<String, wasmtime::Error> {
+                    let lifecycle = me.guest.gasho_plugin_lifecycle();
+                    {
+                        let _g = me.watch.begin(RENDER_LIMIT);
+                        match lifecycle.call_init(a).await {
+                            Ok(Ok(())) => {
+                                let _ = ready.send(Ok(()));
+                            }
+                            Ok(Err(e)) => {
+                                let _ = ready.send(Err(Fail::of(e).error));
+                                return Ok(STOPPED.into());
+                            }
+                            Err(e) => {
+                                let _ = ready.send(Err(me.why(&e)));
+                                return Err(e);
+                            }
+                        }
+                    }
+                    let views: Mutex<HashMap<String, ResourceAny>> = Mutex::new(HashMap::new());
+                    let views = &views;
+                    let mut tasks: FuturesUnordered<BoxFuture<'_, Result<(), wasmtime::Error>>> =
+                        FuturesUnordered::new();
+                    tasks.push(Box::pin(async move {
+                        match lifecycle.call_run(a).await? {
+                            Ok(()) => {}
+                            Err(e) => log!("plugin: run failed: {}", Fail::of(e).error),
+                        }
+                        Ok(())
+                    }));
+                    loop {
+                        tokio::select! {
+                            req = rx.recv() => match req {
+                                None => return Ok(STOPPED.into()),
+                                Some(Req::Stop { done }) => {
+                                    let _g = me.watch.begin(STOP);
+                                    let _ = tokio::time::timeout(STOP, lifecycle.call_stop(a)).await;
+                                    let _ = done.send(());
+                                    return Ok(STOPPED.into());
+                                }
+                                Some(req) => tasks.push(Box::pin(me.handle(a, views, req))),
+                            },
+                            Some(r) = tasks.next(), if !tasks.is_empty() => r?,
+                        }
+                    }
+                },
+            )
+            .await;
+        match r {
+            Ok(Ok(why)) => why,
+            Ok(Err(e)) | Err(e) => self.why(&e),
+        }
+    }
+
+    async fn handle(
+        &self,
+        a: &Accessor<PartState>,
+        views: &Mutex<HashMap<String, ResourceAny>>,
+        req: Req,
+    ) -> Result<(), wasmtime::Error> {
+        let ui = self.guest.gasho_plugin_ui();
+        match req {
+            Req::Call {
+                method,
+                params,
+                context,
+                write,
+                limit,
+                reply,
+            } => {
+                let _g = self.watch.begin(limit);
+                let context = a.with(|mut s| s.get().core.table.push(context))?;
+                let call = a.with(|s| self.call.start_call_concurrent(s, (method, params, context)))?;
+                if write {
+                    self.groups.allow_write(call.group());
+                }
+                let r = self.call.finish_call_concurrent(a, call).await;
+                match r {
+                    Ok((r,)) => {
+                        let _ = reply.send(r.map_err(Fail::of));
+                    }
+                    Err(e) => {
+                        let _ = reply.send(Err(Fail::user(self.why(&e))));
+                        return Err(e);
+                    }
+                }
+            }
+            Req::SessionStopped { session, reply } => {
+                let _g = self.watch.begin(SESSION_STOP);
+                let session = a.with(|mut s| s.get().core.table.push(session))?;
+                match self.guest.gasho_plugin_hooks().call_session_stopped(a, session).await {
+                    Ok(n) => {
+                        let _ = reply.send(Ok(n.map(|n| (n.title, n.body))));
+                    }
+                    Err(e) => {
+                        let _ = reply.send(Err(Fail::user(self.why(&e))));
+                        return Err(e);
+                    }
+                }
+            }
+            Req::Render { instance, view, reply } => {
+                let _g = self.watch.begin(RENDER_LIMIT);
+                let known = views.lock().unwrap().get(&instance).copied();
+                let v = match known {
+                    Some(v) => v,
+                    None => {
+                        let context = a.with(|mut s| s.get().core.table.push(view))?;
+                        let v = match ui.view().call_constructor(a, instance.clone(), context).await {
+                            Ok(v) => v,
+                            Err(e) => {
+                                let _ = reply.send(Err(Fail::user(self.why(&e))));
+                                return Err(e);
+                            }
+                        };
+                        views.lock().unwrap().insert(instance, v);
+                        v
+                    }
+                };
+                match ui.view().call_render(a, v).await {
+                    Ok(t) => {
+                        let _ = reply.send(Ok(t));
+                    }
+                    Err(e) => {
+                        let _ = reply.send(Err(Fail::user(self.why(&e))));
+                        return Err(e);
+                    }
+                }
+            }
+            Req::Contributions {
+                place,
+                session,
+                worktree,
+                reply,
+            } => {
+                let _g = self.watch.begin(RENDER_LIMIT);
+                let session = match session {
+                    Some(s) => Some(a.with(|mut st| st.get().core.table.push(s))?),
+                    None => None,
+                };
+                let worktree = match worktree {
+                    Some(w) => Some(a.with(|mut st| st.get().core.table.push(w))?),
+                    None => None,
+                };
+                match ui.call_contributions(a, place, session, worktree).await {
+                    Ok(t) => {
+                        let _ = reply.send(Ok(t));
+                    }
+                    Err(e) => {
+                        let _ = reply.send(Err(Fail::user(self.why(&e))));
+                        return Err(e);
+                    }
+                }
+            }
+            Req::Event {
+                instance,
+                place,
+                event,
+                reply,
+            } => {
+                let _g = self.watch.begin(HANDLE_LIMIT);
+                let screen = Screen::default();
+                let actions = screen.clone();
+                let screen = a.with(|mut s| s.get().core.table.push(screen))?;
+                let r = if let Some(instance) = instance {
+                    let Some(v) = views.lock().unwrap().get(&instance).copied() else {
+                        let _ = reply.send(Err(Fail::user(NO_VIEW)));
+                        return Ok(());
+                    };
+                    ui.view().call_handle(a, v, event, screen).await
+                } else {
+                    ui.call_contribution_event(a, place.unwrap_or_default(), event, screen)
+                        .await
+                };
+                match r {
+                    Ok(r) => {
+                        let _ = reply.send(r.map(|()| actions.taken()).map_err(Fail::of));
+                    }
+                    Err(e) => {
+                        let _ = reply.send(Err(Fail::user(self.why(&e))));
+                        return Err(e);
+                    }
+                }
+            }
+            Req::Close { instance } => {
+                let v = views.lock().unwrap().remove(&instance);
+                if let Some(v) = v {
+                    v.resource_drop_concurrent(a).await?;
+                }
+            }
+            Req::Changed { what, key } => {
+                let _g = self.watch.begin(RENDER_LIMIT);
+                self.guest.gasho_plugin_lifecycle().call_changed(a, what, key).await?;
+            }
+            Req::Stop { .. } => {}
+        }
+        Ok(())
+    }
+}
+
+/// A view's context, from plugin.view.render's.
+pub fn view_of(host: &dyn PartHost, v: &gasho_protocol::PluginViewContext, session: Option<Session>) -> ViewContext {
+    let mut params: Vec<(String, String)> = v.params.clone().unwrap_or_default().into_iter().collect();
+    params.sort();
+    ViewContext {
+        slot: v.slot.clone(),
+        id: v.id.clone(),
+        params,
+        session,
+        worktree: v
+            .worktree
+            .as_ref()
+            .and_then(|p| host.worktrees().into_iter().find(|w| &w.path == p)),
+        selected_text: v.selected_text.clone(),
+        reply_text: v.reply_text.clone(),
+        text_before: v.text_before.clone(),
+        text_after: v.text_after.clone(),
+        file_path: v.file_path.clone(),
+        attachment: v.attachment.as_ref().and_then(|a| {
+            let a = serde_json::to_value(a).ok()?;
+            Some((
+                a.get("name")?.as_str()?.to_string(),
+                a.get("url")?.as_str()?.to_string(),
+                a.get("mediaType").and_then(Value::as_str).map(str::to_string),
+            ))
+        }),
+        app: app_of(&v.app),
+    }
+}
+
+/// GET <origin>/plugins/<id>/components/<sha256>, with this machine's credentials.
+pub fn http_fetch(origin: String, machine_id: String, token: String) -> Fetch {
+    Arc::new(move |id: String, sha: String| {
+        let url = format!("{origin}/plugins/{id}/components/{sha}");
+        let auth = format!("Bearer {machine_id}.{token}");
+        Box::pin(async move {
+            tokio::task::spawn_blocking(move || {
+                let agent = ureq::Agent::config_builder()
+                    .http_status_as_error(false)
+                    .timeout_global(Some(Duration::from_secs(120)))
+                    .user_agent(format!("gasho-daemon/{}", crate::daemon::DAEMON_VERSION))
+                    .build()
+                    .new_agent();
+                let mut res = agent
+                    .get(&url)
+                    .header("Authorization", &auth)
+                    .call()
+                    .map_err(|e| format!("component を受け取れませんでした：{e}"))?;
+                match res.status().as_u16() {
+                    200 => {}
+                    s => return Err(format!("component を受け取れませんでした：HTTP {s}")),
+                }
+                res.body_mut()
+                    .with_config()
+                    .limit(MAX_COMPONENT)
+                    .read_to_vec()
+                    .map_err(|e| format!("component を受け取れませんでした：{e}"))
+            })
+            .await
+            .map_err(|e| e.to_string())?
+        })
+    })
+}
+
+struct CheckHost;
+
+impl PartHost for CheckHost {
+    fn sessions(&self) -> Vec<Session> {
+        Vec::new()
+    }
+    fn activity(&self, _id: &str) -> (Option<u64>, Option<(String, Option<String>, u64)>) {
+        (None, None)
+    }
+    fn worktrees(&self) -> Vec<Worktree> {
+        Vec::new()
+    }
+    fn folders(&self) -> Vec<String> {
+        Vec::new()
+    }
+    fn program(&self, name: &str) -> String {
+        name.into()
+    }
+    fn command(&self, _m: Value) -> BoxFuture<'static, CommandResult> {
+        Box::pin(async {
+            serde_json::from_value(json!({"ok": false, "error": "wasm-check"})).expect("a command.result")
+        })
+    }
+}
+
+/// The most memory this process has had, in bytes.
+fn max_rss() -> u64 {
+    // SAFETY: getrusage fills the struct it is given.
+    let mut u: libc::rusage = unsafe { std::mem::zeroed() };
+    if unsafe { libc::getrusage(libc::RUSAGE_SELF, &mut u) } != 0 {
+        return 0;
+    }
+    let rss = u64::try_from(u.ru_maxrss).unwrap_or(0);
+    // Bytes on macOS, KiB on Linux.
+    if cfg!(target_os = "macos") { rss } else { rss * 1024 }
+}
+
+/// `gasho-daemon wasm-check <component.wasm> [count]`: runs a component as a daemon part, in a folder of its own that is
+/// removed after, calls its method "echo" and draws its view "ok", and says what it answered and how much memory it
+/// took (the most this process had, before and after `count` parts, 1 when absent). For CI (the signed gasho-daemon of
+/// darwin-arm64 runs wasmtime's code: the entitlement allow-jit) and for measuring.
+pub fn check_main(args: &[String]) -> Result<std::process::ExitCode, String> {
+    let file = args.first().ok_or("gasho-daemon wasm-check <component.wasm> [count]")?;
+    let count: usize = args
+        .get(1)
+        .map_or(Ok(1), |c| c.parse().map_err(|_| "count は数です。"))?;
+    let bytes = std::fs::read(file).map_err(|e| format!("{file}: {e}"))?;
+    let sha = cache::sha256_hex(&bytes);
+    let dir = std::env::temp_dir().join(format!("gasho-wasm-check-{}", std::process::id()));
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .map_err(|e| e.to_string())?;
+    let before = max_rss();
+    let r = rt.block_on(async {
+        let bytes = Arc::new(bytes);
+        let plugins = WasmPlugins::new(WasmOptions {
+            cache_dir: dir.join("cache"),
+            data_dir: dir.join("data"),
+            machine: MachineWire {
+                id: "wasm-check".into(),
+                name: "wasm-check".into(),
+            },
+            send: Arc::new(|_| {}),
+            fetch: Arc::new(move |_, _| {
+                let bytes = bytes.clone();
+                Box::pin(async move { Ok(bytes.to_vec()) })
+            }),
+            host: Arc::new(CheckHost),
+            github: Arc::new(GitHubProxy::new("gh".into())),
+            changed: Arc::new(|| {}),
+        });
+        let entry = |n: usize| DaemonPluginEntry {
+            hash: "0000000000000000".into(),
+            id: format!("check-{n}"),
+            run: true,
+            session_stop: None,
+            settings: Default::default(),
+            shared: Default::default(),
+            wasm: Some(gasho_protocol::DaemonPluginWasm {
+                api: gasho_wasm_host::API.into(),
+                commands: None,
+                components: vec![gasho_protocol::PluginComponent {
+                    part: PluginPartKind::Daemon,
+                    sha256: sha.clone(),
+                    size: 0_i64.into(),
+                }],
+                permissions: None,
+            }),
+        };
+        plugins.update((0..count.max(1)).map(entry).collect());
+        let started = Instant::now();
+        loop {
+            let st = plugins.status();
+            if let Some(f) = st.iter().find(|s| s.state == DaemonPluginStatusState::Failed) {
+                return Err(f.error.clone().unwrap_or_default());
+            }
+            if st.iter().all(|s| s.state == DaemonPluginStatusState::Running) {
+                break;
+            }
+            if started.elapsed() > Duration::from_secs(120) {
+                return Err("component が動き出しませんでした。".into());
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let ran = started.elapsed();
+        let echo = plugins
+            .request(
+                "check-0",
+                None,
+                "echo".into(),
+                Some(json!({"check": true})),
+                Duration::from_secs(30),
+                false,
+                "app",
+            )
+            .await
+            .map_err(|f| f.error)?;
+        let view = ViewContext {
+            slot: "session-panel".into(),
+            id: "ok".into(),
+            app: AppInfo {
+                kind: "check".into(),
+                revision: tree::REVISION,
+                narrow: false,
+                settings: "{}".into(),
+            },
+            ..Default::default()
+        };
+        let tree = plugins.render("check-0", "check".into(), view).await?;
+        plugins.stop_all().await;
+        Ok(json!({"echo": echo, "tree": tree, "startedInMs": ran.as_millis() as u64}))
+    });
+    let after = max_rss();
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut out = r?;
+    out["parts"] = json!(count.max(1));
+    out["maxRssBefore"] = json!(before);
+    out["maxRssAfter"] = json!(after);
+    println!("{out}");
+    Ok(std::process::ExitCode::SUCCESS)
+}
+
+#[cfg(test)]
+mod tests;

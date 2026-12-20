@@ -36,6 +36,11 @@ export const SIGNED: Record<string, string> = {
   "gasho-daemon": IDENTIFIER,
   "gasho-terminal-host": "org.4rtofl.gasho-terminal-host",
 };
+/** The entitlements of the programs that need any: gasho-daemon runs the code wasmtime compiles (the plugins'
+ * components of plugin API 2), which the hardened runtime refuses without com.apple.security.cs.allow-jit. */
+export const ENTITLEMENTS: Record<string, string> = {
+  "gasho-daemon": path.join(import.meta.dirname, "gasho-daemon.entitlements"),
+};
 /** The Actions secrets of Developer ID's signature and the notarization (README.md「公開に要る設定」), the names
  * Gasho.Senju and Gasho.Hub read too. */
 export const APPLE_SECRETS = [
@@ -134,9 +139,23 @@ export function signatureProblems(display: string, developerId: boolean): string
   return problems;
 }
 
-/** codesign's arguments that sign `file`: the hardened runtime, the identifier, the identity `hash` of `keychain`. */
-export function codesignArgs(file: string, identifier: string, hash: string, keychain: string, timestamp: boolean): string[] {
-  return ["--force", "--options", "runtime", timestamp ? "--timestamp" : "--timestamp=none", "--identifier", identifier, "--keychain", keychain, "--sign", hash, file];
+/** codesign's arguments that sign `file`: the hardened runtime, the identifier, the identity `hash` of `keychain`, and
+ * the `entitlements` (a plist) when it needs any. */
+export function codesignArgs(file: string, identifier: string, hash: string, keychain: string, timestamp: boolean, entitlements?: string): string[] {
+  return [
+    "--force",
+    "--options",
+    "runtime",
+    timestamp ? "--timestamp" : "--timestamp=none",
+    "--identifier",
+    identifier,
+    ...(entitlements ? ["--entitlements", entitlements] : []),
+    "--keychain",
+    keychain,
+    "--sign",
+    hash,
+    file,
+  ];
 }
 
 export interface NotaryAuth {
@@ -240,7 +259,7 @@ export function sign(dir: string, signing: { kind: "developer-id"; keys: AppleKe
     try {
       security("list-keychains", "-d", "user", "-s", keychain, ...saved);
       for (const [name, identifier] of Object.entries(SIGNED)) {
-        execFileSync("codesign", codesignArgs(path.join(dir, name), identifier, hash, keychain, developerId), { stdio: "inherit" });
+        execFileSync("codesign", codesignArgs(path.join(dir, name), identifier, hash, keychain, developerId, ENTITLEMENTS[name]), { stdio: "inherit" });
       }
     } finally {
       security("list-keychains", "-d", "user", "-s", ...saved);

@@ -16,6 +16,8 @@ base64 = "0.22"
 flate2 = "1"
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
 gasho-protocol = { path = "../protocol" }
+# The daemon parts of plugins of plugin API 2 (WebAssembly components): wasmtime and what every host shares.
+gasho-wasm-host = { path = "../wasm-host" }
 http-body-util = "0.1"
 hyper = { version = "1", features = ["http1", "server"] }
 hyper-util = { version = "0.1", features = ["tokio"] }

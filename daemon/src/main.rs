@@ -87,6 +87,7 @@ mod turns;
 mod update_cli;
 mod util;
 mod visuals;
+mod wasm_plugins;
 mod worktrees;
 
 use std::io::{Read, Write};
@@ -894,6 +895,8 @@ fn main() -> ExitCode {
         "mcp" => Ok(ExitCode::from(mcp::main(&args[1..]) as u8)),
         // A mock agent, which gasho-daemon runs in place of an agent's CLI when the mocks are on (mock_agents.rs).
         "mock-agent" => Ok(ExitCode::from(mock_agents::main(&args[1..]).clamp(0, 255) as u8)),
+        // Runs a component of plugin API 2 as a daemon part, once: for CI and for measuring (wasm_plugins.rs).
+        "wasm-check" => wasm_plugins::check_main(&args[1..]),
         "version" | "--version" => {
             println!("{DAEMON_VERSION}");
             Ok(ExitCode::SUCCESS)

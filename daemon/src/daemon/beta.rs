@@ -23,7 +23,7 @@ use crate::session_args::{GashoMcp, Tools};
 /// list) is enabled only while every gasho-daemon connected says its id. The id of a feature that this version does
 /// not run is not said: the Gasho server would take it as there. A Beta feature of gasho-daemon adds its id here, with
 /// the code that runs it. Those it had before are features of all (4rtofl/Gasho.Epic#750).
-pub(crate) const KNOWN: [&str; 11] = [
+pub(crate) const KNOWN: [&str; 12] = [
     UNIFIED_ACCOUNTS,
     super::antigravity::QWEN_FEATURE,
     SESSION_TAB_PIN,
@@ -35,7 +35,12 @@ pub(crate) const KNOWN: [&str; 11] = [
     PLUGIN_SESSION_RUN,
     SCHEDULED_MESSAGES,
     SESSION_ACCOUNT_SWITCH,
+    WASM_PLUGINS,
 ];
+
+/// The daemon parts of plugins of plugin API 2, as WebAssembly components (4rtofl/Gasho.Epic#1175; wasm_plugins.rs):
+/// while it is enabled, a plugin with one runs it in place of its daemon.js, and plugin.status says wasmApi.
+pub(crate) const WASM_PLUGINS: &str = "wasm-plugins";
 
 /// The accounts of Antigravity, and API connections added from Gasho (4rtofl/Gasho.Epic#777; daemon/accounts.rs).
 pub(crate) const UNIFIED_ACCOUNTS: &str = "unified-accounts";
@@ -153,7 +158,13 @@ impl Daemon {
         let said = ids.iter().cloned().collect::<Vec<_>>().join(", ");
         let accounts_before = self.beta.enabled(UNIFIED_ACCOUNTS);
         let senju_before = self.beta.enabled(super::screen::SENJU);
+        let wasm_before = self.beta.enabled(WASM_PLUGINS);
         if self.beta.set(ids) {
+            // What runs of the plugins is chosen again: their components, or their daemon.js.
+            if self.beta.enabled(WASM_PLUGINS) != wasm_before {
+                self.plugins.wasm_changed();
+                self.plugins.status(false);
+            }
             // Off: nothing of the screen tools is kept (their grants, questions and the Senjus).
             if senju_before && !self.beta.enabled(super::screen::SENJU) {
                 self.screen_off();
@@ -206,7 +217,7 @@ mod tests {
         d.emit_capabilities();
         // Those it had before are features of all (4rtofl/Gasho.Epic#750); unified-accounts is one now, and Qwen
         // Code's sessions, session-tab-pin, reactions, senju, reply-data-table, antigravity-usage,
-        // chat-attachments, plugin-session-run, scheduled-messages and session-account-switch.
+        // chat-attachments, plugin-session-run, scheduled-messages, session-account-switch and wasm-plugins.
         let capabilities = last_of(&mut sent, "capabilities");
         assert_eq!(
             capabilities["betaFeatures"],
@@ -221,7 +232,8 @@ mod tests {
                 "chat-attachments",
                 "plugin-session-run",
                 "scheduled-messages",
-                "session-account-switch"
+                "session-account-switch",
+                "wasm-plugins"
             ])
         );
         // What those said: always.

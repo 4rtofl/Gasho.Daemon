@@ -29,6 +29,7 @@ mod session_run;
 mod sessions_sent;
 mod stopping;
 mod trial;
+pub(crate) mod wasm_parts;
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -1302,6 +1303,29 @@ impl Daemon {
         (github, repos, worktree)
     }
 
+    /// The sessions as the screens are told them, from those tracked.
+    fn sessions_view(&self, tracked: Vec<SessionInfo>) -> Vec<SessionInfo> {
+        let mut sessions = self.launched_view(tracked);
+        self.with_permission_requests(&mut sessions);
+        sessions.extend(self.codex_view());
+        sessions.extend(self.antigravity_view());
+        self.with_awaiting(&mut sessions);
+        self.with_pins(&mut sessions);
+        self.with_screen(&mut sessions);
+        sessions
+    }
+
+    /// The sessions as the screens see them now, for the plugins' components (sessions.all).
+    pub(crate) fn plugin_sessions(&self) -> Vec<SessionInfo> {
+        let tracked: Vec<SessionInfo> = self.state.lock().unwrap().tracked.values().cloned().collect();
+        self.sessions_view(tracked)
+    }
+
+    /// The registered repositories as last read.
+    pub(crate) fn registered_now(&self) -> Vec<RegisteredRepo> {
+        self.state.lock().unwrap().registered_repos.clone()
+    }
+
     pub fn emit_sessions(&self) {
         let tracked: Vec<SessionInfo> = {
             let s = self.state.lock().unwrap();
@@ -1319,13 +1343,7 @@ impl Daemon {
         if self.launched.following_new_ids.load(Ordering::SeqCst) {
             return;
         }
-        let mut sessions = self.launched_view(tracked);
-        self.with_permission_requests(&mut sessions);
-        sessions.extend(self.codex_view());
-        sessions.extend(self.antigravity_view());
-        self.with_awaiting(&mut sessions);
-        self.with_pins(&mut sessions);
-        self.with_screen(&mut sessions);
+        let sessions = self.sessions_view(tracked);
         let mut s = self.state.lock().unwrap();
         sessions.sort_by_key(|i| std::cmp::Reverse(i.last_activity_at.map_or(0, |a| a.0)));
         if !self.hub.connected() {
@@ -1626,6 +1644,8 @@ impl Daemon {
         let Some(m) = self.on_asleep_message(m) else {
             return;
         };
+        // The views of the plugins' components (wasm_parts.rs).
+        let Some(m) = self.on_view_message(m) else { return };
         let reply = match m {
             H::TerminalOpen {
                 cols,
@@ -1755,7 +1775,7 @@ impl Daemon {
             | H::AutomationChat { .. } => return,
             // Answered by on_screen_message.
             H::ScreenResult { .. } | H::Senju { .. } | H::ScreenGrant { .. } | H::ScreenRevoke { .. } => return,
-            // The views of plugins of plugin API 2, and their shared values: the components' (wasm_plugins.rs).
+            // Answered by on_view_message.
             H::PluginViewRender { .. }
             | H::PluginViewContributions { .. }
             | H::PluginViewEvent { .. }
@@ -1783,6 +1803,41 @@ fn plugin_parts(
         let me = me.clone();
         move || me.get().and_then(std::sync::Weak::upgrade)
     };
+    let github = Arc::new(GitHubProxy::new(cfg.gh_bin.clone()));
+    // The components of plugin API 2: they tell what runs through the runner, made after them.
+    let runner: Arc<std::sync::OnceLock<std::sync::Weak<PluginRunner>>> = Arc::new(std::sync::OnceLock::new());
+    let wasm = crate::wasm_plugins::WasmPlugins::new(crate::wasm_plugins::WasmOptions {
+        // Not a plugin's id (which starts with a letter): daemon.js's versions are kept beside it.
+        cache_dir: cfg.plugin_cache_dir.join("_components"),
+        data_dir: cfg.plugin_data_dir.clone(),
+        machine: MachineWire {
+            id: cfg.machine_id.clone(),
+            name: crate::hostname(),
+        },
+        send: {
+            let hub = hub.clone();
+            Arc::new(move |m| hub.send(m))
+        },
+        fetch: crate::wasm_plugins::http_fetch(
+            crate::config::origin(&cfg.hub_url).unwrap_or_default(),
+            cfg.machine_id.clone(),
+            cfg.token.clone(),
+        ),
+        host: Arc::new(wasm_parts::DaemonParts {
+            me: me.clone(),
+            hub: hub.clone(),
+            machine: cfg.machine_id.clone(),
+        }),
+        github: github.clone(),
+        changed: {
+            let runner = runner.clone();
+            Arc::new(move || {
+                if let Some(r) = runner.get().and_then(std::sync::Weak::upgrade) {
+                    r.status(false);
+                }
+            })
+        },
+    });
     let plugins = PluginRunner::new(PluginOptions {
         cache_dir: cfg.plugin_cache_dir.clone(),
         data_dir: cfg.plugin_data_dir.clone(),
@@ -1813,14 +1868,23 @@ fn plugin_parts(
                 })
             })
         },
-        folders: Arc::new(move || {
-            daemon()
-                .map(|d| d.state.lock().unwrap().folders.clone())
-                .unwrap_or_default()
-        }),
-        github: Arc::new(GitHubProxy::new(cfg.gh_bin.clone())),
+        folders: {
+            let daemon = daemon.clone();
+            Arc::new(move || {
+                daemon()
+                    .map(|d| d.state.lock().unwrap().folders.clone())
+                    .unwrap_or_default()
+            })
+        },
+        github: github.clone(),
         enabled: cfg.run_plugins,
+        wasm: Some(wasm),
+        wasm_on: {
+            let daemon = daemon.clone();
+            Arc::new(move || daemon().is_some_and(|d| d.beta.enabled(beta::WASM_PLUGINS)))
+        },
     });
+    let _ = runner.set(Arc::downgrade(&plugins));
     let hook_relay = HookRelay::new(
         {
             let hub = hub.clone();
