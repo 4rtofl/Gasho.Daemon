@@ -829,20 +829,423 @@ fn codexs_tools_are_named_as_a_session_of_codex_names_them() {
     );
 }
 
-#[test]
-fn what_session_load_replays_is_taken_only_for_a_conversation_gasho_kept_nothing_of() {
-    let entry = |text: &str| TranscriptEntry {
+// ---- 4rtofl/Gasho.Daemon#347: past conversations, opening again, forks, names, pages ----
+
+/// Threads of Codex no session of Gasho has: started outside Gasho, or over the app-server (the same CODEX_HOME).
+const OLD: &str = "019a0000-0000-7000-8000-000000000001";
+const NAMED: &str = "019a0000-0000-7000-8000-000000000002";
+const INSIDE: &str = "019a0000-0000-7000-8000-000000000003";
+
+fn entry(role: TranscriptEntryRole, text: &str) -> TranscriptEntry {
+    TranscriptEntry {
         blocks: vec![TranscriptBlock::Text { text: text.into() }],
         compaction: None,
         interrupted: None,
         is_sidechain: None,
         queued: None,
-        role: TranscriptEntryRole::User,
+        role,
         stop_blocked: None,
         ts: None,
         uuid: text.into(),
+    }
+}
+
+impl Setup {
+    /// A folder inside the session's.
+    fn inside(&self) -> String {
+        let sub = format!("{}/sub", self.cwd);
+        std::fs::create_dir_all(&sub).unwrap();
+        sub
+    }
+
+    async fn answered(&self, id: &str, text: &str) {
+        self.send(id, text).await;
+        let reply = format!("応答：{text}");
+        until(|| self.texts(id).iter().any(|(_, t)| t.starts_with(&reply))).await;
+        self.idle(id).await;
+    }
+
+    fn said_by(&self, id: &str, role: TranscriptEntryRole) -> Vec<String> {
+        self.texts(id)
+            .into_iter()
+            .filter(|(r, _)| *r == role)
+            .map(|(_, t)| t)
+            .collect()
+    }
+}
+
+// 1
+#[tokio::test]
+async fn a_folders_past_conversations_are_read_from_session_list_by_its_folder_as_codexs_threads_are_listed() {
+    let s = Setup::new();
+    let open = s.launch().await;
+    let inside = s.inside();
+    s.acp.add_thread(
+        OLD,
+        &s.cwd,
+        None,
+        "2026-12-19T10:00:00Z",
+        &[("user", "前の\n会話"), ("agent", "はい")],
+    );
+    s.acp.add_thread(
+        NAMED,
+        &s.cwd,
+        Some("名前のある会話"),
+        "2026-12-19T11:00:00Z",
+        &[("user", "x"), ("agent", "y")],
+    );
+    s.acp.add_thread(
+        INSIDE,
+        &inside,
+        Some("中の会話"),
+        "2026-12-19T12:00:00Z",
+        &[("user", "z")],
+    );
+    let past = s.sessions.history_as(&s.cwd, false, None).await;
+    let listed: Vec<(String, Option<String>, i64)> = past
+        .iter()
+        .map(|c| (c.session_id.clone(), c.title.clone(), c.last_activity_at.0))
+        .collect();
+    // As Codex's threads are listed: the name, else the first message as one line; the time in ms.
+    assert_eq!(
+        listed,
+        vec![
+            (NAMED.to_string(), Some("名前のある会話".to_string()), 1_797_678_000_000),
+            (OLD.to_string(), Some("前の 会話".to_string()), 1_797_674_400_000),
+        ]
+    );
+    assert!(
+        past.iter()
+            .all(|c| c.agent == Some(gasho_protocol::AgentKind::Codex) && c.cwd == s.cwd)
+    );
+    // session/list is asked for the folder (its cwd), in the process the account's sessions run in.
+    assert_eq!(s.acp.params("session/list")[0]["cwd"], json!(s.cwd));
+    assert_eq!(s.acp.world.lock().unwrap().started, 1);
+    // The session open in Gasho is listed among the sessions, not again here.
+    assert!(past.iter().all(|c| c.session_id != open));
+
+    // With the folders inside it: all of Codex's, those of the folder and inside it.
+    let all = s.sessions.history_as(&s.cwd, true, None).await;
+    let mut ids: Vec<String> = all.into_iter().map(|c| c.session_id).collect();
+    ids.sort();
+    assert_eq!(ids, vec![OLD, NAMED, INSIDE]);
+    assert!(s.acp.params("session/list").last().unwrap().get("cwd").is_none());
+}
+
+// 2
+#[tokio::test]
+async fn a_past_conversation_opened_again_is_loaded_with_session_load_shows_what_was_said_and_goes_on() {
+    let s = Setup::new();
+    s.acp.add_thread(
+        OLD,
+        &s.cwd,
+        Some("前の会話"),
+        "2026-12-19T10:00:00Z",
+        &[
+            ("user", "一つめ"),
+            ("agent", "答え一"),
+            ("user", "二つめ"),
+            ("agent", "答え二"),
+        ],
+    );
+    s.sessions.history_as(&s.cwd, false, None).await;
+    let id = s.sessions.reopen(OLD, &|_| false, None).await.unwrap();
+    assert_eq!(id, OLD);
+    let load = s.acp.params("session/load");
+    assert_eq!(load.len(), 1);
+    assert_eq!(load[0]["sessionId"], json!(OLD));
+    assert_eq!(load[0]["cwd"], json!(s.cwd));
+    let info = s.info(OLD);
+    assert_eq!(info.name.as_deref(), Some("前の会話"));
+    assert_eq!(info.agent, Some(gasho_protocol::AgentKind::Codex));
+    use TranscriptEntryRole::{Assistant, User};
+    assert_eq!(
+        s.texts(OLD),
+        vec![
+            (User, "一つめ".to_string()),
+            (Assistant, "答え一".to_string()),
+            (User, "二つめ".to_string()),
+            (Assistant, "答え二".to_string()),
+        ]
+    );
+    // It goes on from there.
+    s.answered(OLD, "三つめ").await;
+    assert_eq!(s.said_by(OLD, User), vec!["一つめ", "二つめ", "三つめ"]);
+    assert_eq!(s.acp.thread(OLD).unwrap().said.len(), 6);
+
+    // One the last listing of the folder does not have is looked for among all of Codex's threads.
+    let inside = s.inside();
+    s.acp.add_thread(
+        INSIDE,
+        &inside,
+        None,
+        "2026-12-19T12:00:00Z",
+        &[("user", "中で"), ("agent", "はい")],
+    );
+    let id = s.sessions.reopen(INSIDE, &|_| false, None).await.unwrap();
+    assert_eq!(s.info(&id).cwd, inside);
+    assert_eq!(s.said_by(&id, User), vec!["中で"]);
+    // One Codex does not have is not found.
+    let r = s
+        .sessions
+        .reopen("019a0000-0000-7000-8000-000000000099", &|_| false, None)
+        .await;
+    assert_eq!(r, Err(crate::history::NO_RECORD.to_string()));
+}
+
+// 3
+#[tokio::test]
+async fn a_fork_is_made_with_session_fork_at_the_end_of_the_last_turn_and_goes_on_from_there() {
+    let s = Setup::new();
+    let id = s.launch().await;
+    s.answered(&id, "一つめ").await;
+    s.answered(&id, "二つめ").await;
+    let fork = s.sessions.fork(&id, "調べのフォーク", None).await.unwrap();
+    assert_ne!(fork, id);
+    let p = &s.acp.params("session/fork")[0];
+    assert_eq!(p["sessionId"], json!(id));
+    // At the session cursor after its last turn: Codex cuts whole turns.
+    assert_eq!(p["cursorId"], json!("after:turn-2"));
+    assert_eq!(p["cwd"], json!(s.cwd));
+    assert_eq!(p["systemPrompt"]["content"][0]["text"], json!("Gasho のルール"));
+    // The copy has the conversation so far and its name, and runs in the same process.
+    assert_eq!(s.info(&fork).name.as_deref(), Some("調べのフォーク"));
+    assert_eq!(s.info(&fork).cwd, s.cwd);
+    assert_eq!(s.texts(&fork), s.texts(&id));
+    assert_eq!(s.acp.world.lock().unwrap().started, 1);
+    // It goes on from there; the source goes on as it was.
+    s.answered(&fork, "フォークで続き").await;
+    assert_eq!(s.acp.params("session/prompt").last().unwrap()["sessionId"], json!(fork));
+    assert_eq!(s.acp.thread(&fork).unwrap().said.len(), 6);
+    assert_eq!(s.acp.thread(&id).unwrap().said.len(), 4);
+
+    // While a turn runs, the fork is made at the end of the last turn that ended, without the turn going on.
+    s.send(&id, "長く書いて").await;
+    until(|| s.acp.params("session/prompt").len() == 4).await;
+    let during = s.sessions.fork(&id, "途中のフォーク", None).await.unwrap();
+    assert_eq!(s.acp.params("session/fork")[1]["cursorId"], json!("after:turn-2"));
+    assert_eq!(s.said_by(&during, TranscriptEntryRole::User), vec!["一つめ", "二つめ"]);
+    assert!(s.sessions.interrupt(&id).await.ok);
+    s.idle(&id).await;
+
+    // A hibernated session is forked too.
+    s.sessions.hibernate_idle(0).await;
+    let asleep = s.sessions.fork(&id, "眠りのフォーク", None).await.unwrap();
+    assert_eq!(
+        s.acp.world.lock().unwrap().forked.last(),
+        Some(&(id.clone(), asleep.clone()))
+    );
+}
+
+// 4
+#[tokio::test]
+async fn renaming_a_session_sends_session_set_title_and_the_past_conversations_have_the_name() {
+    let s = Setup::new();
+    let id = s.launch().await;
+    s.answered(&id, "一つめ").await;
+    assert!(s.sessions.rename(&id, "調べもの").await.ok);
+    assert_eq!(
+        s.acp.params("session/set_title"),
+        vec![json!({ "sessionId": id, "title": "調べもの" })]
+    );
+    assert_eq!(s.info(&id).name.as_deref(), Some("調べもの"));
+    // Hibernated, it is renamed in Codex without being loaded.
+    s.sessions.hibernate_idle(0).await;
+    assert!(s.sessions.rename(&id, "調べもの 2").await.ok);
+    assert_eq!(s.acp.params("session/set_title").len(), 2);
+    assert!(s.acp.params("session/load").is_empty());
+    assert_eq!(s.acp.thread(&id).unwrap().title.as_deref(), Some("調べもの 2"));
+    // Once Gasho lets go of it, it is among the folder's past conversations under that name.
+    assert!(s.sessions.remove(&id).await.ok);
+    let past = s.sessions.history_as(&s.cwd, false, None).await;
+    let listed = past.iter().find(|c| c.session_id == id).expect("listed");
+    assert_eq!(listed.title.as_deref(), Some("調べもの 2"));
+}
+
+// 5
+#[tokio::test]
+async fn a_title_codex_acp_tells_names_the_session_as_codexs_thread_name_updated_does() {
+    let s = Setup::new();
+    let id = s.launch().await;
+    s.sessions.on_test_update(
+        &id,
+        json!({ "sessionUpdate": "session_info_update", "title": "Codex の付けた題" }),
+    );
+    let info = s.info(&id);
+    assert_eq!(info.name.as_deref(), Some("Codex の付けた題"));
+    assert_eq!(info.title.as_deref(), Some("Codex の付けた題"));
+    // Named so, it is not named again after its first message.
+    s.answered(&id, "最初の発言").await;
+    assert_eq!(s.info(&id).name.as_deref(), Some("Codex の付けた題"));
+    // A blank title names nothing.
+    s.sessions
+        .on_test_update(&id, json!({ "sessionUpdate": "session_info_update", "title": "  " }));
+    assert_eq!(s.info(&id).name.as_deref(), Some("Codex の付けた題"));
+}
+
+// 6
+#[tokio::test]
+async fn an_older_page_shows_the_turns_before_and_those_gasho_let_go_of_are_read_with_session_read() {
+    let s = Setup::new();
+    // A conversation kept whole: its older pages are Gasho's own record.
+    let id = s.launch().await;
+    s.answered(&id, "一つめ").await;
+    s.answered(&id, "二つめ").await;
+    let (page, start, total, error) = s.sessions.read_page(&id, Some(2), 2).await;
+    assert_eq!((start, total, error), (0, 4, None));
+    assert_eq!(
+        page[0].blocks,
+        vec![TranscriptBlock::Text {
+            text: "一つめ".into()
+        }]
+    );
+    assert!(s.acp.params("_session/read").is_empty());
+
+    // A conversation longer than Gasho keeps: what it let go of is read with _session/read, once.
+    let max = crate::antigravity::MAX_ENTRIES;
+    let said: Vec<(&'static str, String)> = (0..max)
+        .flat_map(|i| [("user", format!("質問{i}")), ("agent", format!("答え{i}"))])
+        .collect();
+    let said: Vec<(&'static str, &str)> = said.iter().map(|(r, t)| (*r, t.as_str())).collect();
+    s.acp.add_thread(OLD, &s.cwd, None, "2026-12-19T10:00:00Z", &said);
+    s.sessions.history_as(&s.cwd, false, None).await;
+    s.sessions.reopen(OLD, &|_| false, None).await.unwrap();
+    let (latest, start, total, error) = s.sessions.read_page(OLD, None, 10).await;
+    assert_eq!(error, None);
+    assert_eq!(total, 2 * max as i64);
+    assert_eq!(start, total - 10);
+    assert_eq!(
+        latest.last().unwrap().blocks,
+        vec![TranscriptBlock::Text {
+            text: format!("答え{}", max - 1)
+        }]
+    );
+    let (first, start, _, _) = s.sessions.read_page(OLD, Some(2), 2).await;
+    assert_eq!(start, 0);
+    let texts: Vec<TranscriptBlock> = first.into_iter().flat_map(|e| e.blocks).collect();
+    assert_eq!(
+        texts,
+        vec![
+            TranscriptBlock::Text { text: "質問0".into() },
+            TranscriptBlock::Text { text: "答え0".into() },
+        ]
+    );
+    // Read without opening it (in a process of its own), and once.
+    let read = s.acp.params("_session/read");
+    assert_eq!(read.len(), 1);
+    assert_eq!(read[0]["sessionId"], json!(OLD));
+    s.sessions.read_page(OLD, Some(4), 2).await;
+    assert_eq!(s.acp.params("_session/read").len(), 1);
+    // The turns are those of the whole conversation, as the pages count them.
+    let turns = s.sessions.turns(OLD).unwrap();
+    assert_eq!(turns.len(), max);
+    assert_eq!(turns[1].index.0, 2);
+}
+
+// 6, and for 4rtofl/Gasho.Daemon#350: a conversation read again without opening it
+#[tokio::test]
+async fn a_conversation_is_read_with_session_read_as_its_entries_without_opening_it() {
+    let s = Setup::new();
+    let id = s.launch().await;
+    s.answered(&id, "一つめ").await;
+    // Open in Gasho's process: read in a process of its own (codex-acp refuses a read of a session open on the
+    // connection).
+    let read = s.sessions.read_conversation(&id).await.unwrap();
+    let texts: Vec<(TranscriptEntryRole, Vec<TranscriptBlock>)> =
+        read.into_iter().map(|e| (e.role, e.blocks)).collect();
+    assert_eq!(
+        texts,
+        vec![
+            (
+                TranscriptEntryRole::User,
+                vec![TranscriptBlock::Text {
+                    text: "一つめ".into()
+                }]
+            ),
+            (
+                TranscriptEntryRole::Assistant,
+                vec![TranscriptBlock::Text {
+                    text: "応答：一つめ（text）".into()
+                }]
+            ),
+        ]
+    );
+    assert_eq!(s.acp.params("_session/read").len(), 1);
+    assert_eq!(s.acp.world.lock().unwrap().started, 2);
+    // Its process ends with the read; the session's own conversation is as it was.
+    until(|| s.acp.world.lock().unwrap().running == 1).await;
+    assert_eq!(s.texts(&id).len(), 2);
+    // One Codex does not have.
+    assert!(
+        s.sessions
+            .read_conversation("019a0000-0000-7000-8000-000000000099")
+            .await
+            .is_err()
+    );
+}
+
+// 7
+#[tokio::test]
+async fn a_conversation_that_went_on_elsewhere_is_caught_up_on_when_it_is_opened_again_with_nothing_twice() {
+    let s = Setup::new();
+    let id = s.launch().await;
+    s.answered(&id, "一つめ").await;
+    s.sessions.hibernate_idle(0).await;
+    // Gone on over Codex's app-server (or in Codex's own client) meanwhile.
+    s.acp.said_elsewhere(&id, "よそで続けた", "よその答え");
+    s.answered(&id, "三つめ").await;
+    assert_eq!(
+        s.said_by(&id, TranscriptEntryRole::User),
+        vec!["一つめ", "よそで続けた", "三つめ"]
+    );
+    let answers = s.said_by(&id, TranscriptEntryRole::Assistant);
+    assert_eq!(answers.len(), 3, "{answers:?}");
+    assert_eq!(answers[1], "よその答え");
+}
+
+// 7
+#[test]
+fn what_session_load_replays_after_gashos_record_is_added_and_nothing_twice() {
+    use crate::antigravity::merge_replayed;
+    use TranscriptEntryRole::{Assistant, User};
+    // Gasho's record: the commands after "!" are its own entries, sent with the next message.
+    let kept = vec![
+        entry(User, "一つめ"),
+        entry(Assistant, "答え一"),
+        entry(User, "<bash-input>ls</bash-input>"),
+        entry(User, "<bash-stdout>a</bash-stdout><bash-stderr></bash-stderr>"),
+        entry(User, "二つめ"),
+        entry(Assistant, "答え二"),
+    ];
+    let replayed = vec![
+        entry(User, "一つめ"),
+        entry(Assistant, "答え一"),
+        entry(
+            User,
+            "<bash-input>ls</bash-input>\n<bash-stdout>a</bash-stdout><bash-stderr></bash-stderr>\n\n二つめ",
+        ),
+        entry(Assistant, "答え二"),
+        entry(User, "三つめ"),
+        entry(Assistant, "答え三"),
+    ];
+    // The turns after Gasho's record.
+    assert_eq!(merge_replayed(&kept, 0, replayed.clone()), replayed[4..].to_vec());
+    // Nothing kept (a past conversation opened again): all of it.
+    assert_eq!(merge_replayed(&[], 0, replayed.clone()), replayed);
+    // The messages Gasho let go of count: what it kept starts at its second.
+    assert_eq!(merge_replayed(&kept[4..], 1, replayed.clone()), replayed[4..].to_vec());
+    // Nothing after Gasho's record: nothing.
+    assert!(merge_replayed(&kept, 0, replayed[..4].to_vec()).is_empty());
+    // A tool's result is no message of the person's.
+    let result = TranscriptEntry {
+        blocks: vec![TranscriptBlock::ToolResult {
+            content: "ok".into(),
+            is_error: false,
+            tool_use_id: Some("call_1".into()),
+        }],
+        ..entry(User, "result")
     };
-    let replayed = vec![entry("一つめ"), entry("応答")];
-    assert_eq!(crate::antigravity::merge_replayed(&[], replayed.clone()), replayed);
-    assert!(crate::antigravity::merge_replayed(&[entry("一つめ")], replayed).is_empty());
+    let mut with_result = replayed[..2].to_vec();
+    with_result.push(result);
+    assert!(merge_replayed(&kept[..2], 0, with_result).is_empty());
 }

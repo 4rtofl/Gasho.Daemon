@@ -51,7 +51,7 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
 /// How long a listing of the past conversations is used again before agy is asked again.
 const LIST_FRESH_MS: i64 = 60_000;
 /// The entries kept of a session's conversation: the latest.
-const MAX_ENTRIES: usize = 2000;
+pub(crate) const MAX_ENTRIES: usize = 2000;
 const MAX_TOOL: usize = 2000;
 const MAX_SUMMARY: usize = 200;
 /// What is kept of each of the outputs of a command after "!".
@@ -436,6 +436,23 @@ struct Saved {
     /// The commands run after "!" since the last message, with what they printed: sent before the next one.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     shell_said: Vec<String>,
+    /// The entries of the conversation no longer kept (the oldest, past MAX_ENTRIES), and the person's messages among
+    /// them (said_by_person): what the agent gives again is laid after what Gasho kept by them (merge_replayed), and
+    /// its older pages are read from the agent (read_page).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    dropped: usize,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    dropped_said: usize,
+    /// The session cursor at the end of its last turn that ended (codex-acp's `after:<turn>`, session-cursors.md), and
+    /// how many entries the conversation had then (counting those dropped): a fork is made there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    end_cursor: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    end_at: Option<usize>,
+}
+
+fn is_zero(n: &usize) -> bool {
+    *n == 0
 }
 
 type Opening = Shared<BoxFuture<'static, Result<(), String>>>;
@@ -453,8 +470,15 @@ struct Session {
     info: SessionInfo,
     rpc: Option<Arc<AcpRpc>>,
     opening: Option<Opening>,
-    /// The text being written, not recorded yet: (role, text).
+    /// The text being written, not recorded yet: (role, text), and the message it is of (messageId), when told.
     chunk: Option<(TranscriptEntryRole, String)>,
+    chunk_id: Option<String>,
+    /// The entries Gasho let go of (Saved::dropped), as the agent gave them again (read_page): until then, None.
+    older: Option<Vec<TranscriptEntry>>,
+    /// A session/load gave the end of the session (its end cursor): it is where the conversation ends once merged.
+    end_replayed: bool,
+    /// Only a conversation being read (entries_of), not a session: what it says is told to no one.
+    reading: bool,
     /// While session/load gives the conversation again: what it gave, merged with what Gasho kept once it is answered
     /// (merge_replayed).
     replay: Option<Vec<TranscriptEntry>>,
@@ -532,6 +556,10 @@ impl Session {
             rpc: None,
             opening: None,
             chunk: None,
+            chunk_id: None,
+            older: None,
+            end_replayed: false,
+            reading: false,
             replay: None,
             prompts: 0,
             turn: None,
@@ -617,17 +645,41 @@ impl Session {
         Some(entry)
     }
 
-    /// Keeps an entry of the conversation: the latest MAX_ENTRIES are kept.
+    /// Keeps an entry of the conversation: the latest MAX_ENTRIES are kept, from a message of the person's on (whole
+    /// turns go), so that what was let go of is counted by the person's messages (Saved::dropped_said).
     fn keep(&mut self, entry: TranscriptEntry) {
         self.saved.entries.push(entry);
         let over = self.saved.entries.len().saturating_sub(MAX_ENTRIES);
-        if over > 0 {
-            self.saved.entries.drain(..over);
+        if over == 0 {
+            return;
+        }
+        let cut = self
+            .saved
+            .entries
+            .iter()
+            .enumerate()
+            .skip(over)
+            .find(|(_, e)| said_by_person(e))
+            .map_or(over, |(i, _)| i);
+        let gone: Vec<TranscriptEntry> = self.saved.entries.drain(..cut).collect();
+        self.saved.dropped += gone.len();
+        self.saved.dropped_said += gone.iter().filter(|e| said_by_person(e)).count();
+        if let Some(older) = self.older.as_mut() {
+            older.extend(gone);
+        }
+    }
+
+    /// The whole conversation as the pages count it: what was let go of and read again (older), then what is kept.
+    fn whole(&self) -> std::borrow::Cow<'_, [TranscriptEntry]> {
+        match &self.older {
+            Some(o) if !o.is_empty() => std::borrow::Cow::Owned(o.iter().chain(&self.saved.entries).cloned().collect()),
+            _ => std::borrow::Cow::Borrowed(&self.saved.entries[..]),
         }
     }
 
     /// Records the text being written.
     fn flush(&mut self) -> Option<TranscriptEntry> {
+        self.chunk_id = None;
         let (role, text) = self.chunk.take()?;
         if role == TranscriptEntryRole::Assistant {
             self.last_said = Some(text.clone());
@@ -790,6 +842,8 @@ struct Inner {
     /// as_codex), shown in the account's sessions, and the plan its auth/status names.
     limits: HashMap<Option<String>, CodexLimits>,
     plans: HashMap<Option<String>, String>,
+    /// The conversations being read (entries_of), by their serials: what the agent gave of them goes there.
+    reads: HashMap<u64, Session>,
 }
 
 impl Inner {
@@ -891,11 +945,48 @@ fn tool_ids(e: &TranscriptEntry) -> Vec<String> {
 }
 
 /// What of a conversation the agent gave again (session/load's replay) goes after what Gasho kept of it: all of it
-/// when Gasho kept nothing (a past conversation opened again), else nothing. Gasho's record is fuller than the replay
-/// (its images, the commands after "!", the calls of subagents), and the screen cannot be told to take back entries it
-/// was sent: the replay is never laid over it.
-pub(crate) fn merge_replayed(kept: &[TranscriptEntry], replayed: Vec<TranscriptEntry>) -> Vec<TranscriptEntry> {
-    if kept.is_empty() { replayed } else { Vec::new() }
+/// when Gasho kept nothing (a past conversation opened again); else the turns after Gasho's record, those that went on
+/// elsewhere (over Codex's app-server, or in the agent's own client: 4rtofl/Gasho.Daemon#347). They are told apart by
+/// the person's messages (said_by_person): Gasho's record has `kept` of them and `dropped` it let go of, and the replay
+/// is taken from the one after them. Gasho's record is fuller than the replay (its images, the commands after "!", the
+/// calls of subagents), and the screen cannot be told to take back entries it was sent: the replay is never laid over
+/// it.
+pub(crate) fn merge_replayed(
+    kept: &[TranscriptEntry],
+    dropped: usize,
+    replayed: Vec<TranscriptEntry>,
+) -> Vec<TranscriptEntry> {
+    if kept.is_empty() && dropped == 0 {
+        return replayed;
+    }
+    let had = dropped + kept.iter().filter(|e| said_by_person(e)).count();
+    let mut seen = 0;
+    let after = replayed.iter().position(|e| {
+        if said_by_person(e) {
+            seen += 1;
+        }
+        seen > had
+    });
+    match after {
+        Some(i) => replayed.into_iter().skip(i).collect(),
+        None => Vec::new(),
+    }
+}
+
+/// A message of the person's in a conversation: what was sent to the agent, as Gasho records it and as the agent gives
+/// it again. Not a tool's result, a compaction, nor a command run after "!" (Gasho's own entries: the agent has it
+/// with the next message).
+pub(crate) fn said_by_person(e: &TranscriptEntry) -> bool {
+    if e.role != TranscriptEntryRole::User || e.compaction.is_some() {
+        return false;
+    }
+    let Some(TranscriptBlock::Text { text }) = e.blocks.first() else {
+        return false;
+    };
+    if e.blocks.iter().any(|b| matches!(b, TranscriptBlock::ToolResult { .. })) {
+        return false;
+    }
+    !(text.starts_with("<bash-stdout>") || (text.starts_with("<bash-input>") && text.ends_with("</bash-input>")))
 }
 
 /// The thinking level of the agent (its `levels`) for an effort level: the same, or the highest it has below it
@@ -1106,7 +1197,8 @@ pub(crate) fn hello(flavor: &Flavor, version: &str) -> Value {
     });
     if flavor.as_codex {
         h["clientCapabilities"]["subagents"] = json!({});
-        h["clientCapabilities"]["session"] = json!({ "compaction": {} });
+        // The positions of a session (session-cursors.md): a fork is made at the end of its last turn.
+        h["clientCapabilities"]["session"] = json!({ "compaction": {}, "cursors": {} });
     }
     h
 }
@@ -2218,9 +2310,13 @@ impl AgySessions {
             let mut appended = Vec::new();
             // A load that failed leaves what Gasho kept as it was.
             if opened.is_ok() {
-                for e in merge_replayed(&s.saved.entries, replayed) {
+                for e in merge_replayed(&s.saved.entries, s.saved.dropped_said, replayed) {
                     s.keep(e.clone());
                     appended.push(e);
+                }
+                // The end cursor it gave is at the end of the conversation as merged.
+                if std::mem::take(&mut s.end_replayed) {
+                    s.saved.end_at = Some(s.saved.dropped + s.saved.entries.len());
                 }
             }
             let mut learnt = false;
@@ -2712,7 +2808,7 @@ impl AgySessions {
             self.lock()
                 .sessions
                 .get(id)
-                .map(|s| begun_by(&turns_of(&s.saved.entries), &entries))
+                .map(|s| begun_by(&turns_of(&s.whole()), &entries))
                 .unwrap_or_default()
         } else {
             Vec::new()
@@ -2806,12 +2902,24 @@ impl AgySessions {
         let mut changed = false;
         let mut learnt = false;
         let codex = self.o.flavor.as_codex;
+        let quiet;
         {
             let mut inner = self.lock();
-            let Inner { sessions, models, .. } = &mut *inner;
-            let Some(s) = sessions.get_mut(id).filter(|s| s.serial == serial) else {
+            let Inner {
+                sessions,
+                models,
+                reads,
+                ..
+            } = &mut *inner;
+            // A session, or a conversation being read (entries_of).
+            let Some(s) = sessions
+                .get_mut(id)
+                .filter(|s| s.serial == serial)
+                .or_else(|| reads.get_mut(&serial))
+            else {
                 return;
             };
+            quiet = s.reading;
             let text = || update.get("content").and_then(|c| str_at(c, "text")).map(String::from);
             match str_at(update, "sessionUpdate").unwrap_or("") {
                 kind @ ("agent_message_chunk" | "user_message_chunk") => {
@@ -2825,8 +2933,14 @@ impl AgySessions {
                         TranscriptEntryRole::Assistant
                     };
                     let Some(t) = text() else { return };
-                    if s.chunk.as_ref().is_some_and(|(r, _)| *r != role) {
+                    // Another message (another messageId, as a replay tells each) is an entry of its own.
+                    let message = str_at(update, "messageId").map(String::from);
+                    let another = message.is_some() && s.chunk_id.is_some() && message != s.chunk_id;
+                    if s.chunk.as_ref().is_some_and(|(r, _)| *r != role || another) {
                         appended.extend(s.flush());
+                    }
+                    if s.chunk.is_none() {
+                        s.chunk_id = message;
                     }
                     s.chunk.get_or_insert((role, String::new())).1.push_str(&t);
                 }
@@ -2908,7 +3022,26 @@ impl AgySessions {
                     if let Some(t) = str_at(update, "title").filter(|t| !t.trim().is_empty()) {
                         s.saved.title = Some(t.to_string());
                         s.info.title = Some(t.to_string());
+                        // Codex's title is the thread's name, as its app-server's thread/name/updated tells it.
+                        if codex {
+                            s.saved.name = Some(t.to_string());
+                            s.info.name = Some(t.to_string());
+                            s.saved.auto_name = false;
+                        }
                         changed = true;
+                    }
+                }
+                // The end of the session (after:<turn>): a fork is made there (session-cursors.md). Those before a turn
+                // are not used.
+                "cursor_update" if codex => {
+                    if let Some(c) = str_at(update, "cursorId").filter(|c| c.starts_with("after:")) {
+                        s.saved.end_cursor = Some(c.to_string());
+                        if s.replay.is_some() {
+                            s.end_replayed = true;
+                        } else {
+                            appended.extend(s.flush());
+                            s.saved.end_at = Some(s.saved.dropped + s.saved.entries.len());
+                        }
                     }
                 }
                 "available_commands_update" => s.commands = commands_of(update),
@@ -2978,6 +3111,10 @@ impl AgySessions {
                 }
                 _ => {}
             }
+        }
+        // A conversation being read is told to no one.
+        if quiet {
+            return;
         }
         if !appended.is_empty() {
             self.appended(id, appended);
@@ -3266,7 +3403,46 @@ impl AgySessions {
         }
         self.save().await;
         self.changed();
+        if self.o.flavor.as_codex {
+            self.set_title(id, name).await;
+        }
         result(true)
+    }
+
+    /// Names a conversation of Codex in Codex too (session/set_title, codex-acp's docs/session-title.md), so that its
+    /// past conversations have the name: over the session's process, else over its account's (a saved session is
+    /// renamed without being loaded). One that cannot be is left named in Gasho only.
+    async fn set_title(&self, id: &str, name: &str) {
+        let Some((rpc, account)) = self
+            .lock()
+            .sessions
+            .get(id)
+            .map(|s| (s.rpc.clone().filter(|r| r.open()), s.saved.account.clone()))
+        else {
+            return;
+        };
+        let params = json!({ "sessionId": id, "title": name });
+        let set = match rpc {
+            Some(rpc) => rpc.request("session/set_title", params, Some(REQUEST_TIMEOUT)).await,
+            // The account's process for sessions: a chat's conversation is in the same CODEX_HOME.
+            None => match self.process(account.as_deref(), false).await {
+                Ok((starting, _)) => {
+                    starting
+                        .rpc()
+                        .request("session/set_title", params, Some(REQUEST_TIMEOUT))
+                        .await
+                }
+                Err(e) => {
+                    log!("could not name {}'s session {id} in it {e}", self.o.flavor.name);
+                    return;
+                }
+            },
+        };
+        match set {
+            // Listed again with the name.
+            Ok(_) => self.lock().listed.clear(),
+            Err(e) => log!("could not name {}'s session {id} in it {e}", self.o.flavor.name),
+        }
     }
 
     /// Removes the session from Gasho: closes its conversation (session/close) and ends its agy. agy has no way to
@@ -3303,7 +3479,7 @@ impl AgySessions {
 
     /// The turns of a session's conversation (session-paging), oldest first: by the entries kept, as `page` counts them.
     pub fn turns(&self, id: &str) -> Option<Vec<TranscriptTurn>> {
-        Some(turns_of(&self.lock().sessions.get(id)?.saved.entries))
+        Some(turns_of(&self.lock().sessions.get(id)?.whole()))
     }
 
     /// The inputs waiting for a session, the next one first, as the screen lists them (SessionInfo.queuedInputs): those
@@ -3357,11 +3533,141 @@ impl AgySessions {
         let Some(s) = inner.sessions.get(id) else {
             return (Vec::new(), 0, 0, Some("session not found".into()));
         };
-        let entries = &s.saved.entries;
+        let entries = s.whole();
         let total = entries.len() as i64;
         let end = before.unwrap_or(total).clamp(0, total);
         let start = (end - limit.max(0)).max(0);
         (entries[start as usize..end as usize].to_vec(), start, total, None)
+    }
+
+    /// A page of a session's conversation as `page` gives it, once what Gasho let go of has been read from the agent
+    /// (_session/read, codex-acp's: 4rtofl/Gasho.Daemon#347), so that its older pages have the turns before as Codex's
+    /// app-server's do. Read once; one that cannot be read leaves the pages to what Gasho kept.
+    pub async fn read_page(
+        self: &Arc<Self>,
+        id: &str,
+        before: Option<i64>,
+        limit: i64,
+    ) -> (Vec<TranscriptEntry>, i64, i64, Option<String>) {
+        self.read_older(id).await;
+        self.page(id, before, limit)
+    }
+
+    async fn read_older(self: &Arc<Self>, id: &str) {
+        let wanted = self.o.flavor.as_codex
+            && self
+                .lock()
+                .sessions
+                .get(id)
+                .is_some_and(|s| s.saved.dropped > 0 && s.older.is_none());
+        if !wanted {
+            return;
+        }
+        let all = match self.read_conversation(id).await {
+            Ok(a) => a,
+            Err(e) => {
+                log!(
+                    "could not read the older part of {}'s session {id} {e}",
+                    self.o.flavor.name
+                );
+                return;
+            }
+        };
+        let mut inner = self.lock();
+        let Some(s) = inner.sessions.get_mut(id).filter(|s| s.older.is_none()) else {
+            return;
+        };
+        // What comes before the first message Gasho kept, under ids of its own place (a turn's title is kept by them).
+        let mut seen = 0;
+        let cut = all
+            .iter()
+            .position(|e| {
+                if said_by_person(e) {
+                    seen += 1;
+                }
+                seen > s.saved.dropped_said
+            })
+            .unwrap_or(all.len());
+        let older = all
+            .into_iter()
+            .take(cut)
+            .enumerate()
+            .map(|(i, e)| TranscriptEntry {
+                uuid: format!("{id}:{i}"),
+                ..e
+            })
+            .collect();
+        s.older = Some(older);
+    }
+
+    /// Reads a conversation of the agent's as entries, without opening it (codex-acp's _session/read, its
+    /// docs/session-read.md): in a process of its own, as codex-acp refuses to read a session open on the connection,
+    /// with the session's account (else the default). For the older pages (read_page), and for a conversation to be read
+    /// again (4rtofl/Gasho.Daemon#350).
+    pub async fn read_conversation(self: &Arc<Self>, id: &str) -> Result<Vec<TranscriptEntry>, String> {
+        let (cwd, account) = match self.lock().sessions.get(id) {
+            Some(s) => (Some(s.info.cwd.clone()), s.saved.account.clone()),
+            None => (None, None),
+        };
+        let heard: Arc<Mutex<Vec<Value>>> = Arc::default();
+        let handler: Handler = {
+            let (heard, id) = (heard.clone(), id.to_string());
+            Arc::new(move |_: &Arc<AcpRpc>, m: Incoming| {
+                if let Incoming::Notification { method, params } = m
+                    && method == "session/update"
+                    && params.get("sessionId").and_then(Value::as_str) == Some(id.as_str())
+                    && let Some(u) = params.get("update")
+                {
+                    heard.lock().unwrap().push(u.clone());
+                }
+            })
+        };
+        let dir = cwd
+            .as_deref()
+            .filter(|c| std::path::Path::new(c).is_dir())
+            .unwrap_or("/");
+        let rpc = (self.o.start)(dir, false, account.as_deref(), "", handler)?;
+        let _closing = CloseOnDrop::new(&rpc);
+        let read = async {
+            rpc.request("initialize", hello(self.o.flavor, &self.o.version), Some(OPEN_TIMEOUT))
+                .await?;
+            let mut params = json!({ "sessionId": id });
+            if let Some(c) = &cwd {
+                params["cwd"] = json!(c);
+            }
+            rpc.request("_session/read", params, Some(OPEN_TIMEOUT)).await
+        }
+        .await;
+        read.map_err(|e| message_of(self.o.flavor, &e))?;
+        let updates = std::mem::take(&mut *heard.lock().unwrap());
+        Ok(self.entries_of(id, cwd.unwrap_or_default(), &updates))
+    }
+
+    /// The entries the updates of a conversation make, as a session's would be recorded (on_update), told to no one.
+    fn entries_of(&self, id: &str, cwd: String, updates: &[Value]) -> Vec<TranscriptEntry> {
+        let serial = {
+            let mut inner = self.lock();
+            inner.serial += 1;
+            let serial = inner.serial;
+            let saved = Saved {
+                session_id: id.into(),
+                cwd,
+                ..Saved::default()
+            };
+            let mut s = Session::new(serial, saved, self.o.flavor.kind);
+            s.reading = true;
+            s.replay = Some(Vec::new());
+            inner.reads.insert(serial, s);
+            serial
+        };
+        for u in updates {
+            self.on_update(id, serial, u);
+        }
+        let Some(mut s) = self.lock().reads.remove(&serial) else {
+            return Vec::new();
+        };
+        s.flush();
+        s.replay.take().unwrap_or_default()
     }
 
     pub async fn refresh_details(&self) {
@@ -3438,19 +3744,33 @@ impl AgySessions {
     /// The conversations agy keeps for `folder` (and the folders inside it) that no session here has open, as agy
     /// lists them (session/list, in a process of agy started for it). A listing is used again for LIST_FRESH_MS.
     pub async fn history(&self, folder: &str, subfolders: bool) -> Vec<PastConversation> {
+        self.history_as(folder, subfolders, None).await
+    }
+
+    /// The conversations of `folder` as `history` lists them, with the account `account` (a shared process's: Codex's
+    /// account, whose sessions' process lists them). Codex's (as_codex) are asked for by the folder (session/list's
+    /// cwd) unless those inside it are wanted too, and are titled as its app-server's threads are (history.rs's
+    /// codex_conversation): the name, else the first message, as one line (4rtofl/Gasho.Daemon#347).
+    pub async fn history_as(&self, folder: &str, subfolders: bool, account: Option<&str>) -> Vec<PastConversation> {
+        let codex = self.o.flavor.as_codex;
+        let cwd = (codex && !subfolders).then_some(folder);
+        let key = match cwd {
+            Some(_) => format!("{folder}\n="),
+            None => folder.to_string(),
+        };
         let listed = {
             let inner = self.lock();
             inner
                 .listed
-                .get(folder)
+                .get(&key)
                 .filter(|(at, _)| now_ms() - at < LIST_FRESH_MS)
                 .map(|(_, l)| l.clone())
         };
         let listed = match listed {
             Some(l) => l,
-            None => match self.list(folder).await {
+            None => match self.list(folder, cwd, account).await {
                 Ok(l) => {
-                    self.lock().listed.insert(folder.into(), (now_ms(), l.clone()));
+                    self.lock().listed.insert(key, (now_ms(), l.clone()));
                     l
                 }
                 Err(e) => {
@@ -3468,38 +3788,63 @@ impl AgySessions {
                 if open.contains(id) || !crate::history::in_folder(cwd, folder, subfolders) {
                     return None;
                 }
+                let title = if codex {
+                    str_at(c, "title").and_then(crate::history::one_line)
+                } else {
+                    str_at(c, "title").map(|t| clip(t, 80))
+                };
                 Some(PastConversation {
                     agent: Some(self.o.flavor.kind),
                     cwd: cwd.into(),
                     last_activity_at: Int(str_at(c, "updatedAt").and_then(ms_of_iso).unwrap_or(0)),
                     session_id: id.into(),
-                    title: str_at(c, "title").map(|t| clip(t, 80)),
+                    title,
                 })
             })
             .collect()
     }
 
-    async fn list(&self, folder: &str) -> Result<Vec<Value>, String> {
-        let cwd = if std::path::Path::new(folder).is_dir() {
-            folder
+    /// The conversations the agent lists (session/list), of the folder `cwd` when it is given, else of every folder.
+    /// A shared process's agent (Flavor::shared) lists them in the process of `account`'s sessions; else in a process
+    /// started in `folder` for it, with the default account.
+    async fn list(&self, folder: &str, cwd: Option<&str>, account: Option<&str>) -> Result<Vec<Value>, String> {
+        let mut starting = None;
+        let mut closing = None;
+        let rpc = if self.o.flavor.shared {
+            let (s, _) = self.process(account, false).await?;
+            let rpc = s.rpc();
+            starting = Some(s);
+            rpc
         } else {
-            "/"
+            let dir = if std::path::Path::new(folder).is_dir() {
+                folder
+            } else {
+                "/"
+            };
+            // Only listed, with the default account: no conversation goes on in it.
+            let rpc = (self.o.start)(dir, false, None, "", Arc::new(|_: &Arc<AcpRpc>, _| {}))?;
+            // Closed also when the listing is given up on (its future dropped by a timeout).
+            closing = Some(CloseOnDrop::new(&rpc));
+            rpc
         };
-        // Only listed, with the default account: no conversation goes on in it.
-        let rpc = (self.o.start)(cwd, false, None, "", Arc::new(|_: &Arc<AcpRpc>, _| {}))?;
-        // Closed also when the listing is given up on (its future dropped by a timeout).
-        let _closing = CloseOnDrop::new(&rpc);
+        let _held = (starting, closing);
+        let shared = self.o.flavor.shared;
         let listed = async {
-            rpc.request("initialize", hello(self.o.flavor, &self.o.version), Some(OPEN_TIMEOUT))
-                .await?;
+            if !shared {
+                rpc.request("initialize", hello(self.o.flavor, &self.o.version), Some(OPEN_TIMEOUT))
+                    .await?;
+            }
             let mut all = Vec::new();
             let mut cursor: Option<String> = None;
             // A few pages at most.
             for _ in 0..5 {
-                let params = match &cursor {
+                let mut params = match &cursor {
                     Some(c) => json!({ "cursor": c }),
                     None => json!({}),
                 };
+                if let Some(c) = cwd {
+                    params["cwd"] = json!(c);
+                }
                 let page = rpc.request("session/list", params, Some(REQUEST_TIMEOUT)).await?;
                 all.extend(
                     page.get("sessions")
@@ -3536,6 +3881,17 @@ impl AgySessions {
             .listed
             .values()
             .find_map(|(_, l)| l.iter().find(|c| str_at(c, "sessionId") == Some(id)).cloned());
+        // Codex's: one the last listings do not have is looked for among all of its threads (the screen may ask for one
+        // listed by Codex's app-server, or before a restart).
+        let found = match found {
+            Some(f) => Some(f),
+            None if self.o.flavor.as_codex => self
+                .list("/", None, account.as_deref())
+                .await
+                .ok()
+                .and_then(|l| l.into_iter().find(|c| str_at(c, "sessionId") == Some(id))),
+            None => None,
+        };
         let Some(found) = found else {
             return Err(crate::history::NO_RECORD.into());
         };
@@ -3576,6 +3932,137 @@ impl AgySessions {
         self.save().await;
         self.changed();
         Ok(id.into())
+    }
+
+    /// The account a session runs with (as kept: None for the default when it is not).
+    pub fn account_of(&self, id: &str) -> Option<String> {
+        self.lock().sessions.get(id)?.saved.account.clone()
+    }
+
+    /// Forks a session of Codex (as_codex) as a new one named `name` (session/fork, codex-acp's): at the end of its last
+    /// turn that ended (its end cursor, session-cursors.md), as Codex cuts whole turns. The copy starts with what Gasho
+    /// kept of the conversation up to there, and goes on in the process of `account` (else the session's), in its
+    /// folder, with its rule, its tools and its model; the session itself goes on as it was.
+    pub async fn fork(self: &Arc<Self>, id: &str, name: &str, account: Option<String>) -> Result<String, String> {
+        let (cwd, chat, tools, own, cursor, entries, dropped, dropped_said, model, level, profile) = {
+            let inner = self.lock();
+            let s = inner.sessions.get(id).ok_or(NO_SESSION)?;
+            // While a turn runs, up to the end of the last one that ended; else all of it.
+            let working = s.turn.is_some() || s.sending;
+            let upto = match (working, s.saved.end_at) {
+                (true, Some(at)) => at.saturating_sub(s.saved.dropped).min(s.saved.entries.len()),
+                (true, None) => s.saved.entries.iter().rposition(said_by_person).unwrap_or(0),
+                (false, _) => s.saved.entries.len(),
+            };
+            (
+                s.info.cwd.clone(),
+                s.saved.profile.is_some(),
+                s.saved.tools,
+                s.saved.account.clone(),
+                s.saved.end_cursor.clone(),
+                s.saved.entries[..upto].to_vec(),
+                s.saved.dropped,
+                s.saved.dropped_said,
+                s.saved.model.clone(),
+                s.saved.level.clone(),
+                s.saved.profile.clone(),
+            )
+        };
+        let account = account.or(own);
+        // A chat's copy goes on as a chat, in the process of chats.
+        let (starting, caps) = self.process(account.as_deref(), chat).await?;
+        let rpc = starting.rpc();
+        if !offers(&caps, "fork") {
+            return Err(format!("この {} は、会話をフォークできません。", self.o.flavor.name));
+        }
+        // A copy of a chat is a chat too, without the rule; the screen tools as a session started now has them.
+        let tools = if chat { tools } else { tools.again((self.o.mcp_tools)()) };
+        let mcp = self.server(tools, None);
+        let tools = mcp.as_ref().map_or_else(Tools::default, |m| m.tools);
+        let instructions = if chat {
+            String::new()
+        } else {
+            (self.o.instructions)(tools)
+        };
+        let mut params = json!({ "sessionId": id, "cwd": cwd, "mcpServers": servers_of(mcp.as_ref()) });
+        if self.o.flavor.system_prompt && !instructions.is_empty() {
+            params["systemPrompt"] = system_prompt(&instructions);
+        }
+        if let Some(c) = &cursor {
+            params["cursorId"] = json!(c);
+        }
+        let forked = rpc
+            .request("session/fork", params, Some(OPEN_TIMEOUT))
+            .await
+            .map_err(|e| message_of(self.o.flavor, &e))?;
+        let fork = str_at(&forked, "sessionId")
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| format!("{} がセッションの ID を返しませんでした。", self.o.flavor.name))?
+            .to_string();
+        if let (Some(key), Some(keys)) = (mcp.as_ref().and_then(GashoMcp::key), &self.o.screen_keys) {
+            keys.bind(key, &fork);
+        }
+        let now = now_ms();
+        let saved = Saved {
+            session_id: fork.clone(),
+            cwd,
+            name: Some(name.into()),
+            launched_at: now,
+            last_activity_at: now,
+            level,
+            model,
+            profile,
+            entries,
+            tools,
+            account,
+            dropped,
+            dropped_said,
+            ..Saved::default()
+        };
+        let config = forked.get("configOptions").unwrap_or(&Value::Null);
+        let (serial, heard, learnt) = {
+            let mut inner = self.lock();
+            let heard = inner.take_early(&rpc, &fork);
+            inner.serial += 1;
+            let serial = inner.serial;
+            let mut s = Session::new(serial, saved, self.o.flavor.kind);
+            s.apply_config(config, false);
+            if rpc.open() {
+                s.rpc = Some(rpc.clone());
+                s.hibernated = false;
+            }
+            inner.sessions.insert(fork.clone(), s);
+            let learnt = learn(&mut inner.models, config, false);
+            (serial, heard, learnt)
+        };
+        // The copy has the process now.
+        drop(starting);
+        if learnt {
+            self.models_learnt();
+        }
+        for m in heard {
+            self.on_incoming(&rpc, m);
+        }
+        // On the model and at the level of the session, as it is opened again.
+        let (model, level) = self
+            .lock()
+            .session(&fork, serial)
+            .map(|s| (s.saved.model.clone(), s.saved.level.clone()))
+            .unwrap_or_default();
+        let (model_set, level_set) = self
+            .switch(&fork, serial, model.as_deref(), level.as_deref(), false)
+            .await;
+        for e in [model_set.err(), level_set.err()].into_iter().flatten() {
+            log!(
+                "could not set the fork {fork} of {}'s session {id} as it ran {e}",
+                self.o.flavor.name
+            );
+        }
+        self.describe(&fork, serial).await;
+        self.save().await;
+        self.changed();
+        log!("forked {}'s session {id} as {fork}", self.o.flavor.name);
+        Ok(fork)
     }
 
     /// One write at a time, renamed over the file, so that an exit while writing leaves the last one.

@@ -37,7 +37,19 @@ gasho-daemon setting off codex-acp
 - Gasho の決まりは `session/new`・`session/load` の `systemPrompt` で、Gasho の MCP サーバーは `mcpServers` で渡します。
 - 放っておいたセッションは休止し（`session/close`）、次の入力で `session/load` で開き直します。codex-acp が再生する会話は、Gasho が持つ会話に重ねません。
 - 画面で「!」に続けて打ったコマンドは、Codex ではなく gasho-daemon が、セッションのフォルダーで、利用者のシェルで走らせます。コマンドと出力は会話に出て、次のメッセージの前に添えて Codex に届きます。「止める」で止まります。`gasho-daemon session send` から送った「!」の文は、そのまま Codex に届きます。
-- 過去の会話の一覧と開き直しは、まだ app-server の道で行います。
+
+## 過去の会話（4rtofl/Gasho.Daemon#347）
+
+設定 `codex-acp` が On で codex-acp が見つかるときは、Codex の過去の会話の一覧・開き直し・フォーク・名前も codex-acp で動きます。
+
+- フォルダーの過去の会話は `session/list`（`cwd` でフォルダーを絞る。中のフォルダーも見るときは絞らずに読む）で、既定のアカウントの codex-acp から読みます。題は app-server の道と同じく、会話の名前、無ければ最初の発言を 1 行にしたものです。
+- 過去の会話を開き直すと `session/load` で読み込み、それまでの会話が出て、続きから入力できます。
+- フォークは `session/fork` で、最後に終わったターンの後の位置（codex-acp の session cursors の `after:<ターン>`）で作ります。作業中のターンは入りません。
+- Gasho で名前を変えると、`session/set_title` で Codex にも残り、過去の会話の一覧にその名前が出ます。codex-acp が `session_info_update` で知らせる題は、app-server の `thread/name/updated` と同じに、セッションの名前になります。
+- Gasho が持つ会話は、新しいほうの 2000 件までです。めくる画面でそれより前を開くと、`_session/read` で（開き直さずに、別の codex-acp のプロセスで）読みます。
+- Gasho が会話を持っているセッションを `session/load` で開き直したときは、Gasho の記録より後のターン（app-server や Codex のアプリで続けたもの）だけを足します。重なりは、利用者の発言の数で見分けます。
+
+app-server で始めた会話も codex-acp で始めた会話も、同じ Codex のスレッド（`CODEX_HOME` の記録）なので、設定を切り替えても、もう一方で開き直して続けられます。
 
 ## アカウントと Just Chat
 
