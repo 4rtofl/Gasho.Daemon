@@ -1483,7 +1483,7 @@ fn a_claude_code_that_gasho_is_starting_or_removing_is_neither_sent_nor_ended_as
 }
 
 #[test]
-fn after_clear_a_session_started_from_gasho_goes_on_under_its_new_id_with_its_waiting_inputs_and_attachments() {
+fn after_clear_a_session_started_from_gasho_goes_on_under_its_new_id_with_its_waiting_inputs_attachments_and_pin() {
     rt().block_on(async {
         let f = fixture();
         let fake = Arc::new(FakeStart::new(&f));
@@ -1508,6 +1508,7 @@ fn after_clear_a_session_started_from_gasho_goes_on_under_its_new_id_with_its_wa
         for id in [OLD, NEW, OTHER] {
             std::fs::create_dir_all(f.dir.join("attachments").join(id)).unwrap();
         }
+        d.l().pins.set(OLD, true);
         // A Claude Code that got the same PID after the session was recorded is another one.
         agents(NEW, launched_at + 1000);
         d.refresh_wait().await;
@@ -1516,6 +1517,7 @@ fn after_clear_a_session_started_from_gasho_goes_on_under_its_new_id_with_its_wa
         agents(NEW, launched_at - 1000);
         d.refresh_wait().await;
         assert!(!d.managed().has(OLD));
+        assert!(d.l().pins.has(NEW) && !d.l().pins.has(OLD));
         assert_eq!(d.managed().waiting(NEW)[0].text, "次の指示");
         let last = sessions_sent(&mut sent).pop().unwrap();
         let s = last.iter().find(|s| s["sessionId"] == NEW).unwrap();
@@ -1536,7 +1538,7 @@ fn after_clear_a_session_started_from_gasho_goes_on_under_its_new_id_with_its_wa
         let r = d.input("r3", OLD, "前の ID で", Switches::default(), Vec::new()).await;
         assert_eq!(r.queued, Some(true));
         assert_eq!(d.managed().pending(NEW), 2);
-        // The files attached before /clear stay while the session runs, and go with it.
+        // The files attached before /clear stay while the session runs, and go with it, as its pin does.
         d.prune_attachments();
         let mut left: Vec<String> = std::fs::read_dir(f.dir.join("attachments"))
             .unwrap()
@@ -1546,6 +1548,7 @@ fn after_clear_a_session_started_from_gasho_goes_on_under_its_new_id_with_its_wa
         assert_eq!(left, [OLD, NEW]);
         assert!(d.remove(NEW).await.ok);
         assert_eq!(std::fs::read_dir(f.dir.join("attachments")).unwrap().count(), 0);
+        assert_eq!(std::fs::read_to_string(f.dir.join("pinned-sessions.json")).unwrap(), "[]\n");
         assert!(!is_alive(claude));
         kill_child(&claude_c);
     });
