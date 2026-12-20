@@ -7,7 +7,8 @@
 // itself, so the two go into one folder, built from one source: a session's terminal host must know what the daemon of
 // its version asks of it (the question hook, #15). Needs cargo (and rustup, for a release target). For darwin, both are
 // signed as sign.ts says: with Developer ID and notarized when the release's secrets are there, with a certificate of
-// the run for GASHO_SIGNING=trial (CI), else left as the linker signed them (ad hoc), with a warning.
+// the run for GASHO_SIGNING=trial (CI), else left as the linker signed them (ad hoc), with a warning. They are built
+// with the release's profile, or with ci (Cargo.toml: lighter, for a pull request's CI) for GASHO_CARGO_PROFILE=ci.
 //
 //   node scripts/native.ts                       for this machine
 //   node scripts/native.ts <platform>-<arch>     for one of RELEASE_TARGETS (the release builds each on a runner of its
@@ -48,17 +49,28 @@ export function sourceHash(): string {
   return h.digest("hex");
 }
 
+/** Cargo's profiles native.ts builds with (GASHO_CARGO_PROFILE): the release's, the default, and CI's lighter one. */
+const CARGO_PROFILES = ["release", "ci"];
+
+/** What cargo builds with for GASHO_CARGO_PROFILE, and the folder of target/ (of the target) the programs are put in. */
+export function cargoProfile(env: NodeJS.ProcessEnv): { args: string[]; dir: string } {
+  const profile = env.GASHO_CARGO_PROFILE || "release";
+  if (!CARGO_PROFILES.includes(profile)) throw new Error(`GASHO_CARGO_PROFILE is ${profile}: it is ${CARGO_PROFILES.join(", ")} or not set`);
+  return profile === "release" ? { args: ["--release"], dir: "release" } : { args: ["--profile", profile], dir: profile };
+}
+
 function build(platform: string, target: string | undefined): void {
   // The build (the crates' build scripts) does not see the secrets of the signature: sign.ts alone reads them.
   const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !(APPLE_SECRETS as readonly string[]).includes(k)));
   if (target) execFileSync("rustup", ["target", "add", target], { stdio: "inherit", cwd: ROOT, env });
-  const args = ["build", "--release", "--locked", "-p", "gasho-daemon", "-p", "gasho-terminal-host", ...(target ? ["--target", target] : [])];
+  const profile = cargoProfile(process.env);
+  const args = ["build", ...profile.args, "--locked", "-p", "gasho-daemon", "-p", "gasho-terminal-host", ...(target ? ["--target", target] : [])];
   execFileSync("cargo", args, { stdio: "inherit", cwd: ROOT, env });
   const targetDir = process.env.CARGO_TARGET_DIR ? path.resolve(ROOT, process.env.CARGO_TARGET_DIR) : path.join(ROOT, "target");
   const dir = path.join(NATIVE_DIR, platform);
   fs.mkdirSync(dir, { recursive: true });
   for (const name of BINARIES) {
-    const built = path.join(targetDir, ...(target ? [target] : []), "release", name);
+    const built = path.join(targetDir, ...(target ? [target] : []), profile.dir, name);
     fs.copyFileSync(built, path.join(dir, name));
     fs.chmodSync(path.join(dir, name), 0o755);
   }

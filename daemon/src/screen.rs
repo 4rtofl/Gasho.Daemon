@@ -158,8 +158,10 @@ pub fn at_bottom(screen: &str, re: &Regex, n: usize) -> bool {
 
 /// Claude's question (AskUserQuestion) in Claude Code's own dialog at the bottom of the screen, found by its key help
 /// ("Enter to select · … · Esc to cancel", in lowercase from 2.1.345) under a question's heading ("☐ 版の番号" in 2.1.325,
-/// "Ask · 好きな色" in 2.1.339), or by its last choice "Chat about this" (2.1.325). `question`: the first line of its
-/// question, as far as the screen shows it.
+/// "Ask · 好きな色" in 2.1.339, and in 2.1.353 for more than one question the row of their tabs with no "·" after "Ask",
+/// "Ask  No.51 区分の版   No.53 掃除対象", wrapped onto more lines in a narrow pane and ending with "Submit"), or by its
+/// last choice "Chat about this" (2.1.325). Under the key help can be the rule with the session's name (2.1.353,
+/// "──── <名前> ─"). `question`: the first line of its question, as far as the screen shows it.
 #[derive(Debug, PartialEq)]
 pub struct QuestionDialog {
     pub question: Option<String>,
@@ -169,24 +171,45 @@ pub struct QuestionDialog {
 /// descriptions.
 const QUESTION_LINES: usize = 30;
 
+/// How many lines a row of the questions' tabs (2.1.353) is looked for its end ("Submit") in, after its first line.
+const TAB_ROW_LINES: usize = 3;
+
 pub fn question_dialog(screen: &str) -> Option<QuestionDialog> {
     let lines = bottom_lines(screen, QUESTION_LINES);
     let chat = at_bottom(screen, regex!(r"Chat about this"), 12);
     let keys = at_bottom(screen, regex!(r"(?i)Enter to select\b.*\bEsc to cancel"), 3);
     let heading = lines
         .iter()
-        .rposition(|l| regex!(r"^\s*(?:[☐☒✔]\s|Ask · )").is_match(l));
+        .rposition(|l| regex!(r"^\s*(?:[☐☒✔]\s|Ask(?: · |\s{2,}\S))").is_match(l));
     if !(chat || (keys && heading.is_some())) {
         return None;
     }
-    // 2.1.325 draws the question after a bar ("│ どちらの版にしますか？"); 2.1.339 on the line under the heading.
-    let barred = lines
-        .iter()
-        .rev()
-        .find_map(|l| regex!(r"^\s*│\s+(\S.*)$").captures(l).map(|c| c[1].to_string()));
-    let under = heading.and_then(|at| {
-        lines[at + 1..]
-            .iter()
+    // Where the question starts: after the heading, and after the rest of a row of tabs wrapped onto more lines
+    // ("   No.10/39 集約   No.62 日程   Submit"), which is not the question.
+    let submit = regex!(r"\bSubmit$");
+    let body = heading.map_or(0, |at| {
+        let wrapped = regex!(r"^\s*Ask\s{2,}").is_match(lines[at]) && !submit.is_match(lines[at]);
+        let end = if wrapped {
+            lines[at + 1..]
+                .iter()
+                .take(TAB_ROW_LINES)
+                .position(|l| submit.is_match(l))
+                .map_or(at, |i| at + 1 + i)
+        } else {
+            at
+        };
+        end + 1
+    });
+    let rest = &lines[body..];
+    // 2.1.325 draws the question after a bar ("│ どちらの版にしますか？"), and 2.1.353 a long one on more such lines;
+    // 2.1.339 on the line under the heading.
+    let bar = regex!(r"^\s*│\s+(\S.*)$");
+    let barred = rest.iter().rposition(|l| bar.is_match(l)).and_then(|last| {
+        let first = rest[..last].iter().rposition(|l| !bar.is_match(l)).map_or(0, |i| i + 1);
+        bar.captures(rest[first]).map(|c| c[1].to_string())
+    });
+    let under = heading.and_then(|_| {
+        rest.iter()
             .map(|l| l.trim())
             .find(|l| !l.is_empty())
             .filter(|l| !regex!(r"^(?:❯\s*)?\d+\.\s").is_match(l))
@@ -617,11 +640,17 @@ pub fn model_picker_options(screen: &str) -> Vec<PickerOption> {
             continue;
         };
         let label = &m[2];
+        // A label too long for its column wraps, and its ✔ is then drawn at the start of the description column
+        // ("Default             ✔  Opus 5.5" above "(recommended)", in 2.1.353 at 50 columns).
+        let detail = m.get(3).map(|d| d.as_str());
+        let checked_detail = detail.is_some_and(|d| d.starts_with('✔'));
         options.push(PickerOption {
             label: regex!(r"\s*✔\s*$").replace(label, "").trim().to_string(),
-            detail: m.get(3).map(|d| d.as_str().trim().to_string()),
+            detail: detail
+                .map(|d| d.trim_start_matches('✔').trim().to_string())
+                .filter(|d| !d.is_empty()),
             cursor: m.get(1).is_some(),
-            current: label.contains('✔'),
+            current: label.contains('✔') || checked_detail,
         });
     }
     options

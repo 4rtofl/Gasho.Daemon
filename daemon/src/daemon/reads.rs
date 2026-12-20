@@ -5,7 +5,7 @@
 // What the Gasho screen reads of a session (the parts of daemon.ts that #3 moves): a page of its conversation, the
 // git graph of its repository, the folders and files of its folder (and a text file written back), the files Claude
 // sent in it and those the user attached to it, the skills its Claude Code takes, and the plan's usage limits (those of
-// each saved account).
+// each saved account). And GitHub's issues and pull requests that the numbers in a reply name (github.refs).
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
@@ -172,6 +172,26 @@ impl Daemon {
             }),
             H::SessionSkills { request_id, session_id } => spawn(self, move |d| async move {
                 let result = d.skills(&session_id).await;
+                d.hub.send(DaemonToHub::CommandResult { request_id, result });
+            }),
+            H::GithubRefs { request_id, refs } => spawn(self, move |d| async move {
+                let result = if !d.beta_enabled(super::beta::GITHUB_REF_CARDS) {
+                    failed("Issue・PR のカードは Beta 機能です。Beta 機能の画面で On にしてください。")
+                } else {
+                    match d.github_refs.read(&d.cfg.gh_bin, &refs).await {
+                        Ok(read) => CommandResult {
+                            github_refs: Some(read),
+                            ..ok()
+                        },
+                        Err(e) => {
+                            log!("could not read GitHub's issues and pull requests: {}", e.message);
+                            CommandResult {
+                                github_error: Some(e.kind),
+                                ..failed(&e.message)
+                            }
+                        }
+                    }
+                };
                 d.hub.send(DaemonToHub::CommandResult { request_id, result });
             }),
             H::FileWrite {
@@ -465,6 +485,7 @@ echo '{"command":{"name":"usage","data":{"groups":[{"name":"Gemini Models","desc
         d.accounts = Accounts::load(AccountsOptions {
             state_dir: root.to_path_buf(),
             claude_home: root.join("claude-dir"),
+            claude_json: root.join(".claude.json"),
             codex_home: Some(codex_home),
             agy_home: root.join("agy-home"),
             claude_bin: claude,

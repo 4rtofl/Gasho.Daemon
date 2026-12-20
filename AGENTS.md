@@ -6,7 +6,7 @@ SPDX-License-Identifier: MPL-2.0
 
 # エージェントへの決まり
 
-Gasho.Daemon で作業するエージェント（Claude Code・Codex など）が守ることです。`CLAUDE.md` は、このファイルを読み込むだけです。Gasho の 9 つのリポジトリで、リポジトリ名のほかは同じ文面にしています。
+Gasho.Daemon で作業するエージェント（Claude Code・Codex など）が守ることです。`CLAUDE.md` は、このファイルを読み込むだけです。Gasho の 10 のリポジトリで、リポジトリ名のほかは同じ文面にしています。
 
 貢献の決まりは [Gasho.Epic の CONTRIBUTING.md](https://github.com/4rtofl/Gasho.Epic/blob/main/CONTRIBUTING.md) に、このリポジトリの必須のチェックと手元で確かめるコマンドは [CONTRIBUTING.md](CONTRIBUTING.md) にあり、エージェントもそれに従います。ここには、エージェントが作業の中で必ず守ることを抜き出します。
 
@@ -32,13 +32,15 @@ games=$(gh api repos/4rtofl/Gasho.Epic/issues/<親の番号>/parent -q .number 2
 - ブランチは、このリポジトリに `feat/<sub-issue の番号>-<短い名前>` で作ります。不具合を直すときは `fix/<sub-issue の番号>-<短い名前>` にします。fork からは出しません
 - PR の題は、やることを日本語の「〜する」で書き、末尾に `（4rtofl/Gasho.Epic#<親の番号>）` を付けます。題の番号は、Gasho.Epic の親の Issue の番号です
 - PR の本文には、作業した sub-issue を `Closes 4rtofl/Gasho.Daemon#<sub-issue の番号>` と書きます。マージで sub-issue が閉じます
+- PR の本文には、`## 完了の条件と試験` の節も書きます。閉じる sub-issue の「完了の条件」を同じ番号で並べ、それぞれに `試験：`（確かめる試験のファイルと名前）か `試験にしない：`（わけと確かめ方）の行を書きます。この節が無い・項目の数が合わない・どちらの行も無い項目がある sub PR があると、Epic の PR は通りません（[Gasho.Epic#1105](https://github.com/4rtofl/Gasho.Epic/issues/1105)）
 - PR は、作った人が自分を Assign します（`gh pr create --assignee @me`）。Gasho.Epic の Epic の PR には、bot が sub PR の Assignee を足します
 - コミットには、エージェントの trailer を付けます（Claude Code なら `Co-Authored-By:` と `Claude-Session:`）
 - 自分ではマージしません。マージは、自動マージか人が行います
 
 ## ビルドと試験
 
-- Gasho.Daemon・Gasho.GPUI（Rust）と Gasho.Mobile（Gradle・Xcode）では、ビルドと試験（`cargo build`・`cargo clippy`・`cargo test`、`./gradlew` のテストとビルド、`xcodebuild`）を手元で流しません。手元で流すのは、そのリポジトリの CONTRIBUTING.md の「手元で確かめる」にある軽い確かめ（`cargo fmt --all --check`・`reuse lint` など）だけです。ほかは PR の CI に任せ、落ちたら `gh run view <run> --log-failed` で読んで直します。Gasho.Epic の submodule の中でも同じです
+- Gasho.Daemon・Gasho.GPUI・Gasho.Senju・Gasho.Installer（Rust）、Gasho.Mobile（Gradle・Xcode）、Gasho.iOS（Rust・Xcode）では、ビルドと試験（`cargo build`・`cargo clippy`・`cargo test`、`./gradlew` のテストとビルド、`xcodebuild`）を手元で流しません。手元で流すのは、そのリポジトリの CONTRIBUTING.md の「手元で確かめる」にある軽い確かめ（`cargo fmt --all --check`・`reuse lint` など）だけです。ほかは PR の CI に任せ、落ちたら `gh run view <run> --log-failed` で読んで直します。Gasho.Epic の submodule の中でも同じです
+- 完了の条件ごとの試験は、実装より先のコミットに書きます。手元で試験を流すリポジトリでは、実装の前に流して、落ちることを確かめます。上の項目で手元で試験を流さないリポジトリでは、落ちることの確かめは求めません
 - 試す前にマージされたくないときは、Draft の PR で CI を回します。sub PR の自動マージは Draft を対象にしません
 - できたバイナリが要るとき（画面を撮る、動きを確かめる）は、手元でビルドせず、そのリポジトリの CONTRIBUTING.md の手順で GitHub Actions にビルドさせ、Artifact を `gh run download` で受け取ります
 - 利用者が手元でのビルドを頼んだときと、GitHub Actions が使えないときだけ、手元でビルドします
@@ -49,7 +51,7 @@ games=$(gh api repos/4rtofl/Gasho.Epic/issues/<親の番号>/parent -q .number 2
 - Approve が付いたら、続けて、Epic の PR がマージされたか（`state` が `MERGED`）を監視のタスクで確かめます
 - マージされずに止まったとき（必須のチェックが落ちた、`hold` が付いた、PR が閉じられた、Approve が外れた）は、理由を調べて利用者に知らせます
 - 待つあいだは、通知や監視のタスクで待ち、短い間隔で問い合わせ続けません
-- sub-issue がすべて Gasho.GPUI か Gasho.Installer にある親は、Approve を待たずに進む扱い（[Gasho.Epic#677](https://github.com/4rtofl/Gasho.Epic/issues/677)・[Gasho.Epic#1065](https://github.com/4rtofl/Gasho.Epic/issues/1065)）なので、マージの確認だけをします
+- sub-issue がすべて Gasho.GPUI・Gasho.Installer・Gasho.Senju のどれかにある親は、Approve を待たずに進む扱い（[Gasho.Epic#677](https://github.com/4rtofl/Gasho.Epic/issues/677)・[Gasho.Epic#1065](https://github.com/4rtofl/Gasho.Epic/issues/1065)・[Gasho.Epic#1112](https://github.com/4rtofl/Gasho.Epic/issues/1112)）なので、マージの確認だけをします
 
 ```sh
 gh pr view <番号> -R 4rtofl/Gasho.Epic --json state,reviewDecision,labels,statusCheckRollup

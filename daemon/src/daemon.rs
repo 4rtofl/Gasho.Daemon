@@ -276,6 +276,8 @@ pub struct Daemon {
     pub(crate) accounts: Arc<crate::accounts::Accounts>,
     /// The Beta features enabled for this gasho-daemon, as the Gasho server tells (beta.rs).
     beta: beta::BetaFeatures,
+    /// What github.refs read of GitHub's issues and pull requests, kept a while (github_refs.rs).
+    github_refs: crate::github_refs::GitHubRefs,
     /// What the sessions wait for before they go on by themselves (awaiting.rs).
     awaiting: awaiting::Awaiting,
     /// The automations that start sessions on GitHub's events (automations.rs, 4rtofl/Gasho.Epic#251).
@@ -369,6 +371,8 @@ fn failed(error: &str) -> CommandResult {
         automation_runs: None,
         changes: None,
         cloneable: None,
+        github_error: None,
+        github_refs: None,
         conflict: None,
         ended: None,
         error: Some(error.to_string()),
@@ -404,6 +408,12 @@ impl Daemon {
         let accounts = crate::accounts::Accounts::load(crate::accounts::AccountsOptions {
             state_dir: cfg.accounts_state_dir(),
             claude_home: cfg.claude_dir.clone(),
+            // The mocks' "home" (mock_agents.rs) is not the person's: its .claude.json is in its folder.
+            claude_json: if cfg.mock_home.is_some() {
+                cfg.claude_dir.join(".claude.json")
+            } else {
+                home_dir().join(".claude.json")
+            },
             codex_home: cfg.codex_home.clone(),
             agy_home: cfg.agy_home.clone(),
             claude_bin: cfg.claude_bin.clone(),
@@ -489,6 +499,7 @@ impl Daemon {
             shells,
             accounts,
             beta: beta::BetaFeatures::default(),
+            github_refs: crate::github_refs::GitHubRefs::default(),
             awaiting: awaiting::Awaiting::default(),
             automations,
             screen: screen::ScreenTools::new(&cfg_state_dir),
@@ -1437,9 +1448,11 @@ impl Daemon {
     pub(crate) async fn refresh_claude(self: &Arc<Self>) {
         use crate::accounts::Agent;
         let read = self.claude_read.fetch_add(1, Ordering::SeqCst) + 1;
-        let env = self.accounts.default_env(Agent::Claude);
+        let default = self.accounts.default_id(Agent::Claude);
+        let env = self.accounts.env(Agent::Claude, &default);
+        let claude_json = self.accounts.claude_json(&default);
         let (claude, accounts_changed) = tokio::join!(
-            machine::detect_claude(&self.cfg.claude_bin, &env),
+            machine::detect_claude(&self.cfg.claude_bin, &env, &claude_json),
             self.accounts.refresh(Agent::Claude)
         );
         {
@@ -1578,6 +1591,7 @@ impl Daemon {
             can_launch: s.can_launch,
             can_list_skills: Some(true),
             can_list_cloneable: Some(true),
+            can_read_git_hub_refs: self.beta_enabled(beta::GITHUB_REF_CARDS).then_some(true),
             can_read_usage: Some(true),
             can_terminal: Some(s.can_launch),
             can_remove_worktree: Some(true),
@@ -1718,6 +1732,7 @@ impl Daemon {
             | H::MediaGet { .. }
             | H::UsageGet { .. }
             | H::SessionSkills { .. }
+            | H::GithubRefs { .. }
             | H::FileWrite { .. } => return,
             // Answered by on_asleep_message.
             H::FolderCreate { .. }

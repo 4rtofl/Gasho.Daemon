@@ -878,6 +878,17 @@
         "error": {
           "type": "string"
         },
+        "githubError": {
+          "$ref": "#/definitions/GitHubRefsError",
+          "description": "github.refs: why GitHub could not be read (with `error`, and without `githubRefs`)."
+        },
+        "githubRefs": {
+          "description": "github.refs: what was read of each number asked (each once, in the order asked).",
+          "items": {
+            "$ref": "#/definitions/GitHubRefResult"
+          },
+          "type": "array"
+        },
         "headingId": {
           "description": "heading.add: the id of the heading added.",
           "type": "string"
@@ -1325,6 +1336,10 @@
             },
             "canReadAntigravityUsage": {
               "description": "Answers usage.get with agent antigravity (while the Beta feature antigravity-usage is enabled).",
+              "type": "boolean"
+            },
+            "canReadGitHubRefs": {
+              "description": "Answers github.refs (the Beta feature github-ref-cards is enabled).",
               "type": "boolean"
             },
             "canReadUsage": {
@@ -2574,6 +2589,210 @@
       ],
       "type": "object"
     },
+    "GitHubRefAuthor": {
+      "additionalProperties": false,
+      "description": "Who opened an issue or a pull request.",
+      "properties": {
+        "avatarUrl": {
+          "type": "string"
+        },
+        "bot": {
+          "description": "A GitHub App's bot (its icon is shown square).",
+          "type": "boolean"
+        },
+        "login": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "login",
+        "avatarUrl",
+        "bot"
+      ],
+      "type": "object"
+    },
+    "GitHubRefItem": {
+      "additionalProperties": false,
+      "description": "An issue or a pull request, as its card shows it (github.refs).",
+      "properties": {
+        "additions": {
+          "$ref": "#/definitions/Int",
+          "description": "A pull request's lines added and removed, files changed, and branches."
+        },
+        "author": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/GitHubRefAuthor"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "null when the account is gone (\"ghost\")."
+        },
+        "baseRefName": {
+          "type": "string"
+        },
+        "changedFiles": {
+          "$ref": "#/definitions/Int"
+        },
+        "closedAt": {
+          "type": "string"
+        },
+        "comments": {
+          "$ref": "#/definitions/Int",
+          "description": "How many comments it has."
+        },
+        "createdAt": {
+          "description": "ISO 8601, as GitHub gives it.",
+          "type": "string"
+        },
+        "deletions": {
+          "$ref": "#/definitions/Int"
+        },
+        "draft": {
+          "description": "A draft pull request (false for an issue).",
+          "type": "boolean"
+        },
+        "headRefName": {
+          "type": "string"
+        },
+        "kind": {
+          "enum": [
+            "issue",
+            "pr"
+          ],
+          "type": "string"
+        },
+        "labels": {
+          "description": "The names of its labels (20 at most).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "mergedAt": {
+          "description": "A pull request's, once merged.",
+          "type": "string"
+        },
+        "state": {
+          "enum": [
+            "open",
+            "closed",
+            "merged"
+          ],
+          "type": "string"
+        },
+        "stateReason": {
+          "description": "An issue's: why it was closed, or that it was reopened.",
+          "enum": [
+            "completed",
+            "not_planned",
+            "reopened",
+            "duplicate"
+          ],
+          "type": "string"
+        },
+        "subIssues": {
+          "additionalProperties": false,
+          "description": "An issue's sub-issues: how many are closed as completed, of how many.",
+          "properties": {
+            "completed": {
+              "$ref": "#/definitions/Int"
+            },
+            "total": {
+              "$ref": "#/definitions/Int"
+            }
+          },
+          "required": [
+            "completed",
+            "total"
+          ],
+          "type": "object"
+        },
+        "title": {
+          "type": "string"
+        },
+        "url": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "title",
+        "url",
+        "state",
+        "draft",
+        "author",
+        "createdAt",
+        "labels",
+        "comments"
+      ],
+      "type": "object"
+    },
+    "GitHubRefKey": {
+      "additionalProperties": false,
+      "description": "An issue or a pull request of a GitHub repository, by its number (github.refs).",
+      "properties": {
+        "number": {
+          "$ref": "#/definitions/Int"
+        },
+        "owner": {
+          "type": "string"
+        },
+        "repo": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "owner",
+        "repo",
+        "number"
+      ],
+      "type": "object"
+    },
+    "GitHubRefResult": {
+      "additionalProperties": false,
+      "description": "What github.refs read of a number: `item` null when the repository has no issue nor pull request of it (or the repository cannot be seen).",
+      "properties": {
+        "item": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/GitHubRefItem"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "number": {
+          "$ref": "#/definitions/Int"
+        },
+        "owner": {
+          "type": "string"
+        },
+        "repo": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "owner",
+        "repo",
+        "number",
+        "item"
+      ],
+      "type": "object"
+    },
+    "GitHubRefsError": {
+      "description": "Why github.refs could not read GitHub: the working server has no GitHub CLI, it is not logged in, GitHub's API limit was reached, or something else.",
+      "enum": [
+        "gh-missing",
+        "gh-auth",
+        "rate-limit",
+        "failed"
+      ],
+      "type": "string"
+    },
     "GitHubRepo": {
       "additionalProperties": false,
       "properties": {
@@ -3046,6 +3265,30 @@
             }
           },
           "required": [
+            "requestId",
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "refs": {
+              "items": {
+                "$ref": "#/definitions/GitHubRefKey"
+              },
+              "type": "array"
+            },
+            "requestId": {
+              "type": "string"
+            },
+            "type": {
+              "const": "github.refs",
+              "type": "string"
+            }
+          },
+          "required": [
+            "refs",
             "requestId",
             "type"
           ],
