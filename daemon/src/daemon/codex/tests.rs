@@ -1781,7 +1781,9 @@ async fn with_the_setting_codex_acp_on_a_folders_past_conversations_of_codex_are
         "2026-12-19T10:00:00Z",
         &[("user", "前の発言"), ("agent", "前の答え")],
     );
-    until("codex found", 5000, || d.codex_available()).await;
+    // Codex is looked for now, not waited for.
+    d.refresh_codex().await;
+    assert!(d.codex_available());
     let r = ask(&d, &mut sent, &mut seen, history_asked("history", &folder)).await;
     assert_eq!(
         history_of(&r),
