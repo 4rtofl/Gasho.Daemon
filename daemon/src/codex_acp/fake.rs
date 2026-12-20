@@ -44,6 +44,10 @@ pub(crate) struct FakeThread {
     pub system_prompt: Option<String>,
     /// session/new's (or session/load's) mcpServers.
     pub mcp_servers: Value,
+    /// Its title (session/set_title, or as Codex named it), as session/list and the replays give it.
+    pub title: Option<String>,
+    /// When it was last written (session/list's updatedAt).
+    pub updated_at: String,
 }
 
 #[derive(Default)]
@@ -63,6 +67,8 @@ pub(crate) struct World {
     pub closed: Vec<String>,
     /// What the client answered to the stand-in's requests, in order.
     pub answers: Vec<Value>,
+    /// The sessions forked (session/fork): (the source, the copy).
+    pub forked: Vec<(String, String)>,
     next: u64,
 }
 
@@ -81,6 +87,8 @@ struct Conn {
     forms: Mutex<bool>,
     subagents: Mutex<bool>,
     compaction: Mutex<bool>,
+    /// Session cursors (clientCapabilities.session.cursors): the positions before the turns and the end of the session.
+    cursors: Mutex<bool>,
     /// The sessions open in this process (new or loaded, not closed).
     open: Mutex<HashSet<String>>,
     /// The prompt being answered in each session (its request id), and how to cancel it.
@@ -118,6 +126,7 @@ impl FakeCodexAcp {
             forms: Mutex::new(false),
             subagents: Mutex::new(false),
             compaction: Mutex::new(false),
+            cursors: Mutex::new(false),
             open: Mutex::default(),
             active: Mutex::default(),
             cancel: Mutex::default(),
@@ -173,6 +182,64 @@ impl FakeCodexAcp {
     pub fn thread(&self, id: &str) -> Option<FakeThread> {
         self.world.lock().unwrap().threads.get(id).cloned()
     }
+
+    /// A thread of Codex in its CODEX_HOME that no session of Gasho has: one started outside Gasho, or over the
+    /// app-server. `said`: (user or agent, text).
+    pub fn add_thread(
+        &self,
+        id: &str,
+        cwd: &str,
+        title: Option<&str>,
+        updated_at: &str,
+        said: &[(&'static str, &str)],
+    ) {
+        self.world.lock().unwrap().threads.insert(
+            id.into(),
+            FakeThread {
+                cwd: cwd.into(),
+                said: said.iter().map(|(r, t)| (*r, t.to_string())).collect(),
+                model: MODELS[0].0.into(),
+                effort: MODELS[0].3.into(),
+                title: title.map(String::from),
+                updated_at: updated_at.into(),
+                ..FakeThread::default()
+            },
+        );
+    }
+
+    /// A turn of the thread `id` that went on elsewhere (over the app-server, or in Codex's own client).
+    pub fn said_elsewhere(&self, id: &str, user: &str, agent: &str) {
+        let mut w = self.world.lock().unwrap();
+        let t = w.threads.get_mut(id).unwrap();
+        t.said.push(("user", user.into()));
+        t.said.push(("agent", agent.into()));
+    }
+}
+
+/// The id of the `n`-th turn (from 1) of a thread: Codex keeps it, so it is the same live and in every replay.
+fn turn_id(n: usize) -> String {
+    format!("turn-{n}")
+}
+
+/// What was said through the turn `cursor` names (session-cursors.md): `before:<turn>` is every turn before it,
+/// `after:<turn>` every turn through it. None for a cursor of no turn the thread has, or for the first turn's.
+fn said_at(said: &[(&'static str, String)], cursor: &str) -> Option<Vec<(&'static str, String)>> {
+    let turns = said.iter().filter(|(r, _)| *r == "user").count();
+    let number = |id: &str| (1..=turns).find(|n| turn_id(*n) == id);
+    // The index of the user message that starts the turn n (n = turns + 1: the end).
+    let start = |n: usize| {
+        said.iter()
+            .enumerate()
+            .filter(|(_, (r, _))| *r == "user")
+            .nth(n - 1)
+            .map_or(said.len(), |(i, _)| i)
+    };
+    if let Some(id) = cursor.strip_prefix("before:") {
+        let n = number(id).filter(|n| *n > 1)?;
+        return Some(said[..start(n)].to_vec());
+    }
+    let n = number(cursor.strip_prefix("after:")?)?;
+    Some(said[..start(n + 1)].to_vec())
 }
 
 fn str_of<'a>(m: &'a Value, path: &[&str]) -> Option<&'a str> {
@@ -285,6 +352,42 @@ impl Conn {
         }
     }
 
+    /// Gives a conversation again, as codex-acp replays one (session/load and _session/read): each message under its
+    /// item's id; with `cursors`, the position before each turn but the first, right after its first message, and the
+    /// end of the session after the last; then its title.
+    fn replay(&self, session: &str, said: &[(&'static str, String)], title: Option<&str>, cursors: bool) {
+        let mut turns = 0;
+        for (i, (role, text)) in said.iter().enumerate() {
+            let kind = if *role == "user" {
+                "user_message_chunk"
+            } else {
+                "agent_message_chunk"
+            };
+            self.update(
+                session,
+                json!({ "sessionUpdate": kind, "messageId": format!("item-{i}"), "content": { "type": "text", "text": text } }),
+            );
+            if *role == "user" {
+                turns += 1;
+                if cursors && turns > 1 {
+                    self.update(
+                        session,
+                        json!({ "sessionUpdate": "cursor_update", "cursorId": format!("before:{}", turn_id(turns)), "capabilities": { "fork": {} } }),
+                    );
+                }
+            }
+        }
+        if cursors && turns > 0 {
+            self.update(
+                session,
+                json!({ "sessionUpdate": "cursor_update", "cursorId": format!("after:{}", turn_id(turns)), "capabilities": { "fork": {} } }),
+            );
+        }
+        if let Some(t) = title {
+            self.update(session, json!({ "sessionUpdate": "session_info_update", "title": t }));
+        }
+    }
+
     /// What follows a session's setup: its commands.
     fn after_setup(&self, session: &str) {
         self.update(
@@ -340,6 +443,9 @@ fn on_message(conn: &Arc<Conn>, m: Value) {
             *conn.subagents.lock().unwrap() = p.pointer("/clientCapabilities/subagents").is_some_and(Value::is_object);
             *conn.compaction.lock().unwrap() = p
                 .pointer("/clientCapabilities/session/compaction")
+                .is_some_and(Value::is_object);
+            *conn.cursors.lock().unwrap() = p
+                .pointer("/clientCapabilities/session/cursors")
                 .is_some_and(Value::is_object);
             let (without_close, without_options) = {
                 let w = conn.world.lock().unwrap();
@@ -409,21 +515,102 @@ fn on_message(conn: &Arc<Conn>, m: Value) {
                     t.system_prompt = Some(sp);
                 }
                 t.mcp_servers = p.get("mcpServers").cloned().unwrap_or(json!([]));
-                t.said.clone()
+                (t.said.clone(), t.title.clone())
             };
             // The conversation is replayed before the answer.
-            for (role, text) in &said {
-                let kind = if *role == "user" {
-                    "user_message_chunk"
-                } else {
-                    "agent_message_chunk"
-                };
-                conn.chunk(&session, kind, text);
-            }
+            let cursors = *conn.cursors.lock().unwrap();
+            conn.replay(&session, &said.0, said.1.as_deref(), cursors);
             conn.open.lock().unwrap().insert(session.clone());
             conn.apply(&session, p.get("configOptions"));
             conn.result(&id, json!({ "configOptions": conn.config(&session) }));
             conn.after_setup(&session);
+        }
+        "session/list" => {
+            let cwd = str_of(&p, &["cwd"]);
+            let w = conn.world.lock().unwrap();
+            let sessions: Vec<Value> = w
+                .threads
+                .iter()
+                .rev()
+                .filter(|(_, t)| cwd.is_none_or(|c| c == t.cwd))
+                .map(|(id, t)| {
+                    // Codex's preview when the thread has no name: its first message.
+                    let first = t.said.iter().find(|(r, _)| *r == "user").map(|(_, t)| t.clone());
+                    json!({ "sessionId": id, "cwd": t.cwd, "title": t.title.clone().or(first), "updatedAt": t.updated_at })
+                })
+                .collect();
+            drop(w);
+            conn.result(&id, json!({ "sessions": sessions, "nextCursor": null }));
+        }
+        "_session/read" => {
+            if conn.open.lock().unwrap().contains(&session) {
+                return conn.send(
+                    json!({ "id": id, "error": { "code": -32600, "message": "Invalid request",
+                    "data": { "reason": "session_already_open" } } }),
+                );
+            }
+            let Some(t) = conn.world.lock().unwrap().threads.get(&session).cloned() else {
+                return conn.error(&id, -32002, &format!("Session not found: {session}"));
+            };
+            // As session/load replays it, without opening it (and without cursors: a read from the start was not asked).
+            conn.replay(&session, &t.said, t.title.as_deref(), false);
+            conn.result(&id, json!({}));
+        }
+        "session/fork" => {
+            let Some(source) = conn.world.lock().unwrap().threads.get(&session).cloned() else {
+                return conn.error(&id, -32002, &format!("Session not found: {session}"));
+            };
+            let said = match str_of(&p, &["cursorId"]) {
+                Some(c) => match said_at(&source.said, c) {
+                    Some(s) => s,
+                    None => return conn.error(&id, -32602, "Invalid params"),
+                },
+                None => source.said.clone(),
+            };
+            let sid = {
+                let mut w = conn.world.lock().unwrap();
+                w.next += 1;
+                let sid = format!("019b0000-0000-7000-8000-{:012}", w.next);
+                w.threads.insert(
+                    sid.clone(),
+                    FakeThread {
+                        cwd: str_of(&p, &["cwd"]).map_or(source.cwd.clone(), String::from),
+                        said,
+                        system_prompt: system_prompt_of(&p),
+                        mcp_servers: p.get("mcpServers").cloned().unwrap_or(json!([])),
+                        title: None,
+                        ..source
+                    },
+                );
+                w.forked.push((session.clone(), sid.clone()));
+                sid
+            };
+            conn.open.lock().unwrap().insert(sid.clone());
+            conn.result(&id, json!({ "sessionId": sid, "configOptions": conn.config(&sid) }));
+            conn.after_setup(&sid);
+        }
+        "session/set_title" => {
+            let title = str_of(&p, &["title"])
+                .map(|t| t.split_whitespace().collect::<Vec<_>>().join(" "))
+                .filter(|t| !t.is_empty());
+            let Some(title) = title else {
+                return conn.error(&id, -32602, "Invalid params");
+            };
+            {
+                let mut w = conn.world.lock().unwrap();
+                let Some(t) = w.threads.get_mut(&session) else {
+                    drop(w);
+                    return conn.error(&id, -32002, &format!("Session not found: {session}"));
+                };
+                t.title = Some(title.clone());
+            }
+            if conn.open.lock().unwrap().contains(&session) {
+                conn.update(
+                    &session,
+                    json!({ "sessionUpdate": "session_info_update", "title": title }),
+                );
+            }
+            conn.result(&id, json!({ "title": title }));
         }
         "session/close" => {
             if conn.world.lock().unwrap().without_close {
@@ -499,6 +686,18 @@ async fn turn(conn: Arc<Conn>, id: Value, session: String, text: String, params:
             &session,
             json!({ "sessionUpdate": "usage_update", "used": 25840, "size": 258400 }),
         );
+        // The end of the session, before the answer (v1).
+        if *conn.cursors.lock().unwrap() {
+            let turns = conn.world.lock().unwrap().threads[&session]
+                .said
+                .iter()
+                .filter(|(r, _)| *r == "user")
+                .count();
+            conn.update(
+                &session,
+                json!({ "sessionUpdate": "cursor_update", "cursorId": format!("after:{}", turn_id(turns)), "capabilities": { "fork": {} } }),
+            );
+        }
         conn.active.lock().unwrap().remove(&session);
         conn.result(&id, json!({ "stopReason": stop }));
     };

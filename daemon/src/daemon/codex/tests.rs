@@ -1714,3 +1714,247 @@ async fn the_sessions_of_codex_over_codex_acp_run_in_a_process_of_each_account_w
     assert_eq!(accounts.iter().filter(|a| **a == json!(WORK)).count(), 2);
     assert_eq!(accounts.iter().filter(|a| **a == json!("home")).count(), 1);
 }
+
+// ---- 4rtofl/Gasho.Daemon#347: past conversations, forks and names over codex-acp ----
+
+/// A thread of Codex no session of Gasho has (one its app-server started: the same CODEX_HOME).
+const PAST: &str = "019a0000-0000-7000-8000-000000000001";
+
+fn history_of(r: &Value) -> Vec<(String, Value, String)> {
+    r["history"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| {
+            (
+                c["sessionId"].as_str().unwrap().into(),
+                c["agent"].clone(),
+                c["title"].as_str().unwrap_or("").into(),
+            )
+        })
+        .collect()
+}
+
+fn history_asked(id: &str, folder: &str) -> HubToDaemon {
+    HubToDaemon::SessionHistory {
+        request_id: id.into(),
+        cwd: folder.into(),
+        subfolders: None,
+    }
+}
+
+fn resume_asked(id: &str, session_id: &str) -> HubToDaemon {
+    HubToDaemon::SessionResume {
+        request_id: id.into(),
+        session_id: session_id.into(),
+        account: None,
+    }
+}
+
+fn texts_of(d: &Daemon, id: &str) -> Vec<String> {
+    d.codex_acp
+        .page(id, None, 1000)
+        .0
+        .into_iter()
+        .flat_map(|e| e.blocks)
+        .filter_map(|b| match b {
+            gasho_protocol::TranscriptBlock::Text { text } => Some(text),
+            _ => None,
+        })
+        .collect()
+}
+
+// 1, 2, 7
+#[tokio::test]
+async fn with_the_setting_codex_acp_on_a_folders_past_conversations_of_codex_are_listed_and_opened_again_over_codex_acp()
+ {
+    let mut f = Fixture::new();
+    let (acp, _) = with_codex_acp(&mut f);
+    codex_acp_on(&f);
+    let (d, mut sent) = f.daemon();
+    let mut seen = Vec::new();
+    let folder = f.folder.to_string_lossy().into_owned();
+    acp.add_thread(
+        PAST,
+        &folder,
+        Some("app-server の会話"),
+        "2026-12-19T10:00:00Z",
+        &[("user", "前の発言"), ("agent", "前の答え")],
+    );
+    until("codex found", 5000, || d.codex_available()).await;
+    let r = ask(&d, &mut sent, &mut seen, history_asked("history", &folder)).await;
+    assert_eq!(
+        history_of(&r),
+        [(PAST.to_string(), json!("codex"), "app-server の会話".to_string())]
+    );
+    assert_eq!(r["history"][0]["lastActivityAt"], 1_797_674_400_000_i64);
+    assert_eq!(acp.params("session/list")[0]["cwd"], json!(folder));
+    // Not over the app-server: Codex's threads are listed once.
+    assert!(f.server.called("thread/list").is_empty());
+
+    let r = ask(&d, &mut sent, &mut seen, resume_asked("resume", PAST)).await;
+    assert_eq!(r, json!({ "ok": true, "sessionId": PAST }));
+    assert!(d.codex_acp.has(PAST));
+    assert!(!d.codex.has(PAST));
+    assert_eq!(acp.params("session/load").len(), 1);
+    assert!(f.server.called("thread/resume").is_empty());
+    assert_eq!(texts_of(&d, PAST), ["前の発言", "前の答え"]);
+    // It goes on over codex-acp.
+    let r = ask(&d, &mut sent, &mut seen, typed("next", PAST, "続き")).await;
+    assert_eq!(r["ok"], true, "{r}");
+    until("the prompt", 5000, || acp.params("session/prompt").len() == 1).await;
+    assert_eq!(acp.params("session/prompt")[0]["sessionId"], json!(PAST));
+    // Open in Gasho, it is no longer among the past conversations.
+    let r = ask(&d, &mut sent, &mut seen, history_asked("again", &folder)).await;
+    assert!(history_of(&r).iter().all(|(id, ..)| id != PAST));
+}
+
+// 3, 4
+#[tokio::test]
+async fn with_the_setting_codex_acp_on_a_session_of_codex_over_codex_acp_is_forked_and_renamed_from_gashos_screen() {
+    let mut f = Fixture::new();
+    let (acp, _) = with_codex_acp(&mut f);
+    codex_acp_on(&f);
+    let (d, mut sent) = f.daemon();
+    let mut seen = Vec::new();
+    let folder = f.folder.to_string_lossy().into_owned();
+    let r = ask(&d, &mut sent, &mut seen, launch_codex(&folder, "launch", None)).await;
+    let id = r["sessionId"].as_str().unwrap().to_string();
+    let r = ask(&d, &mut sent, &mut seen, typed("one", &id, "一つめ")).await;
+    assert_eq!(r["ok"], true, "{r}");
+    until("the answer", 5000, || {
+        texts_of(&d, &id).iter().any(|t| t.starts_with("応答：一つめ"))
+    })
+    .await;
+    until("idle", 5000, || {
+        d.codex_acp.sessions()[0].status == gasho_protocol::SessionStatus::Idle
+    })
+    .await;
+
+    let r = ask(
+        &d,
+        &mut sent,
+        &mut seen,
+        HubToDaemon::SessionFork {
+            request_id: "fork".into(),
+            session_id: id.clone(),
+            name: None,
+            account: None,
+        },
+    )
+    .await;
+    assert_eq!(r["ok"], true, "{r}");
+    let fork = r["sessionId"].as_str().unwrap().to_string();
+    assert_ne!(fork, id);
+    assert_eq!(acp.params("session/fork")[0]["sessionId"], json!(id));
+    assert!(f.server.called("thread/fork").is_empty());
+    let named = d
+        .codex_acp
+        .sessions()
+        .into_iter()
+        .find(|s| s.session_id == fork)
+        .and_then(|s| s.name);
+    assert_eq!(named.as_deref(), Some("一つめ のフォーク"));
+    assert_eq!(texts_of(&d, &fork), texts_of(&d, &id));
+    // Claude in Chrome is Claude Code's.
+    let r = d
+        .on_control(json!({ "op": "session.fork", "sessionId": id, "chrome": true }))
+        .await;
+    assert_eq!(
+        r["error"],
+        "Codex のセッションは、Claude in Chrome つきではフォークできません。"
+    );
+
+    let r = ask(
+        &d,
+        &mut sent,
+        &mut seen,
+        HubToDaemon::SessionRename {
+            request_id: "rename".into(),
+            session_id: id.clone(),
+            name: "調べもの".into(),
+        },
+    )
+    .await;
+    assert_eq!(r["ok"], true, "{r}");
+    assert_eq!(
+        acp.params("session/set_title"),
+        vec![json!({ "sessionId": id, "title": "調べもの" })]
+    );
+}
+
+// 7
+#[tokio::test]
+async fn a_conversation_begun_over_codex_acp_is_opened_again_over_the_app_server_once_the_setting_is_off() {
+    let mut f = Fixture::new();
+    let (acp, _) = with_codex_acp(&mut f);
+    codex_acp_on(&f);
+    let (d, mut sent) = f.daemon();
+    let mut seen = Vec::new();
+    let folder = f.folder.to_string_lossy().into_owned();
+    let r = ask(&d, &mut sent, &mut seen, launch_codex(&folder, "launch", None)).await;
+    let id = r["sessionId"].as_str().unwrap().to_string();
+    let r = ask(&d, &mut sent, &mut seen, typed("one", &id, "一つめ")).await;
+    assert_eq!(r["ok"], true, "{r}");
+    until("the answer", 5000, || {
+        texts_of(&d, &id).iter().any(|t| t.starts_with("応答：一つめ"))
+    })
+    .await;
+    // Gasho lets go of it, and the setting is turned off.
+    let r = ask(
+        &d,
+        &mut sent,
+        &mut seen,
+        HubToDaemon::SessionRemove {
+            request_id: "remove".into(),
+            session_id: id.clone(),
+            via: None,
+        },
+    )
+    .await;
+    assert_eq!(r, json!({ "ok": true }));
+    crate::settings::set(f.tmp.path(), crate::settings::CODEX_ACP, false).unwrap();
+    launched_over_the_app_server(&f, &d, &mut sent, &mut seen).await;
+    let listed = {
+        let (folder, id) = (folder.clone(), id.clone());
+        move |_: &Value, _: &crate::codex_rpc::tests::Fake| {
+            Ok(
+                json!({ "data": [{ "id": id, "cwd": folder, "updatedAt": 500, "preview": "一つめ" }], "nextCursor": null }),
+            )
+        }
+    };
+    f.server.handle("thread/list", listed);
+    let resumed = {
+        let folder = folder.clone();
+        move |p: &Value, _: &crate::codex_rpc::tests::Fake| {
+            let id = p["threadId"].as_str().unwrap();
+            Ok(json!({ "thread": { "id": id, "cwd": folder, "status": { "type": "idle" }, "preview": "一つめ" } }))
+        }
+    };
+    f.server.handle("thread/resume", resumed);
+    let r = ask(&d, &mut sent, &mut seen, history_asked("history", &folder)).await;
+    assert!(
+        history_of(&r)
+            .iter()
+            .any(|(i, agent, _)| *i == id && *agent == json!("codex"))
+    );
+    assert!(acp.params("session/list").is_empty());
+    let r = ask(&d, &mut sent, &mut seen, resume_asked("resume", &id)).await;
+    assert_eq!(r, json!({ "ok": true, "sessionId": id }));
+    assert_eq!(f.server.called("thread/resume")[0]["threadId"], json!(id));
+    assert!(d.codex.has(&id));
+    assert!(!d.codex_acp.has(&id));
+    assert!(acp.params("session/load").is_empty());
+}
+
+/// A session of Codex over the app-server, so that it is connected.
+async fn launched_over_the_app_server(
+    f: &Fixture,
+    d: &Arc<Daemon>,
+    sent: &mut UnboundedReceiver<String>,
+    seen: &mut Vec<Value>,
+) {
+    let folder = f.folder.to_string_lossy().into_owned();
+    let r = ask(d, sent, seen, launch_codex(&folder, "app-server", None)).await;
+    assert_eq!(r, json!({ "ok": true, "sessionId": THREAD }));
+}
