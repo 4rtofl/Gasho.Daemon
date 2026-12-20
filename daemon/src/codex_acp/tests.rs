@@ -863,7 +863,7 @@ async fn a_web_search_shows_as_websearch_with_what_it_searched_for_once_it_has_a
         calls,
         vec![&format!(
             "tool_use WebSearch {}",
-            json!({ "query": "acp の仕様", "queries": ["acp の仕様"] })
+            serde_json::to_string_pretty(&json!({ "query": "acp の仕様", "queries": ["acp の仕様"] })).unwrap()
         )],
         "{texts:?}"
     );
@@ -913,7 +913,7 @@ async fn a_web_search_is_not_shown_before_it_has_ended_and_then_shows_what_its_e
         calls,
         vec![&format!(
             "tool_use WebSearch {}",
-            json!({ "url": "https://example.com/" })
+            serde_json::to_string_pretty(&json!({ "url": "https://example.com/" })).unwrap()
         )],
         "{texts:?}"
     );
