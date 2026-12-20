@@ -99,8 +99,10 @@ pub(crate) static TEST_CODEX_ACP: std::sync::Mutex<Vec<TestCodexAcp>> = std::syn
 /// The environments the processes that read and log in Codex's accounts (accounts_codex_acp) were started with in
 /// tests, by codex-acp's bin: kept apart from the sessions' (TEST_CODEX_ACP).
 #[cfg(test)]
-pub(crate) static TEST_CODEX_ACP_ACCOUNTS: std::sync::Mutex<Vec<(String, Vec<(String, String)>)>> =
-    std::sync::Mutex::new(Vec::new());
+pub(crate) static TEST_CODEX_ACP_ACCOUNTS: std::sync::Mutex<Vec<TestAccountStart>> = std::sync::Mutex::new(Vec::new());
+/// codex-acp's bin, and the environment a process of an account was started with.
+#[cfg(test)]
+pub(crate) type TestAccountStart = (String, Vec<(String, String)>);
 
 /// codex-acp as Codex's accounts are read and logged in with (accounts/codex_acp.rs): started with an account's
 /// environment while the setting codex-acp is on and codex-acp is found, in no folder of a session's.
