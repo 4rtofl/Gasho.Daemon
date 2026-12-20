@@ -4,9 +4,10 @@
 
 // The limits of a part's store. Memory: a memory grows to MEMORY_LIMIT at most; past it, the part traps, and the host
 // learns why (`Limits::exceeded`). Time: a part's code may run without a wait (returning from all its entries, or a
-// stay in the host of PAUSE or more) for as long as the longest call it is in may take (at least RENDER_LIMIT); past it, the epoch's callback stops it with a trap, so that
-// a render or a method that never ends cannot hold the host (`Watch`). Otherwise the callback yields to the host's
-// executor every tick, so that the host goes on with its other work while a part computes.
+// stay in the host of PAUSE or more) for as long as the longest call it is in may take (at least RENDER_LIMIT); past
+// it, the epoch's callback stops it with a trap, so that a render or a method that never ends cannot hold the host
+// (`Watch`). Otherwise the callback yields to the host's executor every tick, so that the host goes on with its other
+// work while a part computes.
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
