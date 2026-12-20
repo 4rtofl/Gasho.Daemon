@@ -164,6 +164,8 @@ jobs:
         run: |
           codesign -d --entitlements - native/darwin-arm64/gasho-daemon
           native/darwin-arm64/gasho-daemon wasm-check "$GASHO_WASM_PROBE"
+          # How much more memory each part takes: 10 of them at once against 1 (the PR says it).
+          native/darwin-arm64/gasho-daemon wasm-check "$GASHO_WASM_PROBE" 10
       # For the package job, which packs the release of both machines.
       - if: steps.build.outcome == 'success'
         uses: actions/upload-artifact@v4
