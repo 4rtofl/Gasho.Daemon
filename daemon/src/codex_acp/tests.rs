@@ -15,8 +15,10 @@ use serde_json::{Value, json};
 
 use super::fake::{FakeCodexAcp, MODELS, VERSION_LINE};
 use super::{CODEX, codex_acp_version_of, merge_models};
+use crate::acp_relay::tests::fake_launch_of;
+use crate::acp_relay::{AgentCommand, Relays, Speaks};
 use crate::acp_rpc::tests::until;
-use crate::antigravity::{AgyImage, AgyInput, AgyOptions, AgySessions, AgySwitch};
+use crate::antigravity::{AgyImage, AgyInput, AgyOptions, AgyRelay, AgySessions, AgySwitch};
 use crate::codex_sessions::Folder;
 use crate::session_args::Tools;
 
@@ -32,11 +34,17 @@ struct Setup {
     starts: Starts,
     file: PathBuf,
     cwd: String,
+    /// The setting acp-relay: the processes of codex-acp run in relays (acp_relay.rs), which run in this process, in
+    /// `relays`, keeping `keep` bytes of updates while gasho-daemon is away.
+    relayed: bool,
+    relays: PathBuf,
+    keep: Option<u64>,
 }
 
 impl Setup {
     fn new() -> Setup {
-        let dir = tempfile::tempdir().unwrap();
+        // Under /tmp: the relays' sockets are in it, and the temporary folder of macOS is too deep for their paths.
+        let dir = tempfile::Builder::new().prefix("gc").tempdir_in("/tmp").unwrap();
         let cwd = dir.path().join("work");
         std::fs::create_dir(&cwd).unwrap();
         let mut s = Setup {
@@ -48,9 +56,49 @@ impl Setup {
             events: Arc::default(),
             appended: Arc::default(),
             starts: Arc::default(),
+            relayed: false,
+            relays: PathBuf::new(),
+            keep: None,
         };
+        s.relays = s._dir.path().join("acp-relays").join("codex");
         s.sessions = s.make();
         s
+    }
+
+    /// The same, with the setting acp-relay on, keeping `keep` bytes (else as much as gasho-daemon does).
+    fn relayed(keep: Option<u64>) -> Setup {
+        let mut s = Setup::new();
+        s.relayed = true;
+        s.keep = keep;
+        s.sessions = s.make();
+        s
+    }
+
+    fn relay_set(&self) -> Relays {
+        let acp = self.acp.clone();
+        let process = Arc::new(move |cfg: &crate::acp_relay::RelayConfig| {
+            acp.process(cfg.env.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
+        });
+        let mut r = Relays::new(
+            self.relays.clone(),
+            fake_launch_of(process, Arc::new(Mutex::new(Speaks::this()))),
+        );
+        if let Some(k) = self.keep {
+            r = r.keeping(k);
+        }
+        r
+    }
+
+    /// The relays that run.
+    fn running_relays(&self) -> Vec<String> {
+        self.relay_set().names()
+    }
+
+    /// gasho-daemon ends (as it does to be updated or stopped by the service), and starts again with what it kept.
+    async fn restart(&mut self) {
+        self.sessions.detach_all().await;
+        self.sessions = self.make();
+        self.sessions.load().await;
     }
 
     /// The sessions as gasho-daemon makes them when it starts (again).
@@ -90,7 +138,28 @@ impl Setup {
             command: Arc::new(|_, _| {}),
             logged_out: Arc::new(|_| {}),
             models_changed: Arc::new(|| {}),
-            relay: None,
+            relay: self.relayed.then(|| AgyRelay {
+                relays: Arc::new(self.relay_set()),
+                on: Arc::new(|| true),
+                // As gasho-daemon starts codex-acp: with the account's CODEX_HOME, and a chat's config in a chat's.
+                command: Arc::new(|cwd: &str, chat: bool, account: Option<&str>, _: &str| {
+                    let home = vec![(
+                        "CODEX_HOME".to_string(),
+                        format!("/state/accounts/codex/{}", account.unwrap_or("home")),
+                    )];
+                    Ok(AgentCommand {
+                        bin: "codex-acp".into(),
+                        args: Vec::new(),
+                        cwd: cwd.into(),
+                        env: crate::daemon::antigravity::agent_env(
+                            gasho_protocol::AgentKind::Codex,
+                            Vec::new(),
+                            &home,
+                            chat,
+                        ),
+                    })
+                }),
+            }),
         })
     }
 
@@ -99,6 +168,11 @@ impl Setup {
     }
 
     async fn launch_as(&self, account: Option<&str>) -> String {
+        self.launch_with(account, false).await
+    }
+
+    /// A session, or a chat when `chat`.
+    async fn launch_with(&self, account: Option<&str>, chat: bool) -> String {
         self.sessions
             .start(
                 &self.cwd,
@@ -106,7 +180,7 @@ impl Setup {
                 None,
                 None,
                 None,
-                false,
+                chat,
                 false,
                 account.map(String::from),
             )
@@ -1250,4 +1324,93 @@ fn what_session_load_replays_after_gashos_record_is_added_and_nothing_twice() {
     let mut with_result = replayed[..2].to_vec();
     with_result.push(result);
     assert!(merge_replayed(&kept[..2], 0, with_result).is_empty());
+}
+
+// ---- 4rtofl/Gasho.Daemon#350: in relays ----
+
+/// What the session wrote, joined.
+fn written(s: &Setup, id: &str) -> String {
+    s.texts(id)
+        .into_iter()
+        .filter(|(r, _)| *r == TranscriptEntryRole::Assistant)
+        .map(|(_, t)| t)
+        .collect()
+}
+
+#[tokio::test]
+async fn in_a_relay_a_session_of_codex_goes_on_with_its_turn_over_a_restart_of_gasho_daemon() {
+    let mut s = Setup::relayed(None);
+    let id = s.launch().await;
+    // codex-acp runs as the relay's child, and gasho-daemon is connected to the relay.
+    assert_eq!(s.running_relays().len(), 1);
+    s.send(&id, "区切り").await;
+    until(|| written(&s, &id).contains("書きはじめ。")).await;
+    s.restart().await;
+    assert!(s.info(&id).hibernation.is_none());
+    // The turn goes on in the same process: what it wrote meanwhile and its end are in the conversation.
+    s.acp.release();
+    until(|| written(&s, &id).contains("書きおわり。")).await;
+    s.idle(&id).await;
+    assert!(s.events().iter().any(|(e, _)| e == "Stop"));
+    assert_eq!(s.acp.world.lock().unwrap().started, 1);
+    assert_eq!(s.acp.received("initialize").len(), 1);
+    // The sessions started now run in the account's process, in the same relay.
+    let other = s.launch().await;
+    s.send(&other, "こんにちは").await;
+    until(|| written(&s, &other).contains("応答：こんにちは")).await;
+    assert_eq!(s.acp.world.lock().unwrap().started, 1);
+    assert_eq!(s.running_relays().len(), 1);
+}
+
+#[tokio::test]
+async fn in_a_relay_a_chat_of_codex_runs_in_a_relay_of_its_own_with_the_config_of_a_chat_and_goes_on_over_a_restart() {
+    let mut s = Setup::relayed(None);
+    let session = s.launch().await;
+    let chat = s.launch_with(None, true).await;
+    // The chats' process is another, in a relay of its own, given the config of a chat and the account's CODEX_HOME.
+    assert_eq!(s.running_relays().len(), 2);
+    let envs = s.acp.world.lock().unwrap().envs.clone();
+    let config = crate::chat::codex_acp_chat_env();
+    assert_eq!(envs.iter().filter(|e| e.contains(&config)).count(), 1);
+    assert!(
+        envs.iter()
+            .all(|e| e.contains(&("CODEX_HOME".into(), "/state/accounts/codex/home".into())))
+    );
+    s.send(&chat, "区切り").await;
+    until(|| written(&s, &chat).contains("書きはじめ。")).await;
+    s.restart().await;
+    s.acp.release();
+    until(|| written(&s, &chat).contains("書きおわり。")).await;
+    assert!(s.info(&session).hibernation.is_none());
+    assert_eq!(s.acp.world.lock().unwrap().started, 2);
+}
+
+#[tokio::test]
+async fn in_a_relay_past_what_it_keeps_the_last_turn_of_codex_is_read_again() {
+    let mut s = Setup::relayed(Some(300));
+    let id = s.launch().await;
+    s.send(&id, "区切りたくさん").await;
+    until(|| written(&s, &id).contains("書きはじめ。")).await;
+    s.sessions.detach_all().await;
+    // codex-acp writes much while gasho-daemon is away, more than the relay keeps, and ends its turn.
+    s.acp.release();
+    until(|| {
+        s.acp.world.lock().unwrap().threads[&id]
+            .said
+            .iter()
+            .any(|(_, t)| t.contains("書きおわり。"))
+    })
+    .await;
+    s.sessions = s.make();
+    s.sessions.load().await;
+    // The turn is read again (codex-acp's _session/read), after a word of why: nothing is missing.
+    until(|| {
+        s.texts(&id)
+            .iter()
+            .any(|(_, t)| t == crate::antigravity::RELAY_READ_AGAIN)
+    })
+    .await;
+    until(|| written(&s, &id).contains("出力49。")).await;
+    assert!(!s.texts(&id).iter().any(|(_, t)| t == crate::antigravity::RELAY_GAP));
+    assert_eq!(s.acp.received("_session/read").len(), 1);
 }

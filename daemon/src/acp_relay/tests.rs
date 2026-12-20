@@ -15,16 +15,27 @@ use serde_json::{Value, json};
 use super::{
     AgentCommand, AttachError, Launch, RelayConfig, Relays, Speaks, listen, relay_command, remove_files, serve,
 };
-use crate::acp_rpc::tests::{FakeAgy, until};
+use crate::acp_rpc::tests::{FakeAgy, FakeIn, FakeOut, until};
 use crate::acp_rpc::{AcpRpc, Handler, Incoming};
 
 /// A relay's launch that runs the relay in this process, over a new process of the stand-in, speaking as `speaks`.
 pub(crate) fn fake_launch(agy: FakeAgy, speaks: Arc<Mutex<Speaks>>) -> Launch {
+    fake_launch_of(
+        Arc::new(move |cfg: &RelayConfig| agy.process_in(&cfg.cwd, &cfg.args)),
+        speaks,
+    )
+}
+
+/// A process of a stand-in an agent, as a relay starts it from its config: its output and its input.
+pub(crate) type FakeProcess = Arc<dyn Fn(&RelayConfig) -> (FakeOut, FakeIn) + Send + Sync>;
+
+/// The same, over the processes `process` starts.
+pub(crate) fn fake_launch_of(process: FakeProcess, speaks: Arc<Mutex<Speaks>>) -> Launch {
     Arc::new(move |cfg: RelayConfig| {
-        let (agy, speaks) = (agy.clone(), speaks.lock().unwrap().clone());
+        let (process, speaks) = (process.clone(), speaks.lock().unwrap().clone());
         Box::pin(async move {
             let listener = listen(&cfg.socket).map_err(|e| e.to_string())?;
-            let (out, input) = agy.process_in(&cfg.cwd, &cfg.args);
+            let (out, input) = process(&cfg);
             tokio::spawn(async move {
                 serve(out, input, listener, &cfg, &speaks, 4242).await;
                 remove_files(&cfg);
