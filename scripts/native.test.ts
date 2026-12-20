@@ -1,0 +1,57 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// The profile native.ts builds with: the release's (lto, codegen-units = 1) unless GASHO_CARGO_PROFILE says ci, the
+// lighter one a pull request's CI builds darwin-arm64 with (.github/workflows/ci.yml). The release (release.yml) does not
+// choose it, so that what it builds and signs stays as it was. And CI's macOS is one job. node --test scripts/
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { test } from "node:test";
+import { cargoProfile, ROOT } from "./native.ts";
+
+/** The lines of a [section] of a TOML file, up to the next section, without comments and blank lines. */
+function section(text: string, name: string): string[] {
+  const lines = text.split("\n");
+  const start = lines.indexOf(`[${name}]`);
+  if (start < 0) return [];
+  const end = lines.findIndex((l, i) => i > start && l.startsWith("["));
+  return lines.slice(start + 1, end < 0 ? undefined : end).filter((l) => l.trim() !== "" && !l.startsWith("#"));
+}
+
+const read = (rel: string) => fs.readFileSync(path.join(ROOT, rel), "utf8");
+
+test("without GASHO_CARGO_PROFILE, the release's profile", () => {
+  assert.deepEqual(cargoProfile({}), { args: ["--release"], dir: "release" });
+  assert.deepEqual(cargoProfile({ GASHO_CARGO_PROFILE: "" }), { args: ["--release"], dir: "release" });
+  assert.deepEqual(cargoProfile({ GASHO_CARGO_PROFILE: "release" }), { args: ["--release"], dir: "release" });
+});
+
+test("GASHO_CARGO_PROFILE=ci builds with the profile ci, into target/…/ci", () => {
+  assert.deepEqual(cargoProfile({ GASHO_CARGO_PROFILE: "ci" }), { args: ["--profile", "ci"], dir: "ci" });
+});
+
+test("another GASHO_CARGO_PROFILE is refused", () => {
+  assert.throws(() => cargoProfile({ GASHO_CARGO_PROFILE: "dev" }), /GASHO_CARGO_PROFILE/);
+});
+
+test("the release's profile stays; ci is it without lto and with more codegen units", () => {
+  const cargo = read("Cargo.toml");
+  assert.deepEqual(section(cargo, "profile.release"), ['opt-level = "s"', "lto = true", "codegen-units = 1", 'panic = "abort"', "strip = true"]);
+  assert.deepEqual(section(cargo, "profile.ci"), ['inherits = "release"', "lto = false", "codegen-units = 16"]);
+});
+
+test("the release builds with the release's profile, and signs as its secrets say", () => {
+  const release = read(".github/workflows/release.yml");
+  assert.doesNotMatch(release, /GASHO_CARGO_PROFILE/);
+  // GASHO_SIGNING (trial, ad-hoc) is CI's: the release signs with Developer ID from its secrets (scripts/sign.ts).
+  assert.doesNotMatch(release, /GASHO_SIGNING\s*[:=]/);
+  assert.match(release, /- run: node scripts\/native\.ts \$\{\{ matrix\.platform \}\}\n/);
+});
+
+test("CI runs one job on macOS", () => {
+  const ci = read(".github/workflows/ci.yml");
+  assert.equal(ci.match(/runs-on:.*macos/g)?.length, 1);
+  assert.equal(ci.match(/os: macos/g), null);
+});
