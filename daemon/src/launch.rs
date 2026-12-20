@@ -354,6 +354,8 @@ pub struct ClaudeStart {
     pub account: Option<String>,
     /// Never with the screen tools (`--no-screen`; ManagedSession::no_screen).
     pub no_screen: bool,
+    /// With the tables of a reply (session.launch's `tables`; ManagedSession::tables).
+    pub tables: bool,
 }
 
 async fn sleep(d: Duration) {
@@ -606,6 +608,7 @@ impl Daemon {
                 model,
                 profile,
                 account,
+                tables,
             } => {
                 let d = self.clone();
                 // The screen's effort level is one of Claude Code's: Codex started from it goes on at its own default.
@@ -632,6 +635,7 @@ impl Daemon {
                             profile,
                             account.as_deref(),
                             false,
+                            tables == Some(true),
                             None,
                         )
                         .await
@@ -706,9 +710,7 @@ impl Daemon {
                 text,
                 send_at,
             } => {
-                let r = self
-                    .scheduling_off()
-                    .unwrap_or_else(|| self.schedule_create(&session_id, &text, *send_at));
+                let r = self.schedule_create(&session_id, &text, *send_at);
                 (request_id, Box::pin(async move { r }))
             }
             H::ScheduleEdit {
@@ -716,13 +718,11 @@ impl Daemon {
                 id,
                 send_at,
             } => {
-                let r = self
-                    .scheduling_off()
-                    .unwrap_or_else(|| self.schedule_edit(&id, *send_at));
+                let r = self.schedule_edit(&id, *send_at);
                 (request_id, Box::pin(async move { r }))
             }
             H::ScheduleCancel { request_id, id } => {
-                let r = self.scheduling_off().unwrap_or_else(|| self.schedule_cancel(&id));
+                let r = self.schedule_cancel(&id);
                 (request_id, Box::pin(async move { r }))
             }
             H::SessionRemove {
@@ -813,6 +813,7 @@ impl Daemon {
             None,
             None,
             false,
+            false,
             None,
         )
         .await
@@ -822,6 +823,8 @@ impl Daemon {
     /// its model. `model` is Claude Code's, as its --model takes it (an alias such as sonnet, or a model's name).
     /// `profile`: a chat (chat.rs) of Claude Code, Codex or Antigravity; a session started in a chat's folder is one too.
     /// `account`: the account of Claude Code (of Codex) to start with (Daemon::account_to_start); the default when None.
+    /// `tables`: give it the tables of a reply (session.launch's `tables`, `gasho-daemon session launch --tables`); one
+    /// launched from a session that has them (`launched_by`) has them too. Kept with the session.
     /// `reaction`: the automation that starts it when it runs (ManagedSession::reaction_id); only Claude Code's are.
     #[allow(clippy::too_many_arguments)]
     pub async fn launch_with_profile(
@@ -837,12 +840,14 @@ impl Daemon {
         profile: Option<SessionProfile>,
         account: Option<&str>,
         no_screen: bool,
+        tables: bool,
         reaction: Option<&str>,
     ) -> CommandResult {
         // A profile this version does not know is not started as an ordinary session.
         if profile == Some(SessionProfile::Unrecognized) {
             return error("この gasho-daemon は、その起動の設定を知りません。gasho-daemon を更新してください。");
         }
+        let tables = tables || launched_by.is_some_and(|id| self.has_tables(id));
         let account = match self.account_to_start(agent, account, None) {
             Ok(a) => a,
             Err(e) => return error(e),
@@ -868,6 +873,7 @@ impl Daemon {
                     launched_by,
                     chat,
                     no_screen,
+                    tables,
                     Some(account),
                 )
                 .await
@@ -888,7 +894,7 @@ impl Daemon {
                 // Claude Code's models are not agy's (nor Qwen Code's): a launch's `model` is left, as Codex's is.
                 // Qwen Code has no accounts (account_to_start refuses one asked for).
                 let account = (agent == Some(AgentKind::Antigravity)).then_some(account);
-                self.launch_antigravity(flavor, cwd, name, effort, launched_by, chat, no_screen, account)
+                self.launch_antigravity(flavor, cwd, name, effort, launched_by, chat, no_screen, tables, account)
                     .await
             };
         }
@@ -933,6 +939,7 @@ impl Daemon {
                     chat,
                     account: Some(account.clone()),
                     no_screen,
+                    tables,
                     ..ClaudeStart::default()
                 },
                 None,
@@ -955,6 +962,7 @@ impl Daemon {
         m.launched_by = parent;
         m.account = Some(account);
         m.no_screen = no_screen;
+        m.tables = tables;
         m.reaction_id = reaction.map(String::from);
         if chat {
             m.profile = Some("chat".into());
@@ -982,6 +990,35 @@ impl Daemon {
             warning: started.mcp_declined.then(|| MCP_DECLINED.to_string()),
             ..result(true)
         }
+    }
+
+    /// Whether the session `id` (one Gasho started, of any agent) was started with the tables of a reply: a session
+    /// launched from it has them too.
+    fn has_tables(&self, id: &str) -> bool {
+        self.managed().find(id).is_some_and(|m| m.tables)
+            || self.codex.has_tables(id)
+            || self.antigravity.has_tables(id)
+            || self.qwen.has_tables(id)
+    }
+
+    /// The tools of Gasho's MCP server that a session started now is given: the figures' and the steps', and the screen
+    /// tools while there is a Senju (screen_ready). Never the tables of a reply: only a start that asks for them gives
+    /// them (Tools::table).
+    pub(crate) fn mcp_tools(&self) -> crate::mcp::Tools {
+        crate::mcp::Tools {
+            screen: self.screen_ready(),
+            ..crate::mcp::Tools::ALL
+        }
+    }
+
+    /// Gasho's MCP server, for a session that starts now, when the program that runs it is known.
+    pub(crate) fn gasho_mcp(&self) -> Option<crate::session_args::GashoMcp> {
+        let program = self.l().mcp_program.clone()?;
+        Some(crate::session_args::GashoMcp {
+            program,
+            tools: self.mcp_tools(),
+            screen: None,
+        })
     }
 
     /// The session `id` names (one Gasho started, also by an id it had before /clear, a thread of Codex's, or another
@@ -1069,7 +1106,7 @@ impl Daemon {
         let mut more = Map::new();
         // A chat reads the files attached to it, which its hook alone holds it to: the person's `disableAllHooks` would
         // leave every file to Read.
-        let reads = o.chat && self.beta_enabled(crate::daemon::beta::CHAT_ATTACHMENTS);
+        let reads = o.chat;
         // Work in a worktree goes to a session of its own there; Claude's questions are answered in Gasho.
         let mut hooks = if reads {
             more.insert("disableAllHooks".into(), Value::Bool(false));
@@ -1098,6 +1135,7 @@ impl Daemon {
         // for this start, and bound to the session once its id is known.
         let reaction = if o.chat { None } else { self.reaction_rule(dir) };
         let mut tools = self.mcp_tools();
+        tools.table = o.tables;
         if o.no_screen || o.chat || reaction.is_some() {
             tools = tools.without_screen();
         }
@@ -1554,12 +1592,8 @@ impl Daemon {
         if let Some(refused) = refused_command(body).or(shell) {
             return error(refused);
         }
-        // A hibernated chat starts again with Read, or without it, as a chat started now does.
-        let reads = if hibernated {
-            self.beta_enabled(crate::daemon::beta::CHAT_ATTACHMENTS)
-        } else {
-            reads
-        };
+        // A hibernated chat starts again with Read, as a chat started now does.
+        let reads = hibernated || reads;
         if chat && !files.is_empty() && !reads {
             return error(crate::chat::CANNOT_READ_FILES);
         }
@@ -3302,6 +3336,7 @@ impl Daemon {
                         None,
                         s("account").as_deref(),
                         flag("noScreen"),
+                        flag("tables"),
                         // Only an automation's run asks for it (daemon/automations.rs): parse_request keeps it out of
                         // the requests of `gasho-daemon session launch`.
                         s("reactionId").as_deref(),
@@ -3345,15 +3380,12 @@ impl Daemon {
                 }
             }
             "session.list" => json!({ "ok": true, "sessions": self.listed_now(flag("fresh")).await }),
-            // `gasho-daemon session send --at`: refused while the Beta feature is disabled, as from a screen. Those
-            // already kept can be listed and cancelled also then.
-            "schedule.create" => answer(self.scheduling_off().unwrap_or_else(|| {
-                self.schedule_create(
-                    &s("sessionId").unwrap_or_default(),
-                    &s("text").unwrap_or_default(),
-                    req.get("sendAt").and_then(Value::as_i64).unwrap_or_default(),
-                )
-            })),
+            // `gasho-daemon session send --at`, as from a screen.
+            "schedule.create" => answer(self.schedule_create(
+                &s("sessionId").unwrap_or_default(),
+                &s("text").unwrap_or_default(),
+                req.get("sendAt").and_then(Value::as_i64).unwrap_or_default(),
+            )),
             "schedule.list" => json!({ "ok": true, "messages": self.scheduled_messages() }),
             "schedule.cancel" => answer(self.schedule_cancel(&s("id").unwrap_or_default())),
             "session.remove" => {

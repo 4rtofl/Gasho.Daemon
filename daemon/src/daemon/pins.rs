@@ -2,8 +2,7 @@
 //
 // SPDX-License-Identifier: MPL-2.0
 
-// The sessions whose tab is pinned (SessionInfo.pinned, session.pin; 4rtofl/Gasho.Epic#800, the Beta feature
-// session-tab-pin). gasho-daemon keeps them in pinned-sessions.json beside managed.json, so that every screen shows the
+// The sessions whose tab is pinned (SessionInfo.pinned, session.pin; 4rtofl/Gasho.Epic#800). gasho-daemon keeps them in pinned-sessions.json beside managed.json, so that every screen shows the
 // same tabs pinned and they stay pinned when gasho-daemon restarts. Any session listed can be pinned, also one started
 // outside Gasho: they are kept by id, not with what is saved of the sessions started from Gasho.
 use std::path::{Path, PathBuf};
@@ -12,7 +11,6 @@ use std::sync::{Arc, Mutex};
 use gasho_protocol::{CommandResult, SessionInfo};
 
 use super::Daemon;
-use super::beta::SESSION_TAB_PIN;
 use crate::launch::{error, result};
 use crate::log;
 
@@ -103,20 +101,16 @@ fn write(file: &Path, text: &str) -> std::io::Result<()> {
 }
 
 impl Daemon {
-    /// Says which sessions are pinned, while the Beta feature is enabled.
+    /// Says which sessions are pinned.
     pub(crate) fn with_pins(&self, sessions: &mut [SessionInfo]) {
-        let on = self.beta_enabled(SESSION_TAB_PIN);
         let pins = &self.launched.pins;
         for i in sessions.iter_mut() {
-            i.pinned = (on && pins.has(&i.session_id)).then_some(true);
+            i.pinned = pins.has(&i.session_id).then_some(true);
         }
     }
 
     /// session.pin.
     pub(crate) fn pin(self: &Arc<Self>, session_id: &str, pinned: bool) -> CommandResult {
-        if !self.beta_enabled(SESSION_TAB_PIN) {
-            return error("タブの固定は Beta 機能です。Beta 機能の画面で On にしてください。");
-        }
         // A page still open on an earlier id of a session started from Gasho (/clear) names that id.
         let id = self
             .managed()

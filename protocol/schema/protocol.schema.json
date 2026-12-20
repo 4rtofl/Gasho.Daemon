@@ -173,7 +173,7 @@
       "type": "object"
     },
     "AgentKind": {
-      "description": "The coding agents Gasho knows. antigravity: Antigravity CLI (`agy acp`, the Agent Client Protocol). qwen: Qwen Code (`qwen --acp`), only while the Beta feature qwen-code is enabled.",
+      "description": "The coding agents Gasho knows. antigravity: Antigravity CLI (`agy acp`, the Agent Client Protocol). qwen: Qwen Code (`qwen --acp`).",
       "enum": [
         "claude",
         "codex",
@@ -1240,13 +1240,6 @@
               "$ref": "#/definitions/MachineAgents",
               "description": "The agents found on the working server (sent again when they change)."
             },
-            "betaFeatures": {
-              "description": "The ids of the Beta features this gasho-daemon knows (4rtofl/Gasho.Epic#262; Gasho.Hub's docs/beta-features.md): `[]` when it knows none. Once it says them, the Gasho server sends it beta. Its version is hello's daemonVersion.",
-              "items": {
-                "type": "string"
-              },
-              "type": "array"
-            },
             "canAddApiAccount": {
               "description": "Answers account.api.add.",
               "type": "boolean"
@@ -1312,7 +1305,7 @@
               "type": "boolean"
             },
             "canReadAntigravityUsage": {
-              "description": "Answers usage.get with agent antigravity (while the Beta feature antigravity-usage is enabled).",
+              "description": "Answers usage.get with agent antigravity: agy is found.",
               "type": "boolean"
             },
             "canReadUsage": {
@@ -1331,8 +1324,12 @@
               "description": "Answers schedule.create, schedule.edit and schedule.cancel, and sends scheduledMessages.",
               "type": "boolean"
             },
+            "canSenju": {
+              "description": "Takes senju and answers screen.result, screen.grant and screen.revoke: the screen tools of its sessions (4rtofl/Gasho.Daemon#343). The Gasho server tells of the Senjus only to a gasho-daemon that says it (or, for an older one, says senju in the betaFeatures it no longer sends).",
+              "type": "boolean"
+            },
             "canSwitchAccount": {
-              "description": "Answers session.switchAccount (the Beta feature session-account-switch is enabled).",
+              "description": "Answers session.switchAccount.",
               "type": "boolean"
             },
             "canTerminal": {
@@ -2729,23 +2726,6 @@
         {
           "additionalProperties": false,
           "properties": {
-            "channel": {
-              "$ref": "#/definitions/ReleaseChannel"
-            },
-            "type": {
-              "const": "release.channel",
-              "type": "string"
-            }
-          },
-          "required": [
-            "type",
-            "channel"
-          ],
-          "type": "object"
-        },
-        {
-          "additionalProperties": false,
-          "properties": {
             "before": {
               "$ref": "#/definitions/Int"
             },
@@ -2907,6 +2887,9 @@
             },
             "requestId": {
               "type": "string"
+            },
+            "tables": {
+              "type": "boolean"
             },
             "trust": {
               "type": "boolean"
@@ -4233,26 +4216,6 @@
         {
           "additionalProperties": false,
           "properties": {
-            "enabled": {
-              "items": {
-                "type": "string"
-              },
-              "type": "array"
-            },
-            "type": {
-              "const": "beta",
-              "type": "string"
-            }
-          },
-          "required": [
-            "type",
-            "enabled"
-          ],
-          "type": "object"
-        },
-        {
-          "additionalProperties": false,
-          "properties": {
             "requestId": {
               "type": "string"
             },
@@ -4391,7 +4354,7 @@
     },
     "MachineAccounts": {
       "additionalProperties": false,
-      "description": "The accounts saved on a working server, by agent (one that is not installed is not listed). Antigravity's are told by a gasho-daemon that manages them (canManageAntigravityAccounts), while the Beta feature unified-accounts is enabled.",
+      "description": "The accounts saved on a working server, by agent (one that is not installed is not listed). Antigravity's are told by a gasho-daemon that manages them (canManageAntigravityAccounts).",
       "properties": {
         "antigravity": {
           "$ref": "#/definitions/AgentAccounts"
@@ -4633,7 +4596,7 @@
         },
         "screen": {
           "$ref": "#/definitions/ScreenAsk",
-          "description": "A question gasho-daemon asks itself before a session's screen tool uses a Senju (the Beta feature senju): the Senju and the level asked for. \"allow\": this call only (screen.request names this question's `id`, for the Gasho server to check). \"always\": this level on this Senju for the rest of the session (SessionInfo.screenGrants). \"deny\": refused, and not asked again in this session; a `message` is told to the agent. With `screen.holder`, \"allow\" is not offered, and \"always\" moves the grant to operate to this session (see ScreenAsk.holder). Absent for the rest, and from a gasho-daemon before it was added."
+          "description": "A question gasho-daemon asks itself before a session's screen tool uses a Senju: the Senju and the level asked for. \"allow\": this call only (screen.request names this question's `id`, for the Gasho server to check). \"always\": this level on this Senju for the rest of the session (SessionInfo.screenGrants). \"deny\": refused, and not asked again in this session; a `message` is told to the agent. With `screen.holder`, \"allow\" is not offered, and \"always\" moves the grant to operate to this session (see ScreenAsk.holder). Absent for the rest, and from a gasho-daemon before it was added."
         },
         "summary": {
           "description": "Its most telling field (the command, the file, …).",
@@ -4866,14 +4829,6 @@
       ],
       "type": "object"
     },
-    "ReleaseChannel": {
-      "description": "The release channel the Gasho server keeps, the same for every working server and browser (Gasho.Epic#261; Gasho.Hub's docs/release-channel.md). \"beta\": the latest release, as before. \"stable\": the versions 4rtofl/Gasho.Epic's stable.json raised to Stable. No version is gone back to by it: on Stable, a version newer than Stable's stays until Stable catches up.",
-      "enum": [
-        "beta",
-        "stable"
-      ],
-      "type": "string"
-    },
     "RepoWorktree": {
       "additionalProperties": false,
       "properties": {
@@ -4933,7 +4888,7 @@
     },
     "ScheduledMessage": {
       "additionalProperties": false,
-      "description": "A message gasho-daemon sends to a session at a time (4rtofl/Gasho.Epic#849, the Beta feature scheduled-messages): made from a screen (schedule.create) or with `gasho-daemon session send --at`. At `sendAt` gasho-daemon sends `text` as `gasho-daemon session send` does (it waits while the session works), and the message leaves the list. One that could not be sent stays, \"failed\" with why (`error`), until it is cancelled (schedule.cancel); at most 50 of them are kept, the earliest due let go first.",
+      "description": "A message gasho-daemon sends to a session at a time (4rtofl/Gasho.Epic#849): made from a screen (schedule.create) or with `gasho-daemon session send --at`. At `sendAt` gasho-daemon sends `text` as `gasho-daemon session send` does (it waits while the session works), and the message leaves the list. One that could not be sent stays, \"failed\" with why (`error`), until it is cancelled (schedule.cancel); at most 50 of them are kept, the earliest due let go first.",
       "properties": {
         "createdAt": {
           "$ref": "#/definitions/Int",
@@ -5776,7 +5731,7 @@
           "$ref": "#/definitions/Int"
         },
         "pinned": {
-          "description": "The session's tab is pinned (session.pin): the screens put it at the left end, with its status and its agent only. gasho-daemon keeps it across restarts, the same for every screen. Only while the Beta feature session-tab-pin is enabled; absent otherwise, when not pinned, and from a gasho-daemon before it was added.",
+          "description": "The session's tab is pinned (session.pin): the screens put it at the left end, with its status and its agent only. gasho-daemon keeps it across restarts, the same for every screen. Absent when not pinned, and from a gasho-daemon before it was added.",
           "type": "boolean"
         },
         "prLinks": {
@@ -5822,7 +5777,7 @@
           "type": "string"
         },
         "screenGrants": {
-          "description": "The screens of Senjus the session may use now (the Beta feature senju): one per Senju, granted by the person in Gasho (an answer \"always\" to a question with `screen`, or screen.grant). gasho-daemon keeps them in memory only, until the session ends, the person takes them back (screen.revoke), another session is given the Senju to operate, the Senju stops, or gasho-daemon restarts. For the session's card to show: the Gasho server does not take them as leave to pass a call on, but records the person's answers and grants it relays itself. Absent when there are none, and from a gasho-daemon before it was added.",
+          "description": "The screens of Senjus the session may use now: one per Senju, granted by the person in Gasho (an answer \"always\" to a question with `screen`, or screen.grant). gasho-daemon keeps them in memory only, until the session ends, the person takes them back (screen.revoke), another session is given the Senju to operate, the Senju stops, or gasho-daemon restarts. For the session's card to show: the Gasho server does not take them as leave to pass a call on, but records the person's answers and grants it relays itself. Absent when there are none, and from a gasho-daemon before it was added.",
           "items": {
             "$ref": "#/definitions/ScreenGrant"
           },
@@ -6018,7 +5973,7 @@
         },
         "run": {
           "$ref": "#/definitions/SessionRunWire",
-          "description": "Whether the daemon part may run the session's agent with the session's account and connection (ctx.session.run, plugin API 1.31), and why not. Absent while the Beta feature plugin-session-run is off, and from an older gasho-daemon."
+          "description": "Whether the daemon part may run the session's agent with the session's account and connection (ctx.session.run, plugin API 1.31), and why not. Absent from an older gasho-daemon."
         },
         "sessionId": {
           "type": "string"

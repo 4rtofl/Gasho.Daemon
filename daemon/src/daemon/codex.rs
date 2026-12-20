@@ -317,6 +317,7 @@ impl Daemon {
         launched_by: Option<&str>,
         chat: bool,
         no_screen: bool,
+        tables: bool,
         account: Option<String>,
     ) -> CommandResult {
         let dir = crate::util::resolve(Path::new(cwd));
@@ -358,6 +359,7 @@ impl Daemon {
                 parent,
                 chat,
                 no_screen,
+                tables,
                 account,
             )
             .await

@@ -9,7 +9,7 @@ description: GitHub の出来事（PR へのレビュー、レビューの依頼
 
 # Gasho の自動処理を作る・直す
 
-自動処理は、gasho-daemon が 1 分おきに GitHub（`gh`）と時刻を見て、条件に合う出来事があると、決めたフォルダーでセッションを起動し、決めた文を送るもの。登録・変更・一覧・停止・削除は `gasho-daemon automation` でする。登録した自動処理と、起動したセッション・見送った出来事の記録は、Gasho の画面の「自動処理」に出る。Beta 機能「Reactions」が On の画面では、自動処理を「Reaction」と呼び、1 つずつに絵文字と会話がある（下の「Reaction の会話から呼ばれたとき」）。CLI とこのスキルの名前は変わらない。
+自動処理は、gasho-daemon が 1 分おきに GitHub（`gh`）と時刻を見て、条件に合う出来事があると、決めたフォルダーでセッションを起動し、決めた文を送るもの。登録・変更・一覧・停止・削除は `gasho-daemon automation` でする。登録した自動処理と、起動したセッション・見送った出来事の記録は、Gasho の画面の「自動処理」に出る。Reactions を出す画面（Gasho Canary・Gasho.Web）では、自動処理を「Reaction」と呼び、1 つずつに絵文字と会話がある（下の「Reaction の会話から呼ばれたとき」）。CLI とこのスキルの名前は変わらない。
 
 ## Reaction の会話から呼ばれたとき
 

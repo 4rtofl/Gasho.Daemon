@@ -14,12 +14,8 @@ curl -fsSL https://gasho.4rtofl.org/daemon/install.sh | sh -s -- --server http:/
 
 - `--server`・`--code` は、Gasho サーバーで出した登録コードで、このマシンを登録するときに付けます（`--name <名前>` で、Gasho に出る名前を変えられます。既定はホスト名）。登録済みのマシンや、TS 版からの切り替えでは要りません
 - install.sh が使うのは `curl`・`tar`・`uname`・`mktemp`・`sha256sum`（Mac は `shasum -a 256`）だけです。Node.js と jq は使いません
-- `https://gasho.4rtofl.org/daemon/install.sh` は、最新のリリースの install.sh です（Beta チャネル）。版を決めて入れるときは `https://gasho.4rtofl.org/daemon/<版>/install.sh` を使います
-- Stable の版で入れるときは、`https://gasho.4rtofl.org/daemon/stable/install.sh` を使います（下の「チャネル（Beta・Stable）」）
-
-```sh
-curl -fsSL https://gasho.4rtofl.org/daemon/stable/install.sh | sh -s -- --server http://<Gasho サーバー>:7740 --code <登録コード>
-```
+- `https://gasho.4rtofl.org/daemon/install.sh` は、最新のリリースの install.sh です。版を決めて入れるときは `https://gasho.4rtofl.org/daemon/<版>/install.sh` を使います
+- gasho-daemon の版は 1 本で、いつも最新です。Gasho と Gasho Canary のどちらから使っても同じです（下の「チャネル」）
 
 ## install.sh がすること
 
@@ -81,13 +77,13 @@ TS 版は `versions/` に残ります。確定したあとも、Gasho の画面�
 1.x になったあとは、gasho-daemon が自分で `https://gasho.4rtofl.org/daemon/` から新しい版を取って入れ替えます（#26）。npm と Node.js は使いません。自動では更新しません。始めるのは、Gasho の「端末」の画面の「更新」か、working server での次のコマンドだけです。
 
 ```sh
-gasho-daemon update           # チャネルの最新のリリース（Beta は <取り先>/latest.json、Stable は <取り先>/stable/latest.json）に
+gasho-daemon update           # 最新のリリース（<取り先>/latest.json）に
 gasho-daemon update 1.2.3     # 版を決めて（前の版に戻すときも）
 ```
 
 - 常駐している gasho-daemon に control socket で頼み、進み具合を出しながら、新しい版が起動して確定するまで待ちます（試しの期間＋2 分まで）。確定したら 0、失敗したか、新しい版が起動に失敗して前の版に戻ったら 1（理由とログの見方を出す）、待つあいだに済まなければ 2 で終わります。すでにその版なら何もせず 0 です
-- 版を省いたとき、最新のリリースがまだ無い（Beta で pre-release しか無い、Stable で `stable.json` が無い）と、版を指定するように言って 1 で終わります
-- 版を省いたとき、チャネルの最新の版が今の版より古ければ、更新しません。そう出して 0 で終わります（Stable に切り替えた直後など）。版を書いたときは、古い版にも戻ります
+- 版を省いたとき、最新のリリースがまだ無い（pre-release しか無い）と、版を指定するように言って 1 で終わります
+- 版を省いたとき、最新の版が今の版より古ければ、更新しません。そう出して 0 で終わります（手で新しい版を入れたときなど）。版を書いたときは、古い版にも戻ります
 - gasho-daemon が常駐していない（install.sh で入れていない、手で `run` している）ときは、理由と install.sh のコマンドを出して 1 で終わります
 
 更新は、画面からでもコマンドからでも同じです。
@@ -97,21 +93,13 @@ gasho-daemon update 1.2.3     # 版を決めて（前の版に戻すときも）
 3. `versions/.<版>-…/` に展開して、`gasho-daemon`・`gasho-terminal-host`・`claude-plugin/` がそろっていれば `versions/<版>` に rename し、その版のバイナリで `version` を流して確かめる
 4. 送るのを待っている入力が無くなるまで待ち（5 分まで）、`trial.json`・`update.json` を書いて `current` を切り替え、常駐の仕組みに新しい版を起動させる。試しの期間（60 秒）のうちに止まった版は、次の起動で前の版に戻り、画面に理由が出る
 
-## チャネル（Beta・Stable）
+## チャネル
 
-届く版は、Gasho サーバーの設定のチャネルで決まります（4rtofl/Gasho.Epic#261）。チャネルは Gasho サーバーが 1 つだけ持ち、全端末で共通です。決まりと口の正は 4rtofl/Gasho.Hub の `docs/release-channel.md` です。
+gasho-daemon にチャネルはありません（4rtofl/Gasho.Daemon#343）。版は 1 本で、`gasho-daemon update` で版を書かないときは、いつも最新のリリース（`<取り先>/latest.json`）を見ます。Gasho（Stable）と Gasho Canary の違いはアプリだけにあり、同じ gasho-daemon につなぎます。
 
-- **Beta**（既定）：最新のリリース。`<取り先>/latest.json`
-- **Stable**：4rtofl/Gasho.Epic の `stable.json` に、人が格上げした版。`<取り先>/stable/latest.json`（Worker が `stable.json` の `daemon` の版の `manifest.json` を返す。[infra/install/README.md](../infra/install/README.md)）
-
-gasho-daemon は、Gasho サーバーにつながるたびに、チャネル（`release.channel`）を受け取ります。最後に受けたチャネルは、state フォルダー（`~/.config/gasho/release-channel`）に `beta` か `stable` で残します。`gasho-daemon update` で版を書かないときは、そのチャネルの最新の版に更新します。
-
-- 起動したあと、Gasho サーバーからチャネルが届くまでと、つながっていないあいだは、残したチャネルを使います。チャネルを持たない古い Gasho サーバーにつないだときも、残したチャネルのままです
-- 一度もチャネルを受けていないとき（残したものが無いとき）は Beta です。今までと同じ版を最新とします
-- 版は下げません。チャネルの最新の版が今の版より古いときは、更新しません（Stable が追いつくまで、今の版のまま）
-- 試しの期間と、うまく起動しない版から戻る決まりは、チャネルにかかわらず同じです
+- 前の版は、Gasho サーバーから受けたチャネル（`release.channel`）を state フォルダーの `release-channel` に残していました。今の版は、それを読まず、起動のときに消します。Gasho サーバーが `release.channel` を送ってきても、読み捨てます
 - Gasho の画面の「更新」（`daemon.update`）と `gasho-daemon update <版>` は、書いた版を入れます（前の版に戻す道のため）。どの版を出すかは、Gasho サーバーと画面が決めます
-- `/daemon/stable/install.sh` で入れても、gasho-daemon はチャネルを持ちません。入るのが Stable の版になるだけで、チャネルはつないだ Gasho サーバーのものに従います
+- 取り先の `/daemon/stable/install.sh`・`/daemon/stable/latest.json`（[infra/install/README.md](../infra/install/README.md)）は、チャネルを持っていた前の gasho-daemon のために残しています。今の gasho-daemon は読みません
 
 ## 手で TS 版に戻すとき
 

@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 // The messages sent to a session at a time (ScheduledMessage, schedule.create, schedule.edit, schedule.cancel,
-// `gasho-daemon session send --at`; 4rtofl/Gasho.Epic#849, the Beta feature scheduled-messages). gasho-daemon keeps
+// `gasho-daemon session send --at`; 4rtofl/Gasho.Epic#849). gasho-daemon keeps
 // them in scheduled-messages.json beside managed.json, so that they are sent with no screen open and are still there
 // after a restart. At its time, a message is typed into its session as `gasho-daemon session send` types one: no
 // agent is asked anything to keep or send it.
@@ -19,7 +19,6 @@ use gasho_protocol::{CommandResult, DaemonToHub, ScheduledMessage, ScheduledMess
 use tokio::sync::Notify;
 
 use super::Daemon;
-use super::beta::SCHEDULED_MESSAGES;
 use crate::launch::{InputFrom, MAX_INPUT, Switches, error, result};
 use crate::log;
 use crate::managed::random_uuid;
@@ -36,7 +35,6 @@ const LOOK_AGAIN: Duration = Duration::from_secs(30);
 
 pub(crate) const STOPPED: &str = "gasho-daemon が止まっていたあいだに送る時刻を過ぎたので、送りませんでした";
 pub(crate) const NO_SESSION: &str = "送る時刻に、送り先のセッションがありませんでした";
-const OFF: &str = "メッセージの予約は Beta 機能です。Beta 機能の画面で On にしてください。";
 const PAST: &str = "送る時刻が過ぎています。これから先の日時を選んでください。";
 const UNKNOWN: &str = "この予約はありません。送ったか、取り消されています。";
 
@@ -228,11 +226,6 @@ impl Daemon {
         &self.launched.scheduled
     }
 
-    /// Refused while the Beta feature is not enabled.
-    pub(crate) fn scheduling_off(&self) -> Option<CommandResult> {
-        (!self.beta_enabled(SCHEDULED_MESSAGES)).then(|| error(OFF))
-    }
-
     /// Whether a message can be typed into the session `id`: one Gasho started (also by an id it had before /clear),
     /// or one of Codex, Antigravity or Qwen Code. Its id now, if so.
     fn typable(&self, id: &str) -> Option<String> {
@@ -300,21 +293,19 @@ impl Daemon {
         self.scheduled().list()
     }
 
-    /// Tells the Gasho server the list when it changed since it was last told: while the Beta feature is enabled, and
-    /// `[]` once it is disabled after a list was told.
+    /// Tells the Gasho server the list when it changed since it was last told.
     pub(crate) fn emit_scheduled(&self) {
         if !self.hub.connected() {
             return;
         }
-        let on = self.beta_enabled(SCHEDULED_MESSAGES);
-        let messages = if on { self.scheduled().list() } else { Vec::new() };
+        let messages = self.scheduled().list();
         let json = serde_json::to_string(&messages).expect("scheduled messages are JSON");
         {
             let mut sent = self.scheduled().sent.lock().expect("scheduled messages' lock");
-            if (!on && sent.is_none()) || sent.as_deref() == Some(json.as_str()) {
+            if sent.as_deref() == Some(json.as_str()) {
                 return;
             }
-            *sent = on.then_some(json);
+            *sent = Some(json);
         }
         self.hub.send(DaemonToHub::ScheduledMessages { messages });
     }

@@ -256,6 +256,7 @@ async fn a_session_of_antigravity_is_started_answered_and_removed_as_from_gashos
             model: Some(serde_json::from_value(json!("opus")).unwrap()),
             profile: None,
             account: None,
+            tables: None,
         },
     )
     .await;
@@ -715,6 +716,7 @@ async fn launch(d: &Arc<Daemon>, sent: &mut UnboundedReceiver<String>, f: &Fixtu
             model: None,
             profile: None,
             account: account.map(String::from),
+            tables: None,
         },
     )
     .await

@@ -14,31 +14,26 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use gasho_protocol::{CommandResult, DaemonUpdateInfo, ReleaseChannel};
+use gasho_protocol::{CommandResult, DaemonUpdateInfo};
 use tokio::sync::Notify;
 
 use super::{DAEMON_VERSION, Daemon, failed};
 use crate::log;
 use crate::self_update::{UpdateSetup, Updater, UpdaterOptions, node_of, repo_info, trial_ms_of};
 
-/// The file in the state folder that keeps the release channel the Gasho server said last: "beta" or "stable".
-pub(crate) const CHANNEL_FILE: &str = "release-channel";
+/// The file in the state folder where an older gasho-daemon kept the release channel the Gasho server said last.
+/// There is no channel now (4rtofl/Gasho.Daemon#343): it is removed, unread.
+pub(crate) const OLD_CHANNEL_FILE: &str = "release-channel";
 
-/// The release channel saved in the state folder; Beta when none is, or it cannot be read.
-pub(crate) fn load_channel(state_dir: &std::path::Path) -> ReleaseChannel {
-    match std::fs::read_to_string(state_dir.join(CHANNEL_FILE)) {
-        Ok(s) if s.trim() == "stable" => ReleaseChannel::Stable,
-        _ => ReleaseChannel::Beta,
+/// Removes what an older gasho-daemon kept of the release channel.
+pub(crate) fn forget_channel(state_dir: &std::path::Path) {
+    for file in [OLD_CHANNEL_FILE.to_string(), format!("{OLD_CHANNEL_FILE}.tmp")] {
+        match std::fs::remove_file(state_dir.join(&file)) {
+            Ok(()) => log!("removed {file}: there is no release channel now"),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => log!("could not remove {file}: {e}"),
+        }
     }
-}
-
-/// Saves the release channel in the state folder, through a file beside it and a rename.
-fn save_channel(state_dir: &std::path::Path, channel: ReleaseChannel) -> std::io::Result<()> {
-    std::fs::create_dir_all(state_dir)?;
-    let file = state_dir.join(CHANNEL_FILE);
-    let tmp = state_dir.join(format!("{CHANNEL_FILE}.tmp"));
-    std::fs::write(&tmp, format!("{channel}\n"))?;
-    std::fs::rename(&tmp, &file)
 }
 
 /// How long after starting the folders of versions no longer used are removed (see Updater::prune).
@@ -130,33 +125,7 @@ impl Daemon {
             "home": home,
             "update": self.update_info(),
             "launchOptions": crate::control::LAUNCH_OPTIONS,
-            "channel": self.release_channel(),
         })
-    }
-
-    /// The release channel to look up the latest version on (Gasho.Epic#261): what the Gasho server said last.
-    pub(crate) fn release_channel(&self) -> ReleaseChannel {
-        *self.release_channel.lock().unwrap()
-    }
-
-    /// release.channel: kept, and saved in the state folder (CHANNEL_FILE) for the next start and for the time the
-    /// Gasho server cannot be reached. A channel this version does not know is taken for Beta, the latest release as
-    /// before. Not forgotten at welcome: an older Gasho server, which says none, is run only after going back to it by
-    /// hand, and reading /daemon/stable/ under it does no harm.
-    pub(crate) fn set_release_channel(&self, channel: ReleaseChannel) {
-        let channel = match channel {
-            ReleaseChannel::Stable => ReleaseChannel::Stable,
-            ReleaseChannel::Beta | ReleaseChannel::Unrecognized => ReleaseChannel::Beta,
-        };
-        let mut kept = self.release_channel.lock().unwrap();
-        if *kept == channel {
-            return;
-        }
-        *kept = channel;
-        log!("the release channel is {channel} now");
-        if let Err(e) = save_channel(&self.cfg.state_dir, channel) {
-            log!("could not save the release channel: {e}");
-        }
     }
 
     /// daemon.update: begins an update to `version`.

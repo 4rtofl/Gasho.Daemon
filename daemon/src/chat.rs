@@ -7,7 +7,7 @@
 // it, and nothing else. What a chat is started with is here: Claude Code's arguments, Codex's thread settings, and
 // Antigravity's agent and hook.
 //
-// One exception (4rtofl/Gasho.Epic#1002, the Beta feature chat-attachments): a chat of Claude Code may read the files
+// One exception (4rtofl/Gasho.Epic#1002): a chat of Claude Code may read the files
 // attached to it. It is given Read with a PreToolUse hook (session_args::chat_read_hooks, gasho-terminal-host's
 // chat-read-hook) that denies every file outside the chat's own attachment folder. A chat of Codex reads its files in
 // its read-only sandbox as it is; one of Antigravity has no tool to read with, and takes images only.

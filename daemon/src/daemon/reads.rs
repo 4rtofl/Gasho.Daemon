@@ -209,14 +209,14 @@ impl Daemon {
 
     /// The usage limits of `agent`'s account `account`: when neither is given, those of Claude Code's
     /// default account, as before. Codex's are read on the app-server of that account when the sessions have one
-    /// running, else on one of its own; Antigravity's with `agy usage`, while its Beta feature is enabled.
+    /// running, else on one of its own; Antigravity's with `agy usage`.
     async fn usage_of(&self, agent: Option<UsageAgent>, account: Option<&str>) -> Result<Limits, String> {
         const NOT_READ: &str = "この種類のエージェントの使用量は読めません。";
         let agent = match agent {
             None | Some(UsageAgent::Claude) => Agent::Claude,
             Some(UsageAgent::Codex) => Agent::Codex,
-            Some(UsageAgent::Antigravity) if self.beta_enabled(super::beta::ANTIGRAVITY_USAGE) => Agent::Antigravity,
-            Some(UsageAgent::Antigravity | UsageAgent::Unrecognized) => return Err(NOT_READ.into()),
+            Some(UsageAgent::Antigravity) => Agent::Antigravity,
+            Some(UsageAgent::Unrecognized) => return Err(NOT_READ.into()),
         };
         let default = self.accounts.default_id(agent);
         let id = account.unwrap_or(&default);

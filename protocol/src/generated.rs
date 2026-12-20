@@ -407,13 +407,13 @@ impl ::std::convert::From<&AgentInfo> for AgentInfo {
         value.clone()
     }
 }
-///The coding agents Gasho knows. antigravity: Antigravity CLI (`agy acp`, the Agent Client Protocol). qwen: Qwen Code (`qwen --acp`), only while the Beta feature qwen-code is enabled.
+///The coding agents Gasho knows. antigravity: Antigravity CLI (`agy acp`, the Agent Client Protocol). qwen: Qwen Code (`qwen --acp`).
 ///
 /// <details><summary>JSON schema</summary>
 ///
 /// ```json
 ///{
-///  "description": "The coding agents Gasho knows. antigravity: Antigravity CLI (`agy acp`, the Agent Client Protocol). qwen: Qwen Code (`qwen --acp`), only while the Beta feature qwen-code is enabled.",
+///  "description": "The coding agents Gasho knows. antigravity: Antigravity CLI (`agy acp`, the Agent Client Protocol). qwen: Qwen Code (`qwen --acp`).",
 ///  "type": "string",
 ///  "enum": [
 ///    "claude",
@@ -2897,13 +2897,6 @@ impl ::std::convert::TryFrom<::std::string::String> for DaemonPluginStatusState 
 ///          "description": "The agents found on the working server (sent again when they change).",
 ///          "$ref": "#/definitions/MachineAgents"
 ///        },
-///        "betaFeatures": {
-///          "description": "The ids of the Beta features this gasho-daemon knows (4rtofl/Gasho.Epic#262; Gasho.Hub's docs/beta-features.md): `[]` when it knows none. Once it says them, the Gasho server sends it beta. Its version is hello's daemonVersion.",
-///          "type": "array",
-///          "items": {
-///            "type": "string"
-///          }
-///        },
 ///        "canAddApiAccount": {
 ///          "description": "Answers account.api.add.",
 ///          "type": "boolean"
@@ -2969,7 +2962,7 @@ impl ::std::convert::TryFrom<::std::string::String> for DaemonPluginStatusState 
 ///          "type": "boolean"
 ///        },
 ///        "canReadAntigravityUsage": {
-///          "description": "Answers usage.get with agent antigravity (while the Beta feature antigravity-usage is enabled).",
+///          "description": "Answers usage.get with agent antigravity: agy is found.",
 ///          "type": "boolean"
 ///        },
 ///        "canReadUsage": {
@@ -2988,8 +2981,12 @@ impl ::std::convert::TryFrom<::std::string::String> for DaemonPluginStatusState 
 ///          "description": "Answers schedule.create, schedule.edit and schedule.cancel, and sends scheduledMessages.",
 ///          "type": "boolean"
 ///        },
+///        "canSenju": {
+///          "description": "Takes senju and answers screen.result, screen.grant and screen.revoke: the screen tools of its sessions (4rtofl/Gasho.Daemon#343). The Gasho server tells of the Senjus only to a gasho-daemon that says it (or, for an older one, says senju in the betaFeatures it no longer sends).",
+///          "type": "boolean"
+///        },
 ///        "canSwitchAccount": {
-///          "description": "Answers session.switchAccount (the Beta feature session-account-switch is enabled).",
+///          "description": "Answers session.switchAccount.",
 ///          "type": "boolean"
 ///        },
 ///        "canTerminal": {
@@ -3602,13 +3599,6 @@ pub enum DaemonToHub {
         ///The agents found on the working server (sent again when they change).
         #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
         agents: ::std::option::Option<MachineAgents>,
-        ///The ids of the Beta features this gasho-daemon knows (4rtofl/Gasho.Epic#262; Gasho.Hub's docs/beta-features.md): `[]` when it knows none. Once it says them, the Gasho server sends it beta. Its version is hello's daemonVersion.
-        #[serde(
-            rename = "betaFeatures",
-            default,
-            skip_serializing_if = "::std::option::Option::is_none"
-        )]
-        beta_features: ::std::option::Option<::std::vec::Vec<::std::string::String>>,
         ///Answers account.api.add.
         #[serde(
             rename = "canAddApiAccount",
@@ -3712,7 +3702,7 @@ pub enum DaemonToHub {
             skip_serializing_if = "::std::option::Option::is_none"
         )]
         can_read_account_usage: ::std::option::Option<bool>,
-        ///Answers usage.get with agent antigravity (while the Beta feature antigravity-usage is enabled).
+        ///Answers usage.get with agent antigravity: agy is found.
         #[serde(
             rename = "canReadAntigravityUsage",
             default,
@@ -3747,7 +3737,10 @@ pub enum DaemonToHub {
             skip_serializing_if = "::std::option::Option::is_none"
         )]
         can_schedule_messages: ::std::option::Option<bool>,
-        ///Answers session.switchAccount (the Beta feature session-account-switch is enabled).
+        ///Takes senju and answers screen.result, screen.grant and screen.revoke: the screen tools of its sessions (4rtofl/Gasho.Daemon#343). The Gasho server tells of the Senjus only to a gasho-daemon that says it (or, for an older one, says senju in the betaFeatures it no longer sends).
+        #[serde(rename = "canSenju", default, skip_serializing_if = "::std::option::Option::is_none")]
+        can_senju: ::std::option::Option<bool>,
+        ///Answers session.switchAccount.
         #[serde(
             rename = "canSwitchAccount",
             default,
@@ -5756,23 +5749,6 @@ impl ::std::convert::From<&HookEvent> for HookEvent {
 ///    {
 ///      "type": "object",
 ///      "required": [
-///        "channel",
-///        "type"
-///      ],
-///      "properties": {
-///        "channel": {
-///          "$ref": "#/definitions/ReleaseChannel"
-///        },
-///        "type": {
-///          "type": "string",
-///          "const": "release.channel"
-///        }
-///      },
-///      "additionalProperties": false
-///    },
-///    {
-///      "type": "object",
-///      "required": [
 ///        "limit",
 ///        "requestId",
 ///        "sessionId",
@@ -5939,6 +5915,9 @@ impl ::std::convert::From<&HookEvent> for HookEvent {
 ///        },
 ///        "requestId": {
 ///          "type": "string"
+///        },
+///        "tables": {
+///          "type": "boolean"
 ///        },
 ///        "trust": {
 ///          "type": "boolean"
@@ -7260,26 +7239,6 @@ impl ::std::convert::From<&HookEvent> for HookEvent {
 ///    {
 ///      "type": "object",
 ///      "required": [
-///        "enabled",
-///        "type"
-///      ],
-///      "properties": {
-///        "enabled": {
-///          "type": "array",
-///          "items": {
-///            "type": "string"
-///          }
-///        },
-///        "type": {
-///          "type": "string",
-///          "const": "beta"
-///        }
-///      },
-///      "additionalProperties": false
-///    },
-///    {
-///      "type": "object",
-///      "required": [
 ///        "requestId",
 ///        "result",
 ///        "type"
@@ -7342,8 +7301,6 @@ pub enum HubToDaemon {
     },
     #[serde(rename = "agent.defaults")]
     AgentDefaults { defaults: AgentDefaults },
-    #[serde(rename = "release.channel")]
-    ReleaseChannel { channel: ReleaseChannel },
     #[serde(rename = "transcript.get")]
     TranscriptGet {
         #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
@@ -7408,6 +7365,8 @@ pub enum HubToDaemon {
         profile: ::std::option::Option<SessionProfile>,
         #[serde(rename = "requestId")]
         request_id: ::std::string::String,
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        tables: ::std::option::Option<bool>,
         #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
         trust: ::std::option::Option<bool>,
     },
@@ -7856,10 +7815,6 @@ pub enum HubToDaemon {
     TerminalEnd { terminal: ::std::string::String },
     #[serde(rename = "terminal.redraw")]
     TerminalRedraw { terminal: ::std::string::String },
-    #[serde(rename = "beta")]
-    Beta {
-        enabled: ::std::vec::Vec<::std::string::String>,
-    },
     #[serde(rename = "screen.result")]
     ScreenResult {
         #[serde(rename = "requestId")]
@@ -8107,13 +8062,13 @@ impl ::std::convert::From<&LocalWire> for LocalWire {
         value.clone()
     }
 }
-///The accounts saved on a working server, by agent (one that is not installed is not listed). Antigravity's are told by a gasho-daemon that manages them (canManageAntigravityAccounts), while the Beta feature unified-accounts is enabled.
+///The accounts saved on a working server, by agent (one that is not installed is not listed). Antigravity's are told by a gasho-daemon that manages them (canManageAntigravityAccounts).
 ///
 /// <details><summary>JSON schema</summary>
 ///
 /// ```json
 ///{
-///  "description": "The accounts saved on a working server, by agent (one that is not installed is not listed). Antigravity's are told by a gasho-daemon that manages them (canManageAntigravityAccounts), while the Beta feature unified-accounts is enabled.",
+///  "description": "The accounts saved on a working server, by agent (one that is not installed is not listed). Antigravity's are told by a gasho-daemon that manages them (canManageAntigravityAccounts).",
 ///  "type": "object",
 ///  "properties": {
 ///    "antigravity": {
@@ -8700,7 +8655,7 @@ impl ::std::convert::TryFrom<::std::string::String> for PermissionDecision {
 ///      }
 ///    },
 ///    "screen": {
-///      "description": "A question gasho-daemon asks itself before a session's screen tool uses a Senju (the Beta feature senju): the Senju and the level asked for. \"allow\": this call only (screen.request names this question's `id`, for the Gasho server to check). \"always\": this level on this Senju for the rest of the session (SessionInfo.screenGrants). \"deny\": refused, and not asked again in this session; a `message` is told to the agent. With `screen.holder`, \"allow\" is not offered, and \"always\" moves the grant to operate to this session (see ScreenAsk.holder). Absent for the rest, and from a gasho-daemon before it was added.",
+///      "description": "A question gasho-daemon asks itself before a session's screen tool uses a Senju: the Senju and the level asked for. \"allow\": this call only (screen.request names this question's `id`, for the Gasho server to check). \"always\": this level on this Senju for the rest of the session (SessionInfo.screenGrants). \"deny\": refused, and not asked again in this session; a `message` is told to the agent. With `screen.holder`, \"allow\" is not offered, and \"always\" moves the grant to operate to this session (see ScreenAsk.holder). Absent for the rest, and from a gasho-daemon before it was added.",
 ///      "$ref": "#/definitions/ScreenAsk"
 ///    },
 ///    "summary": {
@@ -8743,7 +8698,7 @@ pub struct PermissionRequestInfo {
     ///AskUserQuestion: the questions Claude asks the person. "allow" answers them with `answers`; without answers, Claude Code would keep its own dialog open. Absent when gasho-daemon cannot pass answers on (before this field).
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub questions: ::std::option::Option<::std::vec::Vec<AskedQuestion>>,
-    ///A question gasho-daemon asks itself before a session's screen tool uses a Senju (the Beta feature senju): the Senju and the level asked for. "allow": this call only (screen.request names this question's `id`, for the Gasho server to check). "always": this level on this Senju for the rest of the session (SessionInfo.screenGrants). "deny": refused, and not asked again in this session; a `message` is told to the agent. With `screen.holder`, "allow" is not offered, and "always" moves the grant to operate to this session (see ScreenAsk.holder). Absent for the rest, and from a gasho-daemon before it was added.
+    ///A question gasho-daemon asks itself before a session's screen tool uses a Senju: the Senju and the level asked for. "allow": this call only (screen.request names this question's `id`, for the Gasho server to check). "always": this level on this Senju for the rest of the session (SessionInfo.screenGrants). "deny": refused, and not asked again in this session; a `message` is told to the agent. With `screen.holder`, "allow" is not offered, and "always" moves the grant to operate to this session (see ScreenAsk.holder). Absent for the rest, and from a gasho-daemon before it was added.
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub screen: ::std::option::Option<ScreenAsk>,
     ///Its most telling field (the command, the file, …).
@@ -9359,73 +9314,6 @@ impl ::std::convert::From<&RegisteredRepo> for RegisteredRepo {
         value.clone()
     }
 }
-///The release channel the Gasho server keeps, the same for every working server and browser (Gasho.Epic#261; Gasho.Hub's docs/release-channel.md). "beta": the latest release, as before. "stable": the versions 4rtofl/Gasho.Epic's stable.json raised to Stable. No version is gone back to by it: on Stable, a version newer than Stable's stays until Stable catches up.
-///
-/// <details><summary>JSON schema</summary>
-///
-/// ```json
-///{
-///  "description": "The release channel the Gasho server keeps, the same for every working server and browser (Gasho.Epic#261; Gasho.Hub's docs/release-channel.md). \"beta\": the latest release, as before. \"stable\": the versions 4rtofl/Gasho.Epic's stable.json raised to Stable. No version is gone back to by it: on Stable, a version newer than Stable's stays until Stable catches up.",
-///  "type": "string",
-///  "enum": [
-///    "beta",
-///    "stable"
-///  ]
-///}
-/// ```
-/// </details>
-#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
-pub enum ReleaseChannel {
-    #[serde(rename = "beta")]
-    Beta,
-    #[serde(rename = "stable")]
-    Stable,
-    /// A value this version does not know (sent by a newer peer): read, never written.
-    #[serde(other, skip_serializing)]
-    Unrecognized,
-}
-impl ::std::convert::From<&Self> for ReleaseChannel {
-    fn from(value: &ReleaseChannel) -> Self {
-        value.clone()
-    }
-}
-impl ::std::fmt::Display for ReleaseChannel {
-    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
-        match *self {
-            Self::Beta => f.write_str("beta"),
-            Self::Stable => f.write_str("stable"),
-            Self::Unrecognized => "<unrecognized>".fmt(f),
-        }
-    }
-}
-impl ::std::str::FromStr for ReleaseChannel {
-    type Err = self::error::ConversionError;
-    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
-        match value {
-            "beta" => Ok(Self::Beta),
-            "stable" => Ok(Self::Stable),
-            _ => Err("invalid value".into()),
-        }
-    }
-}
-impl ::std::convert::TryFrom<&str> for ReleaseChannel {
-    type Error = self::error::ConversionError;
-    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
-        value.parse()
-    }
-}
-impl ::std::convert::TryFrom<&::std::string::String> for ReleaseChannel {
-    type Error = self::error::ConversionError;
-    fn try_from(value: &::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
-        value.parse()
-    }
-}
-impl ::std::convert::TryFrom<::std::string::String> for ReleaseChannel {
-    type Error = self::error::ConversionError;
-    fn try_from(value: ::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
-        value.parse()
-    }
-}
 ///`RepoWorktree`
 ///
 /// <details><summary>JSON schema</summary>
@@ -9536,13 +9424,13 @@ impl ::std::convert::From<&Root> for Root {
         value.clone()
     }
 }
-///A message gasho-daemon sends to a session at a time (4rtofl/Gasho.Epic#849, the Beta feature scheduled-messages): made from a screen (schedule.create) or with `gasho-daemon session send --at`. At `sendAt` gasho-daemon sends `text` as `gasho-daemon session send` does (it waits while the session works), and the message leaves the list. One that could not be sent stays, "failed" with why (`error`), until it is cancelled (schedule.cancel); at most 50 of them are kept, the earliest due let go first.
+///A message gasho-daemon sends to a session at a time (4rtofl/Gasho.Epic#849): made from a screen (schedule.create) or with `gasho-daemon session send --at`. At `sendAt` gasho-daemon sends `text` as `gasho-daemon session send` does (it waits while the session works), and the message leaves the list. One that could not be sent stays, "failed" with why (`error`), until it is cancelled (schedule.cancel); at most 50 of them are kept, the earliest due let go first.
 ///
 /// <details><summary>JSON schema</summary>
 ///
 /// ```json
 ///{
-///  "description": "A message gasho-daemon sends to a session at a time (4rtofl/Gasho.Epic#849, the Beta feature scheduled-messages): made from a screen (schedule.create) or with `gasho-daemon session send --at`. At `sendAt` gasho-daemon sends `text` as `gasho-daemon session send` does (it waits while the session works), and the message leaves the list. One that could not be sent stays, \"failed\" with why (`error`), until it is cancelled (schedule.cancel); at most 50 of them are kept, the earliest due let go first.",
+///  "description": "A message gasho-daemon sends to a session at a time (4rtofl/Gasho.Epic#849): made from a screen (schedule.create) or with `gasho-daemon session send --at`. At `sendAt` gasho-daemon sends `text` as `gasho-daemon session send` does (it waits while the session works), and the message leaves the list. One that could not be sent stays, \"failed\" with why (`error`), until it is cancelled (schedule.cancel); at most 50 of them are kept, the earliest due let go first.",
 ///  "type": "object",
 ///  "required": [
 ///    "createdAt",
@@ -11337,7 +11225,7 @@ impl ::std::convert::From<&SessionAwaiting> for SessionAwaiting {
 ///      "$ref": "#/definitions/Int"
 ///    },
 ///    "pinned": {
-///      "description": "The session's tab is pinned (session.pin): the screens put it at the left end, with its status and its agent only. gasho-daemon keeps it across restarts, the same for every screen. Only while the Beta feature session-tab-pin is enabled; absent otherwise, when not pinned, and from a gasho-daemon before it was added.",
+///      "description": "The session's tab is pinned (session.pin): the screens put it at the left end, with its status and its agent only. gasho-daemon keeps it across restarts, the same for every screen. Absent when not pinned, and from a gasho-daemon before it was added.",
 ///      "type": "boolean"
 ///    },
 ///    "prLinks": {
@@ -11383,7 +11271,7 @@ impl ::std::convert::From<&SessionAwaiting> for SessionAwaiting {
 ///      "type": "string"
 ///    },
 ///    "screenGrants": {
-///      "description": "The screens of Senjus the session may use now (the Beta feature senju): one per Senju, granted by the person in Gasho (an answer \"always\" to a question with `screen`, or screen.grant). gasho-daemon keeps them in memory only, until the session ends, the person takes them back (screen.revoke), another session is given the Senju to operate, the Senju stops, or gasho-daemon restarts. For the session's card to show: the Gasho server does not take them as leave to pass a call on, but records the person's answers and grants it relays itself. Absent when there are none, and from a gasho-daemon before it was added.",
+///      "description": "The screens of Senjus the session may use now: one per Senju, granted by the person in Gasho (an answer \"always\" to a question with `screen`, or screen.grant). gasho-daemon keeps them in memory only, until the session ends, the person takes them back (screen.revoke), another session is given the Senju to operate, the Senju stops, or gasho-daemon restarts. For the session's card to show: the Gasho server does not take them as leave to pass a call on, but records the person's answers and grants it relays itself. Absent when there are none, and from a gasho-daemon before it was added.",
 ///      "type": "array",
 ///      "items": {
 ///        "$ref": "#/definitions/ScreenGrant"
@@ -11555,7 +11443,7 @@ pub struct SessionInfo {
     pub permission_requests: ::std::option::Option<::std::vec::Vec<PermissionRequestInfo>>,
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub pid: ::std::option::Option<crate::int::Int>,
-    ///The session's tab is pinned (session.pin): the screens put it at the left end, with its status and its agent only. gasho-daemon keeps it across restarts, the same for every screen. Only while the Beta feature session-tab-pin is enabled; absent otherwise, when not pinned, and from a gasho-daemon before it was added.
+    ///The session's tab is pinned (session.pin): the screens put it at the left end, with its status and its agent only. gasho-daemon keeps it across restarts, the same for every screen. Absent when not pinned, and from a gasho-daemon before it was added.
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub pinned: ::std::option::Option<bool>,
     #[serde(rename = "prLinks")]
@@ -11596,7 +11484,7 @@ pub struct SessionInfo {
         skip_serializing_if = "::std::option::Option::is_none"
     )]
     pub resume_error: ::std::option::Option<::std::string::String>,
-    ///The screens of Senjus the session may use now (the Beta feature senju): one per Senju, granted by the person in Gasho (an answer "always" to a question with `screen`, or screen.grant). gasho-daemon keeps them in memory only, until the session ends, the person takes them back (screen.revoke), another session is given the Senju to operate, the Senju stops, or gasho-daemon restarts. For the session's card to show: the Gasho server does not take them as leave to pass a call on, but records the person's answers and grants it relays itself. Absent when there are none, and from a gasho-daemon before it was added.
+    ///The screens of Senjus the session may use now: one per Senju, granted by the person in Gasho (an answer "always" to a question with `screen`, or screen.grant). gasho-daemon keeps them in memory only, until the session ends, the person takes them back (screen.revoke), another session is given the Senju to operate, the Senju stops, or gasho-daemon restarts. For the session's card to show: the Gasho server does not take them as leave to pass a call on, but records the person's answers and grants it relays itself. Absent when there are none, and from a gasho-daemon before it was added.
     #[serde(
         rename = "screenGrants",
         default,
@@ -12109,7 +11997,7 @@ impl ::std::convert::TryFrom<::std::string::String> for SessionStatus {
 ///      }
 ///    },
 ///    "run": {
-///      "description": "Whether the daemon part may run the session's agent with the session's account and connection (ctx.session.run, plugin API 1.31), and why not. Absent while the Beta feature plugin-session-run is off, and from an older gasho-daemon.",
+///      "description": "Whether the daemon part may run the session's agent with the session's account and connection (ctx.session.run, plugin API 1.31), and why not. Absent from an older gasho-daemon.",
 ///      "$ref": "#/definitions/SessionRunWire"
 ///    },
 ///    "sessionId": {
@@ -12140,7 +12028,7 @@ pub struct SessionWire {
     pub name: ::std::option::Option<::std::string::String>,
     ///Repositories gasho-daemon found inside the folder (when it is not itself in one).
     pub repos: ::std::vec::Vec<SessionWireReposItem>,
-    ///Whether the daemon part may run the session's agent with the session's account and connection (ctx.session.run, plugin API 1.31), and why not. Absent while the Beta feature plugin-session-run is off, and from an older gasho-daemon.
+    ///Whether the daemon part may run the session's agent with the session's account and connection (ctx.session.run, plugin API 1.31), and why not. Absent from an older gasho-daemon.
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub run: ::std::option::Option<SessionRunWire>,
     #[serde(rename = "sessionId")]

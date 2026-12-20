@@ -2,7 +2,7 @@
 //
 // SPDX-License-Identifier: MPL-2.0
 
-// session.switchAccount (4rtofl/Gasho.Epic#994, the Beta feature session-account-switch): a running session of Claude
+// session.switchAccount (4rtofl/Gasho.Epic#994): a running session of Claude
 // Code started from Gasho goes on with another account. It is hibernated and brought back with that account, as
 // session.resume's `account` wakes a hibernated one: every account's folder links to the conversations of "home", so the
 // same conversation goes on. Nothing of the accounts' logins is read or copied (docs/accounts.md).
@@ -13,13 +13,11 @@ use gasho_protocol::CommandResult;
 use super::asleep_result;
 use crate::accounts::Agent;
 use crate::daemon::Daemon;
-use crate::daemon::beta::SESSION_ACCOUNT_SWITCH;
 use crate::hibernate::{SWITCH_IN_TURN, SWITCH_NO_MODE, switch_refused};
 use crate::launch::{NO_TERMINAL, error};
 use crate::log;
 use crate::screen::permission_mode_shown;
 
-pub(super) const BETA_OFF: &str = "アカウントの切り替えは Beta 機能です。Beta 機能の画面で On にしてください。";
 pub(super) const NOT_CLAUDE: &str = "アカウントを切り替えられるのは、Claude Code のセッションだけです。";
 pub(super) const NOT_GASHOS: &str = "アカウントを切り替えられるのは、Gasho から起動したセッションだけです。";
 pub(super) const SAME_ACCOUNT: &str = "このセッションは、すでにそのアカウントで動いています。";
@@ -34,9 +32,6 @@ impl Daemon {
     /// session.switchAccount: what is refused is refused before the session is touched; once it is hibernated, it comes
     /// back with `account`, or with the account it had if it cannot.
     pub(crate) async fn switch_account(self: &Arc<Self>, session_id: &str, account: &str) -> CommandResult {
-        if !self.beta_enabled(SESSION_ACCOUNT_SWITCH) {
-            return error(BETA_OFF);
-        }
         if self.codex.has(session_id) || self.acp_has(session_id) {
             return error(NOT_CLAUDE);
         }
