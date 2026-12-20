@@ -429,6 +429,39 @@ async fn deny_goes_on_without_running_the_command_also_when_codex_acp_offers_can
     assert!(!s.texts(&id).iter().any(|(_, t)| t == "割り込まれました"));
 }
 
+#[tokio::test]
+async fn allowing_from_now_on_by_codexs_rule_is_named_as_lasting_in_every_codex_and_preferred_as_the_app_server_does() {
+    let s = Setup::new();
+    let id = s.launch().await;
+    for (text, decision, option) in [
+        (
+            "権限が要ること（ルール）",
+            PermissionDecision::Always,
+            "accept_execpolicy_amendment",
+        ),
+        // No decline offered: deny is the one choice to reject there is, which ends the turn in Codex.
+        ("権限が要ること（ルール）", PermissionDecision::Deny, "cancel"),
+        // Both offered: the rule, as the app-server's session offers it (codex_map's command_always).
+        (
+            "権限が要ること（ルールとセッション）",
+            PermissionDecision::Always,
+            "accept_execpolicy_amendment",
+        ),
+    ] {
+        s.send(&id, text).await;
+        let permission = s.waiting(&id).await;
+        let asked = s.info(&id).permission_requests.unwrap()[0].clone();
+        // A rule stays in Codex's rules and allows such commands in every session of Codex: the card says so.
+        assert_eq!(
+            asked.always.as_deref(),
+            Some("ずっと・すべての Codex で、「touch x.txt」で始まるコマンド")
+        );
+        assert_eq!(s.sessions.answer(&id, &permission, decision, None), None);
+        until(|| s.texts(&id).iter().any(|(_, t)| *t == format!("答え：{option}"))).await;
+        s.idle(&id).await;
+    }
+}
+
 // ---- 7: questions ----
 
 #[tokio::test]
