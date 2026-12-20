@@ -3559,14 +3559,10 @@ fn permission_of(flavor: &Flavor, params: &Map<String, Value>) -> Option<(Permis
             (name.to_string(), input, title.to_string())
         }
     };
-    let always = flavor.always.then(|| option("allow_always")).flatten();
-    let always_said = always.as_ref().map(|_| {
-        if str_at(tool, "kind") == Some("execute") {
-            "このセッションの間、同じコマンド".to_string()
-        } else {
-            "このセッションの間、同じ操作".to_string()
-        }
-    });
+    let (always, always_said) = match flavor.always.then(|| always_of(tool, options)).flatten() {
+        Some((option, said)) => (Some(option), Some(said)),
+        None => (None, None),
+    };
     let info = PermissionRequestInfo {
         always: always_said,
         answer_as_message: None,
@@ -3588,6 +3584,39 @@ fn permission_of(flavor: &Flavor, params: &Map<String, Value>) -> Option<(Permis
             always,
         },
     ))
+}
+
+/// The option that answers "allow from now on", and how the card names it. Codex's rule for such commands
+/// (codex-acp's accept_execpolicy_amendment) is taken first, as the app-server's session offers it (codex_map's
+/// command_always): it stays in Codex's rules and allows every command that starts so, in every session of Codex, and
+/// its name says so. Else the first allow_always: not asking again in the session.
+fn always_of(tool: &Value, options: &[Value]) -> Option<(String, String)> {
+    let allow_always = |o: &&Value| str_at(o, "kind") == Some("allow_always");
+    if let Some(rule) = options
+        .iter()
+        .filter(allow_always)
+        .find(|o| str_at(o, "optionId") == Some("accept_execpolicy_amendment"))
+    {
+        // Its name quotes how the commands start: "... commands that start with `<prefix>`".
+        let name = str_at(rule, "name").unwrap_or("");
+        let prefix = name
+            .find('`')
+            .zip(name.rfind('`'))
+            .filter(|(a, b)| a < b)
+            .map(|(a, b)| &name[a + 1..b]);
+        let said = match prefix {
+            Some(p) => format!("ずっと・すべての Codex で、「{p}」で始まるコマンド"),
+            None => "ずっと・すべての Codex で、同じ形のコマンド".to_string(),
+        };
+        return Some((str_at(rule, "optionId")?.to_string(), said));
+    }
+    let option = options.iter().find(allow_always)?;
+    let said = if str_at(tool, "kind") == Some("execute") {
+        "このセッションの間、同じコマンド"
+    } else {
+        "このセッションの間、同じ操作"
+    };
+    Some((str_at(option, "optionId")?.to_string(), said.to_string()))
 }
 
 /// The option that answers "deny" for a flavor shown as Codex: codex-acp offers two to reject once a command, and
