@@ -1023,7 +1023,7 @@ async fn prune(base: &Path, keep: &str) {
             .unwrap_or(SystemTime::UNIX_EPOCH);
         versions.push((e.file_name(), at));
     }
-    versions.sort_by(|a, b| b.1.cmp(&a.1));
+    versions.sort_by_key(|a| std::cmp::Reverse(a.1));
     for (name, _) in versions.into_iter().skip(KEEP_VERSIONS) {
         if name != keep {
             let _ = tokio::fs::remove_dir_all(base.join(name)).await;
@@ -1078,7 +1078,7 @@ mod tests {
         fn sessions(&self) -> Vec<gasho_wasm_host::core::Session> {
             Vec::new()
         }
-        fn activity(&self, _id: &str) -> (Option<u64>, Option<(String, Option<String>, u64)>) {
+        fn activity(&self, _id: &str) -> crate::wasm_plugins::Activity {
             (None, None)
         }
         fn worktrees(&self) -> Vec<gasho_wasm_host::core::Worktree> {

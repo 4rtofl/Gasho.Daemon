@@ -637,16 +637,14 @@ fn object(fields: Vec<(&str, Value)>) -> Value {
 
 impl<T: Send + 'static> sessions::HostWithStore<T> for PartData {
     // Never called: the feature conversation is not linked (linker).
-    fn conversation(
+    async fn conversation(
         _accessor: &Accessor<T, Self>,
         _id: String,
         _max_turns: u32,
-    ) -> impl Future<Output = Result<Result<String, PluginError>>> + Send {
-        async {
-            Ok(Err(PluginError::Internal(
-                "sessions.conversation はまだありません。".into(),
-            )))
-        }
+    ) -> Result<Result<String, PluginError>> {
+        Ok(Err(PluginError::Internal(
+            "sessions.conversation はまだありません。".into(),
+        )))
     }
 
     fn send_input(
@@ -889,13 +887,13 @@ impl<T: Send + 'static> shared::HostWithStore<T> for PartData {
 impl hub::Host for PartState {}
 
 impl<T: Send + 'static> hub::HostWithStore<T> for PartData {
-    fn call(
+    async fn call(
         _accessor: &Accessor<T, Self>,
         _method: String,
         _params: String,
-    ) -> impl Future<Output = Result<Result<String, PluginError>>> + Send {
+    ) -> Result<Result<String, PluginError>> {
         // The hub parts come with gasho-plugin-host (4rtofl/Gasho.Epic#1176).
-        async move { Ok(Err(PluginError::User(NO_HUB.into()))) }
+        Ok(Err(PluginError::User(NO_HUB.into())))
     }
 }
 

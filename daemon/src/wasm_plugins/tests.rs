@@ -57,7 +57,7 @@ impl PartHost for FakeHost {
             ..Default::default()
         }]
     }
-    fn activity(&self, _id: &str) -> (Option<u64>, Option<(String, Option<String>, u64)>) {
+    fn activity(&self, _id: &str) -> crate::wasm_plugins::Activity {
         (None, None)
     }
     fn worktrees(&self) -> Vec<Worktree> {

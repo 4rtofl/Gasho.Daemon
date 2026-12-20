@@ -72,11 +72,17 @@ const TOO_MANY_CRASHES: &str = "10分間に5回止まったので、起動し直
 const FAILED: &str = "処理に失敗しました。詳しくは、working server の gasho-daemon のログを見てください。";
 
 /// What gasho-daemon gives the parts.
+/// When a session's turn started, and the tool it runs: (name, summary, started at).
+pub type Activity = Activity;
+
+/// The engine and the linker of the parts, made once; why not, when they cannot be.
+type Built = Result<(Arc<HostEngine>, Arc<Linker<PartState>>), String>;
+
 pub trait PartHost: Send + Sync + 'static {
     /// The sessions gasho-daemon tracks, now.
     fn sessions(&self) -> Vec<Session>;
     /// When a session's turn started, and the tool it runs: (name, summary, started at).
-    fn activity(&self, id: &str) -> (Option<u64>, Option<(String, Option<String>, u64)>);
+    fn activity(&self, id: &str) -> Activity;
     /// The worktrees of the registered repositories and of the sessions.
     fn worktrees(&self) -> Vec<Worktree>;
     /// The folders Gasho offers to start sessions in.
@@ -146,7 +152,7 @@ enum Req {
     },
     Render {
         instance: String,
-        view: ViewContext,
+        view: Box<ViewContext>,
         reply: Reply<Tree>,
     },
     Contributions {
@@ -232,7 +238,7 @@ struct Inner {
 pub struct WasmPlugins {
     opts: WasmOptions,
     cache: ComponentCache,
-    engine: OnceLock<Result<(Arc<HostEngine>, Arc<Linker<PartState>>), String>>,
+    engine: OnceLock<Built>,
     inner: Mutex<Inner>,
     me: Weak<WasmPlugins>,
 }
@@ -515,7 +521,7 @@ impl WasmPlugins {
         }
         log!("plugin {id}: its component {} runs", &sha[..12.min(sha.len())]);
         (self.opts.changed)();
-        let why = run.await.unwrap_or_else(|e| format!("{e}"));
+        let why = run.await.unwrap_or_else(|e| e.to_string());
         self.ended(&id, serial, &part, why);
     }
 
@@ -891,7 +897,14 @@ impl WasmPlugins {
     pub async fn render(&self, plugin: &str, instance: String, view: ViewContext) -> Result<Value, String> {
         let part = self.part(plugin).map_err(|f| f.error)?;
         let tree = part
-            .ask(|reply| Req::Render { instance, view, reply }, RENDER_WAIT)
+            .ask(
+                |reply| Req::Render {
+                    instance,
+                    view: Box::new(view),
+                    reply,
+                },
+                RENDER_WAIT,
+            )
             .await
             .map_err(|f| visible(&f))?;
         tree::check(&tree, false)
@@ -1014,7 +1027,7 @@ fn methods_call(store: &mut Store<PartState>, instance: &wasmtime::component::In
         .get_export_index(&mut *store, Some(&iface), "call")
         .ok_or("component に methods.call がありません。")?;
     instance
-        .get_typed_func(&mut *store, &f)
+        .get_typed_func(&mut *store, f)
         .map_err(|e| format!("methods.call の形が違います：{e:#}"))
 }
 
@@ -1153,7 +1166,7 @@ impl Serve {
                 let v = match known {
                     Some(v) => v,
                     None => {
-                        let context = a.with(|mut s| s.get().core.table.push(view))?;
+                        let context = a.with(|mut s| s.get().core.table.push(*view))?;
                         let v = match ui.view().call_constructor(a, instance.clone(), context).await {
                             Ok(v) => v,
                             Err(e) => {
@@ -1316,7 +1329,7 @@ impl PartHost for CheckHost {
     fn sessions(&self) -> Vec<Session> {
         Vec::new()
     }
-    fn activity(&self, _id: &str) -> (Option<u64>, Option<(String, Option<String>, u64)>) {
+    fn activity(&self, _id: &str) -> Activity {
         (None, None)
     }
     fn worktrees(&self) -> Vec<Worktree> {

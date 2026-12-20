@@ -61,7 +61,7 @@ impl PartHost for DaemonParts {
             .collect()
     }
 
-    fn activity(&self, id: &str) -> (Option<u64>, Option<(String, Option<String>, u64)>) {
+    fn activity(&self, id: &str) -> crate::wasm_plugins::Activity {
         let infos = self.infos();
         let Some(v) = infos.iter().find(|v| v["sessionId"] == json!(id)) else {
             return (None, None);
