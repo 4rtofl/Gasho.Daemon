@@ -306,6 +306,23 @@ pub async fn detect_qwen(bin: &str) -> Option<AgentInfo> {
     })
 }
 
+/// codex-acp (codex_acp.rs), when it is found: its version ("2.16.1"), or "" when its `--version` says none.
+pub async fn detect_codex_acp(bin: &str) -> Option<String> {
+    #[cfg(test)]
+    if crate::daemon::antigravity::TEST_CODEX_ACP
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|(b, _, _)| b == bin)
+    {
+        return crate::codex_acp::codex_acp_version_of(crate::codex_acp::fake::VERSION_LINE);
+    }
+    match agent_command(bin, &["--version"], &[]).await {
+        Ok(out) => Some(crate::codex_acp::codex_acp_version_of(&out).unwrap_or_default()),
+        Err(_) => None,
+    }
+}
+
 /// Whether this machine can open a pseudo-terminal, which the sessions Gasho starts run in.
 pub fn terminal_works() -> bool {
     let (mut master, mut slave) = (0, 0);

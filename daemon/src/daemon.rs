@@ -261,6 +261,9 @@ pub struct Daemon {
     pub antigravity: Arc<crate::antigravity::AgySessions>,
     /// The sessions of Qwen Code that Gasho started (4rtofl/Gasho.Daemon#235), while its Beta feature is enabled.
     pub qwen: Arc<crate::antigravity::AgySessions>,
+    /// The sessions of Codex that run over codex-acp (4rtofl/Gasho.Daemon#346): those started while the setting
+    /// codex-acp is on and codex-acp is found. The others stay with Codex's app-server (`codex`).
+    pub codex_acp: Arc<crate::antigravity::AgySessions>,
     /// Updates of gasho-daemon from Gasho (#8): set by `run`, as it was installed. Without it, as from a clone: Gasho
     /// cannot update it.
     pub(crate) updater: std::sync::OnceLock<Arc<Updater>>,
@@ -448,6 +451,14 @@ impl Daemon {
             launched.mcp_program.as_deref(),
             &me,
         );
+        let codex_acp = antigravity::acp_parts(
+            &crate::codex_acp::CODEX,
+            &cfg,
+            &hub,
+            launched.plugin_dir.as_deref(),
+            launched.mcp_program.as_deref(),
+            &me,
+        );
         let shells = crate::shells::Shells::new(
             cfg.state_dir.join("shells"),
             crate::managed::own_clean_env(),
@@ -468,6 +479,7 @@ impl Daemon {
             codex,
             antigravity,
             qwen,
+            codex_acp,
             plugins,
             hook_relay,
             hub,
@@ -1350,6 +1362,7 @@ impl Daemon {
             .chain(self.codex.sessions().into_iter().map(|s| s.cwd))
             .chain(self.antigravity.sessions().into_iter().map(|s| s.cwd))
             .chain(self.qwen.sessions().into_iter().map(|s| s.cwd))
+            .chain(self.codex_acp.sessions().into_iter().map(|s| s.cwd))
             .collect();
         let folders = launchable_folders(&home_dir(), &cwds).await;
         // Not waited for (git runs in every folder), and read again also when the folders are the same: their
@@ -1475,6 +1488,8 @@ impl Daemon {
     /// it found changed.
     pub(crate) async fn refresh_codex(self: &Arc<Self>) {
         use crate::accounts::Agent;
+        // codex-acp's models, once, while Codex's sessions start over it.
+        spawn(self, |d| async move { d.read_codex_acp_models().await });
         let read = self.codex_read.fetch_add(1, Ordering::SeqCst) + 1;
         let env = self.accounts.default_env(Agent::Codex);
         let codex = machine::detect_codex(&self.cfg.codex_bin, &env).await;
@@ -1513,7 +1528,12 @@ impl Daemon {
         if !self.hub.connected() {
             return;
         }
-        let codex_models = self.codex.models();
+        // While Codex's sessions start over codex-acp, its models are codex-acp's, named as the app-server names them.
+        let codex_models = if crate::settings::read(&self.cfg.state_dir).codex_acp {
+            crate::codex_acp::merge_models(self.codex_acp.models(), self.codex.models())
+        } else {
+            self.codex.models()
+        };
         let agy_models = self.antigravity.models();
         let qwen_models = self.qwen.models();
         let s = self.state.lock().unwrap();

@@ -348,6 +348,30 @@ impl Daemon {
         }
         let dir = dir.to_string_lossy().into_owned();
         let parent = launched_by.and_then(|id| self.parent_at(id));
+        // Over codex-acp while the setting codex-acp is on and codex-acp is found; else over the app-server.
+        if crate::settings::read(&self.cfg.state_dir).codex_acp {
+            match crate::machine::detect_codex_acp(&self.cfg.codex_acp_bin).await {
+                Some(version) => {
+                    log!("Codex's session starts over codex-acp {version}");
+                    return self
+                        .launch_codex_acp(
+                            &dir,
+                            checked.as_deref(),
+                            effort,
+                            defaults,
+                            parent,
+                            chat,
+                            no_screen,
+                            account,
+                        )
+                        .await;
+                }
+                None => log!(
+                    "codex-acp is not found ({}): Codex's session starts over its app-server",
+                    self.cfg.codex_acp_bin
+                ),
+            }
+        }
         match self
             .codex
             .launch(
@@ -382,6 +406,70 @@ impl Daemon {
                 spawn(self, |d| async move { d.refresh_codex().await });
                 error(format!("Codex のセッションを起動できませんでした：{e}"))
             }
+        }
+    }
+
+    /// Starts a session of Codex over codex-acp (codex_acp.rs), with the account `account` (else the default).
+    #[allow(clippy::too_many_arguments)]
+    async fn launch_codex_acp(
+        self: &Arc<Self>,
+        dir: &str,
+        name: Option<&str>,
+        effort: Option<&str>,
+        defaults: Option<&AgentDefault>,
+        parent: Option<gasho_protocol::SessionParent>,
+        chat: bool,
+        no_screen: bool,
+        account: Option<String>,
+    ) -> CommandResult {
+        let account = account.unwrap_or_else(|| self.accounts.default_id(crate::accounts::Agent::Codex));
+        match self
+            .codex_acp
+            .start(dir, name, effort, defaults, parent, chat, no_screen, Some(account))
+            .await
+        {
+            Ok((session_id, warning)) => {
+                log!(
+                    "started Codex's session {session_id} over codex-acp in {dir}{}",
+                    if chat { " as a chat" } else { "" }
+                );
+                if chat {
+                    self.launched.chat_folders.add(dir);
+                }
+                spawn(self, |d| async move { d.refresh_folders().await });
+                CommandResult {
+                    session_id: Some(session_id),
+                    warning,
+                    ..result(true)
+                }
+            }
+            Err(e) => {
+                log!("could not start a session of Codex over codex-acp {e}");
+                if e == crate::codex_acp::LOGIN {
+                    spawn(self, |d| async move { d.refresh_codex().await });
+                    return error(e);
+                }
+                error(format!("Codex のセッションを起動できませんでした：{e}"))
+            }
+        }
+    }
+
+    /// Reads codex-acp's models while the setting codex-acp is on, codex-acp is found, and they are not known yet
+    /// (no session of it has run): in the home folder, with the default account.
+    pub(super) async fn read_codex_acp_models(self: &Arc<Self>) {
+        if self.codex_acp.models().is_some()
+            || !crate::settings::read(&self.cfg.state_dir).codex_acp
+            || !self.codex_available()
+            || crate::machine::detect_codex_acp(&self.cfg.codex_acp_bin)
+                .await
+                .is_none()
+        {
+            return;
+        }
+        let home = crate::util::home_dir().to_string_lossy().into_owned();
+        let account = self.accounts.default_id(crate::accounts::Agent::Codex);
+        if let Err(e) = self.codex_acp.read_models(&home, Some(&account)).await {
+            log!("could not read codex-acp's models {e}");
         }
     }
 
@@ -450,12 +538,22 @@ impl Daemon {
             .await
             .iter()
             .filter_map(codex_conversation)
+            // A thread that runs over codex-acp is listed among the sessions, not again among the past conversations.
+            .filter(|c| !self.codex_acp.has(&c.session_id))
             .collect()
     }
 
     /// Opens a thread of Codex among a folder's past conversations again (see CodexSessions::reopen), with `account`
     /// (else the default).
     pub(crate) async fn resume_codex(self: &Arc<Self>, thread_id: &str, account: Option<String>) -> CommandResult {
+        // A thread that runs over codex-acp is not opened again over the app-server too.
+        if self.codex_acp.has(thread_id) {
+            self.codex_acp.wake(thread_id);
+            return CommandResult {
+                session_id: Some(thread_id.into()),
+                ..result(true)
+            };
+        }
         if !self.codex_available() {
             return error(NO_RECORD);
         }

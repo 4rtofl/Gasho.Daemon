@@ -220,6 +220,7 @@ mod tests {
             codex_bin: "codex".into(),
             agy_bin: "agy".into(),
             qwen_bin: "qwen".into(),
+            codex_acp_bin: "codex-acp".into(),
             agy_hooks_file: dir.join("home/.gemini/config/hooks.json"),
             agy_home: dir.join("home"),
             codex_home: None,
