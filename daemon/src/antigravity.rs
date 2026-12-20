@@ -3584,10 +3584,24 @@ fn permission_of(flavor: &Flavor, params: &Map<String, Value>) -> Option<(Permis
         info,
         Ask::Permission {
             allow: option("allow_once"),
-            deny: option("reject_once"),
+            deny: deny_of(flavor, options).or_else(|| option("reject_once")),
             always,
         },
     ))
+}
+
+/// The option that answers "deny" for a flavor shown as Codex: codex-acp offers two to reject once a command, and
+/// "decline" goes on without running it as the app-server's session's "deny" does, where "cancel" ends the turn. The
+/// order of the options is Codex's (its availableDecisions).
+fn deny_of(flavor: &Flavor, options: &[Value]) -> Option<String> {
+    if !flavor.as_codex {
+        return None;
+    }
+    options
+        .iter()
+        .find(|o| str_at(o, "kind") == Some("reject_once") && str_at(o, "optionId") == Some("decline"))
+        .and_then(|o| str_at(o, "optionId"))
+        .map(String::from)
 }
 
 /// A question agy asks (elicitation/create, a form): each property with options is a question; "<key>_other" is the
