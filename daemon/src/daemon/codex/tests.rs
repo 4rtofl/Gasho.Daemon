@@ -1998,24 +1998,28 @@ fn login_start() -> HubToDaemon {
     }
 }
 
-/// The CODEX_HOME each process of the stand-in was started with (None: Codex's own).
-fn homes_of(starts: &Starts) -> Vec<Option<String>> {
-    starts
+/// The CODEX_HOME each process of the stand-in that read or logged in an account was started with (None: Codex's
+/// own); the sessions' are in their Starts.
+fn account_homes(f: &Fixture) -> Vec<Option<String>> {
+    crate::daemon::antigravity::TEST_CODEX_ACP_ACCOUNTS
         .lock()
         .unwrap()
         .iter()
-        .map(|env| env.iter().find(|(k, _)| k == "CODEX_HOME").map(|(_, v)| v.clone()))
+        .filter(|(bin, _)| *bin == f.codex_acp)
+        .map(|(_, env)| env.iter().find(|(k, _)| k == "CODEX_HOME").map(|(_, v)| v.clone()))
         .collect()
 }
 
 #[tokio::test]
 async fn with_codex_acp_on_a_login_of_codex_shows_the_page_and_the_code_codex_acp_gives() {
     let mut f = Fixture::new();
-    let (acp, starts) = with_codex_acp(&mut f);
+    let (acp, _) = with_codex_acp(&mut f);
     codex_acp_on(&f);
     acp.world.lock().unwrap().logged_in = false;
     let (d, mut sent) = f.daemon();
     let mut seen = Vec::new();
+    // Codex is looked for now, not waited for.
+    d.refresh_codex().await;
     let r = ask(&d, &mut sent, &mut seen, login_start()).await;
     assert_eq!(r["ok"], true, "{r}");
     assert_eq!(r["login"]["url"], crate::codex_acp::fake::DEVICE_URL);
@@ -2032,7 +2036,7 @@ async fn with_codex_acp_on_a_login_of_codex_shows_the_page_and_the_code_codex_ac
     );
     // In the folder of the account it logs in, as its CODEX_HOME.
     let folder = f.tmp.path().join("accounts/codex").to_string_lossy().into_owned();
-    let homes = homes_of(&starts);
+    let homes = account_homes(&f);
     assert!(homes.iter().flatten().any(|h| h.starts_with(&folder)), "{homes:?}");
     // The login is shown with its page and code, as Codex's are now.
     let caps = capabilities_until(&d, &mut sent, &mut seen, "the login", |c| {
@@ -2060,6 +2064,7 @@ async fn with_codex_acp_on_a_login_once_finished_lists_the_account_logged_in_wit
     }
     let (d, mut sent) = f.daemon();
     let mut seen = Vec::new();
+    d.refresh_codex().await;
     let r = ask(&d, &mut sent, &mut seen, login_start()).await;
     assert_eq!(r["ok"], true, "{r}");
     acp.approve_login();
@@ -2086,6 +2091,7 @@ async fn with_codex_acp_on_giving_a_login_up_cancels_its_request_in_codex_acp_an
     acp.world.lock().unwrap().logged_in = false;
     let (d, mut sent) = f.daemon();
     let mut seen = Vec::new();
+    d.refresh_codex().await;
     let r = ask(&d, &mut sent, &mut seen, login_start()).await;
     assert_eq!(r["ok"], true, "{r}");
     let login_id = r["login"]["loginId"].as_str().unwrap().to_string();
@@ -2124,10 +2130,11 @@ async fn with_codex_acp_on_giving_a_login_up_cancels_its_request_in_codex_acp_an
 #[tokio::test]
 async fn with_codex_acp_on_a_logout_goes_to_codex_acp_and_the_account_shows_logged_out() {
     let mut f = Fixture::new();
-    let (acp, starts) = with_codex_acp(&mut f);
+    let (acp, _) = with_codex_acp(&mut f);
     codex_acp_on(&f);
     let (d, mut sent) = f.daemon();
     let mut seen = Vec::new();
+    d.refresh_codex().await;
     capabilities_until(&d, &mut sent, &mut seen, "home logged in", |c| {
         codex_accounts(c).first().is_some_and(|a| a["status"] == "available")
     })
@@ -2147,7 +2154,8 @@ async fn with_codex_acp_on_a_logout_goes_to_codex_acp_and_the_account_shows_logg
     assert_eq!(r["ok"], true, "{r}");
     assert_eq!(acp.received("logout").len(), 1);
     // In Codex's own CODEX_HOME, as "home" runs.
-    assert!(homes_of(&starts).iter().all(Option::is_none));
+    let homes = account_homes(&f);
+    assert!(!homes.is_empty() && homes.iter().all(Option::is_none), "{homes:?}");
     let caps = capabilities_until(&d, &mut sent, &mut seen, "home logged out", |c| {
         codex_accounts(c)
             .first()
@@ -2289,8 +2297,10 @@ async fn with_codex_acp_on_a_chat_of_codex_runs_over_codex_acp_read_only_without
     // A session that is not a chat runs in the account's own process, without that config.
     let r = ask(&d, &mut sent, &mut seen, launch_codex(&folder, "work", None)).await;
     assert_eq!(r["ok"], true, "{r}");
+    // (It may be the process that read codex-acp's models, started for the account's sessions.)
     let all = starts.lock().unwrap().clone();
     let configs: Vec<Option<Value>> = all.iter().map(config_of).collect();
     assert_eq!(configs.iter().filter(|c| c.is_some()).count(), 1, "{configs:?}");
-    assert!(configs.last().unwrap().is_none(), "{configs:?}");
+    assert!(configs.iter().any(Option::is_none), "{configs:?}");
+    assert_eq!(acp.params("session/new").len(), 2);
 }

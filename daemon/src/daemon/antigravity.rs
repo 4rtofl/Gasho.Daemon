@@ -96,6 +96,11 @@ pub(crate) type TestCodexAcp = (
 );
 #[cfg(test)]
 pub(crate) static TEST_CODEX_ACP: std::sync::Mutex<Vec<TestCodexAcp>> = std::sync::Mutex::new(Vec::new());
+/// The environments the processes that read and log in Codex's accounts (accounts_codex_acp) were started with in
+/// tests, by codex-acp's bin: kept apart from the sessions' (TEST_CODEX_ACP).
+#[cfg(test)]
+pub(crate) static TEST_CODEX_ACP_ACCOUNTS: std::sync::Mutex<Vec<(String, Vec<(String, String)>)>> =
+    std::sync::Mutex::new(Vec::new());
 
 /// codex-acp as Codex's accounts are read and logged in with (accounts/codex_acp.rs): started with an account's
 /// environment while the setting codex-acp is on and codex-acp is found, in no folder of a session's.
@@ -106,8 +111,11 @@ pub(super) fn accounts_codex_acp(cfg: &DaemonConfig) -> crate::accounts::CodexAc
             return None;
         }
         #[cfg(test)]
-        if let Some((_, fake, starts)) = TEST_CODEX_ACP.lock().unwrap().iter().find(|(b, _, _)| *b == bin) {
-            starts.lock().unwrap().push(env.to_vec());
+        if let Some((_, fake, _)) = TEST_CODEX_ACP.lock().unwrap().iter().find(|(b, _, _)| *b == bin) {
+            TEST_CODEX_ACP_ACCOUNTS
+                .lock()
+                .unwrap()
+                .push((bin.clone(), env.to_vec()));
             return Some(Ok(fake.connect(handler)));
         }
         if !crate::machine::codex_acp_found(&bin) {
