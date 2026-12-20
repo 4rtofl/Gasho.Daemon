@@ -1343,7 +1343,7 @@ impl Daemon {
         if self.launched.following_new_ids.load(Ordering::SeqCst) {
             return;
         }
-        let sessions = self.sessions_view(tracked);
+        let mut sessions = self.sessions_view(tracked);
         let mut s = self.state.lock().unwrap();
         sessions.sort_by_key(|i| std::cmp::Reverse(i.last_activity_at.map_or(0, |a| a.0)));
         if !self.hub.connected() {

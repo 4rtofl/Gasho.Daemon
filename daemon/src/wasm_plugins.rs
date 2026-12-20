@@ -34,7 +34,7 @@ use gasho_wasm_host::core::{AppInfo, CallContext, Core, Screen, Session, ViewCon
 use gasho_wasm_host::engine::HostEngine;
 use gasho_wasm_host::groups::Groups;
 use gasho_wasm_host::tree;
-use gasho_wasm_host::wasmtime::component::{Accessor, Component, Linker, Resource, ResourceAny, TypedFunc};
+use gasho_wasm_host::wasmtime::component::{Accessor, Linker, Resource, ResourceAny, TypedFunc};
 use gasho_wasm_host::wasmtime::{self, Store};
 use gasho_wasm_host::watch::{HANDLE_LIMIT, MEMORY_EXCEEDED, RENDER_LIMIT, TIMED_OUT, Watch};
 use indexmap::IndexMap;
@@ -43,7 +43,8 @@ use tokio::sync::{mpsc, oneshot};
 
 use crate::github::GitHubProxy;
 use crate::log;
-pub use imports::{BAD_CWD, NO_HUB, NO_PROCESS, NOT_A_COMMAND, READ_ONLY};
+#[cfg(test)]
+use imports::{BAD_CWD, NO_HUB, NO_PROCESS, NOT_A_COMMAND, READ_ONLY};
 use imports::{PartCtx, PartState};
 
 /// A part that ends this many times within the window is not started again (until it is changed).

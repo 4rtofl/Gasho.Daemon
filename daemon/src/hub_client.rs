@@ -206,7 +206,7 @@ pub fn connect(
                                     let len = text.len();
                                     let sent = write.send(Message::text(text)).await;
                                     // Not below 0: what the welcome above dropped was counted out already.
-                                    let _ = h.pending.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |p| Some(p.saturating_sub(len)));
+                                    let _ = h.pending.try_update(Ordering::SeqCst, Ordering::SeqCst, |p| Some(p.saturating_sub(len)));
                                     if sent.is_err() {
                                         break;
                                     }

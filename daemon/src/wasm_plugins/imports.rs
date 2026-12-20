@@ -114,7 +114,8 @@ pub fn linker(engine: &wasmtime::Engine) -> Result<Linker<PartState>> {
     host::add_to_linker::<PartState, PartData>(&mut l, get)?;
     github::add_to_linker::<PartState, PartData>(&mut l, get)?;
     process::add_to_linker::<PartState, PartData>(&mut l, get)?;
-    sessions::add_to_linker::<PartState, PartData>(&mut l, get)?;
+    // sessions.conversation is @unstable(feature = conversation): not linked, a component that imports it does not run.
+    sessions::add_to_linker::<PartState, PartData>(&mut l, &sessions::LinkOptions::default(), get)?;
     worktrees::add_to_linker::<PartState, PartData>(&mut l, get)?;
     shared::add_to_linker::<PartState, PartData>(&mut l, get)?;
     hub::add_to_linker::<PartState, PartData>(&mut l, get)?;
@@ -633,6 +634,19 @@ fn object(fields: Vec<(&str, Value)>) -> Value {
 }
 
 impl<T: Send + 'static> sessions::HostWithStore<T> for PartData {
+    // Never called: the feature conversation is not linked (linker).
+    fn conversation(
+        _accessor: &Accessor<T, Self>,
+        _id: String,
+        _max_turns: u32,
+    ) -> impl Future<Output = Result<Result<String, PluginError>>> + Send {
+        async {
+            Ok(Err(PluginError::Internal(
+                "sessions.conversation はまだありません。".into(),
+            )))
+        }
+    }
+
     fn send_input(
         accessor: &Accessor<T, Self>,
         id: String,
