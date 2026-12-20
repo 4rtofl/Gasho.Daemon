@@ -519,13 +519,16 @@ pub struct Accounts {
     catalog_reading: tokio::sync::Mutex<()>,
 }
 
+/// The login the models of an account were read for: its email address and plan.
+type CatalogLogin = (Option<String>, Option<String>);
+
 /// What was read of the models Claude Code offers an account.
 #[derive(Clone, Debug)]
 struct Catalog {
     /// When they were last asked (ms).
     at: i64,
     /// The login they were asked for (its email address and plan): another is asked again at once.
-    login: (Option<String>, Option<String>),
+    login: CatalogLogin,
     /// What it answered; None when it could not be read, and nothing was read for that login before.
     models: Option<Vec<CatalogModel>>,
 }
@@ -815,7 +818,7 @@ impl Accounts {
     pub async fn refresh_catalogs(&self, now: i64) -> bool {
         let _one = self.catalog_reading.lock().await;
         let states = self.states.lock().unwrap().clone();
-        let logged_in: Vec<(String, (Option<String>, Option<String>))> = self
+        let logged_in: Vec<(String, CatalogLogin)> = self
             .ids(Agent::Claude)
             .into_iter()
             .filter(|id| !self.is_api(id))
