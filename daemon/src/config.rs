@@ -209,6 +209,9 @@ pub struct DaemonConfig {
     pub agy_bin: String,
     /// Qwen Code: GASHO_QWEN_BIN, or `qwen` on PATH.
     pub qwen_bin: String,
+    /// codex-acp, which Codex's sessions run over while the setting codex-acp is on (codex_acp.rs):
+    /// GASHO_CODEX_ACP_BIN, or `codex-acp` on PATH.
+    pub codex_acp_bin: String,
     /// agy's hooks file, where the hook that asks about writes outside a session's folder goes (agy_hooks.rs):
     /// GASHO_AGY_HOOKS_FILE, or ~/.gemini/config/hooks.json.
     pub agy_hooks_file: PathBuf,
@@ -321,6 +324,10 @@ pub fn load_config(creds: &Credentials) -> Result<DaemonConfig, String> {
             .ok()
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| "qwen".into()),
+        codex_acp_bin: std::env::var("GASHO_CODEX_ACP_BIN")
+            .ok()
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "codex-acp".into()),
         agy_hooks_file: crate::agy_hooks::default_file(),
         agy_home: crate::util::home_dir(),
         codex_home: std::env::var_os("CODEX_HOME")

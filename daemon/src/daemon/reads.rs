@@ -235,6 +235,22 @@ impl Daemon {
             let agy = self.accounts.read_agy_usage(id);
             return Ok(Limits::Antigravity(self.reading.agy_usage.read(id, agy).await));
         }
+        // Over codex-acp (the setting codex-acp): its quota, read on its process of the account while one runs.
+        let over_acp = match self.codex_acp.read_limits_now(id).await {
+            Some(r) => Some(r),
+            None => self.accounts.read_codex_quota(id).await,
+        };
+        if let Some(read) = over_acp {
+            return read
+                .map_err(|e| {
+                    log!("codex-acp did not tell the usage limits of the account {id} {e}");
+                    "Codex の使用量の上限を読めませんでした。".to_string()
+                })?
+                .map(Limits::Codex)
+                .ok_or_else(|| {
+                    "このアカウントの Codex は、使用量の上限を伝えませんでした（API キーでのログインなど）。".into()
+                });
+        }
         let answer = match self.codex.read_limits_now(id).await {
             Some(answer) => answer,
             None => self.accounts.read_codex_limits(id).await,
@@ -258,6 +274,7 @@ impl Daemon {
             .cwd_of(session_id)
             .or_else(|| self.antigravity.cwd_of(session_id))
             .or_else(|| self.qwen.cwd_of(session_id))
+            .or_else(|| self.codex_acp.cwd_of(session_id))
         {
             return Some(PathBuf::from(cwd));
         }
@@ -471,6 +488,7 @@ echo '{"command":{"name":"usage","data":{"groups":[{"name":"Gemini Models","desc
             claude_bin: claude,
             codex_bin: codex,
             agy_bin: agy,
+            codex_acp: None,
             changed: Arc::new(|| {}),
         });
         let d = Arc::new(d);

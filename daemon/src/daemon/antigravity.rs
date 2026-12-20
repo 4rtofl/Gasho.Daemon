@@ -88,6 +88,44 @@ pub(crate) fn agy_hook_program() -> std::path::PathBuf {
 pub(crate) static TEST_AGY: std::sync::Mutex<Vec<(String, crate::acp_rpc::tests::FakeAgy)>> =
     std::sync::Mutex::new(Vec::new());
 
+/// The tests' stand-ins for codex-acp, by the `codex_acp_bin` that names them: the real codex-acp is never run by a
+/// test. Each start is told with the environment it would be given (the account's CODEX_HOME).
+#[cfg(test)]
+pub(crate) type TestCodexAcp = (
+    String,
+    crate::codex_acp::fake::FakeCodexAcp,
+    Arc<std::sync::Mutex<Vec<Vec<(String, String)>>>>,
+);
+#[cfg(test)]
+pub(crate) static TEST_CODEX_ACP: std::sync::Mutex<Vec<TestCodexAcp>> = std::sync::Mutex::new(Vec::new());
+
+/// codex-acp as Codex's accounts are read and logged in with (accounts/codex_acp.rs): started with an account's
+/// environment while the setting codex-acp is on and codex-acp is found, in no folder of a session's.
+pub(super) fn accounts_codex_acp(cfg: &DaemonConfig) -> crate::accounts::CodexAcpStart {
+    let (state_dir, bin) = (cfg.state_dir.clone(), cfg.codex_acp_bin.clone());
+    Arc::new(move |env: &[(String, String)], handler| {
+        if !crate::settings::read(&state_dir).codex_acp {
+            return None;
+        }
+        #[cfg(test)]
+        if let Some((_, fake, starts)) = TEST_CODEX_ACP.lock().unwrap().iter().find(|(b, _, _)| *b == bin) {
+            starts.lock().unwrap().push(env.to_vec());
+            return Some(Ok(fake.connect(handler)));
+        }
+        if !crate::machine::codex_acp_found(&bin) {
+            return None;
+        }
+        Some(AcpRpc::spawn(
+            crate::codex_acp::CODEX.name,
+            &bin,
+            &[],
+            "/",
+            env,
+            handler,
+        ))
+    })
+}
+
 /// The sessions of a flavor's agent (Antigravity's or Qwen Code's), which reach the daemon (its folders, the Gasho
 /// server) through `me`. Their conversations are started with the rule that points to the skill in `plugin_dir`.
 pub(super) fn acp_parts(
@@ -104,14 +142,29 @@ pub(super) fn acp_parts(
         move || me.get().and_then(Weak::upgrade)
     };
     let qwen = flavor.kind == AgentKind::Qwen;
-    let bin = if qwen {
-        cfg.qwen_bin.clone()
-    } else {
-        cfg.agy_bin.clone()
+    let codex = flavor.kind == AgentKind::Codex;
+    let bin = match flavor.kind {
+        AgentKind::Qwen => cfg.qwen_bin.clone(),
+        AgentKind::Codex => cfg.codex_acp_bin.clone(),
+        _ => cfg.agy_bin.clone(),
     };
     let account_env = {
         let daemon = daemon.clone();
-        move |account: Option<&str>| daemon().map(|d| d.agy_env(account)).unwrap_or_default()
+        move |account: Option<&str>| {
+            daemon()
+                .map(|d| {
+                    if codex {
+                        // The account's CODEX_HOME, as Codex's app-server is started with (codex.rs).
+                        let id = account
+                            .map(String::from)
+                            .unwrap_or_else(|| d.accounts.default_id(crate::accounts::Agent::Codex));
+                        d.accounts.prepare(crate::accounts::Agent::Codex, &id)
+                    } else {
+                        d.agy_env(account)
+                    }
+                })
+                .unwrap_or_default()
+        }
     };
     // The agent a session runs, and the environment of its account (also in the command's).
     let commands = Arc::new(
@@ -120,7 +173,9 @@ pub(super) fn acp_parts(
               account: Option<&str>,
               instructions: &str|
               -> Result<(AgentCommand, Vec<(String, String)>), String> {
-            let args = if qwen {
+            let args = if codex {
+                Vec::new()
+            } else if qwen {
                 let mut args = vec!["--acp".to_string()];
                 if !instructions.is_empty() {
                     args.extend(["--append-system-prompt".to_string(), instructions.to_string()]);
@@ -134,10 +189,16 @@ pub(super) fn acp_parts(
                 vec!["acp".to_string()]
             };
             let account_env = if qwen { Vec::new() } else { account_env(account) };
-            // Its hooks inherit it: Gasho's hook asks about writes outside the session's folder only in its sessions.
             let mut env: Vec<(String, String)> = own_clean_env().into_iter().collect();
             env.extend(account_env.iter().cloned());
-            if !qwen {
+            if codex {
+                // A process of chats runs its threads as a chat of Codex runs over the app-server (chat.rs).
+                if chat {
+                    env.push(crate::chat::codex_acp_chat_env());
+                }
+            } else if !qwen {
+                // Its hooks inherit it: Gasho's hook asks about writes outside the session's folder only in its
+                // sessions.
                 env.push((crate::agy_hooks::SESSION_ENV.into(), "1".into()));
             }
             Ok((
@@ -153,10 +214,10 @@ pub(super) fn acp_parts(
     );
     AgySessions::new(AgyOptions {
         flavor,
-        file: cfg.state_dir.join(if qwen {
-            "qwen-sessions.json"
-        } else {
-            "antigravity-sessions.json"
+        file: cfg.state_dir.join(match flavor.kind {
+            AgentKind::Qwen => "qwen-sessions.json",
+            AgentKind::Codex => "codex-acp-sessions.json",
+            _ => "antigravity-sessions.json",
         }),
         version: super::DAEMON_VERSION.into(),
         instructions: {
@@ -164,6 +225,8 @@ pub(super) fn acp_parts(
             Arc::new(move |tools| {
                 if qwen {
                     qwen_instructions(plugin_dir.as_deref(), tools)
+                } else if codex {
+                    crate::session_args::codex_instructions(plugin_dir.as_deref(), tools)
                 } else {
                     antigravity_instructions(plugin_dir.as_deref(), tools)
                 }
@@ -186,6 +249,8 @@ pub(super) fn acp_parts(
         // `agy acp`, as the person installed it: nothing else is passed to it but, for a chat, its agent (chat.rs),
         // written into the folder first. A chat is not started without it. It runs with the session's account
         // (accounts.rs): one added from Gasho as the HOME of its own. `qwen --acp`, with the rule (and no account).
+        // codex-acp, with no arguments: one process runs every session of an account, with its CODEX_HOME, and another
+        // its chats, with the config of a chat.
         start: {
             let commands = commands.clone();
             Arc::new(
@@ -196,6 +261,14 @@ pub(super) fn acp_parts(
                       handler: crate::acp_rpc::Handler|
                       -> Result<Arc<AcpRpc>, String> {
                     let (c, account_env) = commands(cwd, chat, account, instructions)?;
+                    #[cfg(test)]
+                    if codex
+                        && let Some((_, fake, starts)) =
+                            TEST_CODEX_ACP.lock().unwrap().iter().find(|(b, _, _)| *b == c.bin)
+                    {
+                        starts.lock().unwrap().push(c.env.clone());
+                        return Ok(fake.connect(handler));
+                    }
                     #[cfg(test)]
                     if let Some(fake) = TEST_AGY
                         .lock()
@@ -224,9 +297,11 @@ pub(super) fn acp_parts(
         // in a systemd scope of its own as the terminals are.
         relay: Some(AgyRelay {
             relays: Arc::new(Relays::new(
-                cfg.state_dir
-                    .join("acp-relays")
-                    .join(if qwen { "qwen" } else { "antigravity" }),
+                cfg.state_dir.join("acp-relays").join(match flavor.kind {
+                    AgentKind::Qwen => "qwen",
+                    AgentKind::Codex => "codex",
+                    _ => "antigravity",
+                }),
                 process_launch(
                     crate::install::this_release_program(),
                     own_clean_env(),
@@ -238,7 +313,7 @@ pub(super) fn acp_parts(
             )),
             on: {
                 let state_dir = cfg.state_dir.clone();
-                Arc::new(move || crate::acp_relay::setting_on(&state_dir))
+                Arc::new(move || crate::settings::read(&state_dir).acp_relay)
             },
             command: Arc::new(move |cwd, chat, account, instructions| {
                 commands(cwd, chat, account, instructions).map(|(c, _)| c)
@@ -311,10 +386,17 @@ pub(super) fn acp_parts(
             let daemon = daemon.clone();
             Arc::new(move |account| {
                 if let Some(d) = daemon() {
-                    if flavor.kind == AgentKind::Qwen {
-                        d.acp_logged_out(flavor);
-                    } else {
-                        d.antigravity_logged_out(account);
+                    match flavor.kind {
+                        AgentKind::Qwen => d.acp_logged_out(flavor),
+                        // Codex's login is read again, as for its app-server.
+                        AgentKind::Codex => {
+                            log!(
+                                "Codex said it is not logged in ({})",
+                                account.unwrap_or("the default account")
+                            );
+                            spawn(&d, |d| async move { d.refresh_codex().await });
+                        }
+                        _ => d.antigravity_logged_out(account),
                     }
                 }
             })
@@ -348,9 +430,9 @@ fn image_type(file: &Path) -> Option<&'static str> {
 }
 
 impl Daemon {
-    /// The sessions of Antigravity and of Qwen Code.
-    fn acp_all(&self) -> [&Arc<AgySessions>; 2] {
-        [&self.antigravity, &self.qwen]
+    /// The sessions of Antigravity, of Qwen Code, and of Codex over codex-acp.
+    fn acp_all(&self) -> [&Arc<AgySessions>; 3] {
+        [&self.antigravity, &self.qwen, &self.codex_acp]
     }
 
     /// The sessions (Antigravity's or Qwen Code's) that have this session.
@@ -367,8 +449,13 @@ impl Daemon {
     pub(super) async fn start_antigravity(self: &Arc<Self>) {
         self.antigravity.load().await;
         self.qwen.load().await;
+        self.codex_acp.load().await;
         every(self, AGY_DETAILS, |d| async move {
-            tokio::join!(d.antigravity.refresh_details(), d.qwen.refresh_details());
+            tokio::join!(
+                d.antigravity.refresh_details(),
+                d.qwen.refresh_details(),
+                d.codex_acp.refresh_details()
+            );
         });
     }
 
@@ -501,19 +588,22 @@ impl Daemon {
                 limit,
                 turns,
             } if self.acp_has(&session_id) => {
-                let acp = self.acp_of(&session_id)?;
-                let (entries, start, total, error) = acp.page(&session_id, before.map(|b| b.0), limit.0);
-                // The turns are told only to a screen that asks for them.
-                let turns = (turns == Some(true) && error.is_none())
-                    .then(|| self.titled(&session_id, &acp.turns(&session_id).unwrap_or_default()));
-                self.hub.send(DaemonToHub::TranscriptPage {
-                    request_id,
-                    session_id,
-                    entries,
-                    start: Int(start),
-                    total: Int(total),
-                    error,
-                    turns,
+                let acp = self.acp_of(&session_id)?.clone();
+                // What Gasho let go of is read from the agent first (codex-acp's _session/read).
+                spawn(self, move |d| async move {
+                    let (entries, start, total, error) = acp.read_page(&session_id, before.map(|b| b.0), limit.0).await;
+                    // The turns are told only to a screen that asks for them.
+                    let turns = (turns == Some(true) && error.is_none())
+                        .then(|| d.titled(&session_id, &acp.turns(&session_id).unwrap_or_default()));
+                    d.hub.send(DaemonToHub::TranscriptPage {
+                        request_id,
+                        session_id,
+                        entries,
+                        start: Int(start),
+                        total: Int(total),
+                        error,
+                        turns,
+                    });
                 });
             }
             H::SessionSkills { request_id, session_id } if self.acp_has(&session_id) => {
@@ -701,7 +791,8 @@ impl Daemon {
     /// be used.
     pub(crate) async fn antigravity_history(&self, folder: &str, subfolders: bool) -> Vec<PastConversation> {
         let mut all = Vec::new();
-        for acp in self.acp_all() {
+        // Codex's are listed by codex_history (over its app-server or codex-acp), once.
+        for acp in [&self.antigravity, &self.qwen] {
             if !self.acp_available(acp.flavor()) {
                 continue;
             }
@@ -723,7 +814,7 @@ impl Daemon {
         account: Option<&str>,
     ) -> Option<CommandResult> {
         let folders = &self.launched.chat_folders;
-        for acp in self.acp_all() {
+        for acp in [&self.antigravity, &self.qwen] {
             if !self.acp_available(acp.flavor()) {
                 continue;
             }
@@ -762,7 +853,7 @@ impl Daemon {
         text: &str,
         switches: &Switches,
         files: &[InputFile],
-        _from: InputFrom,
+        from: InputFrom,
     ) -> CommandResult {
         let body = crate::js::trim(text);
         if body.is_empty() && files.is_empty() {
@@ -771,7 +862,19 @@ impl Daemon {
         if js_len(body) > MAX_INPUT {
             return error(format!("入力が長すぎます（{MAX_INPUT} 文字まで）。"));
         }
+        let flavor = self.acp_of(session_id).map(|a| a.flavor());
+        // A text after "!" runs in the shell only when typed in Gasho's screen, as for Codex's app-server (codex.rs).
+        let shell = from == InputFrom::Screen && flavor.is_some_and(|f| f.shell);
+        if let Some(refused) = shell
+            .then(|| crate::managed::shell_input_problem(body, files.len()))
+            .flatten()
+        {
+            return error(refused);
+        }
+        // Codex's effort levels are its own (agentEffort): Claude Code's is not taken, as over its app-server.
+        let codex = flavor.is_some_and(|f| f.kind == AgentKind::Codex);
         let unapplied: Vec<SwitchField> = [
+            (codex && switches.effort.is_some(), SwitchField::Effort),
             (switches.model.is_some(), SwitchField::Model),
             (switches.ultracode.is_some(), SwitchField::Ultracode),
             (switches.fast.is_some(), SwitchField::Fast),
@@ -782,6 +885,7 @@ impl Daemon {
         let mut input = AgyInput {
             id: (!request_id.is_empty()).then(|| request_id.to_string()),
             text: body.to_string(),
+            shell,
             ..AgyInput::default()
         };
         if !files.is_empty() {
@@ -812,7 +916,7 @@ impl Daemon {
         }
         // An effort level this version does not know is left, and said to be.
         let mut unapplied = unapplied;
-        if switches.effort == Some(gasho_protocol::EffortLevel::Unrecognized) {
+        if !codex && switches.effort == Some(gasho_protocol::EffortLevel::Unrecognized) {
             unapplied.push(SwitchField::Effort);
         }
         let switch = AgySwitch {
@@ -820,7 +924,7 @@ impl Daemon {
             agent_effort: switches.agent_effort.clone(),
             effort: switches
                 .effort
-                .filter(|e| *e != gasho_protocol::EffortLevel::Unrecognized)
+                .filter(|e| !codex && *e != gasho_protocol::EffortLevel::Unrecognized)
                 .map(|e| e.to_string()),
         };
         let Some(acp) = self.acp_of(session_id) else {

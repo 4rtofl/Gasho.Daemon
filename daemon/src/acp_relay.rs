@@ -140,15 +140,6 @@ pub struct Hello {
     pub lost: bool,
 }
 
-/// The setting acp-relay of this working server: `"acp-relay": true` in the state folder's settings.json. Off when
-/// the file or the value is not there. (4rtofl/Gasho.Daemon#346 adds the settings and the command that changes them.)
-pub fn setting_on(state_dir: &Path) -> bool {
-    std::fs::read_to_string(state_dir.join("settings.json"))
-        .ok()
-        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
-        .is_some_and(|v| v.get("acp-relay") == Some(&Value::Bool(true)))
-}
-
 /// The words that start a relay: this release's gasho-daemon (install::this_release_program), as its version's folder
 /// has it.
 pub fn relay_command(program: &Path, config: &Path) -> Vec<String> {

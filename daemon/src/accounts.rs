@@ -47,6 +47,7 @@ use crate::managed::{own_clean_env, random_uuid};
 use crate::util::{Run, now_ms, run};
 
 mod api;
+mod codex_acp;
 mod guard;
 mod pty;
 mod stdio_rpc;
@@ -54,6 +55,7 @@ mod stdio_rpc;
 mod tests;
 
 pub use api::{ApiConn, OTHER_LOGINS, is_api_env, key_of};
+pub use codex_acp::{CodexAcpStart, codex_acp_state_of};
 pub use guard::{redacted, too_wide};
 use pty::PtyChild;
 use stdio_rpc::StdioRpc;
@@ -460,6 +462,14 @@ pub fn keep_only(dir: &Path, own: &[&str]) -> std::io::Result<()> {
 enum Started {
     Pty(AccountLogin, Arc<PtyChild>),
     Codex(AccountLogin, Box<StdioRpc>, String),
+    /// Over codex-acp (the setting codex-acp): its authenticate, waiting for the person.
+    CodexAcp(AccountLogin, Box<codex_acp::Login>),
+}
+
+/// What ends Codex's login by itself, once it is listed.
+enum CodexWait {
+    AppServer(Box<StdioRpc>, String),
+    Acp(Box<codex_acp::Login>),
 }
 
 /// A login under way.
@@ -491,6 +501,9 @@ pub struct AccountsOptions {
     pub claude_bin: String,
     pub codex_bin: String,
     pub agy_bin: String,
+    /// codex-acp, which Codex's accounts are read and logged in with while the setting codex-acp is on and it is found
+    /// (codex_acp.rs); else, and without it, Codex's app-server.
+    pub codex_acp: Option<CodexAcpStart>,
     /// Called whenever what is told of the accounts changes.
     pub changed: Arc<dyn Fn() + Send + Sync>,
 }
@@ -832,18 +845,88 @@ impl Accounts {
                 }
                 st
             }
-            Agent::Codex => match codex_read(&self.o.codex_bin, &env, "account/read", json!({})).await {
-                Ok(answer) => codex_state_of(&answer),
-                Err(e) => {
-                    log!("could not read Codex's account {id} {}", redacted(&e));
-                    AccountState::UNKNOWN
-                }
+            Agent::Codex => match self.codex_acp_state(id, &env).await {
+                Some(st) => st,
+                None => self.codex_server_state(id, &env).await,
             },
             Agent::Antigravity => match command(&self.o.agy_bin, &["login", "--status"], &env, COMMAND_TIMEOUT).await {
                 Ok(out) => agy_state_of(&out, Some(0)),
                 Err(e) => agy_state_of(&e.stdout, e.code),
             },
         }
+    }
+
+    /// What Codex's app-server says of an account (account/read).
+    async fn codex_server_state(&self, id: &str, env: &[(String, String)]) -> AccountState {
+        match codex_read(&self.o.codex_bin, env, "account/read", json!({})).await {
+            Ok(answer) => codex_state_of(&answer),
+            Err(e) => {
+                log!("could not read Codex's account {id} {}", redacted(&e));
+                AccountState::UNKNOWN
+            }
+        }
+    }
+
+    /// A process of codex-acp for the environment `env` of an account, initialized: None while it is not to be used
+    /// (the setting codex-acp is off, codex-acp is not found) or could not start (logged).
+    async fn codex_acp(&self, env: &[(String, String)]) -> Option<codex_acp::Conn> {
+        let start = self.o.codex_acp.as_ref()?;
+        match codex_acp::Conn::open(start, &codex_env(env), crate::daemon::DAEMON_VERSION).await? {
+            Ok(conn) => Some(conn),
+            Err(e) => {
+                log!(
+                    "could not start codex-acp for an account; Codex's app-server is used {}",
+                    redacted(&e)
+                );
+                None
+            }
+        }
+    }
+
+    /// What codex-acp says of an account (auth/status): None when it is not used, or tells nothing in time (Codex's
+    /// app-server is read then).
+    async fn codex_acp_state(&self, id: &str, env: &[(String, String)]) -> Option<AccountState> {
+        let conn = self.codex_acp(env).await?;
+        let st = conn.state(COMMAND_TIMEOUT).await;
+        conn.close();
+        match st {
+            Ok(Some(st)) => Some(st),
+            Ok(None) => {
+                log!("codex-acp did not tell the login of Codex's account {id} in time; its app-server is read");
+                None
+            }
+            Err(e) => {
+                log!("could not read Codex's account {id} with codex-acp {}", redacted(&e));
+                None
+            }
+        }
+    }
+
+    /// The plan of an account of `agent` as it was last read.
+    pub fn plan(&self, agent: Agent, id: &str) -> Option<String> {
+        self.states
+            .lock()
+            .unwrap()
+            .get(&(agent, id.to_string()))
+            .and_then(|s| s.plan.clone())
+    }
+
+    /// The plan's usage limits of the account `id` of Codex read with codex-acp (quota/status, and the plan its
+    /// auth/status names): None while codex-acp is not used. Ok(None): it tells none (a login with an API key).
+    pub async fn read_codex_quota(&self, id: &str) -> Option<Result<Option<gasho_protocol::CodexLimits>, String>> {
+        let env = self.env(Agent::Codex, id);
+        let conn = self.codex_acp(&env).await?;
+        let plan = match conn.state(COMMAND_TIMEOUT).await {
+            Ok(Some(st)) => st.plan,
+            _ => self.plan(Agent::Codex, id),
+        };
+        let quota = conn.rpc.request("quota/status", json!({}), Some(COMMAND_TIMEOUT)).await;
+        conn.close();
+        Some(
+            quota
+                .map(|q| crate::codex_limits::limits_of_quota(&q, plan.as_deref(), now_ms()))
+                .map_err(|e| e.to_string()),
+        )
     }
 
     /// Whether the account `id` of `agent` is logged in now, as its CLI says (not as it was last read). An API
@@ -968,7 +1051,22 @@ impl Accounts {
             Agent::Codex => (&self.o.codex_bin, &["logout"]),
             Agent::Antigravity => (&self.o.agy_bin, &["logout"]),
         };
-        let mut done = command(bin, args, &env, COMMAND_TIMEOUT).await;
+        // Over codex-acp, its logout.
+        let over_acp = match agent {
+            Agent::Codex => self.codex_acp(&env).await,
+            _ => None,
+        };
+        let mut done = match over_acp {
+            Some(conn) => {
+                let r = conn.rpc.request("logout", json!({}), Some(COMMAND_TIMEOUT)).await;
+                conn.close();
+                r.map(|_| String::new()).map_err(|e| crate::util::RunError {
+                    message: e.to_string(),
+                    ..Default::default()
+                })
+            }
+            None => command(bin, args, &env, COMMAND_TIMEOUT).await,
+        };
         // agy logs "home" out of the OS's keyring first, and fails where there is none even when its login is the file:
         // then the file's is taken away.
         if agent == Agent::Antigravity && id == HOME && done.is_err() {
@@ -1117,7 +1215,8 @@ impl Accounts {
         };
         let (shown, claude, codex) = match started {
             Ok(Started::Pty(shown, child)) => (shown, Some(child), None),
-            Ok(Started::Codex(shown, rpc, codex_login)) => (shown, None, Some((rpc, codex_login))),
+            Ok(Started::Codex(shown, rpc, codex_login)) => (shown, None, Some(CodexWait::AppServer(rpc, codex_login))),
+            Ok(Started::CodexAcp(shown, login)) => (shown, None, Some(CodexWait::Acp(login))),
             Err(e) => {
                 let _ = std::fs::remove_dir_all(&dir);
                 return Err(e);
@@ -1138,10 +1237,16 @@ impl Accounts {
             },
         );
         // Codex's login ends by itself: waited for once it is listed, for its end to find it.
-        if let Some((rpc, codex_login)) = codex {
-            let me = self.clone();
-            let ours = login_id.clone();
-            tokio::spawn(async move { me.wait_codex_login(rpc, codex_login, ours, cancelled).await });
+        let me = self.clone();
+        let ours = login_id.clone();
+        match codex {
+            Some(CodexWait::AppServer(rpc, codex_login)) => {
+                tokio::spawn(async move { me.wait_codex_login(rpc, codex_login, ours, cancelled).await });
+            }
+            Some(CodexWait::Acp(login)) => {
+                tokio::spawn(async move { me.wait_codex_acp_login(*login, ours, cancelled).await });
+            }
+            None => {}
         }
         self.changed();
         // Given up when the person does not finish it.
@@ -1378,6 +1483,20 @@ impl Accounts {
     }
 
     async fn start_codex_login(&self, login_id: &str, env: &[(String, String)]) -> Result<Started, String> {
+        if let Some(conn) = self.codex_acp(env).await {
+            let (url, user_code, login) = codex_acp::start_login(conn, URL_WAIT, COMMAND_TIMEOUT).await?;
+            return Ok(Started::CodexAcp(
+                AccountLogin {
+                    error: None,
+                    login_id: login_id.into(),
+                    needs_code: false,
+                    started_at: Int(now_ms()),
+                    url,
+                    user_code: Some(user_code),
+                },
+                Box::new(login),
+            ));
+        }
         let rpc = StdioRpc::spawn(&self.o.codex_bin, &codex_env(env)).await.map_err(|e| {
             log!("cannot start Codex's app-server to log in {e}");
             "Codex のログインを始められませんでした。".to_string()
@@ -1454,6 +1573,45 @@ impl Accounts {
         let r = match r {
             Ok(()) => self.keep_login(Agent::Codex, &login_id).await,
             Err(e) => Err(e),
+        };
+        if let Err(e) = r {
+            self.login_failed(Agent::Codex, &login_id, &e, true);
+        }
+    }
+}
+
+impl Accounts {
+    /// Waits for codex-acp's authenticate to be answered (the person used the code), then saves the account; given up,
+    /// codex-acp is told ($/cancel_request), which ends Codex's login.
+    async fn wait_codex_acp_login(
+        self: Arc<Self>,
+        login: codex_acp::Login,
+        login_id: String,
+        cancelled: oneshot::Receiver<()>,
+    ) {
+        let codex_acp::Login {
+            conn,
+            mut answered,
+            cancel,
+        } = login;
+        let r = tokio::select! {
+            r = &mut answered => r,
+            Ok(()) = cancelled => {
+                let _ = cancel.send(());
+                // codex-acp answers the request given up (-32800) once it has cancelled Codex's login.
+                let _ = answered.await;
+                conn.close();
+                return;
+            }
+        };
+        conn.close();
+        let r = match r {
+            Ok(Ok(_)) => self.keep_login(Agent::Codex, &login_id).await,
+            Ok(Err(e)) => {
+                log!("Codex's login failed {}", redacted(&e.to_string()));
+                Err("Codex にログインできませんでした。".to_string())
+            }
+            Err(_) => Err("Codex のログインが途中で終わりました。".to_string()),
         };
         if let Err(e) = r {
             self.login_failed(Agent::Codex, &login_id, &e, true);
