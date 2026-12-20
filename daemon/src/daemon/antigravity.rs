@@ -495,19 +495,22 @@ impl Daemon {
                 limit,
                 turns,
             } if self.acp_has(&session_id) => {
-                let acp = self.acp_of(&session_id)?;
-                let (entries, start, total, error) = acp.page(&session_id, before.map(|b| b.0), limit.0);
-                // The turns are told only to a screen that asks for them.
-                let turns = (turns == Some(true) && error.is_none())
-                    .then(|| self.titled(&session_id, &acp.turns(&session_id).unwrap_or_default()));
-                self.hub.send(DaemonToHub::TranscriptPage {
-                    request_id,
-                    session_id,
-                    entries,
-                    start: Int(start),
-                    total: Int(total),
-                    error,
-                    turns,
+                let acp = self.acp_of(&session_id)?.clone();
+                // What Gasho let go of is read from the agent first (codex-acp's _session/read).
+                spawn(self, move |d| async move {
+                    let (entries, start, total, error) = acp.read_page(&session_id, before.map(|b| b.0), limit.0).await;
+                    // The turns are told only to a screen that asks for them.
+                    let turns = (turns == Some(true) && error.is_none())
+                        .then(|| d.titled(&session_id, &acp.turns(&session_id).unwrap_or_default()));
+                    d.hub.send(DaemonToHub::TranscriptPage {
+                        request_id,
+                        session_id,
+                        entries,
+                        start: Int(start),
+                        total: Int(total),
+                        error,
+                        turns,
+                    });
                 });
             }
             H::SessionSkills { request_id, session_id } if self.acp_has(&session_id) => {
@@ -695,7 +698,7 @@ impl Daemon {
     /// be used.
     pub(crate) async fn antigravity_history(&self, folder: &str, subfolders: bool) -> Vec<PastConversation> {
         let mut all = Vec::new();
-        // Codex's are listed by its app-server (codex_history), once.
+        // Codex's are listed by codex_history (over its app-server or codex-acp), once.
         for acp in [&self.antigravity, &self.qwen] {
             if !self.acp_available(acp.flavor()) {
                 continue;
