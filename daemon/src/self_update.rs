@@ -618,6 +618,8 @@ fn result(ok: bool, error: Option<String>) -> CommandResult {
         automation_runs: None,
         changes: None,
         cloneable: None,
+        github_error: None,
+        github_refs: None,
         conflict: None,
         ended: None,
         error,
