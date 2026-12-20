@@ -489,6 +489,22 @@ async fn allow_allow_from_now_on_and_deny_answer_codex_acp_with_its_own_options(
     }
 }
 
+#[tokio::test]
+async fn deny_goes_on_without_running_the_command_also_when_codex_acp_offers_cancel_first() {
+    let s = Setup::new();
+    let id = s.launch().await;
+    s.send(&id, "権限が要ること（止めるが先）").await;
+    let permission = s.waiting(&id).await;
+    assert_eq!(
+        s.sessions.answer(&id, &permission, PermissionDecision::Deny, None),
+        None
+    );
+    until(|| s.texts(&id).iter().any(|(_, t)| t == "答え：decline")).await;
+    s.idle(&id).await;
+    // As the app-server's session answers "decline": the turn goes on, and is not cut off.
+    assert!(!s.texts(&id).iter().any(|(_, t)| t == "割り込まれました"));
+}
+
 // ---- 7: questions ----
 
 #[tokio::test]
@@ -897,12 +913,103 @@ fn codexs_tools_are_named_as_a_session_of_codex_names_them() {
         ("WebSearch".into(), json!({ "query": "acp" }))
     );
     assert_eq!(
+        block(json!({ "toolCallId": "7", "kind": "search", "title": "Web search",
+            "rawInput": { "type": "webSearch", "id": "7", "query": "", "action": null } })),
+        ("WebSearch".into(), json!({}))
+    );
+    assert_eq!(
+        block(
+            json!({ "toolCallId": "8", "title": "Find in page for 'acp' in https://example.com/",
+            "rawInput": { "type": "webSearch", "id": "8", "query": "",
+                "action": { "type": "findInPage", "url": "https://example.com/", "pattern": "acp" } } })
+        ),
+        (
+            "WebSearch".into(),
+            json!({ "url": "https://example.com/", "pattern": "acp" })
+        )
+    );
+    assert_eq!(
         block(
             json!({ "toolCallId": "6", "name": "view_image", "kind": "read", "title": "View Image /w/a.png",
             "rawInput": { "path": "/w/a.png" } })
         ),
         ("Read".into(), json!({ "file_path": "/w/a.png" }))
     );
+}
+
+#[tokio::test]
+async fn a_web_search_shows_as_websearch_with_what_it_searched_for_once_it_has_as_codexs_does() {
+    let s = Setup::new();
+    let id = s.launch().await;
+    s.send(&id, "検索して").await;
+    until(|| s.texts(&id).iter().any(|(_, t)| t.starts_with("調べました"))).await;
+    s.idle(&id).await;
+    let texts = s.texts(&id);
+    let calls: Vec<&String> = texts
+        .iter()
+        .map(|(_, t)| t)
+        .filter(|t| t.starts_with("tool_use"))
+        .collect();
+    // One call, as the app-server's session shows one: WebSearch, with the query and its action's fields.
+    assert_eq!(
+        calls,
+        vec![&format!(
+            "tool_use WebSearch {}",
+            serde_json::to_string_pretty(&json!({ "query": "acp の仕様", "queries": ["acp の仕様"] })).unwrap()
+        )],
+        "{texts:?}"
+    );
+    assert!(
+        texts
+            .iter()
+            .any(|(r, t)| *r == TranscriptEntryRole::User && t.starts_with("tool_result false"))
+    );
+    let events = s.events();
+    assert!(
+        events.contains(&("PreToolUse".into(), Some("WebSearch".into()))),
+        "{events:?}"
+    );
+    assert!(
+        events.contains(&("PostToolUse".into(), Some("WebSearch".into()))),
+        "{events:?}"
+    );
+    assert!(!events.iter().any(|(_, t)| t.as_deref() == Some("Bash")), "{events:?}");
+}
+
+#[tokio::test]
+async fn a_web_search_is_not_shown_before_it_has_ended_and_then_shows_what_its_end_told() {
+    let s = Setup::new();
+    let id = s.launch().await;
+    let start = json!({ "sessionUpdate": "tool_call", "toolCallId": "ws_1", "kind": "search", "title": "Web search",
+        "status": "in_progress", "rawInput": { "type": "webSearch", "id": "ws_1", "action": null } });
+    s.sessions.on_test_update(&id, start);
+    // Started: told as a hook, not shown yet.
+    assert!(
+        !s.texts(&id).iter().any(|(_, t)| t.starts_with("tool_use")),
+        "{:?}",
+        s.texts(&id)
+    );
+    assert!(s.events().contains(&("PreToolUse".into(), Some("WebSearch".into()))));
+    // Its end, with a page it opened.
+    let end = json!({ "sessionUpdate": "tool_call_update", "toolCallId": "ws_1", "title": "Open page: https://example.com/",
+        "status": "completed", "rawInput": { "type": "webSearch", "id": "ws_1", "query": "",
+            "action": { "type": "openPage", "url": "https://example.com/" } } });
+    s.sessions.on_test_update(&id, end);
+    let texts = s.texts(&id);
+    let calls: Vec<&String> = texts
+        .iter()
+        .map(|(_, t)| t)
+        .filter(|t| t.starts_with("tool_use"))
+        .collect();
+    assert_eq!(
+        calls,
+        vec![&format!(
+            "tool_use WebSearch {}",
+            serde_json::to_string_pretty(&json!({ "url": "https://example.com/" })).unwrap()
+        )],
+        "{texts:?}"
+    );
+    assert!(s.events().contains(&("PostToolUse".into(), Some("WebSearch".into()))));
 }
 
 // ---- 4rtofl/Gasho.Daemon#347: past conversations, opening again, forks, names, pages ----
