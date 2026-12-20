@@ -765,7 +765,6 @@ async fn while_unified_accounts_is_disabled_antigravity_s_accounts_are_neither_t
 async fn a_new_session_of_antigravity_starts_with_the_default_account_and_keeps_it() {
     let f = Fixture::new();
     let (d, mut sent) = with_agy_accounts(&f);
-    d.enable_beta(&[crate::daemon::beta::UNIFIED_ACCOUNTS]);
     let mut seen = Vec::new();
     d.emit_capabilities();
     sent_now(&mut sent, &mut seen);
@@ -835,17 +834,14 @@ async fn a_new_session_of_antigravity_starts_with_the_default_account_and_keeps_
 }
 
 #[tokio::test]
-async fn qwen_code_is_launched_only_while_its_beta_feature_is_enabled_and_says_when_it_is_missing() {
+async fn qwen_code_says_when_it_is_missing() {
     let f = Fixture::new();
     let (d, _) = f.daemon(None);
     let launch = |d: Arc<Daemon>, folder: String| async move {
         d.launch(&folder, None, false, Some(AgentKind::Qwen), false, None, None, None)
             .await
     };
-    let r = launch(d.clone(), f.folder.clone()).await;
-    assert_eq!(r.error.as_deref(), Some(super::QWEN_OFF));
-
-    d.on_beta(vec![super::QWEN_FEATURE.into()]);
+    // With no Beta feature to enable (4rtofl/Gasho.Daemon#343).
     let r = launch(d.clone(), f.folder.clone()).await;
     assert_eq!(r.error.as_deref(), Some(super::QWEN_NOT_INSTALLED));
     // Nothing of it is told while it is not found.
@@ -857,7 +853,6 @@ async fn qwen_code_is_launched_only_while_its_beta_feature_is_enabled_and_says_w
 async fn a_session_of_antigravity_is_not_switched_to_another_account() {
     let f = Fixture::new();
     let (d, mut sent) = f.daemon(Some(AgentStatus::Available));
-    d.enable_beta(&[crate::daemon::beta::SESSION_ACCOUNT_SWITCH]);
     let r = launch(&d, &mut sent, &f, None).await;
     let id = r["sessionId"].as_str().unwrap().to_string();
     let mut seen = Vec::new();

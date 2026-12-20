@@ -51,10 +51,9 @@ fn visual_check_gives_what_the_prototype_gives_for_each_of_its_fixtures() {
     assert_eq!(all.len(), 62);
     for f in all {
         let name = f["name"].as_str().unwrap();
-        // A fixture checked with the Beta feature disabled says so ("off"); the others are checked with it enabled.
-        let table = !f["off"]
-            .as_array()
-            .is_some_and(|off| off.iter().any(|id| id == "reply-data-table"));
+        // A fixture checked for a session without the tables of a reply says so ("tables": false; 4rtofl/Gasho.Daemon#343);
+        // the others are checked for one with them.
+        let table = f["tables"].as_bool() != Some(false);
         let r = check_visual(f["json"].as_str().unwrap(), table);
         assert_eq!(r.ok, f["ok"].as_bool().unwrap(), "{name}: {r:?}");
         assert_eq!(paths(&r.errors), fixture_paths(&f, "errors"), "{name}: {r:?}");
@@ -337,7 +336,7 @@ fn visual_guide_gives_a_component_or_every_one_with_the_shape_and_the_rules() {
     assert!(RULE_TEXT.contains("visual_guide") && RULE_TEXT.contains("visual_check") && RULE_TEXT.contains("gasho-ui"));
 }
 
-// 4rtofl/Gasho.Epic#851: data-table, and the rule on tables, only while the Beta feature reply-data-table is enabled.
+// 4rtofl/Gasho.Epic#851: data-table, and the rule on tables, only for a session with the tables of a reply.
 #[test]
 fn visual_guide_tells_of_data_table_only_with_the_tables() {
     let on = guide(None, true);
@@ -349,7 +348,7 @@ fn visual_guide_tells_of_data_table_only_with_the_tables() {
     for e in CATALOG.iter().filter(|e| e.id != "data-table") {
         assert!(off.contains(&format!("### {}（{}）", e.id, e.name)), "{}", e.id);
     }
-    // Asked for by name while disabled: every component there is, to choose from.
+    // Asked for by name without them: every component there is, to choose from.
     let asked = guide(Some("data-table"), false);
     assert!(asked.starts_with("# 見せたいもの：data-table") && !asked.contains("### data-table"));
     assert!(guide(Some("表"), false).contains("文か Markdown の表で書く"));

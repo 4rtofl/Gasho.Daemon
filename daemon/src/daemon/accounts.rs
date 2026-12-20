@@ -554,13 +554,7 @@ mod tests {
             context_tokens: Some(gasho_protocol::Int(32768)),
             key: KEY.into(),
         };
-        // Not while unified-accounts is disabled.
-        d.on_hub_message(add("off", "https://api.example.com/v1"));
-        let off = result_of(&mut sent, "off").await;
-        assert_eq!(off["ok"], false, "{off}");
-
-        d.enable_beta(&[super::super::beta::UNIFIED_ACCOUNTS]);
-        // What `gasho-daemon account add-api` refuses is refused, without saying the URL or the key.
+        // With no Beta feature to enable (4rtofl/Gasho.Daemon#343). What `gasho-daemon account add-api` refuses is refused, without saying the URL or the key.
         d.on_hub_message(add("bad", "http://api.example.com/v1"));
         let bad = result_of(&mut sent, "bad").await;
         assert_eq!(bad["ok"], false, "{bad}");
@@ -589,7 +583,7 @@ mod tests {
             .cloned()
             .unwrap();
         assert_eq!(added["api"], serde_json::json!({ "name": "Local", "model": "qwen" }));
-        for told in [off.to_string(), bad.to_string(), ok.to_string(), caps.to_string()] {
+        for told in [bad.to_string(), ok.to_string(), caps.to_string()] {
             assert!(!told.contains(KEY) && !told.contains("api.example.com"), "{told}");
         }
         let logged = crate::util::LOGGED.lock().unwrap().join("\n");

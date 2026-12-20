@@ -695,11 +695,8 @@ fn a_hibernated_chat_takes_files_where_it_comes_back_with_read_and_so_does_a_for
                 data: "YQ==".into(),
             }]
         };
-        let r = s.d.input("r1", SID, "読んで", Switches::default(), files()).await;
-        assert_eq!(r.error.as_deref(), Some(crate::chat::CANNOT_READ_FILES));
         assert!(s.d.managed().get(SID).unwrap().hibernated.is_some());
-
-        s.d.enable_beta(&[crate::daemon::beta::CHAT_ATTACHMENTS]);
+        // With no Beta feature to enable (4rtofl/Gasho.Daemon#343).
         let r = s.d.input("r2", SID, "読んで", Switches::default(), files()).await;
         assert!(r.ok, "{r:?}");
         waking(&s.d).await;
@@ -2302,7 +2299,7 @@ fn a_conversation_of_an_api_connection_is_opened_again_with_it_after_its_session
 
 // ---- going on with another account (session.switchAccount, 4rtofl/Gasho.Daemon#301) ----
 
-/// The Beta feature enabled, and the fake `claude` answering `auth status` too: logged in, unless the account's folder
+/// The fake `claude` answering `auth status` too: logged in, unless the account's folder
 /// holds a file `logged-out`.
 fn switching(s: &Setup) {
     let agents = s.dir.join("agents.json");
@@ -2314,7 +2311,6 @@ fn switching(s: &Setup) {
         ),
     )
     .unwrap();
-    s.d.enable_beta(&[crate::daemon::beta::SESSION_ACCOUNT_SWITCH]);
 }
 
 fn account_of(s: &Setup) -> Option<String> {
@@ -2507,14 +2503,10 @@ fn a_session_that_cannot_come_back_with_the_account_comes_back_with_its_own_and_
 }
 
 #[test]
-fn a_switch_is_answered_and_told_only_while_its_beta_feature_is_enabled_and_only_for_gashos_sessions() {
+fn a_switch_is_told_always_and_answered_only_for_gashos_sessions() {
     rt().block_on(async {
         let mut s = setup().await;
-        s.d.emit_capabilities();
-        assert!(capabilities(&mut s).unwrap().get("canSwitchAccount").is_none());
-        let r = s.d.switch_account(SID, ACCOUNT).await;
-        assert_eq!(r.error.as_deref(), Some(switch::BETA_OFF));
-
+        // With no Beta feature to enable (4rtofl/Gasho.Daemon#343).
         switching(&s);
         s.d.emit_capabilities();
         assert_eq!(capabilities(&mut s).unwrap()["canSwitchAccount"], true);

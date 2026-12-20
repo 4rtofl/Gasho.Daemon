@@ -1504,7 +1504,6 @@ async fn a_session_of_codex_runs_with_the_account_asked_for_and_a_switch_stops_n
 async fn a_session_of_codex_is_not_switched_to_another_account() {
     let f = Fixture::new();
     let (d, mut sent) = f.daemon();
-    d.enable_beta(&[crate::daemon::beta::SESSION_ACCOUNT_SWITCH]);
     let mut seen = Vec::new();
     launched(&f, &d, &mut sent, &mut seen).await;
     let r = ask(

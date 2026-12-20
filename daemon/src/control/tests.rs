@@ -183,6 +183,15 @@ fn parse_request_keeps_only_the_fields_of_each_op() {
         parse_request(&json!({ "op": "session.launch", "cwd": "/a", "reactionId": "a1" })),
         Ok(json!({ "op": "session.launch", "cwd": "/a" }))
     );
+    // The tables of a reply (4rtofl/Gasho.Daemon#343), only as true.
+    assert_eq!(
+        parse_request(&json!({ "op": "session.launch", "cwd": "/a", "tables": true })),
+        Ok(json!({ "op": "session.launch", "cwd": "/a", "tables": true }))
+    );
+    assert_eq!(
+        parse_request(&json!({ "op": "session.launch", "cwd": "/a", "tables": "yes" })),
+        Ok(json!({ "op": "session.launch", "cwd": "/a" }))
+    );
     assert_eq!(
         parse_request(&json!({ "op": "session.list", "x": 1 })),
         Ok(json!({ "op": "session.list" }))
@@ -1266,6 +1275,52 @@ fn launch_with_a_model_asks_a_daemon_that_knows_it_and_sends_it() {
                         .unwrap_err();
                     assert!(e.contains("--model needs a value"), "{e}");
                     assert_eq!(calls.borrow().len(), before);
+                }
+            }
+        }
+    });
+}
+
+// 4rtofl/Gasho.Daemon#343: --tables asks for the tables of a reply; a daemon that does not know it is not asked.
+#[test]
+fn launch_with_tables_asks_a_daemon_that_knows_it_and_sends_it() {
+    rt().block_on(async {
+        for (options, said) in [
+            (
+                json!(["effort", "antigravity", "account", "qwen", "model", "noScreen"]),
+                Some("does not know --tables and would start the session without it, so nothing was started"),
+            ),
+            (json!(["effort", "antigravity", "account", "qwen", "model", "noScreen", "tables"]), None),
+        ] {
+            let calls: &'static RefCell<Vec<Value>> = Box::leak(Box::new(RefCell::new(Vec::new())));
+            let status: &'static Value =
+                Box::leak(Box::new(json!({ "ok": true, "version": "1.110.0", "launchOptions": options })));
+            let p = printed();
+            let io = cli(
+                move |req| {
+                    calls.borrow_mut().push(req.clone());
+                    let answer = match req["op"].as_str().unwrap() {
+                        "daemon.status" => status.clone(),
+                        "session.launch" => json!({ "ok": true, "sessionId": SID }),
+                        _ => json!({ "ok": true, "sessions": [{ "sessionId": SID, "name": "w", "cwd": "/x", "agent": "claude" }] }),
+                    };
+                    boxed(std::future::ready(Ok(answer)))
+                },
+                p,
+            );
+            let r = session_command(&args(&["launch", "--cwd", "/x", "--tables"]), &io).await;
+            match said {
+                Some(said) => {
+                    let e = r.unwrap_err();
+                    assert!(e.contains(said), "{e}");
+                    assert_eq!(calls.borrow().len(), 1);
+                }
+                None => {
+                    r.unwrap();
+                    assert_eq!(
+                        calls.borrow()[1],
+                        json!({ "op": "session.launch", "cwd": "/x", "tables": true })
+                    );
                 }
             }
         }

@@ -179,24 +179,17 @@ mod tests {
 
     // 4rtofl/Gasho.Daemon#238
     #[tokio::test]
-    async fn a_pinned_session_is_listed_as_pinned_also_after_a_restart_while_the_beta_feature_is_enabled() {
+    async fn a_pinned_session_is_listed_as_pinned_also_after_a_restart() {
         let dir = tempfile::tempdir().unwrap();
         let (d, mut sent) = listing(dir.path());
-        let (off, _) = pin(&d, &mut sent, "s1", true).await;
-        assert_eq!(off["ok"], false, "{off}");
-
-        d.enable_beta(&[SESSION_TAB_PIN]);
         let (unknown, _) = pin(&d, &mut sent, "nope", true).await;
         assert_eq!(unknown["ok"], false, "{unknown}");
         let (ok, sessions) = pin(&d, &mut sent, "s1", true).await;
         assert_eq!(ok["ok"], true, "{ok}");
         assert_eq!(sessions[0]["pinned"], true, "{sessions}");
 
-        // Started again, it lists the session pinned, but not while the Beta feature is disabled.
+        // Started again, it lists the session pinned (4rtofl/Gasho.Daemon#343: with no Beta feature to enable).
         let (d, mut sent) = listing(dir.path());
-        d.emit_sessions();
-        assert!(last_of(&mut sent, "sessions")["sessions"][0].get("pinned").is_none());
-        d.enable_beta(&[SESSION_TAB_PIN]);
         d.emit_sessions();
         assert_eq!(last_of(&mut sent, "sessions")["sessions"][0]["pinned"], true);
         let (unpinned, sessions) = pin(&d, &mut sent, "s1", false).await;
