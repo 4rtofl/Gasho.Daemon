@@ -3,8 +3,8 @@
 // SPDX-License-Identifier: MPL-2.0
 
 // The limits of a part's store. Memory: a memory grows to MEMORY_LIMIT at most; past it, the part traps, and the host
-// learns why (`Limits::exceeded`). Time: a part's code may run without coming back to the host for as long as the
-// longest call it is in may take (at least RENDER_LIMIT); past it, the epoch's callback stops it with a trap, so that
+// learns why (`Limits::exceeded`). Time: a part's code may run without a wait (returning from all its entries, or a
+// stay in the host of PAUSE or more) for as long as the longest call it is in may take (at least RENDER_LIMIT); past it, the epoch's callback stops it with a trap, so that
 // a render or a method that never ends cannot hold the host (`Watch`). Otherwise the callback yields to the host's
 // executor every tick, so that the host goes on with its other work while a part computes.
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -19,6 +19,9 @@ pub const MEMORY_LIMIT: usize = 512 << 20;
 pub const RENDER_LIMIT: Duration = Duration::from_secs(5);
 /// How long a view's handler may take.
 pub const HANDLE_LIMIT: Duration = Duration::from_secs(60);
+/// A stay in the host at least this long is a wait, not the part's computing: its code's run is counted again from
+/// there. Shorter ones (a libcall, the epoch's own yield, a quick import) are part of the run.
+const PAUSE: Duration = Duration::from_secs(1);
 /// How many tables, and how large, a part may have.
 const MAX_TABLE_ELEMENTS: usize = 1 << 20;
 
@@ -77,8 +80,12 @@ impl ResourceLimiter for Limits {
 
 #[derive(Default)]
 struct WatchState {
-    /// Since when the part's code has run without coming back to the host.
+    /// Since when the part's code has run without a wait: from its first entry, or from the end of a wait in the host.
     running_since: Option<Instant>,
+    /// The entries into its code under way (calls of its exports, each on a fiber of its own when they run at once).
+    entries: usize,
+    /// When each stay in the host under way began, the latest last.
+    in_host: Vec<Instant>,
     /// The calls under way, by number: how long each may take.
     calls: Vec<(u64, Duration)>,
     next: u64,
@@ -140,15 +147,33 @@ impl Watch {
     pub fn install<T: Send + 'static>(&self, store: &mut Store<T>, limits: fn(&mut T) -> &mut Limits) {
         store.limiter(move |t| limits(t) as &mut dyn ResourceLimiter);
         let hook_state = self.state.clone();
+        // Every libcall goes through the host hooks too, the epoch's among them (its callback runs between
+        // CallingHost and ReturningFromHost): a stay in the host ends the run only when it was a wait (PAUSE). A run
+        // ends when no entry into the part's code is under way any more.
         store.call_hook(move |_, hook| {
             let mut s = hook_state.lock().unwrap();
+            let now = Instant::now();
             match hook {
-                CallHook::CallingWasm | CallHook::ReturningFromHost => {
-                    if s.running_since.is_none() {
-                        s.running_since = Some(Instant::now());
+                CallHook::CallingWasm => {
+                    s.entries += 1;
+                    s.running_since.get_or_insert(now);
+                }
+                CallHook::ReturningFromWasm => {
+                    s.entries = s.entries.saturating_sub(1);
+                    if s.entries == 0 {
+                        s.running_since = None;
+                        s.in_host.clear();
                     }
                 }
-                CallHook::CallingHost | CallHook::ReturningFromWasm => s.running_since = None,
+                CallHook::CallingHost => s.in_host.push(now),
+                CallHook::ReturningFromHost => {
+                    if let Some(at) = s.in_host.pop()
+                        && now.duration_since(at) >= PAUSE
+                        && s.entries > 0
+                    {
+                        s.running_since = Some(now);
+                    }
+                }
             }
             Ok(())
         });
