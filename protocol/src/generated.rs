@@ -2262,6 +2262,17 @@ impl ::std::convert::From<&CodexLimits> for CodexLimits {
 ///    "error": {
 ///      "type": "string"
 ///    },
+///    "githubError": {
+///      "description": "github.refs: why GitHub could not be read (with `error`, and without `githubRefs`).",
+///      "$ref": "#/definitions/GitHubRefsError"
+///    },
+///    "githubRefs": {
+///      "description": "github.refs: what was read of each number asked (each once, in the order asked).",
+///      "type": "array",
+///      "items": {
+///        "$ref": "#/definitions/GitHubRefResult"
+///      }
+///    },
 ///    "headingId": {
 ///      "description": "heading.add: the id of the heading added.",
 ///      "type": "string"
@@ -2377,6 +2388,20 @@ pub struct CommandResult {
     pub ended: ::std::option::Option<::std::vec::Vec<::std::string::String>>,
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub error: ::std::option::Option<::std::string::String>,
+    ///github.refs: why GitHub could not be read (with `error`, and without `githubRefs`).
+    #[serde(
+        rename = "githubError",
+        default,
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub github_error: ::std::option::Option<GitHubRefsError>,
+    ///github.refs: what was read of each number asked (each once, in the order asked).
+    #[serde(
+        rename = "githubRefs",
+        default,
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub github_refs: ::std::option::Option<::std::vec::Vec<GitHubRefResult>>,
     ///heading.add: the id of the heading added.
     #[serde(
         rename = "headingId",
@@ -2967,6 +2992,10 @@ impl ::std::convert::TryFrom<::std::string::String> for DaemonPluginStatusState 
 ///        },
 ///        "canReadAntigravityUsage": {
 ///          "description": "Answers usage.get with agent antigravity: agy is found.",
+///          "type": "boolean"
+///        },
+///        "canReadGitHubRefs": {
+///          "description": "Answers github.refs.",
 ///          "type": "boolean"
 ///        },
 ///        "canReadUsage": {
@@ -3720,6 +3749,13 @@ pub enum DaemonToHub {
             skip_serializing_if = "::std::option::Option::is_none"
         )]
         can_read_antigravity_usage: ::std::option::Option<bool>,
+        ///Answers github.refs.
+        #[serde(
+            rename = "canReadGitHubRefs",
+            default,
+            skip_serializing_if = "::std::option::Option::is_none"
+        )]
+        can_read_git_hub_refs: ::std::option::Option<bool>,
         ///Answers usage.get.
         #[serde(
             rename = "canReadUsage",
@@ -5438,6 +5474,658 @@ impl ::std::convert::From<&GitGraphChanges> for GitGraphChanges {
         value.clone()
     }
 }
+///Who opened an issue or a pull request.
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "Who opened an issue or a pull request.",
+///  "type": "object",
+///  "required": [
+///    "avatarUrl",
+///    "bot",
+///    "login"
+///  ],
+///  "properties": {
+///    "avatarUrl": {
+///      "type": "string"
+///    },
+///    "bot": {
+///      "description": "A GitHub App's bot (its icon is shown square).",
+///      "type": "boolean"
+///    },
+///    "login": {
+///      "type": "string"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct GitHubRefAuthor {
+    #[serde(rename = "avatarUrl")]
+    pub avatar_url: ::std::string::String,
+    ///A GitHub App's bot (its icon is shown square).
+    pub bot: bool,
+    pub login: ::std::string::String,
+}
+impl ::std::convert::From<&GitHubRefAuthor> for GitHubRefAuthor {
+    fn from(value: &GitHubRefAuthor) -> Self {
+        value.clone()
+    }
+}
+///An issue or a pull request, as its card shows it (github.refs).
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "An issue or a pull request, as its card shows it (github.refs).",
+///  "type": "object",
+///  "required": [
+///    "author",
+///    "comments",
+///    "createdAt",
+///    "draft",
+///    "kind",
+///    "labels",
+///    "state",
+///    "title",
+///    "url"
+///  ],
+///  "properties": {
+///    "additions": {
+///      "description": "A pull request's lines added and removed, files changed, and branches.",
+///      "$ref": "#/definitions/Int"
+///    },
+///    "author": {
+///      "description": "null when the account is gone (\"ghost\").",
+///      "anyOf": [
+///        {
+///          "$ref": "#/definitions/GitHubRefAuthor"
+///        },
+///        {
+///          "type": "null"
+///        }
+///      ]
+///    },
+///    "baseRefName": {
+///      "type": "string"
+///    },
+///    "changedFiles": {
+///      "$ref": "#/definitions/Int"
+///    },
+///    "closedAt": {
+///      "type": "string"
+///    },
+///    "comments": {
+///      "description": "How many comments it has.",
+///      "$ref": "#/definitions/Int"
+///    },
+///    "createdAt": {
+///      "description": "ISO 8601, as GitHub gives it.",
+///      "type": "string"
+///    },
+///    "deletions": {
+///      "$ref": "#/definitions/Int"
+///    },
+///    "draft": {
+///      "description": "A draft pull request (false for an issue).",
+///      "type": "boolean"
+///    },
+///    "headRefName": {
+///      "type": "string"
+///    },
+///    "kind": {
+///      "type": "string",
+///      "enum": [
+///        "issue",
+///        "pr"
+///      ]
+///    },
+///    "labels": {
+///      "description": "The names of its labels (20 at most).",
+///      "type": "array",
+///      "items": {
+///        "type": "string"
+///      }
+///    },
+///    "mergedAt": {
+///      "description": "A pull request's, once merged.",
+///      "type": "string"
+///    },
+///    "state": {
+///      "type": "string",
+///      "enum": [
+///        "open",
+///        "closed",
+///        "merged"
+///      ]
+///    },
+///    "stateReason": {
+///      "description": "An issue's: why it was closed, or that it was reopened.",
+///      "type": "string",
+///      "enum": [
+///        "completed",
+///        "not_planned",
+///        "reopened",
+///        "duplicate"
+///      ]
+///    },
+///    "subIssues": {
+///      "description": "An issue's sub-issues: how many are closed as completed, of how many.",
+///      "type": "object",
+///      "required": [
+///        "completed",
+///        "total"
+///      ],
+///      "properties": {
+///        "completed": {
+///          "$ref": "#/definitions/Int"
+///        },
+///        "total": {
+///          "$ref": "#/definitions/Int"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    "title": {
+///      "type": "string"
+///    },
+///    "url": {
+///      "type": "string"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct GitHubRefItem {
+    ///A pull request's lines added and removed, files changed, and branches.
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub additions: ::std::option::Option<crate::int::Int>,
+    ///null when the account is gone ("ghost").
+    pub author: ::std::option::Option<GitHubRefAuthor>,
+    #[serde(
+        rename = "baseRefName",
+        default,
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub base_ref_name: ::std::option::Option<::std::string::String>,
+    #[serde(
+        rename = "changedFiles",
+        default,
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub changed_files: ::std::option::Option<crate::int::Int>,
+    #[serde(rename = "closedAt", default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub closed_at: ::std::option::Option<::std::string::String>,
+    ///How many comments it has.
+    pub comments: crate::int::Int,
+    ///ISO 8601, as GitHub gives it.
+    #[serde(rename = "createdAt")]
+    pub created_at: ::std::string::String,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub deletions: ::std::option::Option<crate::int::Int>,
+    ///A draft pull request (false for an issue).
+    pub draft: bool,
+    #[serde(
+        rename = "headRefName",
+        default,
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub head_ref_name: ::std::option::Option<::std::string::String>,
+    pub kind: GitHubRefItemKind,
+    ///The names of its labels (20 at most).
+    pub labels: ::std::vec::Vec<::std::string::String>,
+    ///A pull request's, once merged.
+    #[serde(rename = "mergedAt", default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub merged_at: ::std::option::Option<::std::string::String>,
+    pub state: GitHubRefItemState,
+    ///An issue's: why it was closed, or that it was reopened.
+    #[serde(
+        rename = "stateReason",
+        default,
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub state_reason: ::std::option::Option<GitHubRefItemStateReason>,
+    #[serde(
+        rename = "subIssues",
+        default,
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub sub_issues: ::std::option::Option<GitHubRefItemSubIssues>,
+    pub title: ::std::string::String,
+    pub url: ::std::string::String,
+}
+impl ::std::convert::From<&GitHubRefItem> for GitHubRefItem {
+    fn from(value: &GitHubRefItem) -> Self {
+        value.clone()
+    }
+}
+///`GitHubRefItemKind`
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "type": "string",
+///  "enum": [
+///    "issue",
+///    "pr"
+///  ]
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub enum GitHubRefItemKind {
+    #[serde(rename = "issue")]
+    Issue,
+    #[serde(rename = "pr")]
+    Pr,
+    /// A value this version does not know (sent by a newer peer): read, never written.
+    #[serde(other, skip_serializing)]
+    Unrecognized,
+}
+impl ::std::convert::From<&Self> for GitHubRefItemKind {
+    fn from(value: &GitHubRefItemKind) -> Self {
+        value.clone()
+    }
+}
+impl ::std::fmt::Display for GitHubRefItemKind {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Issue => f.write_str("issue"),
+            Self::Pr => f.write_str("pr"),
+            Self::Unrecognized => "<unrecognized>".fmt(f),
+        }
+    }
+}
+impl ::std::str::FromStr for GitHubRefItemKind {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "issue" => Ok(Self::Issue),
+            "pr" => Ok(Self::Pr),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for GitHubRefItemKind {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<&::std::string::String> for GitHubRefItemKind {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for GitHubRefItemKind {
+    type Error = self::error::ConversionError;
+    fn try_from(value: ::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+///`GitHubRefItemState`
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "type": "string",
+///  "enum": [
+///    "open",
+///    "closed",
+///    "merged"
+///  ]
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub enum GitHubRefItemState {
+    #[serde(rename = "open")]
+    Open,
+    #[serde(rename = "closed")]
+    Closed,
+    #[serde(rename = "merged")]
+    Merged,
+    /// A value this version does not know (sent by a newer peer): read, never written.
+    #[serde(other, skip_serializing)]
+    Unrecognized,
+}
+impl ::std::convert::From<&Self> for GitHubRefItemState {
+    fn from(value: &GitHubRefItemState) -> Self {
+        value.clone()
+    }
+}
+impl ::std::fmt::Display for GitHubRefItemState {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Open => f.write_str("open"),
+            Self::Closed => f.write_str("closed"),
+            Self::Merged => f.write_str("merged"),
+            Self::Unrecognized => "<unrecognized>".fmt(f),
+        }
+    }
+}
+impl ::std::str::FromStr for GitHubRefItemState {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "open" => Ok(Self::Open),
+            "closed" => Ok(Self::Closed),
+            "merged" => Ok(Self::Merged),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for GitHubRefItemState {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<&::std::string::String> for GitHubRefItemState {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for GitHubRefItemState {
+    type Error = self::error::ConversionError;
+    fn try_from(value: ::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+///An issue's: why it was closed, or that it was reopened.
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "An issue's: why it was closed, or that it was reopened.",
+///  "type": "string",
+///  "enum": [
+///    "completed",
+///    "not_planned",
+///    "reopened",
+///    "duplicate"
+///  ]
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub enum GitHubRefItemStateReason {
+    #[serde(rename = "completed")]
+    Completed,
+    #[serde(rename = "not_planned")]
+    NotPlanned,
+    #[serde(rename = "reopened")]
+    Reopened,
+    #[serde(rename = "duplicate")]
+    Duplicate,
+    /// A value this version does not know (sent by a newer peer): read, never written.
+    #[serde(other, skip_serializing)]
+    Unrecognized,
+}
+impl ::std::convert::From<&Self> for GitHubRefItemStateReason {
+    fn from(value: &GitHubRefItemStateReason) -> Self {
+        value.clone()
+    }
+}
+impl ::std::fmt::Display for GitHubRefItemStateReason {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Completed => f.write_str("completed"),
+            Self::NotPlanned => f.write_str("not_planned"),
+            Self::Reopened => f.write_str("reopened"),
+            Self::Duplicate => f.write_str("duplicate"),
+            Self::Unrecognized => "<unrecognized>".fmt(f),
+        }
+    }
+}
+impl ::std::str::FromStr for GitHubRefItemStateReason {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "completed" => Ok(Self::Completed),
+            "not_planned" => Ok(Self::NotPlanned),
+            "reopened" => Ok(Self::Reopened),
+            "duplicate" => Ok(Self::Duplicate),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for GitHubRefItemStateReason {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<&::std::string::String> for GitHubRefItemStateReason {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for GitHubRefItemStateReason {
+    type Error = self::error::ConversionError;
+    fn try_from(value: ::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+///An issue's sub-issues: how many are closed as completed, of how many.
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "An issue's sub-issues: how many are closed as completed, of how many.",
+///  "type": "object",
+///  "required": [
+///    "completed",
+///    "total"
+///  ],
+///  "properties": {
+///    "completed": {
+///      "$ref": "#/definitions/Int"
+///    },
+///    "total": {
+///      "$ref": "#/definitions/Int"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct GitHubRefItemSubIssues {
+    pub completed: crate::int::Int,
+    pub total: crate::int::Int,
+}
+impl ::std::convert::From<&GitHubRefItemSubIssues> for GitHubRefItemSubIssues {
+    fn from(value: &GitHubRefItemSubIssues) -> Self {
+        value.clone()
+    }
+}
+///An issue or a pull request of a GitHub repository, by its number (github.refs).
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "An issue or a pull request of a GitHub repository, by its number (github.refs).",
+///  "type": "object",
+///  "required": [
+///    "number",
+///    "owner",
+///    "repo"
+///  ],
+///  "properties": {
+///    "number": {
+///      "$ref": "#/definitions/Int"
+///    },
+///    "owner": {
+///      "type": "string"
+///    },
+///    "repo": {
+///      "type": "string"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct GitHubRefKey {
+    pub number: crate::int::Int,
+    pub owner: ::std::string::String,
+    pub repo: ::std::string::String,
+}
+impl ::std::convert::From<&GitHubRefKey> for GitHubRefKey {
+    fn from(value: &GitHubRefKey) -> Self {
+        value.clone()
+    }
+}
+///What github.refs read of a number: `item` null when the repository has no issue nor pull request of it (or the repository cannot be seen).
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "What github.refs read of a number: `item` null when the repository has no issue nor pull request of it (or the repository cannot be seen).",
+///  "type": "object",
+///  "required": [
+///    "item",
+///    "number",
+///    "owner",
+///    "repo"
+///  ],
+///  "properties": {
+///    "item": {
+///      "anyOf": [
+///        {
+///          "$ref": "#/definitions/GitHubRefItem"
+///        },
+///        {
+///          "type": "null"
+///        }
+///      ]
+///    },
+///    "number": {
+///      "$ref": "#/definitions/Int"
+///    },
+///    "owner": {
+///      "type": "string"
+///    },
+///    "repo": {
+///      "type": "string"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct GitHubRefResult {
+    pub item: ::std::option::Option<GitHubRefItem>,
+    pub number: crate::int::Int,
+    pub owner: ::std::string::String,
+    pub repo: ::std::string::String,
+}
+impl ::std::convert::From<&GitHubRefResult> for GitHubRefResult {
+    fn from(value: &GitHubRefResult) -> Self {
+        value.clone()
+    }
+}
+///Why github.refs could not read GitHub: the working server has no GitHub CLI, it is not logged in, GitHub's API limit was reached, or something else.
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "Why github.refs could not read GitHub: the working server has no GitHub CLI, it is not logged in, GitHub's API limit was reached, or something else.",
+///  "type": "string",
+///  "enum": [
+///    "gh-missing",
+///    "gh-auth",
+///    "rate-limit",
+///    "failed"
+///  ]
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub enum GitHubRefsError {
+    #[serde(rename = "gh-missing")]
+    GhMissing,
+    #[serde(rename = "gh-auth")]
+    GhAuth,
+    #[serde(rename = "rate-limit")]
+    RateLimit,
+    #[serde(rename = "failed")]
+    Failed,
+    /// A value this version does not know (sent by a newer peer): read, never written.
+    #[serde(other, skip_serializing)]
+    Unrecognized,
+}
+impl ::std::convert::From<&Self> for GitHubRefsError {
+    fn from(value: &GitHubRefsError) -> Self {
+        value.clone()
+    }
+}
+impl ::std::fmt::Display for GitHubRefsError {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::GhMissing => f.write_str("gh-missing"),
+            Self::GhAuth => f.write_str("gh-auth"),
+            Self::RateLimit => f.write_str("rate-limit"),
+            Self::Failed => f.write_str("failed"),
+            Self::Unrecognized => "<unrecognized>".fmt(f),
+        }
+    }
+}
+impl ::std::str::FromStr for GitHubRefsError {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "gh-missing" => Ok(Self::GhMissing),
+            "gh-auth" => Ok(Self::GhAuth),
+            "rate-limit" => Ok(Self::RateLimit),
+            "failed" => Ok(Self::Failed),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for GitHubRefsError {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<&::std::string::String> for GitHubRefsError {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for GitHubRefsError {
+    type Error = self::error::ConversionError;
+    fn try_from(value: ::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
 ///`GitHubRepo`
 ///
 /// <details><summary>JSON schema</summary>
@@ -6048,6 +6736,30 @@ impl ::std::convert::From<&HookEvent> for HookEvent {
 ///        "type": {
 ///          "type": "string",
 ///          "const": "repo.cloneable"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "refs",
+///        "requestId",
+///        "type"
+///      ],
+///      "properties": {
+///        "refs": {
+///          "type": "array",
+///          "items": {
+///            "$ref": "#/definitions/GitHubRefKey"
+///          }
+///        },
+///        "requestId": {
+///          "type": "string"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "github.refs"
 ///        }
 ///      },
 ///      "additionalProperties": false
@@ -7411,6 +8123,12 @@ pub enum HubToDaemon {
     },
     #[serde(rename = "repo.cloneable")]
     RepoCloneable {
+        #[serde(rename = "requestId")]
+        request_id: ::std::string::String,
+    },
+    #[serde(rename = "github.refs")]
+    GithubRefs {
+        refs: ::std::vec::Vec<GitHubRefKey>,
         #[serde(rename = "requestId")]
         request_id: ::std::string::String,
     },

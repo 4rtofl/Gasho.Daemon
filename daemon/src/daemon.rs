@@ -269,6 +269,8 @@ pub struct Daemon {
     pub(crate) shells: Arc<crate::shells::Shells>,
     /// The accounts of Claude Code and Codex saved on this working server, and their default (accounts.rs, #132).
     pub(crate) accounts: Arc<crate::accounts::Accounts>,
+    /// What github.refs read of GitHub's issues and pull requests, kept a while (github_refs.rs).
+    github_refs: crate::github_refs::GitHubRefs,
     /// What the sessions wait for before they go on by themselves (awaiting.rs).
     awaiting: awaiting::Awaiting,
     /// The automations that start sessions on GitHub's events (automations.rs, 4rtofl/Gasho.Epic#251).
@@ -360,6 +362,8 @@ fn failed(error: &str) -> CommandResult {
         automation_runs: None,
         changes: None,
         cloneable: None,
+        github_error: None,
+        github_refs: None,
         conflict: None,
         ended: None,
         error: Some(error.to_string()),
@@ -485,6 +489,7 @@ impl Daemon {
             exiting: AtomicBool::new(false),
             shells,
             accounts,
+            github_refs: crate::github_refs::GitHubRefs::default(),
             awaiting: awaiting::Awaiting::default(),
             automations,
             screen: screen::ScreenTools::new(&cfg_state_dir),
@@ -1573,6 +1578,7 @@ impl Daemon {
             can_launch: s.can_launch,
             can_list_skills: Some(true),
             can_list_cloneable: Some(true),
+            can_read_git_hub_refs: Some(true),
             can_read_usage: Some(true),
             can_terminal: Some(s.can_launch),
             can_remove_worktree: Some(true),
@@ -1708,6 +1714,7 @@ impl Daemon {
             | H::MediaGet { .. }
             | H::UsageGet { .. }
             | H::SessionSkills { .. }
+            | H::GithubRefs { .. }
             | H::FileWrite { .. } => return,
             // Answered by on_asleep_message.
             H::FolderCreate { .. }
