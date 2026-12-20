@@ -71,7 +71,9 @@ node scripts/pack.ts                 # dist/release に tarball・manifest.json�
 node scripts/check-release.ts        # manifest.json・install.sh の SHA-256・大きさと tarball の中身を確かめ、このマシンの分を展開して流す
 ```
 
-CI の `native`・`package`・`tarball` の job が、Mac と Linux の分を作って tarball・`manifest.json`・`install.sh` にし、それぞれのマシンで `check-release.ts` を流します（展開した `gasho-daemon version` が `DAEMON_VERSION` を返し、`gasho-terminal-host --version` が動く。Mac では、gasho-daemon と gasho-terminal-host が hardened runtime と識別子と証明書で署名されている）。CI は、その場で作った証明書で署名します（下の「署名と公証」の `trial`）。`install.sh` の job は、それぞれのマシンで `scripts/*.test.ts` と、runner のホームに install.sh で入れる `scripts/check-install.sh` を流します（SHA-256 が合わない tarball では何も変えずに止まる。Mac では、つながらない Gasho サーバーへの登録を置いて、launchd が起動した daemon に `gasho-daemon session list` が届き、その daemon が下の「署名と公証」の写しから動いているまで。そのあと Mac では、エージェントのモックのセッションをその daemon に起動させ、gasho-daemon の下で gasho-terminal-host が、その下でモックの Claude Code が動くことを `scripts/check-session.sh` で確かめる）。
+PR の CI では、Linux の分を `native (linux-x64)` の job が、Mac の分を `darwin-arm64` の job が作り、`package` の job が両方を tarball・`manifest.json`・`install.sh` にして、`tarball (linux-x64)` の job が `check-release.ts` を流します（展開した `gasho-daemon version` が `DAEMON_VERSION` を返し、`gasho-terminal-host --version` が動く）。`install.sh (linux-x64)` の job は、`scripts/*.test.ts` と、runner のホームに install.sh で入れる `scripts/check-install.sh` を流します（SHA-256 が合わない tarball では何も変えずに止まる）。
+
+Mac の分は、macOS のランナーの空きを何度も待たないように、`darwin-arm64` の 1 つの job の中で続けて確かめます。リリースが `release.yml` でするのと同じに、Mac の分だけを `pack.ts` で包んで `check-release.ts` を流し（gasho-daemon と gasho-terminal-host が hardened runtime と識別子と証明書で署名されている）、`scripts/*.test.ts` と `scripts/check-install.sh` を流します（つながらない Gasho サーバーへの登録を置いて、launchd が起動した daemon に `gasho-daemon session list` が届き、その daemon が下の「署名と公証」の写しから動いているまで。そのあと、エージェントのモックのセッションをその daemon に起動させ、gasho-daemon の下で gasho-terminal-host が、その下でモックの Claude Code が動くことを `scripts/check-session.sh` で確かめる）。続けて `scripts/ci-darwin-reset.sh` で入れたものを消し、`scripts/check-update.sh` で更新を確かめます。CI は、その場で作った証明書で署名します（下の「署名と公証」の `trial`）。PR の CI のこの Mac のビルドは、`Cargo.toml` の `ci` の profile（release の profile から、最適化（`opt-level`）と `lto` を外し、`codegen-units` を増やしたもの。`GASHO_CARGO_PROFILE=ci`）で作ります。署名・hardened runtime・識別子は release と同じで、リリースのビルドは release の profile のままです。main への push の CI では、`darwin-arm64` は clippy と test（キャッシュの保存）だけを流し、Mac の分を作りません。そのとき `package` は Linux の分だけを包みます。
 
 ### 署名と公証
 
@@ -90,7 +92,7 @@ launchd の設定ファイルは変えません。launchd は設定ファイル�
 - `trial`（CI の `darwin-arm64`）: その run だけの証明書を、使い捨てのキーチェーンと一緒に作って消す。hardened runtime と識別子はリリースと同じで、タイムスタンプは付けず、公証に出さない。secret は読まない
 - `ad-hoc`（CI の次の版のビルド）: 署名せず、warning も出さない
 
-secret は、`release.yml` の darwin-arm64 の job の、`native.ts` の step にだけ渡します。PR の CI と、cargo（依存の crate の build script）には渡しません。リリースの `check-release.ts` は Linux で流れ、Linux の tarball しか動かさないので、darwin-arm64 の job が、その分だけを包んで `check-release.ts` を流します。6 つがそろうときは `GASHO_SIGNING_REQUIRED=developer-id` で、2 つのプログラムが Developer ID と `APPLE_TEAM_ID` の Team ID の条件、hardened runtime、タイムスタンプで署名されていることを求めます。CI の `tarball (darwin-arm64)` は `GASHO_SIGNING_REQUIRED=trial` で、証明書と識別子の条件と hardened runtime を求めます。
+secret は、`release.yml` の darwin-arm64 の job の、`native.ts` の step にだけ渡します。PR の CI と、cargo（依存の crate の build script）には渡しません。リリースの `check-release.ts` は Linux で流れ、Linux の tarball しか動かさないので、darwin-arm64 の job が、その分だけを包んで `check-release.ts` を流します。6 つがそろうときは `GASHO_SIGNING_REQUIRED=developer-id` で、2 つのプログラムが Developer ID と `APPLE_TEAM_ID` の Team ID の条件、hardened runtime、タイムスタンプで署名されていることを求めます。CI の `darwin-arm64` の tarball の step は `GASHO_SIGNING_REQUIRED=trial` で、証明書と識別子の条件と hardened runtime を求めます。
 
 ### service と更新
 
