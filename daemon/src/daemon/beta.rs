@@ -23,7 +23,7 @@ use crate::session_args::{GashoMcp, Tools};
 /// list) is enabled only while every gasho-daemon connected says its id. The id of a feature that this version does
 /// not run is not said: the Gasho server would take it as there. A Beta feature of gasho-daemon adds its id here, with
 /// the code that runs it. Those it had before are features of all (4rtofl/Gasho.Epic#750).
-pub(crate) const KNOWN: [&str; 11] = [
+pub(crate) const KNOWN: [&str; 12] = [
     UNIFIED_ACCOUNTS,
     super::antigravity::QWEN_FEATURE,
     SESSION_TAB_PIN,
@@ -35,6 +35,7 @@ pub(crate) const KNOWN: [&str; 11] = [
     PLUGIN_SESSION_RUN,
     SCHEDULED_MESSAGES,
     SESSION_ACCOUNT_SWITCH,
+    GITHUB_REF_CARDS,
 ];
 
 /// The accounts of Antigravity, and API connections added from Gasho (4rtofl/Gasho.Epic#777; daemon/accounts.rs).
@@ -69,6 +70,10 @@ pub(crate) const SCHEDULED_MESSAGES: &str = "scheduled-messages";
 /// Going on with a running session of Claude Code with another account (4rtofl/Gasho.Epic#994; session.switchAccount,
 /// asleep/switch.rs).
 pub(crate) const SESSION_ACCOUNT_SWITCH: &str = "session-account-switch";
+
+/// The cards of the issues' and pull requests' numbers in a reply (4rtofl/Gasho.Epic#1156): github.refs, read with the
+/// working server's gh (github_refs.rs), and the capabilities' canReadGitHubRefs.
+pub(crate) const GITHUB_REF_CARDS: &str = "github-ref-cards";
 
 /// The ids this gasho-daemon says it knows (KNOWN), and those enabled for it, as the Gasho server last told.
 pub(crate) struct BetaFeatures {
@@ -387,7 +392,10 @@ echo '{{"data":{{"r0":{{"n7":{{"__typename":"Issue","title":"t","url":"https://g
         d.cfg.gh_bin = gh.to_string_lossy().into_owned();
         let d = Arc::new(d);
 
-        let mut answer = async || {
+        async fn answer(
+            d: &Arc<super::super::Daemon>,
+            sent: &mut tokio::sync::mpsc::UnboundedReceiver<String>,
+        ) -> serde_json::Value {
             d.on_hub_message(HubToDaemon::GithubRefs {
                 request_id: "g".into(),
                 refs: vec![gasho_protocol::GitHubRefKey {
@@ -402,13 +410,13 @@ echo '{{"data":{{"r0":{{"n7":{{"__typename":"Issue","title":"t","url":"https://g
                     return m["result"].clone();
                 }
             }
-        };
+        }
 
         // Off (also before the Gasho server tells): no capability, and refused without running gh.
         d.emit_capabilities();
         let off = last_of(&mut sent, "capabilities");
         assert!(off.get("canReadGitHubRefs").is_none(), "{off}");
-        let refused = answer().await;
+        let refused = answer(&d, &mut sent).await;
         assert_eq!(refused["ok"], json!(false), "{refused}");
         assert!(refused.get("githubRefs").is_none(), "{refused}");
         assert!(!log.exists());
@@ -417,7 +425,7 @@ echo '{{"data":{{"r0":{{"n7":{{"__typename":"Issue","title":"t","url":"https://g
         d.enable_beta(&[super::GITHUB_REF_CARDS]);
         d.emit_capabilities();
         assert_eq!(last_of(&mut sent, "capabilities")["canReadGitHubRefs"], json!(true));
-        let on = answer().await;
+        let on = answer(&d, &mut sent).await;
         assert_eq!(on["ok"], json!(true), "{on}");
         assert_eq!(on["githubRefs"][0]["number"], json!(7), "{on}");
         assert_eq!(on["githubRefs"][0]["item"]["kind"], json!("issue"), "{on}");

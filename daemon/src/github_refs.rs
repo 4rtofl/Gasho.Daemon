@@ -3,7 +3,401 @@
 // SPDX-License-Identifier: MPL-2.0
 
 // The issues and pull requests that the cards of a reply's numbers show (github.refs; 4rtofl/Gasho.Epic#1156), read
-// with the working server's GitHub CLI (`gh api graphql`, with gh's own login) in one query.
+// with the working server's GitHub CLI (`gh api graphql`, with gh's own login) in one query. GitHub's API allows only
+// so much an hour (GraphQL 5000 points), and a card is opened again and again: what was read of a number is kept 60 s,
+// a number asked while it is read waits for that read, and once GitHub says its limit was reached it is not asked for
+// a minute.
+use std::collections::HashMap;
+use std::sync::{Arc, LazyLock, Mutex};
+use std::time::Duration;
+
+use futures_util::FutureExt;
+use futures_util::future::{BoxFuture, Shared};
+use gasho_protocol::{
+    GitHubRefAuthor, GitHubRefItem, GitHubRefItemKind, GitHubRefItemState, GitHubRefItemStateReason,
+    GitHubRefItemSubIssues, GitHubRefKey, GitHubRefResult, GitHubRefsError, Int,
+};
+use regex::Regex;
+use serde_json::Value;
+
+use crate::folders::{NO_GH, gh_logged_out, github_unreachable, last_said};
+use crate::github::{ExecCode, ExecError, exec};
+use crate::util::now_ms;
+
+/// How many numbers one github.refs asks at most.
+pub const MAX_REFS: usize = 20;
+/// How long what was read of a number is kept (ms).
+const KEEP_MS: i64 = 60_000;
+/// How long GitHub is not asked once it said its limit was reached (ms).
+const LIMITED_MS: i64 = 60_000;
+/// gh's time for one query: the Gasho server waits about 15 s for the answer.
+const TIMEOUT: Duration = Duration::from_secs(10);
+const BUFFER: usize = 4 * 1024 * 1024;
+
+const RATE_LIMITED: &str = "GitHub の API の上限に当たりました。しばらくしてから、もう一度開いてください。";
+const LOGGED_OUT: &str = "この working server の GitHub CLI（gh）のログインが切れています。working server で gh auth login を実行してください。";
+
+/// What a card shows of an issue or a pull request. `state` has an alias for each: GraphQL refuses one name of two
+/// enum types (IssueState, PullRequestState) in the same selection.
+const FRAGMENT: &str = "fragment Ref on IssueOrPullRequest { __typename \
+     ... on Issue { title url issueState: state stateReason createdAt closedAt \
+     author { __typename login avatarUrl(size: 64) } labels(first: 20) { nodes { name } } comments { totalCount } \
+     subIssuesSummary { total completed } } \
+     ... on PullRequest { title url prState: state isDraft createdAt closedAt mergedAt \
+     author { __typename login avatarUrl(size: 64) } labels(first: 20) { nodes { name } } comments { totalCount } \
+     additions deletions changedFiles headRefName baseRefName } }";
+
+/// Why GitHub could not be read: githubError, and the error for the person.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RefsFailed {
+    pub kind: GitHubRefsError,
+    pub message: String,
+}
+
+impl RefsFailed {
+    fn new(kind: GitHubRefsError, message: impl Into<String>) -> Self {
+        RefsFailed {
+            kind,
+            message: message.into(),
+        }
+    }
+}
+
+/// A number of a repository, its owner and name in lower case (GitHub does not tell them by case).
+type Key = (String, String, i64);
+type Read = Arc<HashMap<Key, Option<GitHubRefItem>>>;
+type Batch = Shared<BoxFuture<'static, Result<Read, RefsFailed>>>;
+
+#[derive(Default)]
+struct Kept {
+    /// What was read of each number, and when (ms).
+    stored: HashMap<Key, (i64, Option<GitHubRefItem>)>,
+    /// The numbers being read, with the read (its serial).
+    running: HashMap<Key, (u64, Batch)>,
+    serial: u64,
+    /// Until when GitHub is not asked (ms): it said its limit was reached.
+    limited_until: i64,
+}
+
+/// Reads GitHub's issues and pull requests for github.refs, keeping what was read (see the top of this file).
+pub struct GitHubRefs {
+    now: Arc<dyn Fn() -> i64 + Send + Sync>,
+    kept: Arc<Mutex<Kept>>,
+}
+
+impl Default for GitHubRefs {
+    fn default() -> Self {
+        Self::with_clock(Arc::new(now_ms))
+    }
+}
+
+fn key_of(r: &GitHubRefKey) -> Key {
+    (r.owner.to_lowercase(), r.repo.to_lowercase(), r.number.0)
+}
+
+/// Whether GitHub may have this number: an owner's name and a repository's name as GitHub makes them, and a number
+/// from 1. One that cannot is null without asking.
+fn may_be(r: &GitHubRefKey) -> bool {
+    static OWNER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,38}$").unwrap());
+    static REPO: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[A-Za-z0-9._-]{1,100}$").unwrap());
+    r.number.0 >= 1 && OWNER.is_match(&r.owner) && REPO.is_match(&r.repo) && r.repo != "." && r.repo != ".."
+}
+
+impl GitHubRefs {
+    pub(crate) fn with_clock(now: Arc<dyn Fn() -> i64 + Send + Sync>) -> Self {
+        GitHubRefs {
+            now,
+            kept: Arc::new(Mutex::new(Kept::default())),
+        }
+    }
+
+    /// github.refs: what `gh` (its path) reads of these numbers (1 to MAX_REFS), each once, in the order asked. Those
+    /// kept and those being read are not asked again; the others are asked in one query.
+    pub async fn read(&self, gh: &str, refs: &[GitHubRefKey]) -> Result<Vec<GitHubRefResult>, RefsFailed> {
+        if refs.is_empty() || refs.len() > MAX_REFS {
+            return Err(RefsFailed::new(
+                GitHubRefsError::Failed,
+                format!("github.refs は 1〜{MAX_REFS} 件の番号で頼んでください。"),
+            ));
+        }
+        let mut asked: Vec<(&GitHubRefKey, Key)> = Vec::new();
+        for r in refs {
+            let k = key_of(r);
+            if !asked.iter().any(|(_, a)| *a == k) {
+                asked.push((r, k));
+            }
+        }
+        let mut found: HashMap<Key, Option<GitHubRefItem>> = HashMap::new();
+        let mut waits: Vec<Batch> = Vec::new();
+        {
+            let now = (self.now)();
+            let mut kept = self.kept.lock().unwrap();
+            kept.stored.retain(|_, (at, _)| now - *at < KEEP_MS);
+            let mut missing = Vec::new();
+            let mut serials = Vec::new();
+            for (r, k) in &asked {
+                if !may_be(r) {
+                    found.insert(k.clone(), None);
+                } else if let Some((_, item)) = kept.stored.get(k) {
+                    found.insert(k.clone(), item.clone());
+                } else if let Some((serial, b)) = kept.running.get(k) {
+                    if !serials.contains(serial) {
+                        serials.push(*serial);
+                        waits.push(b.clone());
+                    }
+                } else {
+                    missing.push(k.clone());
+                }
+            }
+            if !missing.is_empty() {
+                if now < kept.limited_until {
+                    return Err(RefsFailed::new(GitHubRefsError::RateLimit, RATE_LIMITED));
+                }
+                kept.serial += 1;
+                let serial = kept.serial;
+                let batch = self.start(gh, missing.clone(), serial);
+                for k in missing {
+                    kept.running.insert(k, (serial, batch.clone()));
+                }
+                waits.push(batch);
+            }
+        }
+        for b in waits {
+            let read = b.await?;
+            for (_, k) in &asked {
+                if !found.contains_key(k)
+                    && let Some(item) = read.get(k)
+                {
+                    found.insert(k.clone(), item.clone());
+                }
+            }
+        }
+        Ok(asked
+            .into_iter()
+            .map(|(r, k)| GitHubRefResult {
+                owner: r.owner.clone(),
+                repo: r.repo.clone(),
+                number: r.number,
+                item: found.remove(&k).flatten(),
+            })
+            .collect())
+    }
+
+    /// Reads these numbers with one gh, to the end even when the one who asked is gone (the others wait for it), and
+    /// keeps what it read.
+    fn start(&self, gh: &str, keys: Vec<Key>, serial: u64) -> Batch {
+        let (gh, kept, now) = (gh.to_string(), self.kept.clone(), self.now.clone());
+        let task = tokio::spawn(async move {
+            let r = fetch(&gh, &keys).await;
+            let mut k = kept.lock().unwrap();
+            let at = now();
+            match &r {
+                Ok(read) => {
+                    for (key, item) in read {
+                        k.stored.insert(key.clone(), (at, item.clone()));
+                    }
+                }
+                Err(e) if e.kind == GitHubRefsError::RateLimit => k.limited_until = at + LIMITED_MS,
+                Err(_) => {}
+            }
+            for key in &keys {
+                if k.running.get(key).is_some_and(|(s, _)| *s == serial) {
+                    k.running.remove(key);
+                }
+            }
+            r.map(Arc::new)
+        });
+        async move {
+            task.await.unwrap_or_else(|e| {
+                Err(RefsFailed::new(
+                    GitHubRefsError::Failed,
+                    format!("GitHub から取れませんでした：{e}"),
+                ))
+            })
+        }
+        .boxed()
+        .shared()
+    }
+}
+
+/// The numbers by repository, the repositories in the order first asked.
+fn by_repo(keys: &[Key]) -> Vec<((String, String), Vec<i64>)> {
+    let mut repos: Vec<((String, String), Vec<i64>)> = Vec::new();
+    for (o, r, n) in keys {
+        match repos.iter_mut().find(|(k, _)| k.0 == *o && k.1 == *r) {
+            Some((_, ns)) => ns.push(*n),
+            None => repos.push(((o.clone(), r.clone()), vec![*n])),
+        }
+    }
+    repos
+}
+
+/// gh's arguments for one query of these numbers: `r<i>` the i-th repository (its owner and name given as the
+/// variables `o<i>` and `r<i>`), and in it `n<number>` each of its numbers.
+fn query_args(repos: &[((String, String), Vec<i64>)]) -> Vec<String> {
+    let mut vars = Vec::new();
+    let mut body = String::new();
+    let mut given = Vec::new();
+    for (i, ((o, r), ns)) in repos.iter().enumerate() {
+        vars.push(format!("$o{i}: String!, $r{i}: String!"));
+        body.push_str(&format!(" r{i}: repository(owner: $o{i}, name: $r{i}) {{"));
+        for n in ns {
+            body.push_str(&format!(" n{n}: issueOrPullRequest(number: {n}) {{ ...Ref }}"));
+        }
+        body.push_str(" }");
+        given.extend(["-f".to_string(), format!("o{i}={o}"), "-f".into(), format!("r{i}={r}")]);
+    }
+    let mut args = vec![
+        "api".to_string(),
+        "graphql".into(),
+        "-f".into(),
+        format!("query=query({}) {{{body} }} {FRAGMENT}", vars.join(", ")),
+    ];
+    args.extend(given);
+    args
+}
+
+/// Reads these numbers with one query. A repository that is not there (or cannot be seen) and a number it does not
+/// have are null: GraphQL says NOT_FOUND (FORBIDDEN, when an organization's rules keep gh's login out) for those, and gh
+/// ends with 1, but prints what it read.
+async fn fetch(gh: &str, keys: &[Key]) -> Result<HashMap<Key, Option<GitHubRefItem>>, RefsFailed> {
+    let repos = by_repo(keys);
+    let (stdout, failed) = match exec(gh, &query_args(&repos), TIMEOUT, BUFFER).await {
+        Ok(out) => (out.stdout, None),
+        Err(e) if e.code == Some(ExecCode::Name("ENOENT".into())) => {
+            return Err(RefsFailed::new(GitHubRefsError::GhMissing, NO_GH));
+        }
+        Err(e) if e.killed == Some(true) => {
+            return Err(RefsFailed::new(
+                GitHubRefsError::Failed,
+                "GitHub から、時間内に取れませんでした。",
+            ));
+        }
+        Err(e) => (e.stdout.clone(), Some(e)),
+    };
+    let body: Option<Value> = serde_json::from_str(&stdout).ok();
+    let errors = body
+        .as_ref()
+        .and_then(|b| b["errors"].as_array().cloned())
+        .unwrap_or_default();
+    if errors.iter().any(|e| e["type"] == "RATE_LIMITED") {
+        return Err(RefsFailed::new(GitHubRefsError::RateLimit, RATE_LIMITED));
+    }
+    let only_missing = errors
+        .iter()
+        .all(|e| matches!(e["type"].as_str(), Some("NOT_FOUND" | "FORBIDDEN")));
+    match body.as_ref().map(|b| &b["data"]) {
+        Some(data) if data.is_object() && only_missing => Ok(read_of(data, &repos)),
+        _ => Err(why(failed.as_ref(), &errors)),
+    }
+}
+
+/// What the query read of each number.
+fn read_of(data: &Value, repos: &[((String, String), Vec<i64>)]) -> HashMap<Key, Option<GitHubRefItem>> {
+    let mut read = HashMap::new();
+    for (i, ((o, r), ns)) in repos.iter().enumerate() {
+        let repo = &data[format!("r{i}")];
+        for n in ns {
+            read.insert((o.clone(), r.clone(), *n), item_of(&repo[format!("n{n}")]));
+        }
+    }
+    read
+}
+
+/// An issue or a pull request as GraphQL gave it (FRAGMENT); none when it is neither, or lacks what a card needs.
+fn item_of(v: &Value) -> Option<GitHubRefItem> {
+    let text = |v: &Value| v.as_str().filter(|s| !s.is_empty()).map(String::from);
+    let int = |v: &Value| v.as_i64().map(Int);
+    let (kind, state) = match v["__typename"].as_str()? {
+        "Issue" => (
+            GitHubRefItemKind::Issue,
+            match v["issueState"].as_str()? {
+                "OPEN" => GitHubRefItemState::Open,
+                "CLOSED" => GitHubRefItemState::Closed,
+                _ => return None,
+            },
+        ),
+        "PullRequest" => (
+            GitHubRefItemKind::Pr,
+            match v["prState"].as_str()? {
+                "OPEN" => GitHubRefItemState::Open,
+                "CLOSED" => GitHubRefItemState::Closed,
+                "MERGED" => GitHubRefItemState::Merged,
+                _ => return None,
+            },
+        ),
+        _ => return None,
+    };
+    let issue = kind == GitHubRefItemKind::Issue;
+    let pr = |v: &Value| if issue { None } else { int(v) };
+    let a = &v["author"];
+    Some(GitHubRefItem {
+        kind,
+        title: text(&v["title"])?,
+        url: text(&v["url"])?,
+        state,
+        state_reason: match v["stateReason"].as_str() {
+            Some("COMPLETED") if issue => Some(GitHubRefItemStateReason::Completed),
+            Some("NOT_PLANNED") if issue => Some(GitHubRefItemStateReason::NotPlanned),
+            Some("REOPENED") if issue => Some(GitHubRefItemStateReason::Reopened),
+            Some("DUPLICATE") if issue => Some(GitHubRefItemStateReason::Duplicate),
+            _ => None,
+        },
+        draft: !issue && v["isDraft"] == true,
+        author: text(&a["login"]).map(|login| GitHubRefAuthor {
+            login,
+            avatar_url: text(&a["avatarUrl"]).unwrap_or_default(),
+            bot: a["__typename"] == "Bot",
+        }),
+        created_at: text(&v["createdAt"])?,
+        closed_at: text(&v["closedAt"]),
+        merged_at: if issue { None } else { text(&v["mergedAt"]) },
+        labels: v["labels"]["nodes"]
+            .as_array()
+            .map(|ns| ns.iter().filter_map(|n| text(&n["name"])).collect())
+            .unwrap_or_default(),
+        comments: int(&v["comments"]["totalCount"]).unwrap_or(Int(0)),
+        sub_issues: issue
+            .then(|| {
+                let s = &v["subIssuesSummary"];
+                Some(GitHubRefItemSubIssues {
+                    completed: int(&s["completed"])?,
+                    total: int(&s["total"])?,
+                })
+            })
+            .flatten(),
+        additions: pr(&v["additions"]),
+        deletions: pr(&v["deletions"]),
+        changed_files: pr(&v["changedFiles"]),
+        head_ref_name: if issue { None } else { text(&v["headRefName"]) },
+        base_ref_name: if issue { None } else { text(&v["baseRefName"]) },
+    })
+}
+
+/// Why the query read nothing, from what gh and GraphQL said.
+fn why(failed: Option<&ExecError>, errors: &[Value]) -> RefsFailed {
+    static BAD_TOKEN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)HTTP 401|Bad credentials").unwrap());
+    static LIMIT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)rate limit").unwrap());
+    let said: Vec<&str> = errors.iter().filter_map(|e| e["message"].as_str()).collect();
+    let text = format!("{}\n{}", failed.map_or("", |e| e.stderr.as_str()), said.join("\n"));
+    if let Some(m) = gh_logged_out(&text) {
+        return RefsFailed::new(GitHubRefsError::GhAuth, m);
+    }
+    if BAD_TOKEN.is_match(&text) {
+        return RefsFailed::new(GitHubRefsError::GhAuth, LOGGED_OUT);
+    }
+    if LIMIT.is_match(&text) {
+        return RefsFailed::new(GitHubRefsError::RateLimit, RATE_LIMITED);
+    }
+    if let Some(m) = github_unreachable(&text) {
+        return RefsFailed::new(GitHubRefsError::Failed, m);
+    }
+    let fallback = failed.map_or("gh の答えを読めませんでした", |e| e.message.as_str());
+    RefsFailed::new(
+        GitHubRefsError::Failed,
+        format!("GitHub から取れませんでした：{}", last_said(&text, fallback)),
+    )
+}
 
 #[cfg(test)]
 mod tests {
@@ -165,7 +559,7 @@ exit 1"#;
         assert_eq!(b.unwrap()[0].item.as_ref().unwrap().title, "カードを出す");
         assert_eq!(runs(&log).len(), 1);
 
-        // Again within 60 s, also by another case of its name: not asked. A number not there is kept as well.
+        // Again within 60 s, also by another case of its name: not asked.
         at.fetch_add(59_000, Ordering::SeqCst);
         let again = refs.read(&gh, &[key("O", "R", 1)]).await.unwrap();
         assert_eq!(again[0].item.as_ref().unwrap().title, "カードを出す");
