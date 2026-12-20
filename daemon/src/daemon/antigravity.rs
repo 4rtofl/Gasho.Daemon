@@ -496,9 +496,11 @@ impl Daemon {
                 turns,
             } if self.acp_has(&session_id) => {
                 let acp = self.acp_of(&session_id)?.clone();
-                // What Gasho let go of is read from the agent first (codex-acp's _session/read).
-                spawn(self, move |d| async move {
-                    let (entries, start, total, error) = acp.read_page(&session_id, before.map(|b| b.0), limit.0).await;
+                // What Gasho let go of is read from the agent first (codex-acp's _session/read); else answered at once.
+                let (id, read) = (session_id.clone(), acp.clone());
+                let now = (!acp.reads_older(&session_id)).then(|| acp.page(&session_id, before.map(|b| b.0), limit.0));
+                let send = move |d: &Daemon, page: (Vec<gasho_protocol::TranscriptEntry>, i64, i64, Option<String>)| {
+                    let (entries, start, total, error) = page;
                     // The turns are told only to a screen that asks for them.
                     let turns = (turns == Some(true) && error.is_none())
                         .then(|| d.titled(&session_id, &acp.turns(&session_id).unwrap_or_default()));
@@ -511,7 +513,14 @@ impl Daemon {
                         error,
                         turns,
                     });
-                });
+                };
+                match now {
+                    Some(page) => send(self, page),
+                    None => spawn(self, move |d| async move {
+                        let page = read.read_page(&id, before.map(|b| b.0), limit.0).await;
+                        send(&d, page);
+                    }),
+                }
             }
             H::SessionSkills { request_id, session_id } if self.acp_has(&session_id) => {
                 let r = self.acp_of(&session_id)?.skills(&session_id);
