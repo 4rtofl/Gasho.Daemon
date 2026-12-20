@@ -486,6 +486,9 @@ struct Session {
     shell: Option<u32>,
     /// The tools whose start was told as a hook (as_codex): their names and what they are about, for their end.
     told: HashMap<String, (String, String)>,
+    /// Codex's web searches under way (as_codex): what was told of each so far. One shows once it has ended, with what
+    /// it searched for, as the app-server's session shows one.
+    searching: HashMap<String, Value>,
 }
 
 /// A subagent of a session (codex-acp's subagent_update): a session of its own, whose updates come over the parent's
@@ -549,6 +552,7 @@ impl Session {
             children: Default::default(),
             shell: None,
             told: HashMap::new(),
+            searching: HashMap::new(),
         };
         s.info.name = s.saved.name.clone();
         s.info.title = s.saved.title.clone().or_else(|| s.saved.name.clone());
@@ -2691,10 +2695,33 @@ impl AgySessions {
                     }
                     s.chunk.get_or_insert((role, String::new())).1.push_str(&t);
                 }
-                "tool_call" | "tool_call_update" => {
+                "tool_call" | "tool_call_update" => 'tool: {
                     let Some(tool) = str_at(update, "toolCallId").map(String::from) else {
                         return;
                     };
+                    let status = str_at(update, "status");
+                    let ended = matches!(status, Some("completed" | "failed"));
+                    // A web search shows once it has ended, with what its updates told so far: its start does not know
+                    // yet what it searches for.
+                    let searched: Value;
+                    let mut update = update;
+                    if codex && (s.searching.contains_key(&tool) || crate::codex_acp::is_web_search(update)) {
+                        let so_far = s.searching.entry(tool.clone()).or_insert_with(|| json!({}));
+                        if let (Some(so_far), Some(told)) = (so_far.as_object_mut(), update.as_object()) {
+                            so_far.extend(told.iter().map(|(k, v)| (k.clone(), v.clone())));
+                        }
+                        if !ended {
+                            if !s.told.contains_key(&tool)
+                                && let Some((name, _, summary)) = crate::codex_acp::tool_call(so_far)
+                            {
+                                events.push(tool_event(id, &s.info.cwd, "PreToolUse", &name, &summary));
+                                s.told.insert(tool.clone(), (name, summary));
+                            }
+                            break 'tool;
+                        }
+                        searched = s.searching.remove(&tool).unwrap_or_default();
+                        update = &searched;
+                    }
                     let block = if codex {
                         crate::codex_acp::tool_use(update)
                     } else {
@@ -2707,7 +2734,9 @@ impl AgySessions {
                         appended.extend(s.flush());
                         s.tools.insert(tool.clone());
                         if codex {
-                            if let Some((name, input, summary)) = crate::codex_acp::tool_call(update) {
+                            if !s.told.contains_key(&tool)
+                                && let Some((name, input, summary)) = crate::codex_acp::tool_call(update)
+                            {
                                 if name == "Bash"
                                     && str_at(update, "kind") == Some("execute")
                                     && let Some(c) = str_at(&input, "command")
@@ -2722,8 +2751,6 @@ impl AgySessions {
                         }
                         appended.extend(s.record(TranscriptEntryRole::Assistant, vec![block], false));
                     }
-                    let status = str_at(update, "status");
-                    let ended = matches!(status, Some("completed" | "failed"));
                     if ended && let Some((name, summary)) = s.told.remove(&tool) {
                         let end = if status == Some("failed") {
                             "PostToolUseFailure"
