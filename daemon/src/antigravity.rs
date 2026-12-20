@@ -668,7 +668,7 @@ impl Session {
         ) {
             e.compaction = Some(TranscriptEntryCompaction::Mark);
             if let Some(kept) = self.saved.entries.last_mut().filter(|k| k.uuid == e.uuid) {
-                kept.compaction = e.compaction.clone();
+                kept.compaction = e.compaction;
             }
             out.push(e);
         }

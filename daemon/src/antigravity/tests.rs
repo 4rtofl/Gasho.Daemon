@@ -1058,6 +1058,7 @@ fn a_permission_without_a_choice_to_reject_once_cannot_be_denied() {
     let ask = Ask::Permission {
         allow: Some("allow".into()),
         deny: None,
+        always: None,
     };
     assert!(reply_of(&ask, PermissionDecision::Deny, None).is_err());
 }
