@@ -56,7 +56,8 @@ struct Setup {
 
 impl Setup {
     fn new() -> Setup {
-        let dir = tempfile::tempdir().unwrap();
+        // Under /tmp: the relays' sockets are in it, and the temporary folder of macOS is too deep for their paths.
+        let dir = tempfile::Builder::new().prefix("ga").tempdir_in("/tmp").unwrap();
         let cwd = dir.path().join("work");
         std::fs::create_dir(&cwd).unwrap();
         let mut s = Setup {
@@ -2044,8 +2045,7 @@ async fn in_a_relay_removing_the_session_ends_its_relay_and_agy_and_an_agy_that_
     until(|| s.running_relays().is_empty()).await;
     // The next input starts agy again, in a relay of its own.
     s.sessions.input(&id, said("また"), &AgySwitch::default()).await;
-    s.idle(&id).await;
-    assert!(written(&s, &id).contains("応答：また"));
+    until(|| written(&s, &id).contains("応答：また")).await;
     assert_eq!(s.running_relays().len(), 1);
 }
 
@@ -2090,7 +2090,8 @@ async fn gasho_daemon_attaches_again_to_a_relay_an_older_version_started_and_sto
     s.sessions.input(&other, said("続き"), &AgySwitch::default()).await;
     s.idle(&other).await;
     until(|| written(&s, &other).contains("応答：続き")).await;
-    assert_eq!(s.agy.received("session/resume").len(), 1);
+    // Gasho has nothing of its conversation (it said nothing yet): it is loaded.
+    assert_eq!(s.agy.received("session/load").len(), 1);
 }
 
 #[tokio::test]

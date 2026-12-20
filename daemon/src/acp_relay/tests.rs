@@ -107,7 +107,7 @@ struct Relay {
 impl Relay {
     /// A relay started as gasho-daemon starts one, with a conversation of agy's opened in it.
     async fn new(keep: Option<u64>) -> Relay {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = tempfile::Builder::new().prefix("gr").tempdir_in("/tmp").unwrap();
         let agy = FakeAgy::new();
         let mut relays = fake_relays(&dir.path().join("relays"), &agy);
         if let Some(k) = keep {
@@ -361,7 +361,7 @@ async fn a_close_ends_the_agent_and_the_relay_and_an_agent_that_ends_ends_its_re
 
 #[tokio::test]
 async fn a_relay_says_its_version_and_one_that_speaks_another_protocol_is_told_apart_and_can_still_be_stopped() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempfile::Builder::new().prefix("gr").tempdir_in("/tmp").unwrap();
     let agy = FakeAgy::new();
     // A relay of an older version that speaks the same protocol: attached to.
     let older = Arc::new(Mutex::new(Speaks {

@@ -738,7 +738,8 @@ impl Relays {
         handler: Handler,
     ) -> Result<(String, Arc<AcpRpc>), String> {
         private_dir(&self.dir).map_err(|e| format!("中継のフォルダーを作れませんでした：{e}"))?;
-        let name = format!("r{}", crate::managed::random_hex(6));
+        // Short, for the path of its socket: few relays run at once.
+        let name = format!("r{}", crate::managed::random_hex(4));
         let mut cfg = self.config_of(&name);
         // Unix sockets take a path of about 100 bytes at most (104 on macOS).
         if cfg.socket.as_os_str().len() > 100 {
