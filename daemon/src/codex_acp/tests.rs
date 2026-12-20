@@ -1344,7 +1344,8 @@ async fn in_a_relay_a_session_of_codex_goes_on_with_its_turn_over_a_restart_of_g
     // codex-acp runs as the relay's child, and gasho-daemon is connected to the relay.
     assert_eq!(s.running_relays().len(), 1);
     s.send(&id, "区切り").await;
-    until(|| written(&s, &id).contains("書きはじめ。")).await;
+    // What is being written is not in the record until it is flushed: the turn has begun once codex-acp has the prompt.
+    until(|| s.acp.received("session/prompt").len() == 1).await;
     s.restart().await;
     assert!(s.info(&id).hibernation.is_none());
     // The turn goes on in the same process: what it wrote meanwhile and its end are in the conversation.
@@ -1377,7 +1378,8 @@ async fn in_a_relay_a_chat_of_codex_runs_in_a_relay_of_its_own_with_the_config_o
             .all(|e| e.contains(&("CODEX_HOME".into(), "/state/accounts/codex/home".into())))
     );
     s.send(&chat, "区切り").await;
-    until(|| written(&s, &chat).contains("書きはじめ。")).await;
+    // What is being written is not in the record until it is flushed: the turn has begun once codex-acp has the prompt.
+    until(|| s.acp.received("session/prompt").len() == 1).await;
     s.restart().await;
     s.acp.release();
     until(|| written(&s, &chat).contains("書きおわり。")).await;
@@ -1390,7 +1392,8 @@ async fn in_a_relay_past_what_it_keeps_the_last_turn_of_codex_is_read_again() {
     let mut s = Setup::relayed(Some(300));
     let id = s.launch().await;
     s.send(&id, "区切りたくさん").await;
-    until(|| written(&s, &id).contains("書きはじめ。")).await;
+    // What is being written is not in the record until it is flushed: the turn has begun once codex-acp has the prompt.
+    until(|| s.acp.received("session/prompt").len() == 1).await;
     s.sessions.detach_all().await;
     // codex-acp writes much while gasho-daemon is away, more than the relay keeps, and ends its turn.
     s.acp.release();
