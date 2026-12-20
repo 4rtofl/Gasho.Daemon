@@ -413,6 +413,22 @@ async fn allow_allow_from_now_on_and_deny_answer_codex_acp_with_its_own_options(
     }
 }
 
+#[tokio::test]
+async fn deny_goes_on_without_running_the_command_also_when_codex_acp_offers_cancel_first() {
+    let s = Setup::new();
+    let id = s.launch().await;
+    s.send(&id, "権限が要ること（止めるが先）").await;
+    let permission = s.waiting(&id).await;
+    assert_eq!(
+        s.sessions.answer(&id, &permission, PermissionDecision::Deny, None),
+        None
+    );
+    until(|| s.texts(&id).iter().any(|(_, t)| t == "答え：decline")).await;
+    s.idle(&id).await;
+    // As the app-server's session answers "decline": the turn goes on, and is not cut off.
+    assert!(!s.texts(&id).iter().any(|(_, t)| t == "割り込まれました"));
+}
+
 // ---- 7: questions ----
 
 #[tokio::test]

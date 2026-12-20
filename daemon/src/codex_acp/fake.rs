@@ -513,6 +513,16 @@ async fn turn(conn: Arc<Conn>, id: Value, session: String, text: String, params:
         let call = json!({ "sessionUpdate": "tool_call", "toolCallId": call_id, "kind": "execute", "title": "touch x.txt",
             "status": "in_progress", "rawInput": { "command": command, "cwd": "/w" } });
         conn.update(&session, call);
+        let decline =
+            json!({ "optionId": "decline", "name": "No, continue without running it", "kind": "reject_once" });
+        let cancel =
+            json!({ "optionId": "cancel", "name": "No, and tell Codex what to do differently", "kind": "reject_once" });
+        // Codex's availableDecisions give the order of the options: "止めるが先" offers cancel before decline.
+        let rejects = if text.contains("止めるが先") {
+            [cancel, decline]
+        } else {
+            [decline, cancel]
+        };
         let answer = conn
             .ask(
                 "session/request_permission",
@@ -521,8 +531,7 @@ async fn turn(conn: Arc<Conn>, id: Value, session: String, text: String, params:
                     "options": [
                         { "optionId": "allow_once", "name": "Yes, proceed", "kind": "allow_once" },
                         { "optionId": "allow_for_session", "name": "Yes, and don't ask again for this command in this session", "kind": "allow_always" },
-                        { "optionId": "decline", "name": "No, continue without running it", "kind": "reject_once" },
-                        { "optionId": "cancel", "name": "No, and tell Codex what to do differently", "kind": "reject_once" },
+                        rejects[0], rejects[1],
                     ] }),
             )
             .await;
