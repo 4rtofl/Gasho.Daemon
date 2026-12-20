@@ -2104,6 +2104,9 @@ export interface PluginViewContext {
   selectedText?: string;
   /** The reply it was selected in, or the reply a part follows (reply-card-end). */
   replyText?: string;
+  /** The text of the reply before and after the selected text (answer-selection): replyText is the three together. */
+  textBefore?: string;
+  textAfter?: string;
   /** The file a file viewer shows: an absolute path on the working server. */
   filePath?: string;
   attachment?: { name: string; url: string; mediaType?: string };

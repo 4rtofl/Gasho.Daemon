@@ -7019,6 +7019,13 @@
           "description": "The kind of place, as WIT names it: \"session-panel\", \"conversation-end\", \"reply-card-end\", \"composer-footer\", \"session-footer\", \"worktree-view\", \"answer-selection\", \"file-viewer\", \"attachment-viewer\", \"page\", \"page-panel\", \"home-tile\", \"settings\".",
           "type": "string"
         },
+        "textAfter": {
+          "type": "string"
+        },
+        "textBefore": {
+          "description": "The text of the reply before and after the selected text (answer-selection): replyText is the three together.",
+          "type": "string"
+        },
         "worktree": {
           "description": "The worktree it shows for: its top folder.",
           "type": "string"

@@ -13349,6 +13349,13 @@ impl ::std::convert::From<&PluginUiEvent> for PluginUiEvent {
 ///      "description": "The kind of place, as WIT names it: \"session-panel\", \"conversation-end\", \"reply-card-end\", \"composer-footer\", \"session-footer\", \"worktree-view\", \"answer-selection\", \"file-viewer\", \"attachment-viewer\", \"page\", \"page-panel\", \"home-tile\", \"settings\".",
 ///      "type": "string"
 ///    },
+///    "textAfter": {
+///      "type": "string"
+///    },
+///    "textBefore": {
+///      "description": "The text of the reply before and after the selected text (answer-selection): replyText is the three together.",
+///      "type": "string"
+///    },
 ///    "worktree": {
 ///      "description": "The worktree it shows for: its top folder.",
 ///      "type": "string"
@@ -13395,6 +13402,19 @@ pub struct PluginViewContext {
     pub session_id: ::std::option::Option<::std::string::String>,
     ///The kind of place, as WIT names it: "session-panel", "conversation-end", "reply-card-end", "composer-footer", "session-footer", "worktree-view", "answer-selection", "file-viewer", "attachment-viewer", "page", "page-panel", "home-tile", "settings".
     pub slot: ::std::string::String,
+    #[serde(
+        rename = "textAfter",
+        default,
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub text_after: ::std::option::Option<::std::string::String>,
+    ///The text of the reply before and after the selected text (answer-selection): replyText is the three together.
+    #[serde(
+        rename = "textBefore",
+        default,
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub text_before: ::std::option::Option<::std::string::String>,
     ///The worktree it shows for: its top folder.
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub worktree: ::std::option::Option<::std::string::String>,
