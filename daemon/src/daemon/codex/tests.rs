@@ -2030,8 +2030,10 @@ async fn with_codex_acp_on_a_login_of_codex_shows_the_page_and_the_code_codex_ac
     assert_eq!(auth.len(), 1, "{auth:?}");
     assert_eq!(auth[0]["methodId"], "chat-gpt-device-code");
     let init = acp.params("initialize");
+    // (A process of the account's sessions, which reads codex-acp's models, is not told it.)
     assert!(
-        init.last().unwrap()["clientCapabilities"]["elicitation"]["url"].is_object(),
+        init.iter()
+            .any(|i| i["clientCapabilities"]["elicitation"]["url"].is_object()),
         "{init:?}"
     );
     // In the folder of the account it logs in, as its CODEX_HOME.

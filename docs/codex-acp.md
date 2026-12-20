@@ -55,7 +55,7 @@ app-server で始めた会話も codex-acp で始めた会話も、同じ Codex 
 
 設定 `codex-acp` が On で codex-acp が見つかるときは、Codex のアカウントも codex-acp で扱います（4rtofl/Gasho.Daemon#349）。読むたびに、そのアカウントの `CODEX_HOME` で codex-acp を短く起動します。
 
-- ログインは codex-acp の `authenticate`（`chat-gpt-device-code`）です。codex-acp が URL の elicitation で出す確かめのページとコードを、今のログインの画面に出します。ログインが終わると、アカウントの一覧に出ます。取り消すと、`$/cancel_request` で codex-acp に伝えます。URL の elicitation を codex-acp に伝えるのは、このときだけです
+- ログインは codex-acp の `authenticate`（`chat-gpt-device-code`）です。codex-acp が URL の elicitation で出す確かめのページとコードを、今のログインの画面に出します。ログインが終わると、アカウントの一覧に出ます。取り消すと、`$/cancel_request` で codex-acp に伝えます。URL の elicitation を伝えるのは、アカウントを読み、ログインする codex-acp のプロセスだけです（セッションのプロセスには伝えません）
 - ログアウトは `logout` です
 - ログインの状態とメールアドレス・プランは `auth/status` から読みます（プランは `accounts` の `label`「ChatGPT Plus」から）。`unknown` のまま `auth/status_update` が時間内に来ないときは、今までどおり app-server の `account/read` で読みます
 - プランの使用量と上限は `quota/status` から読み、今と同じ形（プール `codex` の `primary`・`secondary`）で、アカウントとセッションに出します。セッションのプロセスに `quota/status_update` が届くと、出し直します
