@@ -72,7 +72,8 @@ pub(crate) const SCHEDULED_MESSAGES: &str = "scheduled-messages";
 pub(crate) const SESSION_ACCOUNT_SWITCH: &str = "session-account-switch";
 
 /// "CVP" after the model's name of a session whose account is in the Cyber Verification Program (4rtofl/Gasho.Epic#1069;
-/// account.cvp.set, Daemon::session_cvp). Said only: the screens show it while it is enabled, and what it added
+/// account.cvp.set, Daemon::session_cvp), for the sessions of Opus, Sonnet and Mythos only: the screens decide it.
+/// Said only: the screens show it while it is enabled, and what it added
 /// (AgentAccount.cvp, SessionInfo.cvp, account.cvp.set) is answered always, so that no code here asks for it.
 pub(crate) const CVP_MODEL_LABEL: &str = "cvp-model-label";
 

@@ -5716,7 +5716,7 @@
       "description": "A session's Cyber Verification Program status (SessionInfo.cvp).",
       "properties": {
         "enabled": {
-          "description": "Whether the program covers the session: the screens show \"CVP\" after the model's name.",
+          "description": "Whether the program covers the session. The screens decide where it shows: \"CVP\" after the model's name of the sessions of Opus, Sonnet and Mythos only. gasho-daemon sends it from the account's setting, whatever the model.",
           "type": "boolean"
         },
         "source": {

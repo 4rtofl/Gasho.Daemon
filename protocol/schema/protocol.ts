@@ -933,7 +933,10 @@ export type CvpSource = "account" | "refusal";
 
 /** A session's Cyber Verification Program status (SessionInfo.cvp). */
 export interface SessionCvp {
-  /** Whether the program covers the session: the screens show "CVP" after the model's name. */
+  /**
+   * Whether the program covers the session. The screens decide where it shows: "CVP" after the model's name of the
+   * sessions of Opus, Sonnet and Mythos only. gasho-daemon sends it from the account's setting, whatever the model.
+   */
   enabled: boolean;
   /**
    * The access it has (source "refusal" only, when the API told it and gasho-daemon knows it): "defense" (Defense

@@ -11351,7 +11351,7 @@ impl ::std::convert::From<&SessionAwaiting> for SessionAwaiting {
 ///  ],
 ///  "properties": {
 ///    "enabled": {
-///      "description": "Whether the program covers the session: the screens show \"CVP\" after the model's name.",
+///      "description": "Whether the program covers the session. The screens decide where it shows: \"CVP\" after the model's name of the sessions of Opus, Sonnet and Mythos only. gasho-daemon sends it from the account's setting, whatever the model.",
 ///      "type": "boolean"
 ///    },
 ///    "source": {
@@ -11369,7 +11369,7 @@ impl ::std::convert::From<&SessionAwaiting> for SessionAwaiting {
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct SessionCvp {
-    ///Whether the program covers the session: the screens show "CVP" after the model's name.
+    ///Whether the program covers the session. The screens decide where it shows: "CVP" after the model's name of the sessions of Opus, Sonnet and Mythos only. gasho-daemon sends it from the account's setting, whatever the model.
     pub enabled: bool,
     pub source: CvpSource,
     ///The access it has (source "refusal" only, when the API told it and gasho-daemon knows it): "defense" (Defense Access), "red_team" (Red Team Access) or "specialized" (Specialized Access). The screens show their own words for it, never the value, and nothing for one they do not know. Sent from 4rtofl/Gasho.Epic#1080 on: gasho-daemon sends none for now.
