@@ -19,7 +19,7 @@ import { ROOT } from "./native.ts";
 import { DAEMON_RS, DAEMON_VERSION_RE, daemonVersion } from "./pack.ts";
 
 const VERSION_RE = /^\d{1,9}\.\d{1,9}\.\d{1,9}$/;
-const COPIED = ["Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "daemon", "protocol", "protogen", "terminal-host", "scripts", "claude-plugin"];
+const COPIED = ["Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "daemon", "protocol", "protogen", "terminal-host", "wasm-host", "scripts", "claude-plugin"];
 
 /** The version after `v`: z + 1. */
 export function nextVersion(v: string): string {
