@@ -32,6 +32,11 @@ pub(crate) const MODELS: [(&str, &str, &[&str], &str); 2] = [
 /// The version `codex-acp --version` prints.
 pub(crate) const VERSION_LINE: &str = "@agentclientprotocol/codex-acp 2.16.1";
 
+/// The page and the one-time code of a device-code login (chat-gpt-device-code), as codex-acp's URL elicitation gives
+/// them: the code only in its message (CodexAcpClient.authenticateWithChatGptDeviceCode).
+pub(crate) const DEVICE_URL: &str = "https://auth.openai.com/codex/device";
+pub(crate) const DEVICE_CODE: &str = "ABCD-1234";
+
 /// A conversation (a thread of Codex) the stand-in keeps.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct FakeThread {
@@ -49,6 +54,22 @@ pub(crate) struct FakeThread {
 #[derive(Default)]
 pub(crate) struct World {
     pub logged_in: bool,
+    /// The ChatGPT account it is logged in with: its email address, and its plan as Codex names it ("plus"), which
+    /// auth/status tells in its label ("ChatGPT Plus", AuthStatusMeta.ts).
+    pub email: String,
+    pub plan: String,
+    /// auth/status answers "unknown" (a check slower than 100 ms) and tells the state in auth/status_update after;
+    /// `never_status`: it never tells it.
+    pub slow_status: bool,
+    pub never_status: bool,
+    /// What quota/status answers: its snapshot (`pools`), or an error without one.
+    pub quota: Option<Value>,
+    /// The device-code login waiting for the person: it ends logged in once `approve_login` is called.
+    login: Option<Arc<Notify>>,
+    /// An approval given before the login waited for it.
+    approved: bool,
+    /// The connections open, to tell what codex-acp tells every client (quota/status_update).
+    outs: Vec<mpsc::UnboundedSender<String>>,
     /// initialize leaves sessionCapabilities.close out (the stand-in then refuses session/close).
     pub without_close: bool,
     /// initialize leaves sessionCapabilities.options out (as for JetBrains 2026.1).
@@ -79,6 +100,7 @@ struct Conn {
     next_ask: AtomicU64,
     /// What the client said it takes in initialize.
     forms: Mutex<bool>,
+    urls: Mutex<bool>,
     subagents: Mutex<bool>,
     compaction: Mutex<bool>,
     /// The sessions open in this process (new or loaded, not closed).
@@ -93,9 +115,40 @@ impl FakeCodexAcp {
         FakeCodexAcp {
             world: Arc::new(Mutex::new(World {
                 logged_in: true,
+                email: "codex@example.com".into(),
+                plan: "plus".into(),
                 ..World::default()
             })),
         }
+    }
+
+    /// The person finished the device-code login on its page: Codex is logged in.
+    pub fn approve_login(&self) {
+        let mut w = self.world.lock().unwrap();
+        match w.login.take() {
+            Some(n) => n.notify_one(),
+            None => w.approved = true,
+        }
+    }
+
+    /// Tells every open connection `method` (quota/status_update, auth/status_update), as codex-acp tells its clients.
+    pub fn notify(&self, method: &str, params: Value) {
+        let line = format!("{}\n", json!({ "jsonrpc": "2.0", "method": method, "params": params }));
+        self.world.lock().unwrap().outs.retain(|o| o.send(line.clone()).is_ok());
+    }
+
+    /// The quota of a plan with a five-hour and a weekly window, `used` of the first used, as codex-acp's
+    /// AccountQuota.ts makes it of Codex's rate limits.
+    pub fn quota_of(used: f64) -> Value {
+        json!({ "pools": [
+            { "poolId": "codex", "meters": [
+                { "meterId": "primary", "usedPercent": used, "window": "PT5H", "label": "5h limit",
+                  "resetsAt": "2026-12-20T18:00:00.000Z" },
+                { "meterId": "secondary", "usedPercent": 3, "window": "P7D", "label": "Weekly limit" },
+            ] },
+            { "poolId": "codex_other", "label": "Other", "meters": [{ "meterId": "primary", "usedPercent": 90, "window": "PT5H" }] },
+            { "poolId": "credits", "label": "Credits", "state": "available", "meters": [{ "meterId": "balance", "unit": "credits", "remaining": 10 }] },
+        ] })
     }
 
     /// Starts a process of the stand-in, and connects to it.
@@ -110,12 +163,14 @@ impl FakeCodexAcp {
             w.started += 1;
             w.running += 1;
         }
+        self.world.lock().unwrap().outs.push(tx.clone());
         let conn = Arc::new(Conn {
             world: self.world.clone(),
             out: tx,
             asks: Mutex::default(),
             next_ask: AtomicU64::new(0),
             forms: Mutex::new(false),
+            urls: Mutex::new(false),
             subagents: Mutex::new(false),
             compaction: Mutex::new(false),
             open: Mutex::default(),
@@ -267,6 +322,18 @@ impl Conn {
         answer
     }
 
+    /// What auth/status (and auth/status_update) says: authenticated, with the account's label and email address.
+    fn status(&self) -> Value {
+        let w = self.world.lock().unwrap();
+        if w.logged_in {
+            json!({ "state": "authenticated", "accounts": [
+                { "label": format!("ChatGPT {}", capital(&w.plan)), "active": true, "email": w.email },
+            ] })
+        } else {
+            json!({ "state": "unauthenticated" })
+        }
+    }
+
     fn config(&self, session: &str) -> Value {
         let w = self.world.lock().unwrap();
         let t = &w.threads[session];
@@ -337,6 +404,8 @@ fn on_message(conn: &Arc<Conn>, m: Value) {
     match method {
         "initialize" => {
             *conn.forms.lock().unwrap() = p.pointer("/clientCapabilities/elicitation/form").is_some();
+            let urls = p.pointer("/clientCapabilities/elicitation/url").is_some();
+            *conn.urls.lock().unwrap() = urls;
             *conn.subagents.lock().unwrap() = p.pointer("/clientCapabilities/subagents").is_some_and(Value::is_object);
             *conn.compaction.lock().unwrap() = p
                 .pointer("/clientCapabilities/session/compaction")
@@ -359,14 +428,76 @@ fn on_message(conn: &Arc<Conn>, m: Value) {
                     "agentInfo": { "name": "@agentclientprotocol/codex-acp", "title": "Codex", "version": "2.16.1" },
                     "agentCapabilities": {
                         "auth": { "logout": {}, "status": {} },
+                        "quota": {},
                         "loadSession": true,
                         "promptCapabilities": { "embeddedContext": true, "image": true },
                         "sessionCapabilities": caps,
                         "mcpCapabilities": { "http": true, "sse": false },
                     },
-                    "authMethods": [{ "id": "chat-gpt", "name": "Login with ChatGPT" }],
+                    "authMethods": if urls {
+                        json!([{ "id": "chat-gpt", "name": "Login with ChatGPT" }, { "id": "chat-gpt-device-code", "name": "Login with a device code" }])
+                    } else {
+                        json!([{ "id": "chat-gpt", "name": "Login with ChatGPT" }])
+                    },
                 }),
             );
+        }
+        "auth/status" => {
+            let (slow, never) = {
+                let w = conn.world.lock().unwrap();
+                (w.slow_status, w.never_status)
+            };
+            if slow || never {
+                conn.result(&id, json!({ "state": "unknown" }));
+                if !never {
+                    let status = conn.status();
+                    conn.send(json!({ "method": "auth/status_update", "params": status }));
+                }
+                return;
+            }
+            conn.result(&id, conn.status());
+        }
+        "authenticate" => {
+            if str_of(&p, &["methodId"]) != Some("chat-gpt-device-code") {
+                return conn.error(&id, -32602, "Unknown authentication method");
+            }
+            if !*conn.urls.lock().unwrap() {
+                return conn.error(
+                    &id,
+                    -32600,
+                    "Device code authentication requires URL elicitation support",
+                );
+            }
+            if conn.world.lock().unwrap().logged_in {
+                return conn.result(&id, json!({}));
+            }
+            let gate = Arc::new(Notify::new());
+            conn.cancel.lock().unwrap().insert(format!("auth:{id}"), gate.clone());
+            let conn = conn.clone();
+            tokio::spawn(async move { device_login(conn, id, gate).await });
+        }
+        "$/cancel_request" => {
+            let key = match p.get("requestId") {
+                Some(Value::Number(n)) => n.to_string(),
+                Some(Value::String(s)) => s.clone(),
+                _ => return,
+            };
+            if let Some(n) = conn.cancel.lock().unwrap().get(&format!("auth:{key}")) {
+                n.notify_one();
+            }
+        }
+        "logout" => {
+            conn.world.lock().unwrap().logged_in = false;
+            conn.result(&id, json!({}));
+            let status = conn.status();
+            conn.send(json!({ "method": "auth/status_update", "params": status }));
+        }
+        "quota/status" => {
+            let quota = conn.world.lock().unwrap().quota.clone();
+            match quota {
+                Some(q) => conn.result(&id, q),
+                None => conn.error(&id, -32603, "Codex returned an incomplete rate-limit response"),
+            }
         }
         "session/options" => {
             let (model, _, _, effort) = MODELS[0];
@@ -475,6 +606,46 @@ fn on_message(conn: &Arc<Conn>, m: Value) {
             tokio::spawn(async move { turn(conn, id, session, text, p, gate).await });
         }
         _ => conn.error(&id, -32601, &format!("Method not found: {method}")),
+    }
+}
+
+/// A device-code login: the page and the code go to the client as a URL elicitation scoped to the request; once the
+/// client accepted it, the login waits for the person (approve_login), or for the client to cancel the request.
+async fn device_login(conn: Arc<Conn>, id: Value, cancelled: Arc<Notify>) {
+    let answer = conn
+        .ask(
+            "elicitation/create",
+            json!({ "mode": "url", "requestId": id, "elicitationId": "L1", "url": DEVICE_URL,
+                    "message": format!("Sign in to ChatGPT and enter this code: {DEVICE_CODE}") }),
+        )
+        .await;
+    let complete = || conn.send(json!({ "method": "elicitation/complete", "params": { "elicitationId": "L1" } }));
+    if answer.get("action").and_then(Value::as_str) != Some("accept") {
+        complete();
+        return conn.error(&id, -32000, "Sign-in did not complete");
+    }
+    let approved = Arc::new(Notify::new());
+    {
+        let mut w = conn.world.lock().unwrap();
+        if std::mem::take(&mut w.approved) {
+            approved.notify_one();
+        } else {
+            w.login = Some(approved.clone());
+        }
+    }
+    tokio::select! {
+        _ = approved.notified() => {
+            conn.world.lock().unwrap().logged_in = true;
+            complete();
+            conn.result(&id, json!({}));
+            let status = conn.status();
+            conn.send(json!({ "method": "auth/status_update", "params": status }));
+        }
+        _ = cancelled.notified() => {
+            conn.world.lock().unwrap().login = None;
+            complete();
+            conn.error(&id, -32800, "Request cancelled");
+        }
     }
 }
 

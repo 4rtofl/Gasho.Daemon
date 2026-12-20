@@ -1714,3 +1714,337 @@ async fn the_sessions_of_codex_over_codex_acp_run_in_a_process_of_each_account_w
     assert_eq!(accounts.iter().filter(|a| **a == json!(WORK)).count(), 2);
     assert_eq!(accounts.iter().filter(|a| **a == json!("home")).count(), 1);
 }
+
+// ---- Codex's accounts and Just Chat over codex-acp (4rtofl/Gasho.Daemon#349) ----
+
+/// The capabilities sent last once `ok` holds of them (emitted again until then).
+async fn capabilities_until(
+    d: &Arc<Daemon>,
+    sent: &mut UnboundedReceiver<String>,
+    seen: &mut Vec<Value>,
+    what: &str,
+    ok: impl Fn(&Value) -> bool,
+) -> Value {
+    let end = tokio::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        d.emit_capabilities();
+        sent_now(sent, seen);
+        let caps = last_capabilities(seen);
+        if ok(&caps) {
+            return caps;
+        }
+        assert!(tokio::time::Instant::now() < end, "{what}: {caps}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+fn codex_accounts(caps: &Value) -> Vec<Value> {
+    caps["accounts"]["codex"]["accounts"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+}
+
+fn login_start() -> HubToDaemon {
+    HubToDaemon::AccountLoginStart {
+        request_id: "login".into(),
+        agent: AgentKind::Codex,
+    }
+}
+
+/// The CODEX_HOME each process of the stand-in was started with (None: Codex's own).
+fn homes_of(starts: &Starts) -> Vec<Option<String>> {
+    starts
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|env| env.iter().find(|(k, _)| k == "CODEX_HOME").map(|(_, v)| v.clone()))
+        .collect()
+}
+
+#[tokio::test]
+async fn with_codex_acp_on_a_login_of_codex_shows_the_page_and_the_code_codex_acp_gives() {
+    let mut f = Fixture::new();
+    let (acp, starts) = with_codex_acp(&mut f);
+    codex_acp_on(&f);
+    acp.world.lock().unwrap().logged_in = false;
+    let (d, mut sent) = f.daemon();
+    let mut seen = Vec::new();
+    let r = ask(&d, &mut sent, &mut seen, login_start()).await;
+    assert_eq!(r["ok"], true, "{r}");
+    assert_eq!(r["login"]["url"], crate::codex_acp::fake::DEVICE_URL);
+    assert_eq!(r["login"]["userCode"], crate::codex_acp::fake::DEVICE_CODE);
+    assert_eq!(r["login"]["needsCode"], false);
+    // Asked of codex-acp, with the URL elicitation Gasho takes for it; not of the app-server.
+    let auth = acp.params("authenticate");
+    assert_eq!(auth.len(), 1, "{auth:?}");
+    assert_eq!(auth[0]["methodId"], "chat-gpt-device-code");
+    let init = acp.params("initialize");
+    assert!(
+        init.last().unwrap()["clientCapabilities"]["elicitation"]["url"].is_object(),
+        "{init:?}"
+    );
+    // In the folder of the account it logs in, as its CODEX_HOME.
+    let home = homes_of(&starts).last().cloned().flatten().unwrap_or_default();
+    assert!(
+        home.starts_with(&f.tmp.path().join("accounts/codex").to_string_lossy().into_owned()),
+        "{home}"
+    );
+    // The login is shown with its page and code, as Codex's are now.
+    let caps = capabilities_until(&d, &mut sent, &mut seen, "the login", |c| {
+        c["accounts"]["codex"]["login"]["url"] == crate::codex_acp::fake::DEVICE_URL
+    })
+    .await;
+    assert_eq!(
+        caps["accounts"]["codex"]["login"]["userCode"],
+        crate::codex_acp::fake::DEVICE_CODE
+    );
+}
+
+#[tokio::test]
+async fn with_codex_acp_on_a_login_once_finished_lists_the_account_logged_in_with_its_email_and_plan() {
+    let mut f = Fixture::new();
+    let (acp, _) = with_codex_acp(&mut f);
+    codex_acp_on(&f);
+    {
+        let mut w = acp.world.lock().unwrap();
+        w.logged_in = false;
+        // auth/status says "unknown" at first, and the state in auth/status_update.
+        w.slow_status = true;
+        w.email = "new@example.com".into();
+        w.plan = "pro".into();
+    }
+    let (d, mut sent) = f.daemon();
+    let mut seen = Vec::new();
+    let r = ask(&d, &mut sent, &mut seen, login_start()).await;
+    assert_eq!(r["ok"], true, "{r}");
+    acp.approve_login();
+    let caps = capabilities_until(&d, &mut sent, &mut seen, "the new account", |c| {
+        codex_accounts(c).len() == 2 && c["accounts"]["codex"]["login"].is_null()
+    })
+    .await;
+    let added = &codex_accounts(&caps)[1];
+    assert_eq!(added["status"], "available", "{caps}");
+    assert_eq!(added["email"], "new@example.com", "{caps}");
+    assert_eq!(added["plan"], "pro", "{caps}");
+    // Kept, with its folder.
+    let id = added["id"].as_str().unwrap();
+    assert!(f.tmp.path().join("accounts/codex").join(id).is_dir());
+    // The person's login is never read nor told.
+    assert!(!caps.to_string().contains("auth.json"));
+}
+
+#[tokio::test]
+async fn with_codex_acp_on_giving_a_login_up_cancels_its_request_in_codex_acp_and_ends_it() {
+    let mut f = Fixture::new();
+    let (acp, _) = with_codex_acp(&mut f);
+    codex_acp_on(&f);
+    acp.world.lock().unwrap().logged_in = false;
+    let (d, mut sent) = f.daemon();
+    let mut seen = Vec::new();
+    let r = ask(&d, &mut sent, &mut seen, login_start()).await;
+    assert_eq!(r["ok"], true, "{r}");
+    let login_id = r["login"]["loginId"].as_str().unwrap().to_string();
+    let request = acp.received("authenticate")[0]["id"].clone();
+    let r = ask(
+        &d,
+        &mut sent,
+        &mut seen,
+        HubToDaemon::AccountLoginCancel {
+            request_id: "cancel".into(),
+            login_id,
+        },
+    )
+    .await;
+    assert_eq!(r["ok"], true, "{r}");
+    until("the cancel", 5000, || {
+        acp.params("$/cancel_request").iter().any(|p| p["requestId"] == request)
+    })
+    .await;
+    let caps = capabilities_until(&d, &mut sent, &mut seen, "no login", |c| {
+        c["accounts"]["codex"]["login"].is_null()
+    })
+    .await;
+    assert_eq!(codex_accounts(&caps).len(), 1, "{caps}");
+    // Its folder is taken away, and approving it afterwards saves nothing.
+    acp.approve_login();
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let left = std::fs::read_dir(f.tmp.path().join("accounts/codex"))
+        .map(|d| d.count())
+        .unwrap_or(0);
+    assert_eq!(left, 0);
+    let caps = capabilities_until(&d, &mut sent, &mut seen, "still home alone", |_| true).await;
+    assert_eq!(codex_accounts(&caps).len(), 1, "{caps}");
+}
+
+#[tokio::test]
+async fn with_codex_acp_on_a_logout_goes_to_codex_acp_and_the_account_shows_logged_out() {
+    let mut f = Fixture::new();
+    let (acp, starts) = with_codex_acp(&mut f);
+    codex_acp_on(&f);
+    let (d, mut sent) = f.daemon();
+    let mut seen = Vec::new();
+    capabilities_until(&d, &mut sent, &mut seen, "home logged in", |c| {
+        codex_accounts(c).first().is_some_and(|a| a["status"] == "available")
+    })
+    .await;
+    let r = ask(
+        &d,
+        &mut sent,
+        &mut seen,
+        HubToDaemon::AccountLogout {
+            request_id: "logout".into(),
+            agent: AgentKind::Codex,
+            account: "home".into(),
+            force: None,
+        },
+    )
+    .await;
+    assert_eq!(r["ok"], true, "{r}");
+    assert_eq!(acp.received("logout").len(), 1);
+    // In Codex's own CODEX_HOME, as "home" runs.
+    assert!(homes_of(&starts).iter().all(Option::is_none));
+    let caps = capabilities_until(&d, &mut sent, &mut seen, "home logged out", |c| {
+        codex_accounts(c)
+            .first()
+            .is_some_and(|a| a["status"] == "loginRequired")
+    })
+    .await;
+    assert!(codex_accounts(&caps)[0]["email"].is_null(), "{caps}");
+}
+
+#[tokio::test]
+async fn with_codex_acp_on_the_usage_comes_from_quota_status_as_now_and_is_shown_again_on_an_update() {
+    let mut f = Fixture::new();
+    let (acp, _) = with_codex_acp(&mut f);
+    codex_acp_on(&f);
+    acp.world.lock().unwrap().quota = Some(crate::codex_acp::fake::FakeCodexAcp::quota_of(42.0));
+    let (d, mut sent) = f.daemon();
+    let mut seen = Vec::new();
+    let usage = |d: &Arc<Daemon>| {
+        d.on_hub_message(HubToDaemon::UsageGet {
+            agent: Some(gasho_protocol::UsageAgent::Codex),
+            account: Some("home".into()),
+        })
+    };
+    let next_usage = |sent: &mut UnboundedReceiver<String>, seen: &mut Vec<Value>, from: usize| {
+        let end = std::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            sent_now(sent, seen);
+            if let Some(u) = seen[from..].iter().find(|m| m["type"] == "usage") {
+                return u.clone();
+            }
+            assert!(std::time::Instant::now() < end, "no usage");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    };
+    // The account's, before any session runs: read with quota/status, in the shape of Codex's limits.
+    sent_now(&mut sent, &mut seen);
+    let from = seen.len();
+    usage(&d);
+    let u = tokio::task::block_in_place(|| next_usage(&mut sent, &mut seen, from));
+    assert_eq!(u["codex"]["primary"]["percent"], 42.0, "{u}");
+    assert_eq!(u["codex"]["primary"]["minutes"], 300, "{u}");
+    assert_eq!(u["codex"]["primary"]["resetsAt"], 1_797_789_600_000_i64, "{u}");
+    assert_eq!(u["codex"]["secondary"]["percent"], 3.0, "{u}");
+    assert_eq!(u["codex"]["secondary"]["minutes"], 10080, "{u}");
+    assert_eq!(u["codex"]["plan"], "plus", "{u}");
+    assert!(acp.received("quota/status").len() >= 1);
+
+    // A session shows them as a session of Codex shows them.
+    let folder = f.folder.to_string_lossy().into_owned();
+    let r = ask(&d, &mut sent, &mut seen, launch_codex(&folder, "launch", None)).await;
+    assert_eq!(r["ok"], true, "{r}");
+    let percent = |d: &Arc<Daemon>| {
+        d.codex_acp.sessions()[0]
+            .codex_limits
+            .as_ref()
+            .and_then(|l| l.primary.as_ref().map(|w| w.percent))
+    };
+    until("the session's limits", 5000, || percent(&d) == Some(42.0)).await;
+
+    // codex-acp tells them again: shown again, in the session and for the account.
+    acp.world.lock().unwrap().quota = Some(crate::codex_acp::fake::FakeCodexAcp::quota_of(55.0));
+    acp.notify(
+        "quota/status_update",
+        crate::codex_acp::fake::FakeCodexAcp::quota_of(55.0),
+    );
+    until("the update", 5000, || percent(&d) == Some(55.0)).await;
+    sent_now(&mut sent, &mut seen);
+    let from = seen.len();
+    usage(&d);
+    let u = tokio::task::block_in_place(|| next_usage(&mut sent, &mut seen, from));
+    assert_eq!(u["codex"]["primary"]["percent"], 55.0, "{u}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn with_codex_acp_on_a_chat_of_codex_runs_over_codex_acp_read_only_without_approvals_and_searching_the_web() {
+    let mut f = Fixture::new();
+    let (acp, starts) = with_codex_acp(&mut f);
+    codex_acp_on(&f);
+    let (d, mut sent) = f.daemon();
+    let mut seen = Vec::new();
+    let folder = f.folder.to_string_lossy().into_owned();
+    let r = ask(
+        &d,
+        &mut sent,
+        &mut seen,
+        HubToDaemon::SessionLaunch {
+            request_id: "chat".into(),
+            cwd: folder.clone(),
+            name: None,
+            trust: Some(true),
+            agent: Some(AgentKind::Codex),
+            effort: None,
+            model: None,
+            profile: Some(gasho_protocol::SessionProfile::Chat),
+            account: None,
+        },
+    )
+    .await;
+    assert_eq!(r["ok"], true, "{r}");
+    let chat = r["sessionId"].as_str().unwrap().to_string();
+    assert!(f.server.called("thread/start").is_empty());
+    // As a thread of Codex that is a chat is started now: read-only, never asking, searching the web live. In a
+    // process of its own, given them as Codex's config; the mode is never picked (it would bring its approvals).
+    let config_of = |env: &Vec<(String, String)>| {
+        env.iter()
+            .find(|(k, _)| k == "CODEX_CONFIG")
+            .map(|(_, v)| serde_json::from_str::<Value>(v).unwrap())
+    };
+    let chat_config = starts.lock().unwrap().last().and_then(config_of);
+    assert_eq!(
+        chat_config,
+        Some(json!({ "sandbox_mode": "read-only", "approval_policy": "never", "web_search": "live" }))
+    );
+    let new = acp.params("session/new");
+    assert_eq!(new.len(), 1);
+    assert!(new[0].get("systemPrompt").is_none(), "{}", new[0]);
+    assert_eq!(new[0]["mcpServers"], json!([]), "{}", new[0]);
+    let modes = new[0]["configOptions"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|e| e["configId"] == "mode")
+        .count();
+    assert_eq!(modes, 0, "{}", new[0]);
+    assert!(acp.received("session/set_mode").is_empty());
+    d.emit_sessions();
+    sent_now(&mut sent, &mut seen);
+    let listed = last_sessions(&seen);
+    let s = listed.iter().find(|s| s["sessionId"] == json!(chat)).expect("listed");
+    assert_eq!(s["profile"], "chat", "{s}");
+
+    // It is talked to as any session of Codex over codex-acp.
+    let r = ask(&d, &mut sent, &mut seen, typed("hi", &chat, "こんにちは")).await;
+    assert_eq!(r["ok"], true, "{r}");
+    until("the prompt", 5000, || acp.params("session/prompt").len() == 1).await;
+
+    // A session that is not a chat runs in the account's own process, without that config.
+    let r = ask(&d, &mut sent, &mut seen, launch_codex(&folder, "work", None)).await;
+    assert_eq!(r["ok"], true, "{r}");
+    let all = starts.lock().unwrap().clone();
+    let configs: Vec<Option<Value>> = all.iter().map(config_of).collect();
+    assert_eq!(configs.iter().filter(|c| c.is_some()).count(), 1, "{configs:?}");
+    assert!(configs.last().unwrap().is_none(), "{configs:?}");
+}

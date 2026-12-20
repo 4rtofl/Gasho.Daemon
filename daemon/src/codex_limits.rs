@@ -111,6 +111,47 @@ mod tests {
     }
 
     #[test]
+    fn codex_acps_quota_gives_the_windows_of_the_pool_codex_in_ms_with_the_plan_given() {
+        let q = json!({ "pools": [
+            { "poolId": "codex_other", "meters": [{ "meterId": "primary", "usedPercent": 90, "window": "PT5H" }] },
+            { "poolId": "codex", "meters": [
+                { "meterId": "secondary", "usedPercent": 3, "window": "P7D" },
+                { "meterId": "primary", "usedPercent": 42.5, "window": "PT5H", "resetsAt": "2026-12-20T18:00:00.000Z" },
+            ] },
+            { "poolId": "credits", "meters": [{ "meterId": "balance", "unit": "credits", "remaining": 10 }] },
+        ] });
+        let l = limits_of_quota(&q, Some("plus"), 7).unwrap();
+        assert_eq!(
+            l.primary,
+            Some(CodexLimitWindow {
+                percent: 42.5,
+                minutes: Some(Int(300)),
+                resets_at: Some(Int(1_797_789_600_000)),
+            })
+        );
+        assert_eq!(
+            l.secondary,
+            Some(CodexLimitWindow {
+                percent: 3.0,
+                minutes: Some(Int(10080)),
+                resets_at: None,
+            })
+        );
+        assert_eq!(l.plan.as_deref(), Some("plus"));
+        assert_eq!(l.at, Int(7));
+        let minutes = |w: &str| {
+            let q = json!({ "pools": [{ "poolId": "codex", "meters": [{ "meterId": "primary", "usedPercent": 1, "window": w }] }] });
+            limits_of_quota(&q, None, 0).unwrap().primary.unwrap().minutes
+        };
+        assert_eq!(minutes("PT90M"), Some(Int(90)));
+        assert_eq!(minutes("P1M"), None);
+        // An account without a quota source, or a pool without windows, tells nothing to go by.
+        assert_eq!(limits_of_quota(&json!({ "pools": [] }), Some("plus"), 0), None);
+        let credits = json!({ "pools": [{ "poolId": "codex", "state": "available", "meters": [] }] });
+        assert_eq!(limits_of_quota(&credits, None, 0), None);
+    }
+
+    #[test]
     fn a_read_gives_the_snapshot_of_the_limit_codex() {
         let r = json!({
             "rateLimits": { "limitId": "codex_other", "primary": { "usedPercent": 50 } },
