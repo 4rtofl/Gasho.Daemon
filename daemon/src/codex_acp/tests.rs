@@ -1370,7 +1370,7 @@ async fn in_a_relay_a_chat_of_codex_runs_in_a_relay_of_its_own_with_the_config_o
     let chat = s.launch_with(None, true).await;
     // The chats' process is another, in a relay of its own, given the config of a chat and the account's CODEX_HOME.
     assert_eq!(s.running_relays().len(), 2);
-    let envs = s.acp.world.lock().unwrap().envs.clone();
+    let envs = s.acp.envs_of("initialize");
     let config = crate::chat::codex_acp_chat_env();
     assert_eq!(envs.iter().filter(|e| e.contains(&config)).count(), 1);
     assert!(

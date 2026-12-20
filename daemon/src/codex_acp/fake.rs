@@ -83,6 +83,8 @@ pub(crate) struct World {
     pub running: usize,
     /// Every message received, in the order received.
     pub received: Vec<Value>,
+    /// The environment of the process each of them came over (connect_with), as `received` is ordered.
+    pub received_env: Vec<Vec<(String, String)>>,
     pub threads: IndexMap<String, FakeThread>,
     /// The sessions closed with session/close.
     pub closed: Vec<String>,
@@ -90,8 +92,6 @@ pub(crate) struct World {
     pub answers: Vec<Value>,
     /// The sessions forked (session/fork): (the source, the copy).
     pub forked: Vec<(String, String)>,
-    /// The environment of each process started as a relay starts it (process).
-    pub envs: Vec<Vec<(String, String)>>,
     /// What the turns of "区切り" wait for, after their first words (release).
     pub gate: Arc<Notify>,
     next: u64,
@@ -165,11 +165,16 @@ impl FakeCodexAcp {
 
     /// Starts a process of the stand-in, and connects to it.
     pub fn connect(&self, handler: Handler) -> Arc<AcpRpc> {
-        let (read, write) = self.process(Vec::new());
+        self.connect_with(handler, &[])
+    }
+
+    /// A process of the stand-in started with the environment `env`: what comes over it is kept with it (envs_of).
+    pub fn connect_with(&self, handler: Handler, env: &[(String, String)]) -> Arc<AcpRpc> {
+        let (read, write) = self.process(env.to_vec());
         AcpRpc::over(read, write, handler)
     }
 
-    /// Starts a process of the stand-in with the environment `env` (as a relay starts it): its output and its input.
+    /// The same, as a relay starts it: its output and its input.
     pub fn process(
         &self,
         env: Vec<(String, String)>,
@@ -177,7 +182,6 @@ impl FakeCodexAcp {
         tokio::io::ReadHalf<tokio::io::DuplexStream>,
         tokio::io::WriteHalf<tokio::io::DuplexStream>,
     ) {
-        self.world.lock().unwrap().envs.push(env);
         let (client, agent) = tokio::io::duplex(1 << 20);
         let (client_read, client_write) = tokio::io::split(client);
         let (agent_read, mut agent_write) = tokio::io::split(agent);
@@ -222,7 +226,11 @@ impl FakeCodexAcp {
                 let Ok(m) = serde_json::from_str::<Value>(&line) else {
                     continue;
                 };
-                world.lock().unwrap().received.push(m.clone());
+                {
+                    let mut w = world.lock().unwrap();
+                    w.received.push(m.clone());
+                    w.received_env.push(env.clone());
+                }
                 on_message(&conn, m);
             }
             // Its input closed: codex-acp stops its app-server and ends.
@@ -245,6 +253,17 @@ impl FakeCodexAcp {
             .iter()
             .filter(|m| m.get("method").and_then(Value::as_str) == Some(method))
             .cloned()
+            .collect()
+    }
+
+    /// The environments of the processes the messages of `method` came over, in order.
+    pub fn envs_of(&self, method: &str) -> Vec<Vec<(String, String)>> {
+        let w = self.world.lock().unwrap();
+        w.received
+            .iter()
+            .zip(&w.received_env)
+            .filter(|(m, _)| m.get("method").and_then(Value::as_str) == Some(method))
+            .map(|(_, env)| env.clone())
             .collect()
     }
 
