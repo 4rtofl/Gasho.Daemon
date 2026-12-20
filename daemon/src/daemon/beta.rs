@@ -206,7 +206,7 @@ mod tests {
         d.emit_capabilities();
         // Those it had before are features of all (4rtofl/Gasho.Epic#750); unified-accounts is one now, and Qwen
         // Code's sessions, session-tab-pin, reactions, senju, reply-data-table, antigravity-usage,
-        // chat-attachments, plugin-session-run, scheduled-messages and session-account-switch.
+        // chat-attachments, plugin-session-run, scheduled-messages, session-account-switch and github-ref-cards.
         let capabilities = last_of(&mut sent, "capabilities");
         assert_eq!(
             capabilities["betaFeatures"],
@@ -221,7 +221,8 @@ mod tests {
                 "chat-attachments",
                 "plugin-session-run",
                 "scheduled-messages",
-                "session-account-switch"
+                "session-account-switch",
+                "github-ref-cards"
             ])
         );
         // What those said: always.
@@ -360,6 +361,73 @@ echo '{"data":{"viewer":{"repositories":{"pageInfo":{"hasNextPage":false},"nodes
         let on = answer().await;
         assert_eq!(on["ok"], json!(true));
         assert_eq!(on["cloneable"], json!([{ "owner": "o", "name": "r" }]));
+    }
+
+    // 4rtofl/Gasho.Epic#1156: github.refs, and canReadGitHubRefs only while the Beta feature github-ref-cards is enabled.
+    #[tokio::test]
+    async fn github_s_issues_and_pull_requests_are_read_only_while_the_beta_feature_is_enabled() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let gh = dir.path().join("gh");
+        let log = dir.path().join("gh.log");
+        std::fs::write(
+            &gh,
+            format!(
+                r#"#!/bin/sh
+echo run >> '{}'
+echo '{{"data":{{"r0":{{"n7":{{"__typename":"Issue","title":"t","url":"https://github.com/o/r/issues/7","issueState":"OPEN","createdAt":"2026-12-20T00:00:00Z","author":null,"labels":{{"nodes":[]}},"comments":{{"totalCount":0}},"subIssuesSummary":{{"total":0,"completed":0}}}}}}}}}}'
+"#,
+                log.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let (d, mut sent) = make(dir.path());
+        let mut d = Arc::into_inner(d).expect("the only Arc of the daemon");
+        d.cfg.gh_bin = gh.to_string_lossy().into_owned();
+        let d = Arc::new(d);
+
+        let mut answer = async || {
+            d.on_hub_message(HubToDaemon::GithubRefs {
+                request_id: "g".into(),
+                refs: vec![gasho_protocol::GitHubRefKey {
+                    owner: "o".into(),
+                    repo: "r".into(),
+                    number: gasho_protocol::Int(7),
+                }],
+            });
+            loop {
+                let m: serde_json::Value = serde_json::from_str(&sent.recv().await.unwrap()).unwrap();
+                if m["type"] == "command.result" && m["requestId"] == "g" {
+                    return m["result"].clone();
+                }
+            }
+        };
+
+        // Off (also before the Gasho server tells): no capability, and refused without running gh.
+        d.emit_capabilities();
+        let off = last_of(&mut sent, "capabilities");
+        assert!(off.get("canReadGitHubRefs").is_none(), "{off}");
+        let refused = answer().await;
+        assert_eq!(refused["ok"], json!(false), "{refused}");
+        assert!(refused.get("githubRefs").is_none(), "{refused}");
+        assert!(!log.exists());
+
+        // On: said, and answered.
+        d.enable_beta(&[super::GITHUB_REF_CARDS]);
+        d.emit_capabilities();
+        assert_eq!(last_of(&mut sent, "capabilities")["canReadGitHubRefs"], json!(true));
+        let on = answer().await;
+        assert_eq!(on["ok"], json!(true), "{on}");
+        assert_eq!(on["githubRefs"][0]["number"], json!(7), "{on}");
+        assert_eq!(on["githubRefs"][0]["item"]["kind"], json!("issue"), "{on}");
+        assert_eq!(on["githubRefs"][0]["item"]["state"], json!("open"), "{on}");
+        assert_eq!(on["githubRefs"][0]["item"]["author"], json!(null), "{on}");
+        assert_eq!(
+            on["githubRefs"][0]["item"]["subIssues"],
+            json!({ "completed": 0, "total": 0 }),
+            "{on}"
+        );
     }
 
     #[test]
