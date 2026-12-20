@@ -60,6 +60,9 @@ where
     Ok(())
 }
 
+/// A repository of a session: its path, its folder, its GitHub repository (owner, name) and its branch.
+pub type RepoOf = (String, String, Option<(String, String)>, Option<String>);
+
 /// A session, as it stood when it was read.
 #[derive(Clone, Debug, Default)]
 pub struct Session {
@@ -74,7 +77,7 @@ pub struct Session {
     pub github: Option<(String, String)>,
     pub branch: Option<String>,
     /// path, dir, github (owner, name), branch.
-    pub repos: Vec<(String, String, Option<(String, String)>, Option<String>)>,
+    pub repos: Vec<RepoOf>,
 }
 
 /// A worktree, as it stood when it was read.

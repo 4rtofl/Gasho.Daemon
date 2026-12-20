@@ -110,7 +110,9 @@ impl HasData for PartData {
 pub fn linker(engine: &wasmtime::Engine) -> Result<Linker<PartState>> {
     let mut l = Linker::new(engine);
     gasho_wasm_host::core::add_to_linker(&mut l, |s: &mut PartState| &mut s.core)?;
-    let get = |s: &mut PartState| s;
+    fn get(s: &mut PartState) -> &mut PartState {
+        s
+    }
     host::add_to_linker::<PartState, PartData>(&mut l, get)?;
     github::add_to_linker::<PartState, PartData>(&mut l, get)?;
     process::add_to_linker::<PartState, PartData>(&mut l, get)?;
