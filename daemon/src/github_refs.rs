@@ -554,7 +554,8 @@ exit 1"#;
         let (at, refs) = clock();
 
         // Asked twice at once: one run of gh.
-        let (a, b) = tokio::join!(refs.read(&gh, &[key("o", "r", 1)]), refs.read(&gh, &[key("o", "r", 1)]));
+        let one = [key("o", "r", 1)];
+        let (a, b) = tokio::join!(refs.read(&gh, &one), refs.read(&gh, &one));
         assert_eq!(a.unwrap()[0].item.as_ref().unwrap().title, "カードを出す");
         assert_eq!(b.unwrap()[0].item.as_ref().unwrap().title, "カードを出す");
         assert_eq!(runs(&log).len(), 1);
