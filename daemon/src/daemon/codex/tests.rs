@@ -2195,7 +2195,7 @@ async fn with_codex_acp_on_the_usage_comes_from_quota_status_as_now_and_is_shown
     assert_eq!(u["codex"]["secondary"]["percent"], 3.0, "{u}");
     assert_eq!(u["codex"]["secondary"]["minutes"], 10080, "{u}");
     assert_eq!(u["codex"]["plan"], "plus", "{u}");
-    assert!(acp.received("quota/status").len() >= 1);
+    assert!(!acp.received("quota/status").is_empty());
 
     // A session shows them as a session of Codex shows them.
     let folder = f.folder.to_string_lossy().into_owned();
