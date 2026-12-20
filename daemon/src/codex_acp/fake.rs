@@ -910,26 +910,46 @@ async fn turn(conn: Arc<Conn>, id: Value, session: String, text: String, params:
             json!({ "optionId": "decline", "name": "No, continue without running it", "kind": "reject_once" });
         let cancel =
             json!({ "optionId": "cancel", "name": "No, and tell Codex what to do differently", "kind": "reject_once" });
-        // Codex's availableDecisions give the order of the options: "止めるが先" offers cancel before decline.
-        let rejects = if text.contains("止めるが先") {
-            [cancel, decline]
+        let once = json!({ "optionId": "allow_once", "name": "Yes, proceed", "kind": "allow_once" });
+        let for_session = json!({ "optionId": "allow_for_session",
+            "name": "Yes, and don't ask again for this command in this session", "kind": "allow_always" });
+        let rule = json!({ "optionId": "accept_execpolicy_amendment",
+            "name": "Yes, and don't ask again for commands that start with `touch x.txt`", "kind": "allow_always" });
+        let mcp_session =
+            json!({ "optionId": "allow_session", "name": "Allow for this session", "kind": "allow_always" });
+        let mcp_always = json!({ "optionId": "allow_always", "name": "Always allow", "kind": "allow_always" });
+        let host = json!({ "optionId": "apply_network_policy_amendment:0", "name": "Yes, and allow this host in the future",
+            "kind": "allow_always" });
+        // Codex's availableDecisions give the options and their order: "止めるが先" offers cancel before decline,
+        // "ルール" a rule for such commands and no decline (as Codex asks about a command writing outside the
+        // workspace), "ルールとセッション" both ways of allowing from now on. An MCP tool's ("MCP") offers allowing it
+        // for the session and always (as codex-acp's buildMcpPermissionOptions): "MCP（ずっと）" only always. "ホスト"
+        // offers only allowing a host from now on.
+        let options = if text.contains("MCP（ずっと）") {
+            vec![once, mcp_always, cancel]
+        } else if text.contains("MCP") {
+            vec![once, mcp_session, mcp_always, cancel]
+        } else if text.contains("ホスト") {
+            vec![once, host, decline, cancel]
+        } else if text.contains("ルールとセッション") {
+            vec![once, for_session, rule, decline, cancel]
+        } else if text.contains("ルール") {
+            vec![once, rule, cancel]
+        } else if text.contains("止めるが先") {
+            vec![once, for_session, cancel, decline]
         } else {
-            [decline, cancel]
+            vec![once, for_session, decline, cancel]
         };
         let answer = conn
             .ask(
                 "session/request_permission",
                 json!({ "sessionId": session, "toolCall": { "toolCallId": call_id, "title": "touch x.txt", "kind": "execute",
                     "rawInput": { "command": command, "cwd": "/w" } },
-                    "options": [
-                        { "optionId": "allow_once", "name": "Yes, proceed", "kind": "allow_once" },
-                        { "optionId": "allow_for_session", "name": "Yes, and don't ask again for this command in this session", "kind": "allow_always" },
-                        rejects[0], rejects[1],
-                    ] }),
+                    "options": options }),
             )
             .await;
         let picked = str_of(&answer, &["outcome", "optionId"]).unwrap_or("").to_string();
-        let ran = picked.starts_with("allow");
+        let ran = !matches!(picked.as_str(), "decline" | "cancel" | "");
         conn.update(
             &session,
             json!({ "sessionUpdate": "tool_call_update", "toolCallId": call_id, "status": if ran { "completed" } else { "failed" },
