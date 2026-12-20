@@ -25,6 +25,7 @@ mod reactions;
 mod reads;
 pub(crate) mod scheduled;
 pub(crate) mod screen;
+mod session_run;
 mod sessions_sent;
 mod stopping;
 mod trial;
@@ -710,6 +711,7 @@ impl Daemon {
                     path: r.path,
                 })
                 .collect(),
+            run: self.plugin_run_wire(session_id),
             session_id: session_id.into(),
         })
     }
@@ -1783,6 +1785,18 @@ fn plugin_parts(
             Arc::new(move |id| {
                 let d = daemon();
                 Box::pin(async move { d?.plugin_session(&id).await })
+            })
+        },
+        run: {
+            let daemon = daemon.clone();
+            Arc::new(move |id| {
+                let d = daemon();
+                Box::pin(async move {
+                    match d {
+                        Some(d) => d.plugin_run(&id),
+                        None => Err(crate::plugin_runs::STOPPED.into()),
+                    }
+                })
             })
         },
         folders: Arc::new(move || {

@@ -4991,6 +4991,84 @@ impl ::std::convert::From<&FolderRepo> for FolderRepo {
 ///        }
 ///      },
 ///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "args",
+///        "id",
+///        "sessionId",
+///        "stdin",
+///        "t"
+///      ],
+///      "properties": {
+///        "args": {
+///          "type": "array",
+///          "items": {
+///            "type": "string"
+///          }
+///        },
+///        "cwd": {
+///          "type": "string"
+///        },
+///        "id": {
+///          "$ref": "#/definitions/Int"
+///        },
+///        "sessionId": {
+///          "type": "string"
+///        },
+///        "stdin": {
+///          "type": "boolean"
+///        },
+///        "t": {
+///          "type": "string",
+///          "const": "run"
+///        },
+///        "timeoutMs": {
+///          "$ref": "#/definitions/Int"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "id",
+///        "t"
+///      ],
+///      "properties": {
+///        "data": {
+///          "type": "string"
+///        },
+///        "end": {
+///          "type": "boolean"
+///        },
+///        "id": {
+///          "$ref": "#/definitions/Int"
+///        },
+///        "t": {
+///          "type": "string",
+///          "const": "run.input"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "id",
+///        "t"
+///      ],
+///      "properties": {
+///        "id": {
+///          "$ref": "#/definitions/Int"
+///        },
+///        "t": {
+///          "type": "string",
+///          "const": "run.stop"
+///        }
+///      },
+///      "additionalProperties": false
 ///    }
 ///  ]
 ///}
@@ -5053,6 +5131,32 @@ pub enum FromHost {
         retain: bool,
         topic: ::std::string::String,
     },
+    #[serde(rename = "run")]
+    Run {
+        args: ::std::vec::Vec<::std::string::String>,
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        cwd: ::std::option::Option<::std::string::String>,
+        id: crate::int::Int,
+        #[serde(rename = "sessionId")]
+        session_id: ::std::string::String,
+        stdin: bool,
+        #[serde(
+            rename = "timeoutMs",
+            default,
+            skip_serializing_if = "::std::option::Option::is_none"
+        )]
+        timeout_ms: ::std::option::Option<crate::int::Int>,
+    },
+    #[serde(rename = "run.input")]
+    RunInput {
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        data: ::std::option::Option<::std::string::String>,
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        end: ::std::option::Option<bool>,
+        id: crate::int::Int,
+    },
+    #[serde(rename = "run.stop")]
+    RunStop { id: crate::int::Int },
     /// A value this version does not know (sent by a newer peer): read, never written.
     #[serde(other, skip_serializing)]
     Unrecognized,
@@ -11836,6 +11940,41 @@ impl ::std::convert::From<&SessionRepo> for SessionRepo {
         value.clone()
     }
 }
+///Whether a session's agent can be run for a daemon part (SessionWire.run). `reason`: why not, for the person.
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "Whether a session's agent can be run for a daemon part (SessionWire.run). `reason`: why not, for the person.",
+///  "type": "object",
+///  "required": [
+///    "ok"
+///  ],
+///  "properties": {
+///    "ok": {
+///      "type": "boolean"
+///    },
+///    "reason": {
+///      "type": "string"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct SessionRunWire {
+    pub ok: bool,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub reason: ::std::option::Option<::std::string::String>,
+}
+impl ::std::convert::From<&SessionRunWire> for SessionRunWire {
+    fn from(value: &SessionRunWire) -> Self {
+        value.clone()
+    }
+}
 ///Status reported by `claude agents --json`. Claude Code reports "busy" also after Claude's turn has ended while work it started runs on in the background; gasho-daemon reports "idle" when only shells and monitors run on then (see SessionInfo.background).
 ///
 /// <details><summary>JSON schema</summary>
@@ -11969,6 +12108,10 @@ impl ::std::convert::TryFrom<::std::string::String> for SessionStatus {
 ///        "additionalProperties": false
 ///      }
 ///    },
+///    "run": {
+///      "description": "Whether the daemon part may run the session's agent with the session's account and connection (ctx.session.run, plugin API 1.31), and why not. Absent while the Beta feature plugin-session-run is off, and from an older gasho-daemon.",
+///      "$ref": "#/definitions/SessionRunWire"
+///    },
 ///    "sessionId": {
 ///      "type": "string"
 ///    }
@@ -11997,6 +12140,9 @@ pub struct SessionWire {
     pub name: ::std::option::Option<::std::string::String>,
     ///Repositories gasho-daemon found inside the folder (when it is not itself in one).
     pub repos: ::std::vec::Vec<SessionWireReposItem>,
+    ///Whether the daemon part may run the session's agent with the session's account and connection (ctx.session.run, plugin API 1.31), and why not. Absent while the Beta feature plugin-session-run is off, and from an older gasho-daemon.
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub run: ::std::option::Option<SessionRunWire>,
     #[serde(rename = "sessionId")]
     pub session_id: ::std::string::String,
 }
@@ -12428,6 +12574,58 @@ impl ::std::convert::TryFrom<::std::string::String> for SwitchField {
 ///    {
 ///      "type": "object",
 ///      "required": [
+///        "data",
+///        "id",
+///        "stream",
+///        "t"
+///      ],
+///      "properties": {
+///        "data": {
+///          "type": "string"
+///        },
+///        "id": {
+///          "$ref": "#/definitions/Int"
+///        },
+///        "stream": {
+///          "type": "string",
+///          "enum": [
+///            "stdout",
+///            "stderr"
+///          ]
+///        },
+///        "t": {
+///          "type": "string",
+///          "const": "run.output"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "id",
+///        "t"
+///      ],
+///      "properties": {
+///        "code": {
+///          "$ref": "#/definitions/Int"
+///        },
+///        "error": {
+///          "type": "string"
+///        },
+///        "id": {
+///          "$ref": "#/definitions/Int"
+///        },
+///        "t": {
+///          "type": "string",
+///          "const": "run.exit"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
 ///        "t"
 ///      ],
 ///      "properties": {
@@ -12488,6 +12686,20 @@ pub enum ToHost {
         #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
         user: ::std::option::Option<bool>,
     },
+    #[serde(rename = "run.output")]
+    RunOutput {
+        data: ::std::string::String,
+        id: crate::int::Int,
+        stream: ToHostStream,
+    },
+    #[serde(rename = "run.exit")]
+    RunExit {
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        code: ::std::option::Option<crate::int::Int>,
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        error: ::std::option::Option<::std::string::String>,
+        id: crate::int::Int,
+    },
     #[serde(rename = "stop")]
     Stop,
     /// A value this version does not know (sent by a newer peer): read, never written.
@@ -12530,6 +12742,72 @@ impl ::std::convert::From<&Self> for ToHostCode {
 impl ::std::convert::From<crate::int::Int> for ToHostCode {
     fn from(value: crate::int::Int) -> Self {
         Self::Variant0(value)
+    }
+}
+///`ToHostStream`
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "type": "string",
+///  "enum": [
+///    "stdout",
+///    "stderr"
+///  ]
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub enum ToHostStream {
+    #[serde(rename = "stdout")]
+    Stdout,
+    #[serde(rename = "stderr")]
+    Stderr,
+    /// A value this version does not know (sent by a newer peer): read, never written.
+    #[serde(other, skip_serializing)]
+    Unrecognized,
+}
+impl ::std::convert::From<&Self> for ToHostStream {
+    fn from(value: &ToHostStream) -> Self {
+        value.clone()
+    }
+}
+impl ::std::fmt::Display for ToHostStream {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Stdout => f.write_str("stdout"),
+            Self::Stderr => f.write_str("stderr"),
+            Self::Unrecognized => "<unrecognized>".fmt(f),
+        }
+    }
+}
+impl ::std::str::FromStr for ToHostStream {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "stdout" => Ok(Self::Stdout),
+            "stderr" => Ok(Self::Stderr),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for ToHostStream {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<&::std::string::String> for ToHostStream {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for ToHostStream {
+    type Error = self::error::ConversionError;
+    fn try_from(value: ::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
     }
 }
 ///The tokens a working server's sessions started from Gasho used on a day: [YYYY-MM-DD in Japan Standard Time, tokens].
