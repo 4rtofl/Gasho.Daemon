@@ -966,6 +966,11 @@ export interface MachineInfo {
    * Absent from an older one.
    */
   canSwitchAccount?: boolean;
+  /**
+   * Whether gasho-daemon takes session.launch's `tables` (4rtofl/Gasho.Daemon#343). Send `tables` only when it is true:
+   * an older gasho-daemon refuses a session.launch that carries it.
+   */
+  canLaunchTables?: boolean;
   /** Whether gasho-daemon lists the GitHub repositories its GitHub CLI can clone (repo.cloneable). */
   canListCloneable?: boolean;
   /** Whether gasho-daemon opens a login shell in a session's folder in a terminal (terminal.open). */
@@ -2116,6 +2121,11 @@ export type DaemonToHub =
       canPinSessions?: boolean;
       /** Answers session.switchAccount. */
       canSwitchAccount?: boolean;
+      /**
+       * Takes session.launch's `tables` (4rtofl/Gasho.Daemon#343). An older gasho-daemon refuses a session.launch that
+       * carries it (it knows no such field), so it is sent only to one that says this.
+       */
+      canLaunchTables?: boolean;
       /** Answers repo.cloneable. */
       canListCloneable?: boolean;
       /**
@@ -2596,7 +2606,8 @@ export type SessionCommand =
    * canPickAntigravityAccount); the agent's default account when absent. `tables`: give the session the tables of a
    * reply (data-table in visual_guide and visual_check, and the rule's paragraph telling its agent to write a table
    * with it), kept with the session when it is woken, opened again or forked; from a screen that shows them (Gasho
-   * Canary, Gasho.Web). Absent, it is not given them (4rtofl/Gasho.Daemon#343).
+   * Canary, Gasho.Web). Absent, it is not given them (4rtofl/Gasho.Daemon#343). Only to a gasho-daemon that says
+   * canLaunchTables: an older one refuses a session.launch with it.
    */
   | {
       type: "session.launch";

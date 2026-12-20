@@ -372,11 +372,14 @@ pub(super) mod tests {
     }
 
     // 4rtofl/Gasho.Daemon#343: the tables of a reply are not gasho-daemon's to give by itself: a session started now is
-    // given them only when its start asks (session.launch's `tables`), and one that starts again keeps its own.
+    // given them only when its start asks (session.launch's `tables`), and one that starts again keeps its own. It says
+    // it takes `tables` (canLaunchTables), which an app sends only then: an older gasho-daemon refuses a launch with it.
     #[tokio::test]
     async fn the_tables_of_a_reply_are_given_only_to_a_session_whose_start_asked_for_them() {
         let dir = tempfile::tempdir().unwrap();
-        let (d, _sent) = make(dir.path());
+        let (d, mut sent) = make(dir.path());
+        d.emit_capabilities();
+        assert_eq!(last_of(&mut sent, "capabilities")["canLaunchTables"], true);
         let now = d.mcp_tools();
         assert!(now.visuals && !now.table);
         assert!(!now.rule().contains(crate::visuals::TABLE_RULE_TEXT));

@@ -2920,6 +2920,10 @@ impl ::std::convert::TryFrom<::std::string::String> for DaemonPluginStatusState 
 ///        "canLaunch": {
 ///          "type": "boolean"
 ///        },
+///        "canLaunchTables": {
+///          "description": "Takes session.launch's `tables` (4rtofl/Gasho.Daemon#343). An older gasho-daemon refuses a session.launch that carries it (it knows no such field), so it is sent only to one that says this.",
+///          "type": "boolean"
+///        },
 ///        "canListCloneable": {
 ///          "description": "Answers repo.cloneable.",
 ///          "type": "boolean"
@@ -3632,6 +3636,13 @@ pub enum DaemonToHub {
         can_follow_hub: ::std::option::Option<bool>,
         #[serde(rename = "canLaunch")]
         can_launch: bool,
+        ///Takes session.launch's `tables` (4rtofl/Gasho.Daemon#343). An older gasho-daemon refuses a session.launch that carries it (it knows no such field), so it is sent only to one that says this.
+        #[serde(
+            rename = "canLaunchTables",
+            default,
+            skip_serializing_if = "::std::option::Option::is_none"
+        )]
+        can_launch_tables: ::std::option::Option<bool>,
         ///Answers repo.cloneable.
         #[serde(
             rename = "canListCloneable",
