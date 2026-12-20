@@ -20,14 +20,16 @@ use crate::antigravity::{AgyImage, AgyInput, AgyOptions, AgySessions, AgySwitch}
 use crate::codex_sessions::Folder;
 use crate::session_args::Tools;
 
+/// Each process started: (its folder, the account it runs with, the rule given to it).
+type Starts = Arc<Mutex<Vec<(String, Option<String>, String)>>>;
+
 struct Setup {
     _dir: tempfile::TempDir,
     acp: FakeCodexAcp,
     sessions: Arc<AgySessions>,
     events: Arc<Mutex<Vec<HookEvent>>>,
     appended: Arc<Mutex<Vec<TranscriptEntry>>>,
-    /// Each process started: (its folder, the account it runs with, the rule given to it).
-    starts: Arc<Mutex<Vec<(String, Option<String>, String)>>>,
+    starts: Starts,
     file: PathBuf,
     cwd: String,
 }
@@ -65,7 +67,12 @@ impl Setup {
                 tools: Tools::default(),
                 screen: None,
             }),
-            mcp_tools: Arc::new(Tools::default),
+            // Gasho's MCP server is given when it has tools to give.
+            mcp_tools: Arc::new(|| Tools {
+                visuals: true,
+                steps: true,
+                ..Tools::default()
+            }),
             screen_keys: None,
             start: Arc::new(move |cwd, _chat, account, instructions, handler| {
                 starts
@@ -222,11 +229,13 @@ async fn a_session_of_codex_runs_over_codex_acp_an_input_starts_a_turn_and_stopp
 
     s.send(&id, "長く書いて").await;
     until(|| s.info(&id).status == SessionStatus::Busy).await;
-    until(|| s.texts(&id).iter().any(|(_, t)| t.contains("書きはじめ"))).await;
+    until(|| s.acp.params("session/prompt").len() == 2).await;
     assert!(s.sessions.interrupt(&id).await.ok);
     s.idle(&id).await;
     assert_eq!(s.acp.params("session/cancel"), vec![json!({ "sessionId": id })]);
     assert!(s.texts(&id).iter().any(|(_, t)| t == "割り込まれました"));
+    // What it had written is kept.
+    assert!(s.texts(&id).iter().any(|(_, t)| t == "書きはじめ。"));
 }
 
 // ---- 4: the model and effort ----
@@ -718,7 +727,12 @@ async fn stopping_stops_a_command_after_an_exclamation_mark() {
     assert!(s.sessions.interrupt(&id).await.ok);
     s.idle(&id).await;
     assert!(began.elapsed() < std::time::Duration::from_secs(10));
-    assert!(!s.texts(&id).iter().any(|(_, t)| t.contains("のこり")));
+    // Its output has nothing after the sleep (the command itself names it).
+    assert!(
+        !s.texts(&id)
+            .iter()
+            .any(|(_, t)| t.starts_with("<bash-stdout>") && t.contains("のこり"))
+    );
     assert!(s.texts(&id).iter().any(|(_, t)| t.starts_with("<bash-input>sleep 30")));
     // Codex is not asked to cancel: nothing of its ran.
     assert!(s.acp.params("session/cancel").is_empty());
