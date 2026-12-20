@@ -617,11 +617,17 @@ pub fn model_picker_options(screen: &str) -> Vec<PickerOption> {
             continue;
         };
         let label = &m[2];
+        // A label too long for its column wraps, and its ✔ is then drawn at the start of the description column
+        // ("Default             ✔  Opus 5.5" above "(recommended)", in 2.1.353 at 50 columns).
+        let detail = m.get(3).map(|d| d.as_str());
+        let checked_detail = detail.is_some_and(|d| d.starts_with('✔'));
         options.push(PickerOption {
             label: regex!(r"\s*✔\s*$").replace(label, "").trim().to_string(),
-            detail: m.get(3).map(|d| d.as_str().trim().to_string()),
+            detail: detail
+                .map(|d| d.trim_start_matches('✔').trim().to_string())
+                .filter(|d| !d.is_empty()),
             cursor: m.get(1).is_some(),
-            current: label.contains('✔'),
+            current: label.contains('✔') || checked_detail,
         });
     }
     options

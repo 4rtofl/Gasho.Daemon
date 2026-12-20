@@ -357,6 +357,72 @@ fn model_picker_options_reads_the_five_models_of_the_2_1_345_picker_with_default
     assert!(dialog_open(PICKER_2_1_345_DEFAULT));
 }
 
+/// The whole screen of 4rtofl/Gasho.Daemon#325 (Claude Code 2.1.353, 50 columns): the Default row wraps, and its check
+/// is drawn at the start of the description column.
+const PICKER_2_1_353_DEFAULT_WRAPPED: &str = "
+           Claude Code v2.1.353
+ ▐▛███▛█   Opus 5.5 with medium effort
+▝▜██████▀  Claude Ultra
+ ▝▝   ▝▝   ~/…/scratchpad/switch-test
+
+
+
+▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
+  Select model
+  Your pick is the default for new sessions. For
+  other models, use --model.
+
+  ❯ 1.  Default             ✔  Opus 5.5
+        (recommended)
+    2.  Opus 5.5               For complex work
+                               and everyday
+                               tasks
+    3.  Fable 5.2              For your toughest
+                               challenges
+    4.  Sonnet 5.5             Most efficient
+                               for simpler tasks
+    5.  Haiku 5.5              Fastest for quick
+                               answers
+    ▸   More models
+
+  For complex work and everyday tasks
+
+  ◐ Medium effort (default) ←/→ to adjust
+
+  Use /fast to turn on fast mode (Opus 5.5).
+
+  s to use this session only · enter to save ·
+  esc to cancel";
+
+#[test]
+fn model_picker_options_reads_the_check_of_a_wrapped_label_from_the_description_column() {
+    let options = model_picker_options(PICKER_2_1_353_DEFAULT_WRAPPED);
+    assert_eq!(
+        options.iter().map(|o| o.label.as_str()).collect::<Vec<_>>(),
+        ["Default", "Opus 5.5", "Fable 5.2", "Sonnet 5.5", "Haiku 5.5"]
+    );
+    assert_eq!(
+        options.iter().map(|o| (o.cursor, o.current)).collect::<Vec<_>>(),
+        [
+            (true, true),
+            (false, false),
+            (false, false),
+            (false, false),
+            (false, false)
+        ]
+    );
+    // The model Default stands for, without the check (picker_catalog names Default by it).
+    assert_eq!(options[0].detail.as_deref(), Some("Opus 5.5"));
+    assert!(dialog_open(PICKER_2_1_353_DEFAULT_WRAPPED));
+    // The cursor moved down: the check stays on Default.
+    let moved = PICKER_2_1_353_DEFAULT_WRAPPED
+        .replace("  ❯ 1.  Default", "    1.  Default")
+        .replace("    2.  Opus 5.5", "  ❯ 2.  Opus 5.5");
+    let options = model_picker_options(&moved);
+    assert!(!options[0].cursor && options[0].current);
+    assert!(options[1].cursor && !options[1].current);
+}
+
 #[test]
 fn the_model_picker_is_read_only_at_the_bottom_of_the_screen_not_where_the_conversation_quotes_one() {
     let options = model_picker_options(PICKER_DEFAULT_SONNET);
