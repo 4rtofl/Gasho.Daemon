@@ -454,8 +454,9 @@ struct Session {
     opening: Option<Opening>,
     /// The text being written, not recorded yet: (role, text).
     chunk: Option<(TranscriptEntryRole, String)>,
-    /// session/load gives the conversation again: kept only when Gasho has none of it.
-    replay: Option<bool>,
+    /// While session/load gives the conversation again: what it gave, merged with what Gasho kept once it is answered
+    /// (merge_replayed).
+    replay: Option<Vec<TranscriptEntry>>,
     /// The prompts sent, and the last one: the turn goes on until it is answered (an earlier one is answered at once
     /// when another is sent while it runs).
     prompts: u64,
@@ -596,9 +597,6 @@ impl Session {
         blocks: Vec<TranscriptBlock>,
         interrupted: bool,
     ) -> Option<TranscriptEntry> {
-        if self.replay == Some(false) {
-            return None;
-        }
         let entry = TranscriptEntry {
             blocks,
             compaction: None,
@@ -610,12 +608,21 @@ impl Session {
             ts: Some(iso_time(now_ms())),
             uuid: random_uuid(),
         };
-        self.saved.entries.push(entry.clone());
+        if let Some(replayed) = self.replay.as_mut() {
+            replayed.push(entry);
+            return None;
+        }
+        self.keep(entry.clone());
+        Some(entry)
+    }
+
+    /// Keeps an entry of the conversation: the latest MAX_ENTRIES are kept.
+    fn keep(&mut self, entry: TranscriptEntry) {
+        self.saved.entries.push(entry);
         let over = self.saved.entries.len().saturating_sub(MAX_ENTRIES);
         if over > 0 {
             self.saved.entries.drain(..over);
         }
-        Some(entry)
     }
 
     /// Records the text being written.
@@ -875,6 +882,14 @@ fn tool_ids(e: &TranscriptEntry) -> Vec<String> {
             _ => None,
         })
         .collect()
+}
+
+/// What of a conversation the agent gave again (session/load's replay) goes after what Gasho kept of it: all of it
+/// when Gasho kept nothing (a past conversation opened again), else nothing. Gasho's record is fuller than the replay
+/// (its images, the commands after "!", the calls of subagents), and the screen cannot be told to take back entries it
+/// was sent: the replay is never laid over it.
+pub(crate) fn merge_replayed(kept: &[TranscriptEntry], replayed: Vec<TranscriptEntry>) -> Vec<TranscriptEntry> {
+    if kept.is_empty() { replayed } else { Vec::new() }
 }
 
 /// The thinking level of the agent (its `levels`) for an effort level: the same, or the highest it has below it
@@ -2041,7 +2056,7 @@ impl AgySessions {
             if method == "session/load"
                 && let Some(s) = self.lock().session(id, serial)
             {
-                s.replay = Some(fresh);
+                s.replay = Some(Vec::new());
             }
             // The screen tools as a session started now has them (unless it was started without them, or is a chat).
             let tools = if chat { tools } else { tools.again((self.o.mcp_tools)()) };
@@ -2069,8 +2084,17 @@ impl AgySessions {
                 }
                 return Err(NO_SESSION.into());
             };
-            let appended: Vec<TranscriptEntry> = s.flush().into_iter().collect();
-            s.replay = None;
+            // What was written last is replayed too.
+            s.flush();
+            let replayed = s.replay.take().unwrap_or_default();
+            let mut appended = Vec::new();
+            // A load that failed leaves what Gasho kept as it was.
+            if opened.is_ok() {
+                for e in merge_replayed(&s.saved.entries, replayed) {
+                    s.keep(e.clone());
+                    appended.push(e);
+                }
+            }
             let mut learnt = false;
             if let Ok(o) = &opened {
                 let config = o.get("configOptions").unwrap_or(&Value::Null);
