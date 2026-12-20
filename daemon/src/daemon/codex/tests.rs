@@ -2241,13 +2241,17 @@ async fn with_codex_acp_on_a_chat_of_codex_runs_over_codex_acp_read_only_without
     let (d, mut sent) = f.daemon();
     let mut seen = Vec::new();
     let folder = f.folder.to_string_lossy().into_owned();
+    // A chat in a folder of its own, as Just Chat makes one: a session started in a chat's folder is a chat too.
+    let chat_folder = f.tmp.path().join("chat");
+    std::fs::create_dir_all(&chat_folder).unwrap();
+    let chat_folder = chat_folder.to_string_lossy().into_owned();
     let r = ask(
         &d,
         &mut sent,
         &mut seen,
         HubToDaemon::SessionLaunch {
             request_id: "chat".into(),
-            cwd: folder.clone(),
+            cwd: chat_folder.clone(),
             name: None,
             trust: Some(true),
             agent: Some(AgentKind::Codex),
@@ -2296,7 +2300,8 @@ async fn with_codex_acp_on_a_chat_of_codex_runs_over_codex_acp_read_only_without
     assert_eq!(r["ok"], true, "{r}");
     until("the prompt", 5000, || acp.params("session/prompt").len() == 1).await;
 
-    // A session that is not a chat runs in the account's own process, without that config.
+    // A session that is not a chat, started after it in another folder, runs in the account's own process, without
+    // that config.
     let r = ask(&d, &mut sent, &mut seen, launch_codex(&folder, "work", None)).await;
     assert_eq!(r["ok"], true, "{r}");
     // Which process that is (a new one, or one that read codex-acp's models) varies: what is seen is the process
