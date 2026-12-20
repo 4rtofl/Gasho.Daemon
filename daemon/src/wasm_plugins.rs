@@ -73,7 +73,7 @@ const FAILED: &str = "処理に失敗しました。詳しくは、working serve
 
 /// What gasho-daemon gives the parts.
 /// When a session's turn started, and the tool it runs: (name, summary, started at).
-pub type Activity = Activity;
+pub type Activity = (Option<u64>, Option<(String, Option<String>, u64)>);
 
 /// The engine and the linker of the parts, made once; why not, when they cannot be.
 type Built = Result<(Arc<HostEngine>, Arc<Linker<PartState>>), String>;
