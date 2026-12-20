@@ -171,7 +171,7 @@ async fn the_relays_socket_and_what_it_keeps_are_its_users_only() {
     let r = Relay::new(None).await;
     let dir = r.dir.path().join("relays");
     let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
-    assert_eq!(r.relays.names(), [r.name.clone()]);
+    assert_eq!(r.relays.names(), std::slice::from_ref(&r.name));
     assert_eq!(mode(&dir), 0o700);
     assert_eq!(mode(&dir.join(format!("{}.sock", r.name))), 0o600);
     assert_eq!(mode(&dir.join(format!("{}.json", r.name))), 0o600);
@@ -393,7 +393,7 @@ async fn a_relay_says_its_version_and_one_that_speaks_another_protocol_is_told_a
         _ => panic!("a relay of another protocol was attached to"),
     }
     relays.stop(&other).await;
-    until(|| relays.names() == [name.clone()]).await;
+    until(|| relays.names() == std::slice::from_ref(&name)).await;
 }
 
 #[test]
