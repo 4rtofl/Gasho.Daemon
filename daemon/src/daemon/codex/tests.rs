@@ -2299,10 +2299,11 @@ async fn with_codex_acp_on_a_chat_of_codex_runs_over_codex_acp_read_only_without
     // A session that is not a chat runs in the account's own process, without that config.
     let r = ask(&d, &mut sent, &mut seen, launch_codex(&folder, "work", None)).await;
     assert_eq!(r["ok"], true, "{r}");
-    // (It may be the process that read codex-acp's models, started for the account's sessions.)
-    let all = starts.lock().unwrap().clone();
-    let configs: Vec<Option<Value>> = all.iter().map(config_of).collect();
-    assert_eq!(configs.iter().filter(|c| c.is_some()).count(), 1, "{configs:?}");
-    assert!(configs.iter().any(Option::is_none), "{configs:?}");
-    assert_eq!(acp.params("session/new").len(), 2);
+    // Which process that is (a new one, or one that read codex-acp's models) varies: what is seen is the process
+    // each session/new came over.
+    until("the session", 5000, || acp.params("session/new").len() == 2).await;
+    let configs: Vec<Option<Value>> = acp.envs_of("session/new").iter().map(config_of).collect();
+    assert_eq!(configs.len(), 2, "{configs:?}");
+    assert!(configs[0].is_some(), "the chat: {configs:?}");
+    assert!(configs[1].is_none(), "not a chat: {configs:?}");
 }

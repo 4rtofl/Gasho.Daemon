@@ -118,7 +118,7 @@ pub(super) fn accounts_codex_acp(cfg: &DaemonConfig) -> crate::accounts::CodexAc
                 .lock()
                 .unwrap()
                 .push((bin.clone(), env.to_vec()));
-            return Some(Ok(fake.connect(handler)));
+            return Some(Ok(fake.connect_with(handler, env)));
         }
         if !crate::machine::codex_acp_found(&bin) {
             return None;
@@ -223,7 +223,7 @@ pub(super) fn acp_parts(
                 #[cfg(test)]
                 if let Some((_, fake, starts)) = TEST_CODEX_ACP.lock().unwrap().iter().find(|(b, _, _)| *b == bin) {
                     starts.lock().unwrap().push(env.clone());
-                    return Ok(fake.connect(handler));
+                    return Ok(fake.connect_with(handler, &env));
                 }
                 return AcpRpc::spawn(flavor.name, &bin, &[], cwd, &env, handler);
             }
