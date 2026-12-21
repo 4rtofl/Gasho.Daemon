@@ -40,9 +40,9 @@ use crate::managed::{
 use crate::screen::{
     Screen, at_bottom, banner_model, bottom_lines, chrome_onboarding_open, clear_prompt_keys, dialog_open,
     idle_resume_question, mcp_question_open, model_picker_options, notice_key, permission_prompt_re,
-    prompt_box_at_bottom, prompt_box_lines, prompt_fast, prompt_holds, prompt_rule_ultracode, resume_question_open,
-    resume_question_shown, screen_lines, status_line, switch_question, tasks_dialog_open, trust_prompt_re,
-    trust_question, typed_in_box,
+    prompt_box_at_bottom, prompt_box_height, prompt_box_lines, prompt_fast, prompt_holds, prompt_rule_ultracode,
+    question_dialog, resume_question_open, resume_question_shown, screen_lines, status_line, switch_question,
+    tasks_dialog_open, trust_prompt_re, trust_question, typed_in_box,
 };
 use crate::session_args::{
     SessionCommands, agent_worktree_args, chat_read_hooks, guard_hooks, question_hooks, session_commands,
@@ -2309,6 +2309,16 @@ impl Daemon {
         // A paste shows in the box, and an Enter lets go of it, some 10-20 ms after the key (Claude Code 2.1.328).
         let key_step = Duration::from_millis(50);
         let in_time = || hold_until.is_none_or(|h| Instant::now() + TOOL_HOLD_MARGIN < h);
+        // A command's panel takes the place of the box (panel_after_command closes it).
+        let command = text.trim_start().starts_with('/');
+        // Taken: the box lets go of the text, or what Claude Code opens takes the place of the box. A screen whose box
+        // cannot be read says neither: the text may still be in it (4rtofl/Gasho.Daemon#363).
+        let taken = move |s: &Screen| match typed_in_box(s) {
+            Some(_) => !prompt_holds(s, text),
+            None => {
+                command || dialog_open(&s.plain) || question_dialog(&s.plain).is_some() || tasks_dialog_open(&s.plain)
+            }
+        };
         let enter = || async {
             if let Err(e) = t.keys(terminal, &["Enter"]).await {
                 // The key may have reached the pane before the call failed.
@@ -2320,10 +2330,7 @@ impl Daemon {
                 Some(h) => self.l().enter_wait.min(h.saturating_duration_since(Instant::now())),
                 None => self.l().enter_wait,
             };
-            match self
-                .wait_screen(terminal, |s: &Screen| !prompt_holds(s, text), ms, key_step)
-                .await
-            {
+            match self.wait_screen(terminal, taken, ms, key_step).await {
                 // Claude Code's question about resuming the conversation took the place of the box, and maybe the
                 // Enter: the text stays in the box behind it (flush_in answers it, and looks at the box again).
                 Some(s) if resume_question_shown(&s.plain) => TypeResult::Unsure,
@@ -2331,8 +2338,9 @@ impl Daemon {
                 None => TypeResult::Unsure,
             }
         };
+        // A collapsed box's hidden lines are emptied too.
         let clear = |s: Screen| async move {
-            let lines = prompt_box_lines(&s.plain).map_or(1, |l| l.len());
+            let lines = prompt_box_height(&s.plain).unwrap_or(1);
             t.keys(terminal, &clear_prompt_keys(lines)).await
         };
         // The prompt box is mostly there already. Right after a picker or a command, Claude Code is still redrawing;
