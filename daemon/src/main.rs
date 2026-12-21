@@ -46,6 +46,7 @@ mod folders;
 mod git;
 mod git_graph;
 mod github;
+mod github_refs;
 mod hibernate;
 mod history;
 mod hook_relay;

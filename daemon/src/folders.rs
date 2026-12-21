@@ -289,18 +289,18 @@ fn signal_name(sig: i32) -> String {
     }
 }
 
-const NO_GH: &str =
+pub(crate) const NO_GH: &str =
     "この working server に GitHub CLI（gh）がありません。gh を入れて、gh auth login でログインしてください。";
 
 /// gh's error output says that it is not logged in.
-fn gh_logged_out(text: &str) -> Option<String> {
+pub(crate) fn gh_logged_out(text: &str) -> Option<String> {
     re!(r"(?i)gh auth login|not logged in|GH_TOKEN").is_match(text).then(|| {
         "この working server の GitHub CLI（gh）がログインしていません。working server で gh auth login を実行してください。".into()
     })
 }
 
 /// gh's error output says that GitHub could not be reached.
-fn github_unreachable(text: &str) -> Option<String> {
+pub(crate) fn github_unreachable(text: &str) -> Option<String> {
     re!(r"(?i)Could not resolve host|unable to access|Connection timed out|Network is unreachable|Connection refused")
         .is_match(text)
         .then(|| "GitHub につなげませんでした。working server のネットワークを確かめてください。".into())
@@ -308,7 +308,7 @@ fn github_unreachable(text: &str) -> Option<String> {
 
 /// The last line of gh's error output that says something (not the progress of a clone), else `fallback`: at most the
 /// first 300 UTF-16 units, as JavaScript slices.
-fn last_said(text: &str, fallback: &str) -> String {
+pub(crate) fn last_said(text: &str, fallback: &str) -> String {
     let noise = re!(r"^(Cloning into|remote:|Receiving objects|Resolving deltas|Updating files)");
     let last = re!(r"[\r\n]+")
         .split(text)
