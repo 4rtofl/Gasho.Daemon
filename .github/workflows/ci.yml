@@ -120,7 +120,17 @@ jobs:
         if: ${{ !cancelled() && github.event_name == 'pull_request' && steps.install.outcome == 'success' }}
         env:
           BASE: origin/${{ github.base_ref }}
-        run: ael diff --base "$BASE" --fail-on-breaking HEAD </dev/null
+        # Against a base without .ael/ (the pull request that brings it in), every `[ael] ignore` pattern of kcl.mod
+        # counts as a breaking change, so --fail-on-breaking would always fail: there, the diff is only shown, and
+        # whether to take the first spec is decided by a person's review of the Epic's pull request.
+        run: |
+          set -euo pipefail
+          if git cat-file -e "$BASE:.ael/kcl.mod" 2>/dev/null; then
+            ael diff --base "$BASE" --fail-on-breaking HEAD </dev/null
+          else
+            echo "$BASE has no .ael/kcl.mod: ael diff is shown without --fail-on-breaking."
+            ael diff --base "$BASE" HEAD </dev/null
+          fi
       - name: ael check (main)
         if: github.event_name == 'push'
         run: ael check --strict </dev/null
