@@ -25,6 +25,8 @@
 // "session-categories" are a group with an item for each session.
 use std::cell::RefCell;
 use std::io::Write as _;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use serde_json::{Value, json};
 
@@ -44,10 +46,9 @@ use gasho::plugin::{daemons, hub_host, shared, ui_host};
 
 struct Probe;
 
-thread_local! {
-    static CHANGED: RefCell<Vec<Value>> = const { RefCell::new(Vec::new()) };
-    static INITS: RefCell<u32> = const { RefCell::new(0) };
-}
+// Statics, not thread_local: each call of an export (an async task of its own) may have thread-local storage of its own.
+static CHANGED: Mutex<Vec<Value>> = Mutex::new(Vec::new());
+static INITS: AtomicU32 = AtomicU32::new(0);
 
 fn user(e: impl ToString) -> PluginError {
     PluginError::User(e.to_string())
@@ -66,7 +67,7 @@ fn plugin_error(e: PluginError) -> Value {
 
 impl lifecycle::Guest for Probe {
     fn init() -> Result<(), PluginError> {
-        INITS.with(|i| *i.borrow_mut() += 1);
+        INITS.fetch_add(1, Ordering::SeqCst);
         hub_host::log(LogLevel::Info, "probe: init");
         Ok(())
     }
@@ -78,7 +79,7 @@ impl lifecycle::Guest for Probe {
     async fn stop() {}
 
     fn changed(what: String, key: Option<String>) {
-        CHANGED.with(|c| c.borrow_mut().push(json!({"what": what, "key": key})));
+        CHANGED.lock().unwrap().push(json!({"what": what, "key": key}));
     }
 }
 
@@ -170,8 +171,8 @@ async fn call(method: &str, p: Value, context: CallContext) -> Result<Value, Plu
             Ok(v) => json!({"value": v.and_then(|v| serde_json::from_str::<Value>(&v).ok())}),
             Err(e) => plugin_error(e),
         },
-        "changed" => CHANGED.with(|c| Value::Array(c.borrow().clone())),
-        "inits" => INITS.with(|i| json!(*i.borrow())),
+        "changed" => Value::Array(CHANGED.lock().unwrap().clone()),
+        "inits" => json!(INITS.load(Ordering::SeqCst)),
         "log" => {
             hub_host::log(LogLevel::Warn, "probe: hub-host.log");
             println!("probe: stdout");
