@@ -6,7 +6,7 @@ SPDX-License-Identifier: MPL-2.0
 
 # gasho-plugin-host（hub part を動かす）
 
-gasho-plugin-host は、plugin API 2 のプラグインの hub part（`gasho-plugin.json` の `wasm.components.hub`、world `gasho:plugin/hub-plugin` の WebAssembly の component）を、wasmtime で動かすプログラムです（4rtofl/Gasho.Epic#1176）。gasho-hub が、Beta 機能「wasm-plugins」が On のあいだ、子のプロセスとして 1 つ起動します。囲いと限りは gasho-daemon の daemon part と同じ host（`wasm-host/`、crate `gasho-wasm-host`）で、[wasm-plugins.md](wasm-plugins.md) のとおりです。
+gasho-plugin-host は、plugin API 2 のプラグインの hub part（`gasho-plugin.json` の `wasm.components.hub`、world `gasho:plugin/hub-plugin` の WebAssembly の component）を、wasmtime で動かすプログラムです（4rtofl/Gasho.Epic#1176）。gasho-hub が、有効なプラグインに hub part があるあいだ、子のプロセスとして 1 つ起動します。囲いと限りは gasho-daemon の daemon part と同じ host（`wasm-host/`、crate `gasho-wasm-host`）で、[wasm-plugins.md](wasm-plugins.md) のとおりです。
 
 ## 起動と話し方
 

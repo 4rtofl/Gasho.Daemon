@@ -3,9 +3,9 @@
 // SPDX-License-Identifier: MPL-2.0
 
 // gasho-plugin-host: runs the hub parts of plugins of plugin API 2 (WebAssembly components of world
-// gasho:plugin/hub-plugin) beside gasho-hub, which starts it as a child process while the Beta feature wasm-plugins is
-// enabled (4rtofl/Gasho.Epic#1176). The two say HubToPluginHost and PluginHostToHub to each other, one message per line
-// of JSON over the Unix socket this process has at fd 3, as gasho-daemon and `node daemon.js` do (protocol.ts;
+// gasho:plugin/hub-plugin) beside gasho-hub, which starts it as a child process while an enabled plugin has one
+// (4rtofl/Gasho.Epic#1176). The two say HubToPluginHost and PluginHostToHub to each other, one message per line of JSON
+// over the Unix socket this process has at fd 3, as gasho-daemon and `node daemon.js` do (protocol.ts;
 // docs/plugin-host.md tells the rest). It ends, stopping its parts, when the socket closes or on SIGTERM. Its log, and
 // the parts', goes to stderr, one line each.
 //

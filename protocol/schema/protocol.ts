@@ -1970,10 +1970,9 @@ export interface PluginInfo {
    */
   daemon?: Record<string, { state: PluginDaemonState; error?: string; wasm?: boolean }>;
   /**
-   * Its hub part (plugin API 2, hub.wasm) as gasho-plugin-host runs it on the Gasho server: only while the Beta feature
-   * wasm-plugins is enabled and the plugin has one that the Gasho server's gasho-plugin-host serves. The screen draws the
-   * views of the hub part only with it (plugin.view.* without `machine`); without it, as before (web.js, or the daemon
-   * part).
+   * Its hub part (plugin API 2, hub.wasm) as gasho-plugin-host runs it on the Gasho server: only while the plugin has
+   * one that the Gasho server's gasho-plugin-host serves. The screen draws the views of the hub part only with it
+   * (plugin.view.* without `machine`); without it, as before (web.js, or the daemon part).
    */
   hub?: { state: PluginDaemonState; error?: string };
   /** Its components (plugin API 2), for an app that runs a part itself (Gasho.GPUI, the app part). */
@@ -2587,9 +2586,9 @@ export type FromHost =
 
 // ---- a plugin's hub part <-> gasho-hub (gasho-plugin-host, docs/plugin-host.md) ----
 // gasho-hub runs the hub parts of plugins of plugin API 2 (hub.wasm, world gasho:plugin/hub-plugin) with one
-// gasho-plugin-host (Gasho.Daemon's plugin-host/), a child process of its own, while the Beta feature wasm-plugins is
-// enabled and an enabled plugin has a hub part (4rtofl/Gasho.Epic#1176). The two say these to each other as gasho-daemon
-// and `node daemon.js` do: one message per line of JSON over the Unix socket gasho-plugin-host has at fd 3.
+// gasho-plugin-host (Gasho.Daemon's plugin-host/), a child process of its own, while an enabled plugin has a hub part
+// (4rtofl/Gasho.Epic#1176). The two say these to each other as gasho-daemon and `node daemon.js` do: one message per
+// line of JSON over the Unix socket gasho-plugin-host has at fd 3.
 // gasho-plugin-host says hello first; it stops its parts and ends when the socket closes, or on SIGTERM. What it and the
 // parts write to stderr (hub-host.log, and the parts' stdout and stderr), one line each, is for gasho-hub's log; it
 // writes nothing to stdout. A part that fails (traps, past its limits) does not stop the others; it is started again
@@ -2672,7 +2671,7 @@ export type HubToPluginHost =
    * only what changed of `version`, `settings` and `shared` is taken (as plugin.settings and plugin.shared).
    */
   | ({ type: "plugin.start" } & HubPartStart)
-  /** Stops the plugin's hub part (lifecycle.stop, at most 5 s): disabled, removed, or wasm-plugins turned off. */
+  /** Stops the plugin's hub part (lifecycle.stop, at most 5 s): disabled or removed. */
   | { type: "plugin.stop"; plugin: string }
   /** Its settings with scope "hub" changed: lifecycle.changed("settings"). */
   | { type: "plugin.settings"; plugin: string; settings: Record<string, unknown> }
