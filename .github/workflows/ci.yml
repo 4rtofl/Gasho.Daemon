@@ -98,7 +98,6 @@ jobs:
           mkdir -p "$dir/bin"
           cd "$dir"
           gh release download "$AEL_VERSION" -R 0xff-ai/ael -p "$tarball" -p SHA256SUMS
-          printf x >> "$tarball" # AEL の試し：tarball を壊す（4rtofl/Gasho.Daemon#360）。戻す
           # Exactly the tarball's line, or nothing to check against: either fails.
           grep -E "^[0-9a-f]{64}  $tarball\$" SHA256SUMS > tarball.sha256
           test "$(wc -l < tarball.sha256)" -eq 1
