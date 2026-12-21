@@ -15,7 +15,7 @@
 // - "spin": a loop that never ends; "alloc": params.mb megabytes, touched.
 // - "invalidate": ui-host.invalidate(params.instance); "refresh": ui-host.refresh.
 // - "shared-set": shared.set(params.key, params.value); "shared-get": shared.get(params.key).
-// - "hub": hub.call("x", "{}").
+// - "hub": hub.call(params.method, params.params): "x" and {} where they are not given.
 // - "changed": what lifecycle.changed was told, in order.
 // - "log": host.log, and a line on stdout and stderr.
 //
@@ -223,10 +223,14 @@ async fn call(method: &str, p: Value, context: CallContext) -> Result<Value, Plu
             Ok(v) => json!({"value": v.and_then(|v| serde_json::from_str::<Value>(&v).ok())}),
             Err(e) => plugin_error(e),
         },
-        "hub" => match hub::call("x".into(), "{}".into()).await {
-            Ok(v) => json!({"result": v}),
-            Err(e) => plugin_error(e),
-        },
+        "hub" => {
+            let method = p.get("method").and_then(Value::as_str).unwrap_or("x").to_string();
+            let params = p.get("params").cloned().unwrap_or_else(|| json!({})).to_string();
+            match hub::call(method, params).await {
+                Ok(v) => json!({"result": v}),
+                Err(e) => plugin_error(e),
+            }
+        }
         "changed" => CHANGED.with(|c| Value::Array(c.borrow().clone())),
         "log" => {
             host::log(LogLevel::Warn, "probe: host.log");

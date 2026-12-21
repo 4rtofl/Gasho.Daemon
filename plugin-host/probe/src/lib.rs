@@ -16,7 +16,8 @@
 // - "sleep": waits params.ms (in the host: its code does not run meanwhile), then answers.
 // - "invalidate": ui-host.invalidate(params.instance); "refresh": ui-host.refresh.
 // - "shared-set": shared.set(params.key, params.value); "shared-get": shared.get(params.key).
-// - "changed": what lifecycle.changed was told, in order; "inits": how many times init ran in this instance (1).
+// - "changed": what lifecycle.changed was told, in order; "inits": how many times init ran in this instance (1);
+//   "runs": how many times run began in it (1, once the host has called it).
 // - "log": hub-host.log, and a line on stdout and stderr.
 // - "fail": a user error.
 //
@@ -49,6 +50,7 @@ struct Probe;
 // Statics, not thread_local: each call of an export (an async task of its own) may have thread-local storage of its own.
 static CHANGED: Mutex<Vec<Value>> = Mutex::new(Vec::new());
 static INITS: AtomicU32 = AtomicU32::new(0);
+static RUNS: AtomicU32 = AtomicU32::new(0);
 
 fn user(e: impl ToString) -> PluginError {
     PluginError::User(e.to_string())
@@ -73,6 +75,7 @@ impl lifecycle::Guest for Probe {
     }
 
     async fn run() -> Result<(), PluginError> {
+        RUNS.fetch_add(1, Ordering::SeqCst);
         Ok(())
     }
 
@@ -173,6 +176,7 @@ async fn call(method: &str, p: Value, context: CallContext) -> Result<Value, Plu
         },
         "changed" => Value::Array(CHANGED.lock().unwrap().clone()),
         "inits" => json!(INITS.load(Ordering::SeqCst)),
+        "runs" => json!(RUNS.load(Ordering::SeqCst)),
         "log" => {
             hub_host::log(LogLevel::Warn, "probe: hub-host.log");
             println!("probe: stdout");

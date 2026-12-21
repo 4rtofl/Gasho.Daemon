@@ -19,6 +19,15 @@ use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
 /// What gasho-wasm-host says of code that ran too long (watch.rs).
 const TIMED_OUT: &str = gasho_wasm_host::watch::TIMED_OUT;
 
+/// What gasho-plugin-host says, and ends, when fd 3 is not open, or is not a Unix socket (main.rs).
+const FD_3_NOT_OPEN: &str = "fd 3 is not open";
+const FD_3_NOT_A_SOCKET: &str = "fd 3 is not a Unix socket";
+
+fn mode(path: &Path) -> u32 {
+    use std::os::unix::fs::PermissionsExt as _;
+    std::fs::metadata(path).unwrap().permissions().mode() & 0o777
+}
+
 /// A component of the tests, by the variable that names it; none (and a note) where it was not built.
 fn component(var: &str) -> Option<Vec<u8>> {
     match std::env::var(var) {
@@ -269,6 +278,19 @@ async fn a_hub_part_is_started_with_init_and_run_and_said_running() {
     let Some(bytes) = probe() else { return };
     let (mut h, _) = running_probe(&bytes).await;
     assert_eq!(h.call("probe", "inits", json!({})).await.unwrap(), 1);
+    // run is a task of its own beside the calls: it has begun, once, soon after.
+    let until = Instant::now() + Duration::from_secs(20);
+    loop {
+        let runs = h.call("probe", "runs", json!({})).await.unwrap();
+        if runs == 1 {
+            break;
+        }
+        assert_eq!(runs, 0, "run began more than once");
+        assert!(Instant::now() < until, "run was not called");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    // The compiled code it loads is in a folder only this user can enter (its files are run as native code).
+    assert_eq!(mode(&h.dir.path().join("cache")), 0o700);
     let info = h.call("probe", "info", json!({})).await.unwrap();
     assert_eq!(info["id"], "probe");
     assert_eq!(info["version"], "1.0.0");
@@ -276,8 +298,7 @@ async fn a_hub_part_is_started_with_init_and_run_and_said_running() {
     assert_eq!(info["settings"], json!({"mode": "a"}));
     let data = h.data_dir("probe");
     assert_eq!(info["dataDir"], json!(data.to_string_lossy()));
-    use std::os::unix::fs::PermissionsExt as _;
-    assert_eq!(std::fs::metadata(&data).unwrap().permissions().mode() & 0o777, 0o700);
+    assert_eq!(mode(&data), 0o700);
 
     // Settings and shared values that change are told (lifecycle.changed) and read anew.
     h.send(json!({"type": "plugin.settings", "plugin": "probe", "settings": {"mode": "b"}}))
@@ -696,20 +717,96 @@ async fn it_ends_when_the_socket_closes() {
     assert!(status.success(), "{status}");
 }
 
-// `gasho-plugin-host check <hub.wasm>`: what CI's darwin-arm64 runs with the signed binary (完了の条件 7).
+// gasho-plugin-host started with no Unix socket at fd 3 (none, a file, a pipe) ends at once, saying why, before it
+// writes anything there.
+#[test]
+fn it_ends_saying_why_when_fd_3_is_not_a_unix_socket() {
+    use std::io::Read as _;
+    use std::os::fd::FromRawFd as _;
+    use std::os::unix::process::CommandExt as _;
+    let dir = tempfile::tempdir().unwrap();
+    let file = std::fs::File::create(dir.path().join("fd3")).unwrap();
+    let mut fds = [0; 2];
+    // SAFETY: pipe fills the two fds it is given; they are not left to the processes the other tests start.
+    unsafe {
+        assert_eq!(libc::pipe(fds.as_mut_ptr()), 0);
+        for fd in fds {
+            libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC);
+        }
+        libc::fcntl(fds[0], libc::F_SETFL, libc::O_NONBLOCK);
+    }
+    // SAFETY: the two fds are this test's own, just made.
+    let (mut pipe_r, pipe_w) = unsafe { (std::fs::File::from_raw_fd(fds[0]), std::fs::File::from_raw_fd(fds[1])) };
+    for (what, fd, why) in [
+        ("nothing", -1, FD_3_NOT_OPEN),
+        ("a file", file.as_raw_fd(), FD_3_NOT_A_SOCKET),
+        ("a pipe", pipe_w.as_raw_fd(), FD_3_NOT_A_SOCKET),
+    ] {
+        let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_gasho-plugin-host"));
+        cmd.arg("--cache-dir")
+            .arg(dir.path().join("cache"))
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped());
+        // SAFETY: only close, dup2 and fcntl between fork and exec.
+        unsafe {
+            cmd.pre_exec(move || {
+                if fd < 0 {
+                    libc::close(3);
+                } else if fd == 3 {
+                    let flags = libc::fcntl(3, libc::F_GETFD);
+                    libc::fcntl(3, libc::F_SETFD, flags & !libc::FD_CLOEXEC);
+                } else if libc::dup2(fd, 3) < 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        let mut child = cmd.spawn().unwrap();
+        let until = Instant::now() + Duration::from_secs(10);
+        let status = loop {
+            if let Some(s) = child.try_wait().unwrap() {
+                break s;
+            }
+            if Instant::now() > until {
+                let _ = child.kill();
+                panic!("with {what} at fd 3, it did not end");
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        let mut err = String::new();
+        child.stderr.take().unwrap().read_to_string(&mut err).unwrap();
+        assert!(!status.success(), "with {what} at fd 3: {status}");
+        assert!(err.contains(why), "with {what} at fd 3, it said: {err}");
+    }
+    drop(pipe_w);
+    let mut written = [0; 64];
+    match pipe_r.read(&mut written) {
+        Ok(0) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
+        r => panic!("it wrote to the pipe: {r:?} {:?}", String::from_utf8_lossy(&written)),
+    }
+    assert_eq!(std::fs::read(dir.path().join("fd3")).unwrap(), b"");
+}
+
+// `gasho-plugin-host check <hub.wasm>`: what CI's darwin-arm64 runs with the signed binary (完了の条件 7). It runs in
+// a folder of its own under $TMPDIR, removed after.
 #[test]
 fn check_runs_a_hub_part_once() {
     let Some(bytes) = probe() else { return };
     let dir = tempfile::tempdir().unwrap();
     let file: &Path = &dir.path().join("hub.wasm");
     std::fs::write(file, &bytes).unwrap();
+    let tmp = tempfile::tempdir().unwrap();
     let out = std::process::Command::new(env!("CARGO_BIN_EXE_gasho-plugin-host"))
         .arg("check")
         .arg(file)
+        .env("TMPDIR", tmp.path())
         .output()
         .unwrap();
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     let r: Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(r["echo"]["params"], json!({"check": true}));
     assert_eq!(r["tree"]["nodes"].as_array().map(Vec::len), Some(4));
+    assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 0);
 }

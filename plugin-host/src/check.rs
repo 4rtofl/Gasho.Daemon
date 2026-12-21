@@ -110,3 +110,28 @@ pub fn main(args: &[String]) -> Result<ExitCode, String> {
     println!("{out}");
     Ok(ExitCode::SUCCESS)
 }
+
+#[cfg(test)]
+mod tests {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    use super::*;
+
+    // The folder check runs in holds the compiled code it loads (run as native code): it is a new one each time, that
+    // only this user can enter, so none that another put under $TMPDIR is taken.
+    #[test]
+    fn check_runs_in_a_new_folder_only_its_user_can_enter() {
+        let tmp = tempfile::tempdir().unwrap();
+        let a = work_dir(tmp.path()).unwrap();
+        let b = work_dir(tmp.path()).unwrap();
+        assert_ne!(a.path(), b.path());
+        for d in [&a, &b] {
+            assert_eq!(d.path().parent(), Some(tmp.path()));
+            let mode = std::fs::metadata(d.path()).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o700);
+        }
+        let (a_path, b_path) = (a.path().to_path_buf(), b.path().to_path_buf());
+        drop((a, b));
+        assert!(!a_path.exists() && !b_path.exists());
+    }
+}

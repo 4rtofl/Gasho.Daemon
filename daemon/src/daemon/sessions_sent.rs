@@ -359,4 +359,33 @@ mod tests {
         d.emit_sessions();
         assert_eq!(lists(&mut sent), [json!(["sessions", null, ["a"]])]);
     }
+
+    // The daemon parts' hub.call goes to the Gasho server only while it says it relays it (hub.features "plugin.hub"),
+    // not by its version: an older one, which says nothing, gets none, and nor does one that says only other things.
+    #[tokio::test]
+    async fn hub_call_goes_to_the_gasho_server_only_while_it_says_it_relays_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let (d, _sent) = make(dir.path());
+        let w = d.plugins.component_host().unwrap().clone();
+        let relays = || match w.ask_hub() {
+            Some((id, _)) => {
+                w.forget_hub(&id);
+                true
+            }
+            None => false,
+        };
+        d.on_ready();
+        assert!(!relays());
+        d.on_hub_message(HubToDaemon::HubFeatures {
+            features: vec![gasho_protocol::HubFeature::SessionsChanged],
+        });
+        assert!(!relays());
+        d.on_hub_message(HubToDaemon::HubFeatures {
+            features: vec![gasho_protocol::HubFeature::PluginHub],
+        });
+        assert!(relays());
+        // Connected again: none until the Gasho server says it again.
+        d.on_ready();
+        assert!(!relays());
+    }
 }

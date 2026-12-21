@@ -98,7 +98,8 @@ jobs:
             plugin-host/probe
       # The tests' components of the plugins of plugin API 2, for wasm32-wasip3: a daemon part (wasm-host/probe), which
       # the tests of wasm_plugins.rs and of gasho-plugin-host run (GASHO_WASM_PROBE), and a hub part (plugin-host/probe),
-      # which gasho-plugin-host's run (GASHO_HUB_PROBE). The tests fail without them in CI.
+      # which gasho-plugin-host's run, and wasm_plugins.rs's with gasho-plugin-host (GASHO_HUB_PROBE). The tests fail
+      # without them in CI.
       - if: matrix.command == 'test'
         name: the tests' components
         run: |
