@@ -370,6 +370,7 @@ async fn methods_are_called_with_the_caller_and_answered_within_their_time() {
     // Code that runs past it is stopped (at the least time a call may run, 5 s), and the part starts again.
     let id = h.ask("probe", "spin", json!({}), 5000, json!({})).await;
     assert_eq!(h.answer(&id, Duration::from_secs(15)).await, Err(TIMED_OUT.into()));
+    h.state("probe", "failed").await;
     h.state("probe", "running").await;
     assert_eq!(h.call("probe", "inits", json!({})).await.unwrap(), 1);
 }
@@ -525,10 +526,13 @@ async fn a_part_that_fails_or_never_ends_leaves_the_others_running() {
         json!({"b": 1})
     );
     assert_eq!(h.answer(&spin, Duration::from_secs(15)).await, Err(TIMED_OUT.into()));
+    h.state("probe", "failed").await;
+    h.state("probe", "running").await;
 
     // A part that traps fails with why, starts again later; the other goes on.
     assert!(h.call("probe", "panic", json!({})).await.is_err());
     assert_eq!(h.call("other", "echo", json!({})).await.unwrap()["caller"], "app");
+    h.state("probe", "failed").await;
     h.state("probe", "running").await;
     assert_eq!(h.call("probe", "inits", json!({})).await.unwrap(), 1);
     assert!(h.child.try_wait().unwrap().is_none());
