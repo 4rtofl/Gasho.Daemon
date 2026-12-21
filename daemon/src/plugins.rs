@@ -1067,8 +1067,6 @@ mod tests {
         dir: tempfile::TempDir,
         /// The events sent, with when.
         events: Vec<(String, Value, Instant)>,
-        /// The Beta feature wasm-plugins.
-        beta: Arc<std::sync::atomic::AtomicBool>,
     }
 
     /// What the components ask of gasho-daemon, here: nothing is there.
@@ -1100,7 +1098,6 @@ mod tests {
     fn probe(enabled: bool) -> Probe {
         let dir = tempfile::tempdir().unwrap();
         let (tx, sent) = mpsc::unbounded_channel();
-        let beta = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let wasm = crate::wasm_plugins::WasmPlugins::new(crate::wasm_plugins::WasmOptions {
             cache_dir: dir.path().join("wasm"),
             data_dir: dir.path().join("data"),
@@ -1144,17 +1141,12 @@ mod tests {
             run: crate::plugin_host::testing::no_runs(),
             enabled,
             wasm: Some(wasm),
-            wasm_on: {
-                let beta = beta.clone();
-                Arc::new(move || beta.load(std::sync::atomic::Ordering::SeqCst))
-            },
         });
         Probe {
             runner,
             sent,
             dir,
             events: Vec::new(),
-            beta,
         }
     }
 
@@ -1174,18 +1166,14 @@ mod tests {
         }
     }
 
-    // 完了の条件 1 and 3: with the Beta feature wasm-plugins, a plugin with a component runs it (here it cannot be got,
-    // so it fails with why) and plugin.status says the plugin API 2 served; without it, daemon.js runs, as before.
+    // 4rtofl/Gasho.Daemon#343: with no Beta feature to enable, a plugin with a component runs it (here it cannot be
+    // got, so it fails with why) and plugin.status says the plugin API 2 served. A component of a plugin API 2 this
+    // gasho-daemon does not serve is not run, and with GASHO_PLUGINS=none nothing runs: daemon.js, as before.
     #[tokio::test]
-    async fn the_component_runs_in_place_of_daemon_js_only_with_the_beta_feature() {
+    async fn the_component_runs_in_place_of_daemon_js_with_no_beta_feature() {
         let mut p = probe(true);
         let sha = "a".repeat(64);
         p.runner.update(vec![with_component("0123456789abcdef", &sha)]);
-        let st = last_status(&mut p.sent).await;
-        assert_eq!(st["wasmApi"], Value::Null);
-        assert_eq!(st["plugins"][0]["sha256"], Value::Null, "{st}");
-        p.beta.store(true, std::sync::atomic::Ordering::SeqCst);
-        p.runner.wasm_changed();
         crate::plugin_host::testing::until(|| {
             p.runner
                 .opts
@@ -1210,20 +1198,21 @@ mod tests {
             ),
             (json!(sha), json!("failed"), json!(OFFLINE))
         );
-        p.beta.store(false, std::sync::atomic::Ordering::SeqCst);
-        p.runner.wasm_changed();
-        p.runner.status(true);
-        let st = last_status(&mut p.sent).await;
-        assert_eq!(st["wasmApi"], Value::Null);
-        assert_eq!(st["plugins"][0]["sha256"], Value::Null, "{st}");
         // A component of a plugin API 2 this gasho-daemon does not serve is not run: daemon.js is.
         let mut newer = with_component("0123456789abcdef", &sha);
         newer.wasm.as_mut().unwrap().api = "2.99".into();
-        p.beta.store(true, std::sync::atomic::Ordering::SeqCst);
         p.runner.update(vec![newer]);
         p.runner.status(true);
         let st = last_status(&mut p.sent).await;
         assert_eq!(st["plugins"][0]["sha256"], Value::Null, "{st}");
+
+        // With GASHO_PLUGINS=none, no component runs, and no plugin API 2 is said.
+        let mut none = probe(false);
+        none.runner.update(vec![with_component("0123456789abcdef", &sha)]);
+        none.runner.status(true);
+        let st = last_status(&mut none.sent).await;
+        assert_eq!(st["wasmApi"], Value::Null, "{st}");
+        assert!(none.runner.opts.wasm.as_ref().unwrap().status().is_empty(), "{st}");
     }
 
     /// The last plugin.status sent so far (waiting for one when none was).
