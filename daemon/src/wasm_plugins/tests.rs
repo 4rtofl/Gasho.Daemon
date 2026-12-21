@@ -615,3 +615,89 @@ async fn shared_values_are_set_through_the_gasho_server_and_hub_has_no_part() {
     );
     assert_eq!(h.call("probe", "hub", json!({}), false).await.unwrap()["user"], NO_HUB);
 }
+
+// 完了の条件 6: the daemon part's hub.call goes to the Gasho server (plugin.hub.call) when it relays it (hub.features
+// "plugin.hub"), and gives the part the hub part's answer (plugin.hub.result); without it, there is no hub part.
+#[tokio::test(flavor = "multi_thread")]
+async fn hub_call_goes_through_the_gasho_server_to_the_hub_part() {
+    let Some(bytes) = probe() else { return };
+    let mut h = harness(bytes);
+    h.plugins.update(vec![entry("probe", &h.sha, &[], &[])]);
+    h.running("probe").await;
+    assert_eq!(h.call("probe", "hub", json!({})).await.unwrap()["user"], NO_HUB);
+
+    h.plugins.relays_hub_calls(true);
+    let ask = |plugins: Arc<WasmPlugins>| {
+        tokio::spawn(async move {
+            plugins
+                .request(
+                    "probe",
+                    None,
+                    "hub".into(),
+                    Some(json!({})),
+                    Duration::from_secs(15),
+                    false,
+                    "app",
+                )
+                .await
+        })
+    };
+    let call = ask(h.plugins.clone());
+    let request_id = loop {
+        if let Some(DaemonToHub::PluginHubCall {
+            request_id,
+            plugin,
+            method,
+            params,
+        }) = h.sent.recv().await
+        {
+            assert_eq!((plugin.as_str(), method.as_str()), ("probe", "x"));
+            assert_eq!(params, Some(json!({})));
+            break request_id;
+        }
+    };
+    h.plugins.hub_result(&request_id, Some(json!({"from": "hub"})), None);
+    let r = call.await.unwrap().unwrap().unwrap();
+    assert_eq!(r["result"], json!({"from": "hub"}).to_string());
+
+    // An error of the Gasho server (or of the hub part) is the part's user error.
+    let call = ask(h.plugins.clone());
+    let request_id = loop {
+        if let Some(DaemonToHub::PluginHubCall { request_id, .. }) = h.sent.recv().await {
+            break request_id;
+        }
+    };
+    h.plugins
+        .hub_result(&request_id, None, Some("hub の part が動いていません。".into()));
+    assert_eq!(
+        call.await.unwrap().unwrap().unwrap()["user"],
+        "hub の part が動いていません。"
+    );
+
+    h.plugins.relays_hub_calls(false);
+    assert_eq!(h.call("probe", "hub", json!({})).await.unwrap()["user"], NO_HUB);
+}
+
+// A call that the Gasho server sends with a caller (daemons.call of the hub part: "hub") gets it as call-context.caller.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_call_from_the_hub_part_has_the_caller_hub() {
+    let Some(bytes) = probe() else { return };
+    let h = harness(bytes);
+    h.plugins.update(vec![entry("probe", &h.sha, &[], &[])]);
+    h.running("probe").await;
+    let r = h
+        .plugins
+        .request(
+            "probe",
+            None,
+            "echo".into(),
+            Some(json!({})),
+            Duration::from_secs(15),
+            false,
+            "hub",
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(r["caller"], "hub");
+}
