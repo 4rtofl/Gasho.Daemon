@@ -281,6 +281,17 @@ pub fn write_service_file(file: &Path, text: &str) -> Result<bool, String> {
     Ok(true)
 }
 
+/// Puts `program` at the copy's path when the service's file `text` starts the copy (macOS), before the file is
+/// written: launchd cannot start a copy that is not there, and it reads the file at the next login too.
+pub fn place_copy_for(layout: &Layout, text: &str, program: &Path) -> Result<(), String> {
+    if setup::service_form(text, layout) != Some(setup::ServiceForm::Copy) {
+        return Ok(());
+    }
+    crate::install::place_service_copy(program, layout)
+        .map(|_| ())
+        .map_err(|e| format!("{}: {e}", layout.service_copy.display()))
+}
+
 /// Has the service manager read the service's file again and (re)start the daemon with it.
 pub fn activate(file: &Path) -> Result<(), String> {
     // SAFETY: getuid(2) cannot fail.

@@ -271,6 +271,40 @@ fn the_service_s_file_is_written_when_it_changes_and_the_one_before_kept() {
 }
 
 #[test]
+fn the_copy_is_put_in_place_before_the_agent_that_starts_it_is_written() {
+    let dir = tempfile::tempdir().unwrap();
+    let l = layout_in(&dir.path().join("daemon"));
+    std::fs::create_dir_all(&l.root).unwrap();
+    let program = dir.path().join("unpacked/gasho-daemon");
+    write_exec(&program, "#!/bin/sh\necho 1.0.0\n");
+    let home = dir.path().to_string_lossy().into_owned();
+    let plist = |argv: &[String]| {
+        setup::launchd_plist(&setup::ServiceInput {
+            argv,
+            cwd: &home,
+            path: "/usr/bin:/bin",
+            home: &home,
+        })
+    };
+    // The agent of the form before starts current through /bin/sh: no copy.
+    place_copy_for(&l, &plist(&crate::install::managed_argv("/n/node", &l)), &program).unwrap();
+    assert!(!l.service_copy.exists());
+    // launchd cannot start a copy that is not there.
+    place_copy_for(&l, &plist(&crate::install::copy_argv(&l)), &program).unwrap();
+    assert_eq!(
+        std::fs::read(&l.service_copy).unwrap(),
+        std::fs::read(&program).unwrap()
+    );
+    // Where it cannot be put, it says so, before the agent is written.
+    let nowhere = layout_in(&dir.path().join("not-there"));
+    let error = place_copy_for(&nowhere, &plist(&crate::install::copy_argv(&nowhere)), &program).unwrap_err();
+    assert!(
+        error.contains(&nowhere.service_copy.to_string_lossy().into_owned()),
+        "{error}"
+    );
+}
+
+#[test]
 fn what_is_installed_decides_how_it_is_taken_over() {
     let dir = tempfile::tempdir().unwrap();
     let l = layout_in(&dir.path().join("daemon"));

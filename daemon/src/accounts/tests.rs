@@ -253,6 +253,7 @@ impl Setup {
             claude_bin: fake_claude(&bin, &root.join("claude-home")),
             codex_bin: fake_codex(&bin, &root.join("codex-home")),
             agy_bin: fake_agy(&bin, &root.join("agy-home"), &root.join("state/accounts/antigravity")),
+            codex_acp: None,
             changed: Arc::new(move || {
                 changes.fetch_add(1, Ordering::SeqCst);
             }),
@@ -1231,4 +1232,78 @@ fn a_cvp_setting_read_from_accounts_json_keeps_only_claude_s_saved_logins() {
         [kept, HOME]
     );
     assert!(cleaned.codex.cvp.is_empty());
+}
+
+// ---- Over codex-acp (4rtofl/Gasho.Daemon#349) ----
+
+#[test]
+fn what_codex_acp_tells_of_its_login_is_an_accounts_state_with_its_email_and_plan() {
+    assert_eq!(
+        codex_acp_state_of(&json!({ "state": "authenticated", "accounts": [
+            { "label": "ChatGPT Plus", "active": true, "email": "c@example.com", "organization": "Work" },
+        ] })),
+        Some(AccountState {
+            status: AgentStatus::Available,
+            email: Some("c@example.com".into()),
+            plan: Some("plus".into()),
+        })
+    );
+    // A plan Codex names in two words, as codex-acp capitalizes it.
+    assert_eq!(
+        codex_acp_state_of(
+            &json!({ "state": "authenticated", "accounts": [{ "label": "ChatGPT Self_serve", "active": true }] })
+        )
+        .and_then(|s| s.plan),
+        Some("self_serve".into())
+    );
+    // A login with an API key, or a gateway: no email address, no plan.
+    assert_eq!(
+        codex_acp_state_of(
+            &json!({ "state": "authenticated", "accounts": [{ "label": "OpenAI API key", "active": true }] })
+        ),
+        Some(AccountState {
+            status: AgentStatus::Available,
+            email: None,
+            plan: None,
+        })
+    );
+    assert_eq!(
+        codex_acp_state_of(&json!({ "state": "not_required" })).map(|s| s.status),
+        Some(AgentStatus::Available)
+    );
+    assert_eq!(
+        codex_acp_state_of(&json!({ "state": "unauthenticated" })).map(|s| s.status),
+        Some(AgentStatus::LoginRequired)
+    );
+    // Not told yet: read as it is now.
+    assert_eq!(codex_acp_state_of(&json!({ "state": "unknown" })), None);
+    assert_eq!(codex_acp_state_of(&json!({})), None);
+}
+
+/// Starts the stand-in for codex-acp in place of the real one, with the environment it is given.
+fn fake_codex_acp(acp: &crate::codex_acp::fake::FakeCodexAcp) -> CodexAcpStart {
+    let acp = acp.clone();
+    Arc::new(move |_env: &[(String, String)], handler| Some(Ok(acp.connect(handler))))
+}
+
+#[tokio::test]
+async fn with_codex_acp_the_state_of_an_account_is_read_with_auth_status_and_as_now_when_it_tells_none_in_time() {
+    let t = Setup::new();
+    let acp = crate::codex_acp::fake::FakeCodexAcp::new();
+    acp.world.lock().unwrap().email = "acp@example.com".into();
+    let mut o = Setup::options(t.dir.path(), Arc::default());
+    o.codex_acp = Some(fake_codex_acp(&acp));
+    let accounts = Accounts::load(o);
+    accounts.refresh(Agent::Codex).await;
+    let home = &accounts.machine(false, true, false).codex.unwrap().accounts[0];
+    assert_eq!(home.email.as_deref(), Some("acp@example.com"));
+    assert_eq!(home.plan.as_deref(), Some("plus"));
+    assert_eq!(acp.received("auth/status").len(), 1);
+
+    // It says "unknown", and no auth/status_update comes in time: Codex's app-server is read as now.
+    acp.world.lock().unwrap().never_status = true;
+    accounts.refresh(Agent::Codex).await;
+    let home = &accounts.machine(false, true, false).codex.unwrap().accounts[0];
+    assert_eq!(home.status, AgentStatus::Available);
+    assert_eq!(home.email.as_deref(), Some("codex@example.com"));
 }

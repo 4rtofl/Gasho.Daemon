@@ -97,6 +97,12 @@ fn plain(text: &str) -> Option<String> {
     (!plain.is_empty()).then(|| plain.to_string())
 }
 
+/// A title as a past conversation of Codex has it: as one line, without tags, its first 80 characters; None if nothing
+/// is left.
+pub(crate) fn one_line(text: &str) -> Option<String> {
+    plain(text).map(|p| clip_chars(&p, 80))
+}
+
 /// The first `max` characters (code points) of a text, with "…" when it was longer.
 fn clip_chars(text: &str, max: usize) -> String {
     if text.chars().count() <= max {

@@ -29,6 +29,7 @@ mod automations;
 mod chat;
 mod claude_tmp;
 mod codex;
+mod codex_acp;
 mod codex_limits;
 mod codex_map;
 mod codex_rpc;
@@ -73,6 +74,7 @@ mod self_update;
 mod senju;
 mod session_args;
 mod sessions;
+mod settings;
 mod setup;
 mod shells;
 mod skills;
@@ -111,6 +113,9 @@ use crate::terminal::{SessionTerminals, Terminals, Zellij, native_host};
 use crate::update_cli::{UPDATE_USAGE, UpdateCliIo, update_command};
 use crate::util::home_dir;
 
+/// `gasho-daemon setting`'s lines of the usage.
+const SETTING_USAGE: &str = settings::USAGE;
+
 fn usage(command: &str) -> String {
     format!(
         "usage: {command} <command>
@@ -142,6 +147,7 @@ fn usage(command: &str) -> String {
 {AUTOMATION_USAGE}
 {ACCOUNT_USAGE}
 {UPDATE_USAGE}
+{SETTING_USAGE}
   mcp                                              serve Gasho's MCP server on stdio (visual_guide, visual_check,
                                                    set_steps); the sessions Gasho starts are given it
   version                                          print the version
@@ -279,6 +285,14 @@ fn service_file_or_err(command: &str) -> Result<PathBuf, String> {
 fn service_install(install: &Install, layout: &Layout, command: &str) -> Result<(), String> {
     let file = service_file_or_err(command)?;
     let text = service_text(install, layout, command)?;
+    // The copy launchd starts (macOS): current's gasho-daemon, or this one when current has none (the TypeScript one).
+    let current = install::binary_in(&layout.current);
+    let program = if install::executable(&current) {
+        std::fs::canonicalize(&current).unwrap_or(current)
+    } else {
+        this_program()
+    };
+    installer::place_copy_for(layout, &text, &program)?;
     installer::write_service_file(&file, &text)?;
     installer::activate(&file)?;
     println!(
@@ -373,6 +387,7 @@ async fn install_release(args: &[String], layout: &Layout) -> Result<ExitCode, S
 
     let managed = installer::managed(version);
     let text = service_text(&managed, layout, command)?;
+    installer::place_copy_for(layout, &text, &install::binary_in(&dir))?;
     let mut code = ExitCode::SUCCESS;
     match found {
         installer::Found::This => {
@@ -446,26 +461,62 @@ async fn install_release(args: &[String], layout: &Layout) -> Result<ExitCode, S
 }
 
 /// On macOS, the service's gasho-daemon runs from its copy at a path that stays across versions, for macOS to keep what
-/// the user allowed it (install::place_service_copy). Before the trial (start_on_trial): a start counted before it would
-/// be counted again by the copy, and taken for a failure. Returns only when it cannot (then it runs from its version's
-/// folder, as before).
+/// the user allowed it (install::place_service_copy). launchd starts the copy itself, which becomes the version
+/// `current` links to (install::copy_start); an agent of the form before, until launchd loads it again, starts
+/// current's gasho-daemon, which puts a copy of itself there and runs it. Before the trial (start_on_trial): a start
+/// counted before it would be counted again by the copy, and taken for a failure. Returns only when it runs as it is.
 fn run_from_service_copy(layout: &Layout) {
     use std::os::unix::process::CommandExt;
-    match install::place_service_copy(&this_program(), layout) {
-        Ok(None) => {}
-        Ok(Some(copy)) => {
-            let e = std::process::Command::new(&copy)
-                .args(std::env::args_os().skip(1))
-                .exec();
+    let program = this_program();
+    let args = || std::env::args_os().skip(1);
+    if !install::is_service_copy(&program, layout) {
+        match install::place_service_copy(&program, layout) {
+            Ok(None) => {}
+            Ok(Some(copy)) => {
+                let e = std::process::Command::new(&copy).args(args()).exec();
+                log!(
+                    "could not run {}: {e}; running from the version's folder",
+                    copy.display()
+                );
+            }
+            Err(e) => log!(
+                "could not copy gasho-daemon to {}: {e}; running from the version's folder",
+                layout.service_copy.display()
+            ),
+        }
+        return;
+    }
+    match install::copy_start(layout, DAEMON_VERSION) {
+        install::CopyStart::Run => {}
+        install::CopyStart::Replace(current) => {
+            match install::place_service_copy(&current, layout) {
+                Ok(_) => {
+                    let e = std::process::Command::new(&layout.service_copy).args(args()).exec();
+                    log!("could not run {}: {e}", layout.service_copy.display());
+                }
+                Err(e) => log!(
+                    "could not copy {} to {}: {e}",
+                    current.display(),
+                    layout.service_copy.display()
+                ),
+            }
+            // From its version's folder: macOS still takes the copy for the program launchd started.
+            let e = std::process::Command::new(&current).args(args()).exec();
             log!(
-                "could not run {}: {e}; running from the version's folder",
-                copy.display()
+                "could not run {}: {e}; running {DAEMON_VERSION} as it is",
+                current.display()
             );
         }
-        Err(e) => log!(
-            "could not copy gasho-daemon to {}: {e}; running from the version's folder",
-            layout.service_copy.display()
-        ),
+        install::CopyStart::TypeScript(cli) => {
+            let e = std::process::Command::new(self_update::node_of())
+                .arg(&cli)
+                .args(args())
+                .exec();
+            log!(
+                "could not run {} on Node.js: {e}; running {DAEMON_VERSION} as it is",
+                cli.display()
+            );
+        }
     }
 }
 
@@ -891,6 +942,12 @@ fn main() -> ExitCode {
             let code = runtime()?.block_on(update_command(&args[1..], &io))?;
             Ok(ExitCode::from(code))
         })(),
+        // The settings of this working server (settings.rs): written into the state folder, read by the daemon when a
+        // session starts, so the daemon need not run.
+        "setting" => settings::command(&state_dir(), &args[1..]).map(|said| {
+            println!("{said}");
+            ExitCode::SUCCESS
+        }),
         // Gasho's MCP server on stdio, which the sessions Gasho starts are given (mcp.rs).
         "mcp" => Ok(ExitCode::from(mcp::main(&args[1..]) as u8)),
         // A mock agent, which gasho-daemon runs in place of an agent's CLI when the mocks are on (mock_agents.rs).

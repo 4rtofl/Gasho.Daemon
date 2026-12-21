@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use std::os::unix::fs::PermissionsExt;
 
 use super::*;
-use crate::install::{binary_in, layout_in, managed_argv};
+use crate::install::{binary_in, copy_argv, layout_in, managed_argv};
 
 const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/service");
 
@@ -438,6 +438,50 @@ fn the_nodejs_of_a_services_file_is_read_back_and_doctor_warns_about_homebrews_f
     let ok = service_node_check(&unit("/opt/homebrew/opt/node/bin/node"), "x", &|n| n.into()).unwrap();
     assert_eq!(ok.level, Level::Ok);
     assert_eq!(service_node_check("", "x", &|n| n.into()), None);
+}
+
+#[test]
+fn on_macos_launchd_starts_the_copy_itself_and_the_agent_of_the_form_before_is_rewritten_to_it_only_as_written() {
+    let layout = layout_in(Path::new("/Users/u/.local/share/gasho/daemon"));
+    let node = "/opt/homebrew/opt/node/bin/node";
+    let path = service_path(node, Some("/usr/bin:/bin"));
+    let plist = |argv: &[String]| {
+        launchd_plist(&ServiceInput {
+            argv,
+            cwd: "/Users/u",
+            path: &path,
+            home: "/Users/u",
+        })
+    };
+    // The program launchd starts (launchctl print's program) is the copy, at the path that stays across versions:
+    // macOS keeps what the user allowed by that path.
+    let copy = plist(&copy_argv(&layout));
+    assert_eq!(service_form(&copy, &layout), Some(ServiceForm::Copy));
+    assert_eq!(
+        service_argv(&copy).unwrap(),
+        ["/Users/u/.local/share/gasho/daemon/gasho-daemon", "run"]
+    );
+    // It names no Node.js: the TypeScript one runs on the first node on the service's PATH, Node.js's folder first.
+    assert_eq!(service_node(&copy), None);
+    assert!(path.starts_with("/opt/homebrew/opt/node/bin:"), "{path}");
+
+    // The agent of the form before (SERVICE_SCRIPT on current), as `service install` wrote it: the same file but for
+    // what launchd starts.
+    let before = plist(&managed_argv(node, &layout));
+    assert_eq!(copy_plist_of(&before, &layout).as_deref(), Some(copy.as_str()));
+    // The copy's already, a systemd unit, one changed by hand, another layout's: left as they are.
+    assert_eq!(copy_plist_of(&copy, &layout), None);
+    let unit = systemd_unit(&ServiceInput {
+        argv: &managed_argv(node, &layout),
+        cwd: "/Users/u",
+        path: &path,
+        home: "/Users/u",
+    });
+    assert_eq!(copy_plist_of(&unit, &layout), None);
+    let by_hand = before.replace("<integer>5</integer>", "<integer>10</integer>");
+    assert_ne!(by_hand, before);
+    assert_eq!(copy_plist_of(&by_hand, &layout), None);
+    assert_eq!(copy_plist_of(&before, &layout_in(Path::new("/elsewhere"))), None);
 }
 
 #[test]
