@@ -5,7 +5,7 @@
 // What a daemon part of plugin API 2 imports from gasho-daemon (world gasho:plugin/daemon-plugin): its own state
 // (host), gh (github: a write only in a method of kind "write"), the commands gasho-plugin.json `commands` names
 // (process, with the permission "process"), the sessions and worktrees of this working server, the values the Gasho
-// server keeps for it (shared), its hub part (hub: none here yet), and the apps' redraws (ui-host).
+// server keeps for it (shared), its hub part (hub: through the Gasho server), and the apps' redraws (ui-host).
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, Mutex, Weak};
@@ -38,6 +38,9 @@ const NO_PERMISSION: &str = "gasho-plugin.json の permissions に、この操�
 const BAD_JSON: &str = "値が JSON ではありません。";
 const SHARED_WAIT: Duration = Duration::from_secs(10);
 const NO_SHARED_ANSWER: &str = "Gasho サーバーから答えがありません。";
+/// How long hub.call is waited for: longer than the longest method of the hub part (120 s), and gasho-hub's own wait.
+const HUB_WAIT: Duration = Duration::from_secs(130);
+const NO_HUB_ANSWER: &str = "Gasho サーバーから、hub part の答えがありません。";
 /// process.run: when not given.
 const RUN_TIMEOUT: Duration = Duration::from_secs(30);
 const RUN_MAX_OUTPUT: usize = 8 << 20;
@@ -887,13 +890,39 @@ impl<T: Send + 'static> shared::HostWithStore<T> for PartData {
 impl hub::Host for PartState {}
 
 impl<T: Send + 'static> hub::HostWithStore<T> for PartData {
-    async fn call(
-        _accessor: &Accessor<T, Self>,
-        _method: String,
-        _params: String,
-    ) -> Result<Result<String, PluginError>> {
-        // The hub parts come with gasho-plugin-host (4rtofl/Gasho.Epic#1176).
-        Ok(Err(PluginError::User(NO_HUB.into())))
+    /// Through the Gasho server, which passes it to the plugin's hub part (gasho-plugin-host, 4rtofl/Gasho.Epic#1176):
+    /// plugin.hub.call, answered with plugin.hub.result. A Gasho server that does not relay it has no hub parts.
+    fn call(
+        accessor: &Accessor<T, Self>,
+        method: String,
+        params: String,
+    ) -> impl Future<Output = Result<Result<String, PluginError>>> + Send {
+        let ctx = ctx_of(accessor);
+        async move {
+            let Ok(params) = serde_json::from_str::<Value>(&params) else {
+                return Ok(Err(PluginError::User(BAD_JSON.into())));
+            };
+            let Some(plugins) = ctx.plugins.upgrade() else {
+                return Ok(Err(PluginError::User(NO_HUB.into())));
+            };
+            let Some((request_id, answer)) = plugins.ask_hub() else {
+                return Ok(Err(PluginError::User(NO_HUB.into())));
+            };
+            (ctx.send)(DaemonToHub::PluginHubCall {
+                method,
+                params: Some(params),
+                plugin: ctx.id.clone(),
+                request_id: request_id.clone(),
+            });
+            Ok(match tokio::time::timeout(HUB_WAIT, answer).await {
+                Ok(Ok(Ok(v))) => Ok(v.unwrap_or(Value::Null).to_string()),
+                Ok(Ok(Err(e))) => Err(PluginError::User(e)),
+                _ => {
+                    plugins.forget_hub(&request_id);
+                    Err(PluginError::User(NO_HUB_ANSWER.into()))
+                }
+            })
+        }
     }
 }
 

@@ -232,7 +232,10 @@ struct Inner {
     serial: u64,
     closed: bool,
     shared_asks: HashMap<String, oneshot::Sender<Option<String>>>,
+    hub_asks: HashMap<String, oneshot::Sender<Result<Option<Value>, String>>>,
     next_ask: u64,
+    /// The Gasho server relays hub.call to the hub parts (hub.features "plugin.hub"): forgotten at each welcome.
+    relays_hub_calls: bool,
 }
 
 pub struct WasmPlugins {
@@ -982,6 +985,38 @@ impl WasmPlugins {
     pub fn shared_result(&self, request_id: &str, error: Option<String>) {
         if let Some(tx) = self.inner.lock().unwrap().shared_asks.remove(request_id) {
             let _ = tx.send(error);
+        }
+    }
+
+    /// Whether the Gasho server relays hub.call to the plugins' hub parts (hub.features "plugin.hub").
+    pub fn relays_hub_calls(&self, on: bool) {
+        self.inner.lock().unwrap().relays_hub_calls = on;
+    }
+
+    /// A plugin.hub.call to send: its requestId, and the answer; none when the Gasho server relays none.
+    pub(crate) fn ask_hub(&self) -> Option<(String, oneshot::Receiver<Result<Option<Value>, String>>)> {
+        let mut inner = self.inner.lock().unwrap();
+        if !inner.relays_hub_calls {
+            return None;
+        }
+        inner.next_ask += 1;
+        let id = format!("wasm-hub-{}", inner.next_ask);
+        let (tx, rx) = oneshot::channel();
+        inner.hub_asks.insert(id.clone(), tx);
+        Some((id, rx))
+    }
+
+    pub(crate) fn forget_hub(&self, request_id: &str) {
+        self.inner.lock().unwrap().hub_asks.remove(request_id);
+    }
+
+    /// plugin.hub.result: what the hub part's method returned, or why it failed (for the person).
+    pub fn hub_result(&self, request_id: &str, result: Option<Value>, error: Option<String>) {
+        if let Some(tx) = self.inner.lock().unwrap().hub_asks.remove(request_id) {
+            let _ = tx.send(match error {
+                Some(e) => Err(e),
+                None => Ok(result),
+            });
         }
     }
 

@@ -807,6 +807,10 @@ impl Daemon {
         // Also tells the Gasho server that this gasho-daemon runs plugins.
         self.plugins.status(true);
         self.plugins.connected();
+        // Said again by this connection's Gasho server, if it relays them (hub.features).
+        if let Some(w) = self.plugins.component_host() {
+            w.relays_hub_calls(false);
+        }
     }
 
     /// Whether the Claude Code running `session_id` in `cwd` is one that a plugin's daemon part runs in its own folder
@@ -1726,9 +1730,16 @@ impl Daemon {
                 session_id,
                 timeout_ms,
                 write,
-                caller: _,
+                caller,
             } => {
                 let plugins = self.plugins.clone();
+                // Who calls (call-context.caller of a component): "app" unless the Gasho server says (daemons.call of
+                // the hub part: "hub").
+                let caller = caller
+                    .as_ref()
+                    .and_then(|c| serde_json::to_value(c).ok()?.as_str().map(str::to_string))
+                    .filter(|c| matches!(c.as_str(), "app" | "hub" | "automation"))
+                    .unwrap_or_else(|| "app".into());
                 tokio::spawn(async move {
                     plugins
                         .request(
@@ -1739,6 +1750,7 @@ impl Daemon {
                             params,
                             timeout_ms.0,
                             write == Some(true),
+                            &caller,
                         )
                         .await
                 });
@@ -1754,6 +1766,9 @@ impl Daemon {
                     .iter()
                     .filter_map(|f| serde_json::to_value(f).ok()?.as_str().map(str::to_string))
                     .collect();
+                if let Some(w) = self.plugins.component_host() {
+                    w.relays_hub_calls(features.iter().any(|f| f == "plugin.hub"));
+                }
                 return self.state.lock().unwrap().sent.features(&features);
             }
             H::SessionsGet => {
@@ -1824,7 +1839,8 @@ impl Daemon {
             | H::PluginViewContributions { .. }
             | H::PluginViewEvent { .. }
             | H::PluginViewClose { .. }
-            | H::PluginSharedResult { .. } => return,
+            | H::PluginSharedResult { .. }
+            | H::PluginHubResult { .. } => return,
             // launch.defaults, agent.defaults and worktree.name.result are launch.rs's.
             H::Welcome
             | H::LaunchDefaults { .. }

@@ -5,7 +5,7 @@
 // What gasho-daemon gives the components of plugins of plugin API 2 (wasm_plugins.rs): its sessions and worktrees as
 // the screens see them, the folders it offers, and the screens' commands (sessions.launch, …), run as the screens run
 // them: a command.result of one goes back to the component (Hub::ask). And the views' messages of the Gasho server
-// (plugin.view.*, plugin.shared.result).
+// (plugin.view.*, plugin.shared.result, plugin.hub.result).
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock, Weak};
 use std::time::Duration;
@@ -275,6 +275,15 @@ impl Daemon {
             H::PluginSharedResult { error, request_id } => {
                 if let Some(w) = d.plugins.components() {
                     w.shared_result(&request_id, error);
+                }
+            }
+            H::PluginHubResult {
+                error,
+                request_id,
+                result,
+            } => {
+                if let Some(w) = d.plugins.components() {
+                    w.hub_result(&request_id, result, error);
                 }
             }
             other => return Some(other),
