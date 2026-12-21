@@ -1726,6 +1726,7 @@ impl Daemon {
                 session_id,
                 timeout_ms,
                 write,
+                caller: _,
             } => {
                 let plugins = self.plugins.clone();
                 tokio::spawn(async move {
@@ -1748,7 +1749,13 @@ impl Daemon {
                 return;
             }
             // What this connection's Gasho server takes (sessions_sent.rs): forgotten at the next welcome.
-            H::HubFeatures { features } => return self.state.lock().unwrap().sent.features(&features),
+            H::HubFeatures { features } => {
+                let features: Vec<String> = features
+                    .iter()
+                    .filter_map(|f| serde_json::to_value(f).ok()?.as_str().map(str::to_string))
+                    .collect();
+                return self.state.lock().unwrap().sent.features(&features);
+            }
             H::SessionsGet => {
                 self.state.lock().unwrap().sent.ask_whole();
                 return self.emit_sessions();

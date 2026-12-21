@@ -3587,6 +3587,32 @@ impl ::std::convert::From<&DaemonPluginWasm> for DaemonPluginWasm {
 ///    {
 ///      "type": "object",
 ///      "required": [
+///        "method",
+///        "plugin",
+///        "requestId",
+///        "type"
+///      ],
+///      "properties": {
+///        "method": {
+///          "type": "string"
+///        },
+///        "params": {},
+///        "plugin": {
+///          "type": "string"
+///        },
+///        "requestId": {
+///          "type": "string"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "plugin.hub.call"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
 ///        "type"
 ///      ],
 ///      "properties": {
@@ -4163,6 +4189,19 @@ pub enum DaemonToHub {
         #[serde(rename = "requestId")]
         request_id: ::std::string::String,
         value: ::serde_json::Value,
+    },
+    #[serde(rename = "plugin.hub.call")]
+    PluginHubCall {
+        method: ::std::string::String,
+        #[serde(
+            default,
+            deserialize_with = "crate::unknown::present",
+            skip_serializing_if = "::std::option::Option::is_none"
+        )]
+        params: ::std::option::Option<::serde_json::Value>,
+        plugin: ::std::string::String,
+        #[serde(rename = "requestId")]
+        request_id: ::std::string::String,
     },
     #[serde(rename = "memory")]
     Memory {
@@ -6592,6 +6631,343 @@ impl ::std::convert::From<&HookEvent> for HookEvent {
         value.clone()
     }
 }
+///What a Gasho server takes beyond what every one does (hub.features).
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "What a Gasho server takes beyond what every one does (hub.features).",
+///  "type": "string",
+///  "enum": [
+///    "sessions.changed",
+///    "plugin.hub"
+///  ]
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub enum HubFeature {
+    #[serde(rename = "sessions.changed")]
+    SessionsChanged,
+    #[serde(rename = "plugin.hub")]
+    PluginHub,
+    /// A value this version does not know (sent by a newer peer): read, never written.
+    #[serde(other, skip_serializing)]
+    Unrecognized,
+}
+impl ::std::convert::From<&Self> for HubFeature {
+    fn from(value: &HubFeature) -> Self {
+        value.clone()
+    }
+}
+impl ::std::fmt::Display for HubFeature {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::SessionsChanged => f.write_str("sessions.changed"),
+            Self::PluginHub => f.write_str("plugin.hub"),
+            Self::Unrecognized => "<unrecognized>".fmt(f),
+        }
+    }
+}
+impl ::std::str::FromStr for HubFeature {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "sessions.changed" => Ok(Self::SessionsChanged),
+            "plugin.hub" => Ok(Self::PluginHub),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for HubFeature {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<&::std::string::String> for HubFeature {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for HubFeature {
+    type Error = self::error::ConversionError;
+    fn try_from(value: ::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+///A working server, for the hub parts (WIT daemons.working-server).
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "A working server, for the hub parts (WIT daemons.working-server).",
+///  "type": "object",
+///  "required": [
+///    "id",
+///    "name",
+///    "online",
+///    "plugins"
+///  ],
+///  "properties": {
+///    "id": {
+///      "type": "string"
+///    },
+///    "name": {
+///      "type": "string"
+///    },
+///    "online": {
+///      "description": "Connected now.",
+///      "type": "boolean"
+///    },
+///    "plugins": {
+///      "description": "The plugins whose daemon part is enabled there, by id: the version (gasho-plugin.json `version`).",
+///      "type": "object",
+///      "additionalProperties": {
+///        "type": "string"
+///      }
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct HubPartMachine {
+    pub id: ::std::string::String,
+    pub name: ::std::string::String,
+    ///Connected now.
+    pub online: bool,
+    ///The plugins whose daemon part is enabled there, by id: the version (gasho-plugin.json `version`).
+    pub plugins: ::std::collections::HashMap<::std::string::String, ::std::string::String>,
+}
+impl ::std::convert::From<&HubPartMachine> for HubPartMachine {
+    fn from(value: &HubPartMachine) -> Self {
+        value.clone()
+    }
+}
+///A session of a working server, for the hub parts (WIT types.session): from its SessionInfo.
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "A session of a working server, for the hub parts (WIT types.session): from its SessionInfo.",
+///  "type": "object",
+///  "required": [
+///    "cwd",
+///    "machine",
+///    "sessionId",
+///    "status"
+///  ],
+///  "properties": {
+///    "agent": {
+///      "$ref": "#/definitions/AgentKind"
+///    },
+///    "cwd": {
+///      "type": "string"
+///    },
+///    "gitBranch": {
+///      "type": "string"
+///    },
+///    "github": {
+///      "$ref": "#/definitions/GitHubRepo"
+///    },
+///    "machine": {
+///      "description": "The working server it runs on.",
+///      "type": "string"
+///    },
+///    "managed": {
+///      "type": "boolean"
+///    },
+///    "name": {
+///      "type": "string"
+///    },
+///    "profile": {
+///      "$ref": "#/definitions/SessionProfile"
+///    },
+///    "repos": {
+///      "description": "SessionInfo.repos; `dir`, its folder, is the session's folder and `path` when absent.",
+///      "type": "array",
+///      "items": {
+///        "type": "object",
+///        "required": [
+///          "path"
+///        ],
+///        "properties": {
+///          "branch": {
+///            "type": "string"
+///          },
+///          "dir": {
+///            "type": "string"
+///          },
+///          "github": {
+///            "$ref": "#/definitions/GitHubRepo"
+///          },
+///          "path": {
+///            "type": "string"
+///          }
+///        },
+///        "additionalProperties": false
+///      }
+///    },
+///    "sessionId": {
+///      "type": "string"
+///    },
+///    "status": {
+///      "$ref": "#/definitions/SessionStatus"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct HubPartSession {
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub agent: ::std::option::Option<AgentKind>,
+    pub cwd: ::std::string::String,
+    #[serde(
+        rename = "gitBranch",
+        default,
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub git_branch: ::std::option::Option<::std::string::String>,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub github: ::std::option::Option<GitHubRepo>,
+    ///The working server it runs on.
+    pub machine: ::std::string::String,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub managed: ::std::option::Option<bool>,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub name: ::std::option::Option<::std::string::String>,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub profile: ::std::option::Option<SessionProfile>,
+    ///SessionInfo.repos; `dir`, its folder, is the session's folder and `path` when absent.
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub repos: ::std::option::Option<::std::vec::Vec<HubPartSessionReposItem>>,
+    #[serde(rename = "sessionId")]
+    pub session_id: ::std::string::String,
+    pub status: SessionStatus,
+}
+impl ::std::convert::From<&HubPartSession> for HubPartSession {
+    fn from(value: &HubPartSession) -> Self {
+        value.clone()
+    }
+}
+///`HubPartSessionReposItem`
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "type": "object",
+///  "required": [
+///    "path"
+///  ],
+///  "properties": {
+///    "branch": {
+///      "type": "string"
+///    },
+///    "dir": {
+///      "type": "string"
+///    },
+///    "github": {
+///      "$ref": "#/definitions/GitHubRepo"
+///    },
+///    "path": {
+///      "type": "string"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct HubPartSessionReposItem {
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub branch: ::std::option::Option<::std::string::String>,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub dir: ::std::option::Option<::std::string::String>,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub github: ::std::option::Option<GitHubRepo>,
+    pub path: ::std::string::String,
+}
+impl ::std::convert::From<&HubPartSessionReposItem> for HubPartSessionReposItem {
+    fn from(value: &HubPartSessionReposItem) -> Self {
+        value.clone()
+    }
+}
+///A worktree of a working server, for the hub parts (WIT types.worktree).
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "A worktree of a working server, for the hub parts (WIT types.worktree).",
+///  "type": "object",
+///  "required": [
+///    "machine",
+///    "path",
+///    "sessions"
+///  ],
+///  "properties": {
+///    "branch": {
+///      "type": "string"
+///    },
+///    "github": {
+///      "$ref": "#/definitions/GitHubRepo"
+///    },
+///    "machine": {
+///      "type": "string"
+///    },
+///    "path": {
+///      "description": "Its top folder.",
+///      "type": "string"
+///    },
+///    "repo": {
+///      "description": "The folder of its repository (SessionWorktree.repo).",
+///      "type": "string"
+///    },
+///    "sessions": {
+///      "description": "The ids of Gasho's sessions in it, in the order of their tabs.",
+///      "type": "array",
+///      "items": {
+///        "type": "string"
+///      }
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct HubPartWorktree {
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub branch: ::std::option::Option<::std::string::String>,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub github: ::std::option::Option<GitHubRepo>,
+    pub machine: ::std::string::String,
+    ///Its top folder.
+    pub path: ::std::string::String,
+    ///The folder of its repository (SessionWorktree.repo).
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub repo: ::std::option::Option<::std::string::String>,
+    ///The ids of Gasho's sessions in it, in the order of their tabs.
+    pub sessions: ::std::vec::Vec<::std::string::String>,
+}
+impl ::std::convert::From<&HubPartWorktree> for HubPartWorktree {
+    fn from(value: &HubPartWorktree) -> Self {
+        value.clone()
+    }
+}
 ///`HubToDaemon`
 ///
 /// <details><summary>JSON schema</summary>
@@ -6622,8 +6998,7 @@ impl ::std::convert::From<&HookEvent> for HookEvent {
 ///        "features": {
 ///          "type": "array",
 ///          "items": {
-///            "type": "string",
-///            "const": "sessions.changed"
+///            "$ref": "#/definitions/HubFeature"
 ///          }
 ///        },
 ///        "type": {
@@ -8018,6 +8393,9 @@ impl ::std::convert::From<&HookEvent> for HookEvent {
 ///        "type"
 ///      ],
 ///      "properties": {
+///        "caller": {
+///          "$ref": "#/definitions/PluginCaller"
+///        },
 ///        "method": {
 ///          "type": "string"
 ///        },
@@ -8182,6 +8560,27 @@ impl ::std::convert::From<&HookEvent> for HookEvent {
 ///        "type": {
 ///          "type": "string",
 ///          "const": "plugin.shared.result"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "requestId",
+///        "type"
+///      ],
+///      "properties": {
+///        "error": {
+///          "type": "string"
+///        },
+///        "requestId": {
+///          "type": "string"
+///        },
+///        "result": {},
+///        "type": {
+///          "type": "string",
+///          "const": "plugin.hub.result"
 ///        }
 ///      },
 ///      "additionalProperties": false
@@ -8423,9 +8822,7 @@ pub enum HubToDaemon {
     #[serde(rename = "welcome")]
     Welcome,
     #[serde(rename = "hub.features")]
-    HubFeatures {
-        features: ::std::vec::Vec<::std::string::String>,
-    },
+    HubFeatures { features: ::std::vec::Vec<HubFeature> },
     #[serde(rename = "sessions.get")]
     SessionsGet,
     #[serde(rename = "launch.defaults")]
@@ -8898,6 +9295,8 @@ pub enum HubToDaemon {
     },
     #[serde(rename = "plugin.request")]
     PluginRequest {
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        caller: ::std::option::Option<PluginCaller>,
         method: ::std::string::String,
         #[serde(
             default,
@@ -8974,6 +9373,19 @@ pub enum HubToDaemon {
         #[serde(rename = "requestId")]
         request_id: ::std::string::String,
     },
+    #[serde(rename = "plugin.hub.result")]
+    PluginHubResult {
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        error: ::std::option::Option<::std::string::String>,
+        #[serde(rename = "requestId")]
+        request_id: ::std::string::String,
+        #[serde(
+            default,
+            deserialize_with = "crate::unknown::present",
+            skip_serializing_if = "::std::option::Option::is_none"
+        )]
+        result: ::std::option::Option<::serde_json::Value>,
+    },
     #[serde(rename = "worktree.name.result")]
     WorktreeNameResult {
         #[serde(rename = "requestId")]
@@ -9030,6 +9442,537 @@ pub enum HubToDaemon {
 }
 impl ::std::convert::From<&Self> for HubToDaemon {
     fn from(value: &HubToDaemon) -> Self {
+        value.clone()
+    }
+}
+///gasho-hub -> gasho-plugin-host.
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "gasho-hub -> gasho-plugin-host.",
+///  "anyOf": [
+///    {
+///      "type": "object",
+///      "required": [
+///        "api",
+///        "dataDir",
+///        "path",
+///        "plugin",
+///        "settings",
+///        "sha256",
+///        "shared",
+///        "type",
+///        "version"
+///      ],
+///      "properties": {
+///        "api": {
+///          "description": "gasho-plugin.json wasm.api (\"2.0\"): gasho-plugin-host fails a part of an API it does not serve (hello `api`).",
+///          "type": "string"
+///        },
+///        "dataDir": {
+///          "description": "The plugin's own folder (hub-host.data-dir): an absolute path, kept across its versions. gasho-plugin-host makes it (0700) when it is not there, and opens nothing else for the part.",
+///          "type": "string"
+///        },
+///        "path": {
+///          "description": "The component's file on the Gasho server: an absolute path, read once as the part starts.",
+///          "type": "string"
+///        },
+///        "plugin": {
+///          "type": "string"
+///        },
+///        "settings": {
+///          "description": "The values of its settings with scope \"hub\", defaults included (hub-host.settings).",
+///          "type": "object",
+///          "additionalProperties": {}
+///        },
+///        "sha256": {
+///          "description": "The SHA-256 of the component (PluginComponent of part \"hub\"), which gasho-plugin-host checks the file against.",
+///          "type": "string"
+///        },
+///        "shared": {
+///          "description": "Its shared values (PluginInfo.shared), by key (the `shared` interface).",
+///          "type": "object",
+///          "additionalProperties": {}
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "plugin.start"
+///        },
+///        "version": {
+///          "description": "gasho-plugin.json `version` (hub-host.version).",
+///          "type": "string"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "plugin",
+///        "type"
+///      ],
+///      "properties": {
+///        "plugin": {
+///          "type": "string"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "plugin.stop"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "plugin",
+///        "settings",
+///        "type"
+///      ],
+///      "properties": {
+///        "plugin": {
+///          "type": "string"
+///        },
+///        "settings": {
+///          "type": "object",
+///          "additionalProperties": {}
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "plugin.settings"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "key",
+///        "plugin",
+///        "type"
+///      ],
+///      "properties": {
+///        "key": {
+///          "type": "string"
+///        },
+///        "plugin": {
+///          "type": "string"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "plugin.shared"
+///        },
+///        "value": {}
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "machines",
+///        "sessions",
+///        "type",
+///        "worktrees"
+///      ],
+///      "properties": {
+///        "machines": {
+///          "type": "array",
+///          "items": {
+///            "$ref": "#/definitions/HubPartMachine"
+///          }
+///        },
+///        "sessions": {
+///          "type": "array",
+///          "items": {
+///            "$ref": "#/definitions/HubPartSession"
+///          }
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "daemons"
+///        },
+///        "worktrees": {
+///          "type": "array",
+///          "items": {
+///            "$ref": "#/definitions/HubPartWorktree"
+///          }
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "caller",
+///        "method",
+///        "plugin",
+///        "requestId",
+///        "timeoutMs",
+///        "type"
+///      ],
+///      "properties": {
+///        "caller": {
+///          "$ref": "#/definitions/PluginCaller"
+///        },
+///        "machine": {
+///          "type": "string"
+///        },
+///        "method": {
+///          "type": "string"
+///        },
+///        "params": {},
+///        "plugin": {
+///          "type": "string"
+///        },
+///        "requestId": {
+///          "type": "string"
+///        },
+///        "sessionId": {
+///          "type": "string"
+///        },
+///        "timeoutMs": {
+///          "$ref": "#/definitions/Int"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "plugin.request"
+///        },
+///        "write": {
+///          "type": "boolean"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "instance",
+///        "plugin",
+///        "requestId",
+///        "type",
+///        "view"
+///      ],
+///      "properties": {
+///        "instance": {
+///          "type": "string"
+///        },
+///        "machine": {
+///          "type": "string"
+///        },
+///        "plugin": {
+///          "type": "string"
+///        },
+///        "requestId": {
+///          "type": "string"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "plugin.view.render"
+///        },
+///        "view": {
+///          "$ref": "#/definitions/PluginViewContext"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "app",
+///        "place",
+///        "plugin",
+///        "requestId",
+///        "type"
+///      ],
+///      "properties": {
+///        "app": {
+///          "$ref": "#/definitions/PluginAppInfo"
+///        },
+///        "machine": {
+///          "type": "string"
+///        },
+///        "place": {
+///          "type": "string"
+///        },
+///        "plugin": {
+///          "type": "string"
+///        },
+///        "requestId": {
+///          "type": "string"
+///        },
+///        "sessionId": {
+///          "type": "string"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "plugin.view.contributions"
+///        },
+///        "worktree": {
+///          "type": "string"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "event",
+///        "plugin",
+///        "requestId",
+///        "type"
+///      ],
+///      "properties": {
+///        "event": {
+///          "$ref": "#/definitions/PluginUiEvent"
+///        },
+///        "instance": {
+///          "type": "string"
+///        },
+///        "machine": {
+///          "type": "string"
+///        },
+///        "place": {
+///          "type": "string"
+///        },
+///        "plugin": {
+///          "type": "string"
+///        },
+///        "requestId": {
+///          "type": "string"
+///        },
+///        "sessionId": {
+///          "type": "string"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "plugin.view.event"
+///        },
+///        "worktree": {
+///          "type": "string"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "instance",
+///        "plugin",
+///        "type"
+///      ],
+///      "properties": {
+///        "instance": {
+///          "type": "string"
+///        },
+///        "plugin": {
+///          "type": "string"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "plugin.view.close"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "requestId",
+///        "type"
+///      ],
+///      "properties": {
+///        "error": {
+///          "type": "string"
+///        },
+///        "requestId": {
+///          "type": "string"
+///        },
+///        "result": {},
+///        "type": {
+///          "type": "string",
+///          "const": "daemons.result"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "requestId",
+///        "type"
+///      ],
+///      "properties": {
+///        "error": {
+///          "type": "string"
+///        },
+///        "requestId": {
+///          "type": "string"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "plugin.shared.result"
+///        }
+///      },
+///      "additionalProperties": false
+///    }
+///  ]
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(tag = "type", deny_unknown_fields)]
+pub enum HubToPluginHost {
+    #[serde(rename = "plugin.start")]
+    PluginStart {
+        ///gasho-plugin.json wasm.api ("2.0"): gasho-plugin-host fails a part of an API it does not serve (hello `api`).
+        api: ::std::string::String,
+        ///The plugin's own folder (hub-host.data-dir): an absolute path, kept across its versions. gasho-plugin-host makes it (0700) when it is not there, and opens nothing else for the part.
+        #[serde(rename = "dataDir")]
+        data_dir: ::std::string::String,
+        ///The component's file on the Gasho server: an absolute path, read once as the part starts.
+        path: ::std::string::String,
+        plugin: ::std::string::String,
+        ///The values of its settings with scope "hub", defaults included (hub-host.settings).
+        settings: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
+        ///The SHA-256 of the component (PluginComponent of part "hub"), which gasho-plugin-host checks the file against.
+        sha256: ::std::string::String,
+        ///Its shared values (PluginInfo.shared), by key (the `shared` interface).
+        shared: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
+        ///gasho-plugin.json `version` (hub-host.version).
+        version: ::std::string::String,
+    },
+    #[serde(rename = "plugin.stop")]
+    PluginStop { plugin: ::std::string::String },
+    #[serde(rename = "plugin.settings")]
+    PluginSettings {
+        plugin: ::std::string::String,
+        settings: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
+    },
+    #[serde(rename = "plugin.shared")]
+    PluginShared {
+        key: ::std::string::String,
+        plugin: ::std::string::String,
+        #[serde(
+            default,
+            deserialize_with = "crate::unknown::present",
+            skip_serializing_if = "::std::option::Option::is_none"
+        )]
+        value: ::std::option::Option<::serde_json::Value>,
+    },
+    #[serde(rename = "daemons")]
+    Daemons {
+        machines: ::std::vec::Vec<HubPartMachine>,
+        sessions: ::std::vec::Vec<HubPartSession>,
+        worktrees: ::std::vec::Vec<HubPartWorktree>,
+    },
+    #[serde(rename = "plugin.request")]
+    PluginRequest {
+        caller: PluginCaller,
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        machine: ::std::option::Option<::std::string::String>,
+        method: ::std::string::String,
+        #[serde(
+            default,
+            deserialize_with = "crate::unknown::present",
+            skip_serializing_if = "::std::option::Option::is_none"
+        )]
+        params: ::std::option::Option<::serde_json::Value>,
+        plugin: ::std::string::String,
+        #[serde(rename = "requestId")]
+        request_id: ::std::string::String,
+        #[serde(
+            rename = "sessionId",
+            default,
+            skip_serializing_if = "::std::option::Option::is_none"
+        )]
+        session_id: ::std::option::Option<::std::string::String>,
+        #[serde(rename = "timeoutMs")]
+        timeout_ms: crate::int::Int,
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        write: ::std::option::Option<bool>,
+    },
+    #[serde(rename = "plugin.view.render")]
+    PluginViewRender {
+        instance: ::std::string::String,
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        machine: ::std::option::Option<::std::string::String>,
+        plugin: ::std::string::String,
+        #[serde(rename = "requestId")]
+        request_id: ::std::string::String,
+        view: PluginViewContext,
+    },
+    #[serde(rename = "plugin.view.contributions")]
+    PluginViewContributions {
+        app: PluginAppInfo,
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        machine: ::std::option::Option<::std::string::String>,
+        place: ::std::string::String,
+        plugin: ::std::string::String,
+        #[serde(rename = "requestId")]
+        request_id: ::std::string::String,
+        #[serde(
+            rename = "sessionId",
+            default,
+            skip_serializing_if = "::std::option::Option::is_none"
+        )]
+        session_id: ::std::option::Option<::std::string::String>,
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        worktree: ::std::option::Option<::std::string::String>,
+    },
+    #[serde(rename = "plugin.view.event")]
+    PluginViewEvent {
+        event: PluginUiEvent,
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        instance: ::std::option::Option<::std::string::String>,
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        machine: ::std::option::Option<::std::string::String>,
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        place: ::std::option::Option<::std::string::String>,
+        plugin: ::std::string::String,
+        #[serde(rename = "requestId")]
+        request_id: ::std::string::String,
+        #[serde(
+            rename = "sessionId",
+            default,
+            skip_serializing_if = "::std::option::Option::is_none"
+        )]
+        session_id: ::std::option::Option<::std::string::String>,
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        worktree: ::std::option::Option<::std::string::String>,
+    },
+    #[serde(rename = "plugin.view.close")]
+    PluginViewClose {
+        instance: ::std::string::String,
+        plugin: ::std::string::String,
+    },
+    #[serde(rename = "daemons.result")]
+    DaemonsResult {
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        error: ::std::option::Option<::std::string::String>,
+        #[serde(rename = "requestId")]
+        request_id: ::std::string::String,
+        #[serde(
+            default,
+            deserialize_with = "crate::unknown::present",
+            skip_serializing_if = "::std::option::Option::is_none"
+        )]
+        result: ::std::option::Option<::serde_json::Value>,
+    },
+    #[serde(rename = "plugin.shared.result")]
+    PluginSharedResult {
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        error: ::std::option::Option<::std::string::String>,
+        #[serde(rename = "requestId")]
+        request_id: ::std::string::String,
+    },
+    /// A value this version does not know (sent by a newer peer): read, never written.
+    #[serde(other, skip_serializing)]
+    Unrecognized,
+}
+impl ::std::convert::From<&Self> for HubToPluginHost {
+    fn from(value: &HubToPluginHost) -> Self {
         value.clone()
     }
 }
@@ -10508,6 +11451,83 @@ impl ::std::convert::TryFrom<::std::string::String> for PluginButtonStyle {
         value.parse()
     }
 }
+///Who calls a method of a plugin's part (WIT types.call-context.caller).
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "Who calls a method of a plugin's part (WIT types.call-context.caller).",
+///  "type": "string",
+///  "enum": [
+///    "app",
+///    "hub",
+///    "daemon",
+///    "automation"
+///  ]
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub enum PluginCaller {
+    #[serde(rename = "app")]
+    App,
+    #[serde(rename = "hub")]
+    Hub,
+    #[serde(rename = "daemon")]
+    Daemon,
+    #[serde(rename = "automation")]
+    Automation,
+    /// A value this version does not know (sent by a newer peer): read, never written.
+    #[serde(other, skip_serializing)]
+    Unrecognized,
+}
+impl ::std::convert::From<&Self> for PluginCaller {
+    fn from(value: &PluginCaller) -> Self {
+        value.clone()
+    }
+}
+impl ::std::fmt::Display for PluginCaller {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::App => f.write_str("app"),
+            Self::Hub => f.write_str("hub"),
+            Self::Daemon => f.write_str("daemon"),
+            Self::Automation => f.write_str("automation"),
+            Self::Unrecognized => "<unrecognized>".fmt(f),
+        }
+    }
+}
+impl ::std::str::FromStr for PluginCaller {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "app" => Ok(Self::App),
+            "hub" => Ok(Self::Hub),
+            "daemon" => Ok(Self::Daemon),
+            "automation" => Ok(Self::Automation),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for PluginCaller {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<&::std::string::String> for PluginCaller {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for PluginCaller {
+    type Error = self::error::ConversionError;
+    fn try_from(value: ::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
 ///`PluginCallout`
 ///
 /// <details><summary>JSON schema</summary>
@@ -11378,6 +12398,310 @@ pub struct PluginGroup {
 }
 impl ::std::convert::From<&PluginGroup> for PluginGroup {
     fn from(value: &PluginGroup) -> Self {
+        value.clone()
+    }
+}
+///gasho-plugin-host -> gasho-hub.
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "gasho-plugin-host -> gasho-hub.",
+///  "anyOf": [
+///    {
+///      "type": "object",
+///      "required": [
+///        "api",
+///        "type",
+///        "version"
+///      ],
+///      "properties": {
+///        "api": {
+///          "type": "string"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "hello"
+///        },
+///        "version": {
+///          "type": "string"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "plugins",
+///        "type"
+///      ],
+///      "properties": {
+///        "plugins": {
+///          "type": "array",
+///          "items": {
+///            "$ref": "#/definitions/DaemonPluginStatus"
+///          }
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "plugin.status"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "requestId",
+///        "type"
+///      ],
+///      "properties": {
+///        "error": {
+///          "type": "string"
+///        },
+///        "requestId": {
+///          "type": "string"
+///        },
+///        "result": {},
+///        "type": {
+///          "type": "string",
+///          "const": "plugin.response"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "requestId",
+///        "type"
+///      ],
+///      "properties": {
+///        "error": {
+///          "type": "string"
+///        },
+///        "requestId": {
+///          "type": "string"
+///        },
+///        "revision": {
+///          "$ref": "#/definitions/Int"
+///        },
+///        "tree": {
+///          "$ref": "#/definitions/PluginTree"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "plugin.view.tree"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "requestId",
+///        "type"
+///      ],
+///      "properties": {
+///        "error": {
+///          "type": "string"
+///        },
+///        "requestId": {
+///          "type": "string"
+///        },
+///        "screen": {
+///          "type": "array",
+///          "items": {
+///            "$ref": "#/definitions/PluginScreenAction"
+///          }
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "plugin.view.result"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "instance",
+///        "plugin",
+///        "type"
+///      ],
+///      "properties": {
+///        "instance": {
+///          "type": "string"
+///        },
+///        "plugin": {
+///          "type": "string"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "plugin.view.invalidate"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "plugin",
+///        "type"
+///      ],
+///      "properties": {
+///        "plugin": {
+///          "type": "string"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "plugin.view.refresh"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "key",
+///        "plugin",
+///        "requestId",
+///        "type",
+///        "value"
+///      ],
+///      "properties": {
+///        "key": {
+///          "type": "string"
+///        },
+///        "plugin": {
+///          "type": "string"
+///        },
+///        "requestId": {
+///          "type": "string"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "plugin.shared.set"
+///        },
+///        "value": {}
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "machine",
+///        "method",
+///        "plugin",
+///        "requestId",
+///        "type"
+///      ],
+///      "properties": {
+///        "machine": {
+///          "type": "string"
+///        },
+///        "method": {
+///          "type": "string"
+///        },
+///        "params": {},
+///        "plugin": {
+///          "type": "string"
+///        },
+///        "requestId": {
+///          "type": "string"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "daemons.call"
+///        }
+///      },
+///      "additionalProperties": false
+///    }
+///  ]
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(tag = "type", deny_unknown_fields)]
+pub enum PluginHostToHub {
+    #[serde(rename = "hello")]
+    Hello {
+        api: ::std::string::String,
+        version: ::std::string::String,
+    },
+    #[serde(rename = "plugin.status")]
+    PluginStatus {
+        plugins: ::std::vec::Vec<DaemonPluginStatus>,
+    },
+    #[serde(rename = "plugin.response")]
+    PluginResponse {
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        error: ::std::option::Option<::std::string::String>,
+        #[serde(rename = "requestId")]
+        request_id: ::std::string::String,
+        #[serde(
+            default,
+            deserialize_with = "crate::unknown::present",
+            skip_serializing_if = "::std::option::Option::is_none"
+        )]
+        result: ::std::option::Option<::serde_json::Value>,
+    },
+    #[serde(rename = "plugin.view.tree")]
+    PluginViewTree {
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        error: ::std::option::Option<::std::string::String>,
+        #[serde(rename = "requestId")]
+        request_id: ::std::string::String,
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        revision: ::std::option::Option<crate::int::Int>,
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        tree: ::std::option::Option<PluginTree>,
+    },
+    #[serde(rename = "plugin.view.result")]
+    PluginViewResult {
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        error: ::std::option::Option<::std::string::String>,
+        #[serde(rename = "requestId")]
+        request_id: ::std::string::String,
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        screen: ::std::option::Option<::std::vec::Vec<PluginScreenAction>>,
+    },
+    #[serde(rename = "plugin.view.invalidate")]
+    PluginViewInvalidate {
+        instance: ::std::string::String,
+        plugin: ::std::string::String,
+    },
+    #[serde(rename = "plugin.view.refresh")]
+    PluginViewRefresh { plugin: ::std::string::String },
+    #[serde(rename = "plugin.shared.set")]
+    PluginSharedSet {
+        key: ::std::string::String,
+        plugin: ::std::string::String,
+        #[serde(rename = "requestId")]
+        request_id: ::std::string::String,
+        value: ::serde_json::Value,
+    },
+    #[serde(rename = "daemons.call")]
+    DaemonsCall {
+        machine: ::std::string::String,
+        method: ::std::string::String,
+        #[serde(
+            default,
+            deserialize_with = "crate::unknown::present",
+            skip_serializing_if = "::std::option::Option::is_none"
+        )]
+        params: ::std::option::Option<::serde_json::Value>,
+        plugin: ::std::string::String,
+        #[serde(rename = "requestId")]
+        request_id: ::std::string::String,
+    },
+    /// A value this version does not know (sent by a newer peer): read, never written.
+    #[serde(other, skip_serializing)]
+    Unrecognized,
+}
+impl ::std::convert::From<&Self> for PluginHostToHub {
+    fn from(value: &PluginHostToHub) -> Self {
         value.clone()
     }
 }
@@ -14608,9 +15932,11 @@ impl ::std::convert::From<&RepoWorktree> for RepoWorktree {
 ///    "daemonToHub",
 ///    "fromHost",
 ///    "hubToDaemon",
+///    "hubToPluginHost",
 ///    "hubToSenju",
 ///    "pairRequest",
 ///    "pairResponse",
+///    "pluginHostToHub",
 ///    "senjuToHub",
 ///    "toHost"
 ///  ],
@@ -14624,6 +15950,9 @@ impl ::std::convert::From<&RepoWorktree> for RepoWorktree {
 ///    "hubToDaemon": {
 ///      "$ref": "#/definitions/HubToDaemon"
 ///    },
+///    "hubToPluginHost": {
+///      "$ref": "#/definitions/HubToPluginHost"
+///    },
 ///    "hubToSenju": {
 ///      "$ref": "#/definitions/HubToSenju"
 ///    },
@@ -14632,6 +15961,9 @@ impl ::std::convert::From<&RepoWorktree> for RepoWorktree {
 ///    },
 ///    "pairResponse": {
 ///      "$ref": "#/definitions/PairResponse"
+///    },
+///    "pluginHostToHub": {
+///      "$ref": "#/definitions/PluginHostToHub"
 ///    },
 ///    "senjuToHub": {
 ///      "$ref": "#/definitions/SenjuToHub"
@@ -14653,12 +15985,16 @@ pub struct Root {
     pub from_host: FromHost,
     #[serde(rename = "hubToDaemon")]
     pub hub_to_daemon: HubToDaemon,
+    #[serde(rename = "hubToPluginHost")]
+    pub hub_to_plugin_host: HubToPluginHost,
     #[serde(rename = "hubToSenju")]
     pub hub_to_senju: HubToSenju,
     #[serde(rename = "pairRequest")]
     pub pair_request: PairRequest,
     #[serde(rename = "pairResponse")]
     pub pair_response: PairResponse,
+    #[serde(rename = "pluginHostToHub")]
+    pub plugin_host_to_hub: PluginHostToHub,
     #[serde(rename = "senjuToHub")]
     pub senju_to_hub: SenjuToHub,
     #[serde(rename = "toHost")]
