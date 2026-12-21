@@ -2032,9 +2032,9 @@ export interface DaemonPluginEntry {
   /** It has the permission "session.notification": its onSessionStop is asked when a session stops (plugin API 1.15). */
   sessionStop?: boolean;
   /**
-   * Its daemon part of plugin API 2, from a Gasho server that knows it. gasho-daemon runs it in place of daemon.js while
-   * the Beta feature wasm-plugins is enabled for it and it serves `wasm.api` (MachineInfo.wasmApi); daemon.js otherwise,
-   * as before. Absent for a plugin with no daemon component.
+   * Its daemon part of plugin API 2, from a Gasho server that knows it. gasho-daemon runs it in place of daemon.js when
+   * it serves `wasm.api` (MachineInfo.wasmApi); daemon.js otherwise, as before. Absent for a plugin with no daemon
+   * component.
    */
   wasm?: DaemonPluginWasm;
   /**
@@ -2685,8 +2685,7 @@ export type DaemonToHub =
   | { type: "media"; requestId: string; media?: MediaPart; error?: string; notFound?: boolean }
   /**
    * The plugin API this gasho-daemon runs plugins for ("1.0"), and its plugins' daemon parts. Sent when they change.
-   * `wasmApi`: the plugin API 2 whose components it runs (MachineInfo.wasmApi), while the Beta feature wasm-plugins is
-   * enabled for it.
+   * `wasmApi`: the plugin API 2 whose components it runs (MachineInfo.wasmApi); absent with GASHO_PLUGINS=none.
    */
   | { type: "plugin.status"; api: string; wasmApi?: string; plugins: DaemonPluginStatus[] }
   /** The code of a plugin's daemon part that gasho-daemon does not have yet. */

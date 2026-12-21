@@ -125,8 +125,6 @@ struct Inner {
     topics: HashMap<(String, String), Topic>,
     /// gasho-daemon is stopping (stop_all): no daemon part starts any more.
     closed: bool,
-    /// What the Gasho server said last: told again when the Beta feature wasm-plugins changes.
-    last: Vec<DaemonPluginEntry>,
 }
 
 type SendFn = Arc<dyn Fn(DaemonToHub) + Send + Sync>;
@@ -150,10 +148,8 @@ pub struct PluginOptions {
     pub run: RunOf,
     /// False when GASHO_PLUGINS=none: no daemon part runs here.
     pub enabled: bool,
-    /// The components of plugin API 2 (wasm_plugins.rs): they run in place of daemon.js while `wasm_on`.
+    /// The components of plugin API 2 (wasm_plugins.rs): they run in place of daemon.js.
     pub wasm: Option<Arc<WasmPlugins>>,
-    /// The Beta feature wasm-plugins is enabled.
-    pub wasm_on: Arc<dyn Fn() -> bool + Send + Sync>,
 }
 
 pub struct PluginRunner {
@@ -207,24 +203,14 @@ impl PluginRunner {
         })
     }
 
-    /// The Beta feature wasm-plugins was enabled or disabled: what runs is chosen again.
-    pub fn wasm_changed(self: &Arc<Self>) {
-        let last = self.inner.lock().unwrap().last.clone();
-        self.update(last);
-    }
-
-    /// The components that run in place of daemon.js: while the Beta feature is enabled, of those that have one this
-    /// gasho-daemon serves.
+    /// The components that run in place of daemon.js, of the plugins that have one this gasho-daemon serves: none
+    /// with GASHO_PLUGINS=none.
     fn wasm_here(&self) -> Option<&Arc<WasmPlugins>> {
-        self.opts
-            .wasm
-            .as_ref()
-            .filter(|_| self.opts.enabled && (self.opts.wasm_on)())
+        self.opts.wasm.as_ref().filter(|_| self.opts.enabled)
     }
 
     /// What the Gasho server says should run here.
     pub fn update(self: &Arc<Self>, entries: Vec<DaemonPluginEntry>) {
-        self.inner.lock().unwrap().last = entries.clone();
         let (components, entries): (Vec<_>, Vec<_>) = entries
             .into_iter()
             .partition(|e| self.wasm_here().is_some() && crate::wasm_plugins::runs_component(e));
@@ -506,8 +492,7 @@ impl PluginRunner {
             let msg = DaemonToHub::PluginStatus {
                 api: PLUGIN_API.into(),
                 plugins,
-                // The plugin API 2 that runs here, while the Beta feature is enabled: the Gasho server sends the views'
-                // messages only then.
+                // The plugin API 2 that runs here: the Gasho server sends the views' messages only when it is said.
                 wasm_api: wasm_on.then(|| gasho_wasm_host::API.into()),
             };
             let json = serde_json::to_string(&msg).unwrap_or_default();

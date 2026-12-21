@@ -1027,7 +1027,7 @@
         },
         "wasm": {
           "$ref": "#/definitions/DaemonPluginWasm",
-          "description": "Its daemon part of plugin API 2, from a Gasho server that knows it. gasho-daemon runs it in place of daemon.js while the Beta feature wasm-plugins is enabled for it and it serves `wasm.api` (MachineInfo.wasmApi); daemon.js otherwise, as before. Absent for a plugin with no daemon component."
+          "description": "Its daemon part of plugin API 2, from a Gasho server that knows it. gasho-daemon runs it in place of daemon.js when it serves `wasm.api` (MachineInfo.wasmApi); daemon.js otherwise, as before. Absent for a plugin with no daemon component."
         }
       },
       "required": [

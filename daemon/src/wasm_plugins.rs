@@ -3,8 +3,8 @@
 // SPDX-License-Identifier: MPL-2.0
 
 // The daemon parts of plugins of plugin API 2 (4rtofl/Gasho.Epic#1175): WebAssembly components of world
-// gasho:plugin/daemon-plugin, run in gasho-daemon with wasmtime (gasho-wasm-host), in place of daemon.js while the
-// Beta feature wasm-plugins is enabled (plugins.rs chooses). The Gasho server names a plugin's component by its SHA-256
+// gasho:plugin/daemon-plugin, run in gasho-daemon with wasmtime (gasho-wasm-host), in place of daemon.js (plugins.rs
+// chooses). The Gasho server names a plugin's component by its SHA-256
 // (DaemonPluginEntry.wasm); gasho-daemon gets it once over HTTP (GET <origin>/plugins/<id>/components/<sha256>),
 // checks it, keeps it with its compiled code, and runs each in a store of its own: 512 MB at most, its code stopped by
 // the epoch when it runs too long, its WASI only its data-dir (watch.rs, sandbox.rs of gasho-wasm-host). A part that

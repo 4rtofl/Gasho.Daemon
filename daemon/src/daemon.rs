@@ -1900,7 +1900,6 @@ fn plugin_parts(
         github: github.clone(),
         enabled: cfg.run_plugins,
         wasm: Some(wasm),
-        wasm_on: Arc::new(|| true),
     });
     let _ = runner.set(Arc::downgrade(&plugins));
     let hook_relay = HookRelay::new(

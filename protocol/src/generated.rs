@@ -2569,7 +2569,7 @@ impl ::std::convert::From<&ContextWindow> for ContextWindow {
 ///      "additionalProperties": {}
 ///    },
 ///    "wasm": {
-///      "description": "Its daemon part of plugin API 2, from a Gasho server that knows it. gasho-daemon runs it in place of daemon.js while the Beta feature wasm-plugins is enabled for it and it serves `wasm.api` (MachineInfo.wasmApi); daemon.js otherwise, as before. Absent for a plugin with no daemon component.",
+///      "description": "Its daemon part of plugin API 2, from a Gasho server that knows it. gasho-daemon runs it in place of daemon.js when it serves `wasm.api` (MachineInfo.wasmApi); daemon.js otherwise, as before. Absent for a plugin with no daemon component.",
 ///      "$ref": "#/definitions/DaemonPluginWasm"
 ///    }
 ///  },
@@ -2597,7 +2597,7 @@ pub struct DaemonPluginEntry {
     ///The JSON values the plugin keeps on the Gasho server (PluginInfo.shared), for the `shared` interface of plugin API 2: told only with `wasm`, and whenever one changes.
     #[serde(default, skip_serializing_if = "::serde_json::Map::is_empty")]
     pub shared: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
-    ///Its daemon part of plugin API 2, from a Gasho server that knows it. gasho-daemon runs it in place of daemon.js while the Beta feature wasm-plugins is enabled for it and it serves `wasm.api` (MachineInfo.wasmApi); daemon.js otherwise, as before. Absent for a plugin with no daemon component.
+    ///Its daemon part of plugin API 2, from a Gasho server that knows it. gasho-daemon runs it in place of daemon.js when it serves `wasm.api` (MachineInfo.wasmApi); daemon.js otherwise, as before. Absent for a plugin with no daemon component.
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub wasm: ::std::option::Option<DaemonPluginWasm>,
 }
