@@ -185,6 +185,7 @@ async fn a_session_of_codex_is_started_listed_read_typed_into_and_removed_as_fro
             model: None,
             profile: None,
             account: None,
+            tables: None,
         },
     )
     .await;
@@ -433,6 +434,7 @@ async fn a_session_of_codex_has_its_turns_their_titles_and_its_inputs_waiting_as
             model: None,
             profile: None,
             account: None,
+            tables: None,
         },
     )
     .await;
@@ -581,6 +583,7 @@ async fn once_codex_lists_its_models_its_sessions_switch_the_model_and_effort_le
         model: None,
         profile: None,
         account: None,
+        tables: None,
     };
     assert_eq!(ask(&d, &mut sent, &mut seen, launch).await["ok"], true);
     // Before the models are read, Codex's sessions switch nothing.
@@ -794,6 +797,7 @@ async fn codex_starts_at_the_effort_level_session_launch_names_and_otherwise_at_
             model: None,
             profile: None,
             account: None,
+            tables: None,
         },
     )
     .await;
@@ -862,6 +866,7 @@ async fn codex_starts_with_the_defaults_of_agent_defaults_from_the_screen_and_th
             model: None,
             profile: None,
             account: None,
+            tables: None,
         },
     )
     .await;
@@ -1039,7 +1044,17 @@ async fn files_sent_to_a_session_of_codex_are_kept_mentioned_and_its_images_show
     let (d, mut sent) = f.daemon();
     let mut seen = Vec::new();
     let launched = d
-        .launch_codex(&f.folder.to_string_lossy(), None, None, None, None, false, false, None)
+        .launch_codex(
+            &f.folder.to_string_lossy(),
+            None,
+            None,
+            None,
+            None,
+            false,
+            false,
+            false,
+            None,
+        )
         .await;
     assert!(launched.ok);
     let file = |name: &str, data: &[u8]| InputFile {
@@ -1146,6 +1161,7 @@ async fn launched(f: &Fixture, d: &Arc<Daemon>, sent: &mut UnboundedReceiver<Str
             model: None,
             profile: None,
             account: None,
+            tables: None,
         },
     )
     .await;
@@ -1355,6 +1371,7 @@ async fn a_chat_of_codex_is_started_from_gashos_screen_read_only_and_marked_in_t
             model: None,
             profile: Some(gasho_protocol::SessionProfile::Chat),
             account: None,
+            tables: None,
         },
     )
     .await;
@@ -1426,6 +1443,7 @@ async fn a_session_of_codex_runs_with_the_account_asked_for_and_a_switch_stops_n
         model: None,
         profile: None,
         account: account.map(String::from),
+        tables: None,
     };
 
     // Also before the Gasho server tells any Beta feature (Stable).
@@ -1512,7 +1530,6 @@ async fn a_session_of_codex_runs_with_the_account_asked_for_and_a_switch_stops_n
 async fn a_session_of_codex_is_not_switched_to_another_account() {
     let f = Fixture::new();
     let (d, mut sent) = f.daemon();
-    d.enable_beta(&[crate::daemon::beta::SESSION_ACCOUNT_SWITCH]);
     let mut seen = Vec::new();
     launched(&f, &d, &mut sent, &mut seen).await;
     let r = ask(
@@ -1566,6 +1583,7 @@ fn launch_codex(folder: &str, id: &str, account: Option<&str>) -> HubToDaemon {
         model: None,
         profile: None,
         account: account.map(String::from),
+        tables: None,
     }
 }
 
@@ -2259,6 +2277,7 @@ async fn with_codex_acp_on_a_chat_of_codex_runs_over_codex_acp_read_only_without
             model: None,
             profile: Some(gasho_protocol::SessionProfile::Chat),
             account: None,
+            tables: None,
         },
     )
     .await;

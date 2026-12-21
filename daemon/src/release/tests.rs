@@ -9,51 +9,35 @@ use super::*;
 #[test]
 fn the_latest_version_is_none_while_there_are_pre_releases_only() {
     let s = Server::start();
-    let beta = ReleaseChannel::Beta;
-    assert_eq!(latest_version(&s.base, beta), Ok(None));
+    assert_eq!(latest_version(&s.base), Ok(None));
     let m = s.release(&release("1.2.3", Contents::default()));
     s.answer("/latest.json", Answer::Body(fake::manifest_json(&m).into_bytes()));
-    assert_eq!(latest_version(&s.base, beta), Ok(Some("1.2.3".into())));
+    assert_eq!(latest_version(&s.base), Ok(Some("1.2.3".into())));
     s.answer("/latest.json", Answer::Status(500));
-    let e = latest_version(&s.base, beta).unwrap_err();
+    let e = latest_version(&s.base).unwrap_err();
     assert!(e.contains("latest.json を読めませんでした：HTTP 500"), "{e}");
     s.answer("/latest.json", Answer::Body(b"{\"version\":\"latest\"}".to_vec()));
     assert!(
-        latest_version(&s.base, beta)
+        latest_version(&s.base)
             .unwrap_err()
             .contains("manifest.json に版がありません")
     );
-    // A channel this version does not know is Beta.
-    assert_eq!(
-        latest_url(&s.base, ReleaseChannel::Unrecognized),
-        format!("{}/latest.json", s.base)
-    );
 }
 
+// 4rtofl/Gasho.Daemon#343: there is one version of gasho-daemon, always the latest; /stable/ is never read.
 #[test]
-fn on_stable_the_latest_version_is_the_one_of_stable_latest_json_and_none_while_there_is_none() {
+fn the_latest_version_is_always_the_one_of_latest_json() {
     let s = Server::start();
-    let stable = ReleaseChannel::Stable;
+    assert_eq!(latest_url(&s.base), format!("{}/latest.json", s.base));
     let newer = s.release(&release("1.3.0", Contents::default()));
     s.answer("/latest.json", Answer::Body(fake::manifest_json(&newer).into_bytes()));
-    // stable.json is not there yet: the Worker answers 404.
-    assert_eq!(latest_version(&s.base, stable), Ok(None));
-    let m = s.release(&release("1.2.3", Contents::default()));
+    let older = s.release(&release("1.2.3", Contents::default()));
     s.answer(
         "/stable/latest.json",
-        Answer::Body(fake::manifest_json(&m).into_bytes()),
+        Answer::Body(fake::manifest_json(&older).into_bytes()),
     );
-    assert_eq!(latest_version(&s.base, stable), Ok(Some("1.2.3".into())));
-    assert_eq!(latest_version(&s.base, ReleaseChannel::Beta), Ok(Some("1.3.0".into())));
-    assert!(
-        s.asked().contains(&"/daemon/stable/latest.json".to_string()),
-        "{:?}",
-        s.asked()
-    );
-    // stable.json could not be read: the Worker answers 502.
-    s.answer("/stable/latest.json", Answer::Status(502));
-    let e = latest_version(&s.base, stable).unwrap_err();
-    assert!(e.contains("/stable/latest.json を読めませんでした：HTTP 502"), "{e}");
+    assert_eq!(latest_version(&s.base), Ok(Some("1.3.0".into())));
+    assert!(!s.asked().iter().any(|p| p.contains("/stable/")), "{:?}", s.asked());
 }
 
 #[test]
@@ -206,5 +190,5 @@ fn the_real_releases_are_downloaded_through_their_redirects() {
         unpack(&to, &into).unwrap();
         assert!(crate::installer::whole_release(&into), "{platform}");
     }
-    println!("latest: {:?}", latest_version(&base, ReleaseChannel::Beta).unwrap());
+    println!("latest: {:?}", latest_version(&base).unwrap());
 }

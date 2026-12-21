@@ -943,7 +943,7 @@ fn candlestick(o: &Obj, c: &mut Checker) -> Option<Obj> {
 /// The kinds of a table's columns.
 const COLUMN_TYPES: [&str; 4] = ["text", "number", "sparkline", "delta"];
 
-/// A table (the Beta feature reply-data-table). Its cells are not points: a table is held to its rows, its cells and
+/// A table (the tables of a reply). Its cells are not points: a table is held to its rows, its cells and
 /// the size of its JSON.
 fn data_table(o: &Obj, c: &mut Checker) -> Option<Obj> {
     let points = c.points;
@@ -1151,8 +1151,8 @@ fn failed(c: Checker, component: Option<String>) -> CheckResult {
     }
 }
 
-/// Checks the JSON of a gasho-ui block (checkVisual of check.ts). `table`: whether data-table is a component (the Beta
-/// feature reply-data-table); without it, it is one that is not there.
+/// Checks the JSON of a gasho-ui block (checkVisual of check.ts). `table`: whether data-table is a component (the tables
+/// of a reply); without it, it is one that is not there.
 pub fn check_visual(input: &str, table: bool) -> CheckResult {
     let mut c = Checker::default();
     if input.len() > MAX_JSON_BYTES {

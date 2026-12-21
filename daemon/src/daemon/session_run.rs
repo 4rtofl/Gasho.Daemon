@@ -4,18 +4,15 @@
 
 // What a plugin's daemon part runs with ctx.session.run (plugin API 1.31, 4rtofl/Gasho.Daemon#311; plugin_runs.rs): the
 // agent of a session, with the account the session runs with and its connection (accounts.rs), as a session of it
-// starts, so that it uses that account and sends the conversation nowhere else. Only while the Beta feature
-// plugin-session-run is enabled.
+// starts, so that it uses that account and sends the conversation nowhere else.
 use gasho_protocol::{AgentKind, SessionRunWire};
 
 use super::Daemon;
-use super::beta::PLUGIN_SESSION_RUN;
 use crate::accounts::Agent;
 use crate::managed::own_clean_env;
 use crate::plugin_runs::RunSpec;
 
 const NO_SESSION: &str = "このセッションは見つかりません。";
-const BETA_OFF: &str = "セッションの環境でエージェントを動かす Beta 機能（plugin-session-run）が有効になっていません。";
 const NOT_THIS_AGENT: &str = "このエージェントのセッションでは、プラグインからエージェントを動かせません。";
 
 impl Daemon {
@@ -50,19 +47,13 @@ impl Daemon {
 
     /// Whether the session's agent can be run, or why not.
     fn session_runnable(&self, session_id: &str) -> Result<(Agent, String), String> {
-        if !self.beta_enabled(PLUGIN_SESSION_RUN) {
-            return Err(BETA_OFF.into());
-        }
         let (agent, account) = self.session_agent(session_id)?;
         self.accounts.usable(agent, &account)?;
         Ok((agent, account))
     }
 
-    /// SessionWire.run of the session: none while the Beta feature is off.
+    /// SessionWire.run of the session.
     pub(crate) fn plugin_run_wire(&self, session_id: &str) -> Option<SessionRunWire> {
-        if !self.beta_enabled(PLUGIN_SESSION_RUN) {
-            return None;
-        }
         Some(match self.session_runnable(session_id) {
             Ok(_) => SessionRunWire { ok: true, reason: None },
             Err(reason) => SessionRunWire {

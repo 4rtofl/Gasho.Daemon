@@ -16,7 +16,6 @@ mod answering;
 pub(crate) mod antigravity;
 pub(crate) mod automations;
 pub(crate) mod awaiting;
-pub(crate) mod beta;
 pub(crate) mod busy;
 pub(crate) mod codex;
 pub(crate) mod conversation;
@@ -260,7 +259,7 @@ pub struct Daemon {
     pub codex: Arc<CodexSessions>,
     /// The sessions of Antigravity that Gasho started (#97).
     pub antigravity: Arc<crate::antigravity::AgySessions>,
-    /// The sessions of Qwen Code that Gasho started (4rtofl/Gasho.Daemon#235), while its Beta feature is enabled.
+    /// The sessions of Qwen Code that Gasho started (4rtofl/Gasho.Daemon#235).
     pub qwen: Arc<crate::antigravity::AgySessions>,
     /// The sessions of Codex that run over codex-acp (4rtofl/Gasho.Daemon#346): those started while the setting
     /// codex-acp is on and codex-acp is found. The others stay with Codex's app-server (`codex`).
@@ -268,26 +267,19 @@ pub struct Daemon {
     /// Updates of gasho-daemon from Gasho (#8): set by `run`, as it was installed. Without it, as from a clone: Gasho
     /// cannot update it.
     pub(crate) updater: std::sync::OnceLock<Arc<Updater>>,
-    /// The release channel the Gasho server said last (release.channel), which `gasho-daemon update` looks up the
-    /// latest version on (trial.rs). Kept in the state folder, so that it holds before the Gasho server says it again
-    /// and while it cannot be reached; Beta until one has ever said it.
-    pub(crate) release_channel: Mutex<gasho_protocol::ReleaseChannel>,
     /// gasho-daemon has begun to end (`quit`).
     exiting: AtomicBool,
     /// The login shells of the sessions' folders, in the browsers' terminals (shells.rs, #100).
     pub(crate) shells: Arc<crate::shells::Shells>,
     /// The accounts of Claude Code and Codex saved on this working server, and their default (accounts.rs, #132).
     pub(crate) accounts: Arc<crate::accounts::Accounts>,
-    /// The Beta features enabled for this gasho-daemon, as the Gasho server tells (beta.rs).
-    beta: beta::BetaFeatures,
     /// What github.refs read of GitHub's issues and pull requests, kept a while (github_refs.rs).
     github_refs: crate::github_refs::GitHubRefs,
     /// What the sessions wait for before they go on by themselves (awaiting.rs).
     awaiting: awaiting::Awaiting,
     /// The automations that start sessions on GitHub's events (automations.rs, 4rtofl/Gasho.Epic#251).
     pub(crate) automations: automations::Automations,
-    /// The screen tools of the sessions: the Senjus, the grants and the sessions' keys (screen.rs, the Beta feature
-    /// senju).
+    /// The screen tools of the sessions: the Senjus, the grants and the sessions' keys (screen.rs).
     pub(crate) screen: screen::ScreenTools,
 }
 
@@ -483,7 +475,8 @@ impl Daemon {
                 Arc::new(move || hub.pending())
             },
         );
-        let release_channel = Mutex::new(trial::load_channel(&cfg.state_dir));
+        // An older gasho-daemon kept the release channel the Gasho server said there; there is none now.
+        trial::forget_channel(&cfg.state_dir);
         let automations = automations::Automations::load(&cfg.automations_state_dir());
         let d = Arc::new(Daemon {
             codex,
@@ -511,11 +504,9 @@ impl Daemon {
             repos_read: AtomicU64::new(0),
             repos_periodic: AtomicBool::new(false),
             updater: std::sync::OnceLock::new(),
-            release_channel,
             exiting: AtomicBool::new(false),
             shells,
             accounts,
-            beta: beta::BetaFeatures::default(),
             github_refs: crate::github_refs::GitHubRefs::default(),
             awaiting: awaiting::Awaiting::default(),
             automations,
@@ -588,6 +579,7 @@ impl Daemon {
         spawn(&d, |d| async move { d.refresh_claude().await });
         spawn(&d, |d| async move { d.refresh_codex().await });
         spawn(&d, |d| async move { d.refresh_antigravity(false).await });
+        spawn(&d, |d| async move { d.refresh_qwen().await });
         every(&d, AGENTS_REFRESH, |d| async move {
             tokio::join!(
                 d.refresh_claude(),
@@ -788,7 +780,6 @@ impl Daemon {
         // The terminals belonged to the connection before: the browsers open them again.
         self.shells.close_all();
         self.launch_on_ready();
-        self.beta_on_ready();
         self.automations_on_ready();
         self.scheduled_on_ready();
         {
@@ -1600,7 +1591,7 @@ impl Daemon {
                 models: codex_models,
                 ..c.clone()
             }),
-            // Found only while its Beta feature is enabled (refresh_qwen).
+            // Once found (refresh_qwen).
             qwen: s.qwen.as_ref().map(|q| AgentInfo {
                 can_launch: Some(true),
                 operations: Some(antigravity::qwen_operations(qwen_models.as_deref())),
@@ -1608,38 +1599,36 @@ impl Daemon {
                 ..q.clone()
             }),
         };
-        let agy_accounts = self.agy_accounts_on().then_some(true);
-        let agy_usage = (self.beta_enabled(beta::ANTIGRAVITY_USAGE) && s.antigravity.is_some()).then_some(true);
-        let accounts = self.accounts.machine(
-            s.claude.is_some(),
-            s.codex.is_some(),
-            agy_accounts.is_some() && s.antigravity.is_some(),
-        );
+        let agy_usage = s.antigravity.is_some().then_some(true);
+        let accounts = self
+            .accounts
+            .machine(s.claude.is_some(), s.codex.is_some(), s.antigravity.is_some());
         let m = DaemonToHub::Capabilities {
             accounts: Some(accounts),
-            beta_features: Some(self.beta_known()),
             can_automations: Some(true),
             can_reactions: Some(true),
             can_manage_accounts: Some(true),
-            can_manage_antigravity_accounts: agy_accounts,
-            can_add_api_account: agy_accounts,
+            can_manage_antigravity_accounts: Some(true),
+            can_add_api_account: Some(true),
             can_set_account_cvp: Some(true),
             can_read_account_usage: Some(true),
             can_read_antigravity_usage: agy_usage,
             can_pick_account: Some(true),
             can_pick_codex_account: Some(true),
-            can_pick_antigravity_account: agy_accounts,
+            can_pick_antigravity_account: Some(true),
             agents: Some(agents),
             can_end: Some(true),
             can_pin_sessions: Some(true),
-            can_schedule_messages: self.beta.enabled(beta::SCHEDULED_MESSAGES).then_some(true),
-            can_switch_account: self.beta_enabled(beta::SESSION_ACCOUNT_SWITCH).then_some(true),
+            can_schedule_messages: Some(true),
+            can_senju: Some(true),
+            can_switch_account: Some(true),
+            can_launch_tables: Some(true),
             can_cancel_input: Some(true),
             can_follow_hub: Some(self.cfg.server.is_some()),
             can_launch: s.can_launch,
             can_list_skills: Some(true),
             can_list_cloneable: Some(true),
-            can_read_git_hub_refs: self.beta_enabled(beta::GITHUB_REF_CARDS).then_some(true),
+            can_read_git_hub_refs: Some(true),
             can_read_usage: Some(true),
             can_terminal: Some(s.can_launch),
             can_remove_worktree: Some(true),
@@ -1745,17 +1734,12 @@ impl Daemon {
                 });
                 return;
             }
-            H::Beta { enabled } => {
-                self.on_beta(enabled);
-                return;
-            }
             // What this connection's Gasho server takes (sessions_sent.rs): forgotten at the next welcome.
             H::HubFeatures { features } => return self.state.lock().unwrap().sent.features(&features),
             H::SessionsGet => {
                 self.state.lock().unwrap().sent.ask_whole();
                 return self.emit_sessions();
             }
-            H::ReleaseChannel { channel } => return self.set_release_channel(channel),
             H::DaemonUpdate { request_id, version } => DaemonToHub::CommandResult {
                 request_id,
                 result: self.start_update(&version),
@@ -1919,10 +1903,6 @@ fn plugin_parts(
         github: github.clone(),
         enabled: cfg.run_plugins,
         wasm: Some(wasm),
-        wasm_on: {
-            let daemon = daemon.clone();
-            Arc::new(move || daemon().is_some_and(|d| d.beta.enabled(beta::WASM_PLUGINS)))
-        },
     });
     let _ = runner.set(Arc::downgrade(&plugins));
     let hook_relay = HookRelay::new(

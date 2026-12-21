@@ -276,7 +276,6 @@ async fn the_list_is_told_and_the_gasho_servers_requests_are_answered_whatever_t
         pr_with_reviews(12, "feat/1", json!([review("R7", "判定: ❌ Reject", now_ms() + 1000)])),
     );
     // No Beta feature told (Stable): the list is told all the same, and the Gasho server's requests answered.
-    d.on_hub_message(HubToDaemon::Beta { enabled: vec![] });
     let told = last_of(&mut sent, "automations");
     assert_eq!(told["automations"][0]["name"], "triage");
     d.look_at_automations().await;

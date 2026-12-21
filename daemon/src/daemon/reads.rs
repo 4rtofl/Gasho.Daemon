@@ -175,20 +175,16 @@ impl Daemon {
                 d.hub.send(DaemonToHub::CommandResult { request_id, result });
             }),
             H::GithubRefs { request_id, refs } => spawn(self, move |d| async move {
-                let result = if !d.beta_enabled(super::beta::GITHUB_REF_CARDS) {
-                    failed("Issue・PR のカードは Beta 機能です。Beta 機能の画面で On にしてください。")
-                } else {
-                    match d.github_refs.read(&d.cfg.gh_bin, &refs).await {
-                        Ok(read) => CommandResult {
-                            github_refs: Some(read),
-                            ..ok()
-                        },
-                        Err(e) => {
-                            log!("could not read GitHub's issues and pull requests: {}", e.message);
-                            CommandResult {
-                                github_error: Some(e.kind),
-                                ..failed(&e.message)
-                            }
+                let result = match d.github_refs.read(&d.cfg.gh_bin, &refs).await {
+                    Ok(read) => CommandResult {
+                        github_refs: Some(read),
+                        ..ok()
+                    },
+                    Err(e) => {
+                        log!("could not read GitHub's issues and pull requests: {}", e.message);
+                        CommandResult {
+                            github_error: Some(e.kind),
+                            ..failed(&e.message)
                         }
                     }
                 };
@@ -229,14 +225,14 @@ impl Daemon {
 
     /// The usage limits of `agent`'s account `account`: when neither is given, those of Claude Code's
     /// default account, as before. Codex's are read on the app-server of that account when the sessions have one
-    /// running, else on one of its own; Antigravity's with `agy usage`, while its Beta feature is enabled.
+    /// running, else on one of its own; Antigravity's with `agy usage`.
     async fn usage_of(&self, agent: Option<UsageAgent>, account: Option<&str>) -> Result<Limits, String> {
         const NOT_READ: &str = "この種類のエージェントの使用量は読めません。";
         let agent = match agent {
             None | Some(UsageAgent::Claude) => Agent::Claude,
             Some(UsageAgent::Codex) => Agent::Codex,
-            Some(UsageAgent::Antigravity) if self.beta_enabled(super::beta::ANTIGRAVITY_USAGE) => Agent::Antigravity,
-            Some(UsageAgent::Antigravity | UsageAgent::Unrecognized) => return Err(NOT_READ.into()),
+            Some(UsageAgent::Antigravity) => Agent::Antigravity,
+            Some(UsageAgent::Unrecognized) => return Err(NOT_READ.into()),
         };
         let default = self.accounts.default_id(agent);
         let id = account.unwrap_or(&default);
@@ -553,17 +549,7 @@ echo '{"command":{"name":"usage","data":{"groups":[{"name":"Gemini Models","desc
         let m = ask(&mut sent, Some(UsageAgent::Codex), Some(CLAUDE_ID)).await;
         assert_eq!(m["error"], json!("このアカウントは保存されていません。"));
 
-        // Antigravity's: not while its Beta feature is disabled.
-        let m = ask(&mut sent, Some(UsageAgent::Antigravity), None).await;
-        assert_eq!(m["error"], json!("この種類のエージェントの使用量は読めません。"));
-        assert!(m.get("antigravity").is_none());
-        d.emit_capabilities();
-        assert!(
-            last_of(&mut sent, "capabilities")
-                .get("canReadAntigravityUsage")
-                .is_none()
-        );
-        d.enable_beta(&["antigravity-usage"]);
+        // Antigravity's, with no Beta feature to enable (4rtofl/Gasho.Daemon#343).
         let m = ask(&mut sent, Some(UsageAgent::Antigravity), None).await;
         assert_eq!(m["antigravity"]["groups"][0]["name"], json!("Gemini Models"));
         assert_eq!(m["antigravity"]["groups"][0]["models"], json!(["Gemini 4 Neon"]));
@@ -575,5 +561,52 @@ echo '{"command":{"name":"usage","data":{"groups":[{"name":"Gemini Models","desc
         assert_eq!(m["antigravity"]["groups"], json!([]));
         assert_eq!((&m["agent"], &m["account"]), (&json!("antigravity"), &json!(AGY_ID)));
         assert!(m.get("error").is_none());
+    }
+
+    // 4rtofl/Gasho.Epic#1156: github.refs, read with the working server's gh, and canReadGitHubRefs, with no Beta
+    // feature to enable (4rtofl/Gasho.Daemon#343).
+    #[tokio::test]
+    async fn github_s_issues_and_pull_requests_are_read_and_said() {
+        let dir = tempfile::tempdir().unwrap();
+        let gh = dir.path().join("gh");
+        std::fs::write(
+            &gh,
+            r#"#!/bin/sh
+echo '{"data":{"r0":{"n7":{"__typename":"Issue","title":"t","url":"https://github.com/o/r/issues/7","issueState":"OPEN","createdAt":"2026-12-20T00:00:00Z","author":null,"labels":{"nodes":[]},"comments":{"totalCount":0},"subIssuesSummary":{"total":0,"completed":0}}}}}'
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let (d, mut sent) = make(dir.path());
+        let mut d = Arc::into_inner(d).expect("the only Arc of the daemon");
+        d.cfg.gh_bin = gh.to_string_lossy().into_owned();
+        let d = Arc::new(d);
+
+        d.emit_capabilities();
+        assert_eq!(last_of(&mut sent, "capabilities")["canReadGitHubRefs"], json!(true));
+        d.on_hub_message(HubToDaemon::GithubRefs {
+            request_id: "g".into(),
+            refs: vec![gasho_protocol::GitHubRefKey {
+                owner: "o".into(),
+                repo: "r".into(),
+                number: gasho_protocol::Int(7),
+            }],
+        });
+        let on = loop {
+            let m: Value = serde_json::from_str(&sent.recv().await.unwrap()).unwrap();
+            if m["type"] == "command.result" && m["requestId"] == "g" {
+                break m["result"].clone();
+            }
+        };
+        assert_eq!(on["ok"], json!(true), "{on}");
+        assert_eq!(on["githubRefs"][0]["number"], json!(7), "{on}");
+        assert_eq!(on["githubRefs"][0]["item"]["kind"], json!("issue"), "{on}");
+        assert_eq!(on["githubRefs"][0]["item"]["state"], json!("open"), "{on}");
+        assert_eq!(on["githubRefs"][0]["item"]["author"], json!(null), "{on}");
+        assert_eq!(
+            on["githubRefs"][0]["item"]["subIssues"],
+            json!({ "completed": 0, "total": 0 }),
+            "{on}"
+        );
     }
 }

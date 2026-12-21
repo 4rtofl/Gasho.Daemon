@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 // The messages sent to a session at a time (ScheduledMessage, schedule.create, schedule.edit, schedule.cancel,
-// `gasho-daemon session send --at`; 4rtofl/Gasho.Epic#849, the Beta feature scheduled-messages). gasho-daemon keeps
+// `gasho-daemon session send --at`; 4rtofl/Gasho.Epic#849). gasho-daemon keeps
 // them in scheduled-messages.json beside managed.json, so that they are sent with no screen open and are still there
 // after a restart. At its time, a message is typed into its session as `gasho-daemon session send` types one: no
 // agent is asked anything to keep or send it.
@@ -19,7 +19,6 @@ use gasho_protocol::{CommandResult, DaemonToHub, ScheduledMessage, ScheduledMess
 use tokio::sync::Notify;
 
 use super::Daemon;
-use super::beta::SCHEDULED_MESSAGES;
 use crate::launch::{InputFrom, MAX_INPUT, Switches, error, result};
 use crate::log;
 use crate::managed::random_uuid;
@@ -36,7 +35,6 @@ const LOOK_AGAIN: Duration = Duration::from_secs(30);
 
 pub(crate) const STOPPED: &str = "gasho-daemon が止まっていたあいだに送る時刻を過ぎたので、送りませんでした";
 pub(crate) const NO_SESSION: &str = "送る時刻に、送り先のセッションがありませんでした";
-const OFF: &str = "メッセージの予約は Beta 機能です。Beta 機能の画面で On にしてください。";
 const PAST: &str = "送る時刻が過ぎています。これから先の日時を選んでください。";
 const UNKNOWN: &str = "この予約はありません。送ったか、取り消されています。";
 
@@ -228,11 +226,6 @@ impl Daemon {
         &self.launched.scheduled
     }
 
-    /// Refused while the Beta feature is not enabled.
-    pub(crate) fn scheduling_off(&self) -> Option<CommandResult> {
-        (!self.beta_enabled(SCHEDULED_MESSAGES)).then(|| error(OFF))
-    }
-
     /// Whether a message can be typed into the session `id`: one Gasho started (also by an id it had before /clear),
     /// or one of Codex, Antigravity or Qwen Code. Its id now, if so.
     fn typable(&self, id: &str) -> Option<String> {
@@ -300,21 +293,19 @@ impl Daemon {
         self.scheduled().list()
     }
 
-    /// Tells the Gasho server the list when it changed since it was last told: while the Beta feature is enabled, and
-    /// `[]` once it is disabled after a list was told.
+    /// Tells the Gasho server the list when it changed since it was last told.
     pub(crate) fn emit_scheduled(&self) {
         if !self.hub.connected() {
             return;
         }
-        let on = self.beta_enabled(SCHEDULED_MESSAGES);
-        let messages = if on { self.scheduled().list() } else { Vec::new() };
+        let messages = self.scheduled().list();
         let json = serde_json::to_string(&messages).expect("scheduled messages are JSON");
         {
             let mut sent = self.scheduled().sent.lock().expect("scheduled messages' lock");
-            if (!on && sent.is_none()) || sent.as_deref() == Some(json.as_str()) {
+            if sent.as_deref() == Some(json.as_str()) {
                 return;
             }
-            *sent = on.then_some(json);
+            *sent = Some(json);
         }
         self.hub.send(DaemonToHub::ScheduledMessages { messages });
     }
@@ -535,40 +526,12 @@ mod tests {
         }
     }
 
-    // 4rtofl/Gasho.Epic#849
-    #[tokio::test]
-    async fn the_commands_are_refused_and_not_said_while_the_beta_feature_is_disabled() {
-        let dir = tempfile::tempdir().unwrap();
-        let (d, mut sent) = with_session(dir.path());
-        d.emit_capabilities();
-        assert!(last_of(&mut sent, "capabilities").get("canScheduleMessages").is_none());
-        let later = now_ms() + 60_000;
-        for m in [
-            create("s1", later),
-            HubToDaemon::ScheduleEdit {
-                request_id: "r".into(),
-                id: "x".into(),
-                send_at: later.into(),
-            },
-            HubToDaemon::ScheduleCancel {
-                request_id: "r".into(),
-                id: "x".into(),
-            },
-        ] {
-            let (r, list) = command(&d, &mut sent, m).await;
-            assert_eq!((r["ok"].clone(), r["error"].clone()), (json!(false), json!(OFF)));
-            assert!(list.is_null(), "{list}");
-        }
-        assert!(d.scheduled_messages().is_empty());
-    }
-
     #[tokio::test]
     async fn a_screen_makes_changes_and_cancels_a_message_and_is_told_the_list_at_each_change() {
         let dir = tempfile::tempdir().unwrap();
         let (d, mut sent) = with_session(dir.path());
-        d.on_hub_message(HubToDaemon::Beta {
-            enabled: vec![SCHEDULED_MESSAGES.into()],
-        });
+        // Said once connected, with no Beta feature to enable (4rtofl/Gasho.Daemon#343).
+        d.on_ready();
         let last = told(&mut sent);
         assert_eq!(last("capabilities")["canScheduleMessages"], true);
         assert_eq!(last("scheduledMessages")["messages"], json!([]));
@@ -610,20 +573,20 @@ mod tests {
         let (again, _) = command(&d, &mut sent, cancel()).await;
         assert_eq!(again["error"], UNKNOWN);
 
-        // Disabled, the screens are told none, and the capabilities no longer say it.
+        // What an older Gasho server sends of the Beta features changes nothing.
         command(&d, &mut sent, create("s1", at)).await;
-        d.on_hub_message(HubToDaemon::Beta { enabled: vec![] });
+        d.on_hub_message(serde_json::from_str(r#"{"type":"beta","enabled":[]}"#).unwrap());
         let last = told(&mut sent);
-        assert!(last("capabilities").get("canScheduleMessages").is_none());
-        assert_eq!(last("scheduledMessages")["messages"], json!([]));
+        assert!(last("scheduledMessages").is_null(), "the list did not change");
         assert_eq!(d.scheduled_messages().len(), 1);
+        let (r, _) = command(&d, &mut sent, create("s1", at)).await;
+        assert_eq!(r["ok"], true, "{r}");
     }
 
     #[tokio::test]
     async fn a_message_whose_session_is_not_there_at_its_time_fails_with_why_and_is_kept_after_a_restart() {
         let dir = tempfile::tempdir().unwrap();
         let (d, mut sent) = with_session(dir.path());
-        d.enable_beta(&[SCHEDULED_MESSAGES]);
         assert!(d.schedule_create("s1", "続けて", now_ms() + 100).ok);
         d.managed().remove("s1");
         d.start_scheduled();
@@ -638,9 +601,6 @@ mod tests {
         // Started again, it lists it as it was, and says it once connected.
         let (d, mut sent) = make(dir.path());
         d.on_ready();
-        d.on_hub_message(HubToDaemon::Beta {
-            enabled: vec![SCHEDULED_MESSAGES.into()],
-        });
         assert_eq!(last_of(&mut sent, "scheduledMessages")["messages"][0], failed);
     }
 }

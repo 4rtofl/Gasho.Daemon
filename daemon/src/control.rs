@@ -93,7 +93,15 @@ async fn serve(c: UnixStream, handle: Handler) {
 
 /// What session.launch takes that a daemon before it would leave out, starting the session without it. daemon.status
 /// names them, and `session launch` asks for it before it sends one.
-pub const LAUNCH_OPTIONS: [&str; 6] = ["effort", "antigravity", "account", "qwen", "model", "noScreen"];
+pub const LAUNCH_OPTIONS: [&str; 7] = [
+    "effort",
+    "antigravity",
+    "account",
+    "qwen",
+    "model",
+    "noScreen",
+    "tables",
+];
 
 /// The agent an option names.
 fn agent_of(value: Option<&str>) -> Result<Option<&str>, String> {
@@ -199,6 +207,9 @@ pub fn parse_request(v: &Value) -> Result<Value, String> {
             }
             if flag("noScreen") {
                 put("noScreen", json!(true));
+            }
+            if flag("tables") {
+                put("tables", json!(true));
             }
             if let Some(l) = launched_by.filter(|l| !l.is_empty()) {
                 put("launchedBy", json!(l));
@@ -397,7 +408,7 @@ pub async fn control_request(file: &Path, req: &Value, timeout: Duration) -> Res
         .map_err(|_| format!("gasho-daemon did not answer on {} in time", file.display()))?
 }
 
-pub const SESSION_USAGE: &str = "  session launch --cwd DIR [--name NAME] [--agent claude|codex|antigravity|qwen] [--effort LEVEL] [--model MODEL] [--account ID] [--trust] [--chrome] [--no-screen] [--prompt TEXT | --prompt-file FILE | --prompt -]
+pub const SESSION_USAGE: &str = "  session launch --cwd DIR [--name NAME] [--agent claude|codex|antigravity|qwen] [--effort LEVEL] [--model MODEL] [--account ID] [--trust] [--chrome] [--no-screen] [--tables] [--prompt TEXT | --prompt-file FILE | --prompt -]
                                                    start a session in DIR (as Gasho does) and wait for it; with a
                                                    prompt, type it in. Prints {sessionId, name, cwd, terminal} as JSON:
                                                    \"name\" is the name Claude Code lists it under (ListAgents). With
@@ -406,8 +417,7 @@ pub const SESSION_USAGE: &str = "  session launch --cwd DIR [--name NAME] [--age
                                                    --trust answers Claude Code's \"trust this folder?\" with yes.
                                                    --agent codex starts Codex instead of Claude Code (it has no terminal),
                                                    --agent antigravity Antigravity CLI (agy acp; no terminal either),
-                                                   --agent qwen Qwen Code (qwen --acp; only while the Beta feature
-                                                   qwen-code is on).
+                                                   --agent qwen Qwen Code (qwen --acp).
                                                    --effort starts it with that effort level, in place of the default
                                                    chosen in Gasho: Claude Code takes low, medium, high, xhigh or max,
                                                    Codex those its model offers, Antigravity the same as Claude Code (the
@@ -425,8 +435,12 @@ pub const SESSION_USAGE: &str = "  session launch --cwd DIR [--name NAME] [--age
                                                    Gasho's account list has it: \"home\" or a UUID) in place of the
                                                    default
                                                    --no-screen starts it without the screen tools, which a session
-                                                   is otherwise given while the Beta feature senju is on and Gasho
-                                                   has a Senju (also when it is woken, opened again or forked)
+                                                   is otherwise given while Gasho has a Senju (also when it is woken,
+                                                   opened again or forked)
+                                                   --tables gives it the tables of a reply (data-table, and the rule
+                                                   to write a table with it), as a session started from Gasho Canary
+                                                   is given them; a session started from one that has them has them
+                                                   too (also when it is woken, opened again or forked)
   session fork <NAME|ID> [--name NAME] [--chrome] [--prompt TEXT | --prompt-file FILE | --prompt -]
                                                    copy a session Gasho started, with its conversation so far, into a
                                                    new one in the same folder (as Gasho's fork does), and wait for it;
@@ -438,7 +452,7 @@ pub const SESSION_USAGE: &str = "  session launch --cwd DIR [--name NAME] [--age
                                                    command such as /compact or !ls waits until it has ended).
                                                    --at keeps it and types it at TIME instead (2026-12-18T09:00+09:00;
                                                    without the offset, in this machine's time zone), also with no
-                                                   screen open; only while the Beta feature scheduled-messages is on.
+                                                   screen open.
                                                    Prints {sessionId, name, scheduledId, sendAt} as JSON then
   session scheduled [--json]                       list the messages kept to send at a time, and those that could not
                                                    be sent (failed, with why)
@@ -639,6 +653,7 @@ pub async fn session_command(args: &[String], io: &SessionCliIo<'_>) -> Result<(
             let model = opt(args, "--model")?;
             let account = opt(args, "--account")?;
             let no_screen = args.iter().any(|a| a == "--no-screen");
+            let tables = args.iter().any(|a| a == "--tables");
             let prompt = text_of(
                 opt(args, "--prompt")?,
                 opt(args, "--prompt-file")?,
@@ -655,6 +670,7 @@ pub async fn session_command(args: &[String], io: &SessionCliIo<'_>) -> Result<(
                 (agent == Some("qwen"), "qwen", "--agent qwen"),
                 (account.is_some(), "account", "--account"),
                 (no_screen, "noScreen", "--no-screen"),
+                (tables, "tables", "--tables"),
             ]
             .into_iter()
             .filter_map(|(asked, option, flag)| asked.then_some((option, flag)))
@@ -699,6 +715,9 @@ pub async fn session_command(args: &[String], io: &SessionCliIo<'_>) -> Result<(
             }
             if no_screen {
                 req.insert("noScreen".into(), json!(true));
+            }
+            if tables {
+                req.insert("tables".into(), json!(true));
             }
             if let Some(a) = account {
                 req.insert("account".into(), json!(a));
