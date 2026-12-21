@@ -724,6 +724,7 @@ async fn files_go_as_images_and_links_and_the_conversation_shows_them_as_paths()
             data: "iVBORw0KGgo=".into(),
         }],
         files: vec!["/a/notes.txt".into(), "/a/my notes #2 100%.txt".into()],
+        ..AgyInput::default()
     };
     s.sessions.input(&id, input, &AgySwitch::default()).await;
     s.idle(&id).await;
@@ -1038,6 +1039,7 @@ async fn an_image_that_cannot_be_read_any_more_is_not_sent_and_the_conversation_
             data: String::new(),
         }],
         files: vec![],
+        ..AgyInput::default()
     };
     assert!(s.sessions.input(&id, input, &AgySwitch::default()).await.ok);
     until(|| {
@@ -1056,6 +1058,7 @@ fn a_permission_without_a_choice_to_reject_once_cannot_be_denied() {
     let ask = Ask::Permission {
         allow: Some("allow".into()),
         deny: None,
+        always: None,
     };
     assert!(reply_of(&ask, PermissionDecision::Deny, None).is_err());
 }

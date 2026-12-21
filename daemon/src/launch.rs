@@ -554,6 +554,7 @@ impl Daemon {
             .chain(self.codex.sessions().into_iter().map(|s| s.session_id))
             .chain(self.antigravity.sessions().into_iter().map(|s| s.session_id))
             .chain(self.qwen.sessions().into_iter().map(|s| s.session_id))
+            .chain(self.codex_acp.sessions().into_iter().map(|s| s.session_id))
             .collect();
         for e in entries.flatten() {
             let name = e.file_name().to_string_lossy().into_owned();
@@ -995,7 +996,8 @@ impl Daemon {
                 .filter(|cwd| !cwd.is_empty())
                 .or_else(|| self.codex.cwd_of(id))
                 .or_else(|| self.antigravity.cwd_of(id))
-                .or_else(|| self.qwen.cwd_of(id))?;
+                .or_else(|| self.qwen.cwd_of(id))
+                .or_else(|| self.codex_acp.cwd_of(id))?;
             Some((id.to_string(), cwd))
         });
         let Some((session_id, cwd)) = found else {
@@ -3146,6 +3148,7 @@ impl Daemon {
                     .into_iter()
                     .chain(self.antigravity.sessions())
                     .chain(self.qwen.sessions())
+                    .chain(self.codex_acp.sessions())
                     .filter(|s| is_inside(Path::new(&s.cwd), top))
                     .map(|s| s.session_id),
             )
@@ -3410,6 +3413,7 @@ impl Daemon {
             .into_iter()
             .chain(self.antigravity.sessions())
             .chain(self.qwen.sessions())
+            .chain(self.codex_acp.sessions())
         {
             if let Some(n) = s.name.filter(|n| !n.is_empty()) {
                 names.insert(s.session_id, n);
@@ -3500,6 +3504,7 @@ impl Daemon {
     pub fn antigravity_view(&self) -> Vec<SessionInfo> {
         let mut sessions = self.antigravity.sessions();
         sessions.extend(self.qwen.sessions());
+        sessions.extend(self.codex_acp.sessions());
         let mg = self.managed();
         sessions
             .into_iter()
@@ -3669,6 +3674,7 @@ impl Daemon {
                     .into_iter()
                     .chain(self.antigravity.sessions())
                     .chain(self.qwen.sessions())
+                    .chain(self.codex_acp.sessions())
                     .map(|s| {
                         let mut o = Map::new();
                         let name = s.name.clone().unwrap_or_else(|| {
