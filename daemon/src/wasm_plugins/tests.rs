@@ -703,20 +703,29 @@ fn hub_probe() -> Option<Vec<u8>> {
     }
 }
 
-/// gasho-plugin-host as cargo built it beside these tests (cargo test --workspace builds it for its own tests); none
-/// (and a note) where it is not there.
+/// gasho-plugin-host as cargo built it with these tests (cargo test --workspace builds it for its own tests), in the
+/// folder of the profile (target/debug) above the tests' executable, wherever cargo put that (deps/, or build/<crate>/
+/// <hash>/); none (and a note) where it is not there.
 fn plugin_host() -> Option<std::path::PathBuf> {
     let exe = std::env::current_exe().unwrap();
-    let p = exe.parent()?.parent()?.join("gasho-plugin-host");
-    if p.is_file() {
-        return Some(p);
+    let found = exe
+        .ancestors()
+        .skip(1)
+        .take(4)
+        .map(|d| d.join("gasho-plugin-host"))
+        .find(|p| p.is_file());
+    if found.is_some() {
+        return found;
     }
     assert!(
         std::env::var_os("CI").is_none(),
-        "CI builds gasho-plugin-host (cargo test --workspace): {} is missing",
-        p.display()
+        "CI builds gasho-plugin-host (cargo test --workspace): it is not in a folder above {}",
+        exe.display()
     );
-    eprintln!("no {}: the hub part is not run (cargo test --workspace)", p.display());
+    eprintln!(
+        "no gasho-plugin-host above {}: the hub part is not run (cargo test --workspace)",
+        exe.display()
+    );
     None
 }
 
