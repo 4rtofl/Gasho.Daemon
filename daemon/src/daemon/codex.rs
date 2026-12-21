@@ -363,6 +363,7 @@ impl Daemon {
                             parent,
                             chat,
                             no_screen,
+                            tables,
                             account,
                         )
                         .await;
@@ -422,12 +423,23 @@ impl Daemon {
         parent: Option<gasho_protocol::SessionParent>,
         chat: bool,
         no_screen: bool,
+        tables: bool,
         account: Option<String>,
     ) -> CommandResult {
         let account = account.unwrap_or_else(|| self.accounts.default_id(crate::accounts::Agent::Codex));
         match self
             .codex_acp
-            .start(dir, name, effort, defaults, parent, chat, no_screen, Some(account))
+            .start(
+                dir,
+                name,
+                effort,
+                defaults,
+                parent,
+                chat,
+                no_screen,
+                tables,
+                Some(account),
+            )
             .await
         {
             Ok((session_id, warning)) => {
