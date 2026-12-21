@@ -278,6 +278,7 @@ fn make(
         codex_bin: "codex".into(),
         agy_bin: "/nonexistent/gasho-test-agy".into(),
         qwen_bin: "/nonexistent/gasho-test-qwen".into(),
+        codex_acp_bin: "/nonexistent/gasho-test-codex-acp".into(),
         agy_hooks_file: dir.join("agy-hooks.json"),
         agy_home: dir.join("agy-home"),
         codex_home: None,

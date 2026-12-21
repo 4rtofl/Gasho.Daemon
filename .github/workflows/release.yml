@@ -141,6 +141,13 @@ jobs:
           path: native
           merge-multiple: true
       - run: node scripts/release.ts apply
+      # The tests' component of the plugins of plugin API 2 (wasm-host/probe), for wasm32-wasip3: the tests of
+      # wasm_plugins.rs run it (GASHO_WASM_PROBE), and fail without it in CI.
+      - if: needs.plan.outputs.release == 'true'
+        name: the tests' component
+        run: |
+          cargo build --release --locked --target wasm32-wasip3 --manifest-path wasm-host/probe/Cargo.toml
+          echo "GASHO_WASM_PROBE=$PWD/wasm-host/probe/target/wasm32-wasip3/release/gasho_wasm_probe.wasm" >>"$GITHUB_ENV"
       - if: needs.plan.outputs.release == 'true'
         run: cargo test --workspace --locked
       # The tarballs and manifest.json in dist/release, checked as install.sh and an update read them.

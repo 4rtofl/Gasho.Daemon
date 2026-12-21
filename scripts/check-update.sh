@@ -13,8 +13,8 @@
 #   - update without a version: to the latest release (the second), confirmed after its trial (0); current, the link in
 #     ~/.local/bin and the service's gasho-daemon say it; it has the links through which the TypeScript one reaches it
 #   - update to the first again: switched to without downloading it (0)
-#   - after each, the service runs from the copy of current's gasho-daemon at a path that stays across versions
-#     (place_service_copy in daemon/src/install.rs), on macOS
+#   - after each, on macOS, launchd starts the copy at a path that stays across versions (launchctl print's program),
+#     and the copy is of current's gasho-daemon (copy_start and place_service_copy in daemon/src/install.rs)
 #
 #   sh scripts/check-update.sh <releases> <from> <to>
 #
@@ -46,11 +46,14 @@ case $(uname -s) in Darwin) platform=darwin ;; *) platform=$(uname -s | tr '[:up
 case $(uname -m) in x86_64) arch=x64 ;; aarch64 | arm64) arch=arm64 ;; *) arch=$(uname -m) ;; esac
 machine=$platform-$arch
 
-# On macOS, the service runs a copy of versions/<version>/gasho-daemon at $root/gasho-daemon.
+# On macOS, launchd starts $root/gasho-daemon, a copy of versions/<version>/gasho-daemon, and the service runs it.
 runs_copy_of() {
   [ "$(uname -s)" = Darwin ] || return 0
   cmp -s "$root/gasho-daemon" "$root/versions/$1/gasho-daemon" || fail "$root/gasho-daemon is not a copy of versions/$1/gasho-daemon"
-  pid=$(launchctl print "gui/$(id -u)/local.gasho.daemon" | sed -n 's/^[[:space:]]*pid = //p')
+  agent=$(launchctl print "gui/$(id -u)/local.gasho.daemon")
+  program=$(printf '%s\n' "$agent" | sed -n 's/^[[:space:]]*program = //p')
+  [ "$program" = "$root/gasho-daemon" ] || fail "launchd starts $program, not $root/gasho-daemon"
+  pid=$(printf '%s\n' "$agent" | sed -n 's/^[[:space:]]*pid = //p')
   runs=$(ps -ww -o args= -p "$pid")
   [ "$runs" = "$root/gasho-daemon run" ] || fail "the service runs $runs, not $root/gasho-daemon run"
 }

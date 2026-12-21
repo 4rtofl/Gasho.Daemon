@@ -69,6 +69,84 @@ jobs:
       - run: git diff --exit-code -- protocol
       - name: the plugin API is not older than the SDK's
         run: node scripts/check-plugin-api.ts
+      # The copy of the plugins' WIT (wasm-host/wit) is Gasho.Plugins' main wit/, with its deps (scripts/check-wit.ts);
+      # while main has none, nothing is compared.
+      - name: the WIT is Gasho.Plugins'
+        run: node scripts/check-wit.ts
+
+  # The design in .ael/ (AEL, https://ael.sh/; 4rtofl/Gasho.Epic#1200) against the code, by its syntax trees and without
+  # a model. Not a required check of main's ruleset yet: it runs two weeks first, and another issue decides.
+  # A pull request checks the merge with its base's tip: --allow-spec-edit lets an edit of .ael/ be checked with the
+  # code, since whether to take it is decided by a person's review of the Epic's pull request, not here. ael diff fails
+  # on a breaking change of the design. main checks the whole of it. Last, whatever came before, `ael pin` writes
+  # .ael/ael.pins again for the artifact ael-pins (CONTRIBUTING.md, "AEL"): its hashes are made by ael alone, and ael
+  # does not run on the machines of this repository's sessions.
+  ael:
+    name: ael
+    runs-on: ubuntu-latest
+    env:
+      # The one place of AEL's version.
+      AEL_VERSION: v0.3.0
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: install ael, checked against its SHA256SUMS
+        id: install
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tarball=ael-x86_64-unknown-linux-gnu.tar.gz
+          dir="$RUNNER_TEMP/ael"
+          mkdir -p "$dir/bin"
+          cd "$dir"
+          gh release download "$AEL_VERSION" -R 0xff-ai/ael -p "$tarball" -p SHA256SUMS
+          # Exactly the tarball's line, or nothing to check against: either fails.
+          grep -E "^[0-9a-f]{64}  $tarball\$" SHA256SUMS > tarball.sha256
+          test "$(wc -l < tarball.sha256)" -eq 1
+          sha256sum --check --strict tarball.sha256
+          tar -xzf "$tarball"
+          bin="$(find . -path ./bin -prune -o -type f -name ael -print -quit)"
+          test -n "$bin"
+          install -m 0755 "$bin" bin/ael
+          echo "$dir/bin" >> "$GITHUB_PATH"
+          bin/ael --version
+      - name: ael check (pull request)
+        if: github.event_name == 'pull_request'
+        env:
+          BASE: origin/${{ github.base_ref }}
+        run: |
+          set -euo pipefail
+          git merge-base --is-ancestor "$BASE" HEAD
+          ael check --allow-spec-edit --incremental --base "$BASE" --strict </dev/null
+      - name: ael diff (pull request)
+        if: ${{ !cancelled() && github.event_name == 'pull_request' && steps.install.outcome == 'success' }}
+        env:
+          BASE: origin/${{ github.base_ref }}
+        # Against a base without .ael/ (the pull request that brings it in), every `[ael] ignore` pattern of kcl.mod
+        # counts as a breaking change, so --fail-on-breaking would always fail: there, the diff is only shown, and
+        # whether to take the first spec is decided by a person's review of the Epic's pull request.
+        run: |
+          set -euo pipefail
+          if git cat-file -e "$BASE:.ael/kcl.mod" 2>/dev/null; then
+            ael diff --base "$BASE" --fail-on-breaking HEAD </dev/null
+          else
+            echo "$BASE has no .ael/kcl.mod: ael diff is shown without --fail-on-breaking."
+            ael diff --base "$BASE" HEAD </dev/null
+          fi
+      - name: ael check (main)
+        if: github.event_name == 'push'
+        run: ael check --strict </dev/null
+      - name: ael pin, for the artifact ael-pins
+        if: ${{ always() && steps.install.outcome == 'success' }}
+        run: ael pin </dev/null
+      - uses: actions/upload-artifact@v4
+        if: ${{ always() && steps.install.outcome == 'success' }}
+        with:
+          name: ael-pins
+          path: .ael/ael.pins
+          if-no-files-found: error
 
   check:
     name: ${{ matrix.command }} (linux-x64)
@@ -88,6 +166,16 @@ jobs:
         with:
           key: ${{ matrix.command }}
           save-if: ${{ github.ref == 'refs/heads/main' }}
+          workspaces: |
+            .
+            wasm-host/probe
+      # The tests' component of the plugins of plugin API 2 (wasm-host/probe), for wasm32-wasip3: the tests of
+      # wasm_plugins.rs run it (GASHO_WASM_PROBE), and fail without it in CI.
+      - if: matrix.command == 'test'
+        name: the tests' component
+        run: |
+          cargo build --release --locked --target wasm32-wasip3 --manifest-path wasm-host/probe/Cargo.toml
+          echo "GASHO_WASM_PROBE=$PWD/wasm-host/probe/target/wasm32-wasip3/release/gasho_wasm_probe.wasm" >>"$GITHUB_ENV"
       - run: ${{ matrix.run }}
 
   # Everything of macOS in one job, one after the other on one runner (see the top). Every run: the lints and the tests
@@ -109,8 +197,17 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
+          workspaces: |
+            .
+            wasm-host/probe
       - name: clippy
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      # The tests' component of the plugins of plugin API 2 (wasm-host/probe), for wasm32-wasip3: the tests of
+      # wasm_plugins.rs run it (GASHO_WASM_PROBE), and fail without it in CI.
+      - name: the tests' component
+        run: |
+          cargo build --release --locked --target wasm32-wasip3 --manifest-path wasm-host/probe/Cargo.toml
+          echo "GASHO_WASM_PROBE=$PWD/wasm-host/probe/target/wasm32-wasip3/release/gasho_wasm_probe.wasm" >>"$GITHUB_ENV"
       # The tests mostly wait (for a fake Claude Code, a timeout), not compute: more of them at once than the runner has
       # cores.
       - name: test
@@ -134,6 +231,15 @@ jobs:
           GASHO_SIGNING=ad-hoc node scripts/next-release.ts --platform darwin-arm64 --out dist/releases
         env:
           GASHO_CARGO_PROFILE: ci
+      # The signed gasho-daemon (the hardened runtime, with the entitlement allow-jit: scripts/gasho-daemon.entitlements)
+      # runs the code wasmtime compiles: the tests' component, as a daemon part.
+      - if: steps.build.outcome == 'success'
+        name: the signed gasho-daemon runs a component
+        run: |
+          codesign -d --entitlements - native/darwin-arm64/gasho-daemon
+          native/darwin-arm64/gasho-daemon wasm-check "$GASHO_WASM_PROBE"
+          # How much more memory each part takes: 10 of them at once against 1 (the PR says it).
+          native/darwin-arm64/gasho-daemon wasm-check "$GASHO_WASM_PROBE" 10
       # For the package job, which packs the release of both machines.
       - if: steps.build.outcome == 'success'
         uses: actions/upload-artifact@v4

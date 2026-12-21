@@ -85,7 +85,11 @@ impl Daemon {
                     Some(Agent::Claude) if force != Some(true) && !d.accounts.is_api(&account) => {
                         d.sessions_with_account(&account)
                     }
-                    Some(Agent::Codex) if force != Some(true) => d.codex.sessions_with_account(&account),
+                    Some(Agent::Codex) if force != Some(true) => {
+                        let mut in_use = d.codex.sessions_with_account(&account);
+                        in_use.extend(d.codex_acp.sessions_with_account(&account));
+                        in_use
+                    }
                     Some(Agent::Antigravity) if force != Some(true) => d.antigravity.sessions_with_account(&account),
                     _ => Vec::new(),
                 };
@@ -237,6 +241,8 @@ impl Daemon {
     /// is stopped first, while its folder is there, and its sessions (with `force`) go on with the default.
     async fn log_codex_out(self: &Arc<Self>, account: &str) -> CommandResult {
         let stopped = self.codex.stop_account(account).await;
+        // codex-acp's process of the account ends too, while its folder is there (its sessions hibernate).
+        let stopped = stopped + self.codex_acp.move_account(account, Some(account.to_string())).await;
         let r = self.accounts.logout(Agent::Codex, account).await;
         // Kept when it could not be logged out.
         let to = match r {
@@ -244,6 +250,7 @@ impl Daemon {
             Err(_) => account.to_string(),
         };
         self.codex.move_account(account, &to).await;
+        self.codex_acp.move_account(account, Some(to.clone())).await;
         match r {
             Ok(_) => {
                 self.after_login(Agent::Codex);
@@ -608,6 +615,7 @@ esac
             claude_bin: claude,
             codex_bin: "/nonexistent/gasho-test-codex".into(),
             agy_bin: "/nonexistent/gasho-test-agy".into(),
+            codex_acp: None,
             changed: Arc::new(|| {}),
         });
         let d = Arc::new(d);

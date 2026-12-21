@@ -435,11 +435,18 @@ pub fn chrome_onboarding_open(screen: &str) -> bool {
 /// which starts with "❯" (or "!" in shell mode), with only the indented lines a long text folds into in between; and
 /// the rule right above that line. Claude Code writes the session's name and "ultracode" into that rule, at its
 /// right: "──── name ─". In Gasho's 50-column terminals, a long name leaves only a few "─" before it, or none.
+///
+/// A box of more lines than Claude Code shows (20 in a 50-line terminal, from 2.1.353) is collapsed: its first lines,
+/// the one with the "❯" among them, are hidden, and the rule right above the indented lines says how many, before the
+/// name: "─── ↑ 6 more ──── name ─" (see collapsed_rule; 4rtofl/Gasho.Daemon#363).
 pub(crate) fn prompt_box(lines: &[&str]) -> Option<(usize, usize)> {
     let bottom = lines.iter().rposition(|l| regex!(r"^─{8,}").is_match(l))?;
     let mut first = bottom as isize - 1;
     while first > 0 && regex!(r"^(?:\s|$)").is_match(lines[first as usize]) {
         first -= 1;
+    }
+    if first >= 0 && collapsed_rule(lines[first as usize]).is_some() {
+        return Some((first as usize, bottom));
     }
     let top = first - 1;
     if top < 0 {
@@ -451,6 +458,30 @@ pub(crate) fn prompt_box(lines: &[&str]) -> Option<(usize, usize)> {
         return None;
     }
     Some((top, bottom))
+}
+
+/// How many lines the rule above a collapsed prompt box says are hidden ("─── ↑ 6 more ───", with the session's
+/// name or "ultracode" after it). None for any other line.
+fn collapsed_rule(line: &str) -> Option<usize> {
+    regex!(r"^─+\s*↑\s*(\d+)\s+more\b")
+        .captures(line)
+        .and_then(|m| m[1].parse().ok())
+}
+
+/// How many lines of the prompt box are hidden above the ones it shows: 0 when the box is not collapsed. None when the
+/// screen does not show the prompt box.
+pub fn prompt_box_hidden(screen: &str) -> Option<usize> {
+    let lines = screen_lines(screen);
+    let (top, _) = prompt_box(&lines)?;
+    Some(collapsed_rule(lines[top]).unwrap_or(0))
+}
+
+/// How many lines the text in the prompt box takes: the lines shown, and those hidden in a collapsed box. None when
+/// the screen does not show the prompt box.
+pub fn prompt_box_height(screen: &str) -> Option<usize> {
+    let lines = screen_lines(screen);
+    let (top, bottom) = prompt_box(&lines)?;
+    Some(bottom - top - 1 + collapsed_rule(lines[top]).unwrap_or(0))
 }
 
 /// At most this many lines (mode, hints, a status line) follow the prompt box when nothing else is open.
@@ -674,8 +705,8 @@ pub fn dialog_open(screen: &str) -> bool {
 }
 
 /// What is typed in the prompt box, without the "❯", spaces and line breaks (the box folds long text), and without
-/// what is drawn dim or the `↯` of fast mode beside the "❯" or at the end of the box. None when the screen shows no
-/// prompt box, or when a dialog has the keys.
+/// what is drawn dim or the `↯` of fast mode beside the "❯" or at the end of the box. Of a collapsed box, only the
+/// lines it shows. None when the screen shows no prompt box, or when a dialog has the keys.
 pub fn typed_in_box(s: &Screen) -> Option<String> {
     if dialog_open(&s.plain) {
         return None;
@@ -690,7 +721,8 @@ pub fn typed_in_box(s: &Screen) -> Option<String> {
 }
 
 /// Whether the prompt box holds `text`: its first characters (spaces aside), or the "[Pasted text #N]" that Claude
-/// Code shows for a long or multi-line paste. False when the screen shows no prompt box.
+/// Code shows for a long or multi-line paste. A collapsed box hides the first characters: there, its last characters
+/// count. False when the screen shows no prompt box.
 pub fn prompt_holds(s: &Screen, text: &str) -> bool {
     let Some(in_box) = typed_in_box(s).filter(|b| !b.is_empty()) else {
         return false;
@@ -702,17 +734,27 @@ pub fn prompt_holds(s: &Screen, text: &str) -> bool {
     // chat's, see chat::claude_chat_text), the box keeps it.
     let body = regex!(r"^!").replace(text, "");
     let squeezed = regex!(r"\s+").replace_all(&body, "");
-    // The first 12 UTF-16 units, as JavaScript slices; a character cut in half is kept whole.
-    let mut head = String::new();
-    let mut units = 0;
-    for c in squeezed.chars() {
-        if units >= 12 {
-            break;
+    let collapsed = prompt_box_hidden(&s.plain).is_some_and(|n| n > 0);
+    // The first (or last) 12 UTF-16 units, as JavaScript slices; a character cut in half is kept whole.
+    let chars: Vec<char> = squeezed.chars().collect();
+    let nth = |i: usize| {
+        if collapsed {
+            chars[chars.len() - 1 - i]
+        } else {
+            chars[i]
         }
-        units += c.len_utf16();
-        head.push(c);
+    };
+    let (mut n, mut units) = (0, 0);
+    while n < chars.len() && units < 12 {
+        units += nth(n).len_utf16();
+        n += 1;
     }
-    !head.is_empty() && in_box.contains(&head)
+    let part: String = if collapsed {
+        chars[chars.len() - n..].iter().collect()
+    } else {
+        chars[..n].iter().collect()
+    };
+    !part.is_empty() && in_box.contains(&part)
 }
 
 /// Keys that empty the prompt box, for a box that takes `lines` lines on the screen. Ctrl+U deletes back to the start

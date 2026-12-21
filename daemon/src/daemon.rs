@@ -28,6 +28,7 @@ mod session_run;
 mod sessions_sent;
 mod stopping;
 mod trial;
+pub(crate) mod wasm_parts;
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -260,6 +261,9 @@ pub struct Daemon {
     pub antigravity: Arc<crate::antigravity::AgySessions>,
     /// The sessions of Qwen Code that Gasho started (4rtofl/Gasho.Daemon#235).
     pub qwen: Arc<crate::antigravity::AgySessions>,
+    /// The sessions of Codex that run over codex-acp (4rtofl/Gasho.Daemon#346): those started while the setting
+    /// codex-acp is on and codex-acp is found. The others stay with Codex's app-server (`codex`).
+    pub codex_acp: Arc<crate::antigravity::AgySessions>,
     /// Updates of gasho-daemon from Gasho (#8): set by `run`, as it was installed. Without it, as from a clone: Gasho
     /// cannot update it.
     pub(crate) updater: std::sync::OnceLock<Arc<Updater>>,
@@ -410,6 +414,7 @@ impl Daemon {
             claude_bin: cfg.claude_bin.clone(),
             codex_bin: cfg.codex_bin.clone(),
             agy_bin: cfg.agy_bin.clone(),
+            codex_acp: Some(crate::daemon::antigravity::accounts_codex_acp(&cfg)),
             changed: {
                 let me = me.clone();
                 Arc::new(move || {
@@ -432,6 +437,7 @@ impl Daemon {
             &crate::antigravity::ANTIGRAVITY,
             &cfg,
             &hub,
+            launched.terminals.clone(),
             launched.plugin_dir.as_deref(),
             launched.mcp_program.as_deref(),
             &me,
@@ -440,6 +446,16 @@ impl Daemon {
             &crate::antigravity::QWEN,
             &cfg,
             &hub,
+            launched.terminals.clone(),
+            launched.plugin_dir.as_deref(),
+            launched.mcp_program.as_deref(),
+            &me,
+        );
+        let codex_acp = antigravity::acp_parts(
+            &crate::codex_acp::CODEX,
+            &cfg,
+            &hub,
+            launched.terminals.clone(),
             launched.plugin_dir.as_deref(),
             launched.mcp_program.as_deref(),
             &me,
@@ -465,6 +481,7 @@ impl Daemon {
             codex,
             antigravity,
             qwen,
+            codex_acp,
             plugins,
             hook_relay,
             hub,
@@ -669,12 +686,18 @@ impl Daemon {
     /// Before gasho-daemon ends (exit in daemon.ts): the plan's usage is no longer read, the plugins' daemon parts stop
     /// (each runs its `stop`, killed after a few seconds: PluginRunner::stop_all), so that what they started, as a
     /// command run from a panel, does not stay behind, and the tokens per day are saved. The app-servers of Codex that
-    /// gasho-daemon started for the accounts stop too.
+    /// gasho-daemon started for the accounts stop too. The agents that run in relays (acp_relay.rs) do not.
     pub async fn exit(&self) {
         self.reading.plan_usage.stop();
         self.reading.turn_titles.stop();
         self.plugins.stop_all().await;
         self.codex.stop_all().await;
+        // The agents in relays go on, with their turns, for the gasho-daemon that starts next.
+        tokio::join!(
+            self.antigravity.detach_all(),
+            self.qwen.detach_all(),
+            self.codex_acp.detach_all()
+        );
         self.reading.token_days.lock().unwrap().save_now();
     }
 
@@ -1298,6 +1321,29 @@ impl Daemon {
         (github, repos, worktree)
     }
 
+    /// The sessions as the screens are told them, from those tracked.
+    fn sessions_view(&self, tracked: Vec<SessionInfo>) -> Vec<SessionInfo> {
+        let mut sessions = self.launched_view(tracked);
+        self.with_permission_requests(&mut sessions);
+        sessions.extend(self.codex_view());
+        sessions.extend(self.antigravity_view());
+        self.with_awaiting(&mut sessions);
+        self.with_pins(&mut sessions);
+        self.with_screen(&mut sessions);
+        sessions
+    }
+
+    /// The sessions as the screens see them now, for the plugins' components (sessions.all).
+    pub(crate) fn plugin_sessions(&self) -> Vec<SessionInfo> {
+        let tracked: Vec<SessionInfo> = self.state.lock().unwrap().tracked.values().cloned().collect();
+        self.sessions_view(tracked)
+    }
+
+    /// The registered repositories as last read.
+    pub(crate) fn registered_now(&self) -> Vec<RegisteredRepo> {
+        self.state.lock().unwrap().registered_repos.clone()
+    }
+
     pub fn emit_sessions(&self) {
         let tracked: Vec<SessionInfo> = {
             let s = self.state.lock().unwrap();
@@ -1315,13 +1361,7 @@ impl Daemon {
         if self.launched.following_new_ids.load(Ordering::SeqCst) {
             return;
         }
-        let mut sessions = self.launched_view(tracked);
-        self.with_permission_requests(&mut sessions);
-        sessions.extend(self.codex_view());
-        sessions.extend(self.antigravity_view());
-        self.with_awaiting(&mut sessions);
-        self.with_pins(&mut sessions);
-        self.with_screen(&mut sessions);
+        let mut sessions = self.sessions_view(tracked);
         let mut s = self.state.lock().unwrap();
         sessions.sort_by_key(|i| std::cmp::Reverse(i.last_activity_at.map_or(0, |a| a.0)));
         if !self.hub.connected() {
@@ -1346,6 +1386,7 @@ impl Daemon {
             .chain(self.codex.sessions().into_iter().map(|s| s.cwd))
             .chain(self.antigravity.sessions().into_iter().map(|s| s.cwd))
             .chain(self.qwen.sessions().into_iter().map(|s| s.cwd))
+            .chain(self.codex_acp.sessions().into_iter().map(|s| s.cwd))
             .collect();
         let folders = launchable_folders(&home_dir(), &cwds).await;
         // Not waited for (git runs in every folder), and read again also when the folders are the same: their
@@ -1471,6 +1512,8 @@ impl Daemon {
     /// it found changed.
     pub(crate) async fn refresh_codex(self: &Arc<Self>) {
         use crate::accounts::Agent;
+        // codex-acp's models, once, while Codex's sessions start over it.
+        spawn(self, |d| async move { d.read_codex_acp_models().await });
         let read = self.codex_read.fetch_add(1, Ordering::SeqCst) + 1;
         let env = self.accounts.default_env(Agent::Codex);
         let codex = machine::detect_codex(&self.cfg.codex_bin, &env).await;
@@ -1509,7 +1552,12 @@ impl Daemon {
         if !self.hub.connected() {
             return;
         }
-        let codex_models = self.codex.models();
+        // While Codex's sessions start over codex-acp, its models are codex-acp's, named as the app-server names them.
+        let codex_models = if crate::settings::read(&self.cfg.state_dir).codex_acp {
+            crate::codex_acp::merge_models(self.codex_acp.models(), self.codex.models())
+        } else {
+            self.codex.models()
+        };
         let agy_models = self.antigravity.models();
         let qwen_models = self.qwen.models();
         let s = self.state.lock().unwrap();
@@ -1621,6 +1669,8 @@ impl Daemon {
         let Some(m) = self.on_asleep_message(m) else {
             return;
         };
+        // The views of the plugins' components (wasm_parts.rs).
+        let Some(m) = self.on_view_message(m) else { return };
         let reply = match m {
             H::TerminalOpen {
                 cols,
@@ -1746,6 +1796,12 @@ impl Daemon {
             | H::AutomationChat { .. } => return,
             // Answered by on_screen_message.
             H::ScreenResult { .. } | H::Senju { .. } | H::ScreenGrant { .. } | H::ScreenRevoke { .. } => return,
+            // Answered by on_view_message.
+            H::PluginViewRender { .. }
+            | H::PluginViewContributions { .. }
+            | H::PluginViewEvent { .. }
+            | H::PluginViewClose { .. }
+            | H::PluginSharedResult { .. } => return,
             // launch.defaults, agent.defaults and worktree.name.result are launch.rs's.
             H::Welcome
             | H::LaunchDefaults { .. }
@@ -1768,6 +1824,41 @@ fn plugin_parts(
         let me = me.clone();
         move || me.get().and_then(std::sync::Weak::upgrade)
     };
+    let github = Arc::new(GitHubProxy::new(cfg.gh_bin.clone()));
+    // The components of plugin API 2: they tell what runs through the runner, made after them.
+    let runner: Arc<std::sync::OnceLock<std::sync::Weak<PluginRunner>>> = Arc::new(std::sync::OnceLock::new());
+    let wasm = crate::wasm_plugins::WasmPlugins::new(crate::wasm_plugins::WasmOptions {
+        // Not a plugin's id (which starts with a letter): daemon.js's versions are kept beside it.
+        cache_dir: cfg.plugin_cache_dir.join("_components"),
+        data_dir: cfg.plugin_data_dir.clone(),
+        machine: MachineWire {
+            id: cfg.machine_id.clone(),
+            name: crate::hostname(),
+        },
+        send: {
+            let hub = hub.clone();
+            Arc::new(move |m| hub.send(m))
+        },
+        fetch: crate::wasm_plugins::http_fetch(
+            crate::config::origin(&cfg.hub_url).unwrap_or_default(),
+            cfg.machine_id.clone(),
+            cfg.token.clone(),
+        ),
+        host: Arc::new(wasm_parts::DaemonParts {
+            me: me.clone(),
+            hub: hub.clone(),
+            machine: cfg.machine_id.clone(),
+        }),
+        github: github.clone(),
+        changed: {
+            let runner = runner.clone();
+            Arc::new(move || {
+                if let Some(r) = runner.get().and_then(std::sync::Weak::upgrade) {
+                    r.status(false);
+                }
+            })
+        },
+    });
     let plugins = PluginRunner::new(PluginOptions {
         cache_dir: cfg.plugin_cache_dir.clone(),
         data_dir: cfg.plugin_data_dir.clone(),
@@ -1798,14 +1889,20 @@ fn plugin_parts(
                 })
             })
         },
-        folders: Arc::new(move || {
-            daemon()
-                .map(|d| d.state.lock().unwrap().folders.clone())
-                .unwrap_or_default()
-        }),
-        github: Arc::new(GitHubProxy::new(cfg.gh_bin.clone())),
+        folders: {
+            let daemon = daemon.clone();
+            Arc::new(move || {
+                daemon()
+                    .map(|d| d.state.lock().unwrap().folders.clone())
+                    .unwrap_or_default()
+            })
+        },
+        github: github.clone(),
         enabled: cfg.run_plugins,
+        wasm: Some(wasm),
+        wasm_on: Arc::new(|| true),
     });
+    let _ = runner.set(Arc::downgrade(&plugins));
     let hook_relay = HookRelay::new(
         {
             let hub = hub.clone();

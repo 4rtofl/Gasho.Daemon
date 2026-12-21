@@ -1091,7 +1091,7 @@ impl Store {
                 self.load(&id)
             })
             .collect();
-        out.sort_by(|a, b| b.updated_ms.cmp(&a.updated_ms));
+        out.sort_by_key(|a| std::cmp::Reverse(a.updated_ms));
         out
     }
 }

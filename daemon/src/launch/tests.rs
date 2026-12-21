@@ -10,7 +10,7 @@ use std::process::{Child, Command, Stdio};
 use super::*;
 use crate::config::DaemonConfig;
 use crate::screen::read_screen;
-use crate::screen::tests::{chrome_screen, mcp_screen, repl_screen, trust_screen_in};
+use crate::screen::tests::{PARAGRAPH, chrome_screen, mcp_screen, repl_screen, trust_screen_in};
 
 const SID: &str = "11111111-2222-3333-4444-666666666666";
 const HOST: &str = "/x/gasho-terminal-host";
@@ -73,6 +73,7 @@ impl Fixture {
             codex_bin: self.dir.join("no-codex").to_string_lossy().into_owned(),
             agy_bin: "/nonexistent/gasho-test-agy".into(),
             qwen_bin: "/nonexistent/gasho-test-qwen".into(),
+            codex_acp_bin: "/nonexistent/gasho-test-codex-acp".into(),
             agy_hooks_file: self.dir.join("agy-hooks.json"),
             agy_home: self.dir.join("agy-home"),
             codex_home: None,
@@ -2017,7 +2018,37 @@ struct ClaudeState {
     pressed: Vec<String>,
     /// How many times the screen was read.
     reads: usize,
+    /// The next Enter in the prompt box is lost, and the box is drawn from then on without the rule above it, as Claude
+    /// Code draws a box taller than the screen: a box that the daemon cannot read.
+    unreadable_on_enter: bool,
+    /// The prompt box is drawn without the rule above it.
+    unreadable: bool,
 }
+
+/// The lines of the prompt box that `text` folds into in a 50-column terminal, after the "❯ " or the indent: 48 columns,
+/// a character outside ASCII taking two (Claude Code 2.1.353 breaks lines at spaces where it can; this does not).
+fn box_rows(text: &str) -> Vec<String> {
+    let mut rows = Vec::new();
+    for line in text.split('\n') {
+        let mut row = String::new();
+        let mut width = 0;
+        for c in line.chars() {
+            let w = if c.is_ascii() { 1 } else { 2 };
+            if width + w > 48 {
+                rows.push(std::mem::take(&mut row));
+                width = 0;
+            }
+            row.push(c);
+            width += w;
+        }
+        rows.push(row);
+    }
+    rows
+}
+
+/// At most this many lines of the prompt box are shown (Claude Code 2.1.353 in a 50-line terminal); the rule above the
+/// box says how many more are hidden above them.
+const BOX_ROWS: usize = 20;
 
 /// The question about resuming the conversation: `esc` as its key help says ("dismiss" when asked of a running
 /// session, whose choices have no numbers then; "resume" when asked as it is resumed), the cursor on "Resume" or not.
@@ -2117,9 +2148,12 @@ impl ClaudeState {
             }
         }
         match key {
+            // Back to the start of the line on the screen: of a line too long for the box, its last part only.
             "Ctrl u" => {
-                let keep = self.box_text.rfind('\n').map_or(0, |i| i + 1);
-                self.box_text.truncate(keep);
+                let start = self.box_text.rfind('\n').map_or(0, |i| i + 1);
+                let rows = box_rows(&self.box_text[start..]);
+                let keep: usize = rows[..rows.len() - 1].iter().map(|r| r.len()).sum();
+                self.box_text.truncate(start + keep);
             }
             "Backspace" => {
                 if self.box_text.pop().is_none() {
@@ -2136,6 +2170,10 @@ impl ClaudeState {
                     return;
                 }
                 if std::mem::take(&mut self.lose_enter) {
+                    return;
+                }
+                if std::mem::take(&mut self.unreadable_on_enter) {
+                    self.unreadable = true;
                     return;
                 }
                 if let Some(q) = self.question_on_enter.take() {
@@ -2231,21 +2269,36 @@ impl ClaudeState {
             None => {}
         }
         lines.extend(self.above.iter().cloned());
-        lines.push("─".repeat(50));
         let mark = if self.shell { "!" } else { "❯" };
-        if self.box_text.is_empty() && self.shell {
-            lines.push("! ".into());
+        let mut rows: Vec<String> = if self.box_text.is_empty() && self.shell {
+            vec!["! ".into()]
         } else if self.box_text.is_empty() {
-            lines.push("❯ \x1b[2m前の指示をもう一度\x1b[22m".into());
+            vec!["❯ \x1b[2m前の指示をもう一度\x1b[22m".into()]
         } else {
-            for (i, l) in self.box_text.split('\n').enumerate() {
-                lines.push(if i == 0 {
-                    format!("{mark} {l}")
-                } else {
-                    format!("  {l}")
-                });
-            }
+            box_rows(&self.box_text)
+                .iter()
+                .enumerate()
+                .map(|(i, l)| {
+                    if i == 0 {
+                        format!("{mark} {l}")
+                    } else {
+                        format!("  {l}")
+                    }
+                })
+                .collect()
+        };
+        // A box of more lines than it shows: Claude Code 2.1.353 hides the first ones, and says so in the rule.
+        let hidden = rows.len().saturating_sub(BOX_ROWS);
+        rows.drain(..hidden);
+        if !self.unreadable {
+            lines.push(if hidden > 0 {
+                let rule = format!("─── ↑ {hidden} more ");
+                format!("{rule}{}", "─".repeat(50 - rule.chars().count()))
+            } else {
+                "─".repeat(50)
+            });
         }
+        lines.extend(rows);
         lines.push("─".repeat(50));
         lines.push("  ⏵⏵ auto mode on (shift+tab to cycle)".into());
         lines.push(String::new());
@@ -2384,6 +2437,56 @@ fn an_input_into_a_box_that_can_take_it_reads_the_screen_three_times_without_wai
         assert!(start.elapsed() < Duration::from_millis(300), "{:?}", start.elapsed());
         assert_eq!(c.s().reads, 3);
         assert_eq!(c.submitted(), ["すぐ送って"]);
+    });
+}
+
+#[test]
+fn a_long_paragraph_whose_prompt_box_collapses_once_pasted_is_entered_and_sent() {
+    rt().block_on(async {
+        let f = fixture();
+        let c = FakeClaude::new();
+        let d = typing(&f, c.clone());
+        assert_eq!(
+            d.type_input("z", PARAGRAPH, false, false, None).await,
+            Ok(TypeResult::Sent)
+        );
+        assert_eq!(c.submitted(), [PARAGRAPH]);
+    });
+}
+
+#[test]
+fn a_collapsed_prompt_box_left_holding_text_is_emptied_of_its_hidden_lines_too_before_the_input_goes_in() {
+    rt().block_on(async {
+        let f = fixture();
+        let c = FakeClaude::new();
+        // A stopped prompt that Claude Code put back: 26 lines, of which the box shows 20.
+        c.s().box_text = (1..=26)
+            .map(|i| format!("止めた指示の {i} 行目"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let d = typing(&f, c.clone());
+        assert!(c.s().ansi().contains("─── ↑ 6 more ─"));
+        assert_eq!(
+            d.type_input("z", "続けて", false, false, None).await,
+            Ok(TypeResult::Sent)
+        );
+        assert_eq!(c.submitted(), ["続けて"]);
+    });
+}
+
+#[test]
+fn after_enter_a_screen_whose_prompt_box_cannot_be_read_is_not_taken_for_a_sent_input() {
+    rt().block_on(async {
+        let f = fixture();
+        let c = FakeClaude::new();
+        c.s().unreadable_on_enter = true;
+        let d = typing(&f, c.clone());
+        assert_eq!(
+            d.type_input("z", "読めない入力欄", false, false, None).await,
+            Ok(TypeResult::Unsure)
+        );
+        assert!(c.submitted().is_empty());
+        assert_eq!(c.s().box_text, "読めない入力欄");
     });
 }
 

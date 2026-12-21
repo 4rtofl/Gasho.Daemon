@@ -840,14 +840,68 @@ impl Updater {
         crate::log!("{} started well; it is no longer on trial", self.o.version);
         self.load();
         (self.o.changed)();
+        self.settle_service();
         // Confirmed already: a folder that cannot be removed is no reason to end this version.
         self.prune().await;
+    }
+
+    /// As the service and not on trial (confirmed, or started without one): a launchd agent of the form before
+    /// (SERVICE_SCRIPT on current), as `service install` wrote it, is rewritten to start the copy (setup::copy_plist_of),
+    /// the file before kept as <file>.bak. launchd reads it when it loads the agent again (the next login, `gasho-daemon
+    /// service install`); the agent loaded now goes on starting current's gasho-daemon, which runs the copy (main.rs).
+    /// Not on trial, so that a version on trial that goes back to one that does not know the copy's form (1.110.0 and
+    /// older, the TypeScript one) leaves it the file it was updated with; nor without the copy, which launchd could not
+    /// start; nor during an update.
+    pub fn settle_service(&self) {
+        let Some(file) = self.o.setup.service_file.as_deref() else {
+            return;
+        };
+        if !self.o.setup.service || !self.managed() || self.on_trial() {
+            return;
+        }
+        // An update under way leaves it to the version it goes to.
+        if self
+            .state
+            .lock()
+            .unwrap()
+            .progress
+            .as_ref()
+            .is_some_and(|p| p.step != DaemonUpdateStep::Trial)
+        {
+            return;
+        }
+        let layout = self.layout();
+        if !crate::install::executable(&layout.service_copy) {
+            return;
+        }
+        let Ok(before) = std::fs::read_to_string(file) else {
+            return;
+        };
+        let Some(after) = crate::setup::copy_plist_of(&before, layout) else {
+            return;
+        };
+        let mut bak = file.as_os_str().to_os_string();
+        bak.push(".bak");
+        match write_whole(Path::new(&bak), &before).and_then(|_| write_whole(file, &after)) {
+            Ok(()) => crate::log!(
+                "rewrote {} to start {} (the file before is {}); launchd starts it from when it loads the agent again (the next login, or gasho-daemon service install)",
+                file.display(),
+                layout.service_copy.display(),
+                Path::new(&bak).display()
+            ),
+            Err(e) => crate::log!("could not rewrite {}: {e}", file.display()),
+        }
     }
 
     fn check_service_starts_binary(&self, version: &str) -> Result<(), String> {
         let file = self.o.setup.service_file.as_deref();
         let text = file.and_then(|f| std::fs::read_to_string(f).ok());
-        if text.is_some_and(|t| service_form(&t, self.layout()) == Some(ServiceForm::Script)) {
+        if text.is_some_and(|t| {
+            matches!(
+                service_form(&t, self.layout()),
+                Some(ServiceForm::Script | ServiceForm::Copy)
+            )
+        }) {
             return Ok(());
         }
         Err(format!(
