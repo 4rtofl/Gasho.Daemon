@@ -23,6 +23,9 @@
 //
 //   node scripts/sign.ts <dir>      signs <dir>/gasho-daemon and <dir>/gasho-terminal-host (native.ts does, for
 //                                   darwin). One at a time: it changes the keychain search list while it signs
+//   node scripts/sign.ts <dir> gasho-plugin-host
+//                                   signs <dir>/gasho-plugin-host alone, as gasho-daemon is (CI checks that the signed
+//                                   one runs a hub part; Gasho.Hub's release signs the one it ships itself)
 import { execFileSync, spawnSync } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
@@ -36,10 +39,17 @@ export const SIGNED: Record<string, string> = {
   "gasho-daemon": IDENTIFIER,
   "gasho-terminal-host": "org.4rtofl.gasho-terminal-host",
 };
-/** The entitlements of the programs that need any: gasho-daemon runs the code wasmtime compiles (the plugins'
- * components of plugin API 2), which the hardened runtime refuses without com.apple.security.cs.allow-jit. */
+/** gasho-plugin-host, which runs the hub parts of plugins beside gasho-hub: no program of gasho-daemon's release
+ * (Gasho.Hub's release builds and signs it), signed here only by name (CI). */
+export const PLUGIN_HOST = "gasho-plugin-host";
+/** The identifier of each program sign.ts signs: those of SIGNED, and gasho-plugin-host's. */
+export const IDENTIFIERS: Record<string, string> = { ...SIGNED, [PLUGIN_HOST]: "org.4rtofl.gasho-plugin-host" };
+/** The entitlements of the programs that need any: gasho-daemon and gasho-plugin-host run the code wasmtime compiles
+ * (the plugins' components of plugin API 2), which the hardened runtime refuses without
+ * com.apple.security.cs.allow-jit. */
 export const ENTITLEMENTS: Record<string, string> = {
   "gasho-daemon": path.join(import.meta.dirname, "gasho-daemon.entitlements"),
+  [PLUGIN_HOST]: path.join(import.meta.dirname, "gasho-daemon.entitlements"),
 };
 /** The Actions secrets of Developer ID's signature and the notarization (README.md「公開に要る設定」), the names
  * Gasho.Senju and Gasho.Hub read too. */
@@ -222,9 +232,10 @@ function trialKey(dir: string): { p12: Buffer; password: string } {
   return { p12: fs.readFileSync(at("trial.p12")), password };
 }
 
-/** Signs the programs of SIGNED in <dir>, in a keychain of its own that is removed afterwards, and checks what codesign
- * made of them: it throws when one is not signed as `signing` asks. */
-export function sign(dir: string, signing: { kind: "developer-id"; keys: AppleKeys } | { kind: "trial" }): void {
+/** Signs the programs `names` (those of SIGNED, by default) in <dir>, in a keychain of its own that is removed
+ * afterwards, and checks what codesign made of them: it throws when one is not signed as `signing` asks. */
+export function sign(dir: string, signing: { kind: "developer-id"; keys: AppleKeys } | { kind: "trial" }, names: string[] = Object.keys(SIGNED)): void {
+  const programs = names.map((name) => [name, IDENTIFIERS[name]] as const);
   const developerId = signing.kind === "developer-id";
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "gasho-signing-"));
   const keychain = path.join(tmp, "signing.keychain-db");
@@ -258,14 +269,14 @@ export function sign(dir: string, signing: { kind: "developer-id"; keys: AppleKe
     process.on("SIGINT", wait).on("SIGTERM", wait);
     try {
       security("list-keychains", "-d", "user", "-s", keychain, ...saved);
-      for (const [name, identifier] of Object.entries(SIGNED)) {
+      for (const [name, identifier] of programs) {
         execFileSync("codesign", codesignArgs(path.join(dir, name), identifier, hash, keychain, developerId, ENTITLEMENTS[name]), { stdio: "inherit" });
       }
     } finally {
       security("list-keychains", "-d", "user", "-s", ...saved);
       process.off("SIGINT", wait).off("SIGTERM", wait);
     }
-    for (const [name, identifier] of Object.entries(SIGNED)) {
+    for (const [name, identifier] of programs) {
       const file = path.join(dir, name);
       execFileSync("codesign", ["--verify", "--strict", "--verbose=2", file], { stdio: "inherit" });
       const said = designated(file);
@@ -285,7 +296,7 @@ export function sign(dir: string, signing: { kind: "developer-id"; keys: AppleKe
 
 /** Has Apple notarize the programs of SIGNED in <dir> (signed with Developer ID), in one zip: it throws, with Apple's
  * log, unless they are Accepted. A program alone holds no ticket (nothing is stapled), so Gatekeeper asks Apple. */
-export function notarize(dir: string, keys: AppleKeys): void {
+export function notarize(dir: string, keys: AppleKeys, names: string[] = Object.keys(SIGNED)): void {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "gasho-notary-"));
   try {
     fs.chmodSync(tmp, 0o700);
@@ -293,42 +304,43 @@ export function notarize(dir: string, keys: AppleKeys): void {
     fs.writeFileSync(auth.key, `${keys.notaryKey}\n`, { mode: 0o600 });
     const programs = path.join(tmp, "gasho-daemon");
     fs.mkdirSync(programs);
-    for (const name of Object.keys(SIGNED)) fs.copyFileSync(path.join(dir, name), path.join(programs, name));
+    for (const name of names) fs.copyFileSync(path.join(dir, name), path.join(programs, name));
     const zip = path.join(tmp, "gasho-daemon.zip");
     execFileSync("ditto", ["-c", "-k", "--keepParent", programs, zip], { stdio: "inherit" });
-    console.log(`submitting ${Object.keys(SIGNED).join(" and ")} to Apple's notary service (this takes some minutes)`);
+    console.log(`submitting ${names.join(" and ")} to Apple's notary service (this takes some minutes)`);
     // It may fail with no JSON (a key Apple refuses) or end well with a status that is not Accepted: the status decides.
     const submit = spawnSync("xcrun", notarytoolArgs("submit", zip, auth), { encoding: "utf8", stdio: ["ignore", "pipe", "inherit"] });
     const result = notaryResult(submit.stdout ?? "");
     if (result.status !== "Accepted") {
       console.error(submit.stdout);
       if (result.id) spawnSync("xcrun", notarytoolArgs("log", result.id, auth), { stdio: ["ignore", "inherit", "inherit"] });
-      throw new Error(`Apple did not notarize ${Object.keys(SIGNED).join(" and ")}: ${result.status}${result.id ? ` (submission ${result.id})` : ""}`);
+      throw new Error(`Apple did not notarize ${names.join(" and ")}: ${result.status}${result.id ? ` (submission ${result.id})` : ""}`);
     }
-    console.log(`notarized ${Object.keys(SIGNED).join(" and ")} (submission ${result.id})`);
+    console.log(`notarized ${names.join(" and ")} (submission ${result.id})`);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 }
 
-/** Signs the programs in <dir> as GASHO_SIGNING and the secrets choose (see the top). */
-export function signRelease(dir: string, env: NodeJS.ProcessEnv = process.env): void {
+/** Signs the programs `names` in <dir> as GASHO_SIGNING and the secrets choose (see the top). */
+export function signRelease(dir: string, env: NodeJS.ProcessEnv = process.env, names: string[] = Object.keys(SIGNED)): void {
   const signing = signingOf(env);
   if (signing.kind === "ad-hoc") {
     if (signing.warning) console.log(signing.warning);
-    console.log(`${Object.keys(SIGNED).join(" and ")} are left signed ad hoc`);
+    console.log(`${names.join(" and ")} are left signed ad hoc`);
     return;
   }
-  sign(dir, signing);
-  if (signing.kind === "developer-id") notarize(dir, signing.keys);
+  sign(dir, signing, names);
+  if (signing.kind === "developer-id") notarize(dir, signing.keys, names);
   else console.log("a trial: signed with a certificate made for this run, and not notarized");
 }
 
 if (import.meta.main) {
   const args = process.argv.slice(2);
-  if (args.length !== 1 || args[0].startsWith("-")) {
-    console.error("usage: node scripts/sign.ts <dir>");
+  const names = args.slice(1);
+  if (args.length < 1 || args[0].startsWith("-") || names.some((n) => !IDENTIFIERS[n])) {
+    console.error(`usage: node scripts/sign.ts <dir> [${Object.keys(IDENTIFIERS).join(" | ")} ...]`);
     process.exit(2);
   }
-  signRelease(path.resolve(args[0]));
+  signRelease(path.resolve(args[0]), process.env, names.length > 0 ? names : undefined);
 }

@@ -1,0 +1,66 @@
+<!--
+SPDX-FileCopyrightText: 2026 4rtofl
+
+SPDX-License-Identifier: MPL-2.0
+-->
+
+# gasho-plugin-host（hub part を動かす）
+
+gasho-plugin-host は、plugin API 2 のプラグインの hub part（`gasho-plugin.json` の `wasm.components.hub`、world `gasho:plugin/hub-plugin` の WebAssembly の component）を、wasmtime で動かすプログラムです（4rtofl/Gasho.Epic#1176）。gasho-hub が、Beta 機能「wasm-plugins」が On のあいだ、子のプロセスとして 1 つ起動します。囲いと限りは gasho-daemon の daemon part と同じ host（`wasm-host/`、crate `gasho-wasm-host`）で、[wasm-plugins.md](wasm-plugins.md) のとおりです。
+
+## 起動と話し方
+
+```sh
+gasho-plugin-host --cache-dir <フォルダー>    # gasho-hub が起動する。fd 3 の socket で話す
+gasho-plugin-host check <hub.wasm>           # hub part を 1 回動かす（CI）
+gasho-plugin-host --version                  # Gasho.Daemon の版
+```
+
+- gasho-hub は、Unix の socketpair の片方を fd 3 に渡して起動します。1 行に 1 つの JSON のメッセージを送り合います（gasho-daemon と `node daemon.js` と同じ形）。gasho-hub から送るのは `HubToPluginHost`、gasho-plugin-host から送るのは `PluginHostToHub` です（`protocol/schema/protocol.ts`）
+- 起動するとすぐ `hello`（`version` と `api`、いまは `2.0`）を送ります
+- socket が閉じるか SIGTERM で、どの part にも `stop`（5 秒まで）を呼んでから終わります
+- ログは stderr に 1 行ずつ書きます。part の stdout と stderr も、プラグインの id を付けて書きます
+- `--cache-dir` には compile したコードを `compiled/<wasmtime の版と設定>/<sha256>.cwasm` に置きます。同じ SHA-256 は 2 回目から compile しません
+
+## part の始まりと終わり
+
+- `plugin.start` で、`path` のファイル（64 MiB まで）を読み、SHA-256 が `sha256` と合うかを確かめ、`api` を受けられるか（major が同じで、minor が `2.0` 以下）を確かめてから、`lifecycle.init`、続けて `lifecycle.run` を呼びます。`init` が答えたら `plugin.status` で `running` を送ります。動かせないときは `failed` と理由を送ります
+- `plugin.status` は、いつも全部のプラグインの状態を送ります（`running`・起動中の `stopped`・`failed`）
+- `dataDir` は 0700 で作ります。part が開けるのはその中だけです
+- 同じ `sha256` の `plugin.start` は、版・設定・shared の変わったところを part に渡します（`changed`）
+- 違う `sha256` の `plugin.start` は、新しい版を並べて起動します。新しい版が動くまでは古い版が呼び出しを受け、動いたら新しい版が受けます。古い版は、受けた呼び出しに答え終わるまで（130 秒まで）待ってから止めます
+- `plugin.stop` で `stop` を呼んで止め、一覧から外します
+- trap した part（限りを超えた、プラグインの不具合）は `failed` と理由を送り、1 秒から 60 秒まで間を空けて起動し直します。10 分間に 5 回止まると、新しい `plugin.start` まで起動しません。ほかの part は動き続けます
+
+## 呼び出し
+
+| メッセージ | すること |
+| --- | --- |
+| `plugin.request` | `methods.call` に渡し、`plugin.response` で答える。call-context は `kind`（`write` なら write）、`caller`、`machine`、`session`（`daemons` の一覧から引く）。`timeoutMs` は 1 秒から 120 秒（0 は 15 秒）で、超えると「時間がかかりすぎたので止めました。」で返す |
+| `plugin.view.render` | view を作って（無ければ）`render`、確かめた木を `plugin.view.tree`（`revision` 1）で返す |
+| `plugin.view.contributions` | `contributions` の木を `plugin.view.tree` で返す |
+| `plugin.view.event` | `handle`（`instance` があるとき）か `contribution-event`、画面への操作を `plugin.view.result` の `screen` で返す |
+| `plugin.view.close` | view を捨てる |
+| `plugin.settings`・`plugin.shared` | part の設定（scope が hub）と shared の値を変え、`changed` を呼ぶ |
+| `daemons` | 稼働サーバー・セッション・worktree の一覧を全部置き換え、変わった一覧の名前で `changed` を呼ぶ |
+
+## import
+
+| interface | gasho-plugin-host がすること |
+| --- | --- |
+| `hub-host` | id、版（`plugin.start` の `version`）、API（`2.0`）、設定（scope が hub）、data-dir、ログ |
+| `daemons` | `all`・`sessions`・`worktrees` は `daemons` の一覧。`call` は `daemons.call` を gasho-hub に送り、`daemons.result` を待つ（130 秒） |
+| `shared` | `get` は `plugin.start` と `plugin.shared` の値、`set` は `plugin.shared.set` を送り、`plugin.shared.result` を待つ（10 秒） |
+| `ui-host` | `invalidate` は `plugin.view.invalidate`、`refresh` は `plugin.view.refresh` を送る |
+| WASI | data-dir の中のファイル、時計、乱数だけ。環境変数・引数・ネットワーク・コマンドは無い |
+
+`commands`・`github` は hub part にはありません（world に無い）。
+
+## 確かめる
+
+- 試験（`plugin-host/tests/host.rs`）は、gasho-plugin-host を socketpair つきで起動し、gasho-hub の代わりに話します。試験の hub part は `plugin-host/probe` で、`cargo build --release --target wasm32-wasip3 --manifest-path plugin-host/probe/Cargo.toml` で作り、`GASHO_HUB_PROBE` でパスを渡します（daemon part の試験の component は `GASHO_WASM_PROBE`）
+- `gasho-plugin-host check <hub.wasm>` は、component を hub part として 1 回動かし、メソッド `echo` と view `ok` を呼んで、答えと、起動にかかった時間と、プロセスの最大 RSS（動かす前と後）を出します。CI の darwin-arm64 は、署名した gasho-plugin-host（hardened runtime と JIT の entitlement）でこれを流します
+
+## 配り方
+
+gasho-plugin-host は gasho-daemon のリリースには入りません。Gasho.Hub のリリースが、Gasho.Epic の main が指す Gasho.Daemon のコミットから linux-x64・darwin-arm64 を作り、darwin-arm64 は Developer ID・hardened runtime・JIT の entitlement（`scripts/gasho-daemon.entitlements`）で署名します。

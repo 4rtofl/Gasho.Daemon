@@ -13,6 +13,8 @@ import {
   appleSigning,
   codesignArgs,
   ENTITLEMENTS,
+  IDENTIFIERS,
+  PLUGIN_HOST,
   developerIdProblem,
   developerIdRequirement,
   IDENTIFIER,
@@ -103,6 +105,16 @@ test("gasho-daemon is signed with the entitlement to run the code wasmtime compi
   assert.ok(i > 0 && args[i + 1].endsWith("scripts/gasho-daemon.entitlements"), args.join(" "));
   assert.equal(ENTITLEMENTS["gasho-terminal-host"], undefined);
   assert.match(fs.readFileSync(ENTITLEMENTS["gasho-daemon"], "utf8"), /<key>com\.apple\.security\.cs\.allow-jit<\/key>\s*<true\/>/);
+});
+
+test("gasho-plugin-host is signed by name, with its identifier and the entitlement allow-jit, and is no program of the release", () => {
+  assert.equal(PLUGIN_HOST, "gasho-plugin-host");
+  assert.equal(SIGNED[PLUGIN_HOST], undefined);
+  assert.equal(IDENTIFIERS[PLUGIN_HOST], "org.4rtofl.gasho-plugin-host");
+  assert.equal(ENTITLEMENTS[PLUGIN_HOST], ENTITLEMENTS["gasho-daemon"]);
+  const args = codesignArgs("dir/gasho-plugin-host", IDENTIFIERS[PLUGIN_HOST], "A".repeat(40), "k", true, ENTITLEMENTS[PLUGIN_HOST]);
+  assert.equal(args[args.indexOf("--identifier") + 1], "org.4rtofl.gasho-plugin-host");
+  assert.ok(args.includes("--entitlements"));
 });
 
 test("notarytool submits with the App Store Connect API key and waits; its log is asked for with the same key", () => {
