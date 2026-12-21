@@ -968,6 +968,11 @@ export interface MachineInfo {
   canSwitchAccount?: boolean;
   /** Whether gasho-daemon lists the GitHub repositories its GitHub CLI can clone (repo.cloneable). */
   canListCloneable?: boolean;
+  /**
+   * Whether gasho-daemon reads GitHub's issues and pull requests with its GitHub CLI (github.refs): while the Beta
+   * feature github-ref-cards is enabled for it. Absent from an older one.
+   */
+  canReadGitHubRefs?: boolean;
   /** Whether gasho-daemon opens a login shell in a session's folder in a terminal (terminal.open). */
   canTerminal?: boolean;
   /** The agents found on this working server (absent from a gasho-daemon that does not look for them). */
@@ -2120,6 +2125,8 @@ export type DaemonToHub =
       canSwitchAccount?: boolean;
       /** Answers repo.cloneable. */
       canListCloneable?: boolean;
+      /** Answers github.refs (the Beta feature github-ref-cards is enabled). */
+      canReadGitHubRefs?: boolean;
       /**
        * Finds the Gasho server again at /.well-known/gasho-hub when the URL it registered with opens no WebSocket, and
        * keeps the new URL (4rtofl/Gasho.Epic#4).
@@ -2646,6 +2653,13 @@ export type SessionCommand =
    */
   | { type: "repo.cloneable" }
   /**
+   * GitHub's issues and pull requests of these numbers (1 to 20), read with the working server's GitHub CLI (its login)
+   * in one GraphQL query, for the cards of the numbers in a reply (`githubRefs`, or `githubError`). What was read of a
+   * number is kept 60 s. Only reads; the operations log does not record it. Refused while the Beta feature
+   * github-ref-cards is not enabled (canReadGitHubRefs).
+   */
+  | { type: "github.refs"; refs: GitHubRefKey[] }
+  /**
    * `model`, `effort`, `ultracode`, `fast`: switch the session (for this session only) before the text is sent; the
    * model first, then fast mode. `fast`: Claude Code's `/fast on|off`, refused (`unapplied`) for a model without fast
    * mode (Sonnet, Haiku) and for agents other than Claude Code. While fast mode is on, Claude Code's auto mode cannot
@@ -2928,6 +2942,10 @@ export interface CommandResult {
   skills?: SkillInfo[];
   /** repo.cloneable: the repositories, the latest pushed first. */
   cloneable?: CloneableRepo[];
+  /** github.refs: what was read of each number asked (each once, in the order asked). */
+  githubRefs?: GitHubRefResult[];
+  /** github.refs: why GitHub could not be read (with `error`, and without `githubRefs`). */
+  githubError?: GitHubRefsError;
   /** account.login.start: the login, with the URL to open. */
   login?: AccountLogin;
   /** account.default.set of Codex: how many turns of Codex's sessions under way stopped as its app-server started again. */
@@ -2959,6 +2977,69 @@ export interface CloneableRepo {
   description?: string;
   /** Its main language, as GitHub names it ("TypeScript"). */
   language?: string;
+}
+
+/** An issue or a pull request of a GitHub repository, by its number (github.refs). */
+export interface GitHubRefKey {
+  owner: string;
+  repo: string;
+  number: Int;
+}
+
+/**
+ * What github.refs read of a number: `item` null when the repository has no issue nor pull request of it (or the
+ * repository cannot be seen).
+ */
+export interface GitHubRefResult {
+  owner: string;
+  repo: string;
+  number: Int;
+  item: GitHubRefItem | null;
+}
+
+/**
+ * Why github.refs could not read GitHub: the working server has no GitHub CLI, it is not logged in, GitHub's API limit
+ * was reached, or something else.
+ */
+export type GitHubRefsError = "gh-missing" | "gh-auth" | "rate-limit" | "failed";
+
+/** An issue or a pull request, as its card shows it (github.refs). */
+export interface GitHubRefItem {
+  kind: "issue" | "pr";
+  title: string;
+  url: string;
+  state: "open" | "closed" | "merged";
+  /** An issue's: why it was closed, or that it was reopened. */
+  stateReason?: "completed" | "not_planned" | "reopened" | "duplicate";
+  /** A draft pull request (false for an issue). */
+  draft: boolean;
+  /** null when the account is gone ("ghost"). */
+  author: GitHubRefAuthor | null;
+  /** ISO 8601, as GitHub gives it. */
+  createdAt: string;
+  closedAt?: string;
+  /** A pull request's, once merged. */
+  mergedAt?: string;
+  /** The names of its labels (20 at most). */
+  labels: string[];
+  /** How many comments it has. */
+  comments: Int;
+  /** An issue's sub-issues: how many are closed as completed, of how many. */
+  subIssues?: { completed: Int; total: Int };
+  /** A pull request's lines added and removed, files changed, and branches. */
+  additions?: Int;
+  deletions?: Int;
+  changedFiles?: Int;
+  headRefName?: string;
+  baseRefName?: string;
+}
+
+/** Who opened an issue or a pull request. */
+export interface GitHubRefAuthor {
+  login: string;
+  avatarUrl: string;
+  /** A GitHub App's bot (its icon is shown square). */
+  bot: boolean;
 }
 
 /** A conversation Claude Code or Codex keeps on a working server, which no session has open now. */
