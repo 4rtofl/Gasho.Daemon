@@ -1,0 +1,24 @@
+# SPDX-FileCopyrightText: 2026 4rtofl
+#
+# SPDX-License-Identifier: MPL-2.0
+
+# A daemon part of plugin API 2 for the tests (gasho-wasm-host's and gasho-daemon's): built for wasm32-wasip3, apart
+# from the workspace, by CI (README.md).
+[package]
+name = "gasho-wasm-probe"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+serde_json = "1"
+wit-bindgen = { version = "0.64.1", features = ["async-spawn"] }
+
+[profile.release]
+opt-level = "s"
+strip = true
+
+[workspace]

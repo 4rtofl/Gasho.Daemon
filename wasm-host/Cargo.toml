@@ -1,0 +1,24 @@
+# SPDX-FileCopyrightText: 2026 4rtofl
+#
+# SPDX-License-Identifier: MPL-2.0
+
+[package]
+name = "gasho-wasm-host"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "What every host of Gasho's plugins of plugin API 2 (WebAssembly components, WIT gasho:plugin@2) shares: wasmtime's set-up, WASI's fence, the limits, the checks of a view's tree, the cache of compiled components"
+
+[dependencies]
+serde_json = { version = "1", features = ["preserve_order"] }
+sha2 = "0.10"
+tokio = { version = "1", features = ["io-util", "process", "rt", "sync", "time"] }
+# Component model, its async (WASI 0.3), and epoch interruption for the limits; compiled with Cranelift.
+wasmtime = { version = "51.0.2", default-features = false, features = ["addr2line", "anyhow", "async", "call-hook", "component-model", "component-model-async", "cranelift", "parallel-compilation", "runtime", "std", "task-group-hook"] }
+wasmtime-wasi = { version = "51.0.2", default-features = false, features = ["p3"] }
+
+[dev-dependencies]
+tempfile = "3"
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+# Components written as text, for the tests of the limits and of the cache.
+wasmtime = { version = "51.0.2", default-features = false, features = ["wat"] }

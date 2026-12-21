@@ -32,6 +32,7 @@ use crate::log;
 use crate::plugin_host::{Answer, HostEvent, HostProcess, Init, NOT_RUNNING};
 use crate::plugin_runs::RunOf;
 use crate::util::js_len;
+use crate::wasm_plugins::WasmPlugins;
 
 /// The plugin API this gasho-daemon runs plugins of: PLUGIN_API of the plugin SDK (packages/plugin-sdk/src/exports.js
 /// of 4rtofl/Gasho.Web), which the Gasho server holds against a plugin's `api` to tell whether this gasho-daemon is too
@@ -124,6 +125,8 @@ struct Inner {
     topics: HashMap<(String, String), Topic>,
     /// gasho-daemon is stopping (stop_all): no daemon part starts any more.
     closed: bool,
+    /// What the Gasho server said last: told again when the Beta feature wasm-plugins changes.
+    last: Vec<DaemonPluginEntry>,
 }
 
 type SendFn = Arc<dyn Fn(DaemonToHub) + Send + Sync>;
@@ -147,6 +150,10 @@ pub struct PluginOptions {
     pub run: RunOf,
     /// False when GASHO_PLUGINS=none: no daemon part runs here.
     pub enabled: bool,
+    /// The components of plugin API 2 (wasm_plugins.rs): they run in place of daemon.js while `wasm_on`.
+    pub wasm: Option<Arc<WasmPlugins>>,
+    /// The Beta feature wasm-plugins is enabled.
+    pub wasm_on: Arc<dyn Fn() -> bool + Send + Sync>,
 }
 
 pub struct PluginRunner {
@@ -200,8 +207,30 @@ impl PluginRunner {
         })
     }
 
+    /// The Beta feature wasm-plugins was enabled or disabled: what runs is chosen again.
+    pub fn wasm_changed(self: &Arc<Self>) {
+        let last = self.inner.lock().unwrap().last.clone();
+        self.update(last);
+    }
+
+    /// The components that run in place of daemon.js: while the Beta feature is enabled, of those that have one this
+    /// gasho-daemon serves.
+    fn wasm_here(&self) -> Option<&Arc<WasmPlugins>> {
+        self.opts
+            .wasm
+            .as_ref()
+            .filter(|_| self.opts.enabled && (self.opts.wasm_on)())
+    }
+
     /// What the Gasho server says should run here.
     pub fn update(self: &Arc<Self>, entries: Vec<DaemonPluginEntry>) {
+        self.inner.lock().unwrap().last = entries.clone();
+        let (components, entries): (Vec<_>, Vec<_>) = entries
+            .into_iter()
+            .partition(|e| self.wasm_here().is_some() && crate::wasm_plugins::runs_component(e));
+        if let Some(w) = &self.opts.wasm {
+            w.update(components);
+        }
         let mut seen = Vec::new();
         let mut stops = Vec::new();
         let mut ensure = Vec::new();
@@ -304,6 +333,30 @@ impl PluginRunner {
             .slots
             .get(&plugin)
             .is_some_and(|s| s.entry.run);
+        if let Some(w) = self.opts.wasm.as_ref().filter(|w| !runs && w.has(&plugin)) {
+            let mut session = None;
+            if let Some(id) = session_id {
+                session = (self.opts.session)(id).await;
+                if session.is_none() {
+                    return reply(None, Some(NO_SESSION.into()));
+                }
+            }
+            let session = session.map(|s| self.component_session(&s));
+            let timeout_ms = if timeout_ms == 0 { 15_000 } else { timeout_ms };
+            let timeout = Duration::from_millis(timeout_ms.clamp(1000, 120_000) as u64);
+            return match w
+                .request(&plugin, session, method.clone(), params, timeout, write, "app")
+                .await
+            {
+                Ok(data) => reply(data, None),
+                Err(f) => {
+                    if !f.user {
+                        log!("plugin {plugin}: {method} failed: {}", f.error);
+                    }
+                    reply(None, Some(if f.user { f.error } else { FAILED.into() }))
+                }
+            };
+        }
         if !runs {
             return reply(None, Some(NOT_RUNNING.into()));
         }
@@ -359,6 +412,12 @@ impl PluginRunner {
     /// Whether a daemon part running here may have something to say when a session stops.
     pub fn hears_session_stop(&self) -> bool {
         !self.hearing_stop(&self.inner.lock().unwrap()).is_empty()
+            || self.opts.wasm.as_ref().is_some_and(|w| w.hears_session_stop())
+    }
+
+    /// A session as the components see it.
+    fn component_session(&self, s: &SessionWire) -> gasho_wasm_host::core::Session {
+        crate::wasm_plugins::session_of(&self.opts.machine.id, &serde_json::to_value(s).unwrap_or_default())
     }
 
     /// What the daemon parts say of a session that ended a turn (onSessionStop, plugin API 1.15): the first answer, in
@@ -366,10 +425,20 @@ impl PluginRunner {
     /// when none answers within SESSION_STOP: Gasho's own notification is sent then.
     pub async fn session_stop(&self, session_id: &str) -> Option<PluginStopNotification> {
         let asked = self.hearing_stop(&self.inner.lock().unwrap());
-        if asked.is_empty() {
+        let components = self.opts.wasm.as_ref().filter(|w| w.hears_session_stop());
+        if asked.is_empty() && components.is_none() {
             return None;
         }
         let session = (self.opts.session)(session_id.into()).await.filter(|s| s.managed)?;
+        let from_components = {
+            let session = self.component_session(&session);
+            async move {
+                match components {
+                    Some(w) => w.session_stop(session).await,
+                    None => None,
+                }
+            }
+        };
         let answers = futures_util::future::join_all(asked.into_iter().map(|(id, proc, settings)| {
             let session = session.clone();
             async move {
@@ -393,9 +462,9 @@ impl PluginRunner {
                 };
                 stop_notification(&id, data.as_ref())
             }
-        }))
-        .await;
-        answers.into_iter().flatten().next()
+        }));
+        let (answers, from_components) = futures_util::future::join(answers, from_components).await;
+        answers.into_iter().flatten().next().or(from_components)
     }
 
     /// Tells the Gasho server what runs here (also that this gasho-daemon runs plugins at all).
@@ -410,6 +479,7 @@ impl PluginRunner {
                         error: None,
                         hash: None,
                         id: s.entry.id.clone(),
+                        sha256: None,
                         state: DaemonPluginStatusState::Off,
                     };
                     if !self.opts.enabled || !s.entry.run {
@@ -428,9 +498,17 @@ impl PluginRunner {
                     st
                 })
                 .collect();
+            let mut plugins = plugins;
+            let wasm_on = self.wasm_here().is_some();
+            if let Some(w) = &self.opts.wasm {
+                plugins.extend(w.status());
+            }
             let msg = DaemonToHub::PluginStatus {
                 api: PLUGIN_API.into(),
                 plugins,
+                // The plugin API 2 that runs here, while the Beta feature is enabled: the Gasho server sends the views'
+                // messages only then.
+                wasm_api: wasm_on.then(|| gasho_wasm_host::API.into()),
             };
             let json = serde_json::to_string(&msg).unwrap_or_default();
             if !force && json == inner.last_status {
@@ -444,6 +522,9 @@ impl PluginRunner {
 
     /// The folders Gasho offers to start sessions in changed: the running daemon parts hear of it.
     pub fn folders_changed(&self) {
+        if let Some(w) = &self.opts.wasm {
+            w.folders_changed();
+        }
         let folders = (self.opts.folders)();
         let inner = self.inner.lock().unwrap();
         for slot in inner.slots.values() {
@@ -463,7 +544,21 @@ impl PluginRunner {
             let ids: Vec<String> = inner.slots.keys().cloned().collect();
             ids.iter().flat_map(|id| Self::halt(&mut inner, id)).collect()
         };
-        futures_util::future::join_all(procs.iter().map(|p| p.stop())).await;
+        let components = async {
+            if let Some(w) = &self.opts.wasm {
+                w.stop_all().await;
+            }
+        };
+        futures_util::future::join(
+            futures_util::future::join_all(procs.iter().map(|p| p.stop())),
+            components,
+        )
+        .await;
+    }
+
+    /// The components of plugin API 2, when they run here.
+    pub fn components(&self) -> Option<&Arc<WasmPlugins>> {
+        self.wasm_here()
     }
 
     // ---- events ----
@@ -928,7 +1023,7 @@ async fn prune(base: &Path, keep: &str) {
             .unwrap_or(SystemTime::UNIX_EPOCH);
         versions.push((e.file_name(), at));
     }
-    versions.sort_by(|a, b| b.1.cmp(&a.1));
+    versions.sort_by_key(|a| std::cmp::Reverse(a.1));
     for (name, _) in versions.into_iter().skip(KEEP_VERSIONS) {
         if name != keep {
             let _ = tokio::fs::remove_dir_all(base.join(name)).await;
@@ -972,11 +1067,53 @@ mod tests {
         dir: tempfile::TempDir,
         /// The events sent, with when.
         events: Vec<(String, Value, Instant)>,
+        /// The Beta feature wasm-plugins.
+        beta: Arc<std::sync::atomic::AtomicBool>,
     }
+
+    /// What the components ask of gasho-daemon, here: nothing is there.
+    struct NoHost;
+
+    impl crate::wasm_plugins::PartHost for NoHost {
+        fn sessions(&self) -> Vec<gasho_wasm_host::core::Session> {
+            Vec::new()
+        }
+        fn activity(&self, _id: &str) -> crate::wasm_plugins::Activity {
+            (None, None)
+        }
+        fn worktrees(&self) -> Vec<gasho_wasm_host::core::Worktree> {
+            Vec::new()
+        }
+        fn folders(&self) -> Vec<String> {
+            Vec::new()
+        }
+        fn program(&self, name: &str) -> String {
+            name.into()
+        }
+        fn command(&self, _m: Value) -> BoxFuture<'static, gasho_protocol::CommandResult> {
+            Box::pin(async { serde_json::from_value(json!({"ok": false})).unwrap() })
+        }
+    }
+
+    const OFFLINE: &str = "offline";
 
     fn probe(enabled: bool) -> Probe {
         let dir = tempfile::tempdir().unwrap();
         let (tx, sent) = mpsc::unbounded_channel();
+        let beta = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let wasm = crate::wasm_plugins::WasmPlugins::new(crate::wasm_plugins::WasmOptions {
+            cache_dir: dir.path().join("wasm"),
+            data_dir: dir.path().join("data"),
+            machine: MachineWire {
+                id: "m".into(),
+                name: "host".into(),
+            },
+            send: Arc::new(|_| {}),
+            fetch: Arc::new(|_, _| Box::pin(async { Err(OFFLINE.to_string()) })),
+            host: Arc::new(NoHost),
+            github: Arc::new(GitHubProxy::new(fake_gh(dir.path()))),
+            changed: Arc::new(|| {}),
+        });
         let runner = PluginRunner::new(PluginOptions {
             cache_dir: dir.path().join("cache"),
             data_dir: dir.path().join("data"),
@@ -1006,12 +1143,102 @@ mod tests {
             github: Arc::new(GitHubProxy::new(fake_gh(dir.path()))),
             run: crate::plugin_host::testing::no_runs(),
             enabled,
+            wasm: Some(wasm),
+            wasm_on: {
+                let beta = beta.clone();
+                Arc::new(move || beta.load(std::sync::atomic::Ordering::SeqCst))
+            },
         });
         Probe {
             runner,
             sent,
             dir,
             events: Vec::new(),
+            beta,
+        }
+    }
+
+    fn with_component(hash: &str, sha: &str) -> DaemonPluginEntry {
+        DaemonPluginEntry {
+            wasm: Some(gasho_protocol::DaemonPluginWasm {
+                api: "2.0".into(),
+                commands: None,
+                components: vec![gasho_protocol::PluginComponent {
+                    part: gasho_protocol::PluginPartKind::Daemon,
+                    sha256: sha.into(),
+                    size: 10_i64.into(),
+                }],
+                permissions: None,
+            }),
+            ..entry(hash)
+        }
+    }
+
+    // 完了の条件 1 and 3: with the Beta feature wasm-plugins, a plugin with a component runs it (here it cannot be got,
+    // so it fails with why) and plugin.status says the plugin API 2 served; without it, daemon.js runs, as before.
+    #[tokio::test]
+    async fn the_component_runs_in_place_of_daemon_js_only_with_the_beta_feature() {
+        let mut p = probe(true);
+        let sha = "a".repeat(64);
+        p.runner.update(vec![with_component("0123456789abcdef", &sha)]);
+        let st = last_status(&mut p.sent).await;
+        assert_eq!(st["wasmApi"], Value::Null);
+        assert_eq!(st["plugins"][0]["sha256"], Value::Null, "{st}");
+        p.beta.store(true, std::sync::atomic::Ordering::SeqCst);
+        p.runner.wasm_changed();
+        crate::plugin_host::testing::until(|| {
+            p.runner
+                .opts
+                .wasm
+                .as_ref()
+                .unwrap()
+                .status()
+                .first()
+                .is_some_and(|s| s.error.as_deref() == Some(OFFLINE))
+        })
+        .await;
+        p.runner.status(true);
+        let st = last_status(&mut p.sent).await;
+        assert_eq!(st["wasmApi"], gasho_wasm_host::API);
+        let plugins = st["plugins"].as_array().unwrap();
+        assert_eq!(plugins.len(), 1, "{st}");
+        assert_eq!(
+            (
+                plugins[0]["sha256"].clone(),
+                plugins[0]["state"].clone(),
+                plugins[0]["error"].clone()
+            ),
+            (json!(sha), json!("failed"), json!(OFFLINE))
+        );
+        p.beta.store(false, std::sync::atomic::Ordering::SeqCst);
+        p.runner.wasm_changed();
+        p.runner.status(true);
+        let st = last_status(&mut p.sent).await;
+        assert_eq!(st["wasmApi"], Value::Null);
+        assert_eq!(st["plugins"][0]["sha256"], Value::Null, "{st}");
+        // A component of a plugin API 2 this gasho-daemon does not serve is not run: daemon.js is.
+        let mut newer = with_component("0123456789abcdef", &sha);
+        newer.wasm.as_mut().unwrap().api = "2.99".into();
+        p.beta.store(true, std::sync::atomic::Ordering::SeqCst);
+        p.runner.update(vec![newer]);
+        p.runner.status(true);
+        let st = last_status(&mut p.sent).await;
+        assert_eq!(st["plugins"][0]["sha256"], Value::Null, "{st}");
+    }
+
+    /// The last plugin.status sent so far (waiting for one when none was).
+    async fn last_status(sent: &mut mpsc::UnboundedReceiver<DaemonToHub>) -> Value {
+        let mut last = None;
+        loop {
+            while let Ok(m) = sent.try_recv() {
+                if matches!(m, DaemonToHub::PluginStatus { .. }) {
+                    last = Some(serde_json::to_value(m).unwrap());
+                }
+            }
+            if let Some(l) = last {
+                return l;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
         }
     }
 
@@ -1022,6 +1249,8 @@ mod tests {
             run: true,
             session_stop: Some(true),
             settings: serde_json::Map::new(),
+            shared: Default::default(),
+            wasm: None,
         }
     }
 

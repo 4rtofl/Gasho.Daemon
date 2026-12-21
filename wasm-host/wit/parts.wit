@@ -1,0 +1,407 @@
+package gasho:plugin@2.0.0;
+
+/// The parts of a view's tree (revision 1), and what the person does with them. gasho-daemon and gasho-plugin-host
+/// check a tree, and each app (Gasho.Web, Gasho.GPUI) draws it with its own parts.
+///
+/// WIT has no recursive types, so a tree is a flat list: the last node is the root, a part names the nodes it holds by
+/// their index, a part holds only nodes before it, and a node is held at most once.
+///
+/// A part is never changed. When parts are added, or a part takes more, a new revision is added beside this one
+/// (`parts-2` with `ui-2`, @since the version that brings it), and the worlds of that version export `ui-2` in place of
+/// `ui`. gasho-daemon and gasho-plugin-host keep taking the earlier revisions, so that a plugin built for 2.0 still
+/// shows on a later Gasho; an app that does not draw a newer part shows it as unknown.
+interface parts {
+  use types.{timestamp};
+
+  /// The index of a node in `tree.nodes`.
+  type node-id = u32;
+
+  record tree {
+    /// The last one is the root.
+    nodes: list<node>,
+  }
+
+  record node {
+    part: part,
+    /// Keeps what the person typed, whether a section is open and where it scrolled, across renders, as long as the
+    /// key stays. Events from the node carry it.
+    key: option<string>,
+  }
+
+  variant part {
+    // What lays out the others.
+    stack(stack),
+    scroll(scroll-area),
+    section(section),
+    divider,
+    // What shows something.
+    text(text),
+    markdown(string),
+    code(code-block),
+    /// A unified diff.
+    diff(string),
+    image(image),
+    badge(badge),
+    /// One of Gasho's icons, by name.
+    icon(string),
+    time(time),
+    progress(progress),
+    empty(empty),
+    callout(callout),
+    // What the person does something with.
+    button(button),
+    link(link),
+    menu(menu),
+    tabs(tabs),
+    disclosure(disclosure),
+    form(form),
+    field(field),
+    select(select),
+    checkbox(checkbox),
+    // Lists.
+    rows(list<node-id>),
+    row(row),
+    table(table),
+    board(board),
+    // Gasho's own.
+    terminal(session-ref),
+    transcript(session-ref),
+    message-input(message-input),
+    // In the sidebar's lists (contributions "session-categories" and "worktree-groupings").
+    group(group),
+    session-item(session-ref),
+    worktree-item(worktree-ref),
+  }
+
+  enum direction {
+    column,
+    row,
+  }
+
+  enum gap {
+    none,
+    small,
+    medium,
+    large,
+  }
+
+  enum align {
+    start,
+    center,
+    end,
+    stretch,
+  }
+
+  enum tone {
+    neutral,
+    accent,
+    success,
+    warning,
+    danger,
+  }
+
+  record stack {
+    direction: direction,
+    gap: gap,
+    align: align,
+    /// The children take the whole width (row) or height (column), with the space between them.
+    spread: bool,
+    children: list<node-id>,
+  }
+
+  record scroll-area {
+    /// Up to this height, in pixels; then it scrolls.
+    max-height: option<u32>,
+    child: node-id,
+  }
+
+  record section {
+    title: string,
+    /// What shows at the end of the title: a button, a badge, a menu.
+    trailing: list<node-id>,
+    children: list<node-id>,
+  }
+
+  enum text-style {
+    normal,
+    muted,
+    strong,
+    small,
+    heading,
+  }
+
+  record text {
+    text: string,
+    style: text-style,
+    tone: tone,
+    /// The lines shown before it is cut with "…"; all when absent.
+    max-lines: option<u32>,
+    /// The person can select and copy it.
+    selectable: bool,
+  }
+
+  record code-block {
+    text: string,
+    /// "rust", "ts", …: for its colours.
+    language: option<string>,
+    /// The lines shown before the rest folds; all when absent.
+    max-lines: option<u32>,
+  }
+
+  record image {
+    /// An https URL, or a data: URL of PNG, JPEG, GIF or WebP.
+    src: string,
+    alt: string,
+    /// In pixels; the width it has when absent.
+    max-width: option<u32>,
+  }
+
+  record badge {
+    label: string,
+    tone: tone,
+    icon: option<string>,
+  }
+
+  enum time-format {
+    /// "3 分前".
+    relative,
+    date,
+    date-time,
+    time-of-day,
+  }
+
+  record time {
+    at: timestamp,
+    format: time-format,
+  }
+
+  record progress {
+    label: option<string>,
+    /// From 0 to 1; a spinner when absent.
+    value: option<f32>,
+  }
+
+  record empty {
+    title: string,
+    body: option<string>,
+    /// A button to start with.
+    action: option<node-id>,
+  }
+
+  record callout {
+    tone: tone,
+    title: option<string>,
+    body: string,
+    actions: list<node-id>,
+  }
+
+  enum button-style {
+    primary,
+    secondary,
+    ghost,
+    danger,
+  }
+
+  record button {
+    /// An icon-only button when empty.
+    label: string,
+    /// What `handle` receives as the event's action.
+    action: string,
+    style: button-style,
+    icon: option<string>,
+    disabled: bool,
+    /// Asks the person with this text before the action.
+    confirm: option<string>,
+  }
+
+  record link {
+    label: string,
+    /// An https URL, opened outside Gasho.
+    url: string,
+  }
+
+  record menu-item {
+    label: string,
+    action: string,
+    icon: option<string>,
+    danger: bool,
+    disabled: bool,
+  }
+
+  record menu {
+    /// The button that opens it: an icon only when empty.
+    label: string,
+    icon: option<string>,
+    items: list<menu-item>,
+  }
+
+  record tab {
+    id: string,
+    label: string,
+    /// A count or a short word beside its label.
+    badge: option<string>,
+    child: node-id,
+  }
+
+  record tabs {
+    tabs: list<tab>,
+    /// The tab shown first. The app switches tabs by itself.
+    selected: string,
+    /// Sent to `handle` with the tab's id (a text) when the person picks another one.
+    on-change: option<string>,
+  }
+
+  record disclosure {
+    summary: string,
+    open: bool,
+    children: list<node-id>,
+  }
+
+  record form {
+    /// Sent to `handle` with the values of the fields in it (a form).
+    action: string,
+    submit-label: string,
+    children: list<node-id>,
+  }
+
+  enum field-kind {
+    text,
+    multiline,
+    number,
+    search,
+  }
+
+  record field {
+    /// The key of its value in its form's event.
+    name: string,
+    label: string,
+    kind: field-kind,
+    value: string,
+    placeholder: option<string>,
+    /// Sent to `handle` with its text when the person stops typing for a moment.
+    on-change: option<string>,
+  }
+
+  record select-option {
+    value: string,
+    label: string,
+  }
+
+  record select {
+    name: string,
+    label: string,
+    options: list<select-option>,
+    value: string,
+    /// Sent to `handle` with the value (a text) when it changes.
+    on-change: option<string>,
+  }
+
+  record checkbox {
+    name: string,
+    label: string,
+    checked: bool,
+    /// Drawn as a switch.
+    switch: bool,
+    /// Sent to `handle` with the state (a flag) when it changes.
+    on-change: option<string>,
+  }
+
+  record row {
+    title: string,
+    subtitle: option<string>,
+    icon: option<string>,
+    /// What shows at its end: badges, a time, a menu.
+    trailing: list<node-id>,
+    /// Sent to `handle` when the person presses the row.
+    action: option<string>,
+    selected: bool,
+  }
+
+  record column {
+    label: string,
+    /// Its cells align to the end.
+    numeric: bool,
+  }
+
+  record table {
+    columns: list<column>,
+    /// Each row's cells: one node a column.
+    rows: list<list<node-id>>,
+  }
+
+  record board-column {
+    id: string,
+    title: string,
+    /// Its cards, in order. A card needs a key.
+    cards: list<node-id>,
+  }
+
+  record board {
+    columns: list<board-column>,
+    /// Sent to `handle` when the person moves a card (a move); none for a board whose cards stay.
+    on-move: option<string>,
+  }
+
+  record session-ref {
+    machine: string,
+    session-id: string,
+  }
+
+  record worktree-ref {
+    machine: string,
+    path: string,
+  }
+
+  record message-input {
+    session: session-ref,
+    placeholder: option<string>,
+  }
+
+  record group {
+    id: string,
+    title: string,
+    icon: option<string>,
+    collapsed: bool,
+    children: list<node-id>,
+    /// Sent to `handle` when the person drops a session or a worktree in it (a drop).
+    on-drop: option<string>,
+  }
+
+  variant field-value {
+    text(string),
+    flag(bool),
+  }
+
+  record card-move {
+    /// The card's key.
+    card: string,
+    from-column: string,
+    to-column: string,
+    /// Its place in the column it went to.
+    index: u32,
+  }
+
+  variant dropped {
+    session(session-ref),
+    worktree(worktree-ref),
+  }
+
+  variant event-value {
+    none,
+    text(string),
+    flag(bool),
+    /// The fields of a form, by name.
+    form(list<tuple<string, field-value>>),
+    move(card-move),
+    drop(dropped),
+  }
+
+  /// Something the person did in a view.
+  record ui-event {
+    /// The part's action (or on-change, on-move, on-drop).
+    action: string,
+    /// The key of the node it came from.
+    key: option<string>,
+    value: event-value,
+  }
+}

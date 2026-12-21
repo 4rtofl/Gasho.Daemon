@@ -1,0 +1,361 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// A daemon part for the tests: each method tries one thing the host allows or refuses, and says what came of it.
+//
+// - "echo": its params, the caller, the kind and the session of the call.
+// - "info": host.id, version, api, machine, settings, folders, data-dir.
+// - "gh-read" / "gh-write": github.read / github.write with params.args (and params.repo).
+// - "run": process.run of params.command with params.args (params.cwd).
+// - "spawn": process.spawn of params.command, writing params.stdin and reading its stdout until it ends.
+// - "read": the file at params.path; "write": writes params.text to params.path and reads it back.
+// - "env": the environment it sees, and its arguments.
+// - "connect": a TCP connection to params.addr; "lookup": a name lookup of params.host.
+// - "spin": a loop that never ends; "alloc": params.mb megabytes, touched.
+// - "invalidate": ui-host.invalidate(params.instance); "refresh": ui-host.refresh.
+// - "shared-set": shared.set(params.key, params.value); "shared-get": shared.get(params.key).
+// - "hub": hub.call("x", "{}").
+// - "changed": what lifecycle.changed was told, in order.
+// - "log": host.log, and a line on stdout and stderr.
+//
+// Its views draw by their id (gasho-plugin.json `contributes`): "ok" a few nodes, "ahead" a part that names a node
+// after it, "twice" a node held twice, "many" more nodes than a tree may have, "spin" a render that never ends. Their
+// handle answers "toast" with screen.toast and "open" with screen.open-url, "fail" with a user error. session-stopped
+// answers with "probe: <session id>".
+use std::cell::RefCell;
+use std::io::Write as _;
+
+use serde_json::{Value, json};
+
+wit_bindgen::generate!({
+    path: "../wit",
+    world: "gasho:plugin/daemon-plugin",
+    generate_all,
+});
+
+use exports::gasho::plugin::hooks::Notification;
+use exports::gasho::plugin::{hooks, lifecycle, methods, ui};
+use gasho::plugin::parts::{Align, Direction, Gap, Node, Part, Stack, Text, TextStyle, Tone, Tree, UiEvent};
+use gasho::plugin::types::{CallContext, LogLevel, PluginError, Session, Worktree};
+use gasho::plugin::ui_types::{Screen, ViewContext};
+use gasho::plugin::{github, host, hub, process, shared, ui_host};
+
+struct Probe;
+
+thread_local! {
+    static CHANGED: RefCell<Vec<Value>> = const { RefCell::new(Vec::new()) };
+}
+
+fn user(e: impl ToString) -> PluginError {
+    PluginError::User(e.to_string())
+}
+
+fn s(p: &Value, k: &str) -> String {
+    p.get(k).and_then(Value::as_str).unwrap_or_default().to_string()
+}
+
+fn strings(p: &Value, k: &str) -> Vec<String> {
+    p.get(k)
+        .and_then(Value::as_array)
+        .map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect())
+        .unwrap_or_default()
+}
+
+fn exec_error(e: gasho::plugin::types::ExecError) -> Value {
+    json!({
+        "error": e.message, "exitCode": e.exit_code, "notFound": e.not_found, "killed": e.killed,
+        "stdout": e.stdout, "stderr": e.stderr, "forPerson": e.for_person,
+    })
+}
+
+fn plugin_error(e: PluginError) -> Value {
+    match e {
+        PluginError::User(m) => json!({"user": m}),
+        PluginError::Internal(m) => json!({"internal": m}),
+    }
+}
+
+impl lifecycle::Guest for Probe {
+    fn init() -> Result<(), PluginError> {
+        host::log(LogLevel::Info, "probe: init");
+        Ok(())
+    }
+
+    async fn run() -> Result<(), PluginError> {
+        Ok(())
+    }
+
+    async fn stop() {}
+
+    fn changed(what: String, key: Option<String>) {
+        CHANGED.with(|c| c.borrow_mut().push(json!({"what": what, "key": key})));
+    }
+}
+
+async fn call(method: &str, p: Value, context: CallContext) -> Result<Value, PluginError> {
+    Ok(match method {
+        "echo" => json!({
+            "params": p,
+            "caller": context.caller(),
+            "kind": context.kind(),
+            "session": context.session().map(|s| s.id()),
+        }),
+        "info" => {
+            let m = host::machine();
+            json!({
+                "id": host::id(), "version": host::version(), "api": host::api(),
+                "machine": {"id": m.id, "name": m.name},
+                "settings": serde_json::from_str::<Value>(&host::settings()).unwrap_or(Value::Null),
+                "folders": host::folders(), "dataDir": host::data_dir(),
+            })
+        }
+        "gh-read" => {
+            let options = github::ReadOptions {
+                max_age_seconds: Some(0),
+                repo: p.get("repo").and_then(Value::as_str).map(str::to_string),
+                timeout_ms: None,
+                max_output: None,
+            };
+            match github::read(strings(&p, "args"), options).await {
+                Ok(o) => json!({"stdout": o.stdout, "stderr": o.stderr}),
+                Err(e) => exec_error(e),
+            }
+        }
+        "gh-write" => {
+            let options = github::WriteOptions {
+                repo: s(&p, "repo"),
+                timeout_ms: None,
+                max_output: None,
+            };
+            match github::write(strings(&p, "args"), options).await {
+                Ok(o) => json!({"stdout": o.stdout, "stderr": o.stderr}),
+                Err(e) => exec_error(e),
+            }
+        }
+        "run" => {
+            let options = process::RunOptions {
+                cwd: p.get("cwd").and_then(Value::as_str).map(str::to_string),
+                env: vec![("PROBE".into(), "1".into())],
+                stdin: p.get("stdin").and_then(Value::as_str).map(|t| t.as_bytes().to_vec()),
+                timeout_ms: None,
+                max_output: None,
+            };
+            match process::run(s(&p, "command"), strings(&p, "args"), options).await {
+                Ok(o) => json!({"stdout": o.stdout, "stderr": o.stderr}),
+                Err(e) => exec_error(e),
+            }
+        }
+        "spawn" => {
+            let options = process::SpawnOptions {
+                cwd: None,
+                env: Vec::new(),
+            };
+            let child = match process::spawn(&s(&p, "command"), &strings(&p, "args"), &options) {
+                Ok(c) => c,
+                Err(e) => return Ok(exec_error(e)),
+            };
+            let (mut tx, rx) = wit_stream::new::<u8>();
+            let written = child.write_stdin(rx);
+            let stdin = s(&p, "stdin").into_bytes();
+            let stdout = child.read_stdout();
+            wit_bindgen::spawn_local(async move {
+                let _ = tx.write_all(stdin).await;
+                drop(tx);
+            });
+            let out = stdout.collect().await;
+            let _ = written.await;
+            let status = child.wait().await;
+            json!({"stdout": String::from_utf8_lossy(&out), "code": status.code, "signal": status.signal})
+        }
+        "read" => match std::fs::read_to_string(s(&p, "path")) {
+            Ok(t) => json!({"text": t}),
+            Err(e) => json!({"error": e.to_string()}),
+        },
+        "write" => {
+            let path = s(&p, "path");
+            match std::fs::write(&path, s(&p, "text")).and_then(|_| std::fs::read_to_string(&path)) {
+                Ok(t) => json!({"text": t}),
+                Err(e) => json!({"error": e.to_string()}),
+            }
+        }
+        "env" => json!({
+            "vars": std::env::vars().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>(),
+            "args": std::env::args().collect::<Vec<_>>(),
+        }),
+        "connect" => match std::net::TcpStream::connect(s(&p, "addr")) {
+            Ok(_) => json!({"connected": true}),
+            Err(e) => json!({"error": e.to_string()}),
+        },
+        "lookup" => {
+            use std::net::ToSocketAddrs as _;
+            match (s(&p, "host").as_str(), 443).to_socket_addrs() {
+                Ok(a) => json!({"addrs": a.map(|a| a.to_string()).collect::<Vec<_>>()}),
+                Err(e) => json!({"error": e.to_string()}),
+            }
+        }
+        "spin" => spin(),
+        "alloc" => {
+            let mb = p.get("mb").and_then(Value::as_u64).unwrap_or(600) as usize;
+            let mut v: Vec<u8> = Vec::new();
+            for _ in 0..mb {
+                let mut chunk = vec![1u8; 1 << 20];
+                chunk[0] = 2;
+                v.extend_from_slice(&chunk);
+            }
+            json!({"len": v.len()})
+        }
+        "invalidate" => {
+            ui_host::invalidate(&s(&p, "instance"));
+            json!({})
+        }
+        "refresh" => {
+            ui_host::refresh();
+            json!({})
+        }
+        "shared-set" => {
+            match shared::set(s(&p, "key"), p.get("value").cloned().unwrap_or(Value::Null).to_string()).await {
+                Ok(()) => json!({}),
+                Err(e) => plugin_error(e),
+            }
+        }
+        "shared-get" => match shared::get(s(&p, "key")).await {
+            Ok(v) => json!({"value": v.and_then(|v| serde_json::from_str::<Value>(&v).ok())}),
+            Err(e) => plugin_error(e),
+        },
+        "hub" => match hub::call("x".into(), "{}".into()).await {
+            Ok(v) => json!({"result": v}),
+            Err(e) => plugin_error(e),
+        },
+        "changed" => CHANGED.with(|c| Value::Array(c.borrow().clone())),
+        "log" => {
+            host::log(LogLevel::Warn, "probe: host.log");
+            println!("probe: stdout");
+            let _ = writeln!(std::io::stderr(), "probe: stderr");
+            json!({})
+        }
+        "fail" => return Err(user("probe: failed")),
+        _ => return Err(user(format!("no method {method}"))),
+    })
+}
+
+#[inline(never)]
+fn spin() -> Value {
+    let mut n: u64 = 0;
+    loop {
+        n = std::hint::black_box(n.wrapping_add(1));
+        if n == u64::MAX {
+            return json!(n);
+        }
+    }
+}
+
+impl methods::Guest for Probe {
+    async fn call(method: String, params: String, context: CallContext) -> Result<String, PluginError> {
+        let p = serde_json::from_str(&params).unwrap_or(Value::Null);
+        call(&method, p, context).await.map(|v| v.to_string())
+    }
+}
+
+impl hooks::Guest for Probe {
+    async fn session_stopped(session: Session) -> Option<Notification> {
+        Some(Notification {
+            title: format!("probe: {}", session.id()),
+            body: Some(session.cwd()),
+        })
+    }
+}
+
+fn text(t: &str) -> Node {
+    Node {
+        part: Part::Text(Text {
+            text: t.into(),
+            style: TextStyle::Normal,
+            tone: Tone::Neutral,
+            max_lines: None,
+            selectable: false,
+        }),
+        key: None,
+    }
+}
+
+fn column(children: Vec<u32>) -> Node {
+    Node {
+        part: Part::Stack(Stack {
+            direction: Direction::Column,
+            gap: Gap::Small,
+            align: Align::Stretch,
+            spread: false,
+            children,
+        }),
+        key: None,
+    }
+}
+
+struct View {
+    instance: String,
+    id: String,
+    session: Option<String>,
+    clicks: RefCell<u32>,
+}
+
+impl ui::GuestView for View {
+    fn new(instance: String, context: ViewContext) -> Self {
+        View {
+            instance,
+            id: context.id(),
+            session: context.session().map(|s| s.id()),
+            clicks: RefCell::new(0),
+        }
+    }
+
+    fn render(&self) -> Tree {
+        let nodes = match self.id.as_str() {
+            "ahead" => vec![column(vec![1]), text("a")],
+            "twice" => vec![text("a"), column(vec![0]), column(vec![0, 1])],
+            "many" => (0..10_001).map(|_| text("a")).collect(),
+            "spin" => {
+                spin();
+                Vec::new()
+            }
+            _ => vec![
+                text(&format!("instance {}", self.instance)),
+                text(&format!("session {}", self.session.clone().unwrap_or_default())),
+                text(&format!("clicks {}", self.clicks.borrow())),
+                column(vec![0, 1, 2]),
+            ],
+        };
+        Tree { nodes }
+    }
+
+    async fn handle(&self, event: UiEvent, screen: Screen) -> Result<(), PluginError> {
+        *self.clicks.borrow_mut() += 1;
+        match event.action.as_str() {
+            "toast" => screen.toast(&format!("probe: {}", event.key.unwrap_or_default())),
+            "open" => screen.open_url("https://example.com/probe"),
+            "fail" => return Err(user("probe: handle failed")),
+            _ => {}
+        }
+        Ok(())
+    }
+}
+
+impl ui::Guest for Probe {
+    type View = View;
+
+    fn contributions(place: String, session: Option<Session>, _worktree: Option<Worktree>) -> Tree {
+        match place.as_str() {
+            "session-header" => Tree {
+                nodes: vec![text(&format!("header {}", session.map(|s| s.id()).unwrap_or_default()))],
+            },
+            _ => Tree { nodes: Vec::new() },
+        }
+    }
+
+    async fn contribution_event(_place: String, event: UiEvent, screen: Screen) -> Result<(), PluginError> {
+        screen.toast(&event.action);
+        Ok(())
+    }
+}
+
+export!(Probe);

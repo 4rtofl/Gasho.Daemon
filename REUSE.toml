@@ -6,12 +6,15 @@ version = 1
 path = [
   "**/*.json",
   "Cargo.lock",
+  "wasm-host/probe/Cargo.lock",
   "protocol/src/generated.rs",
   "daemon/src/mock_agents/mock-image.png",
   "daemon/src/mock_agents/samples/**",
   "daemon/src/mock_agents/scenarios/**",
   "daemon/src/mock_agents/testdata/**",
   "daemon/tests/fixtures/**",
+  # The copy of Gasho.Plugins' WIT (wasm-host/README.md): WIT reads every comment before an item as its documentation.
+  "wasm-host/wit/*.wit",
 ]
 SPDX-FileCopyrightText = "2026 4rtofl"
 SPDX-License-Identifier = "MPL-2.0"
@@ -28,3 +31,11 @@ SPDX-License-Identifier = "Apache-2.0"
 path = [".ael/ael.pins"]
 SPDX-FileCopyrightText = "2026 4rtofl"
 SPDX-License-Identifier = "MPL-2.0"
+
+# WASI 0.3.0's WIT, as it is at the tag v0.3.0 of https://github.com/WebAssembly/WASI (proposals/*/wit), copied with
+# Gasho.Plugins' wit/: the worlds of wasm-host/wit include wasi:cli/imports@0.3.0.
+[[annotations]]
+path = "wasm-host/wit/deps/**"
+precedence = "override"
+SPDX-FileCopyrightText = "2019-2024 the Contributors to the WASI Specification"
+SPDX-License-Identifier = "LicenseRef-WASI"

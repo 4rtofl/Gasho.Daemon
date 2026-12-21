@@ -1784,8 +1784,7 @@ mod tests {
         assert!(crate::codex_map::tool_failed(calls[1]));
         let last = h
             .iter()
-            .filter(|(m, p)| m == "item/completed" && p["item"]["type"] == "agentMessage")
-            .next_back()
+            .rfind(|(m, p)| m == "item/completed" && p["item"]["type"] == "agentMessage")
             .unwrap();
         assert_eq!(last.1["item"]["text"], super::super::screen::REFUSED_TEXT);
 
@@ -1803,10 +1802,9 @@ mod tests {
         let h = heard.lock().unwrap().clone();
         let last = h
             .iter()
-            .filter(|(m, p)| {
+            .rfind(|(m, p)| {
                 m == "item/completed" && p["threadId"] == other.as_str() && p["item"]["type"] == "agentMessage"
             })
-            .next_back()
             .unwrap();
         assert!(
             last.1["item"]["text"]

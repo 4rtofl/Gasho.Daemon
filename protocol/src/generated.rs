@@ -2562,6 +2562,15 @@ impl ::std::convert::From<&ContextWindow> for ContextWindow {
 ///      "description": "The values of its settings with scope \"server\".",
 ///      "type": "object",
 ///      "additionalProperties": {}
+///    },
+///    "shared": {
+///      "description": "The JSON values the plugin keeps on the Gasho server (PluginInfo.shared), for the `shared` interface of plugin API 2: told only with `wasm`, and whenever one changes.",
+///      "type": "object",
+///      "additionalProperties": {}
+///    },
+///    "wasm": {
+///      "description": "Its daemon part of plugin API 2, from a Gasho server that knows it. gasho-daemon runs it in place of daemon.js while the Beta feature wasm-plugins is enabled for it and it serves `wasm.api` (MachineInfo.wasmApi); daemon.js otherwise, as before. Absent for a plugin with no daemon component.",
+///      "$ref": "#/definitions/DaemonPluginWasm"
 ///    }
 ///  },
 ///  "additionalProperties": false
@@ -2585,6 +2594,12 @@ pub struct DaemonPluginEntry {
     pub session_stop: ::std::option::Option<bool>,
     ///The values of its settings with scope "server".
     pub settings: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
+    ///The JSON values the plugin keeps on the Gasho server (PluginInfo.shared), for the `shared` interface of plugin API 2: told only with `wasm`, and whenever one changes.
+    #[serde(default, skip_serializing_if = "::serde_json::Map::is_empty")]
+    pub shared: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
+    ///Its daemon part of plugin API 2, from a Gasho server that knows it. gasho-daemon runs it in place of daemon.js while the Beta feature wasm-plugins is enabled for it and it serves `wasm.api` (MachineInfo.wasmApi); daemon.js otherwise, as before. Absent for a plugin with no daemon component.
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub wasm: ::std::option::Option<DaemonPluginWasm>,
 }
 impl ::std::convert::From<&DaemonPluginEntry> for DaemonPluginEntry {
     fn from(value: &DaemonPluginEntry) -> Self {
@@ -2614,6 +2629,10 @@ impl ::std::convert::From<&DaemonPluginEntry> for DaemonPluginEntry {
 ///    "id": {
 ///      "type": "string"
 ///    },
+///    "sha256": {
+///      "description": "What runs is its component (DaemonPluginEntry.wasm, plugin API 2): its SHA-256. Absent: daemon.js.",
+///      "type": "string"
+///    },
 ///    "state": {
 ///      "type": "string",
 ///      "enum": [
@@ -2637,6 +2656,9 @@ pub struct DaemonPluginStatus {
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub hash: ::std::option::Option<::std::string::String>,
     pub id: ::std::string::String,
+    ///What runs is its component (DaemonPluginEntry.wasm, plugin API 2): its SHA-256. Absent: daemon.js.
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub sha256: ::std::option::Option<::std::string::String>,
     pub state: DaemonPluginStatusState,
 }
 impl ::std::convert::From<&DaemonPluginStatus> for DaemonPluginStatus {
@@ -2718,6 +2740,68 @@ impl ::std::convert::TryFrom<::std::string::String> for DaemonPluginStatusState 
     type Error = self::error::ConversionError;
     fn try_from(value: ::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
         value.parse()
+    }
+}
+///A plugin's parts of plugin API 2, as the Gasho server tells gasho-daemon (DaemonPluginEntry.wasm): told only while the Beta feature wasm-plugins is enabled.
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "A plugin's parts of plugin API 2, as the Gasho server tells gasho-daemon (DaemonPluginEntry.wasm): told only while the Beta feature wasm-plugins is enabled.",
+///  "type": "object",
+///  "required": [
+///    "api",
+///    "components"
+///  ],
+///  "properties": {
+///    "api": {
+///      "description": "gasho-plugin.json wasm.api (\"2.0\").",
+///      "type": "string"
+///    },
+///    "commands": {
+///      "description": "wasm.commands: what the permission \"process\" may run.",
+///      "type": "array",
+///      "items": {
+///        "type": "string"
+///      }
+///    },
+///    "components": {
+///      "description": "Its components: gasho-daemon runs the one of part \"daemon\".",
+///      "type": "array",
+///      "items": {
+///        "$ref": "#/definitions/PluginComponent"
+///      }
+///    },
+///    "permissions": {
+///      "description": "All its permissions: those of gasho-plugin.json `permissions` (session.input, …, which the interfaces sessions and worktrees need) and of wasm.permissions (process).",
+///      "type": "array",
+///      "items": {
+///        "$ref": "#/definitions/PluginPermission"
+///      }
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct DaemonPluginWasm {
+    ///gasho-plugin.json wasm.api ("2.0").
+    pub api: ::std::string::String,
+    ///wasm.commands: what the permission "process" may run.
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub commands: ::std::option::Option<::std::vec::Vec<::std::string::String>>,
+    ///Its components: gasho-daemon runs the one of part "daemon".
+    pub components: ::std::vec::Vec<PluginComponent>,
+    ///All its permissions: those of gasho-plugin.json `permissions` (session.input, …, which the interfaces sessions and worktrees need) and of wasm.permissions (process).
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub permissions: ::std::option::Option<::std::vec::Vec<PluginPermission>>,
+}
+impl ::std::convert::From<&DaemonPluginWasm> for DaemonPluginWasm {
+    fn from(value: &DaemonPluginWasm) -> Self {
+        value.clone()
     }
 }
 ///`DaemonToHub`
@@ -3309,6 +3393,9 @@ impl ::std::convert::TryFrom<::std::string::String> for DaemonPluginStatusState 
 ///        "type": {
 ///          "type": "string",
 ///          "const": "plugin.status"
+///        },
+///        "wasmApi": {
+///          "type": "string"
 ///        }
 ///      },
 ///      "additionalProperties": false
@@ -3377,6 +3464,123 @@ impl ::std::convert::TryFrom<::std::string::String> for DaemonPluginStatusState 
 ///          "type": "string",
 ///          "const": "plugin.event"
 ///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "requestId",
+///        "type"
+///      ],
+///      "properties": {
+///        "error": {
+///          "type": "string"
+///        },
+///        "requestId": {
+///          "type": "string"
+///        },
+///        "revision": {
+///          "$ref": "#/definitions/Int"
+///        },
+///        "tree": {
+///          "$ref": "#/definitions/PluginTree"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "plugin.view.tree"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "requestId",
+///        "type"
+///      ],
+///      "properties": {
+///        "error": {
+///          "type": "string"
+///        },
+///        "requestId": {
+///          "type": "string"
+///        },
+///        "screen": {
+///          "type": "array",
+///          "items": {
+///            "$ref": "#/definitions/PluginScreenAction"
+///          }
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "plugin.view.result"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "instance",
+///        "plugin",
+///        "type"
+///      ],
+///      "properties": {
+///        "instance": {
+///          "type": "string"
+///        },
+///        "plugin": {
+///          "type": "string"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "plugin.view.invalidate"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "plugin",
+///        "type"
+///      ],
+///      "properties": {
+///        "plugin": {
+///          "type": "string"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "plugin.view.refresh"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "key",
+///        "plugin",
+///        "requestId",
+///        "type",
+///        "value"
+///      ],
+///      "properties": {
+///        "key": {
+///          "type": "string"
+///        },
+///        "plugin": {
+///          "type": "string"
+///        },
+///        "requestId": {
+///          "type": "string"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "plugin.shared.set"
+///        },
+///        "value": {}
 ///      },
 ///      "additionalProperties": false
 ///    },
@@ -3891,6 +4095,8 @@ pub enum DaemonToHub {
     PluginStatus {
         api: ::std::string::String,
         plugins: ::std::vec::Vec<DaemonPluginStatus>,
+        #[serde(rename = "wasmApi", default, skip_serializing_if = "::std::option::Option::is_none")]
+        wasm_api: ::std::option::Option<::std::string::String>,
     },
     #[serde(rename = "plugin.code.get")]
     PluginCodeGet {
@@ -3922,6 +4128,41 @@ pub enum DaemonToHub {
         #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
         retain: ::std::option::Option<bool>,
         topic: ::std::string::String,
+    },
+    #[serde(rename = "plugin.view.tree")]
+    PluginViewTree {
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        error: ::std::option::Option<::std::string::String>,
+        #[serde(rename = "requestId")]
+        request_id: ::std::string::String,
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        revision: ::std::option::Option<crate::int::Int>,
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        tree: ::std::option::Option<PluginTree>,
+    },
+    #[serde(rename = "plugin.view.result")]
+    PluginViewResult {
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        error: ::std::option::Option<::std::string::String>,
+        #[serde(rename = "requestId")]
+        request_id: ::std::string::String,
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        screen: ::std::option::Option<::std::vec::Vec<PluginScreenAction>>,
+    },
+    #[serde(rename = "plugin.view.invalidate")]
+    PluginViewInvalidate {
+        instance: ::std::string::String,
+        plugin: ::std::string::String,
+    },
+    #[serde(rename = "plugin.view.refresh")]
+    PluginViewRefresh { plugin: ::std::string::String },
+    #[serde(rename = "plugin.shared.set")]
+    PluginSharedSet {
+        key: ::std::string::String,
+        plugin: ::std::string::String,
+        #[serde(rename = "requestId")]
+        request_id: ::std::string::String,
+        value: ::serde_json::Value,
     },
     #[serde(rename = "memory")]
     Memory {
@@ -7806,6 +8047,148 @@ impl ::std::convert::From<&HookEvent> for HookEvent {
 ///    {
 ///      "type": "object",
 ///      "required": [
+///        "instance",
+///        "plugin",
+///        "requestId",
+///        "type",
+///        "view"
+///      ],
+///      "properties": {
+///        "instance": {
+///          "type": "string"
+///        },
+///        "plugin": {
+///          "type": "string"
+///        },
+///        "requestId": {
+///          "type": "string"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "plugin.view.render"
+///        },
+///        "view": {
+///          "$ref": "#/definitions/PluginViewContext"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "app",
+///        "place",
+///        "plugin",
+///        "requestId",
+///        "type"
+///      ],
+///      "properties": {
+///        "app": {
+///          "$ref": "#/definitions/PluginAppInfo"
+///        },
+///        "place": {
+///          "type": "string"
+///        },
+///        "plugin": {
+///          "type": "string"
+///        },
+///        "requestId": {
+///          "type": "string"
+///        },
+///        "sessionId": {
+///          "type": "string"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "plugin.view.contributions"
+///        },
+///        "worktree": {
+///          "type": "string"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "event",
+///        "plugin",
+///        "requestId",
+///        "type"
+///      ],
+///      "properties": {
+///        "event": {
+///          "$ref": "#/definitions/PluginUiEvent"
+///        },
+///        "instance": {
+///          "type": "string"
+///        },
+///        "place": {
+///          "type": "string"
+///        },
+///        "plugin": {
+///          "type": "string"
+///        },
+///        "requestId": {
+///          "type": "string"
+///        },
+///        "sessionId": {
+///          "type": "string"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "plugin.view.event"
+///        },
+///        "worktree": {
+///          "type": "string"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "instance",
+///        "plugin",
+///        "type"
+///      ],
+///      "properties": {
+///        "instance": {
+///          "type": "string"
+///        },
+///        "plugin": {
+///          "type": "string"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "plugin.view.close"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "requestId",
+///        "type"
+///      ],
+///      "properties": {
+///        "error": {
+///          "type": "string"
+///        },
+///        "requestId": {
+///          "type": "string"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "plugin.shared.result"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
 ///        "requestId",
 ///        "result",
 ///        "type"
@@ -8535,6 +8918,61 @@ pub enum HubToDaemon {
         timeout_ms: crate::int::Int,
         #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
         write: ::std::option::Option<bool>,
+    },
+    #[serde(rename = "plugin.view.render")]
+    PluginViewRender {
+        instance: ::std::string::String,
+        plugin: ::std::string::String,
+        #[serde(rename = "requestId")]
+        request_id: ::std::string::String,
+        view: PluginViewContext,
+    },
+    #[serde(rename = "plugin.view.contributions")]
+    PluginViewContributions {
+        app: PluginAppInfo,
+        place: ::std::string::String,
+        plugin: ::std::string::String,
+        #[serde(rename = "requestId")]
+        request_id: ::std::string::String,
+        #[serde(
+            rename = "sessionId",
+            default,
+            skip_serializing_if = "::std::option::Option::is_none"
+        )]
+        session_id: ::std::option::Option<::std::string::String>,
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        worktree: ::std::option::Option<::std::string::String>,
+    },
+    #[serde(rename = "plugin.view.event")]
+    PluginViewEvent {
+        event: PluginUiEvent,
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        instance: ::std::option::Option<::std::string::String>,
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        place: ::std::option::Option<::std::string::String>,
+        plugin: ::std::string::String,
+        #[serde(rename = "requestId")]
+        request_id: ::std::string::String,
+        #[serde(
+            rename = "sessionId",
+            default,
+            skip_serializing_if = "::std::option::Option::is_none"
+        )]
+        session_id: ::std::option::Option<::std::string::String>,
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        worktree: ::std::option::Option<::std::string::String>,
+    },
+    #[serde(rename = "plugin.view.close")]
+    PluginViewClose {
+        instance: ::std::string::String,
+        plugin: ::std::string::String,
+    },
+    #[serde(rename = "plugin.shared.result")]
+    PluginSharedResult {
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        error: ::std::option::Option<::std::string::String>,
+        #[serde(rename = "requestId")]
+        request_id: ::std::string::String,
     },
     #[serde(rename = "worktree.name.result")]
     WorktreeNameResult {
@@ -9762,6 +10200,3224 @@ impl ::std::convert::From<&PlanUsageWindow> for PlanUsageWindow {
         value.clone()
     }
 }
+///The app a view shows in (WIT ui-types.app-info).
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "The app a view shows in (WIT ui-types.app-info).",
+///  "type": "object",
+///  "required": [
+///    "kind",
+///    "narrow",
+///    "revision",
+///    "settings"
+///  ],
+///  "properties": {
+///    "kind": {
+///      "description": "\"web\", \"gpui\", …",
+///      "type": "string"
+///    },
+///    "narrow": {
+///      "description": "A narrow screen (a phone).",
+///      "type": "boolean"
+///    },
+///    "revision": {
+///      "description": "The newest revision of the parts it draws (1: interface parts).",
+///      "$ref": "#/definitions/Int"
+///    },
+///    "settings": {
+///      "description": "The values of the plugin's settings with scope \"app\" (the screen's own, scope \"browser\" of plugin API 1).",
+///      "type": "object",
+///      "additionalProperties": {}
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct PluginAppInfo {
+    ///"web", "gpui", …
+    pub kind: ::std::string::String,
+    ///A narrow screen (a phone).
+    pub narrow: bool,
+    ///The newest revision of the parts it draws (1: interface parts).
+    pub revision: crate::int::Int,
+    ///The values of the plugin's settings with scope "app" (the screen's own, scope "browser" of plugin API 1).
+    pub settings: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
+}
+impl ::std::convert::From<&PluginAppInfo> for PluginAppInfo {
+    fn from(value: &PluginAppInfo) -> Self {
+        value.clone()
+    }
+}
+///`PluginBadge`
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "type": "object",
+///  "required": [
+///    "label",
+///    "tone"
+///  ],
+///  "properties": {
+///    "icon": {
+///      "type": "string"
+///    },
+///    "label": {
+///      "type": "string"
+///    },
+///    "tone": {
+///      "$ref": "#/definitions/PluginTone"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct PluginBadge {
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub icon: ::std::option::Option<::std::string::String>,
+    pub label: ::std::string::String,
+    pub tone: PluginTone,
+}
+impl ::std::convert::From<&PluginBadge> for PluginBadge {
+    fn from(value: &PluginBadge) -> Self {
+        value.clone()
+    }
+}
+///`PluginBoard`
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "type": "object",
+///  "required": [
+///    "columns"
+///  ],
+///  "properties": {
+///    "columns": {
+///      "type": "array",
+///      "items": {
+///        "$ref": "#/definitions/PluginBoardColumn"
+///      }
+///    },
+///    "onMove": {
+///      "type": "string"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct PluginBoard {
+    pub columns: ::std::vec::Vec<PluginBoardColumn>,
+    #[serde(rename = "onMove", default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub on_move: ::std::option::Option<::std::string::String>,
+}
+impl ::std::convert::From<&PluginBoard> for PluginBoard {
+    fn from(value: &PluginBoard) -> Self {
+        value.clone()
+    }
+}
+///`PluginBoardColumn`
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "type": "object",
+///  "required": [
+///    "cards",
+///    "id",
+///    "title"
+///  ],
+///  "properties": {
+///    "cards": {
+///      "type": "array",
+///      "items": {
+///        "$ref": "#/definitions/Int"
+///      }
+///    },
+///    "id": {
+///      "type": "string"
+///    },
+///    "title": {
+///      "type": "string"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct PluginBoardColumn {
+    pub cards: ::std::vec::Vec<crate::int::Int>,
+    pub id: ::std::string::String,
+    pub title: ::std::string::String,
+}
+impl ::std::convert::From<&PluginBoardColumn> for PluginBoardColumn {
+    fn from(value: &PluginBoardColumn) -> Self {
+        value.clone()
+    }
+}
+///`PluginButton`
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "type": "object",
+///  "required": [
+///    "action",
+///    "disabled",
+///    "label",
+///    "style"
+///  ],
+///  "properties": {
+///    "action": {
+///      "type": "string"
+///    },
+///    "confirm": {
+///      "type": "string"
+///    },
+///    "disabled": {
+///      "type": "boolean"
+///    },
+///    "icon": {
+///      "type": "string"
+///    },
+///    "label": {
+///      "type": "string"
+///    },
+///    "style": {
+///      "type": "string",
+///      "enum": [
+///        "primary",
+///        "secondary",
+///        "ghost",
+///        "danger"
+///      ]
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct PluginButton {
+    pub action: ::std::string::String,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub confirm: ::std::option::Option<::std::string::String>,
+    pub disabled: bool,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub icon: ::std::option::Option<::std::string::String>,
+    pub label: ::std::string::String,
+    pub style: PluginButtonStyle,
+}
+impl ::std::convert::From<&PluginButton> for PluginButton {
+    fn from(value: &PluginButton) -> Self {
+        value.clone()
+    }
+}
+///`PluginButtonStyle`
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "type": "string",
+///  "enum": [
+///    "primary",
+///    "secondary",
+///    "ghost",
+///    "danger"
+///  ]
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub enum PluginButtonStyle {
+    #[serde(rename = "primary")]
+    Primary,
+    #[serde(rename = "secondary")]
+    Secondary,
+    #[serde(rename = "ghost")]
+    Ghost,
+    #[serde(rename = "danger")]
+    Danger,
+    /// A value this version does not know (sent by a newer peer): read, never written.
+    #[serde(other, skip_serializing)]
+    Unrecognized,
+}
+impl ::std::convert::From<&Self> for PluginButtonStyle {
+    fn from(value: &PluginButtonStyle) -> Self {
+        value.clone()
+    }
+}
+impl ::std::fmt::Display for PluginButtonStyle {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Primary => f.write_str("primary"),
+            Self::Secondary => f.write_str("secondary"),
+            Self::Ghost => f.write_str("ghost"),
+            Self::Danger => f.write_str("danger"),
+            Self::Unrecognized => "<unrecognized>".fmt(f),
+        }
+    }
+}
+impl ::std::str::FromStr for PluginButtonStyle {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "primary" => Ok(Self::Primary),
+            "secondary" => Ok(Self::Secondary),
+            "ghost" => Ok(Self::Ghost),
+            "danger" => Ok(Self::Danger),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for PluginButtonStyle {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<&::std::string::String> for PluginButtonStyle {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for PluginButtonStyle {
+    type Error = self::error::ConversionError;
+    fn try_from(value: ::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+///`PluginCallout`
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "type": "object",
+///  "required": [
+///    "actions",
+///    "body",
+///    "tone"
+///  ],
+///  "properties": {
+///    "actions": {
+///      "type": "array",
+///      "items": {
+///        "$ref": "#/definitions/Int"
+///      }
+///    },
+///    "body": {
+///      "type": "string"
+///    },
+///    "title": {
+///      "type": "string"
+///    },
+///    "tone": {
+///      "$ref": "#/definitions/PluginTone"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct PluginCallout {
+    pub actions: ::std::vec::Vec<crate::int::Int>,
+    pub body: ::std::string::String,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub title: ::std::option::Option<::std::string::String>,
+    pub tone: PluginTone,
+}
+impl ::std::convert::From<&PluginCallout> for PluginCallout {
+    fn from(value: &PluginCallout) -> Self {
+        value.clone()
+    }
+}
+///`PluginCardMove`
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "type": "object",
+///  "required": [
+///    "card",
+///    "fromColumn",
+///    "index",
+///    "toColumn"
+///  ],
+///  "properties": {
+///    "card": {
+///      "type": "string"
+///    },
+///    "fromColumn": {
+///      "type": "string"
+///    },
+///    "index": {
+///      "$ref": "#/definitions/Int"
+///    },
+///    "toColumn": {
+///      "type": "string"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct PluginCardMove {
+    pub card: ::std::string::String,
+    #[serde(rename = "fromColumn")]
+    pub from_column: ::std::string::String,
+    pub index: crate::int::Int,
+    #[serde(rename = "toColumn")]
+    pub to_column: ::std::string::String,
+}
+impl ::std::convert::From<&PluginCardMove> for PluginCardMove {
+    fn from(value: &PluginCardMove) -> Self {
+        value.clone()
+    }
+}
+///`PluginCheckbox`
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "type": "object",
+///  "required": [
+///    "checked",
+///    "label",
+///    "name",
+///    "switch"
+///  ],
+///  "properties": {
+///    "checked": {
+///      "type": "boolean"
+///    },
+///    "label": {
+///      "type": "string"
+///    },
+///    "name": {
+///      "type": "string"
+///    },
+///    "onChange": {
+///      "type": "string"
+///    },
+///    "switch": {
+///      "type": "boolean"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct PluginCheckbox {
+    pub checked: bool,
+    pub label: ::std::string::String,
+    pub name: ::std::string::String,
+    #[serde(rename = "onChange", default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub on_change: ::std::option::Option<::std::string::String>,
+    pub switch: bool,
+}
+impl ::std::convert::From<&PluginCheckbox> for PluginCheckbox {
+    fn from(value: &PluginCheckbox) -> Self {
+        value.clone()
+    }
+}
+///`PluginCodeBlock`
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "type": "object",
+///  "required": [
+///    "text"
+///  ],
+///  "properties": {
+///    "language": {
+///      "type": "string"
+///    },
+///    "maxLines": {
+///      "$ref": "#/definitions/Int"
+///    },
+///    "text": {
+///      "type": "string"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct PluginCodeBlock {
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub language: ::std::option::Option<::std::string::String>,
+    #[serde(rename = "maxLines", default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub max_lines: ::std::option::Option<crate::int::Int>,
+    pub text: ::std::string::String,
+}
+impl ::std::convert::From<&PluginCodeBlock> for PluginCodeBlock {
+    fn from(value: &PluginCodeBlock) -> Self {
+        value.clone()
+    }
+}
+///`PluginColumn`
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "type": "object",
+///  "required": [
+///    "label",
+///    "numeric"
+///  ],
+///  "properties": {
+///    "label": {
+///      "type": "string"
+///    },
+///    "numeric": {
+///      "type": "boolean"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct PluginColumn {
+    pub label: ::std::string::String,
+    pub numeric: bool,
+}
+impl ::std::convert::From<&PluginColumn> for PluginColumn {
+    fn from(value: &PluginColumn) -> Self {
+        value.clone()
+    }
+}
+///A component of a plugin (plugin API 2), as the Gasho server keeps and serves it.
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "A component of a plugin (plugin API 2), as the Gasho server keeps and serves it.",
+///  "type": "object",
+///  "required": [
+///    "part",
+///    "sha256",
+///    "size"
+///  ],
+///  "properties": {
+///    "part": {
+///      "$ref": "#/definitions/PluginPartKind"
+///    },
+///    "sha256": {
+///      "description": "The SHA-256 of its bytes (64 lowercase hex digits), which names it: it is got with GET /plugins/<id>/components/<sha256> (PluginComponentFetch), and checked before it runs.",
+///      "type": "string"
+///    },
+///    "size": {
+///      "description": "Its size in bytes.",
+///      "$ref": "#/definitions/Int"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct PluginComponent {
+    pub part: PluginPartKind,
+    ///The SHA-256 of its bytes (64 lowercase hex digits), which names it: it is got with GET /plugins/<id>/components/<sha256> (PluginComponentFetch), and checked before it runs.
+    pub sha256: ::std::string::String,
+    ///Its size in bytes.
+    pub size: crate::int::Int,
+}
+impl ::std::convert::From<&PluginComponent> for PluginComponent {
+    fn from(value: &PluginComponent) -> Self {
+        value.clone()
+    }
+}
+///`PluginDisclosure`
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "type": "object",
+///  "required": [
+///    "children",
+///    "open",
+///    "summary"
+///  ],
+///  "properties": {
+///    "children": {
+///      "type": "array",
+///      "items": {
+///        "$ref": "#/definitions/Int"
+///      }
+///    },
+///    "open": {
+///      "type": "boolean"
+///    },
+///    "summary": {
+///      "type": "string"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct PluginDisclosure {
+    pub children: ::std::vec::Vec<crate::int::Int>,
+    pub open: bool,
+    pub summary: ::std::string::String,
+}
+impl ::std::convert::From<&PluginDisclosure> for PluginDisclosure {
+    fn from(value: &PluginDisclosure) -> Self {
+        value.clone()
+    }
+}
+///What the person dropped in a group (WIT parts.dropped).
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "What the person dropped in a group (WIT parts.dropped).",
+///  "anyOf": [
+///    {
+///      "type": "object",
+///      "required": [
+///        "tag",
+///        "val"
+///      ],
+///      "properties": {
+///        "tag": {
+///          "type": "string",
+///          "const": "session"
+///        },
+///        "val": {
+///          "$ref": "#/definitions/PluginSessionRef"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "tag",
+///        "val"
+///      ],
+///      "properties": {
+///        "tag": {
+///          "type": "string",
+///          "const": "worktree"
+///        },
+///        "val": {
+///          "$ref": "#/definitions/PluginWorktreeRef"
+///        }
+///      },
+///      "additionalProperties": false
+///    }
+///  ]
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(tag = "tag", content = "val")]
+pub enum PluginDropped {
+    #[serde(rename = "session")]
+    Session(PluginSessionRef),
+    #[serde(rename = "worktree")]
+    Worktree(PluginWorktreeRef),
+}
+impl ::std::convert::From<&Self> for PluginDropped {
+    fn from(value: &PluginDropped) -> Self {
+        value.clone()
+    }
+}
+impl ::std::convert::From<PluginSessionRef> for PluginDropped {
+    fn from(value: PluginSessionRef) -> Self {
+        Self::Session(value)
+    }
+}
+impl ::std::convert::From<PluginWorktreeRef> for PluginDropped {
+    fn from(value: PluginWorktreeRef) -> Self {
+        Self::Worktree(value)
+    }
+}
+///`PluginEmpty`
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "type": "object",
+///  "required": [
+///    "title"
+///  ],
+///  "properties": {
+///    "action": {
+///      "$ref": "#/definitions/Int"
+///    },
+///    "body": {
+///      "type": "string"
+///    },
+///    "title": {
+///      "type": "string"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct PluginEmpty {
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub action: ::std::option::Option<crate::int::Int>,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub body: ::std::option::Option<::std::string::String>,
+    pub title: ::std::string::String,
+}
+impl ::std::convert::From<&PluginEmpty> for PluginEmpty {
+    fn from(value: &PluginEmpty) -> Self {
+        value.clone()
+    }
+}
+///What the event carries (WIT parts.event-value).
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "What the event carries (WIT parts.event-value).",
+///  "anyOf": [
+///    {
+///      "type": "object",
+///      "required": [
+///        "tag"
+///      ],
+///      "properties": {
+///        "tag": {
+///          "type": "string",
+///          "const": "none"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "tag",
+///        "val"
+///      ],
+///      "properties": {
+///        "tag": {
+///          "type": "string",
+///          "const": "text"
+///        },
+///        "val": {
+///          "type": "string"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "tag",
+///        "val"
+///      ],
+///      "properties": {
+///        "tag": {
+///          "type": "string",
+///          "const": "flag"
+///        },
+///        "val": {
+///          "type": "boolean"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "tag",
+///        "val"
+///      ],
+///      "properties": {
+///        "tag": {
+///          "type": "string",
+///          "const": "form"
+///        },
+///        "val": {
+///          "type": "array",
+///          "items": {
+///            "type": "array",
+///            "items": [
+///              {
+///                "type": "string"
+///              },
+///              {
+///                "$ref": "#/definitions/PluginFieldValue"
+///              }
+///            ],
+///            "maxItems": 2,
+///            "minItems": 2
+///          }
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "tag",
+///        "val"
+///      ],
+///      "properties": {
+///        "tag": {
+///          "type": "string",
+///          "const": "move"
+///        },
+///        "val": {
+///          "$ref": "#/definitions/PluginCardMove"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "tag",
+///        "val"
+///      ],
+///      "properties": {
+///        "tag": {
+///          "type": "string",
+///          "const": "drop"
+///        },
+///        "val": {
+///          "$ref": "#/definitions/PluginDropped"
+///        }
+///      },
+///      "additionalProperties": false
+///    }
+///  ]
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(tag = "tag", content = "val")]
+pub enum PluginEventValue {
+    #[serde(rename = "none")]
+    None,
+    #[serde(rename = "text")]
+    Text(::std::string::String),
+    #[serde(rename = "flag")]
+    Flag(bool),
+    #[serde(rename = "form")]
+    Form(::std::vec::Vec<(::std::string::String, PluginFieldValue)>),
+    #[serde(rename = "move")]
+    Move(PluginCardMove),
+    #[serde(rename = "drop")]
+    Drop(PluginDropped),
+}
+impl ::std::convert::From<&Self> for PluginEventValue {
+    fn from(value: &PluginEventValue) -> Self {
+        value.clone()
+    }
+}
+impl ::std::convert::From<bool> for PluginEventValue {
+    fn from(value: bool) -> Self {
+        Self::Flag(value)
+    }
+}
+impl ::std::convert::From<::std::vec::Vec<(::std::string::String, PluginFieldValue)>> for PluginEventValue {
+    fn from(value: ::std::vec::Vec<(::std::string::String, PluginFieldValue)>) -> Self {
+        Self::Form(value)
+    }
+}
+impl ::std::convert::From<PluginCardMove> for PluginEventValue {
+    fn from(value: PluginCardMove) -> Self {
+        Self::Move(value)
+    }
+}
+impl ::std::convert::From<PluginDropped> for PluginEventValue {
+    fn from(value: PluginDropped) -> Self {
+        Self::Drop(value)
+    }
+}
+///`PluginField`
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "type": "object",
+///  "required": [
+///    "kind",
+///    "label",
+///    "name",
+///    "value"
+///  ],
+///  "properties": {
+///    "kind": {
+///      "type": "string",
+///      "enum": [
+///        "text",
+///        "multiline",
+///        "number",
+///        "search"
+///      ]
+///    },
+///    "label": {
+///      "type": "string"
+///    },
+///    "name": {
+///      "type": "string"
+///    },
+///    "onChange": {
+///      "type": "string"
+///    },
+///    "placeholder": {
+///      "type": "string"
+///    },
+///    "value": {
+///      "type": "string"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct PluginField {
+    pub kind: PluginFieldKind,
+    pub label: ::std::string::String,
+    pub name: ::std::string::String,
+    #[serde(rename = "onChange", default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub on_change: ::std::option::Option<::std::string::String>,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub placeholder: ::std::option::Option<::std::string::String>,
+    pub value: ::std::string::String,
+}
+impl ::std::convert::From<&PluginField> for PluginField {
+    fn from(value: &PluginField) -> Self {
+        value.clone()
+    }
+}
+///`PluginFieldKind`
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "type": "string",
+///  "enum": [
+///    "text",
+///    "multiline",
+///    "number",
+///    "search"
+///  ]
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub enum PluginFieldKind {
+    #[serde(rename = "text")]
+    Text,
+    #[serde(rename = "multiline")]
+    Multiline,
+    #[serde(rename = "number")]
+    Number,
+    #[serde(rename = "search")]
+    Search,
+    /// A value this version does not know (sent by a newer peer): read, never written.
+    #[serde(other, skip_serializing)]
+    Unrecognized,
+}
+impl ::std::convert::From<&Self> for PluginFieldKind {
+    fn from(value: &PluginFieldKind) -> Self {
+        value.clone()
+    }
+}
+impl ::std::fmt::Display for PluginFieldKind {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Text => f.write_str("text"),
+            Self::Multiline => f.write_str("multiline"),
+            Self::Number => f.write_str("number"),
+            Self::Search => f.write_str("search"),
+            Self::Unrecognized => "<unrecognized>".fmt(f),
+        }
+    }
+}
+impl ::std::str::FromStr for PluginFieldKind {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "text" => Ok(Self::Text),
+            "multiline" => Ok(Self::Multiline),
+            "number" => Ok(Self::Number),
+            "search" => Ok(Self::Search),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for PluginFieldKind {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<&::std::string::String> for PluginFieldKind {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for PluginFieldKind {
+    type Error = self::error::ConversionError;
+    fn try_from(value: ::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+///The value of a field of a form (WIT parts.field-value).
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "The value of a field of a form (WIT parts.field-value).",
+///  "anyOf": [
+///    {
+///      "type": "object",
+///      "required": [
+///        "tag",
+///        "val"
+///      ],
+///      "properties": {
+///        "tag": {
+///          "type": "string",
+///          "const": "text"
+///        },
+///        "val": {
+///          "type": "string"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "tag",
+///        "val"
+///      ],
+///      "properties": {
+///        "tag": {
+///          "type": "string",
+///          "const": "flag"
+///        },
+///        "val": {
+///          "type": "boolean"
+///        }
+///      },
+///      "additionalProperties": false
+///    }
+///  ]
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(tag = "tag", content = "val")]
+pub enum PluginFieldValue {
+    #[serde(rename = "text")]
+    Text(::std::string::String),
+    #[serde(rename = "flag")]
+    Flag(bool),
+}
+impl ::std::convert::From<&Self> for PluginFieldValue {
+    fn from(value: &PluginFieldValue) -> Self {
+        value.clone()
+    }
+}
+impl ::std::convert::From<bool> for PluginFieldValue {
+    fn from(value: bool) -> Self {
+        Self::Flag(value)
+    }
+}
+///`PluginForm`
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "type": "object",
+///  "required": [
+///    "action",
+///    "children",
+///    "submitLabel"
+///  ],
+///  "properties": {
+///    "action": {
+///      "type": "string"
+///    },
+///    "children": {
+///      "type": "array",
+///      "items": {
+///        "$ref": "#/definitions/Int"
+///      }
+///    },
+///    "submitLabel": {
+///      "type": "string"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct PluginForm {
+    pub action: ::std::string::String,
+    pub children: ::std::vec::Vec<crate::int::Int>,
+    #[serde(rename = "submitLabel")]
+    pub submit_label: ::std::string::String,
+}
+impl ::std::convert::From<&PluginForm> for PluginForm {
+    fn from(value: &PluginForm) -> Self {
+        value.clone()
+    }
+}
+///`PluginGroup`
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "type": "object",
+///  "required": [
+///    "children",
+///    "collapsed",
+///    "id",
+///    "title"
+///  ],
+///  "properties": {
+///    "children": {
+///      "type": "array",
+///      "items": {
+///        "$ref": "#/definitions/Int"
+///      }
+///    },
+///    "collapsed": {
+///      "type": "boolean"
+///    },
+///    "icon": {
+///      "type": "string"
+///    },
+///    "id": {
+///      "type": "string"
+///    },
+///    "onDrop": {
+///      "type": "string"
+///    },
+///    "title": {
+///      "type": "string"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct PluginGroup {
+    pub children: ::std::vec::Vec<crate::int::Int>,
+    pub collapsed: bool,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub icon: ::std::option::Option<::std::string::String>,
+    pub id: ::std::string::String,
+    #[serde(rename = "onDrop", default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub on_drop: ::std::option::Option<::std::string::String>,
+    pub title: ::std::string::String,
+}
+impl ::std::convert::From<&PluginGroup> for PluginGroup {
+    fn from(value: &PluginGroup) -> Self {
+        value.clone()
+    }
+}
+///`PluginImage`
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "type": "object",
+///  "required": [
+///    "alt",
+///    "src"
+///  ],
+///  "properties": {
+///    "alt": {
+///      "type": "string"
+///    },
+///    "maxWidth": {
+///      "$ref": "#/definitions/Int"
+///    },
+///    "src": {
+///      "type": "string"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct PluginImage {
+    pub alt: ::std::string::String,
+    #[serde(rename = "maxWidth", default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub max_width: ::std::option::Option<crate::int::Int>,
+    pub src: ::std::string::String,
+}
+impl ::std::convert::From<&PluginImage> for PluginImage {
+    fn from(value: &PluginImage) -> Self {
+        value.clone()
+    }
+}
+///`PluginLink`
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "type": "object",
+///  "required": [
+///    "label",
+///    "url"
+///  ],
+///  "properties": {
+///    "label": {
+///      "type": "string"
+///    },
+///    "url": {
+///      "type": "string"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct PluginLink {
+    pub label: ::std::string::String,
+    pub url: ::std::string::String,
+}
+impl ::std::convert::From<&PluginLink> for PluginLink {
+    fn from(value: &PluginLink) -> Self {
+        value.clone()
+    }
+}
+///`PluginMenu`
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "type": "object",
+///  "required": [
+///    "items",
+///    "label"
+///  ],
+///  "properties": {
+///    "icon": {
+///      "type": "string"
+///    },
+///    "items": {
+///      "type": "array",
+///      "items": {
+///        "$ref": "#/definitions/PluginMenuItem"
+///      }
+///    },
+///    "label": {
+///      "type": "string"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct PluginMenu {
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub icon: ::std::option::Option<::std::string::String>,
+    pub items: ::std::vec::Vec<PluginMenuItem>,
+    pub label: ::std::string::String,
+}
+impl ::std::convert::From<&PluginMenu> for PluginMenu {
+    fn from(value: &PluginMenu) -> Self {
+        value.clone()
+    }
+}
+///`PluginMenuItem`
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "type": "object",
+///  "required": [
+///    "action",
+///    "danger",
+///    "disabled",
+///    "label"
+///  ],
+///  "properties": {
+///    "action": {
+///      "type": "string"
+///    },
+///    "danger": {
+///      "type": "boolean"
+///    },
+///    "disabled": {
+///      "type": "boolean"
+///    },
+///    "icon": {
+///      "type": "string"
+///    },
+///    "label": {
+///      "type": "string"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct PluginMenuItem {
+    pub action: ::std::string::String,
+    pub danger: bool,
+    pub disabled: bool,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub icon: ::std::option::Option<::std::string::String>,
+    pub label: ::std::string::String,
+}
+impl ::std::convert::From<&PluginMenuItem> for PluginMenuItem {
+    fn from(value: &PluginMenuItem) -> Self {
+        value.clone()
+    }
+}
+///`PluginMessageInput`
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "type": "object",
+///  "required": [
+///    "session"
+///  ],
+///  "properties": {
+///    "placeholder": {
+///      "type": "string"
+///    },
+///    "session": {
+///      "$ref": "#/definitions/PluginSessionRef"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct PluginMessageInput {
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub placeholder: ::std::option::Option<::std::string::String>,
+    pub session: PluginSessionRef,
+}
+impl ::std::convert::From<&PluginMessageInput> for PluginMessageInput {
+    fn from(value: &PluginMessageInput) -> Self {
+        value.clone()
+    }
+}
+///`PluginNode`
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "type": "object",
+///  "required": [
+///    "part"
+///  ],
+///  "properties": {
+///    "key": {
+///      "description": "Keeps what the person typed, whether a section is open and where it scrolled, across renders.",
+///      "type": "string"
+///    },
+///    "part": {
+///      "$ref": "#/definitions/PluginPart"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct PluginNode {
+    ///Keeps what the person typed, whether a section is open and where it scrolled, across renders.
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub key: ::std::option::Option<::std::string::String>,
+    pub part: PluginPart,
+}
+impl ::std::convert::From<&PluginNode> for PluginNode {
+    fn from(value: &PluginNode) -> Self {
+        value.clone()
+    }
+}
+///A part of revision 1 (WIT parts.part).
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "A part of revision 1 (WIT parts.part).",
+///  "anyOf": [
+///    {
+///      "type": "object",
+///      "required": [
+///        "tag",
+///        "val"
+///      ],
+///      "properties": {
+///        "tag": {
+///          "type": "string",
+///          "const": "stack"
+///        },
+///        "val": {
+///          "$ref": "#/definitions/PluginStack"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "tag",
+///        "val"
+///      ],
+///      "properties": {
+///        "tag": {
+///          "type": "string",
+///          "const": "scroll"
+///        },
+///        "val": {
+///          "$ref": "#/definitions/PluginScrollArea"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "tag",
+///        "val"
+///      ],
+///      "properties": {
+///        "tag": {
+///          "type": "string",
+///          "const": "section"
+///        },
+///        "val": {
+///          "$ref": "#/definitions/PluginSection"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "tag"
+///      ],
+///      "properties": {
+///        "tag": {
+///          "type": "string",
+///          "const": "divider"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "tag",
+///        "val"
+///      ],
+///      "properties": {
+///        "tag": {
+///          "type": "string",
+///          "const": "text"
+///        },
+///        "val": {
+///          "$ref": "#/definitions/PluginText"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "tag",
+///        "val"
+///      ],
+///      "properties": {
+///        "tag": {
+///          "type": "string",
+///          "const": "markdown"
+///        },
+///        "val": {
+///          "type": "string"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "tag",
+///        "val"
+///      ],
+///      "properties": {
+///        "tag": {
+///          "type": "string",
+///          "const": "code"
+///        },
+///        "val": {
+///          "$ref": "#/definitions/PluginCodeBlock"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "tag",
+///        "val"
+///      ],
+///      "properties": {
+///        "tag": {
+///          "type": "string",
+///          "const": "diff"
+///        },
+///        "val": {
+///          "type": "string"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "tag",
+///        "val"
+///      ],
+///      "properties": {
+///        "tag": {
+///          "type": "string",
+///          "const": "image"
+///        },
+///        "val": {
+///          "$ref": "#/definitions/PluginImage"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "tag",
+///        "val"
+///      ],
+///      "properties": {
+///        "tag": {
+///          "type": "string",
+///          "const": "badge"
+///        },
+///        "val": {
+///          "$ref": "#/definitions/PluginBadge"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "tag",
+///        "val"
+///      ],
+///      "properties": {
+///        "tag": {
+///          "type": "string",
+///          "const": "icon"
+///        },
+///        "val": {
+///          "type": "string"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "tag",
+///        "val"
+///      ],
+///      "properties": {
+///        "tag": {
+///          "type": "string",
+///          "const": "time"
+///        },
+///        "val": {
+///          "$ref": "#/definitions/PluginTime"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "tag",
+///        "val"
+///      ],
+///      "properties": {
+///        "tag": {
+///          "type": "string",
+///          "const": "progress"
+///        },
+///        "val": {
+///          "$ref": "#/definitions/PluginProgress"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "tag",
+///        "val"
+///      ],
+///      "properties": {
+///        "tag": {
+///          "type": "string",
+///          "const": "empty"
+///        },
+///        "val": {
+///          "$ref": "#/definitions/PluginEmpty"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "tag",
+///        "val"
+///      ],
+///      "properties": {
+///        "tag": {
+///          "type": "string",
+///          "const": "callout"
+///        },
+///        "val": {
+///          "$ref": "#/definitions/PluginCallout"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "tag",
+///        "val"
+///      ],
+///      "properties": {
+///        "tag": {
+///          "type": "string",
+///          "const": "button"
+///        },
+///        "val": {
+///          "$ref": "#/definitions/PluginButton"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "tag",
+///        "val"
+///      ],
+///      "properties": {
+///        "tag": {
+///          "type": "string",
+///          "const": "link"
+///        },
+///        "val": {
+///          "$ref": "#/definitions/PluginLink"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "tag",
+///        "val"
+///      ],
+///      "properties": {
+///        "tag": {
+///          "type": "string",
+///          "const": "menu"
+///        },
+///        "val": {
+///          "$ref": "#/definitions/PluginMenu"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "tag",
+///        "val"
+///      ],
+///      "properties": {
+///        "tag": {
+///          "type": "string",
+///          "const": "tabs"
+///        },
+///        "val": {
+///          "$ref": "#/definitions/PluginTabs"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "tag",
+///        "val"
+///      ],
+///      "properties": {
+///        "tag": {
+///          "type": "string",
+///          "const": "disclosure"
+///        },
+///        "val": {
+///          "$ref": "#/definitions/PluginDisclosure"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "tag",
+///        "val"
+///      ],
+///      "properties": {
+///        "tag": {
+///          "type": "string",
+///          "const": "form"
+///        },
+///        "val": {
+///          "$ref": "#/definitions/PluginForm"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "tag",
+///        "val"
+///      ],
+///      "properties": {
+///        "tag": {
+///          "type": "string",
+///          "const": "field"
+///        },
+///        "val": {
+///          "$ref": "#/definitions/PluginField"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "tag",
+///        "val"
+///      ],
+///      "properties": {
+///        "tag": {
+///          "type": "string",
+///          "const": "select"
+///        },
+///        "val": {
+///          "$ref": "#/definitions/PluginSelect"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "tag",
+///        "val"
+///      ],
+///      "properties": {
+///        "tag": {
+///          "type": "string",
+///          "const": "checkbox"
+///        },
+///        "val": {
+///          "$ref": "#/definitions/PluginCheckbox"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "tag",
+///        "val"
+///      ],
+///      "properties": {
+///        "tag": {
+///          "type": "string",
+///          "const": "rows"
+///        },
+///        "val": {
+///          "type": "array",
+///          "items": {
+///            "$ref": "#/definitions/Int"
+///          }
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "tag",
+///        "val"
+///      ],
+///      "properties": {
+///        "tag": {
+///          "type": "string",
+///          "const": "row"
+///        },
+///        "val": {
+///          "$ref": "#/definitions/PluginRow"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "tag",
+///        "val"
+///      ],
+///      "properties": {
+///        "tag": {
+///          "type": "string",
+///          "const": "table"
+///        },
+///        "val": {
+///          "$ref": "#/definitions/PluginTable"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "tag",
+///        "val"
+///      ],
+///      "properties": {
+///        "tag": {
+///          "type": "string",
+///          "const": "board"
+///        },
+///        "val": {
+///          "$ref": "#/definitions/PluginBoard"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "tag",
+///        "val"
+///      ],
+///      "properties": {
+///        "tag": {
+///          "type": "string",
+///          "const": "terminal"
+///        },
+///        "val": {
+///          "$ref": "#/definitions/PluginSessionRef"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "tag",
+///        "val"
+///      ],
+///      "properties": {
+///        "tag": {
+///          "type": "string",
+///          "const": "transcript"
+///        },
+///        "val": {
+///          "$ref": "#/definitions/PluginSessionRef"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "tag",
+///        "val"
+///      ],
+///      "properties": {
+///        "tag": {
+///          "type": "string",
+///          "const": "message-input"
+///        },
+///        "val": {
+///          "$ref": "#/definitions/PluginMessageInput"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "tag",
+///        "val"
+///      ],
+///      "properties": {
+///        "tag": {
+///          "type": "string",
+///          "const": "group"
+///        },
+///        "val": {
+///          "$ref": "#/definitions/PluginGroup"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "tag",
+///        "val"
+///      ],
+///      "properties": {
+///        "tag": {
+///          "type": "string",
+///          "const": "session-item"
+///        },
+///        "val": {
+///          "$ref": "#/definitions/PluginSessionRef"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "tag",
+///        "val"
+///      ],
+///      "properties": {
+///        "tag": {
+///          "type": "string",
+///          "const": "worktree-item"
+///        },
+///        "val": {
+///          "$ref": "#/definitions/PluginWorktreeRef"
+///        }
+///      },
+///      "additionalProperties": false
+///    }
+///  ]
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(tag = "tag", content = "val")]
+pub enum PluginPart {
+    #[serde(rename = "stack")]
+    Stack(PluginStack),
+    #[serde(rename = "scroll")]
+    Scroll(PluginScrollArea),
+    #[serde(rename = "section")]
+    Section(PluginSection),
+    #[serde(rename = "divider")]
+    Divider,
+    #[serde(rename = "text")]
+    Text(PluginText),
+    #[serde(rename = "markdown")]
+    Markdown(::std::string::String),
+    #[serde(rename = "code")]
+    Code(PluginCodeBlock),
+    #[serde(rename = "diff")]
+    Diff(::std::string::String),
+    #[serde(rename = "image")]
+    Image(PluginImage),
+    #[serde(rename = "badge")]
+    Badge(PluginBadge),
+    #[serde(rename = "icon")]
+    Icon(::std::string::String),
+    #[serde(rename = "time")]
+    Time(PluginTime),
+    #[serde(rename = "progress")]
+    Progress(PluginProgress),
+    #[serde(rename = "empty")]
+    Empty(PluginEmpty),
+    #[serde(rename = "callout")]
+    Callout(PluginCallout),
+    #[serde(rename = "button")]
+    Button(PluginButton),
+    #[serde(rename = "link")]
+    Link(PluginLink),
+    #[serde(rename = "menu")]
+    Menu(PluginMenu),
+    #[serde(rename = "tabs")]
+    Tabs(PluginTabs),
+    #[serde(rename = "disclosure")]
+    Disclosure(PluginDisclosure),
+    #[serde(rename = "form")]
+    Form(PluginForm),
+    #[serde(rename = "field")]
+    Field(PluginField),
+    #[serde(rename = "select")]
+    Select(PluginSelect),
+    #[serde(rename = "checkbox")]
+    Checkbox(PluginCheckbox),
+    #[serde(rename = "rows")]
+    Rows(::std::vec::Vec<crate::int::Int>),
+    #[serde(rename = "row")]
+    Row(PluginRow),
+    #[serde(rename = "table")]
+    Table(PluginTable),
+    #[serde(rename = "board")]
+    Board(PluginBoard),
+    #[serde(rename = "terminal")]
+    Terminal(PluginSessionRef),
+    #[serde(rename = "transcript")]
+    Transcript(PluginSessionRef),
+    #[serde(rename = "message-input")]
+    MessageInput(PluginMessageInput),
+    #[serde(rename = "group")]
+    Group(PluginGroup),
+    #[serde(rename = "session-item")]
+    SessionItem(PluginSessionRef),
+    #[serde(rename = "worktree-item")]
+    WorktreeItem(PluginWorktreeRef),
+}
+impl ::std::convert::From<&Self> for PluginPart {
+    fn from(value: &PluginPart) -> Self {
+        value.clone()
+    }
+}
+impl ::std::convert::From<PluginStack> for PluginPart {
+    fn from(value: PluginStack) -> Self {
+        Self::Stack(value)
+    }
+}
+impl ::std::convert::From<PluginScrollArea> for PluginPart {
+    fn from(value: PluginScrollArea) -> Self {
+        Self::Scroll(value)
+    }
+}
+impl ::std::convert::From<PluginSection> for PluginPart {
+    fn from(value: PluginSection) -> Self {
+        Self::Section(value)
+    }
+}
+impl ::std::convert::From<PluginText> for PluginPart {
+    fn from(value: PluginText) -> Self {
+        Self::Text(value)
+    }
+}
+impl ::std::convert::From<PluginCodeBlock> for PluginPart {
+    fn from(value: PluginCodeBlock) -> Self {
+        Self::Code(value)
+    }
+}
+impl ::std::convert::From<PluginImage> for PluginPart {
+    fn from(value: PluginImage) -> Self {
+        Self::Image(value)
+    }
+}
+impl ::std::convert::From<PluginBadge> for PluginPart {
+    fn from(value: PluginBadge) -> Self {
+        Self::Badge(value)
+    }
+}
+impl ::std::convert::From<PluginTime> for PluginPart {
+    fn from(value: PluginTime) -> Self {
+        Self::Time(value)
+    }
+}
+impl ::std::convert::From<PluginProgress> for PluginPart {
+    fn from(value: PluginProgress) -> Self {
+        Self::Progress(value)
+    }
+}
+impl ::std::convert::From<PluginEmpty> for PluginPart {
+    fn from(value: PluginEmpty) -> Self {
+        Self::Empty(value)
+    }
+}
+impl ::std::convert::From<PluginCallout> for PluginPart {
+    fn from(value: PluginCallout) -> Self {
+        Self::Callout(value)
+    }
+}
+impl ::std::convert::From<PluginButton> for PluginPart {
+    fn from(value: PluginButton) -> Self {
+        Self::Button(value)
+    }
+}
+impl ::std::convert::From<PluginLink> for PluginPart {
+    fn from(value: PluginLink) -> Self {
+        Self::Link(value)
+    }
+}
+impl ::std::convert::From<PluginMenu> for PluginPart {
+    fn from(value: PluginMenu) -> Self {
+        Self::Menu(value)
+    }
+}
+impl ::std::convert::From<PluginTabs> for PluginPart {
+    fn from(value: PluginTabs) -> Self {
+        Self::Tabs(value)
+    }
+}
+impl ::std::convert::From<PluginDisclosure> for PluginPart {
+    fn from(value: PluginDisclosure) -> Self {
+        Self::Disclosure(value)
+    }
+}
+impl ::std::convert::From<PluginForm> for PluginPart {
+    fn from(value: PluginForm) -> Self {
+        Self::Form(value)
+    }
+}
+impl ::std::convert::From<PluginField> for PluginPart {
+    fn from(value: PluginField) -> Self {
+        Self::Field(value)
+    }
+}
+impl ::std::convert::From<PluginSelect> for PluginPart {
+    fn from(value: PluginSelect) -> Self {
+        Self::Select(value)
+    }
+}
+impl ::std::convert::From<PluginCheckbox> for PluginPart {
+    fn from(value: PluginCheckbox) -> Self {
+        Self::Checkbox(value)
+    }
+}
+impl ::std::convert::From<::std::vec::Vec<crate::int::Int>> for PluginPart {
+    fn from(value: ::std::vec::Vec<crate::int::Int>) -> Self {
+        Self::Rows(value)
+    }
+}
+impl ::std::convert::From<PluginRow> for PluginPart {
+    fn from(value: PluginRow) -> Self {
+        Self::Row(value)
+    }
+}
+impl ::std::convert::From<PluginTable> for PluginPart {
+    fn from(value: PluginTable) -> Self {
+        Self::Table(value)
+    }
+}
+impl ::std::convert::From<PluginBoard> for PluginPart {
+    fn from(value: PluginBoard) -> Self {
+        Self::Board(value)
+    }
+}
+impl ::std::convert::From<PluginMessageInput> for PluginPart {
+    fn from(value: PluginMessageInput) -> Self {
+        Self::MessageInput(value)
+    }
+}
+impl ::std::convert::From<PluginGroup> for PluginPart {
+    fn from(value: PluginGroup) -> Self {
+        Self::Group(value)
+    }
+}
+impl ::std::convert::From<PluginWorktreeRef> for PluginPart {
+    fn from(value: PluginWorktreeRef) -> Self {
+        Self::WorktreeItem(value)
+    }
+}
+///A part of a plugin of plugin API 2: where its component runs, and which views it can draw.
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "A part of a plugin of plugin API 2: where its component runs, and which views it can draw.",
+///  "type": "string",
+///  "enum": [
+///    "daemon",
+///    "hub",
+///    "app"
+///  ]
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub enum PluginPartKind {
+    #[serde(rename = "daemon")]
+    Daemon,
+    #[serde(rename = "hub")]
+    Hub,
+    #[serde(rename = "app")]
+    App,
+    /// A value this version does not know (sent by a newer peer): read, never written.
+    #[serde(other, skip_serializing)]
+    Unrecognized,
+}
+impl ::std::convert::From<&Self> for PluginPartKind {
+    fn from(value: &PluginPartKind) -> Self {
+        value.clone()
+    }
+}
+impl ::std::fmt::Display for PluginPartKind {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Daemon => f.write_str("daemon"),
+            Self::Hub => f.write_str("hub"),
+            Self::App => f.write_str("app"),
+            Self::Unrecognized => "<unrecognized>".fmt(f),
+        }
+    }
+}
+impl ::std::str::FromStr for PluginPartKind {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "daemon" => Ok(Self::Daemon),
+            "hub" => Ok(Self::Hub),
+            "app" => Ok(Self::App),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for PluginPartKind {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<&::std::string::String> for PluginPartKind {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for PluginPartKind {
+    type Error = self::error::ConversionError;
+    fn try_from(value: ::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+///What a plugin's web part may do besides reading and showing: send messages to sessions, start them, remove worktrees with their sessions.
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "What a plugin's web part may do besides reading and showing: send messages to sessions, start them, remove worktrees with their sessions.",
+///  "type": "string",
+///  "enum": [
+///    "session.input",
+///    "session.launch",
+///    "session.remove",
+///    "worktree.remove",
+///    "session.notification",
+///    "terminal",
+///    "process"
+///  ]
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub enum PluginPermission {
+    #[serde(rename = "session.input")]
+    SessionInput,
+    #[serde(rename = "session.launch")]
+    SessionLaunch,
+    #[serde(rename = "session.remove")]
+    SessionRemove,
+    #[serde(rename = "worktree.remove")]
+    WorktreeRemove,
+    #[serde(rename = "session.notification")]
+    SessionNotification,
+    #[serde(rename = "terminal")]
+    Terminal,
+    #[serde(rename = "process")]
+    Process,
+    /// A value this version does not know (sent by a newer peer): read, never written.
+    #[serde(other, skip_serializing)]
+    Unrecognized,
+}
+impl ::std::convert::From<&Self> for PluginPermission {
+    fn from(value: &PluginPermission) -> Self {
+        value.clone()
+    }
+}
+impl ::std::fmt::Display for PluginPermission {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::SessionInput => f.write_str("session.input"),
+            Self::SessionLaunch => f.write_str("session.launch"),
+            Self::SessionRemove => f.write_str("session.remove"),
+            Self::WorktreeRemove => f.write_str("worktree.remove"),
+            Self::SessionNotification => f.write_str("session.notification"),
+            Self::Terminal => f.write_str("terminal"),
+            Self::Process => f.write_str("process"),
+            Self::Unrecognized => "<unrecognized>".fmt(f),
+        }
+    }
+}
+impl ::std::str::FromStr for PluginPermission {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "session.input" => Ok(Self::SessionInput),
+            "session.launch" => Ok(Self::SessionLaunch),
+            "session.remove" => Ok(Self::SessionRemove),
+            "worktree.remove" => Ok(Self::WorktreeRemove),
+            "session.notification" => Ok(Self::SessionNotification),
+            "terminal" => Ok(Self::Terminal),
+            "process" => Ok(Self::Process),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for PluginPermission {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<&::std::string::String> for PluginPermission {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for PluginPermission {
+    type Error = self::error::ConversionError;
+    fn try_from(value: ::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+///`PluginProgress`
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "type": "object",
+///  "properties": {
+///    "label": {
+///      "type": "string"
+///    },
+///    "value": {
+///      "description": "From 0 to 1; a spinner when absent.",
+///      "type": "number"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct PluginProgress {
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub label: ::std::option::Option<::std::string::String>,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub value: ::std::option::Option<f64>,
+}
+impl ::std::convert::From<&PluginProgress> for PluginProgress {
+    fn from(value: &PluginProgress) -> Self {
+        value.clone()
+    }
+}
+impl ::std::default::Default for PluginProgress {
+    fn default() -> Self {
+        Self {
+            label: Default::default(),
+            value: Default::default(),
+        }
+    }
+}
+///`PluginRow`
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "type": "object",
+///  "required": [
+///    "selected",
+///    "title",
+///    "trailing"
+///  ],
+///  "properties": {
+///    "action": {
+///      "type": "string"
+///    },
+///    "icon": {
+///      "type": "string"
+///    },
+///    "selected": {
+///      "type": "boolean"
+///    },
+///    "subtitle": {
+///      "type": "string"
+///    },
+///    "title": {
+///      "type": "string"
+///    },
+///    "trailing": {
+///      "type": "array",
+///      "items": {
+///        "$ref": "#/definitions/Int"
+///      }
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct PluginRow {
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub action: ::std::option::Option<::std::string::String>,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub icon: ::std::option::Option<::std::string::String>,
+    pub selected: bool,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub subtitle: ::std::option::Option<::std::string::String>,
+    pub title: ::std::string::String,
+    pub trailing: ::std::vec::Vec<crate::int::Int>,
+}
+impl ::std::convert::From<&PluginRow> for PluginRow {
+    fn from(value: &PluginRow) -> Self {
+        value.clone()
+    }
+}
+///What a handler asked of the screen the event came from (WIT ui-types.screen), for the screen to do, in order.
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "What a handler asked of the screen the event came from (WIT ui-types.screen), for the screen to do, in order.",
+///  "anyOf": [
+///    {
+///      "type": "object",
+///      "required": [
+///        "page",
+///        "params",
+///        "type"
+///      ],
+///      "properties": {
+///        "page": {
+///          "type": "string"
+///        },
+///        "params": {
+///          "type": "object",
+///          "additionalProperties": {
+///            "type": "string"
+///          }
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "open-page"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "panel",
+///        "params",
+///        "type"
+///      ],
+///      "properties": {
+///        "panel": {
+///          "type": "string"
+///        },
+///        "params": {
+///          "type": "object",
+///          "additionalProperties": {
+///            "type": "string"
+///          }
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "open-panel"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "panel",
+///        "params",
+///        "type"
+///      ],
+///      "properties": {
+///        "panel": {
+///          "type": "string"
+///        },
+///        "params": {
+///          "type": "object",
+///          "additionalProperties": {
+///            "type": "string"
+///          }
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "replace-panel"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "type"
+///      ],
+///      "properties": {
+///        "type": {
+///          "type": "string",
+///          "const": "close-panel"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "machine",
+///        "sessionId",
+///        "type"
+///      ],
+///      "properties": {
+///        "machine": {
+///          "type": "string"
+///        },
+///        "sessionId": {
+///          "type": "string"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "open-session"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "machine",
+///        "params",
+///        "path",
+///        "type",
+///        "view"
+///      ],
+///      "properties": {
+///        "machine": {
+///          "type": "string"
+///        },
+///        "params": {
+///          "type": "object",
+///          "additionalProperties": {
+///            "type": "string"
+///          }
+///        },
+///        "path": {
+///          "type": "string"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "open-worktree-view"
+///        },
+///        "view": {
+///          "type": "string"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "type",
+///        "url"
+///      ],
+///      "properties": {
+///        "type": {
+///          "type": "string",
+///          "const": "open-url"
+///        },
+///        "url": {
+///          "type": "string"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "message",
+///        "type"
+///      ],
+///      "properties": {
+///        "message": {
+///          "type": "string"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "toast"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "text",
+///        "type"
+///      ],
+///      "properties": {
+///        "text": {
+///          "type": "string"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "copy-text"
+///        }
+///      },
+///      "additionalProperties": false
+///    }
+///  ]
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(tag = "type", deny_unknown_fields)]
+pub enum PluginScreenAction {
+    #[serde(rename = "open-page")]
+    OpenPage {
+        page: ::std::string::String,
+        params: ::std::collections::HashMap<::std::string::String, ::std::string::String>,
+    },
+    #[serde(rename = "open-panel")]
+    OpenPanel {
+        panel: ::std::string::String,
+        params: ::std::collections::HashMap<::std::string::String, ::std::string::String>,
+    },
+    #[serde(rename = "replace-panel")]
+    ReplacePanel {
+        panel: ::std::string::String,
+        params: ::std::collections::HashMap<::std::string::String, ::std::string::String>,
+    },
+    #[serde(rename = "close-panel")]
+    ClosePanel,
+    #[serde(rename = "open-session")]
+    OpenSession {
+        machine: ::std::string::String,
+        #[serde(rename = "sessionId")]
+        session_id: ::std::string::String,
+    },
+    #[serde(rename = "open-worktree-view")]
+    OpenWorktreeView {
+        machine: ::std::string::String,
+        params: ::std::collections::HashMap<::std::string::String, ::std::string::String>,
+        path: ::std::string::String,
+        view: ::std::string::String,
+    },
+    #[serde(rename = "open-url")]
+    OpenUrl { url: ::std::string::String },
+    #[serde(rename = "toast")]
+    Toast { message: ::std::string::String },
+    #[serde(rename = "copy-text")]
+    CopyText { text: ::std::string::String },
+    /// A value this version does not know (sent by a newer peer): read, never written.
+    #[serde(other, skip_serializing)]
+    Unrecognized,
+}
+impl ::std::convert::From<&Self> for PluginScreenAction {
+    fn from(value: &PluginScreenAction) -> Self {
+        value.clone()
+    }
+}
+///`PluginScrollArea`
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "type": "object",
+///  "required": [
+///    "child"
+///  ],
+///  "properties": {
+///    "child": {
+///      "$ref": "#/definitions/Int"
+///    },
+///    "maxHeight": {
+///      "$ref": "#/definitions/Int"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct PluginScrollArea {
+    pub child: crate::int::Int,
+    #[serde(
+        rename = "maxHeight",
+        default,
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub max_height: ::std::option::Option<crate::int::Int>,
+}
+impl ::std::convert::From<&PluginScrollArea> for PluginScrollArea {
+    fn from(value: &PluginScrollArea) -> Self {
+        value.clone()
+    }
+}
+///`PluginSection`
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "type": "object",
+///  "required": [
+///    "children",
+///    "title",
+///    "trailing"
+///  ],
+///  "properties": {
+///    "children": {
+///      "type": "array",
+///      "items": {
+///        "$ref": "#/definitions/Int"
+///      }
+///    },
+///    "title": {
+///      "type": "string"
+///    },
+///    "trailing": {
+///      "type": "array",
+///      "items": {
+///        "$ref": "#/definitions/Int"
+///      }
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct PluginSection {
+    pub children: ::std::vec::Vec<crate::int::Int>,
+    pub title: ::std::string::String,
+    pub trailing: ::std::vec::Vec<crate::int::Int>,
+}
+impl ::std::convert::From<&PluginSection> for PluginSection {
+    fn from(value: &PluginSection) -> Self {
+        value.clone()
+    }
+}
+///`PluginSelect`
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "type": "object",
+///  "required": [
+///    "label",
+///    "name",
+///    "options",
+///    "value"
+///  ],
+///  "properties": {
+///    "label": {
+///      "type": "string"
+///    },
+///    "name": {
+///      "type": "string"
+///    },
+///    "onChange": {
+///      "type": "string"
+///    },
+///    "options": {
+///      "type": "array",
+///      "items": {
+///        "$ref": "#/definitions/PluginSelectOption"
+///      }
+///    },
+///    "value": {
+///      "type": "string"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct PluginSelect {
+    pub label: ::std::string::String,
+    pub name: ::std::string::String,
+    #[serde(rename = "onChange", default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub on_change: ::std::option::Option<::std::string::String>,
+    pub options: ::std::vec::Vec<PluginSelectOption>,
+    pub value: ::std::string::String,
+}
+impl ::std::convert::From<&PluginSelect> for PluginSelect {
+    fn from(value: &PluginSelect) -> Self {
+        value.clone()
+    }
+}
+///`PluginSelectOption`
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "type": "object",
+///  "required": [
+///    "label",
+///    "value"
+///  ],
+///  "properties": {
+///    "label": {
+///      "type": "string"
+///    },
+///    "value": {
+///      "type": "string"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct PluginSelectOption {
+    pub label: ::std::string::String,
+    pub value: ::std::string::String,
+}
+impl ::std::convert::From<&PluginSelectOption> for PluginSelectOption {
+    fn from(value: &PluginSelectOption) -> Self {
+        value.clone()
+    }
+}
+///A session, or a worktree, named in a tree.
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "A session, or a worktree, named in a tree.",
+///  "type": "object",
+///  "required": [
+///    "machine",
+///    "sessionId"
+///  ],
+///  "properties": {
+///    "machine": {
+///      "type": "string"
+///    },
+///    "sessionId": {
+///      "type": "string"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct PluginSessionRef {
+    pub machine: ::std::string::String,
+    #[serde(rename = "sessionId")]
+    pub session_id: ::std::string::String,
+}
+impl ::std::convert::From<&PluginSessionRef> for PluginSessionRef {
+    fn from(value: &PluginSessionRef) -> Self {
+        value.clone()
+    }
+}
+///`PluginStack`
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "type": "object",
+///  "required": [
+///    "align",
+///    "children",
+///    "direction",
+///    "gap",
+///    "spread"
+///  ],
+///  "properties": {
+///    "align": {
+///      "type": "string",
+///      "enum": [
+///        "start",
+///        "center",
+///        "end",
+///        "stretch"
+///      ]
+///    },
+///    "children": {
+///      "type": "array",
+///      "items": {
+///        "$ref": "#/definitions/Int"
+///      }
+///    },
+///    "direction": {
+///      "type": "string",
+///      "enum": [
+///        "column",
+///        "row"
+///      ]
+///    },
+///    "gap": {
+///      "type": "string",
+///      "enum": [
+///        "none",
+///        "small",
+///        "medium",
+///        "large"
+///      ]
+///    },
+///    "spread": {
+///      "type": "boolean"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct PluginStack {
+    pub align: PluginStackAlign,
+    pub children: ::std::vec::Vec<crate::int::Int>,
+    pub direction: PluginStackDirection,
+    pub gap: PluginStackGap,
+    pub spread: bool,
+}
+impl ::std::convert::From<&PluginStack> for PluginStack {
+    fn from(value: &PluginStack) -> Self {
+        value.clone()
+    }
+}
+///`PluginStackAlign`
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "type": "string",
+///  "enum": [
+///    "start",
+///    "center",
+///    "end",
+///    "stretch"
+///  ]
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub enum PluginStackAlign {
+    #[serde(rename = "start")]
+    Start,
+    #[serde(rename = "center")]
+    Center,
+    #[serde(rename = "end")]
+    End,
+    #[serde(rename = "stretch")]
+    Stretch,
+    /// A value this version does not know (sent by a newer peer): read, never written.
+    #[serde(other, skip_serializing)]
+    Unrecognized,
+}
+impl ::std::convert::From<&Self> for PluginStackAlign {
+    fn from(value: &PluginStackAlign) -> Self {
+        value.clone()
+    }
+}
+impl ::std::fmt::Display for PluginStackAlign {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Start => f.write_str("start"),
+            Self::Center => f.write_str("center"),
+            Self::End => f.write_str("end"),
+            Self::Stretch => f.write_str("stretch"),
+            Self::Unrecognized => "<unrecognized>".fmt(f),
+        }
+    }
+}
+impl ::std::str::FromStr for PluginStackAlign {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "start" => Ok(Self::Start),
+            "center" => Ok(Self::Center),
+            "end" => Ok(Self::End),
+            "stretch" => Ok(Self::Stretch),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for PluginStackAlign {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<&::std::string::String> for PluginStackAlign {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for PluginStackAlign {
+    type Error = self::error::ConversionError;
+    fn try_from(value: ::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+///`PluginStackDirection`
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "type": "string",
+///  "enum": [
+///    "column",
+///    "row"
+///  ]
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub enum PluginStackDirection {
+    #[serde(rename = "column")]
+    Column,
+    #[serde(rename = "row")]
+    Row,
+    /// A value this version does not know (sent by a newer peer): read, never written.
+    #[serde(other, skip_serializing)]
+    Unrecognized,
+}
+impl ::std::convert::From<&Self> for PluginStackDirection {
+    fn from(value: &PluginStackDirection) -> Self {
+        value.clone()
+    }
+}
+impl ::std::fmt::Display for PluginStackDirection {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Column => f.write_str("column"),
+            Self::Row => f.write_str("row"),
+            Self::Unrecognized => "<unrecognized>".fmt(f),
+        }
+    }
+}
+impl ::std::str::FromStr for PluginStackDirection {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "column" => Ok(Self::Column),
+            "row" => Ok(Self::Row),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for PluginStackDirection {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<&::std::string::String> for PluginStackDirection {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for PluginStackDirection {
+    type Error = self::error::ConversionError;
+    fn try_from(value: ::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+///`PluginStackGap`
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "type": "string",
+///  "enum": [
+///    "none",
+///    "small",
+///    "medium",
+///    "large"
+///  ]
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub enum PluginStackGap {
+    #[serde(rename = "none")]
+    None,
+    #[serde(rename = "small")]
+    Small,
+    #[serde(rename = "medium")]
+    Medium,
+    #[serde(rename = "large")]
+    Large,
+    /// A value this version does not know (sent by a newer peer): read, never written.
+    #[serde(other, skip_serializing)]
+    Unrecognized,
+}
+impl ::std::convert::From<&Self> for PluginStackGap {
+    fn from(value: &PluginStackGap) -> Self {
+        value.clone()
+    }
+}
+impl ::std::fmt::Display for PluginStackGap {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::None => f.write_str("none"),
+            Self::Small => f.write_str("small"),
+            Self::Medium => f.write_str("medium"),
+            Self::Large => f.write_str("large"),
+            Self::Unrecognized => "<unrecognized>".fmt(f),
+        }
+    }
+}
+impl ::std::str::FromStr for PluginStackGap {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "none" => Ok(Self::None),
+            "small" => Ok(Self::Small),
+            "medium" => Ok(Self::Medium),
+            "large" => Ok(Self::Large),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for PluginStackGap {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<&::std::string::String> for PluginStackGap {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for PluginStackGap {
+    type Error = self::error::ConversionError;
+    fn try_from(value: ::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
 ///What a plugin's daemon part says when a session stops (onSessionStop, plugin API 1.15).
 ///
 /// <details><summary>JSON schema</summary>
@@ -9801,6 +13457,765 @@ pub struct PluginStopNotification {
 }
 impl ::std::convert::From<&PluginStopNotification> for PluginStopNotification {
     fn from(value: &PluginStopNotification) -> Self {
+        value.clone()
+    }
+}
+///`PluginTab`
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "type": "object",
+///  "required": [
+///    "child",
+///    "id",
+///    "label"
+///  ],
+///  "properties": {
+///    "badge": {
+///      "type": "string"
+///    },
+///    "child": {
+///      "$ref": "#/definitions/Int"
+///    },
+///    "id": {
+///      "type": "string"
+///    },
+///    "label": {
+///      "type": "string"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct PluginTab {
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub badge: ::std::option::Option<::std::string::String>,
+    pub child: crate::int::Int,
+    pub id: ::std::string::String,
+    pub label: ::std::string::String,
+}
+impl ::std::convert::From<&PluginTab> for PluginTab {
+    fn from(value: &PluginTab) -> Self {
+        value.clone()
+    }
+}
+///`PluginTable`
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "type": "object",
+///  "required": [
+///    "columns",
+///    "rows"
+///  ],
+///  "properties": {
+///    "columns": {
+///      "type": "array",
+///      "items": {
+///        "$ref": "#/definitions/PluginColumn"
+///      }
+///    },
+///    "rows": {
+///      "type": "array",
+///      "items": {
+///        "type": "array",
+///        "items": {
+///          "$ref": "#/definitions/Int"
+///        }
+///      }
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct PluginTable {
+    pub columns: ::std::vec::Vec<PluginColumn>,
+    pub rows: ::std::vec::Vec<::std::vec::Vec<crate::int::Int>>,
+}
+impl ::std::convert::From<&PluginTable> for PluginTable {
+    fn from(value: &PluginTable) -> Self {
+        value.clone()
+    }
+}
+///`PluginTabs`
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "type": "object",
+///  "required": [
+///    "selected",
+///    "tabs"
+///  ],
+///  "properties": {
+///    "onChange": {
+///      "type": "string"
+///    },
+///    "selected": {
+///      "type": "string"
+///    },
+///    "tabs": {
+///      "type": "array",
+///      "items": {
+///        "$ref": "#/definitions/PluginTab"
+///      }
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct PluginTabs {
+    #[serde(rename = "onChange", default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub on_change: ::std::option::Option<::std::string::String>,
+    pub selected: ::std::string::String,
+    pub tabs: ::std::vec::Vec<PluginTab>,
+}
+impl ::std::convert::From<&PluginTabs> for PluginTabs {
+    fn from(value: &PluginTabs) -> Self {
+        value.clone()
+    }
+}
+///`PluginText`
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "type": "object",
+///  "required": [
+///    "selectable",
+///    "style",
+///    "text",
+///    "tone"
+///  ],
+///  "properties": {
+///    "maxLines": {
+///      "$ref": "#/definitions/Int"
+///    },
+///    "selectable": {
+///      "type": "boolean"
+///    },
+///    "style": {
+///      "type": "string",
+///      "enum": [
+///        "normal",
+///        "muted",
+///        "strong",
+///        "small",
+///        "heading"
+///      ]
+///    },
+///    "text": {
+///      "type": "string"
+///    },
+///    "tone": {
+///      "$ref": "#/definitions/PluginTone"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct PluginText {
+    #[serde(rename = "maxLines", default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub max_lines: ::std::option::Option<crate::int::Int>,
+    pub selectable: bool,
+    pub style: PluginTextStyle,
+    pub text: ::std::string::String,
+    pub tone: PluginTone,
+}
+impl ::std::convert::From<&PluginText> for PluginText {
+    fn from(value: &PluginText) -> Self {
+        value.clone()
+    }
+}
+///`PluginTextStyle`
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "type": "string",
+///  "enum": [
+///    "normal",
+///    "muted",
+///    "strong",
+///    "small",
+///    "heading"
+///  ]
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub enum PluginTextStyle {
+    #[serde(rename = "normal")]
+    Normal,
+    #[serde(rename = "muted")]
+    Muted,
+    #[serde(rename = "strong")]
+    Strong,
+    #[serde(rename = "small")]
+    Small,
+    #[serde(rename = "heading")]
+    Heading,
+    /// A value this version does not know (sent by a newer peer): read, never written.
+    #[serde(other, skip_serializing)]
+    Unrecognized,
+}
+impl ::std::convert::From<&Self> for PluginTextStyle {
+    fn from(value: &PluginTextStyle) -> Self {
+        value.clone()
+    }
+}
+impl ::std::fmt::Display for PluginTextStyle {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Normal => f.write_str("normal"),
+            Self::Muted => f.write_str("muted"),
+            Self::Strong => f.write_str("strong"),
+            Self::Small => f.write_str("small"),
+            Self::Heading => f.write_str("heading"),
+            Self::Unrecognized => "<unrecognized>".fmt(f),
+        }
+    }
+}
+impl ::std::str::FromStr for PluginTextStyle {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "normal" => Ok(Self::Normal),
+            "muted" => Ok(Self::Muted),
+            "strong" => Ok(Self::Strong),
+            "small" => Ok(Self::Small),
+            "heading" => Ok(Self::Heading),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for PluginTextStyle {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<&::std::string::String> for PluginTextStyle {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for PluginTextStyle {
+    type Error = self::error::ConversionError;
+    fn try_from(value: ::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+///`PluginTime`
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "type": "object",
+///  "required": [
+///    "at",
+///    "format"
+///  ],
+///  "properties": {
+///    "at": {
+///      "$ref": "#/definitions/Int"
+///    },
+///    "format": {
+///      "type": "string",
+///      "enum": [
+///        "relative",
+///        "date",
+///        "date-time",
+///        "time-of-day"
+///      ]
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct PluginTime {
+    pub at: crate::int::Int,
+    pub format: PluginTimeFormat,
+}
+impl ::std::convert::From<&PluginTime> for PluginTime {
+    fn from(value: &PluginTime) -> Self {
+        value.clone()
+    }
+}
+///`PluginTimeFormat`
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "type": "string",
+///  "enum": [
+///    "relative",
+///    "date",
+///    "date-time",
+///    "time-of-day"
+///  ]
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub enum PluginTimeFormat {
+    #[serde(rename = "relative")]
+    Relative,
+    #[serde(rename = "date")]
+    Date,
+    #[serde(rename = "date-time")]
+    DateTime,
+    #[serde(rename = "time-of-day")]
+    TimeOfDay,
+    /// A value this version does not know (sent by a newer peer): read, never written.
+    #[serde(other, skip_serializing)]
+    Unrecognized,
+}
+impl ::std::convert::From<&Self> for PluginTimeFormat {
+    fn from(value: &PluginTimeFormat) -> Self {
+        value.clone()
+    }
+}
+impl ::std::fmt::Display for PluginTimeFormat {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Relative => f.write_str("relative"),
+            Self::Date => f.write_str("date"),
+            Self::DateTime => f.write_str("date-time"),
+            Self::TimeOfDay => f.write_str("time-of-day"),
+            Self::Unrecognized => "<unrecognized>".fmt(f),
+        }
+    }
+}
+impl ::std::str::FromStr for PluginTimeFormat {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "relative" => Ok(Self::Relative),
+            "date" => Ok(Self::Date),
+            "date-time" => Ok(Self::DateTime),
+            "time-of-day" => Ok(Self::TimeOfDay),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for PluginTimeFormat {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<&::std::string::String> for PluginTimeFormat {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for PluginTimeFormat {
+    type Error = self::error::ConversionError;
+    fn try_from(value: ::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+///`PluginTone`
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "type": "string",
+///  "enum": [
+///    "neutral",
+///    "accent",
+///    "success",
+///    "warning",
+///    "danger"
+///  ]
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub enum PluginTone {
+    #[serde(rename = "neutral")]
+    Neutral,
+    #[serde(rename = "accent")]
+    Accent,
+    #[serde(rename = "success")]
+    Success,
+    #[serde(rename = "warning")]
+    Warning,
+    #[serde(rename = "danger")]
+    Danger,
+    /// A value this version does not know (sent by a newer peer): read, never written.
+    #[serde(other, skip_serializing)]
+    Unrecognized,
+}
+impl ::std::convert::From<&Self> for PluginTone {
+    fn from(value: &PluginTone) -> Self {
+        value.clone()
+    }
+}
+impl ::std::fmt::Display for PluginTone {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Neutral => f.write_str("neutral"),
+            Self::Accent => f.write_str("accent"),
+            Self::Success => f.write_str("success"),
+            Self::Warning => f.write_str("warning"),
+            Self::Danger => f.write_str("danger"),
+            Self::Unrecognized => "<unrecognized>".fmt(f),
+        }
+    }
+}
+impl ::std::str::FromStr for PluginTone {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "neutral" => Ok(Self::Neutral),
+            "accent" => Ok(Self::Accent),
+            "success" => Ok(Self::Success),
+            "warning" => Ok(Self::Warning),
+            "danger" => Ok(Self::Danger),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for PluginTone {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<&::std::string::String> for PluginTone {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for PluginTone {
+    type Error = self::error::ConversionError;
+    fn try_from(value: ::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+///A view's tree (WIT parts.tree), and the other values of WIT in this section, as JSON in jco's shape: a variant is `{ "tag": <case>, "val": <its value> }` (a case with no value: `{ "tag": <case> }`), a record's fields are in camelCase, an enum is WIT's kebab-case string, an option is its value or the field left out, a tuple is an array. The last node is the root; a part names the nodes it holds by their index, only nodes before it, and a node is held at most once. gasho-daemon sends none that breaks this, or that is larger than it takes (docs/wasm-plugins.md).
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "A view's tree (WIT parts.tree), and the other values of WIT in this section, as JSON in jco's shape: a variant is `{ \"tag\": <case>, \"val\": <its value> }` (a case with no value: `{ \"tag\": <case> }`), a record's fields are in camelCase, an enum is WIT's kebab-case string, an option is its value or the field left out, a tuple is an array. The last node is the root; a part names the nodes it holds by their index, only nodes before it, and a node is held at most once. gasho-daemon sends none that breaks this, or that is larger than it takes (docs/wasm-plugins.md).",
+///  "type": "object",
+///  "required": [
+///    "nodes"
+///  ],
+///  "properties": {
+///    "nodes": {
+///      "type": "array",
+///      "items": {
+///        "$ref": "#/definitions/PluginNode"
+///      }
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct PluginTree {
+    pub nodes: ::std::vec::Vec<PluginNode>,
+}
+impl ::std::convert::From<&PluginTree> for PluginTree {
+    fn from(value: &PluginTree) -> Self {
+        value.clone()
+    }
+}
+///Something the person did in a view, or in a contribution (WIT parts.ui-event).
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "Something the person did in a view, or in a contribution (WIT parts.ui-event).",
+///  "type": "object",
+///  "required": [
+///    "action",
+///    "value"
+///  ],
+///  "properties": {
+///    "action": {
+///      "description": "The part's action (or on-change, on-move, on-drop).",
+///      "type": "string"
+///    },
+///    "key": {
+///      "description": "The key of the node it came from.",
+///      "type": "string"
+///    },
+///    "value": {
+///      "$ref": "#/definitions/PluginEventValue"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct PluginUiEvent {
+    ///The part's action (or on-change, on-move, on-drop).
+    pub action: ::std::string::String,
+    ///The key of the node it came from.
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub key: ::std::option::Option<::std::string::String>,
+    pub value: PluginEventValue,
+}
+impl ::std::convert::From<&PluginUiEvent> for PluginUiEvent {
+    fn from(value: &PluginUiEvent) -> Self {
+        value.clone()
+    }
+}
+///Where a view shows, and for what (WIT ui-types.view-context).
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "Where a view shows, and for what (WIT ui-types.view-context).",
+///  "type": "object",
+///  "required": [
+///    "app",
+///    "id",
+///    "slot"
+///  ],
+///  "properties": {
+///    "app": {
+///      "$ref": "#/definitions/PluginAppInfo"
+///    },
+///    "attachment": {
+///      "type": "object",
+///      "required": [
+///        "name",
+///        "url"
+///      ],
+///      "properties": {
+///        "mediaType": {
+///          "type": "string"
+///        },
+///        "name": {
+///          "type": "string"
+///        },
+///        "url": {
+///          "type": "string"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    "filePath": {
+///      "description": "The file a file viewer shows: an absolute path on the working server.",
+///      "type": "string"
+///    },
+///    "id": {
+///      "description": "The contribution's id (PluginContribution `id`).",
+///      "type": "string"
+///    },
+///    "params": {
+///      "description": "The arguments it was opened with.",
+///      "type": "object",
+///      "additionalProperties": {
+///        "type": "string"
+///      }
+///    },
+///    "replyText": {
+///      "description": "The reply it was selected in, or the reply a part follows (reply-card-end).",
+///      "type": "string"
+///    },
+///    "selectedText": {
+///      "description": "The text the person selected in a reply (answer-selection).",
+///      "type": "string"
+///    },
+///    "sessionId": {
+///      "description": "The session it shows for.",
+///      "type": "string"
+///    },
+///    "slot": {
+///      "description": "The kind of place, as WIT names it: \"session-panel\", \"conversation-end\", \"reply-card-end\", \"composer-footer\", \"session-footer\", \"worktree-view\", \"answer-selection\", \"file-viewer\", \"attachment-viewer\", \"page\", \"page-panel\", \"home-tile\", \"settings\".",
+///      "type": "string"
+///    },
+///    "textAfter": {
+///      "type": "string"
+///    },
+///    "textBefore": {
+///      "description": "The text of the reply before and after the selected text (answer-selection): replyText is the three together.",
+///      "type": "string"
+///    },
+///    "worktree": {
+///      "description": "The worktree it shows for: its top folder.",
+///      "type": "string"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct PluginViewContext {
+    pub app: PluginAppInfo,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub attachment: ::std::option::Option<PluginViewContextAttachment>,
+    ///The file a file viewer shows: an absolute path on the working server.
+    #[serde(rename = "filePath", default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub file_path: ::std::option::Option<::std::string::String>,
+    ///The contribution's id (PluginContribution `id`).
+    pub id: ::std::string::String,
+    ///The arguments it was opened with.
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub params: ::std::option::Option<::std::collections::HashMap<::std::string::String, ::std::string::String>>,
+    ///The reply it was selected in, or the reply a part follows (reply-card-end).
+    #[serde(
+        rename = "replyText",
+        default,
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub reply_text: ::std::option::Option<::std::string::String>,
+    ///The text the person selected in a reply (answer-selection).
+    #[serde(
+        rename = "selectedText",
+        default,
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub selected_text: ::std::option::Option<::std::string::String>,
+    ///The session it shows for.
+    #[serde(
+        rename = "sessionId",
+        default,
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub session_id: ::std::option::Option<::std::string::String>,
+    ///The kind of place, as WIT names it: "session-panel", "conversation-end", "reply-card-end", "composer-footer", "session-footer", "worktree-view", "answer-selection", "file-viewer", "attachment-viewer", "page", "page-panel", "home-tile", "settings".
+    pub slot: ::std::string::String,
+    #[serde(
+        rename = "textAfter",
+        default,
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub text_after: ::std::option::Option<::std::string::String>,
+    ///The text of the reply before and after the selected text (answer-selection): replyText is the three together.
+    #[serde(
+        rename = "textBefore",
+        default,
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub text_before: ::std::option::Option<::std::string::String>,
+    ///The worktree it shows for: its top folder.
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub worktree: ::std::option::Option<::std::string::String>,
+}
+impl ::std::convert::From<&PluginViewContext> for PluginViewContext {
+    fn from(value: &PluginViewContext) -> Self {
+        value.clone()
+    }
+}
+///`PluginViewContextAttachment`
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "type": "object",
+///  "required": [
+///    "name",
+///    "url"
+///  ],
+///  "properties": {
+///    "mediaType": {
+///      "type": "string"
+///    },
+///    "name": {
+///      "type": "string"
+///    },
+///    "url": {
+///      "type": "string"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct PluginViewContextAttachment {
+    #[serde(
+        rename = "mediaType",
+        default,
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub media_type: ::std::option::Option<::std::string::String>,
+    pub name: ::std::string::String,
+    pub url: ::std::string::String,
+}
+impl ::std::convert::From<&PluginViewContextAttachment> for PluginViewContextAttachment {
+    fn from(value: &PluginViewContextAttachment) -> Self {
+        value.clone()
+    }
+}
+///`PluginWorktreeRef`
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "type": "object",
+///  "required": [
+///    "machine",
+///    "path"
+///  ],
+///  "properties": {
+///    "machine": {
+///      "type": "string"
+///    },
+///    "path": {
+///      "type": "string"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct PluginWorktreeRef {
+    pub machine: ::std::string::String,
+    pub path: ::std::string::String,
+}
+impl ::std::convert::From<&PluginWorktreeRef> for PluginWorktreeRef {
+    fn from(value: &PluginWorktreeRef) -> Self {
         value.clone()
     }
 }
