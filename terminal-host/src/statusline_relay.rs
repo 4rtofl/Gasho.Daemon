@@ -9,6 +9,8 @@
 // any) with the same JSON, passing on what that prints and its exit code. It never fails the status line: gasho-daemon
 // being away only means that nothing is sent.
 use std::env;
+#[allow(unused_imports)]
+use gasho_protocol::Int; // AEL の試し（4rtofl/Gasho.Daemon#360）。戻す
 use std::ffi::OsStr;
 use std::io::{self, Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};

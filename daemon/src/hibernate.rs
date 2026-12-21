@@ -6,6 +6,9 @@
 // Gasho, and `claude --resume` brings it back when it is used (hibernate.ts). What decides is kept here, free of the
 // daemon, so that it can be tested alone; the daemon's part is in asleep.rs.
 
+#[allow(unused_imports)]
+use crate::mock_agents::ENABLE_ENV; // AEL の試し（4rtofl/Gasho.Daemon#360）。戻す
+
 /// Claude Code's prompt cache lasts an hour, so a session left for longer reads its conversation again on the next
 /// message whether it was stopped or not: hibernating it after that costs no extra usage.
 pub const MIN_HIBERNATE_MINUTES: f64 = 60.0;
