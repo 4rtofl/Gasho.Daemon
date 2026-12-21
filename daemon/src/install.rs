@@ -44,8 +44,8 @@ pub struct Layout {
     pub rollback_file: PathBuf,
     /// Why the version on trial ended: { message, at }.
     pub last_error_file: PathBuf,
-    /// On macOS, the copy of current's gasho-daemon that the service runs, at a path that stays across versions
-    /// (place_service_copy).
+    /// On macOS, the copy of current's gasho-daemon that launchd starts, at a path that stays across versions
+    /// (place_service_copy, copy_start).
     pub service_copy: PathBuf,
 }
 
@@ -218,12 +218,12 @@ pub fn this_release_program() -> PathBuf {
 }
 
 /// macOS keeps what the user allowed gasho-daemon (the Documents folder and the like: TCC) by the path of the program
-/// the service runs and by its designated requirement. A release's requirement is the same in every version (the
-/// identifier and Developer ID's team, scripts/sign.ts), but each version lies in a folder of its own, so the service
-/// runs a copy at a path that stays (Layout::service_copy): at each of its starts, the gasho-daemon it was started as
-/// (current's) puts a copy of itself there and runs it instead (main.rs). Whoever switched `current` (an update, a
-/// version on trial that went back, the TypeScript one), the copy is then of the version it links to. Returns the copy
-/// to run, None when `program` (its real path) is the copy already.
+/// launchd started first for the service (the responsible process's: a later exec does not change it) and by its
+/// designated requirement. A release's requirement is the same in every version (the identifier and Developer ID's
+/// team, scripts/sign.ts), but each version lies in a folder of its own, so launchd starts a copy at a path that stays
+/// (Layout::service_copy, copy_argv), which becomes current's version as it starts (copy_start, main.rs). An agent of
+/// the form before (SERVICE_SCRIPT on current), until launchd loads it again, starts current's gasho-daemon, which puts
+/// a copy of itself there and runs it. Returns the copy to run, None when `program` (its real path) is the copy already.
 pub fn place_service_copy(program: &Path, layout: &Layout) -> std::io::Result<Option<PathBuf>> {
     if is_service_copy(program, layout) {
         return Ok(None);
@@ -239,6 +239,34 @@ pub fn place_service_copy(program: &Path, layout: &Layout) -> std::io::Result<Op
             let _ = std::fs::remove_file(&tmp);
         })?;
     Ok(Some(copy.clone()))
+}
+
+/// What the copy launchd started as the service does first (main.rs), by the version `current` links to.
+#[derive(Debug, PartialEq)]
+pub enum CopyStart {
+    /// The copy is of that version (or `current` links to none, or to a folder with nothing to run): it runs as it is.
+    Run,
+    /// That version's gasho-daemon (its real path): it is put at the copy's path and run from there, whoever switched
+    /// `current` (an update, a version on trial that went back, the TypeScript one, by hand).
+    Replace(PathBuf),
+    /// The TypeScript gasho-daemon's lib/cli.js in `current`: Node.js runs it, as SERVICE_SCRIPT does. The copy stays
+    /// as it is, for when `current` goes on to a 1.x again.
+    TypeScript(PathBuf),
+}
+
+pub fn copy_start(layout: &Layout, version: &str) -> CopyStart {
+    if crate::self_update::current_version(layout).is_none_or(|c| c == version) {
+        return CopyStart::Run;
+    }
+    let binary = binary_in(&layout.current);
+    if executable(&binary) {
+        return CopyStart::Replace(std::fs::canonicalize(&binary).unwrap_or(binary));
+    }
+    let cli = cli_in(&layout.current);
+    if cli.exists() {
+        return CopyStart::TypeScript(cli);
+    }
+    CopyStart::Run
 }
 
 /// The command to type for gasho-daemon, in messages ("… register", "… run"): the link `gasho-daemon install` puts in
@@ -272,10 +300,10 @@ pub fn install_command() -> String {
     format!("curl -fsSL {}/install.sh | sh", releases_base())
 }
 
-/// What the service set up by `gasho-daemon install` runs: /bin/sh -c SERVICE_SCRIPT gasho-daemon <node> <current> run.
-/// It runs current's gasho-daemon if it has one, else the TypeScript gasho-daemon's lib/cli.js on Node.js, so that a
-/// version that goes back by switching `current` starts as it is, whichever of the two it is. The values are
-/// arguments, never quoted into it.
+/// What the service set up by `gasho-daemon install` runs on Linux, and on macOS until launchd loads the agent of the
+/// copy (copy_argv): /bin/sh -c SERVICE_SCRIPT gasho-daemon <node> <current> run. It runs current's gasho-daemon if it
+/// has one, else the TypeScript gasho-daemon's lib/cli.js on Node.js, so that a version that goes back by switching
+/// `current` starts as it is, whichever of the two it is. The values are arguments, never quoted into it.
 pub const SERVICE_SCRIPT: &str = r#"n=$1 c=$2; shift 2; [ -x "$c/gasho-daemon" ] && exec "$c/gasho-daemon" "$@"; exec "$n" "$c/node_modules/@4rtofl/gasho-daemon/lib/cli.js" "$@""#;
 
 /// The script the TypeScript gasho-daemon's `service install` writes (0.41.0, 4rtofl/Gasho.Legacy#386), on current's
@@ -285,8 +313,8 @@ pub const SERVICE_SCRIPT: &str = r#"n=$1 c=$2; shift 2; [ -x "$c/gasho-daemon" ]
 pub const TS_SERVICE_SCRIPT: &str =
     r#"n=$1 d=$2 b=$2/$3; shift 3; [ -x "$b" ] && exec "$b" "$@"; exec "$n" "$d/lib/cli.js" "$@""#;
 
-/// What the service set up by `gasho-daemon install` runs (before "run"), with `node` for a version without
-/// gasho-daemon (the TypeScript one).
+/// What the service set up by `gasho-daemon install` runs (before "run") through SERVICE_SCRIPT, with `node` for a
+/// version without gasho-daemon (the TypeScript one).
 pub fn managed_argv(node: &str, layout: &Layout) -> Vec<String> {
     vec![
         "/bin/sh".into(),
@@ -298,11 +326,24 @@ pub fn managed_argv(node: &str, layout: &Layout) -> Vec<String> {
     ]
 }
 
-/// What the service runs (before "run") and in which folder: the version that `current` links to (SERVICE_SCRIPT),
-/// or the program built from a clone.
+/// What launchd starts (before "run") on macOS for a version `gasho-daemon install` set up: the copy itself, at the
+/// path macOS keeps what the user allowed by (place_service_copy). It needs no Node.js: for the TypeScript one it runs
+/// the first `node` on the service's PATH, which has Node.js's folder first (service_path).
+pub fn copy_argv(layout: &Layout) -> Vec<String> {
+    vec![layout.service_copy.to_string_lossy().into_owned()]
+}
+
+/// What the service runs (before "run") and in which folder: the version that `current` links to (on macOS through
+/// the copy, elsewhere through SERVICE_SCRIPT), or the program built from a clone.
 pub fn service_command(i: &Install, node: &str, home: &Path, layout: &Layout) -> (Vec<String>, PathBuf) {
+    service_command_on(std::env::consts::OS, i, node, home, layout)
+}
+
+/// service_command on the system `os` names (std::env::consts::OS).
+pub fn service_command_on(os: &str, i: &Install, node: &str, home: &Path, layout: &Layout) -> (Vec<String>, PathBuf) {
     match i {
         Install::Repo { program } => (vec![program.to_string_lossy().into_owned()], home.to_path_buf()),
+        Install::Managed { .. } if os == "macos" => (copy_argv(layout), home.to_path_buf()),
         Install::Managed { .. } => (managed_argv(node, layout), home.to_path_buf()),
     }
 }
