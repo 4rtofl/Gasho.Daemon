@@ -135,6 +135,28 @@ impl.Bind(ref.component("protocol_crate")) {
     packages = ["gasho_protocol"]
 }
 
+ael.Component("wasm_host") {
+    title = "WebAssembly のプラグインの土台"
+    statement = "plugin API 2 のプラグイン（WebAssembly の component、WIT gasho:plugin@2）を動かす側が共に使う、wasmtime の用意・WASI の囲い・上限・画面の木の確かめ・コンパイルした component のキャッシュ（gasho-wasm-host）。"
+    description = "wasm-host/wit は Gasho.Plugins の wit/ の写し（wasm-host/README.md）。wasm-host/probe は試験に使う component で、ワークスペースの外で wasm32-wasip3 向けにビルドする。"
+    satisfies = [ref.requirement("host_plugins_and_automations")]
+}
+
+impl.Bind(ref.component("wasm_host")) {
+    owns = [impl.glob("wasm-host/**")]
+}
+
+ael.Component("wasm_host_crate") {
+    title = "gasho_wasm_host の crate 名"
+    statement = "gasho-daemon が use gasho_wasm_host で読む wasm_host を、AEL が中の wasm_host への依存と見るための外の component。"
+    parent = ref.component("wasm_host")
+    external = True
+}
+
+impl.Bind(ref.component("wasm_host_crate")) {
+    packages = ["gasho_wasm_host"]
+}
+
 ael.Component("protogen") {
     title = "protocol の型を作る道具"
     statement = "protocol の JSON Schema から Rust の型を作る道具で、protocol/generate.sh だけが動かす。"
@@ -220,7 +242,7 @@ ael.Decision("crate_name_workaround") {
     title = "package 名の回り道"
     statement = "package 名がディレクトリ名と違う crate には、その package 名を packages に持つ外の子の component を置き、forbids は親を指す。"
     rationale = "AEL v0.3.0 は use gasho_protocol を外の crate の import と見て、中の protocol の forbids に当てない。子の component に結べば、子孫への依存として arch/forbidden-dep が落ちる。gasho-daemon と gasho-terminal-host はバイナリだけの crate で、ほかから use できないので要らない。"
-    governs = [ref.component("protocol_crate"), ref.component("protocol")]
+    governs = [ref.component("protocol_crate"), ref.component("protocol"), ref.component("wasm_host_crate"), ref.component("wasm_host")]
     assumes = [ref.assumption("ael_reads_directory_names")]
 }
 

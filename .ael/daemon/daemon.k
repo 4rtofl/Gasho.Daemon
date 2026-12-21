@@ -60,6 +60,7 @@ ael.Component("daemon_core") {
         ref.component("workspace_tools")
         ref.component("agent_tools")
         ref.component("daemon_foundation")
+        ref.component("wasm_host")
         ael.Use(ref.component("mock_agents")) {purpose = "GASHO_MOCK_AGENTS=1 か --mock-agents のときだけ、本物のエージェントの代わりにモックを用意する。"}
     ]
 }
@@ -239,6 +240,7 @@ ael.Component("plugins_automations") {
         ref.component("claude_sessions")
         ref.component("workspace_tools")
         ref.component("daemon_foundation")
+        ref.component("wasm_host")
     ]
     forbids = [
         ael.Forbid(ref.component("mock_agents")) {per = [ref.decision("mock_agents_behind_a_switch")]}
@@ -254,6 +256,8 @@ impl.Bind(ref.component("plugins_automations")) {
         impl.glob("daemon/src/automations/**")
         impl.glob("daemon/src/github.rs")
         impl.glob("daemon/src/github_refs.rs")
+        impl.glob("daemon/src/wasm_plugins.rs")
+        impl.glob("daemon/src/wasm_plugins/**")
     ]
 }
 
