@@ -645,6 +645,7 @@ esac
             claude_bin: claude,
             codex_bin: "/nonexistent/gasho-test-codex".into(),
             agy_bin: "/nonexistent/gasho-test-agy".into(),
+            codex_acp: None,
             changed: Arc::new(|| {}),
         });
         let d = Arc::new(d);

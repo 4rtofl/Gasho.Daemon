@@ -159,8 +159,12 @@ impl AcpRpc {
         !self.ended.load(Ordering::SeqCst) && self.out.lock().unwrap().is_some()
     }
 
-    /// Sends a request; waits for its answer `timeout` at most (forever without one: a turn takes as long as it takes).
-    pub async fn request(&self, method: &str, params: Value, timeout: Option<Duration>) -> Result<Value, RpcError> {
+    /// Sends a request: its id, and where its answer comes.
+    fn begin(
+        &self,
+        method: &str,
+        params: Value,
+    ) -> Result<(u64, oneshot::Receiver<Result<Value, RpcError>>), RpcError> {
         let id = self.next_id.fetch_add(1, Ordering::SeqCst);
         let (tx, rx) = oneshot::channel();
         {
@@ -172,6 +176,39 @@ impl AcpRpc {
             waiting.insert(id, tx);
         }
         self.send(json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }));
+        Ok((id, rx))
+    }
+
+    /// Sends a request that waits for the person (codex-acp's authenticate), until `cancel` fires: the agent is then
+    /// told to give it up (`$/cancel_request`, ACP's), and its answer is waited for `after` at most.
+    pub async fn request_cancellable(
+        &self,
+        method: &str,
+        params: Value,
+        cancel: oneshot::Receiver<()>,
+        after: Duration,
+    ) -> Result<Value, RpcError> {
+        let (id, mut rx) = self.begin(method, params)?;
+        // A `cancel` let go of without firing cancels nothing.
+        let answer = tokio::select! {
+            a = &mut rx => a,
+            Ok(()) = cancel => {
+                self.notify("$/cancel_request", json!({ "requestId": id }));
+                match tokio::time::timeout(after, rx).await {
+                    Ok(a) => a,
+                    Err(_) => {
+                        self.waiting.lock().unwrap().remove(&id);
+                        return Err(RpcError::Other(format!("{} が {method} の取り消しに答えませんでした。", self.name)));
+                    }
+                }
+            }
+        };
+        answer.unwrap_or_else(|_| Err(RpcError::Closed(self.closed())))
+    }
+
+    /// Sends a request; waits for its answer `timeout` at most (forever without one: a turn takes as long as it takes).
+    pub async fn request(&self, method: &str, params: Value, timeout: Option<Duration>) -> Result<Value, RpcError> {
+        let (id, rx) = self.begin(method, params)?;
         let answer = match timeout {
             Some(t) => match tokio::time::timeout(t, rx).await {
                 Ok(a) => a,

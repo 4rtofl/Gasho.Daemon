@@ -96,6 +96,43 @@ pub(crate) type TestCodexAcp = (
 );
 #[cfg(test)]
 pub(crate) static TEST_CODEX_ACP: std::sync::Mutex<Vec<TestCodexAcp>> = std::sync::Mutex::new(Vec::new());
+/// The environments the processes that read and log in Codex's accounts (accounts_codex_acp) were started with in
+/// tests, by codex-acp's bin: kept apart from the sessions' (TEST_CODEX_ACP).
+#[cfg(test)]
+pub(crate) static TEST_CODEX_ACP_ACCOUNTS: std::sync::Mutex<Vec<TestAccountStart>> = std::sync::Mutex::new(Vec::new());
+/// codex-acp's bin, and the environment a process of an account was started with.
+#[cfg(test)]
+pub(crate) type TestAccountStart = (String, Vec<(String, String)>);
+
+/// codex-acp as Codex's accounts are read and logged in with (accounts/codex_acp.rs): started with an account's
+/// environment while the setting codex-acp is on and codex-acp is found, in no folder of a session's.
+pub(super) fn accounts_codex_acp(cfg: &DaemonConfig) -> crate::accounts::CodexAcpStart {
+    let (state_dir, bin) = (cfg.state_dir.clone(), cfg.codex_acp_bin.clone());
+    Arc::new(move |env: &[(String, String)], handler| {
+        if !crate::settings::read(&state_dir).codex_acp {
+            return None;
+        }
+        #[cfg(test)]
+        if let Some((_, fake, _)) = TEST_CODEX_ACP.lock().unwrap().iter().find(|(b, _, _)| *b == bin) {
+            TEST_CODEX_ACP_ACCOUNTS
+                .lock()
+                .unwrap()
+                .push((bin.clone(), env.to_vec()));
+            return Some(Ok(fake.connect_with(handler, env)));
+        }
+        if !crate::machine::codex_acp_found(&bin) {
+            return None;
+        }
+        Some(AcpRpc::spawn(
+            crate::codex_acp::CODEX.name,
+            &bin,
+            &[],
+            "/",
+            env,
+            handler,
+        ))
+    })
+}
 
 /// The sessions of a flavor's agent (Antigravity's or Qwen Code's), which reach the daemon (its folders, the Gasho
 /// server) through `me`. Their conversations are started with the rule that points to the skill in `plugin_dir`.
@@ -173,15 +210,20 @@ pub(super) fn acp_parts(
         // `agy acp`, as the person installed it: nothing else is passed to it but, for a chat, its agent (chat.rs),
         // written into the folder first. A chat is not started without it. It runs with the session's account
         // (accounts.rs): one added from Gasho as the HOME of its own. `qwen --acp`, with the rule (and no account).
-        // codex-acp, with no arguments: one process runs every session of an account, with its CODEX_HOME.
+        // codex-acp, with no arguments: one process runs every session of an account, with its CODEX_HOME, and another
+        // its chats, with the config of a chat.
         start: Arc::new(move |cwd, chat, account, instructions, handler| {
             if codex {
                 let mut env: Vec<(String, String)> = own_clean_env().into_iter().collect();
                 env.extend(account_env(account));
+                // A process of chats runs its threads as a chat of Codex runs over the app-server (chat.rs).
+                if chat {
+                    env.push(crate::chat::codex_acp_chat_env());
+                }
                 #[cfg(test)]
                 if let Some((_, fake, starts)) = TEST_CODEX_ACP.lock().unwrap().iter().find(|(b, _, _)| *b == bin) {
                     starts.lock().unwrap().push(env.clone());
-                    return Ok(fake.connect(handler));
+                    return Ok(fake.connect_with(handler, &env));
                 }
                 return AcpRpc::spawn(flavor.name, &bin, &[], cwd, &env, handler);
             }
