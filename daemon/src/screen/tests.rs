@@ -93,6 +93,115 @@ fn clear_prompt_keys_sends_one_ctrl_u_and_backspace_pair_per_line_plus_one() {
     assert!(!clear_prompt_keys(5).contains(&"Ctrl c"));
 }
 
+/// A paragraph of 617 characters without a line break, as long as the one that 4rtofl/Gasho.Epic#1205 could not send.
+pub(crate) const PARAGRAPH: &str = "AWS と Cloudflare の両方のアカウントで、それぞれのリポジトリのフォルダー infra/install に入り、`cd infra/install && npm install && npx wrangler deploy` を流してもらえますか。終わったら、出てきた URL と、ブラウザーで開いたときに表示される版の番号を教えてください。AWS と Cloudflare の両方のアカウントで、それぞれのリポジトリのフォルダー infra/install に入り、`cd infra/install && npm install && npx wrangler deploy` を流してもらえますか。終わったら、出てきた URL と、ブラウザーで開いたときに表示される版の番号を教えてください。AWS と Cloudflare の両方のアカウントで、それぞれのリポジトリのフォルダー infra/install に入り、`cd infra/install && npm install && npx wrangler deploy` を流してもらえますか。終わったら、出てきた URL と、ブラウザーで開いたときに表示される版の番号を教えてください。AWS と Cloudflare の両方のアカウントで、それぞれのリポジトリのフォルダー infra/install に入り、`cdを返せばデプロイは済んでいます。";
+
+/// The last 20 of the 22 lines that PARAGRAPH folds into in Claude Code 2.1.353's prompt box, in a 50-column,
+/// 50-line terminal: the box shows no more lines than these, and its first line, with the "❯", is hidden.
+const COLLAPSED: [&str; 20] = [
+    "  に入り、`cd infra/install && npm install &&",
+    "  npx wrangler deploy`",
+    "  を流してもらえますか。終わったら、出てきた URL",
+    "  と、ブラウザーで開いたときに表示される版の番",
+    "  号を教えてください。AWS と Cloudflare の両方の",
+    "  アカウントで、それぞれのリポジトリのフォルダー",
+    "  infra/install に入り、`cd infra/install &&",
+    "  npm install && npx wrangler deploy`",
+    "  を流してもらえますか。終わったら、出てきた URL",
+    "  と、ブラウザーで開いたときに表示される版の番",
+    "  号を教えてください。AWS と Cloudflare の両方の",
+    "  アカウントで、それぞれのリポジトリのフォルダー",
+    "  infra/install に入り、`cd infra/install &&",
+    "  npm install && npx wrangler deploy`",
+    "  を流してもらえますか。終わったら、出てきた URL",
+    "  と、ブラウザーで開いたときに表示される版の番",
+    "  号を教えてください。AWS と Cloudflare の両方の",
+    "  アカウントで、それぞれのリポジトリのフォルダー",
+    "  infra/install",
+    "  に入り、`cdを返せばデプロイは済んでいます。",
+];
+
+/// The screen of Claude Code 2.1.353 in a 50-column, 50-line terminal (the size of Gasho's) whose prompt box holds
+/// more lines than it shows: the rule above the box says how many are hidden ("─── ↑ 2 more ───"), and the session's
+/// name, if it has one, follows in the same rule (cut short with "…" when it is long). The box is drawn at the bottom
+/// of the screen, below empty lines.
+pub(crate) fn collapsed_screen(rule: &str, rows: &[&str]) -> String {
+    let mut lines = vec![
+        "",
+        " ▐▛███▛█   Claude Code v2.1.353",
+        "▝▜██████▀  Opus 5.5 · API Usage Billing",
+        " ▝▝   ▝▝   /home/u/repos/Gasho.Epic",
+        "",
+        "  Fable 5.2 is here for your longest and toughest",
+        "  coding tasks. It draws down usage faster than",
+        "  Opus 5.5. Switch with /model.",
+    ];
+    lines.extend(std::iter::repeat_n("", 27 - lines.len()));
+    lines.push(rule);
+    lines.extend_from_slice(rows);
+    lines.extend_from_slice(&[RULE, "  ⏵⏵ auto mode on (shift+tab to cycle)", ""]);
+    lines.join("\n")
+}
+
+/// The rules above a collapsed prompt box that Claude Code 2.1.353 drew in a 50-column terminal, with the number of
+/// lines each says are hidden: without a name, with a name, and with a name too long for the rule. "↑ 6 more" is the
+/// rule of 4rtofl/Gasho.Epic#1205.
+const COLLAPSED_RULES: [(&str, usize); 4] = [
+    ("─── ↑ 2 more ─────────────────────────────────────", 2),
+    ("─── ↑ 1 more ────────────────── Gasho.Epic-gasho ─", 1),
+    ("─── ↑ 1 more  gasho-daemon-363-collapsed-prompt… ─", 1),
+    ("─── ↑ 6 more ─────────────────────────────────────", 6),
+];
+
+#[test]
+fn a_collapsed_prompt_box_is_read_with_the_text_it_shows_and_the_number_of_lines_it_hides() {
+    let shown: String = COLLAPSED.concat().chars().filter(|c| !c.is_whitespace()).collect();
+    for (rule, hidden) in COLLAPSED_RULES {
+        let screen = collapsed_screen(rule, &COLLAPSED);
+        assert_eq!(prompt_box_lines(&screen), Some(owned(&COLLAPSED)), "{rule}");
+        assert_eq!(prompt_box_hidden(&screen), Some(hidden), "{rule}");
+        assert!(prompt_box_at_bottom(&screen_lines(&screen)), "{rule}");
+        assert!(!dialog_open(&screen), "{rule}");
+        let typed = typed_in_box(&plain_screen(&screen));
+        assert_eq!(typed.as_deref(), Some(shown.as_str()), "{rule}");
+        assert!(!typed.unwrap().contains("more"), "{rule}");
+    }
+    // A box that is not collapsed hides nothing; without a box, nothing is known.
+    assert_eq!(prompt_box_hidden(&screen_with(&["❯ 二行の", "  指示"])), Some(0));
+    assert_eq!(prompt_box_hidden("no prompt here"), None);
+    // Without "↑ N more" in the rule, indented lines under a rule are still no prompt box (a dialog's options).
+    let dialog = collapsed_screen(RULE, &["  Do you want to proceed?", "  ❯ 1. Yes"]);
+    assert_eq!(prompt_box_lines(&dialog), None);
+    assert_eq!(prompt_box_hidden(&dialog), None);
+}
+
+#[test]
+fn a_collapsed_prompt_box_holds_the_text_whose_end_it_shows() {
+    for (rule, _) in COLLAPSED_RULES {
+        let s = plain_screen(&collapsed_screen(rule, &COLLAPSED));
+        assert!(prompt_holds(&s, PARAGRAPH), "{rule}");
+        // Another text, even one that starts the same way.
+        assert!(
+            !prompt_holds(
+                &s,
+                "AWS と Cloudflare の両方のアカウントで、確かめるだけにしてください。"
+            ),
+            "{rule}"
+        );
+        assert!(!prompt_holds(&s, "テストを直して"), "{rule}");
+    }
+}
+
+#[test]
+fn the_keys_that_empty_a_collapsed_prompt_box_reach_its_hidden_lines_too() {
+    // 20 lines shown and 6 hidden: one pair of Ctrl+U and Backspace for each of the 26, and one more.
+    let screen = collapsed_screen("─── ↑ 6 more ─────────────────────────────────────", &COLLAPSED);
+    assert_eq!(prompt_box_height(&screen), Some(26));
+    assert_eq!(clear_prompt_keys(prompt_box_height(&screen).unwrap()).len(), 2 * 27);
+    assert_eq!(prompt_box_height(&screen_with(&["❯ 二行の", "  指示"])), Some(2));
+    assert_eq!(prompt_box_height("no prompt here"), None);
+}
+
 /// The /model picker as Claude Code v2.1.322 draws it in a 50-column pane (descriptions wrap onto more lines).
 const PICKER: &str = "❯ 1. 前の回答の箇条書き
 ▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
