@@ -658,7 +658,7 @@ pub enum AttachError {
     /// Nobody listens on its socket: the relay ended (what it left is removed).
     Gone,
     /// It speaks a protocol this gasho-daemon does not: stop it (Relays::stop).
-    Unsupported(Hello),
+    Unsupported(Box<Hello>),
     Failed(String),
 }
 
@@ -846,7 +846,7 @@ async fn attach_over(
         .and_then(|v| serde_json::from_value(v.get("relay")?.clone()).ok())
         .ok_or_else(|| AttachError::Failed("中継の答えが読めませんでした。".into()))?;
     if check && !(OLDEST..=PROTOCOL).contains(&hello.protocol) {
-        return Err(AttachError::Unsupported(hello));
+        return Err(AttachError::Unsupported(Box::new(hello)));
     }
     let inflight: Vec<u64> = hello.inflight.iter().filter_map(|m| m.get("id")?.as_u64()).collect();
     let (rpc, adopted, reading) = AcpRpc::over_relay(agent, read, write, handler, hello.next_id, &inflight);
