@@ -186,10 +186,12 @@ impl Daemon {
     }
 
     /// Before the daemon starts: on trial, a panic or a start that takes too long ends it with why. Not on trial, the
-    /// folders of versions no longer used are removed a while later.
+    /// service's file of the form before is rewritten (Updater::settle_service), and the folders of versions no longer
+    /// used are removed a while later.
     pub(super) fn begin_trial(self: &Arc<Self>) -> Option<OnTrial> {
         let u = self.updater.get()?.clone();
         if !u.on_trial() {
+            u.settle_service();
             tokio::spawn(async move {
                 tokio::time::sleep(PRUNE_VERSIONS).await;
                 u.prune().await;
