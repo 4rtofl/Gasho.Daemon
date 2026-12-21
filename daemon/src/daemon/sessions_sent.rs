@@ -360,6 +360,23 @@ mod tests {
         assert_eq!(lists(&mut sent), [json!(["sessions", null, ["a"]])]);
     }
 
+    // It says it takes plugin.request's caller (4rtofl/Gasho.Epic#1176): a Gasho server sends a hub part's daemons.call
+    // only to a working server that says so, since an older one would run it as a call of the app.
+    #[tokio::test]
+    async fn gasho_daemon_says_it_takes_the_caller_of_plugin_request() {
+        let dir = tempfile::tempdir().unwrap();
+        let (d, mut sent) = make(dir.path());
+        d.emit_capabilities();
+        let mut capabilities = Value::Null;
+        while let Ok(m) = sent.try_recv() {
+            let m: Value = serde_json::from_str(&m).unwrap();
+            if m["type"] == "capabilities" {
+                capabilities = m;
+            }
+        }
+        assert_eq!(capabilities["canTakePluginCaller"], json!(true));
+    }
+
     // The daemon parts' hub.call goes to the Gasho server only while it says it relays it (hub.features "plugin.hub"),
     // not by its version: an older one, which says nothing, gets none, and nor does one that says only other things.
     #[tokio::test]
