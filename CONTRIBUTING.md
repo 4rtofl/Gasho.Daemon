@@ -75,9 +75,13 @@ node scripts/check-plugin-api.ts
 
 ```sh
 run=<ael の job の run の ID>
-gh run download "$run" -R 4rtofl/Gasho.Daemon -n ael-pins -D .ael
+tmp=$(mktemp -d)
+gh run download "$run" -R 4rtofl/Gasho.Daemon -n ael-pins -D "$tmp"
+cp "$tmp/ael.pins" .ael/ael.pins
 git diff -- .ael/ael.pins
 ```
+
+置く先に `.ael/ael.pins` があると、`gh run download -D .ael` は file exists で落ちます。一時のフォルダーに落としてから写します。
 
 届いたものと手元の差分を読んで、結び先（試験の名前とファイル）が意図どおりかを確かめてから commit します。pins の変更も `.ael/` の変更なので、人のレビューに回ります。
 
