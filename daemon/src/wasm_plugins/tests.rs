@@ -173,9 +173,9 @@ impl H {
             .unwrap_or((DaemonPluginStatusState::Off, None))
     }
 
-    /// Waits for `id` to run (compiling may take a while).
+    /// Waits for `id` to run (compiling may take a while: in CI, many tests compile at once).
     async fn running(&self, id: &str) {
-        for _ in 0..1200 {
+        for _ in 0..4800 {
             match self.state(id) {
                 (DaemonPluginStatusState::Running, _) => return,
                 _ => tokio::time::sleep(Duration::from_millis(50)).await,
