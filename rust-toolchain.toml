@@ -4,5 +4,7 @@
 
 # The same Rust on every machine and in CI, so that a new release's lints do not fail CI on their own.
 [toolchain]
-channel = "1.91.0"
+channel = "1.100.1"
 components = ["rustfmt", "clippy"]
+# The tests' component of the plugins of plugin API 2 (wasm-host/probe).
+targets = ["wasm32-wasip3"]
