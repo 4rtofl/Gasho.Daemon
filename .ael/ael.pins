@@ -1,0 +1,88 @@
+{
+  "entities": {
+    "invariant.absent_and_empty_apart": {
+      "verifier_symbols": {
+        "protocol::tests::rules::absent_and_empty_stay_apart": {
+          "file": "protocol/tests/rules.rs",
+          "signature_hash": "b8bbf64afb4d310d2ee626b585ebfcd74507fab4a36f4cf868f7a087443bb689",
+          "body_hash": "558fab37c8349f4e537ae48ad4a2884100cfbd7ca13132ad10440d578b6e42f5"
+        },
+        "protocol::tests::rules::null_is_a_value_in_an_optional_unknown": {
+          "file": "protocol/tests/rules.rs",
+          "signature_hash": "6abdf1b51f60f49ad2d3349e9dd08a52178a1704fc5e06a4c00d568d5c6803dc",
+          "body_hash": "ce5be4a8c6d37e2c9aeb06fdf5a94523d4739d19481b9e6f39b0d500f66c096a"
+        },
+        "protocol::tests::rules::null_stays_apart_from_absent_in_a_nullable_field": {
+          "file": "protocol/tests/rules.rs",
+          "signature_hash": "5fb2ddf052a8679270ae90e90e04d640fe1d25a2f9b764e7baea38f7bae5efe2",
+          "body_hash": "ef6cc29bb2bbb8dc8e281c78dae68e84965ebc9758e5e8702afddc3036bcae75"
+        }
+      }
+    },
+    "invariant.integers_read_rounded": {
+      "verifier_symbols": {
+        "protocol::tests::rules::integers_are_read_rounded_and_written_whole": {
+          "file": "protocol/tests/rules.rs",
+          "signature_hash": "c01e415f7d48b8bb0a69773428d710a1dc6bce0e2ffc2a7822c36cb7bf712008",
+          "body_hash": "483436d20c93ae1a0df1081109d5895dd3e43092dcc3dd15476c47bf091e3448"
+        },
+        "protocol::tests::rules::outside_values_are_rounded_or_dropped": {
+          "file": "protocol/tests/rules.rs",
+          "signature_hash": "fad168f4d1c4e31aee66cd9288c21997ed8f1e955519f7db2914461a69ca2d24",
+          "body_hash": "3cdffad4c0508129fafb92ce6667ec8c633415ca77470571207d983469c01e09"
+        }
+      }
+    },
+    "invariant.sessions_outlive_daemon": {
+      "verifier_symbols": {
+        "daemon::src::terminal::tests::a_terminal_outlives_the_daemon_that_started_it_a_new_one_finds_it_and_closing_it_ends_its_program": {
+          "file": "daemon/src/terminal/tests.rs",
+          "signature_hash": "23da32b172b566e2475e9b1b8228817fce7e73604b3c7fb128fc8962488b8500",
+          "body_hash": "320d21aaf5d079b260748acfa131e7dcf3138c52fcdb41930fc88dca823263e5"
+        },
+        "daemon::tests::acp_relay::a_relay_outlives_the_connection_of_its_gasho_daemon_keeps_the_answer_to_initialize_and_ends_when_closed": {
+          "file": "daemon/tests/acp_relay.rs",
+          "signature_hash": "8b21f8824fad1c6b7469e998b9e732e3e8611b4c083e777093163ade3ac4c973",
+          "body_hash": "b49028754ef249c460d748091acf38f077f6ea99564ed404134b94fd818decbb"
+        }
+      }
+    },
+    "invariant.state_kept_to_its_owner": {
+      "verifier_symbols": {
+        "daemon::src::accounts::guard::tests::the_state_folder_and_the_accounts_folders_are_kept_to_their_owner_and_accounts_json_to_reading_and_writing": {
+          "file": "daemon/src/accounts/guard.rs",
+          "signature_hash": "104e57c1ec41faa05c5a3018cb107b7d038474a8d1ec96cc41be66bdb294598d",
+          "body_hash": "a1aed3cac23d1795f4501aca8eaf317166aec900e7e003fe7e2e37ebd253d889"
+        }
+      }
+    },
+    "invariant.unknown_read_as_unrecognized": {
+      "verifier_symbols": {
+        "protocol::tests::rules::a_type_not_known_is_unrecognized": {
+          "file": "protocol/tests/rules.rs",
+          "signature_hash": "cd044a510902c73293ae1e3105d2685e2d21b45f1304019c818ae41f4177055f",
+          "body_hash": "7f98071a1203329193f20230edf5386b47e271f5e52bae7280a440be9cd469da"
+        },
+        "protocol::tests::rules::a_value_not_known_is_unrecognized": {
+          "file": "protocol/tests/rules.rs",
+          "signature_hash": "192d2550e13cee3733acf302f3c37745fa482ceb7639664dd86a6ec70d0cf032",
+          "body_hash": "bd7e46fc4d8a40d8f033d15ca708e1c636087fc99d76efc28ae5066c38494406"
+        },
+        "protocol::tests::senju::what_a_newer_peer_adds_is_unrecognized": {
+          "file": "protocol/tests/senju.rs",
+          "signature_hash": "63067bafd7d4aaf8810a68d248f65b2b11dd8eeaa54498d1aa44718aedaa22b4",
+          "body_hash": "53425034615539e0ad7fe8a61c88ed42c1272b8c72f84d5d8a7dcfae71542ed2"
+        }
+      }
+    },
+    "invariant.update_checks_its_download": {
+      "verifier_symbols": {
+        "daemon::src::release::tests::a_tarball_is_downloaded_through_the_redirects_and_checked_against_its_size_and_sha_256": {
+          "file": "daemon/src/release/tests.rs",
+          "signature_hash": "08373155c63d42753c20e27558b610710544991102643f33a0edf15ab0f5cb8d",
+          "body_hash": "1d94538ce54bd1b90ac4b74b59145455a2bba82fca96666cf8a9efcdcbb3fac1"
+        }
+      }
+    }
+  }
+}

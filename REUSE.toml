@@ -19,6 +19,19 @@ path = [
 SPDX-FileCopyrightText = "2026 4rtofl"
 SPDX-License-Identifier = "MPL-2.0"
 
+# AEL's agent skills, copied unchanged from 0xff-ai/ael v0.3.0 (skills/<name>/SKILL.md) to where `ael setup` puts them
+# (4rtofl/Gasho.Daemon#360).
+[[annotations]]
+path = [".claude/skills/ael-*/SKILL.md", ".agents/skills/ael-*/SKILL.md"]
+SPDX-FileCopyrightText = "2026 The AEL Authors (https://github.com/0xff-ai/ael)"
+SPDX-License-Identifier = "Apache-2.0"
+
+# The pins that `ael pin` writes (JSON without the .json extension).
+[[annotations]]
+path = [".ael/ael.pins"]
+SPDX-FileCopyrightText = "2026 4rtofl"
+SPDX-License-Identifier = "MPL-2.0"
+
 # WASI 0.3.0's WIT, as it is at the tag v0.3.0 of https://github.com/WebAssembly/WASI (proposals/*/wit), copied with
 # Gasho.Plugins' wit/: the worlds of wasm-host/wit include wasi:cli/imports@0.3.0.
 [[annotations]]
