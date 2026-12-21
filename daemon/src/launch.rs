@@ -732,16 +732,7 @@ impl Daemon {
                 request_id, session_id, ..
             } => {
                 let d = self.clone();
-                (
-                    request_id,
-                    Box::pin(async move {
-                        let r = d.remove(&session_id).await;
-                        if r.ok {
-                            d.l().pins.set(&session_id, false);
-                        }
-                        r
-                    }),
-                )
+                (request_id, Box::pin(async move { d.remove(&session_id).await }))
             }
             H::SessionEnd {
                 request_id,
@@ -2684,8 +2675,17 @@ impl Daemon {
     /// Removes a session started from Gasho. Claude Code is asked to end with SIGTERM, as on a shutdown: it ends its
     /// Remote Control session, and its conversation is kept (`claude --resume` lists it). Then its terminal is closed,
     /// which ends whatever still runs in it. Only a process that `claude agents` lists with this session's id is
-    /// signalled, so a PID used again by another process is never hit.
+    /// signalled, so a PID used again by another process is never hit. Removed, its tab is no longer pinned, whoever
+    /// asked: a screen, `gasho-daemon session remove`, a Reaction's conversation, or a worktree's removal.
     pub async fn remove(self: &Arc<Self>, session_id: &str) -> CommandResult {
+        let r = self.remove_session(session_id).await;
+        if r.ok {
+            self.l().pins.set(session_id, false);
+        }
+        r
+    }
+
+    async fn remove_session(self: &Arc<Self>, session_id: &str) -> CommandResult {
         if self.codex.has(session_id) {
             log!("removing Codex's session {session_id}; its conversation stays with Codex");
             let r = self.codex.remove(session_id).await;
