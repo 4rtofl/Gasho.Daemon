@@ -4133,3 +4133,85 @@ fn a_scheduled_message_whose_time_was_changed_is_typed_then_and_a_cancelled_one_
         assert!(d.scheduled_messages().is_empty());
     });
 }
+
+// 4rtofl/Gasho.Epic#1069
+#[test]
+fn a_session_started_by_gasho_shows_its_account_s_cvp_setting() {
+    use gasho_protocol::{CvpSource, SessionCvp};
+    rt().block_on(async {
+        let f = fixture();
+        let fake = Arc::new(FakeStart::new(&f));
+        let (d, mut sent) = f.daemon(fake);
+        let reply = async |sent: &mut tokio::sync::mpsc::UnboundedReceiver<String>, id: &str| loop {
+            let v: Value = serde_json::from_str(&sent.recv().await.unwrap()).unwrap();
+            if v["type"] == "command.result" && v["requestId"] == id {
+                break v["result"].clone();
+            }
+        };
+        let mut m = ManagedSession::new(SID, "t-cvp", own_pid(), &f.dir.to_string_lossy(), "cvp");
+        m.account = Some("home".into());
+        d.managed().add(m);
+        let view = || {
+            let info: SessionInfo = serde_json::from_value(
+                json!({ "sessionId": SID, "cwd": "/x", "status": "idle", "rcMode": "none", "prLinks": [] }),
+            )
+            .unwrap();
+            d.launched_view(vec![info]).pop().unwrap().cvp
+        };
+
+        // Off: nothing.
+        assert_eq!(view(), None);
+        d.on_hub_message(HubToDaemon::AccountCvpSet {
+            request_id: "on".into(),
+            agent: AgentKind::Claude,
+            account: "home".into(),
+            enabled: true,
+        });
+        assert_eq!(reply(&mut sent, "on").await["ok"], true);
+        assert!(d.accounts.cvp("home"));
+        let listed = d.accounts.machine(true, false, false).claude.unwrap();
+        assert_eq!(listed.accounts[0].cvp, Some(true));
+
+        // On: the session shows it from its start, without a tier (4rtofl/Gasho.Epic#1080 brings the tier and the
+        // status read from a refusal).
+        assert_eq!(
+            view(),
+            Some(SessionCvp {
+                enabled: true,
+                source: CvpSource::Account,
+                tier: None,
+            })
+        );
+
+        // Codex's accounts have none; an account not saved is refused.
+        d.on_hub_message(HubToDaemon::AccountCvpSet {
+            request_id: "codex".into(),
+            agent: AgentKind::Codex,
+            account: "home".into(),
+            enabled: true,
+        });
+        assert_eq!(reply(&mut sent, "codex").await["ok"], false);
+        d.on_hub_message(HubToDaemon::AccountCvpSet {
+            request_id: "unknown".into(),
+            agent: AgentKind::Claude,
+            account: "6f9619ff-8b86-d011-b42d-00c04fc964ff".into(),
+            enabled: true,
+        });
+        assert_eq!(reply(&mut sent, "unknown").await["ok"], false);
+
+        // Off again: nothing.
+        d.on_hub_message(HubToDaemon::AccountCvpSet {
+            request_id: "off".into(),
+            agent: AgentKind::Claude,
+            account: "home".into(),
+            enabled: false,
+        });
+        assert_eq!(reply(&mut sent, "off").await["ok"], true);
+        assert_eq!(view(), None);
+
+        // A session started outside Gasho has no account known: nothing, though the setting is on.
+        d.accounts.set_cvp("home", true).await.unwrap();
+        d.managed().remove(SID);
+        assert_eq!(view(), None);
+    });
+}
