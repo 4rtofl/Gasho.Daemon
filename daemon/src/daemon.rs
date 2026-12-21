@@ -1636,6 +1636,7 @@ impl Daemon {
             agents: Some(agents),
             can_end: Some(true),
             can_pin_sessions: Some(true),
+            can_take_plugin_caller: Some(true),
             can_schedule_messages: self.beta.enabled(beta::SCHEDULED_MESSAGES).then_some(true),
             can_switch_account: self.beta_enabled(beta::SESSION_ACCOUNT_SWITCH).then_some(true),
             can_cancel_input: Some(true),

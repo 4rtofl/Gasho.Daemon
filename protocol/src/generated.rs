@@ -3183,6 +3183,10 @@ impl ::std::convert::From<&DaemonPluginWasm> for DaemonPluginWasm {
 ///          "description": "Answers session.switchAccount (the Beta feature session-account-switch is enabled).",
 ///          "type": "boolean"
 ///        },
+///        "canTakePluginCaller": {
+///          "description": "Takes plugin.request's `caller` and gives it to the part as call-context.caller (4rtofl/Gasho.Epic#1176): the Gasho server sends no call of a hub part (daemons.call) to a working server that does not say so.",
+///          "type": "boolean"
+///        },
 ///        "canTerminal": {
 ///          "description": "Answers terminal.open (a login shell in a session's folder).",
 ///          "type": "boolean"
@@ -4105,6 +4109,13 @@ pub enum DaemonToHub {
             skip_serializing_if = "::std::option::Option::is_none"
         )]
         can_switch_account: ::std::option::Option<bool>,
+        ///Takes plugin.request's `caller` and gives it to the part as call-context.caller (4rtofl/Gasho.Epic#1176): the Gasho server sends no call of a hub part (daemons.call) to a working server that does not say so.
+        #[serde(
+            rename = "canTakePluginCaller",
+            default,
+            skip_serializing_if = "::std::option::Option::is_none"
+        )]
+        can_take_plugin_caller: ::std::option::Option<bool>,
         ///Answers terminal.open (a login shell in a session's folder).
         #[serde(
             rename = "canTerminal",

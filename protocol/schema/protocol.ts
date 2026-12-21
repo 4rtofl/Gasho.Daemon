@@ -1006,6 +1006,12 @@ export interface MachineInfo {
   /** Whether gasho-daemon pins a session's tab and unpins it (session.pin). */
   canPinSessions?: boolean;
   /**
+   * Whether gasho-daemon takes plugin.request's `caller` and gives it to the part as call-context.caller
+   * (4rtofl/Gasho.Epic#1176). Absent from an older one, which the Gasho server sends no call of a hub part
+   * (daemons.call) to.
+   */
+  canTakePluginCaller?: boolean;
+  /**
    * Whether gasho-daemon goes on with a running session of Claude Code with another account (session.switchAccount):
    * while the Beta feature session-account-switch is enabled for it. Absent from an older one.
    */
@@ -2835,6 +2841,11 @@ export type DaemonToHub =
       canCancelInput?: boolean;
       /** Answers session.pin. */
       canPinSessions?: boolean;
+      /**
+       * Takes plugin.request's `caller` and gives it to the part as call-context.caller (4rtofl/Gasho.Epic#1176): the
+       * Gasho server sends no call of a hub part (daemons.call) to a working server that does not say so.
+       */
+      canTakePluginCaller?: boolean;
       /** Answers session.switchAccount (the Beta feature session-account-switch is enabled). */
       canSwitchAccount?: boolean;
       /** Answers repo.cloneable. */
