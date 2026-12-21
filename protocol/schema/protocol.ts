@@ -1769,9 +1769,9 @@ export type PluginSettingSpec = {
   label: string;
   description?: string;
   /**
-   * browser: this browser only (its localStorage). server: the same for every browser, kept by the Gasho server. hub:
-   * kept by the Gasho server as "server" is, one value for the plugin's hub part of plugin API 2 (hub-host.settings),
-   * which reads none of "server" (4rtofl/Gasho.Epic#1176).
+   * browser: this browser only (its localStorage). server: the same for every browser, kept by the Gasho server. hub
+   * (only in gasho-plugin.json wasm.settings): kept by the Gasho server as "server" is, one value for the plugin's hub
+   * part of plugin API 2 (hub-host.settings), which reads none of "server" (4rtofl/Gasho.Epic#1176).
    */
   scope: "browser" | "server" | "hub";
 } & (
@@ -1833,6 +1833,13 @@ export interface PluginWasmSpec {
   /** The commands the permission "process" may run (names, found on the working server's PATH). */
   commands?: string[];
   /**
+   * The settings of plugin API 2 only, shown on the settings screen with those of `settings`: scope "hub" (the hub
+   * part's, hub-host.settings) and no other, under keys `settings` does not use. Here rather than in `settings`, which
+   * a Gasho server that knows no plugin API 2 refuses with a scope it does not know. Their values are in
+   * PluginInfo.values, kept with plugin.setting.
+   */
+  settings?: Record<string, PluginSettingSpec>;
+  /**
    * What it adds to Gasho's screens, by place: "answerSelection", "sessionPanel", "conversationEnd", "replyCardEnd",
    * "composerFooter", "sessionFooter", "worktreeView", "fileViewer", "attachmentViewer" (the daemon part's), "page",
    * "pagePanel", "homeTile", "settings" (the hub part's). An app reads it without running any code. A page with a
@@ -1860,6 +1867,11 @@ export interface PluginContribution {
   extensions?: string[];
   /** A page, a page panel or a home tile drawn by the daemon part: on one working server the person picks, or on each. */
   machines?: "pick" | "each";
+  /**
+   * "sessionCategories": the sidebar shows only the plugin's groups, not Gasho's tabs of the sessions (as
+   * hideSessionTabs of plugin API 1).
+   */
+  hideSessionTabs?: boolean;
 }
 
 /** A component of a plugin (plugin API 2), as the Gasho server keeps and serves it. */
@@ -2669,7 +2681,10 @@ export type HubToPluginHost =
   /**
    * The working servers, and the sessions and worktrees of all of them (the `daemons` interface), whole: sent before the
    * first plugin.start and whenever one of them changes (gasho-hub may hold changes back up to 1 s). Each part is told
-   * lifecycle.changed("machines"), ("sessions") or ("worktrees") for the lists that changed.
+   * lifecycle.changed("machines"), ("sessions") or ("worktrees") for the lists that changed. gasho-plugin-host gives the
+   * parts the lists in the order they came. `sessions`: the one used last first (the time of the last entry of its
+   * conversation, or when it started: lastUsed of plugin API 1). `worktrees`: those of the sessions, and the other
+   * worktrees of the repositories registered with each working server (SessionListContext.worktrees of plugin API 1).
    */
   | { type: "daemons"; machines: HubPartMachine[]; sessions: HubPartSession[]; worktrees: HubPartWorktree[] }
   /**
