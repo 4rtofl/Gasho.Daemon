@@ -36,9 +36,9 @@ curl -fsSL https://gasho.4rtofl.org/daemon/stable/install.sh | sh -s -- --server
 | コマンド | `~/.local/bin/gasho-daemon` → `…/current/gasho-daemon`。`~/.local/bin` が PATH に無ければ、ログインシェルの設定ファイル（zsh は `~/.zshrc`、bash は Linux で `~/.bashrc`・Mac で `~/.bash_profile`、fish は `~/.config/fish/conf.d/gasho-daemon.fish`、ほかは `~/.profile`）に 1 行足す。新しいシェルから使える |
 | 常駐の設定 | Linux は systemd のユーザーのサービス（`~/.config/systemd/user/gasho-daemon.service`）、Mac は launchd のエージェント（`~/Library/LaunchAgents/local.gasho.daemon.plist`）。前のファイルは `.bak` に残す |
 
-常駐の設定は、`/bin/sh` で `current/gasho-daemon` があればそれを、無ければ TS 版の `node current/node_modules/@4rtofl/gasho-daemon/lib/cli.js` を起動します。そのため、`current` を TS 版に戻しても同じファイルで起動します。
+Linux の常駐の設定は、`/bin/sh` で `current/gasho-daemon` があればそれを、無ければ TS 版の `node current/node_modules/@4rtofl/gasho-daemon/lib/cli.js` を起動します。そのため、`current` を TS 版に戻しても同じファイルで起動します。
 
-Mac では、常駐の仕組みが起動した gasho-daemon が、自分を `~/.local/share/gasho/daemon/gasho-daemon` に写し、その写しを起動し直します（起動のたびに写し直す）。macOS がフォルダーへのアクセスの許可を、動かすプログラムの場所で覚えるので、版によらない場所から動かします（README の「署名と公証」）。
+Mac の常駐の設定は、版によらない写し `~/.local/share/gasho/daemon/gasho-daemon` を直接起動します。install は、写しを置いてから設定を書きます。写しは起動するたびに `current` の版と比べ、違えば `current` の gasho-daemon を同じ場所に置き直して起動し直します。`current` が TS 版なら、TS 版の `lib/cli.js` を `node` で起動します。macOS がフォルダーへのアクセスの許可を、launchd が最初に起動したプログラムの場所で覚えるので、版によらない場所から起動します（README の「署名と公証」）。1.110.0 までに入れた Mac の設定は、新しい版が試しの期間を終えたあとに書き直され、次のログインから効きます（すぐ効かせるには `gasho-daemon service install`）。
 
 最後に `gasho-daemon doctor` を流して、足りないもの（Claude Code・hooks・GitHub CLI など）を出します。Node.js は、プラグインの daemon の部分を動かすのにだけ使います（無くても、ほかは動きます）。
 

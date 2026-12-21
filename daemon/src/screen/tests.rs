@@ -1257,6 +1257,48 @@ const QUESTION_2_1_339: &str = " ▐▛███▛█   Claude Code v2.1.339
 ───────────────────────────────────────── exp148 ─
 ";
 
+/// Claude's question of 2.1.353 with more than one question: its heading is the row of their tabs, wrapped onto a
+/// second line, with no "·" after "Ask"; under the key help, the rule with the session's name
+/// (4rtofl/Gasho.Epic#1183).
+const QUESTION_2_1_353: &str = " ▐▛███▛█   Claude Code v2.1.353
+❯ 表の版を確かめて
+● 4 つ聞きます。
+──────────────────────────────────────────────────
+  Ask  No.51 区分の版   No.53 掃除対象
+   No.10/39 集約   No.62 日程   Submit
+
+  │ 【No.51 判定基準の版】表1の値（…）は、20
+  │ 12年に改定される前の EPA の区分です。…
+  ❯ 1. 2024年版に変える（推奨）
+       EPA の今の区分に合わせる。…
+    2. 今の表のまま
+       版は本文に明記済み。…
+    3. Type something else
+
+  enter to select · esc to cancel
+──────────── ダストセンサー要求仕様書（EPA AQI） ─
+";
+
+#[test]
+fn question_dialog_finds_claudes_question_under_the_row_of_tabs_of_2_1_353() {
+    assert_eq!(
+        question_dialog(QUESTION_2_1_353),
+        Some(QuestionDialog {
+            question: Some("【No.51 判定基準の版】表1の値（…）は、20".into())
+        })
+    );
+    // Without the bar, the question is the line under the row of tabs, not the row's second line.
+    let unbarred = QUESTION_2_1_353
+        .replace("  │ 【No.51", "  【No.51")
+        .replace("  │ 12年", "  12年");
+    assert_eq!(
+        question_dialog(&unbarred),
+        Some(QuestionDialog {
+            question: Some("【No.51 判定基準の版】表1の値（…）は、20".into())
+        })
+    );
+}
+
 #[test]
 fn question_dialog_finds_claudes_question_on_the_screens_of_2_1_325_and_2_1_339() {
     assert_eq!(

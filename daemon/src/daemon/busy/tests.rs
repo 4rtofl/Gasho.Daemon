@@ -1752,6 +1752,8 @@ struct Asking {
     no_question_on_screen: bool,
     /// Claude Code 2.1.339's dialog, without "Chat about this".
     v339: bool,
+    /// Claude Code 2.1.353's dialog, under the row of the questions' tabs and above the rule with the session's name.
+    v353: bool,
 }
 
 impl Fake for Asking {
@@ -1783,6 +1785,25 @@ impl Fake for Asking {
             "❯ 版の番号を決めて".into(),
             "● どちらの版にしますか？".into(),
         ];
+        if self.question && self.v353 {
+            // As Claude Code 2.1.353 draws it (4rtofl/Gasho.Epic#1183).
+            lines.extend([
+                rule(),
+                "  Ask  No.51 区分の版   No.53 掃除対象".into(),
+                "   No.10/39 集約   No.62 日程   Submit".into(),
+                String::new(),
+                format!("  │ {QUESTION}"),
+                "  ❯ 1. PR #9 を 0.11.0 で出す (Recommended)".into(),
+                "       今の版で出す".into(),
+                "    2. PR #8 を先に待つ".into(),
+                "       先の PR を待つ".into(),
+                "    3. Type something else".into(),
+                String::new(),
+                "  enter to select · esc to cancel".into(),
+                "──────────── ダストセンサー要求仕様書（EPA AQI） ─".into(),
+            ]);
+            return lines.join("\n");
+        }
         if self.question && self.v339 {
             // As Claude Code 2.1.339 draws it: no "Chat about this" (4rtofl/Gasho.Daemon#148).
             lines.extend([
@@ -1856,6 +1877,7 @@ fn asking(f: &Fixture) -> (Arc<Daemon>, Arc<Term<Asking>>) {
         submitted: Vec::new(),
         no_question_on_screen: false,
         v339: false,
+        v353: false,
     })));
     let d = f.daemon(c.clone(), "waiting");
     d.busy.asked.lock().unwrap().entry(SID.into()).or_default().question = Some(Question {
@@ -2035,6 +2057,36 @@ fn a_question_whose_hook_expired_is_answered_on_its_dialog_in_the_terminal() {
         assert_eq!(c.0.lock().unwrap().keys, ["Esc"]);
         assert_eq!(d.managed().pending(SID), 1);
         assert!(d.busy.permissions.lock().unwrap().of(SID).is_none());
+    });
+}
+
+/// The same with Claude Code 2.1.353's dialog: its heading is the row of the questions' tabs, with no "·" after "Ask",
+/// and the rule under it has the session's name (4rtofl/Gasho.Epic#1183).
+#[test]
+fn a_question_whose_hook_expired_is_answered_on_the_dialog_of_2_1_353_in_the_terminal() {
+    rt().block_on(async {
+        let f = Fixture::new();
+        let (d, c) = asking(&f);
+        d.busy.asked.lock().unwrap().get_mut(SID).unwrap().question = None;
+        c.0.lock().unwrap().v353 = true;
+        let payload = hook(
+            "PermissionRequest",
+            json!({ "tool_name": "AskUserQuestion", "tool_input": question_input() }),
+        );
+        let Hold { reply, dropped } = d.hold_hook(&payload).unwrap();
+        let id = requests(&d).unwrap().remove(0).id;
+        drop(reply);
+        (dropped.unwrap())();
+        let r = requests(&d).unwrap().remove(0);
+        assert_eq!(r.answer_as_message, Some(true));
+        assert_eq!(r.unanswerable, None);
+        let r = answer(&d, &id, PermissionDecision::Allow, picked(&[1]), None).await;
+        assert!(r.ok, "{:?}", r.error);
+        assert_eq!(r.queued, Some(true));
+        assert_eq!(c.0.lock().unwrap().keys, ["Esc"]);
+        assert_eq!(d.managed().pending(SID), 1);
+        assert!(d.busy.permissions.lock().unwrap().of(SID).is_none());
+        assert!(requests(&d).is_none_or(|r| r.iter().all(|r| r.unanswerable.is_none())));
     });
 }
 

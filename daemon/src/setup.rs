@@ -4,13 +4,14 @@
 
 // Setting up gasho-daemon on a working server (setup.ts, node-path.ts): `doctor` checks what is in place, and
 // `service print` writes the file that keeps the daemon running (a systemd user service on Linux, a launchd agent on
-// macOS) with this machine's paths. /bin/sh starts `current`'s gasho-daemon if it has one, else Node.js on the
-// TypeScript gasho-daemon's lib/cli.js, so that a version that goes back by switching `current` starts as it is,
-// whichever of the two it is (SERVICE_SCRIPT in install.rs).
+// macOS) with this machine's paths. On Linux, /bin/sh starts `current`'s gasho-daemon if it has one, else Node.js on
+// the TypeScript gasho-daemon's lib/cli.js, so that a version that goes back by switching `current` starts as it is,
+// whichever of the two it is (SERVICE_SCRIPT in install.rs). On macOS, launchd starts the copy of current's
+// gasho-daemon, which does the same as it starts (copy_argv and copy_start in install.rs).
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use crate::install::{Layout, SERVICE_SCRIPT, TS_SERVICE_SCRIPT, cli_in, ts_package_in};
+use crate::install::{Layout, SERVICE_SCRIPT, TS_SERVICE_SCRIPT, cli_in, copy_argv, managed_argv, ts_package_in};
 use crate::util::{Run, home_dir};
 
 /// One line of `doctor`: ✓ in place, ! missing but only a feature is lost, ✗ the daemon cannot work.
@@ -696,13 +697,15 @@ fn step(argv: &[&str], may_fail: bool) -> ServiceStep {
     }
 }
 
-/// The form of a service's file for `layout`: Script runs SERVICE_SCRIPT on `current` (what `gasho-daemon install`
-/// writes), which starts a release of the Rust gasho-daemon and the TypeScript one alike; TsScript runs
-/// TS_SERVICE_SCRIPT on current's package, as the TypeScript `service install` writes since 0.41.0, and Cli runs
-/// Node.js on current's lib/cli.js, as it wrote before: neither starts a release of the Rust one. None: none of them
-/// (changed by hand, or not managed).
+/// The form of a service's file for `layout`: Copy starts the copy at the path that stays (what `gasho-daemon install`
+/// writes on macOS) and Script runs SERVICE_SCRIPT on `current` (what it writes elsewhere, and wrote on macOS before),
+/// which start a release of the Rust gasho-daemon and the TypeScript one alike; TsScript runs TS_SERVICE_SCRIPT on
+/// current's package, as the TypeScript `service install` writes since 0.41.0, and Cli runs Node.js on current's
+/// lib/cli.js, as it wrote before: neither starts a release of the Rust one. None: none of them (changed by hand, or
+/// not managed).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum ServiceForm {
+    Copy,
     Script,
     TsScript,
     Cli,
@@ -711,6 +714,9 @@ pub enum ServiceForm {
 pub fn service_form(text: &str, layout: &Layout) -> Option<ServiceForm> {
     let argv = service_argv(text)?;
     let at = |i: usize| argv.get(i).map(String::as_str);
+    if argv == [copy_argv(layout), vec!["run".into()]].concat() {
+        return Some(ServiceForm::Copy);
+    }
     let shell = at(0) == Some("/bin/sh") && at(1) == Some("-c");
     let current = layout.current.to_string_lossy().into_owned();
     if shell && at(2) == Some(SERVICE_SCRIPT) && at(5) == Some(&current) {
@@ -891,7 +897,8 @@ pub fn service_argv(text: &str) -> Option<Vec<String>> {
 }
 
 /// The Node.js a service's file runs: the one SERVICE_SCRIPT (or TS_SERVICE_SCRIPT) is given (install.rs), or the
-/// first word of the command.
+/// first word of the command; None when that is gasho-daemon itself (the copy launchd starts, or one built from a
+/// clone), which names no Node.js.
 pub fn service_node(text: &str) -> Option<String> {
     let argv = service_argv(text)?;
     if argv.first().map(String::as_str) == Some("/bin/sh")
@@ -902,7 +909,41 @@ pub fn service_node(text: &str) -> Option<String> {
     {
         return argv.get(4).cloned();
     }
-    argv.into_iter().next()
+    argv.into_iter()
+        .next()
+        .filter(|p| Path::new(p).file_name().is_none_or(|n| n != crate::install::PROGRAM))
+}
+
+/// The value of `key` in a launchd agent: the <string> after <key>key</key> (the first one).
+fn plist_string(text: &str, key: &str) -> Option<String> {
+    let re = regex::Regex::new(&format!(
+        r"<key>{}</key>\s*<string>([^<]*)</string>",
+        regex::escape(key)
+    ))
+    .expect("a pattern");
+    re.captures(text).map(|m| unescape_xml(&m[1]))
+}
+
+/// A launchd agent of the form before on macOS (SERVICE_SCRIPT on `current`), as `service install` wrote it, with the
+/// same PATH, folders and Node.js but for what launchd starts: the copy (copy_argv). Only when the whole file is what
+/// `service install` wrote with them, so that nothing put in by hand (HTTPS_PROXY, another key) is lost; None
+/// otherwise, and for a systemd unit.
+pub fn copy_plist_of(text: &str, layout: &Layout) -> Option<String> {
+    if service_form(text, layout)? != ServiceForm::Script {
+        return None;
+    }
+    let node = service_node(text)?;
+    let home = plist_string(text, "WorkingDirectory")?;
+    let path = plist_string(text, "PATH")?;
+    let input = |argv: &[String]| {
+        launchd_plist(&ServiceInput {
+            argv,
+            cwd: &home,
+            path: &path,
+            home: &home,
+        })
+    };
+    (input(&managed_argv(&node, layout)) == text).then(|| input(&copy_argv(layout)))
 }
 
 #[cfg(test)]

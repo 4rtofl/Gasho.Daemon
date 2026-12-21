@@ -487,8 +487,9 @@ fn the_services_copy_is_of_the_version_current_links_to_through_an_update_its_tr
     }
     switch_to(l, "1.53.0").unwrap();
     let quiet = |_: &str| {};
-    // A start of the service on macOS (main.rs): launchd starts current's gasho-daemon, which puts its copy in place and
-    // runs it; the copy runs as it is, and takes the trial. Returns the version the copy is and what its trial did.
+    // A start of the service on macOS by the agent of the form before (main.rs), until launchd loads it again: launchd
+    // starts current's gasho-daemon, which puts its copy in place and runs it; the copy runs as it is, and takes the
+    // trial. Returns the version the copy is and what its trial did.
     let start = |now: i64| {
         let program = std::fs::canonicalize(binary_in(&l.current)).unwrap();
         let copy = crate::install::place_service_copy(&program, l).unwrap().unwrap();
@@ -528,6 +529,150 @@ fn the_services_copy_is_of_the_version_current_links_to_through_an_update_its_tr
     let nowhere = layout_in(&e.dir.path().join("not-there"));
     assert!(crate::install::place_service_copy(&binary_in(&version_dir(l, "1.53.0")), &nowhere).is_err());
     assert!(!nowhere.root.exists());
+}
+
+/// What the service's copy says it is.
+fn copy_version(l: &Layout) -> String {
+    let out = std::process::Command::new(&l.service_copy).output().unwrap();
+    String::from_utf8(out.stdout).unwrap().trim().to_string()
+}
+
+#[test]
+fn the_copy_launchd_starts_becomes_the_version_current_links_to_through_an_update_its_trial_and_the_way_back() {
+    use crate::install::{CopyStart, copy_start, place_service_copy};
+    let e = setup();
+    let l = &e.layout;
+    for v in ["1.53.0", "1.54.0"] {
+        installed(l, v);
+    }
+    switch_to(l, "1.53.0").unwrap();
+    // `gasho-daemon install` puts the copy in place before launchd reads the agent that starts it.
+    place_service_copy(&std::fs::canonicalize(binary_in(&l.current)).unwrap(), l).unwrap();
+    let quiet = |_: &str| {};
+    // A start of the service on macOS (main.rs): launchd starts the copy, always at the same path. Of another version
+    // than `current`'s, the copy is replaced with current's gasho-daemon and run again from that path, which takes the
+    // trial. Returns the version that runs and what its trial did.
+    let start = |now: i64| {
+        let mut version = copy_version(l);
+        if let CopyStart::Replace(program) = copy_start(l, &version) {
+            assert_eq!(place_service_copy(&program, l).unwrap(), Some(l.service_copy.clone()));
+            version = copy_version(l);
+        }
+        assert_eq!(copy_start(l, &version), CopyStart::Run);
+        let back = start_on_trial(l, &version, &quiet, now);
+        (version, back)
+    };
+    assert_eq!(start(1), ("1.53.0".into(), None));
+
+    // An update switches current and ends; launchd starts the copy of the version before, which becomes the new one.
+    begin_trial(l, "1.53.0", "1.54.0", 5).unwrap();
+    assert_eq!(start(6), ("1.54.0".into(), None));
+    // It ended before it was confirmed: its next start goes back, and the copy becomes the version before.
+    assert_eq!(start(1000), ("1.54.0".into(), Some("1.53.0".into())));
+    assert_eq!(current_version(l).as_deref(), Some("1.53.0"));
+    assert_eq!(start(1001), ("1.53.0".into(), None));
+    assert!(!l.trial_file.exists());
+    assert_eq!(
+        std::fs::read(&l.service_copy).unwrap(),
+        std::fs::read(binary_in(&version_dir(l, "1.53.0"))).unwrap()
+    );
+    // Nothing is left beside the copy.
+    assert_eq!(
+        listing(&l.root),
+        ["current", "gasho-daemon", "rollback.json", "versions"]
+    );
+}
+
+#[test]
+fn the_copy_launchd_starts_runs_the_typescript_gasho_daemon_that_current_went_back_to_on_node() {
+    use crate::install::{CopyStart, copy_start, place_service_copy};
+    // Skipped without node.
+    let Some(node) = which("node") else { return };
+    let e = setup();
+    let l = &e.layout;
+    installed(l, "1.0.0");
+    let cli = cli_in(&version_dir(l, "0.41.0"));
+    std::fs::create_dir_all(cli.parent().unwrap()).unwrap();
+    std::fs::write(&cli, "console.log(\"0.41.0\", ...process.argv.slice(2));\n").unwrap();
+    switch_to(l, "1.0.0").unwrap();
+    place_service_copy(&std::fs::canonicalize(binary_in(&l.current)).unwrap(), l).unwrap();
+    // Gone back to the TypeScript one: the copy, a 1.x, runs its lib/cli.js on the service's Node.js (main.rs).
+    switch_to(l, "0.41.0").unwrap();
+    let CopyStart::TypeScript(cli) = copy_start(l, &copy_version(l)) else {
+        panic!("not the TypeScript one");
+    };
+    let out = std::process::Command::new(&node).arg(&cli).arg("run").output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "0.41.0 run\n");
+    // The copy stays the 1.x, for when current goes on to one again.
+    assert_eq!(copy_version(l), "1.0.0");
+}
+
+#[tokio::test]
+async fn once_not_on_trial_the_agent_of_the_form_before_is_rewritten_to_start_the_copy_from_launchds_next_load() {
+    use crate::install::{copy_argv, managed_argv, place_service_copy};
+    let e = setup();
+    let l = &e.layout;
+    for v in ["1.53.0", "1.54.0"] {
+        installed(l, v);
+    }
+    switch_to(l, "1.54.0").unwrap();
+    let home = e.dir.path().to_string_lossy().into_owned();
+    let plist = |argv: &[String]| {
+        crate::setup::launchd_plist(&crate::setup::ServiceInput {
+            argv,
+            cwd: &home,
+            path: "/usr/bin:/bin",
+            home: &home,
+        })
+    };
+    let before = plist(&managed_argv("/usr/bin/node", l));
+    let after = plist(&copy_argv(l));
+    let file = e.dir.path().join("local.gasho.daemon.plist");
+    let bak = e.dir.path().join("local.gasho.daemon.plist.bak");
+    let read = |f: &Path| std::fs::read_to_string(f).unwrap();
+    let opts = || Opts {
+        version: "1.54.0",
+        service_file: Some(file.clone()),
+        ..Opts::default()
+    };
+    let settled_with = |o: Opts| {
+        let r = updater(l, o);
+        r.updater.load();
+        r.updater.settle_service();
+        r
+    };
+    std::fs::write(&file, &before).unwrap();
+
+    // No copy to start (it could not be made): left as it is.
+    settled_with(opts());
+    assert_eq!(read(&file), before);
+    place_service_copy(&std::fs::canonicalize(binary_in(&l.current)).unwrap(), l).unwrap();
+
+    // On trial: left as it is, for a version gone back to that does not know the copy's form (1.110.0 and older).
+    begin_trial(l, "1.53.0", "1.54.0", 1).unwrap();
+    let r = settled_with(opts());
+    assert!(r.updater.on_trial());
+    assert_eq!(read(&file), before);
+    // Confirmed: rewritten, the file before kept beside it. launchd reads it when it loads the agent again.
+    r.updater.confirm().await;
+    assert_eq!(read(&file), after);
+    assert_eq!(read(&bak), before);
+
+    // Not on trial, as the service: rewritten at its start.
+    std::fs::write(&file, &before).unwrap();
+    settled_with(opts());
+    assert_eq!(read(&file), after);
+    // Not as the service, or a file changed by hand: left as it is.
+    std::fs::write(&file, &before).unwrap();
+    settled_with(Opts {
+        service: false,
+        ..opts()
+    });
+    assert_eq!(read(&file), before);
+    let by_hand = before.replace("<integer>5</integer>", "<integer>10</integer>");
+    std::fs::write(&file, &by_hand).unwrap();
+    settled_with(opts());
+    assert_eq!(read(&file), by_hand);
 }
 
 #[test]
@@ -793,6 +938,21 @@ async fn a_release_is_installed_from_the_typescript_one_only_once_the_services_f
     assert_eq!(settled(&r).await, "exited");
     assert_eq!(current_version(l).as_deref(), Some("1.0.0"));
     assert_eq!(installed_versions(l, "node"), vec!["0.41.0", "1.0.0"]);
+
+    // The agent that starts the copy (macOS) starts a release too.
+    switch_to(l, "0.41.0").unwrap();
+    let home = e.dir.path().to_string_lossy().into_owned();
+    let copy = crate::setup::launchd_plist(&crate::setup::ServiceInput {
+        argv: &crate::install::copy_argv(l),
+        cwd: &home,
+        path: "/usr/bin:/bin",
+        home: &home,
+    });
+    std::fs::write(&file, &copy).unwrap();
+    let c = updater(l, opts());
+    c.updater.start("1.0.0");
+    assert_eq!(settled(&c).await, "exited");
+    assert_eq!(current_version(l).as_deref(), Some("1.0.0"));
 }
 
 #[tokio::test]
