@@ -15,7 +15,8 @@
 // a symbolic link to the one of "home", so that its sessions keep the person's settings, skills and plugins, and write
 // their conversations where gasho-daemon reads them. A link is added for an entry "home" gains each time a session starts.
 // The list and the default are kept in accounts.json; an account's email address and plan are read from the CLI each
-// time.
+// time. So is what the person said of Claude Code's accounts: which are in the Cyber Verification Program
+// (4rtofl/Gasho.Epic#1069), which their sessions show from their start (SessionInfo.cvp).
 //
 // An account of Claude Code may also be an API connection (api.rs): a folder of its own as above, without a login,
 // whose sessions reach the API at its URL with its key.
@@ -28,7 +29,7 @@
 // skills) and the home folder's (what the session's commands read in ~). Its agy is also given
 // AGY_CLI_FORCE_FILE_TOKEN_STORAGE, so that it keeps the login in that file rather than in the OS's keyring (the
 // Keychain, the Secret Service), which is one for every HOME.
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -188,6 +189,10 @@ pub struct SavedAgent {
     /// The accounts among `accounts` that are API connections (Claude Code's only), by id.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub api: BTreeMap<String, ApiConn>,
+    /// The accounts the person said are in the Cyber Verification Program (account.cvp.set; Claude Code's only, not
+    /// its API connections), "home" among them maybe.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub cvp: BTreeSet<String>,
 }
 
 impl Default for SavedAgent {
@@ -196,6 +201,7 @@ impl Default for SavedAgent {
             default: HOME.into(),
             accounts: Vec::new(),
             api: BTreeMap::new(),
+            cvp: BTreeSet::new(),
         }
     }
 }
@@ -235,6 +241,9 @@ impl Saved {
             if a.default != HOME && (!a.accounts.contains(&a.default) || a.api.contains_key(&a.default)) {
                 a.default = HOME.into();
             }
+            let (accounts, api) = (&a.accounts, &a.api);
+            a.cvp
+                .retain(|id| agent == Agent::Claude && (id == HOME || accounts.contains(id)) && !api.contains_key(id));
         }
         self
     }
@@ -798,6 +807,7 @@ impl Accounts {
                                 model: conn.model,
                                 name: conn.name,
                             }),
+                            cvp: None,
                             default: false,
                             email: None,
                             id,
@@ -811,6 +821,7 @@ impl Accounts {
                         .unwrap_or(AccountState::UNKNOWN);
                     AgentAccount {
                         api: None,
+                        cvp: (agent == Agent::Claude).then(|| self.cvp(&id)),
                         default: id == default,
                         email: st.email,
                         id,
@@ -1033,6 +1044,43 @@ impl Accounts {
         Ok(true)
     }
 
+    /// Whether the person said Claude Code's account `id` is in the Cyber Verification Program (set_cvp).
+    pub fn cvp(&self, id: &str) -> bool {
+        self.saved.lock().unwrap().claude.cvp.contains(id)
+    }
+
+    /// Says whether Claude Code's account `id` is in the Cyber Verification Program (account.cvp.set), kept in
+    /// accounts.json. Gives whether it changed. An API connection has none: it is not a claude.ai account.
+    pub async fn set_cvp(&self, id: &str, enabled: bool) -> Result<bool, String> {
+        if !self.has(Agent::Claude, id) {
+            return Err(NO_ACCOUNT.into());
+        }
+        if self.is_api(id) {
+            return Err("API 接続には、CVP の設定がありません。".into());
+        }
+        if self.cvp(id) == enabled {
+            return Ok(false);
+        }
+        self.save(|s| {
+            if enabled {
+                s.claude.cvp.insert(id.to_string());
+            } else {
+                s.claude.cvp.remove(id);
+            }
+        })
+        .await
+        .map_err(|e| {
+            log!("{e}");
+            NO_SAVE.to_string()
+        })?;
+        log!(
+            "the account {id} of Claude Code is now {} the Cyber Verification Program",
+            if enabled { "in" } else { "out of" }
+        );
+        self.changed();
+        Ok(true)
+    }
+
     /// Logs an account out with the agent's CLI. One added from Gasho is then forgotten, with its folder. Gives whether
     /// the default changed (to "home").
     pub async fn logout(&self, agent: Agent, id: &str) -> Result<bool, String> {
@@ -1101,6 +1149,7 @@ impl Accounts {
             self.save(|s| {
                 let a = s.of_mut(agent);
                 a.accounts.retain(|i| i != id);
+                a.cvp.remove(id);
                 if a.default == id {
                     a.default = HOME.into();
                 }
