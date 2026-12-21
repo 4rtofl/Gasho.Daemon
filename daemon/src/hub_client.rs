@@ -3,13 +3,13 @@
 // SPDX-License-Identifier: MPL-2.0
 
 // Keeps a WebSocket connection to the Gasho server, reconnecting with backoff (hub-client.ts).
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
-use gasho_protocol::{DaemonToHub, HubToDaemon};
+use gasho_protocol::{CommandResult, DaemonToHub, HubToDaemon};
 use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
@@ -39,6 +39,9 @@ pub struct Hub {
     /// The bytes sent and not yet written to the connection: the terminals' output waits while it is much
     /// (shells.rs).
     pending: Arc<AtomicUsize>,
+    /// The commands gasho-daemon runs for itself (a plugin's sessions.launch, say), by requestId: their
+    /// command.result goes to whoever asked, not to the Gasho server.
+    asks: Arc<Mutex<HashMap<String, tokio::sync::oneshot::Sender<CommandResult>>>>,
 }
 
 impl Hub {
@@ -51,7 +54,27 @@ impl Hub {
         self.ready.load(Ordering::SeqCst)
     }
 
+    /// The command.result of the command with `request_id`, once it is answered (Hub::send).
+    pub fn ask(&self, request_id: &str) -> tokio::sync::oneshot::Receiver<CommandResult> {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        self.asks.lock().unwrap().insert(request_id.into(), tx);
+        rx
+    }
+
     pub fn send(&self, m: DaemonToHub) {
+        let m = match m {
+            DaemonToHub::CommandResult { request_id, result } => {
+                let asked = self.asks.lock().unwrap().remove(&request_id);
+                match asked {
+                    Some(tx) => {
+                        let _ = tx.send(result);
+                        return;
+                    }
+                    None => DaemonToHub::CommandResult { request_id, result },
+                }
+            }
+            m => m,
+        };
         if self.connected() {
             match serde_json::to_string(&m) {
                 Ok(text) => {
@@ -95,6 +118,7 @@ pub fn new() -> (Hub, Connector) {
         out: out_tx,
         queue: Arc::new(Mutex::new(VecDeque::new())),
         pending: Arc::new(AtomicUsize::new(0)),
+        asks: Default::default(),
     };
     (hub.clone(), Connector { hub, out })
 }
@@ -182,7 +206,7 @@ pub fn connect(
                                     let len = text.len();
                                     let sent = write.send(Message::text(text)).await;
                                     // Not below 0: what the welcome above dropped was counted out already.
-                                    let _ = h.pending.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |p| Some(p.saturating_sub(len)));
+                                    let _ = h.pending.try_update(Ordering::SeqCst, Ordering::SeqCst, |p| Some(p.saturating_sub(len)));
                                     if sent.is_err() {
                                         break;
                                     }

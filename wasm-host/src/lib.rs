@@ -1,0 +1,57 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+//! What every host of Gasho's plugins of plugin API 2 shares (4rtofl/Gasho.Epic#1174): the plugins' parts are
+//! WebAssembly components of the WIT package gasho:plugin@2 (a copy of Gasho.Plugins' `wit/` is in `wit/`), run with
+//! wasmtime and WASI 0.3. gasho-daemon runs the daemon parts with it; gasho-plugin-host (the hub parts) and Gasho.GPUI
+//! (the app parts) are to use it as a git dependency. Nothing here knows gasho-daemon.
+//!
+//! - `engine`: wasmtime's engine, and the thread that advances its epochs.
+//! - `cache`: the components given, checked against their SHA-256, and their compiled code.
+//! - `sandbox`: WASI's fence: the part's folder only, no environment, no network, stdout and stderr to the log.
+//! - `watch`: the limits: memory, and how long a part's code may run at a time.
+//! - `core`: what every store holds, and the resources that are only data (types, ui-types).
+//! - `tree`: the checks of a view's tree, and its JSON.
+//! - `streams`: the streams of the commands a part talks with.
+//! - `groups`: which call an import comes from (whether it may write).
+//! - `bindings`: world gasho:plugin/daemon-plugin.
+pub mod bindings;
+pub mod cache;
+pub mod core;
+pub mod engine;
+pub mod groups;
+pub mod sandbox;
+pub mod streams;
+pub mod tree;
+pub mod watch;
+
+// The hosts use these through this crate, at its versions.
+pub use {wasmtime, wasmtime_wasi};
+
+/// The plugin API 2 this crate's WIT is ("2.0"): a host serves this one, and plugins built for it or an older 2.x.
+pub const API: &str = "2.0";
+
+/// Whether a plugin built for `api` (gasho-plugin.json wasm.api, "2.N") runs on a host of API.
+pub fn serves(api: &str) -> bool {
+    fn parse(v: &str) -> Option<(u32, u32)> {
+        let (major, minor) = v.split_once('.')?;
+        Some((major.parse().ok()?, minor.parse().ok()?))
+    }
+    match (parse(api), parse(API)) {
+        (Some((m, n)), Some((hm, hn))) => m == hm && n <= hn,
+        _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_apis_served() {
+        assert!(super::serves("2.0"));
+        assert!(!super::serves("2.1"));
+        assert!(!super::serves("1.31"));
+        assert!(!super::serves("2"));
+        assert!(!super::serves("x"));
+    }
+}

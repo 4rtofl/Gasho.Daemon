@@ -1477,7 +1477,7 @@ impl Session {
                 ended = Ended::Interrupted;
                 break;
             }
-            let tool_id = format!("toolu_mock_{}", &random_uuid()[..12].replace('-', ""));
+            let tool_id = format!("toolu_mock_{}", random_uuid()[..12].replace('-', ""));
             match step {
                 Step::Text(text) => {
                     let text = scenario::answered(&text, answer.as_deref());
