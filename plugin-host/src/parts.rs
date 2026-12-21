@@ -540,6 +540,8 @@ impl HubParts {
         }
         let (engine, linker) = self.engine()?;
         let bytes = Self::component_bytes(start.path.clone(), start.sha256.clone()).await?;
+        // Its compiled code is loaded from there and run as native code: a folder only this user can write in.
+        private_cache_dir(&self.cache_dir).await?;
         let component = {
             let (engine, cache, sha) = (
                 engine.clone(),
@@ -897,6 +899,23 @@ fn changed_keys(was: &Map<String, Value>, now: &Map<String, Value>) -> Vec<(Stri
         .collect();
     keys.extend(was.keys().filter(|k| !now.contains_key(*k)).map(|k| (k.clone(), None)));
     keys
+}
+
+/// The folder of the compiled code: made as make_private_dir makes it; one there already is taken only when it is this
+/// user's, and made private if others could enter it.
+async fn private_cache_dir(dir: &std::path::Path) -> Result<(), String> {
+    use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
+    make_private_dir(dir).await?;
+    let m = std::fs::metadata(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    // SAFETY: geteuid has no preconditions.
+    if m.uid() != unsafe { libc::geteuid() } {
+        return Err(format!("{}: この利用者のフォルダーではありません。", dir.display()));
+    }
+    if m.mode() & 0o077 != 0 {
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))
+            .map_err(|e| format!("{}: {e}", dir.display()))?;
+    }
+    Ok(())
 }
 
 async fn make_private_dir(dir: &std::path::Path) -> Result<(), String> {

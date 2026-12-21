@@ -44,7 +44,7 @@ use tokio::sync::{mpsc, oneshot};
 use crate::github::GitHubProxy;
 use crate::log;
 #[cfg(test)]
-use imports::{BAD_CWD, NO_HUB, NO_PROCESS, NOT_A_COMMAND, READ_ONLY};
+use imports::{BAD_CWD, NO_PROCESS, NOT_A_COMMAND, NOT_RELAYED, READ_ONLY};
 use imports::{PartCtx, PartState};
 
 /// A part that ends this many times within the window is not started again (until it is changed).

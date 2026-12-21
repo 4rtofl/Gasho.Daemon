@@ -65,6 +65,10 @@ fn main() -> ExitCode {
             }
         },
         Some("--cache-dir") if args.len() == 2 => {
+            if let Err(e) = check_fd_3() {
+                log!("{e}");
+                return ExitCode::FAILURE;
+            }
             let rt = match tokio::runtime::Builder::new_multi_thread().enable_all().build() {
                 Ok(rt) => rt,
                 Err(e) => {
@@ -87,9 +91,44 @@ fn main() -> ExitCode {
     }
 }
 
+/// Fails, saying why, unless fd 3 is a Unix stream socket, as gasho-hub gives it: before anything is made or written
+/// there (another fd 3, a file or a pipe of what started this process, is not written to).
+fn check_fd_3() -> Result<(), String> {
+    const STARTED: &str = "gasho-hub starts gasho-plugin-host with its Unix socket at fd 3";
+    // SAFETY: fstat only fills the struct it is given.
+    let mut st: libc::stat = unsafe { std::mem::zeroed() };
+    if unsafe { libc::fstat(3, &mut st) } != 0 {
+        let e = std::io::Error::last_os_error();
+        return Err(format!("fd 3 is not open ({e}): {STARTED}"));
+    }
+    let socket = st.st_mode & libc::S_IFMT == libc::S_IFSOCK;
+    // SAFETY: getsockname and getsockopt only fill what they are given, within the lengths given.
+    let unix_stream = socket
+        && unsafe {
+            let mut addr: libc::sockaddr_storage = std::mem::zeroed();
+            let mut len = std::mem::size_of::<libc::sockaddr_storage>() as libc::socklen_t;
+            let mut kind: libc::c_int = 0;
+            let mut kind_len = std::mem::size_of::<libc::c_int>() as libc::socklen_t;
+            libc::getsockname(3, (&raw mut addr).cast(), &mut len) == 0
+                && i32::from(addr.ss_family) == libc::AF_UNIX
+                && libc::getsockopt(
+                    3,
+                    libc::SOL_SOCKET,
+                    libc::SO_TYPE,
+                    (&raw mut kind).cast(),
+                    &mut kind_len,
+                ) == 0
+                && kind == libc::SOCK_STREAM
+        };
+    if !unix_stream {
+        return Err(format!("fd 3 is not a Unix socket: {STARTED}"));
+    }
+    Ok(())
+}
+
 /// Serves gasho-hub over the socket at fd 3 until it closes (or SIGTERM).
 async fn serve(cache_dir: PathBuf) -> Result<(), String> {
-    // SAFETY: fd 3 is the socket gasho-hub gave this process (it starts it so); nothing else here owns it.
+    // SAFETY: fd 3 is the socket gasho-hub gave this process (check_fd_3 said so); nothing else here owns it.
     let socket = unsafe { std::os::unix::net::UnixStream::from_raw_fd(3) };
     socket
         .set_nonblocking(true)

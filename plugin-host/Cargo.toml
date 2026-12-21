@@ -17,9 +17,9 @@ indexmap = "2"
 libc = "0.2"
 serde = "1"
 serde_json = { version = "1", features = ["preserve_order"] }
+tempfile = "3"
 tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "rt", "rt-multi-thread", "signal", "sync", "time"] }
 
 [dev-dependencies]
 sha2 = "0.10"
-tempfile = "3"
 tokio = { version = "1", features = ["process"] }

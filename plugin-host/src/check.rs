@@ -6,7 +6,7 @@
 // calls its method "echo" and draws its view "ok" (a page), and says what it answered, how long it took to run and how
 // much memory this process had (the most, before and after). For CI: the signed gasho-plugin-host of darwin-arm64 runs
 // wasmtime's code (the entitlement allow-jit), in Gasho.Daemon's CI and in Gasho.Hub's release.
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -30,6 +30,17 @@ fn max_rss() -> u64 {
     if cfg!(target_os = "macos") { rss } else { rss * 1024 }
 }
 
+/// A new folder under `parent` for check to run in, that only this user can enter, removed when dropped: it holds the
+/// compiled code check loads, which runs as native code, so no folder another put there before (under $TMPDIR, where
+/// all may write) is taken.
+fn work_dir(parent: &Path) -> std::io::Result<tempfile::TempDir> {
+    use std::os::unix::fs::PermissionsExt as _;
+    tempfile::Builder::new()
+        .prefix("gasho-plugin-host-check-")
+        .permissions(std::fs::Permissions::from_mode(0o700))
+        .tempdir_in(parent)
+}
+
 pub fn main(args: &[String]) -> Result<ExitCode, String> {
     let [file] = args else {
         return Err("gasho-plugin-host check <hub.wasm>".into());
@@ -38,7 +49,8 @@ pub fn main(args: &[String]) -> Result<ExitCode, String> {
     let bytes = std::fs::read(&path).map_err(|e| format!("{file}: {e}"))?;
     let sha = cache::sha256_hex(&bytes);
     drop(bytes);
-    let dir = std::env::temp_dir().join(format!("gasho-plugin-host-check-{}", std::process::id()));
+    let work = work_dir(&std::env::temp_dir()).map_err(|e| format!("$TMPDIR: {e}"))?;
+    let dir = work.path().to_path_buf();
     let rt = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
@@ -103,7 +115,7 @@ pub fn main(args: &[String]) -> Result<ExitCode, String> {
         Ok(json!({"echo": echo, "tree": tree, "startedInMs": ran.as_millis() as u64}))
     });
     let after = max_rss();
-    let _ = std::fs::remove_dir_all(&dir);
+    drop(work);
     let mut out = r?;
     out["maxRssBefore"] = json!(before);
     out["maxRssAfter"] = json!(after);

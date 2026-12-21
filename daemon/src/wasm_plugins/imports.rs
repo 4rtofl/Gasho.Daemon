@@ -34,6 +34,9 @@ pub const NOT_A_COMMAND: &str = "gasho-plugin.json の wasm.commands に無い�
 pub const BAD_CWD: &str =
     "コマンドを動かせるのは、プラグインの data-dir、セッションのフォルダー、Gasho が示すフォルダーの中だけです。";
 pub const NO_HUB: &str = "このプラグインには、Gasho サーバーで動く部分（hub part）がありません。";
+/// hub.call while the Gasho server has not said it relays it (hub.features "plugin.hub"): an older one, say.
+pub const NOT_RELAYED: &str =
+    "この Gasho サーバーは、hub part への呼び出し（hub.call）を中継できません。gasho-hub を更新すると使えます。";
 const NO_PERMISSION: &str = "gasho-plugin.json の permissions に、この操作の権限がありません：";
 const BAD_JSON: &str = "値が JSON ではありません。";
 const SHARED_WAIT: Duration = Duration::from_secs(10);
@@ -891,7 +894,8 @@ impl hub::Host for PartState {}
 
 impl<T: Send + 'static> hub::HostWithStore<T> for PartData {
     /// Through the Gasho server, which passes it to the plugin's hub part (gasho-plugin-host, 4rtofl/Gasho.Epic#1176):
-    /// plugin.hub.call, answered with plugin.hub.result. A Gasho server that does not relay it has no hub parts.
+    /// plugin.hub.call, answered with plugin.hub.result. Sent only to a Gasho server that says it relays it
+    /// (hub.features "plugin.hub"), not by its version; with another, the part is told it cannot be passed on.
     fn call(
         accessor: &Accessor<T, Self>,
         method: String,
@@ -906,7 +910,7 @@ impl<T: Send + 'static> hub::HostWithStore<T> for PartData {
                 return Ok(Err(PluginError::User(NO_HUB.into())));
             };
             let Some((request_id, answer)) = plugins.ask_hub() else {
-                return Ok(Err(PluginError::User(NO_HUB.into())));
+                return Ok(Err(PluginError::User(NOT_RELAYED.into())));
             };
             (ctx.send)(DaemonToHub::PluginHubCall {
                 method,
