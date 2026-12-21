@@ -5,8 +5,6 @@
 // What several parts use: the log, time, text clipped as TypeScript counts it, paths, and running a command (util.ts,
 // exec.ts and the execFile calls of 4rtofl/Gasho.Legacy's apps/daemon/src).
 use std::path::{Component, Path, PathBuf};
-#[allow(unused_imports)]
-use crate::daemon::Daemon; // AEL の試し（4rtofl/Gasho.Daemon#360）。戻す
 use std::process::Stdio;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
