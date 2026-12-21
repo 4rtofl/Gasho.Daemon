@@ -1,0 +1,409 @@
+# SPDX-FileCopyrightText: 2026 4rtofl
+#
+# SPDX-License-Identifier: MPL-2.0
+
+# gasho-daemon（daemon/）の中のモジュールの分け方（4rtofl/Gasho.Epic#1200）。モジュールは 1 つずつ、
+# 受け持つ component の owns に並べる。新しいモジュールを足したら、受け持つ component の owns に足す。
+# daemon/src/**/tests.rs（`#[cfg(test)] mod tests;` のファイル）は .ael/kcl.mod の ignore で外している。
+import ael
+import ael.impl
+import ael.ref
+
+# ---- 意図 ----
+
+ael.Invariant("update_checks_its_download") {
+    title = "更新は落としたものを確かめる"
+    category = "security"
+    statement = "更新で落とした tarball は、manifest.json の大きさと SHA-256 に合わなければ使わず、既にあるファイルにも書かない。"
+    scope = [ref.component("distribution")]
+}
+
+ael.Invariant("state_kept_to_its_owner") {
+    title = "state は持ち主だけが読める"
+    category = "security"
+    statement = "state のフォルダーとアカウントのフォルダーは 0700、accounts.json と API キーのファイルは 0600 に保ち、広すぎれば起動のたびに狭める。"
+    description = "リンクの先（~/.claude など）は利用者のものなので変えない（docs/accounts.md、daemon/src/accounts/guard.rs、4rtofl/Gasho.Epic#497）。"
+    scope = [ref.component("accounts")]
+}
+
+ael.Invariant("credentials_left_to_the_clis") {
+    title = "認証情報は CLI に任せる"
+    category = "security"
+    statement = "認証情報のファイルは各エージェントの CLI だけが読み書きし、gasho-daemon は読まず、写さず、送らない。"
+    description = "アカウントの状態は CLI に聞き、Gasho サーバーには id・メールアドレス・プラン・ログインしているか・既定か、だけを送る（docs/accounts.md、4rtofl/Gasho.Epic#497）。"
+    scope = [ref.component("accounts"), ref.component("daemon_core")]
+}
+
+# ---- 境界 ----
+
+ael.Interface("acp_relay_socket") {
+    title = "ACP の中継の socket"
+    mechanism = "wire"
+    statement = "gasho-daemon と、ACP のエージェントを子に持つ中継のプロセスのあいだの、JSON の行の Unix socket の protocol。"
+    compatibility = "最初に互いの protocol と版を伝え、話せない中継は close で止める。close はどの版も受ける（daemon/src/acp_relay.rs）。"
+}
+
+ael.Component("daemon_core") {
+    title = "daemon の中心"
+    statement = "Gasho サーバーとのつながり、受けた命令の振り分け、設定と state、制御の socket とコマンドラインを受け持つ。"
+    parent = ref.component("daemon")
+    consumes = [ref.interface("gasho_messages")]
+    satisfies = [ref.requirement("connect_to_gasho")]
+    preserves = [ref.invariant("credentials_left_to_the_clis")]
+    uses = [
+        ref.component("protocol")
+        ref.component("claude_sessions")
+        ref.component("agent_backends")
+        ref.component("accounts")
+        ref.component("distribution")
+        ref.component("plugins_automations")
+        ref.component("workspace_tools")
+        ref.component("agent_tools")
+        ref.component("daemon_foundation")
+        ref.component("wasm_host")
+        ael.Use(ref.component("mock_agents")) {purpose = "GASHO_MOCK_AGENTS=1 か --mock-agents のときだけ、本物のエージェントの代わりにモックを用意する。"}
+    ]
+}
+
+impl.Bind(ref.component("daemon_core")) {
+    owns = [
+        impl.glob("daemon/src/main.rs")
+        impl.glob("daemon/src/daemon.rs")
+        impl.glob("daemon/src/daemon/**")
+        impl.glob("daemon/src/settings.rs")
+        impl.glob("daemon/src/control.rs")
+        impl.glob("daemon/src/config.rs")
+        impl.glob("daemon/src/hub_client.rs")
+        impl.glob("daemon/src/machine.rs")
+        impl.glob("daemon/src/account_cli.rs")
+        impl.glob("daemon/src/automation_cli.rs")
+        impl.glob("daemon/src/update_cli.rs")
+        impl.glob("daemon/src/attach.rs")
+        impl.glob("daemon/src/models.rs")
+        impl.glob("daemon/build.rs")
+    ]
+}
+
+ael.Component("claude_sessions") {
+    title = "Claude Code のセッション"
+    statement = "Claude Code のセッションを起動し、端末の画面と会話の記録を読み、休止・再開・権限の確認・hooks を扱う。"
+    parent = ref.component("daemon")
+    consumes = [ref.interface("terminal_host_socket")]
+    satisfies = [ref.requirement("run_agent_sessions")]
+    preserves = [ref.invariant("sessions_outlive_daemon")]
+    uses = [
+        ref.component("protocol")
+        ref.component("daemon_core")
+        ref.component("agent_backends")
+        ref.component("accounts")
+        ref.component("distribution")
+        ref.component("workspace_tools")
+        ref.component("agent_tools")
+        ref.component("daemon_foundation")
+    ]
+    forbids = [
+        ael.Forbid(ref.component("mock_agents")) {per = [ref.decision("mock_agents_behind_a_switch")]}
+    ]
+}
+
+impl.Bind(ref.component("claude_sessions")) {
+    owns = [
+        impl.glob("daemon/src/launch.rs")
+        impl.glob("daemon/src/terminal.rs")
+        impl.glob("daemon/src/screen.rs")
+        impl.glob("daemon/src/dialogs.rs")
+        impl.glob("daemon/src/managed.rs")
+        impl.glob("daemon/src/sessions.rs")
+        impl.glob("daemon/src/asleep.rs")
+        impl.glob("daemon/src/asleep/**")
+        impl.glob("daemon/src/hibernate.rs")
+        impl.glob("daemon/src/transcript.rs")
+        impl.glob("daemon/src/turns.rs")
+        impl.glob("daemon/src/turn_titles.rs")
+        impl.glob("daemon/src/permissions.rs")
+        impl.glob("daemon/src/tool_hold.rs")
+        impl.glob("daemon/src/session_args.rs")
+        impl.glob("daemon/src/hooks.rs")
+        impl.glob("daemon/src/hook_relay.rs")
+        impl.glob("daemon/src/statusline.rs")
+        impl.glob("daemon/src/claude_tmp.rs")
+        impl.glob("daemon/src/fast_setting.rs")
+        impl.glob("daemon/src/history.rs")
+        impl.glob("daemon/src/chat.rs")
+    ]
+}
+
+ael.Component("agent_backends") {
+    title = "Codex と ACP のエージェント"
+    statement = "Codex（app-server・codex-acp）と Antigravity などの ACP のエージェントのセッションを、JSON-RPC と中継のプロセスで動かす。"
+    parent = ref.component("daemon")
+    implements = [ref.interface("acp_relay_socket")]
+    satisfies = [ref.requirement("run_agent_sessions")]
+    preserves = [ref.invariant("sessions_outlive_daemon")]
+    uses = [
+        ref.component("protocol")
+        ref.component("daemon_core")
+        ref.component("claude_sessions")
+        ref.component("accounts")
+        ref.component("distribution")
+        ref.component("workspace_tools")
+        ref.component("agent_tools")
+        ref.component("daemon_foundation")
+    ]
+    forbids = [
+        ael.Forbid(ref.component("mock_agents")) {per = [ref.decision("mock_agents_behind_a_switch")]}
+    ]
+}
+
+impl.Bind(ref.component("agent_backends")) {
+    owns = [
+        impl.glob("daemon/src/codex.rs")
+        impl.glob("daemon/src/codex_acp.rs")
+        impl.glob("daemon/src/codex_acp/**")
+        impl.glob("daemon/src/codex_limits.rs")
+        impl.glob("daemon/src/codex_map.rs")
+        impl.glob("daemon/src/codex_rpc.rs")
+        impl.glob("daemon/src/codex_sessions.rs")
+        impl.glob("daemon/src/codex_tokens.rs")
+        impl.glob("daemon/src/antigravity.rs")
+        impl.glob("daemon/src/agy_hooks.rs")
+        impl.glob("daemon/src/agy_usage.rs")
+        impl.glob("daemon/src/acp_relay.rs")
+        impl.glob("daemon/src/acp_rpc.rs")
+    ]
+}
+
+ael.Component("accounts") {
+    title = "アカウントと使用量"
+    statement = "エージェントごとのアカウントと API 接続を保存して選び、プランの使用量とトークンの数を集める。"
+    parent = ref.component("daemon")
+    satisfies = [ref.requirement("keep_accounts")]
+    preserves = [ref.invariant("state_kept_to_its_owner"), ref.invariant("credentials_left_to_the_clis")]
+    uses = [
+        ref.component("protocol")
+        ref.component("daemon_core")
+        ref.component("claude_sessions")
+        ref.component("agent_backends")
+        ref.component("daemon_foundation")
+    ]
+    forbids = [
+        ael.Forbid(ref.component("mock_agents")) {per = [ref.decision("mock_agents_behind_a_switch")]}
+    ]
+}
+
+impl.Bind(ref.component("accounts")) {
+    owns = [
+        impl.glob("daemon/src/accounts.rs")
+        impl.glob("daemon/src/accounts/**")
+        impl.glob("daemon/src/plan_usage.rs")
+        impl.glob("daemon/src/tokens.rs")
+        impl.glob("daemon/src/token_days.rs")
+    ]
+}
+
+ael.Component("distribution") {
+    title = "入れ方と更新"
+    statement = "install.sh から流す install、service の登録、GitHub Releases からの自分の更新と、試しの期間と戻しを受け持つ。"
+    parent = ref.component("daemon")
+    satisfies = [ref.requirement("deliver_itself")]
+    preserves = [ref.invariant("update_checks_its_download")]
+    uses = [
+        ref.component("protocol")
+        ref.component("daemon_core")
+        ref.component("claude_sessions")
+        ref.component("accounts")
+        ref.component("daemon_foundation")
+    ]
+    forbids = [
+        ael.Forbid(ref.component("mock_agents")) {per = [ref.decision("mock_agents_behind_a_switch")]}
+    ]
+}
+
+impl.Bind(ref.component("distribution")) {
+    owns = [
+        impl.glob("daemon/src/install.rs")
+        impl.glob("daemon/src/installer.rs")
+        impl.glob("daemon/src/self_update.rs")
+        impl.glob("daemon/src/release.rs")
+        impl.glob("daemon/src/release/**")
+        impl.glob("daemon/src/setup.rs")
+    ]
+}
+
+ael.Component("plugins_automations") {
+    title = "プラグインと自動処理"
+    statement = "プラグインの daemon の部分のプロセスを動かし、GitHub の出来事と時刻をきっかけに自動処理のセッションを起動する。"
+    parent = ref.component("daemon")
+    satisfies = [ref.requirement("host_plugins_and_automations")]
+    uses = [
+        ref.component("protocol")
+        ref.component("claude_sessions")
+        ref.component("workspace_tools")
+        ref.component("daemon_foundation")
+        ref.component("wasm_host")
+    ]
+    forbids = [
+        ael.Forbid(ref.component("mock_agents")) {per = [ref.decision("mock_agents_behind_a_switch")]}
+    ]
+}
+
+impl.Bind(ref.component("plugins_automations")) {
+    owns = [
+        impl.glob("daemon/src/plugins.rs")
+        impl.glob("daemon/src/plugin_host.rs")
+        impl.glob("daemon/src/plugin_runs.rs")
+        impl.glob("daemon/src/automations.rs")
+        impl.glob("daemon/src/automations/**")
+        impl.glob("daemon/src/github.rs")
+        impl.glob("daemon/src/github_refs.rs")
+        impl.glob("daemon/src/wasm_plugins.rs")
+        impl.glob("daemon/src/wasm_plugins/**")
+    ]
+}
+
+ael.Component("workspace_tools") {
+    title = "フォルダーと git"
+    statement = "セッションのフォルダーのファイル・git・worktree・リポジトリ・スキル・ログインシェルを読み、操作する。"
+    parent = ref.component("daemon")
+    uses = [
+        ref.component("protocol")
+        ref.component("claude_sessions")
+        ref.component("plugins_automations")
+        ref.component("daemon_foundation")
+    ]
+    forbids = [
+        ael.Forbid(ref.component("mock_agents")) {per = [ref.decision("mock_agents_behind_a_switch")]}
+    ]
+}
+
+impl.Bind(ref.component("workspace_tools")) {
+    owns = [
+        impl.glob("daemon/src/git.rs")
+        impl.glob("daemon/src/git_graph.rs")
+        impl.glob("daemon/src/files.rs")
+        impl.glob("daemon/src/folders.rs")
+        impl.glob("daemon/src/repos.rs")
+        impl.glob("daemon/src/worktrees.rs")
+        impl.glob("daemon/src/shells.rs")
+        impl.glob("daemon/src/skills.rs")
+        impl.glob("daemon/src/media.rs")
+    ]
+}
+
+ael.Component("agent_tools") {
+    title = "エージェントに渡す道具"
+    statement = "セッションのエージェントに渡す MCP のサーバー（返答の中の図・作業の工程）と、gasho-senju への画面の命令を受け持つ。"
+    parent = ref.component("daemon")
+    uses = [
+        ref.component("protocol")
+        ref.component("daemon_core")
+        ref.component("claude_sessions")
+        ref.component("daemon_foundation")
+    ]
+    forbids = [
+        ael.Forbid(ref.component("mock_agents")) {per = [ref.decision("mock_agents_behind_a_switch")]}
+    ]
+}
+
+impl.Bind(ref.component("agent_tools")) {
+    owns = [
+        impl.glob("daemon/src/mcp.rs")
+        impl.glob("daemon/src/visuals.rs")
+        impl.glob("daemon/src/visuals/**")
+        impl.glob("daemon/src/steps.rs")
+        impl.glob("daemon/src/senju.rs")
+        impl.glob("daemon/src/senju/**")
+    ]
+}
+
+ael.Component("mock_agents") {
+    title = "エージェントのモック"
+    statement = "Claude Code・Codex・Antigravity の代わりに、決まった筋書きで答えるモックと、見本の会話・Reaction・仮の Senju を動かす。"
+    parent = ref.component("daemon")
+    satisfies = [ref.requirement("check_without_ai")]
+    uses = [
+        ref.component("protocol")
+        ref.component("daemon_core")
+        ref.component("claude_sessions")
+        ref.component("agent_backends")
+        ref.component("accounts")
+        ref.component("plugins_automations")
+        ref.component("workspace_tools")
+        ref.component("agent_tools")
+        ref.component("daemon_foundation")
+    ]
+}
+
+impl.Bind(ref.component("mock_agents")) {
+    owns = [
+        impl.glob("daemon/src/mock_agents.rs")
+        impl.glob("daemon/src/mock_agents/**")
+    ]
+}
+
+ael.Component("daemon_foundation") {
+    title = "共通の土台"
+    statement = "ログ・時刻・TypeScript と同じに数える文字列・パス・コマンドの実行と、JavaScript と同じ読み書きを、ほかのモジュールに貸す。"
+    parent = ref.component("daemon")
+    forbids = [
+        ael.Forbid(ref.component("daemon_core")) {reason = "util・js・env_file は、ほぼすべてのモジュールが使う土台。上のモジュールに依ると、土台を直すたびに daemon の全体を読むことになる。"}
+        ael.Forbid(ref.component("claude_sessions")) {reason = "土台は、セッションの作りを知らずに使える形に保つ。"}
+        ael.Forbid(ref.component("agent_backends")) {reason = "土台は、エージェントの作りを知らずに使える形に保つ。"}
+        ael.Forbid(ref.component("accounts")) {reason = "土台は、アカウントの作りを知らずに使える形に保つ。"}
+        ael.Forbid(ref.component("distribution")) {reason = "土台は、入れ方と更新の作りを知らずに使える形に保つ。"}
+        ael.Forbid(ref.component("plugins_automations")) {reason = "土台は、プラグインと自動処理の作りを知らずに使える形に保つ。"}
+        ael.Forbid(ref.component("workspace_tools")) {reason = "土台は、フォルダーと git の作りを知らずに使える形に保つ。"}
+        ael.Forbid(ref.component("agent_tools")) {reason = "土台は、MCP の道具の作りを知らずに使える形に保つ。"}
+        ael.Forbid(ref.component("mock_agents")) {per = [ref.decision("mock_agents_behind_a_switch")]}
+    ]
+}
+
+impl.Bind(ref.component("daemon_foundation")) {
+    owns = [
+        impl.glob("daemon/src/util.rs")
+        impl.glob("daemon/src/js.rs")
+        impl.glob("daemon/src/env_file.rs")
+    ]
+}
+
+# ---- 決めた理由 ----
+
+ael.Decision("mock_agents_behind_a_switch") {
+    title = "モックはスイッチの向こう"
+    statement = "モックのエージェントには daemon_core だけがつなぎ、GASHO_MOCK_AGENTS が無ければ gasho-daemon の動きは変わらない。"
+    description = "daemon/src/**/tests.rs の試験は、モックを試験の道具として使ってよい（.ael/kcl.mod の ignore で外している）。"
+    rationale = "モックは検証ステージ（4rtofl/Gasho.Epic#614）で画面を確かめるためのもの（4rtofl/Gasho.Epic#612、4rtofl/Gasho.Daemon#197）。本番のセッションのコードがモックに依ると、スイッチを切っても本物の動きにモックが混ざる。"
+    governs = [ref.component("mock_agents"), ref.component("daemon_core")]
+    motivated_by = [ref.requirement("check_without_ai")]
+}
+
+ael.Decision("acp_agents_behind_a_relay") {
+    title = "ACP のエージェントは中継の子"
+    statement = "設定 acp-relay では、ACP のエージェントを gasho-daemon と別の中継のプロセスの子にし、socket でつなぐ。"
+    rationale = "gasho-daemon の更新や service の停止で、エージェントとそのターンが止まらないようにする（4rtofl/Gasho.Epic#1179、4rtofl/Gasho.Daemon#350）。中継は、gasho-daemon が離れていたあいだの出力を持ち、次につないだ gasho-daemon に渡す。"
+    governs = [ref.component("agent_backends"), ref.interface("acp_relay_socket")]
+    motivated_by = [ref.invariant("sessions_outlive_daemon")]
+}
+
+# ---- 試験との結び ----
+
+impl.Bind(ref.invariant("update_checks_its_download")) {
+    verified_by = [
+        impl.symbol("a_tarball_is_downloaded_through_the_redirects_and_checked_against_its_size_and_sha_256", "daemon/src/release/tests.rs", "途中で切れたもの・SHA-256 の違うもの・大きさの違うものを断り、既にあるファイルに書かないことを確かめる。")
+    ]
+}
+
+impl.Bind(ref.invariant("state_kept_to_its_owner")) {
+    verified_by = [
+        impl.symbol("the_state_folder_and_the_accounts_folders_are_kept_to_their_owner_and_accounts_json_to_reading_and_writing", "daemon/src/accounts/guard.rs", "0755・0644 にしたフォルダーと accounts.json を 0700・0600 に狭め、リンクの先は変えないことを確かめる。")
+    ]
+    unverified = [
+        impl.Gap {reason = "この試験は API キーのファイル（accounts/api-keys/）を作らないので、API キーのファイルを狭めなくなっても通る。"}
+    ]
+}
+
+impl.Bind(ref.invariant("credentials_left_to_the_clis")) {
+    unverified = [
+        impl.Gap {reason = "gasho-daemon が認証情報のファイルを読まない・写さない・送らないことを確かめる試験は無い。読むコードを足しても、落ちる試験は無い。"}
+    ]
+}
