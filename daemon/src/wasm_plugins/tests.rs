@@ -703,19 +703,42 @@ fn hub_probe() -> Option<Vec<u8>> {
     }
 }
 
-/// gasho-plugin-host as cargo built it with these tests (cargo test --workspace builds it for its own tests), in the
-/// folder of the profile (target/debug) above the tests' executable, wherever cargo put that (deps/, or build/<crate>/
-/// <hash>/); none (and a note) where it is not there.
+/// gasho-plugin-host as cargo built it with these tests (cargo test --workspace builds it for its own tests), the
+/// newest: in a folder above the tests' executable (target/debug), its deps/, or where cargo builds it
+/// (target/debug/build/gasho-plugin-host/<hash>/out/), named gasho-plugin-host or gasho-plugin-host-<hash>;
+/// GASHO_PLUGIN_HOST names another. None (and a note) where it is not there.
 fn plugin_host() -> Option<std::path::PathBuf> {
+    if let Some(p) = std::env::var_os("GASHO_PLUGIN_HOST") {
+        return Some(p.into());
+    }
     let exe = std::env::current_exe().unwrap();
-    let found = exe
-        .ancestors()
-        .skip(1)
-        .take(4)
-        .map(|d| d.join("gasho-plugin-host"))
-        .find(|p| p.is_file());
-    if found.is_some() {
-        return found;
+    let mut dirs: Vec<std::path::PathBuf> = Vec::new();
+    for d in exe.ancestors().skip(1).take(6) {
+        dirs.push(d.to_path_buf());
+        dirs.push(d.join("deps"));
+        if let Ok(builds) = std::fs::read_dir(d.join("build").join("gasho-plugin-host")) {
+            dirs.extend(builds.flatten().map(|b| b.path().join("out")));
+        }
+    }
+    let is_it = |name: &str| {
+        name == "gasho-plugin-host"
+            || name
+                .strip_prefix("gasho-plugin-host-")
+                .is_some_and(|h| !h.is_empty() && h.bytes().all(|b| b.is_ascii_hexdigit()))
+    };
+    let newest = dirs
+        .iter()
+        .filter_map(|d| std::fs::read_dir(d).ok())
+        .flat_map(|e| e.flatten())
+        .filter(|e| e.file_name().to_str().is_some_and(is_it))
+        .filter_map(|e| {
+            let m = e.metadata().ok().filter(|m| m.is_file())?;
+            Some((m.modified().ok()?, e.path()))
+        })
+        .max()
+        .map(|(_, p)| p);
+    if newest.is_some() {
+        return newest;
     }
     assert!(
         std::env::var_os("CI").is_none(),
