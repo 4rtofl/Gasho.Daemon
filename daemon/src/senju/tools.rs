@@ -2,7 +2,7 @@
 //
 // SPDX-License-Identifier: MPL-2.0
 
-// The screen tools of Gasho's MCP server (`gasho-daemon mcp --tools …,screen`; the Beta feature senju): how they are
+// The screen tools of Gasho's MCP server (`gasho-daemon mcp --tools …,screen`): how they are
 // listed, how a call becomes a ScreenCommand, how a ScreenResult becomes the tool's answer, and how `gasho-daemon mcp`
 // passes a call to gasho-daemon over the control socket (op screen.call), naming its session by the key it was started
 // with (KEY_ENV). gasho-daemon decides whether the call may go (senju.rs) and sends it to the Gasho server.

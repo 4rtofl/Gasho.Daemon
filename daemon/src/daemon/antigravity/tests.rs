@@ -257,6 +257,7 @@ async fn a_session_of_antigravity_is_started_answered_and_removed_as_from_gashos
             model: Some(serde_json::from_value(json!("opus")).unwrap()),
             profile: None,
             account: None,
+            tables: None,
         },
     )
     .await;
@@ -716,6 +717,7 @@ async fn launch(d: &Arc<Daemon>, sent: &mut UnboundedReceiver<String>, f: &Fixtu
             model: None,
             profile: None,
             account: account.map(String::from),
+            tables: None,
         },
     )
     .await
@@ -728,45 +730,9 @@ fn last_home(f: &Fixture) -> Option<String> {
 }
 
 #[tokio::test]
-async fn while_unified_accounts_is_disabled_antigravity_s_accounts_are_neither_told_nor_used() {
-    let f = Fixture::new();
-    let (d, mut sent) = with_agy_accounts(&f);
-    let mut seen = Vec::new();
-    d.emit_capabilities();
-    sent_now(&mut sent, &mut seen);
-    let caps = seen.iter().rev().find(|m| m["type"] == "capabilities").unwrap().clone();
-    for k in [
-        "canManageAntigravityAccounts",
-        "canPickAntigravityAccount",
-        "canAddApiAccount",
-    ] {
-        assert!(caps.get(k).is_none(), "{k}: {caps}");
-    }
-    assert!(caps["accounts"].get("antigravity").is_none(), "{caps}");
-    // Its sessions run with "home", and no other can be asked for.
-    let r = launch(&d, &mut sent, &f, None).await;
-    assert_eq!(r["ok"], json!(true), "{r}");
-    assert_eq!(last_home(&f), None);
-    let r = launch(&d, &mut sent, &f, Some(AGY_A)).await;
-    assert_eq!(r["ok"], json!(false), "{r}");
-    let r = ask(
-        &d,
-        &mut sent,
-        &mut seen,
-        HubToDaemon::AccountLoginStart {
-            request_id: "login".into(),
-            agent: AgentKind::Antigravity,
-        },
-    )
-    .await;
-    assert_eq!(r["ok"], json!(false), "{r}");
-}
-
-#[tokio::test]
 async fn a_new_session_of_antigravity_starts_with_the_default_account_and_keeps_it() {
     let f = Fixture::new();
     let (d, mut sent) = with_agy_accounts(&f);
-    d.enable_beta(&[crate::daemon::beta::UNIFIED_ACCOUNTS]);
     let mut seen = Vec::new();
     d.emit_capabilities();
     sent_now(&mut sent, &mut seen);
@@ -836,17 +802,14 @@ async fn a_new_session_of_antigravity_starts_with_the_default_account_and_keeps_
 }
 
 #[tokio::test]
-async fn qwen_code_is_launched_only_while_its_beta_feature_is_enabled_and_says_when_it_is_missing() {
+async fn qwen_code_says_when_it_is_missing() {
     let f = Fixture::new();
     let (d, _) = f.daemon(None);
     let launch = |d: Arc<Daemon>, folder: String| async move {
         d.launch(&folder, None, false, Some(AgentKind::Qwen), false, None, None, None)
             .await
     };
-    let r = launch(d.clone(), f.folder.clone()).await;
-    assert_eq!(r.error.as_deref(), Some(super::QWEN_OFF));
-
-    d.on_beta(vec![super::QWEN_FEATURE.into()]);
+    // With no Beta feature to enable (4rtofl/Gasho.Daemon#343).
     let r = launch(d.clone(), f.folder.clone()).await;
     assert_eq!(r.error.as_deref(), Some(super::QWEN_NOT_INSTALLED));
     // Nothing of it is told while it is not found.
@@ -858,7 +821,6 @@ async fn qwen_code_is_launched_only_while_its_beta_feature_is_enabled_and_says_w
 async fn a_session_of_antigravity_is_not_switched_to_another_account() {
     let f = Fixture::new();
     let (d, mut sent) = f.daemon(Some(AgentStatus::Available));
-    d.enable_beta(&[crate::daemon::beta::SESSION_ACCOUNT_SWITCH]);
     let r = launch(&d, &mut sent, &f, None).await;
     let id = r["sessionId"].as_str().unwrap().to_string();
     let mut seen = Vec::new();

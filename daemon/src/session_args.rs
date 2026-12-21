@@ -820,7 +820,7 @@ mod tests {
         assert_eq!(args[3], system_prompt(STEPS));
     }
 
-    // The screen tools (the Beta feature senju): none of the three agents asks for their calls, as gasho-daemon asks
+    // The screen tools of the Senjus: none of the three agents asks for their calls, as gasho-daemon asks
     // the person itself. Claude Code allows them (`--allowedTools`), Codex approves them with a timeout longer than a
     // call takes, Antigravity is answered by gasho-daemon (antigravity.rs: gasho_tool_allowed). The server is given the
     // key of this start and the control socket in its environment.

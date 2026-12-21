@@ -2,7 +2,7 @@
 //
 // SPDX-License-Identifier: MPL-2.0
 
-// The screen tools of the sessions (the Beta feature senju, 4rtofl/Gasho.Epic#782): what gasho-daemon does with them.
+// The screen tools of the sessions (4rtofl/Gasho.Epic#782): what gasho-daemon does with them.
 // `gasho-daemon mcp` passes each call over the control socket (op screen.call), naming its session by the key it was
 // started with: a key is made at each start of an agent (screen_key) and bound to the session once its id is known.
 // The call is decided (senju.rs: Access::decide), sent to the Gasho server (screen.request) and answered with what
@@ -32,9 +32,6 @@ use crate::senju::tools::{self, ANSWER_WAIT, CALL_OP, DEVICES, MAX_WAIT_SECONDS,
 use crate::senju::{self, Access, Answer, Decision, level_of, level_words, refusal};
 use crate::session_args::{ScreenEnv, ScreenKeys};
 use crate::util::now_ms;
-
-/// The id of the Beta feature.
-pub(crate) const SENJU: &str = "senju";
 
 /// The keys of the sessions, kept in the state folder: a restart of gasho-daemon (an update) leaves the sessions'
 /// servers with the keys they were started with.
@@ -133,10 +130,10 @@ fn refusal_words(kind: ScreenRefusalKind) -> &'static str {
 }
 
 impl Daemon {
-    /// Whether the sessions started now are given the screen tools: while the Beta feature senju is enabled and the
-    /// Gasho server has told of a Senju (it tells of them only while the feature is enabled).
+    /// Whether the sessions started now are given the screen tools: while the Gasho server has told of a Senju (it tells
+    /// of them to a gasho-daemon that says canSenju).
     pub(crate) fn screen_ready(&self) -> bool {
-        self.beta_enabled(SENJU) && !self.screen.access.lock().unwrap().devices().is_empty()
+        !self.screen.access.lock().unwrap().devices().is_empty()
     }
 
     /// The session a key names, from now on.
@@ -218,9 +215,7 @@ impl Daemon {
                 device,
                 level,
             } => {
-                let r = if !self.beta_enabled(SENJU) {
-                    failed("画面の道具は、Beta 機能 senju が On のときだけ使えます。")
-                } else if level == ScreenLevel::Unrecognized {
+                let r = if level == ScreenLevel::Unrecognized {
                     failed("この段は、この版の gasho-daemon には分かりません。")
                 } else {
                     self.screen.access.lock().unwrap().grant(&session_id, &device, level);
@@ -239,14 +234,10 @@ impl Daemon {
                 session_id,
                 device,
             } => {
-                let r = if !self.beta_enabled(SENJU) {
-                    failed("画面の道具は、Beta 機能 senju が On のときだけ使えます。")
-                } else {
-                    self.screen.access.lock().unwrap().revoke(&session_id, &device);
-                    log!("{session_id}: may no longer use the screens of {device} (screen.revoke)");
-                    self.emit_sessions();
-                    result(true)
-                };
+                self.screen.access.lock().unwrap().revoke(&session_id, &device);
+                log!("{session_id}: may no longer use the screens of {device} (screen.revoke)");
+                self.emit_sessions();
+                let r = result(true);
                 self.hub.send(DaemonToHub::CommandResult { request_id, result: r });
                 None
             }
@@ -267,9 +258,6 @@ impl Daemon {
     }
 
     fn on_senju(self: &Arc<Self>, devices: Vec<SenjuInfo>) {
-        if !self.beta_enabled(SENJU) {
-            return;
-        }
         let changed = self
             .screen
             .access
@@ -283,15 +271,6 @@ impl Daemon {
             );
         }
         self.emit_sessions();
-    }
-
-    /// The Beta feature senju is no longer enabled: nothing of it is kept.
-    pub(crate) fn screen_off(&self) {
-        let mut a = self.screen.access.lock().unwrap();
-        for s in a.sessions() {
-            a.end_session(&s);
-        }
-        a.set_devices(Vec::new(), &self.cfg.machine_id);
     }
 
     fn answer_screen_question(
@@ -379,12 +358,6 @@ impl Daemon {
     }
 
     async fn screen_tool(self: &Arc<Self>, session: &str, tool: &str, args: &Value) -> Value {
-        if !self.beta_enabled(SENJU) {
-            return tools::text_answer(
-                "画面の道具は、Gasho の Beta 機能 senju が On のときだけ使えます。今は使えません。",
-                true,
-            );
-        }
         if tool == DEVICES {
             self.send_record(session, tool, "端末の一覧".into());
             return tools::text_answer(self.devices_text(session), false);

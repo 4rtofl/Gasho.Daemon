@@ -14,31 +14,26 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use gasho_protocol::{CommandResult, DaemonUpdateInfo, ReleaseChannel};
+use gasho_protocol::{CommandResult, DaemonUpdateInfo};
 use tokio::sync::Notify;
 
 use super::{DAEMON_VERSION, Daemon, failed};
 use crate::log;
 use crate::self_update::{UpdateSetup, Updater, UpdaterOptions, node_of, repo_info, trial_ms_of};
 
-/// The file in the state folder that keeps the release channel the Gasho server said last: "beta" or "stable".
-pub(crate) const CHANNEL_FILE: &str = "release-channel";
+/// The file in the state folder where an older gasho-daemon kept the release channel the Gasho server said last.
+/// There is no channel now (4rtofl/Gasho.Daemon#343): it is removed, unread.
+pub(crate) const OLD_CHANNEL_FILE: &str = "release-channel";
 
-/// The release channel saved in the state folder; Beta when none is, or it cannot be read.
-pub(crate) fn load_channel(state_dir: &std::path::Path) -> ReleaseChannel {
-    match std::fs::read_to_string(state_dir.join(CHANNEL_FILE)) {
-        Ok(s) if s.trim() == "stable" => ReleaseChannel::Stable,
-        _ => ReleaseChannel::Beta,
+/// Removes what an older gasho-daemon kept of the release channel.
+pub(crate) fn forget_channel(state_dir: &std::path::Path) {
+    for file in [OLD_CHANNEL_FILE.to_string(), format!("{OLD_CHANNEL_FILE}.tmp")] {
+        match std::fs::remove_file(state_dir.join(&file)) {
+            Ok(()) => log!("removed {file}: there is no release channel now"),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => log!("could not remove {file}: {e}"),
+        }
     }
-}
-
-/// Saves the release channel in the state folder, through a file beside it and a rename.
-fn save_channel(state_dir: &std::path::Path, channel: ReleaseChannel) -> std::io::Result<()> {
-    std::fs::create_dir_all(state_dir)?;
-    let file = state_dir.join(CHANNEL_FILE);
-    let tmp = state_dir.join(format!("{CHANNEL_FILE}.tmp"));
-    std::fs::write(&tmp, format!("{channel}\n"))?;
-    std::fs::rename(&tmp, &file)
 }
 
 /// How long after starting the folders of versions no longer used are removed (see Updater::prune).
@@ -130,33 +125,7 @@ impl Daemon {
             "home": home,
             "update": self.update_info(),
             "launchOptions": crate::control::LAUNCH_OPTIONS,
-            "channel": self.release_channel(),
         })
-    }
-
-    /// The release channel to look up the latest version on (Gasho.Epic#261): what the Gasho server said last.
-    pub(crate) fn release_channel(&self) -> ReleaseChannel {
-        *self.release_channel.lock().unwrap()
-    }
-
-    /// release.channel: kept, and saved in the state folder (CHANNEL_FILE) for the next start and for the time the
-    /// Gasho server cannot be reached. A channel this version does not know is taken for Beta, the latest release as
-    /// before. Not forgotten at welcome: an older Gasho server, which says none, is run only after going back to it by
-    /// hand, and reading /daemon/stable/ under it does no harm.
-    pub(crate) fn set_release_channel(&self, channel: ReleaseChannel) {
-        let channel = match channel {
-            ReleaseChannel::Stable => ReleaseChannel::Stable,
-            ReleaseChannel::Beta | ReleaseChannel::Unrecognized => ReleaseChannel::Beta,
-        };
-        let mut kept = self.release_channel.lock().unwrap();
-        if *kept == channel {
-            return;
-        }
-        *kept = channel;
-        log!("the release channel is {channel} now");
-        if let Err(e) = save_channel(&self.cfg.state_dir, channel) {
-            log!("could not save the release channel: {e}");
-        }
     }
 
     /// daemon.update: begins an update to `version`.
@@ -374,50 +343,117 @@ pub(super) mod tests {
         last
     }
 
+    // 4rtofl/Gasho.Daemon#343: no Beta feature. gasho-daemon says none it knows, what was Beta is there for all, and a
+    // `beta` an older Gasho server sends changes nothing.
     #[tokio::test]
-    async fn the_channel_the_gasho_server_says_is_kept_over_welcomes_and_starts_and_is_beta_until_one_says_it() {
+    async fn gasho_daemon_says_no_beta_feature_and_what_was_beta_is_there_for_all() {
         let dir = tempfile::tempdir().unwrap();
-        let (d, _sent) = make(dir.path());
-        let channel =
-            async |d: &Arc<Daemon>| d.on_control(serde_json::json!({ "op": "daemon.status" })).await["channel"].clone();
-        // No Gasho server has ever said one: Beta, and nothing is saved.
-        assert_eq!(channel(&d).await, "beta");
-        assert!(!dir.path().join(CHANNEL_FILE).exists());
-        d.on_hub_message(HubToDaemon::ReleaseChannel {
-            channel: ReleaseChannel::Stable,
-        });
-        assert_eq!(channel(&d).await, "stable");
-        assert_eq!(
-            std::fs::read_to_string(dir.path().join(CHANNEL_FILE)).unwrap(),
-            "stable\n"
-        );
-        // The Gasho server connects again (or an older one, which says none): still Stable until it says otherwise, so
-        // that an update looked up before release.channel arrives does not go to Beta's version.
+        let (d, mut sent) = make(dir.path());
+        d.emit_capabilities();
+        let capabilities = last_of(&mut sent, "capabilities");
+        assert!(capabilities.get("betaFeatures").is_none(), "{capabilities}");
+        for can in [
+            "canPickAccount",
+            "canPickCodexAccount",
+            "canReadAccountUsage",
+            "canPinSessions",
+            "canScheduleMessages",
+            "canSwitchAccount",
+            "canManageAntigravityAccounts",
+            "canAddApiAccount",
+            "canPickAntigravityAccount",
+            "canSenju",
+            "canReadGitHubRefs",
+            "canReactions",
+        ] {
+            assert_eq!(capabilities[can], serde_json::json!(true), "{can}");
+        }
+
+        let beta: HubToDaemon = serde_json::from_str(r#"{"type":"beta","enabled":["scheduled-messages"]}"#).unwrap();
+        assert!(matches!(beta, HubToDaemon::Unrecognized), "{beta:?}");
+        d.on_hub_message(beta);
         d.on_ready();
-        assert_eq!(channel(&d).await, "stable");
-        // The next start, before any Gasho server is reached: what was saved.
-        drop(d);
-        let (d, _sent) = make(dir.path());
-        assert_eq!(channel(&d).await, "stable");
-        d.on_hub_message(HubToDaemon::ReleaseChannel {
-            channel: ReleaseChannel::Beta,
-        });
-        assert_eq!(channel(&d).await, "beta");
+        let again = last_of(&mut sent, "capabilities");
+        assert!(again.get("betaFeatures").is_none(), "{again}");
+        assert_eq!(again["canScheduleMessages"], serde_json::json!(true));
+    }
+
+    // 4rtofl/Gasho.Daemon#343: the tables of a reply are not gasho-daemon's to give by itself: a session started now is
+    // given them only when its start asks (session.launch's `tables`), and one that starts again keeps its own. It says
+    // it takes `tables` (canLaunchTables), which an app sends only then: an older gasho-daemon refuses a launch with it.
+    #[tokio::test]
+    async fn the_tables_of_a_reply_are_given_only_to_a_session_whose_start_asked_for_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let (d, mut sent) = make(dir.path());
+        d.emit_capabilities();
+        assert_eq!(last_of(&mut sent, "capabilities")["canLaunchTables"], true);
+        let now = d.mcp_tools();
+        assert!(now.visuals && !now.table);
+        assert!(!now.rule().contains(crate::visuals::TABLE_RULE_TEXT));
+        let asked = crate::mcp::Tools { table: true, ..now };
+        assert!(asked.words().split(',').any(|w| w == "table"));
+        assert!(asked.rule().contains(crate::visuals::TABLE_RULE_TEXT));
+        // Started again (woken, opened again, forked): its own.
+        assert!(asked.again(d.mcp_tools()).table);
+        assert!(!now.again(asked).table);
+    }
+
+    #[tokio::test]
+    async fn the_repositories_gh_can_clone_are_listed() {
+        let dir = tempfile::tempdir().unwrap();
+        let gh = dir.path().join("gh");
+        std::fs::write(
+            &gh,
+            r#"#!/bin/sh
+echo '{"data":{"viewer":{"repositories":{"pageInfo":{"hasNextPage":false},"nodes":[{"name":"r","owner":{"login":"o"}}]}}}}'
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let (d, mut sent) = make(dir.path());
+        let mut d = Arc::into_inner(d).expect("the only Arc of the daemon");
+        d.cfg.gh_bin = gh.to_string_lossy().into_owned();
+        let d = Arc::new(d);
+        d.emit_capabilities();
         assert_eq!(
-            std::fs::read_to_string(dir.path().join(CHANNEL_FILE)).unwrap(),
-            "beta\n"
+            last_of(&mut sent, "capabilities")["canListCloneable"],
+            serde_json::json!(true)
         );
-        // A channel this version does not know: Beta, the latest release as before.
-        d.on_hub_message(HubToDaemon::ReleaseChannel {
-            channel: ReleaseChannel::Stable,
-        });
-        let unknown: HubToDaemon = serde_json::from_str(r#"{"type":"release.channel","channel":"nightly"}"#).unwrap();
-        d.on_hub_message(unknown);
-        assert_eq!(channel(&d).await, "beta");
-        // A saved file that cannot be read as a channel: Beta.
-        std::fs::write(dir.path().join(CHANNEL_FILE), "nightly\n").unwrap();
-        assert_eq!(load_channel(dir.path()), ReleaseChannel::Beta);
-        assert_eq!(load_channel(&dir.path().join("none")), ReleaseChannel::Beta);
+
+        d.on_hub_message(HubToDaemon::RepoCloneable { request_id: "r".into() });
+        let on = loop {
+            let m: Value = serde_json::from_str(&sent.recv().await.unwrap()).unwrap();
+            if m["type"] == "command.result" && m["requestId"] == "r" {
+                break m["result"].clone();
+            }
+        };
+        assert_eq!(on["ok"], serde_json::json!(true));
+        assert_eq!(on["cloneable"], serde_json::json!([{ "owner": "o", "name": "r" }]));
+    }
+
+    // 4rtofl/Gasho.Daemon#343: there is one version of gasho-daemon, always the latest; no channel is read nor kept.
+    #[tokio::test]
+    async fn no_release_channel_is_kept_and_the_file_an_older_version_saved_it_in_is_removed() {
+        let dir = tempfile::tempdir().unwrap();
+        // An older gasho-daemon saved the channel the Gasho server said ("stable") in the state folder.
+        std::fs::write(dir.path().join(OLD_CHANNEL_FILE), "stable\n").unwrap();
+        let (d, _sent) = make(dir.path());
+        assert!(!dir.path().join(OLD_CHANNEL_FILE).exists());
+        let status = d.on_control(serde_json::json!({ "op": "daemon.status" })).await;
+        assert_eq!(status["ok"], true);
+        assert!(status.get("channel").is_none(), "{status}");
+        // What an older Gasho server still sends is read as a message this version does not know, and nothing is
+        // saved.
+        let said: HubToDaemon = serde_json::from_str(r#"{"type":"release.channel","channel":"stable"}"#).unwrap();
+        assert!(matches!(said, HubToDaemon::Unrecognized), "{said:?}");
+        d.on_hub_message(said);
+        assert!(!dir.path().join(OLD_CHANNEL_FILE).exists());
+        assert!(
+            d.on_control(serde_json::json!({ "op": "daemon.status" }))
+                .await
+                .get("channel")
+                .is_none()
+        );
     }
 
     #[tokio::test]
@@ -504,7 +540,15 @@ pub(super) mod tests {
         // gasho-daemon session launch --effort asks it whether session.launch takes an effort level.
         assert_eq!(
             status["launchOptions"],
-            serde_json::json!(["effort", "antigravity", "account", "qwen", "model", "noScreen"])
+            serde_json::json!([
+                "effort",
+                "antigravity",
+                "account",
+                "qwen",
+                "model",
+                "noScreen",
+                "tables"
+            ])
         );
         let started = d
             .on_control(serde_json::json!({ "op": "daemon.update", "version": DAEMON_VERSION }))

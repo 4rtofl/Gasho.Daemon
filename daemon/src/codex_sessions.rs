@@ -711,6 +711,7 @@ impl CodexSessions {
                             visuals: s.get("visuals").and_then(Value::as_bool) == Some(true),
                             steps: s.get("steps").and_then(Value::as_bool) == Some(true),
                             no_screen: s.get("noScreen").and_then(Value::as_bool) == Some(true),
+                            table: s.get("tables").and_then(Value::as_bool) == Some(true),
                             ..Tools::default()
                         };
                         t.hibernated = s
@@ -786,6 +787,11 @@ impl CodexSessions {
         self.lock().threads.get(session_id).map(|t| t.info.cwd.clone())
     }
 
+    /// Whether the thread `session_id` was started with the tables of a reply (Tools::table).
+    pub fn has_tables(&self, session_id: &str) -> bool {
+        self.tools_of(session_id).table
+    }
+
     pub fn sessions(&self) -> Vec<SessionInfo> {
         let now = now_ms();
         let inner = self.lock();
@@ -841,6 +847,7 @@ impl CodexSessions {
         launched_by: Option<SessionParent>,
         chat: bool,
         no_screen: bool,
+        tables: bool,
         account: Option<String>,
     ) -> Result<ThreadStarted, String> {
         let _hold = self.hold();
@@ -886,6 +893,7 @@ impl CodexSessions {
         // Gasho's MCP server and the rule on its tools: the thread keeps them.
         // A chat has the web only: no screen tools either.
         let mut tools = (self.o.mcp_tools)();
+        tools.table = tables;
         if no_screen || chat {
             tools = tools.without_screen();
         }
@@ -3092,6 +3100,9 @@ impl CodexSessions {
                 }
                 if t.tools.no_screen {
                     o.insert("noScreen".into(), json!(true));
+                }
+                if t.tools.table {
+                    o.insert("tables".into(), json!(true));
                 }
                 if let Some(p) = &t.info.profile {
                     o.insert("profile".into(), json!(crate::chat::word_of(p)));
