@@ -72,6 +72,7 @@ fn daemon_of(dir: &Path, claude_bin: &str, mock_home: Option<PathBuf>) -> (Arc<D
         codex_bin: dir.join("no-codex").to_string_lossy().into_owned(),
         agy_bin: "/nonexistent/gasho-test-agy".into(),
         qwen_bin: "/nonexistent/gasho-test-qwen".into(),
+        codex_acp_bin: "/nonexistent/gasho-test-codex-acp".into(),
         agy_hooks_file: dir.join("agy-hooks.json"),
         agy_home: dir.join("agy-home"),
         codex_home: None,

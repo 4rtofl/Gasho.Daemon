@@ -179,7 +179,10 @@ impl Daemon {
             n += managed.pending_inputs(&m.session_id);
         }
         drop(managed);
-        n + self.codex.waiting_inputs() + self.antigravity.waiting_inputs() + self.qwen.waiting_inputs()
+        n + self.codex.waiting_inputs()
+            + self.antigravity.waiting_inputs()
+            + self.qwen.waiting_inputs()
+            + self.codex_acp.waiting_inputs()
     }
 
     /// Before the daemon starts: on trial, a panic or a start that takes too long ends it with why. Not on trial, the
@@ -330,6 +333,7 @@ pub(super) mod tests {
             codex_bin: "codex".into(),
             agy_bin: "/nonexistent/gasho-test-agy".into(),
             qwen_bin: "/nonexistent/gasho-test-qwen".into(),
+            codex_acp_bin: "/nonexistent/gasho-test-codex-acp".into(),
             agy_hooks_file: dir.join("agy-hooks.json"),
             agy_home: dir.join("agy-home"),
             codex_home: None,

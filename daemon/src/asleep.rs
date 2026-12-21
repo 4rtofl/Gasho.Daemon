@@ -685,6 +685,7 @@ impl Daemon {
         self.codex.hibernate_idle(after_ms).await;
         self.antigravity.hibernate_idle(after_ms).await;
         self.qwen.hibernate_idle(after_ms).await;
+        self.codex_acp.hibernate_idle(after_ms).await;
         self.asleep().sweeping_idle.store(false, Ordering::SeqCst);
     }
 

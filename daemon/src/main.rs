@@ -29,6 +29,7 @@ mod automations;
 mod chat;
 mod claude_tmp;
 mod codex;
+mod codex_acp;
 mod codex_limits;
 mod codex_map;
 mod codex_rpc;
@@ -73,6 +74,7 @@ mod self_update;
 mod senju;
 mod session_args;
 mod sessions;
+mod settings;
 mod setup;
 mod shells;
 mod skills;
@@ -111,6 +113,9 @@ use crate::terminal::{SessionTerminals, Terminals, Zellij, native_host};
 use crate::update_cli::{UPDATE_USAGE, UpdateCliIo, update_command};
 use crate::util::home_dir;
 
+/// `gasho-daemon setting`'s lines of the usage.
+const SETTING_USAGE: &str = settings::USAGE;
+
 fn usage(command: &str) -> String {
     format!(
         "usage: {command} <command>
@@ -142,6 +147,7 @@ fn usage(command: &str) -> String {
 {AUTOMATION_USAGE}
 {ACCOUNT_USAGE}
 {UPDATE_USAGE}
+{SETTING_USAGE}
   mcp                                              serve Gasho's MCP server on stdio (visual_guide, visual_check,
                                                    set_steps); the sessions Gasho starts are given it
   version                                          print the version
@@ -891,6 +897,12 @@ fn main() -> ExitCode {
             let code = runtime()?.block_on(update_command(&args[1..], &io))?;
             Ok(ExitCode::from(code))
         })(),
+        // The settings of this working server (settings.rs): written into the state folder, read by the daemon when a
+        // session starts, so the daemon need not run.
+        "setting" => settings::command(&state_dir(), &args[1..]).map(|said| {
+            println!("{said}");
+            ExitCode::SUCCESS
+        }),
         // Gasho's MCP server on stdio, which the sessions Gasho starts are given (mcp.rs).
         "mcp" => Ok(ExitCode::from(mcp::main(&args[1..]) as u8)),
         // A mock agent, which gasho-daemon runs in place of an agent's CLI when the mocks are on (mock_agents.rs).

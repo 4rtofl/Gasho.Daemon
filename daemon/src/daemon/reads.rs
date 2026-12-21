@@ -278,6 +278,7 @@ impl Daemon {
             .cwd_of(session_id)
             .or_else(|| self.antigravity.cwd_of(session_id))
             .or_else(|| self.qwen.cwd_of(session_id))
+            .or_else(|| self.codex_acp.cwd_of(session_id))
         {
             return Some(PathBuf::from(cwd));
         }
