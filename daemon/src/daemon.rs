@@ -444,6 +444,7 @@ impl Daemon {
             &crate::antigravity::ANTIGRAVITY,
             &cfg,
             &hub,
+            launched.terminals.clone(),
             launched.plugin_dir.as_deref(),
             launched.mcp_program.as_deref(),
             &me,
@@ -452,6 +453,7 @@ impl Daemon {
             &crate::antigravity::QWEN,
             &cfg,
             &hub,
+            launched.terminals.clone(),
             launched.plugin_dir.as_deref(),
             launched.mcp_program.as_deref(),
             &me,
@@ -460,6 +462,7 @@ impl Daemon {
             &crate::codex_acp::CODEX,
             &cfg,
             &hub,
+            launched.terminals.clone(),
             launched.plugin_dir.as_deref(),
             launched.mcp_program.as_deref(),
             &me,
@@ -690,12 +693,18 @@ impl Daemon {
     /// Before gasho-daemon ends (exit in daemon.ts): the plan's usage is no longer read, the plugins' daemon parts stop
     /// (each runs its `stop`, killed after a few seconds: PluginRunner::stop_all), so that what they started, as a
     /// command run from a panel, does not stay behind, and the tokens per day are saved. The app-servers of Codex that
-    /// gasho-daemon started for the accounts stop too.
+    /// gasho-daemon started for the accounts stop too. The agents that run in relays (acp_relay.rs) do not.
     pub async fn exit(&self) {
         self.reading.plan_usage.stop();
         self.reading.turn_titles.stop();
         self.plugins.stop_all().await;
         self.codex.stop_all().await;
+        // The agents in relays go on, with their turns, for the gasho-daemon that starts next.
+        tokio::join!(
+            self.antigravity.detach_all(),
+            self.qwen.detach_all(),
+            self.codex_acp.detach_all()
+        );
         self.reading.token_days.lock().unwrap().save_now();
     }
 

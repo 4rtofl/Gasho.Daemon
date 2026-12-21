@@ -14,6 +14,14 @@
 //
 // What ACP has not, Gasho keeps by itself: a session's name (agy gives a title, kept as `title`), and removing a
 // session, which leaves its conversation with agy (as Codex's does). agy offers no "allow from now on".
+//
+// With the setting acp-relay (4rtofl/Gasho.Daemon#350), agy runs as the child of a relay (acp_relay.rs) instead of
+// gasho-daemon's: a session keeps the relay's name, and when gasho-daemon ends (detach_all) the relay goes on with the
+// turn. gasho-daemon attaches to it again when it starts (load), whatever the setting says then, and the session goes
+// on without hibernating: the turn under way by the prompt the gasho-daemon before sent, what agy asked by asking it
+// again, and what agy said meanwhile as it comes. What the session needs of what agy said before (its configOptions,
+// its commands, …) is kept with it. A relay whose session is gone, or that this gasho-daemon does not speak to, is
+// stopped.
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, Weak};
@@ -31,6 +39,7 @@ use gasho_protocol::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
+use crate::acp_relay::{AgentCommand, AttachError, Attached, Relays};
 use crate::acp_rpc::{AcpRpc, CloseOnDrop, Handler, Incoming, RpcError};
 use crate::codex_map::stringify_pretty;
 use crate::codex_sessions::{Folder, name_line};
@@ -79,6 +88,13 @@ pub const QWEN_LOGIN: &str = "Qwen Code に使うモデルが設定されてい�
 pub const QWEN_NO_KEY: &str = "Qwen Code の API キーが見つかりません。working server の ~/.qwen/.env に、~/.qwen/settings.json の envKey に書いた名前でキーを書いてください（書き方は gasho-daemon の docs/qwen-code.md）。";
 const NO_ALWAYS: &str = "Antigravity には「今後も許可」がありません。「許可」か「拒否」で答えてください。";
 const ANSWERED: &str = "この確認は、すでに答えが出ています。";
+/// What a session in a relay says before its last turn read again (read_again), when the relay could not keep all that
+/// the agent said while gasho-daemon was away.
+pub const RELAY_READ_AGAIN: &str = "gasho-daemon が離れていたあいだのエージェントの出力の一部が、中継に取っておける量を超えたため、このターンを読み直しました。";
+
+/// What a session in a relay says when the relay could not keep all that the agent said while gasho-daemon was away
+/// (acp_relay.rs's `keep`), and the conversation cannot be read again.
+pub const RELAY_GAP: &str = "gasho-daemon が離れていたあいだのエージェントの出力の一部は、中継に取っておける量を超えたため、この会話に入っていません。";
 
 /// What differs between the agents these sessions run over ACP: Antigravity CLI and Qwen Code.
 pub struct Flavor {
@@ -215,6 +231,17 @@ pub struct AgyImage {
 /// when None). The text: the rule to start it with, for a flavor that takes it so (empty for none).
 pub type Start = Arc<dyn Fn(&str, bool, Option<&str>, &str, Handler) -> Result<Arc<AcpRpc>, String> + Send + Sync>;
 
+/// What `start` runs, for a relay to run it, from the same arguments (but the handler).
+pub type Command = Arc<dyn Fn(&str, bool, Option<&str>, &str) -> Result<AgentCommand, String> + Send + Sync>;
+
+/// The agents in relays (acp_relay.rs), with the setting acp-relay.
+pub struct AgyRelay {
+    pub relays: Arc<Relays>,
+    /// The setting acp-relay: whether an agent started now runs in a relay. Read at each start.
+    pub on: Arc<dyn Fn() -> bool + Send + Sync>,
+    pub command: Command,
+}
+
 /// Told when agy said it is not logged in: with the account (None: the default) of the session it said it for.
 pub type LoggedOut = Arc<dyn Fn(Option<&str>) + Send + Sync>;
 
@@ -254,6 +281,8 @@ pub struct AgyOptions {
     pub logged_out: LoggedOut,
     /// The models agy offers changed (see models).
     pub models_changed: Arc<dyn Fn() + Send + Sync>,
+    /// The relays the agents run in, with the setting acp-relay; None: always gasho-daemon's children.
+    pub relay: Option<AgyRelay>,
 }
 
 /// A model of agy's, as Gasho learnt it from configOptions: its id and name, and its thinking levels and default one
@@ -433,6 +462,9 @@ struct Saved {
     /// that of its start, kept while it hibernates and wakes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     account: Option<String>,
+    /// The relay its agent runs in (acp_relay.rs), while it runs there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    relay: Option<RelayKept>,
     /// The commands run after "!" since the last message, with what they printed: sent before the next one.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     shell_said: Vec<String>,
@@ -453,6 +485,35 @@ struct Saved {
 
 fn is_zero(n: &usize) -> bool {
     *n == 0
+}
+
+/// A session's relay, and what the session knows of what agy said that a gasho-daemon attaching to the relay again
+/// needs: agy does not say it again.
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RelayKept {
+    name: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    config: Vec<Value>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    commands: Vec<SkillInfo>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    context: Option<ContextWindow>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    last_said: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    asking: Vec<String>,
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    answers: HashMap<String, String>,
+}
+
+impl RelayKept {
+    fn named(name: Option<String>) -> Option<RelayKept> {
+        name.map(|name| RelayKept {
+            name,
+            ..RelayKept::default()
+        })
+    }
 }
 
 type Opening = Shared<BoxFuture<'static, Result<(), String>>>;
@@ -540,6 +601,8 @@ struct Child {
 struct Proc {
     rpc: Arc<AcpRpc>,
     caps: Value,
+    /// The relay it runs in (acp_relay.rs), with the setting acp-relay.
+    relay: Option<String>,
     /// Starts (and model readings) under way on it, with no session using it yet.
     starting: usize,
 }
@@ -600,6 +663,36 @@ impl Session {
     /// answered yet), when what is sent would come before the conversation.
     fn connected(&self) -> bool {
         !self.hibernated && self.opening.is_none() && self.rpc.as_ref().is_some_and(|r| r.open())
+    }
+
+    /// What is kept of it: with what a gasho-daemon attaching to its relay again needs.
+    fn saved_now(&self) -> Saved {
+        let mut saved = self.saved.clone();
+        if let Some(r) = saved.relay.as_mut() {
+            r.config.clone_from(&self.config);
+            r.commands.clone_from(&self.commands);
+            r.context.clone_from(&self.info.context);
+            r.last_said.clone_from(&self.last_said);
+            r.asking.clone_from(&self.asking);
+            r.answers.clone_from(&self.answers);
+        }
+        saved
+    }
+
+    /// Takes what was kept of what agy said, attached to its relay again.
+    fn take_kept(&mut self) {
+        let Some(r) = self.saved.relay.take() else { return };
+        if !r.config.is_empty() {
+            self.apply_config(&Value::Array(r.config), false);
+        }
+        self.commands = r.commands;
+        if r.context.is_some() {
+            self.info.context = r.context;
+        }
+        self.last_said = r.last_said;
+        self.asking = r.asking;
+        self.answers = r.answers;
+        self.saved.relay = RelayKept::named(Some(r.name));
     }
 
     fn rpc_is(&self, rpc: &Arc<AcpRpc>) -> bool {
@@ -932,6 +1025,8 @@ pub struct AgySessions {
     /// One shared process starts at a time.
     spawning: tokio::sync::Mutex<()>,
     me: Weak<AgySessions>,
+    /// gasho-daemon is ending (detach_all): a connection that ends ends nothing of its session.
+    exiting: std::sync::atomic::AtomicBool,
 }
 
 fn str_at<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
@@ -975,6 +1070,29 @@ pub(crate) fn merge_replayed(
         Some(i) => replayed.into_iter().skip(i).collect(),
         None => Vec::new(),
     }
+}
+
+/// The last turn Gasho has of a conversation (that of its last message of the person's), as the agent gives it when
+/// read again: what follows that message in the replay (said_by_person counts them as merge_replayed does).
+pub(crate) fn last_turn_again(
+    kept: &[TranscriptEntry],
+    dropped: usize,
+    replayed: Vec<TranscriptEntry>,
+) -> Vec<TranscriptEntry> {
+    let had = dropped + kept.iter().filter(|e| said_by_person(e)).count();
+    if had == 0 {
+        return replayed;
+    }
+    let mut seen = 0;
+    let Some(i) = replayed.iter().position(|e| {
+        if said_by_person(e) {
+            seen += 1;
+        }
+        seen == had
+    }) else {
+        return Vec::new();
+    };
+    replayed.into_iter().skip(i + 1).collect()
 }
 
 /// A message of the person's in a conversation: what was sent to the agent, as Gasho records it and as the agent gives
@@ -1230,7 +1348,27 @@ impl AgySessions {
             saving: tokio::sync::Mutex::new(()),
             spawning: tokio::sync::Mutex::new(()),
             me: me.clone(),
+            exiting: std::sync::atomic::AtomicBool::new(false),
         })
+    }
+
+    /// Starts the agent: in a new relay, with the setting acp-relay (then also the relay's name), else as gasho-daemon's
+    /// child. A relay that does not start leaves the agent to run as gasho-daemon's child.
+    async fn spawn_agent(
+        &self,
+        cwd: &str,
+        chat: bool,
+        account: Option<&str>,
+        instructions: &str,
+    ) -> Result<(Option<String>, Arc<AcpRpc>), String> {
+        if let Some(r) = self.o.relay.as_ref().filter(|r| (r.on)()) {
+            let command = (r.command)(cwd, chat, account, instructions)?;
+            match r.relays.start(self.o.flavor.name, command, self.handler()).await {
+                Ok((name, rpc)) => return Ok((Some(name), rpc)),
+                Err(e) => log!("{} runs as gasho-daemon's child: {e}", self.o.flavor.name),
+            }
+        }
+        Ok((None, (self.o.start)(cwd, chat, account, instructions, self.handler())?))
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
@@ -1265,7 +1403,7 @@ impl AgySessions {
             }
         }
         // In no folder of a session's: each session says its own.
-        let rpc = (self.o.start)("/", chat, account, "", self.handler())?;
+        let (relay, rpc) = self.spawn_agent("/", chat, account, "").await?;
         let closing = CloseOnDrop::new(&rpc);
         // What it says of a session before the session is known here is kept for it (take_early).
         self.lock().early.push(Early {
@@ -1289,6 +1427,7 @@ impl AgySessions {
             Proc {
                 rpc: rpc.clone(),
                 caps: caps.clone(),
+                relay,
                 starting: 1,
             },
         );
@@ -1313,6 +1452,15 @@ impl AgySessions {
             });
         }
         Ok((Starting { sessions: self, rpc }, caps))
+    }
+
+    /// The relay a shared process runs in.
+    fn relay_of(&self, rpc: &Arc<AcpRpc>) -> Option<String> {
+        self.lock()
+            .procs
+            .values()
+            .find(|p| Arc::ptr_eq(&p.rpc, rpc))
+            .and_then(|p| p.relay.clone())
     }
 
     /// Ends the shared process `rpc` when nothing uses it: no session has it, and no start is under way on it.
@@ -1625,6 +1773,7 @@ impl AgySessions {
                 })
                 .collect()
         };
+        self.attach_relays(&ids).await;
         for (id, serial) in &ids {
             self.describe(id, *serial).await;
         }
@@ -1638,6 +1787,256 @@ impl AgySessions {
                 self.wake(&id);
             }
         }
+    }
+
+    /// Attaches again to the relays the sessions loaded ran in, and stops those no session of these runs in. A session
+    /// whose relay is gone, or speaks a protocol this gasho-daemon does not, hibernates (that relay is stopped).
+    async fn attach_relays(self: &Arc<Self>, ids: &[(String, u64)]) {
+        let mut by_relay: indexmap::IndexMap<String, Vec<(String, u64)>> = indexmap::IndexMap::new();
+        {
+            let inner = self.lock();
+            for (id, serial) in ids {
+                if let Some(r) = inner.sessions.get(id).and_then(|s| s.saved.relay.as_ref()) {
+                    by_relay.entry(r.name.clone()).or_default().push((id.clone(), *serial));
+                }
+            }
+        }
+        let Some(relay) = &self.o.relay else {
+            let mut inner = self.lock();
+            for (id, serial) in by_relay.values().flatten() {
+                if let Some(s) = inner.session(id, *serial) {
+                    s.saved.relay = None;
+                }
+            }
+            return;
+        };
+        for name in relay.relays.names() {
+            if !by_relay.contains_key(&name) {
+                log!(
+                    "stopping the relay {name} of {}: no session runs in it",
+                    self.o.flavor.name
+                );
+                relay.relays.stop(&name).await;
+            }
+        }
+        for (name, sessions) in by_relay {
+            match relay.relays.attach(self.o.flavor.name, &name, self.handler()).await {
+                Ok(a) => self.attached(&name, a, &sessions),
+                Err(e) => {
+                    match e {
+                        AttachError::Gone => log!("the relay {name} of {} has ended", self.o.flavor.name),
+                        AttachError::Unsupported(hello) => {
+                            log!(
+                                "stopping the relay {name} of {}: it speaks the protocol {} of gasho-daemon {}",
+                                self.o.flavor.name,
+                                hello.protocol,
+                                hello.version
+                            );
+                            relay.relays.stop(&name).await;
+                        }
+                        AttachError::Failed(e) => {
+                            log!("stopping the relay {name} of {}: {e}", self.o.flavor.name);
+                            relay.relays.stop(&name).await;
+                        }
+                    }
+                    let mut inner = self.lock();
+                    for (id, serial) in &sessions {
+                        if let Some(s) = inner.session(id, *serial) {
+                            s.saved.relay = None;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// The sessions of a relay attached to again go on: with what was kept of them, the turn the prompt sent before
+    /// goes on in, and, when the relay could not keep all that agy said meanwhile, a word of what is missing.
+    fn attached(self: &Arc<Self>, name: &str, a: Attached, sessions: &[(String, u64)]) {
+        let Attached {
+            rpc,
+            hello,
+            mut adopted,
+            reading,
+        } = a;
+        let mut turns = Vec::new();
+        let mut gaps = Vec::new();
+        // What could not be kept is read again from the agent, once its turn is over, where it can be read (codex-acp's
+        // _session/read): else the conversation says something is missing.
+        let reread = hello.lost && self.o.flavor.as_codex;
+        let mut rereads = Vec::new();
+        let mut quota = None;
+        {
+            let mut inner = self.lock();
+            // A shared process (Flavor::shared) is the account's again: the sessions started from now on run in it.
+            if self.o.flavor.shared
+                && let Some(key) = sessions.iter().find_map(|(id, serial)| {
+                    inner
+                        .session(id, *serial)
+                        .map(|s| (s.saved.account.clone(), s.saved.profile.is_some()))
+                })
+            {
+                let caps = hello
+                    .initialize
+                    .as_ref()
+                    .and_then(|i| i.get("agentCapabilities"))
+                    .cloned()
+                    .unwrap_or(json!({}));
+                // codex-acp's usage limits of the account, read as when its process starts (process).
+                if self.o.flavor.as_codex && caps.get("quota").is_some_and(Value::is_object) {
+                    quota = Some(key.0.clone());
+                }
+                inner.procs.insert(
+                    key,
+                    Proc {
+                        rpc: rpc.clone(),
+                        caps,
+                        relay: Some(name.to_string()),
+                        starting: 0,
+                    },
+                );
+                inner.early.push(Early {
+                    rpc: Some(rpc.clone()),
+                    heard: Vec::new(),
+                });
+            }
+            for (id, serial) in sessions {
+                let Some(s) = inner.session(id, *serial) else { continue };
+                s.rpc = Some(rpc.clone());
+                s.hibernated = false;
+                s.resume_error = None;
+                s.take_kept();
+                for m in &hello.inflight {
+                    if m.get("method").and_then(Value::as_str) == Some("session/prompt")
+                        && m.pointer("/params/sessionId").and_then(Value::as_str) == Some(id.as_str())
+                        && let Some(answer) = m.get("id").and_then(Value::as_u64).and_then(|n| adopted.remove(&n))
+                    {
+                        s.prompts += 1;
+                        s.turn = Some(s.prompts);
+                        turns.push((id.clone(), *serial, s.prompts, answer));
+                    }
+                }
+                if reread {
+                    // The turn under way is read again as it ends; one that has ended, at once.
+                    if !turns.iter().any(|(t, ..)| t == id) {
+                        rereads.push((id.clone(), *serial));
+                    }
+                } else if hello.lost {
+                    let mut appended: Vec<TranscriptEntry> = s.flush().into_iter().collect();
+                    appended.extend(s.record(
+                        TranscriptEntryRole::System,
+                        vec![TranscriptBlock::Text { text: RELAY_GAP.into() }],
+                        false,
+                    ));
+                    gaps.push((id.clone(), appended));
+                }
+                s.status();
+            }
+        }
+        // What the relay gives again is heard by the sessions, now theirs.
+        reading.go();
+        for (id, serial, prompt, answer) in turns {
+            let me = self.clone();
+            let closed = self.o.flavor.disconnected();
+            tokio::spawn(async move {
+                let answer = answer.await.unwrap_or(Err(RpcError::Closed(closed)));
+                me.turn_ended(&id, serial, prompt, answer).await;
+                if reread {
+                    me.read_again(&id, serial).await;
+                }
+            });
+        }
+        for (id, serial) in rereads {
+            let me = self.clone();
+            tokio::spawn(async move { me.read_again(&id, serial).await });
+        }
+        if let Some(account) = quota {
+            let (me, rpc) = (self.clone(), rpc.clone());
+            tokio::spawn(async move { me.read_account(&rpc, account.as_deref()).await });
+        }
+        for (id, appended) in gaps {
+            self.appended(&id, appended);
+        }
+        log!(
+            "attached again to the relay {name} of {} (gasho-daemon {}): {} sessions go on",
+            self.o.flavor.name,
+            hello.version,
+            sessions.len()
+        );
+    }
+
+    /// What the agent said while gasho-daemon was away, past what its relay kept: the last turn Gasho has, as the agent
+    /// gives it when read again (read_conversation), after a word of why it is there again. Else (it cannot be read)
+    /// the conversation says something is missing.
+    async fn read_again(self: &Arc<Self>, id: &str, serial: u64) {
+        let read = self.read_conversation(id).await;
+        let appended = {
+            let mut inner = self.lock();
+            let Some(s) = inner.session(id, serial) else { return };
+            let mut appended: Vec<TranscriptEntry> = s.flush().into_iter().collect();
+            match read {
+                Ok(replayed) => {
+                    let again = last_turn_again(&s.saved.entries, s.saved.dropped_said, replayed);
+                    appended.extend(s.record(
+                        TranscriptEntryRole::System,
+                        vec![TranscriptBlock::Text {
+                            text: RELAY_READ_AGAIN.into(),
+                        }],
+                        false,
+                    ));
+                    let at = now_ms();
+                    for (i, e) in again.into_iter().enumerate() {
+                        let e = TranscriptEntry {
+                            uuid: format!("{id}:again:{at}:{i}"),
+                            ..e
+                        };
+                        s.keep(e.clone());
+                        appended.push(e);
+                    }
+                }
+                Err(e) => {
+                    log!(
+                        "could not read {}'s session {id} again after its relay: {e}",
+                        self.o.flavor.name
+                    );
+                    appended.extend(s.record(
+                        TranscriptEntryRole::System,
+                        vec![TranscriptBlock::Text { text: RELAY_GAP.into() }],
+                        false,
+                    ));
+                }
+            }
+            appended
+        };
+        self.appended(id, appended);
+        self.save().await;
+    }
+
+    /// gasho-daemon ends (an update, or the service stopped): the relays go on, and keep what agy says for the
+    /// gasho-daemon that starts next. What was being written is recorded as it is so far, and the sessions are saved
+    /// with their relays.
+    pub async fn detach_all(&self) {
+        self.exiting.store(true, std::sync::atomic::Ordering::SeqCst);
+        let mut relayed: Vec<Arc<AcpRpc>> = Vec::new();
+        for rpc in self.lock().sessions.values().filter_map(|s| s.rpc.clone()) {
+            if rpc.relayed() && !relayed.iter().any(|r| Arc::ptr_eq(r, &rpc)) {
+                relayed.push(rpc);
+            }
+        }
+        futures_util::future::join_all(relayed.iter().map(|r| r.detach())).await;
+        let appended: Vec<(String, Vec<TranscriptEntry>)> = {
+            let mut inner = self.lock();
+            inner
+                .sessions
+                .values_mut()
+                .filter(|s| s.saved.relay.is_some())
+                .filter_map(|s| s.flush().map(|e| (s.info.session_id.clone(), vec![e])))
+                .collect()
+        };
+        for (id, entries) in appended {
+            self.appended(&id, entries);
+        }
+        self.save().await;
     }
 
     /// The agent the sessions run.
@@ -1808,18 +2207,18 @@ impl AgySessions {
         };
         let shared = self.o.flavor.shared;
         // A shared process (Flavor::shared) is the account's, initialized already; else the session's own.
-        let (starting, rpc, caps) = if shared {
+        let (starting, relay, rpc, caps) = if shared {
             let (starting, caps) = self.process(account.as_deref(), chat).await?;
             let rpc = starting.rpc();
-            (Some(starting), rpc, Some(caps))
+            (Some(starting), self.relay_of(&rpc), rpc, Some(caps))
         } else {
-            let rpc = (self.o.start)(cwd, chat, account.as_deref(), given, self.handler())?;
+            let (relay, rpc) = self.spawn_agent(cwd, chat, account.as_deref(), given).await?;
             // agy says nothing before it is asked: what it says from initialize on is kept until the session is added.
             self.lock().early.push(Early {
                 rpc: Some(rpc.clone()),
                 heard: Vec::new(),
             });
-            (None, rpc, None)
+            (None, relay, rpc, None)
         };
         // A process of its own is closed unless the session is added (also when the launch is given up on).
         let closing = (!shared).then(|| CloseOnDrop::new(&rpc));
@@ -1885,6 +2284,7 @@ impl AgySessions {
             profile: chat.then(|| crate::chat::word_of(&SessionProfile::Chat).to_string()),
             tools,
             account,
+            relay: RelayKept::named(relay),
             ..Saved::default()
         };
         let config = opened.get("configOptions").unwrap_or(&Value::Null);
@@ -2232,17 +2632,23 @@ impl AgySessions {
         let shared = self.o.flavor.shared;
         // The account's shared process (initialized already), or one of the session's own, given the rule.
         let started = if shared {
-            self.process(account.as_deref(), chat)
-                .await
-                .map(|(starting, caps)| (starting.rpc(), Some(starting), Some(caps)))
+            self.process(account.as_deref(), chat).await.map(|(starting, caps)| {
+                let rpc = starting.rpc();
+                (self.relay_of(&rpc), rpc, Some(starting), Some(caps))
+            })
         } else {
-            (self.o.start)(&cwd, chat, account.as_deref(), &instructions, self.handler()).map(|r| (r, None, None))
+            self.spawn_agent(&cwd, chat, account.as_deref(), &instructions)
+                .await
+                .map(|(relay, rpc)| (relay, rpc, None, None))
         };
-        let (rpc, _starting, caps) = match started {
+        let (relay, rpc, _starting, caps) = match started {
             Ok(r) => r,
             Err(e) => return self.failed_to_open(id, serial, e),
         };
-        let before = self.lock().session(id, serial).and_then(|s| s.rpc.replace(rpc.clone()));
+        let before = self.lock().session(id, serial).and_then(|s| {
+            s.saved.relay = RelayKept::named(relay);
+            s.rpc.replace(rpc.clone())
+        });
         // A process of agy the session had (one that did not end) is not left running.
         if let Some(b) = before
             && !Arc::ptr_eq(&b, &rpc)
@@ -2381,6 +2787,7 @@ impl AgySessions {
     fn failed_to_open(&self, id: &str, serial: u64, e: String) -> Result<(), String> {
         if let Some(s) = self.lock().session(id, serial) {
             s.rpc = None;
+            s.saved.relay = None;
             s.hibernated = true;
             s.resume_error = Some(e.clone());
         }
@@ -3288,6 +3695,10 @@ impl AgySessions {
 
     /// The process ended: what was under way ends with it; the next input starts it again.
     fn on_closed(&self, rpc: &Arc<AcpRpc>) {
+        // Detached from its relay as gasho-daemon ends: the relay goes on.
+        if self.exiting.load(std::sync::atomic::Ordering::SeqCst) {
+            return;
+        }
         let ended: Vec<_> = {
             let mut inner = self.lock();
             inner.forget_early(rpc);
@@ -3299,6 +3710,7 @@ impl AgySessions {
                 .filter(|s| s.rpc_is(rpc))
                 .map(|s| {
                     s.rpc = None;
+                    s.saved.relay = None;
                     for c in s.children.values_mut() {
                         c.running = false;
                     }
@@ -3757,6 +4169,7 @@ impl AgySessions {
                 })
                 .filter_map(|s| {
                     s.hibernated = true;
+                    s.saved.relay = None;
                     s.rpc.take().map(|r| (s.info.session_id.clone(), r))
                 })
                 .collect()
@@ -4100,7 +4513,7 @@ impl AgySessions {
     /// One write at a time, renamed over the file, so that an exit while writing leaves the last one.
     async fn save(&self) {
         let _one = self.saving.lock().await;
-        let list: Vec<Saved> = self.lock().sessions.values().map(|s| s.saved.clone()).collect();
+        let list: Vec<Saved> = self.lock().sessions.values().map(Session::saved_now).collect();
         let Ok(text) = serde_json::to_string(&list) else { return };
         write_over(&self.o.file, text).await;
     }

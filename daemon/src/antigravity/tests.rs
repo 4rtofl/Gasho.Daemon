@@ -16,10 +16,12 @@ use serde_json::{Value, json};
 use tokio::sync::Notify;
 
 use super::{
-    ANTIGRAVITY, AgyImage, AgyInput, AgyOptions, AgySessions, AgySwitch, Ask, Flavor, KnownModel, LEVELS, LOGIN,
-    NOT_WORKING, Opening, QWEN, QWEN_LEVELS, QWEN_LOGIN, QWEN_NO_KEY, Session, agy_version_of, gasho_tool_allowed,
-    learn, level_for, ms_of_iso, question_of, reply_of,
+    ANTIGRAVITY, AgyImage, AgyInput, AgyOptions, AgyRelay, AgySessions, AgySwitch, Ask, Flavor, KnownModel, LEVELS,
+    LOGIN, NOT_WORKING, Opening, QWEN, QWEN_LEVELS, QWEN_LOGIN, QWEN_NO_KEY, Session, agy_version_of,
+    gasho_tool_allowed, learn, level_for, ms_of_iso, question_of, reply_of,
 };
+use crate::acp_relay::tests::fake_launch;
+use crate::acp_relay::{AgentCommand, Relays, Speaks};
 use crate::acp_rpc::tests::{FakeAgy, until};
 use crate::codex_sessions::Folder;
 use crate::session_args::Tools;
@@ -44,11 +46,18 @@ struct Setup {
     steps: Arc<AtomicBool>,
     /// The agent the sessions run.
     flavor: &'static Flavor,
+    /// The setting acp-relay: its sessions' agents run in relays (acp_relay.rs), which run in this process.
+    relay_on: Arc<AtomicBool>,
+    /// How the relays started from now on speak, and how much they keep while nobody is attached.
+    speaks: Arc<Mutex<Speaks>>,
+    keep: Option<u64>,
+    relays: PathBuf,
 }
 
 impl Setup {
     fn new() -> Setup {
-        let dir = tempfile::tempdir().unwrap();
+        // Under /tmp: the relays' sockets are in it, and the temporary folder of macOS is too deep for their paths.
+        let dir = tempfile::Builder::new().prefix("ga").tempdir_in("/tmp").unwrap();
         let cwd = dir.path().join("work");
         std::fs::create_dir(&cwd).unwrap();
         let mut s = Setup {
@@ -66,9 +75,47 @@ impl Setup {
             visuals: Arc::default(),
             steps: Arc::default(),
             flavor: &ANTIGRAVITY,
+            relay_on: Arc::default(),
+            speaks: Arc::new(Mutex::new(Speaks::this())),
+            keep: None,
+            relays: PathBuf::new(),
         };
+        s.relays = s._dir.path().join("acp-relays").join("antigravity");
         s.sessions = s.make();
         s
+    }
+
+    /// The same, with the setting acp-relay on.
+    fn relayed(flavor: &'static Flavor) -> Setup {
+        let mut s = Setup::new();
+        s.flavor = flavor;
+        s.relay_on.store(true, Ordering::SeqCst);
+        s.sessions = s.make();
+        s
+    }
+
+    /// The relays that run.
+    fn running_relays(&self) -> Vec<String> {
+        self.relay_set().names()
+    }
+
+    fn relay_set(&self) -> Relays {
+        let mut r = Relays::new(self.relays.clone(), fake_launch(self.agy.clone(), self.speaks.clone()));
+        if let Some(k) = self.keep {
+            r = r.keeping(k);
+        }
+        r
+    }
+
+    /// gasho-daemon ends (as it does to be updated or stopped by the service).
+    async fn stop(&self) {
+        self.sessions.detach_all().await;
+    }
+
+    /// gasho-daemon starts again, with what it kept.
+    async fn start_again(&mut self) {
+        self.sessions = self.make();
+        self.sessions.load().await;
     }
 
     /// The same, running Qwen Code's flavor.
@@ -132,6 +179,28 @@ impl Setup {
                 logged_out.fetch_add(1, Ordering::SeqCst);
             }),
             models_changed: Arc::new(|| {}),
+            relay: Some(AgyRelay {
+                relays: Arc::new(self.relay_set()),
+                on: {
+                    let on = self.relay_on.clone();
+                    Arc::new(move || on.load(Ordering::SeqCst))
+                },
+                command: Arc::new(|cwd, chat, _account, instructions| {
+                    let mut args = vec!["acp".to_string()];
+                    if !instructions.is_empty() {
+                        args.extend(["--append-system-prompt".to_string(), instructions.to_string()]);
+                    }
+                    if chat {
+                        args.extend(["--agent".to_string(), crate::chat::AGY_CHAT_AGENT.to_string()]);
+                    }
+                    Ok(AgentCommand {
+                        bin: "agy".into(),
+                        args,
+                        cwd: cwd.into(),
+                        env: Vec::new(),
+                    })
+                }),
+            }),
         })
     }
 
@@ -200,6 +269,7 @@ fn blank() -> AgyOptions {
         command: Arc::new(|_, _| {}),
         logged_out: Arc::new(|_| {}),
         models_changed: Arc::new(|| {}),
+        relay: None,
     }
 }
 
@@ -1824,4 +1894,232 @@ async fn when_agy_refuses_auto_a_session_starts_in_the_default_mode_with_agys_re
     assert_eq!(modes_set(&s, &id), ["auto"]);
     s.sessions.input(&id, said("最初"), &AgySwitch::default()).await;
     until(|| s.texts(&id).len() == 2).await;
+}
+
+// ---- in relays (the setting acp-relay; 4rtofl/Gasho.Daemon#350) ----
+
+/// What the agent wrote in the session, all of it.
+fn written(s: &Setup, id: &str) -> String {
+    s.texts(id)
+        .into_iter()
+        .filter(|(r, _)| *r == Assistant)
+        .map(|(_, t)| t)
+        .collect()
+}
+
+/// Waits until the agent has received the prompt `text` of the session.
+async fn received_prompt(s: &Setup, id: &str, text: &str) {
+    until(|| {
+        s.agy
+            .conversation(id)
+            .is_some_and(|c| c.said.iter().any(|(r, t)| *r == "user" && t == text))
+    })
+    .await;
+}
+
+/// Waits until the agent has ended its answers to `n` prompts of the session.
+async fn answered(s: &Setup, id: &str, n: usize) {
+    until(|| {
+        s.agy
+            .conversation(id)
+            .is_some_and(|c| c.said.iter().filter(|(r, _)| *r == "agent").count() >= n)
+    })
+    .await;
+}
+
+/// A session in a relay whose turn goes on while gasho-daemon is away, and ends then: what it said meanwhile and the
+/// end of the turn are in the conversation once gasho-daemon is back, and the session did not hibernate.
+async fn a_turn_goes_on_over_a_restart(flavor: &'static Flavor) {
+    let mut s = Setup::relayed(flavor);
+    let id = s.launch().await;
+    // The agent runs as the relay's child: started by the relay, and gasho-daemon is connected to the relay's socket.
+    assert_eq!(s.running_relays().len(), 1);
+    assert_eq!(s.agy.world.lock().unwrap().starts.len(), 1);
+    let r = s.sessions.input(&id, said("区切りて"), &AgySwitch::default()).await;
+    assert!(r.ok);
+    received_prompt(&s, &id, "区切りて").await;
+    assert_eq!(s.info(&id).status, SessionStatus::Busy);
+
+    s.stop().await;
+    s.agy.release();
+    answered(&s, &id, 1).await;
+    s.start_again().await;
+    // Not started again: the same process of the agent goes on.
+    assert_eq!(s.agy.world.lock().unwrap().started, 1);
+    s.idle(&id).await;
+    assert!(s.info(&id).hibernation.is_none());
+    assert_eq!(written(&s, &id), "書きはじめ。書きおわり。応答：区切りて（text）");
+    until(|| s.events().contains(&"Stop".to_string())).await;
+    assert!(s.agy.received("session/resume").is_empty());
+    assert_eq!(s.agy.received("initialize").len(), 1);
+}
+
+#[tokio::test]
+async fn in_a_relay_a_session_of_antigravity_goes_on_with_its_turn_over_a_restart_of_gasho_daemon() {
+    a_turn_goes_on_over_a_restart(&ANTIGRAVITY).await;
+}
+
+#[tokio::test]
+async fn in_a_relay_a_session_of_qwen_code_goes_on_with_its_turn_over_a_restart_of_gasho_daemon() {
+    a_turn_goes_on_over_a_restart(&QWEN).await;
+}
+
+#[tokio::test]
+async fn in_a_relay_a_permission_asked_while_gasho_daemon_was_away_is_shown_after_it_is_back_and_its_answer_reaches_agy()
+ {
+    let mut s = Setup::relayed(&ANTIGRAVITY);
+    let id = s.launch().await;
+    s.sessions.input(&id, said("区切り権限"), &AgySwitch::default()).await;
+    received_prompt(&s, &id, "区切り権限").await;
+    s.stop().await;
+    s.agy.release();
+    until(|| s.agy.world.lock().unwrap().asked == 1).await;
+    s.start_again().await;
+
+    let permission = s.waiting(&id).await;
+    assert_eq!(s.info(&id).status, SessionStatus::Waiting);
+    assert!(
+        s.sessions
+            .answer(&id, &permission, PermissionDecision::Allow, None)
+            .is_none()
+    );
+    s.idle(&id).await;
+    assert!(written(&s, &id).ends_with("許可を受けました"), "{}", written(&s, &id));
+    assert_eq!(
+        s.agy.conversation(&id).unwrap().said.last().unwrap().1,
+        "許可を受けました"
+    );
+}
+
+#[tokio::test]
+async fn in_a_relay_gasho_daemon_back_does_not_initialize_again_and_what_it_asks_then_is_answered() {
+    let mut s = Setup::relayed(&ANTIGRAVITY);
+    let id = s.launch().await;
+    s.stop().await;
+    s.start_again().await;
+    assert!(s.info(&id).hibernation.is_none());
+    assert_eq!(s.agy.received("initialize").len(), 1);
+    // The model and the level it ran on are known still: switched, and answered.
+    let r = s.sessions.input(&id, said("こんにちは"), &effort("low")).await;
+    assert!(r.ok, "{:?}", r.error);
+    s.idle(&id).await;
+    assert_eq!(s.info(&id).agent_effort.as_deref(), Some("low"));
+    assert_eq!(s.agy.conversation(&id).unwrap().level, "low");
+    assert!(written(&s, &id).contains("応答：こんにちは"));
+    assert_eq!(s.agy.received("initialize").len(), 1);
+}
+
+#[tokio::test]
+async fn in_a_relay_past_what_it_keeps_the_conversation_says_something_is_missing_and_the_turn_still_ends() {
+    let mut s = Setup::relayed(&ANTIGRAVITY);
+    s.keep = Some(300);
+    s.sessions = s.make();
+    let id = s.launch().await;
+    s.sessions.input(&id, said("区切り"), &AgySwitch::default()).await;
+    received_prompt(&s, &id, "区切り").await;
+    s.stop().await;
+    for i in 0..50 {
+        s.agy.say(&id, &format!("出力{i:02}。"));
+    }
+    s.agy.release();
+    answered(&s, &id, 1).await;
+    s.start_again().await;
+    s.idle(&id).await;
+    until(|| s.events().contains(&"Stop".to_string())).await;
+    let gap = s
+        .texts(&id)
+        .into_iter()
+        .any(|(r, t)| r == System && t == super::RELAY_GAP);
+    assert!(gap, "{:?}", s.texts(&id));
+    assert!(!written(&s, &id).contains("出力49。"));
+}
+
+#[tokio::test]
+async fn in_a_relay_removing_the_session_ends_its_relay_and_agy_and_an_agy_that_ends_ends_its_relay() {
+    let s = Setup::relayed(&ANTIGRAVITY);
+    let id = s.launch().await;
+    assert!(s.sessions.remove(&id).await.ok);
+    until(|| s.agy.world.lock().unwrap().running == 0 && s.running_relays().is_empty()).await;
+
+    let id = s.launch().await;
+    assert_eq!(s.running_relays().len(), 1);
+    s.agy.end();
+    until(|| s.info(&id).hibernation == Some(SessionInfoHibernation::Hibernated)).await;
+    until(|| s.running_relays().is_empty()).await;
+    // The next input starts agy again, in a relay of its own.
+    s.sessions.input(&id, said("また"), &AgySwitch::default()).await;
+    until(|| written(&s, &id).contains("応答：また")).await;
+    assert_eq!(s.running_relays().len(), 1);
+}
+
+#[tokio::test]
+async fn with_acp_relay_off_agy_runs_as_gasho_daemons_child_and_a_restart_hibernates_it_until_the_next_input() {
+    let mut s = Setup::new();
+    let id = s.launch().await;
+    assert!(s.running_relays().is_empty());
+    s.sessions.input(&id, said("こんにちは"), &AgySwitch::default()).await;
+    s.idle(&id).await;
+    s.stop().await;
+    s.start_again().await;
+    assert_eq!(s.info(&id).hibernation, Some(SessionInfoHibernation::Hibernated));
+    s.sessions.input(&id, said("続き"), &AgySwitch::default()).await;
+    s.idle(&id).await;
+    until(|| written(&s, &id).contains("応答：続き")).await;
+    assert_eq!(s.agy.received("session/resume").len(), 1);
+    assert!(s.running_relays().is_empty());
+}
+
+#[tokio::test]
+async fn gasho_daemon_attaches_again_to_a_relay_an_older_version_started_and_stops_one_whose_protocol_it_does_not_speak()
+ {
+    let mut s = Setup::relayed(&ANTIGRAVITY);
+    // The relays started from now on speak so.
+    *s.speaks.lock().unwrap() = Speaks {
+        protocol: crate::acp_relay::PROTOCOL,
+        version: "1.0.0".into(),
+    };
+    let older = s.launch().await;
+    *s.speaks.lock().unwrap() = Speaks {
+        protocol: crate::acp_relay::PROTOCOL + 98,
+        version: "9.0.0".into(),
+    };
+    let other = s.launch().await;
+    s.stop().await;
+    s.start_again().await;
+    // The older one goes on; the other is stopped, and its session hibernates, to go on at its next input.
+    assert!(s.info(&older).hibernation.is_none());
+    assert_eq!(s.info(&other).hibernation, Some(SessionInfoHibernation::Hibernated));
+    until(|| s.running_relays().len() == 1).await;
+    s.sessions.input(&other, said("続き"), &AgySwitch::default()).await;
+    s.idle(&other).await;
+    until(|| written(&s, &other).contains("応答：続き")).await;
+    // Gasho has nothing of its conversation (it said nothing yet): it is loaded.
+    assert_eq!(s.agy.received("session/load").len(), 1);
+}
+
+#[tokio::test]
+async fn gasho_daemon_stops_the_relays_no_session_of_its_own_runs_in_when_it_starts() {
+    let mut s = Setup::relayed(&ANTIGRAVITY);
+    let id = s.launch().await;
+    let (orphan, rpc) = s
+        .relay_set()
+        .start(
+            "Antigravity",
+            AgentCommand {
+                bin: "agy".into(),
+                args: vec!["acp".into()],
+                cwd: s.cwd.clone(),
+                env: Vec::new(),
+            },
+            Arc::new(|_: &Arc<crate::acp_rpc::AcpRpc>, _| {}),
+        )
+        .await
+        .unwrap();
+    rpc.detach().await;
+    assert_eq!(s.running_relays().len(), 2);
+    s.stop().await;
+    s.start_again().await;
+    until(|| s.running_relays().len() == 1).await;
+    assert!(!s.running_relays().contains(&orphan));
+    assert!(s.info(&id).hibernation.is_none());
 }

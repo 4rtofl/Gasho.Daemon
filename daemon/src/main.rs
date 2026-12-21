@@ -18,6 +18,7 @@
 // because both do this (4rtofl/Gasho.Daemon#8).
 mod account_cli;
 mod accounts;
+mod acp_relay;
 mod acp_rpc;
 mod agy_hooks;
 mod agy_usage;
@@ -950,6 +951,8 @@ fn main() -> ExitCode {
         }),
         // Gasho's MCP server on stdio, which the sessions Gasho starts are given (mcp.rs).
         "mcp" => Ok(ExitCode::from(mcp::main(&args[1..]) as u8)),
+        // The relay of an agent over ACP, started by gasho-daemon (acp_relay.rs).
+        "acp-relay" => Ok(ExitCode::from(acp_relay::main(&args[1..]).clamp(0, 255) as u8)),
         // A mock agent, which gasho-daemon runs in place of an agent's CLI when the mocks are on (mock_agents.rs).
         "mock-agent" => Ok(ExitCode::from(mock_agents::main(&args[1..]).clamp(0, 255) as u8)),
         "version" | "--version" => {

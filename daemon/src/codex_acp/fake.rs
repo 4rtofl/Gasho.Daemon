@@ -92,6 +92,8 @@ pub(crate) struct World {
     pub answers: Vec<Value>,
     /// The sessions forked (session/fork): (the source, the copy).
     pub forked: Vec<(String, String)>,
+    /// What the turns of "区切り" wait for, after their first words (release).
+    pub gate: Arc<Notify>,
     next: u64,
 }
 
@@ -168,7 +170,18 @@ impl FakeCodexAcp {
 
     /// A process of the stand-in started with the environment `env`: what comes over it is kept with it (envs_of).
     pub fn connect_with(&self, handler: Handler, env: &[(String, String)]) -> Arc<AcpRpc> {
-        let env = env.to_vec();
+        let (read, write) = self.process(env.to_vec());
+        AcpRpc::over(read, write, handler)
+    }
+
+    /// The same, as a relay starts it: its output and its input.
+    pub fn process(
+        &self,
+        env: Vec<(String, String)>,
+    ) -> (
+        tokio::io::ReadHalf<tokio::io::DuplexStream>,
+        tokio::io::WriteHalf<tokio::io::DuplexStream>,
+    ) {
         let (client, agent) = tokio::io::duplex(1 << 20);
         let (client_read, client_write) = tokio::io::split(client);
         let (agent_read, mut agent_write) = tokio::io::split(agent);
@@ -225,7 +238,12 @@ impl FakeCodexAcp {
             let _ = end_tx.send(());
             drop(conn);
         });
-        AcpRpc::over(client_read, client_write, handler)
+        (client_read, client_write)
+    }
+
+    /// Lets the turns of "区切り" go on past what they wrote first.
+    pub fn release(&self) {
+        self.world.lock().unwrap().gate.notify_one();
     }
 
     /// The messages received of `method`, in order.
@@ -971,6 +989,30 @@ async fn turn(conn: Arc<Conn>, id: Value, session: String, text: String, params:
             )
             .await;
         format!("答え：{}", answer.get("content").cloned().unwrap_or(json!(null)))
+    } else if text.contains("区切り") {
+        // Writes, waits (gasho-daemon may go away meanwhile), and writes on: much of it when asked "たくさん".
+        conn.chunk(&session, "agent_message_chunk", "書きはじめ。");
+        let gate = conn.world.lock().unwrap().gate.clone();
+        gate.notified().await;
+        let mut said = String::from("書きはじめ。");
+        if text.contains("たくさん") {
+            for i in 0..50 {
+                let line = format!("出力{i:02}。");
+                conn.chunk(&session, "agent_message_chunk", &line);
+                said.push_str(&line);
+            }
+        }
+        conn.chunk(&session, "agent_message_chunk", "書きおわり。");
+        said.push_str("書きおわり。");
+        conn.world
+            .lock()
+            .unwrap()
+            .threads
+            .get_mut(&session)
+            .unwrap()
+            .said
+            .push(("agent", said));
+        return finish(String::new(), "end_turn");
     } else if text.contains("長く") {
         conn.chunk(&session, "agent_message_chunk", "書きはじめ。");
         cancel.notified().await;
