@@ -5,12 +5,14 @@
 // How sign.ts chooses how to sign, what it runs codesign and notarytool with, and how it reads what they say, without
 // a Mac nor Apple's secrets (CI has none of them; the job darwin-arm64 signs for real with a certificate of its run):
 // node --test scripts/
+import fs from "node:fs";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   APPLE_SECRETS,
   appleSigning,
   codesignArgs,
+  ENTITLEMENTS,
   developerIdProblem,
   developerIdRequirement,
   IDENTIFIER,
@@ -92,6 +94,15 @@ test("codesign signs with the hardened runtime and the identifier; Apple's times
   assert.equal(trial[3], "--timestamp=none");
   assert.deepEqual(trial.slice(0, 3), ["--force", "--options", "runtime"]);
   assert.equal(trial[5], "org.4rtofl.gasho-terminal-host");
+  assert.ok(!trial.includes("--entitlements"));
+});
+
+test("gasho-daemon is signed with the entitlement to run the code wasmtime compiles", () => {
+  const args = codesignArgs("dir/gasho-daemon", IDENTIFIER, "A".repeat(40), "k", false, ENTITLEMENTS["gasho-daemon"]);
+  const i = args.indexOf("--entitlements");
+  assert.ok(i > 0 && args[i + 1].endsWith("scripts/gasho-daemon.entitlements"), args.join(" "));
+  assert.equal(ENTITLEMENTS["gasho-terminal-host"], undefined);
+  assert.match(fs.readFileSync(ENTITLEMENTS["gasho-daemon"], "utf8"), /<key>com\.apple\.security\.cs\.allow-jit<\/key>\s*<true\/>/);
 });
 
 test("notarytool submits with the App Store Connect API key and waits; its log is asked for with the same key", () => {

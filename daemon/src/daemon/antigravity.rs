@@ -18,9 +18,10 @@ use gasho_protocol::{
 };
 
 use super::{Daemon, every, spawn};
+use crate::acp_relay::{AgentCommand, Relays, process_launch};
 use crate::acp_rpc::AcpRpc;
 use crate::antigravity::{
-    AgyImage, AgyInput, AgyOptions, AgySessions, AgySwitch, Flavor, LOGIN, QWEN_LOGIN, QWEN_NO_KEY,
+    AgyImage, AgyInput, AgyOptions, AgyRelay, AgySessions, AgySwitch, Flavor, LOGIN, QWEN_LOGIN, QWEN_NO_KEY,
 };
 use crate::codex_sessions::Folder;
 use crate::config::DaemonConfig;
@@ -31,6 +32,7 @@ use crate::log;
 use crate::managed::{own_clean_env, session_name};
 use crate::session_args::{GashoMcp, Tools};
 use crate::session_args::{antigravity_instructions, qwen_instructions};
+use crate::terminal::SessionTerminal;
 use crate::util::js_len;
 
 /// How often the repository, branch and worktree of Antigravity's sessions are read again.
@@ -134,12 +136,33 @@ pub(super) fn accounts_codex_acp(cfg: &DaemonConfig) -> crate::accounts::CodexAc
     })
 }
 
+/// The environment an agent of `kind` runs with, as gasho-daemon starts it or a relay does (acp_relay.rs): gasho-daemon's
+/// own (`own`), with its account's (`account_env`, the account's HOME or CODEX_HOME). agy's hooks are told they run in a
+/// session of Gasho's (Gasho's hook asks about writes outside the session's folder only in its sessions); a process of
+/// codex-acp's chats runs its threads as a chat of Codex runs over the app-server (chat.rs).
+pub(crate) fn agent_env(
+    kind: AgentKind,
+    own: Vec<(String, String)>,
+    account_env: &[(String, String)],
+    chat: bool,
+) -> Vec<(String, String)> {
+    let mut env = own;
+    env.extend(account_env.iter().cloned());
+    match kind {
+        AgentKind::Codex if chat => env.push(crate::chat::codex_acp_chat_env()),
+        AgentKind::Codex | AgentKind::Qwen => {}
+        _ => env.push((crate::agy_hooks::SESSION_ENV.into(), "1".into())),
+    }
+    env
+}
+
 /// The sessions of a flavor's agent (Antigravity's or Qwen Code's), which reach the daemon (its folders, the Gasho
 /// server) through `me`. Their conversations are started with the rule that points to the skill in `plugin_dir`.
 pub(super) fn acp_parts(
     flavor: &'static Flavor,
     cfg: &DaemonConfig,
     hub: &Hub,
+    terminals: Arc<dyn SessionTerminal>,
     plugin_dir: Option<&Path>,
     mcp_program: Option<&Path>,
     me: &Arc<OnceLock<Weak<Daemon>>>,
@@ -173,6 +196,41 @@ pub(super) fn acp_parts(
                 .unwrap_or_default()
         }
     };
+    // The agent a session runs, and the environment of its account (also in the command's).
+    let commands = Arc::new(
+        move |cwd: &str,
+              chat: bool,
+              account: Option<&str>,
+              instructions: &str|
+              -> Result<(AgentCommand, Vec<(String, String)>), String> {
+            let args = if codex {
+                Vec::new()
+            } else if qwen {
+                let mut args = vec!["--acp".to_string()];
+                if !instructions.is_empty() {
+                    args.extend(["--append-system-prompt".to_string(), instructions.to_string()]);
+                }
+                args
+            } else if chat {
+                crate::chat::prepare_agy_chat(Path::new(cwd), &agy_hook_program())
+                    .map_err(|e| format!("チャットの設定をフォルダーに書けませんでした：{e}"))?;
+                crate::chat::agy_chat_args()
+            } else {
+                vec!["acp".to_string()]
+            };
+            let account_env = if qwen { Vec::new() } else { account_env(account) };
+            let env = agent_env(flavor.kind, own_clean_env().into_iter().collect(), &account_env, chat);
+            Ok((
+                AgentCommand {
+                    bin: bin.clone(),
+                    args,
+                    cwd: cwd.into(),
+                    env,
+                },
+                account_env,
+            ))
+        },
+    );
     AgySessions::new(AgyOptions {
         flavor,
         file: cfg.state_dir.join(match flavor.kind {
@@ -212,61 +270,73 @@ pub(super) fn acp_parts(
         // (accounts.rs): one added from Gasho as the HOME of its own. `qwen --acp`, with the rule (and no account).
         // codex-acp, with no arguments: one process runs every session of an account, with its CODEX_HOME, and another
         // its chats, with the config of a chat.
-        start: Arc::new(move |cwd, chat, account, instructions, handler| {
-            if codex {
-                let mut env: Vec<(String, String)> = own_clean_env().into_iter().collect();
-                env.extend(account_env(account));
-                // A process of chats runs its threads as a chat of Codex runs over the app-server (chat.rs).
-                if chat {
-                    env.push(crate::chat::codex_acp_chat_env());
-                }
-                #[cfg(test)]
-                if let Some((_, fake, starts)) = TEST_CODEX_ACP.lock().unwrap().iter().find(|(b, _, _)| *b == bin) {
-                    starts.lock().unwrap().push(env.clone());
-                    return Ok(fake.connect_with(handler, &env));
-                }
-                return AcpRpc::spawn(flavor.name, &bin, &[], cwd, &env, handler);
-            }
-            let args = if qwen {
-                let mut args = vec!["--acp".to_string()];
-                if !instructions.is_empty() {
-                    args.extend(["--append-system-prompt".to_string(), instructions.to_string()]);
-                }
-                args
-            } else if chat {
-                crate::chat::prepare_agy_chat(Path::new(cwd), &agy_hook_program())
-                    .map_err(|e| format!("チャットの設定をフォルダーに書けませんでした：{e}"))?;
-                crate::chat::agy_chat_args()
-            } else {
-                vec!["acp".to_string()]
-            };
-            let account_env = if qwen { Vec::new() } else { account_env(account) };
-            #[cfg(test)]
-            if let Some(fake) = TEST_AGY
-                .lock()
-                .unwrap()
-                .iter()
-                .find(|(b, _)| *b == bin)
-                .map(|(_, f)| f.clone())
-            {
-                // The tests see the HOME of an account added from Gasho as one more word.
-                let mut args = args.clone();
-                args.extend(
-                    account_env
+        start: {
+            let commands = commands.clone();
+            Arc::new(
+                move |cwd: &str,
+                      chat: bool,
+                      account: Option<&str>,
+                      instructions: &str,
+                      handler: crate::acp_rpc::Handler|
+                      -> Result<Arc<AcpRpc>, String> {
+                    let (c, account_env) = commands(cwd, chat, account, instructions)?;
+                    #[cfg(test)]
+                    if codex
+                        && let Some((_, fake, starts)) =
+                            TEST_CODEX_ACP.lock().unwrap().iter().find(|(b, _, _)| *b == c.bin)
+                    {
+                        starts.lock().unwrap().push(c.env.clone());
+                        return Ok(fake.connect_with(handler, &c.env));
+                    }
+                    #[cfg(test)]
+                    if let Some(fake) = TEST_AGY
+                        .lock()
+                        .unwrap()
                         .iter()
-                        .filter(|(k, _)| k == "HOME")
-                        .map(|(k, v)| format!("{k}={v}")),
-                );
-                return Ok(fake.connect_in(cwd, &args, handler));
-            }
-            // Its hooks inherit it: Gasho's hook asks about writes outside the session's folder only in its sessions.
-            let mut env: Vec<(String, String)> = own_clean_env().into_iter().collect();
-            env.extend(account_env);
-            if !qwen {
-                env.push((crate::agy_hooks::SESSION_ENV.into(), "1".into()));
-            }
-            let words: Vec<&str> = args.iter().map(String::as_str).collect();
-            AcpRpc::spawn(flavor.name, &bin, &words, cwd, &env, handler)
+                        .find(|(b, _)| *b == c.bin)
+                        .map(|(_, f)| f.clone())
+                    {
+                        // The tests see the HOME of an account added from Gasho as one more word.
+                        let mut args = c.args.clone();
+                        args.extend(
+                            account_env
+                                .iter()
+                                .filter(|(k, _)| k == "HOME")
+                                .map(|(k, v)| format!("{k}={v}")),
+                        );
+                        return Ok(fake.connect_in(cwd, &args, handler));
+                    }
+                    let _ = account_env;
+                    let words: Vec<&str> = c.args.iter().map(String::as_str).collect();
+                    AcpRpc::spawn(flavor.name, &c.bin, &words, cwd, &c.env, handler)
+                },
+            )
+        },
+        // With the setting acp-relay, in a relay of its own (acp_relay.rs): started from this release's gasho-daemon,
+        // in a systemd scope of its own as the terminals are.
+        relay: Some(AgyRelay {
+            relays: Arc::new(Relays::new(
+                cfg.state_dir.join("acp-relays").join(match flavor.kind {
+                    AgentKind::Qwen => "qwen",
+                    AgentKind::Codex => "codex",
+                    _ => "antigravity",
+                }),
+                process_launch(
+                    crate::install::this_release_program(),
+                    own_clean_env(),
+                    Arc::new(move |name: String, command: Vec<String>| {
+                        let terminals = terminals.clone();
+                        Box::pin(async move { terminals.in_own_scope(&name, command).await })
+                    }),
+                ),
+            )),
+            on: {
+                let state_dir = cfg.state_dir.clone();
+                Arc::new(move || crate::settings::read(&state_dir).acp_relay)
+            },
+            command: Arc::new(move |cwd, chat, account, instructions| {
+                commands(cwd, chat, account, instructions).map(|(c, _)| c)
+            }),
         }),
         describe: {
             let daemon = daemon.clone();

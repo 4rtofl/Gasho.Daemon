@@ -268,7 +268,7 @@ pub fn codex_conversation(thread: &Value) -> Option<PastConversation> {
 /// Claude Code's and Codex's conversations together, the latest first, at most `limit`.
 pub fn merged(mut claude: Vec<PastConversation>, codex: Vec<PastConversation>, limit: usize) -> Vec<PastConversation> {
     claude.extend(codex);
-    claude.sort_by(|a, b| b.last_activity_at.0.cmp(&a.last_activity_at.0));
+    claude.sort_by_key(|a| std::cmp::Reverse(a.last_activity_at.0));
     claude.truncate(limit);
     claude
 }
