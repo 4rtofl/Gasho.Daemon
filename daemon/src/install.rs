@@ -441,6 +441,66 @@ mod tests {
     }
 
     #[test]
+    fn on_macos_the_service_starts_the_copy_and_elsewhere_current_through_the_script() {
+        let l = layout_in(Path::new("/h/d"));
+        let managed = Install::Managed {
+            version: "1.0.0".into(),
+        };
+        let (argv, cwd) = service_command_on("macos", &managed, "/usr/bin/node", Path::new("/h"), &l);
+        assert_eq!(argv, vec!["/h/d/gasho-daemon".to_string()]);
+        assert_eq!(argv, copy_argv(&l));
+        assert_eq!(cwd, Path::new("/h"));
+        let (argv, _) = service_command_on("linux", &managed, "/usr/bin/node", Path::new("/h"), &l);
+        assert_eq!(argv, managed_argv("/usr/bin/node", &l));
+        // Built from a clone: the program itself, on either.
+        let built = Install::Repo {
+            program: "/src/target/release/gasho-daemon".into(),
+        };
+        for os in ["macos", "linux"] {
+            let (argv, _) = service_command_on(os, &built, "/usr/bin/node", Path::new("/h"), &l);
+            assert_eq!(argv, vec!["/src/target/release/gasho-daemon"], "{os}");
+        }
+    }
+
+    #[test]
+    fn the_copy_launchd_starts_runs_as_it_is_only_when_it_is_of_the_version_current_links_to() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let l = layout_in(dir.path());
+        // Nothing installed yet (no `current`): as it is.
+        assert_eq!(copy_start(&l, "1.2.0"), CopyStart::Run);
+        let program = |v: &str| {
+            let b = binary_in(&version_dir(&l, v));
+            std::fs::create_dir_all(b.parent().unwrap()).unwrap();
+            std::fs::write(&b, "#!/bin/sh\n").unwrap();
+            std::fs::set_permissions(&b, std::fs::Permissions::from_mode(0o755)).unwrap();
+            std::fs::canonicalize(&b).unwrap()
+        };
+        let (before, after) = (program("1.1.0"), program("1.2.0"));
+        let link = |v: &str| {
+            let _ = std::fs::remove_file(&l.current);
+            std::os::unix::fs::symlink(Path::new("versions").join(v), &l.current).unwrap();
+        };
+        link("1.2.0");
+        assert_eq!(copy_start(&l, "1.2.0"), CopyStart::Run);
+        // An update switched `current` and ended: the copy, still the version before, is replaced with the new one.
+        assert_eq!(copy_start(&l, "1.1.0"), CopyStart::Replace(after));
+        // Its trial went back: the copy, now the new version, is replaced with the version before.
+        link("1.1.0");
+        assert_eq!(copy_start(&l, "1.2.0"), CopyStart::Replace(before));
+        // The TypeScript gasho-daemon in `current` (gone back to it): Node.js on its lib/cli.js, as SERVICE_SCRIPT ran it.
+        let cli = cli_in(&version_dir(&l, "0.41.0"));
+        std::fs::create_dir_all(cli.parent().unwrap()).unwrap();
+        std::fs::write(&cli, "").unwrap();
+        link("0.41.0");
+        assert_eq!(copy_start(&l, "1.2.0"), CopyStart::TypeScript(cli_in(&l.current)));
+        // A version's folder with neither: as it is.
+        std::fs::create_dir_all(version_dir(&l, "1.3.0")).unwrap();
+        link("1.3.0");
+        assert_eq!(copy_start(&l, "1.2.0"), CopyStart::Run);
+    }
+
+    #[test]
     fn the_script_runs_current_s_gasho_daemon_else_the_typescript_cli_js() {
         let dir = tempfile::tempdir().unwrap();
         let current = dir.path().join("current");

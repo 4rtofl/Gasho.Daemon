@@ -12,10 +12,12 @@
 #   - the release: versions/<version>/ (flat, with the links for the TypeScript skills and for the TypeScript one to
 #     take it for installed), `current`,
 #     ~/.local/bin/gasho-daemon, the service's file; `gasho-daemon version` through the link says the version
+#   - on macOS, launchd's agent starts the copy of current's gasho-daemon at a path that stays across versions
+#     (copy_argv and place_service_copy in daemon/src/install.rs); elsewhere the service runs current, and there is no
+#     copy
 #   - with a registration in ~/.config/gasho/daemon.json (written before by the caller), the service runs: its hook
-#     server answers and `gasho-daemon session list` reaches it through its control socket. On macOS it runs from the
-#     copy of current's gasho-daemon at a path that stays across versions (place_service_copy in daemon/src/install.rs);
-#     elsewhere there is no copy
+#     server answers and `gasho-daemon session list` reaches it through its control socket. On macOS, launchd started
+#     the copy itself (launchctl print's program), and it runs from there
 #
 #   sh scripts/check-install.sh [dist/release]
 set -eu
@@ -71,11 +73,19 @@ said=$("$root/current/node_modules/@4rtofl/gasho-daemon/bin/gasho-daemon" versio
 said=$("$root/current/node_modules/@4rtofl/gasho-daemon/native/$machine/gasho-daemon" version)
 [ "$said" = "$version" ] || fail "the link at native/$machine/gasho-daemon says $said, not $version"
 case $(uname -s) in
-  Darwin) service="$HOME/Library/LaunchAgents/local.gasho.daemon.plist" ;;
-  *) service="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/gasho-daemon.service" ;;
+  Darwin)
+    service="$HOME/Library/LaunchAgents/local.gasho.daemon.plist"
+    runs="$root/gasho-daemon"
+    grep -q "<string>$runs</string>" "$service" || fail "$service does not start $runs"
+    cmp -s "$runs" "$root/versions/$version/gasho-daemon" || fail "$runs is not a copy of versions/$version/gasho-daemon"
+    ;;
+  *)
+    service="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/gasho-daemon.service"
+    runs="$root/current"
+    grep -q "$runs" "$service" || fail "$service does not run $runs"
+    ;;
 esac
-grep -q "$root/current" "$service" || fail "$service does not run $root/current"
-echo "✓ installed gasho-daemon $version; $service runs $root/current"
+echo "✓ installed gasho-daemon $version; $service runs $runs"
 
 if [ -f "${GASHO_DAEMON_CONFIG:-$HOME/.config/gasho/daemon.json}" ]; then
   echo "--- the service"
@@ -91,7 +101,10 @@ if [ -f "${GASHO_DAEMON_CONFIG:-$HOME/.config/gasho/daemon.json}" ]; then
   "$HOME/.local/bin/gasho-daemon" session list || fail "gasho-daemon session list does not reach the service's gasho-daemon"
   if [ "$(uname -s)" = Darwin ]; then
     cmp -s "$root/gasho-daemon" "$root/versions/$version/gasho-daemon" || fail "$root/gasho-daemon is not a copy of versions/$version/gasho-daemon"
-    pid=$(launchctl print "gui/$(id -u)/local.gasho.daemon" | sed -n 's/^[[:space:]]*pid = //p')
+    agent=$(launchctl print "gui/$(id -u)/local.gasho.daemon")
+    program=$(printf '%s\n' "$agent" | sed -n 's/^[[:space:]]*program = //p')
+    [ "$program" = "$root/gasho-daemon" ] || fail "launchd starts $program, not $root/gasho-daemon"
+    pid=$(printf '%s\n' "$agent" | sed -n 's/^[[:space:]]*pid = //p')
     runs=$(ps -ww -o args= -p "$pid")
     [ "$runs" = "$root/gasho-daemon run" ] || fail "the service runs $runs, not $root/gasho-daemon run"
   else
