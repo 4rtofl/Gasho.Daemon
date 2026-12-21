@@ -495,20 +495,32 @@ impl Daemon {
                 limit,
                 turns,
             } if self.acp_has(&session_id) => {
-                let acp = self.acp_of(&session_id)?;
-                let (entries, start, total, error) = acp.page(&session_id, before.map(|b| b.0), limit.0);
-                // The turns are told only to a screen that asks for them.
-                let turns = (turns == Some(true) && error.is_none())
-                    .then(|| self.titled(&session_id, &acp.turns(&session_id).unwrap_or_default()));
-                self.hub.send(DaemonToHub::TranscriptPage {
-                    request_id,
-                    session_id,
-                    entries,
-                    start: Int(start),
-                    total: Int(total),
-                    error,
-                    turns,
-                });
+                let acp = self.acp_of(&session_id)?.clone();
+                // What Gasho let go of is read from the agent first (codex-acp's _session/read); else answered at once.
+                let (id, read) = (session_id.clone(), acp.clone());
+                let now = (!acp.reads_older(&session_id)).then(|| acp.page(&session_id, before.map(|b| b.0), limit.0));
+                let send = move |d: &Daemon, page: (Vec<gasho_protocol::TranscriptEntry>, i64, i64, Option<String>)| {
+                    let (entries, start, total, error) = page;
+                    // The turns are told only to a screen that asks for them.
+                    let turns = (turns == Some(true) && error.is_none())
+                        .then(|| d.titled(&session_id, &acp.turns(&session_id).unwrap_or_default()));
+                    d.hub.send(DaemonToHub::TranscriptPage {
+                        request_id,
+                        session_id,
+                        entries,
+                        start: Int(start),
+                        total: Int(total),
+                        error,
+                        turns,
+                    });
+                };
+                match now {
+                    Some(page) => send(self, page),
+                    None => spawn(self, move |d| async move {
+                        let page = read.read_page(&id, before.map(|b| b.0), limit.0).await;
+                        send(&d, page);
+                    }),
+                }
             }
             H::SessionSkills { request_id, session_id } if self.acp_has(&session_id) => {
                 let r = self.acp_of(&session_id)?.skills(&session_id);
@@ -695,7 +707,7 @@ impl Daemon {
     /// be used.
     pub(crate) async fn antigravity_history(&self, folder: &str, subfolders: bool) -> Vec<PastConversation> {
         let mut all = Vec::new();
-        // Codex's are listed by its app-server (codex_history), once.
+        // Codex's are listed by codex_history (over its app-server or codex-acp), once.
         for acp in [&self.antigravity, &self.qwen] {
             if !self.acp_available(acp.flavor()) {
                 continue;

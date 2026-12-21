@@ -1097,6 +1097,15 @@ impl Daemon {
                 };
             return self.fork_codex(session_id, name, chrome, Some(account)).await;
         }
+        // One of Codex over codex-acp is forked there (session/fork), with its account or the one asked for.
+        if self.codex_acp.has(session_id) {
+            let account =
+                match self.account_to_start(Some(AgentKind::Codex), account, self.codex_acp.account_of(session_id)) {
+                    Ok(a) => a,
+                    Err(e) => return error(e),
+                };
+            return self.fork_codex_acp(session_id, name, chrome, Some(account)).await;
+        }
         if self.acp_has(session_id) {
             return self.fork_antigravity(session_id);
         }
