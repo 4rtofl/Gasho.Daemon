@@ -337,7 +337,7 @@ mod tests {
         assert_eq!(lists(&mut sent), [json!(["sessions", null, ["b", "a"]])]);
 
         d.on_hub_message(HubToDaemon::HubFeatures {
-            features: vec![SESSIONS_CHANGED.into()],
+            features: vec![gasho_protocol::HubFeature::SessionsChanged],
         });
         track("b", 4);
         d.emit_sessions();

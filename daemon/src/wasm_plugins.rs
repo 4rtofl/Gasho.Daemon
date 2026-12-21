@@ -134,6 +134,9 @@ impl Fail {
     }
 }
 
+/// What a hub part's method returned (hub.call), or why it failed, for the person.
+pub(crate) type HubAnswer = Result<Option<Value>, String>;
+
 type Reply<T> = oneshot::Sender<Result<T, Fail>>;
 
 /// What is asked of a part's store.
@@ -232,7 +235,7 @@ struct Inner {
     serial: u64,
     closed: bool,
     shared_asks: HashMap<String, oneshot::Sender<Option<String>>>,
-    hub_asks: HashMap<String, oneshot::Sender<Result<Option<Value>, String>>>,
+    hub_asks: HashMap<String, oneshot::Sender<HubAnswer>>,
     next_ask: u64,
     /// The Gasho server relays hub.call to the hub parts (hub.features "plugin.hub"): forgotten at each welcome.
     relays_hub_calls: bool,
@@ -994,7 +997,7 @@ impl WasmPlugins {
     }
 
     /// A plugin.hub.call to send: its requestId, and the answer; none when the Gasho server relays none.
-    pub(crate) fn ask_hub(&self) -> Option<(String, oneshot::Receiver<Result<Option<Value>, String>>)> {
+    pub(crate) fn ask_hub(&self) -> Option<(String, oneshot::Receiver<HubAnswer>)> {
         let mut inner = self.inner.lock().unwrap();
         if !inner.relays_hub_calls {
             return None;

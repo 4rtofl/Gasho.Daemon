@@ -173,9 +173,9 @@ impl H {
             .unwrap_or((DaemonPluginStatusState::Off, None))
     }
 
-    /// Waits for `id` to run (compiling may take a while).
+    /// Waits for `id` to run (compiling may take a while: in CI, many tests compile at once).
     async fn running(&self, id: &str) {
-        for _ in 0..1200 {
+        for _ in 0..4800 {
             match self.state(id) {
                 (DaemonPluginStatusState::Running, _) => return,
                 _ => tokio::time::sleep(Duration::from_millis(50)).await,
@@ -624,7 +624,7 @@ async fn hub_call_goes_through_the_gasho_server_to_the_hub_part() {
     let mut h = harness(bytes);
     h.plugins.update(vec![entry("probe", &h.sha, &[], &[])]);
     h.running("probe").await;
-    assert_eq!(h.call("probe", "hub", json!({})).await.unwrap()["user"], NO_HUB);
+    assert_eq!(h.call("probe", "hub", json!({}), false).await.unwrap()["user"], NO_HUB);
 
     h.plugins.relays_hub_calls(true);
     let ask = |plugins: Arc<WasmPlugins>| {
@@ -675,7 +675,7 @@ async fn hub_call_goes_through_the_gasho_server_to_the_hub_part() {
     );
 
     h.plugins.relays_hub_calls(false);
-    assert_eq!(h.call("probe", "hub", json!({})).await.unwrap()["user"], NO_HUB);
+    assert_eq!(h.call("probe", "hub", json!({}), false).await.unwrap()["user"], NO_HUB);
 }
 
 // A call that the Gasho server sends with a caller (daemons.call of the hub part: "hub") gets it as call-context.caller.

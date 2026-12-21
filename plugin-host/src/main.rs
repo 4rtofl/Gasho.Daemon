@@ -121,8 +121,9 @@ async fn serve(cache_dir: PathBuf) -> Result<(), String> {
     let mut buf = Vec::new();
     loop {
         buf.clear();
+        let mut line = (&mut lines).take(MAX_LINE as u64 + 1);
         let read = tokio::select! {
-            r = (&mut lines).take(MAX_LINE as u64 + 1).read_until(b'\n', &mut buf) => r,
+            r = line.read_until(b'\n', &mut buf) => r,
             _ = term.recv() => break,
         };
         match read {

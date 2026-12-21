@@ -106,6 +106,9 @@ impl Fail {
     }
 }
 
+/// What a daemon part's method returned (daemons.call), or why it failed, for the person.
+pub(crate) type DaemonsAnswer = Result<Option<Value>, String>;
+
 type Reply<T> = oneshot::Sender<Result<T, Fail>>;
 
 /// What is asked of a part's store.
@@ -229,7 +232,7 @@ struct Inner {
     serial: u64,
     closed: bool,
     shared_asks: HashMap<String, oneshot::Sender<Option<String>>>,
-    daemons_asks: HashMap<String, oneshot::Sender<Result<Option<Value>, String>>>,
+    daemons_asks: HashMap<String, oneshot::Sender<DaemonsAnswer>>,
     next_ask: u64,
 }
 
@@ -852,7 +855,7 @@ impl HubParts {
     }
 
     /// A daemons.call to send: its requestId, and the answer.
-    pub(crate) fn ask_daemons(&self) -> (String, oneshot::Receiver<Result<Option<Value>, String>>) {
+    pub(crate) fn ask_daemons(&self) -> (String, oneshot::Receiver<DaemonsAnswer>) {
         let mut inner = self.inner.lock().unwrap();
         let id = Self::next_ask(&mut inner, "daemons");
         let (tx, rx) = oneshot::channel();
