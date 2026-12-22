@@ -191,8 +191,8 @@ fn ultracode_set(text: &str) -> Option<bool> {
     }
     let rest = &text[10..];
     for (word, on) in [("on", true), ("off", false)] {
-        if rest.len() >= word.len()
-            && rest[..word.len()].eq_ignore_ascii_case(word)
+        // get: the text may have a character of several bytes here, and slicing inside it would abort gasho-daemon.
+        if rest.get(..word.len()).is_some_and(|w| w.eq_ignore_ascii_case(word))
             && !rest[word.len()..].chars().next().is_some_and(is_word)
         {
             return Some(on);
