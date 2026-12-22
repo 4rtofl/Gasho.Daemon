@@ -7,9 +7,13 @@ SPDX-License-Identifier: MPL-2.0
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-	<!-- wasmtime compiles the plugins' components (plugin API 2) to machine code and runs it: the hardened runtime
-	     allows that only with this (bytecodealliance/wasmtime#11989). -->
+	<!-- wasmtime compiles the plugins' components (plugin API 2) to machine code and runs it, which the hardened
+	     runtime refuses without these. allow-jit alone covers only memory mapped with MAP_JIT, and wasmtime maps its
+	     code without it (bytecodealliance/wasmtime#11989): a Mac with System Integrity Protection on kills gasho-daemon
+	     when a component runs, unless it has allow-unsigned-executable-memory (4rtofl/Gasho.Epic#1319). -->
 	<key>com.apple.security.cs.allow-jit</key>
+	<true/>
+	<key>com.apple.security.cs.allow-unsigned-executable-memory</key>
 	<true/>
 </dict>
 </plist>

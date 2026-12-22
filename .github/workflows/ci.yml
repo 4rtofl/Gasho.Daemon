@@ -231,11 +231,15 @@ jobs:
           GASHO_SIGNING=ad-hoc node scripts/next-release.ts --platform darwin-arm64 --out dist/releases
         env:
           GASHO_CARGO_PROFILE: ci
-      # The signed gasho-daemon (the hardened runtime, with the entitlement allow-jit: scripts/gasho-daemon.entitlements)
-      # runs the code wasmtime compiles: the tests' component, as a daemon part.
+      # The signed gasho-daemon (the hardened runtime, with the entitlements of scripts/gasho-daemon.entitlements) runs
+      # the code wasmtime compiles: the tests' component, as a daemon part. This Mac runs it without the entitlement
+      # allow-unsigned-executable-memory too, which a Mac with System Integrity Protection on does not
+      # (4rtofl/Gasho.Epic#1319): csrutil says which this one is, sign.test.ts checks the entitlements, and
+      # docs/wasm-plugins.md says how to run this on a Mac of one's own.
       - if: steps.build.outcome == 'success'
         name: the signed gasho-daemon runs a component
         run: |
+          csrutil status
           codesign -d --entitlements - native/darwin-arm64/gasho-daemon
           native/darwin-arm64/gasho-daemon wasm-check "$GASHO_WASM_PROBE"
           # How much more memory each part takes: 10 of them at once against 1 (the PR says it).
@@ -246,6 +250,14 @@ jobs:
         with:
           name: native-darwin-arm64
           path: native/
+          if-no-files-found: error
+          retention-days: 3
+      # The tests' component, to run the signed gasho-daemon with on a Mac with System Integrity Protection on.
+      - if: steps.build.outcome == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          name: wasm-probe
+          path: ${{ env.GASHO_WASM_PROBE }}
           if-no-files-found: error
           retention-days: 3
       # darwin-arm64's tarball alone, as the release packs and checks it on macOS (release.yml); the release of both
