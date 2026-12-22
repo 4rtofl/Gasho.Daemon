@@ -42,6 +42,9 @@ const UNKNOWN: &str = "この予約はありません。送ったか、取り消
 pub(crate) struct Scheduled {
     file: PathBuf,
     messages: Mutex<Vec<ScheduledMessage>>,
+    /// Held from a change of the list until the file has it, so that the file ends with the last list. Taken before
+    /// `messages`, which is free meanwhile: reading the list does not wait for the file.
+    saving: Mutex<()>,
     /// Told when the times may have changed: the loop that sends them reads them again.
     changed: Notify,
     /// The list as last told the Gasho server on this connection (JSON).
@@ -72,6 +75,7 @@ impl Scheduled {
         let s = Scheduled {
             file,
             messages: Mutex::new(messages),
+            saving: Mutex::new(()),
             changed: Notify::new(),
             sent: Mutex::new(None),
         };
@@ -173,8 +177,10 @@ impl Scheduled {
             .min()
     }
 
-    /// Changes the list with `f`, and when it says it changed it, saves it and wakes the loop that sends them.
+    /// Changes the list with `f`, and when it says it changed it, saves it and wakes the loop that sends them. One
+    /// change at a time, until it is saved.
     fn change(&self, f: impl FnOnce(&mut Vec<ScheduledMessage>) -> bool) -> bool {
+        let _one = self.saving.lock().expect("scheduled messages' lock");
         let text = {
             let mut list = self.messages.lock().expect("scheduled messages' lock");
             if !f(&mut list) {
