@@ -15,7 +15,7 @@ main のルールセットは、PR に次のチェックを求めます。すべ
 - `fmt`（`reuse lint` も流す。下の「著作権とライセンスの表示」）
 - `clippy (linux-x64)`
 - `test (linux-x64)`（試験の前に、plugin API 2 の試験の component `wasm-host/probe` を `wasm32-wasip3` で作り、`GASHO_WASM_PROBE` で試験に渡す。CI では、これが無いと試験が落ちる）
-- `darwin-arm64`（macOS の job はこれ 1 つ。clippy と test（その前に試験の component を作る）のあと、PR では、darwin-arm64 の release と次の版を release より軽い `ci` の profile で作り、署名した gasho-daemon が試験の component を動かすか（`gasho-daemon wasm-check`。entitlement は `scripts/gasho-daemon.entitlements`。CI の Mac では entitlement が足りなくても動くので、entitlement か wasmtime の版を変えたら、SIP が有効な Mac でも流す。`docs/wasm-plugins.md` の「確かめる」）、tarball・install.sh・update を続けて確かめる。main への push では clippy と test だけを流す。`.github/workflows/ci.yml`）
+- `darwin-arm64`（macOS の job はこれ 1 つ。clippy と test（その前に試験の component を作る）のあと、PR では、darwin-arm64 の release と次の版を release より軽い `ci` の profile で作り、署名した gasho-daemon が試験の component を動かすか（`gasho-daemon wasm-check`。entitlement は `scripts/gasho-daemon.entitlements`。CI の Mac では entitlement が足りなくても動くので、entitlement か wasmtime の版を変えたら、SIP が有効な Mac でも流す。`docs/wasm-plugins.md` の「確かめる」）、tarball・install.sh・update を続けて確かめる。main への push では clippy と test だけを流す。Draft の PR では流れず、Draft を外すと流れる。`.github/workflows/ci.yml`）
 - `protocol`（`protocol/generate.sh` で作り直した `protocol/schema/protocol.schema.json` と `protocol/src/generated.rs` が、リポジトリにあるものと同じか。`daemon/src/plugins.rs` の `PLUGIN_API` が、Gasho.Web の main のプラグインの SDK の `PLUGIN_API` より古くないか。プラグインの WIT の写し `wasm-host/wit` が、Gasho.Plugins の main の `wit/` と同じか（main に `wit/` が無いあいだは比べない。`scripts/check-wit.ts`））
 - `epic-approved`（承認の要る Epic の sub PR を、その Epic の PR が承認されるまで main に入れない。[4rtofl/Gasho.Epic#894](https://github.com/4rtofl/Gasho.Epic/issues/894)）
   - 承認の要る Epic（Epic の bot が、その Epic の PR に承認を求めるもの）の sub PR には、Gasho.Epic の sub PR の bot（Gasho Triage の App）が pending を付けます。Epic の PR が承認されると、Epic の bot が success にします。それまで、必須のチェックが通っても、人の手でもマージできません
@@ -43,7 +43,7 @@ gh pr checks <PR の番号> -R 4rtofl/Gasho.Daemon
 gh run view <run の ID> -R 4rtofl/Gasho.Daemon --log-failed
 ```
 
-試す前にマージされたくないときは、Draft の PR（`gh pr create --draft`）で CI を回します。sub PR の自動マージは Draft を対象にしませんが、CI の `pull_request` は Draft でも走ります。手元でビルドするのは、利用者が頼んだときと、GitHub Actions が使えないときだけです。
+試す前にマージされたくないときは、Draft の PR（`gh pr create --draft`）で CI を回します。sub PR の自動マージは Draft を対象にしませんが、CI の `pull_request` は Draft でも走ります。ただし、macOS の job（`darwin-arm64`）は Draft では流れず、Draft を外すと、push し直さなくても流れます（[4rtofl/Gasho.Epic#1435](https://github.com/4rtofl/Gasho.Epic/issues/1435)）。Draft のあいだは `darwin-arm64` のチェックが付かないので、macOS を通らずにマージされることはありません。手元でビルドするのは、利用者が頼んだときと、GitHub Actions が使えないときだけです。
 
 `protocol/schema/` を変えたときは、Node.js（24 以上）のある所で、次も流します。`git diff` に差分が出たら、作り直したファイルを commit します。CI の `protocol` は、差分が出ると落ちます（`protocol/README.md`）。
 
