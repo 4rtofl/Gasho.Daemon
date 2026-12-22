@@ -84,7 +84,7 @@ fn figures(program: &Program, first: &Tree) -> Vec<Diagnostic> {
         let component = json["component"].as_str().unwrap_or_default();
         let mut result = visuals::check_visual(&json.to_string(), true);
         // The crate tells of a missing source, and looks at the card's too; the card has the title.
-        let alone = matches!(tree.nodes[0].part, Part::Figure(_));
+        let alone = matches!(tree.root().map(|n| &n.part), Some(Part::Figure(_)));
         result
             .warnings
             .retain(|w| w.path != "source" && (alone || w.path != "title"));

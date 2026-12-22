@@ -1562,7 +1562,7 @@ fn after_clear_a_session_started_from_gasho_goes_on_under_its_new_id_with_its_wa
         assert!(saved[0]["inputs"][0]["savedAt"].is_i64());
         assert_eq!(
             saved,
-            json!([{ "sessionId": NEW, "pid": claude, "cwd": folder_of(&f), "name": "-wip", "launchedAt": launched_at, "previousIds": [OLD], "inputs": [{ "text": "次の指示", "savedAt": saved[0]["inputs"][0]["savedAt"] }], "terminal": "t-old" }])
+            json!([{ "sessionId": NEW, "pid": claude, "cwd": folder_of(&f), "name": "-wip", "launchedAt": launched_at, "promptHook": true, "previousIds": [OLD], "inputs": [{ "text": "次の指示", "savedAt": saved[0]["inputs"][0]["savedAt"] }], "terminal": "t-old" }])
         );
         // gasho-daemon session send|remove <the id from before> finds it.
         let listed = d.control_sessions();

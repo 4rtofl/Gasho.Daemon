@@ -65,11 +65,6 @@ impl Cards {
         }
     }
 
-    /// Whether `id` is a call of g2_check not answered yet.
-    pub fn calls(&self, id: &str) -> bool {
-        self.calls.contains_key(id)
-    }
-
     /// A tool's call ended: the text of one of g2_check that did not fail is the session's.
     pub fn answered(&mut self, id: &str, is_error: bool) {
         if let Some(Some(source)) = self.calls.shift_remove(id)

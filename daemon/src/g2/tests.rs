@@ -183,6 +183,12 @@ fn what_is_wrong_in_a_figure_is_told_at_its_tag_and_attribute_in_the_text() {
     let untitled = good.replace(r#"title="上" "#, "");
     let source = format!("<Card title=\"件数\" source=\"見本の数\">\n  {untitled}\n</Card>\n");
     assert_eq!(check(&source).unwrap().found, []);
+    // A figure alone has no card to say what it is.
+    let alone = untitled.replace("<BarChart ", "<BarChart source=\"見本の数\" ");
+    assert_eq!(
+        check(&alone).unwrap().found.iter().map(|d| d.code).collect::<Vec<_>>(),
+        ["F02"]
+    );
     let negative = source.replace("n: 4", "n: 0 - 4");
     let passed = check(&negative).unwrap();
     assert_eq!(passed.found.iter().map(|d| d.code).collect::<Vec<_>>(), ["F02"]);
@@ -203,7 +209,6 @@ fn a_reply_gets_the_whole_text_its_session_passed_and_nothing_for_another_ticket
     own.called("c1", Some(&json!({ "source": BIKE })));
     // Not before the check has ended.
     assert_eq!(attached(&mut own, &reply(BIKE)), []);
-    assert!(own.calls("c1"));
     own.answered("c1", false);
     let got = attached(&mut own, &reply(BIKE));
     assert!(BIKE.chars().count() > 2000);

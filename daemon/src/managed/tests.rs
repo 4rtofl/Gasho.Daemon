@@ -369,7 +369,7 @@ fn a_rename_still_waiting_is_replaced_but_not_one_whose_enter_was_pressed_names_
     assert_eq!(
         unstamped(saved),
         serde_json::json!([{
-            "sessionId": "s1", "terminal": "z1", "pid": 1, "cwd": "/x", "name": "新しい名前", "launchedAt": 1, "forkOf": "s0", "forkedAt": 1,
+            "sessionId": "s1", "terminal": "z1", "pid": 1, "cwd": "/x", "name": "新しい名前", "launchedAt": 1, "forkOf": "s0", "promptHook": true, "forkedAt": 1,
             "inputs": [{ "text": "最初の指示" }, { "text": "/rename b", "entered": true, "enteredAt": 5 }]
         }])
     );
