@@ -255,12 +255,24 @@ mod tests {
         assert!(runs.iter().any(|r| r.skipped.is_some() && r.error.is_some()));
         assert!(runs.iter().any(|r| r.event.kind == AutomationEventKind::Manual));
         assert!(automations.iter().any(|a| a.draft.is_none() && a.last_run_at.is_none()));
-        // Enabled ones run at a time only: GitHub is never read for them.
+        // Enabled ones run at a time, or when a session in the sample folder stops: GitHub is never read for them.
         for a in automations.iter().filter(|a| a.enabled) {
+            let t = a.trigger.as_ref().unwrap();
+            assert!(crate::automations::repo_of(t).is_none(), "{}", a.name);
+        }
+        // Both ways a session stops, and a run on each.
+        for state in ["question", "ended"] {
             assert!(
-                matches!(a.trigger, Some(AutomationTrigger::Schedule { .. })),
-                "{}",
-                a.name
+                automations.iter().any(|a| matches!(&a.trigger,
+                    Some(AutomationTrigger::Session { in_, state: Some(s), .. })
+                        if in_ == "/w" && crate::automations::session_state_word(*s) == state)),
+                "{state}"
+            );
+            assert!(
+                runs.iter().any(|r| r.event.kind == AutomationEventKind::Session
+                    && r.event.state.as_deref() == Some(state)
+                    && r.event.title.is_some()),
+                "{state}"
             );
         }
         for e in automations.iter().filter_map(|a| a.emoji.as_deref()) {
