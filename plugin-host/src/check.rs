@@ -5,7 +5,8 @@
 // `gasho-plugin-host check <hub.wasm>`: runs a component as a hub part, in a folder of its own that is removed after,
 // calls its method "echo" and draws its view "ok" (a page), and says what it answered, how long it took to run and how
 // much memory this process had (the most, before and after). For CI: the signed gasho-plugin-host of darwin-arm64 runs
-// wasmtime's code (the entitlement allow-jit), in Gasho.Daemon's CI and in Gasho.Hub's release.
+// wasmtime's code (the entitlements of scripts/gasho-daemon.entitlements: allow-jit and
+// allow-unsigned-executable-memory, 4rtofl/Gasho.Epic#1319), in Gasho.Daemon's CI and in Gasho.Hub's release.
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;

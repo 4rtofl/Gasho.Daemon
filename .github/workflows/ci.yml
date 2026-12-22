@@ -251,8 +251,10 @@ jobs:
           native/darwin-arm64/gasho-daemon wasm-check "$GASHO_WASM_PROBE"
           # How much more memory each part takes: 10 of them at once against 1 (the PR says it).
           native/darwin-arm64/gasho-daemon wasm-check "$GASHO_WASM_PROBE" 10
-      # gasho-plugin-host, signed as gasho-daemon is (sign.ts: the hardened runtime, its identifier and the entitlement
-      # allow-jit), runs the tests' hub part (4rtofl/Gasho.Epic#1176). It is no program of this release: Gasho.Hub's
+      # gasho-plugin-host, signed as gasho-daemon is (sign.ts: the hardened runtime, its identifier and the entitlements
+      # of scripts/gasho-daemon.entitlements), runs the tests' hub part (4rtofl/Gasho.Epic#1176). As for gasho-daemon,
+      # this Mac runs it without allow-unsigned-executable-memory too (4rtofl/Gasho.Epic#1319; docs/plugin-host.md says
+      # how to run it on a Mac with System Integrity Protection on). It is no program of this release: Gasho.Hub's
       # release builds it from this source and signs it with Developer ID itself.
       - if: steps.build.outcome == 'success'
         name: the signed gasho-plugin-host runs a hub part
@@ -264,12 +266,21 @@ jobs:
           codesign -d --entitlements - dist/plugin-host/gasho-plugin-host
           dist/plugin-host/gasho-plugin-host --version
           dist/plugin-host/gasho-plugin-host check "$GASHO_HUB_PROBE"
+          cp "$GASHO_HUB_PROBE" dist/plugin-host/
       # For the package job, which packs the release of both machines.
       - if: steps.build.outcome == 'success'
         uses: actions/upload-artifact@v4
         with:
           name: native-darwin-arm64
           path: native/
+          if-no-files-found: error
+          retention-days: 3
+      # The signed gasho-plugin-host and the tests' hub part, to run on a Mac with System Integrity Protection on.
+      - if: steps.build.outcome == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          name: plugin-host-darwin-arm64
+          path: dist/plugin-host/
           if-no-files-found: error
           retention-days: 3
       # The tests' component, to run the signed gasho-daemon with on a Mac with System Integrity Protection on.

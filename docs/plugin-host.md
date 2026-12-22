@@ -61,8 +61,16 @@ gasho-plugin-host --version                  # Gasho.Daemon の版
 ## 確かめる
 
 - 試験（`plugin-host/tests/host.rs`）は、gasho-plugin-host を socketpair つきで起動し、gasho-hub の代わりに話します。試験の hub part は `plugin-host/probe` で、`cargo build --release --target wasm32-wasip3 --manifest-path plugin-host/probe/Cargo.toml` で作り、`GASHO_HUB_PROBE` でパスを渡します（daemon part の試験の component は `GASHO_WASM_PROBE`）
-- `gasho-plugin-host check <hub.wasm>` は、component を hub part として 1 回動かし、メソッド `echo` と view `ok` を呼んで、答えと、起動にかかった時間と、プロセスの最大 RSS（動かす前と後）を出します。CI の darwin-arm64 は、署名した gasho-plugin-host（hardened runtime と JIT の entitlement）でこれを流します
+- `gasho-plugin-host check <hub.wasm>` は、component を hub part として 1 回動かし、メソッド `echo` と view `ok` を呼んで、答えと、起動にかかった時間と、プロセスの最大 RSS（動かす前と後）を出します。CI の darwin-arm64 は、署名した gasho-plugin-host（hardened runtime と、`scripts/gasho-daemon.entitlements` の entitlement）でこれを流します
+- CI の Mac では、entitlement が足りない gasho-plugin-host でも hub part が動きます（gasho-daemon と同じ。4rtofl/Gasho.Epic#1319、[wasm-plugins.md](wasm-plugins.md) の「確かめる」）。entitlement か wasmtime の版を変えたら、SIP が有効な Apple Silicon の Mac で、PR の CI が作ったものを流します。entitlement が足りなければ、終了コード 137 で終わります
+
+```sh
+csrutil status   # enabled であること
+gh run download <run の ID> -R 4rtofl/Gasho.Daemon -n plugin-host-darwin-arm64 -D plugin-host-check
+chmod +x plugin-host-check/gasho-plugin-host
+plugin-host-check/gasho-plugin-host check plugin-host-check/gasho_hub_probe.wasm
+```
 
 ## 配り方
 
-gasho-plugin-host は gasho-daemon のリリースには入りません。Gasho.Hub のリリースが、Gasho.Epic の main が指す Gasho.Daemon のコミットから linux-x64・darwin-arm64 を作り、darwin-arm64 は Developer ID・hardened runtime・JIT の entitlement（`scripts/gasho-daemon.entitlements`）で署名します。
+gasho-plugin-host は gasho-daemon のリリースには入りません。Gasho.Hub のリリースが、Gasho.Epic の main が指す Gasho.Daemon のコミットから linux-x64・darwin-arm64 を作り、darwin-arm64 は Developer ID・hardened runtime と、gasho-daemon と同じ entitlement（`scripts/gasho-daemon.entitlements`：`com.apple.security.cs.allow-jit` と `com.apple.security.cs.allow-unsigned-executable-memory`）で署名します。wasmtime はコードを置くメモリを `MAP_JIT` なしで確保するので、`allow-jit` だけだと、SIP が有効な Mac では、hub part を動かしたときに macOS が gasho-plugin-host を止めます（4rtofl/Gasho.Epic#1319）。
