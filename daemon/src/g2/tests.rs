@@ -201,6 +201,10 @@ fn a_ticket_is_read_from_a_line_of_its_own_out_of_code() {
     let said = "前\n\n  [g2:abc123]  \n[g2:abc123]\n文の中の [g2:zzzzz1] は数えない\n```\n[g2:zzzzz2]\n```\n~~~~md\n```\n[g2:zzzzz3]\n~~~~\n[g2:ABC123]\n[g2:abc12]\n[g2:0a0a0a]";
     assert_eq!(tickets(said), ["abc123", "0a0a0a"]);
     assert!(tickets("札はありません").is_empty());
+    // Code closed in its own line opens nothing; a fence of tildes may have a backtick after it.
+    assert_eq!(tickets("```foo``` を使います\n[g2:abc123]"), ["abc123"]);
+    assert_eq!(tickets("```rust\n[g2:abc123]\n```\n[g2:0a0a0a]"), ["0a0a0a"]);
+    assert!(tickets("~~~ `md`\n[g2:abc123]\n~~~").is_empty());
 }
 
 #[test]

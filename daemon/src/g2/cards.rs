@@ -178,7 +178,8 @@ pub fn tickets(text: &str) -> Vec<&str> {
                 continue;
             }
             (Some(_), _) => continue,
-            (None, Some(c)) if long >= 3 => {
+            // A line of backticks closed in itself (```foo```) is code in a sentence, as CommonMark has it.
+            (None, Some(c)) if long >= 3 && !(c == '`' && line[long..].contains('`')) => {
                 fence = Some((c, long));
                 continue;
             }
