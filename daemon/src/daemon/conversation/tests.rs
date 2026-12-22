@@ -467,11 +467,18 @@ async fn any_file_claude_sent_is_read_whole_and_no_other() {
     for (name, bytes) in &files {
         std::fs::write(work.join(name), bytes).unwrap();
     }
-    std::fs::write(work.join("secret.txt"), b"x").unwrap();
+    // Claude sends files from anywhere: its scratchpad is out of the session's folder.
+    let scratchpad = dir.join("scratchpad");
+    std::fs::create_dir_all(&scratchpad).unwrap();
+    std::fs::write(scratchpad.join("sent.zip"), b"PK").unwrap();
+    std::fs::write(scratchpad.join("secret.txt"), b"x").unwrap();
+    let scratchpad_s = scratchpad.to_string_lossy().into_owned();
     let work_s = work.to_string_lossy().into_owned();
     let call = json!({ "type": "assistant", "cwd": work_s, "message": { "content": [{
         "type": "tool_use", "id": "f1", "name": "SendUserFile",
-        "input": { "files": ["a.zip", "b.pdf", format!("{work_s}/c.csv"), "shot.png"] }
+        "input": { "files": [
+            "a.zip", "b.pdf", format!("{work_s}/c.csv"), "shot.png", format!("{scratchpad_s}/sent.zip")
+        ] }
     }] } });
     std::fs::write(projects.join("s1.jsonl"), format!("{call}\n")).unwrap();
 
@@ -494,15 +501,116 @@ async fn any_file_claude_sent_is_read_whole_and_no_other() {
         assert_eq!(mime, want, "{name}");
         assert!(got == *bytes, "{name}: the bytes differ");
     }
-    // A file the conversation did not send is not read, though it is next to them.
-    let m = media_of(&d, &mut sent, &format!("{work_s}/secret.txt"), 0).await;
+    let (_, got) = whole_of(&d, &mut sent, &format!("{scratchpad_s}/sent.zip")).await;
+    assert_eq!(got, b"PK");
+    // A file the conversation did not send is not read, though it is next to one it sent.
+    let m = media_of(&d, &mut sent, &format!("{scratchpad_s}/secret.txt"), 0).await;
     assert_eq!(
         (m["media"].clone(), m["error"].clone()),
-        (
-            Value::Null,
-            json!("この会話で Claude が送ったファイルでも、添付したファイルでもありません。")
-        )
+        (Value::Null, json!(NOT_SHOWN))
     );
+}
+
+/// Why media.get reads no file that is neither sent, attached nor in the session's folder.
+const NOT_SHOWN: &str = "この会話で Claude が送ったファイルでも、添付したファイルでも、セッションのフォルダーの中のファイルでもありません。";
+
+// 4rtofl/Gasho.Epic#1260
+#[tokio::test]
+async fn a_file_in_the_sessions_folder_is_read_part_by_part() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let work = dir.join("work");
+    std::fs::create_dir_all(work.join("out")).unwrap();
+    // More than one part.
+    let zip: Vec<u8> = (0..(crate::media::MAX_MEDIA_PART as usize + 123))
+        .map(|i| (i * 7 % 251) as u8)
+        .collect();
+    std::fs::write(work.join("out/資料 1.zip"), &zip).unwrap();
+    std::os::unix::fs::symlink("out", work.join("latest")).unwrap();
+    // A session started in a folder by a link to it, as one in /tmp is on macOS.
+    std::os::unix::fs::symlink(&work, dir.join("linked")).unwrap();
+    for cwd in ["work", "linked"] {
+        let cwd = dir.join(cwd).to_string_lossy().into_owned();
+        let (d, mut sent) = daemon(dir);
+        follow_s1(&d, &cwd).await;
+        // By its own path, and by a link that stays in the folder.
+        for path in [format!("{cwd}/out/資料 1.zip"), format!("{cwd}/latest/資料 1.zip")] {
+            let (mime, got) = whole_of(&d, &mut sent, &path).await;
+            assert_eq!(mime, "application/octet-stream", "{path}");
+            assert!(got == zip, "{path}: the bytes differ");
+            let m = media_of(&d, &mut sent, &path, crate::media::MAX_MEDIA_PART).await;
+            assert_eq!(m["media"]["size"], json!(zip.len()), "{path}");
+            assert_eq!(m["media"]["offset"], json!(crate::media::MAX_MEDIA_PART), "{path}");
+            assert!(m["media"]["mtime"].as_i64().unwrap() > 0, "{path}");
+        }
+    }
+}
+
+// 4rtofl/Gasho.Epic#1260
+#[tokio::test]
+async fn nothing_out_of_the_sessions_folder_is_read() {
+    use std::os::unix::fs::symlink;
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let work = dir.join("work");
+    std::fs::create_dir_all(work.join("sub")).unwrap();
+    // The name of the second begins with the name of the session's folder.
+    for folder in ["outside", "work-old"] {
+        std::fs::create_dir_all(dir.join(folder)).unwrap();
+        std::fs::write(dir.join(folder).join("a.zip"), b"PK").unwrap();
+    }
+    symlink(dir.join("outside/a.zip"), work.join("file-link.zip")).unwrap();
+    symlink(dir.join("outside"), work.join("folder-link")).unwrap();
+    let (at, work_s) = (dir.to_string_lossy().into_owned(), work.to_string_lossy().into_owned());
+    let (d, mut sent) = daemon(dir);
+    follow_s1(&d, &work_s).await;
+    for path in [
+        format!("{at}/outside/a.zip"),
+        format!("{at}/work-old/a.zip"),
+        format!("{work_s}/../outside/a.zip"),
+        format!("{work_s}/sub/../../outside/a.zip"),
+        format!("{work_s}/file-link.zip"),
+        format!("{work_s}/folder-link/a.zip"),
+        // Whether a file is there is not told of one out of the folder.
+        format!("{at}/outside/gone.zip"),
+    ] {
+        let m = media_of(&d, &mut sent, &path, 0).await;
+        assert_eq!(
+            (m["media"].clone(), m["error"].clone(), m["notFound"].clone()),
+            (Value::Null, json!(NOT_SHOWN), Value::Null),
+            "{path}"
+        );
+    }
+}
+
+// 4rtofl/Gasho.Epic#1260
+#[tokio::test]
+async fn a_file_gone_from_the_sessions_folder_is_not_found_and_a_folder_or_a_fifo_in_it_is_refused() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let work = dir.join("work");
+    std::fs::create_dir_all(work.join("sub")).unwrap();
+    let fifo = std::ffi::CString::new(work.join("pipe.zip").to_str().unwrap()).unwrap();
+    assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
+    let work_s = work.to_string_lossy().into_owned();
+    let (d, mut sent) = daemon(dir);
+    follow_s1(&d, &work_s).await;
+    let m = media_of(&d, &mut sent, &format!("{work_s}/gone.zip"), 0).await;
+    assert_eq!(
+        (m["error"].clone(), m["notFound"].clone()),
+        (json!("ファイルがありません（消されたか、移された）。"), json!(true))
+    );
+    // media_of gives up when no answer comes.
+    for name in ["sub", "pipe.zip"] {
+        let m = media_of(&d, &mut sent, &format!("{work_s}/{name}"), 0).await;
+        assert_eq!(
+            (m["media"].clone(), m["error"].clone()),
+            (Value::Null, json!("ふつうのファイルではありません。")),
+            "{name}"
+        );
+    }
+    let m = media_of(&d, &mut sent, &work_s, 0).await;
+    assert_eq!(m["media"], Value::Null, "the session's folder itself");
 }
 
 // The mock of Claude Code (mock_agents/claude.rs) sends its sample files as Claude Code does: the files it put in
@@ -645,8 +753,9 @@ async fn a_file_attached_in_the_conversation_is_read_from_the_sessions_attachmen
     std::fs::write(at("s1", "20261208T090000-1-shot.png"), &png).unwrap();
     std::fs::write(at("s0", "20261207T090000-1-old.png"), &png).unwrap();
     std::fs::write(at("s2", "20261208T090000-1-other.png"), &png).unwrap();
-    std::fs::write(work.join("secret.png"), &png).unwrap();
-    symlink(work.join("secret.png"), at("s1", "link.png")).unwrap();
+    let secret = dir.join("secret.png").to_string_lossy().into_owned();
+    std::fs::write(&secret, &png).unwrap();
+    symlink(&secret, at("s1", "link.png")).unwrap();
     symlink(attachments.join("s2"), at("s1", "sub")).unwrap();
     let work_s = work.to_string_lossy().into_owned();
     let message = json!({ "type": "user", "cwd": work_s, "message": {
@@ -673,10 +782,9 @@ async fn a_file_attached_in_the_conversation_is_read_from_the_sessions_attachmen
         assert_eq!((mime.as_str(), got), ("image/png", png.clone()), "{path}");
     }
     // Another session's, one out of the folders, and those a ".." or a link takes out of them.
-    let refused = json!("この会話で Claude が送ったファイルでも、添付したファイルでもありません。");
     for path in [
         at("s2", "20261208T090000-1-other.png"),
-        format!("{work_s}/secret.png"),
+        secret,
         format!("{}/../s2/20261208T090000-1-other.png", at("s1", "")),
         at("s1", "link.png"),
         format!("{}/20261208T090000-1-other.png", at("s1", "sub")),
@@ -684,7 +792,7 @@ async fn a_file_attached_in_the_conversation_is_read_from_the_sessions_attachmen
         let m = media_of(&d, &mut sent, &path, 0).await;
         assert_eq!(
             (m["media"].clone(), m["error"].clone()),
-            (Value::Null, refused.clone()),
+            (Value::Null, json!(NOT_SHOWN)),
             "{path}"
         );
     }
