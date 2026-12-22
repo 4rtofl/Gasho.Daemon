@@ -62,6 +62,7 @@ mod managed;
 mod mcp;
 mod media;
 mod mock_agents;
+mod model_catalog;
 mod models;
 mod permissions;
 mod plan_usage;

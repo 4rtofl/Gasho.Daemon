@@ -687,6 +687,37 @@ pub fn model_picker_options(screen: &str) -> Vec<PickerOption> {
     options
 }
 
+/// The line of the /model picker that opens Claude Code's other models below it ("▸   More models"; "▾" while open,
+/// with Enter on it), and that the cursor stops on too (4rtofl/Gasho.Epic#1159).
+#[derive(Debug, PartialEq)]
+pub struct MoreModels {
+    /// How many of the picker's options (model_picker_options) are above it.
+    pub after: usize,
+    /// The picker's cursor (❯) is on it.
+    pub cursor: bool,
+    /// It is open: the other models are the options below it.
+    pub open: bool,
+}
+
+/// The /model picker's "More models" line. None when the picker is not open, or has no such line.
+pub fn more_models(screen: &str) -> Option<MoreModels> {
+    let mut after = 0;
+    for line in picker_lines(screen)? {
+        if regex!(r"^\s*(❯\s*)?\d+\.\s+(\S.*?)(?:\s{2,}(\S.*))?$").is_match(line) {
+            after += 1;
+            continue;
+        }
+        if let Some(m) = regex!(r"^\s*(❯\s*)?([▸▾])\s+More models\s*$").captures(line) {
+            return Some(MoreModels {
+                after,
+                cursor: m.get(1).is_some(),
+                open: &m[2] == "▾",
+            });
+        }
+    }
+    None
+}
+
 /// Whether something at the bottom of the screen has the keys instead of the prompt box: the /model picker, the
 /// question before a switch, a permission dialog, the trust dialog, the question about a folder's MCP servers, the
 /// question about resuming an old, long conversation or the explanation of Claude in Chrome.

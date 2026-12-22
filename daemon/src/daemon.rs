@@ -38,8 +38,8 @@ use std::time::{Duration, Instant};
 
 use gasho_protocol::{
     AgentInfo, AgentModel, AgentOperation, CommandResult, DaemonToHub, FolderRepo, GitHubRepo, HubToDaemon,
-    InputFeature, Int, MachineAgents, MachineWire, RegisteredRepo, SessionInfo, SessionModel, SessionRepo,
-    SessionStatus, SessionWire, SessionWireReposItem, SessionWorktree,
+    InputFeature, Int, MachineAgents, MachineWire, RegisteredRepo, SessionInfo, SessionRepo, SessionStatus,
+    SessionWire, SessionWireReposItem, SessionWorktree,
 };
 use indexmap::IndexMap;
 use serde_json::Value;
@@ -1475,9 +1475,23 @@ impl Daemon {
         self.hub.send(DaemonToHub::Memory { memory });
     }
 
-    /// Looks at Claude Code and its accounts (its login is the default account's), and tells the Gasho server when
-    /// what it found changed.
+    /// Looks at Claude Code and its accounts (its login is the default account's), then at the models each offers, and
+    /// tells the Gasho server when what it found changed.
     pub(crate) async fn refresh_claude(self: &Arc<Self>) {
+        self.refresh_claude_cli().await;
+        self.refresh_model_catalogs().await;
+    }
+
+    /// Reads the models Claude Code offers each account (Accounts::refresh_catalogs); tells the Gasho server when they
+    /// changed.
+    pub(crate) async fn refresh_model_catalogs(self: &Arc<Self>) {
+        if self.accounts.refresh_catalogs(now_ms()).await {
+            self.emit_capabilities();
+        }
+    }
+
+    /// Looks at Claude Code and its accounts' logins.
+    async fn refresh_claude_cli(self: &Arc<Self>) {
         use crate::accounts::Agent;
         let read = self.claude_read.fetch_add(1, Ordering::SeqCst) + 1;
         let default = self.accounts.default_id(Agent::Claude);
@@ -1566,8 +1580,7 @@ impl Daemon {
         let models = s.models.as_ref().map(|m| {
             m.options
                 .iter()
-                // A model this version does not know cannot be written again.
-                .filter(|o| o.id != SessionModel::Unrecognized && !(pro && o.id == SessionModel::Fable))
+                .filter(|o| !(pro && o.id.as_str() == "fable"))
                 .cloned()
                 .collect()
         });
@@ -1603,6 +1616,11 @@ impl Daemon {
         let accounts = self
             .accounts
             .machine(s.claude.is_some(), s.codex.is_some(), s.antigravity.is_some());
+        // The models Claude Code offers the default account, for new sessions (each account's are in `accounts`).
+        // Absent until read: a screen goes on with `models`, the five of the /model picker.
+        let model_catalog = self
+            .accounts
+            .catalog(&self.accounts.default_id(crate::accounts::Agent::Claude));
         let m = DaemonToHub::Capabilities {
             accounts: Some(accounts),
             can_automations: Some(true),
@@ -1637,6 +1655,7 @@ impl Daemon {
             features: Some(INPUT_FEATURES.to_vec()),
             folder_repos: Some(s.folder_repos.clone()),
             folders: s.folders.clone(),
+            model_catalog,
             models,
             models_at: s.models.as_ref().map(|m| m.at),
             // Chats of Claude Code and of Codex (chat.rs).

@@ -883,6 +883,11 @@ export interface AgentAccount {
    * working server. Absent for the other accounts.
    */
   cvp?: boolean;
+  /**
+   * The models Claude Code offers this account, as gasho-daemon read them (its initialize reply's `models`;
+   * 4rtofl/Gasho.Epic#1159). Only an account of Claude Code has it, and only once read.
+   */
+  modelCatalog?: CatalogModel[];
 }
 
 /**
@@ -983,6 +988,11 @@ export interface MachineInfo {
   models?: ModelOption[];
   /** When gasho-daemon read `models` from the picker (ms since the epoch). */
   modelsAt?: Int;
+  /**
+   * The models Claude Code offers the default account, which new sessions use (AgentAccount.modelCatalog of the default;
+   * 4rtofl/Gasho.Epic#1159). Absent while gasho-daemon has not read them: then `models`.
+   */
+  modelCatalog?: CatalogModel[];
   /** Claude Code's subscription type, when auth status reports one. */
   claudeSubscriptionType?: string;
   /**
@@ -2634,6 +2644,8 @@ export type DaemonToHub =
       folderRepos?: FolderRepo[];
       models?: ModelOption[];
       modelsAt?: Int;
+      /** MachineInfo.modelCatalog. */
+      modelCatalog?: CatalogModel[];
       claudeSubscriptionType?: string;
       features?: InputFeature[];
       /** Answers session.history and session.resume. */
@@ -3146,8 +3158,13 @@ export type ClientToHub =
    */
   | { type: "senju.policy.set"; requestId: string; device: string; policy: SenjuPolicy };
 
-/** Models a session started from Gasho can switch to, as Claude Code's /model picker lists them. */
-export type SessionModel = "default" | "opus" | "fable" | "sonnet" | "haiku";
+/**
+ * A model a session started from Gasho starts with or switches to: one of the /model picker's five, or another `value`
+ * of Claude Code's (CatalogModel.value: "claude-mythos-5-2"; 4rtofl/Gasho.Epic#1159). A screen sends one of the others
+ * only when gasho-daemon told it in the account's modelCatalog: an older gasho-daemon, which tells none, does not take
+ * them.
+ */
+export type SessionModel = "default" | "opus" | "fable" | "sonnet" | "haiku" | (string & {});
 
 /** Claude Code's effort levels, lowest first. */
 export type EffortLevel = "low" | "medium" | "high" | "xhigh" | "max";
@@ -3165,6 +3182,23 @@ export type InputFeature = SwitchField | "files";
 export interface ModelOption {
   id: SessionModel;
   name: string;
+}
+
+/** A model Claude Code offers for an account: one of its initialize reply's `models` (4rtofl/Gasho.Epic#1159). */
+export interface CatalogModel {
+  /** What `--model` and `/model` take: an alias ("default", "opus") or a model ID ("claude-mythos-5-2"). */
+  value: string;
+  /** The model ID it runs on ("claude-opus-5-5"). */
+  resolvedModel?: string;
+  /** Claude Code's name: "Opus 5.5", "Mythos 5.2"; for "default", "Default (recommended)". */
+  displayName: string;
+  description?: string;
+  /** Claude Code lists it among the other models (claude.ai's 「その他のモデル」). */
+  overflow?: boolean;
+  /** supportedEffortLevels; absent where the model takes no effort. */
+  effortLevels?: EffortLevel[];
+  /** supportsFastMode. */
+  fast?: boolean;
 }
 
 /** A file sent with an input, base64-encoded. The Gasho server allows 5 files and 10 MB in all per input. */
