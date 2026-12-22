@@ -58,6 +58,7 @@ $GD automation list
 - `review-request` は、人へのレビューの依頼で起動する。頼み直すたびに別の出来事として 1 度ずつ起動する。チームへの依頼では起動しない。`--reviewer @me` は `@me` のまま保存し、見回りのたびに `gh` のログインと比べる。
 - フォルダー: PR の出来事（`review`・`review-request`・`checks`・`comment --comment-on pr`）は `--worktree` で、PR のブランチを checkout している worktree（Gasho に登録したリポジトリの worktree から探す）で起動できる。決まったフォルダーなら `--cwd DIR`。
 - 送る文: `--prompt TEXT`、長い文は `--prompt-file FILE` か `--prompt -`（標準入力）。`{number}`・`{repo}`・`{branch}`・`{url}`・`{author}`・`{title}` が出来事の値に置き換わる（`{branch}` は PR の出来事だけ、`schedule` では使えない）。
+- 送る文は、いつもエージェントへの文として届く。「!」で始めても、シェルのコマンドとしては動かない。コマンドを動かしたいときは、「`git status` を実行して」のように文で頼む。`{title}` などの値が文の頭に来るときは、値の頭の記号と空白が除かれる（`[WIP] 直す` は `WIP] 直す` になる）。題をそのまま渡したいときは、`PR の題：{title}` のように前に文を置く。`/スキル名 {number}` のように決まった文で始まる文は、そのまま届く。
 - 自動のレビューの判定が本文にだけ書かれる（「判定: ❌ Reject」など）ときは、`--state` ではなく `--body` で絞る。
 - `--chrome` を付けると、セッションを Claude in Chrome つきで起動する（`session launch --chrome` と同じ）。画面を実際に触って確かめさせたいとき（検証ステージの画面のレビューなど）に付ける。
 - 名前（`--name`）は画面と記録に出る。起動したセッションの名前は「<名前> #<PR の番号>」になる。
