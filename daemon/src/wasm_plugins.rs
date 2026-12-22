@@ -1368,8 +1368,9 @@ fn max_rss() -> u64 {
 
 /// `gasho-daemon wasm-check <component.wasm> [count]`: runs a component as a daemon part, in a folder of its own that is
 /// removed after, calls its method "echo" and draws its view "ok", and says what it answered and how much memory it
-/// took (the most this process had, before and after `count` parts, 1 when absent). For CI (the signed gasho-daemon of
-/// darwin-arm64 runs wasmtime's code: the entitlement allow-jit) and for measuring.
+/// took (the most this process had, before and after `count` parts, 1 when absent). For CI and a Mac with System
+/// Integrity Protection on (the signed gasho-daemon of darwin-arm64 runs wasmtime's code: its entitlements,
+/// scripts/gasho-daemon.entitlements) and for measuring.
 pub fn check_main(args: &[String]) -> Result<std::process::ExitCode, String> {
     let file = args.first().ok_or("gasho-daemon wasm-check <component.wasm> [count]")?;
     let count: usize = args

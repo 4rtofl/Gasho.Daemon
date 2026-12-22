@@ -37,7 +37,7 @@ export const SIGNED: Record<string, string> = {
   "gasho-terminal-host": "org.4rtofl.gasho-terminal-host",
 };
 /** The entitlements of the programs that need any: gasho-daemon runs the code wasmtime compiles (the plugins'
- * components of plugin API 2), which the hardened runtime refuses without com.apple.security.cs.allow-jit. */
+ * components of plugin API 2), which the hardened runtime refuses without them (the file says why each). */
 export const ENTITLEMENTS: Record<string, string> = {
   "gasho-daemon": path.join(import.meta.dirname, "gasho-daemon.entitlements"),
 };
