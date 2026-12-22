@@ -226,7 +226,7 @@ fn records_of_many_fields_are_checked_soon() {
         let fields: Vec<String> = (0..900).map(|i| format!("{name}{i}:1")).collect();
         format!("data {name} = {{ {} }}", fields.join(","))
     };
-    let list = vec!["a,b"; 1_500].join(",");
+    let list = "a,b,".repeat(1_500);
     let source = card(
         &format!("{}\n{}\ndata l = [{list}]", record("a"), record("b")),
         "<Text>{count(l)}</Text>",

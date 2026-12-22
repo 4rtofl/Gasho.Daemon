@@ -247,7 +247,7 @@ impl<'a> Builder<'_, 'a> {
                 }
                 Child::Value(e) => {
                     let value = self.ev.value(e)?;
-                    out.push_str(&*self.written(&value, e.span)?);
+                    out.push_str(&self.written(&value, e.span)?);
                 }
                 Child::Part(_) => {}
             }
@@ -368,7 +368,7 @@ impl<'a> Builder<'_, 'a> {
                     })?;
                     if !part {
                         let value = self.ev.value(e)?;
-                        text.push_str(&*self.written(&value, e.span)?);
+                        text.push_str(&self.written(&value, e.span)?);
                     }
                 }
             }

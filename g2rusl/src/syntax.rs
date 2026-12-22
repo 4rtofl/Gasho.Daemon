@@ -193,14 +193,6 @@ impl Element {
         self.attribute(name).map(|a| &a.value)
     }
 
-    /// The state an attribute `bind` names, as it is written there.
-    pub fn bind(&self) -> Option<Name> {
-        match self.value("bind")?.kind {
-            ExprKind::Name(name) => Some(name),
-            _ => None,
-        }
-    }
-
     pub fn parts(&self) -> impl Iterator<Item = &Element> {
         self.children.iter().filter_map(|c| match c {
             Child::Part(e) => Some(e),
