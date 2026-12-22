@@ -966,7 +966,7 @@ export interface MachineInfo {
   pluginApi?: string;
   /**
    * The plugin API 2 whose daemon parts (components) gasho-daemon runs ("2.0"; plugin.status `wasmApi`): those built
-   * for it or an older 2.x. Absent while the Beta feature wasm-plugins is off for it, and from an older one.
+   * for it or an older 2.x. Absent from an older one.
    */
   wasmApi?: string;
   sessions: SessionInfo[];
@@ -1015,6 +1015,12 @@ export interface MachineInfo {
   canCancelInput?: boolean;
   /** Whether gasho-daemon pins a session's tab and unpins it (session.pin). */
   canPinSessions?: boolean;
+  /**
+   * Whether gasho-daemon takes plugin.request's `caller` and gives it to the part as call-context.caller
+   * (4rtofl/Gasho.Epic#1176). Absent from an older one, which the Gasho server sends no call of a hub part
+   * (daemons.call) to.
+   */
+  canTakePluginCaller?: boolean;
   /**
    * Whether gasho-daemon goes on with a running session of Claude Code with another account (session.switchAccount).
    * Absent from an older one.
@@ -1826,8 +1832,12 @@ export interface PluginMethodSpec {
 export type PluginSettingSpec = {
   label: string;
   description?: string;
-  /** browser: this browser only (its localStorage). server: the same for every browser, kept by the Gasho server. */
-  scope: "browser" | "server";
+  /**
+   * browser: this browser only (its localStorage). server: the same for every browser, kept by the Gasho server. hub
+   * (only in gasho-plugin.json wasm.settings): kept by the Gasho server as "server" is, one value for the plugin's hub
+   * part of plugin API 2 (hub-host.settings), which reads none of "server" (4rtofl/Gasho.Epic#1176).
+   */
+  scope: "browser" | "server" | "hub";
 } & (
   | { type: "boolean"; default?: boolean }
   | { type: "number"; default?: number; min?: number; max?: number; step?: number }
@@ -1887,9 +1897,19 @@ export interface PluginWasmSpec {
   /** The commands the permission "process" may run (names, found on the working server's PATH). */
   commands?: string[];
   /**
+   * The settings of plugin API 2 only, shown on the settings screen with those of `settings`: scope "hub" (the hub
+   * part's, hub-host.settings) and no other, under keys `settings` does not use. Here rather than in `settings`, which
+   * a Gasho server that knows no plugin API 2 refuses with a scope it does not know. Their values are in
+   * PluginInfo.values, kept with plugin.setting.
+   */
+  settings?: Record<string, PluginSettingSpec>;
+  /**
    * What it adds to Gasho's screens, by place: "answerSelection", "sessionPanel", "conversationEnd", "replyCardEnd",
    * "composerFooter", "sessionFooter", "worktreeView", "fileViewer", "attachmentViewer" (the daemon part's), "page",
-   * "pagePanel", "homeTile", "settings" (the hub part's). An app reads it without running any code.
+   * "pagePanel", "homeTile", "settings" (the hub part's). An app reads it without running any code. A page with a
+   * `label` is an item of the sidebar. The hub part's contributions to Gasho's own lists (ui.contributions) are asked
+   * for only where `contributes` names them: "sessionCategories", "worktreeGroupings", "sidebarBadges" (WIT's
+   * "session-categories", "worktree-groupings", "sidebar-badges"), each with one item whose `id` is the place's.
    */
   contributes?: Record<string, PluginContribution[]>;
 }
@@ -1911,6 +1931,11 @@ export interface PluginContribution {
   extensions?: string[];
   /** A page, a page panel or a home tile drawn by the daemon part: on one working server the person picks, or on each. */
   machines?: "pick" | "each";
+  /**
+   * "sessionCategories": the sidebar shows only the plugin's groups, not Gasho's tabs of the sessions (as
+   * hideSessionTabs of plugin API 1).
+   */
+  hideSessionTabs?: boolean;
 }
 
 /** A component of a plugin (plugin API 2), as the Gasho server keeps and serves it. */
@@ -2008,6 +2033,12 @@ export interface PluginInfo {
    * component (plugin API 2), whose views the screen draws from their trees; absent: daemon.js, with the web part.
    */
   daemon?: Record<string, { state: PluginDaemonState; error?: string; wasm?: boolean }>;
+  /**
+   * Its hub part (plugin API 2, hub.wasm) as gasho-plugin-host runs it on the Gasho server: only while the plugin has
+   * one that the Gasho server's gasho-plugin-host serves. The screen draws the views of the hub part only with it
+   * (plugin.view.* without `machine`); without it, as before (web.js, or the daemon part).
+   */
+  hub?: { state: PluginDaemonState; error?: string };
   /** Its components (plugin API 2), for an app that runs a part itself (Gasho.GPUI, the app part). */
   components?: PluginComponent[];
 }
@@ -2098,10 +2129,7 @@ export interface DaemonPluginEntry {
   shared?: Record<string, unknown>;
 }
 
-/**
- * A plugin's parts of plugin API 2, as the Gasho server tells gasho-daemon (DaemonPluginEntry.wasm): told only while the
- * Beta feature wasm-plugins is enabled.
- */
+/** A plugin's parts of plugin API 2, as the Gasho server tells gasho-daemon (DaemonPluginEntry.wasm). */
 export interface DaemonPluginWasm {
   /** gasho-plugin.json wasm.api ("2.0"). */
   api: string;
@@ -2616,6 +2644,167 @@ export type FromHost =
   /** Stops the run `id`: SIGTERM to its process group, SIGKILL 5 s later. */
   | { t: "run.stop"; id: Int };
 
+// ---- a plugin's hub part <-> gasho-hub (gasho-plugin-host, docs/plugin-host.md) ----
+// gasho-hub runs the hub parts of plugins of plugin API 2 (hub.wasm, world gasho:plugin/hub-plugin) with one
+// gasho-plugin-host (Gasho.Daemon's plugin-host/), a child process of its own, while an enabled plugin has a hub part
+// (4rtofl/Gasho.Epic#1176). The two say these to each other as gasho-daemon and `node daemon.js` do: one message per
+// line of JSON over the Unix socket gasho-plugin-host has at fd 3.
+// gasho-plugin-host says hello first; it stops its parts and ends when the socket closes, or on SIGTERM. What it and the
+// parts write to stderr (hub-host.log, and the parts' stdout and stderr), one line each, is for gasho-hub's log; it
+// writes nothing to stdout. A part that fails (traps, past its limits) does not stop the others; it is started again
+// later, 1 s to 60 s apart, and not after 5 times in 10 minutes, until a plugin.start changes it.
+
+/** Who calls a method of a plugin's part (WIT types.call-context.caller). */
+export type PluginCaller = "app" | "hub" | "daemon" | "automation";
+
+/** What a Gasho server takes beyond what every one does (hub.features). */
+export type HubFeature = "sessions.changed" | "plugin.hub";
+
+/** A hub part to run (plugin.start). */
+export interface HubPartStart {
+  plugin: string;
+  /** gasho-plugin.json `version` (hub-host.version). */
+  version: string;
+  /** gasho-plugin.json wasm.api ("2.0"): gasho-plugin-host fails a part of an API it does not serve (hello `api`). */
+  api: string;
+  /** The SHA-256 of the component (PluginComponent of part "hub"), which gasho-plugin-host checks the file against. */
+  sha256: string;
+  /** The component's file on the Gasho server: an absolute path, read once as the part starts. */
+  path: string;
+  /**
+   * The plugin's own folder (hub-host.data-dir): an absolute path, kept across its versions. gasho-plugin-host makes it
+   * (0700) when it is not there, and opens nothing else for the part.
+   */
+  dataDir: string;
+  /** The values of its settings with scope "hub", defaults included (hub-host.settings). */
+  settings: Record<string, unknown>;
+  /** Its shared values (PluginInfo.shared), by key (the `shared` interface). */
+  shared: Record<string, unknown>;
+}
+
+/** A working server, for the hub parts (WIT daemons.working-server). */
+export interface HubPartMachine {
+  id: string;
+  name: string;
+  /** Connected now. */
+  online: boolean;
+  /** The plugins whose daemon part is enabled there, by id: the version (gasho-plugin.json `version`). */
+  plugins: Record<string, string>;
+}
+
+/** A session of a working server, for the hub parts (WIT types.session): from its SessionInfo. */
+export interface HubPartSession {
+  /** The working server it runs on. */
+  machine: string;
+  sessionId: string;
+  agent?: AgentKind;
+  cwd: string;
+  name?: string;
+  managed?: boolean;
+  profile?: SessionProfile;
+  status: SessionStatus;
+  github?: GitHubRepo;
+  gitBranch?: string;
+  /** SessionInfo.repos; `dir`, its folder, is the session's folder and `path` when absent. */
+  repos?: { path: string; dir?: string; github?: GitHubRepo; branch?: string }[];
+}
+
+/** A worktree of a working server, for the hub parts (WIT types.worktree). */
+export interface HubPartWorktree {
+  machine: string;
+  /** Its top folder. */
+  path: string;
+  branch?: string;
+  /** The folder of its repository (SessionWorktree.repo). */
+  repo?: string;
+  github?: GitHubRepo;
+  /** The ids of Gasho's sessions in it, in the order of their tabs. */
+  sessions: string[];
+}
+
+/** gasho-hub -> gasho-plugin-host. */
+export type HubToPluginHost =
+  /**
+   * Runs the plugin's hub part: lifecycle.init, then lifecycle.run, and plugin.status says it runs. Sent again with
+   * another `sha256` (a new version), the new one starts beside the one that runs and takes the calls once it runs; the
+   * old one gets the calls' answers it owes for at most 130 s, then lifecycle.stop. Sent again with the same `sha256`,
+   * only what changed of `version`, `settings` and `shared` is taken (as plugin.settings and plugin.shared).
+   */
+  | ({ type: "plugin.start" } & HubPartStart)
+  /** Stops the plugin's hub part (lifecycle.stop, at most 5 s): disabled or removed. */
+  | { type: "plugin.stop"; plugin: string }
+  /** Its settings with scope "hub" changed: lifecycle.changed("settings"). */
+  | { type: "plugin.settings"; plugin: string; settings: Record<string, unknown> }
+  /** One of its shared values changed (absent: removed): lifecycle.changed("shared", key). */
+  | { type: "plugin.shared"; plugin: string; key: string; value?: unknown }
+  /**
+   * The working servers, and the sessions and worktrees of all of them (the `daemons` interface), whole: sent before the
+   * first plugin.start and whenever one of them changes (gasho-hub may hold changes back up to 1 s). Each part is told
+   * lifecycle.changed("machines"), ("sessions") or ("worktrees") for the lists that changed. gasho-plugin-host gives the
+   * parts the lists in the order they came. `sessions`: the one used last first (the time of the last entry of its
+   * conversation, or when it started: lastUsed of plugin API 1). `worktrees`: those of the sessions, and the other
+   * worktrees of the repositories registered with each working server (SessionListContext.worktrees of plugin API 1).
+   */
+  | { type: "daemons"; machines: HubPartMachine[]; sessions: HubPartSession[]; worktrees: HubPartWorktree[] }
+  /**
+   * A call of a method of the hub part (methods.call), answered with plugin.response. gasho-hub gives what the method is
+   * (`write`, `timeoutMs`: gasho-plugin.json `methods`) and who calls: "app" (a screen, the app part), "daemon" (the
+   * daemon part on `machine`, plugin.hub.call) or "automation". `machine` and `sessionId`: the session it is about
+   * (call-context.session), found in `daemons`. Past `timeoutMs`, it is answered with an error, and the part's code that
+   * still runs is stopped.
+   */
+  | {
+      type: "plugin.request";
+      requestId: string;
+      plugin: string;
+      method: string;
+      params?: unknown;
+      timeoutMs: Int;
+      write?: boolean;
+      caller: PluginCaller;
+      machine?: string;
+      sessionId?: string;
+    }
+  /**
+   * The views of the hub part, as gasho-hub sends them to gasho-daemon (HubToDaemon plugin.view.*), answered alike with
+   * plugin.view.tree and plugin.view.result; `instance` is gasho-hub's. `machine` names the working server of
+   * `sessionId` and `worktree` (view.sessionId, view.worktree), which are found in `daemons`.
+   */
+  | { type: "plugin.view.render"; requestId: string; plugin: string; instance: string; machine?: string; view: PluginViewContext }
+  | { type: "plugin.view.contributions"; requestId: string; plugin: string; place: string; machine?: string; sessionId?: string; worktree?: string; app: PluginAppInfo }
+  | { type: "plugin.view.event"; requestId: string; plugin: string; instance?: string; place?: string; machine?: string; sessionId?: string; worktree?: string; event: PluginUiEvent }
+  | { type: "plugin.view.close"; plugin: string; instance: string }
+  /** The answer to daemons.call: what the daemon part's method returned, or why it failed (for the person). */
+  | { type: "daemons.result"; requestId: string; result?: unknown; error?: string }
+  /** The answer to plugin.shared.set: `error` when it was not kept. */
+  | { type: "plugin.shared.result"; requestId: string; error?: string };
+
+/** gasho-plugin-host -> gasho-hub. */
+export type PluginHostToHub =
+  /** First, once: its version (Gasho.Daemon's), and the plugin API 2 it serves ("2.0"; built for it or an older 2.x). */
+  | { type: "hello"; version: string; api: string }
+  /**
+   * Its hub parts (one per plugin.start not stopped), whole, whenever one changes: "running" once init answered,
+   * "stopped" while it starts (or waits to start again), "failed" with why (for the person). `sha256`: the version that
+   * runs (or failed).
+   */
+  | { type: "plugin.status"; plugins: DaemonPluginStatus[] }
+  /** The answer to plugin.request: what the method returned, or why it failed (for the person). */
+  | { type: "plugin.response"; requestId: string; result?: unknown; error?: string }
+  /** As DaemonToHub's. */
+  | { type: "plugin.view.tree"; requestId: string; revision?: Int; tree?: PluginTree; error?: string }
+  | { type: "plugin.view.result"; requestId: string; screen?: PluginScreenAction[]; error?: string }
+  | { type: "plugin.view.invalidate"; plugin: string; instance: string }
+  | { type: "plugin.view.refresh"; plugin: string }
+  | { type: "plugin.shared.set"; requestId: string; plugin: string; key: string; value: unknown }
+  /**
+   * Calls a method of the plugin's daemon part on the working server `machine` (daemons.call): gasho-hub sends it as
+   * plugin.request with the caller "hub" (with the method's `write` and `timeoutMs` of gasho-plugin.json `methods`), and
+   * answers with daemons.result; with an error when the working server is not connected or the plugin is not enabled
+   * there. gasho-plugin-host waits for it at most 130 s.
+   */
+  | { type: "daemons.call"; requestId: string; plugin: string; machine: string; method: string; params?: unknown };
+
 // gasho-daemon -> gasho-hub
 export type DaemonToHub =
   | { type: "hello"; machineId: string; token: string; daemonVersion: string }
@@ -2664,6 +2853,11 @@ export type DaemonToHub =
       canCancelInput?: boolean;
       /** Answers session.pin. */
       canPinSessions?: boolean;
+      /**
+       * Takes plugin.request's `caller` and gives it to the part as call-context.caller (4rtofl/Gasho.Epic#1176): the
+       * Gasho server sends no call of a hub part (daemons.call) to a working server that does not say so.
+       */
+      canTakePluginCaller?: boolean;
       /** Answers session.switchAccount. */
       canSwitchAccount?: boolean;
       /**
@@ -2769,6 +2963,12 @@ export type DaemonToHub =
   /** Keeps a JSON value of the plugin on the Gasho server (the `shared` interface): answered with plugin.shared.result. */
   | { type: "plugin.shared.set"; requestId: string; plugin: string; key: string; value: unknown }
   /**
+   * Calls a method of the plugin's hub part (the `hub` interface of a daemon part, plugin API 2): methods.call there, with
+   * the caller "daemon" and this working server. Answered with plugin.hub.result. Sent only to a Gasho server that said
+   * "plugin.hub" (hub.features); without it, the daemon part is told that the plugin has no hub part.
+   */
+  | { type: "plugin.hub.call"; requestId: string; plugin: string; method: string; params?: unknown }
+  /**
    * The server's memory: sent once connected, then every 15 seconds; `memory` is absent when it could not be read. Apart
    * from `sessions` and `capabilities` because it changes every time: the Gasho server keeps it in memory only.
    */
@@ -2829,10 +3029,11 @@ export type HubToDaemon =
   | { type: "welcome" }
   /**
    * What this Gasho server takes beyond what every one does, sent after welcome: "sessions.changed" (only the sessions
-   * that changed, rather than the whole list each time). gasho-daemon forgets it at each welcome; an older one ignores
+   * that changed, rather than the whole list each time), "plugin.hub" (it relays plugin.hub.call to the hub parts of
+   * plugins, 4rtofl/Gasho.Epic#1176). gasho-daemon forgets it at each welcome; an older one ignores
    * this, and an older Gasho server does not send it, so it gets the whole list (sessions). 4rtofl/Gasho.Epic#927.
    */
-  | { type: "hub.features"; features: "sessions.changed"[] }
+  | { type: "hub.features"; features: HubFeature[] }
   /** Sends the whole list of sessions again (sessions): a Gasho server that could not apply a sessions.changed. */
   | { type: "sessions.get" }
   /**
@@ -2869,7 +3070,7 @@ export type HubToDaemon =
    * A call of a method of a plugin's daemon part, from a browser. `sessionId`: the session it is about, if any. `write`:
    * a write method (gasho-plugin.json), recorded in the operations log; only it may change GitHub (ctx.github.write).
    */
-  | { type: "plugin.request"; requestId: string; plugin: string; sessionId?: string; method: string; params?: unknown; timeoutMs: Int; write?: boolean }
+  | { type: "plugin.request"; requestId: string; plugin: string; sessionId?: string; method: string; params?: unknown; timeoutMs: Int; write?: boolean; caller?: PluginCaller }
   /**
    * A view of a plugin's component (plugin API 2), drawn: answered with plugin.view.tree. `instance`: the view's id (up
    * to 100 characters), which the Gasho server makes unique among the screens. A render of an instance gasho-daemon does
@@ -2890,6 +3091,11 @@ export type HubToDaemon =
   | { type: "plugin.view.close"; plugin: string; instance: string }
   /** The answer to plugin.shared.set: `error` when it was not kept. */
   | { type: "plugin.shared.result"; requestId: string; error?: string }
+  /**
+   * The answer to plugin.hub.call: what the hub part's method returned, or why it failed (for the person: the plugin has
+   * no hub part, it is not running, the call took too long, …).
+   */
+  | { type: "plugin.hub.result"; requestId: string; result?: unknown; error?: string }
   /** The answer to worktree.name. */
   | { type: "worktree.name.result"; requestId: string; result: CommandResult }
   /**
@@ -3009,9 +3215,15 @@ export type HubToClient =
   /** The answers to plugin.view.render and plugin.view.contributions (plugin.view.tree), and to plugin.view.event. */
   | { type: "plugin.view.tree"; requestId: string; revision?: Int; tree?: PluginTree; error?: string }
   | { type: "plugin.view.result"; requestId: string; screen?: PluginScreenAction[]; error?: string }
-  /** The view `instance` (the screen's id) of a plugin's part on `machine` to be drawn again: to the screen showing it. */
-  | { type: "plugin.view.invalidate"; plugin: string; machine: string; instance: string }
-  /** A plugin's contributions to be read again (plugin.view.contributions), to every screen; `machine`: its daemon part's. */
+  /**
+   * The view `instance` (the screen's id) of a plugin's part on `machine` to be drawn again: to the screen showing it.
+   * Without `machine`: a view of the plugin's hub part.
+   */
+  | { type: "plugin.view.invalidate"; plugin: string; machine?: string; instance: string }
+  /**
+   * A plugin's contributions to be read again (plugin.view.contributions), to every screen; `machine`: its daemon part's,
+   * absent: its hub part's.
+   */
   | { type: "plugin.view.refresh"; plugin: string; machine?: string }
   /** Web Push for this browser, whenever its subscriptions changed (to every connection of the browser). */
   | { type: "push"; push: PushInfo }
@@ -3093,13 +3305,13 @@ export type ClientToHub =
   | ({ requestId: string; machine: string } & SessionCommand)
   /**
    * Calls a method of a plugin's daemon part on a working server (answered with plugin.response). `summary`: what the
-   * operations log records for a `write` method.
+   * operations log records for a `write` method. Without `machine`, a method of the plugin's hub part (PluginInfo.hub).
    */
   | {
       type: "plugin.request";
       requestId: string;
       plugin: string;
-      machine: string;
+      machine?: string;
       sessionId?: string;
       method: string;
       params?: unknown;
@@ -3107,14 +3319,15 @@ export type ClientToHub =
     }
   /**
    * A view of a plugin's component on a working server (plugin API 2): answered with plugin.view.tree. `instance`: the
-   * screen's id for it (up to 100 characters).
+   * screen's id for it (up to 100 characters). Without `machine` (here and in the other plugin.view.*), the view is the
+   * plugin's hub part's, which gasho-plugin-host runs on the Gasho server (PluginInfo.hub).
    */
-  | { type: "plugin.view.render"; requestId: string; plugin: string; machine: string; instance: string; view: PluginViewContext }
+  | { type: "plugin.view.render"; requestId: string; plugin: string; machine?: string; instance: string; view: PluginViewContext }
   /** Answered with plugin.view.tree. */
-  | { type: "plugin.view.contributions"; requestId: string; plugin: string; machine: string; place: string; sessionId?: string; worktree?: string; app: PluginAppInfo }
+  | { type: "plugin.view.contributions"; requestId: string; plugin: string; machine?: string; place: string; sessionId?: string; worktree?: string; app: PluginAppInfo }
   /** Answered with plugin.view.result. */
-  | { type: "plugin.view.event"; requestId: string; plugin: string; machine: string; instance?: string; place?: string; sessionId?: string; worktree?: string; event: PluginUiEvent }
-  | { type: "plugin.view.close"; plugin: string; machine: string; instance: string }
+  | { type: "plugin.view.event"; requestId: string; plugin: string; machine?: string; instance?: string; place?: string; sessionId?: string; worktree?: string; event: PluginUiEvent }
+  | { type: "plugin.view.close"; plugin: string; machine?: string; instance: string }
   | ({ requestId: string } & PluginCommand)
   /**
    * Reads the catalog of plugins again if it is older than 10 minutes, or at once with `refresh` (answered with

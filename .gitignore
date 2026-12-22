@@ -6,4 +6,5 @@
 node_modules
 /native
 /dist
+/plugin-host/probe/target
 /wasm-host/probe/target

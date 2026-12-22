@@ -169,13 +169,18 @@ jobs:
           workspaces: |
             .
             wasm-host/probe
-      # The tests' component of the plugins of plugin API 2 (wasm-host/probe), for wasm32-wasip3: the tests of
-      # wasm_plugins.rs run it (GASHO_WASM_PROBE), and fail without it in CI.
+            plugin-host/probe
+      # The tests' components of the plugins of plugin API 2, for wasm32-wasip3: a daemon part (wasm-host/probe), which
+      # the tests of wasm_plugins.rs and of gasho-plugin-host run (GASHO_WASM_PROBE), and a hub part (plugin-host/probe),
+      # which gasho-plugin-host's run, and wasm_plugins.rs's with gasho-plugin-host (GASHO_HUB_PROBE). The tests fail
+      # without them in CI.
       - if: matrix.command == 'test'
-        name: the tests' component
+        name: the tests' components
         run: |
           cargo build --release --locked --target wasm32-wasip3 --manifest-path wasm-host/probe/Cargo.toml
+          cargo build --release --locked --target wasm32-wasip3 --manifest-path plugin-host/probe/Cargo.toml
           echo "GASHO_WASM_PROBE=$PWD/wasm-host/probe/target/wasm32-wasip3/release/gasho_wasm_probe.wasm" >>"$GITHUB_ENV"
+          echo "GASHO_HUB_PROBE=$PWD/plugin-host/probe/target/wasm32-wasip3/release/gasho_hub_probe.wasm" >>"$GITHUB_ENV"
       - run: ${{ matrix.run }}
 
   # Everything of macOS in one job, one after the other on one runner (see the top). Every run: the lints and the tests
@@ -200,14 +205,16 @@ jobs:
           workspaces: |
             .
             wasm-host/probe
+            plugin-host/probe
       - name: clippy
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
-      # The tests' component of the plugins of plugin API 2 (wasm-host/probe), for wasm32-wasip3: the tests of
-      # wasm_plugins.rs run it (GASHO_WASM_PROBE), and fail without it in CI.
-      - name: the tests' component
+      # The tests' components of the plugins of plugin API 2 (as the job test (linux-x64) builds them).
+      - name: the tests' components
         run: |
           cargo build --release --locked --target wasm32-wasip3 --manifest-path wasm-host/probe/Cargo.toml
+          cargo build --release --locked --target wasm32-wasip3 --manifest-path plugin-host/probe/Cargo.toml
           echo "GASHO_WASM_PROBE=$PWD/wasm-host/probe/target/wasm32-wasip3/release/gasho_wasm_probe.wasm" >>"$GITHUB_ENV"
+          echo "GASHO_HUB_PROBE=$PWD/plugin-host/probe/target/wasm32-wasip3/release/gasho_hub_probe.wasm" >>"$GITHUB_ENV"
       # The tests mostly wait (for a fake Claude Code, a timeout), not compute: more of them at once than the runner has
       # cores.
       - name: test
@@ -244,12 +251,36 @@ jobs:
           native/darwin-arm64/gasho-daemon wasm-check "$GASHO_WASM_PROBE"
           # How much more memory each part takes: 10 of them at once against 1 (the PR says it).
           native/darwin-arm64/gasho-daemon wasm-check "$GASHO_WASM_PROBE" 10
+      # gasho-plugin-host, signed as gasho-daemon is (sign.ts: the hardened runtime, its identifier and the entitlements
+      # of scripts/gasho-daemon.entitlements), runs the tests' hub part (4rtofl/Gasho.Epic#1176). As for gasho-daemon,
+      # this Mac runs it without allow-unsigned-executable-memory too (4rtofl/Gasho.Epic#1319; docs/plugin-host.md says
+      # how to run it on a Mac with System Integrity Protection on). It is no program of this release: Gasho.Hub's
+      # release builds it from this source and signs it with Developer ID itself.
+      - if: steps.build.outcome == 'success'
+        name: the signed gasho-plugin-host runs a hub part
+        run: |
+          cargo build --profile ci --locked -p gasho-plugin-host --target aarch64-apple-darwin
+          mkdir -p dist/plugin-host
+          cp target/aarch64-apple-darwin/ci/gasho-plugin-host dist/plugin-host/
+          GASHO_SIGNING=trial node scripts/sign.ts dist/plugin-host gasho-plugin-host
+          codesign -d --entitlements - dist/plugin-host/gasho-plugin-host
+          dist/plugin-host/gasho-plugin-host --version
+          dist/plugin-host/gasho-plugin-host check "$GASHO_HUB_PROBE"
+          cp "$GASHO_HUB_PROBE" dist/plugin-host/
       # For the package job, which packs the release of both machines.
       - if: steps.build.outcome == 'success'
         uses: actions/upload-artifact@v4
         with:
           name: native-darwin-arm64
           path: native/
+          if-no-files-found: error
+          retention-days: 3
+      # The signed gasho-plugin-host and the tests' hub part, to run on a Mac with System Integrity Protection on.
+      - if: steps.build.outcome == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          name: plugin-host-darwin-arm64
+          path: dist/plugin-host/
           if-no-files-found: error
           retention-days: 3
       # The tests' component, to run the signed gasho-daemon with on a Mac with System Integrity Protection on.
@@ -344,6 +375,15 @@ jobs:
       # The static build for Linux links with musl.
       - run: sudo apt-get update && sudo apt-get install -y musl-tools
       - run: node scripts/native.ts linux-x64
+      # gasho-plugin-host as Gasho.Hub's release builds it for linux-x64 (the release's profile, musl), and its size (the
+      # job's summary): it runs the tests' hub part.
+      - name: gasho-plugin-host
+        run: |
+          cargo build --release --locked -p gasho-plugin-host --target x86_64-unknown-linux-musl
+          cargo build --release --locked --target wasm32-wasip3 --manifest-path plugin-host/probe/Cargo.toml
+          bin=target/x86_64-unknown-linux-musl/release/gasho-plugin-host
+          "$bin" check plugin-host/probe/target/wasm32-wasip3/release/gasho_hub_probe.wasm
+          printf '| gasho-plugin-host (linux-x64) | %s bytes | gzip -9: %s bytes |\n' "$(wc -c <"$bin")" "$(gzip -9c "$bin" | wc -c)" | tee -a "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         with:
           name: native-linux-x64
