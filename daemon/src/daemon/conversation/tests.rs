@@ -1329,3 +1329,56 @@ async fn a_follow_that_comes_while_the_transcript_is_first_read_does_not_read_it
     following.await.unwrap();
     assert_eq!(d.transcript_opened_for_tests("s1").await, 1);
 }
+
+// 4rtofl/Gasho.Epic#1273: gasho-daemon says it takes file.get's `encoding`, and reads the file in it.
+#[tokio::test]
+async fn a_file_of_the_sessions_folder_is_read_in_the_encoding_that_file_get_asks_for() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let work = dir.join("work");
+    std::fs::create_dir_all(&work).unwrap();
+    std::fs::write(work.join("sjis.txt"), b"\x93\xfa\x96\x7b\x8c\xea").unwrap();
+    let (d, mut sent) = daemon(dir);
+    d.state
+        .lock()
+        .unwrap()
+        .tracked
+        .insert("s1".into(), new_session_for_tests("s1", &work.to_string_lossy()));
+    let mut next = async |kind: &str| {
+        tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                let m: Value = serde_json::from_str(&sent.recv().await.unwrap()).unwrap();
+                if m["type"] == kind {
+                    return m;
+                }
+            }
+        })
+        .await
+        .expect("a message of the kind")
+    };
+    d.emit_capabilities();
+    assert_eq!(next("capabilities").await["canReadFileEncodings"], true);
+
+    let ask = |encoding: Value| {
+        let mut m = json!({ "type": "file.get", "requestId": "r", "sessionId": "s1", "path": "sjis.txt" });
+        if !encoding.is_null() {
+            m["encoding"] = encoding;
+        }
+        d.on_hub_message(serde_json::from_value(m).unwrap());
+    };
+    ask(json!("auto"));
+    let file = next("file").await["file"].clone();
+    assert_eq!(
+        (&file["text"], &file["encoding"]),
+        (&json!("日本語"), &json!("Shift_JIS"))
+    );
+    ask(Value::Null);
+    let file = next("file").await["file"].clone();
+    assert_eq!((&file["binary"], &file["encoding"]), (&json!(true), &Value::Null));
+    ask(json!("latin1"));
+    let refused = next("file").await;
+    assert_eq!(
+        (&refused["file"], &refused["error"]),
+        (&Value::Null, &json!("この文字コードでは読めません：latin1"))
+    );
+}

@@ -1107,6 +1107,11 @@ export interface MachineInfo {
    * Absent until its gasho-daemon tells them, and from an older one.
    */
   scheduledMessages?: ScheduledMessage[];
+  /**
+   * Whether gasho-daemon takes file.get's `encoding` (4rtofl/Gasho.Epic#1273). Absent from an older one, which drops
+   * a file.get with it.
+   */
+  canReadFileEncodings?: boolean;
 }
 
 /**
@@ -1542,7 +1547,7 @@ export interface FileStamp {
 /**
  * A file inside a session's folder, as gasho-daemon read it: a UTF-8 text file's text (up to 1 MB), or an image's
  * data to show (up to 5 MB). Otherwise neither, with why: the file is binary (or text in another encoding than
- * UTF-8), or too large to send.
+ * UTF-8, unless file.get had an `encoding`), or too large to send.
  */
 export interface FileContent {
   /** As asked for: from the session's folder, "/"-separated. */
@@ -1553,10 +1558,15 @@ export interface FileContent {
   hash?: string;
   /** The text as it is in the file, with its line endings and byte order mark. */
   text?: string;
+  /**
+   * The encoding `text` was read in ("Shift_JIS"; see file.get's `encoding`), when file.get had one: `text` is always
+   * told in UTF-8. Only a file read as the UTF-8 it is may be written.
+   */
+  encoding?: string;
   image?: { mime: string; data: string };
   binary?: boolean;
   tooLarge?: boolean;
-  /** gasho-daemon may write it (the file's permissions). */
+  /** gasho-daemon may write it (the file's permissions; false for a text in another encoding than UTF-8). */
   writable: boolean;
 }
 
@@ -2706,6 +2716,8 @@ export type DaemonToHub =
       canReactions?: true;
       /** Answers schedule.create, schedule.edit and schedule.cancel, and sends scheduledMessages. */
       canScheduleMessages?: boolean;
+      /** Takes file.get's `encoding`. */
+      canReadFileEncodings?: boolean;
     }
   | { type: "command.result"; requestId: string; result: CommandResult }
   /** The registered repositories and their worktrees: sent once connected, and whenever they change. */
@@ -2841,7 +2853,8 @@ export type HubToDaemon =
   | { type: "transcript.get"; requestId: string; sessionId: string; before?: Int; limit: Int; turns?: boolean }
   | { type: "git.graph.get"; requestId: string; sessionId: string; repo?: string }
   | { type: "dir.get"; requestId: string; sessionId: string; path: string }
-  | { type: "file.get"; requestId: string; sessionId: string; path: string }
+  /** `encoding`: sent only to a gasho-daemon that says canReadFileEncodings (it is the browser's). */
+  | { type: "file.get"; requestId: string; sessionId: string; path: string; encoding?: string }
   /**
    * Part of a file that Claude sent to the person in a session (a "files" block's `path`): `length` bytes from
    * `offset`, at most 1 MB; 0 asks only what the file is. gasho-daemon reads only the files that the session's
@@ -3024,8 +3037,13 @@ export type ClientToHub =
    * folder, "/"-separated, without "." or ".." ("" for the folder itself, "src/lib").
    */
   | { type: "dir.get"; machine: string; sessionId: string; path: string }
-  /** A file inside the session's folder ("src/app.ts"): its text, or what kind of file it is. */
-  | { type: "file.get"; machine: string; sessionId: string; path: string }
+  /**
+   * A file inside the session's folder ("src/app.ts"): its text, or what kind of file it is. `encoding`
+   * (canReadFileEncodings): the encoding to read a text in, "UTF-8", "Shift_JIS", "EUC-JP", "UTF-16LE" or "UTF-16BE";
+   * or "auto", to have gasho-daemon tell which of them it is in. The answer names the one it was read in
+   * (FileContent.encoding). Absent: a text in another encoding than UTF-8 is told to be binary.
+   */
+  | { type: "file.get"; machine: string; sessionId: string; path: string; encoding?: string }
   | { type: "notification.read"; ids: string[] }
   /** Looks up the latest published versions now (answered with latest). */
   | { type: "latest.check" }
@@ -3356,7 +3374,7 @@ export type SessionCommand =
    * Writes a text file inside the session's folder (`path` as in file.get), as UTF-8, up to 1 MB (gasho-daemon 0.11.0
    * and later). `baseHash`: the file's hash when it was read; if the file is no longer that, nothing is written and
    * the result says so (`conflict`). Without it, the file is overwritten. `create`: makes a new file instead, in a
-   * folder that is there; nothing that is already there is overwritten.
+   * folder that is there; nothing that is already there is overwritten. A file that is not a UTF-8 text is refused.
    */
   | { type: "file.write"; sessionId: string; path: string; content: string; baseHash?: string; create?: boolean }
   /**
