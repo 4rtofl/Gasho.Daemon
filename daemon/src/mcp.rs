@@ -4,7 +4,7 @@
 
 // `gasho-daemon mcp`: Gasho's MCP server, on stdio (JSON-RPC, one message a line). The sessions Gasho starts are given
 // it (session_args.rs), with the tools it serves named (`--tools`, Tools): visual_guide and visual_check for the figures of a reply (visuals.rs), set_steps for the steps
-// of a piece of work (steps.rs), and the screen tools of the Beta feature senju (senju/tools.rs). It reads nothing but
+// of a piece of work (steps.rs), and the screen tools of the Senjus (senju/tools.rs). It reads nothing but
 // its input and keeps nothing: an agent starts it, and it ends with its input. The screen tools alone reach out: each
 // call goes to gasho-daemon over its control socket (senju::tools::call_daemon), which decides whether it may go.
 use std::io::{BufRead, Write};
@@ -37,15 +37,14 @@ pub struct Tools {
     pub visuals: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub steps: bool,
-    /// The screen tools (senju/tools.rs): given while the Beta feature senju is enabled and the Gasho server has told
-    /// of a Senju (Daemon::mcp_tools), unless the session was started without them (`no_screen`). Not saved: it is
-    /// decided at each start.
+    /// The screen tools (senju/tools.rs): given while the Gasho server has told of a Senju (Daemon::mcp_tools), unless
+    /// the session was started without them (`no_screen`). Not saved: it is decided at each start.
     #[serde(skip)]
     pub screen: bool,
-    /// The tables of a reply (the Beta feature reply-data-table): with the figures' tools, data-table in visual_guide
-    /// and visual_check, and the rule's paragraph on it. Given while the feature is enabled (Daemon::mcp_tools); not
-    /// saved: it is decided at each start, as the screen tools are.
-    #[serde(skip)]
+    /// The tables of a reply (4rtofl/Gasho.Epic#851): with the figures' tools, data-table in visual_guide and
+    /// visual_check, and the rule's paragraph on it. Given only when the session's start asked for them
+    /// (session.launch's `tables`; 4rtofl/Gasho.Daemon#343), and kept with the session when it starts again.
+    #[serde(default, rename = "tables", skip_serializing_if = "std::ops::Not::not")]
     pub table: bool,
     /// Started without the screen tools (`gasho-daemon session launch --no-screen`): it is never given them, also
     /// when it starts again.
@@ -78,13 +77,15 @@ impl Tools {
     }
 
     /// The tools of a session that starts again (opened again, woken, forked) with these, when a session started now
-    /// would be given `now`: those of `now` (the tables too), without the screen tools if it was started without them.
+    /// would be given `now`: those of `now`, with its own tables, without the screen tools if it was started without
+    /// them.
     /// A session kept by a gasho-daemon that gave it fewer (one started before the figures' or the steps' tools were
     /// there for every session) is given them too.
     pub fn again(self, now: Tools) -> Tools {
         Tools {
             screen: now.screen && !self.no_screen,
             no_screen: self.no_screen,
+            table: self.table,
             ..now
         }
     }
@@ -256,7 +257,7 @@ fn issues_text(title: &str, list: &[visuals::check::Issue]) -> String {
 }
 
 /// What visual_check answers: the errors and the warnings, and the block to place when there is no error. `table`:
-/// whether data-table is a component (the Beta feature reply-data-table).
+/// whether data-table is a component (the tables of a reply, Tools::table).
 pub fn check_answer(block: &str, table: bool) -> Value {
     let r = visuals::check_visual(visuals::unfence(block), table);
     let mut text = if r.ok {

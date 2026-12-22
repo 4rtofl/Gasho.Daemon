@@ -800,13 +800,14 @@ fn a_chat_of_claude_code_starts_with_web_tools_only_and_is_marked_saved_and_its_
                 Some(SessionProfile::Chat),
                 None,
                 false,
+                false,
                 None,
             )
             .await;
         assert_eq!(r.session_id.as_deref(), Some(SID), "{r:?}");
         let args = fake.started.lock().unwrap()[0].args.clone();
         assert_eq!(args[0], "--remote-control=天気");
-        for a in crate::chat::claude_chat_args(None, false) {
+        for a in crate::chat::claude_chat_args(None, true) {
             assert!(args.contains(&a), "{a} in {args:?}");
         }
         // No plugin with the skill to start sessions, no rule about worktrees.
@@ -827,19 +828,13 @@ fn a_chat_of_claude_code_starts_with_web_tools_only_and_is_marked_saved_and_its_
 
 // 4rtofl/Gasho.Epic#1002
 #[test]
-fn with_chat_attachments_a_chat_of_claude_code_has_read_held_to_its_attachments_and_other_sessions_do_not() {
+fn a_chat_of_claude_code_has_read_held_to_its_attachments_and_other_sessions_do_not() {
     rt().block_on(async {
-        for (beta, profile) in [
-            (true, Some(SessionProfile::Chat)),
-            (false, Some(SessionProfile::Chat)),
-            (true, None),
-        ] {
+        // 4rtofl/Gasho.Daemon#343: with no Beta feature to enable.
+        for profile in [Some(SessionProfile::Chat), None] {
             let f = fixture();
             let fake = Arc::new(FakeStart::new(&f));
             let (d, _) = f.daemon(fake.clone());
-            if beta {
-                d.enable_beta(&[crate::daemon::beta::CHAT_ATTACHMENTS]);
-            }
             let chat = profile.is_some();
             let r = d
                 .launch_with_profile(
@@ -854,13 +849,14 @@ fn with_chat_attachments_a_chat_of_claude_code_has_read_held_to_its_attachments_
                     profile,
                     None,
                     false,
+                    false,
                     None,
                 )
                 .await;
             assert_eq!(r.session_id.as_deref(), Some(SID), "{r:?}");
             let args = fake.started.lock().unwrap()[0].args.clone();
             let settings = settings_of(&args);
-            let reads = beta && chat;
+            let reads = chat;
             assert_eq!(d.managed().get(SID).unwrap().reads_attachments, reads);
             assert_eq!(args.iter().any(|a| a == "--tools=WebSearch,WebFetch,Read"), reads);
             // Nothing allows Read but the hook.
@@ -948,6 +944,7 @@ fn a_chat_is_never_started_with_claude_in_chrome_or_with_a_profile_this_version_
                     None,
                     Some(profile),
                     None,
+                    false,
                     false,
                     None,
                 )
@@ -1516,7 +1513,7 @@ fn a_claude_code_that_gasho_is_starting_or_removing_is_neither_sent_nor_ended_as
 }
 
 #[test]
-fn after_clear_a_session_started_from_gasho_goes_on_under_its_new_id_with_its_waiting_inputs_and_attachments() {
+fn after_clear_a_session_started_from_gasho_goes_on_under_its_new_id_with_its_waiting_inputs_attachments_and_pin() {
     rt().block_on(async {
         let f = fixture();
         let fake = Arc::new(FakeStart::new(&f));
@@ -1541,6 +1538,7 @@ fn after_clear_a_session_started_from_gasho_goes_on_under_its_new_id_with_its_wa
         for id in [OLD, NEW, OTHER] {
             std::fs::create_dir_all(f.dir.join("attachments").join(id)).unwrap();
         }
+        d.l().pins.set(OLD, true);
         // A Claude Code that got the same PID after the session was recorded is another one.
         agents(NEW, launched_at + 1000);
         d.refresh_wait().await;
@@ -1549,6 +1547,7 @@ fn after_clear_a_session_started_from_gasho_goes_on_under_its_new_id_with_its_wa
         agents(NEW, launched_at - 1000);
         d.refresh_wait().await;
         assert!(!d.managed().has(OLD));
+        assert!(d.l().pins.has(NEW) && !d.l().pins.has(OLD));
         assert_eq!(d.managed().waiting(NEW)[0].text, "次の指示");
         let last = sessions_sent(&mut sent).pop().unwrap();
         let s = last.iter().find(|s| s["sessionId"] == NEW).unwrap();
@@ -1569,7 +1568,7 @@ fn after_clear_a_session_started_from_gasho_goes_on_under_its_new_id_with_its_wa
         let r = d.input("r3", OLD, "前の ID で", Switches::default(), Vec::new()).await;
         assert_eq!(r.queued, Some(true));
         assert_eq!(d.managed().pending(NEW), 2);
-        // The files attached before /clear stay while the session runs, and go with it.
+        // The files attached before /clear stay while the session runs, and go with it, as its pin does.
         d.prune_attachments();
         let mut left: Vec<String> = std::fs::read_dir(f.dir.join("attachments"))
             .unwrap()
@@ -1579,6 +1578,7 @@ fn after_clear_a_session_started_from_gasho_goes_on_under_its_new_id_with_its_wa
         assert_eq!(left, [OLD, NEW]);
         assert!(d.remove(NEW).await.ok);
         assert_eq!(std::fs::read_dir(f.dir.join("attachments")).unwrap().count(), 0);
+        assert_eq!(std::fs::read_to_string(f.dir.join("pinned-sessions.json")).unwrap(), "[]\n");
         assert!(!is_alive(claude));
         kill_child(&claude_c);
     });
@@ -3666,6 +3666,7 @@ fn a_session_starts_with_the_account_asked_for_keeps_it_and_says_it() {
                 None,
                 account,
                 false,
+                false,
                 None,
             )
         };
@@ -3805,6 +3806,7 @@ fn claude_code_gets_gashos_mcp_server_with_every_tool_and_their_paragraphs() {
                 Some(SessionProfile::Chat),
                 None,
                 false,
+                false,
                 None,
             )
             .await;
@@ -3815,7 +3817,7 @@ fn claude_code_gets_gashos_mcp_server_with_every_tool_and_their_paragraphs() {
             tools: crate::session_args::Tools::ALL,
             screen: None,
         };
-        for a in crate::chat::claude_chat_args(Some(&mcp), false) {
+        for a in crate::chat::claude_chat_args(Some(&mcp), true) {
             assert!(args.contains(&a), "{a} in {args:?}");
         }
         assert_eq!(
@@ -3823,6 +3825,69 @@ fn claude_code_gets_gashos_mcp_server_with_every_tool_and_their_paragraphs() {
             format!("{}{}", crate::visuals::RULE_TEXT, crate::steps::RULE_TEXT)
         );
         assert!(!args.iter().any(|a| a == "--plugin-dir"));
+    });
+}
+
+// 4rtofl/Gasho.Daemon#343: the tables of a reply (data-table, and the rule's paragraph on it) are given to a session
+// only when its start asks for them: session.launch's `tables` from a screen that shows them (Gasho Canary, Gasho.Web),
+// or `gasho-daemon session launch` from a session that has them. They are kept with the session.
+#[test]
+fn a_session_is_given_the_tables_of_a_reply_only_when_its_launch_asks_and_the_sessions_it_starts_have_them_too() {
+    rt().block_on(async {
+        let mcp_config = |words: &str| {
+            format!(
+                r#"--mcp-config={{"mcpServers":{{"gasho":{{"command":"/opt/gasho/current/gasho-daemon","args":["mcp","--tools","{words}"]}}}}}}"#
+            )
+        };
+        let prompt_of = |args: &[String]| {
+            let at = args.iter().position(|a| a == "--append-system-prompt").unwrap();
+            args[at + 1].clone()
+        };
+        let saved = |f: &Fixture| -> Value {
+            serde_json::from_str(&std::fs::read_to_string(f.dir.join("managed.json")).unwrap()).unwrap()
+        };
+        for (asked, tables) in [(Some(true), true), (None, false), (Some(false), false)] {
+            let f = fixture();
+            let fake = Arc::new(FakeStart::new(&f));
+            let (d, mut sent) = f.daemon_with_mcp(fake.clone());
+            let mut launch = json!({ "type": "session.launch", "requestId": "r", "cwd": folder_of(&f), "name": "表", "trust": true });
+            if let Some(t) = asked {
+                launch["tables"] = json!(t);
+            }
+            d.on_hub_message(serde_json::from_value(launch).unwrap());
+            let r = loop {
+                let v: Value = serde_json::from_str(&sent.recv().await.unwrap()).unwrap();
+                if v["type"] == "command.result" && v["requestId"] == "r" {
+                    break v["result"].clone();
+                }
+            };
+            assert_eq!(r["ok"], true, "{r}");
+            let args = fake.started.lock().unwrap()[0].args.clone();
+            let words = if tables { "visuals,steps,table" } else { "visuals,steps" };
+            assert!(args.contains(&mcp_config(words)), "{asked:?}: {args:?}");
+            assert_eq!(
+                prompt_of(&args).contains(crate::visuals::TABLE_RULE_TEXT),
+                tables,
+                "{asked:?}"
+            );
+            assert_eq!(d.managed().get(SID).unwrap().tables, tables, "{asked:?}");
+            assert_eq!(saved(&f)[0].get("tables") == Some(&json!(true)), tables, "{asked:?}");
+        }
+
+        // Launched from a session that has them (`gasho-daemon session launch` in it): the new one has them too.
+        let f = fixture();
+        let fake = Arc::new(FakeStart::new(&f));
+        let (d, _) = f.daemon_with_mcp(fake.clone());
+        let mut parent = ManagedSession::new("parent", "t-p", own_pid(), &folder_of(&f), "親");
+        parent.tables = true;
+        d.managed().add(parent);
+        let r = d
+            .on_control(json!({ "op": "session.launch", "cwd": folder_of(&f), "trust": true, "launchedBy": "parent" }))
+            .await;
+        assert_eq!(r["ok"], true, "{r}");
+        let args = fake.started.lock().unwrap()[0].args.clone();
+        assert!(args.contains(&mcp_config("visuals,steps,table")), "{args:?}");
+        assert!(d.managed().get(SID).unwrap().tables);
     });
 }
 
@@ -3855,6 +3920,7 @@ fn an_api_connection_added_from_the_control_socket_starts_sessions_with_its_api_
                     None,
                     None,
                     account.as_deref(),
+                    false,
                     false,
                     None,
                 )
@@ -4131,7 +4197,6 @@ fn a_scheduled_message_is_typed_into_its_session_at_its_time_as_session_send_typ
     rt().block_on(async {
         let f = fixture();
         let (c, d) = with_panels(&f, &[]);
-        d.enable_beta(&[crate::daemon::beta::SCHEDULED_MESSAGES]);
         d.start_scheduled();
         let r = d.schedule_create(SID, "続けて", crate::util::now_ms() + 300);
         assert!(r.ok, "{:?}", r.error);
@@ -4152,7 +4217,6 @@ fn a_scheduled_message_whose_time_was_changed_is_typed_then_and_a_cancelled_one_
     rt().block_on(async {
         let f = fixture();
         let (c, d) = with_panels(&f, &[]);
-        d.enable_beta(&[crate::daemon::beta::SCHEDULED_MESSAGES]);
         d.start_scheduled();
         let now = crate::util::now_ms();
         let moved = d.schedule_create(SID, "あとで", now + 200).scheduled_id.unwrap();

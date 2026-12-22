@@ -6,8 +6,7 @@
 // Code is started in print mode with the account's CLAUDE_CONFIG_DIR, is sent one initialize request on stdin, which is
 // then closed, and answers with `models` before it ends. No model is asked anything, so it uses nothing of the plan's
 // usage. It starts without hooks (whose SessionEnd would reach gasho-daemon as a session that never was), without MCP
-// servers, and keeps no transcript. The models are kept by account in accounts.rs, and read only while the Beta
-// feature model-catalog is enabled.
+// servers, and keeps no transcript. The models are kept by account in accounts.rs.
 use std::os::unix::fs::DirBuilderExt;
 use std::path::Path;
 use std::time::Duration;

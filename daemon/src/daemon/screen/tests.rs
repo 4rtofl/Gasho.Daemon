@@ -14,7 +14,6 @@ use tokio::sync::mpsc::UnboundedReceiver;
 
 use super::super::Daemon;
 use super::super::trial::tests::{last_of, make};
-use super::SENJU;
 use crate::managed::ManagedSession;
 
 const SID: &str = "s-1";
@@ -36,10 +35,9 @@ fn senju(policy: SenjuPolicy) -> SenjuInfo {
     }
 }
 
-/// A daemon with the Beta feature senju enabled, a Senju, and the session SID of Claude Code with the key "k".
+/// A daemon with a Senju, and the session SID of Claude Code with the key "k".
 fn ready(dir: &std::path::Path, policy: SenjuPolicy) -> (Arc<Daemon>, UnboundedReceiver<String>) {
     let (d, sent) = make(dir);
-    d.enable_beta(&[SENJU]);
     d.on_hub_message(HubToDaemon::Senju {
         devices: vec![senju(policy)],
     });
@@ -340,53 +338,40 @@ async fn a_key_gasho_daemon_did_not_make_names_no_session_and_an_ended_session_l
     assert!(d.screen.access.lock().unwrap().grants_of(SID).is_none());
 }
 
+// 4rtofl/Gasho.Daemon#343: with no Beta feature to enable, the Senjus the Gasho server tells of are taken, and the
+// sessions started once there is one get the screen tools; the capabilities say it (canSenju), so that the Gasho server
+// tells of them.
 #[tokio::test]
-async fn with_the_beta_feature_off_there_are_no_screen_tools_nor_questions() {
+async fn the_screen_tools_are_there_once_the_gasho_server_tells_of_a_senju() {
     let dir = tempfile::tempdir().unwrap();
     let (d, mut sent) = make(dir.path());
-    // Not enabled: the Senjus are not taken, a session is not given the tools, and a call is refused.
-    d.on_hub_message(HubToDaemon::Senju {
-        devices: vec![senju(SenjuPolicy::Operate)],
-    });
+    d.emit_capabilities();
+    let caps = last_of(&mut sent, "capabilities");
+    assert_eq!(caps["canSenju"], json!(true), "{caps}");
+    assert!(caps.get("betaFeatures").is_none(), "{caps}");
+    // No Senju yet: no tools.
     assert!(!d.screen_ready());
     assert!(!d.mcp_tools().screen);
+    d.on_hub_message(HubToDaemon::Senju {
+        devices: vec![senju(SenjuPolicy::Ask)],
+    });
+    assert!(d.screen_ready());
+    assert!(d.mcp_tools().screen);
     d.managed().add(ManagedSession::new(SID, "t-1", 1, "/work", "作業"));
     d.bind_screen_key("k", SID);
-    let r = call(&d, "screen_screenshot", json!({})).await.unwrap();
-    assert_eq!(r["result"]["isError"], json!(true));
-    assert!(
-        r["result"]["content"][0]["text"]
-            .as_str()
-            .unwrap()
-            .contains("Beta 機能 senju")
-    );
-    assert!(last_of(&mut sent, "screen.request").is_null());
+    let done = call(&d, "screen_screenshot", json!({}));
+    question(&d).await;
+    // What an older Gasho server sends of the Beta features takes nothing away.
+    d.on_hub_message(serde_json::from_str(r#"{"type":"beta","enabled":[]}"#).unwrap());
+    assert!(d.screen_ready());
     d.on_hub_message(HubToDaemon::ScreenGrant {
         request_id: "g".into(),
         session_id: SID.into(),
         device: "dev-1".into(),
         level: ScreenLevel::View,
     });
-    assert_eq!(next_of(&mut sent, "command.result").await["result"]["ok"], json!(false));
-
-    // Enabled, with a Senju: the sessions started now get them.
-    d.on_hub_message(HubToDaemon::Beta {
-        enabled: vec![SENJU.into()],
-    });
-    assert!(!d.screen_ready());
-    d.on_hub_message(HubToDaemon::Senju {
-        devices: vec![senju(SenjuPolicy::Ask)],
-    });
-    assert!(d.screen_ready());
-    assert!(d.mcp_tools().screen);
-    let done = call(&d, "screen_screenshot", json!({}));
-    question(&d).await;
-    // Turned Off: the question goes (its call is told), and nothing is kept.
-    d.screen.access.lock().unwrap().grant(SID, "dev-1", ScreenLevel::View);
-    d.on_hub_message(HubToDaemon::Beta { enabled: vec![] });
-    assert_eq!(done.await.unwrap()["result"]["isError"], json!(true));
-    assert!(!d.screen_ready());
-    assert!(d.screen.access.lock().unwrap().sessions().is_empty());
+    assert_eq!(next_of(&mut sent, "command.result").await["result"]["ok"], json!(true));
+    done.abort();
 }
 
 #[test]

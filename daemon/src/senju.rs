@@ -2,7 +2,7 @@
 //
 // SPDX-License-Identifier: MPL-2.0
 
-// Whether a session's screen tool may use a Senju (the Beta feature senju, 4rtofl/Gasho.Epic#782): decided here, in
+// Whether a session's screen tool may use a Senju (4rtofl/Gasho.Epic#782): decided here, in
 // one place, for every agent. `Access::decide` looks, in this order, at
 //   1. the Senju: stopped, waiting for the person, or not connected -> refused;
 //   2. its policy "off" -> refused;

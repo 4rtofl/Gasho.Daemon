@@ -2052,6 +2052,11 @@ impl AgySessions {
         self.lock().sessions.get(id).map(|s| s.info.cwd.clone())
     }
 
+    /// Whether the session `id` was started with the tables of a reply (Tools::table).
+    pub fn has_tables(&self, id: &str) -> bool {
+        self.lock().sessions.get(id).is_some_and(|s| s.saved.tools.table)
+    }
+
     /// The sessions, running or hibernated, that run with the account of Antigravity `account`.
     pub fn sessions_with_account(&self, account: &str) -> Vec<String> {
         self.lock()
@@ -2153,7 +2158,7 @@ impl AgySessions {
         effort: Option<&str>,
         parent: Option<SessionParent>,
     ) -> Result<String, String> {
-        self.start(cwd, name, effort, None, parent, false, false, None)
+        self.start(cwd, name, effort, None, parent, false, false, false, None)
             .await
             .map(|(id, _)| id)
     }
@@ -2174,6 +2179,7 @@ impl AgySessions {
         parent: Option<SessionParent>,
         chat: bool,
         no_screen: bool,
+        tables: bool,
         account: Option<String>,
     ) -> Result<(String, Option<String>), String> {
         // An effort level of Claude Code's, or a level of the agent's by its name ("none", Codex's "minimal").
@@ -2191,6 +2197,10 @@ impl AgySessions {
             Some(_) if !chat && no_screen => (self.o.mcp_tools)().without_screen(),
             Some(_) if !chat => (self.o.mcp_tools)(),
             _ => Tools::default(),
+        };
+        let tools = Tools {
+            table: tables && tools.visuals,
+            ..tools
         };
         // The key of the screen tools of this start: bound to the session once agy names it.
         let mcp = self.server(tools, None);
@@ -2429,8 +2439,8 @@ impl AgySessions {
     }
 
     /// Puts the session in the flavor's mode (agy's "auto"), unless it is a chat (which keeps the web-only agent's) or
-    /// is in it already. Refused when agy offers no such mode, or will not switch to it (agy's "auto" needs the
-    /// sandbox of its terminal).
+    /// is in it already. Refused when agy offers no such mode, will not switch to it (agy's "auto" needs the sandbox of
+    /// its terminal), or says after the switch that it is in another one.
     async fn set_mode(&self, id: &str, serial: u64) -> Result<(), String> {
         let Some(mode) = self.o.flavor.mode else {
             return Ok(());
@@ -2471,6 +2481,19 @@ impl AgySessions {
         // The mode is no model: the one the session runs on is kept as it is.
         self.take_config(id, serial, answer.get("configOptions").unwrap_or(&Value::Null), false);
         self.changed();
+        // An answer without an error does not say that it switched: the mode it is in now does.
+        let mut inner = self.lock();
+        let (current, _) = inner
+            .session(id, serial)
+            .ok_or(NO_SESSION)?
+            .select("mode")
+            .ok_or_else(|| format!("{} にモードの設定がありません。", self.o.flavor.name))?;
+        if current != mode {
+            return Err(format!(
+                "{} が、切り替えのあとも {current} のモードのままです。",
+                self.o.flavor.name
+            ));
+        }
         Ok(())
     }
 

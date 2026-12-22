@@ -146,7 +146,7 @@ Gasho が起動するセッション（4rtofl/Gasho.Epic#647）に、Gasho の M
 - サーバーは、更新で消えない gasho-daemon（install.sh で入れた版なら `current/gasho-daemon`、clone から作ったものはそれ自身）で動かす
 - 渡す道具は、セッションを起動するときに決まる。動いているセッションは、起動したときのまま。Codex の thread と Antigravity の会話は、渡した道具を記録に持ち（`visuals`・`steps`）、読み直すとき（休止からの再開、daemon の再起動、Codex の複製）にも同じサーバーを渡す
 - 渡す道具は `--tools` で絞る（`gasho-daemon mcp --tools visuals,steps`）。`visuals` は `visual_guide`・`visual_check`、`steps` は下の `set_steps`。`--tools` の無い `gasho-daemon mcp`（この前に起動したセッション）は、`visuals` だけを出す
-- 返答の中の表（4rtofl/Gasho.Epic#851、Beta 機能 `reply-data-table`）：On のあいだに起動・再開するセッションには `--tools` に `table` を足す。`visual_guide` に `data-table` の項目と表の上限（列 8 つ・行 500・セル 2000）を出し、`visual_check` が `data-table` を通し、決まりの文に「表は Markdown の表でなく data-table で書く」段落（`visuals.rs` の `TABLE_RULE_TEXT`）を足す。Off のときは、どれも出さず、`visual_check` は `data-table` を無い部品として返す。On と Off は記録に持たず、起動のたびに決める
+- 返答の中の表（4rtofl/Gasho.Epic#851）：起動を頼んだ側が求めたセッションだけに渡す（4rtofl/Gasho.Daemon#343）。画面からの `session.launch` の `tables: true`（表を出せる Gasho Canary と Gasho.Web が送る）、`gasho-daemon session launch --tables`、表を持つセッションの中からの `gasho-daemon session launch` のどれか。capabilities に `canLaunchTables: true` を言い、画面はそれを言う gasho-daemon にだけ `tables` を送る（前の gasho-daemon は、知らない欄の付いた `session.launch` を断るため）。渡したセッションには `--tools` に `table` を足し、`visual_guide` に `data-table` の項目と表の上限（列 8 つ・行 500・セル 2000）を出し、`visual_check` が `data-table` を通し、決まりの文に「表は Markdown の表でなく data-table で書く」段落（`visuals.rs` の `TABLE_RULE_TEXT`）を足す。渡さないセッションには、どれも出さず、`visual_check` は `data-table` を無い部品として返す。渡したかどうかはセッションの記録に持ち（Claude Code は `managed.json` の `tables`、Codex と Antigravity は会話の記録の `tables`）、休止からの再開・開き直し・フォークでも同じにする。自動処理（Reaction）が起動するセッションには渡さない
 
 ### 作業の工程の道具 set_steps（#211）
 

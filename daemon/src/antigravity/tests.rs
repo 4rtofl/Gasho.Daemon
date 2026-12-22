@@ -1506,7 +1506,7 @@ async fn after_session_resume_and_session_load_the_model_is_set_again_before_the
     };
     let (loaded, warning) = s
         .sessions
-        .start(&s.cwd, None, None, Some(&defaults), None, false, false, None)
+        .start(&s.cwd, None, None, Some(&defaults), None, false, false, false, None)
         .await
         .unwrap();
     assert_eq!(warning, None);
@@ -1576,7 +1576,7 @@ async fn a_session_starts_on_the_defaults_agy_offers_and_says_why_it_leaves_out_
         let cwd = s.cwd.clone();
         async move {
             sessions
-                .start(&cwd, None, asked, Some(&defaults), None, false, false, None)
+                .start(&cwd, None, asked, Some(&defaults), None, false, false, false, None)
                 .await
                 .unwrap()
         }
@@ -1617,7 +1617,7 @@ async fn a_chat_starts_agy_with_its_agent_and_without_gashos_rule_and_starts_it_
     let s = Setup::new();
     let (id, _) = s
         .sessions
-        .start(&s.cwd, None, None, None, None, true, false, None)
+        .start(&s.cwd, None, None, None, None, true, false, false, None)
         .await
         .unwrap();
     assert_eq!(last_start(&s), CHAT_START);
@@ -1766,7 +1766,7 @@ async fn a_conversation_has_set_steps_and_is_given_the_tools_of_one_started_now_
     );
     let (chat, _) = s
         .sessions
-        .start(&s.cwd, None, None, None, None, true, false, None)
+        .start(&s.cwd, None, None, None, None, true, false, false, None)
         .await
         .unwrap();
     assert_eq!(s.agy.received("session/new")[2]["params"]["mcpServers"], json!([]));
@@ -1825,7 +1825,7 @@ async fn a_session_starts_in_auto_and_is_put_in_it_again_after_session_resume_an
     // Never used: it comes back with session/load.
     let (loaded, warning) = s
         .sessions
-        .start(&s.cwd, None, None, None, None, false, false, None)
+        .start(&s.cwd, None, None, None, None, false, false, false, None)
         .await
         .unwrap();
     assert_eq!(warning, None);
@@ -1852,7 +1852,7 @@ async fn without_auto_a_session_starts_in_the_default_mode_and_says_so_at_its_st
     s.agy.world.lock().unwrap().without_auto = true;
     let (id, warning) = s
         .sessions
-        .start(&s.cwd, None, None, None, None, false, false, None)
+        .start(&s.cwd, None, None, None, None, false, false, false, None)
         .await
         .unwrap();
     assert_eq!(
@@ -1881,7 +1881,7 @@ async fn when_agy_refuses_auto_a_session_starts_in_the_default_mode_with_agys_re
     s.agy.world.lock().unwrap().refuse_auto = true;
     let (id, warning) = s
         .sessions
-        .start(&s.cwd, None, None, None, None, false, false, None)
+        .start(&s.cwd, None, None, None, None, false, false, false, None)
         .await
         .unwrap();
     let warning = warning.expect("a warning");
@@ -1889,6 +1889,27 @@ async fn when_agy_refuses_auto_a_session_starts_in_the_default_mode_with_agys_re
         warning.starts_with("Antigravity を auto のモードにできず、既定のモードのまま起動しました：")
             && warning.contains("sandbox"),
         "{warning}"
+    );
+    assert_eq!(mode_of(&s, &id), "default");
+    assert_eq!(modes_set(&s, &id), ["auto"]);
+    s.sessions.input(&id, said("最初"), &AgySwitch::default()).await;
+    until(|| s.texts(&id).len() == 2).await;
+}
+
+#[tokio::test]
+async fn when_agy_stays_in_its_mode_without_an_error_a_session_starts_in_the_default_mode_and_says_so() {
+    let s = Setup::new();
+    s.agy.world.lock().unwrap().ignore_auto = true;
+    let (id, warning) = s
+        .sessions
+        .start(&s.cwd, None, None, None, None, false, false, false, None)
+        .await
+        .unwrap();
+    assert_eq!(
+        warning.as_deref(),
+        Some(
+            "Antigravity を auto のモードにできず、既定のモードのまま起動しました：Antigravity が、切り替えのあとも default のモードのままです。"
+        )
     );
     assert_eq!(mode_of(&s, &id), "default");
     assert_eq!(modes_set(&s, &id), ["auto"]);

@@ -5,8 +5,7 @@
 // Antigravity's sessions in the daemon (4rtofl/Gasho.Daemon#97): finding agy, starting a session, opening a past
 // conversation again, and what the Gasho server asks of a session (its conversation, inputs, answers, stopping it).
 // The sessions themselves are antigravity.rs's; what agy cannot do is refused here. Qwen Code's sessions
-// (4rtofl/Gasho.Daemon#235) go the same way, as another AgySessions of their own flavor, while the Beta feature
-// qwen-code is enabled.
+// (4rtofl/Gasho.Daemon#235) go the same way, as another AgySessions of their own flavor.
 use std::path::Path;
 use std::sync::{Arc, OnceLock, Weak};
 use std::time::Duration;
@@ -65,16 +64,12 @@ pub(super) fn qwen_operations(models: Option<&[AgentModel]>) -> Vec<AgentOperati
     ops
 }
 
-/// The Beta feature that Qwen Code's sessions run under.
-pub(crate) const QWEN_FEATURE: &str = "qwen-code";
-
 const NOT_INSTALLED: &str = "この working server には Antigravity CLI（agy）が入っていません。https://antigravity.google/ の手順で入れてください。";
 const UNKNOWN: &str =
     "Antigravity の状態を確かめられませんでした。working server の端末で agy models を実行して確かめてください。";
 const QWEN_NOT_INSTALLED: &str = "この working server には Qwen Code（qwen）が入っていません。working server の端末で npm install -g @qwen-code/qwen-code を実行して入れてください。";
 const QWEN_UNKNOWN: &str =
     "Qwen Code の状態を確かめられませんでした。working server の端末で qwen --version を実行して確かめてください。";
-const QWEN_OFF: &str = "Qwen Code のセッションは、Beta 機能「Qwen Code」が On のときだけ起動できます。";
 const QWEN_NO_CHAT: &str = "Qwen Code のセッションは、チャットとしては起動できません。";
 
 /// The gasho-daemon the hook in agy's hooks file runs: one an update keeps (as `hooks install` writes).
@@ -478,15 +473,10 @@ impl Daemon {
         });
     }
 
-    /// Looks for Qwen Code while the Beta feature qwen-code is enabled (else it is not there), and tells the Gasho
-    /// server when what it found changed.
+    /// Looks for Qwen Code, and tells the Gasho server when what it found changed.
     pub(super) async fn refresh_qwen(self: &Arc<Self>) {
         let read = self.qwen_read.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
-        let qwen = if self.beta_enabled(QWEN_FEATURE) {
-            crate::machine::detect_qwen(&self.cfg.qwen_bin).await
-        } else {
-            None
-        };
+        let qwen = crate::machine::detect_qwen(&self.cfg.qwen_bin).await;
         {
             let mut s = self.state.lock().unwrap();
             if read != self.qwen_read.load(std::sync::atomic::Ordering::SeqCst) || s.qwen == qwen {
@@ -500,7 +490,7 @@ impl Daemon {
                 q.version.as_deref().unwrap_or("(version unknown)"),
                 q.status
             ),
-            None => log!("Qwen Code is not installed, or its Beta feature is off"),
+            None => log!("Qwen Code is not installed"),
         }
         self.emit_capabilities();
     }
@@ -515,7 +505,7 @@ impl Daemon {
         let before = self.state.lock().unwrap().antigravity.clone();
         let env = self.agy_env(None);
         let agy = crate::machine::detect_antigravity(&self.cfg.agy_bin, &env, before.as_ref(), check_login).await;
-        let accounts_changed = if agy.is_some() && self.agy_accounts_on() {
+        let accounts_changed = if agy.is_some() {
             self.accounts.refresh(Agent::Antigravity).await
         } else {
             self.accounts.forget_states(Agent::Antigravity);
@@ -550,7 +540,7 @@ impl Daemon {
     /// default is read again.
     fn antigravity_logged_out(self: &Arc<Self>, account: Option<&str>) {
         let id = self.agy_account(account);
-        if self.agy_accounts_on() && id != self.agy_account(None) {
+        if id != self.agy_account(None) {
             log!("Antigravity's account {id} is not logged in");
             spawn(self, |d| async move {
                 if d.accounts.refresh(crate::accounts::Agent::Antigravity).await {
@@ -702,8 +692,8 @@ impl Daemon {
     /// Starts a session of Antigravity in `cwd`, on the model of `defaults` (agent.defaults) that agy offers, at the
     /// thinking level nearest to `effort` if given, else to the default one (else agy's own). Says why it cannot when
     /// agy is not installed or not logged in, and how to mend it. `account`: the account of Antigravity to start with
-    /// (Daemon::account_to_start), kept while the accounts of Antigravity are managed. `flavor`: Qwen Code's, for a
-    /// session of it (only while its Beta feature is enabled, never as a chat, and with no account).
+    /// (Daemon::account_to_start), kept with the session. `flavor`: Qwen Code's, for a session of it (never as a chat,
+    /// and with no account). `tables`: with the tables of a reply (Tools::table).
     #[allow(clippy::too_many_arguments)]
     pub(crate) async fn launch_antigravity(
         self: &Arc<Self>,
@@ -714,6 +704,7 @@ impl Daemon {
         launched_by: Option<&str>,
         chat: bool,
         no_screen: bool,
+        tables: bool,
         account: Option<String>,
     ) -> CommandResult {
         let defaults: Option<AgentDefault> = self.agent_default(flavor.kind);
@@ -729,13 +720,10 @@ impl Daemon {
             None => None,
         };
         let qwen = flavor.kind == AgentKind::Qwen;
-        if qwen && !self.beta_enabled(QWEN_FEATURE) {
-            return error(QWEN_OFF);
-        }
         if qwen && chat {
             return error(QWEN_NO_CHAT);
         }
-        let account = account.filter(|_| !qwen && self.agy_accounts_on());
+        let account = account.filter(|_| !qwen);
         let picked = self.agy_account(account.as_deref());
         if qwen {
             // Qwen Code says whether it has a model only when a session starts: it is tried then.
@@ -776,6 +764,7 @@ impl Daemon {
                 parent,
                 chat,
                 no_screen,
+                tables,
                 account.map(|_| picked),
             )
             .await
@@ -847,8 +836,7 @@ impl Daemon {
                 continue;
             }
             let name = acp.flavor().name;
-            let account = (acp.flavor().kind == AgentKind::Antigravity && self.agy_accounts_on())
-                .then(|| self.agy_account(account));
+            let account = (acp.flavor().kind == AgentKind::Antigravity).then(|| self.agy_account(account));
             match acp
                 .reopen(session_id, &|cwd: &str| folders.contains(cwd), account)
                 .await

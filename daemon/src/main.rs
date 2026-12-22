@@ -925,10 +925,10 @@ fn main() -> ExitCode {
                     let socket = socket.clone();
                     boxed(async move { control_request(&socket, &req, REQUEST_WAIT).await })
                 }),
-                latest: Box::new(|channel| {
+                latest: Box::new(|| {
                     let base = releases.clone();
                     boxed(async move {
-                        tokio::task::spawn_blocking(move || release::latest_version(&base, channel))
+                        tokio::task::spawn_blocking(move || release::latest_version(&base))
                             .await
                             .map_err(|e| e.to_string())?
                     })

@@ -6,7 +6,7 @@ SPDX-License-Identifier: MPL-2.0
 
 # アカウントの認証情報の守り方
 
-gasho-daemon は、working server に Claude Code と Codex のアカウントを複数保存し、その中から既定を選べます（4rtofl/Gasho.Daemon#132、`daemon/src/accounts.rs`）。Beta 機能 `unified-accounts` が有効なあいだは、Antigravity のアカウントも同じように保存します（4rtofl/Gasho.Daemon#231）。Claude Code のアカウントには、API 接続（`daemon/src/accounts/api.rs`）も保存できます。ここには、working server の中で、どのファイルに何があり、誰が読めて、Gasho が何を外に出さないかを書きます（4rtofl/Gasho.Epic#497）。
+gasho-daemon は、working server に Claude Code と Codex のアカウントを複数保存し、その中から既定を選べます（4rtofl/Gasho.Daemon#132、`daemon/src/accounts.rs`）。Antigravity のアカウントも同じように保存します（4rtofl/Gasho.Daemon#231）。Claude Code のアカウントには、API 接続（`daemon/src/accounts/api.rs`）も保存できます。ここには、working server の中で、どのファイルに何があり、誰が読めて、Gasho が何を外に出さないかを書きます（4rtofl/Gasho.Epic#497）。
 
 ## 決まり
 
@@ -57,7 +57,7 @@ agy には、設定のフォルダーを変える環境変数が無く、ログ�
 ## API 接続（4rtofl/Gasho.Epic#715）
 
 - `gasho-daemon account add-api` で、Anthropic 互換の API の URL・モデル名・API キーを、Claude Code のアカウントの 1 つとして保存する。キーはファイル（`--key-file`）か標準入力（`--key-stdin`）から読み、引数では受け取らない（プロセスの一覧とシェルの履歴に残るため）。CLI は control socket（0600）で、動いている gasho-daemon に渡す
-- Beta 機能 `unified-accounts` が有効なあいだは、画面からも足せる（`account.api.add`、4rtofl/Gasho.Epic#777）。キーは、ブラウザーから Gasho サーバーを通って gasho-daemon に届く。Gasho サーバーは、キーを保存せず、ログ・エラー・ほかのブラウザーへの中継のどこにも出さない。gasho-daemon は、CLI から受けたときと同じに検査し、同じ所（`accounts/api-keys/<id>`、0600）にだけ置く。答え（`CommandResult`）には足した API 接続の id だけを入れ、エラーにも URL とキーを入れない
+- 画面からも足せる（`account.api.add`、4rtofl/Gasho.Epic#777）。キーは、ブラウザーから Gasho サーバーを通って gasho-daemon に届く。Gasho サーバーは、キーを保存せず、ログ・エラー・ほかのブラウザーへの中継のどこにも出さない。gasho-daemon は、CLI から受けたときと同じに検査し、同じ所（`accounts/api-keys/<id>`、0600）にだけ置く。答え（`CommandResult`）には足した API 接続の id だけを入れ、エラーにも URL とキーを入れない
 - URL は https か、http ならこのマシン・プライベートアドレス・Tailscale のアドレスだけ。ユーザー名やパスワードを含む URL は断る
 - セッションには、環境の `ANTHROPIC_BASE_URL`・`ANTHROPIC_AUTH_TOKEN`・`ANTHROPIC_MODEL`・`ANTHROPIC_DEFAULT_{OPUS,SONNET,HAIKU,FABLE}_MODEL`（どれも登録したモデル名）で渡す。`--context-tokens` があれば、`CLAUDE_CODE_MAX_CONTEXT_TOKENS` と `CLAUDE_CODE_AUTO_COMPACT_WINDOW` も渡す。引数には載せない。gasho-daemon 自身の環境の `ANTHROPIC_API_KEY` と `CLAUDE_CODE_OAUTH_TOKEN` は渡さない
 - そのセッションのために動く claude（ターンの題、`claude agents`）も同じ環境で動かし、会話の中身を別の接続先に送らない。プランの使用量は読まない。API 接続は既定にできない
@@ -65,7 +65,7 @@ agy には、設定のフォルダーを変える環境変数が無く、ログ�
 
 ## プラグインが動かすエージェント（4rtofl/Gasho.Daemon#311）
 
-- プラグインの daemon の部分は、`ctx.session.run`（Plugin API 1.31）で、セッションのエージェント（claude・codex・agy）を、そのセッションのアカウント・接続先の環境で動かせる。Beta 機能 `plugin-session-run` が有効なあいだだけ（`daemon/session_run.rs`）
+- プラグインの daemon の部分は、`ctx.session.run`（Plugin API 1.31）で、セッションのエージェント（claude・codex・agy）を、そのセッションのアカウント・接続先の環境で動かせる（`daemon/session_run.rs`）
 - どのアカウントで動かすかは、セッションの起動と同じに gasho-daemon が決める。Claude Code は `claude_account_of`（API 接続で動いた会話は、その API 接続）、Codex はそのスレッドのアカウント、Antigravity はセッションに保存したアカウント。環境は、gasho-daemon 自身の環境を掃除したもの（`own_clean_env`）に、`Accounts::prepare` の値を足して作る。`ANTHROPIC_API_KEY` と `CLAUDE_CODE_OAUTH_TOKEN` は渡らない
 - 動かすプログラムは gasho-daemon が選ぶ（`GASHO_CLAUDE_BIN`・`GASHO_CODEX_BIN`・`GASHO_AGY_BIN`）。プラグインが渡すのは引数と、動かすフォルダーと、標準入力だけ
 - 環境の値（アカウントのフォルダー・API 接続の URL とキー）は、プラグインのプロセスに送らない。プラグインに送るのは、エージェントの出力と終了コードと、使えないときの理由（ログアウト済み、API 接続のキーが読めない、など）だけ。ログには、プラグイン・プログラムの名前・セッション・pid だけを出し、引数（会話の中身を含みうる）も環境も出さない
@@ -73,7 +73,7 @@ agy には、設定のフォルダーを変える環境変数が無く、ログ�
 
 ## セッションのアカウントの切り替え（4rtofl/Gasho.Epic#994）
 
-Beta 機能 `session-account-switch` が有効なあいだは、動いている Claude Code のセッションを、別のアカウントで続け直せます（`session.switchAccount`、`daemon/src/asleep/switch.rs`）。capabilities の `canSwitchAccount` で知らせます。
+動いている Claude Code のセッションを、別のアカウントで続け直せます（`session.switchAccount`、`daemon/src/asleep/switch.rs`）。capabilities の `canSwitchAccount` で知らせます。
 
 - 中の動きは、休止（`hibernate`）して、指定したアカウントで起こす（`claude --resume`）だけ。どのアカウントのフォルダーも `~/.claude` の会話へのリンクを持つので、同じ会話が、同じセッションとして続く。認証情報は読まない・写さない。プロンプトキャッシュは切れるので、次のターンは会話をすべて読み直す
 - 切り替えたアカウントは `ManagedSession.account` に保存し、そのあとの休止・起床・フォーク・開き直しも、そのアカウントで動く
@@ -85,15 +85,15 @@ Beta 機能 `session-account-switch` が有効なあいだは、動いている 
   - まだ会話が無い・端末を起動できない・許可のモードを画面から読めない（休止の前と同じモードで起こせない）・古い gasho-daemon が zellij で起動した、のどれでもないこと
 - 休止中のセッションに送られたときは、起こさずに、アカウントだけを替える。次に起きるときに、そのアカウントで起きる
 - 指定したアカウントで起こせなかったときは、元のアカウントに戻して起こし直し、起こせなかった理由を返す
-- CLI（`gasho-daemon session`）には足していない。画面から使う Beta 機能で、セッションの中のエージェントが自分を切り替えようとしても、ターンの最中なので必ず断られるため
+- CLI（`gasho-daemon session`）には足していない。画面から使う機能で、セッションの中のエージェントが自分を切り替えようとしても、ターンの最中なので必ず断られるため
 
 ## アカウントの選べるモデル（4rtofl/Gasho.Epic#1159）
 
-Beta 機能 `model-catalog` が有効なあいだは、Claude Code のアカウントごとに、選べるモデルの一覧を読み、Gasho サーバーに送ります（`daemon/src/model_catalog.rs`、`Accounts::refresh_catalogs`）。CVP のアカウントなら、Mythos 5.2 などが入ります。
+Claude Code のアカウントごとに、選べるモデルの一覧を読み、Gasho サーバーに送ります（`daemon/src/model_catalog.rs`、`Accounts::refresh_catalogs`）。CVP のアカウントなら、Mythos 5.2 などが入ります。
 
 - 読み方：アカウントの環境（`Accounts::prepare`。`CLAUDE_CONFIG_DIR` はそのアカウントのフォルダー、`home` は無し）で、`claude -p --input-format stream-json --output-format stream-json --verbose --no-session-persistence --strict-mcp-config --settings '{"disableAllHooks":true}'` を起動し、標準入力に `initialize` の `control_request` を 1 行送って閉じる。返事（`control_response`）の `models` を読む。モデルには何も聞かないので、プランの使用量は減らない。hook（`SessionEnd` が、無いセッションとして gasho-daemon に届く）・MCP サーバー・transcript は動かさない・残さない。30 秒で答えなければ止める
 - 作業フォルダー：state のフォルダーの `model-catalog/`（空）。プロジェクトの設定や `CLAUDE.md` を読ませないため、どのリポジトリでもない所で起動する
-- 読む頻度：Claude Code のアカウントを読み直すとき（起動時と 5 分ごと、ログイン・ログアウト・既定の切り替えのあと）に、ログインしているアカウント（API 接続は除く）のうち、まだ読んでいない・1 日たった・ログイン（メールアドレスかプラン）が変わったものだけを読む。読めなかったときは 1 時間後に読み直し、それまでに同じログインで読めた一覧があれば、それを使い続ける。Beta 機能が有効になったときにすぐ読み、無効になったら忘れる
+- 読む頻度：Claude Code のアカウントを読み直すとき（起動時と 5 分ごと、ログイン・ログアウト・既定の切り替えのあと）に、ログインしているアカウント（API 接続は除く）のうち、まだ読んでいない・1 日たった・ログイン（メールアドレスかプラン）が変わったものだけを読む。読めなかったときは 1 時間後に読み直し、それまでに同じログインで読めた一覧があれば、それを使い続ける。ログアウトしたアカウントの一覧は忘れる
 - 送るもの：`capabilities` の `accounts.claude.accounts[].modelCatalog`（アカウントごと）と `modelCatalog`（既定のアカウントの一覧。新しいセッションが使う）。モデルの `value`・`resolvedModel`・`displayName`・`description`・`overflow`・`effortLevels`・`fast` だけで、返事の `account`（メールアドレスなど）は読まない・送らない
 - 読めないアカウントには一覧が無く、画面は今までどおり `models`（/model の選択画面から読む 5 つ）を使う
 - 一覧のモデル（`claude-mythos-5-2` など、別名でない `SessionModel`）でも、セッションを始められる（`--model`）・既定のモデルにできる。切り替え（session.input の `model`）は /model の選択画面で、表に無いモデルは「More models」で Enter を押して開き、一覧の `displayName` の行を選んで `s`（このセッションだけ）を押す。Enter はモデルの行では押さない（既定のモデルが保存されるため）。一覧に無いモデル・一覧を読めていないアカウントでは、別名でないモデルに切り替えない

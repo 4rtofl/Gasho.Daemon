@@ -1290,14 +1290,11 @@ async fn the_models_claude_code_offers_each_account_are_read_from_its_initialize
     assert!(!home.iter().any(|m| m.display_name.starts_with("Mythos")));
     assert_eq!(home.len(), 2);
 
-    // Logged out: forgotten. Turned off (forget_catalogs): none is told.
+    // Logged out: forgotten.
     std::fs::remove_file(t.path("claude-home/.credentials.json")).unwrap();
     accounts.refresh(Agent::Claude).await;
     assert!(accounts.refresh_catalogs(now + 26 * HOUR + 2).await);
     assert_eq!(told(HOME), None);
-    assert!(accounts.forget_catalogs());
-    assert_eq!(told(ID), None);
-    assert!(!accounts.forget_catalogs());
 }
 
 // 4rtofl/Gasho.Epic#1159

@@ -23,7 +23,7 @@ use crate::wasm_plugins::{self, PartHost};
 /// How long a command run for a component may take.
 const COMMAND_WAIT: Duration = Duration::from_secs(10 * 60);
 const NO_ANSWER: &str = "gasho-daemon が答えませんでした。";
-pub const NOT_ON: &str = "この working server では、wasm のプラグインを動かせません（Beta の wasm-plugins）。";
+pub const NOT_ON: &str = "この working server では、wasm のプラグインを動かせません（GASHO_PLUGINS=none）。";
 
 pub struct DaemonParts {
     pub me: Arc<OnceLock<Weak<Daemon>>>,

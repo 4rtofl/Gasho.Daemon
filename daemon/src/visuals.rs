@@ -8,7 +8,8 @@
 // MCP server (mcp.rs), visual_guide (guide: which component, and its shape) and visual_check (check.rs).
 //
 // The catalog and the rule are the prototype's spec.ts. data-table, the tables of a reply (4rtofl/Gasho.Epic#851), is
-// a Beta feature (reply-data-table): while it is disabled, neither visual_guide nor visual_check knows it (`table`).
+// given only to a session whose start asked for it (session.launch's `tables`; 4rtofl/Gasho.Daemon#343): without it,
+// neither visual_guide nor visual_check knows it (`table`).
 pub mod check;
 #[cfg(test)]
 mod tests;
@@ -31,14 +32,14 @@ pub const MAX_ROWS: usize = 500;
 /// The most cells of a table (its rows times its columns): as many as the points of a figure.
 pub const MAX_CELLS: usize = MAX_POINTS;
 
-/// The table's component, there only with the Beta feature reply-data-table.
+/// The table's component, there only with the tables of a reply.
 pub const DATA_TABLE: &str = "data-table";
 
 /// The paragraph added to the rule of every agent's sessions given Gasho's MCP server with the figures' tools.
-pub const RULE_TEXT: &str = "返答で、数の比較・推移・内訳・段階・分布を見せると伝わりやすいときは、文中に gasho-ui のコードブロック（中身は JSON）を置くと、Gasho の画面が図にする。どの図を使うかと形は MCP の visual_guide で調べ、置く前に visual_check に通して、返ってきたブロックを置く。数は、コマンドやファイルで確かめた値だけを使う。数が 3 つ以下なら文で書く。図の色や位置で指さず、読み取ってほしいことは文にも書く。";
+pub const RULE_TEXT: &str = "返答で、数の比較・推移・内訳・段階・分布を見せると伝わりやすいときは、文中に gasho-ui のコードブロック（中身は JSON）を置くと、Gasho の画面が図にする。gasho-ui のブロックを置く前に、形を知っているつもりでも、必ず次の順に行う。(1) ToolSearch の道具があり、MCP の visual_guide と visual_check がまだ読み込まれていなければ、ToolSearch で 2 つを読み込む。(2) about に使う部品の名前を渡して visual_guide を呼び、形を読む。部品の名前が分からないときだけ、見せたいもの（推移・内訳など）を渡して選ぶ。(3) 読んだ形で書き、visual_check に通す。誤りが返ったら、直してもう一度通す。(4) visual_check が返したブロックを、手で直さずそのまま置く。記憶の形で書いたブロックは、図にならないことがある。数は、コマンドやファイルで確かめた値だけを使う。数が 3 つ以下なら文で書く。図の色や位置で指さず、読み取ってほしいことは文にも書く。";
 
-/// The paragraph after RULE_TEXT while the Beta feature reply-data-table is enabled: a table is a data-table.
-pub const TABLE_RULE_TEXT: &str = "表は Markdown の表でなく、gasho-ui の data-table のブロックで書く。行が少なくても data-table を使う。Markdown の表は、セルが文章で表の部品では読みにくいとき（説明の長い比較など）だけに使う。data-table の形も visual_guide で調べ、置く前に visual_check に通す。";
+/// The paragraph after RULE_TEXT for a session with the tables of a reply: a table is a data-table.
+pub const TABLE_RULE_TEXT: &str = "表は Markdown の表でなく、gasho-ui の data-table のブロックで書く。行が少なくても data-table を使う。Markdown の表は、セルが文章で表の部品では読みにくいとき（説明の長い比較など）だけに使う。";
 
 /// The components a reply cannot use, and why.
 const NOT_IN_REPLIES: [(&str, &str); 2] = [
@@ -70,7 +71,7 @@ pub struct CatalogEntry {
     pub shape: &'static str,
 }
 
-/// Every component, data-table last (`catalog` leaves it out while the Beta feature is disabled).
+/// Every component, data-table last (`catalog` leaves it out without the tables of a reply).
 pub const CATALOG: [CatalogEntry; 10] = [
     CatalogEntry {
         id: "stat-card",
@@ -210,7 +211,7 @@ fn named(about: &str, table: bool) -> Option<&'static CatalogEntry> {
 
 /// What visual_guide says, given a component's name or what is to be shown (`about`), or nothing: the component's
 /// entry when `about` names one, else every component, with the shape they share, the limits and the rules. `table`:
-/// whether data-table is there (the Beta feature reply-data-table).
+/// whether data-table is there (the tables of a reply).
 pub fn guide(about: Option<&str>, table: bool) -> String {
     let about = about.map(crate::js::trim).filter(|a| !a.is_empty());
     let mut out = String::new();

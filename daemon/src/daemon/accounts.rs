@@ -14,10 +14,9 @@
 // removes through the control socket. A session that runs with one keeps it: what runs for it reaches the same API,
 // and it never goes on with another account.
 //
-// While the Beta feature unified-accounts is enabled (4rtofl/Gasho.Daemon#231), the accounts of Antigravity are
-// managed too: each session of Antigravity runs with its own (antigravity.rs keeps it), and the Gasho server may add an
-// API connection (account.api.add), its key passed on from the screen without being kept or logged on the way.
-// Disabled, Antigravity's sessions run with "home" as before, and neither is answered.
+// The accounts of Antigravity are managed too (4rtofl/Gasho.Daemon#231): each session of Antigravity runs with its own
+// (antigravity.rs keeps it), and the Gasho server may add an API connection (account.api.add), its key passed on from
+// the screen without being kept or logged on the way.
 //
 // The person may say which accounts of Claude Code are in the Cyber Verification Program (account.cvp.set,
 // 4rtofl/Gasho.Epic#1069): the sessions Gasho started with them show it (SessionInfo.cvp, see session_cvp). Reading
@@ -27,7 +26,6 @@ use std::sync::Arc;
 use gasho_protocol::{AgentKind, CommandResult, CvpSource, DaemonToHub, HubToDaemon, Int, SessionCvp};
 use serde_json::{Value, json};
 
-use super::beta::UNIFIED_ACCOUNTS;
 use super::{Daemon, spawn};
 use crate::accounts::{Agent, ApiConn, HOME, key_of};
 use crate::control::failure;
@@ -48,7 +46,7 @@ impl Daemon {
         let reply = |d: &Daemon, request_id, result| d.hub.send(DaemonToHub::CommandResult { request_id, result });
         match m {
             H::AccountLoginStart { request_id, agent } => spawn(self, move |d| async move {
-                let r = match d.agent_here(agent) {
+                let r = match Agent::of(agent) {
                     None => error(NO_AGENT),
                     Some(agent) => match d.accounts.login_start(agent).await {
                         Ok(login) => CommandResult {
@@ -87,7 +85,7 @@ impl Daemon {
                 account,
                 force,
             } => spawn(self, move |d| async move {
-                let in_use = match d.agent_here(agent) {
+                let in_use = match Agent::of(agent) {
                     // An API connection refuses to be logged out (accounts.rs) before it is looked at.
                     Some(Agent::Claude) if force != Some(true) && !d.accounts.is_api(&account) => {
                         d.sessions_with_account(&account)
@@ -100,7 +98,7 @@ impl Daemon {
                     Some(Agent::Antigravity) if force != Some(true) => d.antigravity.sessions_with_account(&account),
                     _ => Vec::new(),
                 };
-                let r = match d.agent_here(agent) {
+                let r = match Agent::of(agent) {
                     None => error(NO_AGENT),
                     Some(_) if !in_use.is_empty() => CommandResult {
                         in_use: Some(in_use),
@@ -129,7 +127,7 @@ impl Daemon {
                 agent,
                 account,
             } => spawn(self, move |d| async move {
-                let r = match d.agent_here(agent) {
+                let r = match Agent::of(agent) {
                     None => error(NO_AGENT),
                     Some(agent) => match d.accounts.set_default(agent, &account).await {
                         Ok(changed) => {
@@ -176,9 +174,7 @@ impl Daemon {
             } => spawn(self, move |d| async move {
                 // Neither the URL nor the key is logged.
                 log!("account.api.add from the Gasho server");
-                let r = if !d.agy_accounts_on() {
-                    error("この gasho-daemon では、画面から API 接続を足せません。")
-                } else {
+                let r = {
                     let tokens = match context_tokens.map(|n| u64::try_from(n.0)) {
                         Some(Err(_)) => Some(0),
                         Some(Ok(n)) => Some(n),
@@ -215,23 +211,8 @@ impl Daemon {
         })
     }
 
-    /// Whether the accounts of Antigravity are managed, and an API connection may come from the Gasho server: while
-    /// the Beta feature unified-accounts is enabled.
-    pub(crate) fn agy_accounts_on(&self) -> bool {
-        self.beta_enabled(UNIFIED_ACCOUNTS)
-    }
-
-    /// The agent of account.*'s `agent`, when its accounts are managed here.
-    fn agent_here(&self, kind: AgentKind) -> Option<Agent> {
-        Agent::of(kind).filter(|a| *a != Agent::Antigravity || self.agy_accounts_on())
-    }
-
-    /// The account of Antigravity an agy runs with: `account` while it is saved, else the default; "home" while the
-    /// accounts of Antigravity are not managed.
+    /// The account of Antigravity an agy runs with: `account` while it is saved, else the default.
     pub(crate) fn agy_account(&self, account: Option<&str>) -> String {
-        if !self.agy_accounts_on() {
-            return HOME.into();
-        }
         account
             .filter(|a| self.accounts.has(Agent::Antigravity, a))
             .map_or_else(|| self.accounts.default_id(Agent::Antigravity), String::from)
@@ -337,8 +318,7 @@ impl Daemon {
         own.is_some_and(|a| self.accounts.is_api(&a))
     }
 
-    /// The models Claude Code offers the account a session of it runs with, once read (model_catalog.rs; the Beta
-    /// feature model-catalog).
+    /// The models Claude Code offers the account a session of it runs with, once read (model_catalog.rs).
     pub(crate) fn catalog_of_session(&self, session_id: &str) -> Option<Vec<gasho_protocol::CatalogModel>> {
         self.accounts.catalog(&self.claude_account_of(session_id)?)
     }
@@ -360,7 +340,7 @@ impl Daemon {
 
     /// The account of Claude Code (of Codex, of Antigravity, for such an `agent`) a session starts with: `asked`
     /// (session.launch, session.fork and session.resume's `account`, of an account it has), else `otherwise` (a fork's
-    /// source's, a conversation's last), else the default. Antigravity's is "home" while its accounts are not managed.
+    /// source's, a conversation's last), else the default.
     pub(crate) fn account_to_start(
         &self,
         agent: Option<AgentKind>,
@@ -372,18 +352,13 @@ impl Daemon {
             Some(AgentKind::Antigravity) => Agent::Antigravity,
             _ => Agent::Claude,
         };
-        let agy_off = of == Agent::Antigravity && !self.agy_accounts_on();
         let Some(asked) = asked else {
-            if agy_off {
-                return Ok(HOME.into());
-            }
             return Ok(otherwise.unwrap_or_else(|| self.accounts.default_id(of)));
         };
         if !matches!(
             agent,
             None | Some(AgentKind::Claude | AgentKind::Codex | AgentKind::Antigravity)
-        ) || agy_off
-        {
+        ) {
             return Err(NO_PICK_HERE.into());
         }
         if !self.accounts.has(of, asked) {
@@ -606,13 +581,7 @@ mod tests {
             context_tokens: Some(gasho_protocol::Int(32768)),
             key: KEY.into(),
         };
-        // Not while unified-accounts is disabled.
-        d.on_hub_message(add("off", "https://api.example.com/v1"));
-        let off = result_of(&mut sent, "off").await;
-        assert_eq!(off["ok"], false, "{off}");
-
-        d.enable_beta(&[super::super::beta::UNIFIED_ACCOUNTS]);
-        // What `gasho-daemon account add-api` refuses is refused, without saying the URL or the key.
+        // With no Beta feature to enable (4rtofl/Gasho.Daemon#343). What `gasho-daemon account add-api` refuses is refused, without saying the URL or the key.
         d.on_hub_message(add("bad", "http://api.example.com/v1"));
         let bad = result_of(&mut sent, "bad").await;
         assert_eq!(bad["ok"], false, "{bad}");
@@ -641,7 +610,7 @@ mod tests {
             .cloned()
             .unwrap();
         assert_eq!(added["api"], serde_json::json!({ "name": "Local", "model": "qwen" }));
-        for told in [off.to_string(), bad.to_string(), ok.to_string(), caps.to_string()] {
+        for told in [bad.to_string(), ok.to_string(), caps.to_string()] {
             assert!(!told.contains(KEY) && !told.contains("api.example.com"), "{told}");
         }
         let logged = crate::util::LOGGED.lock().unwrap().join("\n");

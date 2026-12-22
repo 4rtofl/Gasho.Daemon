@@ -120,7 +120,7 @@ pub struct ManagedSession {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile: Option<String>,
     /// Its Claude Code, a chat, was started with Read for the files attached to it (chat::claude_chat_args). One
-    /// started before, or while the Beta feature was not enabled, cannot open them until it is started again.
+    /// started before files could be attached cannot open them until it is started again.
     #[serde(default, skip_serializing_if = "is_false")]
     pub reads_attachments: bool,
     /// The account of Claude Code it was started with (accounts.rs: "home" or a UUID). It wakes, and its forks start,
@@ -148,6 +148,11 @@ pub struct ManagedSession {
     /// when it is woken, opened again or forked (mcp::Tools::no_screen).
     #[serde(default, skip_serializing_if = "is_false")]
     pub no_screen: bool,
+    /// Started with the tables of a reply (session.launch's `tables`, `gasho-daemon session launch --tables`, or
+    /// launched from a session that has them; 4rtofl/Gasho.Daemon#343): kept when it is woken, opened again or forked
+    /// (mcp::Tools::table).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub tables: bool,
     /// Started by an automation when it ran (a Reaction; daemon/automations.rs): its id (SessionInfo.reactionId). It
     /// stays when the session hibernates and comes back, and across /clear; a fork, and a session this one starts with
     /// `gasho-daemon session launch`, have none.
@@ -255,6 +260,7 @@ impl ManagedSession {
             hibernated: None,
             woken_from: None,
             no_screen: false,
+            tables: false,
             reaction_id: None,
             rest: Map::new(),
         }

@@ -15,10 +15,10 @@ use crate::managed::ManagedSession;
 const KEY: &str = "sk-gasho-test-key-not-real";
 const ID: &str = "0f8fad5b-d9cb-469f-a165-70867728950e";
 
-/// A gasho-daemon in `dir` with the Beta feature on and Claude Code's session s1, started from Gasho with `account`.
+/// A gasho-daemon in `dir` with Claude Code's session s1, started from Gasho with `account`: no Beta feature is enabled
+/// (4rtofl/Gasho.Daemon#343).
 fn with_session(dir: &Path, account: Option<&str>) -> Arc<Daemon> {
     let (d, _sent) = make(dir);
-    d.enable_beta(&[PLUGIN_SESSION_RUN]);
     d.state
         .lock()
         .unwrap()
@@ -39,16 +39,6 @@ fn not_ok(reason: &str) -> Option<SessionRunWire> {
         ok: false,
         reason: Some(reason.into()),
     })
-}
-
-#[tokio::test]
-async fn nothing_runs_while_the_beta_feature_is_off_and_the_session_does_not_say_it() {
-    let dir = tempfile::tempdir().unwrap();
-    let d = with_session(dir.path(), None);
-    d.enable_beta(&[]);
-    assert_eq!(d.plugin_run_wire("s1"), None);
-    assert_eq!(d.plugin_run("s1").err().as_deref(), Some(BETA_OFF));
-    assert_eq!(d.plugin_session("s1").await.unwrap().run, None);
 }
 
 #[tokio::test]

@@ -182,6 +182,7 @@ impl Setup {
                 None,
                 chat,
                 false,
+                false,
                 account.map(String::from),
             )
             .await
@@ -362,7 +363,7 @@ async fn a_session_started_with_the_default_model_and_effort_has_them_in_session
     };
     let (id, warning) = s
         .sessions
-        .start(&s.cwd, None, None, Some(&defaults), None, false, false, None)
+        .start(&s.cwd, None, None, Some(&defaults), None, false, false, false, None)
         .await
         .unwrap();
     assert_eq!(warning, None);
@@ -383,7 +384,7 @@ async fn a_session_started_with_the_default_model_and_effort_has_them_in_session
     };
     let (_, warning) = s
         .sessions
-        .start(&s.cwd, None, None, Some(&other), None, false, false, None)
+        .start(&s.cwd, None, None, Some(&other), None, false, false, false, None)
         .await
         .unwrap();
     assert!(warning.unwrap().contains("gpt-0"));
@@ -400,7 +401,7 @@ async fn without_session_options_the_defaults_are_set_once_the_session_has_opene
     };
     let (id, _) = s
         .sessions
-        .start(&s.cwd, None, None, Some(&defaults), None, false, false, None)
+        .start(&s.cwd, None, None, Some(&defaults), None, false, false, false, None)
         .await
         .unwrap();
     assert!(s.acp.params("session/options").is_empty());

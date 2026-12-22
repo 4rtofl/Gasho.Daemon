@@ -534,8 +534,7 @@ pub struct Accounts {
     api_conversations: Mutex<BTreeMap<String, String>>,
     /// One change of accounts.json at a time.
     saving: tokio::sync::Mutex<()>,
-    /// The models Claude Code offers each account of it (model_catalog.rs), while the Beta feature model-catalog is
-    /// enabled.
+    /// The models Claude Code offers each account of it (model_catalog.rs).
     catalogs: Mutex<HashMap<String, Catalog>>,
     /// One reading of them at a time.
     catalog_reading: tokio::sync::Mutex<()>,
@@ -890,14 +889,6 @@ impl Accounts {
             self.catalogs.lock().unwrap().insert(id, Catalog { at, login, models });
         }
         changed
-    }
-
-    /// Forgets the models read (the Beta feature model-catalog is off); tells whether any was told.
-    pub fn forget_catalogs(&self) -> bool {
-        let mut catalogs = self.catalogs.lock().unwrap();
-        let told = catalogs.values().any(|c| c.models.is_some());
-        catalogs.clear();
-        told
     }
 
     /// Whether `id` is an account of `agent` saved here.
