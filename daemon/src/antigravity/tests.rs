@@ -1896,6 +1896,27 @@ async fn when_agy_refuses_auto_a_session_starts_in_the_default_mode_with_agys_re
     until(|| s.texts(&id).len() == 2).await;
 }
 
+#[tokio::test]
+async fn when_agy_stays_in_its_mode_without_an_error_a_session_starts_in_the_default_mode_and_says_so() {
+    let s = Setup::new();
+    s.agy.world.lock().unwrap().ignore_auto = true;
+    let (id, warning) = s
+        .sessions
+        .start(&s.cwd, None, None, None, None, false, false, false, None)
+        .await
+        .unwrap();
+    assert_eq!(
+        warning.as_deref(),
+        Some(
+            "Antigravity を auto のモードにできず、既定のモードのまま起動しました：Antigravity が、切り替えのあとも default のモードのままです。"
+        )
+    );
+    assert_eq!(mode_of(&s, &id), "default");
+    assert_eq!(modes_set(&s, &id), ["auto"]);
+    s.sessions.input(&id, said("最初"), &AgySwitch::default()).await;
+    until(|| s.texts(&id).len() == 2).await;
+}
+
 // ---- in relays (the setting acp-relay; 4rtofl/Gasho.Daemon#350) ----
 
 /// What the agent wrote in the session, all of it.
