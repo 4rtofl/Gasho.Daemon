@@ -3,10 +3,10 @@
 // SPDX-License-Identifier: MPL-2.0
 
 // `gasho-daemon automation` (4rtofl/Gasho.Epic#251): adds, changes, lists, pauses and removes the automations that
-// start a session on an event of GitHub or at a time (Gasho.Hub's docs/automations.md), through the control socket
-// (automation.*), so that the daemon that runs them takes the change at once. A conversation does it for the person:
-// the skill manage-gasho-automations (claude-plugin/skills) tells it how. The screens call them Reactions
-// (4rtofl/Gasho.Epic#823): one made there is a draft until `edit` gives it its event, folder and prompt.
+// start a session on an event of GitHub, at a time or on a session that stopped (Gasho.Hub's docs/automations.md),
+// through the control socket (automation.*), so that the daemon that runs them takes the change at once. A conversation
+// does it for the person: the skill manage-gasho-automations (claude-plugin/skills) tells it how. The screens call them
+// Reactions (4rtofl/Gasho.Epic#823): one made there is a draft until `edit` gives it its event, folder and prompt.
 use std::path::Path;
 
 use serde_json::{Map, Value, json};
@@ -18,19 +18,26 @@ pub const AUTOMATION_USAGE: &str = "  automation list                           
                                                    and no trigger, folder nor prompt; \"emoji\" is its emoji)
   automation add --name NAME [--emoji EMOJI] --on EVENT [CONDITIONS] (--worktree | --cwd DIR) [--chrome] (--prompt TEXT | --prompt-file FILE | --prompt -)
                                                    add an automation: on EVENT, start a session in the worktree that has
-                                                   the pull request's branch (--worktree) or in DIR, and send it the
-                                                   prompt with {number}, {repo}, {branch}, {url}, {author} and {title}
-                                                   filled in. EVENT and its CONDITIONS:
+                                                   the pull request's branch, or in the folder of the session that
+                                                   stopped (--worktree), or in DIR, and send it the prompt with {number},
+                                                   {repo}, {branch}, {url}, {author} and {title} filled in; on session,
+                                                   {session} (the id), {cwd} and {title}. EVENT and its CONDITIONS:
                                                      review    [--author LOGIN] [--state approved|changes_requested|commented] [--body TEXT]
                                                      checks    [--conclusion success|failure]
                                                      comment   [--comment-on issue|pr] [--author LOGIN] [--body TEXT]
                                                      schedule  --at HH:MM [--days sun,mon,tue,wed,thu,fri,sat]
                                                      review-request [--reviewer LOGIN|@me] [--author LOGIN]
+                                                     session   --in DIR [--state question|ended] [--body TEXT]
                                                    --repo OWNER/NAME: the repository on GitHub (default: the current
                                                    folder's). --body: the text has it in it. review-request: a review
                                                    requested of a person on a pull request, each time it is requested
                                                    (not of a team); --reviewer: of whom (@me: the one gh is logged in
-                                                   as), --author: who opened the pull request. --chrome starts the
+                                                   as), --author: who opened the pull request. session: a session of
+                                                   Claude Code that Gasho started in DIR, or below it, stopped, once for
+                                                   each question or turn; question: it asks one (session answer answers
+                                                   it), ended: its turn ended (not with session wait); --body: in the
+                                                   question or the last reply. Not a permission it waits for, nor the
+                                                   sessions automations start. --chrome starts the
                                                    session with Claude in Chrome (as session launch --chrome).
                                                    --emoji: one emoji, shown in place of the name. Prints it as JSON
   automation edit <ID|NAME> [OPTIONS]              change what the options of add say (an empty value takes a condition
@@ -55,7 +62,7 @@ pub struct AutomationCliIo<'a> {
     pub here_repo: Box<dyn Fn() -> BoxFuture<'a, Option<String>> + 'a>,
 }
 
-const VALUED: [&str; 16] = [
+const VALUED: [&str; 17] = [
     "--name",
     "--emoji",
     "--on",
@@ -68,6 +75,7 @@ const VALUED: [&str; 16] = [
     "--comment-on",
     "--at",
     "--days",
+    "--in",
     "--cwd",
     "--prompt",
     "--prompt-file",
@@ -136,11 +144,12 @@ fn conditions(on: &str) -> Option<&'static [(&'static str, &'static str)]> {
         "comment" => &[("comment-on", "on"), ("author", "author"), ("body", "body")],
         "schedule" => &[("at", "at"), ("days", "days")],
         "review-request" => &[("reviewer", "reviewer"), ("author", "author")],
+        "session" => &[("in", "in"), ("state", "state"), ("body", "body")],
         _ => return None,
     })
 }
 
-const CONDITIONS: [&str; 8] = [
+const CONDITIONS: [&str; 9] = [
     "author",
     "reviewer",
     "state",
@@ -149,9 +158,10 @@ const CONDITIONS: [&str; 8] = [
     "comment-on",
     "at",
     "days",
+    "in",
 ];
 
-const EVENTS: &str = "review, checks, comment, schedule or review-request";
+const EVENTS: &str = "review, checks, comment, schedule, review-request or session";
 
 /// The trigger's type in the protocol for the word of --on, and back.
 fn type_of(on: &str) -> &str {
@@ -205,6 +215,16 @@ async fn trigger_of(o: &Opts, old: Option<&Value>, io: &AutomationCliIo<'_>) -> 
         t.remove("repo");
         if !t.contains_key("at") {
             return Err("schedule needs --at HH:MM".into());
+        }
+    } else if on == "session" {
+        if o.values.contains_key("repo") {
+            return Err("--repo is not a condition of session".into());
+        }
+        if let Some(dir) = o.get("in").filter(|d| !d.is_empty()) {
+            t.insert("in".into(), json!((io.resolve)(dir)));
+        }
+        if !t.contains_key("in") {
+            return Err("session needs --in DIR: it starts on the sessions in that folder, or below it".into());
         }
     } else if let Some(repo) = o.get("repo") {
         t.insert("repo".into(), json!(repo));
