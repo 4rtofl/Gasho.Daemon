@@ -228,7 +228,7 @@ fn doctor_takes_gasho_daemon_for_running_by_its_hook_socket_and_tells_what_keeps
     };
     let runs = (Level::Ok, "動いています（/state/hooks-7741.sock）".to_string());
     let well = serde_json::json!({ "ok": true, "hookSocketError": null, "hookPortError": null });
-    assert_eq!(of(true, Some(well)), [runs.clone()]);
+    assert_eq!(of(true, Some(well)), std::slice::from_ref(&runs));
     // Another program has the port: the hooks arrive, and only the sessions an older version started lose something.
     let taken = serde_json::json!({ "ok": true, "hookPortError": "Address already in use" });
     assert_eq!(
