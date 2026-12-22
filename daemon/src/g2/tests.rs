@@ -189,7 +189,7 @@ fn what_is_wrong_in_a_figure_is_told_at_its_tag_and_attribute_in_the_text() {
         check(&alone).unwrap().found.iter().map(|d| d.code).collect::<Vec<_>>(),
         ["F02"]
     );
-    let negative = source.replace("n: 4", "n: 0 - 4");
+    let negative = source.replace("n: 4 }", r#"n: 4 }, { label: "金", n: 0 - 4 }"#);
     let passed = check(&negative).unwrap();
     assert_eq!(passed.found.iter().map(|d| d.code).collect::<Vec<_>>(), ["F02"]);
 }
