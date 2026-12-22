@@ -4,7 +4,8 @@
 
 // Runs the automations (4rtofl/Gasho.Epic#251; Gasho.Hub's docs/automations.md): every minute, reads GitHub for the
 // repositories they watch and looks at the times of those of a schedule, and for each event not done with yet, starts
-// a session in its folder and sends the prompt. A run keeps the session's reply to it once its turn ends (its Stop).
+// a session in its folder and sends the prompt; as often, for the sessions that stopped (stopped.rs). A run keeps the
+// session's reply to it once its turn ends (its Stop).
 // Also answers the Gasho server (automation.set, automation.runs; the Reactions' messages are reactions.rs's) and the
 // control socket (`gasho-daemon automation`), and tells the Gasho server the list and the runs.
 use std::collections::BTreeMap;
@@ -45,6 +46,10 @@ pub(crate) struct Automations {
     store: Mutex<Store>,
     /// A look at GitHub is under way: the next one waits for the one after.
     looking: AtomicBool,
+    /// …and one at the sessions that stopped: apart, for someone waits for those, and GitHub may answer late.
+    looking_at_stops: AtomicBool,
+    /// The sessions of both are started one at a time, so that together they keep to the day's limit.
+    starting: AsyncMutex<()>,
     /// The list as last sent to the Gasho server: the same is not sent again.
     sent: Mutex<String>,
     /// The sessions of the conversations are started or opened again one at a time (reactions.rs).
@@ -78,6 +83,8 @@ impl Automations {
         Automations {
             store: Mutex::new(Store::load(state_dir)),
             looking: AtomicBool::new(false),
+            looking_at_stops: AtomicBool::new(false),
+            starting: AsyncMutex::new(()),
             sent: Mutex::new(String::new()),
             chatting: AsyncMutex::new(()),
             making: Mutex::new(BTreeMap::new()),
@@ -127,9 +134,9 @@ fn launch_request(automation: &str, cwd: &str, name: &str, chrome: bool) -> Valu
 }
 
 /// An event that starts an automation.
-struct Due {
-    automation: String,
-    event: Event,
+pub(super) struct Due {
+    pub(super) automation: String,
+    pub(super) event: Event,
 }
 
 impl Daemon {
@@ -244,6 +251,17 @@ impl Daemon {
             self.run_automation(d).await;
         }
         self.automations.looking.store(false, Ordering::SeqCst);
+    }
+
+    /// Looks at the sessions that stopped once (stopped.rs): does nothing while the last look goes on.
+    pub(super) async fn look_at_stops(self: &Arc<Self>) {
+        if self.automations.looking_at_stops.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        for d in self.stopped_sessions(now_ms()) {
+            self.run_automation(d).await;
+        }
+        self.automations.looking_at_stops.store(false, Ordering::SeqCst);
     }
 
     /// The events not done with yet that start an enabled automation, the oldest first; the repositories' times of
@@ -362,7 +380,12 @@ impl Daemon {
 
     /// Runs an automation on an event: notes it done (before anything else, so that it is run once also if gasho-daemon
     /// stops meanwhile), then starts the session, or records why not.
-    async fn run_automation(self: &Arc<Self>, due: Due) {
+    pub(super) async fn run_automation(self: &Arc<Self>, due: Due) {
+        let _one = self.automations.starting.lock().await;
+        // The person may have answered since the look, or the session have gone on: nothing is to be done for it.
+        if due.event.kind == Kind::Session && !self.still_stopped(&due.event).await {
+            return;
+        }
         let automation = {
             let mut s = self.store();
             // Paused, changed or removed since the events were read: as it is now.
@@ -467,8 +490,9 @@ impl Daemon {
         run
     }
 
-    /// The folder to start in: the automation's own, or the worktree that has the pull request's branch checked out
-    /// among those of the registered repositories. Err: why there is none (no worktree is made for it).
+    /// The folder to start in: the automation's own, that of the session that stopped, or the worktree that has the
+    /// pull request's branch checked out among those of the registered repositories. Err: why there is none (no
+    /// worktree is made for it).
     fn automation_folder(&self, folder: &AutomationFolder, e: &Event) -> Result<String, String> {
         let (repo, branch) = match folder {
             AutomationFolder::Path(p) => return Ok(p.clone()),
@@ -476,6 +500,14 @@ impl Daemon {
                 (e.repo.clone().unwrap_or_default(), e.branch.clone().unwrap_or_default())
             }
         };
+        if e.kind == Kind::Session {
+            let cwd = e.cwd.clone().unwrap_or_default();
+            return if std::path::Path::new(&cwd).is_dir() {
+                Ok(cwd)
+            } else {
+                Err(format!("止まったセッションのフォルダーがありません：{cwd}"))
+            };
+        }
         if e.fork {
             return Err(format!(
                 "fork の PR なので、ブランチ {branch} の worktree は探しませんでした。"
@@ -660,7 +692,7 @@ impl Daemon {
         }
     }
 
-    /// The definition's fields (trigger, folder, prompt, chrome), checked with the name: a folder must be there.
+    /// The definition's fields (trigger, folder, prompt, chrome), checked with the name: its folders must be there.
     async fn definition_of(name: &str, v: &Value) -> Result<Definition, String> {
         let prompt = v.get("prompt").and_then(Value::as_str).unwrap_or_default().to_string();
         let trigger: AutomationTrigger = serde_json::from_value(v.get("trigger").cloned().unwrap_or_default())
@@ -674,6 +706,11 @@ impl Daemon {
             && !tokio::fs::metadata(p).await.is_ok_and(|m| m.is_dir())
         {
             return Err(format!("フォルダーがありません：{p}"));
+        }
+        if let AutomationTrigger::Session { in_, .. } = &trigger
+            && !tokio::fs::metadata(in_).await.is_ok_and(|m| m.is_dir())
+        {
+            return Err(format!("対象のセッションのフォルダーがありません：{in_}"));
         }
         let chrome = match v.get("chrome") {
             None | Some(Value::Null) | Some(Value::Bool(false)) => None,
