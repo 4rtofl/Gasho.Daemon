@@ -249,6 +249,17 @@ impl FakeAgy {
         }
     }
 
+    /// Asks the client `method` from its latest process, by the request id `id`: what the client answers is in
+    /// `received`.
+    pub fn ask(&self, id: &str, method: &str, params: Value) {
+        let m = json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params });
+        let mut w = self.world.lock().unwrap();
+        w.asked += 1;
+        if let Some(out) = w.outs.last() {
+            let _ = out.send(format!("{m}\n"));
+        }
+    }
+
     /// Lets a turn waiting at its "区切り" go on.
     pub fn release(&self) {
         self.world.lock().unwrap().gate.notify_one();
