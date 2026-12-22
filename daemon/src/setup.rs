@@ -11,6 +11,7 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use crate::config::{NoNewUrl, NotFollowed};
 use crate::install::{Layout, SERVICE_SCRIPT, TS_SERVICE_SCRIPT, cli_in, copy_argv, managed_argv, ts_package_in};
 use crate::util::{Run, home_dir};
 
@@ -97,6 +98,48 @@ fn server_status(server: &str) -> Option<u16> {
     agent.get(server).call().ok().map(|r| r.status().as_u16())
 }
 
+/// The URL that `server` names as the Gasho server and gasho-daemon does not go to by itself (config::may_follow): this
+/// machine is to be registered again. None while `server` opens the WebSocket, and when GASHO_HUB_URL names the
+/// connection.
+async fn elsewhere_check(server: &str, daemon: &str) -> Option<Check> {
+    if std::env::var_os("GASHO_HUB_URL").is_some() {
+        return None;
+    }
+    let asked = server.to_string();
+    let found = tokio::task::spawn_blocking(move || crate::config::discover_hub(&asked)).await;
+    let Ok(Err(NoNewUrl::NotFollowed { to, why })) = found else {
+        return None;
+    };
+    if crate::hub_client::opens(server).await {
+        return None;
+    }
+    let why = match why {
+        NotFollowed::Invalid => "URL が正しくない",
+        NotFollowed::UserName => "ユーザー名の入った URL",
+        NotFollowed::OtherHost => "別のホスト",
+        NotFollowed::Http => "https から http への変更",
+    };
+    Some(check(
+        Level::Fail,
+        "Gasho サーバー",
+        format!("{server} は、Gasho サーバーの URL として {to} を案内していますが、自動では移りません（{why}）"),
+        Some(format!(
+            "Gasho サーバーの URL を確かめて、登録し直してください: {daemon} register --server <URL> --code <コード>"
+        )),
+    ))
+}
+
+/// The registration's http URL, which `register` and the log tell of too (config::http_notice).
+fn http_check(server: &str) -> Option<Check> {
+    crate::config::http_notice(server)?;
+    Some(check(
+        Level::Warn,
+        "http の登録",
+        format!("{server} との通信は暗号化されません"),
+        Some("信頼できるネットワークの中だけで使ってください。持ち出すマシンは、Tailscale のアドレスか https の URL で登録し直してください".into()),
+    ))
+}
+
 pub struct DoctorInput<'a> {
     pub claude_bin: &'a str,
     pub gh_bin: &'a str,
@@ -157,12 +200,13 @@ pub async fn doctor(o: &DoctorInput<'_>) -> Vec<Check> {
                 format!("「{name}」として {} に登録済み", creds.server),
                 None,
             ));
+            checks.extend(http_check(&creds.server));
             let server = creds.server.clone();
-            let status = tokio::task::spawn_blocking(move || server_status(&server))
-                .await
-                .ok()
-                .flatten();
-            checks.push(match status {
+            let (status, elsewhere) = tokio::join!(
+                tokio::task::spawn_blocking(move || server_status(&server)),
+                elsewhere_check(&creds.server, daemon)
+            );
+            checks.push(elsewhere.unwrap_or_else(|| match status.ok().flatten() {
                 None => check(
                     Level::Fail,
                     "Gasho サーバー",
@@ -176,7 +220,7 @@ pub async fn doctor(o: &DoctorInput<'_>) -> Vec<Check> {
                     Some("Gasho サーバーの GASHO_ALLOW_NETS に、このマシンのネットワークを入れてください".into()),
                 ),
                 Some(_) => check(Level::Ok, "Gasho サーバー", "つながります", None),
-            });
+            }));
         }
     }
 

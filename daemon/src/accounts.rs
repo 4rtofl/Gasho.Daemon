@@ -36,7 +36,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use gasho_protocol::{
-    AccountLogin, AgentAccount, AgentAccountApi, AgentAccounts, AgentKind, AgentStatus, Int, MachineAccounts,
+    AccountLogin, AgentAccount, AgentAccountApi, AgentAccounts, AgentKind, AgentStatus, CatalogModel, Int,
+    MachineAccounts,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -79,6 +80,33 @@ const COMMAND_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// What Claude Code's sessions of an account keep apart from "home": its login.
 const CLAUDE_OWN: [&str; 2] = [".credentials.json", ".claude.json"];
+/// What the person answered Claude Code at its first start, in its .claude.json (Claude Code 2.1.355): an account's
+/// folder without them has its sessions stop at those screens (the theme, Claude in Chrome), which nobody answers, or
+/// show the notices of a first start again (4rtofl/Gasho.Epic#1325). Only these are ever taken from "home"'s: the rest
+/// of that file is the account's (oauthAccount, userID, projects, caches) or counts what was done with it.
+const CLAUDE_FIRST_START: [&str; 16] = [
+    // The theme and the login.
+    "hasCompletedOnboarding",
+    "lastOnboardingVersion",
+    // Claude in Chrome: its first screen, and whether sessions use the browser.
+    "hasCompletedClaudeInChromeOnboarding",
+    "claudeInChromeDefaultEnabled",
+    // Notices seen.
+    "hasSeenAutoModeEntryWarning",
+    "hasSeenAutoModeOutsideReadPrompt",
+    "hasSeenTasksHint",
+    "lastReleaseNotesSeen",
+    "lastClawdEntranceVersion",
+    "hasUsedRemoteControl",
+    // How this machine's Claude Code was installed and is updated: one for every account.
+    "autoUpdates",
+    "autoUpdatesProtectedForNative",
+    "installMethod",
+    // Done once to the plugins and settings, which every account's folder links to.
+    "officialMarketplaceAutoInstallAttempted",
+    "officialMarketplaceAutoInstalled",
+    "opusProMigrationComplete",
+];
 /// The folders of "home" where gasho-daemon reads Claude Code's conversations and running sessions.
 const CLAUDE_READ: [&str; 2] = ["projects", "sessions"];
 /// What Codex's sessions of an account keep apart from "home": its login, and the socket of its app-server.
@@ -101,6 +129,12 @@ pub(crate) const CLAUDE_ASKS: &str = "Paste code";
 
 /// Where Accounts::api_conversations is kept, in the state folder.
 const API_CONVERSATIONS: &str = "accounts/api-conversations.json";
+/// The empty folder, in the state folder, where Claude Code is asked for the models it offers (model_catalog.rs).
+const CATALOG_DIR: &str = "model-catalog";
+/// How long the models Claude Code offers an account are kept before they are asked again.
+const CATALOG_MAX_AGE_MS: i64 = 24 * 3_600_000;
+/// After an account's models could not be read, how long until they are asked again.
+const CATALOG_RETRY_MS: i64 = 3_600_000;
 
 const NO_LOGIN: &str = "このログインは終わっています。もう一度ログインを始めてください。";
 const NO_ACCOUNT: &str = "このアカウントは保存されていません。";
@@ -466,6 +500,49 @@ pub fn keep_only(dir: &Path, own: &[&str]) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Adds to the .claude.json of an account's folder, `own`, the answers to Claude Code's first start (CLAUDE_FIRST_START)
+/// that `home`, that of "home", has and it does not. What it has stays, and it is written only when an answer is added:
+/// Claude Code may be running with it. Nothing is added when `home` is not there.
+fn add_first_start_answers(home: &Path, own: &Path) -> Result<(), String> {
+    let Some(mut answers) = json_object(home)? else {
+        return Ok(());
+    };
+    let kept = json_object(own)?;
+    let mut all = kept.unwrap_or_default();
+    let before = all.len();
+    for name in CLAUDE_FIRST_START {
+        if !all.contains_key(name)
+            && let Some(answer) = answers.remove(name)
+        {
+            all.insert(name.into(), answer);
+        }
+    }
+    if all.len() == before {
+        return Ok(());
+    }
+    // Written beside it (0600), then put in its place: Claude Code never reads half of it.
+    let tmp = own.with_file_name(format!(".claude.json.{}.tmp", random_uuid()));
+    let text = format!("{}\n", Value::Object(all));
+    crate::terminal::write_private(&tmp, &text)
+        .and_then(|()| std::fs::rename(&tmp, own))
+        .map_err(|e| {
+            let _ = std::fs::remove_file(&tmp);
+            format!("cannot write {} {e}", own.display())
+        })
+}
+
+/// The JSON object in `file`; None when it is not there. The error does not tell what the file holds.
+fn json_object(file: &Path) -> Result<Option<serde_json::Map<String, Value>>, String> {
+    let text = match std::fs::read_to_string(file) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("cannot read {} {e}", file.display())),
+    };
+    serde_json::from_str(&text)
+        .map(Some)
+        .map_err(|_| format!("{} is not a JSON object", file.display()))
+}
+
 /// A login whose CLI has given the URL: Claude Code's or agy's CLI waiting for the code, or Codex's app-server and its
 /// login.
 enum Started {
@@ -527,6 +604,24 @@ pub struct Accounts {
     api_conversations: Mutex<BTreeMap<String, String>>,
     /// One change of accounts.json at a time.
     saving: tokio::sync::Mutex<()>,
+    /// The models Claude Code offers each account of it (model_catalog.rs).
+    catalogs: Mutex<HashMap<String, Catalog>>,
+    /// One reading of them at a time.
+    catalog_reading: tokio::sync::Mutex<()>,
+}
+
+/// The login the models of an account were read for: its email address and plan.
+type CatalogLogin = (Option<String>, Option<String>);
+
+/// What was read of the models Claude Code offers an account.
+#[derive(Clone, Debug)]
+struct Catalog {
+    /// When they were last asked (ms).
+    at: i64,
+    /// The login they were asked for (its email address and plan): another is asked again at once.
+    login: CatalogLogin,
+    /// What it answered; None when it could not be read, and nothing was read for that login before.
+    models: Option<Vec<CatalogModel>>,
 }
 
 impl Accounts {
@@ -559,6 +654,8 @@ impl Accounts {
             states: Mutex::new(HashMap::new()),
             logins: Mutex::new(HashMap::new()),
             saving: tokio::sync::Mutex::new(()),
+            catalogs: Mutex::new(HashMap::new()),
+            catalog_reading: tokio::sync::Mutex::new(()),
         });
         for agent in Agent::ALL {
             let listed = me.saved.lock().unwrap().of(agent).accounts.clone();
@@ -691,7 +788,7 @@ impl Accounts {
     }
 
     /// The account `id`, ready for a process of the agent to start with: `env`, with a link in its folder for each
-    /// entry "home" has. Every start of an agent's session goes through here, with the account the session runs with.
+    /// entry "home" has, and for Claude Code the answers to its first start (4rtofl/Gasho.Epic#1325). Every start of an agent's session goes through here, with the account the session runs with.
     pub fn prepare(&self, agent: Agent, id: &str) -> Vec<(String, String)> {
         if id != HOME {
             let dir = self.dir(agent, id);
@@ -711,8 +808,19 @@ impl Accounts {
                     dir.display()
                 );
             }
+            if agent == Agent::Claude {
+                self.answer_first_start(&dir);
+            }
         }
         self.env(agent, id)
+    }
+
+    /// Gives the folder `dir` of an account of Claude Code the answers "home" has to its first start. One that cannot be
+    /// given them is used as it is.
+    fn answer_first_start(&self, dir: &Path) {
+        if let Err(e) = add_first_start_answers(&self.o.claude_json, &dir.join(".claude.json")) {
+            log!("cannot copy the answers to Claude Code's first start {e}");
+        }
     }
 
     /// Makes the folder `dir` of an account of `agent` hold a link to each entry of "home" but its own, at each level.
@@ -779,6 +887,91 @@ impl Accounts {
         );
     }
 
+    /// Takes `models` as what Claude Code offers the account `id` (None: it could not be read): for the tests.
+    #[cfg(test)]
+    pub fn set_catalog_for_tests(&self, id: &str, models: Option<Vec<CatalogModel>>) {
+        let mut catalogs = self.catalogs.lock().unwrap();
+        match models {
+            Some(models) => {
+                catalogs.insert(
+                    id.into(),
+                    Catalog {
+                        at: now_ms(),
+                        login: (None, None),
+                        models: Some(models),
+                    },
+                );
+            }
+            None => {
+                catalogs.remove(id);
+            }
+        }
+    }
+
+    /// The models Claude Code offers the account `id` of it, once read (model_catalog.rs).
+    pub fn catalog(&self, id: &str) -> Option<Vec<CatalogModel>> {
+        self.catalogs.lock().unwrap().get(id).and_then(|c| c.models.clone())
+    }
+
+    /// Reads the models Claude Code offers each of its accounts logged in (not the API connections, which run a model of
+    /// their own) when they are not known, a day old, or were read for another login (an hour after a failed read), as
+    /// `refresh` last read the accounts. Those of an account no longer saved or logged in are forgotten. Tells whether
+    /// what is told of them changed.
+    pub async fn refresh_catalogs(&self, now: i64) -> bool {
+        let _one = self.catalog_reading.lock().await;
+        let states = self.states.lock().unwrap().clone();
+        let logged_in: Vec<(String, CatalogLogin)> = self
+            .ids(Agent::Claude)
+            .into_iter()
+            .filter(|id| !self.is_api(id))
+            .filter_map(|id| {
+                let st = states
+                    .get(&(Agent::Claude, id.clone()))
+                    .filter(|s| s.status == AgentStatus::Available)?;
+                Some((id, (st.email.clone(), st.plan.clone())))
+            })
+            .collect();
+        let mut changed = {
+            let mut catalogs = self.catalogs.lock().unwrap();
+            let told = |c: &HashMap<String, Catalog>| c.values().filter(|x| x.models.is_some()).count();
+            let before = told(&catalogs);
+            catalogs.retain(|id, _| logged_in.iter().any(|(i, _)| i == id));
+            told(&catalogs) != before
+        };
+        for (id, login) in logged_in {
+            let kept = self.catalogs.lock().unwrap().get(&id).cloned();
+            let due = match &kept {
+                None => true,
+                Some(k) if k.login != login => true,
+                Some(k) if k.models.is_none() => now - k.at >= CATALOG_RETRY_MS,
+                Some(k) => now - k.at >= CATALOG_MAX_AGE_MS,
+            };
+            if !due {
+                continue;
+            }
+            let env = self.prepare(Agent::Claude, &id);
+            let read = crate::model_catalog::read(&self.o.claude_bin, &env, &self.o.state_dir.join(CATALOG_DIR)).await;
+            let kept_models = kept
+                .as_ref()
+                .filter(|k| k.login == login)
+                .and_then(|k| k.models.clone());
+            let (at, models) = match read {
+                Ok(models) => (now, Some(models)),
+                Err(e) => {
+                    log!("could not read the models Claude Code offers the account {id} {e}");
+                    // What was read for the same login stays, and is asked again in an hour.
+                    match kept_models {
+                        Some(m) => (now - CATALOG_MAX_AGE_MS + CATALOG_RETRY_MS, Some(m)),
+                        None => (now, None),
+                    }
+                }
+            };
+            changed |= models != kept.as_ref().and_then(|k| k.models.clone());
+            self.catalogs.lock().unwrap().insert(id, Catalog { at, login, models });
+        }
+        changed
+    }
+
     /// Whether `id` is an account of `agent` saved here.
     pub fn has(&self, agent: Agent, id: &str) -> bool {
         self.ids(agent).iter().any(|i| i == id)
@@ -811,6 +1004,7 @@ impl Accounts {
                             default: false,
                             email: None,
                             id,
+                            model_catalog: None,
                             plan: None,
                             status: AgentStatus::Available,
                         };
@@ -819,12 +1013,14 @@ impl Accounts {
                         .get(&(agent, id.clone()))
                         .cloned()
                         .unwrap_or(AccountState::UNKNOWN);
+                    let model_catalog = (agent == Agent::Claude).then(|| self.catalog(&id)).flatten();
                     AgentAccount {
                         api: None,
                         cvp: (agent == Agent::Claude).then(|| self.cvp(&id)),
                         default: id == default,
                         email: st.email,
                         id,
+                        model_catalog,
                         plan: st.plan,
                         status: st.status,
                     }
@@ -1181,8 +1377,10 @@ impl Accounts {
         let key_file = self.key_file(&id);
         let made = (|| {
             std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&dir)?;
-            // Claude Code asks a folder without it to go through its first start (the theme, the login).
+            // Claude Code asks a folder without it to go through its first start (the theme, the login): also where
+            // "home" never did.
             crate::terminal::write_private(&dir.join(".claude.json"), "{\"hasCompletedOnboarding\":true}\n")?;
+            self.answer_first_start(&dir);
             link_shared(&self.home_dir(Agent::Claude), &dir, &CLAUDE_OWN)?;
             api::write_key(&key_file, key)
         })();
@@ -1367,6 +1565,10 @@ impl Accounts {
                 log!("cannot make the folder {} of the account {e}", dir.display());
                 "アカウントのフォルダーを用意できませんでした。".to_string()
             })?;
+        // Its CLI has ended: what the login wrote in .claude.json is there, and stays.
+        if agent == Agent::Claude {
+            self.answer_first_start(&dir);
+        }
         let full = self.ids(agent).len() >= MAX_ACCOUNTS;
         if full {
             return Err(format!("保存できるアカウントは {MAX_ACCOUNTS} 個までです。"));
@@ -1728,16 +1930,29 @@ pub async fn command(
     env: &[(String, String)],
     timeout: Duration,
 ) -> Result<String, crate::util::RunError> {
+    command_with(bin, args, env, timeout, None, None).await
+}
+
+/// `command`, in the folder `cwd` (else gasho-daemon's), with `stdin` written to its stdin.
+pub async fn command_with(
+    bin: &str,
+    args: &[&str],
+    env: &[(String, String)],
+    timeout: Duration,
+    cwd: Option<&Path>,
+    stdin: Option<&[u8]>,
+) -> Result<String, crate::util::RunError> {
     let mut all = codex_env(env);
     all.push(("NO_COLOR".into(), "1".into()));
     let env: Vec<(&str, &str)> = all.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
     let o = Run {
+        cwd,
         timeout,
         max_buffer: 8 * 1024 * 1024,
         env: &env,
         own_group: true,
         clear_env: true,
-        ..Run::default()
+        stdin,
     };
     run(bin, args, &o).await
 }

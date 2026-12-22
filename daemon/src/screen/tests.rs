@@ -357,6 +357,63 @@ fn the_question_before_a_model_switch_is_recognised_at_the_bottom_only() {
 }
 
 /// The picker after ultracode was turned on and the default model moved to Sonnet 5.5 (its label gets cut short).
+/// The /model picker of Claude Code 2.1.353 in a 100-column pane, with "More models" opened (Enter on it): the other
+/// models of the account, Mythos among them, are listed below it, and the cursor stays on it (4rtofl/Gasho.Epic#1159).
+pub(crate) const PICKER_OTHERS_2_1_353: &str = "❯ /model
+▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
+  Select model
+  Your pick is the default for new sessions. For other models, use --model.
+
+    1.  Default (recommended) ✔  Opus 5.5 · For complex work and everyday tasks
+    2.  Opus 5.5                 For complex work and everyday tasks
+    3.  Fable 5.2                For your toughest challenges
+    4.  Sonnet 5.5               Most efficient for simpler tasks
+    5.  Haiku 5.5                Fastest for quick answers
+  ❯ ▾   More models
+    6.  Fable 5.1                For your toughest challenges
+    7.  Haiku 4.5                Fastest for quick answers
+    8.  Sonnet 5                 Most efficient for simpler tasks
+    9.  Opus 5                   For complex work and everyday tasks
+    10. Fable 5                  For your toughest challenges
+    11. Opus 4.8                 For complex work and everyday tasks
+    12. Opus 4.7                 For complex work and everyday tasks
+    13. Opus 4.6                 For complex work and everyday tasks
+    14. Mythos 5.2
+    15. Mythos 5.1
+
+  ◐ Medium effort (default) ←/→ to adjust
+
+  ↑/↓ to navigate · s to use this session only · enter to collapse · esc to cancel";
+
+// 4rtofl/Gasho.Epic#1159
+#[test]
+fn more_models_tells_where_the_line_of_the_other_models_is_whether_the_cursor_is_on_it_and_whether_it_is_open() {
+    let closed = Some(MoreModels {
+        after: 5,
+        cursor: false,
+        open: false,
+    });
+    // Closed, under the five.
+    assert_eq!(more_models(PICKER), closed);
+    assert_eq!(more_models(PICKER_2_1_345), closed);
+    // Open, with the cursor on it: the others are below it, numbered on.
+    assert_eq!(
+        more_models(PICKER_OTHERS_2_1_353),
+        Some(MoreModels {
+            after: 5,
+            cursor: true,
+            open: true,
+        })
+    );
+    let options = model_picker_options(PICKER_OTHERS_2_1_353);
+    assert_eq!(options.len(), 15);
+    assert_eq!(options[13].label, "Mythos 5.2");
+    assert_eq!(options[13].detail, None);
+    assert!(options[0].current && !options.iter().any(|o| o.cursor));
+    // Not the picker: no such line.
+    assert_eq!(more_models("❯ 1. something\n    ▸   More models"), None);
+}
+
 pub(crate) const PICKER_DEFAULT_SONNET: &str = "▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔ ● high · ultracode · /effort ▔
    Select model
    ❯ 1.  Default (recommend… ✔  Sonnet 5.5 ·

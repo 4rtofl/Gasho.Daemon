@@ -1,0 +1,812 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// gasho-plugin-host as gasho-hub runs it: the built binary, with a Unix socket at fd 3, spoken to in lines of JSON
+// (HubToPluginHost, PluginHostToHub), with the tests' hub part (plugin-host/probe, built for wasm32-wasip3 by CI and
+// named by GASHO_HUB_PROBE). Without it the tests pass, saying so; in CI it is there (CI is set), and they fail without
+// it.
+use std::os::fd::AsRawFd;
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::time::{Duration, Instant};
+
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines};
+use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
+
+/// What gasho-wasm-host says of code that ran too long (watch.rs).
+const TIMED_OUT: &str = gasho_wasm_host::watch::TIMED_OUT;
+
+/// What gasho-plugin-host says, and ends, when fd 3 is not open, or is not a Unix socket (main.rs).
+const FD_3_NOT_OPEN: &str = "fd 3 is not open";
+const FD_3_NOT_A_SOCKET: &str = "fd 3 is not a Unix socket";
+
+fn mode(path: &Path) -> u32 {
+    use std::os::unix::fs::PermissionsExt as _;
+    std::fs::metadata(path).unwrap().permissions().mode() & 0o777
+}
+
+/// A component of the tests, by the variable that names it; none (and a note) where it was not built.
+fn component(var: &str) -> Option<Vec<u8>> {
+    match std::env::var(var) {
+        Ok(p) => Some(std::fs::read(&p).unwrap_or_else(|e| panic!("{p}: {e}"))),
+        Err(_) => {
+            assert!(
+                std::env::var_os("CI").is_none(),
+                "CI builds the probe: {var} is missing"
+            );
+            eprintln!("no {var}: the component is not run (plugin-host/README.md)");
+            None
+        }
+    }
+}
+
+fn probe() -> Option<Vec<u8>> {
+    component("GASHO_HUB_PROBE")
+}
+
+/// The same component with other bytes (a custom section at its end), so another SHA-256: another version.
+fn other_version(bytes: &[u8], tag: &str) -> Vec<u8> {
+    let name = b"gasho-test";
+    let mut payload = vec![name.len() as u8];
+    payload.extend_from_slice(name);
+    payload.extend_from_slice(tag.as_bytes());
+    assert!(payload.len() < 128);
+    let mut out = bytes.to_vec();
+    out.push(0);
+    out.push(payload.len() as u8);
+    out.extend_from_slice(&payload);
+    out
+}
+
+fn sha256(bytes: &[u8]) -> String {
+    Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
+}
+
+struct Host {
+    child: tokio::process::Child,
+    lines: Lines<BufReader<OwnedReadHalf>>,
+    writer: Option<OwnedWriteHalf>,
+    /// Messages read and not taken yet.
+    kept: Vec<Value>,
+    /// The last plugin.status.
+    status: Vec<Value>,
+    dir: tempfile::TempDir,
+    next: u64,
+}
+
+/// gasho-plugin-host, started as gasho-hub starts it: its first message (hello) is read already.
+async fn start() -> Host {
+    let dir = tempfile::tempdir().unwrap();
+    let (ours, theirs) = std::os::unix::net::UnixStream::pair().unwrap();
+    let fd = theirs.as_raw_fd();
+    let mut cmd = tokio::process::Command::new(env!("CARGO_BIN_EXE_gasho-plugin-host"));
+    cmd.arg("--cache-dir")
+        .arg(dir.path().join("cache"))
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::inherit())
+        .kill_on_drop(true);
+    // SAFETY: only dup2 and fcntl between fork and exec.
+    unsafe {
+        cmd.pre_exec(move || {
+            if fd == 3 {
+                let flags = libc::fcntl(3, libc::F_GETFD);
+                libc::fcntl(3, libc::F_SETFD, flags & !libc::FD_CLOEXEC);
+            } else if libc::dup2(fd, 3) < 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    let child = cmd.spawn().unwrap();
+    drop(theirs);
+    ours.set_nonblocking(true).unwrap();
+    let (r, w) = tokio::net::UnixStream::from_std(ours).unwrap().into_split();
+    let mut h = Host {
+        child,
+        lines: BufReader::new(r).lines(),
+        writer: Some(w),
+        kept: Vec::new(),
+        status: Vec::new(),
+        dir,
+        next: 0,
+    };
+    let hello = h.take(|m| m["type"] == "hello", Duration::from_secs(10)).await;
+    assert_eq!(hello["api"], "2.0");
+    assert!(hello["version"].as_str().is_some_and(|v| !v.is_empty()));
+    h
+}
+
+impl Host {
+    async fn send(&mut self, m: Value) {
+        let mut line = m.to_string();
+        line.push('\n');
+        self.writer.as_mut().unwrap().write_all(line.as_bytes()).await.unwrap();
+    }
+
+    /// The first message that `want` takes (kept ones first), within `wait`.
+    async fn take(&mut self, want: impl Fn(&Value) -> bool, wait: Duration) -> Value {
+        if let Some(i) = self.kept.iter().position(&want) {
+            return self.kept.remove(i);
+        }
+        let until = Instant::now() + wait;
+        loop {
+            let left = until.saturating_duration_since(Instant::now());
+            let line = match tokio::time::timeout(left, self.lines.next_line()).await {
+                Ok(Ok(Some(l))) => l,
+                Ok(r) => panic!("gasho-plugin-host closed the socket: {r:?}"),
+                Err(_) => panic!("no such message within {wait:?}; kept: {:?}", self.kept),
+            };
+            let m: Value = serde_json::from_str(&line).unwrap_or_else(|e| panic!("not JSON ({e}): {line}"));
+            if m["type"] == "plugin.status" {
+                self.status = m["plugins"].as_array().cloned().unwrap_or_default();
+            }
+            if want(&m) {
+                return m;
+            }
+            if m["type"] != "plugin.status" {
+                self.kept.push(m);
+            }
+        }
+    }
+
+    fn state_of(&self, id: &str) -> Option<Value> {
+        self.status.iter().find(|s| s["id"] == id).cloned()
+    }
+
+    /// Waits for plugin.status to say `id` is in `state` (compiling may take a while).
+    async fn state(&mut self, id: &str, state: &str) -> Value {
+        if let Some(s) = self.state_of(id).filter(|s| s["state"] == state) {
+            return s;
+        }
+        let (id2, state2) = (id.to_string(), state.to_string());
+        let m = self
+            .take(
+                move |m| {
+                    m["type"] == "plugin.status"
+                        && m["plugins"].as_array().is_some_and(|a| {
+                            a.iter()
+                                .any(|s| s["id"] == id2.as_str() && s["state"] == state2.as_str())
+                        })
+                },
+                Duration::from_secs(120),
+            )
+            .await;
+        m["plugins"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["id"] == id)
+            .unwrap()
+            .clone()
+    }
+
+    fn file(&self, name: &str, bytes: &[u8]) -> PathBuf {
+        let p = self.dir.path().join(name);
+        std::fs::write(&p, bytes).unwrap();
+        p
+    }
+
+    fn data_dir(&self, id: &str) -> PathBuf {
+        self.dir.path().join("data").join(id)
+    }
+
+    /// plugin.start of `bytes` as plugin `id`, version `version`.
+    async fn start_plugin(&mut self, id: &str, version: &str, bytes: &[u8], settings: Value) -> String {
+        let sha = sha256(bytes);
+        let path = self.file(&format!("{id}-{}.wasm", &sha[..12]), bytes);
+        let data = self.data_dir(id);
+        self.send(json!({
+            "type": "plugin.start", "plugin": id, "version": version, "api": "2.0", "sha256": sha,
+            "path": path, "dataDir": data, "settings": settings, "shared": {"k": 1},
+        }))
+        .await;
+        sha
+    }
+
+    async fn daemons(&mut self) {
+        self.send(json!({
+            "type": "daemons",
+            "machines": [
+                {"id": "m1", "name": "one", "online": true, "plugins": {"probe": "1.0.0"}},
+                {"id": "m2", "name": "two", "online": false, "plugins": {}},
+            ],
+            "sessions": [
+                {"machine": "m1", "sessionId": "s1", "cwd": "/w/a", "status": "idle", "managed": true},
+                {"machine": "m2", "sessionId": "s2", "agent": "codex", "cwd": "/w/b", "status": "busy"},
+            ],
+            "worktrees": [{"machine": "m1", "path": "/w/a", "branch": "main", "sessions": ["s1"]}],
+        }))
+        .await;
+    }
+
+    fn request_id(&mut self) -> String {
+        self.next += 1;
+        format!("r{}", self.next)
+    }
+
+    /// Sends plugin.request, and gives its requestId.
+    async fn ask(&mut self, plugin: &str, method: &str, params: Value, timeout_ms: u64, more: Value) -> String {
+        let id = self.request_id();
+        let mut m = json!({
+            "type": "plugin.request", "requestId": id, "plugin": plugin, "method": method, "params": params,
+            "timeoutMs": timeout_ms, "caller": "app",
+        });
+        for (k, v) in more.as_object().cloned().unwrap_or_default() {
+            m[k] = v;
+        }
+        self.send(m).await;
+        id
+    }
+
+    async fn answer(&mut self, id: &str, wait: Duration) -> Result<Value, String> {
+        let id = id.to_string();
+        let r = self
+            .take(
+                move |m| m["type"] == "plugin.response" && m["requestId"] == id.as_str(),
+                wait,
+            )
+            .await;
+        match r.get("error").and_then(Value::as_str) {
+            Some(e) => Err(e.to_string()),
+            None => Ok(r.get("result").cloned().unwrap_or(Value::Null)),
+        }
+    }
+
+    async fn call(&mut self, plugin: &str, method: &str, params: Value) -> Result<Value, String> {
+        let id = self.ask(plugin, method, params, 15_000, json!({})).await;
+        self.answer(&id, Duration::from_secs(20)).await
+    }
+}
+
+/// A probe that runs, as plugin "probe" (with `daemons` told first).
+async fn running_probe(bytes: &[u8]) -> (Host, String) {
+    let mut h = start().await;
+    h.daemons().await;
+    let sha = h.start_plugin("probe", "1.0.0", bytes, json!({"mode": "a"})).await;
+    let st = h.state("probe", "running").await;
+    assert_eq!(st["sha256"], sha.as_str());
+    (h, sha)
+}
+
+// 完了の条件 1: given a hub.wasm, gasho-plugin-host calls lifecycle.init and run, and says it runs over the socket.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_hub_part_is_started_with_init_and_run_and_said_running() {
+    let Some(bytes) = probe() else { return };
+    let (mut h, _) = running_probe(&bytes).await;
+    assert_eq!(h.call("probe", "inits", json!({})).await.unwrap(), 1);
+    // run is a task of its own beside the calls: it has begun, once, soon after.
+    let until = Instant::now() + Duration::from_secs(20);
+    loop {
+        let runs = h.call("probe", "runs", json!({})).await.unwrap();
+        if runs == 1 {
+            break;
+        }
+        assert_eq!(runs, 0, "run began more than once");
+        assert!(Instant::now() < until, "run was not called");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    // The compiled code it loads is in a folder only this user can enter (its files are run as native code).
+    assert_eq!(mode(&h.dir.path().join("cache")), 0o700);
+    let info = h.call("probe", "info", json!({})).await.unwrap();
+    assert_eq!(info["id"], "probe");
+    assert_eq!(info["version"], "1.0.0");
+    assert_eq!(info["api"], gasho_wasm_host::API);
+    assert_eq!(info["settings"], json!({"mode": "a"}));
+    let data = h.data_dir("probe");
+    assert_eq!(info["dataDir"], json!(data.to_string_lossy()));
+    assert_eq!(mode(&data), 0o700);
+
+    // Settings and shared values that change are told (lifecycle.changed) and read anew.
+    h.send(json!({"type": "plugin.settings", "plugin": "probe", "settings": {"mode": "b"}}))
+        .await;
+    h.send(json!({"type": "plugin.shared", "plugin": "probe", "key": "k", "value": 2}))
+        .await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(
+        h.call("probe", "info", json!({})).await.unwrap()["settings"],
+        json!({"mode": "b"})
+    );
+    assert_eq!(
+        h.call("probe", "shared-get", json!({"key": "k"})).await.unwrap()["value"],
+        2
+    );
+    let changed = h.call("probe", "changed", json!({})).await.unwrap();
+    assert!(
+        changed
+            .as_array()
+            .unwrap()
+            .contains(&json!({"what": "settings", "key": null}))
+    );
+    assert!(
+        changed
+            .as_array()
+            .unwrap()
+            .contains(&json!({"what": "shared", "key": "k"}))
+    );
+
+    // A component whose bytes are not those of its SHA-256 does not run: failed, with why.
+    let path = h.file("bad.wasm", b"not this one");
+    let data = h.data_dir("bad");
+    h.send(json!({
+        "type": "plugin.start", "plugin": "bad", "version": "1.0.0", "api": "2.0", "sha256": sha256(&bytes),
+        "path": path, "dataDir": data, "settings": {}, "shared": {},
+    }))
+    .await;
+    let st = h.state("bad", "failed").await;
+    assert!(st["error"].as_str().is_some_and(|e| !e.is_empty()));
+    // So does one for a plugin API it does not serve.
+    let path = h.file("new.wasm", &bytes);
+    let data = h.data_dir("new");
+    h.send(json!({
+        "type": "plugin.start", "plugin": "new", "version": "1.0.0", "api": "2.99", "sha256": sha256(&bytes),
+        "path": path, "dataDir": data, "settings": {}, "shared": {},
+    }))
+    .await;
+    h.state("new", "failed").await;
+
+    // plugin.stop ends it; it is no longer listed.
+    h.send(json!({"type": "plugin.stop", "plugin": "probe"})).await;
+    h.take(
+        |m| m["type"] == "plugin.status" && !m["plugins"].as_array().unwrap().iter().any(|s| s["id"] == "probe"),
+        Duration::from_secs(10),
+    )
+    .await;
+    assert!(h.call("probe", "info", json!({})).await.is_err());
+}
+
+// 完了の条件 2: a call of a method over the socket goes to methods.call, is answered, and past timeoutMs is answered
+// with a time-out.
+#[tokio::test(flavor = "multi_thread")]
+async fn methods_are_called_with_the_caller_and_answered_within_their_time() {
+    let Some(bytes) = probe() else { return };
+    let (mut h, _) = running_probe(&bytes).await;
+    let id = h
+        .ask(
+            "probe",
+            "echo",
+            json!({"a": 1}),
+            15_000,
+            json!({"caller": "app", "write": true}),
+        )
+        .await;
+    let echo = h.answer(&id, Duration::from_secs(20)).await.unwrap();
+    assert_eq!(echo["params"], json!({"a": 1}));
+    assert_eq!(
+        (echo["caller"].clone(), echo["kind"].clone()),
+        (json!("app"), json!("write"))
+    );
+    assert_eq!(echo["machine"], Value::Null);
+    assert_eq!(h.call("probe", "echo", json!({})).await.unwrap()["kind"], "read");
+    assert_eq!(h.call("probe", "fail", json!({})).await, Err("probe: failed".into()));
+
+    // Past timeoutMs: an error, at once, while the call goes on in the part.
+    let started = Instant::now();
+    let id = h.ask("probe", "sleep", json!({"ms": 5000}), 1000, json!({})).await;
+    assert_eq!(h.answer(&id, Duration::from_secs(4)).await, Err(TIMED_OUT.into()));
+    assert!(started.elapsed() < Duration::from_secs(3), "{:?}", started.elapsed());
+    // Code that runs past it is stopped (at the least time a call may run, 5 s), and the part starts again.
+    let id = h.ask("probe", "spin", json!({}), 5000, json!({})).await;
+    assert_eq!(h.answer(&id, Duration::from_secs(15)).await, Err(TIMED_OUT.into()));
+    h.state("probe", "failed").await;
+    h.state("probe", "running").await;
+    assert_eq!(h.call("probe", "inits", json!({})).await.unwrap(), 1);
+}
+
+// 完了の条件 3: daemons.call of the hub part asks gasho-hub over the socket, and gives the part its answer.
+#[tokio::test(flavor = "multi_thread")]
+async fn daemons_call_goes_to_gasho_hub_and_its_answer_back() {
+    let Some(bytes) = probe() else { return };
+    let (mut h, _) = running_probe(&bytes).await;
+    let id = h
+        .ask(
+            "probe",
+            "daemons-call",
+            json!({"machine": "m1", "method": "meaning", "params": {"w": 1}}),
+            15_000,
+            json!({}),
+        )
+        .await;
+    let call = h.take(|m| m["type"] == "daemons.call", Duration::from_secs(10)).await;
+    assert_eq!(
+        (
+            call["plugin"].clone(),
+            call["machine"].clone(),
+            call["method"].clone(),
+            call["params"].clone()
+        ),
+        (json!("probe"), json!("m1"), json!("meaning"), json!({"w": 1}))
+    );
+    let rid = call["requestId"].clone();
+    h.send(json!({"type": "daemons.result", "requestId": rid, "result": {"ok": true}}))
+        .await;
+    assert_eq!(
+        h.answer(&id, Duration::from_secs(10)).await.unwrap(),
+        json!({"result": {"ok": true}})
+    );
+
+    // An error of gasho-hub is the part's user error.
+    let id = h
+        .ask(
+            "probe",
+            "daemons-call",
+            json!({"machine": "m2", "method": "meaning"}),
+            15_000,
+            json!({}),
+        )
+        .await;
+    let call = h.take(|m| m["type"] == "daemons.call", Duration::from_secs(10)).await;
+    let rid = call["requestId"].clone();
+    h.send(json!({"type": "daemons.result", "requestId": rid, "error": "つながっていません。"}))
+        .await;
+    assert_eq!(
+        h.answer(&id, Duration::from_secs(10)).await.unwrap(),
+        json!({"user": "つながっていません。"})
+    );
+
+    // daemons.all, sessions and worktrees are what gasho-hub told, each for this plugin.
+    let d = h.call("probe", "daemons", json!({})).await.unwrap();
+    assert_eq!(
+        d["all"],
+        json!([
+            {"id": "m1", "name": "one", "online": true, "pluginVersion": "1.0.0"},
+            {"id": "m2", "name": "two", "online": false, "pluginVersion": null},
+        ])
+    );
+    assert_eq!(
+        d["sessions"],
+        json!([
+            {"id": "s1", "machine": "m1", "cwd": "/w/a", "status": "idle", "agent": "claude"},
+            {"id": "s2", "machine": "m2", "cwd": "/w/b", "status": "busy", "agent": "codex"},
+        ])
+    );
+    assert_eq!(
+        d["worktrees"],
+        json!([{"machine": "m1", "path": "/w/a", "branch": "main", "sessions": ["s1"]}])
+    );
+    h.send(json!({"type": "daemons", "machines": [], "sessions": [], "worktrees": []}))
+        .await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let changed = h.call("probe", "changed", json!({})).await.unwrap();
+    for what in ["machines", "sessions", "worktrees"] {
+        assert!(
+            changed
+                .as_array()
+                .unwrap()
+                .contains(&json!({"what": what, "key": null})),
+            "{changed}"
+        );
+    }
+    assert_eq!(h.call("probe", "daemons", json!({})).await.unwrap()["all"], json!([]));
+}
+
+// 完了の条件 4: the hub part cannot open files outside its data-dir, read the environment, connect to the network, or
+// run commands.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_hub_part_has_only_its_data_dir_and_no_environment_network_or_commands() {
+    let Some(bytes) = probe() else { return };
+    let (mut h, _) = running_probe(&bytes).await;
+    let inside = h.data_dir("probe").join("note.txt");
+    let w = h
+        .call("probe", "write", json!({"path": inside, "text": "hi"}))
+        .await
+        .unwrap();
+    assert_eq!(w["text"], "hi");
+    let outside = h.dir.path().join("secret.txt");
+    std::fs::write(&outside, "secret").unwrap();
+    let r = h.call("probe", "read", json!({"path": outside})).await.unwrap();
+    assert!(r["error"].is_string(), "{r}");
+    let r = h.call("probe", "read", json!({"path": "/etc/passwd"})).await.unwrap();
+    assert!(r["error"].is_string(), "{r}");
+    let r = h
+        .call(
+            "probe",
+            "write",
+            json!({"path": h.data_dir("probe").join("../x.txt"), "text": "x"}),
+        )
+        .await
+        .unwrap();
+    assert!(r["error"].is_string(), "{r}");
+    assert!(!h.dir.path().join("data/x.txt").exists());
+
+    let env = h.call("probe", "env", json!({})).await.unwrap();
+    assert_eq!(env["vars"], json!([]));
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap().to_string();
+    let c = h.call("probe", "connect", json!({"addr": addr})).await.unwrap();
+    assert!(c["error"].is_string(), "{c}");
+    let l = h.call("probe", "lookup", json!({"host": "localhost"})).await.unwrap();
+    assert!(l["error"].is_string(), "{l}");
+
+    // Commands and gh are not given at all: a component that imports them (a daemon part) does not start.
+    if let Some(daemon) = component("GASHO_WASM_PROBE") {
+        h.start_plugin("daemon-part", "1.0.0", &daemon, json!({})).await;
+        let st = h.state("daemon-part", "failed").await;
+        assert!(st["error"].as_str().is_some_and(|e| !e.is_empty()));
+    }
+}
+
+// 完了の条件 5: a hub part that fails or never ends leaves gasho-plugin-host and its other plugins running.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_part_that_fails_or_never_ends_leaves_the_others_running() {
+    let Some(bytes) = probe() else { return };
+    let (mut h, _) = running_probe(&bytes).await;
+    h.start_plugin("other", "1.0.0", &bytes, json!({})).await;
+    h.state("other", "running").await;
+
+    let spin = h.ask("probe", "spin", json!({}), 5000, json!({})).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    // The other answers while the probe spins.
+    let echo = h.ask("other", "echo", json!({"b": 1}), 15_000, json!({})).await;
+    assert_eq!(
+        h.answer(&echo, Duration::from_secs(3)).await.unwrap()["params"],
+        json!({"b": 1})
+    );
+    assert_eq!(h.answer(&spin, Duration::from_secs(15)).await, Err(TIMED_OUT.into()));
+    h.state("probe", "failed").await;
+    h.state("probe", "running").await;
+
+    // A part that traps fails with why, starts again later; the other goes on.
+    assert!(h.call("probe", "panic", json!({})).await.is_err());
+    assert_eq!(h.call("other", "echo", json!({})).await.unwrap()["caller"], "app");
+    h.state("probe", "failed").await;
+    h.state("probe", "running").await;
+    assert_eq!(h.call("probe", "inits", json!({})).await.unwrap(), 1);
+    assert!(h.child.try_wait().unwrap().is_none());
+}
+
+// 完了の条件 6 (gasho-plugin-host's end): a call from the daemon part (hub.call, which gasho-hub passes on) reaches the
+// hub part's methods with the caller "daemon" and its working server, and the session it names.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_call_from_a_daemon_part_reaches_the_methods_with_its_working_server() {
+    let Some(bytes) = probe() else { return };
+    let (mut h, _) = running_probe(&bytes).await;
+    let id = h
+        .ask(
+            "probe",
+            "echo",
+            json!({"x": 1}),
+            15_000,
+            json!({"caller": "daemon", "machine": "m1", "sessionId": "s1"}),
+        )
+        .await;
+    let echo = h.answer(&id, Duration::from_secs(20)).await.unwrap();
+    assert_eq!(echo["caller"], "daemon");
+    assert_eq!(echo["machine"], "m1");
+    assert_eq!(echo["session"]["id"], "s1");
+    assert_eq!(echo["session"]["cwd"], "/w/a");
+}
+
+// A new version starts beside the one that runs and takes the calls once it runs; the old one answers those it took.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_version_takes_the_calls_and_the_old_one_answers_its_own() {
+    let Some(bytes) = probe() else { return };
+    let (mut h, _) = running_probe(&bytes).await;
+    let slow = h.ask("probe", "sleep", json!({"ms": 4000}), 30_000, json!({})).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let v2 = other_version(&bytes, "2");
+    let sha2 = h.start_plugin("probe", "2.0.0", &v2, json!({})).await;
+    let st = h
+        .take(
+            {
+                let sha2 = sha2.clone();
+                move |m| {
+                    m["type"] == "plugin.status"
+                        && m["plugins"]
+                            .as_array()
+                            .unwrap()
+                            .iter()
+                            .any(|s| s["id"] == "probe" && s["state"] == "running" && s["sha256"] == sha2.as_str())
+                }
+            },
+            Duration::from_secs(120),
+        )
+        .await;
+    assert!(st["plugins"].is_array());
+    assert_eq!(h.call("probe", "info", json!({})).await.unwrap()["version"], "2.0.0");
+    assert_eq!(
+        h.answer(&slow, Duration::from_secs(10)).await.unwrap(),
+        json!({"slept": 4000})
+    );
+}
+
+// The views and the shared values of the hub part go as gasho-daemon's go (plugin.view.*, plugin.shared.set).
+#[tokio::test(flavor = "multi_thread")]
+async fn views_contributions_and_shared_values_go_over_the_socket() {
+    let Some(bytes) = probe() else { return };
+    let (mut h, _) = running_probe(&bytes).await;
+    let app = json!({"kind": "web", "revision": 1, "narrow": false, "settings": {}});
+    h.send(json!({
+        "type": "plugin.view.render", "requestId": "v1", "plugin": "probe", "instance": "i1",
+        "view": {"slot": "page", "id": "ok", "app": app},
+    }))
+    .await;
+    let t = h.take(|m| m["requestId"] == "v1", Duration::from_secs(10)).await;
+    assert_eq!(t["type"], "plugin.view.tree");
+    assert_eq!(t["revision"], 1);
+    let nodes = t["tree"]["nodes"].as_array().unwrap();
+    assert_eq!(nodes[0]["part"]["val"]["text"], "instance i1");
+    assert_eq!(nodes[1]["part"]["val"]["text"], "slot page");
+
+    h.send(json!({
+        "type": "plugin.view.event", "requestId": "e1", "plugin": "probe", "instance": "i1",
+        "event": {"action": "toast", "key": "k1", "value": {"tag": "none"}},
+    }))
+    .await;
+    let r = h.take(|m| m["requestId"] == "e1", Duration::from_secs(10)).await;
+    assert_eq!(r["type"], "plugin.view.result");
+    assert_eq!(r["screen"], json!([{"type": "toast", "message": "probe: k1"}]));
+
+    h.send(json!({
+        "type": "plugin.view.render", "requestId": "v2", "plugin": "probe", "instance": "i2",
+        "view": {"slot": "page", "id": "ahead", "app": app},
+    }))
+    .await;
+    let t = h.take(|m| m["requestId"] == "v2", Duration::from_secs(10)).await;
+    assert!(t["error"].is_string() && t.get("tree").is_none(), "{t}");
+
+    h.send(json!({
+        "type": "plugin.view.contributions", "requestId": "c1", "plugin": "probe", "place": "session-categories",
+        "app": app,
+    }))
+    .await;
+    let t = h.take(|m| m["requestId"] == "c1", Duration::from_secs(10)).await;
+    let nodes = t["tree"]["nodes"].as_array().unwrap();
+    assert_eq!(nodes.len(), 3);
+    assert_eq!(nodes[2]["part"]["tag"], "group");
+    assert_eq!(nodes[0]["part"]["val"], json!({"machine": "m1", "sessionId": "s1"}));
+
+    h.call("probe", "invalidate", json!({"instance": "i1"})).await.unwrap();
+    let m = h
+        .take(|m| m["type"] == "plugin.view.invalidate", Duration::from_secs(5))
+        .await;
+    assert_eq!(
+        (m["plugin"].clone(), m["instance"].clone()),
+        (json!("probe"), json!("i1"))
+    );
+    h.call("probe", "refresh", json!({})).await.unwrap();
+    let m = h
+        .take(|m| m["type"] == "plugin.view.refresh", Duration::from_secs(5))
+        .await;
+    assert_eq!(m["plugin"], "probe");
+    h.send(json!({"type": "plugin.view.close", "plugin": "probe", "instance": "i1"}))
+        .await;
+
+    let id = h
+        .ask(
+            "probe",
+            "shared-set",
+            json!({"key": "k", "value": 3}),
+            15_000,
+            json!({}),
+        )
+        .await;
+    let set = h
+        .take(|m| m["type"] == "plugin.shared.set", Duration::from_secs(5))
+        .await;
+    assert_eq!(
+        (set["plugin"].clone(), set["key"].clone(), set["value"].clone()),
+        (json!("probe"), json!("k"), json!(3))
+    );
+    let rid = set["requestId"].clone();
+    h.send(json!({"type": "plugin.shared.result", "requestId": rid})).await;
+    assert_eq!(h.answer(&id, Duration::from_secs(10)).await.unwrap(), json!({}));
+    assert_eq!(
+        h.call("probe", "shared-get", json!({"key": "k"})).await.unwrap()["value"],
+        3
+    );
+}
+
+// gasho-plugin-host ends when gasho-hub closes the socket.
+#[tokio::test(flavor = "multi_thread")]
+async fn it_ends_when_the_socket_closes() {
+    let mut h = start().await;
+    h.writer = None;
+    drop(std::mem::replace(
+        &mut h.lines,
+        BufReader::new(tokio::net::UnixStream::pair().unwrap().0.into_split().0).lines(),
+    ));
+    let status = tokio::time::timeout(Duration::from_secs(10), h.child.wait())
+        .await
+        .expect("it did not end")
+        .unwrap();
+    assert!(status.success(), "{status}");
+}
+
+// gasho-plugin-host started with no Unix socket at fd 3 (none, a file, a pipe) ends at once, saying why, before it
+// writes anything there.
+#[test]
+fn it_ends_saying_why_when_fd_3_is_not_a_unix_socket() {
+    use std::io::Read as _;
+    use std::os::fd::FromRawFd as _;
+    use std::os::unix::process::CommandExt as _;
+    let dir = tempfile::tempdir().unwrap();
+    let file = std::fs::File::create(dir.path().join("fd3")).unwrap();
+    let mut fds = [0; 2];
+    // SAFETY: pipe fills the two fds it is given; they are not left to the processes the other tests start.
+    unsafe {
+        assert_eq!(libc::pipe(fds.as_mut_ptr()), 0);
+        for fd in fds {
+            libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC);
+        }
+        libc::fcntl(fds[0], libc::F_SETFL, libc::O_NONBLOCK);
+    }
+    // SAFETY: the two fds are this test's own, just made.
+    let (mut pipe_r, pipe_w) = unsafe { (std::fs::File::from_raw_fd(fds[0]), std::fs::File::from_raw_fd(fds[1])) };
+    for (what, fd, why) in [
+        ("nothing", -1, FD_3_NOT_OPEN),
+        ("a file", file.as_raw_fd(), FD_3_NOT_A_SOCKET),
+        ("a pipe", pipe_w.as_raw_fd(), FD_3_NOT_A_SOCKET),
+    ] {
+        let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_gasho-plugin-host"));
+        cmd.arg("--cache-dir")
+            .arg(dir.path().join("cache"))
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped());
+        // SAFETY: only close, dup2 and fcntl between fork and exec.
+        unsafe {
+            cmd.pre_exec(move || {
+                if fd < 0 {
+                    libc::close(3);
+                } else if fd == 3 {
+                    let flags = libc::fcntl(3, libc::F_GETFD);
+                    libc::fcntl(3, libc::F_SETFD, flags & !libc::FD_CLOEXEC);
+                } else if libc::dup2(fd, 3) < 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        let mut child = cmd.spawn().unwrap();
+        let until = Instant::now() + Duration::from_secs(10);
+        let status = loop {
+            if let Some(s) = child.try_wait().unwrap() {
+                break s;
+            }
+            if Instant::now() > until {
+                let _ = child.kill();
+                panic!("with {what} at fd 3, it did not end");
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        let mut err = String::new();
+        child.stderr.take().unwrap().read_to_string(&mut err).unwrap();
+        assert!(!status.success(), "with {what} at fd 3: {status}");
+        assert!(err.contains(why), "with {what} at fd 3, it said: {err}");
+    }
+    drop(pipe_w);
+    let mut written = [0; 64];
+    match pipe_r.read(&mut written) {
+        Ok(0) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
+        r => panic!("it wrote to the pipe: {r:?} {:?}", String::from_utf8_lossy(&written)),
+    }
+    assert_eq!(std::fs::read(dir.path().join("fd3")).unwrap(), b"");
+}
+
+// `gasho-plugin-host check <hub.wasm>`: what CI's darwin-arm64 runs with the signed binary (完了の条件 7). It runs in
+// a folder of its own under $TMPDIR, removed after.
+#[test]
+fn check_runs_a_hub_part_once() {
+    let Some(bytes) = probe() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let file: &Path = &dir.path().join("hub.wasm");
+    std::fs::write(file, &bytes).unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_gasho-plugin-host"))
+        .arg("check")
+        .arg(file)
+        .env("TMPDIR", tmp.path())
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let r: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(r["echo"]["params"], json!({"check": true}));
+    assert_eq!(r["tree"]["nodes"].as_array().map(Vec::len), Some(4));
+    assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 0);
+}

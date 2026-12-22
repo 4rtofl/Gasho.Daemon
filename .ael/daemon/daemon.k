@@ -195,6 +195,7 @@ impl.Bind(ref.component("accounts")) {
     owns = [
         impl.glob("daemon/src/accounts.rs")
         impl.glob("daemon/src/accounts/**")
+        impl.glob("daemon/src/model_catalog.rs")
         impl.glob("daemon/src/plan_usage.rs")
         impl.glob("daemon/src/tokens.rs")
         impl.glob("daemon/src/token_days.rs")

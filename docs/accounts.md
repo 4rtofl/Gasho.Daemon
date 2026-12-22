@@ -22,18 +22,27 @@ gasho-daemon は、working server に Claude Code と Codex のアカウント�
 | `daemon.json` | Gasho サーバーへの登録（マシンのトークン） | 0600 |
 | `accounts.json` | アカウントの id の一覧と既定、Claude Code のアカウントの CVP の設定（`claude.cvp`：CVP が有効と言われたアカウントの id。`account.cvp.set`、4rtofl/Gasho.Epic#1069）。認証情報は入らない | 0600 |
 | `accounts/`・`accounts/<claude\|codex\|antigravity>/` | アカウントごとのフォルダーを入れる | 0700 |
-| `accounts/claude/<id>/` | そのアカウントの `CLAUDE_CONFIG_DIR`。自分のものは `.credentials.json`（Claude Code のログイン。Linux では平文、macOS では Keychain の、`CLAUDE_CONFIG_DIR` ごとの項目）と `.claude.json`。ほかは `~/.claude` へのリンク | 0700 |
-| `accounts/claude/<id>/`（API 接続） | その API 接続の `CLAUDE_CONFIG_DIR`。自分のものは `.claude.json`（初回の設定を済ませたしるしだけ）。`.credentials.json` は無く、`~/.claude` のものもリンクしない。ほかは `~/.claude` へのリンク | 0700 |
+| `accounts/claude/<id>/` | そのアカウントの `CLAUDE_CONFIG_DIR`。自分のものは `.credentials.json`（Claude Code のログイン。Linux では平文、macOS では Keychain の、`CLAUDE_CONFIG_DIR` ごとの項目）と `.claude.json`（下の「初めての起動の答え」）。ほかは `~/.claude` へのリンク | 0700 |
+| `accounts/claude/<id>/`（API 接続） | その API 接続の `CLAUDE_CONFIG_DIR`。自分のものは `.claude.json`（初回の設定を済ませたしるしと、下の「初めての起動の答え」）。`.credentials.json` は無く、`~/.claude` のものもリンクしない。ほかは `~/.claude` へのリンク | 0700 |
 | `accounts/api-keys/<id>` | API 接続の API キー（平文、1 行）。`accounts.json` には、名前・URL・モデル名・コンテキストのトークン数を入れ、キーは入れない | 0600（フォルダーは 0700） |
 | `accounts/api-conversations.json` | API 接続で動いた会話の id と、その API 接続の id。Gasho から消したあとに開き直した会話を、既定のアカウントへ送らないため | 0600 |
 | `terminals/<名前>.json` | セッションの端末の設定。API 接続のセッションでは、環境の `ANTHROPIC_AUTH_TOKEN` にキーが入る。セッションが終わると消える | 0600（フォルダーは 0700） |
 | `acp-relays/<antigravity\|qwen\|codex>/<名前>.json`・`.sock`・`.kept`・`.log` | 設定 `acp-relay` で、ACP のエージェントを動かす中継（`docs/acp-relay.md`）の設定（エージェントのコマンドと環境。アカウントの `HOME`・`CODEX_HOME` が入る。認証情報は入らない）・ソケット・gasho-daemon が離れていたあいだの出力・ログ。中継が終わると消える | 0600（フォルダーは 0700） |
 | `accounts/codex/<id>/` | そのアカウントの `CODEX_HOME`。自分のものは `auth.json`（Codex のログイン、平文）と app-server のソケット。ほかは `~/.codex` へのリンク | 0700 |
 | `accounts/antigravity/<id>/` | そのアカウントの agy の `HOME`（下の「Antigravity のアカウント」）。自分のものは `.gemini/antigravity-cli/antigravity-oauth-token`（agy のログイン、平文）と `.gemini/antigravity-cli/cache/`。ほかは、各段で home へのリンク | 0700 |
+| `model-catalog/` | Claude Code に、アカウントの選べるモデルを聞くときの作業フォルダー（下の「アカウントの選べるモデル」）。空のまま | 0700 |
 | `~/.claude`・`~/.codex`・`~/.gemini` | アカウント `home`（Gasho より前からのログイン）。CLI が作り、モードも CLI に任せる | CLI のまま |
 
 - gasho-daemon は、このモードでフォルダーとファイルを作る。起動のたびに、state のフォルダー・`accounts.json`・`accounts/` の下のフォルダー（リンクの先はたどらない）・API 接続のキーのファイルのモードを確かめ、広すぎれば狭めてログに出す（`daemon/src/accounts/guard.rs`）
 - 狭められないとき（ほかの利用者のフォルダーなど）は、ログに出し、`gasho-daemon doctor` の「アカウントの保護」に、そのファイルと直すコマンドを出す
+
+## 初めての起動の答え（4rtofl/Gasho.Epic#1325）
+
+Claude Code は、`.claude.json` に初めての起動の答えが無いと、テーマや Claude in Chrome の画面を出して待ちます。アカウントのフォルダーの `.claude.json` は home のものと別なので、そのままでは、足したアカウントのセッションが起動できません。
+
+- gasho-daemon は、home の `~/.claude.json` から、決めた名前の答え（`daemon/src/accounts.rs` の `CLAUDE_FIRST_START`。初めての起動を済ませたしるし、Claude in Chrome を使うか、見た案内、Claude Code の入れ方と自動更新）だけを写す。`oauthAccount`・`userID`・`projects`・キャッシュなど、ほかの項目は写さない
+- 写すのは、ログインで足したアカウントを保存するとき、API 接続を足すとき、home でないアカウントでセッションを起動する前（起動・起動し直し・fork）。フォルダーにすでにある値は変えず、home に無い答えは足さない。足すものが無ければ書かない
+- どちらかの `.claude.json` を読めないときは、ログに出し、そのまま起動する。home の `~/.claude.json` には書かない
 
 ## Antigravity のアカウント（4rtofl/Gasho.Daemon#231）
 
@@ -85,6 +94,17 @@ agy には、設定のフォルダーを変える環境変数が無く、ログ�
 - 休止中のセッションに送られたときは、起こさずに、アカウントだけを替える。次に起きるときに、そのアカウントで起きる
 - 指定したアカウントで起こせなかったときは、元のアカウントに戻して起こし直し、起こせなかった理由を返す
 - CLI（`gasho-daemon session`）には足していない。画面から使う機能で、セッションの中のエージェントが自分を切り替えようとしても、ターンの最中なので必ず断られるため
+
+## アカウントの選べるモデル（4rtofl/Gasho.Epic#1159）
+
+Claude Code のアカウントごとに、選べるモデルの一覧を読み、Gasho サーバーに送ります（`daemon/src/model_catalog.rs`、`Accounts::refresh_catalogs`）。CVP のアカウントなら、Mythos 5.2 などが入ります。
+
+- 読み方：アカウントの環境（`Accounts::prepare`。`CLAUDE_CONFIG_DIR` はそのアカウントのフォルダー、`home` は無し）で、`claude -p --input-format stream-json --output-format stream-json --verbose --no-session-persistence --strict-mcp-config --settings '{"disableAllHooks":true}'` を起動し、標準入力に `initialize` の `control_request` を 1 行送って閉じる。返事（`control_response`）の `models` を読む。モデルには何も聞かないので、プランの使用量は減らない。hook（`SessionEnd` が、無いセッションとして gasho-daemon に届く）・MCP サーバー・transcript は動かさない・残さない。30 秒で答えなければ止める
+- 作業フォルダー：state のフォルダーの `model-catalog/`（空）。プロジェクトの設定や `CLAUDE.md` を読ませないため、どのリポジトリでもない所で起動する
+- 読む頻度：Claude Code のアカウントを読み直すとき（起動時と 5 分ごと、ログイン・ログアウト・既定の切り替えのあと）に、ログインしているアカウント（API 接続は除く）のうち、まだ読んでいない・1 日たった・ログイン（メールアドレスかプラン）が変わったものだけを読む。読めなかったときは 1 時間後に読み直し、それまでに同じログインで読めた一覧があれば、それを使い続ける。ログアウトしたアカウントの一覧は忘れる
+- 送るもの：`capabilities` の `accounts.claude.accounts[].modelCatalog`（アカウントごと）と `modelCatalog`（既定のアカウントの一覧。新しいセッションが使う）。モデルの `value`・`resolvedModel`・`displayName`・`description`・`overflow`・`effortLevels`・`fast` だけで、返事の `account`（メールアドレスなど）は読まない・送らない
+- 読めないアカウントには一覧が無く、画面は今までどおり `models`（/model の選択画面から読む 5 つ）を使う
+- 一覧のモデル（`claude-mythos-5-2` など、別名でない `SessionModel`）でも、セッションを始められる（`--model`）・既定のモデルにできる。切り替え（session.input の `model`）は /model の選択画面で、表に無いモデルは「More models」で Enter を押して開き、一覧の `displayName` の行を選んで `s`（このセッションだけ）を押す。Enter はモデルの行では押さない（既定のモデルが保存されるため）。一覧に無いモデル・一覧を読めていないアカウントでは、別名でないモデルに切り替えない
 
 ## 誰が読めるか
 

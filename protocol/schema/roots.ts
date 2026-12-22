@@ -3,15 +3,17 @@
 // SPDX-License-Identifier: MPL-2.0
 
 // The types protogen makes Rust types of: the messages between gasho-daemon and the Gasho server, the registration, the
-// messages between gasho-daemon and the process of a plugin's daemon part, and those between gasho-senju and the Gasho
-// server.
+// messages between gasho-daemon and the process of a plugin's daemon part, those between gasho-senju and the Gasho
+// server, and those between gasho-hub and gasho-plugin-host (the hub parts of plugins).
 import type {
   DaemonToHub,
   FromHost,
   HubToDaemon,
+  HubToPluginHost,
   HubToSenju,
   PairRequest,
   PairResponse,
+  PluginHostToHub,
   SenjuToHub,
   ToHost,
 } from "./protocol";
@@ -25,4 +27,6 @@ export interface Root {
   fromHost: FromHost;
   senjuToHub: SenjuToHub;
   hubToSenju: HubToSenju;
+  hubToPluginHost: HubToPluginHost;
+  pluginHostToHub: PluginHostToHub;
 }

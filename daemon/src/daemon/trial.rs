@@ -378,6 +378,46 @@ pub(super) mod tests {
         assert_eq!(again["canScheduleMessages"], serde_json::json!(true));
     }
 
+    // 4rtofl/Gasho.Epic#1159: the models Claude Code offers the default account are told once read, with no Beta
+    // feature to enable, and not while none could be read.
+    #[tokio::test]
+    async fn the_models_the_default_account_offers_are_told_once_read_and_not_while_none_could_be() {
+        let dir = tempfile::tempdir().unwrap();
+        let (d, mut sent) = make(dir.path());
+        // None read yet: not told, and the five of the /model picker go on as before.
+        d.emit_capabilities();
+        assert!(last_of(&mut sent, "capabilities").get("modelCatalog").is_none());
+        let catalog = crate::model_catalog::tests::catalog_2_1_353();
+        d.accounts
+            .set_catalog_for_tests(crate::accounts::HOME, Some(catalog.clone()));
+        d.emit_capabilities();
+        let told = last_of(&mut sent, "capabilities");
+        assert!(told.get("betaFeatures").is_none(), "{told}");
+        assert_eq!(told["modelCatalog"], serde_json::to_value(&catalog).unwrap());
+        let mythos = told["modelCatalog"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| m["value"] == "claude-mythos-5-2")
+            .unwrap()
+            .clone();
+        assert_eq!(
+            mythos,
+            serde_json::json!({
+                "value": "claude-mythos-5-2",
+                "resolvedModel": "claude-mythos-5-2",
+                "displayName": "Mythos 5.2",
+                "overflow": true,
+                "effortLevels": ["low", "medium", "high", "xhigh", "max"],
+                "fast": true,
+            })
+        );
+        // Read none (it could not be): not told, and the five of the /model picker go on as before.
+        d.accounts.set_catalog_for_tests(crate::accounts::HOME, None);
+        d.emit_capabilities();
+        assert!(last_of(&mut sent, "capabilities").get("modelCatalog").is_none());
+    }
+
     // 4rtofl/Gasho.Daemon#343: the tables of a reply are not gasho-daemon's to give by itself: a session started now is
     // given them only when its start asks (session.launch's `tables`), and one that starts again keeps its own. It says
     // it takes `tables` (canLaunchTables), which an app sends only then: an older gasho-daemon refuses a launch with it.

@@ -38,8 +38,8 @@ use std::time::{Duration, Instant};
 
 use gasho_protocol::{
     AgentInfo, AgentModel, AgentOperation, CommandResult, DaemonToHub, FolderRepo, GitHubRepo, HubToDaemon,
-    InputFeature, Int, MachineAgents, MachineWire, RegisteredRepo, SessionInfo, SessionModel, SessionRepo,
-    SessionStatus, SessionWire, SessionWireReposItem, SessionWorktree,
+    InputFeature, Int, MachineAgents, MachineWire, RegisteredRepo, SessionInfo, SessionRepo, SessionStatus,
+    SessionWire, SessionWireReposItem, SessionWorktree,
 };
 use indexmap::IndexMap;
 use serde_json::Value;
@@ -519,6 +519,10 @@ impl Daemon {
     /// Runs the daemon until it is stopped (`quit`). Returns only when it could not start: with the exit code.
     pub async fn run(cfg: DaemonConfig, launched: Launched, update: UpdateSetup) -> i32 {
         log!("machine {}, Gasho server {}", cfg.machine_id, cfg.hub_url);
+        let server = crate::config::server_url(&cfg.hub_url).unwrap_or_default();
+        if let Some(notice) = crate::config::http_notice(&server) {
+            log!("{notice}");
+        }
         if cfg.hook_secret.is_none() {
             log!("GASHO_HOOK_SECRET is not set; hook requests are accepted without a secret");
         }
@@ -799,6 +803,10 @@ impl Daemon {
         // Also tells the Gasho server that this gasho-daemon runs plugins.
         self.plugins.status(true);
         self.plugins.connected();
+        // Said again by this connection's Gasho server, if it relays them (hub.features).
+        if let Some(w) = self.plugins.component_host() {
+            w.relays_hub_calls(false);
+        }
     }
 
     /// Whether the Claude Code running `session_id` in `cwd` is one that a plugin's daemon part runs in its own folder
@@ -1475,9 +1483,23 @@ impl Daemon {
         self.hub.send(DaemonToHub::Memory { memory });
     }
 
-    /// Looks at Claude Code and its accounts (its login is the default account's), and tells the Gasho server when
-    /// what it found changed.
+    /// Looks at Claude Code and its accounts (its login is the default account's), then at the models each offers, and
+    /// tells the Gasho server when what it found changed.
     pub(crate) async fn refresh_claude(self: &Arc<Self>) {
+        self.refresh_claude_cli().await;
+        self.refresh_model_catalogs().await;
+    }
+
+    /// Reads the models Claude Code offers each account (Accounts::refresh_catalogs); tells the Gasho server when they
+    /// changed.
+    pub(crate) async fn refresh_model_catalogs(self: &Arc<Self>) {
+        if self.accounts.refresh_catalogs(now_ms()).await {
+            self.emit_capabilities();
+        }
+    }
+
+    /// Looks at Claude Code and its accounts' logins.
+    async fn refresh_claude_cli(self: &Arc<Self>) {
         use crate::accounts::Agent;
         let read = self.claude_read.fetch_add(1, Ordering::SeqCst) + 1;
         let default = self.accounts.default_id(Agent::Claude);
@@ -1566,8 +1588,7 @@ impl Daemon {
         let models = s.models.as_ref().map(|m| {
             m.options
                 .iter()
-                // A model this version does not know cannot be written again.
-                .filter(|o| o.id != SessionModel::Unrecognized && !(pro && o.id == SessionModel::Fable))
+                .filter(|o| !(pro && o.id.as_str() == "fable"))
                 .cloned()
                 .collect()
         });
@@ -1603,6 +1624,11 @@ impl Daemon {
         let accounts = self
             .accounts
             .machine(s.claude.is_some(), s.codex.is_some(), s.antigravity.is_some());
+        // The models Claude Code offers the default account, for new sessions (each account's are in `accounts`).
+        // Absent until read: a screen goes on with `models`, the five of the /model picker.
+        let model_catalog = self
+            .accounts
+            .catalog(&self.accounts.default_id(crate::accounts::Agent::Claude));
         let m = DaemonToHub::Capabilities {
             accounts: Some(accounts),
             can_automations: Some(true),
@@ -1619,6 +1645,7 @@ impl Daemon {
             agents: Some(agents),
             can_end: Some(true),
             can_pin_sessions: Some(true),
+            can_take_plugin_caller: Some(true),
             can_schedule_messages: Some(true),
             can_senju: Some(true),
             can_switch_account: Some(true),
@@ -1638,6 +1665,7 @@ impl Daemon {
             features: Some(INPUT_FEATURES.to_vec()),
             folder_repos: Some(s.folder_repos.clone()),
             folders: s.folders.clone(),
+            model_catalog,
             models,
             models_at: s.models.as_ref().map(|m| m.at),
             // Chats of Claude Code and of Codex (chat.rs).
@@ -1718,8 +1746,16 @@ impl Daemon {
                 session_id,
                 timeout_ms,
                 write,
+                caller,
             } => {
                 let plugins = self.plugins.clone();
+                // Who calls (call-context.caller of a component): "app" unless the Gasho server says (daemons.call of
+                // the hub part: "hub").
+                let caller = caller
+                    .as_ref()
+                    .and_then(|c| serde_json::to_value(c).ok()?.as_str().map(str::to_string))
+                    .filter(|c| matches!(c.as_str(), "app" | "hub" | "automation"))
+                    .unwrap_or_else(|| "app".into());
                 tokio::spawn(async move {
                     plugins
                         .request(
@@ -1730,13 +1766,23 @@ impl Daemon {
                             params,
                             timeout_ms.0,
                             write == Some(true),
+                            &caller,
                         )
                         .await
                 });
                 return;
             }
             // What this connection's Gasho server takes (sessions_sent.rs): forgotten at the next welcome.
-            H::HubFeatures { features } => return self.state.lock().unwrap().sent.features(&features),
+            H::HubFeatures { features } => {
+                let features: Vec<String> = features
+                    .iter()
+                    .filter_map(|f| serde_json::to_value(f).ok()?.as_str().map(str::to_string))
+                    .collect();
+                if let Some(w) = self.plugins.component_host() {
+                    w.relays_hub_calls(features.iter().any(|f| f == "plugin.hub"));
+                }
+                return self.state.lock().unwrap().sent.features(&features);
+            }
             H::SessionsGet => {
                 self.state.lock().unwrap().sent.ask_whole();
                 return self.emit_sessions();
@@ -1805,7 +1851,8 @@ impl Daemon {
             | H::PluginViewContributions { .. }
             | H::PluginViewEvent { .. }
             | H::PluginViewClose { .. }
-            | H::PluginSharedResult { .. } => return,
+            | H::PluginSharedResult { .. }
+            | H::PluginHubResult { .. } => return,
             // launch.defaults, agent.defaults and worktree.name.result are launch.rs's.
             H::Welcome
             | H::LaunchDefaults { .. }

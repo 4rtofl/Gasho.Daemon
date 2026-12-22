@@ -229,7 +229,7 @@ async fn a_session_of_codex_is_started_listed_read_typed_into_and_removed_as_fro
             request_id: "input".into(),
             session_id: THREAD.into(),
             text: " こんにちは ".into(),
-            model: Some(SessionModel::Opus),
+            model: Some(SessionModel("opus".into())),
             effort: None,
             ultracode: None,
             fast: Some(true),
@@ -636,7 +636,7 @@ async fn once_codex_lists_its_models_its_sessions_switch_the_model_and_effort_le
         &d,
         &mut sent,
         &mut seen,
-        input("switch", Some("gpt-a"), Some(SessionModel::Opus)),
+        input("switch", Some("gpt-a"), Some(SessionModel("opus".into()))),
     )
     .await;
     assert_eq!(r, json!({ "ok": true, "queued": false, "unapplied": ["model"] }));

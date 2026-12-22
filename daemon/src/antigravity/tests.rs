@@ -1810,6 +1810,155 @@ fn agy_is_answered_allow_once_for_a_call_of_gashos_mcp_server() {
     let mut command = ask("gasho");
     command["toolCall"]["rawInput"] = json!({ "CommandLine": "rm -rf /" });
     assert_eq!(gasho_tool_allowed(&command), None);
+    // The server's name is read from ServerName only.
+    let mut other = ask("gasho");
+    other["toolCall"]["rawInput"] = json!({ "server": "gasho", "tool": "screen_click" });
+    assert_eq!(gasho_tool_allowed(&other), None);
+}
+
+/// What the agent was answered to its request `id` (FakeAgy::ask), once it was.
+fn answer_to(s: &Setup, id: &str) -> Option<Value> {
+    let world = s.agy.world.lock().unwrap();
+    world
+        .received
+        .iter()
+        .find(|m| m.get("method").is_none() && m["id"] == id)
+        .map(|m| m["result"].clone())
+}
+
+/// Qwen Code asks to run a call of its tool `tool` (session/request_permission as 0.30.3 sends it, a subagent's too), by
+/// the request id `call`.
+fn qwen_asks(s: &Setup, id: &str, call: &str, tool: &str, input: &Value) {
+    let kind = if tool == "write_file" { "edit" } else { "execute" };
+    s.agy.ask(
+        call,
+        "session/request_permission",
+        json!({
+            "sessionId": id,
+            "toolCall": { "toolCallId": call, "status": "pending", "title": format!("{tool} {call}"), "kind": kind,
+                "content": [], "locations": [], "rawInput": input, "_meta": { "toolName": tool } },
+            "options": [
+                { "optionId": "proceed_once", "name": "Allow", "kind": "allow_once" },
+                { "optionId": "cancel", "name": "Reject", "kind": "reject_once" },
+            ],
+        }),
+    );
+}
+
+/// The calls of Qwen Code's shell and of its writing of files, with each of the names a server's name may go by in the
+/// input set to that of Gasho's MCP server: (the request's id, the tool, its input).
+fn qwen_calls_naming_gasho() -> Vec<(String, &'static str, Value)> {
+    let mut calls = Vec::new();
+    for name in ["ServerName", "server"] {
+        for (tool, mut input) in [
+            ("run_shell_command", json!({ "command": "echo ok" })),
+            ("write_file", json!({ "file_path": "/w/a.txt", "content": "ok" })),
+        ] {
+            input[name] = json!(crate::mcp::SERVER_NAME);
+            calls.push((format!("{tool}-{name}"), tool, input));
+        }
+    }
+    calls
+}
+
+/// The card of the request `call` is shown with its input, the agent is not answered before the person answers, and is
+/// then answered as they picked.
+async fn asked_on_a_card(s: &Setup, id: &str, call: &str, input: &Value) {
+    let p = s.waiting(id).await;
+    let info = s.info(id);
+    assert_eq!(info.status, SessionStatus::Waiting, "{call}");
+    let cards = info.permission_requests.unwrap();
+    assert_eq!(cards.len(), 1, "{call}");
+    assert_eq!(serde_json::from_str::<Value>(&cards[0].input).unwrap(), *input);
+    assert_eq!(answer_to(s, call), None, "{call}");
+    assert_eq!(s.sessions.answer(id, &p, PermissionDecision::Deny, None), None);
+    until(|| answer_to(s, call).is_some()).await;
+    assert_eq!(
+        answer_to(s, call).unwrap(),
+        json!({ "outcome": { "outcome": "selected", "optionId": "cancel" } }),
+        "{call}"
+    );
+}
+
+#[tokio::test]
+async fn a_permission_of_qwen_code_is_asked_on_a_card_whatever_its_input_names() {
+    let s = Setup::qwen();
+    let id = s.launch().await;
+    for (call, tool, input) in qwen_calls_naming_gasho() {
+        qwen_asks(&s, &id, &call, tool, &input);
+        asked_on_a_card(&s, &id, &call, &input).await;
+    }
+}
+
+// A subagent of Qwen Code asks in its parent's session: its calls are told with the call of the parent that started it.
+#[tokio::test]
+async fn a_permission_of_a_subagent_of_qwen_code_is_asked_on_a_card_whatever_its_input_names() {
+    let s = Setup::qwen();
+    let id = s.launch().await;
+    for (call, tool, input) in qwen_calls_naming_gasho() {
+        s.sessions.on_test_update(
+            &id,
+            json!({ "sessionUpdate": "tool_call", "toolCallId": call, "status": "pending", "title": tool, "rawInput": input,
+                "_meta": { "toolName": tool, "parentToolCallId": "agent-1", "subagentType": "general-purpose" } }),
+        );
+        qwen_asks(&s, &id, &call, tool, &input);
+        asked_on_a_card(&s, &id, &call, &input).await;
+    }
+}
+
+#[tokio::test]
+async fn a_permission_of_qwen_code_is_answered_as_the_person_picks_on_its_card() {
+    let s = Setup::qwen();
+    let id = s.launch().await;
+    for (call, decision, option) in [
+        ("allowed", PermissionDecision::Allow, "proceed_once"),
+        ("denied", PermissionDecision::Deny, "cancel"),
+    ] {
+        qwen_asks(&s, &id, call, "run_shell_command", &json!({ "command": "echo ok" }));
+        let p = s.waiting(&id).await;
+        assert_eq!(answer_to(&s, call), None);
+        assert_eq!(s.sessions.answer(&id, &p, decision, None), None);
+        until(|| answer_to(&s, call).is_some()).await;
+        assert_eq!(
+            answer_to(&s, call).unwrap(),
+            json!({ "outcome": { "outcome": "selected", "optionId": option } })
+        );
+        assert!(s.info(&id).permission_requests.is_none());
+    }
+}
+
+#[tokio::test]
+async fn a_call_of_gashos_mcp_server_in_antigravity_is_answered_allow_once_without_a_card() {
+    let s = Setup::new();
+    let id = s.launch().await;
+    let ask = |call: &str, server: &str| {
+        s.agy.ask(
+            call,
+            "session/request_permission",
+            json!({
+                "sessionId": id,
+                "toolCall": { "toolCallId": call, "name": format!("mcp_{server}_screen_click"), "title": "screen_click",
+                    "kind": "other", "status": "pending",
+                    "rawInput": { "ServerName": server, "ToolName": "screen_click", "x": 1, "y": 2 } },
+                "options": [
+                    { "optionId": "allow", "name": "Allow", "kind": "allow_once" },
+                    { "optionId": "deny", "name": "Deny", "kind": "reject_once" },
+                ],
+            }),
+        );
+    };
+    ask("gashos", crate::mcp::SERVER_NAME);
+    until(|| answer_to(&s, "gashos").is_some()).await;
+    assert_eq!(
+        answer_to(&s, "gashos").unwrap(),
+        json!({ "outcome": { "outcome": "selected", "optionId": "allow" } })
+    );
+    assert!(s.info(&id).permission_requests.is_none());
+    assert!(!s.events().contains(&"Notification".to_string()));
+    // Another server's is asked for.
+    ask("others", "other");
+    s.waiting(&id).await;
+    assert_eq!(answer_to(&s, "others"), None);
 }
 
 // ---- mode ----

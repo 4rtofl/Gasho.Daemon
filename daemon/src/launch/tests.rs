@@ -1251,7 +1251,7 @@ fn a_launch_from_the_control_socket_starts_with_the_gasho_servers_default_model_
         );
         d.on_launch_message(HubToDaemon::LaunchDefaults {
             effort: Some(EffortLevel::High),
-            model: Some(SessionModel::Opus),
+            model: Some(SessionModel("opus".into())),
         });
         let args = launch().await;
         assert_eq!(args[1..5], ["--model", "opus", "--effort", "high"]);
@@ -1273,11 +1273,43 @@ fn a_launch_from_the_control_socket_starts_with_the_gasho_servers_default_model_
         // Forgotten at the next welcome, after which a Gasho server that has them says them again.
         d.on_launch_message(HubToDaemon::LaunchDefaults {
             effort: Some(EffortLevel::High),
-            model: Some(SessionModel::Opus),
+            model: Some(SessionModel("opus".into())),
         });
         d.launch_on_ready();
         assert!(!launch().await.iter().any(|a| a == "--model"));
+        // 4rtofl/Gasho.Epic#1159: another of Claude Code's models (its value in the account's list) as the default, and
+        // asked for.
+        d.on_launch_message(HubToDaemon::LaunchDefaults {
+            effort: None,
+            model: Some(SessionModel("claude-mythos-5-2".into())),
+        });
+        assert_eq!(launch().await[1..3], ["--model", "claude-mythos-5-2"]);
+        assert_eq!(
+            launch_at(json!({ "model": "claude-opus-4-8" })).await[1..3],
+            ["--model", "claude-opus-4-8"]
+        );
+        // A value `--model` cannot take, and "default" (Claude Code's own), start without it.
+        for no in ["-x", "a b", "", "default"] {
+            d.on_launch_message(HubToDaemon::LaunchDefaults {
+                effort: None,
+                model: Some(SessionModel(no.into())),
+            });
+            assert!(!launch().await.iter().any(|a| a == "--model"), "{no:?}");
+        }
     });
+}
+
+// 4rtofl/Gasho.Epic#1159
+#[test]
+fn a_session_launched_from_a_screen_starts_with_the_model_asked_for_an_alias_or_another_of_claude_codes() {
+    assert_eq!(
+        launch_model(Some(SessionModel("claude-mythos-5-2".into()))).as_deref(),
+        Some("claude-mythos-5-2")
+    );
+    assert_eq!(launch_model(Some(SessionModel("opus".into()))).as_deref(), Some("opus"));
+    assert_eq!(launch_model(Some(SessionModel("default".into()))), None);
+    assert_eq!(launch_model(Some(SessionModel("--settings".into()))), None);
+    assert_eq!(launch_model(None), None);
 }
 
 #[test]
@@ -2845,7 +2877,7 @@ fn while_claude_works_nothing_is_typed_and_an_input_reports_only_its_own_outcome
                 SID,
                 "後の指示",
                 Switches {
-                    model: Some(SessionModel::Opus),
+                    model: Some(SessionModel("opus".into())),
                     ..Switches::default()
                 },
                 Vec::new(),

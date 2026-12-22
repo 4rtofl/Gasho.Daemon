@@ -301,6 +301,7 @@ impl PluginRunner {
         params: Option<Value>,
         timeout_ms: i64,
         write: bool,
+        caller: &str,
     ) {
         let reply = |result: Option<Value>, error: Option<String>| {
             (self.opts.send)(DaemonToHub::PluginResponse {
@@ -331,7 +332,7 @@ impl PluginRunner {
             let timeout_ms = if timeout_ms == 0 { 15_000 } else { timeout_ms };
             let timeout = Duration::from_millis(timeout_ms.clamp(1000, 120_000) as u64);
             return match w
-                .request(&plugin, session, method.clone(), params, timeout, write, "app")
+                .request(&plugin, session, method.clone(), params, timeout, write, caller)
                 .await
             {
                 Ok(data) => reply(data, None),
@@ -544,6 +545,11 @@ impl PluginRunner {
     /// The components of plugin API 2, when they run here.
     pub fn components(&self) -> Option<&Arc<WasmPlugins>> {
         self.wasm_here()
+    }
+
+    /// What runs the components, whether they run now or not (what the Gasho server says it relays is kept there).
+    pub fn component_host(&self) -> Option<&Arc<WasmPlugins>> {
+        self.opts.wasm.as_ref()
     }
 
     // ---- events ----
@@ -1282,7 +1288,7 @@ mod tests {
             let r = self.runner.clone();
             let (m, s) = (method.to_string(), session.map(str::to_string));
             tokio::spawn(async move {
-                r.request("r1".into(), "probe".into(), s, m, params, 10_000, false)
+                r.request("r1".into(), "probe".into(), s, m, params, 10_000, false, "app")
                     .await
             });
             self.next(|m| match m {

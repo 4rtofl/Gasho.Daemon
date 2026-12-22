@@ -74,6 +74,13 @@
           "description": "\"home\" for the login the agent had before Gasho saved accounts (~/.claude, ~/.codex, Antigravity's ~/.gemini), which is always listed; another for each account added from Gasho.",
           "type": "string"
         },
+        "modelCatalog": {
+          "description": "The models Claude Code offers this account, as gasho-daemon read them (its initialize reply's `models`; 4rtofl/Gasho.Epic#1159). Only an account of Claude Code has it, and only once read.",
+          "items": {
+            "$ref": "#/definitions/CatalogModel"
+          },
+          "type": "array"
+        },
         "plan": {
           "description": "Its plan as the agent names it (Claude Code's subscriptionType \"pro\", \"max\"; Codex's planType \"plus\", \"pro\").",
           "type": "string"
@@ -764,6 +771,47 @@
       ],
       "type": "string"
     },
+    "CatalogModel": {
+      "additionalProperties": false,
+      "description": "A model Claude Code offers for an account: one of its initialize reply's `models` (4rtofl/Gasho.Epic#1159).",
+      "properties": {
+        "description": {
+          "type": "string"
+        },
+        "displayName": {
+          "description": "Claude Code's name: \"Opus 5.5\", \"Mythos 5.2\"; for \"default\", \"Default (recommended)\".",
+          "type": "string"
+        },
+        "effortLevels": {
+          "description": "supportedEffortLevels; absent where the model takes no effort.",
+          "items": {
+            "$ref": "#/definitions/EffortLevel"
+          },
+          "type": "array"
+        },
+        "fast": {
+          "description": "supportsFastMode.",
+          "type": "boolean"
+        },
+        "overflow": {
+          "description": "Claude Code lists it among the other models (claude.ai's 「その他のモデル」).",
+          "type": "boolean"
+        },
+        "resolvedModel": {
+          "description": "The model ID it runs on (\"claude-opus-5-5\").",
+          "type": "string"
+        },
+        "value": {
+          "description": "What `--model` and `/model` take: an alias (\"default\", \"opus\") or a model ID (\"claude-mythos-5-2\").",
+          "type": "string"
+        }
+      },
+      "required": [
+        "value",
+        "displayName"
+      ],
+      "type": "object"
+    },
     "CloneableRepo": {
       "additionalProperties": false,
       "description": "A GitHub repository that repo.clone can clone (repo.cloneable).",
@@ -1086,7 +1134,7 @@
     },
     "DaemonPluginWasm": {
       "additionalProperties": false,
-      "description": "A plugin's parts of plugin API 2, as the Gasho server tells gasho-daemon (DaemonPluginEntry.wasm): told only while the Beta feature wasm-plugins is enabled.",
+      "description": "A plugin's parts of plugin API 2, as the Gasho server tells gasho-daemon (DaemonPluginEntry.wasm).",
       "properties": {
         "api": {
           "description": "gasho-plugin.json wasm.api (\"2.0\").",
@@ -1420,6 +1468,10 @@
               "description": "Answers session.switchAccount.",
               "type": "boolean"
             },
+            "canTakePluginCaller": {
+              "description": "Takes plugin.request's `caller` and gives it to the part as call-context.caller (4rtofl/Gasho.Epic#1176): the Gasho server sends no call of a hub part (daemons.call) to a working server that does not say so.",
+              "type": "boolean"
+            },
             "canTerminal": {
               "description": "Answers terminal.open (a login shell in a session's folder).",
               "type": "boolean"
@@ -1442,6 +1494,13 @@
             "folders": {
               "items": {
                 "type": "string"
+              },
+              "type": "array"
+            },
+            "modelCatalog": {
+              "description": "MachineInfo.modelCatalog.",
+              "items": {
+                "$ref": "#/definitions/CatalogModel"
               },
               "type": "array"
             },
@@ -1901,6 +1960,32 @@
             "plugin",
             "key",
             "value"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "method": {
+              "type": "string"
+            },
+            "params": {},
+            "plugin": {
+              "type": "string"
+            },
+            "requestId": {
+              "type": "string"
+            },
+            "type": {
+              "const": "plugin.hub.call",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "requestId",
+            "plugin",
+            "method"
           ],
           "type": "object"
         },
@@ -3054,6 +3139,149 @@
       ],
       "type": "object"
     },
+    "HubFeature": {
+      "description": "What a Gasho server takes beyond what every one does (hub.features).",
+      "enum": [
+        "sessions.changed",
+        "plugin.hub"
+      ],
+      "type": "string"
+    },
+    "HubPartMachine": {
+      "additionalProperties": false,
+      "description": "A working server, for the hub parts (WIT daemons.working-server).",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "online": {
+          "description": "Connected now.",
+          "type": "boolean"
+        },
+        "plugins": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "The plugins whose daemon part is enabled there, by id: the version (gasho-plugin.json `version`).",
+          "type": "object"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "online",
+        "plugins"
+      ],
+      "type": "object"
+    },
+    "HubPartSession": {
+      "additionalProperties": false,
+      "description": "A session of a working server, for the hub parts (WIT types.session): from its SessionInfo.",
+      "properties": {
+        "agent": {
+          "$ref": "#/definitions/AgentKind"
+        },
+        "cwd": {
+          "type": "string"
+        },
+        "gitBranch": {
+          "type": "string"
+        },
+        "github": {
+          "$ref": "#/definitions/GitHubRepo"
+        },
+        "machine": {
+          "description": "The working server it runs on.",
+          "type": "string"
+        },
+        "managed": {
+          "type": "boolean"
+        },
+        "name": {
+          "type": "string"
+        },
+        "profile": {
+          "$ref": "#/definitions/SessionProfile"
+        },
+        "repos": {
+          "description": "SessionInfo.repos; `dir`, its folder, is the session's folder and `path` when absent.",
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "branch": {
+                "type": "string"
+              },
+              "dir": {
+                "type": "string"
+              },
+              "github": {
+                "$ref": "#/definitions/GitHubRepo"
+              },
+              "path": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "path"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "sessionId": {
+          "type": "string"
+        },
+        "status": {
+          "$ref": "#/definitions/SessionStatus"
+        }
+      },
+      "required": [
+        "machine",
+        "sessionId",
+        "cwd",
+        "status"
+      ],
+      "type": "object"
+    },
+    "HubPartWorktree": {
+      "additionalProperties": false,
+      "description": "A worktree of a working server, for the hub parts (WIT types.worktree).",
+      "properties": {
+        "branch": {
+          "type": "string"
+        },
+        "github": {
+          "$ref": "#/definitions/GitHubRepo"
+        },
+        "machine": {
+          "type": "string"
+        },
+        "path": {
+          "description": "Its top folder.",
+          "type": "string"
+        },
+        "repo": {
+          "description": "The folder of its repository (SessionWorktree.repo).",
+          "type": "string"
+        },
+        "sessions": {
+          "description": "The ids of Gasho's sessions in it, in the order of their tabs.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "machine",
+        "path",
+        "sessions"
+      ],
+      "type": "object"
+    },
     "HubToDaemon": {
       "anyOf": [
         {
@@ -3074,8 +3302,7 @@
           "properties": {
             "features": {
               "items": {
-                "const": "sessions.changed",
-                "type": "string"
+                "$ref": "#/definitions/HubFeature"
               },
               "type": "array"
             },
@@ -4486,6 +4713,9 @@
         {
           "additionalProperties": false,
           "properties": {
+            "caller": {
+              "$ref": "#/definitions/PluginCaller"
+            },
             "method": {
               "type": "string"
             },
@@ -4652,6 +4882,27 @@
             },
             "type": {
               "const": "plugin.shared.result",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "requestId"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "error": {
+              "type": "string"
+            },
+            "requestId": {
+              "type": "string"
+            },
+            "result": {},
+            "type": {
+              "const": "plugin.hub.result",
               "type": "string"
             }
           },
@@ -4869,6 +5120,375 @@
           "type": "object"
         }
       ]
+    },
+    "HubToPluginHost": {
+      "anyOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "api": {
+              "description": "gasho-plugin.json wasm.api (\"2.0\"): gasho-plugin-host fails a part of an API it does not serve (hello `api`).",
+              "type": "string"
+            },
+            "dataDir": {
+              "description": "The plugin's own folder (hub-host.data-dir): an absolute path, kept across its versions. gasho-plugin-host makes it (0700) when it is not there, and opens nothing else for the part.",
+              "type": "string"
+            },
+            "path": {
+              "description": "The component's file on the Gasho server: an absolute path, read once as the part starts.",
+              "type": "string"
+            },
+            "plugin": {
+              "type": "string"
+            },
+            "settings": {
+              "additionalProperties": {},
+              "description": "The values of its settings with scope \"hub\", defaults included (hub-host.settings).",
+              "type": "object"
+            },
+            "sha256": {
+              "description": "The SHA-256 of the component (PluginComponent of part \"hub\"), which gasho-plugin-host checks the file against.",
+              "type": "string"
+            },
+            "shared": {
+              "additionalProperties": {},
+              "description": "Its shared values (PluginInfo.shared), by key (the `shared` interface).",
+              "type": "object"
+            },
+            "type": {
+              "const": "plugin.start",
+              "type": "string"
+            },
+            "version": {
+              "description": "gasho-plugin.json `version` (hub-host.version).",
+              "type": "string"
+            }
+          },
+          "required": [
+            "api",
+            "dataDir",
+            "path",
+            "plugin",
+            "settings",
+            "sha256",
+            "shared",
+            "type",
+            "version"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "plugin": {
+              "type": "string"
+            },
+            "type": {
+              "const": "plugin.stop",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "plugin"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "plugin": {
+              "type": "string"
+            },
+            "settings": {
+              "additionalProperties": {},
+              "type": "object"
+            },
+            "type": {
+              "const": "plugin.settings",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "plugin",
+            "settings"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "key": {
+              "type": "string"
+            },
+            "plugin": {
+              "type": "string"
+            },
+            "type": {
+              "const": "plugin.shared",
+              "type": "string"
+            },
+            "value": {}
+          },
+          "required": [
+            "type",
+            "plugin",
+            "key"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "machines": {
+              "items": {
+                "$ref": "#/definitions/HubPartMachine"
+              },
+              "type": "array"
+            },
+            "sessions": {
+              "items": {
+                "$ref": "#/definitions/HubPartSession"
+              },
+              "type": "array"
+            },
+            "type": {
+              "const": "daemons",
+              "type": "string"
+            },
+            "worktrees": {
+              "items": {
+                "$ref": "#/definitions/HubPartWorktree"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "type",
+            "machines",
+            "sessions",
+            "worktrees"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "caller": {
+              "$ref": "#/definitions/PluginCaller"
+            },
+            "machine": {
+              "type": "string"
+            },
+            "method": {
+              "type": "string"
+            },
+            "params": {},
+            "plugin": {
+              "type": "string"
+            },
+            "requestId": {
+              "type": "string"
+            },
+            "sessionId": {
+              "type": "string"
+            },
+            "timeoutMs": {
+              "$ref": "#/definitions/Int"
+            },
+            "type": {
+              "const": "plugin.request",
+              "type": "string"
+            },
+            "write": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "type",
+            "requestId",
+            "plugin",
+            "method",
+            "timeoutMs",
+            "caller"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "instance": {
+              "type": "string"
+            },
+            "machine": {
+              "type": "string"
+            },
+            "plugin": {
+              "type": "string"
+            },
+            "requestId": {
+              "type": "string"
+            },
+            "type": {
+              "const": "plugin.view.render",
+              "type": "string"
+            },
+            "view": {
+              "$ref": "#/definitions/PluginViewContext"
+            }
+          },
+          "required": [
+            "type",
+            "requestId",
+            "plugin",
+            "instance",
+            "view"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "app": {
+              "$ref": "#/definitions/PluginAppInfo"
+            },
+            "machine": {
+              "type": "string"
+            },
+            "place": {
+              "type": "string"
+            },
+            "plugin": {
+              "type": "string"
+            },
+            "requestId": {
+              "type": "string"
+            },
+            "sessionId": {
+              "type": "string"
+            },
+            "type": {
+              "const": "plugin.view.contributions",
+              "type": "string"
+            },
+            "worktree": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "requestId",
+            "plugin",
+            "place",
+            "app"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "event": {
+              "$ref": "#/definitions/PluginUiEvent"
+            },
+            "instance": {
+              "type": "string"
+            },
+            "machine": {
+              "type": "string"
+            },
+            "place": {
+              "type": "string"
+            },
+            "plugin": {
+              "type": "string"
+            },
+            "requestId": {
+              "type": "string"
+            },
+            "sessionId": {
+              "type": "string"
+            },
+            "type": {
+              "const": "plugin.view.event",
+              "type": "string"
+            },
+            "worktree": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "requestId",
+            "plugin",
+            "event"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "instance": {
+              "type": "string"
+            },
+            "plugin": {
+              "type": "string"
+            },
+            "type": {
+              "const": "plugin.view.close",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "plugin",
+            "instance"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "error": {
+              "type": "string"
+            },
+            "requestId": {
+              "type": "string"
+            },
+            "result": {},
+            "type": {
+              "const": "daemons.result",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "requestId"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "error": {
+              "type": "string"
+            },
+            "requestId": {
+              "type": "string"
+            },
+            "type": {
+              "const": "plugin.shared.result",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "requestId"
+          ],
+          "type": "object"
+        }
+      ],
+      "description": "gasho-hub -> gasho-plugin-host."
     },
     "HubToSenju": {
       "anyOf": [
@@ -5463,6 +6083,16 @@
       ],
       "type": "object"
     },
+    "PluginCaller": {
+      "description": "Who calls a method of a plugin's part (WIT types.call-context.caller).",
+      "enum": [
+        "app",
+        "hub",
+        "daemon",
+        "automation"
+      ],
+      "type": "string"
+    },
     "PluginCallout": {
       "additionalProperties": false,
       "properties": {
@@ -5923,6 +6553,220 @@
         "children"
       ],
       "type": "object"
+    },
+    "PluginHostToHub": {
+      "anyOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "api": {
+              "type": "string"
+            },
+            "type": {
+              "const": "hello",
+              "type": "string"
+            },
+            "version": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "version",
+            "api"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "plugins": {
+              "items": {
+                "$ref": "#/definitions/DaemonPluginStatus"
+              },
+              "type": "array"
+            },
+            "type": {
+              "const": "plugin.status",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "plugins"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "error": {
+              "type": "string"
+            },
+            "requestId": {
+              "type": "string"
+            },
+            "result": {},
+            "type": {
+              "const": "plugin.response",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "requestId"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "error": {
+              "type": "string"
+            },
+            "requestId": {
+              "type": "string"
+            },
+            "revision": {
+              "$ref": "#/definitions/Int"
+            },
+            "tree": {
+              "$ref": "#/definitions/PluginTree"
+            },
+            "type": {
+              "const": "plugin.view.tree",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "requestId"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "error": {
+              "type": "string"
+            },
+            "requestId": {
+              "type": "string"
+            },
+            "screen": {
+              "items": {
+                "$ref": "#/definitions/PluginScreenAction"
+              },
+              "type": "array"
+            },
+            "type": {
+              "const": "plugin.view.result",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "requestId"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "instance": {
+              "type": "string"
+            },
+            "plugin": {
+              "type": "string"
+            },
+            "type": {
+              "const": "plugin.view.invalidate",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "plugin",
+            "instance"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "plugin": {
+              "type": "string"
+            },
+            "type": {
+              "const": "plugin.view.refresh",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "plugin"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "key": {
+              "type": "string"
+            },
+            "plugin": {
+              "type": "string"
+            },
+            "requestId": {
+              "type": "string"
+            },
+            "type": {
+              "const": "plugin.shared.set",
+              "type": "string"
+            },
+            "value": {}
+          },
+          "required": [
+            "type",
+            "requestId",
+            "plugin",
+            "key",
+            "value"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "machine": {
+              "type": "string"
+            },
+            "method": {
+              "type": "string"
+            },
+            "params": {},
+            "plugin": {
+              "type": "string"
+            },
+            "requestId": {
+              "type": "string"
+            },
+            "type": {
+              "const": "daemons.call",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "requestId",
+            "plugin",
+            "machine",
+            "method"
+          ],
+          "type": "object"
+        }
+      ],
+      "description": "gasho-plugin-host -> gasho-hub."
     },
     "PluginImage": {
       "additionalProperties": false,
@@ -7434,6 +8278,9 @@
         "hubToDaemon": {
           "$ref": "#/definitions/HubToDaemon"
         },
+        "hubToPluginHost": {
+          "$ref": "#/definitions/HubToPluginHost"
+        },
         "hubToSenju": {
           "$ref": "#/definitions/HubToSenju"
         },
@@ -7442,6 +8289,9 @@
         },
         "pairResponse": {
           "$ref": "#/definitions/PairResponse"
+        },
+        "pluginHostToHub": {
+          "$ref": "#/definitions/PluginHostToHub"
         },
         "senjuToHub": {
           "$ref": "#/definitions/SenjuToHub"
@@ -7458,7 +8308,9 @@
         "toHost",
         "fromHost",
         "senjuToHub",
-        "hubToSenju"
+        "hubToSenju",
+        "hubToPluginHost",
+        "pluginHostToHub"
       ],
       "type": "object"
     },
@@ -8449,15 +9301,22 @@
       "type": "object"
     },
     "SessionModel": {
-      "description": "Models a session started from Gasho can switch to, as Claude Code's /model picker lists them.",
-      "enum": [
-        "default",
-        "opus",
-        "fable",
-        "sonnet",
-        "haiku"
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "enum": [
+            "default",
+            "opus",
+            "fable",
+            "sonnet",
+            "haiku"
+          ],
+          "type": "string"
+        }
       ],
-      "type": "string"
+      "description": "A model a session started from Gasho starts with or switches to: one of the /model picker's five, or another `value` of Claude Code's (CatalogModel.value: \"claude-mythos-5-2\"; 4rtofl/Gasho.Epic#1159). A screen sends one of the others only when gasho-daemon told it in the account's modelCatalog: an older gasho-daemon, which tells none, does not take them."
     },
     "SessionParent": {
       "additionalProperties": false,

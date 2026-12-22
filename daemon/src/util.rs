@@ -227,6 +227,8 @@ pub struct Run<'a> {
     pub own_group: bool,
     /// With `env` only, not this process's environment (execFile's `env`).
     pub clear_env: bool,
+    /// Written to its stdin, which is then closed; without it, its stdin is empty.
+    pub stdin: Option<&'a [u8]>,
 }
 
 impl Default for Run<'_> {
@@ -238,6 +240,7 @@ impl Default for Run<'_> {
             env: &[],
             own_group: false,
             clear_env: false,
+            stdin: None,
         }
     }
 }
@@ -260,7 +263,11 @@ pub async fn run(cmd: &str, args: &[&str], o: &Run<'_>) -> Result<String, RunErr
 pub async fn run_both(cmd: &str, args: &[&str], o: &Run<'_>) -> Result<(String, String), RunError> {
     let mut c = Command::new(cmd);
     c.args(args)
-        .stdin(Stdio::null())
+        .stdin(if o.stdin.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
@@ -287,6 +294,14 @@ pub async fn run_both(cmd: &str, args: &[&str], o: &Run<'_>) -> Result<(String, 
         }
     };
     let pid = child.id();
+    // Written while its output is read, so that a command that answers before reading all of it does not stop both.
+    if let (Some(input), Some(mut stdin)) = (o.stdin, child.stdin.take()) {
+        let input = input.to_vec();
+        tokio::spawn(async move {
+            use tokio::io::AsyncWriteExt;
+            let _ = stdin.write_all(&input).await;
+        });
+    }
     let (mut out, mut err) = (child.stdout.take(), child.stderr.take());
     let read = async {
         let (mut o_buf, mut e_buf) = (Vec::new(), Vec::new());

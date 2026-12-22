@@ -6,6 +6,7 @@ version = 1
 path = [
   "**/*.json",
   "Cargo.lock",
+  "plugin-host/probe/Cargo.lock",
   "wasm-host/probe/Cargo.lock",
   "protocol/src/generated.rs",
   "daemon/src/mock_agents/mock-image.png",
