@@ -115,7 +115,9 @@ pub fn send_request(
     );
     stream.set_write_timeout(left()?)?;
     stream.write_all(request.as_bytes())?;
-    stream.set_read_timeout(left()?)?;
+    // On macOS, this fails once the server has answered and closed the connection: the answer is there to read then, and
+    // no read waits.
+    let _ = stream.set_read_timeout(left()?);
     Ok(stream)
 }
 
