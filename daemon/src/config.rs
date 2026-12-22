@@ -382,6 +382,20 @@ mod tests {
         assert!(origin("nonsense").is_err());
     }
 
+    // 4rtofl/Gasho.Epic#1254
+    #[test]
+    fn the_server_of_a_websocket_is_at_the_http_url_of_the_same_host() {
+        assert_eq!(
+            server_url("ws://192.168.1.10:7742/ws/daemon").unwrap(),
+            "http://192.168.1.10:7742"
+        );
+        assert_eq!(
+            server_url("wss://gasho.example/ws/daemon").unwrap(),
+            "https://gasho.example"
+        );
+        assert!(server_url("nonsense").is_err());
+    }
+
     // hub-client.test.ts:17
     #[test]
     fn the_registration_is_saved_for_this_user_only_and_read_back_a_missing_or_incomplete_file_says_to_register_again()
