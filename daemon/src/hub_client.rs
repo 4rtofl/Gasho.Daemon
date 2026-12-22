@@ -344,12 +344,13 @@ mod tests {
         (base, paths)
     }
 
-    /// A fake Gasho server: each connection's first message (hello) is recorded, then it is answered by `answer`, one
-    /// per connection in turn (the last one again): welcome and keep it open, welcome and close it once the test
-    /// says so (the `Notify` returned), or close it with a code.
+    /// A fake Gasho server: what each connection says is recorded, hello first, and hello is answered by `answer`, one
+    /// per connection in turn (the last one again): welcome and keep it open (with no ping), welcome and read nothing
+    /// more, welcome and close it once the test says so (the `Notify` returned), or close it with a code.
     #[derive(Clone, Copy)]
     enum Answer {
         Welcome,
+        WelcomeThenStall,
         WelcomeThenClose,
         Close(u16),
     }
@@ -385,15 +386,22 @@ mod tests {
                         Answer::Close(code) => {
                             let _ = ws.send(close(code)).await;
                         }
-                        Answer::Welcome | Answer::WelcomeThenClose => {
+                        Answer::Welcome | Answer::WelcomeThenStall | Answer::WelcomeThenClose => {
                             let _ = ws.send(Message::text(r#"{"type":"welcome"}"#)).await;
+                            if matches!(answer, Answer::WelcomeThenStall) {
+                                std::future::pending::<()>().await;
+                            }
                             if matches!(answer, Answer::WelcomeThenClose) {
                                 closing.notified().await;
                                 let _ = ws.send(close(1001)).await;
                             }
                         }
                     }
-                    while let Some(Ok(_)) = ws.next().await {}
+                    while let Some(Ok(m)) = ws.next().await {
+                        if let Message::Text(t) = m {
+                            seen.lock().unwrap().push(t.to_string());
+                        }
+                    }
                 });
             }
         });
@@ -443,6 +451,94 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
         panic!("timed out waiting for {what}");
+    }
+
+    /// Moves tokio's clock on by `d`. It runs again at once: left paused, it would run ahead of the sockets.
+    async fn time_passes(d: Duration) {
+        tokio::time::pause();
+        tokio::time::advance(d).await;
+        tokio::time::resume();
+    }
+
+    fn hook(summary: String) -> DaemonToHub {
+        let event = serde_json::json!({ "at": 1, "event": "Stop", "sessionId": "s1", "summary": summary });
+        DaemonToHub::Hook {
+            event: serde_json::from_value(event).unwrap(),
+        }
+    }
+
+    // 4rtofl/Gasho.Daemon#423, 1 and 4
+    #[tokio::test]
+    async fn a_gasho_server_that_falls_silent_is_connected_to_again_and_gets_the_hook_events_kept_meanwhile() {
+        let (hub_url, said, _) = fake_hub(vec![Answer::Welcome]).await;
+        let (hub, mut rx, _) = start(&hub_url);
+        assert!(matches!(next_event(&mut rx).await, HubEvent::Ready));
+
+        time_passes(Duration::from_secs(120)).await;
+        until("the silent connection to be left", || !hub.connected()).await;
+        hub.send(hook("kept".into()));
+
+        assert!(matches!(next_event(&mut rx).await, HubEvent::Ready));
+        assert!(hub.connected());
+        hub.flush_queued();
+        until("the hook event kept", || said.lock().unwrap().len() >= 3).await;
+        let said = said.lock().unwrap();
+        assert!(said[1].contains(r#""type":"hello""#), "{said:?}");
+        assert!(said[2].contains(r#""summary":"kept""#), "{said:?}");
+    }
+
+    // 4rtofl/Gasho.Daemon#423, 1: while a message is being sent, too
+    #[tokio::test]
+    async fn a_gasho_server_that_falls_silent_while_a_message_is_sent_to_it_is_connected_to_again() {
+        let (hub_url, _, _) = fake_hub(vec![Answer::WelcomeThenStall, Answer::Welcome]).await;
+        let (hub, mut rx, _) = start(&hub_url);
+        assert!(matches!(next_event(&mut rx).await, HubEvent::Ready));
+
+        // More than the sockets hold: the rest waits for the Gasho server to read.
+        hub.send(hook("x".repeat(64 << 20)));
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(hub.pending() > 0);
+
+        time_passes(Duration::from_secs(120)).await;
+        assert!(matches!(next_event(&mut rx).await, HubEvent::Ready));
+    }
+
+    // 4rtofl/Gasho.Daemon#423, 2
+    #[tokio::test]
+    async fn a_gasho_server_that_only_pings_is_kept() {
+        let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let (hub, mut rx, _) = start(&format!("http://{}", l.local_addr().unwrap()));
+        let (s, _) = l.accept().await.unwrap();
+        let mut ws = tokio_tungstenite::accept_async(s).await.unwrap();
+        assert!(matches!(ws.next().await, Some(Ok(Message::Text(_)))));
+        ws.send(Message::text(r#"{"type":"welcome"}"#)).await.unwrap();
+        assert!(matches!(next_event(&mut rx).await, HubEvent::Ready));
+
+        // The Gasho server pings every 30 seconds; the last one comes after two that were missed.
+        for wait in [30, 30, 30, 30, 85] {
+            time_passes(Duration::from_secs(wait)).await;
+            ws.send(Message::Ping(Default::default())).await.unwrap();
+            // The pong: the ping was read before more time passes.
+            let answer = ws.next().await;
+            assert!(matches!(answer, Some(Ok(Message::Pong(_)))), "{answer:?}");
+        }
+        assert!(hub.connected());
+    }
+
+    // 4rtofl/Gasho.Daemon#423, 3
+    #[tokio::test]
+    async fn a_server_that_takes_the_connection_and_answers_nothing_is_connected_to_again() {
+        let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = crate::config::daemon_url(&format!("http://{}", l.local_addr().unwrap())).unwrap();
+        let (_hub, connector) = new();
+        let (tx, _rx) = mpsc::unbounded_channel();
+        connect(connector, url, hello(), tx, None);
+
+        // Kept open, and never answered.
+        let _first = l.accept().await.unwrap();
+        time_passes(Duration::from_secs(60)).await;
+        let again = tokio::time::timeout(Duration::from_secs(15), l.accept()).await;
+        assert!(again.is_ok(), "it does not connect again");
     }
 
     #[tokio::test]
