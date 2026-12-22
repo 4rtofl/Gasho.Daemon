@@ -14,6 +14,7 @@ use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
 
+use crate::config::NoNewUrl;
 use crate::log;
 
 /// Close code the Gasho server uses for unknown or revoked registrations.
@@ -133,12 +134,22 @@ pub fn connected() -> (Hub, mpsc::UnboundedReceiver<String>) {
 
 /// Where to look when the Gasho server's URL does not open a WebSocket: once the screen (gasho-web) has taken over the
 /// port the daemon registered with, that port answers `/.well-known/gasho-hub` with where the Gasho server went
-/// (4rtofl/Gasho.Epic#4).
+/// (4rtofl/Gasho.Epic#4). Only a URL on the same host is taken, and not http in place of https (config::may_follow);
+/// for another, the log says to register again.
 pub struct Follow {
     /// The Gasho server's URL in daemon.json (http(s)://host:port).
     pub server: String,
     /// Told the Gasho server's new URL once the Gasho server there has welcomed the daemon: daemon.json is rewritten.
     pub moved: Box<dyn Fn(&str) + Send + Sync>,
+}
+
+/// Whether the Gasho server's URL opens the WebSocket: when it does, it is not looked up again (`Follow`).
+pub async fn opens(server: &str) -> bool {
+    let Ok(url) = crate::config::daemon_url(server) else {
+        return false;
+    };
+    let opened = tokio::time::timeout(Duration::from_secs(5), tokio_tungstenite::connect_async(url)).await;
+    matches!(opened, Ok(Ok(_)))
 }
 
 /// Connects to `url` and keeps connecting; `hello` is the first message of each connection. Events go to `events`;
@@ -161,6 +172,8 @@ pub fn connect(
         let mut backoff = Duration::from_secs(1);
         // The Gasho server that `/.well-known/gasho-hub` named, being tried: its URL and its WebSocket's.
         let mut trying: Option<(String, String)> = None;
+        // Why the URL it named last is not followed: told once, not at each attempt.
+        let mut told: Option<NoNewUrl> = None;
         loop {
             let target = trying.as_ref().map_or_else(|| url.clone(), |(_, ws)| ws.clone());
             let mut opened = false;
@@ -182,6 +195,7 @@ pub fn connect(
                                             h.pending.store(0, Ordering::SeqCst);
                                             h.ready.store(true, Ordering::SeqCst);
                                             backoff = Duration::from_secs(1);
+                                            told = None;
                                             log!("hub: connected to {target}");
                                             if let (Some((server, ws)), Some(f)) = (trying.take(), follow.as_mut()) {
                                                 log!("hub: the Gasho server moved from {} to {server}", f.server);
@@ -232,14 +246,29 @@ pub fn connect(
                 let server = f.server.clone();
                 let found = tokio::task::spawn_blocking(move || crate::config::discover_hub(&server))
                     .await
-                    .unwrap_or_else(|e| Err(e.to_string()));
-                if let Ok(found) = found
-                    && let Ok(ws) = crate::config::daemon_url(&found)
-                    && ws != url
-                {
-                    log!("hub: {} says the Gasho server is at {found}", f.server);
-                    trying = Some((found, ws));
-                    continue;
+                    .unwrap_or_else(|e| Err(NoNewUrl::NoAnswer(e.to_string())));
+                match found {
+                    Ok(found) => {
+                        if let Ok(ws) = crate::config::daemon_url(&found)
+                            && ws != url
+                        {
+                            log!("hub: {} says the Gasho server is at {found}", f.server);
+                            trying = Some((found, ws));
+                            continue;
+                        }
+                    }
+                    Err(NoNewUrl::NotFollowed { to, why }) => {
+                        let now = NoNewUrl::NotFollowed { to: to.clone(), why };
+                        if told.as_ref() != Some(&now) {
+                            log!(
+                                "hub: {} names {to} as the Gasho server, which gasho-daemon does not go to by itself ({}); check the Gasho server's URL and register this machine again: gasho-daemon register --server <url> --code <code>",
+                                f.server,
+                                why.why()
+                            );
+                            told = Some(now);
+                        }
+                    }
+                    Err(NoNewUrl::NoAnswer(_)) => {}
                 }
             }
             if code == CLOSE_INVALID_CREDENTIALS && !named_failed {

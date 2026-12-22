@@ -122,11 +122,13 @@ const SETTING_USAGE: &str = settings::USAGE;
 fn usage(command: &str) -> String {
     format!(
         "usage: {command} <command>
-  install [--server URL --code CODE [--name NAME]]
+  install [--server URL --code CODE [--name NAME] [--allow-http]]
                                                    install this release in a folder of its own and keep it running
                                                    (a systemd user service on Linux, a launchd agent on macOS),
                                                    taking over from the version installed; install.sh runs it
-  register --server URL --code CODE [--name NAME]  register this working server with the Gasho server
+  register --server URL --code CODE [--name NAME] [--allow-http]
+                                                   register this working server with the Gasho server; an http URL of
+                                                   a public IP address only with --allow-http
   run                                              start the daemon
   doctor                                           check what the daemon needs on this machine
   service install                                  write the file that keeps the installed version running again,
@@ -311,11 +313,11 @@ fn service_install(install: &Install, layout: &Layout, command: &str) -> Result<
 }
 
 /// Registers with the Gasho server and saves the registration.
-fn register_with(server: &str, code: &str, name: Option<String>) -> Result<(), String> {
+fn register_with(server: &str, code: &str, name: Option<String>, allow_http: bool) -> Result<(), String> {
     let name = name
         .or_else(|| std::env::var("GASHO_MACHINE").ok())
         .unwrap_or_else(hostname);
-    let creds = register(server, code, &name)?;
+    let creds = register(server, code, &name, allow_http)?;
     let file = credentials_path();
     save_credentials(&file, &creds).map_err(|e| format!("{}: {e}", file.display()))?;
     println!(
@@ -323,6 +325,9 @@ fn register_with(server: &str, code: &str, name: Option<String>) -> Result<(), S
         creds.name, creds.machine_id, creds.server
     );
     println!("saved to {}", file.display());
+    if let Some(notice) = config::http_notice(&creds.server) {
+        println!("{notice}");
+    }
     Ok(())
 }
 
@@ -354,7 +359,7 @@ async fn install_release(args: &[String], layout: &Layout) -> Result<ExitCode, S
 
     // Registered first: a wrong code changes nothing.
     if let (Some(server), Some(code)) = (&a.server, &a.code) {
-        register_with(server, code, a.name.clone())?;
+        register_with(server, code, a.name.clone(), a.allow_http)?;
     }
     let registered = load_credentials(&credentials_path()).is_ok();
 
@@ -670,7 +675,8 @@ fn main() -> ExitCode {
             let (Some(server), Some(code)) = (opt("--server"), opt("--code")) else {
                 return Err(usage());
             };
-            register_with(&server, &code, opt("--name"))?;
+            let allow_http = args.iter().any(|a| a == "--allow-http");
+            register_with(&server, &code, opt("--name"), allow_http)?;
             // Installed by `gasho-daemon install` without a registration: its service starts now.
             if let Some(file) = setup::service_file(&home_dir()).filter(|f| f.exists())
                 && self_update::current_version(&layout).is_some()

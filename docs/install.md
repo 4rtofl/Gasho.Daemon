@@ -12,7 +12,7 @@ gasho-daemon（Rust 版、1.x）は、working server（Claude Code のセッシ�
 curl -fsSL https://gasho.4rtofl.org/daemon/install.sh | sh -s -- --server http://<Gasho サーバー>:7740 --code <登録コード>
 ```
 
-- `--server`・`--code` は、Gasho サーバーで出した登録コードで、このマシンを登録するときに付けます（`--name <名前>` で、Gasho に出る名前を変えられます。既定はホスト名）。登録済みのマシンや、TS 版からの切り替えでは要りません
+- `--server`・`--code` は、Gasho サーバーで出した登録コードで、このマシンを登録するときに付けます（`--name <名前>` で、Gasho に出る名前を変えられます。既定はホスト名）。登録済みのマシンや、TS 版からの切り替えでは要りません。`http://` の URL を使ってよい場面は、下の「Gasho サーバーの URL」にあります
 - install.sh が使うのは `curl`・`tar`・`uname`・`mktemp`・`sha256sum`（Mac は `shasum -a 256`）だけです。Node.js と jq は使いません
 - `https://gasho.4rtofl.org/daemon/install.sh` は、最新のリリースの install.sh です。版を決めて入れるときは `https://gasho.4rtofl.org/daemon/<版>/install.sh` を使います
 - gasho-daemon の版は 1 本で、いつも最新です。Gasho と Gasho Canary のどちらから使っても同じです（下の「チャネル」）
@@ -49,6 +49,36 @@ Linux では、ログアウトしているあいだも動かすために、`logi
 ```sh
 gasho-daemon register --server http://<Gasho サーバー>:7740 --code <登録コード>
 ```
+
+## Gasho サーバーの URL
+
+### `http://` を使ってよい場面
+
+`http://` の URL では、このマシンと Gasho サーバーの間の通信が暗号化されません。次の場合だけ使います。
+
+- Gasho サーバーが同じマシンにある（`localhost`・`127.0.0.1`・`[::1]`）
+- Tailscale のアドレス（`100.64.0.0/10`・`fd7a:115c:a1e0::/48`・`*.ts.net`）で登録する。通信は Tailscale が暗号化する
+- 信頼できるネットワークの中だけで使うマシン
+
+ノート PC のように持ち出すマシンは、Tailscale のアドレスか、HTTPS の中継の `https://` の URL で登録します。
+
+- 同じマシンと Tailscale のほかの `http://` で登録すると、`register`・`doctor`・起動のログに注意が出ます。登録はそのまま使えます。Tailscale の短い名前（`http://box:7742`）は、ほかの名前と見分けられないので、注意が出ます
+- 公の IP アドレスへの `http://` では、新しく登録できません。それでも登録するときは、`register` か install.sh に `--allow-http` を付けます。前からある登録は、そのままつながります
+
+### URL が変わったとき
+
+登録した URL で Gasho サーバーにつながらないと、gasho-daemon は、その URL の `/.well-known/gasho-hub` を読みます。そこに書かれた URL が次のどちらかなら、自分でつなぎ直し、つながったら登録の URL を書き換えます。
+
+- 同じホストで、ポートだけが違う
+- 同じホストで、`http` から `https` に変わる
+
+転送も、同じ決まりで 1 回ずつ確かめてからたどります。`https` から `http` への変更、別のホスト（IP アドレスから名前への変更も）、ユーザー名の入った URL には移りません。登録は変えず、ログと `doctor` に、登録し直すように出します。Gasho サーバーの URL を確かめて、新しい登録コードで登録し直します。
+
+```sh
+gasho-daemon register --server <Gasho サーバーの URL> --code <登録コード>
+```
+
+`GASHO_HUB_URL` でつなぎ先を決めているときは、読みにいきません。
 
 ## TS 版からの切り替え
 

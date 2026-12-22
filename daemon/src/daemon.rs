@@ -519,6 +519,10 @@ impl Daemon {
     /// Runs the daemon until it is stopped (`quit`). Returns only when it could not start: with the exit code.
     pub async fn run(cfg: DaemonConfig, launched: Launched, update: UpdateSetup) -> i32 {
         log!("machine {}, Gasho server {}", cfg.machine_id, cfg.hub_url);
+        let server = crate::config::server_url(&cfg.hub_url).unwrap_or_default();
+        if let Some(notice) = crate::config::http_notice(&server) {
+            log!("{notice}");
+        }
         if cfg.hook_secret.is_none() {
             log!("GASHO_HOOK_SECRET is not set; hook requests are accepted without a secret");
         }

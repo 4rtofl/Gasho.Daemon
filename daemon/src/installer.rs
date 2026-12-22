@@ -37,12 +37,19 @@ pub struct InstallArgs {
     pub server: Option<String>,
     pub code: Option<String>,
     pub name: Option<String>,
+    /// Registers over http with a public IP address too (config::register).
+    pub allow_http: bool,
 }
 
 pub fn parse_args(args: &[String]) -> Result<InstallArgs, String> {
     let mut out = InstallArgs::default();
     let mut i = 0;
     while i < args.len() {
+        if args[i] == "--allow-http" {
+            out.allow_http = true;
+            i += 1;
+            continue;
+        }
         let value = || {
             args.get(i + 1)
                 .filter(|v| !v.starts_with("--"))
@@ -62,6 +69,9 @@ pub fn parse_args(args: &[String]) -> Result<InstallArgs, String> {
     }
     if out.name.is_some() && out.server.is_none() {
         return Err("--name goes with --server and --code".into());
+    }
+    if out.allow_http && out.server.is_none() {
+        return Err("--allow-http goes with --server and --code".into());
     }
     Ok(out)
 }

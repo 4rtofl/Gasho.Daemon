@@ -7,8 +7,10 @@
 // TypeScript gasho-daemon, so that either can run with what the other wrote.
 use std::fs;
 use std::io::Write;
+use std::net::IpAddr;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use gasho_protocol::{DeviceKind, PairRequest, PairResponse};
 use serde::{Deserialize, Serialize};
@@ -112,9 +114,11 @@ pub fn server_url(hub_url: &str) -> Result<String, String> {
     origin(&format!("{scheme}://{host}"))
 }
 
-/// Exchanges a registration code for this machine's id and token.
-pub fn register(server: &str, code: &str, name: &str) -> Result<Credentials, String> {
+/// Exchanges a registration code for this machine's id and token. With `allow_http`, also over http to a public IP
+/// address.
+pub fn register(server: &str, code: &str, name: &str, allow_http: bool) -> Result<Credentials, String> {
     let base = origin(server)?;
+    may_register(&base, allow_http)?;
     let body = PairRequest {
         code: code.to_string(),
         kind: DeviceKind::Machine,
@@ -155,39 +159,231 @@ pub fn register(server: &str, code: &str, name: &str) -> Result<Credentials, Str
     }
 }
 
+/// The host of `host[:port]` as `split_url` gives it, an IPv6 address with its brackets and without a user name; None
+/// when the port is none.
+fn host_of(authority: &str) -> Option<&str> {
+    let authority = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
+    let end = if authority.starts_with('[') {
+        authority.find(']')? + 1
+    } else {
+        authority.find(':').unwrap_or(authority.len())
+    };
+    let (host, port) = authority.split_at(end);
+    let port_ok = port.is_empty()
+        || port
+            .strip_prefix(':')
+            .is_some_and(|p| p.bytes().all(|b| b.is_ascii_digit()) && p.parse::<u16>().is_ok());
+    (port_ok && !host.is_empty()).then_some(host)
+}
+
+/// Why a URL does not take the place of the Gasho server's by itself (`may_follow`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum NotFollowed {
+    /// It is no http(s) URL.
+    Invalid,
+    /// It has a user name in it.
+    UserName,
+    OtherHost,
+    /// It is http where the URL now is https.
+    Http,
+}
+
+impl NotFollowed {
+    pub fn why(self) -> &'static str {
+        match self {
+            NotFollowed::Invalid => "not an http(s) URL",
+            NotFollowed::UserName => "it has a user name in it",
+            NotFollowed::OtherHost => "it is on another host",
+            NotFollowed::Http => "it is http in place of https",
+        }
+    }
+}
+
+/// Whether the Gasho server's URL is changed from `from` to `to` without registering again: on the same host only, to
+/// any port, and from http to https but not back (4rtofl/Gasho.Epic#1430; gasho-senju and Gasho.GPUI have the same
+/// rule).
+pub fn may_follow(from: &str, to: &str) -> Result<(), NotFollowed> {
+    let split = |url: &str| split_url(url).ok().filter(|(s, _)| s == "http" || s == "https");
+    let ((from_scheme, from), (to_scheme, to)) = split(from).zip(split(to)).ok_or(NotFollowed::Invalid)?;
+    if to.contains('@') {
+        return Err(NotFollowed::UserName);
+    }
+    let (from, to) = host_of(&from).zip(host_of(&to)).ok_or(NotFollowed::Invalid)?;
+    if from != to {
+        return Err(NotFollowed::OtherHost);
+    }
+    if from_scheme == "https" && to_scheme == "http" {
+        return Err(NotFollowed::Http);
+    }
+    Ok(())
+}
+
+/// Why asking `/.well-known/gasho-hub` gave no new URL of the Gasho server.
+#[derive(Clone, Debug, PartialEq)]
+pub enum NoNewUrl {
+    /// It named none.
+    NoAnswer(String),
+    /// It named `to`, or redirected there, which is not followed by itself: this machine is to be registered again.
+    NotFollowed { to: String, why: NotFollowed },
+}
+
+/// `may_follow`, with what to tell of `to`: its scheme, host and port, in visible characters alone.
+fn follow(from: &str, to: &str) -> Result<(), NoNewUrl> {
+    may_follow(from, to).map_err(|why| {
+        let (scheme, authority) = split_url(to).unwrap_or_default();
+        let host = authority.rsplit('@').next().unwrap_or_default();
+        let shown: String = format!("{scheme}://{host}")
+            .chars()
+            .take(200)
+            .map(|c| if c.is_ascii_graphic() { c } else { '?' })
+            .collect();
+        match why {
+            NotFollowed::Invalid => NoNewUrl::NoAnswer(format!("{}: {shown}", why.why())),
+            why => NoNewUrl::NotFollowed { to: shown, why },
+        }
+    })
+}
+
+/// Where a redirect of `url` to `location` goes, as `new URL(location, url)` gives it.
+fn redirected(url: &str, location: &str) -> Result<String, String> {
+    let scheme = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b"+-.".contains(&b));
+    if location.split_once(':').is_some_and(|(s, _)| scheme(s)) {
+        return Ok(location.to_string());
+    }
+    if location.starts_with("//") {
+        return Ok(format!("{}:{location}", split_url(url)?.0));
+    }
+    let base = origin(url)?;
+    if location.starts_with('/') {
+        return Ok(format!("{base}{location}"));
+    }
+    // Beside the last part of the path.
+    let rest = url.split_once("://").map_or("", |(_, r)| r);
+    let rest = rest.split(['?', '#']).next().unwrap_or("");
+    let path = rest.find('/').map_or("/", |i| &rest[i..]);
+    let folder = &path[..=path.rfind('/').unwrap_or(0)];
+    Ok(format!("{base}{folder}{location}"))
+}
+
+/// The answer to a GET: where it redirects to, if it does, and its body.
+struct Answer {
+    status: u16,
+    location: Option<String>,
+    body: String,
+}
+
+/// Redirects followed to find the Gasho server, at most.
+const MAX_REDIRECTS: usize = 10;
+
 /// Where `server` says the Gasho server now is: its `/.well-known/gasho-hub` answers `{"hub":"http://<host>:7742"}` once
-/// the screen (gasho-web) has taken over its port (4rtofl/Gasho.Epic#4). The origin of that URL, or why there is none.
-pub fn discover_hub(server: &str) -> Result<String, String> {
-    let base = origin(server)?;
+/// the screen (gasho-web) has taken over its port (4rtofl/Gasho.Epic#4). The origin of that URL, when it may be
+/// followed (`may_follow`), or why there is none.
+pub fn discover_hub(server: &str) -> Result<String, NoNewUrl> {
+    let until = Instant::now() + Duration::from_secs(5);
     let agent = ureq::Agent::config_builder()
         .http_status_as_error(false)
-        .timeout_global(Some(std::time::Duration::from_secs(5)))
+        // discover_with looks at where a redirect goes before it is followed.
+        .max_redirects(0)
         .build()
         .new_agent();
-    let mut res = agent
-        .get(&format!("{base}/.well-known/gasho-hub"))
-        .header("accept", "application/json")
-        .call()
-        .map_err(|e| format!("fetch failed: {e}"))?;
-    if !res.status().is_success() {
-        return Err(format!("{base}/.well-known/gasho-hub: {}", res.status().as_u16()));
+    discover_with(server, |url| {
+        let mut res = agent
+            .get(url)
+            .config()
+            .timeout_global(Some(until.saturating_duration_since(Instant::now())))
+            .build()
+            .header("accept", "application/json")
+            .call()
+            .map_err(|e| format!("fetch failed: {e}"))?;
+        let location = res.headers().get("location").and_then(|l| l.to_str().ok());
+        Ok(Answer {
+            status: res.status().as_u16(),
+            location: location.map(str::to_string),
+            body: if res.status().is_success() {
+                res.body_mut()
+                    .with_config()
+                    .limit(64 * 1024)
+                    .read_to_string()
+                    .map_err(|e| e.to_string())?
+            } else {
+                String::new()
+            },
+        })
+    })
+}
+
+fn discover_with(server: &str, get: impl Fn(&str) -> Result<Answer, String>) -> Result<String, NoNewUrl> {
+    let none = NoNewUrl::NoAnswer;
+    let base = origin(server).map_err(none)?;
+    let mut url = format!("{base}/.well-known/gasho-hub");
+    for _ in 0..=MAX_REDIRECTS {
+        let answer = get(&url).map_err(none)?;
+        if let (301 | 302 | 303 | 307 | 308, Some(location)) = (answer.status, &answer.location) {
+            let next = redirected(&url, location).map_err(none)?;
+            follow(&url, &next)?;
+            url = next;
+            continue;
+        }
+        if !(200..300).contains(&answer.status) {
+            return Err(none(format!("{url}: {}", answer.status)));
+        }
+        let v: serde_json::Value = serde_json::from_str(&answer.body).map_err(|e| none(format!("not JSON: {e}")))?;
+        let hub = v
+            .get("hub")
+            .and_then(|h| h.as_str())
+            .ok_or_else(|| none("no hub in the answer".into()))?;
+        follow(&base, hub)?;
+        return origin(hub).map_err(none);
     }
-    let text = res
-        .body_mut()
-        .with_config()
-        .limit(64 * 1024)
-        .read_to_string()
-        .map_err(|e| e.to_string())?;
-    let v: serde_json::Value = serde_json::from_str(&text).map_err(|e| format!("not JSON: {e}"))?;
-    let hub = v
-        .get("hub")
-        .and_then(|h| h.as_str())
-        .ok_or_else(|| "no hub in the answer".to_string())?;
-    let found = origin(hub)?;
-    if !found.starts_with("http://") && !found.starts_with("https://") {
-        return Err(format!("not an http(s) URL: {hub}"));
+    Err(none(format!("{base}/.well-known/gasho-hub: too many redirects")))
+}
+
+/// Where an http URL goes.
+#[derive(PartialEq)]
+enum HttpTo {
+    /// This machine, or a Tailscale address (its own, and the names of its MagicDNS): it stays on this machine, or
+    /// Tailscale encrypts it.
+    Kept,
+    /// A private or link-local address, or a name, which does not say where it goes.
+    Network,
+    PublicAddress,
+}
+
+/// None when `server` is not http.
+fn http_to(server: &str) -> Option<HttpTo> {
+    let (_, authority) = split_url(server).ok().filter(|(s, _)| s == "http")?;
+    let host = host_of(&authority).unwrap_or(&authority);
+    let ip = host.trim_start_matches('[').trim_end_matches(']').parse::<IpAddr>();
+    Some(match ip.map(|ip| ip.to_canonical()) {
+        Err(_) if host == "localhost" || host.ends_with(".localhost") || host.ends_with(".ts.net") => HttpTo::Kept,
+        Err(_) => HttpTo::Network,
+        Ok(ip) if ip.is_loopback() => HttpTo::Kept,
+        // Tailscale's 100.64.0.0/10 and fd7a:115c:a1e0::/48.
+        Ok(IpAddr::V4(a)) if a.octets()[0] == 100 && a.octets()[1] & 0xc0 == 64 => HttpTo::Kept,
+        Ok(IpAddr::V6(a)) if a.segments()[..3] == [0xfd7a, 0x115c, 0xa1e0] => HttpTo::Kept,
+        Ok(IpAddr::V4(a)) if a.is_private() || a.is_link_local() || a.is_unspecified() => HttpTo::Network,
+        Ok(IpAddr::V6(a)) if a.is_unique_local() || a.is_unicast_link_local() || a.is_unspecified() => HttpTo::Network,
+        Ok(_) => HttpTo::PublicAddress,
+    })
+}
+
+/// What `register` and the log tell of a Gasho server at an http URL; None for https, this machine and Tailscale.
+pub fn http_notice(server: &str) -> Option<String> {
+    http_to(server).filter(|to| *to != HttpTo::Kept)?;
+    Some(format!(
+        "{server} is http: what goes between this machine and the Gasho server is not encrypted. Use it on a network you trust only; register a machine you take elsewhere with a Tailscale address or an https URL"
+    ))
+}
+
+/// Whether a machine is newly registered with `server`: http to a public IP address only with `allow_http`. What is
+/// registered already is not asked.
+fn may_register(server: &str, allow_http: bool) -> Result<(), String> {
+    if allow_http || http_to(server) != Some(HttpTo::PublicAddress) {
+        return Ok(());
     }
-    Ok(found)
+    Err(format!(
+        "not registered: {server} is http to a public IP address, so the connection is not encrypted. Use an https URL or a Tailscale address, or add --allow-http to register with it as it is"
+    ))
 }
 
 /// Writes `server` into the registration in `file`, keeping the rest (the token and the machine id are the same on
