@@ -576,7 +576,8 @@ mod tests {
             "/opt/node 24/bin/node".to_string(),
             "/lib/statusline-relay.js".to_string(),
         ];
-        let (args, env) = status_line_launch(7741, Some("s3cret"), Some(&user), &relay, Map::new());
+        let socket = Path::new("/state/hooks-7741.sock");
+        let (args, env) = status_line_launch(socket, Some("s3cret"), Some(&user), &relay, Map::new());
         assert_eq!(args[0], "--settings");
         assert_eq!(
             serde_json::from_str::<Value>(&args[1]).unwrap(),
@@ -586,14 +587,14 @@ mod tests {
         assert_eq!(
             env,
             [
-                ("GASHO_STATUSLINE_URL", "http://127.0.0.1:7741/statusline"),
+                ("GASHO_HOOK_SOCKET", "/state/hooks-7741.sock"),
                 ("GASHO_STATUSLINE_SECRET", "s3cret"),
                 ("GASHO_STATUSLINE_COMMAND", "~/bin/line --short"),
             ]
         );
         // Without a status line of the user's, and without a secret.
         let relay = ["node".to_string(), "/r.js".to_string()];
-        let (args, env) = status_line_launch(7741, None, None, &relay, Map::new());
+        let (args, env) = status_line_launch(socket, None, None, &relay, Map::new());
         assert_eq!(
             serde_json::from_str::<Value>(&args[1]).unwrap(),
             json!({ "statusLine": { "type": "command", "command": "'node' '/r.js'" } })
@@ -602,7 +603,7 @@ mod tests {
         // Other settings go in the same --settings, before the status line.
         let mut more = Map::new();
         more.insert("hooks".into(), json!({ "Stop": [] }));
-        let (args, _) = status_line_launch(7741, None, None, &relay, more);
+        let (args, _) = status_line_launch(socket, None, None, &relay, more);
         assert_eq!(
             args[1],
             r#"{"hooks":{"Stop":[]},"statusLine":{"type":"command","command":"'node' '/r.js'"}}"#
@@ -624,9 +625,9 @@ mod tests {
         assert_eq!(
             Value::Object(question_hooks(
                 &["/x/gasho-terminal-host".into(), "question-hook".into()],
-                7741
+                Path::new("/state/hooks-7741.sock")
             )),
-            json!({ "PermissionRequest": [{ "matcher": "AskUserQuestion", "hooks": [{ "type": "command", "command": "'/x/gasho-terminal-host' 'question-hook' 'http://127.0.0.1:7741/hooks'", "timeout": 3600 }] }] })
+            json!({ "PermissionRequest": [{ "matcher": "AskUserQuestion", "hooks": [{ "type": "command", "command": "'/x/gasho-terminal-host' 'question-hook' '/state/hooks-7741.sock'", "timeout": 3600 }] }] })
         );
         let hooks = guard_hooks(&["/x/gasho-terminal-host".into(), "worktree-guard-hook".into()]);
         assert_eq!(

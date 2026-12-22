@@ -278,7 +278,7 @@ pub(super) mod tests {
     use std::path::Path;
 
     use gasho_protocol::HubToDaemon;
-    use serde_json::Value;
+    use serde_json::{Value, json};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 
@@ -671,7 +671,7 @@ echo '{"data":{"viewer":{"repositories":{"pageInfo":{"hasNextPage":false},"nodes
         updater_of(layout, FROM, TRIAL_MS).info().rolled_back?.error
     }
 
-    /// A hook server on 127.0.0.1 that answers anything with 404 (any answer counts).
+    /// Another program on a port of 127.0.0.1: it answers anything with 404.
     async fn answering() -> u16 {
         let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = l.local_addr().unwrap().port();
@@ -689,24 +689,34 @@ echo '{"data":{"viewer":{"repositories":{"pageInfo":{"hasNextPage":false},"nodes
         port
     }
 
-    /// A port on 127.0.0.1 that nothing listens on.
-    fn closed_port() -> u16 {
-        std::net::TcpListener::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .port()
+    /// `make` with its hooks on `port`.
+    fn make_on(dir: &Path, port: u16) -> (Arc<Daemon>, UnboundedReceiver<String>) {
+        let (d, sent) = make(dir);
+        let mut d = Arc::into_inner(d).expect("the only Arc of the daemon");
+        d.cfg.hook_port = port;
+        (Arc::new(d), sent)
+    }
+
+    /// Whether the trial ends well, waiting for it.
+    async fn confirmed(u: &Updater) -> bool {
+        for _ in 0..1000 {
+            if !u.on_trial() {
+                return true;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        false
     }
 
     #[tokio::test]
     async fn a_version_on_trial_that_fails_to_start_ends_at_once_and_the_version_before_says_why() {
-        // Its hook server cannot listen (Daemon::run): gasho-daemon ends with 1.
+        // Another gasho-daemon has its hook socket (Daemon::run): gasho-daemon ends with 1.
         let dir = tempfile::tempdir().unwrap();
         let layout = on_trial(dir.path(), DAEMON_VERSION);
         let (d, _sent) = make(dir.path());
         d.start_updates(setup_of(&layout, DAEMON_VERSION));
         assert!(d.updater.get().unwrap().on_trial());
-        let why = "listen 127.0.0.1:7741: Address already in use (os error 98)";
+        let why = "another gasho-daemon answers on /state/hooks-7741.sock";
         assert_eq!(d.failed_to_start(why), 1);
         assert_eq!(went_back_for(&layout, DAEMON_VERSION).as_deref(), Some(why));
 
@@ -738,35 +748,62 @@ echo '{"data":{"viewer":{"repositories":{"pageInfo":{"hasNextPage":false},"nodes
         assert!(ended.try_recv().is_err());
         assert!(u.on_trial());
         // Started, with its hook server answering: confirmed once it has been up for the trial.
-        trial.started(u.clone(), answering().await);
-        for _ in 0..1000 {
-            if !u.on_trial() {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-        assert!(!u.on_trial());
+        let (d, _sent) = make(dir.path());
+        d.start_hooks().await.unwrap();
+        trial.started(u.clone(), d.hook_socket());
+        assert!(confirmed(&u).await);
         assert!(ended.try_recv().is_err());
         assert!(!layout.trial_file.exists());
         assert!(!layout.last_error_file.exists());
         assert_eq!(current_version(&layout).as_deref(), Some("1.0.1"));
     }
 
+    // 4rtofl/Gasho.Epic#1425
     #[tokio::test]
-    async fn a_version_on_trial_whose_hook_server_does_not_answer_after_the_trial_ends_and_the_version_before_says_why()
-    {
+    async fn a_version_on_trial_whose_port_another_program_has_says_so_and_is_confirmed_by_its_hook_socket() {
+        let dir = tempfile::tempdir().unwrap();
+        let layout = on_trial(dir.path(), DAEMON_VERSION);
+        let port = answering().await;
+        let (d, _sent) = make_on(dir.path(), port);
+        let u = updater_of(&layout, DAEMON_VERSION, 50);
+        assert!(d.updater.set(u.clone()).is_ok());
+        let (end, mut ended) = ending();
+        let trial = watch_trial(u.clone(), TRIAL_START_LIMIT, end);
+        assert_eq!(d.start_hooks().await, Ok(()));
+        let status = d.on_control(json!({ "op": "daemon.status" })).await;
+        assert!(status["hookPortError"].is_string(), "{status}");
+        assert_eq!(status["hookSocketError"], Value::Null);
+        d.trial_started(Some(trial));
+        assert!(confirmed(&u).await);
+        assert!(ended.try_recv().is_err());
+        assert!(!layout.last_error_file.exists());
+        assert_eq!(current_version(&layout).as_deref(), Some(DAEMON_VERSION));
+    }
+
+    // 4rtofl/Gasho.Epic#1425
+    #[tokio::test]
+    async fn a_version_on_trial_without_its_hook_socket_ends_though_its_port_answers_and_the_version_before_says_why() {
         let dir = tempfile::tempdir().unwrap();
         let layout = on_trial(dir.path(), "1.0.1");
+        // A state folder whose path leaves no room for a socket's.
+        let state = dir.path().join("x".repeat(100));
+        std::fs::create_dir(&state).unwrap();
+        let (d, _sent) = make_on(&state, answering().await);
         let u = updater_of(&layout, "1.0.1", 50);
+        assert!(d.updater.set(u.clone()).is_ok());
         let (end, mut ended) = ending();
-        let port = closed_port();
-        watch_trial(u.clone(), TRIAL_START_LIMIT, end).started(u.clone(), port);
+        let trial = watch_trial(u.clone(), TRIAL_START_LIMIT, end);
+        assert_eq!(d.start_hooks().await, Ok(()));
+        let status = d.on_control(json!({ "op": "daemon.status" })).await;
+        assert!(status["hookSocketError"].is_string(), "{status}");
+        d.trial_started(Some(trial));
         let why = tokio::time::timeout(Duration::from_secs(10), ended.recv())
             .await
             .expect("the trial did not end")
             .unwrap();
-        let said = format!("hooks の待ち受け（127.0.0.1:{port}）が答えませんでした：");
+        let said = format!("hooks の待ち受け（{}）が答えませんでした：", d.hook_socket().display());
         assert!(why.starts_with(&said), "{why}");
+        assert!(u.on_trial());
         assert!(layout.trial_file.exists());
         assert_eq!(went_back_for(&layout, "1.0.1").as_deref(), Some(why.as_str()));
     }

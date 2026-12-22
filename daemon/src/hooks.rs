@@ -595,24 +595,157 @@ fn serve(listener: TcpListener, secret: Option<String>, on: OnReceived) {
 mod tests {
     use super::*;
     use serde_json::json;
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use std::os::unix::fs::PermissionsExt;
+    use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+    use tokio::net::{TcpStream, UnixStream};
 
-    /// Posts a hook and returns the connection, to read the response from or to close.
-    async fn post(port: u16, body: &Value) -> tokio::net::TcpStream {
+    /// Posts `body` to `path` on a connection and returns it, to read the response from or to close.
+    async fn post_on<C: AsyncWrite + Unpin>(mut c: C, path: &str, body: &Value) -> C {
         let text = body.to_string();
-        let mut c = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
         let req = format!(
-            "POST /hooks HTTP/1.1\r\nhost: x\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{text}",
+            "POST {path} HTTP/1.1\r\nhost: x\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{text}",
             text.len()
         );
         c.write_all(req.as_bytes()).await.unwrap();
         c
     }
 
-    async fn body_of(mut c: tokio::net::TcpStream) -> String {
+    /// Posts a hook to the hook socket.
+    async fn post(socket: &Path, body: &Value) -> UnixStream {
+        post_on(UnixStream::connect(socket).await.unwrap(), "/hooks", body).await
+    }
+
+    async fn answer_of(mut c: impl AsyncRead + Unpin) -> String {
         let mut out = String::new();
         c.read_to_string(&mut out).await.unwrap();
-        out.split("\r\n\r\n").nth(1).unwrap_or("").to_string()
+        out
+    }
+
+    async fn body_of(c: impl AsyncRead + Unpin) -> String {
+        answer_of(c).await.split("\r\n\r\n").nth(1).unwrap_or("").to_string()
+    }
+
+    fn mode(p: &Path) -> u32 {
+        std::fs::metadata(p).unwrap().permissions().mode() & 0o777
+    }
+
+    fn nothing() -> OnReceived {
+        Arc::new(|_| None)
+    }
+
+    // 4rtofl/Gasho.Epic#1425
+    #[tokio::test]
+    async fn the_hook_socket_is_its_owners_alone_in_a_folder_that_is_too() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
+        let socket = hook_socket_of(dir.path(), 7741);
+        assert_eq!(socket, dir.path().join("hooks-7741.sock"));
+        // Left by a gasho-daemon that ended: replaced.
+        drop(std::os::unix::net::UnixListener::bind(&socket).unwrap());
+        start_hook_socket(&socket, None, nothing()).await.unwrap();
+        assert_eq!(mode(dir.path()), 0o700);
+        assert_eq!(mode(&socket), 0o600);
+        let stop = json!({ "hook_event_name": "Stop", "session_id": "s1" });
+        assert!(
+            answer_of(post(&socket, &stop).await)
+                .await
+                .starts_with("HTTP/1.1 200 OK\r\n")
+        );
+
+        // One that answers is another gasho-daemon's, and is left alone.
+        let second = start_hook_socket(&socket, None, nothing()).await;
+        assert!(matches!(second, Err(SocketError::Taken)), "{second:?}");
+        assert!(UnixStream::connect(&socket).await.is_ok());
+
+        // A path too long for a socket, and a folder that is not this user's: no socket.
+        let long = dir.path().join("x".repeat(100));
+        std::fs::create_dir(&long).unwrap();
+        let socket = hook_socket_of(&long, 7741);
+        let made = start_hook_socket(&socket, None, nothing()).await;
+        assert!(matches!(made, Err(SocketError::Other(_))), "{made:?}");
+        assert!(!socket.exists());
+        if crate::claude_tmp::uid() != 0 {
+            let socket = hook_socket_of(Path::new("/usr"), 7741);
+            let made = start_hook_socket(&socket, None, nothing()).await;
+            assert!(matches!(made, Err(SocketError::Other(_))), "{made:?}");
+            assert!(!socket.exists());
+        }
+    }
+
+    // 4rtofl/Gasho.Epic#1425: what the sessions an older version started post to the port.
+    #[tokio::test]
+    async fn the_port_takes_the_questions_and_the_status_line_of_older_sessions_and_refuses_the_other_hooks() {
+        let got = Arc::new(Mutex::new(Vec::<Value>::new()));
+        let answer = json!({ "hookSpecificOutput": { "hookEventName": "PermissionRequest", "decision": { "behavior": "allow" } } });
+        let on: OnReceived = {
+            let (got, answer) = (got.clone(), answer.clone());
+            Arc::new(move |r| match r {
+                Received::Hook(p) => {
+                    got.lock().unwrap().push(p);
+                    let (tx, rx) = oneshot::channel();
+                    tx.send(Some(answer.clone())).unwrap();
+                    Some(Hold {
+                        reply: rx,
+                        dropped: None,
+                    })
+                }
+                Received::StatusLine(p) => {
+                    got.lock().unwrap().push(p);
+                    None
+                }
+            })
+        };
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        serve_port(listener, None, on);
+        let send = async |path: &str, body: &Value| {
+            let c = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+            answer_of(post_on(c, path, body).await).await
+        };
+
+        let question =
+            json!({ "hook_event_name": "PermissionRequest", "session_id": "s1", "tool_name": "AskUserQuestion" });
+        let said = send("/hooks", &question).await;
+        assert!(said.starts_with("HTTP/1.1 200 OK\r\n"), "{said}");
+        assert_eq!(
+            serde_json::from_str::<Value>(said.split("\r\n\r\n").nth(1).unwrap()).unwrap(),
+            answer
+        );
+        let line = json!({ "session_id": "s1", "context_window": {} });
+        assert!(send("/statusline", &line).await.starts_with("HTTP/1.1 200 OK\r\n"));
+        assert_eq!(*got.lock().unwrap(), [question, line]);
+
+        got.lock().unwrap().clear();
+        for event in HOOK_EVENTS {
+            for tool in ["Bash", "AskUserQuestion"] {
+                if (event, tool) == ("PermissionRequest", "AskUserQuestion") {
+                    continue;
+                }
+                let hook = json!({ "hook_event_name": event, "session_id": "s1", "tool_name": tool });
+                let said = send("/hooks", &hook).await;
+                assert!(said.starts_with("HTTP/1.1 403 Forbidden\r\n"), "{event} {tool}: {said}");
+            }
+        }
+        assert_eq!(*got.lock().unwrap(), Vec::<Value>::new());
+    }
+
+    // The hooks' URL says which gasho-daemon they are for, by its port: this session's, else the one of the state folder.
+    #[test]
+    fn the_relays_url_names_the_socket_it_goes_to() {
+        let state = Path::new("/state");
+        let of = |url: &str, session: Option<&str>| relay_socket(url, session.map(PathBuf::from), state);
+        let default = Some(PathBuf::from("/state/hooks-7741.sock"));
+        assert_eq!(of("http://127.0.0.1:7741/hooks", None), default);
+        assert_eq!(
+            of("http://127.0.0.1:7741/hooks", Some("/other/hooks-7741.sock")),
+            Some(PathBuf::from("/other/hooks-7741.sock"))
+        );
+        assert_eq!(
+            of("http://127.0.0.1:7741/hooks", Some("/other/hooks-7811.sock")),
+            default
+        );
+        assert_eq!(of("http://127.0.0.1:x/hooks", None), None);
+        assert_eq!(of("https://example.com/hooks", None), None);
     }
 
     /// permissions.test.ts: the hook server holds a PermissionRequest until it is answered, answers other hooks at
@@ -645,12 +778,12 @@ mod tests {
                     })
                 })
             };
-            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-            let port = listener.local_addr().unwrap().port();
-            serve(listener, None, on);
-            let stop = post(port, &json!({ "hook_event_name": "Stop", "session_id": "s1" })).await;
+            let dir = tempfile::tempdir().unwrap();
+            let socket = &hook_socket_of(dir.path(), 7741);
+            start_hook_socket(socket, None, on).await.unwrap();
+            let stop = post(socket, &json!({ "hook_event_name": "Stop", "session_id": "s1" })).await;
             assert_eq!(body_of(stop).await, "");
-            let held = post(port, &json!({ "hook_event_name": "PermissionRequest", "session_id": "s1" })).await;
+            let held = post(socket, &json!({ "hook_event_name": "PermissionRequest", "session_id": "s1" })).await;
             while replies.lock().unwrap().is_empty() {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
@@ -661,7 +794,7 @@ mod tests {
             assert_eq!(*dropped.lock().unwrap(), 0);
 
             // Claude Code gives up (closes the connection): the request is dropped.
-            let gone = post(port, &json!({ "hook_event_name": "PermissionRequest", "session_id": "s1" })).await;
+            let gone = post(socket, &json!({ "hook_event_name": "PermissionRequest", "session_id": "s1" })).await;
             while replies.lock().unwrap().is_empty() {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
@@ -696,11 +829,11 @@ mod tests {
                 })
             })
         };
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let port = listener.local_addr().unwrap().port();
-        serve(listener, None, on);
+        let dir = tempfile::tempdir().unwrap();
+        let socket = hook_socket_of(dir.path(), 7741);
+        start_hook_socket(&socket, None, on).await.unwrap();
         let mut c = post(
-            port,
+            &socket,
             &json!({ "hook_event_name": "PreToolUse", "session_id": "s1", "tool_use_id": "t1" }),
         )
         .await;
@@ -986,12 +1119,12 @@ mod tests {
                 })
             })
         };
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let url = hook_url(listener.local_addr().unwrap().port());
-        serve(listener, Some("s3".into()), on);
+        let dir = tempfile::tempdir().unwrap();
+        let socket = hook_socket_of(dir.path(), 7741);
+        start_hook_socket(&socket, Some("s3".into()), on).await.unwrap();
         let send = |input: &'static str, secret: Option<&'static str>| {
-            let url = url.clone();
-            tokio::task::spawn_blocking(move || relay(&url, input.as_bytes(), secret))
+            let socket = socket.clone();
+            tokio::task::spawn_blocking(move || relay(&socket, input.as_bytes(), secret))
         };
         let reply = send(
             r#"{"hook_event_name":"PermissionRequest","session_id":"s1"}"#,
@@ -1010,9 +1143,7 @@ mod tests {
         // Without the secret: refused (401), and not passed on.
         assert_eq!(send("{}", None).await.unwrap(), None);
         assert_eq!(got.lock().unwrap().len(), 2);
-        let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let away = hook_url(free.local_addr().unwrap().port());
-        drop(free);
+        let away = hook_socket_of(dir.path(), 7811);
         let none = tokio::task::spawn_blocking(move || relay(&away, b"{}", None))
             .await
             .unwrap();
