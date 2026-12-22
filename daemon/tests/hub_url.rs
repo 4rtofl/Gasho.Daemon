@@ -214,6 +214,14 @@ fn own_address() -> Option<IpAddr> {
     (!ip.is_loopback() && !ip.is_unspecified()).then_some(ip)
 }
 
+/// What `doctor` says of the Gasho server: its mark (✓, ✗), and the rest of the line.
+fn doctor_of_server(out: &str) -> (&str, &str) {
+    out.lines()
+        .filter_map(|l| l.split_once(' '))
+        .find_map(|(mark, rest)| Some((mark, rest.strip_prefix("Gasho サーバー")?.trim())))
+        .unwrap_or_else(|| panic!("nothing of the Gasho server: {out}"))
+}
+
 fn texts(o: &Output) -> (String, String) {
     (
         String::from_utf8_lossy(&o.stdout).into_owned(),
@@ -297,7 +305,7 @@ fn register_and_doctor_tell_of_http_but_for_this_machine() {
     assert!(out.contains("not encrypted"), "{out}");
     let (out, _) = texts(&m.command(&["doctor"]).env("ALL_PROXY", &url).output().unwrap());
     assert!(out.contains("暗号化されません"), "{out}");
-    assert!(out.contains("つながります"), "{out}");
+    assert_eq!(doctor_of_server(&out), ("✓", "つながります"));
 
     let m = Machine::new("quiet");
     let o = m
@@ -310,7 +318,7 @@ fn register_and_doctor_tell_of_http_but_for_this_machine() {
     assert!(!out.contains("not encrypted"), "{out}");
     let (out, _) = texts(&m.command(&["doctor"]).output().unwrap());
     assert!(!out.contains("暗号化されません"), "{out}");
-    assert!(out.contains("つながります"), "{out}");
+    assert_eq!(doctor_of_server(&out), ("✓", "つながります"));
 }
 
 // 3
@@ -346,8 +354,8 @@ fn a_url_that_is_not_followed_leaves_the_registration_and_the_log_and_doctor_say
     assert!(d.logged(&elsewhere));
     let (out, _) = texts(&m.command(&["doctor"]).output().unwrap());
     assert!(out.contains("登録し直してください"), "{out}");
-    assert!(out.contains(&elsewhere), "{out}");
-    assert!(!out.contains("つながります"), "{out}");
+    let (mark, said) = doctor_of_server(&out);
+    assert!(mark == "✗" && said.contains(&elsewhere), "{out}");
     assert_eq!(m.registration(), before);
     assert!(hellos.try_recv().is_err());
 }
