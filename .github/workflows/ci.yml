@@ -198,6 +198,8 @@ jobs:
   #
   # A draft pull request skips it, under another name: GitHub counts a skipped job as a success, and darwin-arm64 is a
   # required check, so under its own name the pull request would merge as soon as it is no longer a draft, without macOS.
+  # GitHub does not evaluate the name of a job it skips: the check's name is the expression's own text, which is not
+  # darwin-arm64 either. So the name must stay an expression.
   darwin:
     name: ${{ github.event.pull_request.draft && 'macOS (not in a draft)' || 'darwin-arm64' }}
     if: ${{ !github.event.pull_request.draft }}
