@@ -22,11 +22,12 @@ use crate::files::{list_dir, read_file_at, write_file_at};
 use crate::git::{github_repo_of, nested_repos};
 use crate::git_graph::read_git_graph;
 use crate::log;
-use crate::media::{MediaFailed, attached_file, read_media_part};
+use crate::media::{MediaFailed, file_in, read_media_part};
 use crate::skills::{SkillPlaces, list_skills};
 use crate::util::{home_dir, now_ms};
 
 const NO_SESSION: &str = "このセッションは見つかりません。";
+const NOT_SHOWN: &str = "この会話で Claude が送ったファイルでも、添付したファイルでも、セッションのフォルダーの中のファイルでもありません。";
 
 /// The usage limits usage.get read: Claude Code's, Codex's or Antigravity's.
 enum Limits {
@@ -115,20 +116,27 @@ impl Daemon {
                 length,
             } => spawn(self, move |d| async move {
                 // Only one that the session's conversation sent, wherever it is (Claude sends screenshots from its
-                // scratchpad, outside the session's folder), or one the user attached to it, in its attachment folders.
+                // scratchpad, outside the session's folder), one the user attached to it, in its attachment folders, or
+                // one in the session's folder, whose files the screen reads by file.get too.
                 let file = match d.sent_file(&session_id, &path).await {
                     Some(true) => Ok(path),
-                    sent => match attached_file(&d.attachment_dirs(&session_id), &path).await {
-                        Some(file) => file,
-                        None if sent.is_none() => Err(MediaFailed {
-                            error: NO_SESSION.into(),
-                            not_found: true,
-                        }),
-                        None => Err(MediaFailed {
-                            error: "この会話で Claude が送ったファイルでも、添付したファイルでもありません。".into(),
-                            not_found: false,
-                        }),
-                    },
+                    sent => {
+                        let folder = d.folder_of(&session_id).await;
+                        let known = sent.is_some() || folder.is_some();
+                        let mut dirs = d.attachment_dirs(&session_id);
+                        dirs.extend(folder);
+                        match file_in(&dirs, &path).await {
+                            Some(file) => file,
+                            None if !known => Err(MediaFailed {
+                                error: NO_SESSION.into(),
+                                not_found: true,
+                            }),
+                            None => Err(MediaFailed {
+                                error: NOT_SHOWN.into(),
+                                not_found: false,
+                            }),
+                        }
+                    }
                 };
                 let read = match file {
                     Ok(file) => read_media_part(&file, offset, length).await,
