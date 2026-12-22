@@ -221,6 +221,49 @@ struct Host {
 }
 
 impl Host {
+    /// The host of `program`, which runs already; what is typed into it goes to `to_program`.
+    fn new(
+        cfg: Config,
+        config_file: PathBuf,
+        started_at: u64,
+        program: pty::Spawned,
+        to_program: Sender<Vec<u8>>,
+    ) -> Arc<Host> {
+        let term_config = term::Config {
+            scrolling_history: SCROLLBACK,
+            kitty_keyboard: false,
+            osc52: term::Osc52::Disabled,
+            ..Default::default()
+        };
+        let term = Term::new(
+            term_config,
+            &Size {
+                cols: cfg.cols.into(),
+                rows: cfg.rows.into(),
+            },
+            Answers(to_program.clone()),
+        );
+        Arc::new(Host {
+            config_file,
+            started_at,
+            pid: program.pid,
+            master: program.master,
+            to_program,
+            exited: AtomicBool::new(false),
+            state: Mutex::new(State {
+                term,
+                parser: Processor::new(),
+                exited: None,
+                drained: false,
+                viewers: Vec::new(),
+                next_viewer: 0,
+                closing: false,
+            }),
+            changed: Condvar::new(),
+            cfg,
+        })
+    }
+
     fn log(&self, what: &str) {
         println!("{} [terminal {}] {what}", iso_now(), self.cfg.name);
     }
@@ -698,39 +741,7 @@ fn main() {
     };
 
     let (to_program, typed) = mpsc::channel();
-    let term_config = term::Config {
-        scrolling_history: SCROLLBACK,
-        kitty_keyboard: false,
-        osc52: term::Osc52::Disabled,
-        ..Default::default()
-    };
-    let term = Term::new(
-        term_config,
-        &Size {
-            cols: cfg.cols.into(),
-            rows: cfg.rows.into(),
-        },
-        Answers(to_program.clone()),
-    );
-    let host = Arc::new(Host {
-        config_file,
-        started_at,
-        pid: spawned.pid,
-        master: spawned.master,
-        to_program,
-        exited: AtomicBool::new(false),
-        state: Mutex::new(State {
-            term,
-            parser: Processor::new(),
-            exited: None,
-            drained: false,
-            viewers: Vec::new(),
-            next_viewer: 0,
-            closing: false,
-        }),
-        changed: Condvar::new(),
-        cfg,
-    });
+    let host = Host::new(cfg, config_file, started_at, spawned, to_program);
     host.log(&format!(
         "started {} {} (pid {}) in {}",
         host.cfg.file,
@@ -760,6 +771,45 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::screen::{key_bytes, paste_bytes};
+    use super::*;
+
+    // 4rtofl/Gasho.Epic#1366: gasho-daemon took a host that was slow to answer for one that is gone.
+    #[test]
+    fn hello_is_answered_while_the_screen_is_held_for_much_output() {
+        let cfg = Config {
+            name: "gasho-busy".into(),
+            socket: "/nonexistent/gasho-busy.sock".into(),
+            file: "/bin/sh".into(),
+            args: Vec::new(),
+            cwd: "/".into(),
+            env: Vec::new(),
+            cols: 80,
+            rows: 24,
+        };
+        // Neither a program nor a terminal: nothing here writes to them.
+        let program = pty::Spawned {
+            master: fs::File::open("/dev/null").unwrap().into(),
+            pid: 4242,
+        };
+        let (to_program, _typed) = mpsc::channel();
+        let host = Host::new(cfg, "/nonexistent/gasho-busy.json".into(), 0, program, to_program);
+        // As read_program holds it while it draws what the program wrote.
+        let _held = host.lock();
+        let (theirs, mut ours) = UnixStream::pair().unwrap();
+        let serving = host.clone();
+        thread::spawn(move || serve(serving, theirs));
+        ours.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        ours.write_all(b"{\"op\":\"hello\"}\n").unwrap();
+        let mut said = String::new();
+        BufReader::new(ours)
+            .read_line(&mut said)
+            .expect("an answer while the screen is held");
+        let said: Value = serde_json::from_str(&said).unwrap();
+        assert_eq!(said["ok"], true);
+        assert_eq!(said["pid"], 4242);
+        assert_eq!(said["viewers"], 0);
+        assert_eq!(said.get("exited"), None);
+    }
 
     // terminal.test.ts:81
     #[test]

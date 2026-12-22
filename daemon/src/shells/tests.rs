@@ -60,13 +60,17 @@ fn env(home: &std::path::Path) -> IndexMap<String, String> {
 
 impl Fixture {
     fn new(host: PathBuf, dir: PathBuf, home: &std::path::Path) -> Fixture {
+        Fixture::with(host, dir, env(home), false)
+    }
+
+    fn with(host: PathBuf, dir: PathBuf, env: IndexMap<String, String>, scopes: bool) -> Fixture {
         let sent: Arc<Mutex<Vec<DaemonToHub>>> = Arc::default();
         let pending = Arc::new(AtomicUsize::new(0));
         let shells = Shells::new(
             dir.clone(),
-            env(home),
+            env,
             host,
-            false,
+            scopes,
             {
                 let sent = sent.clone();
                 Arc::new(move |m| sent.lock().unwrap().push(m))
@@ -160,6 +164,15 @@ impl Fixture {
                     .count()
             })
             .unwrap_or(0)
+    }
+
+    /// Opens `terminal` on the shell of `work`, and tells the shell's PID.
+    async fn open_shell(&self, terminal: &str, work: &tempfile::TempDir) -> i64 {
+        self.shells.open(terminal.into(), folder(work), 80, 24).await;
+        assert_eq!(self.opened(terminal), Some(None));
+        self.until("the screen", |f| f.resets_of(terminal) == 1).await;
+        let name = shell_name(&folder(work).unwrap());
+        self.shells.terminals.hello(&name).await.unwrap().pid
     }
 
     async fn end_all(&self) {
@@ -361,6 +374,155 @@ fn a_terminal_of_no_session_and_one_shell_too_many_are_refused() {
         assert_eq!(f.opened("again"), Some(None));
         assert_eq!(f.sockets(), MAX_SHELLS);
         f.end_all().await;
+    });
+}
+
+/// What a terminal is told of a shell whose host does not answer.
+const NO_ANSWER: &str = "シェルが応答していません。少し待って、もう一度開いてください。";
+/// How long the Gasho server waits for the answer to terminal.open.
+const SERVER_WAIT: Duration = Duration::from_secs(15);
+
+// 4rtofl/Gasho.Epic#1366: the host of a shell that runs is stopped, so that connections to it are taken (the system
+// does) and not answered, as those to one that is too busy.
+async fn a_shell_slow_to_answer_is_kept(f: &Fixture, work: &tempfile::TempDir) {
+    let shell = f.open_shell("before", work).await;
+    f.shells.input("before", "echo kept-$((40+2))\r".into());
+    f.until("what it showed", |f| f.screen_of("before").contains("kept-42"))
+        .await;
+    f.shells.close("before");
+
+    let host = parent_of(shell);
+    crate::managed::signal(host, libc::SIGSTOP);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let asked = Instant::now();
+    // The panels of three browsers at once: none waits for the others.
+    tokio::join!(
+        f.shells.open("slow1".into(), folder(work), 80, 24),
+        f.shells.open("slow2".into(), folder(work), 80, 24),
+        f.shells.open("slow3".into(), folder(work), 80, 24),
+    );
+    let took = asked.elapsed();
+    // Before anything that may fail: a stopped host could not be ended.
+    crate::managed::signal(host, libc::SIGCONT);
+    for t in ["slow1", "slow2", "slow3"] {
+        assert_eq!(f.opened(t), Some(Some(NO_ANSWER.into())));
+    }
+    assert!(took < SERVER_WAIT, "{took:?}");
+    assert_eq!(f.sockets(), 1);
+
+    // It answers again: the same shell, with what it showed.
+    assert_eq!(f.open_shell("after", work).await, shell);
+    f.until("the screen as it was", |f| f.screen_of("after").contains("kept-42"))
+        .await;
+    f.end_all().await;
+}
+
+#[test]
+fn a_shell_slow_to_answer_is_not_started_again_and_is_found_as_it_was_once_it_answers() {
+    let Some(host) = built_host() else { return };
+    rt().block_on(async {
+        let state = temp();
+        let work = temp();
+        let f = Fixture::new(host, state.path().join("shells"), work.path());
+        a_shell_slow_to_answer_is_kept(&f, &work).await;
+    });
+}
+
+/// A systemd-run that runs its command (after "--") as `--scope` does, and refuses a second scope of one name. The
+/// names it gave are in `units`, beside it.
+const FAKE_SYSTEMD_RUN: &str = r#"#!/bin/sh
+units="$(dirname "$0")/units"
+for a; do
+  case "$a" in
+    --) break;;
+    --unit=*)
+      if grep -qx "${a#--unit=}" "$units" 2>/dev/null; then
+        echo "Failed to start transient scope unit: Unit ${a#--unit=}.scope already exists." >&2
+        exit 1
+      fi
+      echo "${a#--unit=}" >> "$units";;
+  esac
+done
+while [ "$1" != "--" ]; do shift; done
+shift
+exec "$@"
+"#;
+
+#[test]
+fn a_shell_in_a_scope_of_its_own_that_is_slow_to_answer_is_kept_too() {
+    use std::os::unix::fs::PermissionsExt;
+    let Some(host) = built_host() else { return };
+    rt().block_on(async {
+        let state = temp();
+        let work = temp();
+        let bin = state.path().join("bin");
+        std::fs::create_dir(&bin).unwrap();
+        let systemd_run = bin.join("systemd-run");
+        std::fs::write(&systemd_run, FAKE_SYSTEMD_RUN).unwrap();
+        std::fs::set_permissions(&systemd_run, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut env = env(work.path());
+        env.insert("PATH".into(), format!("{}:/usr/bin:/bin", bin.display()));
+        let f = Fixture::with(host, state.path().join("shells"), env, true);
+        a_shell_slow_to_answer_is_kept(&f, &work).await;
+        // It did run in a scope.
+        let name = shell_name(&folder(&work).unwrap());
+        let units = std::fs::read_to_string(bin.join("units")).unwrap();
+        assert_eq!(units, format!("{name}\n"));
+    });
+}
+
+#[test]
+fn a_shell_whose_host_died_and_left_its_socket_is_started_again() {
+    let Some(host) = built_host() else { return };
+    rt().block_on(async {
+        let state = temp();
+        let work = temp();
+        let f = Fixture::new(host, state.path().join("shells"), work.path());
+        let first = f.open_shell("t1", &work).await;
+        let host_pid = parent_of(first);
+        crate::managed::signal(host_pid, libc::SIGKILL);
+        f.until("its host gone", |_| ended(host_pid)).await;
+        assert_eq!(f.sockets(), 1);
+        assert_ne!(f.open_shell("t2", &work).await, first);
+        assert_eq!(f.sockets(), 1);
+        f.end_all().await;
+    });
+}
+
+#[test]
+fn a_shell_that_exited_is_started_again() {
+    let Some(host) = built_host() else { return };
+    rt().block_on(async {
+        let state = temp();
+        let work = temp();
+        let f = Fixture::new(host, state.path().join("shells"), work.path());
+        let first = f.open_shell("t1", &work).await;
+        f.shells.input("t1", "exit\r".into());
+        f.until("the end", |f| f.exit_of("t1").is_some()).await;
+        assert_ne!(f.open_shell("t2", &work).await, first);
+        assert_eq!(f.sockets(), 1);
+        f.end_all().await;
+    });
+}
+
+#[test]
+fn hosts_that_do_not_answer_count_among_the_shells_that_run() {
+    rt().block_on(async {
+        let state = temp();
+        let work = temp();
+        let dir = state.path().join("shells");
+        std::fs::create_dir(&dir).unwrap();
+        // No host to start one more with: it is refused before.
+        let f = Fixture::new("/nonexistent".into(), dir.clone(), work.path());
+        // They take connections (the system does), and answer none.
+        let _slow: Vec<_> = (0..MAX_SHELLS)
+            .map(|i| std::os::unix::net::UnixListener::bind(dir.join(format!("gasho-shell-{i}.sock"))).unwrap())
+            .collect();
+        let asked = Instant::now();
+        f.shells.open("over".into(), folder(&work), 80, 24).await;
+        assert_eq!(f.opened("over"), Some(Some(too_many())));
+        assert!(asked.elapsed() < SERVER_WAIT, "{:?}", asked.elapsed());
+        assert_eq!(f.sockets(), MAX_SHELLS);
     });
 }
 
