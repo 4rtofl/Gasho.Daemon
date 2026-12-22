@@ -186,6 +186,7 @@ async fn a_session_of_codex_is_started_listed_read_typed_into_and_removed_as_fro
             profile: None,
             account: None,
             tables: None,
+            g2rusl: None,
         },
     )
     .await;
@@ -237,6 +238,7 @@ async fn a_session_of_codex_is_started_listed_read_typed_into_and_removed_as_fro
             agent_effort: None,
             files: None,
             via: None,
+            simplify: None,
         },
     )
     .await;
@@ -294,7 +296,7 @@ async fn a_session_of_codex_is_started_listed_read_typed_into_and_removed_as_fro
         .expect("the agents told");
     assert_eq!(
         capabilities["agents"]["codex"]["operations"],
-        json!(["files", "skills", "shell", "fork", "background"])
+        json!(["files", "skills", "shell", "fork", "background", "simplify"])
     );
     let r = ask(
         &d,
@@ -410,6 +412,7 @@ fn input(request_id: &str, text: &str) -> HubToDaemon {
         agent_effort: None,
         files: None,
         via: None,
+        simplify: None,
     }
 }
 
@@ -435,6 +438,7 @@ async fn a_session_of_codex_has_its_turns_their_titles_and_its_inputs_waiting_as
             profile: None,
             account: None,
             tables: None,
+            g2rusl: None,
         },
     )
     .await;
@@ -584,6 +588,7 @@ async fn once_codex_lists_its_models_its_sessions_switch_the_model_and_effort_le
         profile: None,
         account: None,
         tables: None,
+        g2rusl: None,
     };
     assert_eq!(ask(&d, &mut sent, &mut seen, launch).await["ok"], true);
     // Before the models are read, Codex's sessions switch nothing.
@@ -596,7 +601,10 @@ async fn once_codex_lists_its_models_its_sessions_switch_the_model_and_effort_le
             first["agents"]["codex"]["operations"].clone(),
             first["agents"]["codex"].get("models")
         ),
-        (json!(["files", "skills", "shell", "fork", "background"]), None)
+        (
+            json!(["files", "skills", "shell", "fork", "background", "simplify"]),
+            None
+        )
     );
 
     until("the models", 5000, || {
@@ -607,7 +615,16 @@ async fn once_codex_lists_its_models_its_sessions_switch_the_model_and_effort_le
     let codex = codex_told(&seen).unwrap();
     assert_eq!(
         codex["operations"],
-        json!(["files", "skills", "shell", "fork", "background", "model", "effort"])
+        json!([
+            "files",
+            "skills",
+            "shell",
+            "fork",
+            "background",
+            "simplify",
+            "model",
+            "effort"
+        ])
     );
     assert_eq!(
         codex["models"],
@@ -628,6 +645,7 @@ async fn once_codex_lists_its_models_its_sessions_switch_the_model_and_effort_le
         agent_effort: Some("high".into()),
         files: None,
         via: None,
+        simplify: None,
     };
     let r = ask(&d, &mut sent, &mut seen, input("unknown", Some("gpt-z"), None)).await;
     assert_eq!(r["error"], "このモデルは、この working server の Codex にありません。");
@@ -707,6 +725,7 @@ async fn a_text_that_starts_with_an_exclamation_mark_runs_in_codexs_shell_only_w
             agent_effort: None,
             files: None,
             via: None,
+            simplify: None,
         },
     )
     .await;
@@ -737,6 +756,7 @@ async fn a_text_that_starts_with_an_exclamation_mark_runs_in_codexs_shell_only_w
                 data: base64::Engine::encode(&base64::engine::general_purpose::STANDARD, b"a"),
             }]),
             via: None,
+            simplify: None,
         },
     )
     .await;
@@ -798,6 +818,7 @@ async fn codex_starts_at_the_effort_level_session_launch_names_and_otherwise_at_
             profile: None,
             account: None,
             tables: None,
+            g2rusl: None,
         },
     )
     .await;
@@ -867,6 +888,7 @@ async fn codex_starts_with_the_defaults_of_agent_defaults_from_the_screen_and_th
             profile: None,
             account: None,
             tables: None,
+            g2rusl: None,
         },
     )
     .await;
@@ -1052,7 +1074,7 @@ async fn files_sent_to_a_session_of_codex_are_kept_mentioned_and_its_images_show
             None,
             false,
             false,
-            false,
+            Default::default(),
             None,
         )
         .await;
@@ -1073,6 +1095,7 @@ async fn files_sent_to_a_session_of_codex_are_kept_mentioned_and_its_images_show
         agent_effort: None,
         files: Some(files),
         via: None,
+        simplify: None,
     };
 
     // An image by its bytes, whatever its name says; any other file by its path only.
@@ -1162,6 +1185,7 @@ async fn launched(f: &Fixture, d: &Arc<Daemon>, sent: &mut UnboundedReceiver<Str
             profile: None,
             account: None,
             tables: None,
+            g2rusl: None,
         },
     )
     .await;
@@ -1177,7 +1201,7 @@ async fn a_session_of_codex_is_forked_from_gashos_screen_and_through_the_control
     let capabilities = seen.iter().rev().find(|m| m["type"] == "capabilities").unwrap();
     assert_eq!(
         capabilities["agents"]["codex"]["operations"],
-        json!(["files", "skills", "shell", "fork", "background"])
+        json!(["files", "skills", "shell", "fork", "background", "simplify"])
     );
     // Chats of Claude Code and of Codex are started here.
     assert_eq!(capabilities["profiles"], json!(["chat"]));
@@ -1372,6 +1396,7 @@ async fn a_chat_of_codex_is_started_from_gashos_screen_read_only_and_marked_in_t
             profile: Some(gasho_protocol::SessionProfile::Chat),
             account: None,
             tables: None,
+            g2rusl: None,
         },
     )
     .await;
@@ -1444,6 +1469,7 @@ async fn a_session_of_codex_runs_with_the_account_asked_for_and_a_switch_stops_n
         profile: None,
         account: account.map(String::from),
         tables: None,
+        g2rusl: None,
     };
 
     // Also before the Gasho server tells any Beta feature (Stable).
@@ -1584,6 +1610,7 @@ fn launch_codex(folder: &str, id: &str, account: Option<&str>) -> HubToDaemon {
         profile: None,
         account: account.map(String::from),
         tables: None,
+        g2rusl: None,
     }
 }
 
@@ -1600,6 +1627,7 @@ fn typed(id: &str, session_id: &str, text: &str) -> HubToDaemon {
         agent_effort: None,
         files: None,
         via: None,
+        simplify: None,
     }
 }
 
@@ -1652,7 +1680,7 @@ async fn with_the_setting_codex_acp_on_a_session_of_codex_runs_over_codex_acp_an
             .page(&id, None, 100)
             .0
             .iter()
-            .any(|e| e.blocks.iter().any(|b| matches!(b, gasho_protocol::TranscriptBlock::Text { text } if text.starts_with("<bash-stdout>ここ"))))
+            .any(|e| e.blocks.iter().any(|b| matches!(b, gasho_protocol::TranscriptBlock::Text { text, .. } if text.starts_with("<bash-stdout>ここ"))))
     })
     .await;
     assert_eq!(acp.params("session/prompt").len(), 1);
@@ -1776,7 +1804,7 @@ fn texts_of(d: &Daemon, id: &str) -> Vec<String> {
         .into_iter()
         .flat_map(|e| e.blocks)
         .filter_map(|b| match b {
-            gasho_protocol::TranscriptBlock::Text { text } => Some(text),
+            gasho_protocol::TranscriptBlock::Text { text, .. } => Some(text),
             _ => None,
         })
         .collect()
@@ -2278,6 +2306,7 @@ async fn with_codex_acp_on_a_chat_of_codex_runs_over_codex_acp_read_only_without
             profile: Some(gasho_protocol::SessionProfile::Chat),
             account: None,
             tables: None,
+            g2rusl: None,
         },
     )
     .await;

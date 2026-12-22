@@ -228,7 +228,7 @@ impl Setup {
             .flat_map(|e| {
                 let role = e.role;
                 e.blocks.into_iter().filter_map(move |b| match b {
-                    TranscriptBlock::Text { text } => Some((role, text)),
+                    TranscriptBlock::Text { text, .. } => Some((role, text)),
                     TranscriptBlock::ToolUse { name, .. } => Some((role, format!("tool_use {name}"))),
                     TranscriptBlock::ToolResult { content, is_error, .. } => {
                         Some((role, format!("tool_result {is_error} {content}")))
@@ -1506,7 +1506,17 @@ async fn after_session_resume_and_session_load_the_model_is_set_again_before_the
     };
     let (loaded, warning) = s
         .sessions
-        .start(&s.cwd, None, None, Some(&defaults), None, false, false, false, None)
+        .start(
+            &s.cwd,
+            None,
+            None,
+            Some(&defaults),
+            None,
+            false,
+            false,
+            Default::default(),
+            None,
+        )
         .await
         .unwrap();
     assert_eq!(warning, None);
@@ -1576,7 +1586,17 @@ async fn a_session_starts_on_the_defaults_agy_offers_and_says_why_it_leaves_out_
         let cwd = s.cwd.clone();
         async move {
             sessions
-                .start(&cwd, None, asked, Some(&defaults), None, false, false, false, None)
+                .start(
+                    &cwd,
+                    None,
+                    asked,
+                    Some(&defaults),
+                    None,
+                    false,
+                    false,
+                    Default::default(),
+                    None,
+                )
                 .await
                 .unwrap()
         }
@@ -1617,7 +1637,7 @@ async fn a_chat_starts_agy_with_its_agent_and_without_gashos_rule_and_starts_it_
     let s = Setup::new();
     let (id, _) = s
         .sessions
-        .start(&s.cwd, None, None, None, None, true, false, false, None)
+        .start(&s.cwd, None, None, None, None, true, false, Default::default(), None)
         .await
         .unwrap();
     assert_eq!(last_start(&s), CHAT_START);
@@ -1766,7 +1786,7 @@ async fn a_conversation_has_set_steps_and_is_given_the_tools_of_one_started_now_
     );
     let (chat, _) = s
         .sessions
-        .start(&s.cwd, None, None, None, None, true, false, false, None)
+        .start(&s.cwd, None, None, None, None, true, false, Default::default(), None)
         .await
         .unwrap();
     assert_eq!(s.agy.received("session/new")[2]["params"]["mcpServers"], json!([]));
@@ -1974,7 +1994,7 @@ async fn a_session_starts_in_auto_and_is_put_in_it_again_after_session_resume_an
     // Never used: it comes back with session/load.
     let (loaded, warning) = s
         .sessions
-        .start(&s.cwd, None, None, None, None, false, false, false, None)
+        .start(&s.cwd, None, None, None, None, false, false, Default::default(), None)
         .await
         .unwrap();
     assert_eq!(warning, None);
@@ -2001,7 +2021,7 @@ async fn without_auto_a_session_starts_in_the_default_mode_and_says_so_at_its_st
     s.agy.world.lock().unwrap().without_auto = true;
     let (id, warning) = s
         .sessions
-        .start(&s.cwd, None, None, None, None, false, false, false, None)
+        .start(&s.cwd, None, None, None, None, false, false, Default::default(), None)
         .await
         .unwrap();
     assert_eq!(
@@ -2030,7 +2050,7 @@ async fn when_agy_refuses_auto_a_session_starts_in_the_default_mode_with_agys_re
     s.agy.world.lock().unwrap().refuse_auto = true;
     let (id, warning) = s
         .sessions
-        .start(&s.cwd, None, None, None, None, false, false, false, None)
+        .start(&s.cwd, None, None, None, None, false, false, Default::default(), None)
         .await
         .unwrap();
     let warning = warning.expect("a warning");
@@ -2051,7 +2071,7 @@ async fn when_agy_stays_in_its_mode_without_an_error_a_session_starts_in_the_def
     s.agy.world.lock().unwrap().ignore_auto = true;
     let (id, warning) = s
         .sessions
-        .start(&s.cwd, None, None, None, None, false, false, false, None)
+        .start(&s.cwd, None, None, None, None, false, false, Default::default(), None)
         .await
         .unwrap();
     assert_eq!(
@@ -2292,4 +2312,167 @@ async fn gasho_daemon_stops_the_relays_no_session_of_its_own_runs_in_when_it_sta
     until(|| s.running_relays().len() == 1).await;
     assert!(!s.running_relays().contains(&orphan));
     assert!(s.info(&id).hibernation.is_none());
+}
+
+// ---- the cards of a reply (4rtofl/Gasho.Daemon#410) ----
+
+/// What agy 1.6.2 tells of a call of a tool of an MCP server: what its own tool was given has what the tool was.
+fn agy_checks(server: &str, call: &str, source: &str) -> Vec<Value> {
+    let raw = json!({ "ServerName": server, "ToolName": "g2_check", "Arguments": { "source": source } });
+    let update = |kind: &str, status: &str| json!({ "sessionUpdate": kind, "toolCallId": call, "name": "call_mcp_tool", "title": "g2_check", "kind": "other", "status": status, "rawInput": raw });
+    vec![
+        update("tool_call", "in_progress"),
+        update("tool_call_update", "completed"),
+    ]
+}
+
+/// What Qwen Code 0.30.3 tells of one: the call being prepared, then its input, then its end.
+fn qwen_checks(server: &str, call: &str, source: &str) -> Vec<Value> {
+    let meta = json!({ "toolName": format!("mcp__{server}__g2_check") });
+    vec![
+        json!({ "sessionUpdate": "tool_call", "toolCallId": call, "status": "pending", "title": "g2_check", "kind": "other", "rawInput": {}, "_meta": { "toolName": format!("mcp__{server}__g2_check"), "phase": "preparing" } }),
+        json!({ "sessionUpdate": "tool_call_update", "toolCallId": call, "status": "in_progress", "title": "g2_check", "kind": "other", "rawInput": { "source": source }, "_meta": meta }),
+        json!({ "sessionUpdate": "tool_call_update", "toolCallId": call, "status": "completed", "_meta": meta,
+            "content": [{ "type": "content", "content": { "type": "text", "text": "置けます。" } }] }),
+    ]
+}
+
+/// The texts of the cards of all `entries`, in order.
+fn sources_of(entries: &[TranscriptEntry]) -> Vec<String> {
+    entries
+        .iter()
+        .flat_map(crate::g2::tests::cards_of)
+        .map(|c| c.0)
+        .collect()
+}
+
+#[tokio::test]
+async fn the_cards_of_a_conversation_are_read_from_the_calls_agy_and_qwen_code_tell_and_are_kept() {
+    use crate::g2::tests::{BIKE, CHOOSE};
+    type Told = fn(&str, &str, &str) -> Vec<Value>;
+    for (s, told) in [(Setup::new(), agy_checks as Told), (Setup::qwen(), qwen_checks as Told)] {
+        let id = s.launch().await;
+        s.sessions.input(&id, said("区切り"), &AgySwitch::default()).await;
+        until(|| s.agy.received("session/prompt").len() == 1).await;
+        let calls = [told("gasho", "k1", BIKE), told("other", "k2", CHOOSE)].concat();
+        for update in calls {
+            s.agy.tell(&id, update);
+        }
+        let ticket = crate::g2::line_of;
+        s.agy
+            .say(&id, &format!("\n{}\n{}\n[g2:zzzzzz]\n", ticket(BIKE), ticket(CHOOSE)));
+        s.agy.release();
+        until(|| s.events().contains(&"Stop".to_string())).await;
+        s.idle(&id).await;
+        assert_eq!(sources_of(&s.appended.lock().unwrap()), [BIKE]);
+        assert_eq!(sources_of(&s.sessions.page(&id, None, 100).0), [BIKE]);
+        // Kept with the conversation over a restart of gasho-daemon.
+        until(|| std::fs::read_to_string(&s.file).is_ok_and(|t| t.contains("書きおわり"))).await;
+        let again = s.make();
+        again.load().await;
+        assert_eq!(sources_of(&again.page(&id, None, 100).0), [BIKE]);
+    }
+}
+
+#[tokio::test]
+async fn a_past_conversation_opened_again_has_its_cards_from_what_agy_plays_back() {
+    use crate::g2::tests::{BIKE, reply};
+    const PAST: &str = "11111111-1111-4111-8111-111111111111";
+    let s = Setup::new();
+    s.launch().await;
+    let calls: Vec<String> = agy_checks("gasho", "k1", BIKE).iter().map(Value::to_string).collect();
+    let placed = reply(BIKE);
+    let note = crate::g2::simplify::note();
+    s.agy.keep(
+        PAST,
+        &s.cwd,
+        "前の会話",
+        vec![
+            ("user", "前の質問"),
+            ("user", &note),
+            ("update", &calls[0]),
+            ("update", &calls[1]),
+            ("agent", &placed),
+        ],
+    );
+    s.sessions.history(&s.cwd, false).await;
+    let id = s.sessions.reopen(PAST, &|_| false, None).await.unwrap();
+    until(|| s.texts(&id).iter().any(|(r, _)| *r == Assistant)).await;
+    assert_eq!(sources_of(&s.sessions.page(&id, None, 100).0), [BIKE]);
+    // What was told with a message is not shown as the person's.
+    let by_person: Vec<String> = s
+        .texts(&id)
+        .into_iter()
+        .filter(|(r, t)| *r == User && !t.starts_with("tool_result"))
+        .map(|(_, t)| t)
+        .collect();
+    assert_eq!(by_person, ["前の質問"]);
+}
+
+#[tokio::test]
+async fn a_conversation_whose_start_asked_for_the_cards_has_their_tools_and_keeps_them() {
+    let s = Setup::new();
+    s.visuals.store(true, Ordering::SeqCst);
+    let parts = crate::mcp::ReplyParts {
+        g2rusl: true,
+        ..Default::default()
+    };
+    let (id, _) = s
+        .sessions
+        .start(&s.cwd, None, None, None, None, false, false, parts, None)
+        .await
+        .unwrap();
+    let args = json!(["mcp", "--tools", "visuals,g2rusl"]);
+    assert_eq!(
+        s.agy.received("session/new")[0]["params"]["mcpServers"][0]["args"],
+        args
+    );
+    assert_eq!(s.sessions.parts_of(&id), parts);
+    s.sessions.hibernate_idle(0).await;
+    until(|| s.agy.world.lock().unwrap().running == 0).await;
+    s.sessions.wake(&id);
+    until(|| s.info(&id).hibernation.is_none()).await;
+    assert_eq!(
+        s.agy.received("session/load")[0]["params"]["mcpServers"][0]["args"],
+        args
+    );
+}
+
+// ---- 「回答を簡略化」 ----
+
+#[tokio::test]
+async fn while_replies_are_to_be_simple_a_note_goes_after_each_message_and_is_not_shown() {
+    let s = Setup::new();
+    let id = s.launch().await;
+    let send = async |text: &str, on: Option<bool>| {
+        let n = s.agy.received("session/prompt").len();
+        let input = AgyInput {
+            simplify: on,
+            ..said(text)
+        };
+        assert!(s.sessions.input(&id, input, &AgySwitch::default()).await.ok);
+        until(|| s.agy.received("session/prompt").len() == n + 1).await;
+        s.idle(&id).await;
+        let sent = s.agy.received("session/prompt")[n]["params"]["prompt"].clone();
+        sent.as_array()
+            .unwrap()
+            .iter()
+            .map(|b| b["text"].as_str().unwrap().to_string())
+            .collect::<Vec<_>>()
+    };
+    let note = crate::g2::simplify::note();
+    assert_eq!(send("一つめ", Some(true)).await, ["一つめ", &note]);
+    assert_eq!(s.info(&id).simplify, Some(true));
+    assert_eq!(send("二つめ", None).await, ["二つめ", &note]);
+    // agy's own command takes the whole of what is sent.
+    assert_eq!(send("/compact", None).await, ["/compact"]);
+    assert_eq!(send("三つめ", Some(false)).await, ["三つめ"]);
+    assert_eq!(s.info(&id).simplify, None);
+    let by_person: Vec<String> = s
+        .texts(&id)
+        .into_iter()
+        .filter(|(r, _)| *r == User)
+        .map(|(_, t)| t)
+        .collect();
+    assert_eq!(by_person, ["一つめ", "二つめ", "/compact", "三つめ"]);
 }

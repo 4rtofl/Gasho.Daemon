@@ -450,6 +450,10 @@ fn with_trust_the_cursor_is_moved_to_yes_before_the_one_enter_and_the_session_st
             &[HOST.into(), "question-hook".into()],
             0,
         ));
+        hooks.extend(crate::session_args::prompt_hooks(
+            &[HOST.into(), "question-hook".into()],
+            0,
+        ));
         assert_eq!(
             settings_of(&s.args),
             json!({
@@ -800,7 +804,7 @@ fn a_chat_of_claude_code_starts_with_web_tools_only_and_is_marked_saved_and_its_
                 Some(SessionProfile::Chat),
                 None,
                 false,
-                false,
+                Default::default(),
                 None,
             )
             .await;
@@ -849,7 +853,7 @@ fn a_chat_of_claude_code_has_read_held_to_its_attachments_and_other_sessions_do_
                     profile,
                     None,
                     false,
-                    false,
+                    Default::default(),
                     None,
                 )
                 .await;
@@ -945,7 +949,7 @@ fn a_chat_is_never_started_with_claude_in_chrome_or_with_a_profile_this_version_
                     Some(profile),
                     None,
                     false,
-                    false,
+                    Default::default(),
                     None,
                 )
                 .await
@@ -3666,7 +3670,7 @@ fn a_session_starts_with_the_account_asked_for_keeps_it_and_says_it() {
                 None,
                 account,
                 false,
-                false,
+                Default::default(),
                 None,
             )
         };
@@ -3806,7 +3810,7 @@ fn claude_code_gets_gashos_mcp_server_with_every_tool_and_their_paragraphs() {
                 Some(SessionProfile::Chat),
                 None,
                 false,
-                false,
+                Default::default(),
                 None,
             )
             .await;
@@ -3891,6 +3895,101 @@ fn a_session_is_given_the_tables_of_a_reply_only_when_its_launch_asks_and_the_se
     });
 }
 
+// 4rtofl/Gasho.Daemon#410: the interactive cards of a reply are given likewise (session.launch's `g2rusl`), with the
+// tables or without.
+#[test]
+fn a_session_is_given_the_cards_of_a_reply_only_when_its_launch_asks_and_the_sessions_it_starts_have_them_too() {
+    rt().block_on(async {
+        let mcp_config = |words: &str| {
+            format!(
+                r#"--mcp-config={{"mcpServers":{{"gasho":{{"command":"/opt/gasho/current/gasho-daemon","args":["mcp","--tools","{words}"]}}}}}}"#
+            )
+        };
+        let rule_in = |args: &[String]| {
+            let at = args.iter().position(|a| a == "--append-system-prompt").unwrap();
+            args[at + 1].contains(crate::g2::RULE_TEXT)
+        };
+        for (asked, words) in [
+            (json!({ "g2rusl": true }), "visuals,steps,g2rusl"),
+            (json!({ "g2rusl": true, "tables": true }), "visuals,steps,table,g2rusl"),
+            (json!({}), "visuals,steps"),
+        ] {
+            let f = fixture();
+            let fake = Arc::new(FakeStart::new(&f));
+            let (d, mut sent) = f.daemon_with_mcp(fake.clone());
+            let mut launch = json!({ "type": "session.launch", "requestId": "r", "cwd": folder_of(&f), "name": "札", "trust": true });
+            launch.as_object_mut().unwrap().extend(asked.as_object().unwrap().clone());
+            d.on_hub_message(serde_json::from_value(launch).unwrap());
+            let r = loop {
+                let v: Value = serde_json::from_str(&sent.recv().await.unwrap()).unwrap();
+                if v["type"] == "command.result" && v["requestId"] == "r" {
+                    break v["result"].clone();
+                }
+            };
+            assert_eq!(r["ok"], true, "{r}");
+            let args = fake.started.lock().unwrap()[0].args.clone();
+            let given = asked["g2rusl"] == true;
+            assert!(args.contains(&mcp_config(words)), "{asked}: {args:?}");
+            assert_eq!(rule_in(&args), given, "{asked}");
+            assert_eq!(d.managed().get(SID).unwrap().g2rusl, given, "{asked}");
+        }
+
+        let f = fixture();
+        let fake = Arc::new(FakeStart::new(&f));
+        let (d, _) = f.daemon_with_mcp(fake.clone());
+        let mut parent = ManagedSession::new("parent", "t-p", own_pid(), &folder_of(&f), "親");
+        parent.g2rusl = true;
+        d.managed().add(parent);
+        let r = d
+            .on_control(json!({ "op": "session.launch", "cwd": folder_of(&f), "trust": true, "launchedBy": "parent" }))
+            .await;
+        assert_eq!(r["ok"], true, "{r}");
+        let args = fake.started.lock().unwrap()[0].args.clone();
+        assert!(args.contains(&mcp_config("visuals,steps,g2rusl")), "{args:?}");
+        assert!(d.managed().get(SID).unwrap().g2rusl);
+    });
+}
+
+// 4rtofl/Gasho.Daemon#410: 「回答を簡略化」. What is told goes with the hook of each message (UserPromptSubmit), never in
+// what is typed.
+#[test]
+fn while_replies_are_to_be_simple_the_hook_of_a_message_tells_claude_so_and_what_is_typed_is_the_message() {
+    rt().block_on(async {
+        let f = fixture();
+        let c = FakeClaude::new();
+        let d = typing(&f, c.clone());
+        let told = || d.told_with_prompt(&json!({ "hook_event_name": "UserPromptSubmit", "session_id": SID }));
+        let shown = || {
+            d.launched_view(vec![crate::daemon::new_session_for_tests(SID, &folder_of(&f))])
+                .remove(0)
+                .simplify
+        };
+        let simply = |on: bool| Switches {
+            simplify: Some(on),
+            ..Switches::default()
+        };
+        assert_eq!((told(), shown()), (None, None));
+        let r = d.input("r1", SID, "一つめ", simply(true), Vec::new()).await;
+        assert!(r.ok && r.warning.is_none(), "{:?}", r.warning);
+        assert_eq!(
+            told().unwrap()["hookSpecificOutput"],
+            json!({ "hookEventName": "UserPromptSubmit", "additionalContext": crate::g2::simplify::TOLD })
+        );
+        assert_eq!(shown(), Some(true));
+        assert_eq!(d.told_with_prompt(&json!({ "session_id": "another" })), None);
+        // On until it is turned off.
+        d.input("r2", SID, "二つめ", Switches::default(), Vec::new()).await;
+        assert!(told().is_some());
+        d.input("r3", SID, "三つめ", simply(false), Vec::new()).await;
+        assert_eq!((told(), shown()), (None, None));
+        assert_eq!(c.submitted(), ["一つめ", "二つめ", "三つめ"]);
+        // A Claude Code an older gasho-daemon started has no such hook: the screen is told.
+        d.managed().get_mut(SID).unwrap().prompt_hook = false;
+        let r = d.input("r4", SID, "四つめ", simply(true), Vec::new()).await;
+        assert!(r.ok && r.warning.unwrap().contains("回答を簡略化"));
+    });
+}
+
 // 4rtofl/Gasho.Epic#715
 #[test]
 fn an_api_connection_added_from_the_control_socket_starts_sessions_with_its_api_and_stays_while_used() {
@@ -3921,7 +4020,7 @@ fn an_api_connection_added_from_the_control_socket_starts_sessions_with_its_api_
                     None,
                     account.as_deref(),
                     false,
-                    false,
+                    Default::default(),
                     None,
                 )
                 .await

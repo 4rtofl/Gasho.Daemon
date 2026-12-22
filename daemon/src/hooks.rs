@@ -676,6 +676,32 @@ mod tests {
         });
     }
 
+    // 4rtofl/Gasho.Daemon#410: what is told to Claude with a message, asked at /prompt.
+    #[tokio::test]
+    async fn the_prompt_hook_is_answered_at_once_with_what_is_told_with_the_message() {
+        let on: OnReceived = Arc::new(|r| match r {
+            Received::Prompt(p) if p["session_id"] == "s1" => Some(Hold::answered(json!({ "told": true }))),
+            _ => None,
+        });
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        serve(listener, None, on);
+        for (path, id, answer) in [
+            ("/prompt", "s1", r#"{"told":true}"#),
+            ("/prompt", "s2", ""),
+            ("/hooks", "s1", ""),
+        ] {
+            let text = json!({ "hook_event_name": "UserPromptSubmit", "session_id": id }).to_string();
+            let mut c = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+            let req = format!(
+                "POST {path} HTTP/1.1\r\nhost: x\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{text}",
+                text.len()
+            );
+            c.write_all(req.as_bytes()).await.unwrap();
+            assert_eq!(body_of(c).await, answer, "{path} {id}");
+        }
+    }
+
     // hooks.test.ts:105
     #[tokio::test]
     async fn hook_server_answers_a_pre_tool_use_only_when_on_pre_tool_use_says_claude_code_goes_on_with_the_tool_call_then()

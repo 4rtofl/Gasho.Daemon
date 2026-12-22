@@ -279,6 +279,63 @@ fn set_steps_takes_a_right_list_and_refuses_the_others_as_an_error_of_the_tool()
 
 // 4rtofl/Gasho.Epic#851: data-table, with "table" alone (the Beta feature reply-data-table).
 #[test]
+fn the_cards_tools_and_the_rules_paragraph_are_there_with_g2rusl_alone() {
+    let on = Tools {
+        g2rusl: true,
+        ..VISUALS
+    };
+    assert_eq!(on.words(), "visuals,g2rusl");
+    assert_eq!(Tools::of_args(&["--tools".into(), on.words()]), on);
+    let names = |on: Tools| {
+        ask_of(on, json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }))["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["name"].as_str().unwrap().to_string())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(names(on), ["visual_guide", "visual_check", "g2_guide", "g2_check"]);
+    assert_eq!(names(VISUALS), ["visual_guide", "visual_check"]);
+    assert_eq!(
+        on.rule(),
+        format!("{}{}", crate::visuals::RULE_TEXT, crate::g2::RULE_TEXT)
+    );
+    assert_eq!(VISUALS.rule(), crate::visuals::RULE_TEXT);
+
+    let call = |on: Tools, name: &str, arguments: Value| {
+        ask_of(
+            on,
+            json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": { "name": name, "arguments": arguments } }),
+        )
+    };
+    assert_eq!(call(VISUALS, "g2_check", json!({}))["error"]["code"], -32602);
+    assert_eq!(call(VISUALS, "g2_guide", json!({}))["error"]["code"], -32602);
+    let guide = call(on, "g2_guide", json!({}))["result"]["content"][0]["text"].clone();
+    assert_eq!(guide, json!(crate::g2::guide::guide()));
+
+    let right = call(on, "g2_check", json!({ "source": crate::g2::tests::CHOOSE }))["result"].clone();
+    assert_eq!(right["isError"], false);
+    let ticket = right["structuredContent"]["ticket"].as_str().unwrap();
+    assert_eq!(ticket, g2rusl::ticket(crate::g2::tests::CHOOSE));
+    assert!(
+        right["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains(&format!("[g2:{ticket}]"))
+    );
+    let wrong = call(
+        on,
+        "g2_check",
+        json!({ "source": "<Card title=\"t\">\n  {none}\n</Card>" }),
+    )["result"]
+        .clone();
+    assert_eq!(wrong["structuredContent"]["ok"], false);
+    assert_eq!(wrong["structuredContent"]["diagnostics"][0]["line"], 2);
+    assert!(!wrong["content"][0]["text"].as_str().unwrap().contains("[g2:"));
+    assert_eq!(call(on, "g2_check", json!({}))["result"]["isError"], true);
+}
+
+#[test]
 fn the_tables_are_in_visual_guide_visual_check_and_the_rule_with_table_alone() {
     let on = Tools { table: true, ..VISUALS };
     assert_eq!(on.words(), "visuals,table");

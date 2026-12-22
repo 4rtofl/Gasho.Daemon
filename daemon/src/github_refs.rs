@@ -458,7 +458,7 @@ mod tests {
     /// What GitHub answers for o/r#1 (an issue), o/r#2 (a merged pull request), o/r#9999 (none) and gone/x (a repository
     /// that does not exist): gh prints the answer and ends with 1, as it does when GraphQL says an error.
     const MIXED: &str = r#"cat <<'EOF'
-{"data":{"r0":{"n1":{"__typename":"Issue","title":"カードを出す","url":"https://github.com/o/r/issues/1","issueState":"CLOSED","stateReason":"COMPLETED","createdAt":"2026-12-01T00:00:00Z","closedAt":"2026-12-02T00:00:00Z","author":{"__typename":"User","login":"alice","avatarUrl":"https://avatars.githubusercontent.com/u/1?v=4"},"labels":{"nodes":[{"name":"beta"},{"name":"ui-ux"}]},"comments":{"totalCount":3},"subIssuesSummary":{"total":3,"completed":2}},"n2":{"__typename":"PullRequest","title":"github.refs を足す","url":"https://github.com/o/r/pull/2","prState":"MERGED","isDraft":false,"createdAt":"2026-12-03T00:00:00Z","closedAt":"2026-12-04T00:00:00Z","mergedAt":"2026-12-04T00:00:00Z","author":{"__typename":"Bot","login":"gasho-bot","avatarUrl":"https://avatars.githubusercontent.com/in/2?v=4"},"labels":{"nodes":[]},"comments":{"totalCount":0},"additions":120,"deletions":7,"changedFiles":5,"headRefName":"feat/335-github-refs","baseRefName":"main"},"n9999":null},"r1":null},"errors":[{"type":"NOT_FOUND","path":["r0","n9999"],"message":"Could not resolve to an issue or pull request with the number of 9999."},{"type":"NOT_FOUND","path":["r1"],"message":"Could not resolve to a Repository with the name 'gone/x'."}]}
+{"data":{"r0":{"n1":{"__typename":"Issue","title":"カードを出す","url":"https://github.com/o/r/issues/1","issueState":"CLOSED","stateReason":"COMPLETED","createdAt":"2026-12-01T00:00:00Z","closedAt":"2026-12-02T00:00:00Z","author":{"__typename":"User","login":"alice","avatarUrl":"https://avatars.githubusercontent.com/u/1?v=4"},"labels":{"nodes":[{"name":"beta"},{"name":"ui-ux"}]},"comments":{"totalCount":3},"subIssuesSummary":{"total":3,"completed":2}},"n2":{"__typename":"PullRequest","title":"github.refs を足す","url":"https://github.com/o/r/pull/2","prState":"MERGED","isDraft":false,"createdAt":"2026-12-03T00:00:00Z","closedAt":"2026-12-04T00:00:00Z","mergedAt":"2026-12-04T00:00:00Z","author":{"__typename":"Bot","login":"gasho-bot","avatarUrl":"https://avatars.githubusercontent.com/in/2?v=4"},"labels":{"nodes":[]},"comments":{"totalCount":0},"additions":120,"deletions":7,"changedFiles":5,"headRefName":"feat/335-github-refs","baseRefName":"main","commits":{"nodes":[{"commit":{"statusCheckRollup":{"state":"PENDING","contexts":{"totalCount":12,"checkRunCountsByState":[{"state":"SUCCESS","count":7},{"state":"SKIPPED","count":1},{"state":"IN_PROGRESS","count":2},{"state":"QUEUED","count":1}],"statusContextCountsByState":[{"state":"SUCCESS","count":1},{"state":"PENDING","count":0}]}}}}]}},"n9999":null},"r1":null},"errors":[{"type":"NOT_FOUND","path":["r0","n9999"],"message":"Could not resolve to an issue or pull request with the number of 9999."},{"type":"NOT_FOUND","path":["r1"],"message":"Could not resolve to a Repository with the name 'gone/x'."}]}
 EOF
 echo 'gh: Could not resolve to an issue or pull request with the number of 9999.' >&2
 exit 1"#;
@@ -526,6 +526,13 @@ exit 1"#;
         );
         assert_eq!(pr.head_ref_name.as_deref(), Some("feat/335-github-refs"));
         assert_eq!(pr.base_ref_name.as_deref(), Some("main"));
+        // 4rtofl/Gasho.Daemon#410: the checks of its last commit, all of them counted.
+        let checks = pr.checks.clone().unwrap();
+        assert_eq!(
+            (checks.state, checks.done, checks.total),
+            (GitHubRefItemChecksState::Pending, Int(9), Int(12))
+        );
+        assert_eq!(issue.checks, None);
 
         // No such number, no such repository: null, and written as null.
         assert_eq!(got[2].item, None);
@@ -545,6 +552,37 @@ exit 1"#;
         for v in ["o0=o", "r0=r", "o1=gone", "r1=x"] {
             assert!(run.contains(v), "{v}: {run}");
         }
+    }
+
+    #[test]
+    fn the_checks_of_a_pull_request_are_failed_going_on_or_passed_and_none_without_any() {
+        use GitHubRefItemChecksState::{Failure, Pending, Success};
+        let read = |state: &str, total: i64, runs: &[(&str, i64)], statuses: &[(&str, i64)]| {
+            let counts = |c: &[(&str, i64)]| -> Vec<Value> {
+                c.iter()
+                    .map(|(s, n)| serde_json::json!({ "state": s, "count": n }))
+                    .collect()
+            };
+            checks_of(&serde_json::json!({ "state": state, "contexts": { "totalCount": total,
+                "checkRunCountsByState": counts(runs), "statusContextCountsByState": counts(statuses) } }))
+            .map(|c| (c.state, c.done.0, c.total.0))
+        };
+        assert_eq!(
+            read("SUCCESS", 6, &[("SUCCESS", 4), ("SKIPPED", 1)], &[("SUCCESS", 1)]),
+            Some((Success, 6, 6))
+        );
+        // One that failed already says so while the others go on.
+        assert_eq!(
+            read("PENDING", 5, &[("FAILURE", 1), ("QUEUED", 3)], &[("SUCCESS", 1)]),
+            Some((Failure, 2, 5))
+        );
+        assert_eq!(
+            read("PENDING", 3, &[("SUCCESS", 2)], &[("EXPECTED", 1)]),
+            Some((Pending, 2, 3))
+        );
+        assert_eq!(read("FAILURE", 1, &[("CANCELLED", 1)], &[]), Some((Failure, 1, 1)));
+        assert_eq!(read("SUCCESS", 0, &[], &[]), None);
+        assert_eq!(checks_of(&Value::Null), None);
     }
 
     #[tokio::test]
