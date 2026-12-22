@@ -2121,9 +2121,15 @@ impl AgySessions {
         stopped
     }
 
-    /// The inputs still to be sent (an update waits for them).
+    /// The inputs still to be sent: an update waits for them. A hibernated session's are saved with it, unless it is
+    /// coming back and they are about to be sent.
     pub fn waiting_inputs(&self) -> usize {
-        self.lock().sessions.values().map(|s| s.saved.queue.len()).sum()
+        self.lock()
+            .sessions
+            .values()
+            .filter(|s| !s.hibernated || s.opening.is_some())
+            .map(|s| s.saved.queue.len())
+            .sum()
     }
 
     pub fn sessions(&self) -> Vec<SessionInfo> {
