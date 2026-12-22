@@ -4230,84 +4230,114 @@ fn a_scheduled_message_whose_time_was_changed_is_typed_then_and_a_cancelled_one_
     });
 }
 
-// 4rtofl/Gasho.Epic#1069
+/// What was sent since the last time: the last capabilities and the last list of sessions, if any.
+fn told(sent: &mut tokio::sync::mpsc::UnboundedReceiver<String>) -> (Option<Value>, Option<Value>) {
+    let (mut caps, mut sessions) = (None, None);
+    while let Ok(m) = sent.try_recv() {
+        let v: Value = serde_json::from_str(&m).unwrap();
+        match v["type"].as_str() {
+            Some("capabilities") => caps = Some(v),
+            Some("sessions") => sessions = Some(v["sessions"].clone()),
+            _ => {}
+        }
+    }
+    (caps, sessions)
+}
+
+// 4rtofl/Gasho.Epic#1069, 4rtofl/Gasho.Epic#1442
 #[test]
-fn a_session_started_by_gasho_shows_its_account_s_cvp_setting() {
-    use gasho_protocol::{CvpSource, SessionCvp};
+fn the_capabilities_and_the_sessions_are_sent_again_when_an_account_is_judged_in_or_out_of_the_cvp() {
+    use crate::model_catalog::tests::{MODELS_2_1_353, reply};
     rt().block_on(async {
         let f = fixture();
-        let fake = Arc::new(FakeStart::new(&f));
-        let (d, mut sent) = f.daemon(fake);
-        let reply = async |sent: &mut tokio::sync::mpsc::UnboundedReceiver<String>, id: &str| loop {
-            let v: Value = serde_json::from_str(&sent.recv().await.unwrap()).unwrap();
-            if v["type"] == "command.result" && v["requestId"] == id {
-                break v["result"].clone();
-            }
-        };
-        let mut m = ManagedSession::new(SID, "t-cvp", own_pid(), &f.dir.to_string_lossy(), "cvp");
+        // A Claude Code logged in to "home" while the file `plan` is there, on the plan it holds, that offers the models
+        // in the file `models`.
+        let (plan, models) = (f.dir.join("plan"), f.dir.join("models"));
+        std::fs::write(
+            &f.claude,
+            format!(
+                r#"#!/bin/sh
+case "$1 $2" in
+"--version ") echo '2.1.355 (Claude Code)';;
+"auth status") if [ -f '{plan}' ]; then
+  printf '{{"loggedIn":true,"email":"home@example.com","subscriptionType":"%s"}}\n' "$(cat '{plan}')"
+  else echo '{{"loggedIn":false}}'; exit 1; fi;;
+"auth logout") rm '{plan}';;
+"-p --input-format") IFS= read -r line; cat '{models}';;
+*) cat '{agents}';;
+esac
+"#,
+                plan = plan.display(),
+                models = models.display(),
+                agents = f.agents.display()
+            ),
+        )
+        .unwrap();
+        std::fs::write(&plan, "max").unwrap();
+        std::fs::write(
+            &models,
+            format!(
+                "{}\n",
+                reply(r#"[{"value": "opus", "resolvedModel": "claude-opus-5-5", "displayName": "Opus 5.5"}]"#)
+            ),
+        )
+        .unwrap();
+        std::fs::write(
+            f.dir.join("accounts.json"),
+            r#"{"claude":{"default":"home","cvp":["home"]}}"#,
+        )
+        .unwrap();
+        let (d, mut sent) = f.daemon(Arc::new(FakeStart::new(&f)));
+        let mut m = ManagedSession::new(SID, "t-cvp", own_pid(), &folder_of(&f), "cvp");
         m.account = Some("home".into());
         d.managed().add(m);
-        let view = || {
-            let info: SessionInfo = serde_json::from_value(
-                json!({ "sessionId": SID, "cwd": "/x", "status": "idle", "rcMode": "none", "prLinks": [] }),
-            )
-            .unwrap();
-            d.launched_view(vec![info]).pop().unwrap().cvp
+        let outside = "0f8fad5b-d9cb-469f-a165-70867728950e";
+        let row = |id: &str| json!({ "pid": own_pid(), "sessionId": id, "cwd": folder_of(&f), "status": "idle" });
+        f.write_agents(json!([row(SID), row(outside)]));
+        let of = |sessions: &Value, id: &str| {
+            let list = sessions.as_array().unwrap();
+            list.iter().find(|s| s["sessionId"] == id).unwrap()["cvp"].clone()
         };
+        // Without a tier (4rtofl/Gasho.Epic#1080 brings it, with the status read from a refusal).
+        let on = json!({ "enabled": true, "source": "account" });
 
-        // Off: nothing.
-        assert_eq!(view(), None);
-        d.on_hub_message(HubToDaemon::AccountCvpSet {
-            request_id: "on".into(),
+        // Started, before any model is read: as it was last judged. A session started outside Gasho has no account known.
+        d.refresh_wait().await;
+        let (_, sessions) = told(&mut sent);
+        let sessions = sessions.expect("the sessions");
+        assert_eq!(of(&sessions, SID), on);
+        assert_eq!(of(&sessions, outside), Value::Null);
+
+        // Offered no Mythos: out.
+        d.refresh_claude().await;
+        let (caps, sessions) = told(&mut sent);
+        let caps = caps.expect("the capabilities");
+        assert_eq!(caps["accounts"]["claude"]["accounts"][0]["cvp"], false, "{caps}");
+        assert!(caps.get("canSetAccountCvp").is_none(), "{caps}");
+        assert_eq!(of(&sessions.expect("the sessions"), SID), Value::Null);
+
+        // Offered Mythos (read again at once, as the plan changed): in.
+        std::fs::write(&models, format!("{}\n", reply(MODELS_2_1_353))).unwrap();
+        std::fs::write(&plan, "team").unwrap();
+        d.refresh_claude().await;
+        let (caps, sessions) = told(&mut sent);
+        let caps = caps.expect("the capabilities");
+        assert_eq!(caps["accounts"]["claude"]["accounts"][0]["cvp"], true, "{caps}");
+        assert!(caps.get("canSetAccountCvp").is_none(), "{caps}");
+        assert_eq!(of(&sessions.expect("the sessions"), SID), on);
+
+        // Logged out from Gasho: out at once.
+        d.on_hub_message(HubToDaemon::AccountLogout {
+            request_id: "out".into(),
             agent: AgentKind::Claude,
             account: "home".into(),
-            enabled: true,
+            force: Some(true),
         });
-        assert_eq!(reply(&mut sent, "on").await["ok"], true);
-        assert!(d.accounts.cvp("home"));
-        let listed = d.accounts.machine(true, false, false).claude.unwrap();
-        assert_eq!(listed.accounts[0].cvp, Some(true));
-
-        // On: the session shows it from its start, without a tier (4rtofl/Gasho.Epic#1080 brings the tier and the
-        // status read from a refusal).
-        assert_eq!(
-            view(),
-            Some(SessionCvp {
-                enabled: true,
-                source: CvpSource::Account,
-                tier: None,
-            })
-        );
-
-        // Codex's accounts have none; an account not saved is refused.
-        d.on_hub_message(HubToDaemon::AccountCvpSet {
-            request_id: "codex".into(),
-            agent: AgentKind::Codex,
-            account: "home".into(),
-            enabled: true,
-        });
-        assert_eq!(reply(&mut sent, "codex").await["ok"], false);
-        d.on_hub_message(HubToDaemon::AccountCvpSet {
-            request_id: "unknown".into(),
-            agent: AgentKind::Claude,
-            account: "6f9619ff-8b86-d011-b42d-00c04fc964ff".into(),
-            enabled: true,
-        });
-        assert_eq!(reply(&mut sent, "unknown").await["ok"], false);
-
-        // Off again: nothing.
-        d.on_hub_message(HubToDaemon::AccountCvpSet {
-            request_id: "off".into(),
-            agent: AgentKind::Claude,
-            account: "home".into(),
-            enabled: false,
-        });
-        assert_eq!(reply(&mut sent, "off").await["ok"], true);
-        assert_eq!(view(), None);
-
-        // A session started outside Gasho has no account known: nothing, though the setting is on.
-        d.accounts.set_cvp("home", true).await.unwrap();
-        d.managed().remove(SID);
-        assert_eq!(view(), None);
+        until("the logout", || !d.accounts.cvp("home")).await;
+        let end = Instant::now() + Duration::from_secs(10);
+        while !told(&mut sent).1.is_some_and(|s| of(&s, SID) == Value::Null) {
+            assert!(Instant::now() < end, "the sessions were not sent again");
+            sleep(Duration::from_millis(20)).await;
+        }
     });
 }
