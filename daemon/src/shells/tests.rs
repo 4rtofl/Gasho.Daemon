@@ -377,8 +377,6 @@ fn a_terminal_of_no_session_and_one_shell_too_many_are_refused() {
     });
 }
 
-/// What a terminal is told of a shell whose host does not answer.
-const NO_ANSWER: &str = "シェルが応答していません。少し待って、もう一度開いてください。";
 /// How long the Gasho server waits for the answer to terminal.open.
 const SERVER_WAIT: Duration = Duration::from_secs(15);
 
