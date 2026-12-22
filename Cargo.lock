@@ -622,6 +622,7 @@ dependencies = [
  "base64 0.22.1",
  "flate2",
  "futures-util",
+ "g2rusl",
  "gasho-protocol",
  "gasho-wasm-host",
  "http-body-util",

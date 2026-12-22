@@ -14,8 +14,9 @@ use std::time::Duration;
 use futures_util::FutureExt;
 use futures_util::future::{BoxFuture, Shared};
 use gasho_protocol::{
-    GitHubRefAuthor, GitHubRefItem, GitHubRefItemKind, GitHubRefItemState, GitHubRefItemStateReason,
-    GitHubRefItemSubIssues, GitHubRefKey, GitHubRefResult, GitHubRefsError, Int,
+    GitHubRefAuthor, GitHubRefItem, GitHubRefItemChecks, GitHubRefItemChecksState, GitHubRefItemKind,
+    GitHubRefItemState, GitHubRefItemStateReason, GitHubRefItemSubIssues, GitHubRefKey, GitHubRefResult,
+    GitHubRefsError, Int,
 };
 use regex::Regex;
 use serde_json::Value;
@@ -45,7 +46,9 @@ const FRAGMENT: &str = "fragment Ref on IssueOrPullRequest { __typename \
      subIssuesSummary { total completed } } \
      ... on PullRequest { title url prState: state isDraft createdAt closedAt mergedAt \
      author { __typename login avatarUrl(size: 64) } labels(first: 20) { nodes { name } } comments { totalCount } \
-     additions deletions changedFiles headRefName baseRefName } }";
+     additions deletions changedFiles headRefName baseRefName \
+     commits(last: 1) { nodes { commit { statusCheckRollup { state contexts(first: 1) { totalCount \
+     checkRunCountsByState { state count } statusContextCountsByState { state count } } } } } } } }";
 
 /// Why GitHub could not be read: githubError, and the error for the person.
 #[derive(Clone, Debug, PartialEq)]
@@ -371,6 +374,41 @@ fn item_of(v: &Value) -> Option<GitHubRefItem> {
         changed_files: pr(&v["changedFiles"]),
         head_ref_name: if issue { None } else { text(&v["headRefName"]) },
         base_ref_name: if issue { None } else { text(&v["baseRefName"]) },
+        checks: if issue {
+            None
+        } else {
+            checks_of(&v["commits"]["nodes"][0]["commit"]["statusCheckRollup"])
+        },
+    })
+}
+
+/// The checks of a pull request's last commit: check runs and commit statuses, counted by GitHub (a pull request can
+/// have more of them than a page). None when it has none, or gh's login may not read them.
+fn checks_of(rollup: &Value) -> Option<GitHubRefItemChecks> {
+    let contexts = &rollup["contexts"];
+    let total = contexts["totalCount"].as_i64().filter(|n| *n > 0)?;
+    let counted = |states: &[&str]| -> i64 {
+        ["checkRunCountsByState", "statusContextCountsByState"]
+            .iter()
+            .filter_map(|k| contexts[k].as_array())
+            .flatten()
+            .filter(|c| c["state"].as_str().is_some_and(|s| states.contains(&s)))
+            .filter_map(|c| c["count"].as_i64())
+            .sum()
+    };
+    let going = counted(&["EXPECTED", "IN_PROGRESS", "PENDING", "QUEUED", "REQUESTED", "WAITING"]).min(total);
+    let failed = counted(&["ACTION_REQUIRED", "ERROR", "FAILURE", "STARTUP_FAILURE", "TIMED_OUT"]);
+    let state = if failed > 0 || matches!(rollup["state"].as_str(), Some("FAILURE" | "ERROR")) {
+        GitHubRefItemChecksState::Failure
+    } else if going > 0 {
+        GitHubRefItemChecksState::Pending
+    } else {
+        GitHubRefItemChecksState::Success
+    };
+    Some(GitHubRefItemChecks {
+        state,
+        done: Int(total - going),
+        total: Int(total),
     })
 }
 

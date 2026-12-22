@@ -93,7 +93,7 @@ async fn serve(c: UnixStream, handle: Handler) {
 
 /// What session.launch takes that a daemon before it would leave out, starting the session without it. daemon.status
 /// names them, and `session launch` asks for it before it sends one.
-pub const LAUNCH_OPTIONS: [&str; 7] = [
+pub const LAUNCH_OPTIONS: [&str; 8] = [
     "effort",
     "antigravity",
     "account",
@@ -101,6 +101,7 @@ pub const LAUNCH_OPTIONS: [&str; 7] = [
     "model",
     "noScreen",
     "tables",
+    "g2rusl",
 ];
 
 /// The agent an option names.
@@ -210,6 +211,9 @@ pub fn parse_request(v: &Value) -> Result<Value, String> {
             }
             if flag("tables") {
                 put("tables", json!(true));
+            }
+            if flag("g2rusl") {
+                put("g2rusl", json!(true));
             }
             if let Some(l) = launched_by.filter(|l| !l.is_empty()) {
                 put("launchedBy", json!(l));
@@ -408,7 +412,7 @@ pub async fn control_request(file: &Path, req: &Value, timeout: Duration) -> Res
         .map_err(|_| format!("gasho-daemon did not answer on {} in time", file.display()))?
 }
 
-pub const SESSION_USAGE: &str = "  session launch --cwd DIR [--name NAME] [--agent claude|codex|antigravity|qwen] [--effort LEVEL] [--model MODEL] [--account ID] [--trust] [--chrome] [--no-screen] [--tables] [--prompt TEXT | --prompt-file FILE | --prompt -]
+pub const SESSION_USAGE: &str = "  session launch --cwd DIR [--name NAME] [--agent claude|codex|antigravity|qwen] [--effort LEVEL] [--model MODEL] [--account ID] [--trust] [--chrome] [--no-screen] [--tables] [--g2rusl] [--prompt TEXT | --prompt-file FILE | --prompt -]
                                                    start a session in DIR (as Gasho does) and wait for it; with a
                                                    prompt, type it in. Prints {sessionId, name, cwd, terminal} as JSON:
                                                    \"name\" is the name Claude Code lists it under (ListAgents). With
@@ -441,6 +445,9 @@ pub const SESSION_USAGE: &str = "  session launch --cwd DIR [--name NAME] [--age
                                                    to write a table with it), as a session started from Gasho Canary
                                                    is given them; a session started from one that has them has them
                                                    too (also when it is woken, opened again or forked)
+                                                   --g2rusl gives it the interactive cards of a reply (g2_guide and
+                                                   g2_check, and the rule to place a card with them), and is kept and
+                                                   passed on as --tables is
   session fork <NAME|ID> [--name NAME] [--chrome] [--prompt TEXT | --prompt-file FILE | --prompt -]
                                                    copy a session Gasho started, with its conversation so far, into a
                                                    new one in the same folder (as Gasho's fork does), and wait for it;
@@ -654,6 +661,7 @@ pub async fn session_command(args: &[String], io: &SessionCliIo<'_>) -> Result<(
             let account = opt(args, "--account")?;
             let no_screen = args.iter().any(|a| a == "--no-screen");
             let tables = args.iter().any(|a| a == "--tables");
+            let g2rusl = args.iter().any(|a| a == "--g2rusl");
             let prompt = text_of(
                 opt(args, "--prompt")?,
                 opt(args, "--prompt-file")?,
@@ -671,6 +679,7 @@ pub async fn session_command(args: &[String], io: &SessionCliIo<'_>) -> Result<(
                 (account.is_some(), "account", "--account"),
                 (no_screen, "noScreen", "--no-screen"),
                 (tables, "tables", "--tables"),
+                (g2rusl, "g2rusl", "--g2rusl"),
             ]
             .into_iter()
             .filter_map(|(asked, option, flag)| asked.then_some((option, flag)))
@@ -718,6 +727,9 @@ pub async fn session_command(args: &[String], io: &SessionCliIo<'_>) -> Result<(
             }
             if tables {
                 req.insert("tables".into(), json!(true));
+            }
+            if g2rusl {
+                req.insert("g2rusl".into(), json!(true));
             }
             if let Some(a) = account {
                 req.insert("account".into(), json!(a));

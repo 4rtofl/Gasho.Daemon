@@ -50,7 +50,7 @@ use crate::config::DaemonConfig;
 use crate::git::{github_repo_of, nested_repos, worktree_of};
 use crate::github::GitHubProxy;
 use crate::hook_relay::HookRelay;
-use crate::hooks::{Received, start_hook_server, summarize_hook};
+use crate::hooks::{Hold, Received, start_hook_server, summarize_hook};
 use crate::hub_client::{self, Hub, HubEvent};
 use crate::launch::Launched;
 use crate::log;
@@ -119,14 +119,15 @@ const UNLISTED_FOR: Duration = Duration::from_secs(10);
 /// "not found".
 pub(crate) const FIRST_REFRESH_WAIT: Duration = Duration::from_secs(10);
 
-const INPUT_FEATURES: [InputFeature; 5] = [
+const INPUT_FEATURES: [InputFeature; 6] = [
     InputFeature::Model,
     InputFeature::Effort,
     InputFeature::Ultracode,
     InputFeature::Fast,
     InputFeature::Files,
+    InputFeature::Simplify,
 ];
-const CLAUDE_OPERATIONS: [AgentOperation; 9] = [
+const CLAUDE_OPERATIONS: [AgentOperation; 10] = [
     AgentOperation::Model,
     AgentOperation::Effort,
     AgentOperation::Ultracode,
@@ -136,15 +137,18 @@ const CLAUDE_OPERATIONS: [AgentOperation; 9] = [
     AgentOperation::Background,
     AgentOperation::Skills,
     AgentOperation::Shell,
+    AgentOperation::Simplify,
 ];
 /// What a session of Codex can do from Gasho: files sent with an input, "/" offers its skills (and compacting it), "!"
-/// runs a command, it can be forked, and the work it runs in the background is shown.
-const CODEX_OPERATIONS: [AgentOperation; 5] = [
+/// runs a command, it can be forked, the work it runs in the background is shown, and it can be told to simplify its
+/// replies.
+const CODEX_OPERATIONS: [AgentOperation; 6] = [
     AgentOperation::Files,
     AgentOperation::Skills,
     AgentOperation::Shell,
     AgentOperation::Fork,
     AgentOperation::Background,
+    AgentOperation::Simplify,
 ];
 
 /// What a session of Codex can do: CODEX_OPERATIONS, and switch the model and the effort level, once Codex has listed
@@ -342,6 +346,7 @@ pub(crate) fn new_session(row: &AgentRow) -> SessionInfo {
         repos: None,
         resume_error: None,
         session_id: row.session_id.clone().unwrap_or_default(),
+        simplify: None,
         started_at: None,
         status: SessionStatus::Unknown,
         title: None,
@@ -616,6 +621,7 @@ impl Daemon {
                     d.apply_status_line(&p);
                     None
                 }
+                Received::Prompt(p) => d.told_with_prompt(&p).map(Hold::answered),
             })
         };
         if let Err(e) = start_hook_server(d.cfg.hook_port, d.cfg.hook_secret.clone(), on).await {
@@ -1650,6 +1656,7 @@ impl Daemon {
             can_senju: Some(true),
             can_switch_account: Some(true),
             can_launch_tables: Some(true),
+            can_launch_g2rusl: Some(true),
             can_cancel_input: Some(true),
             can_follow_hub: Some(self.cfg.server.is_some()),
             can_launch: s.can_launch,

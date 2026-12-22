@@ -894,13 +894,19 @@ fn screen_call(id: &str, tool: &str, input: &Value, output: Option<&str>) -> Val
     call
 }
 
-/// A call of a tool of Gasho's MCP server, pending until it has `output`. agy's own shape of it is not known (no call
-/// was seen): it is named as agy's binary names MCP tools (mcp_<server>_<tool>), with the tool's name as its title.
+/// A call of a tool of Gasho's MCP server, pending until it has `output`. It is named as agy's binary names MCP tools
+/// (mcp_<server>_<tool>), with the tool's name as its title. agy 1.6.2 gives what a tool was given within what its own
+/// tool for MCP was: only g2_check's is written so here, as gasho-daemon reads it (antigravity::checked_card).
 fn mcp_call(id: &str, tool: &str, input: &Value, output: Option<&str>) -> Value {
+    let raw = if tool == crate::g2::CHECK {
+        json!({ "ServerName": crate::mcp::SERVER_NAME, "ToolName": tool, "Arguments": input })
+    } else {
+        input.clone()
+    };
     let mut call = json!({
         "sessionUpdate": if output.is_some() { "tool_call_update" } else { "tool_call" }, "toolCallId": id,
         "name": format!("mcp_{}_{tool}", crate::mcp::SERVER_NAME), "title": tool, "kind": "other",
-        "status": if output.is_some() { "completed" } else { "pending" }, "rawInput": input,
+        "status": if output.is_some() { "completed" } else { "pending" }, "rawInput": raw,
     });
     if let Some(o) = output {
         call["content"] = json!([{ "type": "content", "content": { "type": "text", "text": o } }]);

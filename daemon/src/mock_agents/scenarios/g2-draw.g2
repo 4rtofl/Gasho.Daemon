@@ -1,0 +1,24 @@
+state left = 12
+state right = 24
+state moving = true
+live t = clock(moving ? 120 : 0)
+let r1 = left * 3
+let r2 = right * 3
+let gear = (x, n, turn, paint) => <Group x={x} y={110} rotate={turn}>
+  <Path points={range(0, n * 4).map(i => ({ x: cos((i - 0.5) * 90 / n) * (n * 3 + (i % 4 < 2 ? 3 : -3)), y: sin((i - 0.5) * 90 / n) * (n * 3 + (i % 4 < 2 ? 3 : -3)) }))} fill={paint} />
+  <Line x1={0} y1={0} x2={n * 3 - 8} y2={0} stroke="bg" width={3} />
+  <Circle x={0} y={0} r={5} fill="bg" />
+</Group>
+
+<Card title="歯車の比と回る速さ">
+  <Canvas width={400} height={220} label={`左 ${left} 枚、右 ${right} 枚の歯車がかみ合って回る`}>
+    {gear(200 - r2, left, t, "c1")}
+    {gear(200 + r1, right, 180 + 180 / right - t * left / right, "c2")}
+  </Canvas>
+  <Stack direction="row">
+    <Slider bind={left} label="左の歯" min={8} max={30} unit="枚" />
+    <Slider bind={right} label="右の歯" min={8} max={30} unit="枚" />
+  </Stack>
+  <Value label="右の歯車（左は 1 分に 20 回）" value={20 * left / right} format={{ unit: "回/分", digits: 1 }} />
+  <Play bind={moving} label="回す" />
+</Card>

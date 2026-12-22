@@ -230,7 +230,7 @@ fn entry(uuid: String, ts: Option<String>, role: TranscriptEntryRole, blocks: Ve
 }
 
 fn text_block(text: String) -> TranscriptBlock {
-    TranscriptBlock::Text { text }
+    TranscriptBlock::Text { cards: None, text }
 }
 
 fn tool_use(item: &Value, name: String, input: &Value, summary: Option<String>) -> TranscriptEntry {
@@ -627,6 +627,8 @@ pub fn entries_of_item(item: &Value, started: bool) -> Vec<TranscriptEntry> {
                 .filter_map(|c| c.get("text").and_then(Value::as_str))
                 .collect::<Vec<_>>()
                 .join("\n");
+            // A thread that ran over codex-acp has what was told with a message in it.
+            let text = crate::g2::simplify::without_note(&text).into_owned();
             // An image sent from Gasho is also mentioned in the text, which shows it as Claude Code's attachments show;
             // one sent otherwise (from Codex's own screen) shows as an image.
             let images = of_type("localImage")

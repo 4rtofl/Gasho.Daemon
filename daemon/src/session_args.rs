@@ -294,6 +294,20 @@ pub fn question_hooks(command: &[String], port: u16) -> Map<String, Value> {
     hooks
 }
 
+/// The UserPromptSubmit hook to put in the `--settings` of the sessions Gasho starts: `command` (its words; the one of
+/// question_hooks) with the hook server's URL for it, which answers with what is told to Claude with the message
+/// (Daemon::told_with_prompt). Its additionalContext is not in the message as the person wrote it.
+pub fn prompt_hooks(command: &[String], port: u16) -> Map<String, Value> {
+    let mut words = command.to_vec();
+    words.push(crate::hooks::prompt_url(port));
+    let mut hooks = Map::new();
+    hooks.insert(
+        "UserPromptSubmit".into(),
+        json!([{ "hooks": [{ "type": "command", "command": command_of(&words), "timeout": 10 }] }]),
+    );
+    hooks
+}
+
 /// The plugin's folder (claude-plugin, with the skills): beside this program (as a release has it), or in a folder up
 /// to two above it (a clone's, for a program cargo built in target/release/). From this
 /// program's real path (this_release_program), so that a session keeps the plugin of the version that started it, as

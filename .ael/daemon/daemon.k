@@ -293,10 +293,11 @@ impl.Bind(ref.component("workspace_tools")) {
 
 ael.Component("agent_tools") {
     title = "エージェントに渡す道具"
-    statement = "セッションのエージェントに渡す MCP のサーバー（返答の中の図・作業の工程）と、gasho-senju への画面の命令を受け持つ。"
+    statement = "セッションのエージェントに渡す MCP のサーバー（返答の中の図・作業の工程・G2RUSL の動くカード）と、返答の札からカードの文を引くこと、gasho-senju への画面の命令を受け持つ。"
     parent = ref.component("daemon")
     uses = [
         ref.component("protocol")
+        ref.component("g2rusl")
         ref.component("daemon_core")
         ref.component("claude_sessions")
         ref.component("daemon_foundation")
@@ -312,6 +313,8 @@ impl.Bind(ref.component("agent_tools")) {
         impl.glob("daemon/src/visuals.rs")
         impl.glob("daemon/src/visuals/**")
         impl.glob("daemon/src/steps.rs")
+        impl.glob("daemon/src/g2.rs")
+        impl.glob("daemon/src/g2/**")
         impl.glob("daemon/src/senju.rs")
         impl.glob("daemon/src/senju/**")
     ]

@@ -1,0 +1,19 @@
+{
+  "id": "g2-move",
+  "name": "動くカード：動かす",
+  "description": "スライダーで見積もりが変わる、G2RUSL の動くカードを置く",
+  "agents": [
+    "claude",
+    "codex",
+    "antigravity"
+  ],
+  "order": 42,
+  "steps": [
+    {
+      "card": "g2-move.g2"
+    },
+    {
+      "text": "Draft の PR で darwin のジョブを止めると、1 日の合計の 2 割ほどが減ります。前提は下で動かせます。\n\n{card}\n\n数は見本です。回数と Draft の割合を、実際の値に合わせて動かしてください。"
+    }
+  ]
+}

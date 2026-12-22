@@ -17,6 +17,7 @@ use indexmap::{IndexMap, IndexSet};
 use serde_json::{Map, Value};
 use tokio::io::{AsyncReadExt, AsyncSeekExt};
 
+use crate::g2::Cards;
 use crate::js::{self, is_space, is_word, utf16_index};
 use crate::media::{SEND_FILE_TOOL, sent_files};
 use crate::turns::Turns;
@@ -363,6 +364,8 @@ pub struct OpenCall {
 /// Session facts collected from transcript records.
 #[derive(Debug, Default)]
 pub struct TranscriptMeta {
+    /// The G2RUSL texts Claude passed through g2_check (g2.rs): the cards its replies place by their tickets.
+    pub cards: Cards,
     pub title: Option<String>,
     /// The name given with /rename or --name (`custom-title`; the last one counts).
     pub custom_title: Option<String>,
@@ -910,7 +913,7 @@ fn entry(
 }
 
 fn text_block(text: String) -> TranscriptBlock {
-    TranscriptBlock::Text { text }
+    TranscriptBlock::Text { cards: None, text }
 }
 
 fn s<'a>(rec: &'a Value, key: &str) -> Option<&'a str> {
@@ -1267,6 +1270,13 @@ pub fn parse_record(rec: &Value, meta: &mut TranscriptMeta) -> Option<Transcript
                                 at,
                             });
                         }
+                        if assistant
+                            && !side
+                            && name.is_some_and(crate::g2::cards::is_check)
+                            && let Some(id) = id.filter(|i| !i.is_empty())
+                        {
+                            meta.cards.called(id, input);
+                        }
                         if assistant && !side {
                             meta.background.call(id, name.unwrap_or(""), input, at);
                         }
@@ -1330,6 +1340,12 @@ pub fn parse_record(rec: &Value, meta: &mut TranscriptMeta) -> Option<Transcript
                         }
                         let text = content_to_string(b.get("content"));
                         let is_error = is_true(b, "is_error");
+                        if kind == "user"
+                            && !side
+                            && let Some(id) = done
+                        {
+                            meta.cards.answered(id, is_error);
+                        }
                         if kind == "user" && !side {
                             let kept = if results == 1 { rec.get("toolUseResult") } else { None };
                             meta.background.result(done, kept, &text, is_error, at);
@@ -1438,8 +1454,12 @@ impl TranscriptTail {
     }
 
     /// The entries appended since the last read, a piece of the file at a time (each given to `each`); `meta` takes
-    /// what they say.
-    pub async fn read(&mut self, meta: &mut TranscriptMeta, mut each: impl FnMut(Vec<TranscriptEntry>)) {
+    /// what they say, and is given with them as it is by then.
+    pub async fn read(
+        &mut self,
+        meta: &mut TranscriptMeta,
+        mut each: impl FnMut(&mut TranscriptMeta, Vec<TranscriptEntry>),
+    ) {
         #[cfg(test)]
         {
             self.opened += 1;
@@ -1481,7 +1501,7 @@ impl TranscriptTail {
                 starts.push(base + at as u64);
             });
             if !out.is_empty() {
-                each(out);
+                each(meta, out);
             }
             // Between pieces, the rest of the daemon goes on.
             tokio::task::yield_now().await;
@@ -1526,7 +1546,7 @@ async fn read_range(file: &Path, start: u64, length: u64) -> std::io::Result<Vec
 pub async fn follow_transcript(file: PathBuf) -> (TranscriptTail, TranscriptMeta) {
     let mut tail = TranscriptTail::new(file);
     let mut meta = TranscriptMeta::default();
-    tail.read(&mut meta, |_| {}).await;
+    tail.read(&mut meta, |_, _| {}).await;
     (tail, meta)
 }
 
@@ -1589,7 +1609,7 @@ mod tests {
         e.blocks
             .iter()
             .filter_map(|b| match b {
-                TranscriptBlock::Text { text } => Some(text.as_str()),
+                TranscriptBlock::Text { text, .. } => Some(text.as_str()),
                 _ => None,
             })
             .collect()
@@ -1877,7 +1897,7 @@ mod tests {
             .write_all(a.as_bytes())
             .unwrap();
         let mut got = Vec::new();
-        tail.read(&mut meta, |e| got.extend(e)).await;
+        tail.read(&mut meta, |_, e| got.extend(e)).await;
         assert!(got.is_empty());
         std::fs::OpenOptions::new()
             .append(true)
@@ -1885,7 +1905,7 @@ mod tests {
             .unwrap()
             .write_all(b.as_bytes())
             .unwrap();
-        tail.read(&mut meta, |e| got.extend(e)).await;
+        tail.read(&mut meta, |_, e| got.extend(e)).await;
         assert_eq!(got.iter().map(|e| e.uuid.as_str()).collect::<Vec<_>>(), ["u5"]);
         assert_eq!(tail.page(None, 1).await.unwrap().total, 6);
         // Batches that fit in a message.
@@ -1901,7 +1921,7 @@ mod tests {
     /// The text of an entry's first block.
     fn first_text(e: Option<TranscriptEntry>) -> Option<String> {
         match e?.blocks.into_iter().next()? {
-            TranscriptBlock::Text { text } => Some(text),
+            TranscriptBlock::Text { text, .. } => Some(text),
             _ => None,
         }
     }
@@ -2032,11 +2052,11 @@ mod tests {
         };
         append(&line[..cut]);
         let mut got = Vec::new();
-        tail.read(&mut meta, |e| got.extend(e)).await;
+        tail.read(&mut meta, |_, e| got.extend(e)).await;
         assert!(got.is_empty());
         assert_eq!(tail.page(None, 80).await.unwrap().entries.len(), 1);
         append(&line[cut..]);
-        tail.read(&mut meta, |e| got.extend(e)).await;
+        tail.read(&mut meta, |_, e| got.extend(e)).await;
         assert_eq!(got.len(), 1);
         assert_eq!(got[0].blocks, [text_block("日本語の応答".into())]);
     }
@@ -2587,7 +2607,7 @@ mod tests {
             reply("a2", "claude-sonnet-5-5")
         )
         .unwrap();
-        tail.read(&mut meta, |_| {}).await;
+        tail.read(&mut meta, |_, _| {}).await;
         assert_eq!(meta.model.as_deref(), Some("Sonnet 5.5"));
         assert_eq!(meta.named_model, None);
     }

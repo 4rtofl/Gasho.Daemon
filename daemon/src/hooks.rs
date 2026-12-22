@@ -34,6 +34,12 @@ pub fn hook_url(port: u16) -> String {
     format!("http://127.0.0.1:{port}/hooks")
 }
 
+/// Where the UserPromptSubmit hook of a session Gasho started asks what to tell Claude with the message
+/// (session_args::prompt_hooks).
+pub fn prompt_url(port: u16) -> String {
+    format!("http://127.0.0.1:{port}/prompt")
+}
+
 /// Events Gasho registers (HOOK_EVENTS in hooks.ts). SessionStart is left out: new sessions are found through `claude
 /// agents --json`. PermissionRequest is held until it is answered (see permissions.rs), with a timeout of its own.
 pub const HOOK_EVENTS: [&str; 9] = [
@@ -419,6 +425,9 @@ pub enum Received {
     Hook(Value),
     /// What a session's status line relay sent (POST /statusline).
     StatusLine(Value),
+    /// A message about to reach Claude in a session Gasho started (POST /prompt): answered with what is told with it.
+    /// Not one of the hooks: "hooks install" may tell of the same message there.
+    Prompt(Value),
 }
 
 /// A hook whose response waits: for the body of the reply (None: an empty one). `dropped` is called when the connection
@@ -426,6 +435,15 @@ pub enum Received {
 pub struct Hold {
     pub reply: oneshot::Receiver<Option<Value>>,
     pub dropped: Option<Box<dyn FnOnce() + Send>>,
+}
+
+impl Hold {
+    /// One answered at once.
+    pub fn answered(body: Value) -> Hold {
+        let (tx, reply) = oneshot::channel();
+        let _ = tx.send(Some(body));
+        Hold { reply, dropped: None }
+    }
 }
 
 /// What the hook server calls with each request: a hook it holds returns how.
@@ -489,8 +507,13 @@ async fn handle(
     on: OnReceived,
 ) -> Result<Response<Full<Bytes>>, Box<dyn std::error::Error + Send + Sync>> {
     let target = req.uri().path_and_query().map(|p| p.as_str()).unwrap_or("");
-    let status_line = target == "/statusline";
-    if req.method() != Method::POST || (target != "/hooks" && !status_line) {
+    let received: fn(Value) -> Received = match target {
+        "/hooks" => Received::Hook,
+        "/statusline" => Received::StatusLine,
+        "/prompt" => Received::Prompt,
+        _ => return Ok(empty(StatusCode::NOT_FOUND, false)),
+    };
+    if req.method() != Method::POST {
         return Ok(empty(StatusCode::NOT_FOUND, false));
     }
     let headers = req.headers();
@@ -539,13 +562,7 @@ async fn handle(
             None
         }
     };
-    let hold = payload.and_then(|p| {
-        on(if status_line {
-            Received::StatusLine(p)
-        } else {
-            Received::Hook(p)
-        })
-    });
+    let hold = payload.and_then(|p| on(received(p)));
     let Some(hold) = hold else {
         return Ok(empty(StatusCode::OK, true));
     };

@@ -47,6 +47,9 @@ pub struct QueuedInput {
     pub ultracode: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fast: Option<bool>,
+    /// 「回答を簡略化」 from this input on (session.input's `simplify`): the session's own takes it when it is typed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub simplify: Option<bool>,
     /// Typed while Claude works, too (#15): a text, with files or not (#96), but no switch and no command.
     #[serde(default, skip_serializing_if = "is_false")]
     pub while_busy: bool,
@@ -123,6 +126,13 @@ pub struct ManagedSession {
     /// started before files could be attached cannot open them until it is started again.
     #[serde(default, skip_serializing_if = "is_false")]
     pub reads_attachments: bool,
+    /// Its Claude Code was started with the hook that tells Claude something with a message (session_args::prompt_hooks):
+    /// one started by an older gasho-daemon is told nothing until it is started again.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub prompt_hook: bool,
+    /// 「回答を簡略化」 is on (g2/simplify.rs): kept while it hibernates; a fork starts without it.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub simplify: bool,
     /// The account of Claude Code it was started with (accounts.rs: "home" or a UUID). It wakes, and its forks start,
     /// with that one while sessions pick their accounts (Daemon::claude_account_of). Absent from a session started
     /// before gasho-daemon kept it.
@@ -153,6 +163,10 @@ pub struct ManagedSession {
     /// (mcp::Tools::table).
     #[serde(default, skip_serializing_if = "is_false")]
     pub tables: bool,
+    /// Started with the interactive cards of a reply (session.launch's `g2rusl`): kept as the tables are
+    /// (mcp::Tools::g2rusl).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub g2rusl: bool,
     /// Started by an automation when it ran (a Reaction; daemon/automations.rs): its id (SessionInfo.reactionId). It
     /// stays when the session hibernates and comes back, and across /clear; a fork, and a session this one starts with
     /// `gasho-daemon session launch`, have none.
@@ -202,6 +216,14 @@ pub struct Hibernated {
 }
 
 impl ManagedSession {
+    /// What its replies may hold, as its start asked.
+    pub fn parts(&self) -> crate::mcp::ReplyParts {
+        crate::mcp::ReplyParts {
+            tables: self.tables,
+            g2rusl: self.g2rusl,
+        }
+    }
+
     /// The profile it was started with (see chat::profile_of).
     pub fn profile(&self) -> Option<gasho_protocol::SessionProfile> {
         crate::chat::profile_of(self.profile.as_deref())
@@ -254,6 +276,8 @@ impl ManagedSession {
             auto_name: false,
             profile: None,
             reads_attachments: false,
+            prompt_hook: true,
+            simplify: false,
             account: None,
             previous_ids: None,
             released_ids: None,
@@ -261,6 +285,7 @@ impl ManagedSession {
             woken_from: None,
             no_screen: false,
             tables: false,
+            g2rusl: false,
             reaction_id: None,
             rest: Map::new(),
         }

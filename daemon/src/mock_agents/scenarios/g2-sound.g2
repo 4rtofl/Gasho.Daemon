@@ -1,0 +1,16 @@
+state gap = 3
+state playing = false
+let points = range(0, 161).map(i => ({ x: i / 160, y: cos(180 * gap * i / 160) }))
+
+<Card title="うなりを聞く" theme="amber">
+  <Plot label="1 秒のあいだの音の大きさ（上と下の幅）" height={150} min={-1} max={1}>
+    <Series points={points} kind="area" color="accent" />
+    <Series points={points.map(p => ({ x: p.x, y: -p.y }))} kind="area" color="accent" />
+  </Plot>
+  <Slider bind={gap} label="2 つの音の差" min={0} max={8} step={1} unit="Hz" />
+  <Sound bind={playing} label={`440 Hz と ${440 + gap} Hz を鳴らす`} loop>
+    <Note pitch={440} length={4} volume={0.4} />
+    <Note pitch={440 + gap} length={4} volume={0.4} />
+  </Sound>
+  <Text style="small">強弱の回数（1 秒）= 2 つの周波数の差</Text>
+</Card>
