@@ -90,9 +90,12 @@ impl Daemon {
                 request_id,
                 session_id,
                 path,
+                encoding,
             } => spawn(self, move |d| async move {
                 let r = match d.folder_of(&session_id).await {
-                    Some(root) => read_file_at(&root, &path).await.map_err(|e| e.error),
+                    Some(root) => read_file_at(&root, &path, encoding.as_deref())
+                        .await
+                        .map_err(|e| e.error),
                     None => Err(NO_SESSION.into()),
                 };
                 let (file, error) = match r {
