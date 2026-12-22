@@ -1289,12 +1289,18 @@ pub fn view_of(host: &dyn PartHost, v: &gasho_protocol::PluginViewContext, sessi
     }
 }
 
-/// GET <origin>/plugins/<id>/components/<sha256>, with this machine's credentials.
-pub fn http_fetch(origin: String, machine_id: String, token: String) -> Fetch {
+/// GET <origin>/plugins/<id>/components/<sha256>, with this machine's credentials; the origin is the http(s) one of the
+/// Gasho server whose WebSocket is `hub_url`.
+pub fn http_fetch(hub_url: &str, machine_id: String, token: String) -> Fetch {
+    let server = crate::config::server_url(hub_url);
     Arc::new(move |id: String, sha: String| {
-        let url = format!("{origin}/plugins/{id}/components/{sha}");
+        let url = server
+            .as_ref()
+            .map(|origin| format!("{origin}/plugins/{id}/components/{sha}"))
+            .map_err(|e| format!("component を受け取れませんでした：{e}"));
         let auth = format!("Bearer {machine_id}.{token}");
         Box::pin(async move {
+            let url = url?;
             tokio::task::spawn_blocking(move || {
                 let agent = ureq::Agent::config_builder()
                     .http_status_as_error(false)

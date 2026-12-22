@@ -1842,11 +1842,7 @@ fn plugin_parts(
             let hub = hub.clone();
             Arc::new(move |m| hub.send(m))
         },
-        fetch: crate::wasm_plugins::http_fetch(
-            crate::config::origin(&cfg.hub_url).unwrap_or_default(),
-            cfg.machine_id.clone(),
-            cfg.token.clone(),
-        ),
+        fetch: crate::wasm_plugins::http_fetch(&cfg.hub_url, cfg.machine_id.clone(), cfg.token.clone()),
         host: Arc::new(wasm_parts::DaemonParts {
             me: me.clone(),
             hub: hub.clone(),

@@ -101,6 +101,17 @@ pub fn daemon_url(server: &str) -> Result<String, String> {
     ))
 }
 
+/// ws(s)://host:port/ws/daemon -> http(s)://host:port, the reverse of `daemon_url`.
+pub fn server_url(hub_url: &str) -> Result<String, String> {
+    let (scheme, host) = split_url(hub_url)?;
+    let scheme = match scheme.as_str() {
+        "ws" => "http",
+        "wss" => "https",
+        other => other,
+    };
+    origin(&format!("{scheme}://{host}"))
+}
+
 /// Exchanges a registration code for this machine's id and token.
 pub fn register(server: &str, code: &str, name: &str) -> Result<Credentials, String> {
     let base = origin(server)?;
