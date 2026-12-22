@@ -19,6 +19,73 @@
         }
       }
     },
+    "invariant.g2rusl_always_ends": {
+      "verifier_symbols": {
+        "g2rusl::tests::fixtures::a_text_cut_anywhere_is_an_error": {
+          "file": "g2rusl/tests/fixtures.rs",
+          "signature_hash": "a6862530303ea6dca482e862073efca17bf5a91499f31a5fb48006885d91fee0",
+          "body_hash": "5d38e724c71f935af5a3853b26de1c2a321b9f74a398a68e256261c73cd7464a"
+        },
+        "g2rusl::tests::fixtures::broken_texts_do_not_panic": {
+          "file": "g2rusl/tests/fixtures.rs",
+          "signature_hash": "8cc43da7e2cc4d9b42d15d7c67374fac2338cd9ea98a104f0e567e4dc59292f8",
+          "body_hash": "9fac645786f0ce2ec736527fba19c4d4bded5971e703cac2af52798d9d29683b"
+        },
+        "g2rusl::tests::limits::a_long_unit_is_not_copied_for_each_number": {
+          "file": "g2rusl/tests/limits.rs",
+          "signature_hash": "0723cf5470748af57593d3ace939523d31f93749f77d47feb6e154161c02be45",
+          "body_hash": "84e6ed77bb691e0226e5fdd6d9da18d692892b214b8b87a67db018a5ccfdc321"
+        },
+        "g2rusl::tests::limits::a_text_shown_over_and_over_is_an_error": {
+          "file": "g2rusl/tests/limits.rs",
+          "signature_hash": "cbfb3879358ae423e06ac133487e3b73f5e4beededf0f35d2eff534da2f29601",
+          "body_hash": "a531c677e1fae7f6ac75ed41623f6431ff8088afd4379f4924a02b3beed572cb"
+        },
+        "g2rusl::tests::limits::calculations_that_would_not_end_do": {
+          "file": "g2rusl/tests/limits.rs",
+          "signature_hash": "e28bcfe58f3e323ac77a07d026856b240850c3c2dd8cdd6c8612114d80d110cc",
+          "body_hash": "7a3cfb3b4c83692f1721646dc668e56824256b5dacbd417e0b72de2580a77791"
+        },
+        "g2rusl::tests::limits::deep_nesting_ends_in_an_error": {
+          "file": "g2rusl/tests/limits.rs",
+          "signature_hash": "336235b003c898f3f31653f8cd2ad562119b9d7c84048c25ec593269f47acb45",
+          "body_hash": "42bbe9831232ad6d45720d92fe69c715ca7784a8f8b90fdb451bea2d5d287430"
+        },
+        "g2rusl::tests::limits::trees_over_the_limits_are_errors": {
+          "file": "g2rusl/tests/limits.rs",
+          "signature_hash": "b1d273400032775c95f867f8ace22c37b36546d95d6eb04a94f63b41c8bd9adb",
+          "body_hash": "7f900fe94b41fc44b4fb96d98a19d46dbca5f7f62a085793f3f897ea6f2d91d8"
+        }
+      }
+    },
+    "invariant.g2rusl_same_in_same_out": {
+      "verifier_symbols": {
+        "g2rusl::tests::behavior::the_same_time_makes_the_same_tree": {
+          "file": "g2rusl/tests/behavior.rs",
+          "signature_hash": "f84a5ca0aba1a3543fd1efb76c4c9d949d648471a420bfb5925e6bea4e6ffecd",
+          "body_hash": "f2fecf1eb49656e491f7bfc393430af71f335c1dbf86d56563d80caee1474027"
+        },
+        "g2rusl::tests::fixtures::good_texts_become_the_expected_trees_and_words": {
+          "file": "g2rusl/tests/fixtures.rs",
+          "signature_hash": "2846f578b3ddf5cfa53127c8521ea6f96453be6685e8a1917b1632a261ca7f59",
+          "body_hash": "e1512d880127ad946df7c7b787db8f68e1112f182eb176933018d0d09fea2cb9"
+        }
+      }
+    },
+    "invariant.g2rusl_state_not_trusted": {
+      "verifier_symbols": {
+        "g2rusl::tests::behavior::a_state_is_written_down_and_read_back": {
+          "file": "g2rusl/tests/behavior.rs",
+          "signature_hash": "4d5f4509d7b7ecf39d5857eebaab094469af569b0a5e4c6bcfc1a337beec1aae",
+          "body_hash": "a6d63b87861ee1729ce401f4609c7963133fc18ec19da1cbae3136c64d151fb3"
+        },
+        "g2rusl::tests::limits::a_run_that_stops_leaves_the_state_as_it_was": {
+          "file": "g2rusl/tests/limits.rs",
+          "signature_hash": "b4346b6134af7464af60969aa51431d673c435479fdcae4a6f82cfdb8bee5fdb",
+          "body_hash": "a0412ff100a617a8076c573655d2cf8cb838452990f4517c1d058342f27a350f"
+        }
+      }
+    },
     "invariant.integers_read_rounded": {
       "verifier_symbols": {
         "protocol::tests::rules::integers_are_read_rounded_and_written_whole": {
