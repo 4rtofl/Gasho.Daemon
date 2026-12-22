@@ -22,9 +22,9 @@ use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -199,7 +199,6 @@ struct Viewer {
 struct State {
     term: Term<Answers>,
     parser: Processor<Unsynced>,
-    exited: Option<Exit>,
     /// The program's side of the terminal is closed, and everything it wrote has been read.
     drained: bool,
     viewers: Vec<Viewer>,
@@ -215,12 +214,59 @@ struct Host {
     master: OwnedFd,
     /// What is typed into the program, in order; nothing is once it has exited.
     to_program: Sender<Vec<u8>>,
-    exited: AtomicBool,
+    /// Set once the program has exited. This and `viewers` are apart from `state`, which is held while much output is
+    /// drawn: `hello` is answered without waiting for it (gasho-daemon asks it whether the terminal is there).
+    exited: OnceLock<Exit>,
+    /// How many `state.viewers` there are.
+    viewers: AtomicUsize,
     state: Mutex<State>,
     changed: Condvar,
 }
 
 impl Host {
+    /// The host of `program`, which runs already; what is typed into it goes to `to_program`.
+    fn new(
+        cfg: Config,
+        config_file: PathBuf,
+        started_at: u64,
+        program: pty::Spawned,
+        to_program: Sender<Vec<u8>>,
+    ) -> Arc<Host> {
+        let term_config = term::Config {
+            scrolling_history: SCROLLBACK,
+            kitty_keyboard: false,
+            osc52: term::Osc52::Disabled,
+            ..Default::default()
+        };
+        let term = Term::new(
+            term_config,
+            &Size {
+                cols: cfg.cols.into(),
+                rows: cfg.rows.into(),
+            },
+            Answers(to_program.clone()),
+        );
+        Arc::new(Host {
+            config_file,
+            started_at,
+            pid: program.pid,
+            master: program.master,
+            to_program,
+            exited: OnceLock::new(),
+            viewers: AtomicUsize::new(0),
+            state: Mutex::new(State {
+                term,
+                parser: Processor::new(),
+                drained: false,
+                viewers: Vec::new(),
+                next_viewer: 0,
+                closing: false,
+            }),
+            changed: Condvar::new(),
+            cfg,
+        })
+    }
+
     fn log(&self, what: &str) {
         println!("{} [terminal {}] {what}", iso_now(), self.cfg.name);
     }
@@ -229,7 +275,7 @@ impl Host {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    fn hello(&self, st: &State) -> Value {
+    fn hello(&self) -> Value {
         let mut v = json!({
             "ok": true,
             "version": PROTOCOL,
@@ -238,12 +284,18 @@ impl Host {
             "hostPid": std::process::id(),
             "cwd": self.cfg.cwd,
             "startedAt": self.started_at,
-            "viewers": st.viewers.len(),
+            "viewers": self.viewers.load(Ordering::SeqCst),
         });
-        if let Some(e) = st.exited {
+        if let Some(e) = self.exited.get() {
             v["exited"] = e.json();
         }
         v
+    }
+
+    /// The viewers are others now: how many `hello` tells, and the size of the terminal.
+    fn viewers_changed(&self, st: &mut State) {
+        self.viewers.store(st.viewers.len(), Ordering::SeqCst);
+        self.resize_to_viewers(st);
     }
 
     /// The size of the newest viewer, or the terminal's own when nobody is attached.
@@ -257,7 +309,7 @@ impl Host {
             cols: cols.into(),
             rows: rows.into(),
         });
-        if st.exited.is_none() {
+        if self.exited.get().is_none() {
             pty::resize(self.master.as_raw_fd(), cols, rows);
         }
     }
@@ -332,11 +384,11 @@ fn attach(host: &Host, c: &UnixStream, m: &Value) -> Option<(u64, Sender<ToViewe
         size,
         tx: tx.clone(),
     });
-    host.resize_to_viewers(&mut st);
+    host.viewers_changed(&mut st);
     _ = tx.send(ToViewer::Line(line(&json!({ "ok": true }))));
     // The screen now; the program redraws its part on the resize too.
     _ = tx.send(ToViewer::Line(screen_line(&st, false)));
-    if let Some(e) = st.exited {
+    if let Some(e) = host.exited.get() {
         _ = tx.send(ToViewer::End(line(&json!({ "exit": e.json() }))));
     }
     Some((id, tx))
@@ -370,14 +422,14 @@ fn viewer_input(host: &Host, id: u64, m: &Value) {
 /// Answers one request; None when the answer has been sent already.
 fn handle(host: &Arc<Host>, c: &mut UnixStream, m: &Value) -> Result<Option<Value>, String> {
     let exited = || {
-        if host.exited.load(Ordering::SeqCst) {
+        if host.exited.get().is_some() {
             Err("the program has exited".to_string())
         } else {
             Ok(())
         }
     };
     match m.get("op").and_then(Value::as_str) {
-        Some("hello") => Ok(Some(host.hello(&host.lock()))),
+        Some("hello") => Ok(Some(host.hello())),
         Some("screen") => Ok(Some(
             json!({ "ok": true, "ansi": screen::dump_screen(&host.lock().term) }),
         )),
@@ -453,7 +505,7 @@ fn serve(host: Arc<Host>, mut c: UnixStream) {
     if let Some((id, _)) = viewer {
         let mut st = host.lock();
         st.viewers.retain(|v| v.id != id);
-        host.resize_to_viewers(&mut st);
+        host.viewers_changed(&mut st);
     }
 }
 
@@ -522,7 +574,7 @@ fn write_program(host: Arc<Host>, rx: Receiver<Vec<u8>>) {
     let Ok(fd) = host.master.try_clone() else { return };
     let mut to = fs::File::from(fd);
     for bytes in rx {
-        if host.exited.load(Ordering::SeqCst) {
+        if host.exited.get().is_some() {
             continue;
         }
         _ = to.write_all(&bytes);
@@ -552,8 +604,9 @@ fn wait_program(host: Arc<Host>) {
             signal: 0,
         }
     };
-    host.exited.store(true, Ordering::SeqCst);
-    host.lock().exited = Some(exit);
+    _ = host.exited.set(exit);
+    // shutdown looks at `exited` with the lock held, then waits to be told: it is not told between the two.
+    drop(host.lock());
     host.changed.notify_all();
     host.log(&if exit.signal != 0 {
         format!("the program exited (signal {})", exit.signal)
@@ -585,7 +638,7 @@ fn shutdown(host: &Arc<Host>, reason: &str) {
         }
         st.closing = true;
         host.log(&format!("closing: {reason}"));
-        let end = line(&json!({ "exit": st.exited.map_or(json!({ "code": -1 }), Exit::json) }));
+        let end = line(&json!({ "exit": host.exited.get().map_or(json!({ "code": -1 }), |e| e.json()) }));
         for v in &st.viewers {
             _ = v.tx.send(ToViewer::End(end.clone()));
         }
@@ -600,7 +653,7 @@ fn shutdown(host: &Arc<Host>, reason: &str) {
         thread::sleep(Duration::from_millis(100));
         std::process::exit(0);
     };
-    if host.exited.load(Ordering::SeqCst) {
+    if host.exited.get().is_some() {
         end();
     }
     // SAFETY: a signal to the program's PID.
@@ -608,7 +661,7 @@ fn shutdown(host: &Arc<Host>, reason: &str) {
     let st = host.lock();
     let (st, waited) = host
         .changed
-        .wait_timeout_while(st, HANGUP_WAIT, |st| st.exited.is_none())
+        .wait_timeout_while(st, HANGUP_WAIT, |_| host.exited.get().is_none())
         .unwrap_or_else(|e| e.into_inner());
     drop(st);
     if !waited.timed_out() {
@@ -620,7 +673,7 @@ fn shutdown(host: &Arc<Host>, reason: &str) {
 }
 
 fn listen(host: &Arc<Host>) {
-    // A socket left behind by a host that died: the name is new to this terminal, so nobody else answers on it.
+    // A socket left behind by a host that died: gasho-daemon starts no terminal under a name that a host listens on.
     _ = fs::remove_file(&host.cfg.socket);
     let listener = match UnixListener::bind(&host.cfg.socket) {
         Ok(l) => l,
@@ -698,39 +751,7 @@ fn main() {
     };
 
     let (to_program, typed) = mpsc::channel();
-    let term_config = term::Config {
-        scrolling_history: SCROLLBACK,
-        kitty_keyboard: false,
-        osc52: term::Osc52::Disabled,
-        ..Default::default()
-    };
-    let term = Term::new(
-        term_config,
-        &Size {
-            cols: cfg.cols.into(),
-            rows: cfg.rows.into(),
-        },
-        Answers(to_program.clone()),
-    );
-    let host = Arc::new(Host {
-        config_file,
-        started_at,
-        pid: spawned.pid,
-        master: spawned.master,
-        to_program,
-        exited: AtomicBool::new(false),
-        state: Mutex::new(State {
-            term,
-            parser: Processor::new(),
-            exited: None,
-            drained: false,
-            viewers: Vec::new(),
-            next_viewer: 0,
-            closing: false,
-        }),
-        changed: Condvar::new(),
-        cfg,
-    });
+    let host = Host::new(cfg, config_file, started_at, spawned, to_program);
     host.log(&format!(
         "started {} {} (pid {}) in {}",
         host.cfg.file,
@@ -760,6 +781,45 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::screen::{key_bytes, paste_bytes};
+    use super::*;
+
+    // 4rtofl/Gasho.Epic#1366: gasho-daemon took a host that was slow to answer for one that is gone.
+    #[test]
+    fn hello_is_answered_while_the_screen_is_held_for_much_output() {
+        let cfg = Config {
+            name: "gasho-busy".into(),
+            socket: "/nonexistent/gasho-busy.sock".into(),
+            file: "/bin/sh".into(),
+            args: Vec::new(),
+            cwd: "/".into(),
+            env: Vec::new(),
+            cols: 80,
+            rows: 24,
+        };
+        // Neither a program nor a terminal: nothing here writes to them.
+        let program = pty::Spawned {
+            master: fs::File::open("/dev/null").unwrap().into(),
+            pid: 4242,
+        };
+        let (to_program, _typed) = mpsc::channel();
+        let host = Host::new(cfg, "/nonexistent/gasho-busy.json".into(), 0, program, to_program);
+        // As read_program holds it while it draws what the program wrote.
+        let _held = host.lock();
+        let (theirs, mut ours) = UnixStream::pair().unwrap();
+        let serving = host.clone();
+        thread::spawn(move || serve(serving, theirs));
+        ours.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        ours.write_all(b"{\"op\":\"hello\"}\n").unwrap();
+        let mut said = String::new();
+        BufReader::new(ours)
+            .read_line(&mut said)
+            .expect("an answer while the screen is held");
+        let said: Value = serde_json::from_str(&said).unwrap();
+        assert_eq!(said["ok"], true);
+        assert_eq!(said["pid"], 4242);
+        assert_eq!(said["viewers"], 0);
+        assert_eq!(said.get("exited"), None);
+    }
 
     // terminal.test.ts:81
     #[test]
