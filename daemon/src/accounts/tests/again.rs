@@ -126,13 +126,16 @@ async fn logging_in_again_to_an_added_claude_account_renews_its_login_and_adds_n
 
 #[tokio::test]
 async fn logging_in_again_keeps_the_default_the_cvp_setting_and_the_account_of_the_sessions() {
-    let t = Setup::new();
+    let mut t = Setup::new();
     claude_in(&t, "acc-1", "org-1", "token-1").await.unwrap();
     claude_in(&t, "acc-2", "org-1", "token-2").await.unwrap();
     let rows = added(&t, Agent::Claude);
     let id = rows[0].clone();
     t.accounts.set_default(Agent::Claude, &id).await.unwrap();
-    t.accounts.set_cvp(&id, true).await.unwrap();
+    let mut saved = json_of(&t.path("state/accounts.json"));
+    saved["claude"]["cvp"] = json!([id]);
+    std::fs::write(t.path("state/accounts.json"), saved.to_string()).unwrap();
+    t.accounts = t.reload();
 
     claude_in(&t, "acc-1", "org-1", "token-new").await.unwrap();
     for accounts in [&t.accounts, &t.reload()] {
