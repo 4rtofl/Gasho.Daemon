@@ -6,16 +6,17 @@
 // without, a draft and a paused one, and their runs (with the session's reply, let pass, and run from a screen), put
 // back at each start with the same ids, so that the Reactions' screens have something to show on the verification
 // stage. They are kept in the mocks' folder (DaemonConfig::automations_dir), apart from the real ones: turned off, the
-// mocks leave nothing that would run. Those enabled run at a time only (GitHub is never read for them), in the sample
-// folder, where they start a session of the mocks.
+// mocks leave nothing that would run. Those enabled run at a time, or when a mock's session in the sample folder asks
+// a question (/mock:question; 4rtofl/Gasho.Epic#1251), and start a session of the mocks there: GitHub is never read for
+// them.
 use std::path::Path;
 
 use gasho_protocol::{
     Automation, AutomationCommentOn, AutomationDay, AutomationEvent, AutomationEventKind, AutomationFolder,
-    AutomationRun, AutomationSkip, AutomationTrigger, Int,
+    AutomationRun, AutomationSessionState, AutomationSkip, AutomationTrigger, Int,
 };
 
-use crate::automations::Store;
+use crate::automations::{Store, session_state_word};
 
 const HOUR: i64 = 3600 * 1000;
 const DAY: i64 = 24 * HOUR;
@@ -62,6 +63,19 @@ fn event(kind: AutomationEventKind, at: i64) -> AutomationEvent {
         reviewer: None,
         state: None,
         branch: None,
+        session_id: None,
+        cwd: None,
+    }
+}
+
+/// The session `name` in `folder` (one that is not there) that stopped so at `at`.
+fn stopped(state: AutomationSessionState, name: &str, folder: &str, at: i64) -> AutomationEvent {
+    AutomationEvent {
+        title: Some(name.into()),
+        state: Some(session_state_word(state).into()),
+        session_id: Some(format!("{SAMPLE_PREFIX}stopped")),
+        cwd: Some(folder.into()),
+        ..event(AutomationEventKind::Session, at)
     }
 }
 
@@ -142,6 +156,24 @@ pub fn samples(folder: &str, now: i64) -> (Vec<Automation>, Vec<AutomationRun>) 
         path(),
         "今週マージした PR を一覧にして",
     );
+    let on_stop = |state, body: Option<&str>| AutomationTrigger::Session {
+        in_: folder.into(),
+        state: Some(state),
+        body: body.map(String::from),
+    };
+    let answer = defined(
+        automation("answer", "質問に答える", Some("💬"), now),
+        on_stop(AutomationSessionState::Question, None),
+        AutomationFolder::Worktree,
+        "セッション {session}（{title}）の質問を gasho-daemon session answer で読み、答えてください。",
+    );
+    let mut confirm = defined(
+        automation("confirm", "確認に答える", Some("❓"), now),
+        on_stop(AutomationSessionState::Ended, Some("❓")),
+        AutomationFolder::Worktree,
+        "セッション {session}（{title}）の最後の返答を読み、gasho-daemon session send で答えてください。",
+    );
+    confirm.enabled = false;
     let mut draft = automation("draft", "nightly-e2e", Some("🧪"), now);
     draft.draft = Some(true);
     draft.enabled = false;
@@ -208,8 +240,34 @@ pub fn samples(folder: &str, now: i64) -> (Vec<Automation>, Vec<AutomationRun>) 
             40 * 1000,
             "今すぐ動かしたので、/cur を流しました。2 時間前のまとめから変わったものはありません。",
         ),
+        replied(
+            7,
+            &confirm,
+            stopped(
+                AutomationSessionState::Ended,
+                "Issue #241 見本の実装",
+                folder,
+                now - 20 * 60 * 1000,
+            ),
+            folder,
+            60 * 1000,
+            "「どちらの進め方にしますか」に、A で進めるよう答えました。",
+        ),
+        replied(
+            8,
+            &answer,
+            stopped(
+                AutomationSessionState::Question,
+                "Issue #242 見本のレビュー",
+                folder,
+                now - 10 * 60 * 1000,
+            ),
+            folder,
+            60 * 1000,
+            "「どの形でまとめますか」に、「表」と答えました。",
+        ),
     ];
-    let mut automations = vec![morning, release, night, comment, weekly, draft];
+    let mut automations = vec![morning, release, night, comment, weekly, answer, confirm, draft];
     for a in automations.iter_mut() {
         a.last_run_at = runs.iter().filter(|r| r.automation_id == a.id).map(|r| r.at).max();
     }
