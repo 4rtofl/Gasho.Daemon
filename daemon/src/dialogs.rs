@@ -312,18 +312,39 @@ pub fn picker_effort(screen: &str) -> Option<EffortLevel> {
     None
 }
 
-/// Which picker line stands for a model ("Default (recommended)", "Opus 5.5", …).
-pub fn picker_matches(label: &str, model: SessionModel) -> bool {
-    let word = match model {
-        SessionModel::Default => "default",
-        SessionModel::Opus => "opus",
-        SessionModel::Fable => "fable",
-        SessionModel::Sonnet => "sonnet",
-        SessionModel::Haiku => "haiku",
-        SessionModel::Unrecognized => return false,
+/// Which picker line stands for one of the picker's five models by its alias ("Default (recommended)", "Opus 5.5",
+/// …). None of them stands for another of Claude Code's models (picker_option).
+pub fn picker_matches(label: &str, model: &SessionModel) -> bool {
+    let Some(word) = crate::model_catalog::alias(model) else {
+        return false;
     };
     let lower = label.to_lowercase();
     lower.starts_with(word) && !lower[word.len()..].starts_with(|c: char| js::is_word(c))
+}
+
+/// The option of the /model picker that stands for a model: one of the five by its alias, another of Claude Code's
+/// (4rtofl/Gasho.Epic#1159) by the name the account's list (`catalog`) gives its value ("Mythos 5.2"), whatever its
+/// family. A label with more after the name ("Opus 4.6 (1M context)") is taken only when no label is the name alone.
+/// None when it is not shown (it may be among the other models "More models" opens), or the list does not have it.
+pub fn picker_option(
+    options: &[crate::screen::PickerOption],
+    model: &SessionModel,
+    catalog: Option<&[gasho_protocol::CatalogModel]>,
+) -> Option<usize> {
+    if crate::model_catalog::alias(model).is_some() {
+        return options.iter().position(|o| picker_matches(&o.label, model));
+    }
+    let name = catalog?
+        .iter()
+        .find(|m| m.value == model.as_str())?
+        .display_name
+        .to_lowercase();
+    let label = |o: &crate::screen::PickerOption| o.label.trim().to_lowercase();
+    options.iter().position(|o| label(o) == name).or_else(|| {
+        options
+            .iter()
+            .position(|o| crate::transcript::base_model(&label(o)) == name)
+    })
 }
 
 /// Whether the output of the latest /model on the screen says the model was switched for this session only.

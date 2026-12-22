@@ -105,6 +105,8 @@ pub(crate) struct World {
     /// agy offers "auto" but refuses to switch to it, as it does without the sandbox of its terminal (the error's shape is
     /// a guess: not seen of the real agy).
     pub refuse_auto: bool,
+    /// agy answers the switch to "auto" without an error, but stays in the mode it was in (not seen of the real agy).
+    pub ignore_auto: bool,
     /// The processes started, and those still running.
     pub started: usize,
     pub running: usize,
@@ -554,6 +556,7 @@ fn on_message(conn: &Arc<Conn>, m: Value) {
                 let mut w = conn.world.lock().unwrap();
                 let offered = modes(&w).iter().any(|(m, _, _)| *m == value);
                 let refused = value == "auto" && w.refuse_auto;
+                let ignored = value == "auto" && w.ignore_auto;
                 let Some(c) = w.conversations.get_mut(&session) else {
                     drop(w);
                     return conn.error(&id, -32002, &format!("Session not found: {session}"));
@@ -572,6 +575,7 @@ fn on_message(conn: &Arc<Conn>, m: Value) {
                             "auto mode needs the terminal sandbox, which is not available",
                         );
                     }
+                    "mode" if ignored => {}
                     "mode" if offered => c.mode = value,
                     _ => {
                         drop(w);

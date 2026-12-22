@@ -36,7 +36,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use gasho_protocol::{
-    AccountLogin, AgentAccount, AgentAccountApi, AgentAccounts, AgentKind, AgentStatus, Int, MachineAccounts,
+    AccountLogin, AgentAccount, AgentAccountApi, AgentAccounts, AgentKind, AgentStatus, CatalogModel, Int,
+    MachineAccounts,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -101,6 +102,12 @@ pub(crate) const CLAUDE_ASKS: &str = "Paste code";
 
 /// Where Accounts::api_conversations is kept, in the state folder.
 const API_CONVERSATIONS: &str = "accounts/api-conversations.json";
+/// The empty folder, in the state folder, where Claude Code is asked for the models it offers (model_catalog.rs).
+const CATALOG_DIR: &str = "model-catalog";
+/// How long the models Claude Code offers an account are kept before they are asked again.
+const CATALOG_MAX_AGE_MS: i64 = 24 * 3_600_000;
+/// After an account's models could not be read, how long until they are asked again.
+const CATALOG_RETRY_MS: i64 = 3_600_000;
 
 const NO_LOGIN: &str = "このログインは終わっています。もう一度ログインを始めてください。";
 const NO_ACCOUNT: &str = "このアカウントは保存されていません。";
@@ -527,6 +534,24 @@ pub struct Accounts {
     api_conversations: Mutex<BTreeMap<String, String>>,
     /// One change of accounts.json at a time.
     saving: tokio::sync::Mutex<()>,
+    /// The models Claude Code offers each account of it (model_catalog.rs).
+    catalogs: Mutex<HashMap<String, Catalog>>,
+    /// One reading of them at a time.
+    catalog_reading: tokio::sync::Mutex<()>,
+}
+
+/// The login the models of an account were read for: its email address and plan.
+type CatalogLogin = (Option<String>, Option<String>);
+
+/// What was read of the models Claude Code offers an account.
+#[derive(Clone, Debug)]
+struct Catalog {
+    /// When they were last asked (ms).
+    at: i64,
+    /// The login they were asked for (its email address and plan): another is asked again at once.
+    login: CatalogLogin,
+    /// What it answered; None when it could not be read, and nothing was read for that login before.
+    models: Option<Vec<CatalogModel>>,
 }
 
 impl Accounts {
@@ -559,6 +584,8 @@ impl Accounts {
             states: Mutex::new(HashMap::new()),
             logins: Mutex::new(HashMap::new()),
             saving: tokio::sync::Mutex::new(()),
+            catalogs: Mutex::new(HashMap::new()),
+            catalog_reading: tokio::sync::Mutex::new(()),
         });
         for agent in Agent::ALL {
             let listed = me.saved.lock().unwrap().of(agent).accounts.clone();
@@ -779,6 +806,91 @@ impl Accounts {
         );
     }
 
+    /// Takes `models` as what Claude Code offers the account `id` (None: it could not be read): for the tests.
+    #[cfg(test)]
+    pub fn set_catalog_for_tests(&self, id: &str, models: Option<Vec<CatalogModel>>) {
+        let mut catalogs = self.catalogs.lock().unwrap();
+        match models {
+            Some(models) => {
+                catalogs.insert(
+                    id.into(),
+                    Catalog {
+                        at: now_ms(),
+                        login: (None, None),
+                        models: Some(models),
+                    },
+                );
+            }
+            None => {
+                catalogs.remove(id);
+            }
+        }
+    }
+
+    /// The models Claude Code offers the account `id` of it, once read (model_catalog.rs).
+    pub fn catalog(&self, id: &str) -> Option<Vec<CatalogModel>> {
+        self.catalogs.lock().unwrap().get(id).and_then(|c| c.models.clone())
+    }
+
+    /// Reads the models Claude Code offers each of its accounts logged in (not the API connections, which run a model of
+    /// their own) when they are not known, a day old, or were read for another login (an hour after a failed read), as
+    /// `refresh` last read the accounts. Those of an account no longer saved or logged in are forgotten. Tells whether
+    /// what is told of them changed.
+    pub async fn refresh_catalogs(&self, now: i64) -> bool {
+        let _one = self.catalog_reading.lock().await;
+        let states = self.states.lock().unwrap().clone();
+        let logged_in: Vec<(String, CatalogLogin)> = self
+            .ids(Agent::Claude)
+            .into_iter()
+            .filter(|id| !self.is_api(id))
+            .filter_map(|id| {
+                let st = states
+                    .get(&(Agent::Claude, id.clone()))
+                    .filter(|s| s.status == AgentStatus::Available)?;
+                Some((id, (st.email.clone(), st.plan.clone())))
+            })
+            .collect();
+        let mut changed = {
+            let mut catalogs = self.catalogs.lock().unwrap();
+            let told = |c: &HashMap<String, Catalog>| c.values().filter(|x| x.models.is_some()).count();
+            let before = told(&catalogs);
+            catalogs.retain(|id, _| logged_in.iter().any(|(i, _)| i == id));
+            told(&catalogs) != before
+        };
+        for (id, login) in logged_in {
+            let kept = self.catalogs.lock().unwrap().get(&id).cloned();
+            let due = match &kept {
+                None => true,
+                Some(k) if k.login != login => true,
+                Some(k) if k.models.is_none() => now - k.at >= CATALOG_RETRY_MS,
+                Some(k) => now - k.at >= CATALOG_MAX_AGE_MS,
+            };
+            if !due {
+                continue;
+            }
+            let env = self.prepare(Agent::Claude, &id);
+            let read = crate::model_catalog::read(&self.o.claude_bin, &env, &self.o.state_dir.join(CATALOG_DIR)).await;
+            let kept_models = kept
+                .as_ref()
+                .filter(|k| k.login == login)
+                .and_then(|k| k.models.clone());
+            let (at, models) = match read {
+                Ok(models) => (now, Some(models)),
+                Err(e) => {
+                    log!("could not read the models Claude Code offers the account {id} {e}");
+                    // What was read for the same login stays, and is asked again in an hour.
+                    match kept_models {
+                        Some(m) => (now - CATALOG_MAX_AGE_MS + CATALOG_RETRY_MS, Some(m)),
+                        None => (now, None),
+                    }
+                }
+            };
+            changed |= models != kept.as_ref().and_then(|k| k.models.clone());
+            self.catalogs.lock().unwrap().insert(id, Catalog { at, login, models });
+        }
+        changed
+    }
+
     /// Whether `id` is an account of `agent` saved here.
     pub fn has(&self, agent: Agent, id: &str) -> bool {
         self.ids(agent).iter().any(|i| i == id)
@@ -811,6 +923,7 @@ impl Accounts {
                             default: false,
                             email: None,
                             id,
+                            model_catalog: None,
                             plan: None,
                             status: AgentStatus::Available,
                         };
@@ -819,12 +932,14 @@ impl Accounts {
                         .get(&(agent, id.clone()))
                         .cloned()
                         .unwrap_or(AccountState::UNKNOWN);
+                    let model_catalog = (agent == Agent::Claude).then(|| self.catalog(&id)).flatten();
                     AgentAccount {
                         api: None,
                         cvp: (agent == Agent::Claude).then(|| self.cvp(&id)),
                         default: id == default,
                         email: st.email,
                         id,
+                        model_catalog,
                         plan: st.plan,
                         status: st.status,
                     }
@@ -1728,16 +1843,29 @@ pub async fn command(
     env: &[(String, String)],
     timeout: Duration,
 ) -> Result<String, crate::util::RunError> {
+    command_with(bin, args, env, timeout, None, None).await
+}
+
+/// `command`, in the folder `cwd` (else gasho-daemon's), with `stdin` written to its stdin.
+pub async fn command_with(
+    bin: &str,
+    args: &[&str],
+    env: &[(String, String)],
+    timeout: Duration,
+    cwd: Option<&Path>,
+    stdin: Option<&[u8]>,
+) -> Result<String, crate::util::RunError> {
     let mut all = codex_env(env);
     all.push(("NO_COLOR".into(), "1".into()));
     let env: Vec<(&str, &str)> = all.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
     let o = Run {
+        cwd,
         timeout,
         max_buffer: 8 * 1024 * 1024,
         env: &env,
         own_group: true,
         clear_env: true,
-        ..Run::default()
+        stdin,
     };
     run(bin, args, &o).await
 }

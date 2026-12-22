@@ -23,16 +23,17 @@ use tokio::sync::oneshot;
 use tokio::time::Instant;
 
 use super::Daemon;
-use crate::dialogs::{DialogText, EFFORT_LEVELS, picker_effort, picker_matches, switched_for_session, title_name};
+use crate::dialogs::{DialogText, EFFORT_LEVELS, picker_effort, picker_option, switched_for_session, title_name};
 use crate::hooks::Hold;
 use crate::launch::{InputOutcome, TypeResult, error, result};
 use crate::log;
 use crate::managed::{QueuedInput, is_rename, rename_command, session_name};
+use crate::model_catalog::alias;
 use crate::models::{model_name, same_model};
 use crate::permissions::PermissionRequests;
 use crate::screen::{
-    QuestionDialog, Screen, dialog_open, model_picker_options, permission_mode_shown, prompt_box_lines, prompt_fast,
-    prompt_rule_ultracode, switch_question,
+    MoreModels, QuestionDialog, Screen, dialog_open, model_picker_options, more_models, permission_mode_shown,
+    prompt_box_lines, prompt_fast, prompt_rule_ultracode, switch_question,
 };
 use crate::terminal::BoxFuture;
 use crate::tool_hold::{HeldTools, ToolHold};
@@ -101,6 +102,11 @@ fn without_fast(name: &str) -> bool {
     regex::Regex::new(r"(?i)\b(sonnet|haiku)\b")
         .expect("a pattern")
         .is_match(name)
+}
+
+/// The row of the /model picker an option is on, counting the "More models" line, which the cursor stops on too.
+fn row_of(option: usize, more: Option<&MoreModels>) -> usize {
+    option + usize::from(more.is_some_and(|m| option >= m.after))
 }
 
 /// Why a switch typed before an input stopped it.
@@ -634,10 +640,16 @@ impl Daemon {
     pub(crate) fn switches_needed(&self, session_id: &str, item: &QueuedInput) -> Needed {
         let info: Option<SessionInfo> = self.state.lock().unwrap().tracked.get(session_id).cloned();
         let model = parse_word::<SessionModel>(item.model.as_deref())
-            .filter(|m| *m != SessionModel::Unrecognized)
+            .filter(|m| crate::model_catalog::is_value(m))
             .filter(|m| {
                 let models = self.state.lock().unwrap().models.clone();
-                !same_model(models.as_ref(), info.as_ref().and_then(|i| i.model.as_deref()), *m)
+                let catalog = self.catalog_of_session(session_id);
+                !same_model(
+                    models.as_ref(),
+                    catalog.as_deref(),
+                    info.as_ref().and_then(|i| i.model.as_deref()),
+                    m,
+                )
             });
         let effort = parse_word::<EffortLevel>(item.effort.as_deref())
             .filter(|e| *e != EffortLevel::Unrecognized)
@@ -659,10 +671,21 @@ impl Daemon {
         self.wait_screen(terminal, done, ms, Duration::from_millis(200)).await
     }
 
+    /// Moves the /model picker's cursor by `steps` rows (down when more than 0).
+    async fn move_cursor(&self, terminal: &str, steps: i64) -> Result<(), String> {
+        if steps == 0 {
+            return Ok(());
+        }
+        let key = if steps > 0 { "Down" } else { "Up" };
+        let keys = vec![key; steps.unsigned_abs() as usize];
+        self.l().terminals.keys(terminal, &keys).await
+    }
+
     /// Switches the model and/or the effort level for this session only, through Claude Code's /model picker: the
     /// cursor is moved to the model (it starts on the current one), ←/→ step the effort level, and "s" applies both to
-    /// this session only. Enter would save them as the default for every new session, so Enter is never pressed while
-    /// the picker is open. What could not be switched goes into `out`.
+    /// this session only. Enter would save them as the default for every new session, so Enter is never pressed on a
+    /// model: only on "More models", to open the other models of the account's list (4rtofl/Gasho.Epic#1159), which are
+    /// found by the list's names. What could not be switched goes into `out`.
     pub(crate) async fn switch_model(
         self: &Arc<Self>,
         terminal: &str,
@@ -671,7 +694,7 @@ impl Daemon {
         effort: Option<EffortLevel>,
         out: &mut InputOutcome,
     ) -> Result<(), SwitchError> {
-        let what = match (model, effort) {
+        let what = match (&model, effort) {
             (Some(_), Some(_)) => "いまのモデルと Effort",
             (Some(_), None) => "いまのモデル",
             _ => "いまの Effort",
@@ -717,21 +740,64 @@ impl Daemon {
         if !self.runs_on_api(session_id) {
             self.remember_models(&opened.plain).await;
         }
-        let options = model_picker_options(&opened.plain);
+        let mut options = model_picker_options(&opened.plain);
+        let mut more = more_models(&opened.plain);
         let cursor_at = options.iter().position(|o| o.cursor);
         let mut target = cursor_at;
-        if let Some(m) = model {
-            let Some(to) = options.iter().position(|o| picker_matches(&o.label, m)) else {
-                let name = model_name(self.state.lock().unwrap().models.as_ref(), m);
+        if let Some(m) = &model {
+            let catalog = self.catalog_of_session(session_id);
+            let catalog = catalog.as_deref();
+            let name = model_name(self.state.lock().unwrap().models.as_ref(), catalog, m);
+            // The row the cursor is on.
+            let mut from = match more.as_ref().filter(|x| x.cursor) {
+                Some(x) => x.after,
+                None => row_of(cursor_at.unwrap_or(0), more.as_ref()),
+            };
+            let mut found = picker_option(&options, m, catalog);
+            // Another of the account's models, not shown: among those "More models" opens.
+            let listed = alias(m).is_none() && catalog.is_some_and(|c| c.iter().any(|x| x.value == m.as_str()));
+            if found.is_none()
+                && listed
+                && let Some(after) = more.as_ref().filter(|x| !x.open).map(|x| x.after)
+            {
+                self.move_cursor(terminal, after as i64 - from as i64).await?;
+                if self
+                    .wait_picker(
+                        terminal,
+                        |s| more_models(&s.plain).is_some_and(|x| x.cursor && !x.open),
+                        Duration::from_secs(3),
+                    )
+                    .await
+                    .is_none()
+                {
+                    give_up!("モデルを選べませんでした。");
+                }
+                // On "More models", Enter only opens it.
+                t.keys(terminal, &["Enter"]).await?;
+                let Some(open) = self
+                    .wait_picker(
+                        terminal,
+                        |s| {
+                            more_models(&s.plain).is_some_and(|x| x.open)
+                                && model_picker_options(&s.plain).len() > after
+                        },
+                        Duration::from_secs(3),
+                    )
+                    .await
+                else {
+                    give_up!("ほかのモデルの一覧を開けませんでした。");
+                };
+                options = model_picker_options(&open.plain);
+                more = more_models(&open.plain);
+                from = after;
+                found = picker_option(&options, m, catalog);
+            }
+            let Some(to) = found else {
                 give_up!(format!("{name} はこのセッションでは選べません。"));
             };
             target = Some(to);
-            let steps = to as i64 - cursor_at.unwrap_or(0) as i64;
-            if steps != 0 {
-                let key = if steps > 0 { "Down" } else { "Up" };
-                let keys = vec![key; steps.unsigned_abs() as usize];
-                t.keys(terminal, &keys).await?;
-            }
+            self.move_cursor(terminal, row_of(to, more.as_ref()) as i64 - from as i64)
+                .await?;
             if self
                 .wait_picker(
                     terminal,
@@ -938,8 +1004,10 @@ impl Daemon {
     }
 
     /// The name of the model the session uses once `switched` (the model just switched to, if any) is applied, when that
-    /// model has no fast mode (Sonnet, Haiku); None otherwise, and when it is not known.
-    fn model_without_fast(&self, session_id: &str, switched: Option<SessionModel>) -> Option<String> {
+    /// model has no fast mode; None otherwise, and when it is not known. The account's list of Claude Code's models
+    /// says which have it (supportsFastMode; 4rtofl/Gasho.Epic#1159), and is then the second of the answer; without it,
+    /// Sonnet and Haiku have none.
+    fn model_without_fast(&self, session_id: &str, switched: Option<&SessionModel>) -> Option<(String, bool)> {
         let (models, current) = {
             let s = self.state.lock().unwrap();
             (
@@ -947,15 +1015,28 @@ impl Daemon {
                 s.tracked.get(session_id).and_then(|i| i.model.clone()),
             )
         };
+        let catalog = self.catalog_of_session(session_id);
         let name = match switched {
-            Some(SessionModel::Default) => models
+            Some(m) if m.as_str() == "default" => models
                 .as_ref()
-                .and_then(|m| m.options.iter().find(|o| o.id == SessionModel::Default))
+                .and_then(|x| x.options.iter().find(|o| o.id.as_str() == "default"))
                 .map(|o| o.name.clone()),
-            Some(m) if m != SessionModel::Unrecognized => Some(model_name(models.as_ref(), m)),
-            _ => current,
+            Some(m) => Some(model_name(models.as_ref(), catalog.as_deref(), m)),
+            None => current,
         }?;
-        without_fast(&name).then_some(name)
+        let listed = catalog
+            .as_deref()
+            .and_then(|c| match switched.filter(|m| alias(m).is_none()) {
+                Some(m) => c.iter().find(|x| x.value == m.as_str()),
+                None => {
+                    let base = crate::transcript::base_model(&name).trim().to_lowercase();
+                    c.iter().find(|x| x.display_name.to_lowercase() == base)
+                }
+            });
+        match listed {
+            Some(x) => (x.fast != Some(true)).then_some((name, true)),
+            None => without_fast(&name).then_some((name, false)),
+        }
     }
 
     /// What the transcript says of /fast: how many of its outputs were read, the state the latest one says, and Claude
@@ -998,10 +1079,14 @@ impl Daemon {
             });
             out.unapplied.push(SwitchField::Fast);
         };
-        if on && let Some(name) = self.model_without_fast(session_id, switched) {
-            out.warnings.push(format!(
-                "{name} には Fast が無いので、Fast をオンにしませんでした（Fast は Fable 5.2・Opus 5.5・Opus 5 で使えます）。"
-            ));
+        if on && let Some((name, listed)) = self.model_without_fast(session_id, switched.as_ref()) {
+            out.warnings.push(if listed {
+                format!("{name} には Fast が無いので、Fast をオンにしませんでした。")
+            } else {
+                format!(
+                    "{name} には Fast が無いので、Fast をオンにしませんでした（Fast は Fable 5.2・Opus 5.5・Opus 5 で使えます）。"
+                )
+            });
             out.unapplied.push(SwitchField::Fast);
             return Ok(());
         }

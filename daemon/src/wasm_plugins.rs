@@ -1327,12 +1327,18 @@ pub fn view_of(host: &dyn PartHost, v: &gasho_protocol::PluginViewContext, sessi
     }
 }
 
-/// GET <origin>/plugins/<id>/components/<sha256>, with this machine's credentials.
-pub fn http_fetch(origin: String, machine_id: String, token: String) -> Fetch {
+/// GET <origin>/plugins/<id>/components/<sha256>, with this machine's credentials; the origin is the http(s) one of the
+/// Gasho server whose WebSocket is `hub_url`.
+pub fn http_fetch(hub_url: &str, machine_id: String, token: String) -> Fetch {
+    let server = crate::config::server_url(hub_url);
     Arc::new(move |id: String, sha: String| {
-        let url = format!("{origin}/plugins/{id}/components/{sha}");
+        let url = server
+            .as_ref()
+            .map(|origin| format!("{origin}/plugins/{id}/components/{sha}"))
+            .map_err(|e| format!("component を受け取れませんでした：{e}"));
         let auth = format!("Bearer {machine_id}.{token}");
         Box::pin(async move {
+            let url = url?;
             tokio::task::spawn_blocking(move || {
                 let agent = ureq::Agent::config_builder()
                     .http_status_as_error(false)
@@ -1400,8 +1406,9 @@ fn max_rss() -> u64 {
 
 /// `gasho-daemon wasm-check <component.wasm> [count]`: runs a component as a daemon part, in a folder of its own that is
 /// removed after, calls its method "echo" and draws its view "ok", and says what it answered and how much memory it
-/// took (the most this process had, before and after `count` parts, 1 when absent). For CI (the signed gasho-daemon of
-/// darwin-arm64 runs wasmtime's code: the entitlement allow-jit) and for measuring.
+/// took (the most this process had, before and after `count` parts, 1 when absent). For CI and a Mac with System
+/// Integrity Protection on (the signed gasho-daemon of darwin-arm64 runs wasmtime's code: its entitlements,
+/// scripts/gasho-daemon.entitlements) and for measuring.
 pub fn check_main(args: &[String]) -> Result<std::process::ExitCode, String> {
     let file = args.first().ok_or("gasho-daemon wasm-check <component.wasm> [count]")?;
     let count: usize = args

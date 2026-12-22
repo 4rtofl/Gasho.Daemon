@@ -140,6 +140,13 @@ impl ::std::convert::From<&AccountLogin> for AccountLogin {
 ///      "description": "\"home\" for the login the agent had before Gasho saved accounts (~/.claude, ~/.codex, Antigravity's ~/.gemini), which is always listed; another for each account added from Gasho.",
 ///      "type": "string"
 ///    },
+///    "modelCatalog": {
+///      "description": "The models Claude Code offers this account, as gasho-daemon read them (its initialize reply's `models`; 4rtofl/Gasho.Epic#1159). Only an account of Claude Code has it, and only once read.",
+///      "type": "array",
+///      "items": {
+///        "$ref": "#/definitions/CatalogModel"
+///      }
+///    },
 ///    "plan": {
 ///      "description": "Its plan as the agent names it (Claude Code's subscriptionType \"pro\", \"max\"; Codex's planType \"plus\", \"pro\").",
 ///      "type": "string"
@@ -168,6 +175,13 @@ pub struct AgentAccount {
     pub email: ::std::option::Option<::std::string::String>,
     ///"home" for the login the agent had before Gasho saved accounts (~/.claude, ~/.codex, Antigravity's ~/.gemini), which is always listed; another for each account added from Gasho.
     pub id: ::std::string::String,
+    ///The models Claude Code offers this account, as gasho-daemon read them (its initialize reply's `models`; 4rtofl/Gasho.Epic#1159). Only an account of Claude Code has it, and only once read.
+    #[serde(
+        rename = "modelCatalog",
+        default,
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub model_catalog: ::std::option::Option<::std::vec::Vec<CatalogModel>>,
     ///Its plan as the agent names it (Claude Code's subscriptionType "pro", "max"; Codex's planType "plus", "pro").
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub plan: ::std::option::Option<::std::string::String>,
@@ -2075,6 +2089,90 @@ impl ::std::convert::TryFrom<::std::string::String> for BackgroundTaskKind {
         value.parse()
     }
 }
+///A model Claude Code offers for an account: one of its initialize reply's `models` (4rtofl/Gasho.Epic#1159).
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "A model Claude Code offers for an account: one of its initialize reply's `models` (4rtofl/Gasho.Epic#1159).",
+///  "type": "object",
+///  "required": [
+///    "displayName",
+///    "value"
+///  ],
+///  "properties": {
+///    "description": {
+///      "type": "string"
+///    },
+///    "displayName": {
+///      "description": "Claude Code's name: \"Opus 5.5\", \"Mythos 5.2\"; for \"default\", \"Default (recommended)\".",
+///      "type": "string"
+///    },
+///    "effortLevels": {
+///      "description": "supportedEffortLevels; absent where the model takes no effort.",
+///      "type": "array",
+///      "items": {
+///        "$ref": "#/definitions/EffortLevel"
+///      }
+///    },
+///    "fast": {
+///      "description": "supportsFastMode.",
+///      "type": "boolean"
+///    },
+///    "overflow": {
+///      "description": "Claude Code lists it among the other models (claude.ai's 「その他のモデル」).",
+///      "type": "boolean"
+///    },
+///    "resolvedModel": {
+///      "description": "The model ID it runs on (\"claude-opus-5-5\").",
+///      "type": "string"
+///    },
+///    "value": {
+///      "description": "What `--model` and `/model` take: an alias (\"default\", \"opus\") or a model ID (\"claude-mythos-5-2\").",
+///      "type": "string"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct CatalogModel {
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub description: ::std::option::Option<::std::string::String>,
+    ///Claude Code's name: "Opus 5.5", "Mythos 5.2"; for "default", "Default (recommended)".
+    #[serde(rename = "displayName")]
+    pub display_name: ::std::string::String,
+    ///supportedEffortLevels; absent where the model takes no effort.
+    #[serde(
+        rename = "effortLevels",
+        default,
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub effort_levels: ::std::option::Option<::std::vec::Vec<EffortLevel>>,
+    ///supportsFastMode.
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub fast: ::std::option::Option<bool>,
+    ///Claude Code lists it among the other models (claude.ai's 「その他のモデル」).
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub overflow: ::std::option::Option<bool>,
+    ///The model ID it runs on ("claude-opus-5-5").
+    #[serde(
+        rename = "resolvedModel",
+        default,
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub resolved_model: ::std::option::Option<::std::string::String>,
+    ///What `--model` and `/model` take: an alias ("default", "opus") or a model ID ("claude-mythos-5-2").
+    pub value: ::std::string::String,
+}
+impl ::std::convert::From<&CatalogModel> for CatalogModel {
+    fn from(value: &CatalogModel) -> Self {
+        value.clone()
+    }
+}
 ///A GitHub repository that repo.clone can clone (repo.cloneable).
 ///
 /// <details><summary>JSON schema</summary>
@@ -3213,6 +3311,13 @@ impl ::std::convert::From<&DaemonPluginWasm> for DaemonPluginWasm {
 ///            "type": "string"
 ///          }
 ///        },
+///        "modelCatalog": {
+///          "description": "MachineInfo.modelCatalog.",
+///          "type": "array",
+///          "items": {
+///            "$ref": "#/definitions/CatalogModel"
+///          }
+///        },
 ///        "models": {
 ///          "type": "array",
 ///          "items": {
@@ -4142,6 +4247,13 @@ pub enum DaemonToHub {
         )]
         folder_repos: ::std::option::Option<::std::vec::Vec<FolderRepo>>,
         folders: ::std::vec::Vec<::std::string::String>,
+        ///MachineInfo.modelCatalog.
+        #[serde(
+            rename = "modelCatalog",
+            default,
+            skip_serializing_if = "::std::option::Option::is_none"
+        )]
+        model_catalog: ::std::option::Option<::std::vec::Vec<CatalogModel>>,
         #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
         models: ::std::option::Option<::std::vec::Vec<ModelOption>>,
         #[serde(rename = "modelsAt", default, skip_serializing_if = "::std::option::Option::is_none")]
@@ -18268,86 +18380,50 @@ impl ::std::convert::TryFrom<::std::string::String> for SessionInfoHibernation {
         value.parse()
     }
 }
-///Models a session started from Gasho can switch to, as Claude Code's /model picker lists them.
+///A model a session started from Gasho starts with or switches to: one of the /model picker's five, or another `value` of Claude Code's (CatalogModel.value: "claude-mythos-5-2"; 4rtofl/Gasho.Epic#1159). A screen sends one of the others only when gasho-daemon told it in the account's modelCatalog: an older gasho-daemon, which tells none, does not take them.
 ///
 /// <details><summary>JSON schema</summary>
 ///
 /// ```json
 ///{
-///  "description": "Models a session started from Gasho can switch to, as Claude Code's /model picker lists them.",
-///  "type": "string",
-///  "enum": [
-///    "default",
-///    "opus",
-///    "fable",
-///    "sonnet",
-///    "haiku"
-///  ]
+///  "description": "A model a session started from Gasho starts with or switches to: one of the /model picker's five, or another `value` of Claude Code's (CatalogModel.value: \"claude-mythos-5-2\"; 4rtofl/Gasho.Epic#1159). A screen sends one of the others only when gasho-daemon told it in the account's modelCatalog: an older gasho-daemon, which tells none, does not take them.",
+///  "type": "string"
 ///}
 /// ```
 /// </details>
-#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
-pub enum SessionModel {
-    #[serde(rename = "default")]
-    Default,
-    #[serde(rename = "opus")]
-    Opus,
-    #[serde(rename = "fable")]
-    Fable,
-    #[serde(rename = "sonnet")]
-    Sonnet,
-    #[serde(rename = "haiku")]
-    Haiku,
-    /// A value this version does not know (sent by a newer peer): read, never written.
-    #[serde(other, skip_serializing)]
-    Unrecognized,
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[serde(transparent)]
+pub struct SessionModel(pub ::std::string::String);
+impl ::std::ops::Deref for SessionModel {
+    type Target = ::std::string::String;
+    fn deref(&self) -> &::std::string::String {
+        &self.0
+    }
 }
-impl ::std::convert::From<&Self> for SessionModel {
+impl ::std::convert::From<SessionModel> for ::std::string::String {
+    fn from(value: SessionModel) -> Self {
+        value.0
+    }
+}
+impl ::std::convert::From<&SessionModel> for SessionModel {
     fn from(value: &SessionModel) -> Self {
         value.clone()
     }
 }
-impl ::std::fmt::Display for SessionModel {
-    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
-        match *self {
-            Self::Default => f.write_str("default"),
-            Self::Opus => f.write_str("opus"),
-            Self::Fable => f.write_str("fable"),
-            Self::Sonnet => f.write_str("sonnet"),
-            Self::Haiku => f.write_str("haiku"),
-            Self::Unrecognized => "<unrecognized>".fmt(f),
-        }
+impl ::std::convert::From<::std::string::String> for SessionModel {
+    fn from(value: ::std::string::String) -> Self {
+        Self(value)
     }
 }
 impl ::std::str::FromStr for SessionModel {
-    type Err = self::error::ConversionError;
-    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
-        match value {
-            "default" => Ok(Self::Default),
-            "opus" => Ok(Self::Opus),
-            "fable" => Ok(Self::Fable),
-            "sonnet" => Ok(Self::Sonnet),
-            "haiku" => Ok(Self::Haiku),
-            _ => Err("invalid value".into()),
-        }
+    type Err = ::std::convert::Infallible;
+    fn from_str(value: &str) -> ::std::result::Result<Self, Self::Err> {
+        Ok(Self(value.to_string()))
     }
 }
-impl ::std::convert::TryFrom<&str> for SessionModel {
-    type Error = self::error::ConversionError;
-    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
-        value.parse()
-    }
-}
-impl ::std::convert::TryFrom<&::std::string::String> for SessionModel {
-    type Error = self::error::ConversionError;
-    fn try_from(value: &::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
-        value.parse()
-    }
-}
-impl ::std::convert::TryFrom<::std::string::String> for SessionModel {
-    type Error = self::error::ConversionError;
-    fn try_from(value: ::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
-        value.parse()
+impl ::std::fmt::Display for SessionModel {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        self.0.fmt(f)
     }
 }
 ///The session whose Claude Code started a session with `gasho-daemon session launch`, as it was then. A parent's id changes with /clear: `sessionId` is its id now while gasho-daemon keeps the parent (one of the sessions it started), and the id it had then otherwise (the parent may be gone). `cwd` stays: the worktree of the parent can outlive it.

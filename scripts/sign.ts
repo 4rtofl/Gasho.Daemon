@@ -45,8 +45,8 @@ export const PLUGIN_HOST = "gasho-plugin-host";
 /** The identifier of each program sign.ts signs: those of SIGNED, and gasho-plugin-host's. */
 export const IDENTIFIERS: Record<string, string> = { ...SIGNED, [PLUGIN_HOST]: "org.4rtofl.gasho-plugin-host" };
 /** The entitlements of the programs that need any: gasho-daemon and gasho-plugin-host run the code wasmtime compiles
- * (the plugins' components of plugin API 2), which the hardened runtime refuses without
- * com.apple.security.cs.allow-jit. */
+ * (the plugins' components of plugin API 2), which the hardened runtime refuses without them (the file says why each:
+ * allow-jit alone is not enough on a Mac with System Integrity Protection on, 4rtofl/Gasho.Epic#1319). */
 export const ENTITLEMENTS: Record<string, string> = {
   "gasho-daemon": path.join(import.meta.dirname, "gasho-daemon.entitlements"),
   [PLUGIN_HOST]: path.join(import.meta.dirname, "gasho-daemon.entitlements"),

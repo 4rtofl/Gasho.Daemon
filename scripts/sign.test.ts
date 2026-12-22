@@ -99,12 +99,15 @@ test("codesign signs with the hardened runtime and the identifier; Apple's times
   assert.ok(!trial.includes("--entitlements"));
 });
 
-test("gasho-daemon is signed with the entitlement to run the code wasmtime compiles", () => {
+test("gasho-daemon is signed with the entitlements to run the code wasmtime compiles", () => {
   const args = codesignArgs("dir/gasho-daemon", IDENTIFIER, "A".repeat(40), "k", false, ENTITLEMENTS["gasho-daemon"]);
   const i = args.indexOf("--entitlements");
   assert.ok(i > 0 && args[i + 1].endsWith("scripts/gasho-daemon.entitlements"), args.join(" "));
   assert.equal(ENTITLEMENTS["gasho-terminal-host"], undefined);
-  assert.match(fs.readFileSync(ENTITLEMENTS["gasho-daemon"], "utf8"), /<key>com\.apple\.security\.cs\.allow-jit<\/key>\s*<true\/>/);
+  const plist = fs.readFileSync(ENTITLEMENTS["gasho-daemon"], "utf8");
+  assert.match(plist, /<key>com\.apple\.security\.cs\.allow-jit<\/key>\s*<true\/>/);
+  // CI's Mac runs a component without this one too (ci.yml): a Mac with System Integrity Protection on kills gasho-daemon.
+  assert.match(plist, /<key>com\.apple\.security\.cs\.allow-unsigned-executable-memory<\/key>\s*<true\/>/);
 });
 
 test("gasho-plugin-host is signed by name, with its identifier and the entitlement allow-jit, and is no program of the release", () => {

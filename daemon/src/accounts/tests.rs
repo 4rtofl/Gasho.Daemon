@@ -57,6 +57,13 @@ case "$1 $2" in
   fi;;
 "auth logout") rm -f "$D/.credentials.json";;
 "--version ") echo '2.1.339 (Claude Code)';;
+"-p --input-format")
+  IFS= read -r line || exit 1
+  case "$line" in *'"subtype":"initialize"'*) ;; *) exit 1;; esac
+  name=$(basename "$D")
+  pwd > "$D/models-cwd-$name"
+  [ -f "$D/models-$name.jsonl" ] || exit 1
+  cat "$D/models-$name.jsonl";;
 esac
 "#,
         home = home.display(),
@@ -427,6 +434,7 @@ async fn home_is_the_login_there_was_before_and_starts_without_a_folder_of_its_o
             default: true,
             email: Some("home@example.com".into()),
             id: HOME.into(),
+            model_catalog: None,
             plan: Some("max".into()),
             status: AgentStatus::Available,
         }]
@@ -1172,6 +1180,136 @@ async fn logging_antigravity_out_forgets_an_added_account_and_logs_home_out_of_i
         t.listed(Agent::Antigravity).accounts[0].status,
         AgentStatus::LoginRequired
     );
+}
+
+// 4rtofl/Gasho.Epic#1159
+#[tokio::test]
+async fn the_models_claude_code_offers_each_account_are_read_from_its_initialize_reply_and_read_again_a_day_later() {
+    use crate::model_catalog::tests::{MODELS_2_1_353, catalog_2_1_353, reply};
+    const ID: &str = "0f8fad5b-d9cb-469f-a165-70867728950e";
+    const HOUR: i64 = 3_600_000;
+    let t = Setup::new();
+    // "home" answers with the models of Claude Code 2.1.353; the account added from Gasho cannot answer yet.
+    std::fs::write(
+        t.path("claude-home/models-claude-home.jsonl"),
+        format!("{}\n", reply(MODELS_2_1_353)),
+    )
+    .unwrap();
+    let dir = t.path("state/accounts/claude").join(ID);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join(".credentials.json"), r#"{"email":"other@example.com"}"#).unwrap();
+    std::fs::write(
+        t.path("state/accounts.json"),
+        format!(r#"{{"claude":{{"default":"home","accounts":["{ID}"]}}}}"#),
+    )
+    .unwrap();
+    let accounts = t.reload();
+    accounts.refresh(Agent::Claude).await;
+    let reads = || {
+        claude_calls(&t)
+            .iter()
+            .filter(|c| c.starts_with("-p --input-format|"))
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    let told = |id: &str| {
+        accounts
+            .machine(true, false, false)
+            .claude
+            .unwrap()
+            .accounts
+            .into_iter()
+            .find(|a| a.id == id)
+            .unwrap()
+            .model_catalog
+    };
+    // Nothing is read until asked for.
+    assert_eq!(told(HOME), None);
+    assert!(reads().is_empty());
+
+    let now = 1_766_000_000_000;
+    assert!(accounts.refresh_catalogs(now).await);
+    let home = told(HOME).unwrap();
+    assert_eq!(home, catalog_2_1_353());
+    assert!(
+        home.iter()
+            .any(|m| m.value == "claude-mythos-5-2" && m.display_name == "Mythos 5.2")
+    );
+    assert_eq!(accounts.catalog(HOME), Some(home));
+    // The one that could not answer has none: its sessions go on with the five of the /model picker.
+    assert_eq!(told(ID), None);
+    assert_eq!(accounts.catalog(ID), None);
+    // Each was asked with its own CLAUDE_CONFIG_DIR ("home" with none), in an empty folder of gasho-daemon's own.
+    assert_eq!(
+        reads(),
+        [
+            "-p --input-format|none".to_string(),
+            format!("-p --input-format|{}", dir.display())
+        ]
+    );
+    let cwd = std::fs::read_to_string(t.path("claude-home/models-cwd-claude-home")).unwrap();
+    assert_eq!(
+        std::fs::canonicalize(cwd.trim()).unwrap(),
+        std::fs::canonicalize(t.path("state/model-catalog")).unwrap()
+    );
+
+    // Half an hour later, nothing is asked again; an hour later, only the one that could not answer.
+    assert!(!accounts.refresh_catalogs(now + HOUR / 2).await);
+    assert_eq!(reads().len(), 2);
+    std::fs::write(
+        dir.join(format!("models-{ID}.jsonl")),
+        format!("{}\n", reply(MODELS_2_1_353)),
+    )
+    .unwrap();
+    assert!(accounts.refresh_catalogs(now + HOUR + 1).await);
+    assert_eq!(reads().len(), 3);
+    assert_eq!(told(ID), Some(catalog_2_1_353()));
+
+    // A day later, each is asked again; the same models are no change.
+    assert!(!accounts.refresh_catalogs(now + 26 * HOUR).await);
+    assert_eq!(reads().len(), 5);
+
+    // Logged in with another claude.ai account: asked again at once, and what it offers now is told.
+    std::fs::write(
+        t.path("claude-home/.credentials.json"),
+        r#"{"email":"cvp-off@example.com"}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        t.path("claude-home/models-claude-home.jsonl"),
+        format!(
+            "{}\n",
+            reply(r#"[{"value": "default", "displayName": "Default (recommended)"}, {"value": "opus", "displayName": "Opus 5.5"}]"#)
+        ),
+    )
+    .unwrap();
+    accounts.refresh(Agent::Claude).await;
+    assert!(accounts.refresh_catalogs(now + 26 * HOUR + 1).await);
+    assert_eq!(reads().len(), 6);
+    let home = told(HOME).unwrap();
+    assert!(!home.iter().any(|m| m.display_name.starts_with("Mythos")));
+    assert_eq!(home.len(), 2);
+
+    // Logged out: forgotten.
+    std::fs::remove_file(t.path("claude-home/.credentials.json")).unwrap();
+    accounts.refresh(Agent::Claude).await;
+    assert!(accounts.refresh_catalogs(now + 26 * HOUR + 2).await);
+    assert_eq!(told(HOME), None);
+}
+
+// 4rtofl/Gasho.Epic#1159
+#[tokio::test]
+async fn an_api_connection_is_never_asked_for_claude_code_s_models() {
+    let t = Setup::new();
+    let id = t.accounts.add_api(api_conn(None), API_KEY).await.unwrap();
+    t.accounts.refresh(Agent::Claude).await;
+    t.accounts.refresh_catalogs(1).await;
+    assert!(
+        !claude_calls(&t)
+            .iter()
+            .any(|c| c.starts_with("-p --input-format|") && c.contains(&id))
+    );
+    assert_eq!(t.accounts.catalog(&id), None);
 }
 
 // 4rtofl/Gasho.Epic#1069: the person says which accounts of Claude Code are in the Cyber Verification Program.
