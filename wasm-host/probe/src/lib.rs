@@ -25,6 +25,7 @@
 // answers with "probe: <session id>".
 use std::cell::RefCell;
 use std::io::Write as _;
+use std::sync::Mutex;
 
 use serde_json::{Value, json};
 
@@ -43,9 +44,8 @@ use gasho::plugin::{github, host, hub, process, shared, ui_host};
 
 struct Probe;
 
-thread_local! {
-    static CHANGED: RefCell<Vec<Value>> = const { RefCell::new(Vec::new()) };
-}
+// A static, not thread_local: each call of an export (an async task of its own) may have thread-local storage of its own.
+static CHANGED: Mutex<Vec<Value>> = Mutex::new(Vec::new());
 
 fn user(e: impl ToString) -> PluginError {
     PluginError::User(e.to_string())
@@ -89,7 +89,7 @@ impl lifecycle::Guest for Probe {
     async fn stop() {}
 
     fn changed(what: String, key: Option<String>) {
-        CHANGED.with(|c| c.borrow_mut().push(json!({"what": what, "key": key})));
+        CHANGED.lock().unwrap().push(json!({"what": what, "key": key}));
     }
 }
 
@@ -231,7 +231,7 @@ async fn call(method: &str, p: Value, context: CallContext) -> Result<Value, Plu
                 Err(e) => plugin_error(e),
             }
         }
-        "changed" => CHANGED.with(|c| Value::Array(c.borrow().clone())),
+        "changed" => Value::Array(CHANGED.lock().unwrap().clone()),
         "log" => {
             host::log(LogLevel::Warn, "probe: host.log");
             println!("probe: stdout");
