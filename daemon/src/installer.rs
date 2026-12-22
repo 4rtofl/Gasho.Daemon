@@ -11,13 +11,14 @@
 //     this version, and waits until its trial ends: confirmed, or gone back to the version before by itself
 //     (start_on_trial in self_update.rs), or still not settled after a while
 //   - this version: sets the service's file and the links right
-//   - nothing: registers with --server and --code when given, and starts the service once registered
+//   - nothing: registers with --server and --code (or GASHO_CODE) when given, and starts the service once registered
 //
 // and last runs `doctor`. The pieces that put a release in place (place_release, finish_version) are for the update
 // from GitHub Releases too (#26).
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use crate::config::CODE_ENV;
 use crate::install::{Install, Layout, PROGRAM, binary_in, is_version, version_dir};
 use crate::self_update::{self, read_record, read_trial};
 use crate::setup;
@@ -32,14 +33,15 @@ pub const EXIT_ROLLED_BACK: u8 = 1;
 pub const EXIT_UNSETTLED: u8 = 2;
 
 /// The arguments of `gasho-daemon install` (install.sh passes on its own).
-#[derive(Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct InstallArgs {
     pub server: Option<String>,
     pub code: Option<String>,
     pub name: Option<String>,
 }
 
-pub fn parse_args(args: &[String]) -> Result<InstallArgs, String> {
+/// Reads them, with the code of the environment (config::take_code) in place of a --code that is not there.
+pub fn parse_args(args: &[String], env_code: Option<String>) -> Result<InstallArgs, String> {
     let mut out = InstallArgs::default();
     let mut i = 0;
     while i < args.len() {
@@ -57,11 +59,12 @@ pub fn parse_args(args: &[String]) -> Result<InstallArgs, String> {
         }
         i += 2;
     }
+    out.code = out.code.or(env_code);
     if out.server.is_some() != out.code.is_some() {
-        return Err("--server and --code go together".into());
+        return Err(format!("--server and --code (or {CODE_ENV}) go together"));
     }
     if out.name.is_some() && out.server.is_none() {
-        return Err("--name goes with --server and --code".into());
+        return Err(format!("--name goes with --server and --code (or {CODE_ENV})"));
     }
     Ok(out)
 }

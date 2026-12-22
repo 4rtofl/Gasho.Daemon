@@ -48,22 +48,19 @@ fn args(a: &[&str]) -> Vec<String> {
 
 #[test]
 fn install_takes_a_registration_or_nothing() {
-    assert_eq!(parse_args(&[]), Ok(InstallArgs::default()));
-    assert_eq!(
-        parse_args(&args(&[
-            "--server",
-            "http://g:7740",
-            "--code",
-            "123456",
-            "--name",
-            "box"
-        ])),
-        Ok(InstallArgs {
-            server: Some("http://g:7740".into()),
-            code: Some("123456".into()),
-            name: Some("box".into()),
-        })
-    );
+    assert_eq!(parse_args(&[], None), Ok(InstallArgs::default()));
+    let registration = InstallArgs {
+        server: Some("http://g:7740".into()),
+        code: Some("123456".into()),
+        name: Some("box".into()),
+    };
+    let server = args(&["--server", "http://g:7740", "--name", "box"]);
+    let both = [server.clone(), args(&["--code", "123456"])].concat();
+    assert_eq!(parse_args(&both, None), Ok(registration.clone()));
+    // The code of the environment, when there is none in the arguments.
+    assert_eq!(parse_args(&server, Some("123456".into())), Ok(registration.clone()));
+    assert_eq!(parse_args(&both, Some("654321".into())), Ok(registration));
+    assert!(parse_args(&[], Some("123456".into())).is_err());
     for bad in [
         &["--server", "http://g:7740"][..],
         &["--code", "1"],
@@ -72,7 +69,7 @@ fn install_takes_a_registration_or_nothing() {
         &["--code"],
         &["--version", "1.0.0"],
     ] {
-        assert!(parse_args(&args(bad)).is_err(), "{bad:?}");
+        assert!(parse_args(&args(bad), None).is_err(), "{bad:?}");
     }
 }
 

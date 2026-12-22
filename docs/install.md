@@ -13,6 +13,7 @@ curl -fsSL https://gasho.4rtofl.org/daemon/install.sh | sh -s -- --server http:/
 ```
 
 - `--server`・`--code` は、Gasho サーバーで出した登録コードで、このマシンを登録するときに付けます（`--name <名前>` で、Gasho に出る名前を変えられます。既定はホスト名）。登録済みのマシンや、TS 版からの切り替えでは要りません
+- 登録コードは、`--code` の代わりに環境変数 `GASHO_CODE` でも渡せます（下の「登録コードを環境変数で渡す」）
 - install.sh が使うのは `curl`・`tar`・`uname`・`mktemp`・`sha256sum`（Mac は `shasum -a 256`）だけです。Node.js と jq は使いません
 - `https://gasho.4rtofl.org/daemon/install.sh` は、最新のリリースの install.sh です。版を決めて入れるときは `https://gasho.4rtofl.org/daemon/<版>/install.sh` を使います
 - gasho-daemon の版は 1 本で、いつも最新です。Gasho と Gasho Canary のどちらから使っても同じです（下の「チャネル」）
@@ -49,6 +50,20 @@ Linux では、ログアウトしているあいだも動かすために、`logi
 ```sh
 gasho-daemon register --server http://<Gasho サーバー>:7740 --code <登録コード>
 ```
+
+### 登録コードを環境変数で渡す
+
+`--code` の代わりに、環境変数 `GASHO_CODE` で登録コードを渡せます。登録コードは、install.sh と gasho-daemon の引数に入りません。
+
+```sh
+curl -fsSL https://gasho.4rtofl.org/daemon/install.sh | GASHO_CODE=<登録コード> sh -s -- --server http://<Gasho サーバー>:7740
+GASHO_CODE=<登録コード> gasho-daemon register --server http://<Gasho サーバー>:7740
+```
+
+- `GASHO_CODE` は `sh`（install.sh を流す側）に付けます。`curl` に付けても届きません
+- `--code` もあれば、`--code` を使います。空の `GASHO_CODE` は、無いのと同じです
+- `--server` が要るのは `--code` と同じです。`GASHO_CODE` だけで `--server` が無ければ、何も入れずに 1 で終わります
+- install.sh は、`GASHO_CODE` を `gasho-daemon install` にだけ渡します。gasho-daemon は、起動する子のプロセス（常駐の仕組みのコマンドなど）に渡しません
 
 ## TS 版からの切り替え
 

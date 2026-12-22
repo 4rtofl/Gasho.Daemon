@@ -112,6 +112,18 @@ pub fn server_url(hub_url: &str) -> Result<String, String> {
     origin(&format!("{scheme}://{host}"))
 }
 
+/// The registration code for `install` and `register`, when there is no --code.
+pub const CODE_ENV: &str = "GASHO_CODE";
+
+/// Takes the registration code out of this process's environment, so that nothing it starts gets it. An empty one is
+/// none.
+pub fn take_code() -> Option<String> {
+    let code = std::env::var(CODE_ENV).ok().filter(|c| !c.is_empty());
+    // SAFETY: called at the start of main, before any other thread runs.
+    unsafe { std::env::remove_var(CODE_ENV) };
+    code
+}
+
 /// Exchanges a registration code for this machine's id and token.
 pub fn register(server: &str, code: &str, name: &str) -> Result<Credentials, String> {
     let base = origin(server)?;
