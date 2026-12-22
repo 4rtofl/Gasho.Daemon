@@ -1217,22 +1217,38 @@ impl CodexSessions {
         active
     }
 
-    /// The sessions that ran with the account `from` run with `to` from now on: they are loaded into its app-server.
+    /// The sessions that ran with the account `from` run with `to` from now on: they are loaded into its app-server, as
+    /// its connection opens or, when it is open already, here.
     pub async fn move_account(self: &Arc<Self>, from: &str, to: &str) {
-        let moved = {
+        let (moved, connected) = {
             let mut inner = self.lock();
+            // `from` may be `to` (a logout that failed): a connection open by now has loaded them as it opened.
+            let rpc = inner.rpc_of(to).filter(|r| from != to && r.open());
             let mut moved = false;
+            let mut threads = Vec::new();
             for t in inner.threads.values_mut().filter(|t| t.account == from) {
                 t.account = to.into();
                 moved = true;
+                if rpc.is_some() && t.needs_connection() {
+                    if t.hibernated.is_some() {
+                        t.waking = true;
+                    }
+                    threads.push((t.info.session_id.clone(), t.serial));
+                }
             }
-            moved
+            (moved, rpc.map(|rpc| (rpc, threads)))
         };
         if !moved {
             return;
         }
         self.save().await;
         self.changed();
+        if let Some((rpc, threads)) = connected {
+            for (id, serial) in threads {
+                tokio::spawn(self.resume(rpc.clone(), id, serial));
+            }
+            return;
+        }
         let needed = self
             .lock()
             .threads
