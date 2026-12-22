@@ -1,0 +1,27 @@
+state chord = "major"
+state playing = false
+let chordNotes = chord == "major" ? ["C4", "E4", "G4"] : ["C4", "Eb4", "G4"]
+data whites = [{ name: "C4", kana: "ド" }, { name: "D4", kana: "レ" }, { name: "E4", kana: "ミ" }, { name: "F4", kana: "ファ" }, { name: "G4", kana: "ソ" }, { name: "A4", kana: "ラ" }, { name: "B4", kana: "シ" }, { name: "C5", kana: "ド" }]
+data blacks = [{ name: "Db4", k: 0 }, { name: "Eb4", k: 1 }, { name: "Gb4", k: 3 }, { name: "Ab4", k: 4 }, { name: "Bb4", k: 5 }]
+
+<Card title="長調と短調の和音" theme="violet" caption={chord == "major" ? "ド・ミ・ソ（長調）" : "ド・ミ♭・ソ（短調）"}>
+  <Canvas width={400} height={180} label={`鍵盤。${chord == "major" ? "ド・ミ・ソ" : "ド・ミ♭・ソ"}の鍵に色がつく。鳴らしている間は濃く、止まると薄く`}>
+    <Each of={whites} as="w">
+      <Rect x={8 + w_index * 48} y={10} w={44} h={160} radius={4} fill={includes(chordNotes, w.name) ? (playing ? "accent" : "faint") : "#ffffff"} stroke="soft" width={1} />
+      <Label x={8 + w_index * 48 + 22} y={150} size={12} align="center" fill="ink">{w.kana}</Label>
+    </Each>
+    <Each of={blacks} as="b">
+      <Rect x={8 + (b.k + 1) * 48 - 14} y={10} w={28} h={95} radius={3} fill={includes(chordNotes, b.name) ? (playing ? "accent" : "faint") : "#222222"} />
+    </Each>
+  </Canvas>
+  <Segment bind={chord} label="和音">
+    <Option value="major" label="長調（ド・ミ・ソ）" note="明るい" />
+    <Option value="minor" label="短調（ド・ミ♭・ソ）" note="暗い" />
+  </Segment>
+  <Sound bind={playing} label="鳴らす" loop length={2}>
+    <Note pitch={chordNotes[0]} at={0} length={2} wave="triangle" volume={0.5} fade />
+    <Note pitch={chordNotes[1]} at={0} length={2} wave="triangle" volume={0.5} fade />
+    <Note pitch={chordNotes[2]} at={0} length={2} wave="triangle" volume={0.5} fade />
+  </Sound>
+  <Text style="small">ミ（E4）を半音下げたのが Eb4（ミ♭）。ほかの音は同じ</Text>
+</Card>

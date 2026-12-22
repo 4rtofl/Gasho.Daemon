@@ -1,0 +1,38 @@
+data whites = ["ド", "レ", "ミ", "ファ", "ソ", "ラ", "シ"]
+data blacks = [{ id: "ド#", x: 1 }, { id: "ミ♭", x: 2 }, { id: "ファ#", x: 4 }, { id: "ソ#", x: 5 }, { id: "シ♭", x: 6 }]
+state kind = "major"
+state playing = false
+let third = kind == "major" ? "ミ" : "ミ♭"
+let chord = ["ド", third, "ソ"]
+let pitches = ["C4", kind == "major" ? "E4" : "Eb4", "G4"]
+live at = sound()
+let now = playing && at < 1.5 ? chord[floor(at / 0.5)] : ""
+let lit = key => includes(chord, key) && (now == "" || now == key)
+
+<Card title="長調と短調の和音" theme="paper">
+  <Canvas width={400} height={180} label={`鍵盤。鳴らす鍵は ${join(chord, "・")}`}>
+    <Each of={whites} as="w">
+      <Rect x={25 + w_index * 50} y={10} w={48} h={150} radius={4} fill={lit(w) ? "accent" : "bg"} stroke="ink" width={1} />
+      <If test={includes(chord, w)}>
+        <Tag x={49 + w_index * 50} y={140}>{w}</Tag>
+      </If>
+    </Each>
+    <Each of={blacks} as="b">
+      <Rect x={9 + b.x * 50} y={10} w={30} h={90} radius={3} fill={lit(b.id) ? "accent" : "ink"} stroke="ink" width={1} />
+      <If test={includes(chord, b.id)}>
+        <Tag x={24 + b.x * 50} y={80}>{b.id}</Tag>
+      </If>
+    </Each>
+  </Canvas>
+  <Segment bind={kind} label="和音">
+    <Option value="major" label="長調（ド・ミ・ソ）" />
+    <Option value="minor" label="短調（ド・ミ♭・ソ）" />
+  </Segment>
+  <Sound bind={playing} label="鳴らす" length={3}>
+    <Each of={pitches} as="p">
+      <Note pitch={p} at={p_index * 0.5} length={0.5} wave="triangle" volume={0.6} fade />
+      <Note pitch={p} at={1.6} length={1.4} wave="triangle" volume={0.4} fade />
+    </Each>
+  </Sound>
+  <Text style="small">1 音ずつ鳴らしたあと、3 音を重ねて鳴らします。違うのは真ん中の音だけです。</Text>
+</Card>

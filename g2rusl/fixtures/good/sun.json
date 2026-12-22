@@ -1,0 +1,60 @@
+[
+  {
+    "state": {},
+    "now": {},
+    "text": [
+      "太陽系",
+      "［絵：太陽のまわりを回る 8 つの惑星。地球を選んでいる］ 文字：0 日たった",
+      "惑星：水星 金星 ［地球］ 火星 木星 土星 天王星 海王星",
+      "1 周：365 日",
+      "太陽から（地球 = 1）：1",
+      "直径：12,756 km",
+      "速さ：30 日/秒",
+      "大きさ：1 倍",
+      "動かす：動いている",
+      "出どころ：惑星の数は NASA の一覧。軌道の間隔と星の大きさは見やすく変えている"
+    ],
+    "tree": {"nodes": [
+      {"part":{"tag":"canvas","val":{"width":400,"height":230,"label":"太陽のまわりを回る 8 つの惑星。地球を選んでいる","shapes":[{"kind":"group","x":200,"y":115,"scale":1,"shapes":[{"kind":"circle","x":0,"y":0,"r":22,"ry":22,"paint":{"fill":"#ffd76b","stroke":"none","width":2},"rotate":0,"opacity":0.18},{"kind":"circle","x":0,"y":0,"r":13,"ry":13,"paint":{"fill":"#ffd76b","stroke":"none","width":2},"rotate":0,"opacity":1},{"kind":"circle","x":0,"y":0,"r":28,"ry":14.56,"paint":{"fill":"none","stroke":"faint","width":1},"rotate":0,"opacity":1},{"kind":"group","x":28,"y":0,"scale":1,"shapes":[{"kind":"circle","x":0,"y":0,"r":3,"ry":3,"paint":{"fill":"#d9d2c5","stroke":"none","width":2},"rotate":0,"opacity":1}],"rotate":0,"opacity":1,"press":{"name":"pick","value":"水星","on":false}},{"kind":"circle","x":0,"y":0,"r":50,"ry":26,"paint":{"fill":"none","stroke":"faint","width":1},"rotate":0,"opacity":1},{"kind":"group","x":32.1393804843,"y":19.9171555211,"scale":1,"shapes":[{"kind":"circle","x":0,"y":0,"r":5,"ry":5,"paint":{"fill":"#f3d58a","stroke":"none","width":2},"rotate":0,"opacity":1}],"rotate":0,"opacity":1,"press":{"name":"pick","value":"金星","on":false}},{"kind":"circle","x":0,"y":0,"r":72,"ry":37.44,"paint":{"fill":"none","stroke":"ink","width":1.5},"rotate":0,"opacity":1},{"kind":"group","x":-12.502668792,"y":36.8712022728,"scale":1,"shapes":[{"kind":"circle","x":0,"y":0,"r":5,"ry":5,"paint":{"fill":"#8be0ff","stroke":"none","width":2},"rotate":0,"opacity":1}],"rotate":0,"opacity":1,"press":{"name":"pick","value":"地球","on":true}},{"kind":"circle","x":0,"y":0,"r":94,"ry":48.88,"paint":{"fill":"none","stroke":"faint","width":1},"rotate":0,"opacity":1},{"kind":"group","x":-81.4063879557,"y":24.44,"scale":1,"shapes":[{"kind":"circle","x":0,"y":0,"r":4,"ry":4,"paint":{"fill":"#ff9d7a","stroke":"none","width":2},"rotate":0,"opacity":1}],"rotate":0,"opacity":1,"press":{"name":"pick","value":"火星","on":false}},{"kind":"circle","x":0,"y":0,"r":116,"ry":60.32,"paint":{"fill":"none","stroke":"faint","width":1},"rotate":0,"opacity":1},{"kind":"group","x":-109.004344011,"y":-20.6306550454,"scale":1,"shapes":[{"kind":"circle","x":0,"y":0,"r":10,"ry":10,"paint":{"fill":"#ffcf9a","stroke":"none","width":2},"rotate":0,"opacity":1}],"rotate":0,"opacity":1,"press":{"name":"pick","value":"木星","on":false}},{"kind":"circle","x":0,"y":0,"r":138,"ry":71.76,"paint":{"fill":"none","stroke":"faint","width":1},"rotate":0,"opacity":1},{"kind":"group","x":-47.1987797789,"y":-67.4323424676,"scale":1,"shapes":[{"kind":"circle","x":0,"y":0,"r":14,"ry":4,"paint":{"fill":"none","stroke":"#ffe6a3","width":2},"rotate":0,"opacity":1},{"kind":"circle","x":0,"y":0,"r":8,"ry":8,"paint":{"fill":"#ffe6a3","stroke":"none","width":2},"rotate":0,"opacity":1}],"rotate":0,"opacity":1,"press":{"name":"pick","value":"土星","on":false}},{"kind":"circle","x":0,"y":0,"r":160,"ry":83.2,"paint":{"fill":"none","stroke":"faint","width":1},"rotate":0,"opacity":1},{"kind":"group","x":80,"y":-72.0533135949,"scale":1,"shapes":[{"kind":"circle","x":0,"y":0,"r":6,"ry":6,"paint":{"fill":"#b9f3ef","stroke":"none","width":2},"rotate":0,"opacity":1}],"rotate":0,"opacity":1,"press":{"name":"pick","value":"天王星","on":false}},{"kind":"circle","x":0,"y":0,"r":182,"ry":94.64,"paint":{"fill":"none","stroke":"faint","width":1},"rotate":0,"opacity":1},{"kind":"group","x":179.235011048,"y":-16.4340635344,"scale":1,"shapes":[{"kind":"circle","x":0,"y":0,"r":6,"ry":6,"paint":{"fill":"#b5c4ff","stroke":"none","width":2},"rotate":0,"opacity":1}],"rotate":0,"opacity":1,"press":{"name":"pick","value":"海王星","on":false}}],"rotate":0,"opacity":1},{"kind":"label","x":12,"y":16,"size":12,"align":"start","weight":"normal","fill":"soft","text":"0 日たった","rotate":0,"opacity":1}]}}},
+      {"part":{"tag":"segment","val":{"name":"pick","label":"惑星","options":[{"value":"水星","label":"水星","color":"#d9d2c5"},{"value":"金星","label":"金星","color":"#f3d58a"},{"value":"地球","label":"地球","color":"#8be0ff"},{"value":"火星","label":"火星","color":"#ff9d7a"},{"value":"木星","label":"木星","color":"#ffcf9a"},{"value":"土星","label":"土星","color":"#ffe6a3"},{"value":"天王星","label":"天王星","color":"#b9f3ef"},{"value":"海王星","label":"海王星","color":"#b5c4ff"}],"value":"地球","takesOther":false,"assumed":false}},"key":"pick"},
+      {"part":{"tag":"value","val":{"label":"1 周","text":"365 日","pieces":[{"text":"365","unit":false},{"text":" 日","unit":true}],"number":365,"format":{"style":"number","unit":"日"},"tone":"neutral"}}},
+      {"part":{"tag":"value","val":{"label":"太陽から（地球 = 1）","text":"1","pieces":[{"text":"1","unit":false}],"number":1,"tone":"neutral"}}},
+      {"part":{"tag":"value","val":{"label":"直径","text":"12,756 km","pieces":[{"text":"12,756","unit":false},{"text":" km","unit":true}],"number":12756,"format":{"style":"number","unit":"km"},"tone":"neutral"}}},
+      {"part":{"tag":"stack","val":{"direction":"row","gap":"medium","align":"stretch","spread":false,"children":[2,3,4]}}},
+      {"part":{"tag":"slider","val":{"name":"speed","label":"速さ","min":0,"max":120,"step":10,"unit":"日/秒","value":30,"assumed":false}},"key":"speed"},
+      {"part":{"tag":"slider","val":{"name":"zoom","label":"大きさ","min":0.5,"max":2,"step":0.1,"unit":"倍","value":1,"assumed":false}},"key":"zoom"},
+      {"part":{"tag":"stack","val":{"direction":"row","gap":"medium","align":"stretch","spread":false,"children":[6,7]}}},
+      {"part":{"tag":"play","val":{"name":"moving","label":"動かす","on":true}},"key":"moving"},
+      {"part":{"tag":"card","val":{"title":"太陽系","source":"惑星の数は NASA の一覧。軌道の間隔と星の大きさは見やすく変えている","theme":"ocean","children":[0,1,5,8,9]}}}
+    ]}
+  },
+  {
+    "state": {"pick":"木星","zoom":2},
+    "now": {"clocks":{"day":90}},
+    "text": [
+      "太陽系",
+      "［絵：太陽のまわりを回る 8 つの惑星。木星を選んでいる］ 文字：90 日たった",
+      "惑星：水星 金星 地球 火星 ［木星］ 土星 天王星 海王星",
+      "1 周：4,333 日",
+      "太陽から（地球 = 1）：5.2",
+      "直径：142,984 km",
+      "速さ：30 日/秒",
+      "大きさ：2 倍",
+      "動かす：動いている",
+      "出どころ：惑星の数は NASA の一覧。軌道の間隔と星の大きさは見やすく変えている"
+    ],
+    "tree": {"nodes": [
+      {"part":{"tag":"canvas","val":{"width":400,"height":230,"label":"太陽のまわりを回る 8 つの惑星。木星を選んでいる","shapes":[{"kind":"group","x":200,"y":115,"scale":2,"shapes":[{"kind":"circle","x":0,"y":0,"r":22,"ry":22,"paint":{"fill":"#ffd76b","stroke":"none","width":2},"rotate":0,"opacity":0.18},{"kind":"circle","x":0,"y":0,"r":13,"ry":13,"paint":{"fill":"#ffd76b","stroke":"none","width":2},"rotate":0,"opacity":1},{"kind":"circle","x":0,"y":0,"r":28,"ry":14.56,"paint":{"fill":"none","stroke":"faint","width":1},"rotate":0,"opacity":1},{"kind":"group","x":27.7150003727,"y":2.07210404526,"scale":1,"shapes":[{"kind":"circle","x":0,"y":0,"r":3,"ry":3,"paint":{"fill":"#d9d2c5","stroke":"none","width":2},"rotate":0,"opacity":1}],"rotate":0,"opacity":1,"press":{"name":"pick","value":"水星","on":false}},{"kind":"circle","x":0,"y":0,"r":50,"ry":26,"paint":{"fill":"none","stroke":"faint","width":1},"rotate":0,"opacity":1},{"kind":"group","x":-48.5147863138,"y":-6.28996928559,"scale":1,"shapes":[{"kind":"circle","x":0,"y":0,"r":5,"ry":5,"paint":{"fill":"#f3d58a","stroke":"none","width":2},"rotate":0,"opacity":1}],"rotate":0,"opacity":1,"press":{"name":"pick","value":"金星","on":false}},{"kind":"circle","x":0,"y":0,"r":72,"ry":37.44,"paint":{"fill":"none","stroke":"faint","width":1},"rotate":0,"opacity":1},{"kind":"group","x":-71.1587522216,"y":-5.70655833276,"scale":1,"shapes":[{"kind":"circle","x":0,"y":0,"r":5,"ry":5,"paint":{"fill":"#8be0ff","stroke":"none","width":2},"rotate":0,"opacity":1}],"rotate":0,"opacity":1,"press":{"name":"pick","value":"地球","on":false}},{"kind":"circle","x":0,"y":0,"r":94,"ry":48.88,"paint":{"fill":"none","stroke":"faint","width":1},"rotate":0,"opacity":1},{"kind":"group","x":-89.8147888312,"y":-14.4228888378,"scale":1,"shapes":[{"kind":"circle","x":0,"y":0,"r":4,"ry":4,"paint":{"fill":"#ff9d7a","stroke":"none","width":2},"rotate":0,"opacity":1}],"rotate":0,"opacity":1,"press":{"name":"pick","value":"火星","on":false}},{"kind":"circle","x":0,"y":0,"r":116,"ry":60.32,"paint":{"fill":"none","stroke":"ink","width":1.5},"rotate":0,"opacity":1},{"kind":"group","x":-102.914284409,"y":-27.8316614211,"scale":1,"shapes":[{"kind":"circle","x":0,"y":0,"r":10,"ry":10,"paint":{"fill":"#ffcf9a","stroke":"none","width":2},"rotate":0,"opacity":1}],"rotate":0,"opacity":1,"press":{"name":"pick","value":"木星","on":true}},{"kind":"circle","x":0,"y":0,"r":138,"ry":71.76,"paint":{"fill":"none","stroke":"faint","width":1},"rotate":0,"opacity":1},{"kind":"group","x":-40.3209623198,"y":-68.6286142025,"scale":1,"shapes":[{"kind":"circle","x":0,"y":0,"r":14,"ry":4,"paint":{"fill":"none","stroke":"#ffe6a3","width":2},"rotate":0,"opacity":1},{"kind":"circle","x":0,"y":0,"r":8,"ry":8,"paint":{"fill":"#ffe6a3","stroke":"none","width":2},"rotate":0,"opacity":1}],"rotate":0,"opacity":1,"press":{"name":"pick","value":"土星","on":false}},{"kind":"circle","x":0,"y":0,"r":160,"ry":83.2,"paint":{"fill":"none","stroke":"faint","width":1},"rotate":0,"opacity":1},{"kind":"group","x":82.5396711337,"y":-71.2745368778,"scale":1,"shapes":[{"kind":"circle","x":0,"y":0,"r":6,"ry":6,"paint":{"fill":"#b9f3ef","stroke":"none","width":2},"rotate":0,"opacity":1}],"rotate":0,"opacity":1,"press":{"name":"pick","value":"天王星","on":false}},{"kind":"circle","x":0,"y":0,"r":182,"ry":94.64,"paint":{"fill":"none","stroke":"faint","width":1},"rotate":0,"opacity":1},{"kind":"group","x":179.524016649,"y":-15.557713889,"scale":1,"shapes":[{"kind":"circle","x":0,"y":0,"r":6,"ry":6,"paint":{"fill":"#b5c4ff","stroke":"none","width":2},"rotate":0,"opacity":1}],"rotate":0,"opacity":1,"press":{"name":"pick","value":"海王星","on":false}}],"rotate":0,"opacity":1},{"kind":"label","x":12,"y":16,"size":12,"align":"start","weight":"normal","fill":"soft","text":"90 日たった","rotate":0,"opacity":1}]}}},
+      {"part":{"tag":"segment","val":{"name":"pick","label":"惑星","options":[{"value":"水星","label":"水星","color":"#d9d2c5"},{"value":"金星","label":"金星","color":"#f3d58a"},{"value":"地球","label":"地球","color":"#8be0ff"},{"value":"火星","label":"火星","color":"#ff9d7a"},{"value":"木星","label":"木星","color":"#ffcf9a"},{"value":"土星","label":"土星","color":"#ffe6a3"},{"value":"天王星","label":"天王星","color":"#b9f3ef"},{"value":"海王星","label":"海王星","color":"#b5c4ff"}],"value":"木星","takesOther":false,"assumed":false}},"key":"pick"},
+      {"part":{"tag":"value","val":{"label":"1 周","text":"4,333 日","pieces":[{"text":"4,333","unit":false},{"text":" 日","unit":true}],"number":4333,"format":{"style":"number","unit":"日"},"tone":"neutral"}}},
+      {"part":{"tag":"value","val":{"label":"太陽から（地球 = 1）","text":"5.2","pieces":[{"text":"5.2","unit":false}],"number":5.2,"tone":"neutral"}}},
+      {"part":{"tag":"value","val":{"label":"直径","text":"142,984 km","pieces":[{"text":"142,984","unit":false},{"text":" km","unit":true}],"number":142984,"format":{"style":"number","unit":"km"},"tone":"neutral"}}},
+      {"part":{"tag":"stack","val":{"direction":"row","gap":"medium","align":"stretch","spread":false,"children":[2,3,4]}}},
+      {"part":{"tag":"slider","val":{"name":"speed","label":"速さ","min":0,"max":120,"step":10,"unit":"日/秒","value":30,"assumed":false}},"key":"speed"},
+      {"part":{"tag":"slider","val":{"name":"zoom","label":"大きさ","min":0.5,"max":2,"step":0.1,"unit":"倍","value":2,"assumed":false}},"key":"zoom"},
+      {"part":{"tag":"stack","val":{"direction":"row","gap":"medium","align":"stretch","spread":false,"children":[6,7]}}},
+      {"part":{"tag":"play","val":{"name":"moving","label":"動かす","on":true}},"key":"moving"},
+      {"part":{"tag":"card","val":{"title":"太陽系","source":"惑星の数は NASA の一覧。軌道の間隔と星の大きさは見やすく変えている","theme":"ocean","children":[0,1,5,8,9]}}}
+    ]}
+  }
+]

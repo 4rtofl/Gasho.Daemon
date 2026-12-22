@@ -1,0 +1,276 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+//! The limits (`g2rusl::limits`): whatever a text is, it ends within them, and says which it meets.
+mod common;
+
+use std::fmt::Write as _;
+use std::time::{Duration, Instant};
+
+use common::{card, errors, first, program, run, warnings, words};
+use g2rusl::tree::{Form, Part};
+use g2rusl::{Now, check, limits};
+
+/// Checks a text that goes over a limit: it is D09, and soon.
+fn over(name: &str, source: &str) {
+    let start = Instant::now();
+    let checked = check(source);
+    let took = start.elapsed();
+    assert!(checked.program.is_none(), "{name}");
+    let codes: Vec<&str> = checked.diagnostics.iter().map(|d| d.code).collect();
+    assert!(codes.contains(&"D09"), "{name}: {}", checked.report());
+    // Far more than it takes, for a debug build on a busy runner; what does not end takes longer than any.
+    assert!(took < Duration::from_secs(10), "{name} took {took:?}");
+}
+
+fn drawing(shapes: &str) -> String {
+    format!("<Canvas width={{400}} height={{200}} label=\"l\">{shapes}</Canvas>")
+}
+
+#[test]
+fn a_text_over_32_kb_is_not_read() {
+    let whole = |length: usize| {
+        let empty = card("", "<Text></Text>").len();
+        card("", &format!("<Text>{}</Text>", "a".repeat(length - empty)))
+    };
+    assert_eq!(errors(&whole(limits::SOURCE)), Vec::<&str>::new());
+    assert_eq!(errors(&whole(limits::SOURCE + 1)), ["D09"]);
+}
+
+#[test]
+fn deep_nesting_ends_in_an_error() {
+    let deep = |open: &str, inner: &str, close: &str, times: usize| {
+        let text = format!("{}{inner}{}", open.repeat(times), close.repeat(times));
+        card(&format!("data a = {text}"), "<Text>{a}</Text>")
+    };
+    over("( )", &deep("(", "1", ")", 10_000));
+    over("[ ]", &deep("[", "1", "]", 10_000));
+    over("{ }", &deep("{a:", "1", "}", 5_000));
+    over("`${ }`", &deep("`${", "1", "}`", 5_000));
+    over("!", &deep("!", "1", "", 20_000));
+    over("-", &deep("- ", "1", "", 10_000));
+    over(
+        "+",
+        &card(&format!("data a = 1{}", " + 1".repeat(5_000)), "<Text>{a}</Text>"),
+    );
+    over("? :", &deep("1 ? 1 : ", "1", "", 3_000));
+    over(
+        ".",
+        &card(&format!("data a = 1{}", ".a".repeat(10_000)), "<Text>{a}</Text>"),
+    );
+    over(
+        "tags",
+        &card(
+            "",
+            &format!("{}<Text>a</Text>{}", "<Stack>".repeat(2_000), "</Stack>".repeat(2_000)),
+        ),
+    );
+    let stacks = limits::DEPTH;
+    over(
+        "parts",
+        &card(
+            "",
+            &format!(
+                "{}<Text>a</Text>{}",
+                "<Stack>".repeat(stacks),
+                "</Stack>".repeat(stacks)
+            ),
+        ),
+    );
+}
+
+#[test]
+fn calculations_that_would_not_end_do() {
+    // Each calls the one before it twice: 2^40 calls.
+    let mut doubling = String::from("let f0 = x => x + 1\n");
+    for i in 1..=40 {
+        writeln!(doubling, "let f{i} = x => f{0}(x) + f{0}(x)", i - 1).unwrap();
+    }
+    over("functions", &card(&doubling, "<Text>{f40(1)}</Text>"));
+
+    let nested =
+        "count(range(0, 1000).map(a => count(range(0, 1000).map(b => count(range(0, 1000).map(c => a + b + c))))))";
+    over("lists of lists", &card("", &format!("<Text>{{{nested}}}</Text>")));
+
+    let mut text = String::from("data t0 = \"0123456789\"\n");
+    let mut list = String::from("data l0 = [1]\n");
+    let mut other = String::from("data m0 = [1]\n");
+    for i in 1..=40 {
+        writeln!(text, "let t{i} = `${{t{0}}}${{t{0}}}`", i - 1).unwrap();
+    }
+    for i in 1..=14 {
+        writeln!(list, "let l{i} = [{}]", vec![format!("l{}", i - 1); 12].join(", ")).unwrap();
+        writeln!(other, "let m{i} = [{}]", vec![format!("m{}", i - 1); 12].join(", ")).unwrap();
+    }
+    over("a text that doubles", &card(&text, "<Text>{t40}</Text>"));
+    over("a list in words", &card(&list, "<Text>{join(l14)}</Text>"));
+    over(
+        "lists compared",
+        &card(&format!("{list}{other}"), "<If test={l14 == m14}><Text>a</Text></If>"),
+    );
+    over(
+        "a list as JSON",
+        &card(&list, "<DataTable source=\"s\" columns={l14} rows={[]} />"),
+    );
+
+    over("range", &card("", "<Text>{count(range(0, 1e9))}</Text>"));
+    over("a small step", &card("", "<Text>{count(range(0, 1, 1e-300))}</Text>"));
+    over(
+        "values in values",
+        &card(
+            "let l = range(0, 40).scan([], (a, i) => [a])",
+            "<Text>{count(l)}</Text>",
+        ),
+    );
+}
+
+#[test]
+fn a_function_cannot_call_itself() {
+    let text = card("let f = x => x > 0 ? f(x - 1) : 0", "<Text>{f(3)}</Text>");
+    assert_eq!(errors(&text), ["T04"]);
+    let two = card("let f = x => g(x)\nlet g = x => f(x)", "<Text>{f(3)}</Text>");
+    assert!(errors(&two).contains(&"T04"));
+}
+
+#[test]
+fn trees_over_the_limits_are_errors() {
+    let each = |count: usize, inner: &str| format!("<Each of={{range(0, {count})}} as=\"i\">{inner}</Each>");
+    over("parts", &card("", &each(200, "<Text>a</Text><Text>b</Text>")));
+    over(
+        "shapes",
+        &card("", &drawing(&each(200, &"<Circle x={9} y={9} r={1} />".repeat(5)))),
+    );
+    let dot = "let dot = i => <Text>a</Text>";
+    over("functions in a repetition", &card(dot, &each(150, "{dot(i)}{dot(i)}")));
+    let sound = |notes: &str| {
+        card(
+            "state p = false",
+            &format!("<Sound bind={{p}} label=\"a\">{notes}</Sound>"),
+        )
+    };
+    over("a long sound", &sound("<Note pitch=\"C4\" at={29} length={2} />"));
+    over(
+        "many notes",
+        &sound(&each(200, &"<Note pitch=\"C4\" length={0.1} />".repeat(3))),
+    );
+    let sends = card("", &each(3, "<Send text={`${i}`} style=\"secondary\">a</Send>"));
+    over("buttons in a repetition", &sends);
+}
+
+/// At its limits a text is still shown.
+#[test]
+fn trees_at_the_limits_are_shown() {
+    let shapes = format!(
+        "<Each of={{range(0, 200)}} as=\"i\">{}</Each>",
+        "<Circle x={9} y={9} r={1} />".repeat(4)
+    );
+    let tree = first(&card("", &drawing(&shapes)));
+    let Part::Canvas(canvas) = &tree.nodes[0].part else {
+        panic!("{tree:?}")
+    };
+    assert_eq!(canvas.shapes.len(), limits::SHAPES);
+    // 399 and the card.
+    let texts = "<Each of={range(0, 199)} as=\"i\"><Text>a</Text><Text>b</Text></Each><Text>c</Text>";
+    assert_eq!(first(&card("", texts)).nodes.len(), limits::NODES);
+}
+
+/// A limit that only some value of the person's meets is found when the text is checked.
+#[test]
+fn what_a_value_makes_too_large_is_found_by_the_check() {
+    let path = drawing("<Path points={range(0, n * 2).map(i => ({ x: i, y: i }))} />");
+    let slider = "<Slider bind={n} label=\"数\" min={1} max={900} />";
+    let text = card("state n = 1", &format!("{slider}{path}"));
+    let checked = check(&text);
+    assert!(checked.program.is_none());
+    let found = &checked.diagnostics[0];
+    assert_eq!(found.code, "D09");
+    assert!(found.message.contains("数が 900 のとき"), "{}", found.message);
+}
+
+#[test]
+fn what_is_left_out_of_a_repetition_is_said() {
+    let list = card(
+        "data all = range(0, 250)",
+        "<Each of={all} as=\"i\"><Text>{i}</Text></Each>",
+    );
+    let checked = check(&list);
+    let warned = checked.diagnostics.iter().find(|d| d.code == "D18").expect("a warning");
+    assert!(warned.message.contains("50 件"), "{}", warned.message);
+    let tree = first(&list);
+    assert_eq!(tree.nodes.len(), limits::ITEMS + 2);
+    let said = words(&tree);
+    assert!(said.ends_with("199\nほか 50 件は省いています"), "{said}");
+
+    let shapes = card(
+        "",
+        &drawing(
+            "<Each of={range(0, 2)} as=\"a\"><Each of={range(0, 203)} as=\"i\"><Circle x={9} y={9} r={1} /></Each></Each>",
+        ),
+    );
+    assert_eq!(warnings(&shapes), ["D18"]);
+    let tree = first(&shapes);
+    let Part::Canvas(canvas) = &tree.nodes[0].part else {
+        panic!("{tree:?}")
+    };
+    assert_eq!((canvas.shapes.len(), canvas.omitted), (400, 6));
+    assert!(words(&tree).contains("ほか 6 件は省いています"));
+
+    let select = card(
+        "state n = 0",
+        "<Select bind={n} label=\"n\"><Each of={range(0, 230)} as=\"i\"><Option value={i} /></Each></Select><Text>{n}</Text>",
+    );
+    assert_eq!(warnings(&select), ["D18"]);
+    let program = program(&select);
+    let mut state = program.start();
+    // One that is left out is not gone.
+    state.set("n", 220.0).unwrap();
+    let tree = run(&program, &mut state);
+    let Part::Select(choices) = &tree.nodes[0].part else {
+        panic!("{tree:?}")
+    };
+    assert_eq!((choices.options.len(), choices.omitted), (200, 30));
+    assert_eq!(state.get("n").and_then(g2rusl::Value::as_number), Some(220.0));
+}
+
+/// Sizes and places an app would overflow on are held.
+#[test]
+fn numbers_of_a_drawing_are_finite_and_held() {
+    let shape = "<Circle x={1e300} y={0 / 0} r={-5} opacity={9} />";
+    let tree = first(&card("", &drawing(shape)));
+    let Part::Canvas(canvas) = &tree.nodes[0].part else {
+        panic!("{tree:?}")
+    };
+    let Form::Circle { x, y, r, .. } = canvas.shapes[0].form else {
+        panic!("{canvas:?}")
+    };
+    assert_eq!((x, y, r, canvas.shapes[0].opacity), (1e7, 0.0, 0.0, 1.0));
+}
+
+/// A calculation that a value makes too long stops, and leaves the values as they were.
+#[test]
+fn a_run_that_stops_leaves_the_state_as_it_was() {
+    let text = card(
+        "state n = 1\nstate pick = \"a\"\nstate m = 1\nlet long = range(0, n).map(a => count(range(0, n)))",
+        "<Field bind={n} label=\"n\" /><Field bind={m} label=\"m\" /><Text>{sum(long)}{m}{pick}</Text>
+         <Select bind={pick} label=\"p\">
+           <Option value=\"a\" /><Each of={m == 1 ? [\"b\"] : []} as=\"o\"><Option value={o} /></Each>
+         </Select>",
+    );
+    let program = program(&text);
+    let mut state = program.start();
+    state.set("pick", "b").unwrap();
+    run(&program, &mut state);
+    // Now "b" is gone, which the run would mend; but it stops.
+    state.set("m", 2.0).unwrap();
+    state.set("n", 1000.0).unwrap();
+    let before = serde_json::to_value(&state).unwrap();
+    let stopped = program.run(&mut state, &Now::default()).unwrap_err();
+    assert_eq!(stopped.code, "D09");
+    assert_eq!(serde_json::to_value(&state).unwrap(), before);
+    assert_eq!(state.get("pick").and_then(g2rusl::Value::as_text), Some("b"));
+    // And with a value it can calculate with, it goes on.
+    state.set("n", 2.0).unwrap();
+    run(&program, &mut state);
+    assert_eq!(state.get("pick").and_then(g2rusl::Value::as_text), Some("a"));
+}

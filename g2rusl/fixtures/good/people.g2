@@ -1,0 +1,23 @@
+data years = [
+  { year: 1800, x: "1800", y: 0.99 }, { year: 1850, x: "1850", y: 1.26 }, { year: 1900, x: "1900", y: 1.65 },
+  { year: 1950, x: "1950", y: 2.49 }, { year: 1975, x: "1975", y: 4.07 }, { year: 2000, x: "2000", y: 6.17 }, { year: 2025, x: "2025", y: 8.23 },
+]
+state from = "1800"
+state look = "bar"
+let shown = years.filter(p => p.x == from || p.year > (from == "1950" ? 1950 : 1800))
+let first = min(shown.y)
+let last = max(shown.y)
+
+<Card title="世界の人口" theme="violet" source="国連などの推計をもとにした、おおよその値">
+  <Stack direction="row" spread>
+    <Segment bind={from} label="期間"><Option value="1800" label="1800 年から" /><Option value="1950" label="1950 年から" /></Segment>
+    <Segment bind={look} label="形"><Option value="line" label="線" /><Option value="bar" label="棒" /><Option value="row" label="横棒" /></Segment>
+  </Stack>
+  <Plot label="世界の人口（10 億人）" unit="10 億人" min={0} max={9} height={200}>
+    <Series points={shown} kind={look} color="ink" />
+  </Plot>
+  <Stack direction="row">
+    <Value label="2025 年" value={last * 10} format={{ unit: "億人", digits: 0 }} />
+    <Value label={`${from} 年から`} value={last / first} format={{ unit: "倍", digits: 1 }} />
+  </Stack>
+</Card>

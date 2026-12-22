@@ -1,0 +1,53 @@
+[
+  {
+    "state": {},
+    "now": {},
+    "text": [
+      "どの案で進めますか",
+      "案（返事に書いてください）",
+      "  ・A 今の形のまま出す：今日中。見出しの「＋」は次の Issue に回す",
+      "  ・B 見出しをそろえてから出す：1〜2 日。WIT の部品を足す",
+      "  ・C いったん止める",
+      "  ・その他"
+    ],
+    "tree": {"nodes": [
+      {"part":{"tag":"choice","val":{"name":"plan","label":"案","options":[{"value":"A","label":"A 今の形のまま出す","note":"今日中。見出しの「＋」は次の Issue に回す"},{"value":"B","label":"B 見出しをそろえてから出す","note":"1〜2 日。WIT の部品を足す"},{"value":"C","label":"C いったん止める"}],"value":"","takesOther":true,"assumed":false}},"key":"plan"},
+      {"part":{"tag":"send","val":{"label":"この案で進める","text":"案  で進めてください。","style":"primary","enabled":false,"starts":false}},"key":"#send"},
+      {"part":{"tag":"card","val":{"title":"どの案で進めますか","children":[0,1]}}}
+    ]}
+  },
+  {
+    "state": {"plan":"A"},
+    "now": {},
+    "text": [
+      "どの案で進めますか",
+      "案（返事に書いてください）",
+      "  ・A 今の形のまま出す：今日中。見出しの「＋」は次の Issue に回す（今の選択）",
+      "  ・B 見出しをそろえてから出す：1〜2 日。WIT の部品を足す",
+      "  ・C いったん止める",
+      "  ・その他"
+    ],
+    "tree": {"nodes": [
+      {"part":{"tag":"choice","val":{"name":"plan","label":"案","options":[{"value":"A","label":"A 今の形のまま出す","note":"今日中。見出しの「＋」は次の Issue に回す"},{"value":"B","label":"B 見出しをそろえてから出す","note":"1〜2 日。WIT の部品を足す"},{"value":"C","label":"C いったん止める"}],"value":"A","takesOther":true,"assumed":false}},"key":"plan"},
+      {"part":{"tag":"send","val":{"label":"この案で進める","text":"案 A で進めてください。","style":"primary","enabled":true,"starts":false}},"key":"#send"},
+      {"part":{"tag":"card","val":{"title":"どの案で進めますか","children":[0,1]}}}
+    ]}
+  },
+  {
+    "state": {"plan":{"other":"2 週間待つ"}},
+    "now": {},
+    "text": [
+      "どの案で進めますか",
+      "案（返事に書いてください）",
+      "  ・A 今の形のまま出す：今日中。見出しの「＋」は次の Issue に回す",
+      "  ・B 見出しをそろえてから出す：1〜2 日。WIT の部品を足す",
+      "  ・C いったん止める",
+      "  ・その他：2 週間待つ（今の選択）"
+    ],
+    "tree": {"nodes": [
+      {"part":{"tag":"choice","val":{"name":"plan","label":"案","options":[{"value":"A","label":"A 今の形のまま出す","note":"今日中。見出しの「＋」は次の Issue に回す"},{"value":"B","label":"B 見出しをそろえてから出す","note":"1〜2 日。WIT の部品を足す"},{"value":"C","label":"C いったん止める"}],"value":"2 週間待つ","takesOther":true,"other":"2 週間待つ","assumed":false}},"key":"plan"},
+      {"part":{"tag":"send","val":{"label":"この案で進める","text":"案 2 週間待つ で進めてください。","style":"primary","enabled":true,"starts":false}},"key":"#send"},
+      {"part":{"tag":"card","val":{"title":"どの案で進めますか","children":[0,1]}}}
+    ]}
+  }
+]

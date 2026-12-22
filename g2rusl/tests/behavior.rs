@@ -1,0 +1,494 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+//! What a text does as its values change, and the rules of use that an agent is told of.
+mod common;
+
+use std::collections::HashSet;
+
+use common::{card, errors, first, program, run, shown, text_of, warnings, words};
+use g2rusl::tree::{Form, Part, Tree};
+use g2rusl::{Kind, Live, Now, Refused, Value, check, ticket};
+use serde_json::json;
+
+const ESTIMATE: &str = include_str!("../fixtures/good/estimate.g2");
+const SEQ: &str = include_str!("../fixtures/good/seq.g2");
+const SUN: &str = include_str!("../fixtures/good/sun.g2");
+
+fn number(state: &g2rusl::State, name: &str) -> Option<f64> {
+    state.get(name).and_then(Value::as_number)
+}
+
+fn text<'s>(state: &'s g2rusl::State, name: &str) -> Option<&'s str> {
+    state.get(name).and_then(Value::as_text)
+}
+
+#[test]
+fn several_errors_are_told_at_once() {
+    let text = "const runs = 3\nstate plan = \"\"\n<Card title=\"x\">\n  <Buton>a</Buton>\n  <Choice bind={pln} label=\"案\"><Option value=\"a\" /><Option value=\"b\" /></Choice>\n  <Send text=\"はい\" color=\"red\">送る</Send>\n</Card>";
+    let found = errors(text);
+    for code in ["S06", "T08", "T10", "T09"] {
+        assert!(found.contains(&code), "{found:?}");
+    }
+    let report = check(text).report();
+    assert!(
+        report.contains("誤り T10 5:16 「pln」という state がありません。"),
+        "{report}"
+    );
+    assert!(report.contains("plan のことですか"), "{report}");
+}
+
+#[test]
+fn a_value_reaches_what_is_calculated_and_the_words() {
+    let program = program(ESTIMATE);
+    let mut state = program.start();
+    let before = run(&program, &mut state);
+    assert_eq!(&*shown(&before, "今").text, "17 時間 30 分");
+    state.set("prs", 60.0).unwrap();
+    state.set("drafts", 100.0).unwrap();
+    let after = run(&program, &mut state);
+    let now = shown(&after, "今");
+    assert_eq!(&*now.text, "35 時間");
+    assert_eq!(now.number, Some(126_000.0));
+    // The words say what the parts do.
+    let said = words(&after);
+    for part in &after.nodes {
+        if let Part::Value(p) = &part.part {
+            assert!(said.contains(&format!("{}：{}", p.label, p.text)), "{said}");
+        }
+    }
+    assert!(said.contains("1 日の PR の実行：60 回\n"), "{said}");
+    state.reset();
+    assert_eq!(run(&program, &mut state), before);
+}
+
+/// The Choice of `options`, a text of `state n`.
+fn choice(options: &[&str], rest: &str) -> String {
+    let options: String = options.iter().map(|o| format!("<Option value=\"{o}\" />")).collect();
+    card(
+        "state n = \"\"",
+        &format!("<Choice bind={{n}} label=\"n\">{options}</Choice>{rest}<Text>{{n}}</Text>"),
+    )
+}
+
+#[test]
+fn a_ternary_that_forgets_the_other_choice_is_warned_of() {
+    let says = |rest: &str| warnings(&choice(&["a", "b", "c"], &format!("<Text>{{{rest}}}</Text>")));
+    assert_eq!(says(r#"n == "a" ? "1" : n == "b" ? "2" : "3""#), ["D19"]);
+    assert_eq!(says(r#""a" == n ? "1" : n == "c" ? "2" : "3""#), ["D19"]);
+    // Each is asked for, and what is none of them is said.
+    let none = Vec::<&str>::new();
+    assert_eq!(
+        says(r#"n == "a" ? "1" : n == "b" ? "2" : n == "c" ? "3" : "ほか""#),
+        none
+    );
+    // Only one is told apart from the others.
+    assert_eq!(says(r#"n == "a" ? "1" : "2""#), none);
+    // How the chosen one looks: "その他" looks as one that is not chosen.
+    let tone = "<Badge tone={n == \"a\" ? \"success\" : n == \"b\" ? \"warning\" : \"danger\"}>x</Badge>";
+    assert_eq!(warnings(&choice(&["a", "b", "c"], tone)), none);
+    // A Select has no "その他".
+    let select = choice(&["a", "b"], "<Text>{n == \"a\" ? \"1\" : \"2\"}</Text>").replace("Choice", "Select");
+    assert_eq!(warnings(&select), none);
+}
+
+#[test]
+fn what_is_written_for_other_is_the_value() {
+    let program = program(&choice(&["a", "b"], ""));
+    let mut state = program.start();
+    state.set_other("n", "別の案").unwrap();
+    let tree = run(&program, &mut state);
+    let Part::Choice(p) = &tree.nodes[0].part else {
+        panic!("{tree:?}")
+    };
+    assert!(p.takes_other);
+    assert_eq!(p.other.as_deref(), Some("別の案"));
+    assert!(
+        words(&tree).ends_with("  ・その他：別の案（今の選択）\n別の案"),
+        "{}",
+        words(&tree)
+    );
+    assert_eq!(
+        serde_json::to_value(&state).unwrap(),
+        json!({ "n": { "other": "別の案" } })
+    );
+}
+
+#[test]
+fn a_chosen_value_that_is_gone_goes_back_to_the_first() {
+    for part in ["Select", "Segment"] {
+        let source = card(
+            "data all = [\"a\", \"b\", \"c\"]\nstate most = 3\nstate pick = \"a\"\nlet some = all.filter((x, i) => i < most)",
+            &format!(
+                "<Slider bind={{most}} label=\"most\" min={{1}} max={{3}} />
+                 <{part} bind={{pick}} label=\"pick\"><Each of={{some}} as=\"x\"><Option value={{x}} /></Each></{part}>
+                 <Value label=\"now\" value={{pick}} />"
+            ),
+        );
+        let program = program(&source);
+        let mut state = program.start();
+        state.set("pick", "c").unwrap();
+        assert_eq!(&*shown(&run(&program, &mut state), "now").text, "c");
+        state.set("most", 2.0).unwrap();
+        // The tree is already of the first value, and so is the state.
+        assert_eq!(&*shown(&run(&program, &mut state), "now").text, "a");
+        assert_eq!(text(&state, "pick"), Some("a"));
+        // It does not come back by itself.
+        state.set("most", 3.0).unwrap();
+        assert_eq!(&*shown(&run(&program, &mut state), "now").text, "a");
+    }
+}
+
+#[test]
+fn a_value_out_of_a_range_that_moved_goes_into_it() {
+    let source = card(
+        "state most = 10\nstate n = 1",
+        "<Slider bind={most} label=\"most\" min={1} max={10} /><Slider bind={n} label=\"n\" min={0} max={most} />
+         <Value label=\"now\" value={n} />",
+    );
+    let program = program(&source);
+    let mut state = program.start();
+    state.set("n", 8.0).unwrap();
+    state.set("most", 5.0).unwrap();
+    assert_eq!(&*shown(&run(&program, &mut state), "now").text, "5");
+    assert_eq!(number(&state, "n"), Some(5.0));
+}
+
+#[test]
+fn an_input_that_changes_nothing_is_an_error() {
+    let slider = "<Slider bind={n} label=\"n\" min={0} max={9} />";
+    let idle = |declarations: &str, body: &str| errors(&card(declarations, &format!("{slider}{body}")));
+    assert_eq!(idle("state n = 1", "<Text>a</Text>"), ["D10"]);
+    // A value that is calculated and not shown is none.
+    assert_eq!(idle("state n = 1\nlet twice = n * 2", "<Text>a</Text>"), ["D10"]);
+    let none = Vec::<&str>::new();
+    assert_eq!(idle("state n = 1\nlet twice = n * 2", "<Text>{twice}</Text>"), none);
+    assert_eq!(idle("state n = 1", "<Send text={`${n}`}>送る</Send>"), none);
+    // Given to a function that only binds it.
+    let given = "state n = 1\nlet f = s => <Slider bind={s} label=\"n\" min={0} max={9} />";
+    assert_eq!(errors(&card(given, "{f(n)}")), ["D10"]);
+    assert_eq!(errors(&card(given, "{f(n)}<Text>{n}</Text>")), none);
+}
+
+#[test]
+fn a_send_that_starts_work_is_to_have_starts() {
+    let send = |text: &str, starts: &str| {
+        warnings(&choice(
+            &["a", "b"],
+            &format!("<Send text={{`${{n}} {text}`}}{starts}>送る</Send>"),
+        ))
+    };
+    let none = Vec::<&str>::new();
+    for work in [
+        "を実装してください。",
+        "を直して",
+        "を消してください。",
+        "で待つようにしてください。",
+        "をマージしてください",
+    ] {
+        assert_eq!(send(work, ""), ["D16"], "{work}");
+        assert_eq!(send(work, " starts"), none, "{work}");
+    }
+    for answer in ["で進めてください。", "を確かめました。", "を選びました"] {
+        assert_eq!(send(answer, ""), none, "{answer}");
+    }
+}
+
+#[test]
+fn a_ticket_is_of_the_whole_text() {
+    assert_eq!(ticket(SUN), ticket(&SUN.to_owned()));
+    let mut seen = HashSet::from([ticket(SUN)]);
+    // One letter less, one more, or another: each is another text.
+    for (at, c) in SUN.char_indices() {
+        let (before, after) = (&SUN[..at], &SUN[at + c.len_utf8()..]);
+        if c != ' ' {
+            assert!(seen.insert(ticket(&format!("{before}{c} {after}"))), "{at}");
+        }
+        assert_ne!(ticket(&format!("{before}{after}")), ticket(SUN), "{at}");
+        assert_ne!(ticket(&format!("{before}~{after}")), ticket(SUN), "{at}");
+    }
+    assert_ne!(ticket("a"), ticket("a\n"));
+    let made = ticket("");
+    assert!(
+        made.len() == 6 && made.chars().all(|c| c.is_ascii_digit() || c.is_ascii_lowercase()),
+        "{made}"
+    );
+}
+
+#[test]
+fn the_same_time_makes_the_same_tree() {
+    let sun = program(SUN);
+    let at = |day: f64| {
+        let now = Now {
+            clocks: [("day".to_owned(), day)].into(),
+            ..Now::default()
+        };
+        sun.run(&mut sun.start(), &now).unwrap()
+    };
+    for day in [0.0, 1.5, 365.0, 1e6] {
+        assert_eq!(at(day), at(day));
+    }
+    assert_ne!(at(0.0), at(1.5));
+    assert!(words(&at(365.4)).contains("365 日たった"));
+
+    let seq = program(SEQ);
+    let heard = |sound: f64| {
+        let mut state = seq.start();
+        state.set("playing", true).unwrap();
+        seq.run(
+            &mut state,
+            &Now {
+                sound,
+                ..Now::default()
+            },
+        )
+        .unwrap()
+    };
+    assert_eq!(heard(0.3), heard(0.3));
+    assert_ne!(heard(0.0), heard(0.3));
+}
+
+#[test]
+fn a_clock_goes_as_fast_as_the_text_says() {
+    let program = program(SUN);
+    let (mut state, mut now) = (program.start(), Now::default());
+    assert_eq!(program.tick(&state, &mut now, 0.5), Ok(true));
+    assert_eq!(now.clocks["day"], 15.0);
+    state.set("speed", 100.0).unwrap();
+    assert_eq!(program.tick(&state, &mut now, 0.1), Ok(true));
+    assert_eq!(now.clocks["day"], 25.0);
+    // Stopped, there is nothing to draw again.
+    state.set("moving", false).unwrap();
+    assert_eq!(program.tick(&state, &mut now, 1.0), Ok(false));
+    assert_eq!(now.clocks["day"], 25.0);
+}
+
+#[test]
+fn values_are_set_as_the_state_has_them() {
+    let source = card(
+        "state n = 1\nstate t = \"\"\nstate on = false\nstate all = [\"a\"]",
+        "<Field bind={n} label=\"n\" /><Field bind={t} label=\"t\" /><Checkbox bind={on} label=\"on\" />
+         <Checklist bind={all} label=\"all\"><Option value=\"a\" /><Option value=\"b\" /></Checklist>
+         <Text>{n}{t}{on}{all}</Text>",
+    );
+    let program = program(&source);
+    let mut state = program.start();
+    // A field of a number gives what is typed.
+    state.set("n", " 12.5 ").unwrap();
+    assert_eq!(number(&state, "n"), Some(12.5));
+    for wrong in ["", "x", "1,000", "inf", "NaN"] {
+        assert_eq!(state.set("n", wrong), Err(Refused::Kind), "{wrong}");
+    }
+    assert_eq!(state.set("n", true), Err(Refused::Kind));
+    assert_eq!(number(&state, "n"), Some(12.5));
+    assert_eq!(state.set("t", 1.0), Err(Refused::Kind));
+    assert_eq!(state.set("t", "x".repeat(20_000).as_str()), Err(Refused::TooLong));
+    assert_eq!(state.set("none", 1.0), Err(Refused::Unknown));
+    assert_eq!(state.set_other("t", "x"), Err(Refused::Kind));
+    // What is pressed: a list takes it in and out, and a flag turns.
+    state.press("all", "b").unwrap();
+    state.press("all", "a").unwrap();
+    assert_eq!(state.get("all").and_then(Value::as_list), Some(&[Value::from("b")][..]));
+    state.press("on", true).unwrap();
+    assert_eq!(state.get("on"), Some(&Value::Flag(true)));
+    state.press("on", true).unwrap();
+    assert_eq!(state.get("on"), Some(&Value::Flag(false)));
+    let tree = run(&program, &mut state);
+    assert!(words(&tree).ends_with("12.5いいえb"), "{}", words(&tree));
+}
+
+#[test]
+fn a_state_is_written_down_and_read_back() {
+    let source = card(
+        "state n = 1\nstate plan = \"\"\nstate all = []\nstate on = true",
+        "<Slider bind={n} label=\"n\" min={0} max={9} />
+         <Choice bind={plan} label=\"p\"><Option value=\"a\" /><Option value=\"b\" /></Choice>
+         <Checklist bind={all} label=\"all\"><Option value=\"a\" /><Option value={2} /></Checklist>
+         <Checkbox bind={on} label=\"on\" /><Text>{n}{plan}{all}{on}</Text>",
+    );
+    let program = program(&source);
+    let mut state = program.start();
+    assert_eq!(serde_json::to_value(&state).unwrap(), json!({}));
+    state.set("n", 4.0).unwrap();
+    state.set_other("plan", "c").unwrap();
+    state
+        .set("all", Value::list(vec!["a".into(), 2.0.into()]).unwrap())
+        .unwrap();
+    state.set("on", false).unwrap();
+    let saved = serde_json::to_value(&state).unwrap();
+    assert_eq!(
+        saved,
+        json!({ "n": 4, "plan": { "other": "c" }, "all": ["a", 2], "on": false })
+    );
+    let mut back = program.restore(&saved);
+    assert_eq!(serde_json::to_value(&back).unwrap(), saved);
+    assert_eq!(run(&program, &mut back), run(&program, &mut state));
+
+    // What is written down is not trusted: what is not this text's is as it is first.
+    for wrong in [
+        json!(null),
+        json!([1]),
+        json!({ "n": "4" }),
+        json!({ "n": 10 }),
+        json!({ "n": -1 }),
+        json!({ "n": { "other": 4 } }),
+        json!({ "plan": 1 }),
+        json!({ "plan": { "other": 1 } }),
+        json!({ "plan": "x".repeat(20_000) }),
+        json!({ "plan": { "other": "x".repeat(20_000) } }),
+        json!({ "all": "a" }),
+        json!({ "all": [["a"]] }),
+        json!({ "all": vec![1; 1001] }),
+        json!({ "on": 1 }),
+        json!({ "on": { "other": "x" } }),
+        json!({ "nothing": 1 }),
+    ] {
+        let state = program.restore(&wrong);
+        assert_eq!(serde_json::to_value(&state).unwrap(), json!({}), "{wrong}");
+    }
+    // The rest of it is kept.
+    let state = program.restore(&json!({ "n": 99, "plan": "b" }));
+    assert_eq!((number(&state, "n"), text(&state, "plan")), (Some(1.0), Some("b")));
+}
+
+/// The app may hold the values of the text before this one.
+#[test]
+fn the_state_of_another_text_gives_what_it_has() {
+    let slider = "<Slider bind={n} label=\"n\" min={0} max={9} /><Text>{n}</Text>";
+    let old = program(&card(
+        "state gone = 1\nstate n = 1",
+        &format!("<Field bind={{gone}} label=\"g\" /><Text>{{gone}}</Text>{slider}"),
+    ));
+    let new = program(&card("state n = 1", slider));
+    let mut state = old.start();
+    state.set("gone", 5.0).unwrap();
+    state.set("n", 7.0).unwrap();
+    run(&new, &mut state);
+    assert_eq!((number(&state, "n"), state.get("gone")), (Some(7.0), None));
+}
+
+#[test]
+fn what_a_text_reads_is_known_before_it_is_run() {
+    let live = program(include_str!("../fixtures/good/live.g2"));
+    assert_eq!(live.lives(), [Live::Github("4rtofl/Gasho.GPUI#636".into())]);
+    let session = program(&card("live s = session()", "<Text>{s.title}</Text>"));
+    assert_eq!((session.lives(), session.kind()), (vec![Live::Session], Kind::Live));
+    assert_eq!(program(ESTIMATE).kind(), Kind::Dynamic);
+    assert_eq!(program(&card("", "<Text>a</Text>")).kind(), Kind::Static);
+    // What is not known yet is nothing, and is said so.
+    assert!(
+        words(&first(&card(
+            "live s = session()",
+            "<Text>{s.stepsDone / s.stepsTotal}</Text>"
+        )))
+        .ends_with('—')
+    );
+}
+
+/// Where JavaScript's numbers would have the screen say NaN, Infinity or undefined, or a row of digits, there is
+/// nothing ("—") or the number as it is written. These are decided here, and stay.
+#[test]
+fn numbers_have_an_answer_or_none() {
+    let none = "data a = { b: 1 }\ndata l = [1, 2, 3]\ndata e = []";
+    for nothing in [
+        "1 / 0",
+        "-1 / 0",
+        "0 / 0",
+        "5 % 0",
+        "a.b / (a.b - 1)",
+        "l[9]",
+        "l[0.5]",
+        "l[-1]",
+        "avg(e)",
+        "min(e)",
+        "max(e)",
+        "pow(0 - 8, 0.5)",
+        "pow(10, 400)",
+        "1e308 * 10",
+        "l[9] + 1",
+        "round(l[9])",
+        "mix(1, l[9], 0.5)",
+        "clamp(l[9], 0, 1)",
+        "null",
+    ] {
+        assert_eq!(text_of(none, nothing), "—", "{nothing}");
+    }
+    for (expression, expected) in [
+        ("0.1 + 0.2", "0.3"),
+        ("-7 % 3", "-1"),
+        ("round(1.005, 2)", "1.01"),
+        ("round(-2.5)", "-3"),
+        ("round(1234, -2)", "1,200"),
+        ("cos(90)", "0"),
+        ("sin(30)", "0.5"),
+        ("sin(360 * 1000 + 90)", "1"),
+        ("sqrt(-4)", "0"),
+        ("0 * -1", "0"),
+        ("sum([1, null, 2])", "3"),
+        ("avg([1, null, 2])", "1.5"),
+        ("min(l)", "1"),
+        ("max(1, 5, 2)", "5"),
+        ("count(e)", "0"),
+        ("count(\"\")", "0"),
+        ("clamp(5, 0, 1)", "1"),
+        ("range(0, 1, 0.1)[3]", "0.3"),
+        ("count(range(0, 1, 0.1))", "10"),
+        ("count(range(5, 0, -1))", "5"),
+        ("count(range(0, 5, 0))", "0"),
+        ("\"👨a\".length", "2"),
+        ("null.length", "0"),
+        ("\"a\" + 1234.5", "a1,234.5"),
+        ("`${null}`", "—"),
+        ("`${[1, 2]}`", "1、2"),
+        ("e ? \"ある\" : \"無い\"", "無い"),
+        ("l[9] > 0", "いいえ"),
+        ("l[9] < 0", "いいえ"),
+        ("[1, [2]] == [1, [2]]", "はい"),
+        ("({ a: 1, b: 2 }) == ({ b: 2, a: 1 })", "はい"),
+        ("1 == null", "いいえ"),
+        ("e || 3", "3"),
+        ("0 || \"x\"", "x"),
+        ("1 && 2", "2"),
+        ("1 + 2 * 3 - 4 / 2", "5"),
+        ("(1 + 2) * 3", "9"),
+        ("10 - 2 - 3", "5"),
+        ("1 ? 2 ? 3 : 4 : 5", "3"),
+        ("range(0, 3).scan(1, (s, i) => s * 2 + i)[3]", "15"),
+        ("includes(l, 2)", "はい"),
+        ("includes(\"abc\", \"bc\")", "はい"),
+        ("format(3661, \"duration\")", "1 時間 1 分"),
+    ] {
+        assert_eq!(text_of(none, expression), expected, "{expression}");
+    }
+}
+
+fn labels(tree: &Tree) -> Vec<String> {
+    let Part::Canvas(canvas) = &tree.nodes[0].part else {
+        panic!("{tree:?}")
+    };
+    let texts = canvas.shapes.iter().filter_map(|s| match &s.form {
+        Form::Label { text, .. } | Form::Tag { text, .. } => Some(text.to_string()),
+        _ => None,
+    });
+    texts.collect()
+}
+
+/// A function sees what is given to it and the declarations, and not the names where it is called.
+#[test]
+fn names_are_of_where_they_are_written() {
+    let source = card(
+        "data x = 1\nlet f = y => x * 10 + y\nlet tag = (n, at) => <Tag x={at} y={20}>{`${n}${x}`}</Tag>",
+        "<Canvas width={400} height={40} label=\"l\"><Each of={[5, 6]} as=\"x\">{tag(f(x), 100 + x_index * 100)}</Each></Canvas>",
+    );
+    assert_eq!(labels(&first(&source)), ["151", "161"]);
+}
+
+#[test]
+fn a_link_that_is_calculated_is_only_https() {
+    let link = |href: &str| first(&card(&format!("data h = \"{href}\""), "<Link href={h}>x</Link>"));
+    assert!(matches!(link("https://a.b").nodes[0].part, Part::Link(_)));
+    for wrong in ["", "http://a.b", "javascript:1", "https://", "https://a.b c"] {
+        assert!(matches!(link(wrong).nodes[0].part, Part::Text(_)), "{wrong}");
+    }
+}

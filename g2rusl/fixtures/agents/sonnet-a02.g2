@@ -1,0 +1,37 @@
+state day = 7
+let ang = day / 29.5 * 360
+let mx = 130 - 80 * cos(ang)
+let my = 140 + 80 * sin(ang)
+let lit = (1 - cos(ang)) / 2
+let name = day < 1 || day > 28.5 ? "新月" : day < 6.4 ? "三日月のころ" : day < 8.4 ? "上弦（半月）" : day < 13.8 ? "満ちていく月" : day < 15.8 ? "満月" : day < 21.1 ? "欠けていく月" : day < 23.1 ? "下弦（半月）" : "二十六夜のころ"
+let waxing = ang <= 180
+let rx = abs(cos(ang)) * 46
+let outer = waxing ? 1 : 0
+let inner = waxing ? (ang < 90 ? 0 : 1) : (ang < 270 ? 0 : 1)
+let shape = `M 330 94 A 46 46 0 0 ${outer} 330 186 A ${rx} 46 0 0 ${inner} 330 94 Z`
+
+<Card title="月の満ち欠け" theme="ink">
+  <Canvas width={400} height={270} label={`左は宇宙から北を上に見た太陽の光と地球と月の位置、右は地球から見た月の形。今は${name}`}>
+    <Label x={10} y={16} size={13} weight="strong">宇宙から見た位置</Label>
+    <Label x={330} y={16} size={13} weight="strong" align="center">地球から見える形</Label>
+    <Each of={range(0, 5, 1)} as="i">
+      <Line x1={5} y1={80 + i * 30} x2={26} y2={80 + i * 30} stroke="#ffd76b" width={2} />
+      <Path d={`M 26 ${75 + i * 30} L 34 ${80 + i * 30} L 26 ${85 + i * 30} Z`} fill="#ffd76b" />
+    </Each>
+    <Label x={5} y={55} size={12} fill="#ffd76b">太陽の光</Label>
+    <Circle x={130} y={140} r={80} stroke="faint" width={1} dash={[4, 4]} />
+    <Circle x={130} y={140} r={18} fill="c1" />
+    <Label x={153} y={140} size={13}>地球</Label>
+    <Line x1={130} y1={140} x2={mx} y2={my} stroke="soft" width={1} dash={[3, 3]} />
+    <Circle x={mx} y={my} r={13} fill="#3a3a44" stroke="soft" width={1} />
+    <Path d={`M ${mx} ${my - 13} A 13 13 0 0 0 ${mx} ${my + 13} Z`} fill="#f5efc9" />
+    <Label x={mx} y={my > 140 ? my + 25 : my - 24} size={12} align="center">月</Label>
+    <Circle x={330} y={140} r={46} fill="#2e2e38" stroke="soft" width={1} />
+    <Path d={shape} fill="#f5efc9" />
+    <Label x={330} y={212} size={15} align="center" weight="strong">{name}</Label>
+    <Label x={330} y={232} size={12} align="center" fill="soft">光って見える割合 {round(lit * 100, 0)}%</Label>
+  </Canvas>
+  <Slider bind={day} label="新月からの日数" min={0} max={29.5} step={0.5} unit="日" />
+  <Text>月はいつも太陽側の半分が光っています。月が地球のまわりを回ると、その光る半分をどの向きから見るかが変わり、形が変わって見えます。地球の影が原因ではありません。</Text>
+  <Text style="small">角度 = 日数 ÷ 29.5 × 360°。光る割合 = (1 − cos 角度) ÷ 2。北半球から見た向き（右から満ちる）。大きさと距離は実際の比ではない。</Text>
+</Card>

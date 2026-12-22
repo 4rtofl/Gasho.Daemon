@@ -1,0 +1,23 @@
+data tests = [
+  { name: "accounts::codex_login", repo: "Gasho.Daemon", sec: 31.2 },
+  { name: "relay::reconnect", repo: "Gasho.Hub", sec: 14.8 },
+  { name: "antigravity::timeout", repo: "Gasho.Daemon", sec: 12.1 },
+  { name: "folders::gh", repo: "Gasho.Daemon", sec: 7.4 },
+  { name: "reply_visual::table", repo: "Gasho.GPUI", sec: 3.9 },
+  { name: "tree::check", repo: "Gasho.Daemon", sec: 0.8 },
+]
+state limit = 10
+let slow = tests.filter(t => t.sec > limit)
+
+<Card title="遅い試験" source="見本の数">
+  <Slider bind={limit} label="遅いと見る秒数" min={1} max={30} unit="秒" assumed />
+  <Text>{limit} 秒を超えるのは {count(slow)} 本、合わせて {round(sum(slow.sec), 1)} 秒です。</Text>
+  <DataTable
+    columns={[
+      { key: "name", label: "試験", type: "text", primary: true },
+      { key: "repo", label: "リポジトリ", type: "text" },
+      { key: "sec", label: "秒", type: "number" },
+    ]}
+    rows={slow}
+  />
+</Card>

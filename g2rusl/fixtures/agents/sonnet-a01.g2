@@ -1,0 +1,60 @@
+state speed = 180
+state moving = true
+live t = clock(moving ? speed : 0)
+let a = t % 720
+let phase = floor(a / 180)
+let names = ["吸気", "圧縮", "燃焼", "排気"]
+let notes = ["吸気弁が開き、ピストンが下がって混合気を吸い込む", "弁は両方閉じ、ピストンが上がって混合気を押し縮める", "点火して燃え、ガスがピストンを押し下げる", "排気弁が開き、ピストンが上がって燃えたガスを押し出す"]
+let th = a % 360
+let pin_x = 200 + 40 * sin(th)
+let pin_y = 270 - 40 * cos(th)
+let piston_y = pin_y - sqrt(pow(110, 2) - pow(40 * sin(th), 2))
+let intake = phase == 0 ? sin(a % 180) * 16 : 0
+let exhaust = phase == 3 ? sin(a % 180) * 16 : 0
+let gas = phase == 0 ? "c1" : phase == 1 ? "c5" : phase == 2 ? "c4" : "c6"
+
+<Card title="4 ストロークエンジン" theme="ink">
+  <Canvas width={400} height={340} label={`エンジンの断面図。今は${names[phase]}の工程`}>
+    <Rect x={153} y={70} w={94} h={piston_y - 90} fill={gas} opacity={0.35} />
+    <Line x1={150} y1={68} x2={150} y2={220} stroke="ink" width={4} />
+    <Line x1={250} y1={68} x2={250} y2={220} stroke="ink" width={4} />
+    <Line x1={150} y1={68} x2={165} y2={68} stroke="ink" width={4} />
+    <Line x1={188} y1={68} x2={212} y2={68} stroke="ink" width={4} />
+    <Line x1={235} y1={68} x2={250} y2={68} stroke="ink" width={4} />
+    <Path d="M165 68 L165 30 L60 30 M188 68 L188 48 L60 48" stroke="soft" width={2} />
+    <Path d="M235 68 L235 30 L340 30 M212 68 L212 48 L340 48" stroke="soft" width={2} />
+    <Group x={176.5} y={68 + intake}>
+      <Line x1={0} y1={-40} x2={0} y2={0} stroke="ink" width={3} />
+      <Line x1={-12} y1={0} x2={12} y2={0} stroke={intake > 0 ? "accent" : "ink"} width={5} />
+    </Group>
+    <Group x={223.5} y={68 + exhaust}>
+      <Line x1={0} y1={-40} x2={0} y2={0} stroke="ink" width={3} />
+      <Line x1={-12} y1={0} x2={12} y2={0} stroke={exhaust > 0 ? "accent" : "ink"} width={5} />
+    </Group>
+    <Rect x={195} y={70} w={10} h={8} fill="soft" />
+    <If test={phase == 2 && a % 180 < 45}>
+      <Path d="M200 78 L206 90 L218 92 L208 100 L212 114 L200 104 L188 114 L192 100 L182 92 L194 90 Z" fill="c5" />
+    </If>
+    <Rect x={153} y={piston_y - 20} w={94} h={34} radius={4} fill="soft" />
+    <Line x1={200} y1={piston_y} x2={pin_x} y2={pin_y} stroke="ink" width={9} />
+    <Circle x={200} y={270} r={52} stroke="faint" width={2} />
+    <Line x1={200} y1={270} x2={pin_x} y2={pin_y} stroke="accent" width={12} />
+    <Circle x={200} y={270} r={9} fill="ink" />
+    <Circle x={pin_x} y={pin_y} r={7} fill="ink" />
+    <Circle x={200} y={piston_y} r={6} fill="ink" />
+    <Label x={60} y={16} size={13}>吸気（入る）</Label>
+    <Label x={340} y={16} size={13} align="end">排気（出る）</Label>
+    <Line x1={206} y1={72} x2={262} y2={90} stroke="soft" width={1} />
+    <Label x={266} y={92} size={13} fill="soft">点火プラグ</Label>
+    <Label x={20} y={200} size={22} weight="strong">{names[phase]}</Label>
+    <Label x={20} y={225} size={12} fill="soft">{phase + 1} / 4 工程</Label>
+    <Label x={380} y={270} size={12} align="end" fill="soft">クランク {floor(a)}°</Label>
+    <Each of={names} as="n">
+      <Tag x={55 + n_index * 97} y={328}>{n_index == phase ? `▶ ${n}` : n}</Tag>
+    </Each>
+  </Canvas>
+  <Text>{notes[phase]}。</Text>
+  <Slider bind={speed} label="速さ（クランクの回転）" min={30} max={720} step={30} unit="°/秒" />
+  <Play bind={moving} label="動かす" />
+  <Text style="small">クランク 2 回転（720°）で 4 工程が 1 まわり。弁の開き方は見やすく簡略化している。</Text>
+</Card>

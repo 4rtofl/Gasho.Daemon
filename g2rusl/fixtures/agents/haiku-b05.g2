@@ -1,0 +1,30 @@
+state weight = "すべて"
+state pick = ""
+data packages = [{ name: "api-kit", now: "2.4.1", next: "3.0.0", weight: "重大", breaking: true }, { name: "log-lite", now: "1.8.0", next: "1.8.3", weight: "軽い", breaking: false }, { name: "ui-forge", now: "5.1.2", next: "5.2.0", weight: "ふつう", breaking: false }, { name: "db-bridge", now: "0.9.4", next: "1.0.0", weight: "重大", breaking: true }, { name: "auth-chain", now: "4.0.2", next: "4.0.5", weight: "重大", breaking: false }, { name: "img-tools", now: "2.2.0", next: "2.3.1", weight: "ふつう", breaking: true }, { name: "test-harness", now: "7.0.0", next: "7.0.1", weight: "軽い", breaking: false }, { name: "cli-args", now: "1.2.3", next: "1.3.0", weight: "ふつう", breaking: false }]
+let shown = weight == "すべて" ? packages : packages.filter(p => p.weight == weight)
+let major = count(packages.filter(p => p.weight == "重大"))
+let breaks = count(packages.filter(p => p.breaking == true))
+
+<Card title="依存の更新 8 件" theme="amber" source="見本の値（自分で作った例。実際の依存の一覧ではない）">
+  <StatCard stats={[{ label: "全部", value: count(packages) }, { label: "重大", value: major }, { label: "壊れる変更あり", value: breaks }]} />
+  <Segment bind={weight} label="重さ">
+    <Option value="すべて" />
+    <Option value="重大" tone="danger" />
+    <Option value="ふつう" tone="warning" />
+    <Option value="軽い" tone="success" />
+  </Segment>
+  <Rows>
+    <Each of={shown} as="p">
+      <Row title={p.name} subtitle={`${p.now} → ${p.next}${p.breaking ? "・壊れる変更あり" : ""}`}>
+        <Badge tone={p.weight == "重大" ? "danger" : p.weight == "ふつう" ? "warning" : "success"}>{p.weight}</Badge>
+      </Row>
+    </Each>
+  </Rows>
+  <Select bind={pick} label="上げるもの">
+    <Each of={shown} as="p">
+      <Option value={p.name} label={`${p.name}（${p.weight}）`} />
+    </Each>
+  </Select>
+  <Send text={`${pick} を上げてください。`} when={pick != ""}>これを上げる</Send>
+  <Text style="small">重さと壊れる変更の印は見本で付けた値</Text>
+</Card>

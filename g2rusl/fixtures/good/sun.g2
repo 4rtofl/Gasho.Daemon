@@ -1,0 +1,46 @@
+data planets = [
+  { name: "水星", r: 3, color: "#d9d2c5", days: 88, au: 0.39, km: 4879 },
+  { name: "金星", r: 5, color: "#f3d58a", days: 225, au: 0.72, km: 12104 },
+  { name: "地球", r: 5, color: "#8be0ff", days: 365, au: 1, km: 12756 },
+  { name: "火星", r: 4, color: "#ff9d7a", days: 687, au: 1.52, km: 6792 },
+  { name: "木星", r: 10, color: "#ffcf9a", days: 4333, au: 5.2, km: 142984 },
+  { name: "土星", r: 8, color: "#ffe6a3", days: 10759, au: 9.58, km: 120536 },
+  { name: "天王星", r: 6, color: "#b9f3ef", days: 30687, au: 19.2, km: 51118 },
+  { name: "海王星", r: 6, color: "#b5c4ff", days: 60190, au: 30.05, km: 49528 },
+]
+state pick = "地球"
+state speed = 30
+state zoom = 1
+state moving = true
+live day = clock(moving ? speed : 0)
+let now = planets.filter(p => p.name == pick)
+
+<Card title="太陽系" theme="ocean" source="惑星の数は NASA の一覧。軌道の間隔と星の大きさは見やすく変えている">
+  <Canvas width={400} height={230} label={`太陽のまわりを回る 8 つの惑星。${pick}を選んでいる`}>
+    <Group x={200} y={115} scale={zoom}>
+      <Circle x={0} y={0} r={22} fill="#ffd76b" opacity={0.18} />
+      <Circle x={0} y={0} r={13} fill="#ffd76b" />
+      <Each of={planets} as="p">
+        <Circle x={0} y={0} r={28 + p_index * 22} ry={(28 + p_index * 22) * 0.52} stroke={p.name == pick ? "ink" : "faint"} width={p.name == pick ? 1.5 : 1} />
+        <Group x={cos(day / p.days * 360 + p_index * 50) * (28 + p_index * 22)} y={sin(day / p.days * 360 + p_index * 50) * (28 + p_index * 22) * 0.52} bind={pick} value={p.name}>
+          <If test={p.name == "土星"}><Circle x={0} y={0} r={14} ry={4} stroke="#ffe6a3" width={2} /></If>
+          <Circle x={0} y={0} r={p.r} fill={p.color} />
+        </Group>
+      </Each>
+    </Group>
+    <Label x={12} y={16} size={12} fill="soft">{floor(day)} 日たった</Label>
+  </Canvas>
+  <Segment bind={pick} label="惑星">
+    <Each of={planets} as="p"><Option value={p.name} color={p.color} /></Each>
+  </Segment>
+  <Stack direction="row">
+    <Value label="1 周" value={sum(now.days)} format={{ unit: "日" }} />
+    <Value label="太陽から（地球 = 1）" value={sum(now.au)} />
+    <Value label="直径" value={sum(now.km)} format={{ unit: "km" }} />
+  </Stack>
+  <Stack direction="row">
+    <Slider bind={speed} label="速さ" min={0} max={120} step={10} unit="日/秒" />
+    <Slider bind={zoom} label="大きさ" min={0.5} max={2} step={0.1} unit="倍" />
+  </Stack>
+  <Play bind={moving} label="動かす" />
+</Card>

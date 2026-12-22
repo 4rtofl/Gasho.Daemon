@@ -1,0 +1,39 @@
+state lt = 12
+state rt = 24
+state moving = true
+live spin = clock(moving ? 1 : 0)
+data pitch = 16
+let Rl = lt * pitch / 6.28
+let Rr = rt * pitch / 6.28
+let D = Rl + Rr
+let lcx = 200 - D / 2
+let rcx = 200 + D / 2
+let lang = spin * 120
+let rang = 0 - spin * 120 * lt / rt
+let rpm = round(20 * lt / rt, 1)
+
+<Card title="歯車の比と速さ" theme="ink" caption="歯の大きさと間隔は同じ。歯が多い歯車ほど大きい">
+  <Canvas width={400} height={260} label={`左 ${lt} 歯と右 ${rt} 歯の歯車。かみ合って逆向きに回る。右は 1 分に ${rpm} 回`}>
+    <Group x={lcx} y={130} rotate={lang}>
+      <Circle x={0} y={0} r={Rl - 5} fill="faint" />
+      <Each of={range(0, lt)} as="i">
+        <Circle x={cos(i * 360 / lt) * Rl} y={sin(i * 360 / lt) * Rl} r={4} fill="ink" />
+      </Each>
+    </Group>
+    <Group x={rcx} y={130} rotate={rang}>
+      <Circle x={0} y={0} r={Rr - 5} fill="faint" />
+      <Each of={range(0, rt)} as="i">
+        <Circle x={cos(i * 360 / rt) * Rr} y={sin(i * 360 / rt) * Rr} r={4} fill="accent" />
+      </Each>
+    </Group>
+    <Label x={12} y={20} size={12} fill="soft">{`左 ${lt} 歯 / 右 ${rt} 歯`}</Label>
+  </Canvas>
+  <Stack direction="row">
+    <Value label="左（1 分に）" value={20} format={{ unit: "回" }} />
+    <Value label="右（1 分に）" value={rpm} format={{ unit: "回" }} />
+  </Stack>
+  <Slider bind={lt} label="左の歯の数" min={8} max={30} step={1} unit="歯" />
+  <Slider bind={rt} label="右の歯の数" min={8} max={30} step={1} unit="歯" />
+  <Play bind={moving} label="回す" />
+  <Text style="small">右の回数 = 20 × 左の歯の数 ÷ 右の歯の数</Text>
+</Card>

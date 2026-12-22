@@ -1,0 +1,33 @@
+data deps = [{ name: "auth-core", from: "2.3.1", to: "2.3.4", level: "重大", breaking: false }, { name: "http-client", from: "4.1.0", to: "5.0.0", level: "重大", breaking: true }, { name: "yaml-parser", from: "1.8.2", to: "1.9.0", level: "ふつう", breaking: false }, { name: "orm-kit", from: "3.6.0", to: "4.0.1", level: "ふつう", breaking: true }, { name: "logger", from: "0.9.5", to: "0.9.8", level: "軽い", breaking: false }, { name: "date-utils", from: "2.0.0", to: "2.1.0", level: "軽い", breaking: false }, { name: "ui-icons", from: "6.2.0", to: "7.0.0", level: "軽い", breaking: true }, { name: "test-runner", from: "1.4.0", to: "1.6.2", level: "ふつう", breaking: false }]
+state level = "すべて"
+state pick = ""
+let shown = deps.filter(d => level == "すべて" || d.level == level)
+
+<Card title="どの依存から上げますか" caption="8 件は見本の値です">
+  <Stack direction="row">
+    <Value label="重大" value={count(deps.filter(d => d.level == "重大"))} format={{ unit: "件" }} tone="danger" />
+    <Value label="壊れる変更あり" value={count(deps.filter(d => d.breaking))} format={{ unit: "件" }} tone="warning" />
+  </Stack>
+  <Segment bind={level} label="重さ">
+    <Option value="すべて" />
+    <Option value="重大" />
+    <Option value="ふつう" />
+    <Option value="軽い" />
+  </Segment>
+  <Rows>
+    <Each of={shown} as="d">
+      <Row title={d.name} subtitle={`${d.from} → ${d.to}`}>
+        <Badge tone={d.level == "重大" ? "danger" : d.level == "ふつう" ? "warning" : "neutral"}>{d.level}</Badge>
+        <If test={d.breaking}>
+          <Badge tone="warning">壊れる変更あり</Badge>
+        </If>
+      </Row>
+    </Each>
+  </Rows>
+  <Select bind={pick} label="上げる依存">
+    <Each of={deps} as="d">
+      <Option value={d.name} />
+    </Each>
+  </Select>
+  <Send text={`依存の ${pick} を先に上げてください。`} when={pick != ""}>これを上げる</Send>
+</Card>

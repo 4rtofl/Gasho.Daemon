@@ -1,0 +1,54 @@
+data nums = [3, 7, 11, 15, 19, 23, 28, 34, 41, 47, 53, 58, 64, 72, 85, 91]
+state target = "58"
+state step = 1
+let goal = target == "3" ? 3 : target == "15" ? 15 : target == "23" ? 23 : target == "34" ? 34 : target == "58" ? 58 : target == "72" ? 72 : target == "91" ? 91 : 50
+let l0 = 0
+let h0 = 15
+let m0 = floor((l0 + h0) / 2)
+let l1 = nums[m0] < goal ? m0 + 1 : l0
+let h1 = nums[m0] > goal ? m0 - 1 : h0
+let m1 = floor((l1 + h1) / 2)
+let d0 = nums[m0] == goal
+let l2 = nums[m1] < goal ? m1 + 1 : l1
+let h2 = nums[m1] > goal ? m1 - 1 : h1
+let m2 = floor((l2 + h2) / 2)
+let d1 = d0 || nums[m1] == goal
+let l3 = nums[m2] < goal ? m2 + 1 : l2
+let h3 = nums[m2] > goal ? m2 - 1 : h2
+let m3 = floor((l3 + h3) / 2)
+let d2 = d1 || nums[m2] == goal
+let l4 = nums[m3] < goal ? m3 + 1 : l3
+let h4 = nums[m3] > goal ? m3 - 1 : h3
+let m4 = floor((l4 + h4) / 2)
+let d3 = d2 || nums[m3] == goal
+let total = d0 || l1 > h1 ? 1 : d1 || l2 > h2 ? 2 : d2 || l3 > h3 ? 3 : d3 || l4 > h4 ? 4 : 5
+let now = min(step, total)
+let lo = now == 1 ? l0 : now == 2 ? l1 : now == 3 ? l2 : now == 4 ? l3 : l4
+let hi = now == 1 ? h0 : now == 2 ? h1 : now == 3 ? h2 : now == 4 ? h3 : h4
+let mid = now == 1 ? m0 : now == 2 ? m1 : now == 3 ? m2 : now == 4 ? m3 : m4
+let v = nums[mid]
+
+<Card title="二分探索を一歩ずつ">
+  <Select bind={target} label="探す数">
+    <Option value="3" />
+    <Option value="15" />
+    <Option value="23" />
+    <Option value="34" />
+    <Option value="50" label="50（並びに無い数）" />
+    <Option value="58" />
+    <Option value="72" />
+    <Option value="91" />
+  </Select>
+  <Slider bind={step} label="何歩目（右に動かすと一歩進む）" min={1} max={total} step={1} unit="歩目" />
+  <Canvas width={400} height={170} label={`16 個の数を左から並べ、今の範囲を明るく、真ん中の ${v} を差し色の枠で示す`}>
+    <Each of={nums} as="n">
+      <Rect x={2 + n_index * 24.7} y={60} w={23} h={34} radius={4} fill={n_index == mid ? "accent" : "bg"} stroke={n_index >= lo && n_index <= hi ? "ink" : "faint"} width={n_index == mid ? 3 : 1.5} opacity={n_index >= lo && n_index <= hi ? 1 : 0.35} />
+      <Label x={13.5 + n_index * 24.7} y={77} size={12} align="center" weight={n_index == mid ? "strong" : "normal"} fill={n_index >= lo && n_index <= hi ? "ink" : "soft"}>{n}</Label>
+    </Each>
+    <Tag x={13.5 + mid * 24.7} y={35}>真ん中</Tag>
+    <Path d={`M ${2 + lo * 24.7} 104 L ${2 + lo * 24.7} 112 L ${25 + hi * 24.7} 112 L ${25 + hi * 24.7} 104`} stroke="accent" width={2} />
+    <Label x={200} y={130} size={12} align="center">今見ている範囲（{hi - lo + 1} 個）</Label>
+    <Label x={200} y={155} size={13} align="center" weight="strong">{v == goal ? `${goal} を見つけた` : now == total ? `範囲が無くなる：${goal} は並びに無い` : v < goal ? `${v} < ${goal} なので右半分へ` : `${v} > ${goal} なので左半分へ`}</Label>
+  </Canvas>
+  <Text>{now} 歩目（この数は {total} 歩で終わります）。端から順に調べるより少ない回数で済みます。</Text>
+</Card>
