@@ -2439,8 +2439,8 @@ impl AgySessions {
     }
 
     /// Puts the session in the flavor's mode (agy's "auto"), unless it is a chat (which keeps the web-only agent's) or
-    /// is in it already. Refused when agy offers no such mode, or will not switch to it (agy's "auto" needs the
-    /// sandbox of its terminal).
+    /// is in it already. Refused when agy offers no such mode, will not switch to it (agy's "auto" needs the sandbox of
+    /// its terminal), or says after the switch that it is in another one.
     async fn set_mode(&self, id: &str, serial: u64) -> Result<(), String> {
         let Some(mode) = self.o.flavor.mode else {
             return Ok(());
@@ -2481,6 +2481,19 @@ impl AgySessions {
         // The mode is no model: the one the session runs on is kept as it is.
         self.take_config(id, serial, answer.get("configOptions").unwrap_or(&Value::Null), false);
         self.changed();
+        // An answer without an error does not say that it switched: the mode it is in now does.
+        let mut inner = self.lock();
+        let (current, _) = inner
+            .session(id, serial)
+            .ok_or(NO_SESSION)?
+            .select("mode")
+            .ok_or_else(|| format!("{} にモードの設定がありません。", self.o.flavor.name))?;
+        if current != mode {
+            return Err(format!(
+                "{} が、切り替えのあとも {current} のモードのままです。",
+                self.o.flavor.name
+            ));
+        }
         Ok(())
     }
 
