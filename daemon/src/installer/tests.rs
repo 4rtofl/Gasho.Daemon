@@ -53,18 +53,32 @@ fn install_takes_a_registration_or_nothing() {
         server: Some("http://g:7740".into()),
         code: Some("123456".into()),
         name: Some("box".into()),
+        allow_http: false,
     };
     let server = args(&["--server", "http://g:7740", "--name", "box"]);
     let both = [server.clone(), args(&["--code", "123456"])].concat();
     assert_eq!(parse_args(&both, None), Ok(registration.clone()));
     // The code of the environment, when there is none in the arguments.
     assert_eq!(parse_args(&server, Some("123456".into())), Ok(registration.clone()));
-    assert_eq!(parse_args(&both, Some("654321".into())), Ok(registration));
+    assert_eq!(parse_args(&both, Some("654321".into())), Ok(registration.clone()));
     assert!(parse_args(&[], Some("123456".into())).is_err());
+    // 4rtofl/Gasho.Daemon#389, 4: --allow-http takes no value, with the code in either place.
+    let allowed = InstallArgs {
+        allow_http: true,
+        ..registration
+    };
+    let allow = args(&["--allow-http"]);
+    assert_eq!(parse_args(&[allow.clone(), both].concat(), None), Ok(allowed.clone()));
+    assert_eq!(
+        parse_args(&[allow.clone(), server].concat(), Some("123456".into())),
+        Ok(allowed)
+    );
+    assert!(parse_args(&allow, Some("123456".into())).is_err());
     for bad in [
         &["--server", "http://g:7740"][..],
         &["--code", "1"],
         &["--name", "box"],
+        &["--allow-http"],
         &["--server", "--code", "1"],
         &["--code"],
         &["--version", "1.0.0"],
