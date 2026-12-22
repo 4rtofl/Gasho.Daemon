@@ -340,6 +340,8 @@ impl.Bind(ref.invariant("g2rusl_always_ends")) {
         impl.symbol("calculations_that_would_not_end_do", "g2rusl/tests/limits.rs", "倍々に増える関数・並び・文字列が、時間のうちに D09 になることを確かめる。")
         impl.symbol("deep_nesting_ends_in_an_error", "g2rusl/tests/limits.rs", "深い入れ子が、stack を使い切らずに誤りになることを確かめる。")
         impl.symbol("trees_over_the_limits_are_errors", "g2rusl/tests/limits.rs", "部品・形・音・ボタンの上限を超える文が D09 になることを確かめる。")
+        impl.symbol("a_long_unit_is_not_copied_for_each_number", "g2rusl/tests/limits.rs", "長い単位を、数のたびに写さずに誤りにすることを確かめる。")
+        impl.symbol("a_text_shown_over_and_over_is_an_error", "g2rusl/tests/limits.rs", "長い文字をくり返し出す文が、木の文字の合計の上限で D09 になることを確かめる。")
         impl.symbol("a_text_cut_anywhere_is_an_error", "g2rusl/tests/fixtures.rs", "正しい文を途中で切っても、落ちずに誤りになることを確かめる。")
         impl.symbol("broken_texts_do_not_panic", "g2rusl/tests/fixtures.rs", "決まった乱数で壊した文を検査して動かしても、panic しないことを確かめる。")
     ]

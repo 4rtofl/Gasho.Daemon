@@ -4,6 +4,8 @@
 
 //! A tree in words: for a terminal, for a screen that cannot draw it, for reading aloud and for copying. It says what
 //! the tree says, with the same values.
+use std::collections::HashSet;
+
 use serde_json::Value as Json;
 
 use crate::draw::left_out;
@@ -181,10 +183,17 @@ impl Writer<'_> {
         const HELD: &[&str] = &["stats", "data", "stages", "periods", "bars", "days", "rows", "channels"];
         let rows = HELD.iter().find_map(|name| json.get(name)?.as_array());
         if let Some(rows) = rows {
+            // A column that is there twice says nothing more, and would copy its cells once more.
+            let mut seen = HashSet::new();
             let columns: Vec<&str> = json
                 .get("columns")
                 .and_then(Json::as_array)
-                .map(|c| c.iter().filter_map(|c| c.get("key")?.as_str()).collect())
+                .map(|c| {
+                    c.iter()
+                        .filter_map(|c| c.get("key")?.as_str())
+                        .filter(|c| seen.insert(*c))
+                        .collect()
+                })
                 .unwrap_or_default();
             for row in rows.iter().take(ROWS) {
                 self.line(depth + 1, &figure_row(row, &columns));

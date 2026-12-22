@@ -125,6 +125,115 @@ fn calculations_that_would_not_end_do() {
     );
 }
 
+/// A unit is copied for each number: only a short one is taken, wherever it is given.
+#[test]
+fn a_long_unit_is_not_copied_for_each_number() {
+    let long = format!("data u = \"{}\"", "あ".repeat(10_000));
+    let many = "count(range(0, 1000).map(i => range(0, 60).map(j => format(j, u))))";
+    over("format", &card(&long, &format!("<Text>{{{many}}}</Text>")));
+    let many = many.replace("format(j, u)", "format(j, { style: \"currency\", currency: u })");
+    over("a currency", &card(&long, &format!("<Text>{{{many}}}</Text>")));
+    over("a Value", &card(&long, "<Value label=\"v\" value={1} format={u} />"));
+    over(
+        "a Value's record",
+        &card(&long, "<Value label=\"v\" value={1} format={{ unit: u }} />"),
+    );
+    let slider = "<Slider bind={n} label=\"n\" min={0} max={9} unit={u} /><Text>{n}</Text>";
+    over("a Slider", &card(&format!("{long}\nstate n = 1"), slider));
+
+    let unit = |length: usize| {
+        errors(&card(
+            "",
+            &format!("<Text>{{format(1, \"{}\")}}</Text>", "あ".repeat(length)),
+        ))
+    };
+    assert_eq!(unit(limits::UNIT), Vec::<&str>::new());
+    assert_eq!(unit(limits::UNIT + 1), ["D09"]);
+}
+
+/// Texts are shared in a tree, but whoever shows it copies each: together they stay within TEXT.
+#[test]
+fn a_text_shown_over_and_over_is_an_error() {
+    let long = format!("data t = \"{}\"", "あ".repeat(9_000));
+    let each = |inner: &str| format!("<Each of={{range(0, 200)}} as=\"i\">{inner}</Each>");
+    let shown = |name: &str, body: &str| over(name, &card(&long, body));
+    shown("texts", &each("<Text>{t}</Text>"));
+    shown("words side by side", &format!("<Text>{}</Text>", "{t}".repeat(200)));
+    shown("a node of words", &"{t}".repeat(200));
+    shown("labels", &each("<Badge>{t}</Badge>"));
+    shown("shapes", &drawing(&each("<Label x={9} y={9}>{t}</Label>")));
+    let table = "<DataTable source=\"s\" columns={[{ key: \"a\" }]} rows={range(0, 200).map(i => ({ a: t }))} />";
+    shown("a table", table);
+    let options = each("<Option value={i} label={`${i}`} note={t} />");
+    let select = format!("<Select bind={{n}} label=\"n\">{options}</Select><Text>{{n}}</Text>");
+    over("options", &card(&format!("{long}\nstate n = 0"), &select));
+}
+
+/// What the person writes counts too, and leaves the values as they were.
+#[test]
+fn what_is_written_is_not_shown_over_and_over() {
+    let text = card(
+        "state t = \"\"",
+        "<Field bind={t} label=\"t\" /><Each of={range(0, 100)} as=\"i\"><Text>{i}{t}</Text></Each>",
+    );
+    let program = program(&text);
+    let mut state = program.start();
+    state.set("t", "a".repeat(limits::STATE_TEXT).as_str()).unwrap();
+    let stopped = program.run(&mut state, &Now::default()).unwrap_err();
+    assert_eq!(stopped.code, "D09");
+    assert!(stopped.message.contains("256 KB"), "{}", stopped.message);
+    state.set("t", "a").unwrap();
+    run(&program, &mut state);
+}
+
+/// Near the limit, the words are about as long as what the tree has.
+#[test]
+fn the_words_of_a_tree_are_as_short_as_its_texts() {
+    let long = format!("data t = \"{}\"", "あ".repeat(9_000));
+    // Each of 1000 columns is the same one.
+    let table = "<DataTable source=\"s\" columns={range(0, 1000).map(i => ({ key: \"a\" }))} rows={range(0, 5).map(i => ({ a: t }))} />";
+    for body in [table, "<Each of={range(0, 5)} as=\"i\"><Text>{t}</Text></Each>"] {
+        let source = card(&long, body);
+        let checked = check(&source);
+        let Some(program) = checked.program else {
+            panic!("{}", checked.report())
+        };
+        let said = words(&run(&program, &mut program.start()));
+        assert!(said.len() < 2 * limits::TEXT, "{}", said.len());
+    }
+}
+
+/// A warning says which words it is of, and not all of them.
+#[test]
+fn a_message_does_not_repeat_a_long_text() {
+    let label = format!("<Label x={{9}} y={{9}}>{}</Label>", "あ".repeat(5_000));
+    let checked = check(&card("", &drawing(&label)));
+    assert!(checked.program.is_some(), "{}", checked.report());
+    assert!(
+        checked.diagnostics.iter().any(|d| d.code == "D13"),
+        "{}",
+        checked.report()
+    );
+    for d in &checked.diagnostics {
+        assert!(d.message.chars().count() < 200, "{}", d.message);
+    }
+}
+
+/// Records of many fields are compared as the checker reads them, too.
+#[test]
+fn records_of_many_fields_are_checked_soon() {
+    let record = |name: &str| {
+        let fields: Vec<String> = (0..900).map(|i| format!("{name}{i}:1")).collect();
+        format!("data {name} = {{ {} }}", fields.join(","))
+    };
+    let list = vec!["a,b"; 1_500].join(",");
+    let source = card(
+        &format!("{}\n{}\ndata l = [{list}]", record("a"), record("b")),
+        "<Text>{count(l)}</Text>",
+    );
+    over("records", &source);
+}
+
 #[test]
 fn a_function_cannot_call_itself() {
     let text = card("let f = x => x > 0 ? f(x - 1) : 0", "<Text>{f(3)}</Text>");

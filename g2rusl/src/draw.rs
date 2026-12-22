@@ -7,7 +7,7 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use crate::catalog::Group;
-use crate::eval::{Evaluator, Halt, Run};
+use crate::eval::{Evaluator, Halt, Run, long_unit};
 use crate::format::{self, Format, Piece, format_number};
 use crate::limits;
 use crate::state::State;
@@ -45,6 +45,7 @@ pub(crate) fn draw<'a>(evaluator: &mut Evaluator<'a>, root: &'a Element, state: 
         art,
         nodes: Vec::new(),
         keys: HashSet::new(),
+        text: 0,
         shapes: 0,
         part_calls: 0,
         sends: 0,
@@ -74,6 +75,8 @@ struct Builder<'e, 'a> {
     art: bool,
     nodes: Vec<Node>,
     keys: HashSet<Arc<str>>,
+    /// The bytes of the texts so far (`limits::TEXT`).
+    text: usize,
     shapes: usize,
     part_calls: usize,
     sends: usize,
@@ -89,13 +92,33 @@ struct Bound {
 }
 
 impl<'a> Builder<'_, 'a> {
+    /// Counts a text of the tree. Texts are shared here, but whoever shows them copies each.
+    fn say(&mut self, bytes: usize, span: Span) -> Run<()> {
+        self.text = self.text.saturating_add(bytes);
+        if self.text > limits::TEXT {
+            let message = format!(
+                "画面に出す文字が多すぎます（合わせて {} KB まで）。",
+                limits::TEXT / 1024
+            );
+            return Halt::new(span, message, "長い文をくり返さず、1 か所に 1 度だけ書きます");
+        }
+        Ok(())
+    }
+
     // ---- attributes ----
 
     fn value(&mut self, el: &'a Element, name: &str) -> Run<Option<Value>> {
         match el.value(name) {
             Some(e) => {
                 let value = self.ev.value(e)?;
-                Ok(if value == Value::None { None } else { Some(value) })
+                if let Value::Text(t) = &value {
+                    self.say(t.len(), el.span)?;
+                }
+                Ok(if matches!(value, Value::None) {
+                    None
+                } else {
+                    Some(value)
+                })
             }
             None => Ok(None),
         }
@@ -103,8 +126,25 @@ impl<'a> Builder<'_, 'a> {
 
     fn text(&mut self, el: &'a Element, name: &str) -> Run<Option<Arc<str>>> {
         match self.value(el, name)? {
-            Some(v) => self.ev.written(&v, el.span).map(Some),
+            // Counted already.
+            Some(Value::Text(t)) => Ok(Some(t)),
+            Some(v) => self.written(&v, el.span).map(Some),
             None => Ok(None),
+        }
+    }
+
+    /// A value as words has it, counted.
+    fn written(&mut self, value: &Value, span: Span) -> Run<Arc<str>> {
+        let out = self.ev.written(value, span)?;
+        self.say(out.len(), span)?;
+        Ok(out)
+    }
+
+    /// The attribute `unit`, which is written with each number.
+    fn unit(&mut self, el: &'a Element) -> Run<Option<Arc<str>>> {
+        match self.some_text(el, "unit")? {
+            Some(unit) if !format::short_enough(&unit) => long_unit(el.span),
+            unit => Ok(unit),
         }
     }
 
@@ -149,13 +189,21 @@ impl<'a> Builder<'_, 'a> {
         self.word(el, name, Color::read)
     }
 
-    fn bound(&mut self, el: &'a Element) -> Option<Bound> {
-        let slot = self.state.slot_of(self.ev.state_of(el.value("bind")?)?)?;
-        Some(Bound {
+    fn bound(&mut self, el: &'a Element) -> Run<Option<Bound>> {
+        let state = el.value("bind").and_then(|e| self.ev.state_of(e));
+        let Some(slot) = state.and_then(|name| self.state.slot_of(name)) else {
+            return Ok(None);
+        };
+        let bound = Bound {
             slot,
             name: self.state.slots()[slot].name.clone(),
             value: self.state.value(slot).clone(),
-        })
+        };
+        let texts = bound.value.as_list().unwrap_or(std::slice::from_ref(&bound.value));
+        self.ev.spend(texts.len(), el.span)?;
+        let texts: usize = texts.iter().filter_map(Value::as_text).map(str::len).sum();
+        self.say(bound.name.len() + texts, el.span)?;
+        Ok(Some(bound))
     }
 
     /// Whether the value of `bound` is a guess the text says it is, and the person has left.
@@ -170,6 +218,7 @@ impl<'a> Builder<'_, 'a> {
             let message = format!("部品が多すぎます（{} 個まで）。", limits::NODES);
             return Halt::new(span, message, "くり返しを減らすか、DataTable や Canvas にまとめます");
         }
+        self.say(key.as_ref().map_or(0, |k| k.len()), span)?;
         let key = key.filter(|k| self.keys.insert(k.clone()));
         self.nodes.push(Node { part, key });
         Ok(self.nodes.len() as NodeId - 1)
@@ -192,10 +241,13 @@ impl<'a> Builder<'_, 'a> {
         let mut out = String::new();
         for child in &el.children {
             match child {
-                Child::Words(text, _) => out.push_str(text),
+                Child::Words(text, span) => {
+                    self.say(text.len(), *span)?;
+                    out.push_str(text);
+                }
                 Child::Value(e) => {
                     let value = self.ev.value(e)?;
-                    out.push_str(&*self.ev.written(&value, e.span)?);
+                    out.push_str(&*self.written(&value, e.span)?);
                 }
                 Child::Part(_) => {}
             }
@@ -301,7 +353,10 @@ impl<'a> Builder<'_, 'a> {
         let mut text = String::new();
         for child in &el.children {
             match child {
-                Child::Words(words, _) => text.push_str(words),
+                Child::Words(words, span) => {
+                    self.say(words.len(), *span)?;
+                    text.push_str(words);
+                }
                 Child::Part(e) => {
                     self.flush(&mut text, el.span, out)?;
                     self.part(e, out)?;
@@ -313,7 +368,7 @@ impl<'a> Builder<'_, 'a> {
                     })?;
                     if !part {
                         let value = self.ev.value(e)?;
-                        text.push_str(&*self.ev.written(&value, e.span)?);
+                        text.push_str(&*self.written(&value, e.span)?);
                     }
                 }
             }
@@ -344,7 +399,7 @@ impl<'a> Builder<'_, 'a> {
         let made = if part.group == Group::Figure {
             Part::Figure(self.figure(el)?)
         } else if el.value("bind").is_some() {
-            let Some(bound) = self.bound(el) else { return Ok(()) };
+            let Some(bound) = self.bound(el)? else { return Ok(()) };
             key = Some(bound.name.clone());
             self.input(el, bound)?
         } else {
@@ -513,21 +568,25 @@ impl<'a> Builder<'_, 'a> {
         let value = self.value(el, "value")?.unwrap_or_default();
         let given = self.value(el, "format")?;
         let number = value.as_number();
-        let pieces = match (&value, &given) {
-            (Value::Number(_) | Value::None, given) => {
-                format_number(number, &given.as_ref().map_or_else(Format::default, Format::read))
-            }
+        let format = match &given {
+            Some(f) => Some(self.ev.format(f, el.span)?),
+            None => None,
+        };
+        let pieces = match &value {
+            Value::Number(_) | Value::None => format_number(number, format.as_ref().unwrap_or(&Format::default())),
             _ => vec![Piece {
                 text: self.ev.written(&value, el.span)?.to_string(),
                 unit: false,
             }],
         };
+        let text = format::join(&pieces);
+        self.say(text.len(), el.span)?;
         Ok(Shown {
             label: self.needed_text(el, "label")?,
-            text: format::join(&pieces).into(),
+            text: text.into(),
             pieces,
             number,
-            format: number.and(given.as_ref()).map(Format::read),
+            format: number.and(format),
             tone: self.tone(el)?,
             note: self.some_text(el, "note")?,
         })
@@ -561,7 +620,7 @@ impl<'a> Builder<'_, 'a> {
                     min,
                     max,
                     step: self.number(el, "step")?.filter(|s| *s > 0.0).unwrap_or(1.0),
-                    unit: self.some_text(el, "unit")?,
+                    unit: self.unit(el)?,
                     value,
                     assumed: self.assumed(el, &bound)?,
                 })
@@ -573,7 +632,7 @@ impl<'a> Builder<'_, 'a> {
                     label,
                     min,
                     max,
-                    unit: self.some_text(el, "unit")?,
+                    unit: self.unit(el)?,
                     value,
                 })
             }
@@ -635,7 +694,7 @@ impl<'a> Builder<'_, 'a> {
             let value = b.value(option, "value")?.unwrap_or_default();
             let label = match b.some_text(option, "label")? {
                 Some(label) => label,
-                None => b.ev.written(&value, option.span)?,
+                None => b.written(&value, option.span)?,
             };
             out.push(Choosable {
                 value: value.scalar(),
@@ -695,7 +754,7 @@ impl<'a> Builder<'_, 'a> {
     }
 
     fn press(&mut self, el: &'a Element) -> Run<Option<Press>> {
-        let Some(bound) = self.bound(el) else { return Ok(None) };
+        let Some(bound) = self.bound(el)? else { return Ok(None) };
         let value = self.value(el, "value")?.unwrap_or_default();
         let on = match &bound.value {
             Value::List(l) => {
@@ -738,7 +797,7 @@ impl<'a> Builder<'_, 'a> {
 
     fn points(&mut self, value: &Value, span: Span) -> Run<Vec<Point>> {
         let items = value.as_list().unwrap_or_default();
-        self.ev.spend(items.len(), span)?;
+        self.ev.look_for(items, span)?;
         let at = |v: &Value, name: &str| match v {
             Value::Record(r) => r.get(name).and_then(Value::as_number).unwrap_or(0.0).clamp(-FAR, FAR),
             _ => 0.0,
@@ -967,8 +1026,8 @@ impl<'a> Builder<'_, 'a> {
         let omitted = self.within(el, &mut |b, e| {
             let points = b.value(e, "points")?.unwrap_or_default();
             let points = points.as_list().unwrap_or_default();
-            b.ev.spend(points.len(), e.span)?;
-            let points = points
+            b.ev.look_for(points, e.span)?;
+            let points: Vec<PlotPoint> = points
                 .iter()
                 .filter_map(|p| match p {
                     Value::Record(r) => Some(PlotPoint {
@@ -978,6 +1037,11 @@ impl<'a> Builder<'_, 'a> {
                     _ => None,
                 })
                 .collect();
+            for p in &points {
+                if let Scalar::Text(x) = &p.x {
+                    b.say(x.len(), e.span)?;
+                }
+            }
             let next = Color::Series((series.len() % 6) as u8);
             series.push(Series {
                 kind: b.word(e, "kind", SeriesKind::from_word)?.unwrap_or(SeriesKind::Line),
@@ -992,7 +1056,7 @@ impl<'a> Builder<'_, 'a> {
             height: self.place(el, "height", 180.0)?.clamp(40.0, 1000.0),
             min: self.number(el, "min")?,
             max: self.number(el, "max")?,
-            unit: self.some_text(el, "unit")?,
+            unit: self.unit(el)?,
             label: self.needed_text(el, "label")?,
             series,
             omitted,
@@ -1049,10 +1113,12 @@ impl<'a> Builder<'_, 'a> {
             let json = match (&*a.name, &value) {
                 // A name alone, as Value takes it.
                 ("format", Value::Text(_)) => {
-                    serde_json::to_value(Format::read(&value)).unwrap_or(serde_json::Value::Null)
+                    let format = self.ev.format(&value, a.span)?;
+                    serde_json::to_value(format).unwrap_or(serde_json::Value::Null)
                 }
                 _ => self.ev.json(&value, a.span)?,
             };
+            self.say(texts_of(&json), a.span)?;
             out.insert(a.name.to_string(), json);
         }
         Ok(serde_json::Value::Object(out))
@@ -1067,4 +1133,14 @@ fn too_long<T>(span: Span) -> Run<T> {
 
 pub(crate) fn left_out(count: usize) -> Arc<str> {
     format!("ほか {count} 件は省いています").into()
+}
+
+/// The bytes of the texts in a figure's JSON, the names of its fields too.
+fn texts_of(json: &serde_json::Value) -> usize {
+    match json {
+        serde_json::Value::String(t) => t.len(),
+        serde_json::Value::Array(items) => items.iter().map(texts_of).sum(),
+        serde_json::Value::Object(fields) => fields.iter().map(|(name, v)| name.len() + texts_of(v)).sum(),
+        _ => 0,
+    }
 }

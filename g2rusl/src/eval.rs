@@ -243,8 +243,21 @@ impl<'a> Evaluator<'a> {
         Value::list(items).map_or_else(|| too_nested(span), Ok)
     }
 
+    /// Counts looking for a field in each of `values`: a record's are gone through one by one.
+    pub fn look_for(&mut self, values: &[Value], span: Span) -> Run<()> {
+        for value in values {
+            let fields = match value {
+                Value::Record(r) => r.fields().len(),
+                _ => 0,
+            };
+            self.spend(1 + fields / TEXT_STEP, span)?;
+        }
+        Ok(())
+    }
+
     /// `of.name`; of a list, that of each of its items.
     fn field(&mut self, of: &Value, name: &str, span: Span) -> Run<Value> {
+        self.look_for(std::slice::from_ref(of), span)?;
         let one = |v: &Value| match v {
             Value::Record(r) => r.get(name).cloned().unwrap_or_default(),
             _ => Value::None,
@@ -257,7 +270,7 @@ impl<'a> Evaluator<'a> {
             }
             Value::None if name == "length" => Value::Number(0.0),
             Value::List(l) => {
-                self.spend(l.items().len(), span)?;
+                self.look_for(l.items(), span)?;
                 self.list(l.items().iter().map(one).collect(), span)?
             }
             other => one(other),
@@ -382,6 +395,10 @@ impl<'a> Evaluator<'a> {
         Ok(out.into())
     }
 
+    pub fn format(&self, value: &Value, span: Span) -> Run<Format> {
+        Format::read(value).map_or_else(|| long_unit(span), Ok)
+    }
+
     /// A value as JSON.
     pub fn json(&mut self, value: &Value, span: Span) -> Run<serde_json::Value> {
         self.spend(1, span)?;
@@ -400,6 +417,7 @@ impl<'a> Evaluator<'a> {
             Value::Record(r) => {
                 let mut out = serde_json::Map::new();
                 for (name, v) in r.fields() {
+                    self.spend(name.len() / TEXT_STEP, span)?;
                     out.insert(name.to_string(), self.json(v, span)?);
                 }
                 serde_json::Value::Object(out)
@@ -514,8 +532,10 @@ impl<'a> Evaluator<'a> {
                 }
             }
             Function::Format => {
-                let format = Format::read(given.get(1).unwrap_or(&nothing));
-                Value::text(format::join(&format_number(number(0), &format)))
+                let format = self.format(given.get(1).unwrap_or(&nothing), span)?;
+                let out = format::join(&format_number(number(0), &format));
+                self.spend(out.len() / TEXT_STEP, span)?;
+                Value::text(out)
             }
             Function::Range => {
                 let step = if given.len() > 2 { number(2) } else { Some(1.0) };
@@ -598,6 +618,16 @@ impl<'a> Evaluator<'a> {
         self.back(&mark);
         out
     }
+}
+
+/// A unit over UNIT.
+pub(crate) fn long_unit<T>(span: Span) -> Run<T> {
+    let message = format!("単位が長すぎます（{} 字まで）。", limits::UNIT);
+    Halt::new(
+        span,
+        message,
+        "単位は「件」「KB」のように短く書き、説明は note か Text に書きます",
+    )
 }
 
 fn too_nested<T>(span: Span) -> Run<T> {

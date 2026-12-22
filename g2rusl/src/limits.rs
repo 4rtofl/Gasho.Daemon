@@ -25,6 +25,10 @@ pub const SENDS: usize = 2;
 pub const SOUND_SECONDS: f64 = 30.0;
 /// The notes of a sound.
 pub const NOTES: usize = 400;
+/// The bytes of the texts of a tree, each as often as it is shown: an app and `describe` copy them all.
+pub const TEXT: usize = 256 * 1024;
+/// The characters of a unit or a currency: it is written with each number.
+pub const UNIT: usize = 40;
 /// The items `range` and `scan` make.
 pub const SEQUENCE: usize = 1000;
 /// How deep lists and records are nested in a value.

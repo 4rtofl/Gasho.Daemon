@@ -6,7 +6,7 @@
 //! the width of a letter is a guess, and all of it is only warned of.
 use std::collections::HashSet;
 
-use crate::diagnostic::{Problem, wide};
+use crate::diagnostic::{Problem, clipped, wide};
 use crate::syntax::Span;
 use crate::tree::{Anchor, Color, Form, Part, Shape, Theme, Tree};
 
@@ -18,6 +18,9 @@ const SCREEN: f64 = 340.0;
 const SMALLEST: f64 = 9.0;
 /// The size of a Tag's words, what is around them, and its height.
 const TAG: (f64, f64, f64) = (11.0, 14.0, 20.0);
+
+/// The characters of a drawing's words a warning has: which ones they are is enough.
+const QUOTED: usize = 40;
 
 type Rgb = [u8; 3];
 
@@ -216,6 +219,7 @@ impl<'t> Looker<'t, '_> {
             return;
         }
         let when = self.when;
+        let quoted = clipped(text, QUOTED);
         let new = Placed {
             text,
             left,
@@ -225,13 +229,13 @@ impl<'t> Looker<'t, '_> {
         };
         let (width, height) = self.size;
         if new.left < -1.0 || new.right > width + 1.0 || new.top < -1.0 || new.bottom > height + 1.0 {
-            let message = format!("「{text}」が絵の外にはみ出します（{when}）。");
+            let message = format!("「{quoted}」が絵の外にはみ出します（{when}）。");
             let hint = format!("絵は {width}×{height} です。中に寄せるか、size を小さくします");
             self.say("D13", at, message, &hint);
         }
         let shown = size * (SCREEN / width).min(1.0);
         if shown < SMALLEST {
-            let message = format!("「{text}」は、幅の狭い画面で文字が小さすぎます（{shown:.1}px）。");
+            let message = format!("「{quoted}」は、幅の狭い画面で文字が小さすぎます（{shown:.1}px）。");
             self.say(
                 "D15",
                 at,
@@ -243,7 +247,10 @@ impl<'t> Looker<'t, '_> {
             new.right.min(a.right) - new.left.max(a.left) > 2.0 && new.bottom.min(a.bottom) - new.top.max(a.top) > 2.0
         };
         if let Some(other) = self.boxes.iter().find(|b| over(b)) {
-            let message = format!("「{text}」と「{}」が重なります（{when}）。", other.text);
+            let message = format!(
+                "「{quoted}」と「{}」が重なります（{when}）。",
+                clipped(other.text, QUOTED)
+            );
             self.say("D14", at, message, "どちらかの x か y をずらします");
         }
         self.boxes.push(new);
@@ -267,7 +274,8 @@ impl<'t> Looker<'t, '_> {
         };
         let [r, g, b] = below;
         let when = self.when;
-        let message = format!("「{text}」の色が、下の色（#{r:02x}{g:02x}{b:02x}）と近くて読みにくいです（{when}）。");
+        let quoted = clipped(text, QUOTED);
+        let message = format!("「{quoted}」の色が、下の色（#{r:02x}{g:02x}{b:02x}）と近くて読みにくいです（{when}）。");
         self.say("D12", at, message, hint);
     }
 }

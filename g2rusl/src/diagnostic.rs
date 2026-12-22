@@ -3,6 +3,8 @@
 // SPDX-License-Identifier: MPL-2.0
 
 //! What `check` tells the agent about its text: where, what and how to mend it.
+use std::borrow::Cow;
+
 use serde::Serialize;
 
 use crate::limits::DIAGNOSTICS;
@@ -54,6 +56,17 @@ impl Checked {
             .map(Diagnostic::report)
             .collect::<Vec<_>>()
             .join("\n")
+    }
+}
+
+/// The characters of a message or a hint: the text's own words may be in it.
+const MESSAGE: usize = 400;
+
+/// At most `most` characters of `text`, with "…" where there are more.
+pub(crate) fn clipped(text: &str, most: usize) -> Cow<'_, str> {
+    match text.char_indices().nth(most) {
+        Some((at, _)) => format!("{}…", &text[..at]).into(),
+        None => text.into(),
     }
 }
 
@@ -114,8 +127,8 @@ impl Problem {
             level: Level::Error,
             code,
             span,
-            message: message.into(),
-            hint: hint.into(),
+            message: clipped(&message.into(), MESSAGE).into_owned(),
+            hint: clipped(&hint.into(), MESSAGE).into_owned(),
         }
     }
 

@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use serde::Deserialize;
 
-use crate::diagnostic::{Checked, Diagnostic, Level, Problem, locate_all};
+use crate::diagnostic::{Checked, Diagnostic, Level, Problem, clipped, locate_all};
 use crate::draw::{Drawn, draw};
 use crate::eval::{Evaluator, Halt, Run};
 use crate::limits;
@@ -439,6 +439,8 @@ impl Program {
                 }
             }
         };
+        /// The characters of a label and a value a message has.
+        const SHOWN: usize = 40;
         let now = Now::default();
         let Some(first) = one(&mut self.start(), &now, "初めの値のとき", problems) else {
             return;
@@ -449,11 +451,18 @@ impl Program {
                 continue;
             }
             let shown = match &value {
-                Value::Text(t) => t.to_string(),
+                Value::Text(t) => clipped(t, SHOWN).into_owned(),
                 Value::Number(n) => n.to_string(),
                 _ => continue,
             };
-            if one(&mut state, &now, &format!("{label}が {shown} のとき"), problems).is_none() {
+            if one(
+                &mut state,
+                &now,
+                &format!("{}が {shown} のとき", clipped(&label, SHOWN)),
+                problems,
+            )
+            .is_none()
+            {
                 return;
             }
         }

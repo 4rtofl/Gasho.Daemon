@@ -7,6 +7,7 @@
 use serde::Serialize;
 
 use crate::catalog::words;
+use crate::limits::UNIT;
 use crate::value::Value;
 
 /// What is written where there is no value.
@@ -51,36 +52,47 @@ impl Default for Format {
 }
 
 impl Format {
-    /// The format a value of the attribute says: a style's name, a unit, or a record of them.
-    pub(crate) fn read(value: &Value) -> Format {
-        match value {
+    /// The format a value of the attribute says: a style's name, a unit, or a record of them. None when its unit or
+    /// its currency is over UNIT: it is copied for each number.
+    pub(crate) fn read(value: &Value) -> Option<Format> {
+        let unit = |t: &str| short_enough(t).then(|| t.to_owned());
+        Some(match value {
             Value::Text(t) => match Style::from_word(t) {
                 Some(style) => Format {
                     style,
                     ..Format::default()
                 },
                 None => Format {
-                    unit: Some(t.to_string()),
+                    unit: Some(unit(t)?),
                     ..Format::default()
                 },
             },
             Value::Record(r) => {
-                let text = |name| r.get(name).and_then(Value::as_text).map(str::to_owned);
+                let text = |name| r.get(name).and_then(Value::as_text);
                 Format {
-                    style: text("style")
-                        .and_then(|s| Style::from_word(&s))
-                        .unwrap_or(Style::Number),
+                    style: text("style").and_then(Style::from_word).unwrap_or(Style::Number),
                     digits: r
                         .get("digits")
                         .and_then(Value::as_number)
                         .map(|d| d.clamp(0.0, f64::from(DIGITS)) as u8),
-                    unit: text("unit").filter(|u| !u.is_empty()),
-                    currency: text("currency"),
+                    unit: match text("unit") {
+                        Some(u) if !u.is_empty() => Some(unit(u)?),
+                        _ => None,
+                    },
+                    currency: match text("currency") {
+                        Some(c) => Some(unit(c)?),
+                        None => None,
+                    },
                 }
             }
             _ => Format::default(),
-        }
+        })
     }
+}
+
+/// Whether a unit is within UNIT.
+pub(crate) fn short_enough(unit: &str) -> bool {
+    unit.chars().nth(UNIT).is_none()
 }
 
 /// A piece of a written number: the number itself, or its unit.
@@ -295,7 +307,7 @@ mod tests {
     use super::*;
 
     fn written(n: f64, format: &str) -> String {
-        join(&format_number(Some(n), &Format::read(&Value::from(format))))
+        join(&format_number(Some(n), &Format::read(&Value::from(format)).unwrap()))
     }
 
     #[test]

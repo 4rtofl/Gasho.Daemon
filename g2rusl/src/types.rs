@@ -224,6 +224,9 @@ struct Place {
     chosen: Option<Type>,
 }
 
+/// The fields one step looks through.
+const FIELDS_STEP: usize = 16;
+
 struct Checker<'a, 'p> {
     document: &'a Document,
     problems: &'p mut Vec<Problem>,
@@ -270,7 +273,13 @@ impl<'a> Checker<'a, '_> {
 
     /// Counts a step: whether the checks may go on.
     fn spend(&mut self, span: Span) -> bool {
-        self.steps += 1;
+        self.spend_on(0, span)
+    }
+
+    /// A step, and those of `fields` fields that are looked through.
+    fn spend_on(&mut self, fields: usize, span: Span) -> bool {
+        let steps = u32::try_from(1 + fields / FIELDS_STEP).unwrap_or(u32::MAX);
+        self.steps = self.steps.saturating_add(steps);
         if !self.over && (self.steps > limits::STEPS || self.depth > limits::CALLS) {
             self.over = true;
             self.error(
@@ -458,6 +467,9 @@ impl<'a> Checker<'a, '_> {
                 Type::list(of.unwrap_or(Type::Any))
             }
             ExprKind::Record(fields) => {
+                if !self.spend_on(fields.len() * fields.len(), e.span) {
+                    return Type::Any;
+                }
                 let mut out: Vec<(Arc<str>, Type)> = Vec::with_capacity(fields.len());
                 for (name, value) in fields {
                     let ty = self.ty(value);
@@ -538,6 +550,9 @@ impl<'a> Checker<'a, '_> {
                 if Rc::ptr_eq(&a, &b) {
                     return Type::Record(a);
                 }
+                if !self.spend_on(a.fields.len() * b.fields.len(), Span::default()) {
+                    return Type::Any;
+                }
                 let mut fields = a.fields.clone();
                 for (name, ty) in &b.fields {
                     match fields.iter().position(|(n, _)| n == name) {
@@ -604,6 +619,11 @@ impl<'a> Checker<'a, '_> {
             Type::List(l) => (&l.of, true),
             other => (other, false),
         };
+        if let Type::Record(r) = record
+            && !self.spend_on(r.fields.len(), span)
+        {
+            return Type::Any;
+        }
         match record {
             Type::Record(r) => match field(&r.fields, name) {
                 Some(ty) if list => Type::list(ty.clone()),
