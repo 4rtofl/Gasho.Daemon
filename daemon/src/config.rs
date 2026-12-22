@@ -101,6 +101,17 @@ pub fn daemon_url(server: &str) -> Result<String, String> {
     ))
 }
 
+/// ws(s)://host:port/ws/daemon -> http(s)://host:port, the reverse of `daemon_url`.
+pub fn server_url(hub_url: &str) -> Result<String, String> {
+    let (scheme, host) = split_url(hub_url)?;
+    let scheme = match scheme.as_str() {
+        "ws" => "http",
+        "wss" => "https",
+        other => other,
+    };
+    origin(&format!("{scheme}://{host}"))
+}
+
 /// Exchanges a registration code for this machine's id and token.
 pub fn register(server: &str, code: &str, name: &str) -> Result<Credentials, String> {
     let base = origin(server)?;
@@ -380,6 +391,20 @@ mod tests {
         assert_eq!(origin("https://h:443").unwrap(), "https://h");
         assert_eq!(origin("https://h:8443/").unwrap(), "https://h:8443");
         assert!(origin("nonsense").is_err());
+    }
+
+    // 4rtofl/Gasho.Epic#1254
+    #[test]
+    fn the_server_of_a_websocket_is_at_the_http_url_of_the_same_host() {
+        assert_eq!(
+            server_url("ws://192.168.1.10:7742/ws/daemon").unwrap(),
+            "http://192.168.1.10:7742"
+        );
+        assert_eq!(
+            server_url("wss://gasho.example/ws/daemon").unwrap(),
+            "https://gasho.example"
+        );
+        assert!(server_url("nonsense").is_err());
     }
 
     // hub-client.test.ts:17

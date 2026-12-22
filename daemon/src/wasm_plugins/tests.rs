@@ -17,6 +17,8 @@ use gasho_wasm_host::cache::{self, ComponentCache};
 use gasho_wasm_host::core::{AppInfo, Session, ViewContext};
 use gasho_wasm_host::watch::{MEMORY_EXCEEDED, TIMED_OUT};
 use serde_json::{Value, json};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpListener;
 use tokio::sync::mpsc;
 
 use super::*;
@@ -249,6 +251,42 @@ async fn a_component_whose_sha256_does_not_match_is_not_run() {
     );
     let e = h.call("probe", "echo", json!({}), false).await.unwrap_err();
     assert_eq!(e.error, cache::SHA256_MISMATCH);
+}
+
+// 4rtofl/Gasho.Epic#1254: gasho-daemon knows the Gasho server by the URL of its WebSocket.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_component_is_got_over_http_from_the_server_of_the_websocket() {
+    let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let hub_url = format!("ws://{}/ws/daemon", l.local_addr().unwrap());
+    let server = tokio::spawn(async move {
+        let (mut s, _) = l.accept().await.unwrap();
+        let mut req = Vec::new();
+        let mut buf = [0u8; 1024];
+        while !req.windows(4).any(|w| w == b"\r\n\r\n") {
+            match s.read(&mut buf).await.unwrap() {
+                0 => break,
+                n => req.extend_from_slice(&buf[..n]),
+            }
+        }
+        s.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 9\r\nconnection: close\r\n\r\ncomponent")
+            .await
+            .unwrap();
+        String::from_utf8(req).unwrap()
+    });
+    let sha = cache::sha256_hex(b"component");
+    let fetch = http_fetch(&hub_url, "m1".into(), "secret".into());
+    let got = fetch("word-meaning".into(), sha.clone()).await.unwrap();
+    assert_eq!(got, b"component");
+    let req = server.await.unwrap();
+    assert!(
+        req.starts_with(&format!("GET /plugins/word-meaning/components/{sha} HTTP/1.1\r\n")),
+        "{req}"
+    );
+    assert!(
+        req.to_ascii_lowercase()
+            .contains("\r\nauthorization: bearer m1.secret\r\n"),
+        "{req}"
+    );
 }
 
 // 完了の条件 4: a method is called as plugin.request is, with its caller, and answers; github.write is refused in a
