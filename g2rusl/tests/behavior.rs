@@ -171,6 +171,16 @@ fn an_input_that_changes_nothing_is_an_error() {
     assert_eq!(errors(&card(given, "{f(n)}<Text>{n}</Text>")), none);
 }
 
+/// Told to delete what it misspelled, an agent would mend the wrong place.
+#[test]
+fn a_name_that_is_misspelled_is_not_called_unused() {
+    let slider = "<Slider bind={count} label=\"n\" min={0} max={9} />";
+    let text = card("state count = 1", &format!("{slider}<Text>{{cuont}}</Text>"));
+    let checked = check(&text);
+    let codes: Vec<&str> = checked.diagnostics.iter().map(|d| d.code).collect();
+    assert_eq!(codes, ["T01"], "{}", checked.report());
+}
+
 #[test]
 fn a_send_that_starts_work_is_to_have_starts() {
     let send = |text: &str, starts: &str| {

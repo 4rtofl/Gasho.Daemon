@@ -508,8 +508,9 @@ impl<'a> Checker<'a, '_> {
             );
         }
         self.other_choices(root);
-        // What could not be read may be where a name is used.
-        if self.document.lost {
+        // What could not be read, or names nothing, may be where a name is meant.
+        let astray = self.problems.iter().any(|p| matches!(p.code, "T01" | "T10"));
+        if self.document.lost || astray {
             return;
         }
         let reached = Uses::new(self.document).reached(root);
