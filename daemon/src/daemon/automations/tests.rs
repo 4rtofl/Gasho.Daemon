@@ -944,7 +944,7 @@ async fn the_mocks_samples_of_a_stop_reach_the_screens_and_run_when_a_mocks_sess
         id: None,
         limit: None,
     });
-    let kept = last_of(&mut sent, "commandResult")["result"]["automationRuns"].clone();
+    let kept = last_of(&mut sent, "command.result")["result"]["automationRuns"].clone();
     assert!(
         kept.as_array().unwrap().iter().any(|r| r["event"]["kind"] == "session"),
         "{kept}"
