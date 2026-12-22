@@ -102,7 +102,7 @@ use std::sync::Arc;
 
 use crate::account_cli::{ACCOUNT_USAGE, AccountCliIo, account_command};
 use crate::automation_cli::{AUTOMATION_USAGE, AutomationCliIo, automation_command};
-use crate::config::{credentials_path, load_config, load_credentials, register, save_credentials};
+use crate::config::{CODE_ENV, credentials_path, load_config, load_credentials, register, save_credentials};
 use crate::control::{
     REQUEST_WAIT, SESSION_USAGE, SessionCliIo, WORKTREE_USAGE, WorktreeCliIo, boxed, caller_session_id,
     control_request, control_socket_of, session_command, worktree_command,
@@ -155,6 +155,7 @@ fn usage(command: &str) -> String {
                                                    set_steps); the sessions Gasho starts are given it
   version                                          print the version
 
+install and register take the code from {CODE_ENV} too, when there is no --code.
 The registration is stored in {} (GASHO_DAEMON_CONFIG to change).
 Settings such as {SECRET_ENV} can go in daemon.env beside it (NAME=value per line); every command reads it.
 The hooks send {SECRET_ENV} (if set) as daemon.env has it when they run; the daemon checks it.",
@@ -341,9 +342,9 @@ async fn wait_listening(wait: std::time::Duration) -> bool {
     }
 }
 
-/// `install` (installer.rs): run from what install.sh unpacked.
-async fn install_release(args: &[String], layout: &Layout) -> Result<ExitCode, String> {
-    let a = installer::parse_args(args).map_err(|e| format!("{e}\n\n{}", usage(PROGRAM_NAME)))?;
+/// `install` (installer.rs): run from what install.sh unpacked. `env_code` is the registration code of the environment.
+async fn install_release(args: &[String], env_code: Option<String>, layout: &Layout) -> Result<ExitCode, String> {
+    let a = installer::parse_args(args, env_code).map_err(|e| format!("{e}\n\n{}", usage(PROGRAM_NAME)))?;
     let version = DAEMON_VERSION;
     let command = PROGRAM_NAME;
     let file = service_file_or_err(command)?;
@@ -652,6 +653,8 @@ fn main() -> ExitCode {
     {
         eprintln!("could not read {}: {e}", file.display());
     }
+    // For `install` and `register`; no command hands it on to what it starts.
+    let env_code = config::take_code();
     let args: Vec<String> = std::env::args().skip(1).collect();
     // How this copy was installed (built from a clone, or by `gasho-daemon install`): the command to suggest and what a
     // service runs.
@@ -667,7 +670,7 @@ fn main() -> ExitCode {
     };
     let result: Result<ExitCode, String> = match args.first().map(String::as_str).unwrap_or("run") {
         "register" => (|| {
-            let (Some(server), Some(code)) = (opt("--server"), opt("--code")) else {
+            let (Some(server), Some(code)) = (opt("--server"), opt("--code").or(env_code)) else {
                 return Err(usage());
             };
             register_with(&server, &code, opt("--name"))?;
@@ -680,7 +683,7 @@ fn main() -> ExitCode {
             }
             Ok(ExitCode::SUCCESS)
         })(),
-        "install" => runtime().and_then(|rt| rt.block_on(install_release(&args[1..], &layout))),
+        "install" => runtime().and_then(|rt| rt.block_on(install_release(&args[1..], env_code, &layout))),
         "run" => {
             if cfg!(target_os = "macos") && matches!(install, Install::Managed { .. }) && self_update::run_as_service()
             {
