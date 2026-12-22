@@ -1486,11 +1486,12 @@ impl Daemon {
         self.refresh_model_catalogs().await;
     }
 
-    /// Reads the models Claude Code offers each account (Accounts::refresh_catalogs); tells the Gasho server when they
-    /// changed.
+    /// Reads the models Claude Code offers each account (Accounts::refresh_catalogs); tells the Gasho server when they,
+    /// or the accounts taken to be in the Cyber Verification Program by them, changed: also its sessions, which show it.
     pub(crate) async fn refresh_model_catalogs(self: &Arc<Self>) {
         if self.accounts.refresh_catalogs(now_ms()).await {
             self.emit_capabilities();
+            self.emit_sessions();
         }
     }
 
@@ -1632,7 +1633,6 @@ impl Daemon {
             can_manage_accounts: Some(true),
             can_manage_antigravity_accounts: Some(true),
             can_add_api_account: Some(true),
-            can_set_account_cvp: Some(true),
             can_read_account_usage: Some(true),
             can_read_antigravity_usage: agy_usage,
             can_pick_account: Some(true),
@@ -1829,7 +1829,6 @@ impl Daemon {
             | H::AccountLoginCancel { .. }
             | H::AccountLogout { .. }
             | H::AccountDefaultSet { .. }
-            | H::AccountCvpSet { .. }
             | H::AccountApiAdd { .. } => return,
             // Answered by on_automation_message.
             H::AutomationSet { .. }

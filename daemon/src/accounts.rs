@@ -15,8 +15,9 @@
 // a symbolic link to the one of "home", so that its sessions keep the person's settings, skills and plugins, and write
 // their conversations where gasho-daemon reads them. A link is added for an entry "home" gains each time a session starts.
 // The list and the default are kept in accounts.json; an account's email address and plan are read from the CLI each
-// time. So is what the person said of Claude Code's accounts: which are in the Cyber Verification Program
-// (4rtofl/Gasho.Epic#1069), which their sessions show from their start (SessionInfo.cvp).
+// time. Which of Claude Code's accounts are in the Cyber Verification Program (4rtofl/Gasho.Epic#1069), which their
+// sessions show (SessionInfo.cvp), is judged by the models Claude Code offers them (4rtofl/Gasho.Epic#1442) and kept in
+// accounts.json as last judged, for the time until they are read again.
 //
 // An account of Claude Code may also be an API connection (api.rs): a folder of its own as above, without a login,
 // whose sessions reach the API at its URL with its key.
@@ -223,8 +224,8 @@ pub struct SavedAgent {
     /// The accounts among `accounts` that are API connections (Claude Code's only), by id.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub api: BTreeMap<String, ApiConn>,
-    /// The accounts the person said are in the Cyber Verification Program (account.cvp.set; Claude Code's only, not
-    /// its API connections), "home" among them maybe.
+    /// The accounts last judged to be in the Cyber Verification Program (Accounts::refresh_catalogs; Claude Code's
+    /// only, not its API connections), "home" among them maybe. An older gasho-daemon kept here what the person said.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub cvp: BTreeSet<String>,
 }
@@ -608,6 +609,10 @@ pub struct Accounts {
     catalogs: Mutex<HashMap<String, Catalog>>,
     /// One reading of them at a time.
     catalog_reading: tokio::sync::Mutex<()>,
+    /// The email address each account of Claude Code had when its models were last asked, also while its login is not
+    /// known: another one is another person, whose models are to tell whether the account is in the Cyber Verification
+    /// Program.
+    catalog_people: Mutex<HashMap<String, Option<String>>>,
 }
 
 /// The login the models of an account were read for: its email address and plan.
@@ -656,6 +661,7 @@ impl Accounts {
             saving: tokio::sync::Mutex::new(()),
             catalogs: Mutex::new(HashMap::new()),
             catalog_reading: tokio::sync::Mutex::new(()),
+            catalog_people: Mutex::new(HashMap::new()),
         });
         for agent in Agent::ALL {
             let listed = me.saved.lock().unwrap().of(agent).accounts.clone();
@@ -915,8 +921,11 @@ impl Accounts {
 
     /// Reads the models Claude Code offers each of its accounts logged in (not the API connections, which run a model of
     /// their own) when they are not known, a day old, or were read for another login (an hour after a failed read), as
-    /// `refresh` last read the accounts. Those of an account no longer saved or logged in are forgotten. Tells whether
-    /// what is told of them changed.
+    /// `refresh` last read the accounts. Those of an account no longer saved or logged in are forgotten.
+    ///
+    /// They tell whether the account is in the Cyber Verification Program (`cvp`): judged again each time they are read,
+    /// kept as last judged when they cannot be, and forgotten once the account is logged out, or is another person's
+    /// whose models cannot be read. Tells whether what is told of the models or of the program changed.
     pub async fn refresh_catalogs(&self, now: i64) -> bool {
         let _one = self.catalog_reading.lock().await;
         let states = self.states.lock().unwrap().clone();
@@ -938,6 +947,12 @@ impl Accounts {
             catalogs.retain(|id, _| logged_in.iter().any(|(i, _)| i == id));
             told(&catalogs) != before
         };
+        for ((agent, id), st) in &states {
+            // Not one whose login could not be read (Unknown).
+            if *agent == Agent::Claude && st.status == AgentStatus::LoginRequired {
+                changed |= self.judge_cvp(id, false).await;
+            }
+        }
         for (id, login) in logged_in {
             let kept = self.catalogs.lock().unwrap().get(&id).cloned();
             let due = match &kept {
@@ -949,6 +964,8 @@ impl Accounts {
             if !due {
                 continue;
             }
+            let person = self.catalog_people.lock().unwrap().insert(id.clone(), login.0.clone());
+            let another_person = person.is_some_and(|p| p != login.0);
             let env = self.prepare(Agent::Claude, &id);
             let read = crate::model_catalog::read(&self.o.claude_bin, &env, &self.o.state_dir.join(CATALOG_DIR)).await;
             let kept_models = kept
@@ -956,9 +973,15 @@ impl Accounts {
                 .filter(|k| k.login == login)
                 .and_then(|k| k.models.clone());
             let (at, models) = match read {
-                Ok(models) => (now, Some(models)),
+                Ok(models) => {
+                    changed |= self.judge_cvp(&id, crate::model_catalog::has_mythos(&models)).await;
+                    (now, Some(models))
+                }
                 Err(e) => {
                     log!("could not read the models Claude Code offers the account {id} {e}");
+                    if another_person {
+                        changed |= self.judge_cvp(&id, false).await;
+                    }
                     // What was read for the same login stays, and is asked again in an hour.
                     match kept_models {
                         Some(m) => (now - CATALOG_MAX_AGE_MS + CATALOG_RETRY_MS, Some(m)),
@@ -1240,41 +1263,36 @@ impl Accounts {
         Ok(true)
     }
 
-    /// Whether the person said Claude Code's account `id` is in the Cyber Verification Program (set_cvp).
+    /// Whether Claude Code's account `id` is in the Cyber Verification Program, as last judged (refresh_catalogs).
     pub fn cvp(&self, id: &str) -> bool {
         self.saved.lock().unwrap().claude.cvp.contains(id)
     }
 
-    /// Says whether Claude Code's account `id` is in the Cyber Verification Program (account.cvp.set), kept in
-    /// accounts.json. Gives whether it changed. An API connection has none: it is not a claude.ai account.
-    pub async fn set_cvp(&self, id: &str, enabled: bool) -> Result<bool, String> {
-        if !self.has(Agent::Claude, id) {
-            return Err(NO_ACCOUNT.into());
+    /// Takes Claude Code's account `id` to be in the Cyber Verification Program or not, kept in accounts.json, which is
+    /// written only when that changes. Gives whether it changed. Nothing for one that is not saved (logged out
+    /// meanwhile), and for an API connection: it is not a claude.ai account.
+    async fn judge_cvp(&self, id: &str, enabled: bool) -> bool {
+        if self.cvp(id) == enabled || !self.has(Agent::Claude, id) || self.is_api(id) {
+            return false;
         }
-        if self.is_api(id) {
-            return Err("API 接続には、CVP の設定がありません。".into());
-        }
-        if self.cvp(id) == enabled {
-            return Ok(false);
-        }
-        self.save(|s| {
-            if enabled {
-                s.claude.cvp.insert(id.to_string());
-            } else {
-                s.claude.cvp.remove(id);
-            }
-        })
-        .await
-        .map_err(|e| {
+        let saved = self
+            .save(|s| {
+                if enabled {
+                    s.claude.cvp.insert(id.to_string());
+                } else {
+                    s.claude.cvp.remove(id);
+                }
+            })
+            .await;
+        // It holds until gasho-daemon starts again all the same.
+        if let Err(e) = saved {
             log!("{e}");
-            NO_SAVE.to_string()
-        })?;
+        }
         log!(
-            "the account {id} of Claude Code is now {} the Cyber Verification Program",
+            "the account {id} of Claude Code is now taken to be {} the Cyber Verification Program",
             if enabled { "in" } else { "out of" }
         );
-        self.changed();
-        Ok(true)
+        true
     }
 
     /// Logs an account out with the agent's CLI. One added from Gasho is then forgotten, with its folder. Gives whether
@@ -1341,6 +1359,11 @@ impl Accounts {
                     plan: None,
                 },
             );
+            if agent == Agent::Claude {
+                // Logged in again, also as the same person, its models are read again and tell of the program.
+                self.catalogs.lock().unwrap().remove(id);
+                self.judge_cvp(id, false).await;
+            }
         } else {
             self.save(|s| {
                 let a = s.of_mut(agent);

@@ -20,7 +20,7 @@ gasho-daemon は、working server に Claude Code と Codex のアカウント�
 |---|---|---|
 | `~/.config/gasho/`（state のフォルダー。`GASHO_DAEMON_CONFIG` の置かれたフォルダー） | 下のものと、daemon のほかの状態 | 0700 |
 | `daemon.json` | Gasho サーバーへの登録（マシンのトークン） | 0600 |
-| `accounts.json` | アカウントの id の一覧と既定、Claude Code のアカウントの CVP の設定（`claude.cvp`：CVP が有効と言われたアカウントの id。`account.cvp.set`、4rtofl/Gasho.Epic#1069）。認証情報は入らない | 0600 |
+| `accounts.json` | アカウントの id の一覧と既定、Claude Code のアカウントの CVP の判定（`claude.cvp`：CVP が有効と最後に判定したアカウントの id。下の「CVP の判定」）。認証情報は入らない | 0600 |
 | `accounts/`・`accounts/<claude\|codex\|antigravity>/` | アカウントごとのフォルダーを入れる | 0700 |
 | `accounts/claude/<id>/` | そのアカウントの `CLAUDE_CONFIG_DIR`。自分のものは `.credentials.json`（Claude Code のログイン。Linux では平文、macOS では Keychain の、`CLAUDE_CONFIG_DIR` ごとの項目）と `.claude.json`（下の「初めての起動の答え」）。ほかは `~/.claude` へのリンク | 0700 |
 | `accounts/claude/<id>/`（API 接続） | その API 接続の `CLAUDE_CONFIG_DIR`。自分のものは `.claude.json`（初回の設定を済ませたしるしと、下の「初めての起動の答え」）。`.credentials.json` は無く、`~/.claude` のものもリンクしない。ほかは `~/.claude` へのリンク | 0700 |
@@ -105,6 +105,17 @@ Claude Code のアカウントごとに、選べるモデルの一覧を読み�
 - 送るもの：`capabilities` の `accounts.claude.accounts[].modelCatalog`（アカウントごと）と `modelCatalog`（既定のアカウントの一覧。新しいセッションが使う）。モデルの `value`・`resolvedModel`・`displayName`・`description`・`overflow`・`effortLevels`・`fast` だけで、返事の `account`（メールアドレスなど）は読まない・送らない
 - 読めないアカウントには一覧が無く、画面は今までどおり `models`（/model の選択画面から読む 5 つ）を使う
 - 一覧のモデル（`claude-mythos-5-2` など、別名でない `SessionModel`）でも、セッションを始められる（`--model`）・既定のモデルにできる。切り替え（session.input の `model`）は /model の選択画面で、表に無いモデルは「More models」で Enter を押して開き、一覧の `displayName` の行を選んで `s`（このセッションだけ）を押す。Enter はモデルの行では押さない（既定のモデルが保存されるため）。一覧に無いモデル・一覧を読めていないアカウントでは、別名でないモデルに切り替えない
+
+### CVP の判定（4rtofl/Gasho.Epic#1442）
+
+Claude Code のアカウント（API 接続は除く）が CVP（Cyber Verification Program）で有効かは、人が設定するのではなく、読んだ一覧から判定します（`Accounts::refresh_catalogs`、`model_catalog::has_mythos`）。CVP はどの段階でも Mythos を含み、ほかのアカウントの一覧には出ないためです。
+
+- 一覧を読めたら、`value` か `resolvedModel` が `claude-mythos` で始まるモデルがあれば有効、無ければ無効とする。モデルには何も聞かない
+- 判定は `accounts.json` の `claude.cvp` に保存し、変わったときだけ書く。gasho-daemon の起動の直後と、一覧を読めなかったときは、保存した判定を使う。前の gasho-daemon で人が入れた値も同じ所にあり、最初に読めたときの判定で上書きする
+- ログアウトしたアカウント（Gasho の外でログアウトしたものも含む）の判定は消す。ログインの状態を読めなかっただけなら、消さない
+- 別の人（メールアドレス）のログインに替わり、その人の一覧を読めなかったときも、前の人の判定は消す。gasho-daemon が止まっているあいだに替わったときは、前の人が分からないので、一覧を読めるまで（読み直しは 1 時間ごと）保存した判定のままになる
+- 判定が変わったら、`capabilities`（`accounts.claude.accounts[].cvp`）と、そのアカウントのセッション（`SessionInfo.cvp`、`source` は `account`）をすぐに送り直す
+- Mythos があるかは手がかりで、CVP の状態そのものではない。CVP が承認された・外れたことは、次に一覧を読むまで（最大で 1 日ほど）分からない
 
 ## 誰が読めるか
 
