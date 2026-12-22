@@ -11,15 +11,19 @@
 use std::env;
 use std::ffi::OsStr;
 use std::io::{self, Read, Write};
-use std::net::{TcpStream, ToSocketAddrs};
+use std::os::unix::net::UnixStream;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
-/// The variables meant for the relay alone, not for the user's command (OWN in statusline-relay.ts).
-const OWN: [&str; 4] = [
+/// The variables meant for the relay alone, not for the user's command (OWN in statusline-relay.ts). An older
+/// gasho-daemon gave its sessions the URL.
+const OWN: [&str; 5] = [
+    "GASHO_HOOK_SOCKET",
     "GASHO_STATUSLINE_URL",
     "GASHO_STATUSLINE_SECRET",
     "GASHO_STATUSLINE_COMMAND",
@@ -40,7 +44,7 @@ pub fn run() -> i32 {
 }
 
 fn send(input: &[u8]) {
-    let Some(url) = env::var("GASHO_STATUSLINE_URL").ok().filter(|u| !u.is_empty()) else {
+    let Some(socket) = env::var_os("GASHO_HOOK_SOCKET").map(PathBuf::from) else {
         return;
     };
     let Ok(Value::Object(mut p)) = serde_json::from_slice::<Value>(input) else {
@@ -60,45 +64,41 @@ fn send(input: &[u8]) {
     let secret = env::var("GASHO_STATUSLINE_SECRET").ok().filter(|s| !s.is_empty());
     // gasho-daemon is not running, or is restarting.
     let _ = post(
-        &url,
+        &socket,
         &Value::Object(body).to_string(),
         secret.as_deref(),
         Instant::now() + Duration::from_secs_f64(ms / 1000.0),
     );
 }
 
-/// POSTs `body` as JSON to `url` (http://<host>:<port><path>, as statusLineUrl gives it), with the hook server's secret,
-/// and waits for the answer: the hook server answers once it has read the whole update.
-fn post(url: &str, body: &str, secret: Option<&str>, deadline: Instant) -> io::Result<()> {
-    let mut stream = send_request(url, body, secret, Some(deadline))?;
+/// POSTs `body` as JSON to the hook server on `socket`, with its secret, and waits for the answer: the hook server
+/// answers once it has read the whole update.
+fn post(socket: &Path, body: &str, secret: Option<&str>, deadline: Instant) -> io::Result<()> {
+    let mut stream = send_request(socket, "/statusline", body, secret, Some(deadline))?;
     match stream.read(&mut [0u8; 256])? {
         0 => Err(io::ErrorKind::UnexpectedEof.into()),
         _ => Ok(()),
     }
 }
 
-/// Connects to `url` and sends `body` as a JSON POST with the hook server's secret; returns the connection to read the
-/// answer from. With a `deadline`, connecting, writing and reading time out then; without one, the answer is waited
-/// for as long as it takes (the question hook's).
-pub fn send_request(url: &str, body: &str, secret: Option<&str>, deadline: Option<Instant>) -> io::Result<TcpStream> {
+/// Connects to the hook server on `socket` and sends `body` as a JSON POST to `path` with its secret; returns the
+/// connection to read the answer from. With a `deadline`, connecting, writing and reading time out then; without one,
+/// the answer is waited for as long as it takes (the question hook's).
+pub fn send_request(
+    socket: &Path,
+    path: &str,
+    body: &str,
+    secret: Option<&str>,
+    deadline: Option<Instant>,
+) -> io::Result<UnixStream> {
     let invalid = |what: &str| io::Error::new(io::ErrorKind::InvalidInput, what.to_string());
-    let rest = url.strip_prefix("http://").ok_or_else(|| invalid("not an http URL"))?;
-    let (authority, path) = rest.find('/').map_or((rest, "/"), |i| rest.split_at(i));
-    if authority.is_empty()
-        || [authority, path, secret.unwrap_or("")]
-            .iter()
-            .any(|s| s.chars().any(char::is_control))
-    {
-        return Err(invalid("not a URL or a secret that can be sent"));
+    // A relative one would be looked for in the session's folder.
+    if !socket.is_absolute() {
+        return Err(invalid("not the path of a socket"));
     }
-    let has_port = authority
-        .rsplit_once(':')
-        .is_some_and(|(_, p)| p.parse::<u16>().is_ok());
-    let address = if has_port {
-        authority.to_string()
-    } else {
-        format!("{authority}:80")
-    };
+    if secret.is_some_and(|s| s.chars().any(char::is_control)) {
+        return Err(invalid("not a secret that can be sent"));
+    }
     let left = || match deadline {
         None => Ok(None),
         Some(d) => d
@@ -107,27 +107,33 @@ pub fn send_request(url: &str, body: &str, secret: Option<&str>, deadline: Optio
             .map(Some)
             .ok_or(io::ErrorKind::TimedOut),
     };
-    let mut stream = None;
-    for a in address.to_socket_addrs()? {
-        let s = match left()? {
-            Some(t) => TcpStream::connect_timeout(&a, t),
-            None => TcpStream::connect(a),
-        };
-        if let Ok(s) = s {
-            stream = Some(s);
-            break;
-        }
-    }
-    let mut stream = stream.ok_or(io::ErrorKind::ConnectionRefused)?;
+    let mut stream = connect(socket, left()?)?;
     let secret = secret.map_or(String::new(), |s| format!("X-Gasho-Secret: {s}\r\n"));
     let request = format!(
-        "POST {path} HTTP/1.1\r\nHost: {authority}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n{secret}Connection: close\r\n\r\n{body}",
+        "POST {path} HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {}\r\n{secret}Connection: close\r\n\r\n{body}",
         body.len()
     );
     stream.set_write_timeout(left()?)?;
     stream.write_all(request.as_bytes())?;
-    stream.set_read_timeout(left()?)?;
+    // On macOS, this fails once the server has answered and closed the connection: the answer is there to read then, and
+    // no read waits.
+    let _ = stream.set_read_timeout(left()?);
     Ok(stream)
+}
+
+/// Connects to `socket`, in `limit` at most: it waits while the server takes no connection, and std has no time limit
+/// for that.
+fn connect(socket: &Path, limit: Option<Duration>) -> io::Result<UnixStream> {
+    let Some(limit) = limit else {
+        return UnixStream::connect(socket);
+    };
+    let (tx, rx) = mpsc::channel();
+    let socket = socket.to_path_buf();
+    thread::spawn(move || {
+        let _ = tx.send(UnixStream::connect(socket));
+    });
+    rx.recv_timeout(limit)
+        .unwrap_or_else(|_| Err(io::ErrorKind::TimedOut.into()))
 }
 
 /// Runs the user's status line command as Claude Code would (bash, else sh), with the JSON on its stdin and the

@@ -76,14 +76,10 @@ async fn probe(cmd: &str, args: &[&str]) -> Option<String> {
     }
 }
 
-/// Whether something listens on 127.0.0.1:`port` (the daemon's hook server, so the daemon is running).
-async fn listening(port: u16) -> bool {
+/// Whether something listens on `socket` (the daemon's hook server, so the daemon is running).
+async fn listening(socket: &Path) -> bool {
     matches!(
-        tokio::time::timeout(
-            Duration::from_secs(2),
-            tokio::net::TcpStream::connect(("127.0.0.1", port))
-        )
-        .await,
+        tokio::time::timeout(Duration::from_secs(2), tokio::net::UnixStream::connect(socket)).await,
         Ok(Ok(_))
     )
 }
@@ -144,6 +140,10 @@ pub struct DoctorInput<'a> {
     pub claude_bin: &'a str,
     pub gh_bin: &'a str,
     pub hook_port: u16,
+    /// The socket the hooks arrive on (hook_socket_of).
+    pub hook_socket: &'a Path,
+    /// What gasho-daemon says of itself on its control socket (daemon.status), when it runs.
+    pub status: Option<&'a serde_json::Value>,
     pub settings_file: &'a Path,
     /// The service's file (service_file), for the Node.js it runs.
     pub service_file: Option<&'a Path>,
@@ -296,12 +296,36 @@ pub async fn doctor(o: &DoctorInput<'_>) -> Vec<Check> {
     let settings = std::fs::read_to_string(o.settings_file).unwrap_or_default();
     checks.push(hooks_check(&settings, o.settings_file, o.hook_port, o.hooks_program));
 
-    checks.push(if listening(o.hook_port).await {
+    let answers = listening(o.hook_socket).await;
+    checks.extend(daemon_checks(daemon, o.hook_port, o.hook_socket, answers, o.status));
+    checks.push(chrome_host_check(&native_host_dirs(&home_dir())));
+    let service = o.service_file.and_then(|f| std::fs::read_to_string(f).ok());
+    if let Some(c) = service.and_then(|t| service_node_check(&t, daemon, &|n| stable_node(n, &realpath))) {
+        checks.push(c);
+    }
+    checks
+}
+
+/// Whether gasho-daemon runs and the hooks reach it: `answers`, its hook socket takes connections; `status`, what it
+/// says of itself on its control socket (daemon.status, with where it could not listen for the hooks).
+fn daemon_checks(
+    daemon: &str,
+    port: u16,
+    socket: &Path,
+    answers: bool,
+    status: Option<&serde_json::Value>,
+) -> Vec<Check> {
+    let said = |k: &str| status.and_then(|s| s[k].as_str());
+    let socket = socket.display();
+    let mut checks = vec![if answers {
+        check(Level::Ok, "daemon", format!("動いています（{socket}）"), None)
+    } else if status.is_some() {
+        let why = said("hookSocketError").map_or(String::new(), |e| format!(": {e}"));
         check(
-            Level::Ok,
+            Level::Warn,
             "daemon",
-            format!("動いています（127.0.0.1:{}）", o.hook_port),
-            None,
+            format!("動いていますが、hook を受けられません（{socket}{why}）"),
+            Some("通知と、Gasho からの権限の確認や質問への回答が使えません。gasho-daemon のログを見て、起動し直してください".into()),
         )
     } else {
         check(
@@ -312,11 +336,14 @@ pub async fn doctor(o: &DoctorInput<'_>) -> Vec<Check> {
                 "{daemon} run で動かすか、常駐させてください（{daemon} service install）"
             )),
         )
-    });
-    checks.push(chrome_host_check(&native_host_dirs(&home_dir())));
-    let service = o.service_file.and_then(|f| std::fs::read_to_string(f).ok());
-    if let Some(c) = service.and_then(|t| service_node_check(&t, daemon, &|n| stable_node(n, &realpath))) {
-        checks.push(c);
+    }];
+    if let Some(e) = said("hookPortError") {
+        checks.push(check(
+            Level::Warn,
+            "hooks の番号",
+            format!("127.0.0.1:{port} が使えません（{e}）"),
+            Some("前の版の gasho-daemon で始めたセッションの、質問と状態行だけが届きません（休止して再開すると届きます）。ほかの hook は届きます".into()),
+        ));
     }
     checks
 }
@@ -352,9 +379,9 @@ pub fn modes_check(state_dir: &Path) -> Check {
     )
 }
 
-/// Whether Claude Code's settings (the text of `file`) send its hooks to the hook server on `port`, in the form that
-/// reaches it from a session with Claude Code's sandbox on, and by a program that is there: `program`, the one `hooks
-/// install` would write now. One that is gone (a build removed, a clone moved) fails every hook, unseen.
+/// Whether Claude Code's settings (the text of `file`) send its hooks to the gasho-daemon of `port`, in the form that
+/// reaches it (its socket), and by a program that is there: `program`, the one `hooks install` would write now. One
+/// that is gone (a build removed, a clone moved) fails every hook, unseen.
 pub fn hooks_check(settings: &str, file: &Path, port: u16, program: &Path) -> Check {
     use crate::hooks::{HookForm, installed_hook_events, relay_programs};
     let relayed = installed_hook_events(settings, port, HookForm::Command);
@@ -384,7 +411,7 @@ pub fn hooks_check(settings: &str, file: &Path, port: u16, program: &Path) -> Ch
             Level::Warn,
             "hooks",
             "古い形（HTTP）です",
-            Some("Claude Code のサンドボックスが有効なセッションからは届きません。hooks install をもう一度実行してください".into()),
+            Some("この形の hook は、gasho-daemon に届きません。hooks install をもう一度実行してください".into()),
         )
     } else if relayed.is_empty() {
         check(

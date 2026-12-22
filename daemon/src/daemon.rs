@@ -50,7 +50,9 @@ use crate::config::DaemonConfig;
 use crate::git::{github_repo_of, nested_repos, worktree_of};
 use crate::github::GitHubProxy;
 use crate::hook_relay::HookRelay;
-use crate::hooks::{Received, start_hook_server, summarize_hook};
+use crate::hooks::{
+    OnReceived, Received, SocketError, hook_socket_of, start_hook_port, start_hook_socket, summarize_hook,
+};
 use crate::hub_client::{self, Hub, HubEvent};
 use crate::launch::Launched;
 use crate::log;
@@ -267,6 +269,8 @@ pub struct Daemon {
     /// Updates of gasho-daemon from Gasho (#8): set by `run`, as it was installed. Without it, as from a clone: Gasho
     /// cannot update it.
     pub(crate) updater: std::sync::OnceLock<Arc<Updater>>,
+    /// Where gasho-daemon could not listen for the hooks, once `start_hooks` has tried.
+    hooks_failed: std::sync::OnceLock<HooksFailed>,
     /// gasho-daemon has begun to end (`quit`).
     exiting: AtomicBool,
     /// The login shells of the sessions' folders, in the browsers' terminals (shells.rs, #100).
@@ -281,6 +285,13 @@ pub struct Daemon {
     pub(crate) automations: automations::Automations,
     /// The screen tools of the sessions: the Senjus, the grants and the sessions' keys (screen.rs).
     pub(crate) screen: screen::ScreenTools,
+}
+
+/// What kept gasho-daemon from listening for the hooks: on its hook socket, and on its port.
+#[derive(Default)]
+struct HooksFailed {
+    socket: Option<String>,
+    port: Option<String>,
 }
 
 /// A value of a field that `tracked` keeps as found in the folder (see `Daemon::cached`).
@@ -504,6 +515,7 @@ impl Daemon {
             repos_read: AtomicU64::new(0),
             repos_periodic: AtomicBool::new(false),
             updater: std::sync::OnceLock::new(),
+            hooks_failed: std::sync::OnceLock::new(),
             exiting: AtomicBool::new(false),
             shells,
             accounts,
@@ -603,24 +615,9 @@ impl Daemon {
             d.look_at_automations().await
         });
 
-        let on = {
-            let d = d.clone();
-            Arc::new(move |r: Received| match r {
-                Received::Hook(p) => {
-                    // Held first, then passed on, as hooks.ts does.
-                    let hold = d.hold_hook(&p);
-                    d.on_hook(&p);
-                    hold
-                }
-                Received::StatusLine(p) => {
-                    d.apply_status_line(&p);
-                    None
-                }
-            })
-        };
-        if let Err(e) = start_hook_server(d.cfg.hook_port, d.cfg.hook_secret.clone(), on).await {
-            log!("cannot listen on 127.0.0.1:{}: {e}", d.cfg.hook_port);
-            return d.failed_to_start(&format!("listen 127.0.0.1:{}: {e}", d.cfg.hook_port));
+        if let Err(e) = d.start_hooks().await {
+            log!("cannot start: {e}");
+            return d.failed_to_start(&e);
         }
         d.start_control().await;
         d.start_refreshing();
@@ -667,6 +664,57 @@ impl Daemon {
         };
         d.quit(code).await;
         code
+    }
+
+    /// The socket the hooks arrive on (hooks.rs).
+    pub(crate) fn hook_socket(&self) -> PathBuf {
+        hook_socket_of(&self.cfg.state_dir, self.cfg.hook_port)
+    }
+
+    /// Listens for the hooks and the status lines: on the hook socket, and on the port for the sessions a version before
+    /// the socket started. Without either, gasho-daemon goes on: it says so in the log and in daemon.status, which
+    /// doctor reads, and a version on trial is not confirmed without its socket (trial.rs). Err: another gasho-daemon
+    /// runs with this state folder.
+    pub(crate) async fn start_hooks(self: &Arc<Self>) -> Result<(), String> {
+        let on: OnReceived = {
+            let d = self.clone();
+            Arc::new(move |r| match r {
+                Received::Hook(p) => {
+                    // Held first, then passed on, as hooks.ts does.
+                    let hold = d.hold_hook(&p);
+                    d.on_hook(&p);
+                    hold
+                }
+                Received::StatusLine(p) => {
+                    d.apply_status_line(&p);
+                    None
+                }
+            })
+        };
+        let another = |file: &Path| format!("another gasho-daemon answers on {}", file.display());
+        let (socket, port) = (self.hook_socket(), self.cfg.hook_port);
+        let mut failed = HooksFailed::default();
+        match start_hook_socket(&socket, self.cfg.hook_secret.clone(), on.clone()).await {
+            Ok(()) => {}
+            Err(SocketError::Taken) => return Err(another(&socket)),
+            Err(SocketError::Other(e)) => {
+                log!("no hook will arrive: cannot listen on {}: {e}", socket.display());
+                failed.socket = Some(e);
+            }
+        }
+        if let Err(e) = start_hook_port(port, self.cfg.hook_secret.clone(), on).await {
+            // One from before the hook socket has the port, and this state folder's control socket.
+            let control = crate::control::control_socket_of(&self.cfg.state_dir);
+            if tokio::net::UnixStream::connect(&control).await.is_ok() {
+                return Err(another(&control));
+            }
+            log!(
+                "cannot listen on 127.0.0.1:{port}: {e}; the questions and the status lines of the sessions an older gasho-daemon started do not arrive, the other hooks do"
+            );
+            failed.port = Some(e.to_string());
+        }
+        let _ = self.hooks_failed.set(failed);
+        Ok(())
     }
 
     /// Ends gasho-daemon with `code` once it has done what `exit` does. Only the first call counts: an update may end it
