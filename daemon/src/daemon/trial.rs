@@ -10,6 +10,7 @@
 // (last-error.json), and its next start goes back to the version before (start_on_trial, which main.rs runs before
 // anything else); a stop (SIGTERM, a restart of the machine) is not a failure (main.rs), and the next start tries it
 // again.
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -116,15 +117,19 @@ impl Daemon {
     }
 
     /// What `gasho-daemon update` and `session launch` read on the control socket (daemon.status): the running version,
-    /// where its versions are, its update as the Gasho server is told of it, and the options of session.launch it knows.
+    /// where its versions are, its update as the Gasho server is told of it, the options of session.launch it knows, and
+    /// (for doctor) where it could not listen for the hooks.
     pub(crate) fn control_status(&self) -> serde_json::Value {
         let home = self.updater.get().map(|u| u.layout().root.clone());
+        let hooks = self.hooks_failed.get();
         serde_json::json!({
             "ok": true,
             "version": DAEMON_VERSION,
             "home": home,
             "update": self.update_info(),
             "launchOptions": crate::control::LAUNCH_OPTIONS,
+            "hookSocketError": hooks.and_then(|h| h.socket.as_deref()),
+            "hookPortError": hooks.and_then(|h| h.port.as_deref()),
         })
     }
 
@@ -197,7 +202,7 @@ impl Daemon {
     /// The daemon has started: on trial, it is confirmed once it has been up for a while and its hook server answers.
     pub(super) fn trial_started(self: &Arc<Self>, trial: Option<OnTrial>) {
         if let (Some(trial), Some(u)) = (trial, self.updater.get().cloned()) {
-            trial.started(u, self.cfg.hook_port);
+            trial.started(u, self.hook_socket());
         }
     }
 
@@ -238,14 +243,14 @@ pub(crate) fn watch_trial(u: Arc<Updater>, limit: Duration, end: impl FnOnce(Str
 }
 
 impl OnTrial {
-    /// The start has ended: the version is confirmed once it has been up for the trial and its hook server on `port`
+    /// The start has ended: the version is confirmed once it has been up for the trial and its hook server on `socket`
     /// answers, else it fails for that.
-    pub(crate) fn started(self, u: Arc<Updater>, port: u16) {
+    pub(crate) fn started(self, u: Arc<Updater>, socket: PathBuf) {
         let OnTrial { failing, limit } = self;
         limit.abort();
         tokio::spawn(async move {
             tokio::time::sleep(Duration::from_millis(u.trial_ms().max(0) as u64)).await;
-            if let Some(problem) = trial_problem(port).await {
+            if let Some(problem) = trial_problem(socket).await {
                 return failing.fail(problem);
             }
             failing.armed.store(false, Ordering::SeqCst);
@@ -254,22 +259,24 @@ impl OnTrial {
     }
 }
 
-/// What keeps this version on trial from being confirmed: its hook server does not answer (any answer counts).
-async fn trial_problem(port: u16) -> Option<String> {
-    let asked = tokio::task::spawn_blocking(move || {
-        let agent = ureq::Agent::config_builder()
-            .http_status_as_error(false)
-            .timeout_global(Some(Duration::from_secs(10)))
-            .build()
-            .new_agent();
-        agent.get(&format!("http://127.0.0.1:{port}/")).call().map(|_| ())
-    })
-    .await;
-    match asked {
-        Ok(Ok(())) => None,
-        Ok(Err(e)) => Some(format!("hooks の待ち受け（127.0.0.1:{port}）が答えませんでした：{e}")),
-        Err(e) => Some(format!("hooks の待ち受け（127.0.0.1:{port}）が答えませんでした：{e}")),
-    }
+/// What keeps this version on trial from being confirmed: its hook server does not answer on its socket (any answer
+/// counts). Not asked on the port, where another program may answer.
+async fn trial_problem(socket: PathBuf) -> Option<String> {
+    let limit = Duration::from_secs(10);
+    let asked = {
+        let socket = socket.clone();
+        tokio::task::spawn_blocking(move || crate::hooks::request(&socket, "GET /", b"", None, Some(limit)))
+    };
+    let why = match tokio::time::timeout(limit, asked).await {
+        Ok(Ok(Ok(_))) => return None,
+        Ok(Ok(Err(e))) => e.to_string(),
+        Ok(Err(e)) => e.to_string(),
+        Err(e) => e.to_string(),
+    };
+    Some(format!(
+        "hooks の待ち受け（{}）が答えませんでした：{why}",
+        socket.display()
+    ))
 }
 
 #[cfg(test)]

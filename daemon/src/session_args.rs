@@ -24,8 +24,8 @@ use crate::log;
 pub use crate::mcp::Tools;
 use crate::util::{Run, run};
 
-/// The variables the relay reads: where to send, the hook server's secret, and the user's own status line command.
-pub const RELAY_URL_ENV: &str = "GASHO_STATUSLINE_URL";
+/// The variables the relay reads besides where to send (hooks::SOCKET_ENV): the hook server's secret, and the user's own
+/// status line command.
 pub const RELAY_SECRET_ENV: &str = "GASHO_STATUSLINE_SECRET";
 pub const RELAY_COMMAND_ENV: &str = "GASHO_STATUSLINE_COMMAND";
 
@@ -213,9 +213,10 @@ pub fn user_status_line(cwd: &Path, claude_dir: &Path) -> Option<StatusLineSetti
 
 /// The arguments and the environment that make a session's status line command the relay. The user's own status
 /// line keeps its padding and its interval, and the relay runs its command, so that the terminal shows what it showed.
-/// `more`: more settings to pass in the same `--settings` (the hooks).
+/// `socket`: the hook socket, which the hooks of the person's settings take from the environment too. `more`: more
+/// settings to pass in the same `--settings` (the hooks).
 pub fn status_line_launch(
-    port: u16,
+    socket: &Path,
     secret: Option<&str>,
     user: Option<&StatusLineSetting>,
     relay: &[String],
@@ -238,7 +239,10 @@ pub fn status_line_launch(
     let mut settings = more;
     settings.insert("statusLine".into(), Value::Object(status_line));
     let mut env = IndexMap::new();
-    env.insert(RELAY_URL_ENV.to_string(), format!("http://127.0.0.1:{port}/statusline"));
+    env.insert(
+        crate::hooks::SOCKET_ENV.to_string(),
+        socket.to_string_lossy().into_owned(),
+    );
     if let Some(s) = secret {
         env.insert(RELAY_SECRET_ENV.to_string(), s.to_string());
     }
@@ -280,12 +284,12 @@ pub fn chat_read_hooks(command: &[String], attachments: &Path) -> Map<String, Va
 pub const PERMISSION_TIMEOUT_S: u64 = 3600;
 
 /// The PermissionRequest hook to put in the `--settings` of the sessions Gasho starts, so that Claude's questions reach
-/// Gasho without "hooks install": `command` (its words) with the hook server's URL. The transcript cannot stand in for
-/// it: a question's dialog may open before Claude's reply has ended, and the transcript then has no record of the
-/// question until it is answered (2.1.332).
-pub fn question_hooks(command: &[String], port: u16) -> Map<String, Value> {
+/// Gasho without "hooks install": `command` (its words) with the hook socket. The transcript cannot stand in for it: a
+/// question's dialog may open before Claude's reply has ended, and the transcript then has no record of the question
+/// until it is answered (2.1.332).
+pub fn question_hooks(command: &[String], socket: &Path) -> Map<String, Value> {
     let mut words = command.to_vec();
-    words.push(crate::hooks::hook_url(port));
+    words.push(socket.to_string_lossy().into_owned());
     let mut hooks = Map::new();
     hooks.insert(
         "PermissionRequest".into(),

@@ -315,8 +315,8 @@ fn a_question_and_the_status_line_of_an_older_session_arrive_through_the_port_an
         assert!(said.starts_with("HTTP/1.1 403 Forbidden\r\n"), "{other}: {said}");
     }
     held.set_read_timeout(Some(Duration::from_millis(300))).unwrap();
-    let mut early = [0u8; 1];
-    assert!((&held).read(&mut early).is_err(), "answered by a hook through the port");
+    let early = (&held).read(&mut [0u8; 1]);
+    assert!(early.is_err(), "answered by a hook through the port");
     held.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
     let relay = home.command(&["hooks", "relay", &format!("http://127.0.0.1:{port}/hooks")]);
     assert_eq!(ended(start_hook(relay, &prompt)), (true, String::new()));
