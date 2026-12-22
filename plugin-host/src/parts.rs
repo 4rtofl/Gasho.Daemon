@@ -300,14 +300,8 @@ impl HubParts {
             }
             let slot = inner.slots.get_mut(&id).unwrap();
             let was = std::mem::replace(&mut slot.start, start);
-            if let Some(p) = slot.part.clone().filter(|p| p.sha256 == slot.start.sha256) {
-                *p.ctx.version.lock().unwrap() = slot.start.version.clone();
-                let (settings, shared) = (slot.start.settings.clone(), slot.start.shared.clone());
-                drop(inner);
-                Self::tell_settings(&p, &was.settings, settings);
-                for (key, value) in changed_keys(&was.shared, &shared) {
-                    Self::tell_shared(&p, key, value);
-                }
+            if let Some(p) = slot.part.as_ref().filter(|p| p.sha256 == slot.start.sha256) {
+                Self::tell(p, &was, &slot.start);
                 return;
             }
             if slot.starting.as_ref() == Some(&slot.start.sha256) {
@@ -329,6 +323,15 @@ impl HubParts {
         };
         self.launch(id, serial);
         self.changed();
+    }
+
+    /// Tells a part what changed in its plugin.start: its version, its settings, its shared values.
+    fn tell(p: &Part, was: &Start, now: &Start) {
+        *p.ctx.version.lock().unwrap() = now.version.clone();
+        Self::tell_settings(p, &was.settings, now.settings.clone());
+        for (key, value) in changed_keys(&was.shared, &now.shared) {
+            Self::tell_shared(p, key, value);
+        }
     }
 
     fn tell_settings(p: &Part, was: &Map<String, Value>, now: Map<String, Value>) {
@@ -487,6 +490,9 @@ impl HubParts {
             };
             slot.starting = None;
             slot.failed = None;
+            // What `start`, `settings` and `shared` changed while it was starting is only in the slot: told in the same
+            // lock, so that none is missed.
+            Self::tell(&part, &start, &slot.start);
             slot.part.replace(part.clone())
         };
         if let Some(old) = old {

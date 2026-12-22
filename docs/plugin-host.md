@@ -29,7 +29,7 @@ gasho-plugin-host --version                  # Gasho.Daemon の版
 - `plugin.start` で、`path` のファイル（64 MiB まで）を読み、SHA-256 が `sha256` と合うかを確かめ、`api` を受けられるか（major が同じで、minor が `2.0` 以下）を確かめてから、`lifecycle.init`、続けて `lifecycle.run` を呼びます。`init` が答えたら `plugin.status` で `running` を送ります。動かせないときは `failed` と理由を送ります
 - `plugin.status` は、いつも全部のプラグインの状態を送ります（`running`・起動中の `stopped`・`failed`）
 - `dataDir` は 0700 で作ります。part が開けるのはその中だけです
-- 同じ `sha256` の `plugin.start` は、版・設定・shared の変わったところを part に渡します（`changed`）
+- 同じ `sha256` の `plugin.start` は、版・設定・shared の変わったところを part に渡します（`changed`）。part が起動している途中に届いた `plugin.start`・`plugin.settings`・`plugin.shared` の変わったところは、`init` が答えたあとに渡します
 - 違う `sha256` の `plugin.start` は、新しい版を並べて起動します。新しい版が動くまでは古い版が呼び出しを受け、動いたら新しい版が受けます。古い版は、受けた呼び出しに答え終わるまで（130 秒まで）待ってから止めます
 - `plugin.stop` で `stop` を呼んで止め、一覧から外します
 - trap した part（限りを超えた、プラグインの不具合）は `failed` と理由を送り、1 秒から 60 秒まで間を空けて起動し直します。10 分間に 5 回止まると、新しい `plugin.start` まで起動しません。ほかの part は動き続けます

@@ -522,6 +522,9 @@ impl WasmPlugins {
                 return;
             };
             slot.starting = None;
+            // What `update` changed while it was starting is only in the slot: told in the same lock, so that none is
+            // missed.
+            Self::tell(&part, &entry, &slot.entry);
             slot.part = Some(part.clone());
             slot.failed = None;
         }
