@@ -62,12 +62,30 @@ fn install_takes_a_registration_or_nothing() {
             server: Some("http://g:7740".into()),
             code: Some("123456".into()),
             name: Some("box".into()),
+            allow_http: false,
+        })
+    );
+    // 4rtofl/Gasho.Daemon#389, 4: it takes no value.
+    assert_eq!(
+        parse_args(&args(&[
+            "--allow-http",
+            "--server",
+            "http://g:7740",
+            "--code",
+            "123456"
+        ])),
+        Ok(InstallArgs {
+            server: Some("http://g:7740".into()),
+            code: Some("123456".into()),
+            name: None,
+            allow_http: true,
         })
     );
     for bad in [
         &["--server", "http://g:7740"][..],
         &["--code", "1"],
         &["--name", "box"],
+        &["--allow-http"],
         &["--server", "--code", "1"],
         &["--code"],
         &["--version", "1.0.0"],

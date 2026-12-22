@@ -407,6 +407,239 @@ mod tests {
         assert!(server_url("nonsense").is_err());
     }
 
+    // 4rtofl/Gasho.Epic#1430: the same rule in gasho-daemon, gasho-senju and Gasho.GPUI.
+    #[test]
+    fn a_url_is_changed_by_itself_on_the_same_host_only_and_from_http_to_https_but_not_back() {
+        for (from, to) in [
+            ("http://box:7740", "http://box:7740"),
+            ("http://box:7740", "http://box:7742"),
+            ("http://box:7740", "HTTP://Box:7742/x"),
+            ("http://box", "http://box:7742"),
+            ("http://box:7740", "https://box"),
+            ("http://box:7740", "https://box:8443/"),
+            ("https://box", "https://box:8443"),
+            ("http://192.168.1.10:7740", "http://192.168.1.10:7742"),
+            ("http://[fd00::1]:7740", "http://[fd00::1]:7742"),
+        ] {
+            assert_eq!(may_follow(from, to), Ok(()), "{from} -> {to}");
+        }
+        for (from, to, why) in [
+            ("https://box", "http://box", NotFollowed::Http),
+            ("https://box", "http://box:7742", NotFollowed::Http),
+            ("http://box:7740", "http://elsewhere:7742", NotFollowed::OtherHost),
+            ("http://box:7740", "https://box.elsewhere.test", NotFollowed::OtherHost),
+            (
+                "http://192.168.1.10:7740",
+                "https://box.tail1234.ts.net",
+                NotFollowed::OtherHost,
+            ),
+            ("http://127.0.0.1:7740", "http://localhost:7742", NotFollowed::OtherHost),
+            ("http://[fd00::1]:7740", "http://[fd00::2]:7742", NotFollowed::OtherHost),
+            ("https://box", "http://elsewhere", NotFollowed::OtherHost),
+            ("http://box:7740", "http://me@box:7742", NotFollowed::UserName),
+            ("http://box:7740", "https://me:word@box", NotFollowed::UserName),
+            ("http://box:7740", "http://box@elsewhere", NotFollowed::UserName),
+            ("http://box:7740", "http://box:7742@elsewhere", NotFollowed::UserName),
+            ("http://box:7740", "ftp://box", NotFollowed::Invalid),
+            ("http://box:7740", "ws://box", NotFollowed::Invalid),
+            ("http://box:7740", "http://box:7742x", NotFollowed::Invalid),
+            ("http://box:7740", "http://box:+80", NotFollowed::Invalid),
+            ("http://box:7740", "http://", NotFollowed::Invalid),
+            ("http://box:7740", "box:7742", NotFollowed::Invalid),
+        ] {
+            assert_eq!(may_follow(from, to), Err(why), "{from} -> {to}");
+        }
+    }
+
+    /// Looks for the Gasho server on a network that has the `answers` alone: a URL, its status, and where it redirects
+    /// to (3xx) or its body. What was found, and the URLs asked.
+    fn discover(server: &str, answers: &[(&str, u16, &str)]) -> (Result<String, NoNewUrl>, Vec<String>) {
+        let asked = std::cell::RefCell::new(Vec::new());
+        let found = discover_with(server, |url| {
+            asked.borrow_mut().push(url.to_string());
+            let (_, status, text) = answers.iter().find(|(u, ..)| *u == url).ok_or("no such host")?;
+            let redirect = (300..400).contains(status);
+            Ok(Answer {
+                status: *status,
+                location: redirect.then(|| text.to_string()),
+                body: if redirect { String::new() } else { text.to_string() },
+            })
+        });
+        (found, asked.into_inner())
+    }
+
+    fn not_followed(to: &str, why: NotFollowed) -> Result<String, NoNewUrl> {
+        Err(NoNewUrl::NotFollowed { to: to.into(), why })
+    }
+
+    // 4rtofl/Gasho.Daemon#389, 1
+    #[test]
+    fn what_well_known_names_or_redirects_to_is_not_followed_from_https_to_http_to_another_host_or_with_a_user_name() {
+        let at = "https://box/.well-known/gasho-hub";
+        for (server, answer, to, why) in [
+            (
+                "https://box",
+                r#"{"hub":"http://box:7742"}"#,
+                "http://box:7742",
+                NotFollowed::Http,
+            ),
+            (
+                "https://box",
+                r#"{"hub":"https://elsewhere"}"#,
+                "https://elsewhere",
+                NotFollowed::OtherHost,
+            ),
+            (
+                "https://box",
+                r#"{"hub":"https://me:word@box"}"#,
+                "https://box",
+                NotFollowed::UserName,
+            ),
+        ] {
+            let (found, asked) = discover(server, &[(at, 200, answer)]);
+            assert_eq!(found, not_followed(to, why), "{answer}");
+            assert_eq!(asked, vec![at]);
+        }
+        // A redirect is looked at before it is followed: the URL it names is not asked.
+        for (location, to, why) in [
+            ("http://box/.well-known/gasho-hub", "http://box", NotFollowed::Http),
+            (
+                "https://elsewhere/.well-known/gasho-hub",
+                "https://elsewhere",
+                NotFollowed::OtherHost,
+            ),
+            (
+                "//elsewhere/.well-known/gasho-hub",
+                "https://elsewhere",
+                NotFollowed::OtherHost,
+            ),
+            ("https://me@box/x", "https://box", NotFollowed::UserName),
+        ] {
+            let (found, asked) = discover("https://box", &[(at, 302, location)]);
+            assert_eq!(found, not_followed(to, why), "{location}");
+            assert_eq!(asked, vec![at]);
+        }
+        // Also the second one.
+        let (found, asked) = discover(
+            "http://box:7740",
+            &[
+                ("http://box:7740/.well-known/gasho-hub", 301, "https://box/a"),
+                ("https://box/a", 307, "http://box:7742/a"),
+            ],
+        );
+        assert_eq!(found, not_followed("http://box:7742", NotFollowed::Http));
+        assert_eq!(asked, vec!["http://box:7740/.well-known/gasho-hub", "https://box/a"]);
+        // What is told of it is one line of visible characters.
+        let (found, _) = discover(
+            "https://box",
+            &[(at, 200, "{\"hub\":\"http://else\\nwhere\\u001b[1m\"}")],
+        );
+        assert_eq!(found, not_followed("http://else?where?[1m", NotFollowed::OtherHost));
+    }
+
+    // 4rtofl/Gasho.Daemon#389, 2
+    #[test]
+    fn another_port_of_the_same_host_and_https_in_place_of_http_are_followed_also_through_redirects() {
+        let at = "http://box:7740/.well-known/gasho-hub";
+        for (answer, found) in [
+            (r#"{"hub":"http://Box:7742/"}"#, "http://box:7742"),
+            (r#"{"hub":"https://box:443"}"#, "https://box"),
+            (r#"{"hub":"https://box:8443"}"#, "https://box:8443"),
+        ] {
+            assert_eq!(discover("http://box:7740", &[(at, 200, answer)]).0, Ok(found.into()));
+        }
+        let hub = r#"{"hub":"https://box:8443"}"#;
+        for (location, next) in [
+            ("https://box/.well-known/gasho-hub", "https://box/.well-known/gasho-hub"),
+            ("http://box:8080/hub?x=1", "http://box:8080/hub?x=1"),
+            ("//box:8080/hub", "http://box:8080/hub"),
+            ("/hub", "http://box:7740/hub"),
+            ("hub.json", "http://box:7740/.well-known/hub.json"),
+        ] {
+            let (found, asked) = discover("http://box:7740", &[(at, 302, location), (next, 200, hub)]);
+            assert_eq!(found, Ok("https://box:8443".into()), "{location}");
+            assert_eq!(asked, vec![at, next]);
+        }
+        // Redirects without an end, or to no http(s) URL, name no Gasho server.
+        for location in ["/.well-known/gasho-hub", "mailto:me", "ftp://box/"] {
+            assert!(
+                matches!(
+                    discover("http://box:7740", &[(at, 302, location)]).0,
+                    Err(NoNewUrl::NoAnswer(_))
+                ),
+                "{location}"
+            );
+        }
+    }
+
+    // 4rtofl/Gasho.Daemon#389, 3
+    #[test]
+    fn http_is_told_of_but_for_this_machine_and_tailscale() {
+        for quiet in [
+            "https://gasho.example",
+            "https://203.0.113.5:7742",
+            "http://localhost:7742",
+            "http://127.0.0.1:7742",
+            "http://127.1.2.3",
+            "http://[::1]:7742",
+            "http://[::ffff:127.0.0.1]:7742",
+            "http://100.64.0.1:7742",
+            "http://100.127.255.255:7742",
+            "http://[fd7a:115c:a1e0::1]:7742",
+            "http://box.tail1234.ts.net:7742",
+        ] {
+            assert_eq!(http_notice(quiet), None, "{quiet}");
+        }
+        for told in [
+            "http://box:7742",
+            "http://box.local:7742",
+            "http://192.168.1.10:7742",
+            "http://10.0.0.1",
+            "http://172.16.0.1:7742",
+            "http://169.254.1.1:7742",
+            "http://100.128.0.1:7742",
+            "http://[fd00::1]:7742",
+            "http://[fe80::1]:7742",
+            "http://203.0.113.5:7742",
+            "http://localhost.elsewhere.test:7742",
+            "http://127.0.0.1@box:7742",
+        ] {
+            let notice = http_notice(told).unwrap_or_else(|| panic!("nothing told of {told}"));
+            assert!(notice.contains("not encrypted"), "{notice}");
+        }
+    }
+
+    // 4rtofl/Gasho.Daemon#389, 4
+    #[test]
+    fn http_to_a_public_ip_address_is_registered_with_only_when_allowed() {
+        for public in [
+            "http://203.0.113.5:7742",
+            "HTTP://203.0.113.5/x",
+            "http://box@203.0.113.5:7742",
+            "http://100.128.0.1:7742",
+            "http://[2001:db8::1]:7742",
+            "http://[::ffff:203.0.113.5]:7742",
+        ] {
+            let e = register(public, "123456", "box", false).unwrap_err();
+            assert!(e.contains("--allow-http"), "{public}: {e}");
+            assert_eq!(may_register(public, true), Ok(()), "{public}");
+        }
+        for fine in [
+            "https://203.0.113.5:7742",
+            "http://127.0.0.1:7742",
+            "http://192.168.1.10:7742",
+            "http://100.64.0.1:7742",
+            "http://169.254.1.1:7742",
+            "http://[::1]:7742",
+            "http://[fd00::1]:7742",
+            "http://[fe80::1]:7742",
+            // Where a name goes can change: told of only.
+            "http://gasho.example:7742",
+        ] {
+            assert_eq!(may_register(fine, false), Ok(()), "{fine}");
+        }
+    }
+
     // hub-client.test.ts:17
     #[test]
     fn the_registration_is_saved_for_this_user_only_and_read_back_a_missing_or_incomplete_file_says_to_register_again()
