@@ -169,7 +169,7 @@ pub fn check(source: &str) -> Checked {
         match Program::new(source, document, facts) {
             Ok(made) => {
                 made.tries(&mut problems);
-                program = Some(made).filter(|_| !wrong(&problems));
+                program = (!wrong(&problems)).then_some(made);
             }
             Err(halt) => problems.push(halt.problem()),
         }

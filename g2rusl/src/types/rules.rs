@@ -601,7 +601,7 @@ fn element_chains<'a>(el: &'a Element, choices: &HashMap<Name, Vec<&'a str>>, fo
 }
 
 /// `state == "option"`, in either order.
-fn compared<'a>(e: &'a Expr) -> Option<(Name, &'a str)> {
+fn compared(e: &Expr) -> Option<(Name, &str)> {
     let ExprKind::Binary(Operator::Equal, two) = &e.kind else {
         return None;
     };

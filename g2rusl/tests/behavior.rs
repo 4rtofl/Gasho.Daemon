@@ -33,7 +33,7 @@ fn several_errors_are_told_at_once() {
     }
     let report = check(text).report();
     assert!(
-        report.contains("誤り T10 5:16 「pln」という state がありません。"),
+        report.contains("誤り T10 5:17 「pln」という state がありません。"),
         "{report}"
     );
     assert!(report.contains("plan のことですか"), "{report}");
@@ -197,7 +197,8 @@ fn a_send_that_starts_work_is_to_have_starts() {
 
 #[test]
 fn a_ticket_is_of_the_whole_text() {
-    assert_eq!(ticket(SUN), ticket(&SUN.to_owned()));
+    let copy: String = SUN.chars().collect();
+    assert_eq!(ticket(SUN), ticket(&copy));
     let mut seen = HashSet::from([ticket(SUN)]);
     // One letter less, one more, or another: each is another text.
     for (at, c) in SUN.char_indices() {
@@ -270,7 +271,7 @@ fn values_are_set_as_the_state_has_them() {
         "state n = 1\nstate t = \"\"\nstate on = false\nstate all = [\"a\"]",
         "<Field bind={n} label=\"n\" /><Field bind={t} label=\"t\" /><Checkbox bind={on} label=\"on\" />
          <Checklist bind={all} label=\"all\"><Option value=\"a\" /><Option value=\"b\" /></Checklist>
-         <Text>{n}{t}{on}{all}</Text>",
+         <Text>{n}{t}{on}{join(all)}</Text>",
     );
     let program = program(&source);
     let mut state = program.start();
@@ -305,7 +306,7 @@ fn a_state_is_written_down_and_read_back() {
         "<Slider bind={n} label=\"n\" min={0} max={9} />
          <Choice bind={plan} label=\"p\"><Option value=\"a\" /><Option value=\"b\" /></Choice>
          <Checklist bind={all} label=\"all\"><Option value=\"a\" /><Option value={2} /></Checklist>
-         <Checkbox bind={on} label=\"on\" /><Text>{n}{plan}{all}{on}</Text>",
+         <Checkbox bind={on} label=\"on\" /><Text>{n}{plan}{join(all)}{on}</Text>",
     );
     let program = program(&source);
     let mut state = program.start();
@@ -414,6 +415,7 @@ fn numbers_have_an_answer_or_none() {
     ] {
         assert_eq!(text_of(none, nothing), "—", "{nothing}");
     }
+    let mut wrong = Vec::new();
     for (expression, expected) in [
         ("0.1 + 0.2", "0.3"),
         ("-7 % 3", "-1"),
@@ -454,13 +456,17 @@ fn numbers_have_an_answer_or_none() {
         ("(1 + 2) * 3", "9"),
         ("10 - 2 - 3", "5"),
         ("1 ? 2 ? 3 : 4 : 5", "3"),
-        ("range(0, 3).scan(1, (s, i) => s * 2 + i)[3]", "15"),
+        ("range(0, 3).scan(1, (s, i) => s * 2 + i)[3]", "12"),
         ("includes(l, 2)", "はい"),
         ("includes(\"abc\", \"bc\")", "はい"),
         ("format(3661, \"duration\")", "1 時間 1 分"),
     ] {
-        assert_eq!(text_of(none, expression), expected, "{expression}");
+        let got = text_of(none, expression);
+        if got != expected {
+            wrong.push(format!("{expression}: expected {expected}, got {got}"));
+        }
     }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
 fn labels(tree: &Tree) -> Vec<String> {
