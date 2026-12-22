@@ -122,7 +122,7 @@ impl Drop for Daemon {
     }
 }
 
-/// The first line of the next request on `r`; the rest of it is read too.
+/// The first line of the next request on `r`, and its body after it.
 fn request(r: &mut BufReader<TcpStream>) -> Option<String> {
     let mut first = String::new();
     r.read_line(&mut first).ok()?;
@@ -141,12 +141,13 @@ fn request(r: &mut BufReader<TcpStream>) -> Option<String> {
             length = value.trim().parse().ok()?;
         }
     }
-    r.read_exact(&mut vec![0; length]).ok()?;
-    Some(first.trim().to_string())
+    let mut body = vec![0; length];
+    r.read_exact(&mut body).ok()?;
+    Some(format!("{} {}", first.trim(), String::from_utf8_lossy(&body)))
 }
 
 /// Something on 127.0.0.1 that registers every machine, opens no WebSocket, and names `hub` at /.well-known/gasho-hub
-/// (404 when None). As a proxy, it is whatever host it is asked for. Its URL, and the first lines of its requests.
+/// (404 when None). As a proxy, it is whatever host it is asked for. Its URL, and its requests (`request`).
 fn web(hub: Option<String>) -> (String, Lines) {
     let l = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}", l.local_addr().unwrap());
@@ -241,6 +242,46 @@ fn register_takes_http_to_a_public_ip_address_only_with_allow_http() {
     assert_eq!(m.server().as_deref(), Some("http://203.0.113.5:7742"));
     assert!(out.contains("not encrypted"), "{out}");
     assert_eq!(asked.lock().unwrap().len(), 2, "{asked:?}");
+}
+
+// 4, with the code in GASHO_CODE (4rtofl/Gasho.Daemon#388)
+#[test]
+fn a_code_in_gasho_code_goes_over_http_to_a_public_ip_address_only_with_allow_http() {
+    let (proxy, asked) = web(None);
+    let m = Machine::new("env");
+    let run = |args: &[&str]| {
+        let mut c = m.command(args);
+        c.args(["--server", "http://203.0.113.5:7742"])
+            .env("GASHO_CODE", "K7QX-2M9D")
+            .env("ALL_PROXY", &proxy)
+            // `install` is not to get as far as the service manager.
+            .env("PATH", "/nonexistent");
+        c.output().unwrap()
+    };
+    for command in ["register", "install"] {
+        let o = run(&[command]);
+        let (out, err) = texts(&o);
+        assert!(!o.status.success(), "{command}: {out}{err}");
+        assert!(
+            err.contains("not registered") && err.contains("--allow-http"),
+            "{command}: {err}"
+        );
+        assert!(
+            !out.contains("K7QX-2M9D") && !err.contains("K7QX-2M9D"),
+            "{command}: {out}{err}"
+        );
+        assert_eq!(m.registration(), None, "{command}");
+        assert!(asked.lock().unwrap().is_empty(), "{command}");
+    }
+    assert!(!m.home.join("installed").exists());
+
+    let o = run(&["register", "--allow-http"]);
+    let (out, err) = texts(&o);
+    assert!(o.status.success(), "{out}{err}");
+    assert_eq!(m.server().as_deref(), Some("http://203.0.113.5:7742"));
+    assert!(out.contains("not encrypted"), "{out}");
+    let asked = asked.lock().unwrap();
+    assert!(asked.last().unwrap().contains("K7QX-2M9D"), "{asked:?}");
 }
 
 // 3

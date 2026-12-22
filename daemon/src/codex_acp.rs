@@ -39,6 +39,7 @@ pub static CODEX: Flavor = Flavor {
     options: true,
     shell: true,
     as_codex: true,
+    names_mcp_server: false,
 };
 
 /// The version on `codex-acp --version`'s line ("@agentclientprotocol/codex-acp 2.16.1").

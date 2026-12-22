@@ -9,6 +9,7 @@
 #
 #   curl -fsSL https://gasho.4rtofl.org/daemon/install.sh | sh
 #   curl -fsSL https://gasho.4rtofl.org/daemon/install.sh | sh -s -- --server URL --code CODE [--name NAME] [--allow-http]
+#   curl -fsSL https://gasho.4rtofl.org/daemon/install.sh | GASHO_CODE=CODE sh -s -- --server URL [--name NAME] [--allow-http]
 #
 # It downloads the release of this machine (darwin-arm64, linux-x64) into a temporary folder, checks its SHA-256,
 # unpacks it, and runs its `gasho-daemon install` with the arguments given here, which puts it in
@@ -59,6 +60,9 @@ sha256() {
 }
 
 main() {
+  # The registration code of the environment is for gasho-daemon install below, not for what else is run here.
+  registration_code=${GASHO_CODE:-}
+  unset GASHO_CODE
   case "$VERSION" in
     @*) fail "this is the template of install.sh; a release writes its version into it (scripts/pack.ts)" ;;
   esac
@@ -94,7 +98,7 @@ main() {
 
   # Not from this script's stdin (curl … | sh reads the script from it).
   code=0
-  "$tmp/release/gasho-daemon" install "$@" </dev/null || code=$?
+  GASHO_CODE="$registration_code" "$tmp/release/gasho-daemon" install "$@" </dev/null || code=$?
   exit "$code"
 }
 
