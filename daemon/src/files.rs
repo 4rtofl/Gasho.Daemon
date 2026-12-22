@@ -13,7 +13,9 @@ use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
 use base64::Engine;
-use gasho_protocol::{DirEntry, DirEntryKind, DirListing, FileContent, FileContentImage, FileStamp, Int};
+use gasho_protocol::{
+    DirEntry, DirEntryKind, DirListing, FileContent, FileContentImage, FileContentOtherImage, FileStamp, Int,
+};
 use sha2::{Digest, Sha256};
 use tokio::io::AsyncReadExt;
 
@@ -45,6 +47,16 @@ fn image_type(rel: &str) -> Option<&'static str> {
         ".avif" => "image/avif",
         ".bmp" => "image/bmp",
         ".ico" => "image/x-icon",
+        _ => return None,
+    })
+}
+
+/// Images that not every screen draws (Chromium draws neither), by their extension: FileContent's `other_image`.
+fn other_image_type(rel: &str) -> Option<&'static str> {
+    Some(match extname(rel).to_lowercase().as_str() {
+        ".tif" | ".tiff" => "image/tiff",
+        ".heic" => "image/heic",
+        ".heif" => "image/heif",
         _ => return None,
     })
 }
@@ -392,7 +404,8 @@ pub async fn read_file_at(root: &Path, rel: &str) -> Result<FileContent, Failed>
         return Err(fail(format!("ふつうのファイルではないので、開けません：{rel}")));
     }
     let mime = image_type(rel);
-    let limit = if mime.is_some() {
+    let other_mime = other_image_type(rel);
+    let limit = if mime.or(other_mime).is_some() {
         MAX_IMAGE_BYTES
     } else {
         MAX_TEXT_BYTES
@@ -402,6 +415,7 @@ pub async fn read_file_at(root: &Path, rel: &str) -> Result<FileContent, Failed>
         hash: None,
         image: None,
         mtime: Int(mtime_ms(&st)),
+        other_image: None,
         path: rel.into(),
         size: Int(st.len() as i64),
         text: None,
@@ -422,11 +436,20 @@ pub async fn read_file_at(root: &Path, rel: &str) -> Result<FileContent, Failed>
         return Ok(known);
     }
     known.hash = Some(sha256(&bytes));
+    let data = || base64::engine::general_purpose::STANDARD.encode(&bytes);
     if let Some(mime) = mime {
         known.image = Some(FileContentImage {
             mime: mime.into(),
-            data: base64::engine::general_purpose::STANDARD.encode(&bytes),
+            data: data(),
         });
+        return Ok(known);
+    }
+    if let Some(mime) = other_mime {
+        known.other_image = Some(FileContentOtherImage {
+            mime: mime.into(),
+            data: data(),
+        });
+        known.binary = Some(true);
         return Ok(known);
     }
     match decode_text(&bytes) {

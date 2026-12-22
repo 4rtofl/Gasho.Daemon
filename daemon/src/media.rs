@@ -30,9 +30,10 @@ pub const MAX_MEDIA_PART: i64 = 1024 * 1024;
 const OTHER_MIME: &str = "application/octet-stream";
 
 /// Images and videos, by the extension of their names, and the type a browser is told. SVG is shown as an image too
-/// (it runs no script there). Any other file is told as bytes only (OTHER_MIME), for a browser to download.
+/// (it runs no script there). An ICO, a TIFF and a HEIC say their type, but are listed as files to save: not every screen
+/// draws them. Any other file is told as bytes only (OTHER_MIME), for a browser to download.
 fn media_type(file: &str) -> Option<(SentFileKind, &'static str)> {
-    use SentFileKind::{Image, Video};
+    use SentFileKind::{File, Image, Video};
     Some(match extname(file).to_lowercase().as_str() {
         ".png" => (Image, "image/png"),
         ".jpg" | ".jpeg" => (Image, "image/jpeg"),
@@ -41,6 +42,10 @@ fn media_type(file: &str) -> Option<(SentFileKind, &'static str)> {
         ".avif" => (Image, "image/avif"),
         ".bmp" => (Image, "image/bmp"),
         ".svg" => (Image, "image/svg+xml"),
+        ".ico" => (File, "image/x-icon"),
+        ".tif" | ".tiff" => (File, "image/tiff"),
+        ".heic" => (File, "image/heic"),
+        ".heif" => (File, "image/heif"),
         ".mp4" | ".m4v" => (Video, "video/mp4"),
         ".mov" => (Video, "video/quicktime"),
         ".webm" => (Video, "video/webm"),

@@ -5057,6 +5057,23 @@ impl ::std::convert::TryFrom<::std::string::String> for EffortLevel {
 ///    "mtime": {
 ///      "$ref": "#/definitions/Int"
 ///    },
+///    "otherImage": {
+///      "description": "An image that not every screen can draw (a TIFF or a HEIC), up to 5 MB too: `binary` is true with it, so that a screen that does not know this field says so as before. Absent from a gasho-daemon before 4rtofl/Gasho.Daemon#377.",
+///      "type": "object",
+///      "required": [
+///        "data",
+///        "mime"
+///      ],
+///      "properties": {
+///        "data": {
+///          "type": "string"
+///        },
+///        "mime": {
+///          "type": "string"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
 ///    "path": {
 ///      "description": "As asked for: from the session's folder, \"/\"-separated.",
 ///      "type": "string"
@@ -5091,6 +5108,12 @@ pub struct FileContent {
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub image: ::std::option::Option<FileContentImage>,
     pub mtime: crate::int::Int,
+    #[serde(
+        rename = "otherImage",
+        default,
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub other_image: ::std::option::Option<FileContentOtherImage>,
     ///As asked for: from the session's folder, "/"-separated.
     pub path: ::std::string::String,
     pub size: crate::int::Int,
@@ -5138,6 +5161,41 @@ pub struct FileContentImage {
 }
 impl ::std::convert::From<&FileContentImage> for FileContentImage {
     fn from(value: &FileContentImage) -> Self {
+        value.clone()
+    }
+}
+///An image that not every screen can draw (a TIFF or a HEIC), up to 5 MB too: `binary` is true with it, so that a screen that does not know this field says so as before. Absent from a gasho-daemon before 4rtofl/Gasho.Daemon#377.
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "An image that not every screen can draw (a TIFF or a HEIC), up to 5 MB too: `binary` is true with it, so that a screen that does not know this field says so as before. Absent from a gasho-daemon before 4rtofl/Gasho.Daemon#377.",
+///  "type": "object",
+///  "required": [
+///    "data",
+///    "mime"
+///  ],
+///  "properties": {
+///    "data": {
+///      "type": "string"
+///    },
+///    "mime": {
+///      "type": "string"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct FileContentOtherImage {
+    pub data: ::std::string::String,
+    pub mime: ::std::string::String,
+}
+impl ::std::convert::From<&FileContentOtherImage> for FileContentOtherImage {
+    fn from(value: &FileContentOtherImage) -> Self {
         value.clone()
     }
 }

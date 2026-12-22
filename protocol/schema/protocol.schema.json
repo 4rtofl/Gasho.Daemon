@@ -2318,6 +2318,23 @@
         "mtime": {
           "$ref": "#/definitions/Int"
         },
+        "otherImage": {
+          "additionalProperties": false,
+          "description": "An image that not every screen can draw (a TIFF or a HEIC), up to 5 MB too: `binary` is true with it, so that a screen that does not know this field says so as before. Absent from a gasho-daemon before 4rtofl/Gasho.Daemon#377.",
+          "properties": {
+            "data": {
+              "type": "string"
+            },
+            "mime": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "mime",
+            "data"
+          ],
+          "type": "object"
+        },
         "path": {
           "description": "As asked for: from the session's folder, \"/\"-separated.",
           "type": "string"
