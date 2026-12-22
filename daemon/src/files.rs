@@ -579,6 +579,56 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn images_are_sent_with_their_type() {
+        let tmp = tempfile::tempdir().unwrap();
+        for (name, mime) in [
+            ("a.png", "image/png"),
+            ("a.jpg", "image/jpeg"),
+            ("a.JPEG", "image/jpeg"),
+            ("a.gif", "image/gif"),
+            ("a.webp", "image/webp"),
+            ("a.avif", "image/avif"),
+            ("a.bmp", "image/bmp"),
+            ("a.ico", "image/x-icon"),
+        ] {
+            std::fs::write(tmp.path().join(name), b"a\0b").unwrap();
+            let f = read_file_at(tmp.path(), name).await.unwrap();
+            let image = f.image.unwrap();
+            assert_eq!((image.mime.as_str(), image.data.as_str()), (mime, "YQBi"), "{name}");
+            assert_eq!((f.other_image, f.binary), (None, None), "{name}");
+        }
+    }
+
+    // A screen that does not know `otherImage` goes on saying that the file is not text: Chromium draws neither.
+    #[tokio::test]
+    async fn a_tiff_or_a_heic_is_sent_apart_from_the_images_every_screen_draws() {
+        let tmp = tempfile::tempdir().unwrap();
+        for (name, mime) in [
+            ("a.tif", "image/tiff"),
+            ("a.tiff", "image/tiff"),
+            ("a.heic", "image/heic"),
+            ("a.heif", "image/heif"),
+            ("B.TIF", "image/tiff"),
+            ("B.TIFF", "image/tiff"),
+            ("B.HEIC", "image/heic"),
+            ("B.HEIF", "image/heif"),
+        ] {
+            std::fs::write(tmp.path().join(name), b"a\0b").unwrap();
+            let f = read_file_at(tmp.path(), name).await.unwrap();
+            let image = f.other_image.unwrap();
+            assert_eq!((image.mime.as_str(), image.data.as_str()), (mime, "YQBi"), "{name}");
+            assert_eq!((f.image, f.binary, f.too_large), (None, Some(true), None), "{name}");
+        }
+        for (name, size) in [("most.tiff", MAX_IMAGE_BYTES), ("more.tiff", MAX_IMAGE_BYTES + 1)] {
+            std::fs::write(tmp.path().join(name), vec![0; size]).unwrap();
+        }
+        let f = read_file_at(tmp.path(), "most.tiff").await.unwrap();
+        assert_eq!((f.other_image.is_some(), f.too_large), (true, None));
+        let f = read_file_at(tmp.path(), "more.tiff").await.unwrap();
+        assert_eq!((f.other_image, f.binary, f.too_large), (None, None, Some(true)));
+    }
+
+    #[tokio::test]
     async fn lists_reads_and_writes_inside_the_folder() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().join("root");
