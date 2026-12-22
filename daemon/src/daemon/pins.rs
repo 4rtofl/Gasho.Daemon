@@ -116,8 +116,7 @@ impl Daemon {
             .managed()
             .find(session_id)
             .map_or_else(|| session_id.to_string(), |m| m.session_id.clone());
-        let listed =
-            self.state.lock().unwrap().tracked.contains_key(&id) || self.codex.has(&id) || self.antigravity.has(&id);
+        let listed = self.state.lock().unwrap().tracked.contains_key(&id) || self.codex.has(&id) || self.acp_has(&id);
         if !listed {
             return error("このセッションは一覧にありません。");
         }
