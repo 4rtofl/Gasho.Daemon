@@ -80,6 +80,33 @@ const COMMAND_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// What Claude Code's sessions of an account keep apart from "home": its login.
 const CLAUDE_OWN: [&str; 2] = [".credentials.json", ".claude.json"];
+/// What the person answered Claude Code at its first start, in its .claude.json (Claude Code 2.1.355): an account's
+/// folder without them has its sessions stop at those screens (the theme, Claude in Chrome), which nobody answers, or
+/// show the notices of a first start again (4rtofl/Gasho.Epic#1325). Only these are ever taken from "home"'s: the rest
+/// of that file is the account's (oauthAccount, userID, projects, caches) or counts what was done with it.
+const CLAUDE_FIRST_START: [&str; 16] = [
+    // The theme and the login.
+    "hasCompletedOnboarding",
+    "lastOnboardingVersion",
+    // Claude in Chrome: its first screen, and whether sessions use the browser.
+    "hasCompletedClaudeInChromeOnboarding",
+    "claudeInChromeDefaultEnabled",
+    // Notices seen.
+    "hasSeenAutoModeEntryWarning",
+    "hasSeenAutoModeOutsideReadPrompt",
+    "hasSeenTasksHint",
+    "lastReleaseNotesSeen",
+    "lastClawdEntranceVersion",
+    "hasUsedRemoteControl",
+    // How this machine's Claude Code was installed and is updated: one for every account.
+    "autoUpdates",
+    "autoUpdatesProtectedForNative",
+    "installMethod",
+    // Done once to the plugins and settings, which every account's folder links to.
+    "officialMarketplaceAutoInstallAttempted",
+    "officialMarketplaceAutoInstalled",
+    "opusProMigrationComplete",
+];
 /// The folders of "home" where gasho-daemon reads Claude Code's conversations and running sessions.
 const CLAUDE_READ: [&str; 2] = ["projects", "sessions"];
 /// What Codex's sessions of an account keep apart from "home": its login, and the socket of its app-server.
@@ -473,6 +500,49 @@ pub fn keep_only(dir: &Path, own: &[&str]) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Adds to the .claude.json of an account's folder, `own`, the answers to Claude Code's first start (CLAUDE_FIRST_START)
+/// that `home`, that of "home", has and it does not. What it has stays, and it is written only when an answer is added:
+/// Claude Code may be running with it. Nothing is added when `home` is not there.
+fn add_first_start_answers(home: &Path, own: &Path) -> Result<(), String> {
+    let Some(mut answers) = json_object(home)? else {
+        return Ok(());
+    };
+    let kept = json_object(own)?;
+    let mut all = kept.unwrap_or_default();
+    let before = all.len();
+    for name in CLAUDE_FIRST_START {
+        if !all.contains_key(name)
+            && let Some(answer) = answers.remove(name)
+        {
+            all.insert(name.into(), answer);
+        }
+    }
+    if all.len() == before {
+        return Ok(());
+    }
+    // Written beside it (0600), then put in its place: Claude Code never reads half of it.
+    let tmp = own.with_file_name(format!(".claude.json.{}.tmp", random_uuid()));
+    let text = format!("{}\n", Value::Object(all));
+    crate::terminal::write_private(&tmp, &text)
+        .and_then(|()| std::fs::rename(&tmp, own))
+        .map_err(|e| {
+            let _ = std::fs::remove_file(&tmp);
+            format!("cannot write {} {e}", own.display())
+        })
+}
+
+/// The JSON object in `file`; None when it is not there. The error does not tell what the file holds.
+fn json_object(file: &Path) -> Result<Option<serde_json::Map<String, Value>>, String> {
+    let text = match std::fs::read_to_string(file) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("cannot read {} {e}", file.display())),
+    };
+    serde_json::from_str(&text)
+        .map(Some)
+        .map_err(|_| format!("{} is not a JSON object", file.display()))
+}
+
 /// A login whose CLI has given the URL: Claude Code's or agy's CLI waiting for the code, or Codex's app-server and its
 /// login.
 enum Started {
@@ -718,7 +788,7 @@ impl Accounts {
     }
 
     /// The account `id`, ready for a process of the agent to start with: `env`, with a link in its folder for each
-    /// entry "home" has. Every start of an agent's session goes through here, with the account the session runs with.
+    /// entry "home" has, and for Claude Code the answers to its first start (4rtofl/Gasho.Epic#1325). Every start of an agent's session goes through here, with the account the session runs with.
     pub fn prepare(&self, agent: Agent, id: &str) -> Vec<(String, String)> {
         if id != HOME {
             let dir = self.dir(agent, id);
@@ -738,8 +808,19 @@ impl Accounts {
                     dir.display()
                 );
             }
+            if agent == Agent::Claude {
+                self.answer_first_start(&dir);
+            }
         }
         self.env(agent, id)
+    }
+
+    /// Gives the folder `dir` of an account of Claude Code the answers "home" has to its first start. One that cannot be
+    /// given them is used as it is.
+    fn answer_first_start(&self, dir: &Path) {
+        if let Err(e) = add_first_start_answers(&self.o.claude_json, &dir.join(".claude.json")) {
+            log!("cannot copy the answers to Claude Code's first start {e}");
+        }
     }
 
     /// Makes the folder `dir` of an account of `agent` hold a link to each entry of "home" but its own, at each level.
@@ -1296,8 +1377,10 @@ impl Accounts {
         let key_file = self.key_file(&id);
         let made = (|| {
             std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&dir)?;
-            // Claude Code asks a folder without it to go through its first start (the theme, the login).
+            // Claude Code asks a folder without it to go through its first start (the theme, the login): also where
+            // "home" never did.
             crate::terminal::write_private(&dir.join(".claude.json"), "{\"hasCompletedOnboarding\":true}\n")?;
+            self.answer_first_start(&dir);
             link_shared(&self.home_dir(Agent::Claude), &dir, &CLAUDE_OWN)?;
             api::write_key(&key_file, key)
         })();
@@ -1482,6 +1565,10 @@ impl Accounts {
                 log!("cannot make the folder {} of the account {e}", dir.display());
                 "アカウントのフォルダーを用意できませんでした。".to_string()
             })?;
+        // Its CLI has ended: what the login wrote in .claude.json is there, and stays.
+        if agent == Agent::Claude {
+            self.answer_first_start(&dir);
+        }
         let full = self.ids(agent).len() >= MAX_ACCOUNTS;
         if full {
             return Err(format!("保存できるアカウントは {MAX_ACCOUNTS} 個までです。"));

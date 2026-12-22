@@ -22,8 +22,8 @@ gasho-daemon は、working server に Claude Code と Codex のアカウント�
 | `daemon.json` | Gasho サーバーへの登録（マシンのトークン） | 0600 |
 | `accounts.json` | アカウントの id の一覧と既定、Claude Code のアカウントの CVP の設定（`claude.cvp`：CVP が有効と言われたアカウントの id。`account.cvp.set`、4rtofl/Gasho.Epic#1069）。認証情報は入らない | 0600 |
 | `accounts/`・`accounts/<claude\|codex\|antigravity>/` | アカウントごとのフォルダーを入れる | 0700 |
-| `accounts/claude/<id>/` | そのアカウントの `CLAUDE_CONFIG_DIR`。自分のものは `.credentials.json`（Claude Code のログイン。Linux では平文、macOS では Keychain の、`CLAUDE_CONFIG_DIR` ごとの項目）と `.claude.json`。ほかは `~/.claude` へのリンク | 0700 |
-| `accounts/claude/<id>/`（API 接続） | その API 接続の `CLAUDE_CONFIG_DIR`。自分のものは `.claude.json`（初回の設定を済ませたしるしだけ）。`.credentials.json` は無く、`~/.claude` のものもリンクしない。ほかは `~/.claude` へのリンク | 0700 |
+| `accounts/claude/<id>/` | そのアカウントの `CLAUDE_CONFIG_DIR`。自分のものは `.credentials.json`（Claude Code のログイン。Linux では平文、macOS では Keychain の、`CLAUDE_CONFIG_DIR` ごとの項目）と `.claude.json`（下の「初めての起動の答え」）。ほかは `~/.claude` へのリンク | 0700 |
+| `accounts/claude/<id>/`（API 接続） | その API 接続の `CLAUDE_CONFIG_DIR`。自分のものは `.claude.json`（初回の設定を済ませたしるしと、下の「初めての起動の答え」）。`.credentials.json` は無く、`~/.claude` のものもリンクしない。ほかは `~/.claude` へのリンク | 0700 |
 | `accounts/api-keys/<id>` | API 接続の API キー（平文、1 行）。`accounts.json` には、名前・URL・モデル名・コンテキストのトークン数を入れ、キーは入れない | 0600（フォルダーは 0700） |
 | `accounts/api-conversations.json` | API 接続で動いた会話の id と、その API 接続の id。Gasho から消したあとに開き直した会話を、既定のアカウントへ送らないため | 0600 |
 | `terminals/<名前>.json` | セッションの端末の設定。API 接続のセッションでは、環境の `ANTHROPIC_AUTH_TOKEN` にキーが入る。セッションが終わると消える | 0600（フォルダーは 0700） |
@@ -35,6 +35,14 @@ gasho-daemon は、working server に Claude Code と Codex のアカウント�
 
 - gasho-daemon は、このモードでフォルダーとファイルを作る。起動のたびに、state のフォルダー・`accounts.json`・`accounts/` の下のフォルダー（リンクの先はたどらない）・API 接続のキーのファイルのモードを確かめ、広すぎれば狭めてログに出す（`daemon/src/accounts/guard.rs`）
 - 狭められないとき（ほかの利用者のフォルダーなど）は、ログに出し、`gasho-daemon doctor` の「アカウントの保護」に、そのファイルと直すコマンドを出す
+
+## 初めての起動の答え（4rtofl/Gasho.Epic#1325）
+
+Claude Code は、`.claude.json` に初めての起動の答えが無いと、テーマや Claude in Chrome の画面を出して待ちます。アカウントのフォルダーの `.claude.json` は home のものと別なので、そのままでは、足したアカウントのセッションが起動できません。
+
+- gasho-daemon は、home の `~/.claude.json` から、決めた名前の答え（`daemon/src/accounts.rs` の `CLAUDE_FIRST_START`。初めての起動を済ませたしるし、Claude in Chrome を使うか、見た案内、Claude Code の入れ方と自動更新）だけを写す。`oauthAccount`・`userID`・`projects`・キャッシュなど、ほかの項目は写さない
+- 写すのは、ログインで足したアカウントを保存するとき、API 接続を足すとき、home でないアカウントでセッションを起動する前（起動・起動し直し・fork）。フォルダーにすでにある値は変えず、home に無い答えは足さない。足すものが無ければ書かない
+- どちらかの `.claude.json` を読めないときは、ログに出し、そのまま起動する。home の `~/.claude.json` には書かない
 
 ## Antigravity のアカウント（4rtofl/Gasho.Daemon#231）
 
