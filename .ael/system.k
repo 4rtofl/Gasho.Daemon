@@ -40,6 +40,11 @@ ael.Requirement("host_plugins_and_automations") {
     statement = "プラグインの daemon の部分を動かし、GitHub の出来事や時刻をきっかけにセッションを起動する自動処理を動かす。"
 }
 
+ael.Requirement("show_moving_replies") {
+    title = "動く部品を返答に置く"
+    statement = "エージェントが G2RUSL の文で書いた動く部品を、書いたエージェントには検査の結果で返し、Gasho の画面には同じ読み方で見せる（4rtofl/Gasho.Epic#1460）。"
+}
+
 ael.Constraint("protocol_is_generated") {
     title = "protocol の型は作ったもの"
     category = "compatibility"
@@ -57,6 +62,28 @@ ael.Constraint("legacy_terminal_protocol") {
 }
 
 # ---- 不変条件 ----
+
+ael.Invariant("g2rusl_always_ends") {
+    title = "G2RUSL の文は必ず終わる"
+    category = "security"
+    statement = "どんな文を渡しても、検査と計算は panic せず、上限（g2rusl/src/limits.rs）の中で終わり、上限を超えた文は誤り（D09）になる。"
+    description = "文はエージェントが書くもので、信用しない。gasho-daemon は panic = \"abort\" なので、1 つの文の panic で全部のセッションの画面が切れる。"
+    scope = [ref.component("g2rusl")]
+}
+
+ael.Invariant("g2rusl_same_in_same_out") {
+    title = "同じ値から同じ画面の木"
+    category = "consistency"
+    statement = "同じ文・利用者の値・アプリが渡す今の値（時刻も）からは、いつも同じ画面の木と文ができる。"
+    scope = [ref.component("g2rusl")]
+}
+
+ael.Invariant("g2rusl_state_not_trusted") {
+    title = "書き出した値を信用しない"
+    category = "security"
+    statement = "読み戻した利用者の値のうち、文に無い名前・違う種類・長すぎる値・範囲の外の値は捨て、初めの値にする。計算が上限で止まったときは、利用者の値を変えない。"
+    scope = [ref.component("g2rusl")]
+}
 
 ael.Invariant("unknown_read_as_unrecognized") {
     title = "知らない値は Unrecognized"
@@ -168,6 +195,24 @@ impl.Bind(ref.component("plugin_host")) {
     owns = [impl.glob("plugin-host/**")]
 }
 
+ael.Component("g2rusl") {
+    title = "G2RUSL の読み取り・検査・計算"
+    statement = "エージェントが返答に置く、動く部品の言葉 G2RUSL の文を読み、検査し、画面の木と文を計算する crate（4rtofl/Gasho.Daemon#409）。"
+    description = "gasho-daemon の検査と Gasho.GPUI の表示が、同じ crate を使う。package 名とディレクトリ名が同じなので、crate 名の回り道（crate_name_workaround）は要らない。"
+    satisfies = [ref.requirement("show_moving_replies")]
+    preserves = [ref.invariant("g2rusl_always_ends"), ref.invariant("g2rusl_same_in_same_out"), ref.invariant("g2rusl_state_not_trusted")]
+    forbids = [
+        ael.Forbid(ref.component("daemon")) {per = [ref.decision("g2rusl_only_calculates")]}
+        ael.Forbid(ref.component("protocol")) {per = [ref.decision("g2rusl_only_calculates")]}
+        ael.Forbid(ref.component("wasm_host")) {per = [ref.decision("g2rusl_only_calculates")]}
+        ael.Forbid(ref.component("terminal_host")) {per = [ref.decision("g2rusl_only_calculates")]}
+    ]
+}
+
+impl.Bind(ref.component("g2rusl")) {
+    owns = [impl.glob("g2rusl/**")]
+}
+
 ael.Component("protogen") {
     title = "protocol の型を作る道具"
     statement = "protocol の JSON Schema から Rust の型を作る道具で、protocol/generate.sh だけが動かす。"
@@ -242,6 +287,14 @@ ael.Decision("terminal_host_apart") {
     motivated_by = [ref.constraint("legacy_terminal_protocol"), ref.invariant("sessions_outlive_daemon")]
 }
 
+ael.Decision("g2rusl_only_calculates") {
+    title = "G2RUSL は計算だけ"
+    statement = "g2rusl は計算だけをし、画面・ファイル・ネットワーク・時計・スレッドに触れず、このリポジトリのほかの crate に依らない。今の時刻や PR の状態は、使う側が引数で渡す。"
+    rationale = "エージェントに検査で「通った」と返した文が、利用者の画面で違って見えないように、gasho-daemon の検査と Gasho.GPUI の表示が同じ crate を使う。Gasho.GPUI は git の依存として取り込むので、gasho-protocol や gasho-daemon に依ると、その依存まで付いてくる。時計に触れないので、同じ値から同じ木ができることを試験で確かめられる（4rtofl/Gasho.Epic#1460）。"
+    governs = [ref.component("g2rusl"), ref.component("daemon"), ref.component("protocol")]
+    motivated_by = [ref.requirement("show_moving_replies"), ref.invariant("g2rusl_same_in_same_out")]
+}
+
 ael.Assumption("ael_reads_directory_names") {
     title = "AEL は crate をディレクトリ名で引く"
     statement = "AEL v0.3.0 は、ワークスペースの crate の名前を、Cargo.toml の package 名でなくディレクトリ名から引く。"
@@ -279,6 +332,30 @@ impl.Bind(ref.invariant("integers_read_rounded")) {
     verified_by = [
         impl.symbol("integers_are_read_rounded_and_written_whole", "protocol/tests/rules.rs", "2.5 を 3 と読み、整数で書き出すことを確かめる。")
         impl.symbol("outside_values_are_rounded_or_dropped", "protocol/tests/rules.rs", "外部の値を Int::from_json で読み、数でなければ捨てることを確かめる。")
+    ]
+}
+
+impl.Bind(ref.invariant("g2rusl_always_ends")) {
+    verified_by = [
+        impl.symbol("calculations_that_would_not_end_do", "g2rusl/tests/limits.rs", "倍々に増える関数・並び・文字列が、時間のうちに D09 になることを確かめる。")
+        impl.symbol("deep_nesting_ends_in_an_error", "g2rusl/tests/limits.rs", "深い入れ子が、stack を使い切らずに誤りになることを確かめる。")
+        impl.symbol("trees_over_the_limits_are_errors", "g2rusl/tests/limits.rs", "部品・形・音・ボタンの上限を超える文が D09 になることを確かめる。")
+        impl.symbol("a_text_cut_anywhere_is_an_error", "g2rusl/tests/fixtures.rs", "正しい文を途中で切っても、落ちずに誤りになることを確かめる。")
+        impl.symbol("broken_texts_do_not_panic", "g2rusl/tests/fixtures.rs", "決まった乱数で壊した文を検査して動かしても、panic しないことを確かめる。")
+    ]
+}
+
+impl.Bind(ref.invariant("g2rusl_same_in_same_out")) {
+    verified_by = [
+        impl.symbol("the_same_time_makes_the_same_tree", "g2rusl/tests/behavior.rs", "clock と sound に同じ時刻を渡すと同じ木、違う時刻を渡すと違う木になることを確かめる。")
+        impl.symbol("good_texts_become_the_expected_trees_and_words", "g2rusl/tests/fixtures.rs", "fixtures の値の組から、書いておいた木と文になることを確かめる。")
+    ]
+}
+
+impl.Bind(ref.invariant("g2rusl_state_not_trusted")) {
+    verified_by = [
+        impl.symbol("a_state_is_written_down_and_read_back", "g2rusl/tests/behavior.rs", "書き出して読み戻した値が同じで、文に合わない値は初めの値になることを確かめる。")
+        impl.symbol("a_run_that_stops_leaves_the_state_as_it_was", "g2rusl/tests/limits.rs", "計算が上限で止まっても、利用者の値が変わらないことを確かめる。")
     ]
 }
 
