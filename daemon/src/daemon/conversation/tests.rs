@@ -14,6 +14,7 @@ use serde_json::{Value, json};
 use tokio::sync::mpsc::UnboundedReceiver;
 
 use super::super::{Daemon, FIRST_REFRESH_WAIT, new_session_for_tests};
+use crate::acp_rpc::tests::until;
 use crate::config::DaemonConfig;
 use crate::launch::Launched;
 use crate::screen::Screen;
@@ -281,11 +282,16 @@ fn appended(sent: &mut UnboundedReceiver<String>) -> Vec<String> {
 
 /// A daemon following s1, whose transcript has one entry already sent, and a way to append an entry to it.
 async fn following_s1(dir: &Path) -> (Arc<Daemon>, UnboundedReceiver<String>, impl Fn(&str)) {
+    following_s1_with(dir, "/bin/false").await
+}
+
+/// As `following_s1`, with this Claude Code.
+async fn following_s1_with(dir: &Path, claude_bin: &str) -> (Arc<Daemon>, UnboundedReceiver<String>, impl Fn(&str)) {
     let projects = dir.join("claude").join("projects").join("p");
     std::fs::create_dir_all(&projects).unwrap();
     let file = projects.join("s1.jsonl");
     write_messages(&file, 1);
-    let (d, mut sent) = daemon(dir);
+    let (d, mut sent) = daemon_listing(dir, claude_bin);
     d.state
         .lock()
         .unwrap()
@@ -939,6 +945,78 @@ async fn a_page_has_the_turns_of_the_whole_conversation_and_each_is_told_as_it_b
     let turns = page(&mut sent).await["turns"].clone();
     assert_eq!(turns[2]["title"]["text"], "b をした");
     assert_eq!(turns[1]["title"], Value::Null);
+}
+
+/// A daemon following s1, whose Haiku titles every turn "a" once `dir/hold` is gone, and the turn of s1. Haiku makes
+/// `dir/asked` as it starts.
+async fn titled_by_haiku(dir: &Path) -> (Arc<Daemon>, UnboundedReceiver<String>, gasho_protocol::TranscriptTurn) {
+    let claude = dir.join("claude-bin");
+    let answer = json!({"type": "result", "is_error": false, "result": r#"{"title": "a", "state": "done"}"#});
+    std::fs::write(dir.join("answer"), format!("{answer}\n")).unwrap();
+    std::fs::write(
+        &claude,
+        format!(
+            "#!/bin/sh\ncat > '{0}/asked'\nwhile [ -e '{0}/hold' ]; do sleep 0.02; done\ncat '{0}/answer'\n",
+            dir.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&claude, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let (d, sent, _) = following_s1_with(dir, &claude.to_string_lossy()).await;
+    let turn = d.turns_now("s1").await.unwrap().last().cloned().unwrap();
+    (d, sent, turn)
+}
+
+/// The text of the title kept of a turn of s1.
+fn title_kept(d: &Daemon, uuid: &str) -> Option<String> {
+    d.reading.turn_titles.of("s1").get(uuid).map(|t| t.text.clone())
+}
+
+/// The titles told of the turns since the last look.
+fn titles_told(sent: &mut UnboundedReceiver<String>) -> Vec<Value> {
+    sent_of(sent, &["transcript.turn"])
+        .into_iter()
+        .map(|m| m["turn"]["title"]["text"].clone())
+        .collect()
+}
+
+// 4rtofl/Gasho.Epic#1586: a Stop hook made Claude go on, and its last reply begins with a mark.
+#[tokio::test]
+async fn a_title_that_haiku_makes_of_an_earlier_reply_does_not_replace_the_one_of_the_last_replys_mark() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    std::fs::write(dir.join("hold"), "").unwrap();
+    let (d, mut sent, turn) = titled_by_haiku(dir).await;
+    tokio::join!(d.make_title("s1", turn.clone(), "直しました。", &[]), async {
+        until(|| dir.join("asked").exists()).await;
+        d.make_title("s1", turn.clone(), "✅ 完了: b", &[]).await;
+        // Haiku answers after that.
+        std::fs::remove_file(dir.join("hold")).unwrap();
+    });
+    assert_eq!(title_kept(&d, &turn.uuid).as_deref(), Some("b"));
+    assert_eq!(titles_told(&mut sent), ["b"]);
+}
+
+// 4rtofl/Gasho.Epic#1586
+#[tokio::test]
+async fn a_title_replaced_before_it_is_told_is_not_told() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (d, mut sent, turn) = titled_by_haiku(tmp.path()).await;
+    // The conversation is being read: a title made meanwhile is kept, and told once the read ends.
+    let shared = d.reading.get("s1").unwrap();
+    let read = shared.lock().await;
+    tokio::join!(
+        d.make_title("s1", turn.clone(), "直しました。", &[]),
+        async {
+            until(|| title_kept(&d, &turn.uuid).as_deref() == Some("a")).await;
+            d.make_title("s1", turn.clone(), "✅ 完了: b", &[]).await;
+        },
+        async {
+            until(|| title_kept(&d, &turn.uuid).as_deref() == Some("b")).await;
+            drop(read);
+        }
+    );
+    assert_eq!(titles_told(&mut sent), ["b", "b"]);
 }
 
 // 4rtofl/Gasho.Epic#312

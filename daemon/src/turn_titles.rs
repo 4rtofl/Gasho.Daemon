@@ -300,6 +300,124 @@ mod tests {
         assert_eq!(by_mark(""), None);
     }
 
+    // 4rtofl/Gasho.Epic#1586
+    #[test]
+    fn a_title_leaves_out_the_bold_around_its_label_and_around_itself() {
+        for reply in [
+            "✅ **完了:** PR を作った",
+            "**✅ 完了:** PR を作った",
+            "**✅ 完了**: PR を作った",
+            "**✅** 完了: PR を作った",
+            "✅ **完了**：PR を作った",
+            "✅ **完了: PR を作った**",
+            "**✅ 完了: PR を作った**",
+            "✅ 完了: **PR を作った**",
+            "✅ **完了:** **PR を作った**",
+            "✅ **PR を作った**",
+            "**✅ PR を作った",
+        ] {
+            assert_eq!(
+                by_mark(reply),
+                title("PR を作った", TurnTitleState::Done, TurnTitleBy::Mark),
+                "{reply}"
+            );
+        }
+        // What is bold in the title stays so.
+        for text in [
+            "PR を **Draft** で作った",
+            "**PR** を作った",
+            "作ったのは **PR**",
+            "**PR** と **Issue**",
+            "**版**は: 1.51",
+        ] {
+            assert_eq!(
+                by_mark(&format!("✅ {text}")),
+                title(text, TurnTitleState::Done, TurnTitleBy::Mark)
+            );
+        }
+        // Nothing after the label.
+        assert_eq!(by_mark("✅ **完了:**"), None);
+    }
+
+    const SESSION: &str = "0b5f7a4e-2a3b-4c5d-8e9f-0a1b2c3d4e5f";
+
+    /// The titles kept in `dir`, as a gasho-daemon that starts reads them.
+    fn titles_in(dir: &std::path::Path) -> TurnTitles {
+        TurnTitles::new("claude".into(), dir.to_path_buf(), dir.join("x"))
+    }
+
+    fn done(text: &str) -> TurnTitle {
+        title(text, TurnTitleState::Done, TurnTitleBy::Mark).unwrap()
+    }
+
+    /// A title is kept in a process that may write nothing into a file (`ulimit -f 0`): the write fails, or, where the
+    /// signal it brings is not ignored, ends the process.
+    #[test]
+    fn a_save_that_fails_or_ends_on_the_way_leaves_the_titles_before() {
+        const DIR: &str = "GASHO_TEST_TURN_TITLES";
+        if let Some(dir) = std::env::var_os(DIR) {
+            titles_in(dir.as_ref()).keep(SESSION, "u2", done("b"));
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let files = || -> Vec<String> {
+            let all = std::fs::read_dir(dir.path()).unwrap();
+            all.map(|f| f.unwrap().file_name().to_string_lossy().into_owned())
+                .collect()
+        };
+        let only = [format!("{SESSION}.json")];
+        titles_in(dir.path()).keep(SESSION, "u1", done("a"));
+        let before = titles_in(dir.path()).of(SESSION);
+        assert_eq!(before.get("u1"), Some(&done("a")));
+
+        for (ignore, code) in [("trap '' XFSZ; ", Some(0)), ("", None)] {
+            let out = std::process::Command::new("sh")
+                .arg("-c")
+                .arg(format!("{ignore}ulimit -f 0; exec \"$0\" \"$@\""))
+                .arg(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "turn_titles::tests::a_save_that_fails_or_ends_on_the_way_leaves_the_titles_before",
+                ])
+                .env(DIR, dir.path())
+                .output()
+                .unwrap();
+            assert_eq!(out.status.code(), code, "{out:?}");
+            assert_eq!(titles_in(dir.path()).of(SESSION), before);
+            if code.is_some() {
+                assert_eq!(files(), only);
+            }
+        }
+        // What the process that ended left is not in the way of the next save, which leaves nothing.
+        titles_in(dir.path()).keep(SESSION, "u3", done("c"));
+        assert_eq!(titles_in(dir.path()).of(SESSION).len(), 2);
+        assert_eq!(files(), only);
+    }
+
+    #[test]
+    fn the_titles_of_two_turns_kept_at_once_are_both_kept_and_saved() {
+        let dir = tempfile::tempdir().unwrap();
+        // They overlap for a moment only: over this many rounds, some do.
+        for round in 0..200 {
+            let session = format!("s{round}");
+            let (titles, at_once) = (&titles_in(dir.path()), &std::sync::Barrier::new(2));
+            std::thread::scope(|threads| {
+                for uuid in ["u1", "u2"] {
+                    let session = &session;
+                    threads.spawn(move || {
+                        at_once.wait();
+                        titles.keep(session, uuid, done(uuid));
+                    });
+                }
+            });
+            for titles in [titles, &titles_in(dir.path())] {
+                let kept = titles.of(&session);
+                assert_eq!(kept.get("u1"), Some(&done("u1")), "round {round}");
+                assert_eq!(kept.get("u2"), Some(&done("u2")), "round {round}");
+            }
+        }
+    }
+
     /// A Claude Code that says how it was started, and answers as Haiku would with `result`.
     fn fake_claude(dir: &std::path::Path, result: &str) -> String {
         let script = dir.join("claude");
