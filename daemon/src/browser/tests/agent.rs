@@ -510,3 +510,53 @@ async fn keys_scrolls_and_the_console_work_and_a_place_off_the_page_is_refused()
         .await
         .failed("画面の外");
 }
+
+#[tokio::test]
+async fn the_view_goes_to_the_agents_tab_unless_the_person_is_at_work_in_theirs() {
+    let form = "<!doctype html><title>f</title><input style='position:absolute;left:0;top:0;width:200px;height:30px'>";
+    let s = site(&[("/", COUNTER), ("/form", form)]);
+    let Some(mut rig) = Rig::page(format!("{}/form", s.url)).await else {
+        return;
+    };
+    let mine = rig.states["v"].tab.clone();
+    let new = json!({ "url": s.url, "newTab": true });
+    rig.does("open", new.clone()).await.done();
+    let shown = rig.state("v", "the agent's tab", |s| s.tab != mine).await;
+    assert_eq!(shown.tab, shown.agent.map(|a| a.tab));
+    rig.browsers.turn_over("s");
+    rig.ask("v", "tab.select", json!({ "tab": mine }));
+    rig.state("v", "the person's tab", |s| s.tab == mine && s.agent.is_none())
+        .await;
+    rig.click(10, 10);
+    rig.input("v", json!({ "type": "text", "text": "書いて" }));
+    // The agent begins again in its own tab: the person stays, and is told where the agent is.
+    rig.does("read", json!({})).await.done();
+    let stays = rig.state("v", "the agent", |s| s.agent.is_some()).await;
+    assert_eq!(stays.tab, mine);
+    assert_ne!(stays.agent.map(|a| a.tab), mine);
+    rig.does("open", new).await.done();
+    rig.settle().await;
+    assert_eq!(rig.states["v"].tab, mine);
+}
+
+// What a frame of another site asked for in vain is not told by Chromium's words about it either.
+#[tokio::test]
+async fn the_console_does_not_tell_the_agent_what_a_frame_of_another_site_asked_for() {
+    let ads = site(&[(
+        "/ad",
+        "<!doctype html><script>console.log('himitsu')</script><img src='/none?himitsu=1'>",
+    )]);
+    let page = format!(
+        "<!doctype html><title>p</title><p>本文</p><img src='/lost?mine=1'><iframe src='{}/ad'></iframe>",
+        ads.at("b.same.test")
+    );
+    let s = site(&[("/", &page)]);
+    let Some(rig) = Rig::named().await else { return };
+    let call = rig.call("open", json!({ "url": s.at("a.same.test") }));
+    let (id, _) = rig.asked().await;
+    rig.answers(&id, Decision::Allow, None).await;
+    call.await.unwrap().done();
+    let console = rig.does("console", json!({})).await.done();
+    assert!(console.text.contains("/lost?mine=1"), "{}", console.text);
+    assert!(!console.text.contains("himitsu"), "{}", console.text);
+}

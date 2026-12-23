@@ -111,6 +111,8 @@ pub struct Tab {
     pub latest: Option<Arc<Frame>>,
     /// Who last pressed something in it.
     pub touched: Option<(String, Instant)>,
+    /// When the person last did something in it: more than to move the mouse over it.
+    pub used: Option<Instant>,
     /// A text field of it has the focus, and where its caret is.
     pub field: Option<Option<BrowserRect>>,
     pub list: Option<List>,
@@ -153,6 +155,7 @@ impl Tab {
             level: 0,
             latest: None,
             touched: None,
+            used: None,
             field: None,
             list: None,
             led: false,
@@ -469,10 +472,19 @@ impl Tab {
         self.console.iter().map(|(_, e)| e.clone()).collect()
     }
 
-    /// The console without the lines of documents of sites that are not `open`.
+    /// The console without the lines of documents of sites that are not `open`. Chromium's own words do not say whose
+    /// they are, and may name what such a document asked for: its addresses are told as a record has them.
     pub fn console_for(&self, open: impl Fn(&str) -> bool) -> Vec<BrowserConsoleEntry> {
         let seen = self.console.iter().filter(|(of, _)| of.as_deref().is_none_or(&open));
-        seen.map(|(_, e)| e.clone()).collect()
+        seen.map(|(of, e)| {
+            let mut e = e.clone();
+            if of.is_none() {
+                e.text = address::hush(&e.text, &open);
+                e.source = e.source.map(|s| address::hush(&s, &open));
+            }
+            e
+        })
+        .collect()
     }
 
     /// What the page wrote, or Chromium about it (Runtime.consoleAPICalled, Runtime.exceptionThrown, Log.entryAdded).

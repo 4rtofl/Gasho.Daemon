@@ -62,6 +62,27 @@ pub fn is_local(site: &str) -> bool {
     }
 }
 
+/// The text, each address in it that is not of a site that is `open` as `for_record` has it.
+pub fn hush(text: &str, open: impl Fn(&str) -> bool) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(at) = rest.find("://") {
+        let scheme = rest[..at].rfind(|c: char| !c.is_ascii_alphanumeric());
+        let from = scheme.map_or(0, |i| i + rest[i..].chars().next().map_or(1, char::len_utf8));
+        let ends = |c: char| c.is_whitespace() || matches!(c, '\'' | '"' | '<' | '>' | '`');
+        let to = rest[at..].find(ends).map_or(rest.len(), |i| at + i);
+        let url = &rest[from..to];
+        out.push_str(&rest[..from]);
+        if site(url).is_some_and(|s| open(&s)) {
+            out.push_str(url);
+        } else {
+            out.push_str(&for_record(url));
+        }
+        rest = &rest[to..];
+    }
+    out + rest
+}
+
 /// An address as it may be kept in a record: without what follows `?` and `#`, and without a user's name and password.
 pub fn for_record(url: &str) -> String {
     let Ok(mut u) = url::Url::parse(url) else {

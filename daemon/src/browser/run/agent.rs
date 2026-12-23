@@ -345,11 +345,18 @@ impl Run {
         }
     }
 
-    /// The agent goes to a tab: those who look on go with it, unless they look at another than it was in.
+    /// The person does something in the tab, or did just now.
+    fn in_use_by_person(&self, tab: &str) -> bool {
+        let t = self.tab(tab).filter(|t| !t.address().is_empty());
+        t.and_then(|t| t.used).is_some_and(|at| at.elapsed() < LAPSE)
+    }
+
+    /// The agent goes to a tab: those who look on go with it, unless they look at another than it was in. When it
+    /// begins, those stay whose tab the person is at work in: the state tells them which tab the agent has.
     fn agent_goes(&mut self, tab: &str) {
         let before = self.agent.as_ref().map(|a| a.tab.clone());
         let follow = self.views.iter().filter(|(_, v)| match &before {
-            None => true,
+            None => v.tab.as_ref().is_none_or(|t| !self.in_use_by_person(t)),
             Some(b) => v.tab.as_ref() == Some(b),
         });
         let follow: Vec<String> = follow.map(|(id, _)| id.clone()).collect();

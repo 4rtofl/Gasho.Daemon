@@ -1392,7 +1392,15 @@ impl Run {
                         ..
                     } | BrowserInput::Key { .. }
                 );
+                let idle = match &input {
+                    BrowserInput::Mouse { action, .. } => *action != down,
+                    BrowserInput::Unrecognized => true,
+                    _ => false,
+                };
                 if let Some(t) = self.tab_mut(&tab) {
+                    if !idle {
+                        t.used = Some(Instant::now());
+                    }
                     if pressed {
                         t.touched = Some((view, Instant::now()));
                     }
