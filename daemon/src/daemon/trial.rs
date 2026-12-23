@@ -815,6 +815,43 @@ echo '{"data":{"viewer":{"repositories":{"pageInfo":{"hasNextPage":false},"nodes
         assert_eq!(went_back_for(&layout, "1.0.1").as_deref(), Some(why.as_str()));
     }
 
+    // 4rtofl/Gasho.Epic#1555: the version on trial has made the HTTP hooks relays; the version it goes back to has no
+    // `hooks relay`.
+    #[tokio::test]
+    async fn the_http_hooks_a_version_on_trial_replaced_are_http_ones_again_once_it_goes_back_to_one_without_the_relay()
+    {
+        use crate::hooks::{HookForm, fit_hooks, http_hooks_config, installed_hook_events};
+        let dir = tempfile::tempdir().unwrap();
+        let layout = on_trial(dir.path(), DAEMON_VERSION);
+        let port = answering().await;
+        let (d, _sent) = make_on(dir.path(), port);
+        let mut d = Arc::into_inner(d).expect("the only Arc of the daemon");
+        d.launched.mcp_program = Some(binary_in(&layout.current));
+        let d = Arc::new(d);
+        let file = d.cfg.claude_dir.join("settings.json");
+        std::fs::create_dir_all(&d.cfg.claude_dir).unwrap();
+        let before = json!({ "model": "opus", "hooks": http_hooks_config(port, Some("s3")) });
+        std::fs::write(&file, before.to_string()).unwrap();
+
+        assert_eq!(d.start_hooks().await, Ok(()));
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert_eq!(installed_hook_events(&text, port, HookForm::Command).len(), 9, "{text}");
+        assert!(installed_hook_events(&text, port, HookForm::Http).is_empty(), "{text}");
+        assert_eq!(
+            crate::hooks::relay_programs(&text, port),
+            [binary_in(&layout.current).to_string_lossy()]
+        );
+
+        // It ends before it is confirmed; its next start goes back, as main.rs does.
+        assert_eq!(
+            start_on_trial(&layout, DAEMON_VERSION, &|_| {}, 7).as_deref(),
+            Some(FROM)
+        );
+        fit_hooks(&layout, &file, port, Some("s3"), &|_| {});
+        let after: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        assert_eq!(after, before);
+    }
+
     #[tokio::test(start_paused = true)]
     async fn a_version_on_trial_whose_start_does_not_end_in_the_limit_ends_and_the_version_before_says_why() {
         let dir = tempfile::tempdir().unwrap();

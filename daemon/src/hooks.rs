@@ -358,7 +358,13 @@ pub fn fit_hooks_to_current(layout: &crate::install::Layout, log: &dyn Fn(&str))
 }
 
 /// fit_hooks_to_current with the settings file, the hook server's port and the secret given.
-fn fit_hooks(layout: &crate::install::Layout, file: &Path, port: u16, secret: Option<&str>, log: &dyn Fn(&str)) {
+pub(crate) fn fit_hooks(
+    layout: &crate::install::Layout,
+    file: &Path,
+    port: u16,
+    secret: Option<&str>,
+    log: &dyn Fn(&str),
+) {
     let Some(version) = crate::self_update::current_version(layout) else {
         return;
     };

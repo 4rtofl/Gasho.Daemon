@@ -4,7 +4,8 @@
 
 // The hook socket (4rtofl/Gasho.Epic#1425) with gasho-daemon as a process: `gasho-daemon run` without an agent and
 // without a Gasho server, and `gasho-daemon hooks relay <url>` as Claude Code runs the hooks "hooks install" wrote.
-// Another program has the port of the URL all along.
+// Another program has the port of the URL all along. The HTTP hooks an older "hooks install" wrote become such commands
+// when gasho-daemon starts (4rtofl/Gasho.Epic#1555), in a settings file of the test's own (GASHO_CLAUDE_DIR).
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::os::unix::fs::{FileTypeExt, PermissionsExt};
@@ -98,13 +99,44 @@ impl Home {
         self.state().join(format!("hooks-{}.sock", self.port))
     }
 
+    /// Claude Code's folder, in place of ~/.claude.
+    fn claude(&self) -> PathBuf {
+        self.dir.join("claude")
+    }
+
+    fn settings(&self) -> PathBuf {
+        self.claude().join("settings.json")
+    }
+
+    fn write_settings(&self, text: &str) {
+        std::fs::create_dir_all(self.claude()).unwrap();
+        std::fs::write(self.settings(), text).unwrap();
+    }
+
+    /// The backups of the settings.
+    fn backups(&self) -> Vec<PathBuf> {
+        let Ok(files) = std::fs::read_dir(self.claude()) else {
+            return Vec::new();
+        };
+        files
+            .map(|f| f.unwrap().path())
+            .filter(|f| f.to_string_lossy().contains("gasho-backup"))
+            .collect()
+    }
+
     /// gasho-daemon with `args`, with no agent, no GitHub CLI and no Gasho server to reach.
     fn command(&self, args: &[&str]) -> Command {
         let mut c = Command::new(env!("CARGO_BIN_EXE_gasho-daemon"));
-        c.args(args)
-            .env_clear()
+        c.args(args);
+        self.in_home(c)
+    }
+
+    /// `c` with the environment of this home, and nothing of the machine's own.
+    fn in_home(&self, mut c: Command) -> Command {
+        c.env_clear()
             .env("PATH", std::env::var_os("PATH").unwrap_or_default())
             .env("HOME", &self.dir)
+            .env("GASHO_CLAUDE_DIR", self.claude())
             .env("GASHO_DAEMON_CONFIG", self.state().join("daemon.json"))
             .env("GASHO_HOOK_PORT", self.port.to_string())
             .env("GASHO_HUB_URL", "ws://127.0.0.1:1/ws/daemon")
@@ -133,6 +165,15 @@ impl Home {
                 panic!("gasho-daemon ended ({status}):\n{}", r.log());
             }
             UnixStream::connect(self.socket()).ok()
+        });
+        r
+    }
+
+    /// `run`, once it has started past its hooks: its control socket, opened after them, answers.
+    fn run_past_its_hooks(&self) -> Running {
+        let r = self.run();
+        until("gasho-daemon's control socket", || {
+            UnixStream::connect(self.state().join("control.sock")).ok()
         });
         r
     }
@@ -286,7 +327,7 @@ fn answer(mut c: TcpStream) -> String {
 
 #[test]
 fn a_question_and_the_status_line_of_an_older_session_arrive_through_the_port_and_its_other_hooks_do_not() {
-    let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let port = free_port();
     let home = Home::new("port", port);
     let daemon = home.run();
     until("gasho-daemon's port", || TcpStream::connect(("127.0.0.1", port)).ok());
@@ -348,4 +389,196 @@ fn a_second_gasho_daemon_with_the_same_state_folder_does_not_start_and_the_first
         second.log()
     );
     assert!(UnixStream::connect(home.socket()).is_ok());
+}
+
+/// A port of 127.0.0.1 that nothing listens on.
+fn free_port() -> u16 {
+    TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
+}
+
+const EVENTS: [&str; 9] = [
+    "SessionEnd",
+    "UserPromptSubmit",
+    "PreToolUse",
+    "PostToolUse",
+    "PostToolUseFailure",
+    "Notification",
+    "Stop",
+    "StopFailure",
+    "PermissionRequest",
+];
+
+fn timeout_of(event: &str) -> u32 {
+    if event == "PermissionRequest" { 3600 } else { 5 }
+}
+
+/// A hook as "hooks install" wrote it before `hooks relay`.
+fn http_hook(port: u16, event: &str) -> Value {
+    json!({
+        "type": "http", "url": format!("http://127.0.0.1:{port}/hooks"), "timeout": timeout_of(event),
+        "headers": { "x-gasho-secret": "s3" }
+    })
+}
+
+/// The hooks "hooks install" wrote before `hooks relay`.
+fn http_hooks(port: u16) -> Value {
+    EVENTS
+        .iter()
+        .map(|e| (e.to_string(), json!([{ "hooks": [http_hook(port, e)] }])))
+        .collect::<serde_json::Map<_, _>>()
+        .into()
+}
+
+/// The hooks' command, as "hooks install" writes it now.
+fn relay_command(port: u16) -> String {
+    let program = std::fs::canonicalize(env!("CARGO_BIN_EXE_gasho-daemon")).unwrap();
+    format!(
+        "'{}' 'hooks' 'relay' 'http://127.0.0.1:{port}/hooks'",
+        program.display()
+    )
+}
+
+fn relay_group(port: u16, event: &str) -> Value {
+    json!({ "hooks": [{ "type": "command", "command": relay_command(port), "timeout": timeout_of(event) }] })
+}
+
+// 4rtofl/Gasho.Epic#1555
+#[test]
+fn http_hooks_of_an_older_install_become_relays_when_gasho_daemon_starts_and_a_permission_request_reaches_it() {
+    let port = free_port();
+    let home = Home::new("http", port);
+    home.write_settings(&json!({ "hooks": http_hooks(port) }).to_string());
+    let daemon = home.run_past_its_hooks();
+
+    // As Claude Code runs what the settings say now.
+    let settings: Value = serde_json::from_str(&std::fs::read_to_string(home.settings()).unwrap()).unwrap();
+    let start = |event: &str, more: Value| {
+        let command = settings["hooks"][event][0]["hooks"][0]["command"]
+            .as_str()
+            .unwrap_or_else(|| panic!("no command for {event}: {settings}\n{}", daemon.log()));
+        let mut c = Command::new("/bin/sh");
+        c.args(["-c", command]);
+        start_hook(home.in_home(c), &hook(event, more))
+    };
+    let mut held = start(
+        "PermissionRequest",
+        json!({ "tool_name": "Bash", "tool_input": { "command": "ls" } }),
+    );
+    until("the hook held", || {
+        daemon
+            .log()
+            .contains("holds the hook of a permission request (Bash)")
+            .then_some(())
+    });
+    assert!(held.try_wait().unwrap().is_none());
+    let prompt = start("UserPromptSubmit", json!({ "prompt": "go on" }));
+    assert_eq!(ended(prompt), (true, String::new()));
+    assert_eq!(ended(held), (true, String::new()));
+}
+
+// 4rtofl/Gasho.Epic#1555
+#[test]
+fn only_gashos_http_hooks_are_replaced_when_gasho_daemon_starts_and_what_was_there_is_kept_in_a_backup() {
+    let port = free_port();
+    let home = Home::new("replaced", port);
+    let done = json!({ "hooks": [{ "type": "command", "command": "say done" }] });
+    let elsewhere = json!({ "hooks": [{ "type": "http", "url": "http://127.0.0.1:1/hooks", "timeout": 5 }] });
+    let audit = json!({ "type": "command", "command": "audit" });
+    let mut before = json!({
+        "model": "opus",
+        "hooks": http_hooks(port),
+        "permissions": { "allow": ["Bash(ls:*)"] },
+    });
+    before["hooks"]["SessionStart"] = json!([done]);
+    before["hooks"]["Stop"].as_array_mut().unwrap().insert(0, done.clone());
+    before["hooks"]["Notification"]
+        .as_array_mut()
+        .unwrap()
+        .push(elsewhere.clone());
+    // Another's hook in one group with Gasho's.
+    before["hooks"]["PreToolUse"] = json!([{ "matcher": "Bash", "hooks": [audit, http_hook(port, "PreToolUse")] }]);
+    let text = before.to_string();
+    home.write_settings(&text);
+    let daemon = home.run_past_its_hooks();
+
+    let mut expected = before.clone();
+    for event in EVENTS {
+        expected["hooks"][event] = json!([relay_group(port, event)]);
+    }
+    expected["hooks"]["Stop"] = json!([done, relay_group(port, "Stop")]);
+    expected["hooks"]["Notification"] = json!([elsewhere, relay_group(port, "Notification")]);
+    expected["hooks"]["PreToolUse"] = json!([{ "matcher": "Bash", "hooks": [audit] }, relay_group(port, "PreToolUse")]);
+    let after: Value = serde_json::from_str(&std::fs::read_to_string(home.settings()).unwrap()).unwrap();
+    assert_eq!(after, expected, "{}", daemon.log());
+
+    let backups = home.backups();
+    assert_eq!(backups.len(), 1, "{backups:?}");
+    assert_eq!(std::fs::read_to_string(&backups[0]).unwrap(), text);
+    let log = daemon.log();
+    assert!(log.contains(&backups[0].display().to_string()), "{log}");
+}
+
+// 4rtofl/Gasho.Epic#1555
+#[test]
+fn settings_with_no_http_hook_for_its_port_stay_as_they_are_when_gasho_daemon_starts() {
+    let port = free_port();
+    let relays: serde_json::Map<String, Value> = EVENTS
+        .iter()
+        .map(|e| (e.to_string(), json!([relay_group(port, e)])))
+        .collect();
+    for (name, settings) in [
+        ("no-file", None),
+        (
+            "none",
+            Some(
+                json!({ "model": "opus", "hooks": { "Stop": [{ "hooks": [{ "type": "command", "command": "say done" }] }] } }),
+            ),
+        ),
+        ("relays", Some(json!({ "hooks": relays }))),
+        ("other-port", Some(json!({ "hooks": http_hooks(1) }))),
+    ] {
+        let home = Home::new(name, port);
+        let text = settings.map(|s| s.to_string());
+        if let Some(t) = &text {
+            home.write_settings(t);
+        }
+        let daemon = home.run_past_its_hooks();
+        assert_eq!(
+            std::fs::read_to_string(home.settings()).ok(),
+            text,
+            "{name}:\n{}",
+            daemon.log()
+        );
+        assert_eq!(home.backups(), Vec::<PathBuf>::new(), "{name}");
+    }
+}
+
+// 4rtofl/Gasho.Epic#1555
+#[test]
+fn gasho_daemon_starts_and_says_why_when_the_settings_cannot_be_read_or_written() {
+    let port = free_port();
+    // Not JSON.
+    let home = Home::new("not-json", port);
+    let text = format!("{{ \"hooks\": {} // mine\n", http_hooks(port));
+    home.write_settings(&text);
+    let mut daemon = home.run_past_its_hooks();
+    let why = format!("could not replace the HTTP hooks: {}: ", home.settings().display());
+    let log = daemon.log();
+    assert!(log.contains(&why), "{log}");
+    assert_eq!(std::fs::read_to_string(home.settings()).unwrap(), text);
+    assert_eq!(home.backups(), Vec::<PathBuf>::new());
+    daemon.end();
+
+    // In a folder that cannot be written.
+    let home = Home::new("read-only", port);
+    let text = json!({ "hooks": http_hooks(port) }).to_string();
+    home.write_settings(&text);
+    std::fs::set_permissions(home.claude(), std::fs::Permissions::from_mode(0o500)).unwrap();
+    let daemon = home.run_past_its_hooks();
+    // For the folder to be removed at the end.
+    std::fs::set_permissions(home.claude(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    let log = daemon.log();
+    assert!(log.contains("could not replace the HTTP hooks: "), "{log}");
+    assert_eq!(std::fs::read_to_string(home.settings()).unwrap(), text);
+    assert_eq!(home.backups(), Vec::<PathBuf>::new());
 }
