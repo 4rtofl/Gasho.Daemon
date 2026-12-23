@@ -76,6 +76,7 @@ impl Daemon {
             .question_shown
             .clone()?;
         Some(vec![PermissionRequestInfo {
+            browser: None,
             id: format!("{UNDELIVERED}{}", info.session_id),
             tool_name: "AskUserQuestion".into(),
             input: String::new(),

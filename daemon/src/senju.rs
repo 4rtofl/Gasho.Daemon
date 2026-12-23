@@ -296,6 +296,7 @@ impl Access {
             None => format!("{}の画面を{}", d.name, level_words(level)),
         };
         let info = PermissionRequestInfo {
+            browser: None,
             always: Some(always_words(level, holder.is_some())),
             answer_as_message: None,
             at: Int(now),

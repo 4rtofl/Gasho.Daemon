@@ -612,6 +612,7 @@ impl Daemon {
                 profile,
                 account,
                 tables,
+                browser: _,
             } => {
                 let d = self.clone();
                 // The screen's effort level is one of Claude Code's: Codex started from it goes on at its own default.

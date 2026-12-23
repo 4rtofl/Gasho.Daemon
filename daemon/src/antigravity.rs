@@ -4643,6 +4643,7 @@ fn permission_of(flavor: &Flavor, params: &Map<String, Value>) -> Option<(Permis
         None => (None, None),
     };
     let info = PermissionRequestInfo {
+        browser: None,
         always: always_said,
         answer_as_message: None,
         unanswerable: None,
@@ -4779,6 +4780,7 @@ pub(crate) fn question_of(params: &Map<String, Value>) -> Option<(PermissionRequ
         .map(|q| json!({ "question": q.question, "options": q.options.iter().map(|o| o.label.clone()).collect::<Vec<_>>() }))
         .collect();
     let info = PermissionRequestInfo {
+        browser: None,
         always: None,
         answer_as_message: None,
         unanswerable: None,

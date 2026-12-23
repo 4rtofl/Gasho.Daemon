@@ -325,7 +325,7 @@ export interface PermissionRequestInfo {
   /**
    * What "allow from now on" would allow, in Claude Code's notation ("Bash(npm test:*)"), when Claude Code suggests
    * a permanent rule for this request; absent when it does not, and "always" cannot be answered. A request that
-   * gasho-daemon asks itself (one with `screen`) says it in Gasho's words instead ("このセッションのあいだ、画面を見る").
+   * gasho-daemon asks itself (one with `screen` or `browser`) says it in Gasho's words instead ("このセッションのあいだ、画面を見る").
    */
   always?: string;
   /**
@@ -360,6 +360,11 @@ export interface PermissionRequestInfo {
    * the rest, and from a gasho-daemon before it was added.
    */
   screen?: ScreenAsk;
+  /**
+   * A question whether a browser tool may open and operate a site (gasho-daemon asks it itself; IntegratedBrowser). The
+   * answers are "allow" (while the tab is at the site), "always" (this session) and "deny".
+   */
+  browser?: BrowserAsk;
 }
 
 /** Why a question can no longer be answered from Gasho: Claude Code asks it in the terminal. */
@@ -1035,6 +1040,11 @@ export interface MachineInfo {
   canLaunchTables?: boolean;
   /** Its gasho-daemon answers browser.open and the messages of its views (IntegratedBrowser). */
   canBrowser?: boolean;
+  /**
+   * Whether gasho-daemon takes session.launch's `browser`. Send `browser` only when it is true: an older gasho-daemon
+   * refuses a session.launch that carries it.
+   */
+  canLaunchBrowser?: boolean;
   /** Whether gasho-daemon lists the GitHub repositories its GitHub CLI can clone (repo.cloneable). */
   canListCloneable?: boolean;
   /**
@@ -2967,6 +2977,12 @@ export type BrowserRefusalReason =
   | "noSession"
   | "failed";
 
+/** What a question with `browser` asks for (PermissionRequestInfo.browser). */
+export interface BrowserAsk {
+  /** Scheme, host (Punycode) and port only: "https://docs.example.com". */
+  site: string;
+}
+
 /** SessionInfo.browser: the session has a browser. */
 export interface SessionBrowser {
   tabs: Int;
@@ -3193,6 +3209,8 @@ export type DaemonToHub =
       canScheduleMessages?: boolean;
       /** Answers browser.open and the messages of its views (IntegratedBrowser). */
       canBrowser?: boolean;
+      /** Takes session.launch's `browser`: the browser tools of a session's agent. */
+      canLaunchBrowser?: boolean;
     }
   | { type: "command.result"; requestId: string; result: CommandResult }
   /** The registered repositories and their worktrees: sent once connected, and whenever they change. */
@@ -3767,7 +3785,9 @@ export type SessionCommand =
    * reply (data-table in visual_guide and visual_check, and the rule's paragraph telling its agent to write a table
    * with it), kept with the session when it is woken, opened again or forked; from a screen that shows them (Gasho
    * Canary, Gasho.Web). Absent, it is not given them (4rtofl/Gasho.Daemon#343). Only to a gasho-daemon that says
-   * canLaunchTables: an older one refuses a session.launch with it.
+   * canLaunchTables: an older one refuses a session.launch with it. `browser`: give the session's agent the browser
+   * tools (IntegratedBrowser), kept as `tables` is. Absent, it is not given them. Only to a gasho-daemon that says
+   * canLaunchBrowser.
    */
   | {
       type: "session.launch";
@@ -3780,6 +3800,7 @@ export type SessionCommand =
       profile?: SessionProfile;
       account?: string;
       tables?: boolean;
+      browser?: boolean;
     }
   /** Makes the folder `name` inside the folder `parent` (gasho-daemon 0.10.0 and later). */
   | { type: "folder.create"; parent: string; name: string }

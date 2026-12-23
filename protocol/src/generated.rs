@@ -2190,6 +2190,38 @@ impl ::std::convert::TryFrom<::std::string::String> for BrowserAgentState {
         value.parse()
     }
 }
+///What a question with `browser` asks for (PermissionRequestInfo.browser).
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "What a question with `browser` asks for (PermissionRequestInfo.browser).",
+///  "type": "object",
+///  "required": [
+///    "site"
+///  ],
+///  "properties": {
+///    "site": {
+///      "description": "Scheme, host (Punycode) and port only: \"https://docs.example.com\".",
+///      "type": "string"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct BrowserAsk {
+    ///Scheme, host (Punycode) and port only: "https://docs.example.com".
+    pub site: ::std::string::String,
+}
+impl ::std::convert::From<&BrowserAsk> for BrowserAsk {
+    fn from(value: &BrowserAsk) -> Self {
+        value.clone()
+    }
+}
 ///`BrowserConsoleEntry`
 ///
 /// <details><summary>JSON schema</summary>
@@ -4671,6 +4703,10 @@ impl ::std::convert::From<&DaemonPluginWasm> for DaemonPluginWasm {
 ///        "canLaunch": {
 ///          "type": "boolean"
 ///        },
+///        "canLaunchBrowser": {
+///          "description": "Takes session.launch's `browser`: the browser tools of a session's agent.",
+///          "type": "boolean"
+///        },
 ///        "canLaunchTables": {
 ///          "description": "Takes session.launch's `tables` (4rtofl/Gasho.Daemon#343). An older gasho-daemon refuses a session.launch that carries it (it knows no such field), so it is sent only to one that says this.",
 ///          "type": "boolean"
@@ -5992,6 +6028,13 @@ pub enum DaemonToHub {
         can_follow_hub: ::std::option::Option<bool>,
         #[serde(rename = "canLaunch")]
         can_launch: bool,
+        ///Takes session.launch's `browser`: the browser tools of a session's agent.
+        #[serde(
+            rename = "canLaunchBrowser",
+            default,
+            skip_serializing_if = "::std::option::Option::is_none"
+        )]
+        can_launch_browser: ::std::option::Option<bool>,
         ///Takes session.launch's `tables` (4rtofl/Gasho.Daemon#343). An older gasho-daemon refuses a session.launch that carries it (it knows no such field), so it is sent only to one that says this.
         #[serde(
             rename = "canLaunchTables",
@@ -9547,6 +9590,9 @@ impl ::std::convert::From<&HubPartWorktree> for HubPartWorktree {
 ///        "agent": {
 ///          "$ref": "#/definitions/AgentKind"
 ///        },
+///        "browser": {
+///          "type": "boolean"
+///        },
 ///        "cwd": {
 ///          "type": "string"
 ///        },
@@ -11772,6 +11818,8 @@ pub enum HubToDaemon {
         account: ::std::option::Option<::std::string::String>,
         #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
         agent: ::std::option::Option<AgentKind>,
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        browser: ::std::option::Option<bool>,
         cwd: ::std::string::String,
         #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
         effort: ::std::option::Option<EffortLevel>,
@@ -13939,7 +13987,7 @@ impl ::std::convert::TryFrom<::std::string::String> for PermissionDecision {
 ///  ],
 ///  "properties": {
 ///    "always": {
-///      "description": "What \"allow from now on\" would allow, in Claude Code's notation (\"Bash(npm test:*)\"), when Claude Code suggests a permanent rule for this request; absent when it does not, and \"always\" cannot be answered. A request that gasho-daemon asks itself (one with `screen`) says it in Gasho's words instead (\"このセッションのあいだ、画面を見る\").",
+///      "description": "What \"allow from now on\" would allow, in Claude Code's notation (\"Bash(npm test:*)\"), when Claude Code suggests a permanent rule for this request; absent when it does not, and \"always\" cannot be answered. A request that gasho-daemon asks itself (one with `screen` or `browser`) says it in Gasho's words instead (\"このセッションのあいだ、画面を見る\").",
 ///      "type": "string"
 ///    },
 ///    "answerAsMessage": {
@@ -13948,6 +13996,10 @@ impl ::std::convert::TryFrom<::std::string::String> for PermissionDecision {
 ///    },
 ///    "at": {
 ///      "$ref": "#/definitions/Int"
+///    },
+///    "browser": {
+///      "description": "A question whether a browser tool may open and operate a site (gasho-daemon asks it itself; IntegratedBrowser). The answers are \"allow\" (while the tab is at the site), \"always\" (this session) and \"deny\".",
+///      "$ref": "#/definitions/BrowserAsk"
 ///    },
 ///    "id": {
 ///      "description": "Given by gasho-daemon; answers name it.",
@@ -13991,7 +14043,7 @@ impl ::std::convert::TryFrom<::std::string::String> for PermissionDecision {
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct PermissionRequestInfo {
-    ///What "allow from now on" would allow, in Claude Code's notation ("Bash(npm test:*)"), when Claude Code suggests a permanent rule for this request; absent when it does not, and "always" cannot be answered. A request that gasho-daemon asks itself (one with `screen`) says it in Gasho's words instead ("このセッションのあいだ、画面を見る").
+    ///What "allow from now on" would allow, in Claude Code's notation ("Bash(npm test:*)"), when Claude Code suggests a permanent rule for this request; absent when it does not, and "always" cannot be answered. A request that gasho-daemon asks itself (one with `screen` or `browser`) says it in Gasho's words instead ("このセッションのあいだ、画面を見る").
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub always: ::std::option::Option<::std::string::String>,
     ///A question that gasho-daemon holds no hook for (it restarted while the question was open, the hook timed out, or it was spent): shown from the transcript, for a session started from Gasho. Answering it closes Claude Code's dialog (Claude is told the person declined it) and sends the answers as the next message.
@@ -14002,6 +14054,9 @@ pub struct PermissionRequestInfo {
     )]
     pub answer_as_message: ::std::option::Option<bool>,
     pub at: crate::int::Int,
+    ///A question whether a browser tool may open and operate a site (gasho-daemon asks it itself; IntegratedBrowser). The answers are "allow" (while the tab is at the site), "always" (this session) and "deny".
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub browser: ::std::option::Option<BrowserAsk>,
     ///Given by gasho-daemon; answers name it.
     pub id: ::std::string::String,
     ///The tool's input as pretty JSON, clipped.

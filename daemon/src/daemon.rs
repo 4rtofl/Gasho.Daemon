@@ -1707,6 +1707,7 @@ impl Daemon {
             can_senju: Some(true),
             can_switch_account: Some(true),
             can_browser: Some(true),
+            can_launch_browser: None,
             can_launch_tables: Some(true),
             can_cancel_input: Some(true),
             can_follow_hub: Some(self.cfg.server.is_some()),
