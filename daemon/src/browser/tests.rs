@@ -1165,7 +1165,8 @@ async fn the_editing_keys_of_every_system_work_in_a_text_field_and_leave_the_pag
     const TEXT: &str = "one two\\nthree four five";
     let page = format!(
         r#"<!doctype html><title>edit</title><style>* {{ margin: 0 }} textarea {{ position: absolute; left: 0; top: 10px; width: 300px; height: 100px }}</style>
-        <textarea id="t"></textarea><div style="height: 4000px"></div><script>
+        <textarea id="t"></textarea><input style="position: absolute; left: 0; top: 200px; width: 300px; height: 30px" oninput="document.title = 'field ' + this.value">
+        <div style="height: 4000px"></div><script>
         let from = 0;
         // Each key begins at the caret that the click before told of.
         addEventListener("mousedown", (e) => {{ from = e.clientX; }});
@@ -1218,6 +1219,14 @@ async fn the_editing_keys_of_every_system_work_in_a_text_field_and_leave_the_pag
             .await;
         let title = &s.shown().title;
         assert!(!title.contains("four") && title.contains("five"), "{title}");
+    }
+
+    rig.click(50, 215);
+    for (letter, code, held) in [("a", "KeyA", "meta"), ("b", "KeyB", "ctrl")] {
+        rig.key(letter, code, Some(letter), &[]);
+        rig.title(&format!("field {letter}")).await;
+        rig.key("z", "KeyZ", None, &[held]);
+        rig.title("field").await;
     }
 
     // Out of the field they are no commands, and the page scrolls with its keys.
