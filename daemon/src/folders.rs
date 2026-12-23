@@ -470,6 +470,19 @@ mod tests {
         r.err().unwrap_or_default()
     }
 
+    /// Checks that `said` has `part` in it.
+    #[track_caller]
+    fn assert_says(said: &str, part: &str) {
+        assert!(said.contains(part));
+    }
+
+    // 4rtofl/Gasho.Epic#1590: a test that failed now and then did not tell what had happened.
+    #[test]
+    #[should_panic(expected = "gh: Text file busy")]
+    fn a_check_of_what_was_said_shows_it_when_it_fails() {
+        assert_says("clone できませんでした：gh: Text file busy", "gh auth login");
+    }
+
     #[test]
     fn a_folders_name_is_one_name_that_gh_git_and_the_shell_cannot_misread() {
         for ok in ["ws", "my-repo_2", "日本語のフォルダー", ".config", "a b"] {
