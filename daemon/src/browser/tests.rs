@@ -7,7 +7,6 @@
 // need it say so and pass.
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
-use std::sync::atomic::AtomicUsize;
 
 use gasho_protocol::{
     BrowserConsoleEntryLevel as Level, BrowserElement, BrowserMarkRect, BrowserPageErrorKind as Kind, BrowserPort,
@@ -1080,10 +1079,8 @@ async fn tabs_are_opened_by_links_closed_and_gone_through() {
 async fn the_browser_nobody_watched_for_the_longest_makes_room() {
     let rig = Rig::over(None, None);
     let ctx = &rig.browsers.ctx;
-    let started = AtomicUsize::new(0);
-    let mut slot = |key: u64, live: bool, watched: bool, ago: u64| {
+    let slot = |key: u64, live: bool, watched: bool, ago: u64| {
         let (tx, rx) = mpsc::unbounded_channel();
-        started.fetch_add(1, Ordering::Relaxed);
         let slot = Slot {
             tx,
             live,

@@ -16,7 +16,7 @@ use crate::hub_client::Hub;
 /// How often the browsers are held against the lists of sessions.
 pub(super) const BROWSERS_SWEEP: std::time::Duration = std::time::Duration::from_secs(60);
 
-pub(super) fn browsers(cfg: &DaemonConfig, hub: &Arc<Hub>, me: &Arc<OnceLock<Weak<Daemon>>>) -> Arc<Browsers> {
+pub(super) fn browsers(cfg: &DaemonConfig, hub: &Hub, me: &Arc<OnceLock<Weak<Daemon>>>) -> Arc<Browsers> {
     let (send, pending, me) = (hub.clone(), hub.clone(), me.clone());
     Arc::new(Browsers::new(
         &cfg.state_dir,
@@ -83,7 +83,6 @@ mod tests {
     use serde_json::json;
 
     use super::super::trial::tests::{last_of, make};
-    use super::*;
 
     #[tokio::test]
     async fn a_view_of_no_session_is_refused_and_the_gasho_server_is_told_of_browsers() {
