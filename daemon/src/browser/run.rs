@@ -38,7 +38,7 @@ const PENDING_LIMIT: usize = 512 * 1024;
 const PENDING_CHECK: Duration = Duration::from_millis(100);
 /// The most base64 characters of a picture that the Gasho server passes on.
 const PICTURE_LIMIT: usize = 4 * 1024 * 1024;
-/// How long Chromium runs while no app shows it.
+/// How long Chromium runs while it is not in use (Run::in_use).
 const IDLE: Duration = Duration::from_secs(30 * 60);
 const TABS: usize = 20;
 /// A page may take as long as Chromium lets it to begin to answer.
@@ -59,10 +59,10 @@ pub enum Msg {
         url: Option<String>,
     },
     /// A message of a view, or an answer of the Gasho server about one.
-    Hub(HubToDaemon),
+    Hub(Box<HubToDaemon>),
     /// The connection to the Gasho server ended: with it, every view.
     Unwatched,
-    /// Another browser needs the room, and nobody watches this one.
+    /// Another browser needs the room, and this one is not in use.
     Rest,
     /// The end of this task and its Chromium. `forget`: the session is gone, and the data folder goes too.
     End {
@@ -120,7 +120,7 @@ struct Running {
 }
 
 enum Status {
-    /// Let go while nobody watched.
+    /// Let go while it was not in use.
     Resting,
     Starting,
     Ready,
@@ -153,7 +153,7 @@ pub struct Run {
     frames: u64,
     state_due: Option<Instant>,
     frames_due: Option<Instant>,
-    unwatched_since: Option<Instant>,
+    unused_since: Option<Instant>,
 }
 
 impl Run {
@@ -184,16 +184,13 @@ impl Run {
             frames: 0,
             state_due: None,
             frames_due: None,
-            unwatched_since: None,
+            unused_since: None,
         }
     }
 
     pub async fn run(mut self) {
         loop {
-            let idle = self
-                .unwatched_since
-                .filter(|_| self.running.is_some())
-                .map(|t| t + IDLE);
+            let idle = self.unused_since.filter(|_| self.running.is_some()).map(|t| t + IDLE);
             let due = [self.state_due, self.frames_due, idle].into_iter().flatten().min();
             tokio::select! {
                 m = self.rx.recv() => match m {
@@ -223,7 +220,7 @@ impl Run {
                     self.deliver(&v);
                 }
             }
-            if is_due(idle) && !self.watched() {
+            if is_due(idle) && !self.in_use() {
                 self.rest();
             }
             self.publish();
@@ -247,13 +244,13 @@ impl Run {
     fn on_msg(&mut self, m: Msg) {
         match m {
             Msg::Open { view, size, url } => self.open(view, size, url),
-            Msg::Hub(m) => self.on_hub(m),
+            Msg::Hub(m) => self.on_hub(*m),
             Msg::Unwatched => {
                 self.views.clear();
                 self.tend_all();
             }
             Msg::Rest => {
-                if !self.watched() {
+                if !self.in_use() {
                     self.rest();
                 }
             }
@@ -378,6 +375,10 @@ impl Run {
                 self.status = Status::Ready;
                 self.tend_all();
             }
+            // Said before the download, which would be of no use.
+            Err(NotStarted::Missing) if self.ctx.source.download.is_some() && (self.ctx.source.barred)() => {
+                self.status = Status::Failed(process::INSTALL_ONE.into());
+            }
             Err(NotStarted::Missing) => {
                 self.status = Status::Missing(self.ctx.source.download.is_none().then(|| {
                     "この working server 用の Chromium は配られていません。Chrome か Chromium を入れてください。".into()
@@ -421,22 +422,24 @@ impl Run {
 
     // --- The state ---
 
-    fn watched(&self) -> bool {
+    /// Whether it is being used, so that it is let go neither after a while nor for the room of another: an app shows
+    /// it. (An agent that operates it without a view is to count here: 4rtofl/Gasho.Daemon#430.)
+    fn in_use(&self) -> bool {
         self.views.values().any(|v| v.shown)
     }
 
     /// Tells the others of gasho-daemon what they see of it (Ctx::slots).
     fn publish(&mut self) {
-        let watched = self.watched();
-        if watched {
-            self.unwatched_since = None;
+        let in_use = self.in_use();
+        if in_use {
+            self.unused_since = None;
         } else {
-            self.unwatched_since.get_or_insert_with(Instant::now);
+            self.unused_since.get_or_insert_with(Instant::now);
         }
         let live = matches!(self.status, Status::Ready | Status::Starting);
         let told = matches!(self.status, Status::Ready).then_some(self.tabs.len());
         let group = self.running.as_ref().map(|r| r.chromium.group());
-        self.ctx.publish(self.key, live, watched, told, group);
+        self.ctx.publish(self.key, live, in_use, told, group);
     }
 
     /// The state is sent soon, with what else changes meanwhile.

@@ -20,7 +20,7 @@ SPDX-License-Identifier: MPL-2.0
 
 - 探す順は、環境変数 `GASHO_BROWSER_BIN`、working server に入っている Chrome・Chromium・Edge、取ってきたもの。snap のものは使わない（state のフォルダーを読めず、パイプを渡せない）
 - 無ければ `missing` を返し、`browser.install` で頼まれたときだけ、Chrome for Testing の `chrome-headless-shell` を state のフォルダーの `browser/chromium/<版>/` に取ってくる。版・大きさ・SHA-256 は `chromium.rs` に書いてあり、合わなければ展開しない。新しい版にするには、この 3 つを書き換える
-- sandbox は切らない。working server の設定で使えないときは、起動できないわけを返す
+- sandbox は切らない。Ubuntu 23.10 からの既定の設定のように、パッケージで入れたもののほかに sandbox を使わせない working server では、取ってきたものは動かない。そのときは、取ってくる前に `failed` と、Chrome をパッケージで入れる案内を返す
 - 同時に動かすのは 8 つまで。超えるときは、見られていないもののうち、いちばん古いものを終える。どれも見られていれば断る（`limit`）。見る口が無いまま 30 分たったものも終える。タブのアドレスは覚えていて、次に見たときに開き直す
 
 ## データ

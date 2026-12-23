@@ -170,3 +170,23 @@ fn a_browser_in_path_is_found_and_one_from_a_snap_is_not() {
         own.or(Some(edge))
     );
 }
+
+// 4rtofl/Gasho.Daemon#429, 18: how a machine that bars the sandbox is known
+#[test]
+fn a_machine_that_bars_the_sandbox_is_known_by_its_settings() {
+    let dir = tempfile::tempdir().unwrap();
+    let sys = dir.path().join("sys");
+    std::fs::create_dir_all(sys.join("kernel")).unwrap();
+    std::fs::create_dir_all(sys.join("user")).unwrap();
+    assert!(!bars_sandbox(dir.path()));
+    for (name, open, barred) in [
+        ("kernel/apparmor_restrict_unprivileged_userns", "0\n", "1\n"),
+        ("kernel/unprivileged_userns_clone", "1\n", "0\n"),
+        ("user/max_user_namespaces", "127000\n", "0\n"),
+    ] {
+        std::fs::write(sys.join(name), barred).unwrap();
+        assert!(bars_sandbox(dir.path()), "{name}");
+        std::fs::write(sys.join(name), open).unwrap();
+        assert!(!bars_sandbox(dir.path()), "{name}");
+    }
+}

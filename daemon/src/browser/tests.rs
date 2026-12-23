@@ -112,6 +112,11 @@ struct Rig {
 
 impl Rig {
     fn over(program: Option<PathBuf>, download: Option<Download>) -> Rig {
+        Rig::on(program, download, || false)
+    }
+
+    /// `barred`: Source's.
+    fn on(program: Option<PathBuf>, download: Option<Download>, barred: fn() -> bool) -> Rig {
         let dir = tempfile::tempdir().unwrap();
         let (tx, got) = mpsc::unbounded_channel();
         let find = Arc::new(Mutex::new(program));
@@ -122,6 +127,7 @@ impl Rig {
                 named.or_else(|| chromium::downloaded(dir, wanted.as_ref()?))
             }),
             download,
+            barred,
         };
         let env = std::env::vars()
             .filter(|(k, _)| ["PATH", "HOME", "TMPDIR", "LANG"].contains(&k.as_str()))
@@ -765,6 +771,31 @@ async fn a_chromium_is_downloaded_when_asked_and_not_used_unless_its_hash_matche
     }
 }
 
+// 18
+#[tokio::test]
+async fn nothing_is_downloaded_where_it_could_not_have_its_sandbox() {
+    let zip = chromium::tests::zip_of(&[(
+        "shell/chrome-headless-shell",
+        0o100_755,
+        b"#!/bin/sh\necho 'it ran' >&2\nexit 1\n",
+    )]);
+    let (server, download) = chromium::tests::served(&zip);
+    let mut rig = Rig::on(None, Some(download.clone()), || true);
+    rig.open("v", "s", None).await;
+    let s = rig.state("v", "failed", |s| s.status == Status::Failed).await;
+    assert!(s.error.unwrap().contains("パッケージで入れて"));
+    rig.ask("v", "install", json!({}));
+    rig.settle().await;
+    assert_eq!((rig.states["v"].status, server.asked().len()), (Status::Failed, 0));
+    // One that is there already is tried all the same.
+    chromium::fetch(&rig.dir.path().join("browser/chromium"), &download, &mut |_| {}).unwrap();
+    rig.ask("v", "close", json!({}));
+    rig.states.clear();
+    rig.open("v", "s", None).await;
+    let s = rig.state("v", "failed", |s| s.status == Status::Failed).await;
+    assert!(s.error.unwrap().contains("it ran"));
+}
+
 // 9
 #[tokio::test]
 async fn a_session_that_is_over_takes_its_chromium_and_its_data_with_it() {
@@ -792,6 +823,7 @@ async fn a_session_that_is_over_takes_its_chromium_and_its_data_with_it() {
     let source = Source {
         find: Box::new(|_| None),
         download: None,
+        barred: || false,
     };
     let dir = rig.dir.path().join("browser");
     std::fs::create_dir(dir.join("profiles/cut-off")).unwrap();
@@ -1076,15 +1108,15 @@ async fn tabs_are_opened_by_links_closed_and_gone_through() {
 }
 
 #[tokio::test]
-async fn the_browser_nobody_watched_for_the_longest_makes_room() {
+async fn the_browser_unused_for_the_longest_makes_room() {
     let rig = Rig::over(None, None);
     let ctx = &rig.browsers.ctx;
-    let slot = |key: u64, live: bool, watched: bool, ago: u64| {
+    let slot = |key: u64, live: bool, in_use: bool, ago: u64| {
         let (tx, rx) = mpsc::unbounded_channel();
         let slot = Slot {
             tx,
             live,
-            watched,
+            in_use,
             used: Instant::now() - Duration::from_millis(ago),
             tabs: None,
             group: None,
@@ -1096,7 +1128,7 @@ async fn the_browser_nobody_watched_for_the_longest_makes_room() {
         .map(|k| slot(k, true, k == 0, 100 - k))
         .collect();
     told.push(slot(100, false, false, 0));
-    // The longest unwatched but the first, which is watched.
+    // The longest unused but the first, which is in use.
     assert!(ctx.take_room(100));
     let rested: Vec<usize> = (0..told.len())
         .filter(|k| matches!(told[*k].try_recv(), Ok(Msg::Rest)))
@@ -1105,7 +1137,7 @@ async fn the_browser_nobody_watched_for_the_longest_makes_room() {
     // It has its room already.
     assert!(ctx.take_room(100));
     for s in ctx.slots.lock().unwrap().values_mut() {
-        s.watched = true;
+        s.in_use = true;
     }
     assert!(!ctx.take_room(1));
 }

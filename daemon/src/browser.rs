@@ -60,11 +60,15 @@ pub type PendingFn = Arc<dyn Fn() -> usize + Send + Sync>;
 /// Called when what `Browsers::info` gives has changed.
 pub type ChangedFn = Arc<dyn Fn() + Send + Sync>;
 
+type FindFn = Box<dyn Fn(&Path) -> Option<PathBuf> + Send + Sync>;
+
 /// Where Chromium comes from.
 struct Source {
     /// Finds it; given the folder that a download is put in. Blocks.
-    find: Box<dyn Fn(&Path) -> Option<PathBuf> + Send + Sync>,
+    find: FindFn,
     download: Option<Download>,
+    /// Whether this machine would not let a downloaded one have its sandbox.
+    barred: fn() -> bool,
 }
 
 /// What a browser's task tells the others.
@@ -72,7 +76,8 @@ struct Slot {
     tx: mpsc::UnboundedSender<Msg>,
     /// Its Chromium runs or starts.
     live: bool,
-    watched: bool,
+    /// Run::in_use.
+    in_use: bool,
     used: Instant,
     /// The number of its tabs, while it is ready.
     tabs: Option<usize>,
@@ -98,15 +103,15 @@ struct Ctx {
 }
 
 impl Ctx {
-    /// Makes room for the browser `key` to run, if need be by letting go of the one that nobody has watched for the
-    /// longest. False when all are watched.
+    /// Makes room for the browser `key` to run, if need be by letting go of the one that has not been used for the
+    /// longest. False when all are in use.
     fn take_room(&self, key: u64) -> bool {
         let mut slots = self.slots.lock().unwrap();
         if slots.get(&key).is_some_and(|s| s.live) {
             return true;
         }
         if slots.values().filter(|s| s.live).count() >= MAX_RUNNING {
-            let idle = slots.values_mut().filter(|s| s.live && !s.watched);
+            let idle = slots.values_mut().filter(|s| s.live && !s.in_use);
             let Some(oldest) = idle.min_by_key(|s| s.used) else {
                 return false;
             };
@@ -119,13 +124,13 @@ impl Ctx {
         true
     }
 
-    fn publish(&self, key: u64, live: bool, watched: bool, tabs: Option<usize>, group: Option<i32>) {
+    fn publish(&self, key: u64, live: bool, in_use: bool, tabs: Option<usize>, group: Option<i32>) {
         let mut slots = self.slots.lock().unwrap();
         let Some(s) = slots.get_mut(&key) else { return };
-        if watched || s.watched {
+        if in_use || s.in_use {
             s.used = Instant::now();
         }
-        (s.live, s.watched, s.group) = (live, watched, group);
+        (s.live, s.in_use, s.group) = (live, in_use, group);
         let changed = std::mem::replace(&mut s.tabs, tabs) != tabs;
         drop(slots);
         if changed {
@@ -203,6 +208,7 @@ impl Browsers {
         let source = Source {
             find: Box::new(chromium::find),
             download: chromium::for_this_machine(),
+            barred: || chromium::bars_sandbox(Path::new("/proc")),
         };
         Browsers::with(state_dir.join("browser"), env, source, send, pending, changed)
     }
@@ -296,7 +302,7 @@ impl Browsers {
         let slot = Slot {
             tx: tx.clone(),
             live: false,
-            watched: false,
+            in_use: false,
             used: Instant::now(),
             tabs: None,
             group: None,
@@ -334,7 +340,7 @@ impl Browsers {
         let key = key?;
         match m {
             HubToDaemon::BrowserPortsGet { request_id, view } => self.ports(view, request_id),
-            m => self.tell(key, Msg::Hub(m)),
+            m => self.tell(key, Msg::Hub(Box::new(m))),
         }
         None
     }

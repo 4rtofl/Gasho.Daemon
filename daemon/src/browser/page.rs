@@ -86,9 +86,9 @@ impl Page {
             let t: String = v.as_str().unwrap_or_default().chars().take(most).collect();
             Some(t).filter(|t| !t.trim().is_empty())
         };
-        let name = Some(&node["name"]["value"])
-            .filter(|_| told["named"] == true)
-            .and_then(|n| text(n, NAME))
+        let name = (told["named"] == true)
+            .then(|| text(&node["name"]["value"], NAME))
+            .flatten()
             .or_else(|| text(&told["name"], NAME));
         let role = text(&node["role"]["value"], ROLE).filter(|r| !matches!(r.as_str(), "none" | "generic"));
         let selector: Option<Vec<String>> = serde_json::from_value(told["selector"].clone()).ok();

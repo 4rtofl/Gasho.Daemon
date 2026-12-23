@@ -116,6 +116,17 @@ pub fn find(dir: &Path) -> Option<PathBuf> {
         .or_else(|| downloaded(dir, &for_this_machine()?))
 }
 
+/// Whether this machine keeps a program that no package put there from the namespaces that Chromium's sandbox is made of:
+/// Ubuntu does from 23.10 on, unless an AppArmor profile names the program, as a package's does. A downloaded one would
+/// not start, so it is not downloaded. `proc` is /proc.
+pub fn bars_sandbox(proc: &Path) -> bool {
+    let is =
+        |name: &str, value: &str| std::fs::read_to_string(proc.join("sys").join(name)).is_ok_and(|v| v.trim() == value);
+    is("kernel/apparmor_restrict_unprivileged_userns", "1")
+        || is("kernel/unprivileged_userns_clone", "0")
+        || is("user/max_user_namespaces", "0")
+}
+
 /// The downloaded program of `d`, once it is in place.
 pub(super) fn downloaded(dir: &Path, d: &Download) -> Option<PathBuf> {
     Some(dir.join(&d.version).join(PROGRAM)).filter(|p| is_program(p))

@@ -31,6 +31,9 @@ const LINES: usize = 40;
 /// (Emulation.setDeviceMetricsOverride's deviceScaleFactor does not reach the screencast).
 pub const FINENESS: f64 = 2.0;
 
+/// Where the machine lets only a program of a package have the sandbox.
+pub const INSTALL_ONE: &str = "この working server の設定では、取ってきた Chromium を動かせません（sandbox が使えません）。Chrome をパッケージで入れてから、開き直してください。";
+
 const ARGS: &[&str] = &[
     "--headless=new",
     "--remote-debugging-pipe",
@@ -173,7 +176,7 @@ fn why_not<'a>(said: impl Iterator<Item = &'a str>, otherwise: &str) -> String {
             .into();
     }
     if has("No usable sandbox") || has("SUID sandbox helper") {
-        return "Chromium を起動できませんでした。working server の設定が、Chromium の sandbox を許していません。Chrome か Chromium をパッケージで入れてください。".into();
+        return INSTALL_ONE.into();
     }
     match said.iter().rev().find(|l| !l.trim().is_empty()) {
         Some(last) => format!(
