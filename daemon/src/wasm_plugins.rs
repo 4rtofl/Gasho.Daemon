@@ -39,7 +39,7 @@ use gasho_wasm_host::wasmtime::{self, Store};
 use gasho_wasm_host::watch::{HANDLE_LIMIT, MEMORY_EXCEEDED, RENDER_LIMIT, TIMED_OUT, Watch};
 use indexmap::IndexMap;
 use serde_json::{Value, json};
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{OnceCell, mpsc, oneshot};
 
 use crate::github::GitHubProxy;
 use crate::log;
@@ -182,14 +182,43 @@ enum Req {
     },
 }
 
+/// What a part keeps as long as it runs: its component, and what gasho-plugin.json declares. When any of it changes, the
+/// part is started anew; its settings and its shared values are told to the one that runs (`tell`).
+#[derive(Clone, Debug, PartialEq)]
+struct Version {
+    sha256: String,
+    /// gasho-plugin.json `permissions` and wasm.permissions.
+    permissions: Vec<String>,
+    /// wasm.commands.
+    commands: Vec<String>,
+    hears_stop: bool,
+}
+
+impl Version {
+    /// None when the plugin has no daemon component.
+    fn of(entry: &DaemonPluginEntry) -> Option<Self> {
+        let wasm = entry.wasm.as_ref()?;
+        Some(Version {
+            sha256: daemon_component(entry)?.sha256.clone(),
+            permissions: wasm
+                .permissions
+                .iter()
+                .flatten()
+                .filter_map(|p| serde_json::to_value(p).ok()?.as_str().map(str::to_string))
+                .collect(),
+            commands: wasm.commands.clone().unwrap_or_default(),
+            hears_stop: entry.session_stop == Some(true),
+        })
+    }
+}
+
 /// A part that runs.
 struct Part {
-    sha256: String,
+    version: Version,
     tx: mpsc::UnboundedSender<Req>,
     ctx: Arc<PartCtx>,
     /// Why it ended, once it has.
     ended: tokio::sync::watch::Receiver<Option<String>>,
-    hears_stop: bool,
 }
 
 impl Part {
@@ -220,10 +249,11 @@ struct Slot {
     serial: u64,
     entry: DaemonPluginEntry,
     part: Option<Arc<Part>>,
-    /// The SHA-256 being started.
-    starting: Option<String>,
-    /// Why the version `.0` failed; `.2`: it will be started again (after a crash).
-    failed: Option<(String, String, bool)>,
+    /// The version being started.
+    starting: Option<Version>,
+    /// Why the version `.0` failed (none: the plugin has no daemon component); `.2`: it will be started again (after a
+    /// crash).
+    failed: Option<(Option<Version>, String, bool)>,
     crashes: Vec<Instant>,
     backoff: Duration,
     restart: Option<tokio::task::JoinHandle<()>>,
@@ -374,7 +404,7 @@ impl WasmPlugins {
             }
             for entry in entries {
                 let id = entry.id.clone();
-                let sha = daemon_component(&entry).map(|c| c.sha256.clone());
+                let version = Version::of(&entry);
                 if !inner.slots.contains_key(&id) {
                     inner.serial += 1;
                     let serial = inner.serial;
@@ -400,23 +430,22 @@ impl WasmPlugins {
                     stops.extend(Self::halt(slot));
                     continue;
                 }
-                let was_sha = daemon_component(&was).map(|c| c.sha256.clone());
-                if !was.run || was_sha != sha {
+                if !was.run || Version::of(&was) != version {
                     slot.failed = None;
                     slot.crashes.clear();
                     slot.backoff = BACKOFF;
                 }
                 if let Some(p) = &slot.part {
-                    if Some(&p.sha256) == sha.as_ref() {
+                    if Some(&p.version) == version.as_ref() {
                         Self::tell(p, &was, &slot.entry);
                         continue;
                     }
                     stops.extend(Self::halt(slot));
                 }
-                if slot.starting.is_some() && slot.starting == sha {
+                if slot.starting.is_some() && slot.starting == version {
                     continue;
                 }
-                if slot.failed.as_ref().is_some_and(|f| Some(&f.0) == sha.as_ref()) {
+                if slot.failed.as_ref().is_some_and(|f| f.0 == version) {
                     continue;
                 }
                 start.push((id, slot.serial));
@@ -483,7 +512,7 @@ impl WasmPlugins {
             let Some(slot) = inner.slots.get_mut(&id).filter(|s| s.serial == serial) else {
                 return;
             };
-            slot.starting = daemon_component(&slot.entry).map(|c| c.sha256.clone());
+            slot.starting = Version::of(&slot.entry);
         }
         tokio::spawn(async move {
             let Some(me) = me.upgrade() else { return };
@@ -496,18 +525,17 @@ impl WasmPlugins {
         let Some(entry) = self.entry_of(&id, serial) else {
             return;
         };
-        let Some(c) = daemon_component(&entry).cloned() else {
-            return self.fail(&id, serial, "", NO_COMPONENT, false);
+        let (Some(version), Some(c)) = (Version::of(&entry), daemon_component(&entry)) else {
+            return self.fail(&id, serial, None, NO_COMPONENT, false);
         };
-        let sha = c.sha256.clone();
-        let bytes = match self.component_bytes(&id, &sha, c.size.0).await {
+        let bytes = match self.component_bytes(&id, &version.sha256, c.size.0).await {
             Ok(b) => b,
-            Err((e, retry)) => return self.fail(&id, serial, &sha, &e, retry),
+            Err((e, retry)) => return self.fail(&id, serial, Some(version), &e, retry),
         };
-        let started = self.instantiate(&entry, &sha, bytes).await;
+        let started = self.instantiate(&entry, &version, bytes).await;
         let (part, run) = match started {
             Ok(s) => s,
-            Err(e) => return self.fail(&id, serial, &sha, &e, false),
+            Err(e) => return self.fail(&id, serial, Some(version), &e, false),
         };
         let part = Arc::new(part);
         {
@@ -515,7 +543,7 @@ impl WasmPlugins {
             let Some(slot) = inner
                 .slots
                 .get_mut(&id)
-                .filter(|s| s.serial == serial && s.starting.as_ref() == Some(&sha))
+                .filter(|s| s.serial == serial && s.starting.as_ref() == Some(&version))
             else {
                 drop(inner);
                 tokio::spawn(async move { Self::stop_part(&part).await });
@@ -528,6 +556,7 @@ impl WasmPlugins {
             slot.part = Some(part.clone());
             slot.failed = None;
         }
+        let sha = &version.sha256;
         log!("plugin {id}: its component {} runs", &sha[..12.min(sha.len())]);
         (self.opts.changed)();
         let why = run.await.unwrap_or_else(|e| e.to_string());
@@ -569,7 +598,7 @@ impl WasmPlugins {
     async fn instantiate(
         self: &Arc<Self>,
         entry: &DaemonPluginEntry,
-        sha: &str,
+        version: &Version,
         bytes: Vec<u8>,
     ) -> Result<(Part, BoxFuture<'static, Result<String, String>>), String> {
         let (engine, linker) = self.engine()?;
@@ -577,7 +606,7 @@ impl WasmPlugins {
             let (engine, cache, sha) = (
                 engine.clone(),
                 ComponentCache::new(self.opts.cache_dir.clone()),
-                sha.to_string(),
+                version.sha256.clone(),
             );
             tokio::task::spawn_blocking(move || cache.load(engine.engine(), &sha, &bytes))
                 .await
@@ -589,27 +618,15 @@ impl WasmPlugins {
         }
         let data_dir = self.opts.data_dir.join(&entry.id);
         make_private_dir(&data_dir).await?;
-        let wasm = entry.wasm.clone().unwrap_or_else(|| gasho_protocol::DaemonPluginWasm {
-            api: gasho_wasm_host::API.into(),
-            commands: None,
-            components: Vec::new(),
-            permissions: None,
-        });
-        let permissions = wasm
-            .permissions
-            .unwrap_or_default()
-            .iter()
-            .filter_map(|p| serde_json::to_value(p).ok()?.as_str().map(str::to_string))
-            .collect();
         let ctx = Arc::new(PartCtx {
             id: entry.id.clone(),
-            version: sha.into(),
+            version: version.sha256.clone(),
             machine: self.opts.machine.clone(),
             settings: Mutex::new(entry.settings.clone()),
             shared: Mutex::new(entry.shared.clone()),
             data_dir: data_dir.clone(),
-            permissions,
-            commands: wasm.commands.unwrap_or_default(),
+            permissions: version.permissions.clone(),
+            commands: version.commands.clone(),
             groups: Groups::new(),
             host: self.opts.host.clone(),
             github: self.opts.github.clone(),
@@ -641,7 +658,6 @@ impl WasmPlugins {
         let call = methods_call(&mut store, &instance)?;
         let (tx, rx) = mpsc::unbounded_channel();
         let (ended_tx, ended) = tokio::sync::watch::channel(None);
-        let hears_stop = entry.session_stop == Some(true);
         let (ready_tx, ready) = oneshot::channel();
         let serve = Serve {
             guest,
@@ -666,11 +682,10 @@ impl WasmPlugins {
             Err(_) => return Err(run_rx.await.ok().and_then(Result::ok).unwrap_or_else(|| STOPPED.into())),
         }
         let part = Part {
-            sha256: sha.into(),
+            version: version.clone(),
             tx,
             ctx,
             ended,
-            hears_stop,
         };
         Ok((
             part,
@@ -678,15 +693,19 @@ impl WasmPlugins {
         ))
     }
 
-    fn fail(&self, id: &str, serial: u64, sha: &str, error: &str, retry: bool) {
+    fn fail(&self, id: &str, serial: u64, version: Option<Version>, error: &str, retry: bool) {
         log!("plugin {id}: its component does not run: {error}");
         {
             let mut inner = self.inner.lock().unwrap();
             let Some(slot) = inner.slots.get_mut(id).filter(|s| s.serial == serial) else {
                 return;
             };
+            if slot.starting != version {
+                // Replaced while it was starting: the one that took its place goes on.
+                return;
+            }
             slot.starting = None;
-            slot.failed = Some((sha.into(), error.into(), retry));
+            slot.failed = Some((version, error.into(), retry));
         }
         if retry {
             self.restart_later(id, serial);
@@ -711,10 +730,10 @@ impl WasmPlugins {
             slot.crashes.push(now);
             log!("plugin {id}: its component stopped: {why}");
             if slot.crashes.len() >= MAX_CRASHES {
-                slot.failed = Some((part.sha256.clone(), format!("{why} {TOO_MANY_CRASHES}"), false));
+                slot.failed = Some((Some(part.version.clone()), format!("{why} {TOO_MANY_CRASHES}"), false));
                 false
             } else {
-                slot.failed = Some((part.sha256.clone(), why, true));
+                slot.failed = Some((Some(part.version.clone()), why, true));
                 true
             }
         };
@@ -771,7 +790,7 @@ impl WasmPlugins {
                 }
                 if let Some(p) = &s.part {
                     st.state = DaemonPluginStatusState::Running;
-                    st.sha256 = Some(p.sha256.clone());
+                    st.sha256 = Some(p.version.sha256.clone());
                 } else if let Some((_, error, _)) = &s.failed {
                     st.state = DaemonPluginStatusState::Failed;
                     st.error = Some(error.clone());
@@ -845,7 +864,7 @@ impl WasmPlugins {
             .unwrap()
             .slots
             .values()
-            .any(|s| s.part.as_ref().is_some_and(|p| p.hears_stop))
+            .any(|s| s.part.as_ref().is_some_and(|p| p.version.hears_stop))
     }
 
     /// What the parts say of a session that ended a turn: the first answer, in the order of the plugins.
@@ -855,7 +874,7 @@ impl WasmPlugins {
             inner
                 .slots
                 .values()
-                .filter_map(|s| Some((s.entry.id.clone(), s.part.clone().filter(|p| p.hears_stop)?)))
+                .filter_map(|s| Some((s.entry.id.clone(), s.part.clone().filter(|p| p.version.hears_stop)?)))
                 .collect()
         };
         let answers = futures_util::future::join_all(parts.into_iter().map(|(id, p)| {
@@ -1072,6 +1091,19 @@ fn methods_call(store: &mut Store<PartState>, instance: &wasmtime::component::In
         .map_err(|e| format!("methods.call の形が違います：{e:#}"))
 }
 
+/// The views a part has drawn, by instance: empty while the first render makes one. The list and each call into a view
+/// hold it, and the last to let go of it drops its resource (`let_go`).
+type Views = Mutex<HashMap<String, Arc<OnceCell<ResourceAny>>>>;
+
+/// Lets go of a view that was closed, or whose call has ended. Its resource cannot be dropped while a call into it is
+/// under way: wasmtime answers with an error, and the part would end.
+async fn let_go(a: &Accessor<PartState>, view: Arc<OnceCell<ResourceAny>>) -> Result<(), wasmtime::Error> {
+    match Arc::into_inner(view).and_then(OnceCell::into_inner) {
+        Some(v) => v.resource_drop_concurrent(a).await,
+        None => Ok(()),
+    }
+}
+
 /// A part's store, serving what is asked of it until it is stopped or traps.
 struct Serve {
     guest: DaemonPlugin,
@@ -1120,8 +1152,7 @@ impl Serve {
                             }
                         }
                     }
-                    let views: Mutex<HashMap<String, ResourceAny>> = Mutex::new(HashMap::new());
-                    let views = &views;
+                    let views = &Views::default();
                     let mut tasks: FuturesUnordered<BoxFuture<'_, Result<(), wasmtime::Error>>> =
                         FuturesUnordered::new();
                     tasks.push(Box::pin(async move {
@@ -1155,12 +1186,7 @@ impl Serve {
         }
     }
 
-    async fn handle(
-        &self,
-        a: &Accessor<PartState>,
-        views: &Mutex<HashMap<String, ResourceAny>>,
-        req: Req,
-    ) -> Result<(), wasmtime::Error> {
+    async fn handle(&self, a: &Accessor<PartState>, views: &Views, req: Req) -> Result<(), wasmtime::Error> {
         let ui = self.guest.gasho_plugin_ui();
         match req {
             Req::Call {
@@ -1203,23 +1229,18 @@ impl Serve {
             }
             Req::Render { instance, view, reply } => {
                 let _g = self.watch.begin(RENDER_LIMIT);
-                let known = views.lock().unwrap().get(&instance).copied();
-                let v = match known {
-                    Some(v) => v,
-                    None => {
+                let v = views.lock().unwrap().entry(instance.clone()).or_default().clone();
+                let made = v
+                    .get_or_try_init(|| async {
                         let context = a.with(|mut s| s.get().core.table.push(*view))?;
-                        let v = match ui.view().call_constructor(a, instance.clone(), context).await {
-                            Ok(v) => v,
-                            Err(e) => {
-                                let _ = reply.send(Err(Fail::user(self.why(&e))));
-                                return Err(e);
-                            }
-                        };
-                        views.lock().unwrap().insert(instance, v);
-                        v
-                    }
+                        ui.view().call_constructor(a, instance, context).await
+                    })
+                    .await;
+                let drawn = match made {
+                    Ok(made) => ui.view().call_render(a, *made).await,
+                    Err(e) => Err(e),
                 };
-                match ui.view().call_render(a, v).await {
+                match drawn {
                     Ok(t) => {
                         let _ = reply.send(Ok(t));
                     }
@@ -1228,6 +1249,7 @@ impl Serve {
                         return Err(e);
                     }
                 }
+                let_go(a, v).await?;
             }
             Req::Contributions {
                 place,
@@ -1264,12 +1286,15 @@ impl Serve {
                 let screen = Screen::default();
                 let actions = screen.clone();
                 let screen = a.with(|mut s| s.get().core.table.push(screen))?;
+                let mut view = None;
                 let r = if let Some(instance) = instance {
-                    let Some(v) = views.lock().unwrap().get(&instance).copied() else {
+                    let known = views.lock().unwrap().get(&instance).cloned();
+                    let Some(made) = known.as_ref().and_then(|v| v.get().copied()) else {
                         let _ = reply.send(Err(Fail::user(NO_VIEW)));
                         return Ok(());
                     };
-                    ui.view().call_handle(a, v, event, screen).await
+                    view = known;
+                    ui.view().call_handle(a, made, event, screen).await
                 } else {
                     ui.call_contribution_event(a, place.unwrap_or_default(), event, screen)
                         .await
@@ -1283,11 +1308,14 @@ impl Serve {
                         return Err(e);
                     }
                 }
+                if let Some(v) = view {
+                    let_go(a, v).await?;
+                }
             }
             Req::Close { instance } => {
                 let v = views.lock().unwrap().remove(&instance);
                 if let Some(v) = v {
-                    v.resource_drop_concurrent(a).await?;
+                    let_go(a, v).await?;
                 }
             }
             Req::Changed { what, key } => {

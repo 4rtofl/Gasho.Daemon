@@ -30,7 +30,7 @@ use gasho_wasm_host::wasmtime::component::{Accessor, Linker, ResourceAny};
 use gasho_wasm_host::wasmtime::{self, Store};
 use gasho_wasm_host::watch::{HANDLE_LIMIT, MEMORY_EXCEEDED, RENDER_LIMIT, TIMED_OUT, Watch};
 use serde_json::{Map, Value};
-use tokio::sync::{Notify, mpsc, oneshot};
+use tokio::sync::{Notify, OnceCell, mpsc, oneshot};
 
 use crate::imports::{self, PartCtx, PartState};
 use crate::log;
@@ -299,8 +299,13 @@ impl HubParts {
                 );
             }
             let slot = inner.slots.get_mut(&id).unwrap();
-            let was = std::mem::replace(&mut slot.start, start);
+            let mut was = std::mem::replace(&mut slot.start, start);
             if let Some(p) = slot.part.as_ref().filter(|p| p.sha256 == slot.start.sha256) {
+                // Another version was starting: it does not run any more. `was` was for that one, not for the one that runs.
+                if slot.starting.take().is_some() {
+                    was.settings = p.ctx.settings.lock().unwrap().clone();
+                    was.shared = p.ctx.shared.lock().unwrap().clone();
+                }
                 Self::tell(p, &was, &slot.start);
                 return;
             }
@@ -934,6 +939,19 @@ async fn make_private_dir(dir: &std::path::Path) -> Result<(), String> {
         .map_err(|e| e.to_string())?
 }
 
+/// The views a part has drawn, by instance: empty while the first render makes one. The list and each call into a view
+/// hold it, and the last to let go of it drops its resource (`let_go`).
+type Views = Mutex<HashMap<String, Arc<OnceCell<ResourceAny>>>>;
+
+/// Lets go of a view that was closed, or whose call has ended. Its resource cannot be dropped while a call into it is
+/// under way: wasmtime answers with an error, and the part would end.
+async fn let_go(a: &Accessor<PartState>, view: Arc<OnceCell<ResourceAny>>) -> Result<(), wasmtime::Error> {
+    match Arc::into_inner(view).and_then(OnceCell::into_inner) {
+        Some(v) => v.resource_drop_concurrent(a).await,
+        None => Ok(()),
+    }
+}
+
 /// A part's store, serving what is asked of it until it is stopped or traps.
 struct Serve {
     guest: HubPlugin,
@@ -980,8 +998,7 @@ impl Serve {
                             }
                         }
                     }
-                    let views: Mutex<HashMap<String, ResourceAny>> = Mutex::new(HashMap::new());
-                    let views = &views;
+                    let views = &Views::default();
                     let mut tasks: FuturesUnordered<BoxFuture<'_, Result<(), wasmtime::Error>>> =
                         FuturesUnordered::new();
                     tasks.push(Box::pin(async move {
@@ -1015,12 +1032,7 @@ impl Serve {
         }
     }
 
-    async fn handle(
-        &self,
-        a: &Accessor<PartState>,
-        views: &Mutex<HashMap<String, ResourceAny>>,
-        req: Req,
-    ) -> Result<(), wasmtime::Error> {
+    async fn handle(&self, a: &Accessor<PartState>, views: &Views, req: Req) -> Result<(), wasmtime::Error> {
         let ui = self.guest.gasho_plugin_ui();
         match req {
             Req::Call {
@@ -1049,23 +1061,18 @@ impl Serve {
             }
             Req::Render { instance, view, reply } => {
                 let _g = self.watch.begin(RENDER_LIMIT);
-                let known = views.lock().unwrap().get(&instance).copied();
-                let v = match known {
-                    Some(v) => v,
-                    None => {
+                let v = views.lock().unwrap().entry(instance.clone()).or_default().clone();
+                let made = v
+                    .get_or_try_init(|| async {
                         let context = a.with(|mut s| s.get().core.table.push(*view))?;
-                        let v = match ui.view().call_constructor(a, instance.clone(), context).await {
-                            Ok(v) => v,
-                            Err(e) => {
-                                let _ = reply.send(Err(Fail::user(self.why(&e))));
-                                return Err(e);
-                            }
-                        };
-                        views.lock().unwrap().insert(instance, v);
-                        v
-                    }
+                        ui.view().call_constructor(a, instance, context).await
+                    })
+                    .await;
+                let drawn = match made {
+                    Ok(made) => ui.view().call_render(a, *made).await,
+                    Err(e) => Err(e),
                 };
-                match ui.view().call_render(a, v).await {
+                match drawn {
                     Ok(t) => {
                         let _ = reply.send(Ok(t));
                     }
@@ -1074,6 +1081,7 @@ impl Serve {
                         return Err(e);
                     }
                 }
+                let_go(a, v).await?;
             }
             Req::Contributions {
                 place,
@@ -1110,12 +1118,15 @@ impl Serve {
                 let screen = Screen::default();
                 let actions = screen.clone();
                 let screen = a.with(|mut s| s.get().core.table.push(screen))?;
+                let mut view = None;
                 let r = if let Some(instance) = instance {
-                    let Some(v) = views.lock().unwrap().get(&instance).copied() else {
+                    let known = views.lock().unwrap().get(&instance).cloned();
+                    let Some(made) = known.as_ref().and_then(|v| v.get().copied()) else {
                         let _ = reply.send(Err(Fail::user(NO_VIEW)));
                         return Ok(());
                     };
-                    ui.view().call_handle(a, v, event, screen).await
+                    view = known;
+                    ui.view().call_handle(a, made, event, screen).await
                 } else {
                     ui.call_contribution_event(a, place.unwrap_or_default(), event, screen)
                         .await
@@ -1129,11 +1140,14 @@ impl Serve {
                         return Err(e);
                     }
                 }
+                if let Some(v) = view {
+                    let_go(a, v).await?;
+                }
             }
             Req::Close { instance } => {
                 let v = views.lock().unwrap().remove(&instance);
                 if let Some(v) = v {
-                    v.resource_drop_concurrent(a).await?;
+                    let_go(a, v).await?;
                 }
             }
             Req::Changed { what, key } => {

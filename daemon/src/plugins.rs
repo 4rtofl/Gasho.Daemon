@@ -766,6 +766,10 @@ impl PluginRunner {
             return;
         }
         if !same(&slot.starting, &proc) || slot.entry.hash != hash || !slot.entry.run {
+            // Not asked for any more: forgotten, so that it is started when it is asked for again.
+            if same(&slot.starting, &proc) {
+                slot.starting = None;
+            }
             drop(inner);
             tokio::spawn(async move { proc.stop().await });
             return;
