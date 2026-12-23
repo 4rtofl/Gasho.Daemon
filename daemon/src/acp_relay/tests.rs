@@ -42,7 +42,7 @@ pub(crate) fn fake_launch_of(process: FakeProcess, speaks: Arc<Mutex<Speaks>>) -
                 serve(out, input, listener, &cfg, &speaks, 4242).await;
                 remove_files(&cfg);
             });
-            Ok(())
+            Ok(None)
         })
     })
 }
@@ -403,7 +403,7 @@ async fn a_relay_that_does_not_answer_is_told_to_close_which_ends_its_agent_and_
                         }
                     }
                 });
-                Ok(())
+                Ok(None)
             })
         })
     };
