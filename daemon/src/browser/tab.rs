@@ -421,6 +421,11 @@ impl Tab {
         if let Some(wanted) = frame["unreachableUrl"].as_str() {
             self.at = wanted.to_string();
             self.begins();
+            if !address::is_web(wanted) {
+                self.failure = None;
+                self.fail((Kind::Blocked, address::ONLY_WEB.into()));
+                return false;
+            }
             match self.failure.take().filter(|(loader, _)| loader == text("loaderId")) {
                 Some((_, why)) => self.fail(address::why(&why)),
                 None if self.error.is_none() => self.fail(address::why("FAILED")),

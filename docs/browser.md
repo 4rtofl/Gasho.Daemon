@@ -52,7 +52,8 @@ SPDX-License-Identifier: MPL-2.0
 ## 開かないもの
 
 - `http`・`https` のほかは開かない。頼まれたアドレスは `address.rs` が確かめる。リンク・転送・`iframe` は Chromium が止め、`Fetch` の決まりでも止める。それでも別の種類のページ（`blob:` など）に移ったら、空のページに戻す
-- `mailto:` などのリンクは、Linux では Chromium が `xdg-open` を動かすので、何もしない `xdg-open` を PATH の先頭に置く。`page.js` もクリックを止める。macOS で、ページのスクリプトが自分で移ったときは止められない
+- `mailto:` などのリンクは、Linux では Chromium が `xdg-open` を動かすので、何もしない `xdg-open` を PATH の先頭に置く。開いていたページは残る。`page.js` もクリックを止める。macOS では、セッションの Chromium の設定（`Default/Preferences` の `policy.url_blocklist`）に `mailto:*` を書いてから起動し、Chromium に断らせる（`browser/process.rs` の `bar_mail`）。スクリプト・転送・フォームで移ると、ページの代わりに「開けません」が出て、「戻る」で戻れる。確かめの窓なしにプログラムを開くのは `mailto:` だけで、ほかのスキームの窓には答えないので開かない。取ってくる `chrome-headless-shell` は、どのスキームでも開かない
+- Mac に、管理者が決めた Chrome のポリシー `URLBlocklist` があると、そちらが使われ、`mailto:*` は効かない
 - 確認の窓は、すぐ閉じる（`alert` と `beforeunload` は OK、ほかはキャンセル）。ファイルを選ぶ窓とダウンロードは、起こさない
 
 打った文字、移った先、画面、要素、Console、選んだ文字は、ログに書きません。

@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use indexmap::IndexMap;
-use serde_json::json;
+use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::sync::mpsc;
 
@@ -79,6 +79,10 @@ pub async fn start(
     let failed = |e: std::io::Error| format!("Chromium を起動できませんでした：{e}");
     std::fs::create_dir_all(data).map_err(failed)?;
     let path = with_shim(shim, env.get("PATH").map_or("", String::as_str)).map_err(failed)?;
+    // On Linux the shim is enough, and leaves the page as it is.
+    if cfg!(target_os = "macos") {
+        bar_mail(data).map_err(failed)?;
+    }
     let (ours, theirs) = std::os::unix::net::UnixStream::pair().map_err(failed)?;
     let fd = theirs.as_raw_fd();
     let mut data_arg = std::ffi::OsString::from("--user-data-dir=");
@@ -144,8 +148,7 @@ pub async fn start(
 }
 
 /// `path` with `shim` first. In `shim` is an xdg-open that does nothing: a link to another program (mailto:) has
-/// Chromium run xdg-open, which would open that program on the working server. (macOS has no such command; page.js
-/// stops the links there.)
+/// Chromium run xdg-open, which would open that program on the working server. (macOS has no such command: bar_mail.)
 fn with_shim(shim: &Path, path: &str) -> std::io::Result<String> {
     use std::os::unix::fs::PermissionsExt;
     let file = shim.join("xdg-open");
@@ -158,6 +161,43 @@ fn with_shim(shim: &Path, path: &str) -> std::io::Result<String> {
         std::fs::rename(&new, &file)?;
     }
     Ok(format!("{}:{path}", shim.display()))
+}
+
+/// Has the Chromium with its data in `data` refuse every way to a mail address, before it looks for a program. mailto:
+/// is the one scheme it opens a program for without a question (external_protocol_handler.cc: GetBlockState); the
+/// question about the others is never answered here. The list is that of the policy URLBlocklist, which it reads from
+/// its data folder where no policy of the machine sets one (url_blocklist_manager.cc: GetPrefList). Not while it runs.
+pub(super) fn bar_mail(data: &Path) -> std::io::Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let folder = data.join("Default");
+    let file = folder.join("Preferences");
+    let mut all: Value = match std::fs::read(&file) {
+        // One that is broken Chromium would not read either.
+        Ok(b) => serde_json::from_slice(&b).unwrap_or_default(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Value::Null,
+        Err(e) => return Err(e),
+    };
+    let barred = json!(["mailto:*"]);
+    if all["policy"]["url_blocklist"] == barred {
+        return Ok(());
+    }
+    if !all.is_object() {
+        all = json!({});
+    }
+    if !all["policy"].is_object() {
+        all["policy"] = json!({});
+    }
+    all["policy"]["url_blocklist"] = barred;
+    std::fs::create_dir_all(&folder)?;
+    let new = folder.join(format!(".Preferences-{}", super::unique()));
+    let mut out = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&new)?;
+    out.write_all(all.to_string().as_bytes())?;
+    std::fs::rename(&new, &file)
 }
 
 /// Why it did not start, for the person, from what it wrote.
