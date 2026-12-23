@@ -683,6 +683,11 @@ pub fn hooks_for(settings: &[Value], event: &str, tool: Option<&str>) -> Vec<(St
 /// Runs `command` with `input` on its standard input, and gives what it printed; None when it failed or took longer
 /// than `timeout`.
 pub fn run_command(command: &str, input: &Value, timeout: Duration) -> Option<String> {
+    // One at a time: on macOS, std opens a pipe and only then marks it close-on-exec, so that a command started from
+    // another thread in between would keep this one's pipes, whose ends then never come while it runs
+    // (4rtofl/Gasho.Epic#1580).
+    static STARTING: Mutex<()> = Mutex::new(());
+    let starting = STARTING.lock().unwrap();
     let mut child = std::process::Command::new("/bin/sh")
         .args(["-c", command])
         .stdin(std::process::Stdio::piped())
@@ -690,6 +695,7 @@ pub fn run_command(command: &str, input: &Value, timeout: Duration) -> Option<St
         .stderr(std::process::Stdio::null())
         .spawn()
         .ok()?;
+    drop(starting);
     if let Some(mut w) = child.stdin.take() {
         let _ = w.write_all(input.to_string().as_bytes());
     }
