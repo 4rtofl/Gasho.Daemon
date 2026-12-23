@@ -713,8 +713,27 @@ impl Daemon {
             );
             failed.port = Some(e.to_string());
         }
+        // The relays go to the socket. Not before it is sure that no other gasho-daemon runs with this state folder: one
+        // from before the socket takes only the HTTP hooks.
+        if failed.socket.is_none() {
+            self.replace_http_hooks().await;
+        }
         let _ = self.hooks_failed.set(failed);
         Ok(())
+    }
+
+    /// Makes the HTTP hooks an older "hooks install" wrote into Claude Code's settings the ones that reach the hook
+    /// socket. A version on trial does too: when it goes back to one without `hooks relay`, they are HTTP ones again
+    /// (hooks::fit_hooks_to_current).
+    async fn replace_http_hooks(&self) {
+        let file = self.cfg.claude_dir.join("settings.json");
+        // The gasho-daemon that stays across updates, as "hooks install" writes it (lasting_program).
+        let program = self.launched.mcp_program.clone().unwrap_or_default();
+        let port = self.cfg.hook_port;
+        let _ = tokio::task::spawn_blocking(move || {
+            crate::hooks::replace_http_hooks(&file, &program, port, &|s| log!("{s}"));
+        })
+        .await;
     }
 
     /// Ends gasho-daemon with `code` once it has done what `exit` does. Only the first call counts: an update may end it
