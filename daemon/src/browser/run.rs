@@ -76,7 +76,7 @@ pub enum Msg {
 }
 
 pub enum Done {
-    Started(Result<Started, NotStarted>),
+    Started(Result<Box<Started>, NotStarted>),
     Created {
         tab: String,
         target: Result<String, String>,
@@ -366,7 +366,7 @@ impl Run {
         }
     }
 
-    fn on_started(&mut self, r: Result<Started, NotStarted>) {
+    fn on_started(&mut self, r: Result<Box<Started>, NotStarted>) {
         self.starting = None;
         match r {
             Ok(s) => {
@@ -1346,7 +1346,7 @@ impl Running {
 }
 
 /// Starts Chromium in the session's folder and has it tell of every page.
-async fn launch(ctx: &Arc<Ctx>, folder: &Path, hold: OwnedMutexGuard<()>) -> Result<Started, NotStarted> {
+async fn launch(ctx: &Arc<Ctx>, folder: &Path, hold: OwnedMutexGuard<()>) -> Result<Box<Started>, NotStarted> {
     let finding = ctx.clone();
     let program = tokio::task::spawn_blocking(move || (finding.source.find)(&finding.dir.join("chromium")))
         .await
@@ -1377,10 +1377,10 @@ async fn launch(ctx: &Arc<Ctx>, folder: &Path, hold: OwnedMutexGuard<()>) -> Res
     ] {
         cdp.call(None, method, params).await.map_err(failed)?;
     }
-    Ok(Started {
+    Ok(Box::new(Started {
         running: Running { others, ..running },
         events,
-    })
+    }))
 }
 
 /// Removes a folder; one that is not there is fine. What a process that just ended still wrote is waited for.
