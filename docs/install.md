@@ -30,7 +30,7 @@ curl -fsSL https://gasho.4rtofl.org/daemon/install.sh | sh -s -- --server http:/
 |---|---|
 | gasho-daemon・gasho-terminal-host・`claude-plugin/` | `~/.local/share/gasho/daemon/versions/<版>/`（`GASHO_DAEMON_HOME` で変えられる）。隠したフォルダーに写してから名前を変える |
 | 動かす版へのリンク | `~/.local/share/gasho/daemon/current` → `versions/<版>` |
-| コマンド | `~/.local/bin/gasho-daemon` → `…/current/gasho-daemon`。`~/.local/bin` が PATH に無ければ、ログインシェルの設定ファイル（zsh は `~/.zshrc`、bash は Linux で `~/.bashrc`・Mac で `~/.bash_profile`、fish は `~/.config/fish/conf.d/gasho-daemon.fish`、ほかは `~/.profile`）に 1 行足す。新しいシェルから使える |
+| コマンド | `~/.local/bin/gasho-daemon` → `…/current/gasho-daemon`。`~/.local/bin` が PATH に無ければ、ログインシェルの設定ファイル（zsh は `~/.zshrc`、bash は Linux で `~/.bashrc`・Mac で `~/.bash_profile`・`~/.bash_login`・`~/.profile` の順で最初にあるもの、どれも無ければ新しい `~/.bash_profile`、fish は `~/.config/fish/conf.d/gasho-daemon.fish`、ほかは `~/.profile`）に 1 行足す。新しいシェルから使える |
 | 常駐の設定 | Linux は systemd のユーザーのサービス（`~/.config/systemd/user/gasho-daemon.service`）、Mac は launchd のエージェント（`~/Library/LaunchAgents/local.gasho.daemon.plist`）。前のファイルは `.bak` に残す |
 
 Linux の常駐の設定は、`/bin/sh` で `current/gasho-daemon` があればそれを、無ければ TS 版の `node current/node_modules/@4rtofl/gasho-daemon/lib/cli.js` を起動します。そのため、`current` を TS 版に戻しても同じファイルで起動します。

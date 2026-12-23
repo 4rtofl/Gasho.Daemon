@@ -224,6 +224,21 @@ pub fn on_path(dir: &Path, path: &str) -> bool {
         .any(|d| !d.is_empty() && Path::new(d.trim_end_matches('/')) == dir)
 }
 
+/// The files a login bash looks for, in its order. It reads the first one there, and none of the others.
+const BASH_LOGIN_FILES: [&str; 3] = [".bash_profile", ".bash_login", ".profile"];
+
+/// The one of BASH_LOGIN_FILES for the line: the one that has it already, else the one bash reads. ~/.bash_profile is
+/// made only when none is there: beside the others, it would keep bash from reading them.
+fn bash_login_file(home: &Path) -> PathBuf {
+    let files = BASH_LOGIN_FILES.map(|name| home.join(name));
+    files
+        .iter()
+        .find(|f| std::fs::read_to_string(f).is_ok_and(|text| text.contains(RC_MARK)))
+        .or_else(|| files.iter().find(|f| f.exists()))
+        .unwrap_or(&files[0])
+        .clone()
+}
+
 /// The shell's file that puts ~/.local/bin on PATH, and the line for it: by the name of the login shell ($SHELL).
 pub fn rc_for(home: &Path, shell: &str, zdotdir: Option<&str>, macos: bool) -> (PathBuf, String) {
     let name = Path::new(shell)
@@ -239,8 +254,8 @@ pub fn rc_for(home: &Path, shell: &str, zdotdir: Option<&str>, macos: bool) -> (
                 .join(".zshrc"),
             export,
         ),
-        // Terminal on macOS starts a login shell, which reads .bash_profile but not .bashrc.
-        "bash" if macos => (home.join(".bash_profile"), export),
+        // Terminal on macOS starts a login shell, which does not read .bashrc.
+        "bash" if macos => (bash_login_file(home), export),
         "bash" => (home.join(".bashrc"), export),
         "fish" => (
             home.join(".config/fish/conf.d/gasho-daemon.fish"),
