@@ -671,7 +671,8 @@ fn main() -> ExitCode {
     if let Some(file) = env_file_path()
         && let Err(e) = env_file::load(&file)
     {
-        eprintln!("could not read {}: {e}", file.display());
+        // Not eprintln!, which panics when it cannot be written (util::print_log): the service comes here at each start.
+        let _ = writeln!(std::io::stderr(), "could not read {}: {e}", file.display());
     }
     // For `install` and `register`; no command hands it on to what it starts.
     let env_code = config::take_code();
