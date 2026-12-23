@@ -159,6 +159,43 @@ async fn what_it_started_is_stopped_once_it_has_ended() {
 }
 
 #[tokio::test]
+async fn all_it_wrote_comes_before_its_end() {
+    let dir = tempfile::tempdir().unwrap();
+    let (runs, mut rx) = runs(dir.path());
+    // More than a pipe holds and than is read at a time.
+    runs.start(ask(1, "yes | head -c 1000000; echo last"));
+    let t = told(&mut rx, 1).await;
+    assert_eq!((t.stdout.len(), t.code), (1_000_005, Some(0)));
+    assert!(t.stdout.ends_with("last\n"));
+}
+
+// Takes STOP twice: what left the group gets neither signal, and holds the output open.
+#[tokio::test]
+async fn nothing_comes_after_its_end_from_what_left_its_group() {
+    let dir = tempfile::tempdir().unwrap();
+    let (runs, mut rx) = runs(dir.path());
+    // perl, since macOS has no setsid(1). It writes for 30 s at most, and sh ends once it has left the group.
+    let script = r#"
+        perl -MPOSIX=setsid -e '
+            $| = 1;
+            setsid() or die;
+            open(F, ">", "pid"); print F $$; close(F);
+            for (1..300) { print "still\n"; select(undef, undef, undef, 0.1) }
+        ' &
+        until [ -s pid ]; do sleep 0.05; done
+    "#;
+    runs.start(ask(1, script));
+    let t = told(&mut rx, 1).await;
+    assert_eq!((t.code, t.error), (Some(0), None));
+    assert!(t.stdout.starts_with("still\n"), "{}", t.stdout);
+    let late = tokio::time::timeout(Duration::from_secs(1), rx.recv()).await;
+    assert!(late.is_err(), "after run.exit: {late:?}");
+    // Its output is closed: the next it writes ends it.
+    let pid = std::fs::read_to_string(dir.path().join("pid")).unwrap();
+    gone(pid.parse().unwrap()).await;
+}
+
+#[tokio::test]
 async fn past_its_time_it_is_stopped() {
     let dir = tempfile::tempdir().unwrap();
     let (runs, mut rx) = runs(dir.path());
