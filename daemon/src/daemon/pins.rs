@@ -128,6 +128,8 @@ impl Daemon {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Barrier;
+
     use gasho_protocol::HubToDaemon;
     use serde_json::{Value, json};
     use tokio::sync::mpsc::UnboundedReceiver;
@@ -135,6 +137,7 @@ mod tests {
     use super::*;
     use crate::daemon::new_session_for_tests;
     use crate::daemon::trial::tests::{last_of, make};
+    use crate::util::LOGGED;
 
     /// A gasho-daemon in `dir` that lists the session s1, as after its first refresh.
     fn listing(dir: &Path) -> (Arc<Daemon>, UnboundedReceiver<String>) {
@@ -248,5 +251,45 @@ mod tests {
             pins.set(&n.to_string(), true);
         }
         assert!(!pins.has("0") && pins.has("1") && pins.has(&MAX_PINNED.to_string()));
+    }
+
+    // 4rtofl/Gasho.Epic#1582
+    #[test]
+    fn tabs_pinned_and_unpinned_at_once_are_saved_as_they_are_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("pinned-sessions.json");
+        let pins = Pins::load(file.clone());
+        // Saves overlap for a moment only: over this many rounds, some do.
+        for round in 1..=200 {
+            let (pins, at_once) = (&pins, &Barrier::new(4));
+            std::thread::scope(|threads| {
+                for n in 0..4 {
+                    threads.spawn(move || {
+                        at_once.wait();
+                        // Two are pinned while the two others are unpinned.
+                        pins.set(&format!("s{n}"), (round + n) % 2 == 0);
+                    });
+                }
+            });
+            let saved = Pins::load(file.clone());
+            assert_eq!(*saved.ids.lock().unwrap(), *pins.ids.lock().unwrap(), "round {round}");
+        }
+    }
+
+    #[test]
+    fn pins_that_cannot_be_saved_are_logged_and_kept_and_are_saved_whole_at_the_next_change() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("missing");
+        let file = missing.join("pinned-sessions.json");
+        let pins = Pins::load(file.clone());
+        pins.set("a", true);
+        let why = format!("could not save {} ", file.display());
+        let logged = LOGGED.lock().unwrap().iter().any(|line| line.starts_with(&why));
+        assert!(logged);
+        assert!(pins.has("a"));
+
+        std::fs::create_dir(&missing).unwrap();
+        pins.set("b", true);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "[\"a\",\"b\"]\n");
     }
 }
