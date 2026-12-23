@@ -13,7 +13,7 @@ fn picture(width: usize, height: usize) -> Picture {
 fn a_picture_that_was_written_is_read_as_it_was() {
     let p = picture(5, 4);
     let again = read(&p.write().unwrap()).unwrap();
-    assert_eq!((again.width, again.height, again.rgb), (5, 4, p.rgb));
+    assert_eq!((again.width, again.height, again.rgb), (5, 4, p.rgb.clone()));
     let mut bytes = p.write().unwrap();
     bytes.truncate(60);
     assert!(read(&bytes).is_none());

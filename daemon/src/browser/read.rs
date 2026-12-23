@@ -65,14 +65,6 @@ pub enum Miss {
     No(String),
 }
 
-/// An element, found again.
-pub struct Found {
-    pub at: (f64, f64),
-    pub object: String,
-    /// The world of page.js in its document.
-    pub world: i64,
-}
-
 fn text(v: &Value) -> Option<String> {
     v.as_str().map(str::to_string)
 }
@@ -390,8 +382,8 @@ impl Doc {
         }
     }
 
-    /// Finds an element that was read of this page. `scroll`: it is brought into the picture first.
-    pub async fn find(&self, n: &Node, scroll: bool) -> Result<Found, Miss> {
+    /// Finds where an element that was read of this page is now. `scroll`: it is brought into the picture first.
+    pub async fn find(&self, n: &Node, scroll: bool) -> Result<(f64, f64), Miss> {
         let (_, object, world) = self.element(n).await?;
         if scroll {
             let _ = self
@@ -433,7 +425,7 @@ impl Doc {
             .await;
         self.release(&hit);
         match reaches {
-            Ok(Value::Bool(true)) => Ok(Found { at, object, world }),
+            Ok(Value::Bool(true)) => Ok(at),
             Ok(_) => Err(covered()),
             Err(_) => Err(Miss::Stale),
         }

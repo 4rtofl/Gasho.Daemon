@@ -10,7 +10,7 @@ use std::io::{BufRead, BufReader, Write};
 
 use gasho_protocol::{
     BrowserAgent, BrowserConsoleEntryLevel as Level, BrowserElement, BrowserMarkRect, BrowserPageErrorKind as Kind,
-    BrowserPort, BrowserSelectList, BrowserStatus as Status, BrowserTab,
+    BrowserPort, BrowserSelectList, BrowserStatus as Status, BrowserTab, Int,
 };
 use serde_json::{Value, json};
 use tokio::sync::mpsc::UnboundedReceiver;
@@ -1374,7 +1374,8 @@ async fn the_browser_unused_for_the_longest_makes_room() {
             live,
             in_use,
             used: Instant::now() - Duration::from_millis(ago),
-            tabs: None,
+            info: None,
+            questions: Vec::new(),
             group: None,
         };
         ctx.slots.lock().unwrap().insert(key, slot);

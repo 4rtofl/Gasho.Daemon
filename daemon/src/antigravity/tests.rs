@@ -2343,7 +2343,7 @@ async fn a_conversation_has_the_browser_tools_only_if_its_start_asked_and_keeps_
         let asks = crate::mcp::Asks { tables: false, browser };
         let started = s
             .sessions
-            .start(&s.cwd, None, None, None, None, chat, asks, false, None)
+            .start(&s.cwd, None, None, None, None, chat, false, asks, None)
             .await;
         let (id, _) = started.unwrap();
         let given = browser && !chat;

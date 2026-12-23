@@ -3352,7 +3352,7 @@ async fn a_thread_has_the_browser_tools_only_if_its_start_asked_and_keeps_them()
         let t = Setup::new();
         let launched = t
             .sessions
-            .launch("/work", None, None, None, None, chat, asked(browser), false, None)
+            .launch("/work", None, None, None, None, chat, false, asked(browser), None)
             .await;
         assert!(launched.is_ok());
         let start = t.server.called("thread/start")[0].clone();

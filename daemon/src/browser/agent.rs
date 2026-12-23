@@ -23,7 +23,7 @@ use super::address;
 use super::keys::Stroke;
 use super::leave::May;
 use super::outline::{self, Node, Numbers, quote};
-use super::read::{Doc, Found, Miss};
+use super::read::{Doc, Miss};
 use super::run::Msg;
 use super::run::agent::{Acted, Ask, Begun, Deed, Over, Seen, Want};
 use super::tools::{Call, Place};
@@ -561,13 +561,13 @@ impl Hands<'_> {
     }
 
     /// Finds an element again, shows the cursor on its way to it, and makes sure that it is still there.
-    async fn aim(&mut self, doc: &Doc, node: &Node, action: Action) -> Result<Option<Found>, Stop> {
-        let found = doc.find(node, true).await?;
-        if self.cursor(action, Some(found.at), Some(&node.name)).await? {
+    async fn aim(&mut self, doc: &Doc, node: &Node, action: Action) -> Result<Option<(f64, f64)>, Stop> {
+        let at = doc.find(node, true).await?;
+        if self.cursor(action, Some(at), Some(&node.name)).await? {
             let again = doc.find(node, false).await;
-            return Ok(again.ok().filter(|a| a.at == found.at));
+            return Ok(again.ok().filter(|a| *a == at));
         }
-        Ok(Some(found))
+        Ok(Some(at))
     }
 
     async fn press(&mut self, to: Place, button: MouseButton, count: i64) -> Result<(), Stop> {
@@ -577,7 +577,7 @@ impl Hands<'_> {
                 Place::Number(n) => {
                     let node = self.node(n)?;
                     match self.aim(&doc, &node, Action::Click).await? {
-                        Some(f) => f.at,
+                        Some(at) => at,
                         None => continue,
                     }
                 }
@@ -681,7 +681,7 @@ impl Hands<'_> {
                 Some(Place::Number(n)) => {
                     let node = self.node(n)?;
                     match self.aim(&doc, &node, Action::Scroll).await? {
-                        Some(f) => f.at,
+                        Some(at) => at,
                         None => continue,
                     }
                 }
@@ -717,7 +717,7 @@ impl Hands<'_> {
             let node = self.node(n)?;
             let (_, object, _) = doc.element(&node).await?;
             // It is chosen in without a press, so one that is covered will do; the cursor goes there if it is seen.
-            let at = doc.find(&node, true).await.ok().map(|f| f.at);
+            let at = doc.find(&node, true).await.ok();
             self.cursor(Action::Click, at, Some(&node.name)).await?;
             let deed = Deed::Pick {
                 object,
