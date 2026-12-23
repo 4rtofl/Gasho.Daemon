@@ -32,7 +32,7 @@
 // skills) and the home folder's (what the session's commands read in ~). Its agy is also given
 // AGY_CLI_FORCE_FILE_TOKEN_STORAGE, so that it keeps the login in that file rather than in the OS's keyring (the
 // Keychain, the Secret Service), which is one for every HOME.
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -645,6 +645,8 @@ pub struct Accounts {
     /// known: another one is another person, whose models are to tell whether the account is in the Cyber Verification
     /// Program.
     catalog_people: Mutex<HashMap<String, Option<String>>>,
+    /// The accounts of Claude Code logged in again (login_renewed), whose models are asked again at once.
+    catalog_again: Mutex<HashSet<String>>,
 }
 
 /// The login the models of an account were read for: its email address and plan.
@@ -694,6 +696,7 @@ impl Accounts {
             catalogs: Mutex::new(HashMap::new()),
             catalog_reading: tokio::sync::Mutex::new(()),
             catalog_people: Mutex::new(HashMap::new()),
+            catalog_again: Mutex::new(HashSet::new()),
         });
         for agent in Agent::ALL {
             let listed: Vec<String> = {
@@ -958,8 +961,9 @@ impl Accounts {
     }
 
     /// Reads the models Claude Code offers each of its accounts logged in (not the API connections, which run a model of
-    /// their own) when they are not known, a day old, or were read for another login (an hour after a failed read), as
-    /// `refresh` last read the accounts. Those of an account no longer saved or logged in are forgotten.
+    /// their own) when they are not known, a day old, or were read for another login (an hour after a failed read), or the
+    /// account was logged in again, as `refresh` last read the accounts. Those of an account no longer saved or logged in
+    /// are forgotten.
     ///
     /// They tell whether the account is in the Cyber Verification Program (`cvp`): judged again each time they are read,
     /// kept as last judged when they cannot be, and forgotten once the account is logged out, or is another person's
@@ -993,8 +997,10 @@ impl Accounts {
         }
         for (id, login) in logged_in {
             let kept = self.catalogs.lock().unwrap().get(&id).cloned();
+            let again = self.catalog_again.lock().unwrap().remove(&id);
             let due = match &kept {
                 None => true,
+                Some(_) if again => true,
                 Some(k) if k.login != login => true,
                 Some(k) if k.models.is_none() => now - k.at >= CATALOG_RETRY_MS,
                 Some(k) => now - k.at >= CATALOG_MAX_AGE_MS,
@@ -1031,6 +1037,13 @@ impl Accounts {
             self.catalogs.lock().unwrap().insert(id, Catalog { at, login, models });
         }
         changed
+    }
+
+    /// The same person logged in again to Claude Code's account `id` (again.rs), as `email` now: the models are asked
+    /// again at once, and until they are read, the account stays as it was last judged, also under another address.
+    fn login_renewed(&self, id: &str, email: Option<String>) {
+        self.catalog_people.lock().unwrap().insert(id.to_string(), email);
+        self.catalog_again.lock().unwrap().insert(id.to_string());
     }
 
     /// Whether `id` is an account of `agent` saved here.
@@ -1666,7 +1679,11 @@ impl Accounts {
                     let _ = std::fs::remove_dir_all(&dir);
                     return Err(e);
                 }
+                let email = st.email.clone();
                 self.states.lock().unwrap().insert((agent, same.clone()), st);
+                if agent == Agent::Claude {
+                    self.login_renewed(&same, email);
+                }
             }
             self.take_login(login_id);
             log!("logged {} in again to the account {same}: none is added", agent.label());
