@@ -107,13 +107,23 @@ secret は、`release.yml` の darwin-arm64 の job の、`native.ts` の step �
 
 ### 試しの期間（TS 版と Rust 版が互いに戻れる前提）
 
-更新で起動した版は、試しの期間（60 秒、`GASHO_DAEMON_PROBATION_MS`）を終えて hooks の待ち受けが答えるまで確定しません。確定する前に止まった版は、次の起動で前の版に戻ります。この戻しは、新しい版が自分で行います（TS 版の `startOnTrial`）。そのため、TS 版から Rust 版へ、Rust 版から TS 版へ自動で戻れるのは、両方が次のことを守るときだけです（#8）。
+更新で起動した版は、試しの期間（60 秒、`GASHO_DAEMON_PROBATION_MS`）を終えて hooks の待ち受け（state のフォルダーの socket `hooks-7741.sock`）が答えるまで確定しません。確定する前に止まった版は、次の起動で前の版に戻ります。この戻しは、新しい版が自分で行います（TS 版の `startOnTrial`）。そのため、TS 版から Rust 版へ、Rust 版から TS 版へ自動で戻れるのは、両方が次のことを守るときだけです（#8）。
 
 - `gasho-daemon run` は、service として動いているとき、**設定やネットワークより先に** `trial.json` を扱う（`main.rs` の `run_daemon`、`self_update.rs` の `start_on_trial`）。`starts` を数え、すでに 1 回起動していて確定していなければ、`current` を前の版に戻して `rollback.json` に理由を書き、75 で終わる。そこまでは落ちない（読めないファイルは試しが無いものとし、書けないものはログに書く）
 - SIGTERM・Ctrl+C で止まったときは、失敗ではないので `starts` を 0 に戻す（次の起動でもう一度試す）。シグナルは、`starts` を数える前から受ける
-- 確定するまでに落ちたときは、理由を `last-error.json` に書く（設定が読めない、hooks の待ち受けを開けない、panic、5 分のうちに起動が終わらない、確定の確かめで hooks の待ち受けが答えない）。前の版は、戻ったあと画面にその理由を出す
+- 確定するまでに落ちたときは、理由を `last-error.json` に書く（設定が読めない、同じ state のフォルダーの gasho-daemon がすでに動いている、panic、5 分のうちに起動が終わらない、確定の確かめで hooks の待ち受けが答えない）。前の版は、戻ったあと画面にその理由を出す
 
 `current` を `hooks relay` の無い版（Rust 版の 1.11 まで、TS 版）に切り替えたとき（自動の戻し、Gasho からの前の版への更新）は、切り替えた版が `~/.claude/settings.json`（`GASHO_CLAUDE_DIR`）の relay の hook を、前の形（HTTP の hook、秘密はヘッダー）に書き戻します（`hooks.rs` の `fit_hooks_to_current`）。relay の hook のままでは、その版で hook がすべて失敗し、権限の確認が Gasho に出ないためです。`relay` の有無は、その版の `gasho-daemon help` の usage に `hooks relay` があるかで見ます。`hooks install --settings` で入れた別のファイルは書き戻しません。
+
+### hook の受け口（4rtofl/Gasho.Epic#1425）
+
+Claude Code の hook と status line の報告は、state のフォルダーの Unix socket `hooks-<番号>.sock`（番号は `GASHO_HOOK_PORT`、既定は 7741）で受けます。フォルダーは 0700、socket は 0600 で、持ち主だけが使えます。中を流れるのは、これまでと同じ HTTP です（`hooks.rs`）。
+
+- `hooks relay <url>`（`~/.claude/settings.json` の hook）は、URL の番号から socket を決めてつなぐ。Gasho が始めたセッションでは、環境変数 `GASHO_HOOK_SOCKET` の socket につなぐ。設定の書き方は変わらないので、`hooks install` のやり直しは要らない（前の形の HTTP の hook だけは、やり直しが要る）
+- `question-hook`・`statusline-relay` も同じ socket につなぐ。`question-hook` は、送った質問への答えだけを Claude Code に渡す
+- socket につながらないときは、何も出力せずに終わる。`127.0.0.1` の番号には送らない
+- `127.0.0.1` の番号では、前の版の gasho-daemon で始めたセッションの質問と status line だけを受ける。ほかのプログラムがその番号を使っていても gasho-daemon は起動し、ログと `doctor` に出す
+- socket のパスは 103 バイトまで。それより長いところには作れず、ログと `doctor` に出す
 
 ### Antigravity の hook（#129）
 
@@ -131,6 +141,7 @@ secret は、`release.yml` の darwin-arm64 の job の、`native.ts` の step �
 
 - 置き場：state のフォルダーの `automations.json`（定義）・`automation-runs.json`（記録。新しい 500 件）・`automation-events.json`（処理した出来事と、リポジトリごとに読んだ時刻）。出来事は、起動する前に処理済みとして書くので、途中で daemon が止まっても 2 度は起動しない
 - 起動：`session.launch` と同じ（Gasho サーバーの既定の effort とモデル）で、フォルダーの信頼の確認には答えない。PR のブランチが、知らない `.claude` の設定や hook を持ち込むことがあるため。`chrome` の付いた自動処理（`--chrome`）は、Claude in Chrome つきで起動する
+- 送る文（4rtofl/Gasho.Epic#1424）：いつもエージェントへの文として送る。「!」で始まる文も、シェルのコマンドとしては動かさない（`InputFrom::Automation`）。`{title}`・`{branch}` などの値が文の頭に来るときは、値の頭の記号と空白を除く（前の値が空で、続きが頭に来るときも同じ。Gasho.Plugins の `github-review` のテンプレートと同じ決まり）。`/スキル名 {number}` のように固定の文で始まる文は、そのまま送る
 - 作り方：`gasho-daemon automation add|edit|list|pause|resume|remove|runs`（control の `automation.*`）。会話からは `claude-plugin` のスキル `manage-gasho-automations` が使う
 - レビューの依頼（`reviewRequest`、4rtofl/Gasho.Epic#730）：PR の timeline の `ReviewRequestedEvent` を読み、人への依頼ごとに 1 度起動する（頼み直しは別の出来事）。`--reviewer @me` は、見回りのたびに `gh` のログイン（`viewer`）と比べる。依頼は、`reviewRequest` の自動処理があるときだけ読む
 

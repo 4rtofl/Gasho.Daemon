@@ -9,7 +9,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::time::Instant;
 
 use super::*;
-use crate::managed::{is_alive, own_clean_env};
+use crate::managed::{is_alive, own_clean_env, signal};
 
 /// gasho-terminal-host as cargo builds it, beside this test's folder (target/<profile>/deps/..).
 fn built_host() -> Option<PathBuf> {
@@ -340,6 +340,61 @@ fn a_terminal_that_cannot_start_says_why_and_leaves_nothing_behind() {
         );
         // It gives up as soon as the host is gone, not after the whole wait.
         assert!(started.elapsed() < Duration::from_secs(5));
+        assert_eq!(std::fs::read_dir(&t.dir).unwrap().count(), 0);
+    });
+}
+
+// 4rtofl/Gasho.Epic#1366: the clean-up after such a start ended the terminal that ran, once its host answered again.
+#[test]
+fn a_start_refused_for_the_scope_of_a_terminal_that_runs_leaves_that_terminal_its_socket_its_settings_and_its_log() {
+    let Some(host) = built_host() else { return };
+    rt().block_on(async {
+        let dir = tempfile::tempdir().unwrap();
+        let _hosts = KillHosts(dir.path().into());
+        let (bin, log) = fake_systemd_run(dir.path());
+        let state = dir.path().join("state");
+        let t = Terminals::new(&state, env_with(&bin, &log, &[]), host.clone(), true);
+        let pid = t.start_terminal(shell("gasho-two-0011", "exec cat")).await.unwrap();
+        let files =
+            || ["json", "log"].map(|ext| std::fs::read_to_string(t.dir.join(format!("gasho-two-0011.{ext}"))).unwrap());
+        let before = files();
+
+        // Its host does not answer meanwhile (stopped, it reads what it was sent once it goes on).
+        let host_pid = parent_of(pid);
+        signal(host_pid, libc::SIGSTOP);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let again = Terminals::new(&state, env_with(&bin, &log, &[("REFUSE", "1")]), host, true);
+        let started = again.start_terminal(shell("gasho-two-0011", "echo another")).await;
+        signal(host_pid, libc::SIGCONT);
+        assert!(started.is_err(), "{started:?}");
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert_eq!(t.hello("gasho-two-0011").await.unwrap().pid, pid);
+        assert!(is_alive(pid));
+        assert_eq!(files(), before);
+        t.kill_terminal("gasho-two-0011").await;
+    });
+}
+
+#[test]
+fn a_host_that_does_not_answer_in_time_is_ended_with_the_start_that_gave_it_up() {
+    rt().block_on(async {
+        let dir = tempfile::tempdir().unwrap();
+        let host = dir.path().join("host");
+        let pid_file = dir.path().join("pid");
+        let script = format!(
+            "#!/bin/sh\n[ \"$1\" = --version ] && exit 0\necho $$ > '{}'\nexec sleep 60\n",
+            pid_file.display()
+        );
+        std::fs::write(&host, script).unwrap();
+        std::fs::set_permissions(&host, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let t = Terminals::new(dir.path(), own_clean_env(), host, false);
+        let e = t
+            .start_terminal(shell("gasho-mute-0012", "exec cat"))
+            .await
+            .unwrap_err();
+        assert!(e.contains("did not start"), "{e}");
+        let pid: i64 = std::fs::read_to_string(&pid_file).unwrap().trim().parse().unwrap();
+        assert!(ended(pid), "still running: {pid}");
         assert_eq!(std::fs::read_dir(&t.dir).unwrap().count(), 0);
     });
 }

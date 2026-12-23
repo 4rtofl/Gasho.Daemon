@@ -16,6 +16,9 @@
 // Anything else is 404, and so is what GitHub has not got: the latest release while there are only pre-releases (GitHub's
 // releases/latest leaves them out), or a version not published. No token: the repository is public.
 //
+// When GitHub fails, cannot be reached, or has not sent the file within 5 seconds, they are a 302 to the same file on
+// GitHub (not cached): the one asking may well reach GitHub when this Worker does not (Gasho.Epic#1526).
+//
 // There is one line of versions of gasho-daemon and no Stable channel (Gasho.Epic#1016). /daemon/stable/ stays only for
 // what was installed while there was one, which still reads it (Gasho.Epic#1017).
 
@@ -27,6 +30,8 @@ export const PLATFORMS = ["darwin-arm64", "linux-x64"];
 /** How long an answer from GitHub is kept, in seconds: a file, and the 404 of one that is not there (yet). */
 export const FOUND_TTL = 300;
 export const MISSING_TTL = 60;
+/** How long GitHub is waited for, until the whole file is here, in milliseconds. */
+const TIMEOUT_MS = 5_000;
 
 export const TEXT = "text/plain; charset=utf-8";
 export const JSON_TYPE = "application/json";
@@ -77,30 +82,24 @@ function notFound(seconds = MISSING_TTL): Response {
 	return new Response("Not Found\n", { status: 404, headers: { "Content-Type": TEXT, "Cache-Control": cacheControl(seconds) } });
 }
 
-function badGateway(): Response {
-	return new Response("Bad Gateway\n", { status: 502, headers: { "Content-Type": TEXT, "Cache-Control": "no-store" } });
-}
-
-/** Fetches the file from GitHub (which redirects to its storage): 200 with it, 404 when GitHub has none, 502 otherwise. */
+/** Fetches the file from GitHub (which redirects to its storage): 200 with it, 404 when GitHub has none, a 302 to it otherwise. */
 async function fromGitHub(r: Extract<Route, { kind: "fetch" }>, fetcher: typeof fetch, log: (s: string) => void): Promise<Response> {
-	let res: Response;
 	try {
-		res = await fetcher(r.url, { headers: { "User-Agent": "gasho-daemon-install" }, redirect: "follow" });
+		const res = await fetcher(r.url, { headers: { "User-Agent": "gasho-daemon-install" }, redirect: "follow", signal: AbortSignal.timeout(TIMEOUT_MS) });
+		if (res.status === 200) {
+			const body = await res.arrayBuffer();
+			return new Response(body, {
+				status: 200,
+				headers: { "Content-Type": r.type, "Cache-Control": cacheControl(FOUND_TTL), "X-Content-Type-Options": "nosniff" },
+			});
+		}
+		await res.body?.cancel();
+		if (res.status === 404) return notFound();
+		log(`GET ${r.url}: HTTP ${res.status}`);
 	} catch (e) {
 		log(`GET ${r.url} failed: ${e instanceof Error ? e.message : String(e)}`);
-		return badGateway();
 	}
-	if (res.status === 200) {
-		const body = await res.arrayBuffer();
-		return new Response(body, {
-			status: 200,
-			headers: { "Content-Type": r.type, "Cache-Control": cacheControl(FOUND_TTL), "X-Content-Type-Options": "nosniff" },
-		});
-	}
-	await res.body?.cancel();
-	if (res.status === 404) return notFound();
-	log(`GET ${r.url}: HTTP ${res.status}`);
-	return badGateway();
+	return new Response(null, { status: 302, headers: { Location: r.url, "Cache-Control": "no-store" } });
 }
 
 /** Answers a request to the Worker. */

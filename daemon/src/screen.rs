@@ -788,6 +788,14 @@ pub fn prompt_holds(s: &Screen, text: &str) -> bool {
     !part.is_empty() && in_box.contains(&part)
 }
 
+/// Whether the prompt box is in shell mode, where Enter runs what it holds: its first line starts with "!" in place of
+/// the "❯". False for a collapsed box, which hides that line, and when the screen shows no prompt box.
+pub fn prompt_in_shell_mode(screen: &str) -> bool {
+    let lines = screen_lines(screen);
+    prompt_box(&lines)
+        .is_some_and(|(top, _)| collapsed_rule(lines[top]).is_none() && regex!(r"^(?:↯\s*)?!").is_match(lines[top + 1]))
+}
+
 /// Keys that empty the prompt box, for a box that takes `lines` lines on the screen. Ctrl+U deletes back to the start
 /// of the line on the screen, and Backspace then deletes the line break before it (or a whole "[Pasted text]"), so one
 /// pair per line is enough. Ctrl+C would also empty the box, but a second Ctrl+C within a few seconds quits Claude Code.

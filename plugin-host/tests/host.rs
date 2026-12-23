@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines};
-use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
+use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf, pipe};
 
 /// What gasho-wasm-host says of code that ran too long (watch.rs).
 const TIMED_OUT: &str = gasho_wasm_host::watch::TIMED_OUT;
@@ -205,6 +205,66 @@ impl Host {
         }))
         .await;
         sha
+    }
+
+    /// plugin.start of "probe", kept starting: its component's file is a pipe, returned once gasho-plugin-host (which has
+    /// taken `start` by then) has opened it. `start`: the version, the settings and the shared values.
+    async fn start_held(&mut self, bytes: &[u8], start: &Value) -> pipe::Sender {
+        let path = self.held_path();
+        let c_path = std::ffi::CString::new(path.to_str().unwrap()).unwrap();
+        // SAFETY: a path that ends with a NUL, which mkfifo only reads.
+        assert_eq!(unsafe { libc::mkfifo(c_path.as_ptr(), 0o600) }, 0);
+        self.send_held(bytes, start).await;
+        let until = Instant::now() + Duration::from_secs(20);
+        loop {
+            match pipe::OpenOptions::new().open_sender(&path) {
+                Ok(p) => return p,
+                Err(e) if e.raw_os_error() == Some(libc::ENXIO) => {}
+                Err(e) => panic!("{}: {e}", path.display()),
+            }
+            assert!(Instant::now() < until, "the component was not opened");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    fn held_path(&self) -> PathBuf {
+        self.dir.path().join("held.wasm")
+    }
+
+    /// plugin.start of the component `start_held` keeps.
+    async fn send_held(&mut self, bytes: &[u8], start: &Value) {
+        let mut m = json!({
+            "type": "plugin.start", "plugin": "probe", "api": "2.0", "sha256": sha256(bytes),
+            "path": self.held_path(), "dataDir": self.data_dir("probe"),
+        });
+        for (k, v) in start.as_object().unwrap() {
+            m[k] = v.clone();
+        }
+        self.send(m).await;
+    }
+
+    /// Gives gasho-plugin-host the component `start_held` keeps, once it has taken every message sent before.
+    async fn let_run(&mut self, mut held: pipe::Sender, bytes: &[u8]) {
+        // Messages are taken in the order they came: the answer (it does not run yet) says those before were taken.
+        assert!(self.call("probe", "info", json!({})).await.is_err());
+        held.write_all(bytes).await.unwrap();
+        drop(held);
+        self.state("probe", "running").await;
+    }
+
+    /// What lifecycle.changed told "probe", in order, until now: a shared value set here is told after all of it.
+    async fn told(&mut self) -> Vec<Value> {
+        self.send(json!({"type": "plugin.shared", "plugin": "probe", "key": "last", "value": true}))
+            .await;
+        for _ in 0..200 {
+            let told = self.call("probe", "changed", json!({})).await.unwrap();
+            let told = told.as_array().unwrap();
+            if let Some(i) = told.iter().position(|t| t == &json!({"what": "shared", "key": "last"})) {
+                return told[..i].to_vec();
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("the part was not told of the last change");
     }
 
     async fn daemons(&mut self) {
@@ -612,6 +672,73 @@ async fn a_new_version_takes_the_calls_and_the_old_one_answers_its_own() {
         h.answer(&slow, Duration::from_secs(10)).await.unwrap(),
         json!({"slept": 4000})
     );
+}
+
+// 4rtofl/Gasho.Epic#1478: the version, the settings and the shared values that change while a hub part is starting are
+// those it reads once it runs, and it is told of each once.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_changes_while_a_hub_part_starts_reaches_it() {
+    let Some(bytes) = probe() else { return };
+    let mut h = start().await;
+    let mut start = json!({
+        "version": "1.0.0", "settings": {"mode": "a"}, "shared": {"kept": 1, "changed": 1, "removed": 1},
+    });
+    let held = h.start_held(&bytes, &start).await;
+    // The same component, named by another version.
+    start["version"] = json!("1.0.1");
+    h.send_held(&bytes, &start).await;
+    h.send(json!({"type": "plugin.settings", "plugin": "probe", "settings": {"mode": "b"}}))
+        .await;
+    for m in [
+        json!({"type": "plugin.shared", "plugin": "probe", "key": "changed", "value": 2}),
+        json!({"type": "plugin.shared", "plugin": "probe", "key": "added", "value": 3}),
+        json!({"type": "plugin.shared", "plugin": "probe", "key": "removed"}),
+    ] {
+        h.send(m).await;
+    }
+    h.let_run(held, &bytes).await;
+    let info = h.call("probe", "info", json!({})).await.unwrap();
+    assert_eq!(info["version"], "1.0.1");
+    assert_eq!(info["settings"], json!({"mode": "b"}));
+    for (k, v) in [
+        ("kept", json!(1)),
+        ("changed", json!(2)),
+        ("added", json!(3)),
+        ("removed", Value::Null),
+    ] {
+        let r = h.call("probe", "shared-get", json!({"key": k})).await.unwrap();
+        assert_eq!(r["value"], v, "{k}");
+    }
+    let mut told: Vec<String> = h
+        .told()
+        .await
+        .iter()
+        .map(|t| {
+            format!(
+                "{} {}",
+                t["what"].as_str().unwrap(),
+                t["key"].as_str().unwrap_or_default()
+            )
+        })
+        .collect();
+    told.sort();
+    assert_eq!(told, ["settings ", "shared added", "shared changed", "shared removed"]);
+}
+
+// 4rtofl/Gasho.Epic#1478: a hub part given the same values again while it starts is told nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_hub_part_is_told_nothing_when_nothing_changed_while_it_started() {
+    let Some(bytes) = probe() else { return };
+    let mut h = start().await;
+    let start = json!({"version": "1.0.0", "settings": {"mode": "a"}, "shared": {"k": 1}});
+    let held = h.start_held(&bytes, &start).await;
+    h.send_held(&bytes, &start).await;
+    h.send(json!({"type": "plugin.settings", "plugin": "probe", "settings": {"mode": "a"}}))
+        .await;
+    h.send(json!({"type": "plugin.shared", "plugin": "probe", "key": "k", "value": 1}))
+        .await;
+    h.let_run(held, &bytes).await;
+    assert_eq!(h.told().await, Vec::<Value>::new());
 }
 
 // The views and the shared values of the hub part go as gasho-daemon's go (plugin.view.*, plugin.shared.set).

@@ -21,13 +21,13 @@ SPDX-License-Identifier: MPL-2.0
 - tarball は Worker を通さない。Worker は GitHub に問い合わせずに 302 を返し、GitHub がさらにファイルの置き場（`release-assets.githubusercontent.com`）へ 302 する。取る側（curl の `-L`、ureq）は、2 段のリダイレクトをたどる。無い版・無いファイルは、たどった先で GitHub が 404 を返す
 - 受け付けるのは、`x.y.z`（`/^\d{1,9}\.\d{1,9}\.\d{1,9}$/`）の版と、上のファイル名（platform は `darwin-arm64`・`linux-x64`）だけ。ほかは 404。メソッドは GET と HEAD だけ（ほかは 405）
 - GitHub が 404 を返したものは 404。GitHub の `releases/latest` は pre-release を返さないので、pre-release しか無いあいだ（`DAEMON_PRERELEASE=true`）、`/daemon/install.sh` と `/daemon/latest.json` は 404 になる。リリースに `install.sh` が無い版（1.0.0。#25 で足す）の `install.sh` も 404
-- GitHub が 404 のほかの失敗を返したとき・つながらないときは 502（キャッシュしない）
-- キャッシュ：GitHub から取ったものは、Cloudflare の Cache API に、200 は 5 分、404 は 1 分置く（キーはパス。クエリは見ない）。応答の `Cache-Control` も同じ長さ（`public, max-age=300`・`max-age=60`）。302 と、受け付けないパスの 404 は `max-age=300`。そのため、新しいリリースを公開してから `/daemon/latest.json` などに出るまで、最長 5 分（それまで 404 だったものは 1 分）かかる
+- GitHub が 404 のほかの失敗を返したとき・つながらないとき・5 秒のうちにファイルを送り終えないときは、GitHub の同じファイルへの 302 を返す（`Cache-Control: no-store`。キャッシュしない）。取る側は、GitHub から直接取る。取れなかった理由はログに出す
+- キャッシュ：GitHub から取ったものは、Cloudflare の Cache API に、200 は 5 分、404 は 1 分置く（キーはパス。クエリは見ない）。応答の `Cache-Control` も同じ長さ（`public, max-age=300`・`max-age=60`）。tarball の 302 と、受け付けないパスの 404 は `max-age=300`。そのため、新しいリリースを公開してから `/daemon/latest.json` などに出るまで、最長 5 分（それまで 404 だったものは 1 分）かかる
 - GitHub のトークンも secret も持たない（このリポジトリは公開）
 
 ### `/daemon/stable/`
 
-gasho-daemon の版は 1 本で、Stable のチャネルは無い（4rtofl/Gasho.Epic#1016）。`/daemon/stable/install.sh` と `/daemon/stable/latest.json` は、チャネルがあったころに入れた gasho-daemon が読むので残し、`/daemon/install.sh`・`/daemon/latest.json` と同じく最新のリリースのものを返す（4rtofl/Gasho.Epic#1017）。4rtofl/Gasho.Epic の `stable.json` は読まない。
+gasho-daemon の版は 1 本で、Stable のチャネルは無い（4rtofl/Gasho.Epic#1016）。`/daemon/stable/install.sh` と `/daemon/stable/latest.json` は、チャネルがあったころに入れた gasho-daemon が読むので残し、`/daemon/install.sh`・`/daemon/latest.json` と同じく最新のリリースのものを返す（4rtofl/Gasho.Epic#1017）。4rtofl/Gasho.Epic の `stable.json` は読まない。GitHub から取れないときも `/daemon/install.sh`・`/daemon/latest.json` と同じで、GitHub の最新のリリースのファイルへの 302 を返す。
 
 キャッシュはパスごとに置くので、新しいリリースの直後は、2 つのパスの答えが最長 5 分ずれることがある。
 

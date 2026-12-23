@@ -216,6 +216,43 @@ fn doctor_takes_the_relays_hooks_for_installed_and_asks_for_them_again_in_place_
     );
 }
 
+// 4rtofl/Gasho.Epic#1425
+#[test]
+fn doctor_takes_gasho_daemon_for_running_by_its_hook_socket_and_tells_what_keeps_the_hooks_from_arriving() {
+    let socket = Path::new("/state/hooks-7741.sock");
+    let of = |answers: bool, status: Option<serde_json::Value>| -> Vec<(Level, String)> {
+        daemon_checks("gasho-daemon", 7741, socket, answers, status.as_ref())
+            .into_iter()
+            .map(|c| (c.level, c.detail))
+            .collect()
+    };
+    let runs = (Level::Ok, "動いています（/state/hooks-7741.sock）".to_string());
+    let well = serde_json::json!({ "ok": true, "hookSocketError": null, "hookPortError": null });
+    assert_eq!(of(true, Some(well)), std::slice::from_ref(&runs));
+    // Another program has the port: the hooks arrive, and only the sessions an older version started lose something.
+    let taken = serde_json::json!({ "ok": true, "hookPortError": "Address already in use" });
+    assert_eq!(
+        of(true, Some(taken)),
+        [
+            runs,
+            (
+                Level::Warn,
+                "127.0.0.1:7741 が使えません（Address already in use）".into()
+            )
+        ]
+    );
+    // It runs, without its hook socket.
+    let without = serde_json::json!({ "ok": true, "hookSocketError": "the path is too long" });
+    assert_eq!(
+        of(false, Some(without)),
+        [(
+            Level::Warn,
+            "動いていますが、hook を受けられません（/state/hooks-7741.sock: the path is too long）".into()
+        )]
+    );
+    assert_eq!(of(false, None), [(Level::Warn, "動いていません".into())]);
+}
+
 #[test]
 fn doctor_fails_the_relays_hooks_whose_program_is_gone_and_warns_of_one_other_than_this() {
     let file = Path::new("/h/.claude/settings.json");

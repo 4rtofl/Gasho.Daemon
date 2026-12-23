@@ -66,6 +66,9 @@ pub struct QueuedInput {
     /// does not count as an input waiting.
     #[serde(default, skip_serializing_if = "is_false")]
     pub auto: bool,
+    /// An automation's text (InputFrom::Automation): sent only while the prompt box takes it as a message.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub as_message: bool,
     /// Sent to a hibernated session, which has come back since (when, in ms): if its Claude Code ends before this is
     /// typed, the session is hibernated again.
     #[serde(default, skip_serializing_if = "Option::is_none")]

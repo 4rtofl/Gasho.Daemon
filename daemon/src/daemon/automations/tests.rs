@@ -550,3 +550,39 @@ fn the_session_of_a_run_is_launched_marked_as_the_automations() {
     );
     assert_eq!(super::launch_request("a1", "/w/1", "review", true)["chrome"], true);
 }
+
+// 4rtofl/Gasho.Epic#1424
+#[tokio::test]
+async fn a_title_that_starts_the_text_of_a_run_is_sent_without_its_leading_symbols() {
+    let dir = tempfile::tempdir().unwrap();
+    let (d, _) = daemon(dir.path());
+    let mut by_title = triage();
+    by_title["name"] = json!("by-title");
+    by_title["prompt"] = json!("{title} を見て");
+    add(&d, by_title).await;
+    add(&d, triage()).await;
+    let mut data = pr_with_reviews(12, "feat/1", json!([review("R1", "判定: ❌ Reject", now_ms() + 1000)]));
+    data["updated"]["nodes"][0]["title"] = json!(" !/ 直す");
+    answer(dir.path(), data);
+    d.look_at_automations().await;
+    let mut prompts: Vec<String> = started(&d).into_iter().map(|(_, _, p)| p).collect();
+    prompts.sort();
+    assert_eq!(prompts, ["/auto-review-triage 12", "直す を見て"]);
+}
+
+// 4rtofl/Gasho.Epic#1424
+#[tokio::test]
+async fn an_automation_whose_text_starts_with_an_exclamation_mark_is_listed_after_a_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let (d, _) = daemon(dir.path());
+    let mut a = triage();
+    a["prompt"] = json!("!git status {number}");
+    let id = add(&d, a).await["id"].clone();
+    drop(d);
+    let (d, _) = daemon(dir.path());
+    let r = d.on_automation_control("automation.list", &json!({})).await;
+    assert_eq!(r["automations"].as_array().map(Vec::len), Some(1), "{r}");
+    assert_eq!(r["automations"][0]["id"], id);
+    assert_eq!(r["automations"][0]["prompt"], "!git status {number}");
+    assert_eq!(r["automations"][0]["enabled"], true);
+}
