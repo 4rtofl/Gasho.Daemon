@@ -21,6 +21,8 @@
 // An account of Claude Code may also be an API connection (api.rs): a folder of its own as above, without a login,
 // whose sessions reach the API at its URL with its key.
 //
+// Logging in to an account that is listed already adds none: its login is renewed (again.rs).
+//
 // Antigravity's CLI (agy) has no variable for its folder: it keeps its login in ~/.gemini/antigravity-cli/ (4rtofl/
 // Gasho.Daemon#231). An account added from Gasho is a folder given to its agy as HOME, which holds a .gemini/ of its own
 // with an antigravity-cli/ of its own: there, only the login (antigravity-oauth-token) and cache/ (the account's state:
@@ -48,6 +50,7 @@ use crate::log;
 use crate::managed::{own_clean_env, random_uuid};
 use crate::util::{Run, now_ms, run};
 
+mod again;
 mod api;
 mod codex_acp;
 mod guard;
@@ -187,6 +190,15 @@ impl Agent {
         }
     }
 
+    /// The file of an account's login, in its folder.
+    fn login_file(self) -> &'static str {
+        match self {
+            Agent::Claude => ".credentials.json",
+            Agent::Codex => "auth.json",
+            Agent::Antigravity => ".gemini/antigravity-cli/antigravity-oauth-token",
+        }
+    }
+
     fn variable(self) -> &'static str {
         match self {
             Agent::Claude => "CLAUDE_CONFIG_DIR",
@@ -227,6 +239,13 @@ pub struct SavedAgent {
     /// its API connections), "home" among them maybe.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub cvp: BTreeSet<String>,
+    /// Whose login each of `accounts` has, by id, where that was told when it was saved (again.rs).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub identities: BTreeMap<String, again::Identity>,
+    /// The other names an account's folder is or was given to its sessions by, by id, the one given now last: links to
+    /// it, beside it (Claude Code's only; again.rs).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub names: BTreeMap<String, Vec<String>>,
 }
 
 impl Default for SavedAgent {
@@ -236,6 +255,8 @@ impl Default for SavedAgent {
             accounts: Vec::new(),
             api: BTreeMap::new(),
             cvp: BTreeSet::new(),
+            identities: BTreeMap::new(),
+            names: BTreeMap::new(),
         }
     }
 }
@@ -278,6 +299,12 @@ impl Saved {
             let (accounts, api) = (&a.accounts, &a.api);
             a.cvp
                 .retain(|id| agent == Agent::Claude && (id == HOME || accounts.contains(id)) && !api.contains_key(id));
+            a.identities
+                .retain(|id, _| accounts.contains(id) && !api.contains_key(id));
+            a.names.retain(|id, names| {
+                names.retain(|n| is_account_id(n) && !accounts.contains(n));
+                agent == Agent::Claude && accounts.contains(id) && !names.is_empty()
+            });
         }
         self
     }
@@ -520,7 +547,12 @@ fn add_first_start_answers(home: &Path, own: &Path) -> Result<(), String> {
     if all.len() == before {
         return Ok(());
     }
-    // Written beside it (0600), then put in its place: Claude Code never reads half of it.
+    write_json(own, all)
+}
+
+/// Writes the .claude.json `own` of an account's folder: beside it (0600), then put in its place, so that Claude Code
+/// never reads half of it.
+fn write_json(own: &Path, all: serde_json::Map<String, Value>) -> Result<(), String> {
     let tmp = own.with_file_name(format!(".claude.json.{}.tmp", random_uuid()));
     let text = format!("{}\n", Value::Object(all));
     crate::terminal::write_private(&tmp, &text)
@@ -562,9 +594,9 @@ enum CodexWait {
 struct Login {
     agent: Agent,
     shown: AccountLogin,
-    /// The account's folder, to be saved once the login is over.
+    /// The account's folder, to be saved once the login is over. None once it is another's to take away (keep_login).
     id: String,
-    dir: PathBuf,
+    dir: Option<PathBuf>,
     /// Claude Code, Antigravity: its CLI, waiting for the code.
     claude: Option<Arc<PtyChild>>,
     /// Codex: what ends the wait for its app-server.
@@ -658,7 +690,11 @@ impl Accounts {
             catalog_reading: tokio::sync::Mutex::new(()),
         });
         for agent in Agent::ALL {
-            let listed = me.saved.lock().unwrap().of(agent).accounts.clone();
+            let listed: Vec<String> = {
+                let saved = me.saved.lock().unwrap();
+                let a = saved.of(agent);
+                a.accounts.iter().chain(a.names.values().flatten()).cloned().collect()
+            };
             let Ok(entries) = std::fs::read_dir(me.root(agent)) else {
                 continue;
             };
@@ -669,6 +705,7 @@ impl Accounts {
                 }
             }
         }
+        me.link_names();
         // The keys of API connections no longer saved.
         let api: Vec<String> = me.saved.lock().unwrap().claude.api.keys().cloned().collect();
         if let Ok(entries) = std::fs::read_dir(me.keys_dir()) {
@@ -757,8 +794,9 @@ impl Accounts {
     /// What the agent's processes for an account run with besides gasho-daemon's own environment, cleaned.
     pub fn env(&self, agent: Agent, id: &str) -> Vec<(String, String)> {
         if id != HOME {
-            let dir = self.dir(agent, id).to_string_lossy().into_owned();
-            let mut env = vec![(agent.variable().into(), dir)];
+            let name = self.folder_names(agent, id).pop();
+            let dir = self.dir(agent, name.as_deref().unwrap_or(id));
+            let mut env = vec![(agent.variable().into(), dir.to_string_lossy().into_owned())];
             if agent == Agent::Antigravity {
                 env.push((AGY_FILE_TOKEN.0.into(), AGY_FILE_TOKEN.1.into()));
             }
@@ -1331,6 +1369,21 @@ impl Accounts {
                 redacted(&e.message)
             );
         }
+        // The logins it had under the other names of its folder: on macOS, each is an item of the Keychain.
+        let names = self.folder_names(agent, id);
+        for name in &names[..names.len() - 1] {
+            let env = [(
+                agent.variable().to_string(),
+                self.dir(agent, name).to_string_lossy().into_owned(),
+            )];
+            if let Err(e) = command(bin, args, &env, COMMAND_TIMEOUT).await {
+                log!(
+                    "{} did not log {id} out of an older login {}",
+                    agent.label(),
+                    redacted(&e.message)
+                );
+            }
+        }
         let was_default = self.default_id(agent) == id;
         if id == HOME {
             self.states.lock().unwrap().insert(
@@ -1346,6 +1399,8 @@ impl Accounts {
                 let a = s.of_mut(agent);
                 a.accounts.retain(|i| i != id);
                 a.cvp.remove(id);
+                a.identities.remove(id);
+                a.names.remove(id);
                 if a.default == id {
                     a.default = HOME.into();
                 }
@@ -1356,6 +1411,9 @@ impl Accounts {
                 "アカウントの設定を保存できませんでした。".to_string()
             })?;
             self.states.lock().unwrap().remove(&(agent, id.to_string()));
+            for name in &names[1..] {
+                let _ = std::fs::remove_file(self.dir(agent, name));
+            }
             let dir = self.dir(agent, id);
             if let Err(e) = tokio::fs::remove_dir_all(&dir).await {
                 log!("cannot remove {} {e}", dir.display());
@@ -1477,7 +1535,7 @@ impl Accounts {
                 agent,
                 shown: shown.clone(),
                 id,
-                dir,
+                dir: Some(dir),
                 claude,
                 cancel: Some(cancel),
                 ended: false,
@@ -1530,7 +1588,9 @@ impl Accounts {
         if let Some(c) = l.cancel.take() {
             let _ = c.send(());
         }
-        let _ = std::fs::remove_dir_all(&l.dir);
+        if let Some(dir) = l.dir {
+            let _ = std::fs::remove_dir_all(dir);
+        }
     }
 
     pub fn login_cancel(&self, login_id: &str) -> Result<(), String> {
@@ -1541,7 +1601,8 @@ impl Accounts {
         Ok(())
     }
 
-    /// Saves the account a login logged in, with a link for each entry of "home".
+    /// Saves the account a login logged in, with a link for each entry of "home"; or, when that account is listed
+    /// already, renews its login (again.rs).
     async fn keep_login(&self, agent: Agent, login_id: &str) -> Result<(), String> {
         let (id, dir) = {
             let mut logins = self.logins.lock().unwrap();
@@ -1550,11 +1611,44 @@ impl Accounts {
                 .filter(|l| l.shown.login_id == login_id)
                 .ok_or_else(|| NO_LOGIN.to_string())?;
             l.ended = true;
-            (l.id.clone(), l.dir.clone())
+            (l.id.clone(), l.dir.clone().ok_or_else(|| NO_LOGIN.to_string())?)
         };
         let st = self.read_state(agent, &id).await;
         if st.status != AgentStatus::Available {
             return Err(format!("{} にログインできませんでした。", agent.label()));
+        }
+        // Before the folder is linked to "home"'s entries: what is asked of the CLI is of the login alone.
+        let identity = self.identity(agent, &id).await;
+        let same = match &identity {
+            Some(identity) => self.same_account(agent, identity).await,
+            None => None,
+        };
+        if let (Some(same), Some(identity)) = (same, &identity)
+            && (same == HOME || self.can_renew(agent, &dir))
+        {
+            // From here, the folder is no longer the login's: given up now, it would take the row's away.
+            self.logins
+                .lock()
+                .unwrap()
+                .get_mut(&agent)
+                .filter(|l| l.shown.login_id == login_id)
+                .and_then(|l| l.dir.take())
+                .ok_or_else(|| NO_LOGIN.to_string())?;
+            if same == HOME {
+                if let Err(e) = std::fs::remove_dir_all(&dir) {
+                    log!("cannot remove {} {e}", dir.display());
+                }
+            } else {
+                if let Err(e) = self.renew(agent, &same, &dir, identity).await {
+                    let _ = std::fs::remove_dir_all(&dir);
+                    return Err(e);
+                }
+                self.states.lock().unwrap().insert((agent, same.clone()), st);
+            }
+            self.take_login(login_id);
+            log!("logged {} in again to the account {same}: none is added", agent.label());
+            self.changed();
+            return Ok(());
         }
         agent
             .levels()
@@ -1573,12 +1667,18 @@ impl Accounts {
         if full {
             return Err(format!("保存できるアカウントは {MAX_ACCOUNTS} 個までです。"));
         }
-        self.save(|s| s.of_mut(agent).accounts.push(id.clone()))
-            .await
-            .map_err(|e| {
-                log!("{e}");
-                "アカウントの設定を保存できませんでした。".to_string()
-            })?;
+        self.save(|s| {
+            let a = s.of_mut(agent);
+            a.accounts.push(id.clone());
+            if let Some(identity) = identity {
+                a.identities.insert(id.clone(), identity);
+            }
+        })
+        .await
+        .map_err(|e| {
+            log!("{e}");
+            "アカウントの設定を保存できませんでした。".to_string()
+        })?;
         self.states.lock().unwrap().insert((agent, id.clone()), st);
         self.logins.lock().unwrap().remove(&agent);
         log!("saved a new account of {} ({id})", agent.label());
