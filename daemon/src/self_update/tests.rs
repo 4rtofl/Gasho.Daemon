@@ -1310,8 +1310,7 @@ fn the_files_of_an_update_are_the_typescript_ones_step_by_step() {
             let result: Value = match i {
                 0 => {
                     let (from, to) = if run["start"] == ts { (ts, rust) } else { (rust, ts) };
-                    begin_trial(l, from, to, now).unwrap();
-                    record_update(l, from, to).unwrap();
+                    switch_on_trial(l, from, to, now).unwrap();
                     Value::Null
                 }
                 1 => json!(start_on_trial(l, &to, &quiet, now + 1)),
