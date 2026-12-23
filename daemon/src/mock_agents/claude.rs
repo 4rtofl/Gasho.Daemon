@@ -680,15 +680,9 @@ pub fn hooks_for(settings: &[Value], event: &str, tool: Option<&str>) -> Vec<(St
     out
 }
 
-/// TEMPORARY (4rtofl/Gasho.Daemon#435).
-static TRIAL_435: AtomicBool = AtomicBool::new(false);
-
 /// Runs `command` with `input` on its standard input, and gives what it printed; None when it failed or took longer
 /// than `timeout`.
 pub fn run_command(command: &str, input: &Value, timeout: Duration) -> Option<String> {
-    // TEMPORARY (4rtofl/Gasho.Daemon#435): starts one at a time when asked, to compare in CI.
-    static TRIAL: Mutex<()> = Mutex::new(());
-    let one_at_a_time = TRIAL_435.load(Ordering::SeqCst).then(|| TRIAL.lock().unwrap());
     let mut child = std::process::Command::new("/bin/sh")
         .args(["-c", command])
         .stdin(std::process::Stdio::piped())
@@ -696,7 +690,6 @@ pub fn run_command(command: &str, input: &Value, timeout: Duration) -> Option<St
         .stderr(std::process::Stdio::null())
         .spawn()
         .ok()?;
-    drop(one_at_a_time);
     if let Some(mut w) = child.stdin.take() {
         let _ = w.write_all(input.to_string().as_bytes());
     }
@@ -3659,59 +3652,11 @@ mod tests {
     // of the two (permissions.rs, add), and its one answer goes to both; the turn goes on at the first.
     #[test]
     fn claudes_question_through_two_hooks_at_once_is_one_card_of_gasho_and_one_answer_goes_on() {
-        two_hooks_at_once(false);
-    }
-
-    // TEMPORARY (4rtofl/Gasho.Daemon#435): the test over and over, its arms in turn (scripts/tmp-435.py).
-    #[test]
-    #[ignore]
-    fn tmp_435_over_and_over() {
-        let start = std::time::Instant::now();
-        for i in 0.. {
-            if start.elapsed() > Duration::from_secs(600) {
-                break;
-            }
-            let (arm, rename, lock) = [("before", false, false), ("rename", true, false), ("lock", false, true)][i % 3];
-            TRIAL_435.store(lock, Ordering::SeqCst);
-            println!("\n435 start {arm}");
-            let one = std::time::Instant::now();
-            two_hooks_at_once(rename);
-            println!("\n435 ended {arm} {}", one.elapsed().as_millis());
-        }
-    }
-
-    // TEMPORARY (4rtofl/Gasho.Daemon#435): the file descriptors that two hooks started at once have, how often each.
-    #[test]
-    #[ignore]
-    fn tmp_435_leaks() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut s = Arc::try_unwrap(session_in(dir.path(), None)).ok().unwrap();
-        let hook = json!({ "type": "command", "command": "ls /dev/fd | tr '\\n' ' '; cat > /dev/null", "timeout": 20 });
-        s.settings = vec![json!({ "hooks": { "PermissionRequest": [{ "hooks": [hook, hook] }] } })];
-        let mut seen: std::collections::BTreeMap<(&str, String), u32> = Default::default();
-        let start = std::time::Instant::now();
-        for i in 0.. {
-            if start.elapsed() > Duration::from_secs(20) {
-                break;
-            }
-            let (arm, lock) = [("before", false), ("lock", true)][i % 2];
-            TRIAL_435.store(lock, Ordering::SeqCst);
-            for fds in s.start_hooks("PermissionRequest", None, json!({})) {
-                *seen.entry((arm, fds)).or_default() += 1;
-            }
-        }
-        for ((arm, fds), n) in seen {
-            println!("\n435 fds {arm} [{}] {n}", fds.trim());
-        }
-    }
-
-    // TEMPORARY (4rtofl/Gasho.Daemon#435): the body of the test, `rename` as the fix proposed.
-    fn two_hooks_at_once(rename: bool) {
         let dir = tempfile::tempdir().unwrap();
         let d = dir.path().to_path_buf();
         let hook = |n: u32| {
             format!(
-                "cat > '{0}/in-{n}.json'; while [ ! -f '{0}/out-{n}.json' ]; do [ -d '{0}' ] || exit 1; sleep 0.02; done; cat '{0}/out-{n}.json'",
+                "cat > '{0}/in-{n}.json'; while [ ! -f '{0}/out-{n}.json' ]; do sleep 0.02; done; cat '{0}/out-{n}.json'",
                 d.display()
             )
         };
@@ -3758,13 +3703,7 @@ mod tests {
             .collect();
         assert_eq!(answers[0], answers[1]);
         // The first hook's answer is enough: the turn goes on while the other has not yet printed it.
-        // TEMPORARY (4rtofl/Gasho.Daemon#435).
-        if rename {
-            std::fs::write(d.join("out-1.tmp"), &answers[0]).unwrap();
-            std::fs::rename(d.join("out-1.tmp"), d.join("out-1.json")).unwrap();
-        } else {
-            std::fs::write(d.join("out-1.json"), &answers[0]).unwrap();
-        }
+        std::fs::write(d.join("out-1.json"), &answers[0]).unwrap();
         turn.join().unwrap();
         let texts = said(&d);
         assert!(texts[1].starts_with("「表」でまとめます。"), "{texts:?}");
