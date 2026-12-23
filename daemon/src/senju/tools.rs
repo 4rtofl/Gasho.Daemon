@@ -18,7 +18,7 @@ use serde_json::{Map, Value, json};
 pub const KEY_ENV: &str = "GASHO_SCREEN_KEY";
 pub const SOCKET_ENV: &str = "GASHO_SCREEN_SOCKET";
 
-/// The control socket's op that calls a screen tool.
+/// The control socket's op that calls a screen tool, or a browser tool (browser/tools.rs).
 pub const CALL_OP: &str = "screen.call";
 
 /// How long a call waits for the person's answer to a question before it says it waits (and the answer, when it
@@ -271,7 +271,7 @@ pub fn call_daemon(name: &str, args: &Value, var: impl Fn(&str) -> Option<String
         var(SOCKET_ENV).filter(|s| !s.is_empty()),
     ) else {
         return text_answer(
-            "画面の道具は、Gasho が起動したセッションでだけ使えます。このセッションには使えません。",
+            "この道具は、Gasho が起動したセッションでだけ使えます。このセッションには使えません。",
             true,
         );
     };

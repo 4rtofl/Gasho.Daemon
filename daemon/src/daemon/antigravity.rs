@@ -29,7 +29,7 @@ use crate::hub_client::Hub;
 use crate::launch::{InputFrom, Switches, error, result};
 use crate::log;
 use crate::managed::{own_clean_env, session_name};
-use crate::session_args::{GashoMcp, Tools};
+use crate::session_args::{Asks, GashoMcp, Tools};
 use crate::session_args::{antigravity_instructions, qwen_instructions};
 use crate::terminal::SessionTerminal;
 use crate::util::js_len;
@@ -693,7 +693,7 @@ impl Daemon {
     /// thinking level nearest to `effort` if given, else to the default one (else agy's own). Says why it cannot when
     /// agy is not installed or not logged in, and how to mend it. `account`: the account of Antigravity to start with
     /// (Daemon::account_to_start), kept with the session. `flavor`: Qwen Code's, for a session of it (never as a chat,
-    /// and with no account). `tables`: with the tables of a reply (Tools::table).
+    /// and with no account). `asks`: what the start asked for (Tools::asked).
     #[allow(clippy::too_many_arguments)]
     pub(crate) async fn launch_antigravity(
         self: &Arc<Self>,
@@ -704,7 +704,7 @@ impl Daemon {
         launched_by: Option<&str>,
         chat: bool,
         no_screen: bool,
-        tables: bool,
+        asks: Asks,
         account: Option<String>,
     ) -> CommandResult {
         let defaults: Option<AgentDefault> = self.agent_default(flavor.kind);
@@ -764,7 +764,7 @@ impl Daemon {
                 parent,
                 chat,
                 no_screen,
-                tables,
+                asks,
                 account.map(|_| picked),
             )
             .await

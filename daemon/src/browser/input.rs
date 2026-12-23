@@ -11,15 +11,25 @@ use std::time::Duration;
 
 use gasho_protocol::{BrowserInput, BrowserInputAction as Action, BrowserModifier as Modifier, MouseButton};
 use serde_json::{Value, json};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 
 use super::cdp::Cdp;
 
 /// How long a page may take over one input before the next is sent after it all the same.
 const WAIT: Duration = Duration::from_secs(1);
 
+/// What goes through a tab's queue.
+#[derive(Debug)]
+pub enum Step {
+    Input(BrowserInput),
+    /// Lets go of the buttons that are down: whoever held them can no more.
+    Release,
+    /// Told once all that was before it has reached the page.
+    Reached(oneshot::Sender<()>),
+}
+
 /// The queue of the tab whose session is `session`. It ends when the sender is dropped.
-pub fn queue(cdp: Arc<Cdp>, session: String) -> mpsc::UnboundedSender<BrowserInput> {
+pub fn queue(cdp: Arc<Cdp>, session: String) -> mpsc::UnboundedSender<Step> {
     let (tx, mut rx) = mpsc::unbounded_channel();
     tokio::spawn(async move {
         let mut hand = Hand::default();
@@ -34,8 +44,16 @@ pub fn queue(cdp: Arc<Cdp>, session: String) -> mpsc::UnboundedSender<BrowserInp
             while let Ok(i) = rx.try_recv() {
                 add(&mut waiting, i);
             }
-            let Some(next) = waiting.pop_front() else { continue };
-            for (method, params) in hand.commands(next) {
+            let commands = match waiting.pop_front() {
+                None => continue,
+                Some(Step::Input(i)) => hand.commands(i),
+                Some(Step::Release) => hand.release(),
+                Some(Step::Reached(tell)) => {
+                    let _ = tell.send(());
+                    continue;
+                }
+            };
+            for (method, params) in commands {
                 let _ = cdp.call_within(WAIT, Some(&session), method, params).await;
             }
         }
@@ -44,10 +62,10 @@ pub fn queue(cdp: Arc<Cdp>, session: String) -> mpsc::UnboundedSender<BrowserInp
 }
 
 /// Puts `new` at the end of the queue, as one with a move or a scroll that already waits there.
-fn add(waiting: &mut VecDeque<BrowserInput>, new: BrowserInput) {
+fn add(waiting: &mut VecDeque<Step>, new: Step) {
     use BrowserInput as I;
-    if let Some(last) = waiting.back_mut() {
-        match (&mut *last, &new) {
+    if let (Some(Step::Input(last)), Step::Input(new)) = (waiting.back_mut(), &new) {
+        match (&mut *last, new) {
             (
                 I::Mouse {
                     action: Action::Move, ..
@@ -56,7 +74,7 @@ fn add(waiting: &mut VecDeque<BrowserInput>, new: BrowserInput) {
                     action: Action::Move, ..
                 },
             ) => {
-                *last = new;
+                *last = new.clone();
                 return;
             }
             (
@@ -103,11 +121,24 @@ fn bits(held: Option<&[Modifier]>) -> u8 {
 #[derive(Default)]
 struct Hand {
     down: u8,
+    /// Where the mouse is.
+    at: (f64, f64),
 }
 
 type Command = (&'static str, Value);
 
 impl Hand {
+    fn release(&mut self) -> Vec<Command> {
+        [MouseButton::Left, MouseButton::Right, MouseButton::Middle]
+            .into_iter()
+            .zip([1, 2, 4])
+            .filter(|(_, bit)| self.down & bit != 0)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .flat_map(|(button, _)| self.mouse(Action::Up, Some(button), 1, 0, self.at))
+            .collect()
+    }
+
     fn commands(&mut self, input: BrowserInput) -> Vec<Command> {
         match input {
             BrowserInput::Mouse {
@@ -171,6 +202,7 @@ impl Hand {
         held: u8,
         (x, y): (f64, f64),
     ) -> Vec<Command> {
+        self.at = (x, y);
         let (name, bit) = match button {
             Some(MouseButton::Right) => ("right", 2),
             Some(MouseButton::Middle) => ("middle", 4),

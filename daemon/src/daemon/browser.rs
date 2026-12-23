@@ -3,15 +3,20 @@
 // SPDX-License-Identifier: MPL-2.0
 
 // The sessions' browsers (../browser.rs): what gasho-daemon hands them of the Gasho server's messages and of the
-// sessions.
+// sessions, and the browser tools of the sessions' agents: a call comes over the control socket as one of the screen
+// tools does (screen.rs), and only the sessions whose start asked for the tools may call them.
 use std::sync::{Arc, OnceLock, Weak};
 
-use gasho_protocol::{HubToDaemon, SessionInfo};
+use gasho_protocol::{DaemonToHub, HubToDaemon, SessionInfo, SessionStatus};
+use serde_json::Value;
 
 use super::Daemon;
-use crate::browser::Browsers;
+use super::busy::failed;
+use crate::browser::{Browsers, QUESTION_PREFIX, tools};
 use crate::config::DaemonConfig;
 use crate::hub_client::Hub;
+use crate::launch::result;
+use crate::senju::tools::text_answer;
 
 /// How often the browsers are held against the lists of sessions.
 pub(super) const BROWSERS_SWEEP: std::time::Duration = std::time::Duration::from_secs(60);
@@ -32,8 +37,35 @@ pub(super) fn browsers(cfg: &DaemonConfig, hub: &Hub, me: &Arc<OnceLock<Weak<Dae
 }
 
 impl Daemon {
-    /// The messages of the views; the rest is given back.
+    /// The messages of the views, and the answers to what the browser tools ask; the rest is given back.
     pub(super) fn on_browser_message(self: &Arc<Self>, m: HubToDaemon) -> Option<HubToDaemon> {
+        let m = match m {
+            HubToDaemon::PermissionAnswer {
+                request_id,
+                session_id,
+                permission_id,
+                decision,
+                message,
+                ..
+            } if permission_id.starts_with(QUESTION_PREFIX) => {
+                let d = self.clone();
+                tokio::spawn(async move {
+                    let answered = d.browsers.answer(&session_id, &permission_id, decision, message).await;
+                    let result = match answered {
+                        Ok(late) => {
+                            if let Some(line) = late {
+                                d.tell_late(&session_id, line);
+                            }
+                            result(true)
+                        }
+                        Err(e) => failed(&e),
+                    };
+                    d.hub.send(DaemonToHub::CommandResult { request_id, result });
+                });
+                return None;
+            }
+            m => m,
+        };
         let HubToDaemon::BrowserOpen {
             height,
             scale,
@@ -65,7 +97,28 @@ impl Daemon {
     pub(super) fn with_browsers(&self, sessions: &mut [SessionInfo]) {
         for s in sessions {
             s.browser = self.browsers.info(&s.session_id);
+            let asked = self.browsers.questions(&s.session_id);
+            if !asked.is_empty() {
+                s.permission_requests.get_or_insert_with(Vec::new).extend(asked);
+            }
+            let at_work = matches!(s.status, SessionStatus::Busy | SessionStatus::Waiting);
+            self.browsers.at_work(&s.session_id, at_work);
         }
+    }
+
+    /// Does what the agent of the session asks of its browser: the answer to tools/call.
+    pub(super) async fn browser_tool(&self, session: &str, tool: &str, args: &Value) -> Value {
+        // The words that served the tool are the caller's: whether the session was given them is known here.
+        if !self.has_browser(session) {
+            return text_answer("このセッションには、ブラウザーの道具がありません。", true);
+        }
+        let call = match tools::call_of(tool, args) {
+            Ok(c) => c,
+            Err(e) => return text_answer(e, true),
+        };
+        let answer = self.browsers.call(session, call).await;
+        self.send_record(session, tool, answer.record);
+        answer.result
     }
 
     /// Ends the browsers of the sessions that are over without having been removed here.

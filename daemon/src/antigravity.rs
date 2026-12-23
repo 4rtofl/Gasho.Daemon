@@ -47,7 +47,7 @@ use crate::dialogs::title_name;
 use crate::launch::{error, result};
 use crate::log;
 use crate::managed::random_uuid;
-use crate::session_args::{GashoMcp, Tools};
+use crate::session_args::{Asks, GashoMcp, Tools};
 use crate::terminal::BoxFuture;
 use crate::turns::{begun_by, turns_of};
 use crate::util::{clip, iso_time, now_ms};
@@ -2063,6 +2063,11 @@ impl AgySessions {
         self.lock().sessions.get(id).is_some_and(|s| s.saved.tools.table)
     }
 
+    /// Whether the session `id` was started with the browser tools (Tools::browser).
+    pub fn has_browser(&self, id: &str) -> bool {
+        self.lock().sessions.get(id).is_some_and(|s| s.saved.tools.browser)
+    }
+
     /// The sessions, running or hibernated, that run with the account of Antigravity `account`.
     pub fn sessions_with_account(&self, account: &str) -> Vec<String> {
         self.lock()
@@ -2191,9 +2196,10 @@ impl AgySessions {
         parent: Option<SessionParent>,
         chat: bool,
         no_screen: bool,
-        tables: bool,
+        asks: impl Into<Asks>,
         account: Option<String>,
     ) -> Result<(String, Option<String>), String> {
+        let asks: Asks = asks.into();
         // An effort level of Claude Code's, or a level of the agent's by its name ("none", Codex's "minimal").
         if let Some(e) = effort
             && e.parse::<EffortLevel>().is_err()
@@ -2211,7 +2217,8 @@ impl AgySessions {
             _ => Tools::default(),
         };
         let tools = Tools {
-            table: tables && tools.visuals,
+            table: asks.tables && tools.visuals,
+            browser: asks.browser && !chat,
             ..tools
         };
         // The key of the screen tools of this start: bound to the session once agy names it.

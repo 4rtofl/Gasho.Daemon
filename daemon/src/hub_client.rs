@@ -80,6 +80,13 @@ impl Hub {
                     None => DaemonToHub::CommandResult { request_id, result },
                 }
             }
+            // What an agent types in its browser is told to nobody, nor kept.
+            DaemonToHub::Hook { mut event } => {
+                if crate::browser::tools::is_named(event.tool_name.as_deref()) {
+                    event.summary = None;
+                }
+                DaemonToHub::Hook { event }
+            }
             m => m,
         };
         if self.connected() {

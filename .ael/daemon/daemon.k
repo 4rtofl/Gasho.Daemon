@@ -56,6 +56,21 @@ ael.Invariant("browser_checks_its_download") {
     scope = [ref.component("integrated_browser")]
 }
 
+ael.Invariant("browser_asks_before_an_agent_sees_a_site") {
+    title = "許していないサイトをエージェントに見せない"
+    category = "security"
+    statement = "IntegratedBrowser で、エージェントの道具は、利用者が許したサイトと、この working server の localhost のページだけを読み、操作する。許しは gasho-daemon が、スキーム・ホスト・ポートで判定する。"
+    description = "直に開くときも、リンク・転送・別窓・ページのスクリプトで移るときも、読み込む前に止めて聞く。許していない別のサイトの iframe は、名前だけを返し、撮った画像では塗りつぶす（docs/browser.md、4rtofl/Gasho.Epic#1554）。"
+    scope = [ref.component("integrated_browser")]
+}
+
+ael.Invariant("browser_records_no_typed_text") {
+    title = "ブラウザーに打った文字を記録に残さない"
+    category = "security"
+    statement = "IntegratedBrowser の操作の記録とログに、打った文字、選んだもの、アドレスの ? と # から後ろを書かない。パスワードの欄の値は、エージェントにも返さない。"
+    scope = [ref.component("integrated_browser"), ref.component("daemon_core")]
+}
+
 # ---- 境界 ----
 
 ael.Interface("acp_relay_socket") {
@@ -71,7 +86,7 @@ ael.Component("daemon_core") {
     parent = ref.component("daemon")
     consumes = [ref.interface("gasho_messages")]
     satisfies = [ref.requirement("connect_to_gasho")]
-    preserves = [ref.invariant("credentials_left_to_the_clis")]
+    preserves = [ref.invariant("credentials_left_to_the_clis"), ref.invariant("browser_records_no_typed_text")]
     uses = [
         ref.component("protocol")
         ref.component("claude_sessions")
@@ -316,12 +331,13 @@ impl.Bind(ref.component("workspace_tools")) {
 
 ael.Component("agent_tools") {
     title = "エージェントに渡す道具"
-    statement = "セッションのエージェントに渡す MCP のサーバー（返答の中の図・作業の工程）と、gasho-senju への画面の命令を受け持つ。"
+    statement = "セッションのエージェントに渡す MCP のサーバー（返答の中の図・作業の工程・ブラウザーの道具）と、gasho-senju への画面の命令を受け持つ。"
     parent = ref.component("daemon")
     uses = [
         ref.component("protocol")
         ref.component("daemon_core")
         ref.component("claude_sessions")
+        ael.Use(ref.component("integrated_browser")) {purpose = "ブラウザーの道具の名前・引数の形・決まりの文を、MCP のサーバーで出す。"}
         ref.component("daemon_foundation")
     ]
     forbids = [
@@ -342,13 +358,15 @@ impl.Bind(ref.component("agent_tools")) {
 
 ael.Component("integrated_browser") {
     title = "セッションごとのブラウザー"
-    statement = "セッションごとに画面なしの Chromium を動かし、タブを持ち、ページの画面を送って、マウスとキーを届ける。"
+    statement = "セッションごとに画面なしの Chromium を動かし、タブを持ち、ページの画面を送って、マウスとキーを届ける。エージェントの道具も、同じタブを操作する。"
     parent = ref.component("daemon")
     satisfies = [ref.requirement("browse_pages")]
     preserves = [
         ref.invariant("browser_opens_only_the_web")
         ref.invariant("browser_is_reached_by_its_daemon_alone")
         ref.invariant("browser_checks_its_download")
+        ref.invariant("browser_asks_before_an_agent_sees_a_site")
+        ref.invariant("browser_records_no_typed_text")
     ]
     uses = [
         ref.component("protocol")

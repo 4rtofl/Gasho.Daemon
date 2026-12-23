@@ -4,13 +4,13 @@
 
 // A tab as gasho-daemon keeps it. It outlives the Chromium it is shown in: one that ended, or was let go while nobody
 // watched, is started again, and the tab opens its address again once somebody looks at it.
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 use std::time::Duration;
 
 use gasho_protocol::{
-    BrowserConsoleEntry, BrowserConsoleEntryLevel as Level, BrowserInput, BrowserPageErrorKind as Kind, BrowserRect,
-    BrowserTab, BrowserTabError, Int,
+    BrowserConsoleEntry, BrowserConsoleEntryLevel as Level, BrowserPageErrorKind as Kind, BrowserRect, BrowserTab,
+    BrowserTabError, Int,
 };
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
@@ -18,21 +18,10 @@ use tokio::time::Instant;
 
 use super::address;
 use super::cdp::Cdp;
-use super::input;
+use super::input::{self, Step};
 use super::page::{Page, SCRIPT, TELL, WORLD};
 use super::view::{Frame, Size};
 use crate::util::now_ms;
-
-/// What a page never opens, though something in it asks: failed as it is asked for. Chromium itself refuses a page's
-/// links and redirects to these; this holds whatever way they are asked for.
-const BLOCKED: &[&str] = &[
-    "file:*",
-    "chrome:*",
-    "chrome-untrusted:*",
-    "chrome-extension:*",
-    "devtools:*",
-    "ftp:*",
-];
 
 /// The quality of the pictures, and the part of the fineness asked for: the first, then lower ones for a page whose
 /// pictures are too large to send.
@@ -40,6 +29,9 @@ pub const LEVELS: &[(i64, f64)] = &[(80, 1.0), (55, 1.0), (35, 1.0), (35, 0.5), 
 
 /// How long the first picture may take before they are begun again; twice as long each time.
 const RECAST: Duration = Duration::from_millis(500);
+
+/// What a page asks for longer than this is not waited for: it may be a stream.
+const FLIGHT: Duration = Duration::from_secs(3);
 
 const CONSOLE: usize = 200;
 const CONSOLE_TEXT: usize = 2000;
@@ -59,13 +51,22 @@ pub struct List {
     pub disabled: Vec<bool>,
 }
 
+/// A document that Chromium holds until it is told whether the tab may go there.
+pub struct Paused {
+    /// Chromium's name for it.
+    pub request: String,
+    pub site: String,
+    /// The question (leave.rs) that decides.
+    pub question: String,
+}
+
 /// Chromium's side of a tab.
 pub struct Target {
     pub id: String,
     pub session: String,
     pub cdp: Arc<Cdp>,
     /// What is done to it with the mouse and the keys.
-    pub input: mpsc::UnboundedSender<BrowserInput>,
+    pub input: mpsc::UnboundedSender<Step>,
     /// The viewport it was given.
     viewport: Option<(i64, i64)>,
     /// The world of page.js in the document it shows.
@@ -100,7 +101,10 @@ pub struct Tab {
     /// The last document that failed: its loader and Chromium's name for why.
     pub failure: Option<(String, String)>,
     errors: i64,
-    console: VecDeque<BrowserConsoleEntry>,
+    /// Each with the site of the document it is of; None: Chromium's own words, or not known to be another's.
+    console: VecDeque<(Option<String>, BrowserConsoleEntry)>,
+    /// The site of each world of the page's scripts.
+    origins: HashMap<i64, String>,
     pub size: Size,
     /// Its place in LEVELS.
     pub level: usize,
@@ -110,6 +114,15 @@ pub struct Tab {
     /// A text field of it has the focus, and where its caret is.
     pub field: Option<Option<BrowserRect>>,
     pub list: Option<List>,
+    /// An agent operates it: the documents it is to go to are held (run/agent.rs).
+    pub led: bool,
+    pub paused: Option<Paused>,
+    /// The sites that the person let the agent see while the tab is there.
+    pub once: Vec<String>,
+    /// No person asked for it: a page or an agent opened it.
+    pub unasked: bool,
+    /// What the page has asked for by itself and not got yet.
+    flights: HashMap<String, Instant>,
 }
 
 fn clip(s: &str, most: usize) -> String {
@@ -142,6 +155,87 @@ impl Tab {
             touched: None,
             field: None,
             list: None,
+            led: false,
+            paused: None,
+            once: Vec::new(),
+            unasked: false,
+            flights: HashMap::new(),
+            origins: HashMap::new(),
+        }
+    }
+
+    /// The world of page.js in the document it shows.
+    pub fn world(&self) -> Option<i64> {
+        self.target.as_ref()?.world
+    }
+
+    /// An agent begins to operate it, or it is the person's again.
+    pub fn lead(&mut self, led: bool) {
+        if std::mem::replace(&mut self.led, led) != led {
+            // Neither is held: a document that a site's own worker gives, and one that was made ready beforehand.
+            self.tell("Network.setBypassServiceWorker", json!({ "bypass": led }));
+            self.tell("Page.setPrerenderingAllowed", json!({ "isAllowed": !led }));
+            self.guard();
+        }
+    }
+
+    /// Has Chromium hold what the tab may not open, and, once an agent operates it, each document it is to show.
+    fn guard(&self) {
+        let blocked = address::BLOCKED.iter();
+        let mut held: Vec<Value> = blocked.map(|b| json!({ "urlPattern": format!("{b}*") })).collect();
+        if self.led {
+            held.push(json!({ "urlPattern": "*", "resourceType": "Document" }));
+        }
+        self.tell("Fetch.enable", json!({ "patterns": held }));
+    }
+
+    /// Lets the document that is held come, or not.
+    pub fn resume(&mut self, comes: bool) {
+        let Some(p) = self.paused.take() else { return };
+        if comes {
+            self.tell("Fetch.continueRequest", json!({ "requestId": p.request }));
+        } else {
+            // The page that is there stays.
+            let refused = json!({ "requestId": p.request, "errorReason": "Aborted" });
+            self.tell("Fetch.failRequest", refused);
+        }
+    }
+
+    /// The sites it is at or about to be: the others that the person let the agent see once are over.
+    pub fn sites(&mut self) -> Vec<String> {
+        let paused = self.paused.as_ref().map(|p| p.site.clone());
+        let sites: Vec<String> = address::site(&self.at).into_iter().chain(paused).collect();
+        self.once.retain(|s| sites.contains(s));
+        sites
+    }
+
+    /// What a page asks for with a script, or needs to run (Network.requestWillBeSent), and whether it came.
+    pub fn on_flight(&mut self, method: &str, p: &Value) {
+        let Some(id) = p["requestId"].as_str() else { return };
+        if method != "Network.requestWillBeSent" {
+            self.flights.remove(id);
+        } else if self.led && matches!(p["type"].as_str(), Some("Fetch" | "XHR" | "Script" | "Stylesheet")) {
+            self.flights.insert(id.into(), Instant::now());
+        }
+    }
+
+    pub fn flies(&self) -> bool {
+        self.flights.values().any(|t| t.elapsed() < FLIGHT)
+    }
+
+    /// A world of the page's scripts was made (Runtime.executionContextCreated's `context`).
+    pub fn on_world(&mut self, context: &Value) {
+        if let (Some(id), Some(origin)) = (context["id"].as_i64(), context["origin"].as_str()) {
+            self.origins.insert(id, address::site(origin).unwrap_or_default());
+        }
+    }
+
+    pub fn world_ends(&mut self, id: Option<i64>) {
+        match id {
+            Some(id) => {
+                self.origins.remove(&id);
+            }
+            None => self.origins.clear(),
         }
     }
 
@@ -205,7 +299,6 @@ impl Tab {
             recast: None,
             recasts: 0,
         });
-        let blocked: Vec<Value> = BLOCKED.iter().map(|p| json!({ "urlPattern": p })).collect();
         for (method, params) in [
             ("Page.enable", json!({})),
             ("Runtime.enable", json!({})),
@@ -216,7 +309,6 @@ impl Tab {
                 "Network.enable",
                 json!({ "maxTotalBufferSize": 0, "maxResourceBufferSize": 0 }),
             ),
-            ("Fetch.enable", json!({ "patterns": blocked })),
             ("Page.setInterceptFileChooserDialog", json!({ "enabled": true })),
             // Each tab is watched as if it were in front.
             ("Emulation.setFocusEmulationEnabled", json!({ "enabled": true })),
@@ -231,6 +323,11 @@ impl Tab {
         ] {
             self.tell(method, params);
         }
+        if std::mem::take(&mut self.led) {
+            self.lead(true);
+        } else {
+            self.guard();
+        }
         self.set_viewport();
         self.tell("Runtime.runIfWaitingForDebugger", json!({}));
     }
@@ -244,6 +341,9 @@ impl Tab {
         self.field = None;
         self.list = None;
         self.failure = None;
+        self.paused = None;
+        self.flights.clear();
+        self.origins.clear();
         (self.loading, self.back, self.forward) = (false, false, false);
         (self.crashed, self.put_back) = (false, false);
     }
@@ -338,28 +438,41 @@ impl Tab {
     /// anything the document tells.
     pub fn begins(&mut self) {
         self.console.clear();
+        self.flights.clear();
         self.errors = 0;
         self.title.clear();
         self.field = None;
     }
 
     pub fn log(&mut self, level: Level, text: &str, source: Option<String>) {
+        self.log_of(None, level, text, source);
+    }
+
+    /// Keeps a line of the console, of a document of the site `of`.
+    pub fn log_of(&mut self, of: Option<String>, level: Level, text: &str, source: Option<String>) {
         if level == Level::Error {
             self.errors += 1;
         }
         if self.console.len() == CONSOLE {
             self.console.pop_front();
         }
-        self.console.push_back(BrowserConsoleEntry {
+        let entry = BrowserConsoleEntry {
             at: Int(now_ms()),
             level,
             source: source.map(|s| clip(&s, CONSOLE_SOURCE)),
             text: clip(text, CONSOLE_TEXT),
-        });
+        };
+        self.console.push_back((of, entry));
     }
 
     pub fn console(&self) -> Vec<BrowserConsoleEntry> {
-        self.console.iter().cloned().collect()
+        self.console.iter().map(|(_, e)| e.clone()).collect()
+    }
+
+    /// The console without the lines of documents of sites that are not `open`.
+    pub fn console_for(&self, open: impl Fn(&str) -> bool) -> Vec<BrowserConsoleEntry> {
+        let seen = self.console.iter().filter(|(of, _)| of.as_deref().is_none_or(&open));
+        seen.map(|(_, e)| e.clone()).collect()
     }
 
     /// What the page wrote, or Chromium about it (Runtime.consoleAPICalled, Runtime.exceptionThrown, Log.entryAdded).
@@ -377,10 +490,17 @@ impl Tab {
                 None => url.to_string(),
             })
         };
+        // One whose document is not known any more is nobody's.
+        let of = |world: &Value| {
+            let world = world.as_i64()?;
+            Some(self.origins.get(&world).cloned().unwrap_or_default())
+        };
         match method {
             "Runtime.consoleAPICalled" => {
+                let of = of(&p["executionContextId"]);
                 let words: Vec<String> = p["args"].as_array().into_iter().flatten().map(word).collect();
-                self.log(
+                self.log_of(
+                    of,
                     level(&p["type"]),
                     &words.join(" "),
                     place(&p["stackTrace"]["callFrames"][0]),
@@ -389,7 +509,8 @@ impl Tab {
             "Runtime.exceptionThrown" => {
                 let d = &p["exceptionDetails"];
                 let text = d["exception"]["description"].as_str().or(d["text"].as_str());
-                self.log(Level::Error, text.unwrap_or_default(), place(d));
+                let of = of(&d["executionContextId"]).or_else(|| address::site(d["url"].as_str()?));
+                self.log_of(of, Level::Error, text.unwrap_or_default(), place(d));
             }
             _ => {
                 let e = &p["entry"];

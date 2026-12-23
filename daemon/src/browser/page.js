@@ -5,7 +5,8 @@
 // Runs in every page, in a world of its own (Page.addScriptToEvaluateOnNewDocument with worldName): the page sees none
 // of it and cannot change it. page.rs calls `gasho`, and hears what `gashoTell` (there in this world alone) is given.
 // The page's elements are read, and nothing of a field's value leaves but what the person selected in one (never in a
-// password's) and the choices of a <select> that the person opened.
+// password's) and the choices of a <select> that the person opened. (What an agent reads of the fields is Chromium's
+// accessibility tree: read.rs, which asks here which of them are a password's.)
 (() => {
   const FIELDS = "input:not([type=button i]):not([type=submit i]):not([type=reset i]), textarea, select, [contenteditable]";
   // Half a pair of surrogates would not be read as JSON.
@@ -266,12 +267,21 @@
     if (i === null) return true;
     const o = of[i];
     const there = el.isConnected && !el.matches(":disabled") && [...el.options].includes(o);
-    if (!there || o.disabled || o.closest("optgroup")?.disabled) return false;
-    if (o.selected) return true;
-    o.selected = true;
+    if (!there || locked(o)) return false;
+    take(el, [o]);
+    return true;
+  };
+
+  const locked = (o) => o.disabled || !!o.closest("optgroup")?.disabled;
+
+  // Chooses these options and no others, as a person does.
+  const take = (el, chosen) => {
+    const changed = [...el.options].some((o) => o.selected !== chosen.includes(o));
+    if (!changed) return;
+    if (el.multiple) for (const o of el.options) o.selected = chosen.includes(o);
+    else chosen[0].selected = true;
     el.dispatchEvent(new Event("input", { bubbles: true, composed: true }));
     el.dispatchEvent(new Event("change", { bubbles: true }));
-    return true;
   };
 
   // Calls `f` in place of what Chromium does for an event, once every listener of the page has had it and none has
@@ -331,7 +341,86 @@
     addEventListener(type, on, true);
   }
 
-  globalThis.gasho = { at, choose, describe, rects, reveal, selection };
+  // --- What an agent's tools ask of this document ---
+
+  // The fields that were a password's before the page began to show what is in them.
+  const were = new WeakSet();
+  new MutationObserver((seen) => {
+    for (const m of seen) if (m.oldValue?.toLowerCase() === "password") were.add(m.target);
+  }).observe(document, { attributeFilter: ["type"], attributeOldValue: true, subtree: true });
+  const secret = (el) =>
+    el.localName === "input" && (el.type === "password" || were.has(el) || /password/i.test(el.getAttribute("autocomplete") ?? ""));
+
+  const within = (n, of) => {
+    for (; n; n = n.parentNode ?? n.host) if (n === of) return true;
+    return false;
+  };
+
+  // Whether a press that lands on `hit` is one on `to`: on something in it, on its label, or on the button or the link
+  // whose text it is.
+  const PRESSED = "a, button, label, summary, [role=button i], [role=link i], [role=tab i], [role=option i], [role^=menuitem i]";
+  const reaches = (to, hit) => {
+    const el = to.nodeType === Node.TEXT_NODE ? (to.parentElement ?? to.parentNode?.host) : to;
+    if (!el) return false;
+    return within(hit, el) || el.closest(PRESSED) === hit || [...(el.labels ?? [])].some((l) => within(hit, l));
+  };
+
+  // Whether what is typed now goes in `el`.
+  const typing = (el) => {
+    const f = focused();
+    if (!f || !(within(f, el) || within(el, f))) return false;
+    if (f.isContentEditable) return true;
+    const text = f.localName === "textarea" || (f.localName === "input" && /^(text|search|url|tel|email|password|number)$/.test(f.type));
+    return text && !f.readOnly && !f.matches(":disabled");
+  };
+
+  // Chooses in a <select> by the words of its options (or their values), without opening its list. Gives why not.
+  const pick = (from, wanted) => {
+    const el = from.closest?.("select");
+    if (!el) return "none";
+    if (el.matches(":disabled")) return "disabled";
+    const plain = (s) => s.replace(/\s+/g, " ").trim();
+    const chosen = [];
+    for (const w of wanted.map(plain)) {
+      const all = [...el.options];
+      const o =
+        all.find((o) => plain(o.label) === w) ??
+        all.find((o) => plain(o.value) === w) ??
+        (w.length > 1 && w.endsWith("…") ? all.find((o) => plain(o.label).startsWith(w.slice(0, -1))) : null);
+      if (!o) return "missing";
+      if (locked(o)) return "locked";
+      chosen.push(o);
+    }
+    if (!el.multiple && chosen.length !== 1) return "one";
+    if (list?.el === el) drop();
+    take(el, chosen);
+    return "";
+  };
+
+  // Told once nothing of the document has changed or scrolled for `quiet` ms, or after `most` ms.
+  const settled = (quiet, most) =>
+    new Promise((done) => {
+      const end = () => {
+        clearTimeout(timer);
+        clearTimeout(last);
+        seen.disconnect();
+        removeEventListener("scroll", again, true);
+        done(true);
+      };
+      let timer = setTimeout(() => end(), quiet);
+      const last = setTimeout(() => end(), most);
+      const again = () => {
+        clearTimeout(timer);
+        timer = setTimeout(end, quiet);
+      };
+      const seen = new MutationObserver(again);
+      seen.observe(document, { attributes: true, characterData: true, childList: true, subtree: true });
+      addEventListener("scroll", again, { capture: true, passive: true });
+    });
+
+  globalThis.gasho = {
+    at, choose, describe, focused, pick, reaches, rects, reveal, secret, selection, settled, typing,
+  };
 
   // The page's title, once it has one and whenever it changes.
   if (window === top) {
