@@ -41,6 +41,19 @@ pub struct RemovableWorktree {
     pub branch: Option<String>,
 }
 
+/// Whether `top` is the main worktree of its repository: its git folder is the one that the repository's worktrees
+/// share, where each of the others has a folder of its own. Its place in `git worktree list` does not tell: a bare
+/// repository has no main worktree, and that of a submodule is listed by its git folder.
+async fn is_main_worktree(top: &Path) -> Option<bool> {
+    let out = git(top, &["rev-parse", "--git-dir", "--git-common-dir"], QUICK)
+        .await
+        .ok()?;
+    let mut lines = out.lines();
+    let own = tokio::fs::canonicalize(top.join(lines.next()?)).await.ok()?;
+    let shared = tokio::fs::canonicalize(top.join(lines.next()?)).await.ok()?;
+    Some(own == shared)
+}
+
 /// The worktree whose top folder is `dir`, when it may be removed: one that `git worktree list` lists, other than the
 /// repository's main worktree. Any other folder is refused.
 pub async fn removable_worktree(dir: &str) -> Result<RemovableWorktree, String> {
@@ -59,18 +72,21 @@ pub async fn removable_worktree(dir: &str) -> Result<RemovableWorktree, String> 
             "worktree の中のフォルダーは削除できません。worktree のフォルダーそのものを指定してください。".into(),
         );
     }
+    match is_main_worktree(Path::new(&real)).await {
+        Some(false) => {}
+        Some(true) => {
+            return Err("リポジトリの main の worktree（リポジトリのフォルダーそのもの）は削除できません。".into());
+        }
+        None => return Err("このフォルダーの git の情報を読めませんでした。".into()),
+    }
     let listed = list_worktrees(Path::new(&own.repo)).await.unwrap_or_default();
-    let Some(at) = listed.iter().position(|w| w.path == real) else {
+    let Some(found) = listed.into_iter().find(|w| w.path == real) else {
         return Err("このフォルダーは、リポジトリの worktree の一覧にありません。".into());
     };
-    // git lists the main worktree first: the repository's own folder, which holds .git.
-    if at == 0 || real == own.repo {
-        return Err("リポジトリの main の worktree（リポジトリのフォルダーそのもの）は削除できません。".into());
-    }
     Ok(RemovableWorktree {
         path: real,
         repo: own.repo,
-        branch: listed[at].branch.clone(),
+        branch: found.branch,
     })
 }
 
@@ -78,9 +94,32 @@ fn is_sha(s: &str) -> bool {
     (7..=40).contains(&s.len()) && s.chars().all(|c| c.is_ascii_hexdigit())
 }
 
+/// Whether the repository of the worktree `dir` is bare and has no remote branches: `git clone --bare` takes the
+/// remote's branches as its own, and is not set up to fetch them as the remote's.
+async fn bare_without_remote_branches(dir: &Path) -> bool {
+    if !git(dir, &["for-each-ref", "--count=1", "refs/remotes"], QUICK)
+        .await
+        .is_ok_and(|refs| refs.trim().is_empty())
+    {
+        return false;
+    }
+    let Ok(shared) = git(dir, &["rev-parse", "--git-common-dir"], QUICK).await else {
+        return false;
+    };
+    // Asked there: in a worktree the answer is always "false".
+    git(
+        &dir.join(shared.trim_end_matches('\n')),
+        &["rev-parse", "--is-bare-repository"],
+        QUICK,
+    )
+    .await
+    .is_ok_and(|bare| bare.trim() == "true")
+}
+
 /// What removing the worktree would lose: uncommitted changes (untracked files included, ignored ones not), and the
-/// commits of its HEAD that no remote branch has. Commits given as `pushed` (and those before them) count as pushed,
-/// such as the head of a pull request merged by squashing, whose branch on GitHub was then deleted.
+/// commits of its HEAD that no remote branch has (in a bare repository without remote branches, that no other branch
+/// has). Commits given as `pushed` (and those before them) count as pushed, such as the head of a pull request merged
+/// by squashing, whose branch on GitHub was then deleted.
 pub async fn worktree_changes(dir: &Path, pushed: &[String]) -> Result<WorktreeChanges, String> {
     let status = git(dir, &["status", "--porcelain", "--untracked-files=all"], QUICK)
         .await
@@ -110,8 +149,21 @@ pub async fn worktree_changes(dir: &Path, pushed: &[String]) -> Result<WorktreeC
             known.push(out.trim().to_string());
         }
     }
+    let mut other_branches = Vec::new();
+    if bare_without_remote_branches(dir).await {
+        // Not by the short name git gives, which is "heads/…" when a tag has the same one: --exclude would miss it.
+        if let Ok(head) = git(dir, &["symbolic-ref", "--quiet", "HEAD"], QUICK).await
+            && let Some(own) = head.trim().strip_prefix("refs/heads/")
+        {
+            other_branches.push(format!("--exclude={own}"));
+        }
+        other_branches.push("--branches".to_string());
+    }
     let mut args = vec!["rev-list", "--count", "HEAD", "--not", "--remotes"];
+    args.extend(other_branches.iter().map(String::as_str));
     args.extend(known.iter().map(String::as_str));
+    // Without "--" git refuses "HEAD" in a folder that has something of that name.
+    args.push("--");
     let out = git(dir, &args, QUICK).await.map_err(|e| e.message)?;
     Ok(WorktreeChanges {
         uncommitted: Int(uncommitted),

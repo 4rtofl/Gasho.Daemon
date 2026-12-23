@@ -105,10 +105,9 @@ pub async fn worktree_of(cwd: &Path) -> Option<SessionWorktree> {
         lines.next().filter(|s| !s.is_empty())?,
     );
     // The common folder is given relative to `cwd` in the main worktree ("../.git") and may go through a symbolic link,
-    // so the worktrees of one repository would name it differently.
-    let shared = tokio::fs::canonicalize(crate::util::resolve(&cwd.join(common)))
-        .await
-        .ok()?;
+    // so the worktrees of one repository would name it differently. `cwd` may be a link too: its ".." is that of the
+    // folder it leads to.
+    let shared = tokio::fs::canonicalize(cwd.join(common)).await.ok()?;
     let branch = branch_of(cwd).await;
     let repo = if shared.file_name().is_some_and(|n| n == ".git") {
         shared.parent().map(Path::to_path_buf).unwrap_or(shared)

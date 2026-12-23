@@ -178,7 +178,8 @@ pub async fn read_git_graph(cwd: &Path) -> Result<GitGraph, RunError> {
         if head_hash.is_some() {
             args.push("HEAD");
         }
-        args.extend(["--branches", "--remotes"]);
+        // Without "--" git refuses "HEAD" in a folder that has something of that name.
+        args.extend(["--branches", "--remotes", "--"]);
         commits = parse_log(&git(cwd, &args).await?, &tips);
     }
     let truncated = commits.len() > GRAPH_LIMIT;
