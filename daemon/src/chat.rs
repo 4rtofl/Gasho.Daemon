@@ -33,6 +33,7 @@ use serde_json::{Value, json};
 
 use crate::log;
 use crate::session_args::GashoMcp;
+use crate::terminal::replace_private;
 
 /// The tools a chat of Claude Code has: web search and fetching, allowed without asking. The words are given with "=":
 /// these options take a list, and would take the next argument for one of their tools.
@@ -167,9 +168,9 @@ pub fn agy_chat_hooks(program: &Path) -> Value {
 pub fn prepare_agy_chat(dir: &Path, program: &Path) -> std::io::Result<()> {
     let agents = dir.join(".agents").join("agents");
     std::fs::create_dir_all(&agents)?;
-    write_private(&agents.join(format!("{AGY_CHAT_AGENT}.md")), &agy_chat_agent())?;
+    replace_private(&agents.join(format!("{AGY_CHAT_AGENT}.md")), &agy_chat_agent())?;
     let hooks = serde_json::to_string_pretty(&agy_chat_hooks(program)).unwrap_or_default();
-    write_private(&dir.join(".agents").join("hooks.json"), &format!("{hooks}\n"))
+    replace_private(&dir.join(".agents").join("hooks.json"), &format!("{hooks}\n"))
 }
 
 /// The profile a saved record names. A profile this version does not know (saved by a newer one) is taken for a chat:
@@ -189,6 +190,9 @@ pub fn word_of(profile: &SessionProfile) -> &'static str {
 pub struct ChatFolders {
     file: PathBuf,
     folders: Mutex<BTreeSet<String>>,
+    /// Held from a change of the list until the file has it, so that the file ends with the last list. Taken before
+    /// `folders`, which is free meanwhile: reading the list does not wait for the file.
+    saving: Mutex<()>,
 }
 
 impl ChatFolders {
@@ -217,6 +221,7 @@ impl ChatFolders {
         ChatFolders {
             file,
             folders: Mutex::new(folders),
+            saving: Mutex::new(()),
         }
     }
 
@@ -228,9 +233,10 @@ impl ChatFolders {
     }
 
     /// Remembers `folder` as a chat's (also with its symbolic links followed), and saves the list. The folders that
-    /// are gone are left out then.
+    /// are gone are left out then. One change at a time, until it is saved.
     pub fn add(&self, folder: &str) {
         let names: Vec<String> = std::iter::once(folder.to_string()).chain(real(folder)).collect();
+        let _one = self.saving.lock().unwrap();
         let list: Vec<String> = {
             let mut folders = self.folders.lock().unwrap();
             if names.iter().all(|n| folders.contains(n)) {
@@ -240,7 +246,7 @@ impl ChatFolders {
             folders.retain(|f| names.contains(f) || Path::new(f).exists());
             folders.iter().cloned().collect()
         };
-        if let Err(e) = write_private(&self.file, &format!("{}\n", json!(list))) {
+        if let Err(e) = replace_private(&self.file, &format!("{}\n", json!(list))) {
             log!("could not save {} {e}", self.file.display());
         }
     }
@@ -250,23 +256,6 @@ impl ChatFolders {
 fn real(folder: &str) -> Option<String> {
     let r = std::fs::canonicalize(folder).ok()?.to_string_lossy().into_owned();
     (r != folder).then_some(r)
-}
-
-/// Writes `text` to `file` (only its owner can read it), through a file renamed over it.
-fn write_private(file: &Path, text: &str) -> std::io::Result<()> {
-    use std::io::Write;
-    use std::os::unix::fs::OpenOptionsExt;
-    let tmp = PathBuf::from(format!("{}.tmp", file.display()));
-    let mut f = std::fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(0o600)
-        .open(&tmp)?;
-    f.write_all(text.as_bytes())?;
-    f.flush()?;
-    drop(f);
-    std::fs::rename(&tmp, file)
 }
 
 #[cfg(test)]

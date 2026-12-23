@@ -347,8 +347,8 @@ impl RegisteredRepos {
         self.save().await;
     }
 
-    /// Writes repos.json (0600, in a 0700 folder) as repos.ts does: the list, indented by two spaces. Callers hold the
-    /// daemon's lock of the list, so one write runs at a time.
+    /// Writes repos.json (0600, in a 0700 folder) as repos.ts does: the list, indented by two spaces. A save that fails
+    /// leaves the list saved before. Callers hold the daemon's lock of the list, so one write runs at a time.
     async fn save(&self) {
         use std::os::unix::fs::DirBuilderExt;
         let text = format!(
@@ -359,7 +359,7 @@ impl RegisteredRepos {
             if let Some(dir) = self.file.parent() {
                 std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
             }
-            crate::terminal::write_private(&self.file, &text)
+            crate::terminal::replace_private(&self.file, &text)
         };
         if let Err(e) = write() {
             crate::log!("could not save {} {e}", self.file.display());
